@@ -20,6 +20,7 @@ struct TransactionEditorView: View {
     @State private var merchant: String
     @State private var note: String
     @State private var showingCategoryGrid = false
+    @State private var customCategoryName = ""
     @State private var showingDeleteConfirm = false
 
     private let currencies = ["HKD", "USD", "JPY", "CNY", "EUR", "GBP"]
@@ -36,6 +37,7 @@ struct TransactionEditorView: View {
             _accountName = State(initialValue: transaction.accountName)
             _merchant = State(initialValue: transaction.merchant)
             _note = State(initialValue: transaction.note)
+            _customCategoryName = State(initialValue: transaction.customCategoryName)
         } else {
             _direction = State(initialValue: .expense)
             _date = State(initialValue: Date())
@@ -127,6 +129,14 @@ struct TransactionEditorView: View {
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
+                            }
+                        }
+                        if !FeatureStore.customCategories.isEmpty {
+                            Picker("自訂分類", selection: $customCategoryName) {
+                                Text("（用內置分類）").tag("")
+                                ForEach(FeatureStore.customCategories) { custom in
+                                    Text(custom.name).tag(custom.name)
+                                }
                             }
                         }
                         Picker("戶口", selection: $accountName) {
@@ -239,6 +249,7 @@ struct TransactionEditorView: View {
             existing.note = note
             existing.status = .confirmed
             existing.needsReview = false
+            existing.customCategoryName = customCategoryName
         } else {
             let newTransaction = LedgerTransaction(
                 createdAt: date,
@@ -253,8 +264,12 @@ struct TransactionEditorView: View {
                 accountName: accountName,
                 note: note
             )
+            newTransaction.ledgerName = FeatureStore.currentLedger
+            newTransaction.customCategoryName = customCategoryName
             modelContext.insert(newTransaction)
         }
+        let learnedCategory = customCategoryName.isEmpty ? category.rawValue : customCategoryName
+        FeatureStore.learn(merchant: finalMerchant, categoryRaw: learnedCategory, accountName: accountName)
         try? modelContext.save()
         dismiss()
     }
