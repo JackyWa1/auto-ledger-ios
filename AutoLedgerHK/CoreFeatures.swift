@@ -25,6 +25,10 @@ struct RecurringRule: Codable, Identifiable, Equatable {
     var dayOfMonth: Int = 1
     var lastGeneratedMonth: String = ""
     var enabled: Bool = true
+    /// 頻率：daily / weekly / monthly。
+    var frequencyRaw: String = "monthly"
+    /// 下次到期日（daily / weekly 用；monthly 沿用 dayOfMonth，呢個可留空）。
+    var nextDate: Date? = nil
 }
 
 struct CardRule: Codable, Identifiable, Equatable {
@@ -78,6 +82,66 @@ enum FeatureStore {
             return (categoryRaw: parts[0], accountName: parts[1])
         }
         return nil
+    }
+
+    static func removeLearned(merchant: String) {
+        let key = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if key.isEmpty { return }
+        var map = learnedMap
+        map.removeValue(forKey: key)
+        learnedMap = map
+    }
+
+    // 交易用過嘅 tag 集合（UserDefaults stringArray）。
+    static var allTags: [String] {
+        get { defaults.stringArray(forKey: "allTags") ?? [] }
+        set { defaults.set(newValue, forKey: "allTags") }
+    }
+
+    static func recordTags(_ tags: String) {
+        let newTags = tags.components(separatedBy: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if newTags.isEmpty { return }
+        var existing = allTags
+        for tag in newTags where !existing.contains(tag) {
+            existing.append(tag)
+        }
+        allTags = existing.sorted()
+    }
+
+    // 卡尾號 last4 → 戶口名。
+    static var cardAccountMap: [String: String] {
+        get { load([String: String].self, key: "cardAccountMap") ?? [:] }
+        set { save(newValue, key: "cardAccountMap") }
+    }
+
+    static func accountName(forCardLast4 last4: String?) -> String? {
+        guard let last4 = last4 else { return nil }
+        return cardAccountMap[last4]
+    }
+
+    static var hideBalances: Bool {
+        get { defaults.bool(forKey: "hideBalances") }
+        set { defaults.set(newValue, forKey: "hideBalances") }
+    }
+
+    static var displayCurrency: String {
+        get { defaults.string(forKey: "displayCurrency") ?? "HKD" }
+        set { defaults.set(newValue, forKey: "displayCurrency") }
+    }
+
+    static var appLanguage: String {
+        get { defaults.string(forKey: "appLanguage") ?? "跟隨系統" }
+        set { defaults.set(newValue, forKey: "appLanguage") }
+    }
+
+    static var overBudgetAlertsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "overBudgetAlertsEnabled") == nil { return true }
+            return defaults.bool(forKey: "overBudgetAlertsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "overBudgetAlertsEnabled") }
     }
 
     // 戶口期初結餘（minor units）
@@ -209,6 +273,35 @@ enum NotificationHelper {
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
+    /// 交易寫入待確認隊列（或自動確認入帳）後即時彈通知。
+    /// 標題：轉賬時「轉賬，請確認」，其餘「已記帳待確認」；已自動確認入帳嗰陣內文講「已入帳」。
+    /// 內文：「{方向} {金額}・{商戶}」。
+    /// 只喺授權狀態未決定嗰陣先 requestAuthorization，唔會重複彈授權。
+    static func notifyCapture(transaction: LedgerTransaction) {
+        let amountText = LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let title = transaction.direction == .transfer ? "轉賬，請確認" : "已記帳待確認"
+        let detail = transaction.direction.label + " " + amountText + "・" + transaction.merchant
+        let body = transaction.status == .confirmed ? "已入帳 " + detail : detail
+        let request = makeCaptureRequest(transaction: transaction, title: title, body: body)
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            if settings.authorizationStatus == .notDetermined {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in
+                    UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+                }
+            } else {
+                UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+            }
+        }
+    }
+
+    private static func makeCaptureRequest(transaction: LedgerTransaction, title: String, body: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        return UNNotificationRequest(identifier: "capture-" + transaction.fingerprint, content: content, trigger: nil)
+    }
+
     static func scheduleMonthly(identifier: String, title: String, body: String, day: Int) {
         var components = DateComponents()
         components.day = min(max(day, 1), 28)
@@ -254,6 +347,7 @@ enum NotificationHelper {
         }
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         if budgetHKD <= 0 { return }
+        if !FeatureStore.overBudgetAlertsEnabled { return }
         let descriptor = FetchDescriptor<LedgerTransaction>()
         guard let all = try? context.fetch(descriptor) else { return }
         let month = LedgerFormat.month(byAdding: 0, to: Date())
@@ -286,9 +380,40 @@ enum RecurringGenerator {
         for index in rules.indices {
             let rule = rules[index]
             if !rule.enabled { continue }
-            if rule.lastGeneratedMonth == monthKey { continue }
-            if today < rule.dayOfMonth { continue }
-            let fingerprint = "recurring-" + rule.id + "-" + monthKey
+            // 按 frequency 判斷到期：
+            // monthly 沿用 dayOfMonth；weekly 每 7 日；daily 每日。
+            // daily / weekly 用 nextDate（有就跟 nextDate，冇就即刻到期並設下次）。
+            let frequency = rule.frequencyRaw.lowercased()
+            var isDue = false
+            var nextDue: Date? = nil
+            var fingerprintSuffix = monthKey
+            if frequency == "daily" {
+                if let nextDate = rule.nextDate {
+                    isDue = now >= nextDate
+                    nextDue = Calendar.current.date(byAdding: .day, value: 1, to: nextDate)
+                } else {
+                    isDue = true
+                    nextDue = Calendar.current.date(byAdding: .day, value: 1, to: now)
+                }
+                fingerprintSuffix = dayKey(now)
+            } else if frequency == "weekly" {
+                if let nextDate = rule.nextDate {
+                    isDue = now >= nextDate
+                    nextDue = Calendar.current.date(byAdding: .day, value: 7, to: nextDate)
+                } else {
+                    isDue = true
+                    nextDue = Calendar.current.date(byAdding: .day, value: 7, to: now)
+                }
+                fingerprintSuffix = dayKey(now)
+            } else {
+                if rule.lastGeneratedMonth == monthKey { continue }
+                if today < rule.dayOfMonth { continue }
+                isDue = true
+                nextDue = rule.nextDate
+                fingerprintSuffix = monthKey
+            }
+            if !isDue { continue }
+            let fingerprint = "recurring-" + rule.id + "-" + fingerprintSuffix
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
             )
@@ -310,12 +435,20 @@ enum RecurringGenerator {
                 context.insert(transaction)
             }
             rules[index].lastGeneratedMonth = monthKey
+            rules[index].nextDate = nextDue
             changed = true
         }
         if changed {
             FeatureStore.recurringRules = rules
             try? context.save()
         }
+    }
+
+    private static func dayKey(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
     }
 }
 
@@ -341,6 +474,32 @@ struct TransactionBackup: Codable {
     var customCategoryName: String
     var splitInfo: String
     var cashbackMinor: Int
+    var tags: String = ""
+    /// 收據相片唔入 JSON backup：CodingKeys 刻意唔包佢，encode / decode 都會略過。
+    var receiptPhotoData: Data? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case createdAt
+        case amountMinor
+        case currencyCode
+        case directionRaw
+        case merchant
+        case categoryRaw
+        case cardLast4
+        case sender
+        case rawMessage
+        case fingerprint
+        case needsReview
+        case sourceRaw
+        case statusRaw
+        case accountName
+        case note
+        case ledgerName
+        case customCategoryName
+        case splitInfo
+        case cashbackMinor
+        case tags
+    }
 }
 
 struct LedgerBackupFile: Codable {
@@ -377,7 +536,9 @@ enum BackupHelper {
                 ledgerName: transaction.ledgerName,
                 customCategoryName: transaction.customCategoryName,
                 splitInfo: transaction.splitInfo,
-                cashbackMinor: transaction.cashbackMinor
+                cashbackMinor: transaction.cashbackMinor,
+                tags: transaction.tags,
+                receiptPhotoData: nil
             )
         }
         let backup = LedgerBackupFile(
@@ -430,6 +591,8 @@ enum BackupHelper {
             transaction.customCategoryName = item.customCategoryName
             transaction.splitInfo = item.splitInfo
             transaction.cashbackMinor = item.cashbackMinor
+            transaction.tags = item.tags
+            transaction.receiptPhotoData = item.receiptPhotoData
             context.insert(transaction)
             inserted += 1
         }
@@ -585,20 +748,23 @@ enum LocalAIAnswer {
         let month = LedgerFormat.month(byAdding: monthOffset, to: Date())
         let monthLabel = monthOffset == 0 ? "今個月" : "上個月"
         let confirmed = LedgerStats.confirmed(transactions, in: month)
-        let expense = LedgerStats.total(confirmed, direction: .expense)
-        let income = LedgerStats.total(confirmed, direction: .income)
+        // 轉賬唔計入支出／收入；八達通增值類交易（merchant 含 Octopus / 八達通 + direction transfer）
+        // 亦係轉賬，已經喺呢度一併過濾。
+        let spending = confirmed.filter { $0.direction != .transfer }
+        let expense = LedgerStats.total(spending, direction: .expense)
+        let income = LedgerStats.total(spending, direction: .income)
 
         for category in ExpenseCategory.allCases {
             if query.contains(category.rawValue) {
-                let total = confirmed
+                let total = spending
                     .filter { $0.category == category && $0.direction == .expense }
                     .reduce(0) { $0 + $1.amountMinor }
-                let count = confirmed.filter { $0.category == category }.count
+                let count = spending.filter { $0.category == category }.count
                 return monthLabel + "「" + category.rawValue + "」支出 " + LedgerFormat.hkd(total) + "，共 " + String(count) + " 筆。"
             }
         }
         for custom in FeatureStore.customCategories where query.contains(custom.name.lowercased()) {
-            let total = confirmed
+            let total = spending
                 .filter { $0.customCategoryName == custom.name && $0.direction == .expense }
                 .reduce(0) { $0 + $1.amountMinor }
             return monthLabel + "「" + custom.name + "」支出 " + LedgerFormat.hkd(total) + "。"
@@ -615,7 +781,7 @@ enum LocalAIAnswer {
             return String(format: "%@支出 %@，預算 %@，已用 %.1f%%。", monthLabel, LedgerFormat.hkd(expense), LedgerFormat.hkd(budgetMinor), percent)
         }
         if query.contains("邊") && (query.contains("多") || query.contains("最大")) {
-            let totals = LedgerStats.categoryTotals(confirmed, direction: .expense)
+            let totals = LedgerStats.categoryTotals(spending, direction: .expense)
             if let top = totals.first {
                 return monthLabel + "使最多係「" + top.category.rawValue + "」" + LedgerFormat.hkd(top.total) + "。"
             }
@@ -638,7 +804,7 @@ enum LocalAIAnswer {
         }
         if query.contains("商戶") || query.contains("邊間") {
             var totals: [String: Int] = [:]
-            for transaction in confirmed where transaction.direction == .expense {
+            for transaction in spending where transaction.direction == .expense {
                 totals[transaction.merchant, default: 0] += transaction.amountMinor
             }
             let sorted = totals.sorted { $0.value > $1.value }
@@ -648,6 +814,84 @@ enum LocalAIAnswer {
             return monthLabel + "未有支出紀錄。"
         }
         return monthLabel + "支出 " + LedgerFormat.hkd(expense) + "，收入 " + LedgerFormat.hkd(income) + "。你可以問我：今個月食飯使咗幾多、邊度使最多、預算用咗幾多、今日使咗幾多。"
+    }
+
+    /// 俾 AI 摘要用嘅結構化 JSON 字串：今個月 / 上個月分類總數、商戶總數、
+    /// 最近 35 筆、戶口結餘、預算使用率。轉賬唔計入支出。
+    /// 最近 35 筆只含日期 / 分類 / 商戶 / 金額，唔含 rawMessage、卡尾號、姓名。
+    static func aiSummaryJSON(transactions: [LedgerTransaction]) -> String {
+        let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
+        let lastMonth = LedgerFormat.month(byAdding: -1, to: Date())
+        let thisMonthSummary = monthSummary(transactions: transactions, month: thisMonth)
+        let lastMonthSummary = monthSummary(transactions: transactions, month: lastMonth)
+
+        let isoFormatter = ISO8601DateFormatter()
+        let recent = transactions
+            .sorted { $0.createdAt > $1.createdAt }
+            .prefix(35)
+            .map { transaction -> [String: Any] in
+                return [
+                    "date": isoFormatter.string(from: transaction.createdAt),
+                    "category": transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName,
+                    "merchant": transaction.merchant,
+                    "amountMinor": transaction.amountMinor,
+                    "currencyCode": transaction.currencyCode,
+                    "direction": transaction.directionRaw
+                ]
+            }
+
+        var balances: [String: Int] = [:]
+        for (account, opening) in FeatureStore.openingBalances {
+            balances[account] = opening
+        }
+        for transaction in transactions where transaction.status == .confirmed && transaction.direction != .transfer {
+            let signed = transaction.direction == .income ? transaction.amountMinor : -transaction.amountMinor
+            balances[transaction.accountName, default: 0] += signed
+        }
+
+        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+        let budgetMinor = Int(budgetHKD * 100.0)
+        let thisExpense = thisMonthSummary["expenseMinor"] as? Int ?? 0
+        let budgetUsageRate: Double = budgetMinor > 0 ? Double(thisExpense) / Double(budgetMinor) : 0
+
+        let summary: [String: Any] = [
+            "thisMonth": thisMonthSummary,
+            "lastMonth": lastMonthSummary,
+            "recentTransactions": Array(recent),
+            "accountBalances": balances,
+            "budgetMinor": budgetMinor,
+            "budgetUsageRate": budgetUsageRate
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
+    }
+
+    private static func monthSummary(transactions: [LedgerTransaction], month: Date) -> [String: Any] {
+        let confirmed = LedgerStats.confirmed(transactions, in: month)
+        // 轉賬唔計入支出；八達通增值（direction transfer）亦已排除。
+        let spending = confirmed.filter { $0.direction != .transfer }
+        var categoryTotals: [[String: Any]] = []
+        for item in LedgerStats.categoryTotals(spending, direction: .expense) {
+            categoryTotals.append(["category": item.category.rawValue, "totalMinor": item.total])
+        }
+        var merchantMap: [String: Int] = [:]
+        for transaction in spending where transaction.direction == .expense {
+            merchantMap[transaction.merchant, default: 0] += transaction.amountMinor
+        }
+        var merchantTotals: [[String: Any]] = []
+        for (merchant, total) in merchantMap.sorted(by: { $0.value > $1.value }) {
+            merchantTotals.append(["merchant": merchant, "totalMinor": total])
+        }
+        return [
+            "month": LedgerFormat.monthKey(month),
+            "expenseMinor": LedgerStats.total(spending, direction: .expense),
+            "incomeMinor": LedgerStats.total(spending, direction: .income),
+            "categoryTotals": categoryTotals,
+            "merchantTotals": merchantTotals
+        ]
     }
 }
 
