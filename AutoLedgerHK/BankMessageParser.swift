@@ -142,6 +142,12 @@ enum BankMessageParser {
         if haystack.contains("信用卡") || haystack.contains("credit card") {
             return "信用卡"
         }
+        if haystack.contains("bochk") || haystack.contains("中銀") || haystack.contains("恒生") || haystack.contains("hang seng") || haystack.contains("hsbc") || haystack.contains("匯豐") {
+            return "銀行"
+        }
+        if haystack.contains("銀包") || haystack.contains("wallet") || haystack.contains("apple pay") {
+            return "信用卡"
+        }
         if haystack.contains("銀行") || haystack.contains("bank") || haystack.contains("戶口") || haystack.contains("帳戶") {
             return "銀行"
         }
@@ -157,6 +163,58 @@ enum BankMessageParser {
             .joined(separator: " ")
         let digest = SHA256.hash(data: Data(normalized.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 解析捷徑傳入嘅金額字串，例如 "HK$12.50"、"HKD 342.50"、"¥88.00"、"12.5"。
+    /// 冇貨幣標記嗰陣預設港幣（錢包點卡自動化傳入嘅通常係純數字）。
+    /// ¥ 喺呢度當人民幣（微信／支付寶情境）；訊息內文入面嘅 ¥ 仍然跟 parse() 嘅規則。
+    static func parseAmountString(_ raw: String) -> (amountMinor: Int, currencyCode: String)? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let upper = text.uppercased()
+        var currencyCode = "HKD"
+        if upper.contains("CNY") || upper.contains("RMB") || text.contains("人民幣") || text.contains("¥") || text.contains("￥") {
+            currencyCode = "CNY"
+        } else if upper.contains("USD") || upper.contains("US$") || text.contains("美元") {
+            currencyCode = "USD"
+        } else if upper.contains("JPY") || text.contains("日圓") || text.contains("日元") {
+            currencyCode = "JPY"
+        } else if upper.contains("EUR") || text.contains("€") || text.contains("歐元") {
+            currencyCode = "EUR"
+        } else if upper.contains("GBP") || text.contains("£") || text.contains("英鎊") {
+            currencyCode = "GBP"
+        }
+        // 抽出第一個數字（容許千分位逗號同小數點），負號當支出金額嘅絕對值。
+        let nsText = text as NSString
+        let pattern = "[0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        guard let match = regex.firstMatch(in: text, range: fullRange) else { return nil }
+        let amountToken = nsText.substring(with: match.range)
+        guard let amountMinor = minorUnits(amountToken: amountToken, currencyCode: currencyCode) else { return nil }
+        guard amountMinor > 0 else { return nil }
+        return (amountMinor: amountMinor, currencyCode: currencyCode)
+    }
+
+    /// 俾捷徑直接入帳用：按商戶名同附加文字推斷分類。
+    static func category(merchant: String, message: String) -> ExpenseCategory {
+        return classify(merchant: merchant, messageLower: message.lowercased())
+    }
+
+    /// 俾捷徑直接入帳用：文字係咪似收入（收款／退款／入賬）。
+    static func looksLikeIncome(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return containsAny(lower, incomeKeywords)
+    }
+
+    /// 由卡或票證字串抽尾四位數字（例如 "八達通 •••• 1234"）。
+    static func cardLast4(fromCardText cardText: String) -> String? {
+        if let extracted = extractCardLast4(from: cardText) {
+            return extracted
+        }
+        let digits = cardText.filter { $0.isNumber }
+        guard digits.count >= 4 else { return nil }
+        return String(digits.suffix(4))
     }
 
     // MARK: - 金額抽取
