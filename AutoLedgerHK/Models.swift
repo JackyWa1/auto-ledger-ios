@@ -1,0 +1,228 @@
+import Foundation
+import SwiftData
+
+// MARK: - 列舉
+
+enum TransactionDirection: String, Codable, CaseIterable, Identifiable {
+    case expense
+    case income
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .expense: return "支出"
+        case .income: return "收入"
+        }
+    }
+}
+
+enum ExpenseCategory: String, Codable, CaseIterable, Identifiable {
+    case dining = "餐飲"
+    case transport = "交通"
+    case supermarket = "超市"
+    case shopping = "購物"
+    case entertainment = "娛樂"
+    case medical = "醫療"
+    case home = "家居水電"
+    case other = "其他"
+
+    var id: String { rawValue }
+
+    var systemImageName: String {
+        switch self {
+        case .dining: return "fork.knife"
+        case .transport: return "tram.fill"
+        case .supermarket: return "cart.fill"
+        case .shopping: return "bag.fill"
+        case .entertainment: return "play.tv.fill"
+        case .medical: return "cross.case.fill"
+        case .home: return "house.fill"
+        case .other: return "ellipsis.circle.fill"
+        }
+    }
+}
+
+enum TransactionSource: String, Codable {
+    case shortcut
+    case pasteTest
+    case manual
+
+    var label: String {
+        switch self {
+        case .shortcut: return "捷徑自動匯入"
+        case .pasteTest: return "貼上測試"
+        case .manual: return "手動新增"
+        }
+    }
+}
+
+// MARK: - SwiftData 模型
+
+@Model
+final class LedgerTransaction {
+    var createdAt: Date
+    /// 金額（minor units，例如港幣分）。永遠係正數，方向睇 directionRaw。
+    var amountMinor: Int
+    var currencyCode: String
+    var directionRaw: String
+    var merchant: String
+    var categoryRaw: String
+    var cardLast4: String?
+    var sender: String?
+    /// 原始訊息，方便日後核對／微調 parser。只儲喺部機，唔會上傳。
+    /// 如果唔想儲存，喺 TransactionImporter 入面將 rawMessage 傳 nil 即可。
+    var rawMessage: String?
+    /// 訊息指紋（SHA256），用嚟去重。手動新增會用隨機 UUID，唔會撞。
+    var fingerprint: String
+    var needsReview: Bool
+    var sourceRaw: String
+
+    init(
+        createdAt: Date = Date(),
+        amountMinor: Int,
+        currencyCode: String,
+        direction: TransactionDirection,
+        merchant: String,
+        category: ExpenseCategory,
+        cardLast4: String? = nil,
+        sender: String? = nil,
+        rawMessage: String? = nil,
+        fingerprint: String,
+        needsReview: Bool = false,
+        source: TransactionSource
+    ) {
+        self.createdAt = createdAt
+        self.amountMinor = amountMinor
+        self.currencyCode = currencyCode
+        self.directionRaw = direction.rawValue
+        self.merchant = merchant
+        self.categoryRaw = category.rawValue
+        self.cardLast4 = cardLast4
+        self.sender = sender
+        self.rawMessage = rawMessage
+        self.fingerprint = fingerprint
+        self.needsReview = needsReview
+        self.sourceRaw = source.rawValue
+    }
+
+    var direction: TransactionDirection {
+        TransactionDirection(rawValue: directionRaw) ?? .expense
+    }
+
+    var category: ExpenseCategory {
+        ExpenseCategory(rawValue: categoryRaw) ?? .other
+    }
+
+    var source: TransactionSource {
+        TransactionSource(rawValue: sourceRaw) ?? .manual
+    }
+
+    /// 主單位金額（例如 342.50）。只用嚟顯示，唔好用嚟做精確運算。
+    var amountMajor: Double {
+        let divisor = currencyCode == "JPY" ? 1.0 : 100.0
+        return Double(amountMinor) / divisor
+    }
+
+    var formattedAmount: String {
+        let sign = direction == .expense ? "-" : "+"
+        return sign + Self.format(amountMinor: amountMinor, currencyCode: currencyCode)
+    }
+
+    static func format(amountMinor: Int, currencyCode: String) -> String {
+        let fractionDigits = currencyCode == "JPY" ? 0 : 2
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = fractionDigits
+        formatter.maximumFractionDigits = fractionDigits
+        let divisor = currencyCode == "JPY" ? 1.0 : 100.0
+        let number = NSNumber(value: Double(amountMinor) / divisor)
+        let amountText = formatter.string(from: number) ?? "\(amountMinor)"
+        return "\(currencyCode) \(amountText)"
+    }
+}
+
+// MARK: - 共用 ModelContainer
+
+/// App UI 同 App Intent 共用同一個 SwiftData store。
+/// App Intent 喺背景執行嗰陣，靠呢個 singleton 寫入同一個資料庫。
+enum SharedModelContainer {
+    static let shared: ModelContainer = {
+        do {
+            return try ModelContainer(for: LedgerTransaction.self)
+        } catch {
+            fatalError("無法建立 SwiftData 資料庫：\(error)")
+        }
+    }()
+}
+
+// MARK: - 匯入邏輯（去重 + 入帳）
+
+enum ImportOutcome: Equatable {
+    case inserted(summary: String, needsReview: Bool)
+    case duplicate
+    case ignored(reason: String)
+
+    var dialogText: String {
+        switch self {
+        case .inserted(let summary, let needsReview):
+            return needsReview ? "已記帳（待確認）：\(summary)" : "已記帳：\(summary)"
+        case .duplicate:
+            return "呢條訊息之前已經記過，唔重複入帳。"
+        case .ignored(let reason):
+            return "冇入帳：\(reason)。"
+        }
+    }
+}
+
+enum TransactionImporter {
+
+    /// 解析一條銀行訊息並入帳。必須喺 MainActor 執行（SwiftData ModelContext 唔係 Sendable）。
+    @MainActor
+    static func importMessage(
+        _ message: String,
+        sender: String? = nil,
+        source: TransactionSource
+    ) -> ImportOutcome {
+        switch BankMessageParser.parse(message) {
+        case .ignored(let reason):
+            return .ignored(reason: reason)
+        case .transaction(let parsed):
+            let context = SharedModelContainer.shared.mainContext
+            let fingerprint = parsed.fingerprint
+            let descriptor = FetchDescriptor<LedgerTransaction>(
+                predicate: #Predicate { $0.fingerprint == fingerprint }
+            )
+            if let existing = try? context.fetch(descriptor), !existing.isEmpty {
+                return .duplicate
+            }
+
+            let transaction = LedgerTransaction(
+                amountMinor: parsed.amountMinor,
+                currencyCode: parsed.currencyCode,
+                direction: parsed.direction,
+                merchant: parsed.merchant,
+                category: parsed.category,
+                cardLast4: parsed.cardLast4,
+                sender: sender,
+                rawMessage: message,
+                fingerprint: parsed.fingerprint,
+                needsReview: parsed.needsReview,
+                source: source
+            )
+            context.insert(transaction)
+            do {
+                try context.save()
+            } catch {
+                return .ignored(reason: "儲存失敗：\(error.localizedDescription)")
+            }
+
+            let amountText = LedgerTransaction.format(
+                amountMinor: parsed.amountMinor,
+                currencyCode: parsed.currencyCode
+            )
+            let summary = "\(parsed.direction.label) \(amountText)・\(parsed.merchant)（\(parsed.category.rawValue)）"
+            return .inserted(summary: summary, needsReview: parsed.needsReview)
+        }
+    }
+}
