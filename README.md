@@ -212,3 +212,5 @@ auto-ledger-ios/
 - 每月預算同超支提醒。
 - iCloud 同步（要付費開發者帳戶先用到 CloudKit 正式環境）。
 - 按銀行嘅專用 parser 規則。
+
+<!-- v3 build retrigger: runner capacity retry -->
