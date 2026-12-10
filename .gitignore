@@ -1,0 +1,7 @@
+# XcodeGen 產生嘅專案（CI 會重新 generate，唔使 commit）
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+.DS_Store
