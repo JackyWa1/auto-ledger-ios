@@ -77,7 +77,7 @@ enum ReceiptStore {
 struct TransactionEditorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var allTransactions: [LedgerTransaction]
 
     var transaction: LedgerTransaction?
@@ -349,7 +349,7 @@ struct TransactionEditorView: View {
 
                     if transaction != nil {
                         Section {
-                            Button("刪除呢筆交易", role: .destructive) {
+                            Button("移去垃圾桶", role: .destructive) {
                                 showingDeleteConfirm = true
                             }
                         }
@@ -377,17 +377,17 @@ struct TransactionEditorView: View {
                     }
                 }
             }
-            .confirmationDialog("確定刪除？", isPresented: $showingDeleteConfirm) {
-                Button("刪除", role: .destructive) {
+            .confirmationDialog("移去垃圾桶？", isPresented: $showingDeleteConfirm) {
+                Button("移去垃圾桶", role: .destructive) {
                     if let existing = transaction {
-                        TagStore.removeTags(for: existing)
-                        ReceiptStore.remove(for: existing)
-                        modelContext.delete(existing)
+                        existing.moveToTrash()
                         try? modelContext.save()
                     }
                     dismiss()
                 }
                 Button("取消", role: .cancel) {}
+            } message: {
+                Text("唔會即刻刪除，喺設定 → 已刪除待確認留 3 日，3 日內可以還原。")
             }
         }
         .preferredColorScheme(.dark)
