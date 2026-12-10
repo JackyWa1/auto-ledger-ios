@@ -106,7 +106,7 @@ transaction.merchant,
 transaction.categoryRaw,
 transaction.accountName,
 transaction.note,
-transaction.cardLast4?? "",
+transaction.cardLast4 ?? "",
 transaction.source.label
 ]
 lines.append(fields.map(csvEscape).joined(separator: ","))
@@ -276,7 +276,7 @@ let sender = senderText.trimmingCharacters(in:.whitespacesAndNewlines)
 Task { @MainActor in
 let outcome = TransactionImporter.importMessage(
 message,
-sender: sender.isEmpty? nil: sender,
+sender: sender.isEmpty ? nil : sender,
 source:.pasteTest
 )
 resultText = outcome.dialogText
