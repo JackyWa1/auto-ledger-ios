@@ -120,6 +120,10 @@ final class LedgerTransaction {
     var splitInfo: String = ""
     /// 回贈金額（minor units）。
     var cashbackMinor: Int = 0
+    /// 自訂標籤，逗號分隔多個 tag，例如「出差,公司」。
+    var tags: String = ""
+    /// 收據相片（原始圖片 Data），SwiftData 可存 Data?；備份 JSON 會略過。
+    var receiptPhotoData: Data? = nil
 
     init(
         createdAt: Date = Date(),
@@ -136,7 +140,9 @@ final class LedgerTransaction {
         source: TransactionSource,
         status: TransactionStatus = .confirmed,
         accountName: String = "現金",
-        note: String = ""
+        note: String = "",
+        tags: String = "",
+        receiptPhotoData: Data? = nil
     ) {
         self.createdAt = createdAt
         self.amountMinor = amountMinor
@@ -153,6 +159,8 @@ final class LedgerTransaction {
         self.statusRaw = status.rawValue
         self.accountName = accountName
         self.note = note
+        self.tags = tags
+        self.receiptPhotoData = receiptPhotoData
     }
 
     var direction: TransactionDirection {
@@ -304,6 +312,7 @@ enum TransactionImporter {
                 return .ignored(reason: "儲存失敗：\(error.localizedDescription)")
             }
             NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
+            NotificationHelper.notifyCapture(transaction: transaction)
 
             let amountText = LedgerTransaction.format(
                 amountMinor: parsed.amountMinor,
@@ -528,6 +537,7 @@ extension TransactionImporter {
             return .ignored(reason: "儲存失敗：\(error.localizedDescription)")
         }
         NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
+        NotificationHelper.notifyCapture(transaction: transaction)
         let amountText = LedgerTransaction.format(amountMinor: amountMinor, currencyCode: currencyCode)
         let summary = "\(direction.label) \(amountText)・\(merchant)（\(finalCategory.rawValue)）"
         return .inserted(summary: summary, needsReview: needsReview)
@@ -564,6 +574,37 @@ extension TransactionImporter {
                 }
                 try? context.save()
                 return .duplicate
+            }
+            // 跨 app 重複通知：金額 + 貨幣 + 方向相同、10 分鐘內、來源 app 唔同、
+            // 商戶唔同（例如 Mox 通知商戶係 "OCTOPUS"，八達通通知商戶係 "八達通"）。
+            // 條件：其中一方商戶係八達通 / OCTOPUS / 未知商戶，
+            // 或者兩邊 rawMessage 都包含同一金額字串。
+            let sendersDiffer = existing.sender?.lowercased() != candidate.sender?.lowercased()
+                && (existing.sender != nil || candidate.sender != nil)
+            let merchantsDiffer = existing.merchant.lowercased() != candidate.merchant.lowercased()
+            if sendersDiffer && merchantsDiffer {
+                let octopusInvolved = [existing.merchant, candidate.merchant].contains { name in
+                    let lowerName = name.lowercased()
+                    return lowerName.contains("octopus") || name.contains("八達通")
+                        || name == BankMessageParser.unknownMerchant
+                }
+                let amountText = String(format: "%.2f", candidate.amountMajor)
+                let formattedAmountText = LedgerTransaction.format(amountMinor: candidate.amountMinor, currencyCode: candidate.currencyCode)
+                let sameAmountString = [existing.rawMessage, candidate.rawMessage].allSatisfy { raw in
+                    guard let raw = raw else { return false }
+                    return raw.contains(amountText) || raw.contains(formattedAmountText)
+                }
+                if octopusInvolved || sameAmountString {
+                    if candidate.merchant != BankMessageParser.unknownMerchant
+                        && candidate.merchant.count > existing.merchant.count {
+                        existing.merchant = candidate.merchant
+                    }
+                    if !existing.note.contains("已合併重複通知") {
+                        existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
+                    }
+                    try? context.save()
+                    return .duplicate
+                }
             }
         }
         return nil
