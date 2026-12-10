@@ -1,0 +1,714 @@
+import Foundation
+import SwiftData
+import UserNotifications
+#if canImport(PDFKit)
+import PDFKit
+#endif
+
+// MARK: - v4 共用設定儲存（UserDefaults + JSON）
+
+struct CustomCategory: Codable, Identifiable, Equatable {
+    var name: String
+    var icon: String
+    var colorHex: String
+    var id: String { name }
+}
+
+struct RecurringRule: Codable, Identifiable, Equatable {
+    var id: String = UUID().uuidString
+    var merchant: String
+    var amountMinor: Int
+    var currencyCode: String = "HKD"
+    var directionRaw: String = "expense"
+    var categoryRaw: String = "訂閱"
+    var accountName: String = "信用卡"
+    var dayOfMonth: Int = 1
+    var lastGeneratedMonth: String = ""
+    var enabled: Bool = true
+}
+
+struct CardRule: Codable, Identifiable, Equatable {
+    var id: String = UUID().uuidString
+    var name: String
+    var statementDay: Int = 1
+    var dueDay: Int = 21
+    var cashbackPercent: Double = 0
+}
+
+struct SavingsGoal: Codable, Identifiable, Equatable {
+    var id: String = UUID().uuidString
+    var name: String
+    var targetMinor: Int
+    var savedMinor: Int = 0
+}
+
+enum FeatureStore {
+    private static let defaults = UserDefaults.standard
+
+    static func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    static func save<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    // 分類學習：商戶（小寫）-> "分類|戶口"
+    static var learnedMap: [String: String] {
+        get { load([String: String].self, key: "learnedMerchantMap") ?? [:] }
+        set { save(newValue, key: "learnedMerchantMap") }
+    }
+
+    static func learn(merchant: String, categoryRaw: String, accountName: String) {
+        let key = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if key.isEmpty || key == BankMessageParser.unknownMerchant.lowercased() { return }
+        var map = learnedMap
+        map[key] = categoryRaw + "|" + accountName
+        learnedMap = map
+    }
+
+    static func learned(for merchant: String) -> (categoryRaw: String, accountName: String)? {
+        let key = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let value = learnedMap[key] else { return nil }
+        let parts = value.components(separatedBy: "|")
+        if parts.count == 2 {
+            return (categoryRaw: parts[0], accountName: parts[1])
+        }
+        return nil
+    }
+
+    // 戶口期初結餘（minor units）
+    static var openingBalances: [String: Int] {
+        get { load([String: Int].self, key: "openingBalances") ?? [:] }
+        set { save(newValue, key: "openingBalances") }
+    }
+
+    static var customCategories: [CustomCategory] {
+        get { load([CustomCategory].self, key: "customCategories") ?? [] }
+        set { save(newValue, key: "customCategories") }
+    }
+
+    static var recurringRules: [RecurringRule] {
+        get { load([RecurringRule].self, key: "recurringRules") ?? [] }
+        set { save(newValue, key: "recurringRules") }
+    }
+
+    static var cardRules: [CardRule] {
+        get { load([CardRule].self, key: "cardRules") ?? [] }
+        set { save(newValue, key: "cardRules") }
+    }
+
+    static var savingsGoals: [SavingsGoal] {
+        get { load([SavingsGoal].self, key: "savingsGoals") ?? [] }
+        set { save(newValue, key: "savingsGoals") }
+    }
+
+    static var ledgers: [String] {
+        get {
+            let stored = defaults.stringArray(forKey: "ledgerNames") ?? []
+            return stored.isEmpty ? ["個人"] : stored
+        }
+        set { defaults.set(newValue, forKey: "ledgerNames") }
+    }
+
+    static var currentLedger: String {
+        get { defaults.string(forKey: "currentLedger") ?? "個人" }
+        set { defaults.set(newValue, forKey: "currentLedger") }
+    }
+
+    static var faceIDEnabled: Bool {
+        get { defaults.bool(forKey: "faceIDEnabled") }
+        set { defaults.set(newValue, forKey: "faceIDEnabled") }
+    }
+
+    // 自動確認：金額門檻（港幣元，0 = 關閉）+ 信任商戶
+    static var autoConfirmThresholdHKD: Double {
+        get { defaults.double(forKey: "autoConfirmThresholdHKD") }
+        set { defaults.set(newValue, forKey: "autoConfirmThresholdHKD") }
+    }
+
+    static var trustedMerchants: [String] {
+        get { defaults.stringArray(forKey: "trustedMerchants") ?? [] }
+        set { defaults.set(newValue, forKey: "trustedMerchants") }
+    }
+
+    static func shouldAutoConfirm(merchant: String, amountMinor: Int, currencyCode: String) -> Bool {
+        let trusted = trustedMerchants.map { $0.lowercased() }
+        if trusted.contains(merchant.lowercased()) { return true }
+        let threshold = autoConfirmThresholdHKD
+        if threshold > 0 && currencyCode == "HKD" && Double(amountMinor) / 100.0 <= threshold {
+            return true
+        }
+        return false
+    }
+
+    // 異常消費門檻（港幣元，預設 5000）
+    static var anomalyThresholdHKD: Double {
+        get {
+            let value = defaults.double(forKey: "anomalyThresholdHKD")
+            return value > 0 ? value : 5000
+        }
+        set { defaults.set(newValue, forKey: "anomalyThresholdHKD") }
+    }
+
+    // 匯率：1 單位外幣 = 幾多港幣（離線預設，可更新/手改）
+    static var exchangeRates: [String: Double] {
+        get {
+            let fallback: [String: Double] = ["HKD": 1.0, "USD": 7.8, "JPY": 0.052, "CNY": 1.08, "EUR": 8.5, "GBP": 10.0]
+            return load([String: Double].self, key: "exchangeRates") ?? fallback
+        }
+        set { save(newValue, key: "exchangeRates") }
+    }
+
+    static func hkdEquivalent(amountMinor: Int, currencyCode: String) -> Int {
+        if currencyCode == "HKD" { return amountMinor }
+        let rate = exchangeRates[currencyCode] ?? 1.0
+        let divisor = currencyCode == "JPY" ? 1.0 : 100.0
+        return Int((Double(amountMinor) / divisor * rate * 100.0).rounded())
+    }
+
+    static func refreshExchangeRates() async -> Bool {
+        guard let url = URL(string: "https://api.frankfurter.app/latest?from=HKD&to=USD,JPY,CNY,EUR,GBP") else {
+            return false
+        }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            struct Response: Decodable {
+                var rates: [String: Double]
+            }
+            let decoded = try JSONDecoder().decode(Response.self, from: data)
+            var rates = exchangeRates
+            rates["HKD"] = 1.0
+            for (code, perHKD) in decoded.rates where perHKD > 0 {
+                rates[code] = 1.0 / perHKD
+            }
+            exchangeRates = rates
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+// MARK: - 本機通知
+
+enum NotificationHelper {
+    static func requestAuthorization() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
+    }
+
+    static func notify(title: String, body: String, identifier: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
+    static func scheduleMonthly(identifier: String, title: String, body: String, day: Int) {
+        var components = DateComponents()
+        components.day = min(max(day, 1), 28)
+        components.hour = 9
+        components.minute = 0
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
+    static func refreshCardReminders() {
+        for card in FeatureStore.cardRules {
+            scheduleMonthly(
+                identifier: "card-due-" + card.id,
+                title: "信用卡還款提醒",
+                body: card.name + " 還款日係每月 " + String(card.dueDay) + " 號，記得還款。",
+                day: card.dueDay
+            )
+            scheduleMonthly(
+                identifier: "card-statement-" + card.id,
+                title: "信用卡截數提醒",
+                body: card.name + " 今日截數，留意今期結欠。",
+                day: card.statementDay
+            )
+        }
+    }
+
+    @MainActor
+    static func checkBudgetAndAnomaly(context: ModelContext, newTransaction: LedgerTransaction) {
+        if newTransaction.direction == .expense && newTransaction.currencyCode == "HKD" {
+            let amountHKD = Double(newTransaction.amountMinor) / 100.0
+            if amountHKD >= FeatureStore.anomalyThresholdHKD {
+                notify(
+                    title: "異常消費提醒",
+                    body: newTransaction.merchant + " 支出 " + LedgerFormat.hkd(newTransaction.amountMinor) + "，請核對。",
+                    identifier: "anomaly-" + newTransaction.fingerprint
+                )
+            }
+        }
+        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+        if budgetHKD <= 0 { return }
+        let descriptor = FetchDescriptor<LedgerTransaction>()
+        guard let all = try? context.fetch(descriptor) else { return }
+        let month = LedgerFormat.month(byAdding: 0, to: Date())
+        let confirmed = LedgerStats.confirmed(all, in: month)
+        let expense = LedgerStats.total(confirmed, direction: .expense)
+        let budgetMinor = Int(budgetHKD * 100.0)
+        let key = "budgetAlerted-" + LedgerFormat.monthKey(month)
+        let alerted = UserDefaults.standard.integer(forKey: key)
+        if expense >= budgetMinor && alerted < 2 {
+            notify(title: "預算超支提醒", body: "今個月支出已超出預算 " + LedgerFormat.hkd(budgetMinor) + "。", identifier: key + "-100")
+            UserDefaults.standard.set(2, forKey: key)
+        } else if Double(expense) >= Double(budgetMinor) * 0.8 && alerted < 1 {
+            notify(title: "預算提醒", body: "今個月支出已用預算 80% 以上。", identifier: key + "-80")
+            UserDefaults.standard.set(1, forKey: key)
+        }
+    }
+}
+
+// MARK: - 定期交易自動產生
+
+enum RecurringGenerator {
+    @MainActor
+    static func generateDue(context: ModelContext) {
+        var rules = FeatureStore.recurringRules
+        if rules.isEmpty { return }
+        let now = Date()
+        let monthKey = LedgerFormat.monthKey(now)
+        let today = Calendar.current.component(.day, from: now)
+        var changed = false
+        for index in rules.indices {
+            let rule = rules[index]
+            if !rule.enabled { continue }
+            if rule.lastGeneratedMonth == monthKey { continue }
+            if today < rule.dayOfMonth { continue }
+            let fingerprint = "recurring-" + rule.id + "-" + monthKey
+            let descriptor = FetchDescriptor<LedgerTransaction>(
+                predicate: #Predicate { $0.fingerprint == fingerprint }
+            )
+            let existing = (try? context.fetch(descriptor)) ?? []
+            if existing.isEmpty {
+                let transaction = LedgerTransaction(
+                    createdAt: now,
+                    amountMinor: rule.amountMinor,
+                    currencyCode: rule.currencyCode,
+                    direction: TransactionDirection(rawValue: rule.directionRaw) ?? .expense,
+                    merchant: rule.merchant,
+                    category: ExpenseCategory(rawValue: rule.categoryRaw) ?? .subscription,
+                    fingerprint: fingerprint,
+                    source: .manual,
+                    status: .pending,
+                    accountName: rule.accountName,
+                    note: "定期交易自動產生"
+                )
+                context.insert(transaction)
+            }
+            rules[index].lastGeneratedMonth = monthKey
+            changed = true
+        }
+        if changed {
+            FeatureStore.recurringRules = rules
+            try? context.save()
+        }
+    }
+}
+
+// MARK: - 備份 / 還原 / 共享（檔案）
+
+struct TransactionBackup: Codable {
+    var createdAt: Date
+    var amountMinor: Int
+    var currencyCode: String
+    var directionRaw: String
+    var merchant: String
+    var categoryRaw: String
+    var cardLast4: String?
+    var sender: String?
+    var rawMessage: String?
+    var fingerprint: String
+    var needsReview: Bool
+    var sourceRaw: String
+    var statusRaw: String
+    var accountName: String
+    var note: String
+    var ledgerName: String
+    var customCategoryName: String
+    var splitInfo: String
+    var cashbackMinor: Int
+}
+
+struct LedgerBackupFile: Codable {
+    var version: Int = 4
+    var exportedAt: Date = Date()
+    var transactions: [TransactionBackup]
+    var openingBalances: [String: Int]
+    var customCategories: [CustomCategory]
+    var recurringRules: [RecurringRule]
+    var cardRules: [CardRule]
+    var savingsGoals: [SavingsGoal]
+    var ledgers: [String]
+}
+
+enum BackupHelper {
+    static func makeBackupData(transactions: [LedgerTransaction]) -> Data? {
+        let items = transactions.map { transaction in
+            TransactionBackup(
+                createdAt: transaction.createdAt,
+                amountMinor: transaction.amountMinor,
+                currencyCode: transaction.currencyCode,
+                directionRaw: transaction.directionRaw,
+                merchant: transaction.merchant,
+                categoryRaw: transaction.categoryRaw,
+                cardLast4: transaction.cardLast4,
+                sender: transaction.sender,
+                rawMessage: transaction.rawMessage,
+                fingerprint: transaction.fingerprint,
+                needsReview: transaction.needsReview,
+                sourceRaw: transaction.sourceRaw,
+                statusRaw: transaction.statusRaw,
+                accountName: transaction.accountName,
+                note: transaction.note,
+                ledgerName: transaction.ledgerName,
+                customCategoryName: transaction.customCategoryName,
+                splitInfo: transaction.splitInfo,
+                cashbackMinor: transaction.cashbackMinor
+            )
+        }
+        let backup = LedgerBackupFile(
+            transactions: items,
+            openingBalances: FeatureStore.openingBalances,
+            customCategories: FeatureStore.customCategories,
+            recurringRules: FeatureStore.recurringRules,
+            cardRules: FeatureStore.cardRules,
+            savingsGoals: FeatureStore.savingsGoals,
+            ledgers: FeatureStore.ledgers
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try? encoder.encode(backup)
+    }
+
+    @MainActor
+    static func restore(data: Data, context: ModelContext) -> String {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let backup = try? decoder.decode(LedgerBackupFile.self, from: data) else {
+            return "檔案格式唔啱，唔係本 app 嘅備份檔。"
+        }
+        let descriptor = FetchDescriptor<LedgerTransaction>()
+        let existing = (try? context.fetch(descriptor)) ?? []
+        var known = Set(existing.map { $0.fingerprint })
+        var inserted = 0
+        for item in backup.transactions {
+            if known.contains(item.fingerprint) { continue }
+            known.insert(item.fingerprint)
+            let transaction = LedgerTransaction(
+                createdAt: item.createdAt,
+                amountMinor: item.amountMinor,
+                currencyCode: item.currencyCode,
+                direction: TransactionDirection(rawValue: item.directionRaw) ?? .expense,
+                merchant: item.merchant,
+                category: ExpenseCategory(rawValue: item.categoryRaw) ?? .other,
+                cardLast4: item.cardLast4,
+                sender: item.sender,
+                rawMessage: item.rawMessage,
+                fingerprint: item.fingerprint,
+                needsReview: item.needsReview,
+                source: TransactionSource(rawValue: item.sourceRaw) ?? .manual,
+                status: TransactionStatus(rawValue: item.statusRaw) ?? .confirmed,
+                accountName: item.accountName,
+                note: item.note
+            )
+            transaction.ledgerName = item.ledgerName
+            transaction.customCategoryName = item.customCategoryName
+            transaction.splitInfo = item.splitInfo
+            transaction.cashbackMinor = item.cashbackMinor
+            context.insert(transaction)
+            inserted += 1
+        }
+        FeatureStore.openingBalances = backup.openingBalances
+        FeatureStore.customCategories = backup.customCategories
+        FeatureStore.recurringRules = backup.recurringRules
+        FeatureStore.cardRules = backup.cardRules
+        FeatureStore.savingsGoals = backup.savingsGoals
+        if !backup.ledgers.isEmpty {
+            FeatureStore.ledgers = backup.ledgers
+        }
+        try? context.save()
+        return "還原完成：新增 " + String(inserted) + " 筆交易（重複嘅已略過）。"
+    }
+}
+
+// MARK: - CSV / 月結單匯入
+
+enum StatementImporter {
+    @MainActor
+    static func importCSV(text: String, context: ModelContext, ledgerName: String) -> String {
+        let lines = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        if lines.isEmpty { return "檔案係空嘅。" }
+        var inserted = 0
+        var skipped = 0
+        for line in lines {
+            let fields = splitCSVLine(line)
+            if fields.count < 2 { skipped += 1; continue }
+            let joined = fields.joined(separator: " ")
+            if joined.contains("日期") && joined.contains("金額") { continue }
+            if joined.lowercased().contains("date") && joined.lowercased().contains("amount") { continue }
+            guard let parsed = parseStatementLine(fields: fields) else {
+                skipped += 1
+                continue
+            }
+            let fingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
+            let descriptor = FetchDescriptor<LedgerTransaction>(
+                predicate: #Predicate { $0.fingerprint == fingerprint }
+            )
+            let existing = (try? context.fetch(descriptor)) ?? []
+            if !existing.isEmpty { skipped += 1; continue }
+            let transaction = LedgerTransaction(
+                createdAt: parsed.date,
+                amountMinor: parsed.amountMinor,
+                currencyCode: "HKD",
+                direction: parsed.direction,
+                merchant: parsed.merchant,
+                category: BankMessageParser.category(merchant: parsed.merchant, message: parsed.merchant),
+                rawMessage: line,
+                fingerprint: fingerprint,
+                source: .manual,
+                status: .pending,
+                accountName: "銀行",
+                note: "月結單匯入"
+            )
+            transaction.ledgerName = ledgerName
+            context.insert(transaction)
+            inserted += 1
+        }
+        try? context.save()
+        return "匯入完成：新增 " + String(inserted) + " 筆入待確認，略過 " + String(skipped) + " 行。"
+    }
+
+    @MainActor
+    static func importPDF(url: URL, context: ModelContext, ledgerName: String) -> String {
+        #if canImport(PDFKit)
+        guard let document = PDFDocument(url: url) else {
+            return "開唔到呢個 PDF。"
+        }
+        var text = ""
+        for index in 0..<document.pageCount {
+            if let page = document.page(at: index), let pageText = page.string {
+                text += pageText + "\n"
+            }
+        }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "PDF 抽唔到文字（可能係掃描圖片），請改用 CSV。"
+        }
+        return importCSV(text: text, context: context, ledgerName: ledgerName)
+        #else
+        return "呢個平台唔支援 PDF 匯入。"
+        #endif
+    }
+
+    private static func splitCSVLine(_ line: String) -> [String] {
+        if line.contains(",") {
+            return line.components(separatedBy: ",").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"\t")) }
+        }
+        return line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+    }
+
+    private struct ParsedLine {
+        var date: Date
+        var merchant: String
+        var amountMinor: Int
+        var direction: TransactionDirection
+    }
+
+    private static func parseStatementLine(fields: [String]) -> ParsedLine? {
+        var date: Date? = nil
+        var amount: Double? = nil
+        var merchantParts: [String] = []
+        let dateFormats = ["yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy年M月d日", "dd-MM-yyyy"]
+        for field in fields {
+            if date == nil {
+                var matched = false
+                for format in dateFormats {
+                    let formatter = DateFormatter()
+                    formatter.locale = Locale(identifier: "en_US_POSIX")
+                    formatter.dateFormat = format
+                    if let value = formatter.date(from: field) {
+                        date = value
+                        matched = true
+                        break
+                    }
+                }
+                if matched { continue }
+            }
+            let cleaned = field.replacingOccurrences(of: ",", with: "")
+                .replacingOccurrences(of: "HK$", with: "")
+                .replacingOccurrences(of: "HKD", with: "")
+                .replacingOccurrences(of: "$", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            if let value = Double(cleaned), cleaned.contains(".") || abs(value) >= 1 {
+                if amount == nil || abs(value) > abs(amount ?? 0) {
+                    amount = value
+                    continue
+                }
+            }
+            if !field.isEmpty {
+                merchantParts.append(field)
+            }
+        }
+        guard let finalDate = date, let finalAmount = amount, finalAmount != 0 else {
+            return nil
+        }
+        let merchant = merchantParts.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return ParsedLine(
+            date: finalDate,
+            merchant: merchant.isEmpty ? "月結單交易" : merchant,
+            amountMinor: Int((abs(finalAmount) * 100.0).rounded()),
+            direction: finalAmount < 0 ? .expense : .income
+        )
+    }
+}
+
+// MARK: - AI 本機問答（A 方案）
+
+enum LocalAIAnswer {
+    static func answer(question: String, transactions: [LedgerTransaction]) -> String {
+        let query = question.lowercased()
+        let monthOffset = query.contains("上個月") ? -1 : 0
+        let month = LedgerFormat.month(byAdding: monthOffset, to: Date())
+        let monthLabel = monthOffset == 0 ? "今個月" : "上個月"
+        let confirmed = LedgerStats.confirmed(transactions, in: month)
+        let expense = LedgerStats.total(confirmed, direction: .expense)
+        let income = LedgerStats.total(confirmed, direction: .income)
+
+        for category in ExpenseCategory.allCases {
+            if query.contains(category.rawValue) {
+                let total = confirmed
+                    .filter { $0.category == category && $0.direction == .expense }
+                    .reduce(0) { $0 + $1.amountMinor }
+                let count = confirmed.filter { $0.category == category }.count
+                return monthLabel + "「" + category.rawValue + "」支出 " + LedgerFormat.hkd(total) + "，共 " + String(count) + " 筆。"
+            }
+        }
+        for custom in FeatureStore.customCategories where query.contains(custom.name.lowercased()) {
+            let total = confirmed
+                .filter { $0.customCategoryName == custom.name && $0.direction == .expense }
+                .reduce(0) { $0 + $1.amountMinor }
+            return monthLabel + "「" + custom.name + "」支出 " + LedgerFormat.hkd(total) + "。"
+        }
+        if query.contains("待確認") {
+            let pending = transactions.filter { $0.status == .pending }.count
+            return "而家有 " + String(pending) + " 筆待確認交易。"
+        }
+        if query.contains("預算") {
+            let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+            if budgetHKD <= 0 { return "你未設定每月預算，可以喺帳目 → 預算設定。" }
+            let budgetMinor = Int(budgetHKD * 100.0)
+            let percent = Double(expense) / Double(budgetMinor) * 100.0
+            return String(format: "%@支出 %@，預算 %@，已用 %.1f%%。", monthLabel, LedgerFormat.hkd(expense), LedgerFormat.hkd(budgetMinor), percent)
+        }
+        if query.contains("邊") && (query.contains("多") || query.contains("最大")) {
+            let totals = LedgerStats.categoryTotals(confirmed, direction: .expense)
+            if let top = totals.first {
+                return monthLabel + "使最多係「" + top.category.rawValue + "」" + LedgerFormat.hkd(top.total) + "。"
+            }
+            return monthLabel + "未有支出紀錄。"
+        }
+        if query.contains("收入") || query.contains("賺") || query.contains("出糧") {
+            return monthLabel + "收入 " + LedgerFormat.hkd(income) + "，支出 " + LedgerFormat.hkd(expense) + "，結餘 " + LedgerFormat.signedHKD(income - expense) + "。"
+        }
+        if query.contains("儲") {
+            if income <= 0 { return monthLabel + "未有收入紀錄，計唔到儲蓄率。" }
+            let rate = Double(income - expense) / Double(income) * 100.0
+            return String(format: "%@儲蓄率約 %.1f%%（收入 %@，支出 %@）。", monthLabel, rate, LedgerFormat.hkd(income), LedgerFormat.hkd(expense))
+        }
+        if query.contains("今日") || query.contains("今天") {
+            let today = Calendar.current.startOfDay(for: Date())
+            let total = transactions
+                .filter { $0.status == .confirmed && $0.currencyCode == "HKD" && $0.direction == .expense && $0.createdAt >= today }
+                .reduce(0) { $0 + $1.amountMinor }
+            return "今日支出 " + LedgerFormat.hkd(total) + "。"
+        }
+        if query.contains("商戶") || query.contains("邊間") {
+            var totals: [String: Int] = [:]
+            for transaction in confirmed where transaction.direction == .expense {
+                totals[transaction.merchant, default: 0] += transaction.amountMinor
+            }
+            let sorted = totals.sorted { $0.value > $1.value }
+            if let top = sorted.first {
+                return monthLabel + "使最多嘅商戶係「" + top.key + "」" + LedgerFormat.hkd(top.value) + "。"
+            }
+            return monthLabel + "未有支出紀錄。"
+        }
+        return monthLabel + "支出 " + LedgerFormat.hkd(expense) + "，收入 " + LedgerFormat.hkd(income) + "。你可以問我：今個月食飯使咗幾多、邊度使最多、預算用咗幾多、今日使咗幾多。"
+    }
+}
+
+// MARK: - Apple Watch 同步（iPhone 端）
+
+#if canImport(WatchConnectivity)
+import WatchConnectivity
+
+final class PhoneWatchSession: NSObject, WCSessionDelegate {
+    static let shared = PhoneWatchSession()
+
+    func activate() {
+        if WCSession.isSupported() {
+            WCSession.default.delegate = self
+            WCSession.default.activate()
+        }
+    }
+
+    func pushSnapshot(todayExpenseMinor: Int, pendingCount: Int) {
+        if WCSession.default.activationState != .activated { return }
+        try? WCSession.default.updateApplicationContext([
+            "widgetTodayExpenseMinor": todayExpenseMinor,
+            "widgetPendingCount": pendingCount
+        ])
+    }
+
+    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {}
+    func sessionDidBecomeInactive(_ session: WCSession) {}
+    func sessionDidDeactivate(_ session: WCSession) {
+        WCSession.default.activate()
+    }
+
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        handle(payload: message)
+    }
+
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        handle(payload: userInfo)
+    }
+
+    private func handle(payload: [String: Any]) {
+        guard let amountMinor = payload["watchExpenseMinor"] as? Int, amountMinor > 0 else { return }
+        let merchant = payload["watchMerchant"] as? String ?? "Apple Watch"
+        DispatchQueue.main.async {
+            let context = SharedModelContainer.shared.mainContext
+            let transaction = LedgerTransaction(
+                amountMinor: amountMinor,
+                currencyCode: "HKD",
+                direction: .expense,
+                merchant: merchant,
+                category: .other,
+                fingerprint: "watch-" + UUID().uuidString,
+                source: .manual,
+                status: .pending,
+                accountName: "現金",
+                note: "Apple Watch 快速記帳"
+            )
+            transaction.ledgerName = FeatureStore.currentLedger
+            context.insert(transaction)
+            try? context.save()
+        }
+    }
+}
+#endif
