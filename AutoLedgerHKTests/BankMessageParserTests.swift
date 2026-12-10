@@ -178,4 +178,21 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(BankMessageParser.inferAccountName(sender: "銀包", message: "付款 HKD 100"), "信用卡")
         XCTAssertEqual(BankMessageParser.inferAccountName(sender: "AlipayHK", message: "付款 HKD 100"), "AlipayHK")
     }
+
+    func testExchangeRateConversion() {
+        XCTAssertEqual(FeatureStore.hkdEquivalent(amountMinor: 10000, currencyCode: "HKD"), 10000)
+        XCTAssertGreaterThan(FeatureStore.hkdEquivalent(amountMinor: 10000, currencyCode: "USD"), 70000)
+    }
+
+    func testLocalAIAnswerPending() {
+        let answer = LocalAIAnswer.answer(question: "有幾多待確認", transactions: [])
+        XCTAssertTrue(answer.contains("0 筆"))
+    }
+
+    func testCategoryLearningRoundTrip() {
+        FeatureStore.learn(merchant: "測試商戶XYZ", categoryRaw: "餐飲", accountName: "信用卡")
+        let learned = FeatureStore.learned(for: "測試商戶XYZ")
+        XCTAssertEqual(learned?.categoryRaw, "餐飲")
+        XCTAssertEqual(learned?.accountName, "信用卡")
+    }
 }
