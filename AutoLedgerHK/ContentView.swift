@@ -55,7 +55,7 @@ struct DashboardView: View {
     }
 
     private var foreignCount: Int {
-        monthTransactions.filter { $0.currencyCode!= "HKD"}.count
+        monthTransactions.filter { $0.currencyCode != "HKD"}.count
     }
 
     private var reviewCount: Int {
@@ -71,7 +71,7 @@ struct DashboardView: View {
     private var categoryTotals: [CategoryTotal] {
         var totals: [ExpenseCategory: Int] = [:]
         for transaction in monthTransactions
-        where transaction.direction ==.expense && transaction.currencyCode == "HKD" {
+        where transaction.direction == .expense && transaction.currencyCode == "HKD" {
             totals[transaction.category, default: 0] += transaction.amountMinor
         }
         return totals
@@ -309,8 +309,8 @@ struct ManualAddView: View {
 
     @State private var amountText = ""
     @State private var merchant = ""
-    @State private var direction: TransactionDirection =.expense
-    @State private var category: ExpenseCategory =.other
+    @State private var direction: TransactionDirection = .expense
+    @State private var category: ExpenseCategory = .other
     @State private var currencyCode = "HKD"
 
     private let currencies = ["HKD", "USD", "JPY", "CNY", "EUR", "GBP"]
