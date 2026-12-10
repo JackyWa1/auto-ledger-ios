@@ -170,6 +170,53 @@ struct AutoConfirmView: View {
 
 struct LearnedMerchantsView: View {
     @State private var map: [String: String] = [:]
+    @State private var searchText = ""
+    @State private var newMerchant = ""
+    @State private var newCategoryRaw = "餐飲"
+    @State private var newAccount = "現金"
+    @State private var editingMerchant: String? = nil
+    @State private var editingCategoryRaw = "餐飲"
+    @State private var editingAccount = "現金"
+
+    private let accountOptions = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
+
+    private var categoryOptions: [String] {
+        var options = ExpenseCategory.allCases.map { $0.rawValue }
+        for custom in FeatureStore.customCategories where !options.contains(custom.name) {
+            options.append(custom.name)
+        }
+        return options
+    }
+
+    private struct MerchantItem {
+        var merchant: String
+        var account: String
+    }
+
+    private struct MerchantGroup {
+        var category: String
+        var items: [MerchantItem]
+    }
+
+    private var groupedMerchants: [MerchantGroup] {
+        var groups: [String: [MerchantItem]] = [:]
+        for (key, value) in map {
+            let parts = value.components(separatedBy: "|")
+            let category = parts.first ?? "其他"
+            let account = parts.count > 1 ? parts[1] : ""
+            let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+            if !query.isEmpty && !key.lowercased().contains(query) && !category.lowercased().contains(query) {
+                continue
+            }
+            groups[category, default: []].append(MerchantItem(merchant: key, account: account))
+        }
+        var result: [MerchantGroup] = []
+        for category in groups.keys.sorted() {
+            let items = (groups[category] ?? []).sorted { $0.merchant < $1.merchant }
+            result.append(MerchantGroup(category: category, items: items))
+        }
+        return result
+    }
 
     var body: some View {
         featureForm(title: "分類學習") {
@@ -177,27 +224,94 @@ struct LearnedMerchantsView: View {
                 Text("你編輯交易改分類/戶口之後，app 會記住商戶，下次自動入帳會用返。")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
-                if map.isEmpty {
+                TextField("搜尋商戶或分類", text: $searchText)
+            }
+            .listRowBackground(Theme.card)
+            Section("自己加商戶規則") {
+                TextField("商戶名，例如 麥當勞", text: $newMerchant)
+                Picker("分類", selection: $newCategoryRaw) {
+                    ForEach(categoryOptions, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                Picker("戶口", selection: $newAccount) {
+                    ForEach(accountOptions, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                Button("新增規則") {
+                    let name = newMerchant.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty {
+                        FeatureStore.learn(merchant: name, categoryRaw: newCategoryRaw, accountName: newAccount)
+                        map = FeatureStore.learnedMap
+                        newMerchant = ""
+                    }
+                }
+                .disabled(newMerchant.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .listRowBackground(Theme.card)
+            if let editingMerchant = editingMerchant {
+                Section("改分類：\(editingMerchant)") {
+                    Picker("分類", selection: $editingCategoryRaw) {
+                        ForEach(categoryOptions, id: \.self) { name in
+                            Text(name).tag(name)
+                        }
+                    }
+                    Picker("戶口", selection: $editingAccount) {
+                        ForEach(accountOptions, id: \.self) { name in
+                            Text(name).tag(name)
+                        }
+                    }
+                    Button("儲存修改") {
+                        FeatureStore.learn(merchant: editingMerchant, categoryRaw: editingCategoryRaw, accountName: editingAccount)
+                        map = FeatureStore.learnedMap
+                        self.editingMerchant = nil
+                    }
+                    Button("取消") {
+                        self.editingMerchant = nil
+                    }
+                    .foregroundStyle(Theme.secondaryText)
+                }
+                .listRowBackground(Theme.card)
+            }
+            if groupedMerchants.isEmpty {
+                Section {
                     Text("未有學習紀錄。")
                         .foregroundStyle(Theme.secondaryText)
                 }
-                ForEach(Array(map.keys.sorted()), id: \.self) { key in
-                    HStack {
-                        Text(key)
-                        Spacer()
-                        Text((map[key] ?? "").replacingOccurrences(of: "|", with: "・"))
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                }
-                .onDelete { offsets in
-                    let keys = Array(map.keys.sorted())
-                    for index in offsets {
-                        map.removeValue(forKey: keys[index])
-                    }
-                    FeatureStore.learnedMap = map
-                }
+                .listRowBackground(Theme.card)
             }
-            .listRowBackground(Theme.card)
+            ForEach(groupedMerchants, id: \.category) { group in
+                Section(group.category) {
+                    ForEach(group.items, id: \.merchant) { item in
+                        Button {
+                            editingMerchant = item.merchant
+                            let parts = (map[item.merchant] ?? "").components(separatedBy: "|")
+                            editingCategoryRaw = parts.first ?? group.category
+                            editingAccount = parts.count > 1 ? parts[1] : "現金"
+                        } label: {
+                            HStack {
+                                Text(item.merchant)
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Text(item.account)
+                                    .foregroundStyle(Theme.secondaryText)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .onDelete { offsets in
+                        for index in offsets {
+                            map.removeValue(forKey: group.items[index].merchant)
+                        }
+                        FeatureStore.learnedMap = map
+                    }
+                }
+                .listRowBackground(Theme.card)
+            }
         }
         .onAppear { map = FeatureStore.learnedMap }
     }
@@ -339,6 +453,9 @@ struct CardRulesView: View {
     @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var cards: [CardRule] = []
+    @State private var cardAccountMap: [String: String] = [:]
+    @State private var newLast4 = ""
+    @State private var newCardAccount = "信用卡"
     @State private var name = ""
     @State private var statementText = "1"
     @State private var dueText = "21"
@@ -376,6 +493,59 @@ struct CardRulesView: View {
                 }
             }
             .listRowBackground(Theme.card)
+            Section("卡片對應（卡尾號 → 戶口）") {
+                Text("收到銀行訊息嗰陣，app 會用卡尾號搵返對應戶口入帳。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                if cardAccountMap.isEmpty {
+                    Text("未有對應。")
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                ForEach(Array(cardAccountMap.keys.sorted()), id: \.self) { last4 in
+                    Button {
+                        newLast4 = last4
+                        newCardAccount = cardAccountMap[last4] ?? "信用卡"
+                    } label: {
+                        HStack {
+                            Text("尾號 " + last4)
+                                .foregroundStyle(.white)
+                            Text("→")
+                                .foregroundStyle(Theme.secondaryText)
+                            Text(cardAccountMap[last4] ?? "")
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .onDelete { offsets in
+                    let keys = Array(cardAccountMap.keys.sorted())
+                    for index in offsets {
+                        cardAccountMap.removeValue(forKey: keys[index])
+                    }
+                    FeatureStore.cardAccountMap = cardAccountMap
+                }
+                TextField("卡尾號 4 位，例如 1234", text: $newLast4)
+                    .keyboardType(.numberPad)
+                Picker("對應戶口", selection: $newCardAccount) {
+                    ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                Button(cardAccountMap[newLast4] == nil ? "新增對應" : "更新對應") {
+                    let last4 = newLast4.trimmingCharacters(in: .whitespaces)
+                    if last4.count == 4 {
+                        cardAccountMap[last4] = newCardAccount
+                        FeatureStore.cardAccountMap = cardAccountMap
+                        newLast4 = ""
+                    }
+                }
+                .disabled(newLast4.trimmingCharacters(in: .whitespaces).count != 4)
+            }
+            .listRowBackground(Theme.card)
             Section("新增卡") {
                 TextField("卡名（要同戶口名一樣先配對到）", text: $name)
                 TextField("截數日（1-28）", text: $statementText)
@@ -389,7 +559,7 @@ struct CardRulesView: View {
             }
             .listRowBackground(Theme.card)
         }
-        .onAppear { cards = FeatureStore.cardRules }
+        .onAppear { cards = FeatureStore.cardRules; cardAccountMap = FeatureStore.cardAccountMap }
     }
 
     private func monthSpend(cardName: String) -> Int {
@@ -837,29 +1007,38 @@ struct LedgersView: View {
 
 struct CustomCategoriesView: View {
     @State private var categories: [CustomCategory] = []
-    @State private var name = ""
-    @State private var icon = "tag.fill"
-    @State private var colorHex = "2ED573"
-
-    private let icons = ["tag.fill", "gift.fill", "car.fill", "pawprint.fill", "gamecontroller.fill", "music.note", "airplane", "house.fill", "heart.fill", "star.fill"]
-    private let colors = ["2ED573", "FF6B81", "FFA502", "1E90FF", "A55EEA", "FF4757"]
+    @State private var showingEditor = false
+    @State private var editingOldName: String? = nil
+    @State private var editingName = ""
+    @State private var editingIcon = "🏷️"
+    @State private var editingColorHex = "2ED573"
 
     var body: some View {
         featureForm(title: "自訂分類") {
-            Section("我嘅分類") {
+            Section("我嘅分類（撳入去改名、換圖示、改顏色）") {
                 if categories.isEmpty {
                     Text("未有自訂分類。")
                         .foregroundStyle(Theme.secondaryText)
                 }
                 ForEach(categories) { category in
-                    HStack(spacing: 12) {
-                        Image(systemName: category.icon)
-                            .foregroundStyle(Color(hex: category.colorHex))
-                            .frame(width: 34, height: 34)
-                            .background(Color(hex: category.colorHex).opacity(0.16))
-                            .clipShape(Circle())
-                        Text(category.name)
+                    Button {
+                        openEditor(oldName: category.name, name: category.name, icon: category.icon, colorHex: category.colorHex)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(category.icon)
+                                .font(.title2)
+                                .frame(width: 34, height: 34)
+                                .background(Color(hex: category.colorHex).opacity(0.16))
+                                .clipShape(Circle())
+                            Text(category.name)
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                        }
                     }
+                    .buttonStyle(.plain)
                 }
                 .onDelete { offsets in
                     categories.remove(atOffsets: offsets)
@@ -867,41 +1046,50 @@ struct CustomCategoriesView: View {
                 }
             }
             .listRowBackground(Theme.card)
-            Section("新增分類") {
-                TextField("分類名", text: $name)
-                Picker("圖示", selection: $icon) {
-                    ForEach(icons, id: \.self) { item in
-                        Label(item, systemImage: item).tag(item)
-                    }
+            Section {
+                Button("新增分類") {
+                    openEditor(oldName: nil, name: "", icon: "🏷️", colorHex: "2ED573")
                 }
-                Picker("顏色", selection: $colorHex) {
-                    ForEach(colors, id: \.self) { item in
-                        Text("#" + item).tag(item)
-                    }
-                }
-                Button("新增") {
-                    let trimmed = name.trimmingCharacters(in: .whitespaces)
-                    if !trimmed.isEmpty && !categories.contains(where: { $0.name == trimmed }) {
-                        categories.append(CustomCategory(name: trimmed, icon: icon, colorHex: colorHex))
-                        FeatureStore.customCategories = categories
-                    }
-                    name = ""
-                }
-                .disabled(name.isEmpty)
+                .foregroundStyle(Theme.accent)
                 Text("新增交易嗰陣可以揀自訂分類；分類學習亦會記住。")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
         }
+        .sheet(isPresented: $showingEditor) {
+            CustomCategoryEditor(initialName: editingName, initialIcon: editingIcon, initialColorHex: editingColorHex) { saved in
+                saveEdited(saved)
+            }
+        }
         .onAppear { categories = FeatureStore.customCategories }
+    }
+
+    private func openEditor(oldName: String?, name: String, icon: String, colorHex: String) {
+        editingOldName = oldName
+        editingName = name
+        editingIcon = icon
+        editingColorHex = colorHex
+        showingEditor = true
+    }
+
+    private func saveEdited(_ saved: CustomCategory) {
+        var updated = FeatureStore.customCategories
+        if let oldName = editingOldName {
+            updated.removeAll { $0.name == oldName }
+        }
+        updated.removeAll { $0.name == saved.name }
+        updated.append(saved)
+        FeatureStore.customCategories = updated
+        categories = updated
     }
 }
 
 extension Color {
     init(hex: String) {
         var value: UInt64 = 0
-        Scanner(string: hex).scanHexInt64(&value)
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "").replacingOccurrences(of: "0x", with: "")
+        Scanner(string: cleaned).scanHexInt64(&value)
         let red = Double((value >> 16) & 0xFF) / 255.0
         let green = Double((value >> 8) & 0xFF) / 255.0
         let blue = Double(value & 0xFF) / 255.0
