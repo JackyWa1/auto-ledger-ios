@@ -5,6 +5,7 @@ import SwiftData
 struct AutoLedgerHKApp: App {
     init() {
         PhoneWatchSession.shared.activate()
+        NotificationHelper.requestAuthorization()
     }
 
     var body: some Scene {
