@@ -85,7 +85,7 @@ struct ContentView: View {
 
 struct LedgerView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
     @State private var monthOffset = 0
@@ -264,6 +264,7 @@ struct LedgerView: View {
             .searchable(text: $searchText, prompt: "搜尋商戶、備註、戶口、分類、標籤")
             .onAppear {
                 currentLedger = FeatureStore.currentLedger
+                TrashHelper.purgeExpired(context: modelContext)
                 RecurringGenerator.generateDue(context: modelContext)
                 NotificationHelper.refreshCardReminders()
                 WidgetSnapshot.update(transactions: transactions)
@@ -281,7 +282,7 @@ struct LedgerView: View {
                 TransactionEditorView(transaction: nil)
             }
             .sheet(isPresented: $showingPending) {
-                PendingTransactionsView(pending: pendingTransactions)
+                PendingTransactionsView()
             }
             .sheet(item: $editingTransaction) { transaction in
                 TransactionEditorView(transaction: transaction)
@@ -440,7 +441,7 @@ struct LedgerView: View {
             ForEach(Array(pendingTransactions.prefix(2))) { transaction in
                 PendingRowView(
                     transaction: transaction,
-                    onSkip: { deleteTransaction(transaction) },
+                    onSkip: { trashTransaction(transaction) },
                     onEdit: { editingTransaction = transaction },
                     onConfirm: { confirmTransaction(transaction) }
                 )
@@ -460,9 +461,9 @@ struct LedgerView: View {
                     .foregroundStyle(Theme.accent)
                 }
                 Spacer()
-                Button("全部清除", role: .destructive) {
+                Button("全部移去垃圾桶", role: .destructive) {
                     for transaction in pendingTransactions {
-                        modelContext.delete(transaction)
+                        transaction.moveToTrash()
                     }
                     try? modelContext.save()
                 }
@@ -507,14 +508,15 @@ struct LedgerView: View {
         }
     }
 
-    private func deleteTransaction(_ transaction: LedgerTransaction) {
-        modelContext.delete(transaction)
+    /// 刪除唔係真刪：移去垃圾桶，設定 → 已刪除待確認可以喺 3 日內還原。
+    private func trashTransaction(_ transaction: LedgerTransaction) {
+        transaction.moveToTrash()
         try? modelContext.save()
     }
 
     private func deleteItems(_ items: [LedgerTransaction], at offsets: IndexSet) {
         for index in offsets {
-            modelContext.delete(items[index])
+            items[index].moveToTrash()
         }
         try? modelContext.save()
     }
