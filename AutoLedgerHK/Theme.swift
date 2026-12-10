@@ -1,0 +1,209 @@
+import SwiftUI
+
+// MARK: - 深色綠主題
+
+enum Theme {
+    static let background = Color(red: 0.02, green: 0.06, blue: 0.04)
+    static let card = Color(red: 0.06, green: 0.11, blue: 0.08)
+    static let cardLight = Color(red: 0.10, green: 0.16, blue: 0.12)
+    static let accent = Color(red: 0.18, green: 0.85, blue: 0.42)
+    static let expense = Color(red: 0.95, green: 0.35, blue: 0.35)
+    static let income = Color(red: 0.25, green: 0.90, blue: 0.45)
+    static let transfer = Color(red: 0.35, green: 0.60, blue: 0.98)
+    static let secondaryText = Color(red: 0.62, green: 0.72, blue: 0.66)
+
+    static func directionColor(_ direction: TransactionDirection) -> Color {
+        switch direction {
+        case .expense: return expense
+        case .income: return income
+        case .transfer: return transfer
+        }
+    }
+
+    static func categoryColor(_ category: ExpenseCategory) -> Color {
+        switch category {
+        case .dining: return Color(red: 0.98, green: 0.60, blue: 0.25)
+        case .transport: return Color(red: 0.30, green: 0.65, blue: 0.98)
+        case .supermarket: return Color(red: 0.45, green: 0.85, blue: 0.35)
+        case .shopping: return Color(red: 0.95, green: 0.45, blue: 0.70)
+        case .entertainment: return Color(red: 0.65, green: 0.45, blue: 0.98)
+        case .medical: return Color(red: 0.95, green: 0.40, blue: 0.40)
+        case .home: return Color(red: 0.85, green: 0.70, blue: 0.30)
+        case .education: return Color(red: 0.35, green: 0.80, blue: 0.85)
+        case .misc: return Color(red: 0.60, green: 0.65, blue: 0.60)
+        case .clothing: return Color(red: 0.90, green: 0.55, blue: 0.85)
+        case .subscription: return Color(red: 0.55, green: 0.55, blue: 0.98)
+        case .social: return Color(red: 0.98, green: 0.75, blue: 0.35)
+        case .beauty: return Color(red: 0.98, green: 0.50, blue: 0.60)
+        case .salary: return Color(red: 0.25, green: 0.90, blue: 0.45)
+        case .other: return Color(red: 0.55, green: 0.60, blue: 0.58)
+        }
+    }
+}
+
+// MARK: - 日期 / 金額 helper
+
+enum LedgerFormat {
+    static func startOfMonth(_ date: Date) -> Date {
+        let calendar = Calendar.current
+        let components = calendar.dateComponents([.year, .month], from: date)
+        return calendar.date(from: components) ?? date
+    }
+
+    static func month(byAdding offset: Int, to date: Date) -> Date {
+        let base = startOfMonth(date)
+        return Calendar.current.date(byAdding: .month, value: offset, to: base) ?? base
+    }
+
+    static func isSameMonth(_ date: Date, as month: Date) -> Bool {
+        Calendar.current.isDate(date, equalTo: month, toGranularity: .month)
+    }
+
+    static func monthTitle(_ month: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_HK")
+        formatter.dateFormat = "M月 yyyy"
+        return formatter.string(from: month)
+    }
+
+    static func monthKey(_ month: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM"
+        return formatter.string(from: month)
+    }
+
+    static func shortMonthTitle(_ month: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_HK")
+        formatter.dateFormat = "M月"
+        return formatter.string(from: month)
+    }
+
+    static func dayTitle(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_HK")
+        formatter.dateFormat = "EEEE"
+        return formatter.string(from: date)
+    }
+
+    static func dateTimeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_HK")
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        return formatter.string(from: date)
+    }
+
+    static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_HK")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    /// 港幣金額（minor units）簡短顯示，例如 $1,234.50
+    static func hkd(_ amountMinor: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        let number = NSNumber(value: Double(amountMinor) / 100.0)
+        let text = formatter.string(from: number) ?? "\(amountMinor)"
+        return "$" + text
+    }
+
+    static func signedHKD(_ amountMinor: Int) -> String {
+        if amountMinor < 0 {
+            return "-" + hkd(-amountMinor)
+        }
+        return hkd(amountMinor)
+    }
+}
+
+// MARK: - 統計 helper（只計已確認港幣交易）
+
+enum LedgerStats {
+    static func confirmed(_ transactions: [LedgerTransaction], in month: Date) -> [LedgerTransaction] {
+        transactions.filter { transaction in
+            transaction.status == .confirmed
+                && transaction.currencyCode == "HKD"
+                && LedgerFormat.isSameMonth(transaction.createdAt, as: month)
+        }
+    }
+
+    static func total(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> Int {
+        var sum = 0
+        for transaction in transactions where transaction.direction == direction {
+            sum += transaction.amountMinor
+        }
+        return sum
+    }
+
+    struct CategoryTotal: Identifiable {
+        var category: ExpenseCategory
+        var total: Int
+        var id: ExpenseCategory { category }
+    }
+
+    static func categoryTotals(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> [CategoryTotal] {
+        var totals: [ExpenseCategory: Int] = [:]
+        for transaction in transactions where transaction.direction == direction {
+            totals[transaction.category, default: 0] += transaction.amountMinor
+        }
+        var result: [CategoryTotal] = []
+        for (category, total) in totals {
+            result.append(CategoryTotal(category: category, total: total))
+        }
+        result.sort { $0.total > $1.total }
+        return result
+    }
+}
+
+// MARK: - 共用小元件
+
+struct ChipView: View {
+    var text: String
+    var systemImage: String? = nil
+    var color: Color = Theme.accent
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let systemImage = systemImage {
+                Image(systemName: systemImage)
+                    .font(.caption2)
+            }
+            Text(text)
+                .font(.caption)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.18))
+        .foregroundStyle(color)
+        .clipShape(Capsule())
+    }
+}
+
+struct MonthSwitcher: View {
+    @Binding var monthOffset: Int
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Button {
+                monthOffset -= 1
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.headline)
+            }
+            Text(LedgerFormat.monthTitle(LedgerFormat.month(byAdding: monthOffset, to: Date())))
+                .font(.headline)
+                .frame(minWidth: 110)
+            Button {
+                monthOffset += 1
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.headline)
+            }
+        }
+        .foregroundStyle(.white)
+    }
+}
