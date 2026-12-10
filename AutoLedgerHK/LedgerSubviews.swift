@@ -697,18 +697,16 @@ struct SubscriptionListView: View {
 // MARK: - 待確認交易 sheet（純睇，唔改狀態、唔刪除）
 
 struct PendingTransactionsView: View {
-    @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    // 同主頁用同一個 live 來源：@Query 直接排除垃圾桶，再按狀態 + 當前帳本過濾。
-    // 舊版用傳入嘅快照陣列（普通 stored property，SwiftUI 重建 view 嗰陣會丟失），
-    // 導致 sheet 顯示「冇待確認交易」，呢版唔再用快照。
-    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
-    private var transactions: [LedgerTransaction]
+    // v4.1.2：唔再自己用 @Query 查一次（佢嘅帳本／狀態篩選同主頁對唔上，
+    // 先至顯示「冇待確認交易」）。直接用主頁傳入嘅同一個 pending list，
+    // 主頁已經按當前帳本、待確認狀態、排除垃圾桶篩好，sheet 唔再自己篩。
+    let transactions: [LedgerTransaction]
 
     @State private var editingTransaction: LedgerTransaction? = nil
 
     private var pending: [LedgerTransaction] {
-        transactions.filter { $0.status == .pending && $0.ledgerName == FeatureStore.currentLedger }
+        transactions
     }
 
     var body: some View {
@@ -892,22 +890,47 @@ struct TrashView: View {
                                     .font(.headline)
                                     .foregroundStyle(Theme.directionColor(transaction.direction))
                             }
+                            // v4.1.2：兩個掣分開兩行，各自係獨立大掣（44pt 高、加 padding、
+                            // 背景 + 邊框、.buttonStyle(.plain) + .contentShape），撳位完全分開，
+                            // 撳「還原」唔會同時觸發「永久刪除」。
                             HStack {
                                 Text("剩 \(TrashHelper.daysLeft(for: transaction)) 日自動刪除")
                                     .font(.caption)
                                     .foregroundStyle(.orange)
                                 Spacer()
-                                Button("還原") {
+                                Button {
                                     transaction.restoreFromTrash()
                                     try? modelContext.save()
+                                } label: {
+                                    Text("還原")
+                                        .font(.subheadline)
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(.black)
+                                        .frame(minWidth: 88, minHeight: 44)
+                                        .padding(.horizontal, 16)
+                                        .background(Theme.accent)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
                                 }
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.accent)
-                                Button("永久刪除", role: .destructive) {
-                                    deleteTarget = transaction
-                                }
-                                .font(.subheadline)
+                                .buttonStyle(.plain)
+                                .contentShape(RoundedRectangle(cornerRadius: 10))
                             }
+                            Button(role: .destructive) {
+                                deleteTarget = transaction
+                            } label: {
+                                Text("永久刪除")
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(Color.red.opacity(0.12))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(Color.red.opacity(0.6), lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .contentShape(RoundedRectangle(cornerRadius: 10))
                         }
                         .padding(.vertical, 4)
                         .listRowBackground(Theme.card)
