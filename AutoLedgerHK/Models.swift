@@ -283,3 +283,199 @@ enum TransactionImporter {
         }
     }
 }
+
+// MARK: - 捷徑「記錄交易」匯入（通知／錢包點卡）
+
+extension TransactionImporter {
+
+    /// 俾「記錄交易」App Intent 用：參數全部可選，捷徑接駁邊啲變數就用邊啲。
+    /// 優先解析通知文字（Title / Subtitle / Body），解析唔到先用金額欄位直接入帳。
+    /// 一律入待確認隊列，同匯入銀行訊息一致。
+    @MainActor
+    static func importShortcutTransaction(
+        amount: String?,
+        merchant: String?,
+        card: String?,
+        name: String?,
+        app: String?,
+        title: String?,
+        subtitle: String?,
+        body: String?,
+        date: String?
+    ) -> ImportOutcome {
+        let amountText = cleaned(amount)
+        let merchantText = cleaned(merchant)
+        let cardText = cleaned(card)
+        let nameText = cleaned(name)
+        let appText = cleaned(app)
+        let titleText = cleaned(title)
+        let subtitleText = cleaned(subtitle)
+        let bodyText = cleaned(body)
+        let dateText = cleaned(date)
+
+        let combinedParts = [titleText, subtitleText, bodyText].compactMap { $0 }
+        let combined = combinedParts.joined(separator: "\n")
+        let createdAt = parseShortcutDate(dateText) ?? Date()
+
+        // 去重指紋：所有欄位一齊計。冇日期嗰陣加分鐘桶，
+        // 避免同一商戶同一金額嘅重複消費（例如日日搭港鐵）被永久去重，
+        // 同一分鐘內重複觸發就仍然會擋住。
+        let dateSeed: String
+        if let providedDate = dateText {
+            dateSeed = providedDate
+        } else {
+            let minuteBucket = Int(Date().timeIntervalSince1970 / 60)
+            dateSeed = "minute-\(minuteBucket)"
+        }
+        let fingerprintSeed = [
+            amountText ?? "",
+            merchantText ?? "",
+            cardText ?? "",
+            nameText ?? "",
+            appText ?? "",
+            titleText ?? "",
+            subtitleText ?? "",
+            bodyText ?? "",
+            dateSeed
+        ].joined(separator: "|")
+        let fingerprint = BankMessageParser.fingerprint(for: fingerprintSeed)
+
+        // 1. 通知文字解析到交易：用 parser 結果，商戶／戶口可以用捷徑欄位補強。
+        if !combined.isEmpty {
+            switch BankMessageParser.parse(combined) {
+            case .transaction(let parsed):
+                var finalMerchant = parsed.merchant
+                if finalMerchant == BankMessageParser.unknownMerchant {
+                    finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
+                }
+                let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", combined].joined(separator: " ")
+                return insertPending(
+                    createdAt: createdAt,
+                    amountMinor: parsed.amountMinor,
+                    currencyCode: parsed.currencyCode,
+                    direction: parsed.direction,
+                    merchant: finalMerchant,
+                    category: parsed.category,
+                    cardLast4: parsed.cardLast4 ?? cardText.flatMap { BankMessageParser.cardLast4(fromCardText: $0) },
+                    sender: appText,
+                    rawMessage: combined,
+                    fingerprint: fingerprint,
+                    needsReview: parsed.needsReview || finalMerchant == BankMessageParser.unknownMerchant,
+                    accountName: BankMessageParser.inferAccountName(sender: appText, message: accountSeed)
+                )
+            case .ignored(let reason):
+                // 驗證碼類通知唔好再用金額欄位兜底入帳。
+                if amountText == nil {
+                    return .ignored(reason: reason)
+                }
+            }
+        }
+
+        // 2. 錢包點卡等情況：用金額欄位直接入帳。
+        guard let providedAmount = amountText,
+              let parsedAmount = BankMessageParser.parseAmountString(providedAmount) else {
+            return .ignored(reason: "搵唔到金額，請檢查捷徑有冇接駁金額或者通知內文")
+        }
+
+        let finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
+        let directionText = [nameText ?? "", titleText ?? "", subtitleText ?? "", bodyText ?? ""].joined(separator: " ")
+        let direction: TransactionDirection = BankMessageParser.looksLikeIncome(directionText) ? .income : .expense
+        let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", finalMerchant].joined(separator: " ")
+        let rawParts = [combined, cardText ?? ""].filter { !$0.isEmpty }
+        return insertPending(
+            createdAt: createdAt,
+            amountMinor: parsedAmount.amountMinor,
+            currencyCode: parsedAmount.currencyCode,
+            direction: direction,
+            merchant: finalMerchant,
+            category: BankMessageParser.category(merchant: finalMerchant, message: directionText),
+            cardLast4: cardText.flatMap { BankMessageParser.cardLast4(fromCardText: $0) },
+            sender: appText,
+            rawMessage: rawParts.isEmpty ? nil : rawParts.joined(separator: "\n"),
+            fingerprint: fingerprint,
+            needsReview: finalMerchant == BankMessageParser.unknownMerchant,
+            accountName: BankMessageParser.inferAccountName(sender: appText, message: accountSeed)
+        )
+    }
+
+    private static func cleaned(_ value: String?) -> String? {
+        guard let value = value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func parseShortcutDate(_ text: String?) -> Date? {
+        guard let text = text else { return nil }
+        let isoFormatter = ISO8601DateFormatter()
+        if let parsed = isoFormatter.date(from: text) {
+            return parsed
+        }
+        let formats = [
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm",
+            "yyyy/MM/dd HH:mm:ss",
+            "yyyy/MM/dd HH:mm",
+            "yyyy年M月d日 HH:mm",
+            "yyyy-MM-dd"
+        ]
+        for format in formats {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone.current
+            formatter.dateFormat = format
+            if let parsed = formatter.date(from: text) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    private static func insertPending(
+        createdAt: Date,
+        amountMinor: Int,
+        currencyCode: String,
+        direction: TransactionDirection,
+        merchant: String,
+        category: ExpenseCategory,
+        cardLast4: String?,
+        sender: String?,
+        rawMessage: String?,
+        fingerprint: String,
+        needsReview: Bool,
+        accountName: String
+    ) -> ImportOutcome {
+        let context = SharedModelContainer.shared.mainContext
+        let descriptor = FetchDescriptor<LedgerTransaction>(
+            predicate: #Predicate { $0.fingerprint == fingerprint }
+        )
+        if let existing = try? context.fetch(descriptor), !existing.isEmpty {
+            return .duplicate
+        }
+        let transaction = LedgerTransaction(
+            createdAt: createdAt,
+            amountMinor: amountMinor,
+            currencyCode: currencyCode,
+            direction: direction,
+            merchant: merchant,
+            category: category,
+            cardLast4: cardLast4,
+            sender: sender,
+            rawMessage: rawMessage,
+            fingerprint: fingerprint,
+            needsReview: needsReview,
+            source: .shortcut,
+            status: .pending,
+            accountName: accountName
+        )
+        context.insert(transaction)
+        do {
+            try context.save()
+        } catch {
+            return .ignored(reason: "儲存失敗：\(error.localizedDescription)")
+        }
+        let amountText = LedgerTransaction.format(amountMinor: amountMinor, currencyCode: currencyCode)
+        let summary = "\(direction.label) \(amountText)・\(merchant)（\(category.rawValue)）"
+        return .inserted(summary: summary, needsReview: needsReview)
+    }
+}
