@@ -16,7 +16,7 @@ struct ChatMessage: Identifiable {
 
 struct AIChatView: View {
     var initialQuestion: String = ""
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var didAskInitial = false
     @State private var messages: [ChatMessage] = [
