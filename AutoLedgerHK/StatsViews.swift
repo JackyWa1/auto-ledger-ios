@@ -310,6 +310,22 @@ struct AIInsightsView: View {
                                     .foregroundStyle(Theme.secondaryText)
                             }
                         }
+                        NavigationLink {
+                            AIChatView()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "bubble.left.and.bubble.right.fill")
+                                Text("AI 對話問帳目（本機 A+C）")
+                                    .font(.headline)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                            }
+                            .foregroundStyle(.black)
+                            .padding(14)
+                            .background(Theme.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
                         ForEach(Array(insights.enumerated()), id: \.offset) { pair in
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: "lightbulb.fill")
@@ -362,8 +378,9 @@ struct AccountsView: View {
             names.append(transaction.accountName)
         }
         var result: [AccountBalance] = []
+        let opening = FeatureStore.openingBalances
         for name in names {
-            var balance = 0
+            var balance = opening[name] ?? 0
             for transaction in transactions {
                 if transaction.accountName == name
                     && transaction.status == .confirmed
@@ -460,6 +477,17 @@ struct AccountsView: View {
                         }
                     }
 
+                    Section("戶口期初結餘") {
+                        ForEach(balances) { account in
+                            OpeningBalanceRow(accountName: account.name)
+                                .listRowBackground(Theme.card)
+                        }
+                        Text("入返每個戶口開始記帳嗰陣嘅真實結餘，淨資產先準。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                            .listRowBackground(Color.clear)
+                    }
+
                     Section("新增戶口") {
                         HStack {
                             TextField("戶口名稱，例如 渣打銀行", text: $newAccountName)
@@ -473,7 +501,7 @@ struct AccountsView: View {
                     }
 
                     Section {
-                        Text("結餘由已確認港幣交易推算（收入加、支出減），唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。")
+                        Text("結餘 = 期初結餘 + 已確認港幣交易（收入加、支出減），唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。")
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -500,5 +528,35 @@ struct AccountsView: View {
             UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
         }
         newAccountName = ""
+    }
+}
+
+
+struct OpeningBalanceRow: View {
+    var accountName: String
+    @State private var text = ""
+    @State private var saved = false
+
+    var body: some View {
+        HStack {
+            Text(accountName)
+                .foregroundStyle(.white)
+            Spacer()
+            TextField("0.00", text: $text)
+                .keyboardType(.numbersAndPunctuation)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 110)
+            Button(saved ? "已存" : "儲存") {
+                var balances = FeatureStore.openingBalances
+                balances[accountName] = Int(((Double(text) ?? 0) * 100.0).rounded())
+                FeatureStore.openingBalances = balances
+                saved = true
+            }
+            .foregroundStyle(Theme.accent)
+        }
+        .onAppear {
+            let value = FeatureStore.openingBalances[accountName] ?? 0
+            text = String(format: "%.2f", Double(value) / 100.0)
+        }
     }
 }
