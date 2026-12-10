@@ -58,10 +58,17 @@ enum BankMessageParser {
         // 3. 搵金額候選，揀最似交易金額嗰個。
         let candidates = amountCandidates(in: message)
         // 同分嗰陣揀最早出現嗰個（交易金額通常喺結餘之前）。
-        guard let best = candidates.reduce(nil, { (current: AmountCandidate?, candidate) in
-            guard let current else { return candidate }
-            return candidate.score > current.score ? candidate : current
-        }) else {
+        var bestCandidate: AmountCandidate? = nil
+        for candidate in candidates {
+            if let current = bestCandidate {
+                if candidate.score > current.score {
+                    bestCandidate = candidate
+                }
+            } else {
+                bestCandidate = candidate
+            }
+        }
+        guard let best = bestCandidate else {
             return .ignored(reason: "搵唔到有貨幣標記嘅金額")
         }
 
@@ -112,6 +119,33 @@ enum BankMessageParser {
             fingerprint: fingerprint(for: message)
         )
         return .transaction(parsed)
+    }
+
+    /// 由寄件人／訊息內容推斷戶口名稱，俾待確認卡顯示戶口 chip。
+    static func inferAccountName(sender: String?, message: String) -> String {
+        let haystack = ((sender ?? "") + " " + message).lowercased()
+        if haystack.contains("八達通") || haystack.contains("octopus") {
+            return "八達通"
+        }
+        if haystack.contains("mox") {
+            return "信用卡"
+        }
+        if haystack.contains("wechat") || haystack.contains("微信") {
+            return "WeChat Pay"
+        }
+        if haystack.contains("alipay") || haystack.contains("支付寶") {
+            return "AlipayHK"
+        }
+        if haystack.contains("payme") {
+            return "PayMe"
+        }
+        if haystack.contains("信用卡") || haystack.contains("credit card") {
+            return "信用卡"
+        }
+        if haystack.contains("銀行") || haystack.contains("bank") || haystack.contains("戶口") || haystack.contains("帳戶") {
+            return "銀行"
+        }
+        return "現金"
     }
 
     /// 正規化訊息後做 SHA256，用嚟防止同一條訊息重複入帳。
@@ -327,6 +361,8 @@ enum BankMessageParser {
         let haystack = (merchant + " " + messageLower).lowercased()
         // 次序重要：超市／交通要喺購物之前判斷。
         let rules: [(ExpenseCategory, [String])] = [
+            (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃"]),
+            (.salary, ["薪金", "出糧", "salary"]),
             (.supermarket, ["百佳", "惠康", "超市", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper"]),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星"]),
             (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food"]),
