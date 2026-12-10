@@ -124,6 +124,10 @@ final class LedgerTransaction {
     var tags: String = ""
     /// 收據相片（原始圖片 Data），SwiftData 可存 Data?；備份 JSON 會略過。
     var receiptPhotoData: Data? = nil
+    /// 垃圾桶：刪咗嘅交易唔係即刻永久刪除，只係標記已刪除，喺設定 → 已刪除待確認可以還原。
+    var isTrashed: Bool = false
+    /// 移去垃圾桶嘅時間（用嚟喺垃圾桶排序）。
+    var trashedAt: Date? = nil
 
     init(
         createdAt: Date = Date(),
@@ -182,6 +186,18 @@ final class LedgerTransaction {
 
     var isPending: Bool {
         status == .pending
+    }
+
+    /// 移去垃圾桶：唔刪除，只標記，隨時可以還原。
+    func moveToTrash() {
+        isTrashed = true
+        trashedAt = Date()
+    }
+
+    /// 喺垃圾桶還原：返去原本狀態（待確認會繼續係待確認）。
+    func restoreFromTrash() {
+        isTrashed = false
+        trashedAt = nil
     }
 
     /// 主單位金額（例如 342.50）。只用嚟顯示，唔好用嚟做精確運算。
@@ -262,7 +278,7 @@ enum TransactionImporter {
             let context = SharedModelContainer.shared.mainContext
             let fingerprint = parsed.fingerprint
             let descriptor = FetchDescriptor<LedgerTransaction>(
-                predicate: #Predicate { $0.fingerprint == fingerprint }
+                predicate: #Predicate { $0.fingerprint == fingerprint && !$0.isTrashed }
             )
             if let existing = try? context.fetch(descriptor), !existing.isEmpty {
                 return .duplicate
@@ -487,7 +503,7 @@ extension TransactionImporter {
     ) -> ImportOutcome {
         let context = SharedModelContainer.shared.mainContext
         let descriptor = FetchDescriptor<LedgerTransaction>(
-            predicate: #Predicate { $0.fingerprint == fingerprint }
+            predicate: #Predicate { $0.fingerprint == fingerprint && !$0.isTrashed }
         )
         if let existing = try? context.fetch(descriptor), !existing.isEmpty {
             return .duplicate
@@ -554,7 +570,7 @@ extension TransactionImporter {
             sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
         )
         guard let recent = try? context.fetch(descriptor) else { return nil }
-        for existing in recent.prefix(50) {
+        for existing in recent.filter({ !$0.isTrashed }).prefix(50) {
             if existing.fingerprint == candidate.fingerprint { continue }
             if existing.amountMinor != candidate.amountMinor { continue }
             if existing.currencyCode != candidate.currencyCode { continue }
