@@ -15,8 +15,10 @@ struct ChatMessage: Identifiable {
 }
 
 struct AIChatView: View {
+    var initialQuestion: String = ""
     @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
+    @State private var didAskInitial = false
     @State private var messages: [ChatMessage] = [
         ChatMessage(isUser: false, text: "你好，我係本機 AI。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？")
     ]
@@ -83,6 +85,12 @@ struct AIChatView: View {
         }
         .navigationTitle("AI 對話（本機）")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if !initialQuestion.isEmpty && !didAskInitial {
+                didAskInitial = true
+                ask(initialQuestion)
+            }
+        }
     }
 
     private func ask(_ question: String) {
