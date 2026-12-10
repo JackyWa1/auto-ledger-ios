@@ -4,7 +4,7 @@ import SwiftData
 // MARK: - 統計
 
 struct StatsView: View {
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
     @State private var monthOffset = 0
@@ -209,7 +209,7 @@ struct StatsView: View {
 // MARK: - AI 消費洞察（本機分析，唔上網）
 
 struct AIInsightsView: View {
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
     private var currentMonthConfirmed: [LedgerTransaction] {
@@ -493,7 +493,7 @@ struct AIInsightsView: View {
 // MARK: - 戶口
 
 struct AccountsView: View {
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
     @State private var customAccounts: [String] = []
