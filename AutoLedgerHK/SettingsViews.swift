@@ -1,6 +1,45 @@
 import SwiftUI
 import SwiftData
 
+// MARK: - v4.1 偏好設定（FeatureStore extension，存 UserDefaults）
+
+extension FeatureStore {
+    /// 內置分類被自訂覆寫時，取自訂嘅 icon / color；冇覆寫就回 nil。
+    static func customOverride(for category: ExpenseCategory) -> CustomCategory? {
+        customCategories.first { $0.name == category.rawValue }
+    }
+
+    /// 戶口頁結餘顯示用：隱藏結餘開咗就顯示「****」，否則顯示金額。
+    static func maskedBalanceText(_ amountMinor: Int) -> String {
+        hideBalances ? "****" : LedgerFormat.signedHKD(amountMinor)
+    }
+
+    static func displayColor(for category: ExpenseCategory) -> Color {
+        if let override = customOverride(for: category) {
+            return Color(hex: override.colorHex)
+        }
+        return Theme.categoryColor(category)
+    }
+}
+
+enum CSVExportRange: String, CaseIterable, Identifiable {
+    case thisMonth
+    case lastMonth
+    case last30Days
+    case custom
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .thisMonth: return "本月"
+        case .lastMonth: return "上個月"
+        case .last30Days: return "最近30日"
+        case .custom: return "自訂日期"
+        }
+    }
+}
+
 // MARK: - 設定
 
 struct SettingsView: View {
@@ -9,6 +48,13 @@ private var transactions: [LedgerTransaction]
 
 @State private var exportURL: URL? = nil
 @State private var showingShortcutSetup = false
+@State private var hideBalances = false
+@State private var displayCurrency = "HKD"
+@State private var appLanguage = "system"
+@State private var overBudgetAlertsEnabled = true
+@State private var exportRange: CSVExportRange = .thisMonth
+@State private var customExportStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
+@State private var customExportEnd = Date()
 
 var body: some View {
 NavigationStack {
@@ -67,6 +113,28 @@ Label("功能中心（OCR/語音/AI/備份/共享等）", systemImage: "square.g
 }
 .listRowBackground(Theme.card)
 
+Section("顯示 / 偏好") {
+Toggle("隱藏結餘", isOn: $hideBalances)
+Text("開咗之後，戶口頁結餘會顯示「****」。")
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+Picker("顯示貨幣", selection: $displayCurrency) {
+ForEach(["HKD", "USD", "JPY", "CNY", "EUR", "GBP"], id: \.self) { code in
+Text(code).tag(code)
+}
+}
+Picker("語言", selection: $appLanguage) {
+Text("跟隨系統").tag("system")
+Text("繁體中文").tag("zh-Hant")
+Text("English").tag("en")
+}
+Toggle("超支提醒", isOn: $overBudgetAlertsEnabled)
+Text("開咗先會喺超出預算嗰陣彈本機通知。")
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+}
+.listRowBackground(Theme.card)
+
 Section("記帳") {
 NavigationLink {
 CategoryListView()
@@ -84,17 +152,39 @@ Label("定期交易 / 訂閱", systemImage: "repeat.circle.fill")
 .listRowBackground(Theme.card)
 
 Section("資料") {
+Picker("匯出範圍", selection: $exportRange) {
+ForEach(CSVExportRange.allCases) { range in
+Text(range.label).tag(range)
+}
+}
+if exportRange == .custom {
+DatePicker("由", selection: $customExportStart, displayedComponents: .date)
+DatePicker("至", selection: $customExportEnd, displayedComponents: .date)
+}
 if let exportURL = exportURL {
 ShareLink(item: exportURL) {
 Label("分享 CSV", systemImage: "square.and.arrow.up")
 }
 } else {
 Button {
-exportURL = makeCSVFile()
+exportURL = makeCSVFile(transactions: exportFilteredTransactions)
 } label: {
-Label("匯出 CSV", systemImage: "square.and.arrow.up")
+Label("匯出 CSV（\(exportFilteredTransactions.count) 筆）", systemImage: "square.and.arrow.up")
 }
-.disabled(transactions.isEmpty)
+.disabled(transactions.isEmpty || exportFilteredTransactions.isEmpty)
+}
+Text("預覽：共 \(exportFilteredTransactions.count) 筆交易。")
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+ForEach(Array(exportTopCategories.enumerated()), id: \.offset) { pair in
+Text("分類第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）")
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+}
+ForEach(Array(exportTopAccounts.enumerated()), id: \.offset) { pair in
+Text("付款方式第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）")
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
 }
 Text("共 \(transactions.count) 筆交易（包括待確認）。資料只儲喺部機，建議定期匯出 CSV 備份。")
 .font(.caption)
@@ -106,7 +196,7 @@ Section("關於") {
 HStack {
 Text("版本")
 Spacer()
-Text("4.0")
+Text("4.1")
 .foregroundStyle(Theme.secondaryText)
 }
 Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。")
@@ -123,13 +213,73 @@ Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你
 .sheet(isPresented: $showingShortcutSetup) {
 ShortcutSetupView()
 }
+.onAppear {
+hideBalances = FeatureStore.hideBalances
+displayCurrency = FeatureStore.displayCurrency
+appLanguage = FeatureStore.appLanguage
+overBudgetAlertsEnabled = FeatureStore.overBudgetAlertsEnabled
+}
+.onChange(of: hideBalances) { _, newValue in
+FeatureStore.hideBalances = newValue
+}
+.onChange(of: displayCurrency) { _, newValue in
+FeatureStore.displayCurrency = newValue
+}
+.onChange(of: appLanguage) { _, newValue in
+FeatureStore.appLanguage = newValue
+}
+.onChange(of: overBudgetAlertsEnabled) { _, newValue in
+FeatureStore.overBudgetAlertsEnabled = newValue
+}
 .onChange(of: transactions.count) { _, _ in
 exportURL = nil
 }
 }
 }
 
-private func makeCSVFile() -> URL? {
+private var exportFilteredTransactions: [LedgerTransaction] {
+let calendar = Calendar.current
+let now = Date()
+switch exportRange {
+case .thisMonth:
+let start = LedgerFormat.startOfMonth(now)
+return transactions.filter { $0.createdAt >= start }
+case .lastMonth:
+let thisStart = LedgerFormat.startOfMonth(now)
+let lastStart = LedgerFormat.month(byAdding: -1, to: now)
+return transactions.filter { $0.createdAt >= lastStart && $0.createdAt < thisStart }
+case .last30Days:
+let start = calendar.date(byAdding: .day, value: -30, to: now) ?? now
+return transactions.filter { $0.createdAt >= start }
+case .custom:
+let start = calendar.startOfDay(for: customExportStart)
+let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: customExportEnd)) ?? customExportEnd
+return transactions.filter { $0.createdAt >= start && $0.createdAt < end }
+}
+}
+
+private struct ExportTopItem {
+var name: String
+var count: Int
+}
+
+private var exportTopCategories: [ExportTopItem] {
+var counts: [String: Int] = [:]
+for transaction in exportFilteredTransactions {
+counts[transaction.categoryRaw, default: 0] += 1
+}
+return counts.sorted { $0.value > $1.value }.prefix(3).map { ExportTopItem(name: $0.key, count: $0.value) }
+}
+
+private var exportTopAccounts: [ExportTopItem] {
+var counts: [String: Int] = [:]
+for transaction in exportFilteredTransactions {
+counts[transaction.accountName, default: 0] += 1
+}
+return counts.sorted { $0.value > $1.value }.prefix(3).map { ExportTopItem(name: $0.key, count: $0.value) }
+}
+
+private func makeCSVFile(transactions: [LedgerTransaction]) -> URL? {
 var lines = ["日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源"]
 let formatter = ISO8601DateFormatter()
 for transaction in transactions {
@@ -151,7 +301,7 @@ lines.append(fields.map(csvEscape).joined(separator: ","))
 let url = FileManager.default.temporaryDirectory
 .appendingPathComponent("auto-ledger-transactions.csv")
 do {
-try lines.joined(separator: "\n").write(to: url, atomically: true, encoding:.utf8)
+try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
 return url
 } catch {
 return nil
@@ -168,30 +318,264 @@ return field
 
 // MARK: - 分類列表
 
+struct CategoryPaletteOption {
+    var name: String
+    var hex: String
+}
+
+enum CategoryEditorPalette {
+    static let emojis = ["🍜", "🚇", "🛒", "🛍️", "🎬", "💊", "🏠", "📚", "👔", "💄", "🎁", "✈️", "🐶", "⚽", "🎮", "💰"]
+    static let colors: [CategoryPaletteOption] = [
+        CategoryPaletteOption(name: "綠色", hex: "2ED573"),
+        CategoryPaletteOption(name: "紅色", hex: "FF4757"),
+        CategoryPaletteOption(name: "藍色", hex: "1E90FF"),
+        CategoryPaletteOption(name: "橙色", hex: "FFA502"),
+        CategoryPaletteOption(name: "紫色", hex: "A55EEA"),
+        CategoryPaletteOption(name: "粉紅", hex: "FF6B81"),
+        CategoryPaletteOption(name: "黃色", hex: "FFD32A"),
+        CategoryPaletteOption(name: "青色", hex: "2BCBBA"),
+        CategoryPaletteOption(name: "灰色", hex: "8395A7")
+    ]
+}
+
+struct CustomCategoryEditor: View {
+    var onSave: (CustomCategory) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var icon: String
+    @State private var colorHex: String
+
+    init(initialName: String, initialIcon: String, initialColorHex: String, onSave: @escaping (CustomCategory) -> Void) {
+        self.onSave = onSave
+        _name = State(initialValue: initialName)
+        _icon = State(initialValue: initialIcon)
+        _colorHex = State(initialValue: initialColorHex)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                Form {
+                    Section("名稱") {
+                        TextField("分類名", text: $name)
+                    }
+                    .listRowBackground(Theme.card)
+                    Section("圖示（撳一個 emoji）") {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
+                            ForEach(CategoryEditorPalette.emojis, id: \.self) { emoji in
+                                Button {
+                                    icon = emoji
+                                } label: {
+                                    Text(emoji)
+                                        .font(.title2)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                        .background(icon == emoji ? Theme.accent.opacity(0.3) : Theme.cardLight)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .listRowBackground(Theme.card)
+                    Section("顏色") {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
+                            ForEach(CategoryEditorPalette.colors, id: \.hex) { option in
+                                Button {
+                                    colorHex = option.hex
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        Circle()
+                                            .fill(Color(hex: option.hex))
+                                            .frame(width: 36, height: 36)
+                                            .overlay(
+                                                Circle()
+                                                    .stroke(colorHex == option.hex ? Color.white : Color.clear, lineWidth: 3)
+                                            )
+                                        Text(option.name)
+                                            .font(.caption)
+                                            .foregroundStyle(.white)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(colorHex == option.hex ? Theme.cardLight : Color.clear)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        Text("顏色係分類圖示嘅顏色，唔係文字顏色。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .listRowBackground(Theme.card)
+                    Section("即時預覽") {
+                        HStack(spacing: 12) {
+                            Text(icon.isEmpty ? "🏷️" : icon)
+                                .font(.largeTitle)
+                                .frame(width: 44, height: 44)
+                                .background(Color(hex: colorHex).opacity(0.16))
+                                .clipShape(Circle())
+                            Circle()
+                                .fill(Color(hex: colorHex))
+                                .frame(width: 20, height: 20)
+                            Text(name.isEmpty ? "分類名" : name)
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .listRowBackground(Theme.card)
+                    Section {
+                        Button("儲存") {
+                            let trimmed = name.trimmingCharacters(in: .whitespaces)
+                            if !trimmed.isEmpty {
+                                onSave(CustomCategory(name: trimmed, icon: icon.isEmpty ? "🏷️" : icon, colorHex: colorHex))
+                                dismiss()
+                            }
+                        }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    .listRowBackground(Theme.card)
+                }
+                .scrollContentBackground(.hidden)
+            }
+            .navigationTitle("編輯分類")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct CategoryListView: View {
-var body: some View {
-ZStack {
-Theme.background.ignoresSafeArea()
-List {
-ForEach(ExpenseCategory.allCases) { category in
-HStack(spacing: 12) {
-Image(systemName: category.systemImageName)
-.foregroundStyle(Theme.categoryColor(category))
-.frame(width: 34, height: 34)
-.background(Theme.categoryColor(category).opacity(0.16))
-.clipShape(Circle())
-Text(category.rawValue)
-.foregroundStyle(.white)
-}
-.listRowBackground(Theme.card)
-}
-}
-.listStyle(.insetGrouped)
-.scrollContentBackground(.hidden)
-}
-.navigationTitle("分類")
-.navigationBarTitleDisplayMode(.inline)
-}
+    @State private var overrides: [CustomCategory] = []
+    @State private var showingEditor = false
+    @State private var editingOldName: String? = nil
+    @State private var editingName = ""
+    @State private var editingIcon = "🏷️"
+    @State private var editingColorHex = "2ED573"
+
+    private var customOnly: [CustomCategory] {
+        let builtInNames = Set(ExpenseCategory.allCases.map { $0.rawValue })
+        return overrides.filter { !builtInNames.contains($0.name) }
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            List {
+                Section("內置分類（撳入去改名、換圖示、改顏色）") {
+                    ForEach(ExpenseCategory.allCases) { category in
+                        Button {
+                            openEditor(oldName: category.rawValue, name: category.rawValue, icon: FeatureStore.customOverride(for: category)?.icon ?? "🏷️", colorHex: FeatureStore.customOverride(for: category)?.colorHex ?? "2ED573")
+                        } label: {
+                            HStack(spacing: 12) {
+                                if let override = FeatureStore.customOverride(for: category) {
+                                    Text(override.icon)
+                                        .font(.title2)
+                                        .frame(width: 34, height: 34)
+                                        .background(Color(hex: override.colorHex).opacity(0.16))
+                                        .clipShape(Circle())
+                                } else {
+                                    Image(systemName: category.systemImageName)
+                                        .foregroundStyle(Theme.categoryColor(category))
+                                        .frame(width: 34, height: 34)
+                                        .background(Theme.categoryColor(category).opacity(0.16))
+                                        .clipShape(Circle())
+                                }
+                                Text(category.rawValue)
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Theme.card)
+                    }
+                }
+                Section("自訂分類") {
+                    if customOnly.isEmpty {
+                        Text("未有自訂分類。")
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    ForEach(customOnly) { category in
+                        Button {
+                            openEditor(oldName: category.name, name: category.name, icon: category.icon, colorHex: category.colorHex)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(category.icon)
+                                    .font(.title2)
+                                    .frame(width: 34, height: 34)
+                                    .background(Color(hex: category.colorHex).opacity(0.16))
+                                    .clipShape(Circle())
+                                Text(category.name)
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Theme.card)
+                    }
+                    .onDelete { offsets in
+                        var updated = FeatureStore.customCategories
+                        for index in offsets {
+                            updated.removeAll { $0.name == customOnly[index].name }
+                        }
+                        FeatureStore.customCategories = updated
+                        overrides = updated
+                    }
+                }
+                Section {
+                    Button("新增自訂分類") {
+                        openEditor(oldName: nil, name: "", icon: "🏷️", colorHex: "2ED573")
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
+                .listRowBackground(Theme.card)
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+        }
+        .navigationTitle("分類")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingEditor) {
+            CustomCategoryEditor(initialName: editingName, initialIcon: editingIcon, initialColorHex: editingColorHex) { saved in
+                saveEdited(saved)
+            }
+        }
+        .onAppear {
+            overrides = FeatureStore.customCategories
+        }
+    }
+
+    private func openEditor(oldName: String?, name: String, icon: String, colorHex: String) {
+        editingOldName = oldName
+        editingName = name
+        editingIcon = icon
+        editingColorHex = colorHex
+        showingEditor = true
+    }
+
+    private func saveEdited(_ saved: CustomCategory) {
+        var updated = FeatureStore.customCategories
+        if let oldName = editingOldName {
+            updated.removeAll { $0.name == oldName }
+        }
+        updated.removeAll { $0.name == saved.name }
+        updated.append(saved)
+        FeatureStore.customCategories = updated
+        overrides = updated
+    }
 }
 
 // MARK: - 設定指南
@@ -327,12 +711,62 @@ struct ShortcutSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var openFailed = false
+    @State private var showShortcutMissing = false
 
     var body: some View {
         NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
                 List {
+                    Section {
+                        if let shortcutURL = ShortcutFileHelper.bundledShortcutURL() {
+                            ShareLink(item: shortcutURL) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "square.and.arrow.down.fill")
+                                        .font(.headline)
+                                    Text("加入完整版捷徑（一撳加入）")
+                                        .font(.headline)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                }
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 14)
+                                .padding(.horizontal, 12)
+                                .background(Theme.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                showShortcutMissing = true
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "square.and.arrow.down.fill")
+                                        .font(.headline)
+                                    Text("加入完整版捷徑（一撳加入）")
+                                        .font(.headline)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                }
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 14)
+                                .padding(.horizontal, 12)
+                                .background(Theme.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if showShortcutMissing {
+                            Text("捷徑檔案未包含喺呢個版本，請去對話下載。")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .listRowBackground(Theme.card)
                     Section {
                         Button {
                             openShortcutsApp()
@@ -432,5 +866,24 @@ struct ShortcutSetupView: View {
                 .foregroundStyle(.white)
         }
         .padding(.vertical, 2)
+    }
+}
+
+// MARK: - 完整版捷徑（base64 內嵌，二進制檔唔可以直接經 GitHub 上載）
+
+enum ShortcutFileHelper {
+    static func bundledShortcutURL() -> URL? {
+        guard let b64URL = Bundle.main.url(forResource: "ShortcutData", withExtension: "b64"),
+              let b64 = try? String(contentsOf: b64URL, encoding: .utf8),
+              let data = Data(base64Encoded: b64.filter { !$0.isWhitespace }) else {
+            return nil
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("記錄到自動記帳-完整版.shortcut")
+        do {
+            try data.write(to: url, options: [.atomic])
+            return url
+        } catch {
+            return nil
+        }
     }
 }
