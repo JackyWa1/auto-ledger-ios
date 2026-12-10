@@ -229,3 +229,11 @@ auto-ledger-ios/
 - 按銀行嘅專用 parser 規則。
 
 <!-- v3 build retrigger: runner capacity retry -->
+
+## v4.1.1
+
+- 修「查看全部」：sheet 用同主頁同一個 live 待確認 list，唔改 status、唔刪紀錄
+- 垃圾桶：設定 → 已刪除待確認，刪咗嘅待確認交易 keep 3 日，可還原，過期自動永久刪除
+- 收據 OCR：金額只認標籤後面嘅數字（轉賬金額／總計／合共），參考編號等長數字唔再誤認；見到轉賬／收款人判做轉賬
+
+<!-- v4.1.1 build retrigger -->
