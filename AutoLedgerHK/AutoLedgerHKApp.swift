@@ -3,6 +3,10 @@ import SwiftData
 
 @main
 struct AutoLedgerHKApp: App {
+    init() {
+        PhoneWatchSession.shared.activate()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
