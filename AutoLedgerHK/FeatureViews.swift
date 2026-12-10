@@ -450,7 +450,7 @@ struct AlertSettingsView: View {
 // MARK: - 信用卡 / 回贈
 
 struct CardRulesView: View {
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var cards: [CardRule] = []
     @State private var cardAccountMap: [String: String] = [:]
@@ -588,7 +588,7 @@ struct CardRulesView: View {
 
 struct SplitBillView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var merchant = ""
     @State private var totalText = ""
@@ -668,7 +668,7 @@ struct SplitBillView: View {
 // MARK: - 現金流預測
 
 struct ForecastView: View {
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
     private var forecastLines: [String] {
@@ -796,7 +796,7 @@ struct SavingsGoalsView: View {
 // MARK: - 多貨幣
 
 struct CurrencyView: View {
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var rates: [String: Double] = [:]
     @State private var message = ""
@@ -861,7 +861,7 @@ struct CurrencyView: View {
 
 struct BackupView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var exportURL: URL? = nil
     @State private var showingImporter = false
