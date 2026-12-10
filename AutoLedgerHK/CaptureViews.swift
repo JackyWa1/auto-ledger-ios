@@ -19,6 +19,8 @@ struct ReceiptOCRView: View {
     @State private var receiptDate = Date()
     @State private var detectedCurrencyText = ""
     @State private var detectedDateText = ""
+    @State private var detectedDirection: TransactionDirection = .expense
+    @State private var detectedTypeText = ""
 
     var body: some View {
         ZStack {
@@ -37,6 +39,17 @@ struct ReceiptOCRView: View {
                 }
                 .listRowBackground(Theme.card)
                 Section("辨識結果（可修改）") {
+                    if !detectedTypeText.isEmpty {
+                        Text(detectedTypeText)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.accent)
+                    }
+                    Picker("類型", selection: $detectedDirection) {
+                        ForEach(TransactionDirection.allCases) { direction in
+                            Text(direction.label).tag(direction)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                     TextField("商戶", text: $merchant)
                     TextField("金額", text: $amountText)
                         .keyboardType(.decimalPad)
@@ -107,11 +120,25 @@ struct ReceiptOCRView: View {
         }
         let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
         recognizedText = lines.joined(separator: "\n")
-        if let first = lines.first {
-            merchant = first
+        // 轉賬單：見到轉賬 / 收款人 / 付款人就判轉賬，唔係消費；收款人做對方名。
+        let transferInfo = detectTransfer(from: recognizedText)
+        detectedDirection = transferInfo.isTransfer ? .transfer : .expense
+        if let counterparty = transferInfo.counterparty, !counterparty.isEmpty {
+            merchant = counterparty
+            detectedTypeText = "偵測到轉賬，收款人：" + counterparty
+        } else if transferInfo.isTransfer {
+            merchant = "銀行轉賬"
+            detectedTypeText = "偵測到轉賬單"
+        } else {
+            detectedTypeText = ""
+            if let first = lines.first {
+                merchant = first
+            }
         }
         if let parsed = BankMessageParser.parseAmountString(extractAmount(from: recognizedText)) {
             amountText = String(format: "%.2f", Double(parsed.amountMinor) / 100.0)
+        } else {
+            amountText = ""
         }
         let detectedCurrency = detectCurrency(from: recognizedText)
         currencyCode = detectedCurrency
@@ -125,35 +152,101 @@ struct ReceiptOCRView: View {
         message = "辨識完成，請核對商戶、金額、幣別同日期。"
     }
 
-    private func extractAmount(from text: String) -> String {
-        let totalKeywords = ["總計", "合共", "TOTAL", "Total", "應付總額", "應付", "總額"]
-        let ignoreKeywords = ["小計", "稅項", "服務費", "稅", "折扣", "找續"]
+    // MARK: - 轉賬偵測
+    // 見到「轉賬 / 即時轉賬 / 收款人 / 付款人 / 轉數快」就判轉賬，唔係消費。
+    // 收款人行後面嗰個名就係對方名（例如中銀轉賬單「收款人 / 賬戶 LIAN J…」）。
+
+    private func detectTransfer(from text: String) -> (isTransfer: Bool, counterparty: String?) {
+        let transferKeywords = ["轉賬", "轉帳", "即時轉賬", "轉數快", "收款人", "付款人"]
+        guard transferKeywords.contains(where: { text.contains($0) }) else {
+            return (false, nil)
+        }
         let lines = text.components(separatedBy: .newlines)
-        var totalBest = 0.0
-        var totalBestText = ""
+        for (index, line) in lines.enumerated() {
+            guard line.contains("收款人") else { continue }
+            // 同行「收款人 / 賬戶 LIAN J…」：取斜線後面嘅名。
+            let afterSlash = line.components(separatedBy: "/").dropFirst().joined(separator: " ")
+            let candidate = afterSlash.trimmingCharacters(in: .whitespaces)
+            if !candidate.isEmpty, candidate.contains(where: { $0.isLetter }) {
+                return (true, candidate)
+            }
+            // 下一行就係名。
+            if index + 1 < lines.count {
+                let next = lines[index + 1].trimmingCharacters(in: .whitespaces)
+                if !next.isEmpty, next.contains(where: { $0.isLetter }) {
+                    return (true, next)
+                }
+            }
+            return (true, nil)
+        }
+        return (true, nil)
+    }
+
+    // MARK: - 金額抽取
+    // 只認兩種情況，唔可以亂拎數字：
+    // 1. 標籤行：「轉賬金額 / 金額 / 總計 / 合共」等標籤後面嗰個金額。
+    // 2. 後備：行入面似金額格式嘅數字（有千分位逗號，或者有小數兩位）。
+    // 絕對唔認：參考編號、賬戶號碼、轉賬編號、電話等長串純數字
+    // （例如 2633905140974 唔可以變成 $263）。
+
+    private let amountLabelKeywords = ["轉賬金額", "轉帳金額", "交易金額", "總計", "合共", "應付總額", "應付", "總額", "金額", "TOTAL", "Total"]
+    private let amountLineIgnoreKeywords = ["參考編號", "編號", "賬戶", "帳戶", "轉賬編號", "轉帳編號", "電話", "卡號", "熱線"]
+
+    private func extractAmount(from text: String) -> String {
+        let lines = text.components(separatedBy: .newlines)
+        // 1. 標籤行優先：標籤後面嘅金額，揀最大嗰個。
+        var labelBest = 0.0
+        var labelBestText = ""
         for line in lines {
-            for keyword in totalKeywords where line.contains(keyword) {
-                if let number = firstNumber(in: line), let value = Double(number), value > totalBest {
-                    totalBest = value
-                    totalBestText = number
+            if amountLineIgnoreKeywords.contains(where: { line.contains($0) }) { continue }
+            for keyword in amountLabelKeywords where line.contains(keyword) {
+                guard let labelRange = line.range(of: keyword) else { continue }
+                let afterLabel = String(line[labelRange.upperBound...])
+                if let number = amountNumber(in: afterLabel), let value = amountValue(number), value > labelBest {
+                    labelBest = value
+                    labelBestText = number
                 }
             }
         }
-        if !totalBestText.isEmpty {
-            return totalBestText
+        if !labelBestText.isEmpty {
+            return labelBestText
         }
+        // 2. 後備：全篇似金額格式嘅數字，揀最大，忽略小計 / 稅 / 折扣行。
+        let ignoreKeywords = ["小計", "稅項", "服務費", "稅", "折扣", "找續"]
         var largest = 0.0
         var largestText = ""
         for line in lines {
-            if ignoreKeywords.contains(where: { line.contains($0) }) {
-                continue
-            }
-            if let number = firstNumber(in: line), let value = Double(number), value > largest {
+            if amountLineIgnoreKeywords.contains(where: { line.contains($0) }) { continue }
+            if ignoreKeywords.contains(where: { line.contains($0) }) { continue }
+            if let number = amountNumber(in: line), let value = amountValue(number), value > largest {
                 largest = value
                 largestText = number
             }
         }
         return largestText
+    }
+
+    /// 喺一段文字入面搵似金額嘅數字：要有千分位逗號（10,050.00），
+    /// 或者有小數兩位（10,050.00 / 349.00），純整數長串唔計。
+    private func amountNumber(in text: String) -> String? {
+        let pattern = "[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]+\\.[0-9]{2}"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var best: String? = nil
+        var bestValue = 0.0
+        for match in regex.matches(in: text, range: range) {
+            guard let matchRange = Range(match.range, in: text) else { continue }
+            let token = String(text[matchRange])
+            if let value = amountValue(token), value > bestValue {
+                bestValue = value
+                best = token
+            }
+        }
+        return best
+    }
+
+    private func amountValue(_ token: String) -> Double? {
+        Double(token.replacingOccurrences(of: ",", with: ""))
     }
 
     private func detectCurrency(from text: String) -> String {
@@ -213,36 +306,17 @@ struct ReceiptOCRView: View {
         return baseDate
     }
 
-    private func firstNumber(in line: String) -> String? {
-        let pattern = "[0-9]+(\\.[0-9]{1,2})?"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(line.startIndex..<line.endIndex, in: line)
-        let matches = regex.matches(in: line, range: range)
-        var best: String? = nil
-        var bestValue = 0.0
-        for match in matches {
-            if let matchRange = Range(match.range, in: line) {
-                let text = String(line[matchRange])
-                if let value = Double(text), value > bestValue {
-                    bestValue = value
-                    best = text
-                }
-            }
-        }
-        return best
-    }
-
     private func saveTransaction() {
         guard let amount = Double(amountText), amount > 0 else { return }
-        let finalMerchant = merchant.isEmpty ? "收據消費" : merchant
+        let finalMerchant = merchant.isEmpty ? (detectedDirection == .transfer ? "銀行轉賬" : "收據消費") : merchant
         let amountMinor = currencyCode == "JPY" ? Int(amount.rounded()) : Int((amount * 100.0).rounded())
         let transaction = LedgerTransaction(
             createdAt: receiptDate,
             amountMinor: amountMinor,
             currencyCode: currencyCode,
-            direction: .expense,
+            direction: detectedDirection,
             merchant: finalMerchant,
-            category: BankMessageParser.category(merchant: finalMerchant, message: recognizedText),
+            category: detectedDirection == .transfer ? .other : BankMessageParser.category(merchant: finalMerchant, message: recognizedText),
             rawMessage: recognizedText.isEmpty ? nil : recognizedText,
             fingerprint: "receipt-" + UUID().uuidString,
             source: .manual,
@@ -253,7 +327,7 @@ struct ReceiptOCRView: View {
         transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
         try? modelContext.save()
-        message = "已入待確認隊列。"
+        message = "已入待確認隊列：" + detectedDirection.label + " " + currencyCode + " " + amountText + "。"
     }
 }
 
