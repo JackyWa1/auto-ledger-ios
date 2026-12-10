@@ -6,6 +6,7 @@ import SwiftData
 enum TransactionDirection: String, Codable, CaseIterable, Identifiable {
     case expense
     case income
+    case transfer
 
     var id: String { rawValue }
 
@@ -13,6 +14,21 @@ enum TransactionDirection: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .expense: return "支出"
         case .income: return "收入"
+        case .transfer: return "轉帳"
+        }
+    }
+}
+
+enum TransactionStatus: String, Codable, CaseIterable, Identifiable {
+    case pending
+    case confirmed
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .pending: return "待確認"
+        case .confirmed: return "已確認"
         }
     }
 }
@@ -25,6 +41,13 @@ enum ExpenseCategory: String, Codable, CaseIterable, Identifiable {
     case entertainment = "娛樂"
     case medical = "醫療"
     case home = "家居水電"
+    case education = "教育"
+    case misc = "雜費"
+    case clothing = "服飾"
+    case subscription = "訂閱"
+    case social = "社交"
+    case beauty = "美容"
+    case salary = "薪金"
     case other = "其他"
 
     var id: String { rawValue }
@@ -38,6 +61,13 @@ enum ExpenseCategory: String, Codable, CaseIterable, Identifiable {
         case .entertainment: return "play.tv.fill"
         case .medical: return "cross.case.fill"
         case .home: return "house.fill"
+        case .education: return "book.fill"
+        case .misc: return "tray.fill"
+        case .clothing: return "tshirt.fill"
+        case .subscription: return "repeat.circle.fill"
+        case .social: return "person.2.fill"
+        case .beauty: return "sparkles"
+        case .salary: return "banknote.fill"
         case .other: return "ellipsis.circle.fill"
         }
     }
@@ -77,6 +107,11 @@ final class LedgerTransaction {
     var fingerprint: String
     var needsReview: Bool
     var sourceRaw: String
+    /// pending = 待確認（自動匯入先入隊列），confirmed = 已確認入帳。
+    var statusRaw: String = TransactionStatus.confirmed.rawValue
+    /// 戶口名稱，例如 現金 / 八達通 / 信用卡 / 銀行 / WeChat Pay。
+    var accountName: String = "現金"
+    var note: String = ""
 
     init(
         createdAt: Date = Date(),
@@ -90,7 +125,10 @@ final class LedgerTransaction {
         rawMessage: String? = nil,
         fingerprint: String,
         needsReview: Bool = false,
-        source: TransactionSource
+        source: TransactionSource,
+        status: TransactionStatus = .confirmed,
+        accountName: String = "現金",
+        note: String = ""
     ) {
         self.createdAt = createdAt
         self.amountMinor = amountMinor
@@ -104,6 +142,9 @@ final class LedgerTransaction {
         self.fingerprint = fingerprint
         self.needsReview = needsReview
         self.sourceRaw = source.rawValue
+        self.statusRaw = status.rawValue
+        self.accountName = accountName
+        self.note = note
     }
 
     var direction: TransactionDirection {
@@ -118,6 +159,15 @@ final class LedgerTransaction {
         TransactionSource(rawValue: sourceRaw) ?? .manual
     }
 
+    var status: TransactionStatus {
+        get { TransactionStatus(rawValue: statusRaw) ?? .confirmed }
+        set { statusRaw = newValue.rawValue }
+    }
+
+    var isPending: Bool {
+        status == .pending
+    }
+
     /// 主單位金額（例如 342.50）。只用嚟顯示，唔好用嚟做精確運算。
     var amountMajor: Double {
         let divisor = currencyCode == "JPY" ? 1.0 : 100.0
@@ -125,7 +175,12 @@ final class LedgerTransaction {
     }
 
     var formattedAmount: String {
-        let sign = direction == .expense ? "-" : "+"
+        let sign: String
+        switch direction {
+        case .expense: sign = "-"
+        case .income: sign = "+"
+        case .transfer: sign = ""
+        }
         return sign + Self.format(amountMinor: amountMinor, currencyCode: currencyCode)
     }
 
@@ -166,7 +221,7 @@ enum ImportOutcome: Equatable {
     var dialogText: String {
         switch self {
         case .inserted(let summary, let needsReview):
-            return needsReview ? "已記帳（待確認）：\(summary)" : "已記帳：\(summary)"
+            return needsReview ? "已加入待確認（請核對）：\(summary)" : "已加入待確認：\(summary)"
         case .duplicate:
             return "呢條訊息之前已經記過，唔重複入帳。"
         case .ignored(let reason):
@@ -208,7 +263,9 @@ enum TransactionImporter {
                 rawMessage: message,
                 fingerprint: parsed.fingerprint,
                 needsReview: parsed.needsReview,
-                source: source
+                source: source,
+                status: .pending,
+                accountName: BankMessageParser.inferAccountName(sender: sender, message: message)
             )
             context.insert(transaction)
             do {
