@@ -58,6 +58,15 @@ Label("待確認交易", systemImage: "clock.badge.exclamationmark")
 }
 .listRowBackground(Theme.card)
 
+Section("全部功能") {
+NavigationLink {
+FeatureCenterView()
+} label: {
+Label("功能中心（OCR/語音/AI/備份/共享等）", systemImage: "square.grid.3x3.fill")
+}
+}
+.listRowBackground(Theme.card)
+
 Section("記帳") {
 NavigationLink {
 CategoryListView()
@@ -97,7 +106,7 @@ Section("關於") {
 HStack {
 Text("版本")
 Spacer()
-Text("3.0")
+Text("4.0")
 .foregroundStyle(Theme.secondaryText)
 }
 Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。")
@@ -358,10 +367,10 @@ struct ShortcutSetupView: View {
                     Section("自動化一：通知（AlipayHK／Mox／WeChat 等）") {
                         stepRow(1, "開「捷徑」→ 底部「自動化」→ 右上角「＋」。")
                         stepRow(2, "揀「通知」（如果搵唔到，代表你部機 iOS 版本未有呢個觸發，改用下面錢包點卡或者訊息自動化）。")
-                        stepRow(3, "App 揀你想自動記帳嗰啲，例如 AlipayHK、銀包、Mox、BOCHK、訊息、支付寶、恒生、WeChat、拼多多，可以逐個 app 各建一個自動化。")
+                        stepRow(3, "App 預選名單：AlipayHK、WeChat、PayMe、八達通、支付寶、銀包、Mox、ZA Bank、HSBC、恒生、BOCHK、渣打、DBS、訊息、拼多多、淘寶。你冇裝嘅 app 唔使理，唔會觸發，亦唔影響其他 app。")
                         stepRow(4, "揀「立即執行」，唔好揀「執行前詢問」。")
                         stepRow(5, "撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。")
-                        stepRow(6, "接駁變數：Body 揀「內文」、Title 揀「標題」、App 揀「App」。其他欄位留空就得。")
+                        stepRow(6, "只接一個欄位：撳「Body」→ 揀「內文」。其他欄位全部唔使填，留空就得。")
                         stepRow(7, "完成儲存。之後嗰個 app 一出交易通知，就會自動入待確認隊列。")
                     }
                     .listRowBackground(Theme.card)
@@ -371,7 +380,7 @@ struct ShortcutSetupView: View {
                         stepRow(2, "揀「錢包」，再揀「點一下任何卡」（或者揀指定嗰張八達通／信用卡）。")
                         stepRow(3, "揀「立即執行」，唔好揀「執行前詢問」。")
                         stepRow(4, "撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。")
-                        stepRow(5, "接駁變數：金額揀「數量／金額」、商戶揀「商戶」、卡或票證揀「卡或票證」。")
+                        stepRow(5, "只接一個欄位：撳「金額」→ 揀「數量／金額」。其他欄位全部唔使填，留空就得。")
                         stepRow(6, "完成儲存。之後每次拍卡／Apple Pay 付款，就會自動入待確認隊列。")
                     }
                     .listRowBackground(Theme.card)
