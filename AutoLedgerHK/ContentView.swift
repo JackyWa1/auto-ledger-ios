@@ -93,6 +93,7 @@ struct LedgerView: View {
     @State private var searchText = ""
     @State private var showingAdd = false
     @State private var showingPending = false
+    @State private var showingTrashAllConfirm = false
     @State private var editingTransaction: LedgerTransaction? = nil
     @State private var filterCategory = "全部"
     @State private var filterAccount = "全部"
@@ -282,7 +283,7 @@ struct LedgerView: View {
                 TransactionEditorView(transaction: nil)
             }
             .sheet(isPresented: $showingPending) {
-                PendingTransactionsView()
+                PendingTransactionsView(transactions: pendingTransactions)
             }
             .sheet(item: $editingTransaction) { transaction in
                 TransactionEditorView(transaction: transaction)
@@ -446,28 +447,57 @@ struct LedgerView: View {
                     onConfirm: { confirmTransaction(transaction) }
                 )
             }
-            HStack {
-                if pendingTransactions.count > 2 {
-                    Button("仲有 \(pendingTransactions.count - 2) 筆，查看全部") {
-                        showingPending = true
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.accent)
-                } else {
-                    Button("查看全部") {
-                        showingPending = true
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.accent)
+            // v4.1.2：兩個掣繼續放同一行，但各自係獨立大掣（44pt 高、加 padding、
+            // 背景 + 邊框、.buttonStyle(.plain) + .contentShape），撳位完全分開，
+            // 一撳唔會同時觸發隔籬嗰個。「全部移去垃圾桶」要確認先至郁。
+            HStack(spacing: 12) {
+                Button {
+                    showingPending = true
+                } label: {
+                    Text(pendingTransactions.count > 2 ? "仲有 \(pendingTransactions.count - 2) 筆，查看全部" : "查看全部")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Theme.accent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .padding(.horizontal, 8)
+                        .background(Theme.accent.opacity(0.15))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Theme.accent, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
-                Spacer()
+                .buttonStyle(.plain)
+                .contentShape(RoundedRectangle(cornerRadius: 10))
+                Button(role: .destructive) {
+                    showingTrashAllConfirm = true
+                } label: {
+                    Text("全部移去垃圾桶")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .padding(.horizontal, 8)
+                        .background(Color.red.opacity(0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.red.opacity(0.6), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .contentShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .confirmationDialog("全部移去垃圾桶？", isPresented: $showingTrashAllConfirm) {
                 Button("全部移去垃圾桶", role: .destructive) {
                     for transaction in pendingTransactions {
                         transaction.moveToTrash()
                     }
                     try? modelContext.save()
                 }
-                .font(.subheadline)
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("全部待確認交易會移去垃圾桶，3 日內可以喺設定還原。")
             }
         }
         .padding(12)
