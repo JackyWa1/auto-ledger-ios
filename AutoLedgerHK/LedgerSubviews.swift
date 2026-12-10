@@ -694,36 +694,21 @@ struct SubscriptionListView: View {
     }
 }
 
-// MARK: - 待確認交易 sheet
+// MARK: - 待確認交易 sheet（純睇，唔改狀態、唔刪除）
 
 struct PendingTransactionsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    // 同主頁用同一個 live 來源：@Query 直接排除垃圾桶，再按狀態 + 當前帳本過濾。
+    // 舊版用傳入嘅快照陣列（普通 stored property，SwiftUI 重建 view 嗰陣會丟失），
+    // 導致 sheet 顯示「冇待確認交易」，呢版唔再用快照。
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
     @State private var editingTransaction: LedgerTransaction? = nil
 
-    // 主入口由 LedgerView 傳入已按 currentLedger 過濾嘅 pending，唔再自己查，
-    // 先至唔會同主頁卡片數目唔一致。呢個 sheet 只讀唔改狀態，
-    // 除咗用戶明確撳略過 / 編輯 / 快速新增 / 全部清除。
-    private var pendingOverride: [LedgerTransaction]? = nil
-
-    init(pending: [LedgerTransaction]) {
-        self.pendingOverride = pending
-    }
-
-    // SettingsView 嘅 NavigationLink 用無參數入口：自己 @Query，
-    // 但加 ledgerName == FeatureStore.currentLedger 過濾，唔好顯示其他帳本嘅待確認。
-    init() {
-        self.pendingOverride = nil
-    }
-
     private var pending: [LedgerTransaction] {
-        if let pendingOverride = pendingOverride {
-            return pendingOverride
-        }
-        return transactions.filter { $0.status == .pending && $0.ledgerName == FeatureStore.currentLedger }
+        transactions.filter { $0.status == .pending && $0.ledgerName == FeatureStore.currentLedger }
     }
 
     var body: some View {
@@ -744,6 +729,11 @@ struct PendingTransactionsView: View {
                             ForEach(pending) { transaction in
                                 pendingCard(transaction)
                             }
+                            Text("呢版只係睇，唔會改動任何紀錄。唔要嘅交易請返去主頁撳 ✕，會移去垃圾桶，3 日內可以喺設定還原。")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                                .multilineTextAlignment(.center)
+                                .padding(.top, 4)
                         }
                         .padding(16)
                     }
@@ -754,15 +744,6 @@ struct PendingTransactionsView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("關閉") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("全部清除", role: .destructive) {
-                        for transaction in pending {
-                            modelContext.delete(transaction)
-                        }
-                        try? modelContext.save()
-                    }
-                    .disabled(pending.isEmpty)
                 }
             }
             .sheet(item: $editingTransaction) { transaction in
@@ -812,18 +793,9 @@ struct PendingTransactionsView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(3)
             }
+            // 呢版純睇：唔設略過 / 快速新增，唔改狀態、唔刪除。
+            // 要確認或者唔要，返去主頁待確認卡處理；唔要嘅會移去垃圾桶，3 日內可以還原。
             HStack(spacing: 10) {
-                Button {
-                    modelContext.delete(transaction)
-                    try? modelContext.save()
-                } label: {
-                    Label("略過", systemImage: "xmark")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Theme.cardLight)
-                        .foregroundStyle(Theme.expense)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
                 Button {
                     editingTransaction = transaction
                 } label: {
@@ -834,25 +806,156 @@ struct PendingTransactionsView: View {
                         .foregroundStyle(.orange)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
-                Button {
-                    transaction.status = .confirmed
-                    transaction.needsReview = false
-                    let learnedCategory = transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName
-                    FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
-                    try? modelContext.save()
-                } label: {
-                    Label("快速新增", systemImage: "checkmark")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Theme.accent)
-                        .foregroundStyle(.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
             }
             .buttonStyle(.plain)
         }
         .padding(14)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+// MARK: - 垃圾桶（設定 → 已刪除待確認，只保留 3 日）
+
+enum TrashHelper {
+    /// 保留期：3 日。
+    static let retentionDays = 3
+
+    /// 刪咗超過 3 日嘅交易，自動永久刪除。喺帳目頁 onAppear 同開垃圾桶嗰陣執行。
+    static func purgeExpired(context: ModelContext) {
+        let cutoff = Calendar.current.date(byAdding: .day, value: -retentionDays, to: Date()) ?? Date()
+        let descriptor = FetchDescriptor<LedgerTransaction>(
+            predicate: #Predicate { $0.isTrashed }
+        )
+        guard let trashed = try? context.fetch(descriptor) else { return }
+        let expired = trashed.filter { ($0.trashedAt ?? Date.distantPast) < cutoff }
+        if expired.isEmpty { return }
+        for transaction in expired {
+            context.delete(transaction)
+        }
+        try? context.save()
+    }
+
+    /// 仲剩幾多日（最少 0 日）。
+    static func daysLeft(for transaction: LedgerTransaction) -> Int {
+        guard let trashedAt = transaction.trashedAt else { return retentionDays }
+        let deadline = Calendar.current.date(byAdding: .day, value: retentionDays, to: trashedAt) ?? trashedAt
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date()), to: Calendar.current.startOfDay(for: deadline)).day ?? 0
+        return max(0, days)
+    }
+}
+
+struct TrashView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(filter: #Predicate<LedgerTransaction> { $0.isTrashed }, sort: \LedgerTransaction.trashedAt, order: .reverse)
+    private var trashed: [LedgerTransaction]
+
+    @State private var showingClearConfirm = false
+    @State private var deleteTarget: LedgerTransaction? = nil
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            if trashed.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "trash")
+                        .font(.largeTitle)
+                        .foregroundStyle(Theme.secondaryText)
+                    Text("垃圾桶係空嘅")
+                        .foregroundStyle(.white)
+                    Text("刪咗嘅待確認交易會喺呢度留 3 日，3 日內可以還原，過期自動永久刪除。")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                }
+            } else {
+                List {
+                    Section {
+                        Text("只保留 3 日：刪咗超過 3 日會自動永久刪除，之後還原唔返。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .listRowBackground(Color.clear)
+                    ForEach(trashed) { transaction in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(transaction.merchant)
+                                        .foregroundStyle(.white)
+                                    Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.secondaryText)
+                                }
+                                Spacer()
+                                Text(transaction.formattedAmount)
+                                    .font(.headline)
+                                    .foregroundStyle(Theme.directionColor(transaction.direction))
+                            }
+                            HStack {
+                                Text("剩 \(TrashHelper.daysLeft(for: transaction)) 日自動刪除")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                Spacer()
+                                Button("還原") {
+                                    transaction.restoreFromTrash()
+                                    try? modelContext.save()
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.accent)
+                                Button("永久刪除", role: .destructive) {
+                                    deleteTarget = transaction
+                                }
+                                .font(.subheadline)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .listRowBackground(Theme.card)
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .navigationTitle("已刪除待確認")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("清空垃圾桶", role: .destructive) {
+                    showingClearConfirm = true
+                }
+                .disabled(trashed.isEmpty)
+            }
+        }
+        .onAppear {
+            TrashHelper.purgeExpired(context: modelContext)
+        }
+        .confirmationDialog("永久刪除全部？", isPresented: $showingClearConfirm) {
+            Button("全部永久刪除", role: .destructive) {
+                for transaction in trashed {
+                    modelContext.delete(transaction)
+                }
+                try? modelContext.save()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("刪除咗就還原唔返。")
+        }
+        .confirmationDialog("永久刪除呢筆？", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        )) {
+            Button("永久刪除", role: .destructive) {
+                if let transaction = deleteTarget {
+                    modelContext.delete(transaction)
+                    try? modelContext.save()
+                }
+                deleteTarget = nil
+            }
+            Button("取消", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text("刪除咗就還原唔返。")
+        }
+        .preferredColorScheme(.dark)
     }
 }
