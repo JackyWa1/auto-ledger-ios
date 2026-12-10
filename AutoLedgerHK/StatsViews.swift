@@ -1,0 +1,504 @@
+import SwiftUI
+import SwiftData
+
+// MARK: - 統計
+
+struct StatsView: View {
+    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    private var transactions: [LedgerTransaction]
+
+    @State private var monthOffset = 0
+    @State private var direction: TransactionDirection = .expense
+
+    private var displayedMonth: Date {
+        LedgerFormat.month(byAdding: monthOffset, to: Date())
+    }
+
+    private var monthConfirmed: [LedgerTransaction] {
+        LedgerStats.confirmed(transactions, in: displayedMonth)
+    }
+
+    private var categoryTotals: [LedgerStats.CategoryTotal] {
+        LedgerStats.categoryTotals(monthConfirmed, direction: direction)
+    }
+
+    private var grandTotal: Int {
+        LedgerStats.total(monthConfirmed, direction: direction)
+    }
+
+    private struct MonthBar: Identifiable {
+        var month: Date
+        var segments: [LedgerStats.CategoryTotal]
+        var total: Int
+        var id: Date { month }
+    }
+
+    private var lastSixMonths: [MonthBar] {
+        var bars: [MonthBar] = []
+        for offset in stride(from: monthOffset - 5, through: monthOffset, by: 1) {
+            let month = LedgerFormat.month(byAdding: offset, to: Date())
+            let confirmed = LedgerStats.confirmed(transactions, in: month)
+            let segments = LedgerStats.categoryTotals(confirmed, direction: direction)
+            let total = LedgerStats.total(confirmed, direction: direction)
+            bars.append(MonthBar(month: month, segments: segments, total: total))
+        }
+        return bars
+    }
+
+    private var maxBarTotal: Int {
+        var maximum = 1
+        for bar in lastSixMonths {
+            if bar.total > maximum {
+                maximum = bar.total
+            }
+        }
+        return maximum
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        MonthSwitcher(monthOffset: $monthOffset)
+                        directionToggle
+                        chartCard
+                        breakdownCard
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("統計")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private var directionToggle: some View {
+        HStack(spacing: 0) {
+            toggleButton(.expense)
+            toggleButton(.income)
+        }
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func toggleButton(_ value: TransactionDirection) -> some View {
+        Button {
+            direction = value
+        } label: {
+            Text(value.label)
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(direction == value ? Theme.directionColor(value) : Color.clear)
+                .foregroundStyle(direction == value ? Color.black : Theme.secondaryText)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var chartCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("最近 6 個月\(direction.label)（港幣・已確認）")
+                .font(.headline)
+                .foregroundStyle(.white)
+            HStack(alignment: .bottom, spacing: 14) {
+                ForEach(lastSixMonths) { bar in
+                    VStack(spacing: 6) {
+                        Text(bar.total > 0 ? LedgerFormat.hkd(bar.total) : "")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Theme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                        stackedBar(bar)
+                        Text(LedgerFormat.shortMonthTitle(bar.month))
+                            .font(.caption)
+                            .foregroundStyle(
+                                LedgerFormat.isSameMonth(bar.month, as: displayedMonth)
+                                    ? Theme.accent
+                                    : Theme.secondaryText
+                            )
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .frame(height: 210)
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func stackedBar(_ bar: MonthBar) -> some View {
+        let chartHeight: CGFloat = 150
+        let barHeight = chartHeight * CGFloat(bar.total) / CGFloat(maxBarTotal)
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            if bar.total > 0 {
+                VStack(spacing: 0) {
+                    ForEach(bar.segments) { segment in
+                        Rectangle()
+                            .fill(Theme.categoryColor(segment.category))
+                            .frame(
+                                width: 30,
+                                height: max(barHeight * CGFloat(segment.total) / CGFloat(bar.total), 2)
+                            )
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Theme.cardLight)
+                    .frame(width: 30, height: 4)
+            }
+        }
+        .frame(height: chartHeight)
+    }
+
+    private var breakdownCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(LedgerFormat.monthTitle(displayedMonth))\(direction.label)分類")
+                .font(.headline)
+                .foregroundStyle(.white)
+            if categoryTotals.isEmpty {
+                Text("呢個月未有\(direction.label)紀錄。")
+                    .foregroundStyle(Theme.secondaryText)
+            } else {
+                ForEach(categoryTotals) { item in
+                    breakdownRow(item)
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func breakdownRow(_ item: LedgerStats.CategoryTotal) -> some View {
+        let percent = grandTotal > 0 ? Double(item.total) / Double(grandTotal) : 0
+        return VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: item.category.systemImageName)
+                    .foregroundStyle(Theme.categoryColor(item.category))
+                    .frame(width: 24)
+                Text(item.category.rawValue)
+                    .foregroundStyle(.white)
+                Spacer()
+                Text(LedgerFormat.hkd(item.total))
+                    .foregroundStyle(.white)
+                Text(String(format: "%.1f%%", percent * 100.0))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(width: 52, alignment: .trailing)
+            }
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Theme.cardLight)
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Theme.categoryColor(item.category))
+                        .frame(width: geometry.size.width * CGFloat(percent))
+                }
+            }
+            .frame(height: 8)
+        }
+    }
+}
+
+// MARK: - AI 消費洞察（本機分析，唔上網）
+
+struct AIInsightsView: View {
+    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    private var transactions: [LedgerTransaction]
+
+    private var insights: [String] {
+        let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
+        let lastMonth = LedgerFormat.month(byAdding: -1, to: Date())
+        let current = LedgerStats.confirmed(transactions, in: thisMonth)
+        let previous = LedgerStats.confirmed(transactions, in: lastMonth)
+        let currentExpense = LedgerStats.total(current, direction: .expense)
+        let previousExpense = LedgerStats.total(previous, direction: .expense)
+        let currentIncome = LedgerStats.total(current, direction: .income)
+
+        var lines: [String] = []
+        if currentExpense == 0 && currentIncome == 0 {
+            lines.append("今個月仲未有已確認交易。確認待確認交易之後，呢度會自動分析你嘅消費。")
+            return lines
+        }
+
+        lines.append("今個月支出 \(LedgerFormat.hkd(currentExpense))，收入 \(LedgerFormat.hkd(currentIncome))。")
+
+        if previousExpense > 0 {
+            let change = Double(currentExpense - previousExpense) / Double(previousExpense) * 100.0
+            if change >= 0 {
+                lines.append(String(format: "支出比上個月多咗 %.1f%%（上個月 %@）。", change, LedgerFormat.hkd(previousExpense)))
+            } else {
+                lines.append(String(format: "支出比上個月少咗 %.1f%%（上個月 %@），控制得唔錯。", -change, LedgerFormat.hkd(previousExpense)))
+            }
+        }
+
+        if currentIncome > 0 {
+            let savingsRate = Double(currentIncome - currentExpense) / Double(currentIncome) * 100.0
+            if savingsRate >= 0 {
+                lines.append(String(format: "儲蓄率約 %.1f%%，即係每賺 $100 儲到 $%.0f。", savingsRate, savingsRate))
+            } else {
+                lines.append(String(format: "今個月支出超出收入 %.1f%%，要留意現金流。", -savingsRate))
+            }
+        }
+
+        let currentCategories = LedgerStats.categoryTotals(current, direction: .expense)
+        if let top = currentCategories.first {
+            let share = currentExpense > 0 ? Double(top.total) / Double(currentExpense) * 100.0 : 0
+            lines.append(String(format: "最大支出分類係「%@」，佔 %.1f%%（%@）。", top.category.rawValue, share, LedgerFormat.hkd(top.total)))
+        }
+
+        let previousCategories = LedgerStats.categoryTotals(previous, direction: .expense)
+        var biggestIncrease: (category: ExpenseCategory, increase: Int)? = nil
+        for item in currentCategories {
+            var previousTotal = 0
+            for previousItem in previousCategories where previousItem.category == item.category {
+                previousTotal = previousItem.total
+            }
+            let increase = item.total - previousTotal
+            if increase > 0 {
+                if let existing = biggestIncrease {
+                    if increase > existing.increase {
+                        biggestIncrease = (category: item.category, increase: increase)
+                    }
+                } else {
+                    biggestIncrease = (category: item.category, increase: increase)
+                }
+            }
+        }
+        if let increase = biggestIncrease, previousExpense > 0 {
+            lines.append("比上個月升得最多係「\(increase.category.rawValue)」，多咗 \(LedgerFormat.hkd(increase.increase))。")
+        }
+
+        let pendingCount = transactions.filter { $0.status == .pending }.count
+        if pendingCount > 0 {
+            lines.append("仲有 \(pendingCount) 筆待確認交易未入帳，確認之後分析會再準啲。")
+        }
+
+        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+        if budgetHKD > 0 {
+            let budgetMinor = Int(budgetHKD * 100.0)
+            let used = Double(currentExpense) / Double(budgetMinor) * 100.0
+            lines.append(String(format: "每月預算已用 %.1f%%。", used))
+        }
+
+        return lines
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .font(.title2)
+                                .foregroundStyle(Theme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("消費洞察")
+                                    .font(.title3)
+                                    .fontWeight(.bold)
+                                    .foregroundStyle(.white)
+                                Text("本機分析・唔上網・唔使 API key")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+                        }
+                        ForEach(Array(insights.enumerated()), id: \.offset) { pair in
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "lightbulb.fill")
+                                    .foregroundStyle(Theme.accent)
+                                Text(pair.element)
+                                    .foregroundStyle(.white)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                            }
+                            .padding(14)
+                            .background(Theme.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        Text("分析只用你部機入面已確認嘅港幣交易計算，資料唔會離開部機。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("AI")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+// MARK: - 戶口
+
+struct AccountsView: View {
+    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    private var transactions: [LedgerTransaction]
+
+    @State private var customAccounts: [String] = []
+    @State private var newAccountName = ""
+
+    private let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
+
+    private struct AccountBalance: Identifiable {
+        var name: String
+        var balance: Int
+        var id: String { name }
+    }
+
+    private var balances: [AccountBalance] {
+        var names = presetAccounts
+        for name in customAccounts where !names.contains(name) {
+            names.append(name)
+        }
+        for transaction in transactions where !names.contains(transaction.accountName) {
+            names.append(transaction.accountName)
+        }
+        var result: [AccountBalance] = []
+        for name in names {
+            var balance = 0
+            for transaction in transactions {
+                if transaction.accountName == name
+                    && transaction.status == .confirmed
+                    && transaction.currencyCode == "HKD" {
+                    if transaction.direction == .income {
+                        balance += transaction.amountMinor
+                    } else if transaction.direction == .expense {
+                        balance -= transaction.amountMinor
+                    }
+                }
+            }
+            result.append(AccountBalance(name: name, balance: balance))
+        }
+        result.sort { $0.balance > $1.balance }
+        return result
+    }
+
+    private var netAssets: Int {
+        var sum = 0
+        for account in balances {
+            sum += account.balance
+        }
+        return sum
+    }
+
+    private var totalAssets: Int {
+        var sum = 0
+        for account in balances where account.balance > 0 {
+            sum += account.balance
+        }
+        return sum
+    }
+
+    private var totalLiabilities: Int {
+        var sum = 0
+        for account in balances where account.balance < 0 {
+            sum += -account.balance
+        }
+        return sum
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                List {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("淨資產（已確認港幣交易推算）")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                            Text(LedgerFormat.signedHKD(netAssets))
+                                .font(.largeTitle)
+                                .fontWeight(.bold)
+                                .foregroundStyle(netAssets >= 0 ? Theme.income : Theme.expense)
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("資產")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.secondaryText)
+                                    Text(LedgerFormat.hkd(totalAssets))
+                                        .foregroundStyle(Theme.income)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("負債")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.secondaryText)
+                                    Text(LedgerFormat.hkd(totalLiabilities))
+                                        .foregroundStyle(Theme.expense)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .listRowBackground(Theme.cardLight)
+
+                    Section("戶口") {
+                        ForEach(balances) { account in
+                            HStack(spacing: 12) {
+                                Image(systemName: "wallet.pass.fill")
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(width: 32, height: 32)
+                                    .background(Theme.accent.opacity(0.16))
+                                    .clipShape(Circle())
+                                Text(account.name)
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Text(LedgerFormat.signedHKD(account.balance))
+                                    .font(.headline)
+                                    .foregroundStyle(account.balance >= 0 ? Theme.income : Theme.expense)
+                            }
+                            .listRowBackground(Theme.card)
+                        }
+                    }
+
+                    Section("新增戶口") {
+                        HStack {
+                            TextField("戶口名稱，例如 渣打銀行", text: $newAccountName)
+                            Button("新增") {
+                                addAccount()
+                            }
+                            .foregroundStyle(Theme.accent)
+                            .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                        .listRowBackground(Theme.card)
+                    }
+
+                    Section {
+                        Text("結餘由已確認港幣交易推算（收入加、支出減），唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .listRowBackground(Color.clear)
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+            }
+            .navigationTitle("戶口")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+            }
+        }
+    }
+
+    private func addAccount() {
+        let name = newAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty {
+            return
+        }
+        if !customAccounts.contains(name) {
+            customAccounts.append(name)
+            UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
+        }
+        newAccountName = ""
+    }
+}
