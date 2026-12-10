@@ -15,6 +15,10 @@ struct ReceiptOCRView: View {
     @State private var amountText = ""
     @State private var message = ""
     @State private var isWorking = false
+    @State private var currencyCode = "HKD"
+    @State private var receiptDate = Date()
+    @State private var detectedCurrencyText = ""
+    @State private var detectedDateText = ""
 
     var body: some View {
         ZStack {
@@ -34,8 +38,24 @@ struct ReceiptOCRView: View {
                 .listRowBackground(Theme.card)
                 Section("辨識結果（可修改）") {
                     TextField("商戶", text: $merchant)
-                    TextField("金額（港幣）", text: $amountText)
+                    TextField("金額", text: $amountText)
                         .keyboardType(.decimalPad)
+                    Picker("幣別", selection: $currencyCode) {
+                        ForEach(["HKD", "CNY", "JPY", "USD", "EUR", "GBP"], id: \.self) { code in
+                            Text(code).tag(code)
+                        }
+                    }
+                    if !detectedCurrencyText.isEmpty {
+                        Text("偵測到幣別：" + detectedCurrencyText)
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    DatePicker("交易日期", selection: $receiptDate, displayedComponents: [.date, .hourAndMinute])
+                    if !detectedDateText.isEmpty {
+                        Text("偵測到日期：" + detectedDateText)
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
                     if !recognizedText.isEmpty {
                         Text(recognizedText)
                             .font(.caption)
@@ -93,28 +113,104 @@ struct ReceiptOCRView: View {
         if let parsed = BankMessageParser.parseAmountString(extractAmount(from: recognizedText)) {
             amountText = String(format: "%.2f", Double(parsed.amountMinor) / 100.0)
         }
-        message = "辨識完成，請核對商戶同金額。"
+        let detectedCurrency = detectCurrency(from: recognizedText)
+        currencyCode = detectedCurrency
+        detectedCurrencyText = detectedCurrency
+        if let detectedDate = extractReceiptDate(from: recognizedText) {
+            receiptDate = detectedDate
+            detectedDateText = LedgerFormat.dateTimeText(detectedDate)
+        } else {
+            detectedDateText = ""
+        }
+        message = "辨識完成，請核對商戶、金額、幣別同日期。"
     }
 
     private func extractAmount(from text: String) -> String {
-        let keywords = ["總計", "合計", "TOTAL", "Total", "應付", "金額"]
+        let totalKeywords = ["總計", "合共", "TOTAL", "Total", "應付總額", "應付", "總額"]
+        let ignoreKeywords = ["小計", "稅項", "服務費", "稅", "折扣", "找續"]
         let lines = text.components(separatedBy: .newlines)
+        var totalBest = 0.0
+        var totalBestText = ""
         for line in lines {
-            for keyword in keywords where line.contains(keyword) {
-                if let amount = firstNumber(in: line) {
-                    return amount
+            for keyword in totalKeywords where line.contains(keyword) {
+                if let number = firstNumber(in: line), let value = Double(number), value > totalBest {
+                    totalBest = value
+                    totalBestText = number
                 }
             }
+        }
+        if !totalBestText.isEmpty {
+            return totalBestText
         }
         var largest = 0.0
         var largestText = ""
         for line in lines {
+            if ignoreKeywords.contains(where: { line.contains($0) }) {
+                continue
+            }
             if let number = firstNumber(in: line), let value = Double(number), value > largest {
                 largest = value
                 largestText = number
             }
         }
         return largestText
+    }
+
+    private func detectCurrency(from text: String) -> String {
+        if text.contains("港幣") || text.contains("港元") || text.contains("HKD") || text.contains("HK$") {
+            return "HKD"
+        }
+        if text.contains("人民幣") || text.contains("CNY") || text.contains("元") {
+            return "CNY"
+        }
+        if text.contains("日圓") || text.contains("円") || text.contains("JPY") {
+            return "JPY"
+        }
+        if text.contains("美元") || text.contains("USD") {
+            return "USD"
+        }
+        if text.contains("歐元") || text.contains("EUR") {
+            return "EUR"
+        }
+        if text.contains("英鎊") || text.contains("GBP") {
+            return "GBP"
+        }
+        return "HKD"
+    }
+
+    private func extractReceiptDate(from text: String) -> Date? {
+        let dateFormats = ["yyyy/MM/dd", "yyyy-MM-dd", "dd/MM/yyyy", "yyyy年M月d日"]
+        let datePattern = "(\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})|(\\d{1,2}/\\d{1,2}/\\d{4})|(\\d{4}年\\d{1,2}月\\d{1,2}日)"
+        guard let dateRegex = try? NSRegularExpression(pattern: datePattern) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let dateMatch = dateRegex.firstMatch(in: text, range: range),
+              let dateRange = Range(dateMatch.range, in: text) else { return nil }
+        let dateText = String(text[dateRange])
+        var foundDate: Date? = nil
+        for format in dateFormats {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = format
+            if let value = formatter.date(from: dateText) {
+                foundDate = value
+                break
+            }
+        }
+        guard let baseDate = foundDate else { return nil }
+        let timePattern = "([01]\\d|2[0-3]):[0-5]\\d"
+        if let timeRegex = try? NSRegularExpression(pattern: timePattern),
+           let timeMatch = timeRegex.firstMatch(in: text, range: range),
+           let timeRange = Range(timeMatch.range, in: text) {
+            let timeText = String(text[timeRange])
+            let parts = timeText.components(separatedBy: ":")
+            if parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]) {
+                var components = Calendar.current.dateComponents([.year, .month, .day], from: baseDate)
+                components.hour = hour
+                components.minute = minute
+                return Calendar.current.date(from: components) ?? baseDate
+            }
+        }
+        return baseDate
     }
 
     private func firstNumber(in line: String) -> String? {
@@ -139,9 +235,11 @@ struct ReceiptOCRView: View {
     private func saveTransaction() {
         guard let amount = Double(amountText), amount > 0 else { return }
         let finalMerchant = merchant.isEmpty ? "收據消費" : merchant
+        let amountMinor = currencyCode == "JPY" ? Int(amount.rounded()) : Int((amount * 100.0).rounded())
         let transaction = LedgerTransaction(
-            amountMinor: Int((amount * 100.0).rounded()),
-            currencyCode: "HKD",
+            createdAt: receiptDate,
+            amountMinor: amountMinor,
+            currencyCode: currencyCode,
             direction: .expense,
             merchant: finalMerchant,
             category: BankMessageParser.category(merchant: finalMerchant, message: recognizedText),
@@ -171,8 +269,9 @@ struct VoiceEntryView: View {
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
-            Form {
-                Section("講一句就入帳") {
+            VStack(spacing: 0) {
+                Form {
+                    Section("講一句就入帳") {
                     Text("例如：「食飯六十蚊」「搭車十二蚊五毫」。辨識優先用本機，唔得先用系統服務。")
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
@@ -184,8 +283,6 @@ struct VoiceEntryView: View {
                         Label(isRecording ? "停止錄音" : "開始講", systemImage: isRecording ? "stop.circle.fill" : "mic.circle.fill")
                     }
                     .foregroundStyle(isRecording ? Theme.expense : Theme.accent)
-                    Button("用呢句入帳（待確認）") { saveFromTranscript() }
-                        .disabled(transcript.isEmpty)
                     if !message.isEmpty {
                         Text(message)
                             .font(.caption)
@@ -197,8 +294,22 @@ struct VoiceEntryView: View {
                     TextField("例如 食飯 60", text: $transcript)
                 }
                 .listRowBackground(Theme.card)
+                }
+                .scrollContentBackground(.hidden)
+                Button {
+                    saveFromTranscript()
+                } label: {
+                    Text(transcript.isEmpty ? "先撳「開始講」錄音" : "用呢句入帳（待確認）")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                }
+                .foregroundStyle(transcript.isEmpty ? Theme.secondaryText : .black)
+                .background(transcript.isEmpty ? Theme.cardLight : Theme.accent)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .disabled(transcript.isEmpty)
+                .padding(16)
             }
-            .scrollContentBackground(.hidden)
         }
         .navigationTitle("語音入帳")
         .navigationBarTitleDisplayMode(.inline)
