@@ -409,6 +409,8 @@ struct PendingTransactionsView: View {
                 Button {
                     transaction.status = .confirmed
                     transaction.needsReview = false
+                    let learnedCategory = transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName
+                    FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
                     try? modelContext.save()
                 } label: {
                     Label("快速新增", systemImage: "checkmark")
