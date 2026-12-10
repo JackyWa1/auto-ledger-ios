@@ -1,0 +1,101 @@
+import SwiftUI
+import WatchConnectivity
+
+@main
+struct AutoLedgerWatchApp: App {
+    var body: some Scene {
+        WindowGroup {
+            WatchContentView()
+        }
+    }
+}
+
+struct WatchContentView: View {
+    @State private var todayExpenseMinor = 0
+    @State private var pendingCount = 0
+    @State private var amountText = ""
+    @State private var message = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("自動記帳", systemImage: "wallet.pass.fill")
+                    .foregroundStyle(.green)
+                Text("今日支出")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(String(format: "$%.2f", Double(todayExpenseMinor) / 100.0))
+                    .font(.title3)
+                    .fontWeight(.bold)
+                Text("待確認 " + String(pendingCount) + " 筆")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                TextField("金額", text: $amountText)
+                Button("快速記支出") {
+                    sendExpense()
+                }
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+            }
+            .padding()
+        }
+        .onAppear {
+            WatchSessionHelper.shared.activate { expense, pending in
+                todayExpenseMinor = expense
+                pendingCount = pending
+            }
+        }
+    }
+
+    private func sendExpense() {
+        guard let amount = Double(amountText), amount > 0 else {
+            message = "入返金額先。"
+            return
+        }
+        WatchSessionHelper.shared.sendExpense(amountMinor: Int((amount * 100.0).rounded()))
+        message = "已傳去 iPhone 待確認。"
+        amountText = ""
+    }
+}
+
+final class WatchSessionHelper: NSObject, WCSessionDelegate {
+    static let shared = WatchSessionHelper()
+    private var onUpdate: ((Int, Int) -> Void)? = nil
+
+    func activate(onUpdate: @escaping (Int, Int) -> Void) {
+        self.onUpdate = onUpdate
+        if WCSession.isSupported() {
+            WCSession.default.delegate = self
+            WCSession.default.activate()
+        }
+    }
+
+    func sendExpense(amountMinor: Int) {
+        let payload: [String: Any] = ["watchExpenseMinor": amountMinor, "watchMerchant": "Apple Watch"]
+        if WCSession.default.isReachable {
+            WCSession.default.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+        } else {
+            WCSession.default.transferUserInfo(payload)
+        }
+    }
+
+    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        let context = session.receivedApplicationContext
+        let expense = context["widgetTodayExpenseMinor"] as? Int ?? 0
+        let pending = context["widgetPendingCount"] as? Int ?? 0
+        DispatchQueue.main.async {
+            self.onUpdate?(expense, pending)
+        }
+    }
+
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        let expense = applicationContext["widgetTodayExpenseMinor"] as? Int ?? 0
+        let pending = applicationContext["widgetPendingCount"] as? Int ?? 0
+        DispatchQueue.main.async {
+            self.onUpdate?(expense, pending)
+        }
+    }
+}
