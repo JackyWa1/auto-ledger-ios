@@ -6,10 +6,10 @@ import Foundation
 /// 用法：捷徑 → 自動化 → 訊息（篩選銀行寄件人／關鍵字）→ 立即執行 →
 /// 加入「匯入銀行訊息」動作 → 訊息內容揀「捷徑輸入」（Shortcut Input）。
 struct ImportBankMessageIntent: AppIntent {
-    static var title: LocalizedStringResource = "匯入銀行訊息"
-    static var description = IntentDescription("解析銀行交易訊息，自動記入帳本。驗證碼同推廣訊息會被忽略。")
+    static let title: LocalizedStringResource = "匯入銀行訊息"
+    static let description = IntentDescription("解析銀行交易訊息，自動記入帳本。驗證碼同推廣訊息會被忽略。")
     /// 背景執行，唔好彈開 app 打擾用家。
-    static var openAppWhenRun: Bool = false
+    static let openAppWhenRun: Bool = false
 
     @Parameter(title: "訊息內容")
     var message: String
