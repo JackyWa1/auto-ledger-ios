@@ -1,8 +1,70 @@
 import SwiftUI
 import SwiftData
+import LocalAuthentication
 
 struct ContentView: View {
+    @State private var unlocked = !FeatureStore.faceIDEnabled
+    @State private var authFailed = false
+
     var body: some View {
+        Group {
+            if unlocked {
+                mainTabs
+            } else {
+                lockScreen
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            if !unlocked {
+                authenticate()
+            }
+        }
+    }
+
+    private var lockScreen: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 16) {
+                Image(systemName: "faceid")
+                    .font(.system(size: 56))
+                    .foregroundStyle(Theme.accent)
+                Text("自動記帳已鎖定")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                if authFailed {
+                    Text("驗證失敗，請再試。")
+                        .foregroundStyle(Theme.expense)
+                }
+                Button("用 Face ID / 密碼解鎖") {
+                    authenticate()
+                }
+                .font(.headline)
+                .foregroundStyle(.black)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .background(Theme.accent)
+                .clipShape(Capsule())
+            }
+        }
+    }
+
+    private func authenticate() {
+        let context = LAContext()
+        var error: NSError? = nil
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解鎖自動記帳") { success, _ in
+                DispatchQueue.main.async {
+                    unlocked = success
+                    authFailed = !success
+                }
+            }
+        } else {
+            unlocked = true
+        }
+    }
+
+    private var mainTabs: some View {
         TabView {
             LedgerView()
                 .tabItem { Label("帳目", systemImage: "list.bullet.rectangle.fill") }
@@ -16,7 +78,6 @@ struct ContentView: View {
                 .tabItem { Label("設定", systemImage: "gearshape.fill") }
         }
         .tint(Theme.accent)
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -33,6 +94,10 @@ struct LedgerView: View {
     @State private var showingAdd = false
     @State private var showingPending = false
     @State private var editingTransaction: LedgerTransaction? = nil
+    @State private var filterCategory = "全部"
+    @State private var filterAccount = "全部"
+    @State private var filterDirection = "全部"
+    @State private var currentLedger = FeatureStore.currentLedger
 
     private let subTabs = ["每日", "日曆", "預算", "備註", "訂閱"]
 
@@ -40,12 +105,16 @@ struct LedgerView: View {
         LedgerFormat.month(byAdding: monthOffset, to: Date())
     }
 
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
+
     private var pendingTransactions: [LedgerTransaction] {
-        transactions.filter { $0.status == .pending }
+        ledgerTransactions.filter { $0.status == .pending }
     }
 
     private var monthConfirmed: [LedgerTransaction] {
-        LedgerStats.confirmed(transactions, in: displayedMonth)
+        LedgerStats.confirmed(ledgerTransactions, in: displayedMonth)
     }
 
     private var monthIncome: Int {
@@ -78,6 +147,15 @@ struct LedgerView: View {
 
     private var dayGroups: [DayGroup] {
         var filtered = monthConfirmed
+        if filterCategory != "全部" {
+            filtered = filtered.filter { $0.categoryRaw == filterCategory || $0.customCategoryName == filterCategory }
+        }
+        if filterAccount != "全部" {
+            filtered = filtered.filter { $0.accountName == filterAccount }
+        }
+        if filterDirection != "全部" {
+            filtered = filtered.filter { $0.direction.label == filterDirection }
+        }
         if !searchText.isEmpty {
             filtered = filtered.filter { transaction in
                 transaction.merchant.localizedCaseInsensitiveContains(searchText)
@@ -112,9 +190,55 @@ struct LedgerView: View {
                 }
                 addButton
             }
-            .navigationTitle("帳目")
+            .navigationTitle("帳目・" + currentLedger)
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "搜尋商戶、備註、戶口")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Picker("帳本", selection: $currentLedger) {
+                            ForEach(FeatureStore.ledgers, id: \.self) { name in
+                                Text(name).tag(name)
+                            }
+                        }
+                        Picker("分類篩選", selection: $filterCategory) {
+                            Text("全部").tag("全部")
+                            ForEach(ExpenseCategory.allCases) { category in
+                                Text(category.rawValue).tag(category.rawValue)
+                            }
+                            ForEach(FeatureStore.customCategories) { category in
+                                Text(category.name).tag(category.name)
+                            }
+                        }
+                        Picker("方向篩選", selection: $filterDirection) {
+                            Text("全部").tag("全部")
+                            Text("支出").tag("支出")
+                            Text("收入").tag("收入")
+                            Text("轉帳").tag("轉帳")
+                        }
+                        Button("清除篩選") {
+                            filterCategory = "全部"
+                            filterAccount = "全部"
+                            filterDirection = "全部"
+                            searchText = ""
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    }
+                }
+            }
+            .searchable(text: $searchText, prompt: "搜尋商戶、備註、戶口、分類")
+            .onAppear {
+                currentLedger = FeatureStore.currentLedger
+                RecurringGenerator.generateDue(context: modelContext)
+                NotificationHelper.refreshCardReminders()
+                WidgetSnapshot.update(transactions: transactions)
+            }
+            .onChange(of: currentLedger) { _, newValue in
+                FeatureStore.currentLedger = newValue
+            }
+            .onChange(of: transactions.count) { _, _ in
+                WidgetSnapshot.update(transactions: transactions)
+            }
             .sheet(isPresented: $showingAdd) {
                 TransactionEditorView(transaction: nil)
             }
@@ -179,7 +303,7 @@ struct LedgerView: View {
         } else if subTab == "備註" {
             MonthlyNoteView(month: displayedMonth)
         } else if subTab == "訂閱" {
-            SubscriptionListView(transactions: transactions)
+            SubscriptionListView(transactions: ledgerTransactions)
         } else {
             dailyList
         }
@@ -315,7 +439,17 @@ struct LedgerView: View {
     private func confirmTransaction(_ transaction: LedgerTransaction) {
         transaction.status = .confirmed
         transaction.needsReview = false
+        let learnedCategory = transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName
+        FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
+        applyCashback(transaction)
         try? modelContext.save()
+    }
+
+    private func applyCashback(_ transaction: LedgerTransaction) {
+        if transaction.direction != .expense { return }
+        for card in FeatureStore.cardRules where card.name == transaction.accountName && card.cashbackPercent > 0 {
+            transaction.cashbackMinor = Int((Double(transaction.amountMinor) * card.cashbackPercent / 100.0).rounded())
+        }
     }
 
     private func deleteTransaction(_ transaction: LedgerTransaction) {
