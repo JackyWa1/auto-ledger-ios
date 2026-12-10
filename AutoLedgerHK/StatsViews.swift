@@ -212,6 +212,100 @@ struct AIInsightsView: View {
     @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
+    private var currentMonthConfirmed: [LedgerTransaction] {
+        LedgerStats.confirmed(transactions, in: LedgerFormat.month(byAdding: 0, to: Date()))
+    }
+
+    private var previousMonthConfirmed: [LedgerTransaction] {
+        LedgerStats.confirmed(transactions, in: LedgerFormat.month(byAdding: -1, to: Date()))
+    }
+
+    private struct CategoryIncrease {
+        var category: ExpenseCategory
+        var increase: Int
+        var percent: Double
+    }
+
+    private var biggestCategoryIncrease: CategoryIncrease? {
+        let currentTotals = LedgerStats.categoryTotals(currentMonthConfirmed, direction: .expense)
+        let previousTotals = LedgerStats.categoryTotals(previousMonthConfirmed, direction: .expense)
+        var best: CategoryIncrease? = nil
+        for item in currentTotals {
+            var previousTotal = 0
+            for previousItem in previousTotals where previousItem.category == item.category {
+                previousTotal = previousItem.total
+            }
+            let increase = item.total - previousTotal
+            if increase > 0 {
+                let percent = previousTotal > 0 ? Double(increase) / Double(previousTotal) * 100.0 : 100.0
+                if let existing = best {
+                    if increase > existing.increase {
+                        best = CategoryIncrease(category: item.category, increase: increase, percent: percent)
+                    }
+                } else {
+                    best = CategoryIncrease(category: item.category, increase: increase, percent: percent)
+                }
+            }
+        }
+        return best
+    }
+
+    private var biggestExpense: LedgerTransaction? {
+        currentMonthConfirmed
+            .filter { $0.direction == .expense }
+            .max { $0.amountMinor < $1.amountMinor }
+    }
+
+    private var weekendExpenseShare: Double {
+        let currentExpense = LedgerStats.total(currentMonthConfirmed, direction: .expense)
+        if currentExpense <= 0 {
+            return 0
+        }
+        var weekend = 0
+        for transaction in currentMonthConfirmed where transaction.direction == .expense {
+            let weekday = Calendar.current.component(.weekday, from: transaction.createdAt)
+            if weekday == 1 || weekday == 7 {
+                weekend += transaction.amountMinor
+            }
+        }
+        return Double(weekend) / Double(currentExpense)
+    }
+
+    private var weekendExpenseMinor: Int {
+        let currentExpense = LedgerStats.total(currentMonthConfirmed, direction: .expense)
+        return Int((Double(currentExpense) * weekendExpenseShare).rounded())
+    }
+
+    private var currentMonthExpenseMinor: Int {
+        LedgerStats.total(currentMonthConfirmed, direction: .expense)
+    }
+
+    private let suggestedQuestions = ["今個月飲食使咗幾多？", "邊度使最多？", "呢個月用咗幾多？"]
+
+    private func insightCard(icon: String, title: String, value: String, subtitle: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.title2)
+                .foregroundStyle(Theme.accent)
+                .frame(width: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                Text(value)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            Spacer()
+        }
+        .padding(14)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
     private var insights: [String] {
         let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
         let lastMonth = LedgerFormat.month(byAdding: -1, to: Date())
@@ -325,6 +419,50 @@ struct AIInsightsView: View {
                             .padding(14)
                             .background(Theme.accent)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        if let increase = biggestCategoryIncrease {
+                            insightCard(
+                                icon: "chart.line.uptrend.xyaxis",
+                                title: "比上個月升最多嘅分類",
+                                value: increase.category.rawValue + " +" + LedgerFormat.hkd(increase.increase),
+                                subtitle: String(format: "比上個月升咗 %.1f%%", increase.percent)
+                            )
+                        }
+                        if let biggest = biggestExpense {
+                            insightCard(
+                                icon: "creditcard.fill",
+                                title: "最大一筆消費",
+                                value: biggest.merchant + " " + LedgerFormat.hkd(biggest.amountMinor),
+                                subtitle: LedgerFormat.dateTimeText(biggest.createdAt)
+                            )
+                        }
+                        insightCard(
+                            icon: "calendar.badge.clock",
+                            title: "週末消費佔比",
+                            value: String(format: "%.1f%%", weekendExpenseShare * 100.0),
+                            subtitle: "六日支出 " + LedgerFormat.hkd(weekendExpenseMinor) + "／今個月支出 " + LedgerFormat.hkd(currentMonthExpenseMinor)
+                        )
+                        Text("建議問題（撳落去直接問 AI）")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        ForEach(suggestedQuestions, id: \.self) { question in
+                            NavigationLink {
+                                AIChatView(initialQuestion: question)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "bubble.left.fill")
+                                    Text(question)
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.secondaryText)
+                                }
+                                .padding(14)
+                                .background(Theme.card)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
                         }
                         ForEach(Array(insights.enumerated()), id: \.offset) { pair in
                             HStack(alignment: .top, spacing: 10) {
