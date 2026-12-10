@@ -24,9 +24,6 @@ targets:
         embed: true
       - target: AutoLedgerWatch
         embed: true
-        copy:
-          destination: productsDirectory
-          subpath: "$(CONTENTS_FOLDER_PATH)/Watch"
     entitlements:
       path: AutoLedgerHK/AutoLedgerHK.entitlements
       properties:
@@ -49,7 +46,7 @@ targets:
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
 
   AutoLedgerWidget:
-    type: application.app-extension
+    type: app-extension
     platform: iOS
     sources:
       - AutoLedgerWidget
