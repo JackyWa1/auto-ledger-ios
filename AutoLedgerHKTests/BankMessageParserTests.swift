@@ -118,4 +118,64 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(a, b)
         XCTAssertNotEqual(a, c)
     }
+
+    // MARK: - v3 捷徑「記錄交易」
+
+    func testParseAmountStringHKD() {
+        let result = BankMessageParser.parseAmountString("HK$12.50")
+        XCTAssertEqual(result?.amountMinor, 1250)
+        XCTAssertEqual(result?.currencyCode, "HKD")
+    }
+
+    func testParseAmountStringPlainNumberDefaultsHKD() {
+        let result = BankMessageParser.parseAmountString("342.5")
+        XCTAssertEqual(result?.amountMinor, 34250)
+        XCTAssertEqual(result?.currencyCode, "HKD")
+    }
+
+    func testParseAmountStringCNY() {
+        let result = BankMessageParser.parseAmountString("¥88.00")
+        XCTAssertEqual(result?.amountMinor, 8800)
+        XCTAssertEqual(result?.currencyCode, "CNY")
+        let rmb = BankMessageParser.parseAmountString("RMB 1,200.00")
+        XCTAssertEqual(rmb?.amountMinor, 120000)
+        XCTAssertEqual(rmb?.currencyCode, "CNY")
+    }
+
+    func testParseAmountStringInvalid() {
+        XCTAssertNil(BankMessageParser.parseAmountString(""))
+        XCTAssertNil(BankMessageParser.parseAmountString("冇金額"))
+        XCTAssertNil(BankMessageParser.parseAmountString("HKD 0"))
+    }
+
+    func testCombinedNotificationTextParses() {
+        // 模擬通知自動化傳入嘅 Title + Body 合併文字（合成範例）。
+        let combined = "Mox\n你喺百佳消費咗 HKD 342.50"
+        let result = parsed(combined)
+        XCTAssertEqual(result.amountMinor, 34250)
+        XCTAssertEqual(result.currencyCode, "HKD")
+        XCTAssertEqual(result.direction, .expense)
+        XCTAssertEqual(result.merchant, "百佳")
+        XCTAssertEqual(result.category, .supermarket)
+    }
+
+    func testCategoryAndIncomeHelpers() {
+        XCTAssertEqual(BankMessageParser.category(merchant: "港鐵", message: ""), .transport)
+        XCTAssertEqual(BankMessageParser.category(merchant: "麥當勞", message: ""), .dining)
+        XCTAssertTrue(BankMessageParser.looksLikeIncome("收到退款 HKD 50"))
+        XCTAssertFalse(BankMessageParser.looksLikeIncome("消費 HKD 50"))
+    }
+
+    func testCardLast4FromCardText() {
+        XCTAssertEqual(BankMessageParser.cardLast4(fromCardText: "八達通 •••• 1234"), "1234")
+        XCTAssertEqual(BankMessageParser.cardLast4(fromCardText: "Mox Card 9876"), "9876")
+        XCTAssertNil(BankMessageParser.cardLast4(fromCardText: "八達通"))
+    }
+
+    func testInferAccountNameV3Apps() {
+        XCTAssertEqual(BankMessageParser.inferAccountName(sender: "BOCHK", message: "簽賬 HKD 100"), "銀行")
+        XCTAssertEqual(BankMessageParser.inferAccountName(sender: "恒生", message: "簽賬 HKD 100"), "銀行")
+        XCTAssertEqual(BankMessageParser.inferAccountName(sender: "銀包", message: "付款 HKD 100"), "信用卡")
+        XCTAssertEqual(BankMessageParser.inferAccountName(sender: "AlipayHK", message: "付款 HKD 100"), "AlipayHK")
+    }
 }
