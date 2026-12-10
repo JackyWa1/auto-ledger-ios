@@ -43,6 +43,86 @@ struct ImportBankMessageIntent: AppIntent {
 /// 令 Siri／捷徑搜尋搵到呢個動作。
 /// 注意：message 係必填參數，經 Siri 觸發嗰陣系統會追問內容；
 /// 自動化入面就由「捷徑輸入」直接傳入。
+/// 俾「通知」同「錢包點卡」自動化呼叫嘅 App Intent，參數全部可選。
+///
+/// 通知自動化接駁：Body = 內文、Title = 標題、App = App 名稱。
+/// 錢包點卡自動化接駁：金額 = 數量／金額、商戶 = 商戶、卡或票證 = 卡或票證。
+/// 交易會入「待確認」隊列，唔會彈開 app。
+struct RecordTransactionIntent: AppIntent {
+    static let title: LocalizedStringResource = "記錄交易"
+    static let description = IntentDescription("將通知或者錢包點卡嘅交易記入帳本待確認隊列。參數全部可選，捷徑接駁邊啲變數就用邊啲。")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "金額", default: "")
+    var amount: String
+
+    @Parameter(title: "商戶", default: "")
+    var merchant: String
+
+    @Parameter(title: "卡或票證", default: "")
+    var card: String
+
+    @Parameter(title: "名稱", default: "")
+    var name: String
+
+    @Parameter(title: "App", default: "")
+    var app: String
+
+    @Parameter(title: "Title", default: "")
+    var notificationTitle: String
+
+    @Parameter(title: "Subtitle", default: "")
+    var subtitle: String
+
+    @Parameter(title: "Body", default: "")
+    var body: String
+
+    @Parameter(title: "日期", default: "")
+    var date: String
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("記錄交易") {
+            \.$amount
+            \.$merchant
+            \.$card
+            \.$name
+            \.$app
+            \.$notificationTitle
+            \.$subtitle
+            \.$body
+            \.$date
+        }
+    }
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let amountText = amount
+        let merchantText = merchant
+        let cardText = card
+        let nameText = name
+        let appText = app
+        let titleText = notificationTitle
+        let subtitleText = subtitle
+        let bodyText = body
+        let dateText = date
+        let outcome = await MainActor.run {
+            TransactionImporter.importShortcutTransaction(
+                amount: amountText,
+                merchant: merchantText,
+                card: cardText,
+                name: nameText,
+                app: appText,
+                title: titleText,
+                subtitle: subtitleText,
+                body: bodyText,
+                date: dateText
+            )
+        }
+        return .result(dialog: IntentDialog("\(outcome.dialogText)"))
+    }
+}
+
 struct AutoLedgerShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -50,6 +130,12 @@ struct AutoLedgerShortcuts: AppShortcutsProvider {
             phrases: ["用 \(.applicationName) 匯入銀行訊息"],
             shortTitle: "匯入銀行訊息",
             systemImageName: "text.badge.plus"
+        )
+        AppShortcut(
+            intent: RecordTransactionIntent(),
+            phrases: ["用 \(.applicationName) 記錄交易"],
+            shortTitle: "記錄交易",
+            systemImageName: "bolt.badge.plus"
         )
     }
 }
