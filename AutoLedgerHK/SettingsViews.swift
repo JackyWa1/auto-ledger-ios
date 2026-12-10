@@ -43,7 +43,7 @@ enum CSVExportRange: String, CaseIterable, Identifiable {
 // MARK: - 設定
 
 struct SettingsView: View {
-@Query(sort: \LedgerTransaction.createdAt, order:.reverse)
+@Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order:.reverse)
 private var transactions: [LedgerTransaction]
 
 @State private var exportURL: URL? = nil
@@ -101,6 +101,14 @@ PendingTransactionsView()
 } label: {
 Label("待確認交易", systemImage: "clock.badge.exclamationmark")
 }
+NavigationLink {
+TrashView()
+} label: {
+ Label("已刪除待確認", systemImage: "trash")
+}
+Text("刪咗嘅待確認交易會喺呢度只保留 3 日，3 日內可以還原，過期自動永久刪除。")
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
 }
 .listRowBackground(Theme.card)
 
