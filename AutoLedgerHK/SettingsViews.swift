@@ -8,6 +8,7 @@ struct SettingsView: View {
 private var transactions: [LedgerTransaction]
 
 @State private var exportURL: URL? = nil
+@State private var showingShortcutSetup = false
 
 var body: some View {
 NavigationStack {
@@ -15,6 +16,30 @@ ZStack {
 Theme.background.ignoresSafeArea()
 List {
 Section("自動記帳") {
+Button {
+showingShortcutSetup = true
+} label: {
+HStack(spacing: 10) {
+Image(systemName: "bolt.fill")
+.font(.headline)
+VStack(alignment: .leading, spacing: 2) {
+Text("一鍵設定自動記帳捷徑")
+.font(.headline)
+Text("通知同錢包點卡自動入待確認，撳入去跟住設定")
+.font(.caption)
+}
+Spacer()
+Image(systemName: "chevron.right")
+.font(.caption)
+}
+.foregroundStyle(.black)
+.frame(maxWidth: .infinity, alignment: .leading)
+.padding(.vertical, 10)
+.padding(.horizontal, 12)
+.background(Theme.accent)
+.clipShape(RoundedRectangle(cornerRadius: 12))
+}
+.buttonStyle(.plain)
 NavigationLink {
 SetupGuideView()
 } label: {
@@ -72,7 +97,7 @@ Section("關於") {
 HStack {
 Text("版本")
 Spacer()
-Text("2.0")
+Text("3.0")
 .foregroundStyle(Theme.secondaryText)
 }
 Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。")
@@ -86,6 +111,9 @@ Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你
 }
 .navigationTitle("設定")
 .navigationBarTitleDisplayMode(.inline)
+.sheet(isPresented: $showingShortcutSetup) {
+ShortcutSetupView()
+}
 .onChange(of: transactions.count) { _, _ in
 exportURL = nil
 }
@@ -282,4 +310,118 @@ source:.pasteTest
 resultText = outcome.dialogText
 }
 }
+}
+
+// MARK: - 一鍵設定自動記帳捷徑
+
+struct ShortcutSetupView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var openFailed = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                List {
+                    Section {
+                        Button {
+                            openShortcutsApp()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.headline)
+                                Text("開啟捷徑 App 建立自動化")
+                                    .font(.headline)
+                                Spacer()
+                                Image(systemName: "arrow.up.forward.app")
+                            }
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 12)
+                            .padding(.horizontal, 12)
+                            .background(Theme.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        if openFailed {
+                            Text("開唔到捷徑 App，請自己去主畫面開「捷徑」，再跟下面步驟做。")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        Text("iOS 唔俾其他 app 直接幫你建立自動化，所以要喺捷徑 App 入面撳幾下。設定一次就得，之後交易會自動入「待確認」，你撳 ✓ 先正式入帳。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .listRowBackground(Theme.card)
+
+                    Section("自動化一：通知（AlipayHK／Mox／WeChat 等）") {
+                        stepRow(1, "開「捷徑」→ 底部「自動化」→ 右上角「＋」。")
+                        stepRow(2, "揀「通知」（如果搵唔到，代表你部機 iOS 版本未有呢個觸發，改用下面錢包點卡或者訊息自動化）。")
+                        stepRow(3, "App 揀你想自動記帳嗰啲，例如 AlipayHK、銀包、Mox、BOCHK、訊息、支付寶、恒生、WeChat、拼多多，可以逐個 app 各建一個自動化。")
+                        stepRow(4, "揀「立即執行」，唔好揀「執行前詢問」。")
+                        stepRow(5, "撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。")
+                        stepRow(6, "接駁變數：Body 揀「內文」、Title 揀「標題」、App 揀「App」。其他欄位留空就得。")
+                        stepRow(7, "完成儲存。之後嗰個 app 一出交易通知，就會自動入待確認隊列。")
+                    }
+                    .listRowBackground(Theme.card)
+
+                    Section("自動化二：錢包點卡（八達通／Apple Pay）") {
+                        stepRow(1, "開「捷徑」→ 底部「自動化」→ 右上角「＋」。")
+                        stepRow(2, "揀「錢包」，再揀「點一下任何卡」（或者揀指定嗰張八達通／信用卡）。")
+                        stepRow(3, "揀「立即執行」，唔好揀「執行前詢問」。")
+                        stepRow(4, "撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。")
+                        stepRow(5, "接駁變數：金額揀「數量／金額」、商戶揀「商戶」、卡或票證揀「卡或票證」。")
+                        stepRow(6, "完成儲存。之後每次拍卡／Apple Pay 付款，就會自動入待確認隊列。")
+                    }
+                    .listRowBackground(Theme.card)
+
+                    Section("要留意") {
+                        Label("自動化只會處理設定好之後嘅新通知／新交易，舊嘅唔會補入。", systemImage: "clock.arrow.circlepath")
+                        Label("驗證碼通知會被忽略；唔肯定嘅交易會標記「請核對」。", systemImage: "checkmark.shield")
+                        Label("銀行 SMS 亦可以用「訊息」自動化加「匯入銀行訊息」動作，詳情睇設定指南。", systemImage: "message.fill")
+                        Label("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", systemImage: "lock.fill")
+                    }
+                    .listRowBackground(Theme.card)
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+            }
+            .navigationTitle("一鍵設定自動記帳")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private func openShortcutsApp() {
+        guard let url = URL(string: "shortcuts://") else {
+            openFailed = true
+            return
+        }
+        openURL(url) { accepted in
+            if !accepted {
+                openFailed = true
+            }
+        }
+    }
+
+    private func stepRow(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(number)")
+                .font(.headline)
+                .foregroundStyle(.black)
+                .frame(width: 26, height: 26)
+                .background(Theme.accent)
+                .clipShape(Circle())
+            Text(text)
+                .foregroundStyle(.white)
+        }
+        .padding(.vertical, 2)
+    }
 }
