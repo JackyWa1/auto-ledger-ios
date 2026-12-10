@@ -80,9 +80,15 @@ enum BankMessageParser {
         var reviewReasons: [String] = []
 
         // 4. 方向：支出 vs 收入／退款。
-        let (direction, directionAmbiguous) = detectDirection(lower: lower)
+        var (direction, directionAmbiguous) = detectDirection(lower: lower)
         if directionAmbiguous {
             reviewReasons.append("唔肯定係支出定收入")
+        }
+        // 八達通增值 / top-up：係轉賬（由銀行戶口增值去八達通），唔好再當支出。
+        let isOctopusTopUp = (lower.contains("增值") || lower.contains("top-up") || lower.contains("top up"))
+            && (lower.contains("八達通") || lower.contains("octopus"))
+        if isOctopusTopUp {
+            direction = .transfer
         }
         if lower.contains("還款") || lower.contains("增值") {
             reviewReasons.append("還款／增值可能係轉帳，唔係真支出")
@@ -177,12 +183,15 @@ enum BankMessageParser {
             currencyCode = "CNY"
         } else if upper.contains("USD") || upper.contains("US$") || text.contains("美元") {
             currencyCode = "USD"
-        } else if upper.contains("JPY") || text.contains("日圓") || text.contains("日元") {
+        } else if upper.contains("JPY") || text.contains("日圓") || text.contains("日元") || text.contains("円") {
             currencyCode = "JPY"
         } else if upper.contains("EUR") || text.contains("€") || text.contains("歐元") {
             currencyCode = "EUR"
         } else if upper.contains("GBP") || text.contains("£") || text.contains("英鎊") {
             currencyCode = "GBP"
+        } else if upper.contains("HKD") || upper.contains("HK$") || text.contains("港幣") || text.contains("港元") || text.contains("元") {
+            // 「港幣 123.45」「123.45 港元」「123 元」：香港情境預設港幣。
+            currencyCode = "HKD"
         }
         // 抽出第一個數字（容許千分位逗號同小數點），負號當支出金額嘅絕對值。
         let nsText = text as NSString
@@ -231,10 +240,10 @@ enum BankMessageParser {
         let nsMessage = message as NSString
         var candidates: [AmountCandidate] = []
 
-        // 格式 A：貨幣在前，例如 HKD 342.50 / HK$12.5 / $88 / ¥1,200
-        let patternA = #"(HKD|HK\$|港幣|港元|USD|US\$|JPY|CNY|RMB|人民幣|EUR|GBP|£|€|¥|\$)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"#
-        // 格式 B：金額在前，例如 342.50港元 / 1,200日圓 / 88元
-        let patternB = #"([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(港元|港幣|人民幣|日圓|日元|美元|歐元|英鎊|HKD|USD|JPY|CNY|RMB|EUR|GBP|元)"#
+        // 格式 A：貨幣在前，例如 HKD 342.50 / HK$12.5 / $88 / ¥1,200 / 港幣 123.45
+        let patternA = #"(HKD|HK\$|港幣|港元|USD|US\$|JPY|CNY|RMB|人民幣|EUR|GBP|£|€|¥|円|\$)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"#
+        // 格式 B：金額在前，例如 342.50港元 / 1,200日圓 / 88元 / 123.45 港元
+        let patternB = #"([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(港元|港幣|人民幣|日圓|日元|円|美元|歐元|英鎊|HKD|USD|JPY|CNY|RMB|EUR|GBP|元)"#
 
         collect(pattern: patternA, currencyGroup: 1, amountGroup: 2, in: nsMessage, into: &candidates)
         collect(pattern: patternB, currencyGroup: 2, amountGroup: 1, in: nsMessage, into: &candidates)
@@ -303,7 +312,7 @@ enum BankMessageParser {
             return ("HKD", false)
         case "USD", "US$", "美元":
             return ("USD", false)
-        case "JPY", "日圓", "日元":
+        case "JPY", "日圓", "日元", "円":
             return ("JPY", false)
         case "CNY", "RMB", "人民幣":
             return ("CNY", false)
