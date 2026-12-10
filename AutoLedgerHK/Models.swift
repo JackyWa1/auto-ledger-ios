@@ -112,6 +112,14 @@ final class LedgerTransaction {
     /// 戶口名稱，例如 現金 / 八達通 / 信用卡 / 銀行 / WeChat Pay。
     var accountName: String = "現金"
     var note: String = ""
+    /// 多帳本：所屬帳本名稱。
+    var ledgerName: String = "個人"
+    /// 自訂分類名稱（空 = 用內置分類）。
+    var customCategoryName: String = ""
+    /// AA 分帳資料文字。
+    var splitInfo: String = ""
+    /// 回贈金額（minor units）。
+    var cashbackMinor: Int = 0
 
     init(
         createdAt: Date = Date(),
@@ -252,27 +260,50 @@ enum TransactionImporter {
                 return .duplicate
             }
 
+            var finalCategory = parsed.category
+            var finalAccount = BankMessageParser.inferAccountName(sender: sender, message: message)
+            var customName = ""
+            if let learned = FeatureStore.learned(for: parsed.merchant) {
+                if let learnedCategory = ExpenseCategory(rawValue: learned.categoryRaw) {
+                    finalCategory = learnedCategory
+                } else {
+                    customName = learned.categoryRaw
+                }
+                finalAccount = learned.accountName
+            }
+            let autoConfirm = FeatureStore.shouldAutoConfirm(
+                merchant: parsed.merchant,
+                amountMinor: parsed.amountMinor,
+                currencyCode: parsed.currencyCode
+            )
             let transaction = LedgerTransaction(
                 amountMinor: parsed.amountMinor,
                 currencyCode: parsed.currencyCode,
                 direction: parsed.direction,
                 merchant: parsed.merchant,
-                category: parsed.category,
+                category: finalCategory,
                 cardLast4: parsed.cardLast4,
                 sender: sender,
                 rawMessage: message,
                 fingerprint: parsed.fingerprint,
-                needsReview: parsed.needsReview,
+                needsReview: parsed.needsReview && !autoConfirm,
                 source: source,
-                status: .pending,
-                accountName: BankMessageParser.inferAccountName(sender: sender, message: message)
+                status: autoConfirm ? .confirmed : .pending,
+                accountName: finalAccount
             )
+            transaction.ledgerName = FeatureStore.currentLedger
+            transaction.customCategoryName = customName
+            if let merged = TransactionImporter.mergeDuplicateIfNeeded(context: context, candidate: transaction) {
+                return merged
+            }
+            TransactionImporter.applyRefundMatching(context: context, transaction: transaction)
             context.insert(transaction)
             do {
                 try context.save()
             } catch {
                 return .ignored(reason: "儲存失敗：\(error.localizedDescription)")
             }
+            NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
 
             let amountText = LedgerTransaction.format(
                 amountMinor: parsed.amountMinor,
@@ -452,30 +483,109 @@ extension TransactionImporter {
         if let existing = try? context.fetch(descriptor), !existing.isEmpty {
             return .duplicate
         }
+        var finalCategory = category
+        var finalAccount = accountName
+        var customName = ""
+        if let learned = FeatureStore.learned(for: merchant) {
+            if let learnedCategory = ExpenseCategory(rawValue: learned.categoryRaw) {
+                finalCategory = learnedCategory
+            } else {
+                customName = learned.categoryRaw
+            }
+            finalAccount = learned.accountName
+        }
+        let autoConfirm = FeatureStore.shouldAutoConfirm(
+            merchant: merchant,
+            amountMinor: amountMinor,
+            currencyCode: currencyCode
+        )
         let transaction = LedgerTransaction(
             createdAt: createdAt,
             amountMinor: amountMinor,
             currencyCode: currencyCode,
             direction: direction,
             merchant: merchant,
-            category: category,
+            category: finalCategory,
             cardLast4: cardLast4,
             sender: sender,
             rawMessage: rawMessage,
             fingerprint: fingerprint,
-            needsReview: needsReview,
+            needsReview: needsReview && !autoConfirm,
             source: .shortcut,
-            status: .pending,
-            accountName: accountName
+            status: autoConfirm ? .confirmed : .pending,
+            accountName: finalAccount
         )
+        transaction.ledgerName = FeatureStore.currentLedger
+        transaction.customCategoryName = customName
+        if let merged = mergeDuplicateIfNeeded(context: context, candidate: transaction) {
+            return merged
+        }
+        applyRefundMatching(context: context, transaction: transaction)
         context.insert(transaction)
         do {
             try context.save()
         } catch {
             return .ignored(reason: "儲存失敗：\(error.localizedDescription)")
         }
+        NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
         let amountText = LedgerTransaction.format(amountMinor: amountMinor, currencyCode: currencyCode)
-        let summary = "\(direction.label) \(amountText)・\(merchant)（\(category.rawValue)）"
+        let summary = "\(direction.label) \(amountText)・\(merchant)（\(finalCategory.rawValue)）"
         return .inserted(summary: summary, needsReview: needsReview)
+    }
+}
+
+// MARK: - 重複合併 + 退款配對
+
+extension TransactionImporter {
+    /// 同一筆消費同時有點卡同通知：金額/貨幣/方向相同、商戶相近、10 分鐘內，合併唔重複入。
+    @MainActor
+    static func mergeDuplicateIfNeeded(context: ModelContext, candidate: LedgerTransaction) -> ImportOutcome? {
+        let descriptor = FetchDescriptor<LedgerTransaction>(
+            sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
+        )
+        guard let recent = try? context.fetch(descriptor) else { return nil }
+        for existing in recent.prefix(50) {
+            if existing.fingerprint == candidate.fingerprint { continue }
+            if existing.amountMinor != candidate.amountMinor { continue }
+            if existing.currencyCode != candidate.currencyCode { continue }
+            if existing.directionRaw != candidate.directionRaw { continue }
+            let interval = abs(existing.createdAt.timeIntervalSince(candidate.createdAt))
+            if interval > 600 { continue }
+            let sameMerchant = existing.merchant.lowercased() == candidate.merchant.lowercased()
+            let unknownMerchant = existing.merchant == BankMessageParser.unknownMerchant
+                || candidate.merchant == BankMessageParser.unknownMerchant
+            if sameMerchant || unknownMerchant {
+                if existing.merchant == BankMessageParser.unknownMerchant
+                    && candidate.merchant != BankMessageParser.unknownMerchant {
+                    existing.merchant = candidate.merchant
+                }
+                if !existing.note.contains("已合併重複通知") {
+                    existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
+                }
+                try? context.save()
+                return .duplicate
+            }
+        }
+        return nil
+    }
+
+    /// 退款配對：收入交易同之前同商戶同金額支出配對，備註標記。
+    @MainActor
+    static func applyRefundMatching(context: ModelContext, transaction: LedgerTransaction) {
+        if transaction.direction != .income { return }
+        let descriptor = FetchDescriptor<LedgerTransaction>(
+            sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
+        )
+        guard let all = try? context.fetch(descriptor) else { return }
+        for existing in all.prefix(200) {
+            if existing.direction == .expense
+                && existing.amountMinor == transaction.amountMinor
+                && existing.currencyCode == transaction.currencyCode
+                && existing.merchant.lowercased() == transaction.merchant.lowercased() {
+                let label = "退款配對：" + existing.merchant
+                transaction.note = transaction.note.isEmpty ? label : transaction.note + "・" + label
+                return
+            }
+        }
     }
 }
