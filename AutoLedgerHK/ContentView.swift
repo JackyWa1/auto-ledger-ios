@@ -97,6 +97,8 @@ struct LedgerView: View {
     @State private var filterCategory = "全部"
     @State private var filterAccount = "全部"
     @State private var filterDirection = "全部"
+    @State private var filterTag = "全部"
+    @State private var jumpToDay: Date? = nil
     @State private var currentLedger = FeatureStore.currentLedger
 
     private let subTabs = ["每日", "日曆", "預算", "備註", "訂閱"]
@@ -156,12 +158,16 @@ struct LedgerView: View {
         if filterDirection != "全部" {
             filtered = filtered.filter { $0.direction.label == filterDirection }
         }
+        if filterTag != "全部" {
+            filtered = filtered.filter { TagStore.tags(for: $0).contains(filterTag) }
+        }
         if !searchText.isEmpty {
             filtered = filtered.filter { transaction in
                 transaction.merchant.localizedCaseInsensitiveContains(searchText)
                     || transaction.note.localizedCaseInsensitiveContains(searchText)
                     || transaction.accountName.localizedCaseInsensitiveContains(searchText)
                     || transaction.categoryRaw.localizedCaseInsensitiveContains(searchText)
+                    || TagStore.tags(for: transaction).joined(separator: " ").localizedCaseInsensitiveContains(searchText)
             }
         }
         var groups: [DayGroup] = []
@@ -175,6 +181,28 @@ struct LedgerView: View {
         }
         groups.sort { $0.day > $1.day }
         return groups
+    }
+
+    // 跳去嗰日：就算嗰日冇交易，都要顯示一個空 group，唔好無反應。
+    private var visibleDayGroups: [DayGroup] {
+        var groups = dayGroups
+        if let target = jumpToDay {
+            let day = Calendar.current.startOfDay(for: target)
+            if !groups.contains(where: { $0.day == day }) {
+                groups.append(DayGroup(day: day, items: []))
+                groups.sort { $0.day > $1.day }
+            }
+        }
+        return groups
+    }
+
+    private func scrollToJump(_ proxy: ScrollViewProxy) {
+        if let target = jumpToDay {
+            let day = Calendar.current.startOfDay(for: target)
+            withAnimation {
+                proxy.scrollTo(day, anchor: .top)
+            }
+        }
     }
 
     var body: some View {
@@ -209,6 +237,12 @@ struct LedgerView: View {
                                 Text(category.name).tag(category.name)
                             }
                         }
+                        Picker("標籤篩選", selection: $filterTag) {
+                            Text("全部").tag("全部")
+                            ForEach(TagStore.allTags, id: \.self) { tag in
+                                Text(tag).tag(tag)
+                            }
+                        }
                         Picker("方向篩選", selection: $filterDirection) {
                             Text("全部").tag("全部")
                             Text("支出").tag("支出")
@@ -219,6 +253,7 @@ struct LedgerView: View {
                             filterCategory = "全部"
                             filterAccount = "全部"
                             filterDirection = "全部"
+                            filterTag = "全部"
                             searchText = ""
                         }
                     } label: {
@@ -226,12 +261,15 @@ struct LedgerView: View {
                     }
                 }
             }
-            .searchable(text: $searchText, prompt: "搜尋商戶、備註、戶口、分類")
+            .searchable(text: $searchText, prompt: "搜尋商戶、備註、戶口、分類、標籤")
             .onAppear {
                 currentLedger = FeatureStore.currentLedger
                 RecurringGenerator.generateDue(context: modelContext)
                 NotificationHelper.refreshCardReminders()
                 WidgetSnapshot.update(transactions: transactions)
+            }
+            .onChange(of: monthOffset) { _, _ in
+                jumpToDay = nil
             }
             .onChange(of: currentLedger) { _, newValue in
                 FeatureStore.currentLedger = newValue
@@ -243,7 +281,7 @@ struct LedgerView: View {
                 TransactionEditorView(transaction: nil)
             }
             .sheet(isPresented: $showingPending) {
-                PendingTransactionsView()
+                PendingTransactionsView(pending: pendingTransactions)
             }
             .sheet(item: $editingTransaction) { transaction in
                 TransactionEditorView(transaction: transaction)
@@ -297,9 +335,12 @@ struct LedgerView: View {
     @ViewBuilder
     private var content: some View {
         if subTab == "日曆" {
-            CalendarMonthView(month: displayedMonth, transactions: monthConfirmed)
+            CalendarMonthView(month: displayedMonth, transactions: monthConfirmed, onSelectDay: { date in
+                subTab = "每日"
+                jumpToDay = Calendar.current.startOfDay(for: date)
+            })
         } else if subTab == "預算" {
-            BudgetView(month: displayedMonth, monthExpense: monthExpense)
+            BudgetView(month: displayedMonth, monthExpense: monthExpense, transactions: monthConfirmed)
         } else if subTab == "備註" {
             MonthlyNoteView(month: displayedMonth)
         } else if subTab == "訂閱" {
@@ -310,41 +351,55 @@ struct LedgerView: View {
     }
 
     private var dailyList: some View {
-        List {
-            if !pendingTransactions.isEmpty {
-                Section {
-                    pendingCard
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-            }
-            if dayGroups.isEmpty {
-                Section {
-                    Text("呢個月未有已確認交易。撳右下角 + 新增，或者等銀行訊息自動入待確認。")
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                .listRowBackground(Theme.card)
-            }
-            ForEach(dayGroups) { group in
-                Section {
-                    ForEach(group.items) { transaction in
-                        TransactionRowView(transaction: transaction)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                editingTransaction = transaction
-                            }
-                            .listRowBackground(Theme.card)
+        ScrollViewReader { proxy in
+            List {
+                if !pendingTransactions.isEmpty {
+                    Section {
+                        pendingCard
                     }
-                    .onDelete { offsets in
-                        deleteItems(group.items, at: offsets)
-                    }
-                } header: {
-                    dayHeader(group)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 }
+                if visibleDayGroups.isEmpty {
+                    Section {
+                        Text("呢個月未有已確認交易。撳右下角 + 新增，或者等銀行訊息自動入待確認。")
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .listRowBackground(Theme.card)
+                }
+                ForEach(visibleDayGroups) { group in
+                    Section {
+                        if group.items.isEmpty {
+                            Text("呢日未有已確認交易。")
+                                .foregroundStyle(Theme.secondaryText)
+                                .listRowBackground(Theme.card)
+                        }
+                        ForEach(group.items) { transaction in
+                            TransactionRowView(transaction: transaction)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    editingTransaction = transaction
+                                }
+                                .listRowBackground(Theme.card)
+                        }
+                        .onDelete { offsets in
+                            deleteItems(group.items, at: offsets)
+                        }
+                    } header: {
+                        dayHeader(group)
+                    }
+                    .id(group.day)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .onAppear {
+                scrollToJump(proxy)
+            }
+            .onChange(of: jumpToDay) { _, _ in
+                scrollToJump(proxy)
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
     }
 
     private func dayHeader(_ group: DayGroup) -> some View {
@@ -495,6 +550,10 @@ struct TransactionRowView: View {
 
     private var detailText: String {
         var parts = [transaction.categoryRaw, transaction.accountName, LedgerFormat.timeText(transaction.createdAt)]
+        let tags = TagStore.tags(for: transaction)
+        if !tags.isEmpty {
+            parts.append(tags.map { "#" + $0 }.joined(separator: " "))
+        }
         if !transaction.note.isEmpty {
             parts.append(transaction.note)
         }
