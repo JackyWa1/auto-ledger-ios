@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.0"
-    CURRENT_PROJECT_VERSION: "4"
+    MARKETING_VERSION: "4.1"
+    CURRENT_PROJECT_VERSION: "5"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -19,6 +19,8 @@ targets:
     platform: iOS
     sources:
       - AutoLedgerHK
+    resources:
+      - AutoLedgerHK/ShortcutData.b64
     dependencies:
       - target: AutoLedgerWidget
         embed: true
