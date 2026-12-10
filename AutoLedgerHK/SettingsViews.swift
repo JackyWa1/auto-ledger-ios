@@ -97,7 +97,7 @@ PasteTestView()
 Label("貼上訊息測試匯入", systemImage: "doc.on.clipboard")
 }
 NavigationLink {
-PendingTransactionsView()
+PendingTransactionsView(transactions: transactions.filter { $0.status == .pending && $0.ledgerName == FeatureStore.currentLedger })
 } label: {
 Label("待確認交易", systemImage: "clock.badge.exclamationmark")
 }
@@ -204,7 +204,7 @@ Section("關於") {
 HStack {
 Text("版本")
 Spacer()
-Text("4.1")
+Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.2")
 .foregroundStyle(Theme.secondaryText)
 }
 Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。")
