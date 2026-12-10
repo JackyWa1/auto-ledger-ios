@@ -1,4 +1,4 @@
-# 自動記帳 AutoLedgerHK（iOS v3）
+# 自動記帳 AutoLedgerHK（iOS v4）
 
 一個原生 iOS app：用 iOS「捷徑」嘅**訊息自動化**，喺收到銀行 SMS 嗰陣自動解析金額、商戶同分類，記入帳本。唔使手打，唔使連銀行戶口，資料只儲喺你部 iPhone。
 
@@ -48,6 +48,12 @@
 - 覆蓋安裝（同一 Bundle ID）會保留原有帳目資料。
 
 ---
+
+## v4 新增（全部功能）
+
+分類學習、戶口期初結餘、備份/還原/檔案共享帳本、收據 OCR、定期自動產生、預算/異常本機通知、Widget、Face ID、搜尋篩選、AI 對話 A+C（本機問答 + Apple Intelligence，唔上傳）、多貨幣換算（免費匯率+離線 fallback）、Apple Watch app、自動確認規則、重複合併、退款配對、信用卡還款提醒、回贈追蹤、AA 分帳、現金流預測、儲蓄目標、語音入帳、自訂分類、多帳本、月結單 CSV/PDF 匯入。
+
+限制老實講：Widget 數據要證書 profile 授權 App Group 先讀到；Watch app 要 iPhone+Watch 組合證書先裝到；CloudKit 共享喺證書簽名下用唔到，改用備份檔共享合併；Apple Intelligence 要 iOS 26 SDK build + 支援機型，唔支援自動 fallback 本機問答。
 
 ## 路線一（主推）：Windows + GitHub Actions + 免費 Apple ID 側載
 
