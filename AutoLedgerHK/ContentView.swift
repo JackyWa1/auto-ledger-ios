@@ -693,6 +693,7 @@ struct PendingRowView: View {
     var onEdit: () -> Void
     var onConfirm: () -> Void
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("appLanguage") private var appLanguage = "system"
 
     /// v4.1.4：同 TransactionRowView 一樣，主金額經 maskedBalanceText 顯示。
     private var maskedAmountText: String {
