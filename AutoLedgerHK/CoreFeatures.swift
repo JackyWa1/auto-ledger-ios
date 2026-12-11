@@ -132,7 +132,10 @@ enum FeatureStore {
     }
 
     static var appLanguage: String {
-        get { defaults.string(forKey: "appLanguage") ?? "跟隨系統" }
+        get {
+            let stored = defaults.string(forKey: "appLanguage") ?? "system"
+            return stored == "跟隨系統" ? "system" : stored
+        }
         set { defaults.set(newValue, forKey: "appLanguage") }
     }
 
@@ -234,6 +237,25 @@ enum FeatureStore {
         return Int((Double(amountMinor) / divisor * rate * 100.0).rounded())
     }
 
+    /// v4.1.3：將一筆交易換算做用戶揀咗嘅顯示貨幣（minor units）。
+    /// 先經港幣（匯率表：1 單位外幣 = 幾多港幣），再除以顯示貨幣嘅匯率。
+    /// JPY 顯示貨幣冇小數位，其餘用分。
+    static func convertedMinor(amountMinor: Int, currencyCode: String) -> Int {
+        let display = displayCurrency
+        let hkdMinor = hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
+        if display == "HKD" { return hkdMinor }
+        let displayRate = exchangeRates[display] ?? 1.0
+        if displayRate <= 0 { return hkdMinor }
+        let displayMajor = Double(hkdMinor) / 100.0 / displayRate
+        let multiplier = display == "JPY" ? 1.0 : 100.0
+        return Int((displayMajor * multiplier).rounded())
+    }
+
+    /// 換算後金額文字（顯示貨幣），例如 JPY 交易揀 HKD 顯示就係「HKD 52.00」。
+    static func convertedText(amountMinor: Int, currencyCode: String) -> String {
+        LedgerTransaction.format(amountMinor: convertedMinor(amountMinor: amountMinor, currencyCode: currencyCode), currencyCode: displayCurrency)
+    }
+
     static func refreshExchangeRates() async -> Bool {
         guard let url = URL(string: "https://api.frankfurter.app/latest?from=HKD&to=USD,JPY,CNY,EUR,GBP") else {
             return false
@@ -254,6 +276,29 @@ enum FeatureStore {
         } catch {
             return false
         }
+    }
+}
+
+// MARK: - v4.1.3 語言：只支援繁體中文 + English；tab 同設定頁主要文字跟呢度切換
+
+enum AppLanguage {
+    /// "system" / "跟隨系統" / 空字串 = 跟系統語言（英文系統用英文，其餘用中文）。
+    static func isEnglish(code: String) -> Bool {
+        if code == "en" { return true }
+        if code == "zh-Hant" { return false }
+        return Locale.current.language.languageCode?.identifier == "en"
+    }
+
+    static var isEnglish: Bool {
+        isEnglish(code: FeatureStore.appLanguage)
+    }
+
+    static func text(_ zh: String, _ en: String) -> String {
+        isEnglish ? en : zh
+    }
+
+    static func text(_ zh: String, _ en: String, code: String) -> String {
+        isEnglish(code: code) ? en : zh
     }
 }
 
@@ -758,16 +803,16 @@ enum LocalAIAnswer {
             if query.contains(category.rawValue) {
                 let total = spending
                     .filter { $0.category == category && $0.direction == .expense }
-                    .reduce(0) { $0 + $1.amountMinor }
+                    .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
                 let count = spending.filter { $0.category == category }.count
-                return monthLabel + "「" + category.rawValue + "」支出 " + LedgerFormat.hkd(total) + "，共 " + String(count) + " 筆。"
+                return monthLabel + "「" + category.rawValue + "」支出 " + LedgerFormat.display(total) + "，共 " + String(count) + " 筆。"
             }
         }
         for custom in FeatureStore.customCategories where query.contains(custom.name.lowercased()) {
             let total = spending
                 .filter { $0.customCategoryName == custom.name && $0.direction == .expense }
-                .reduce(0) { $0 + $1.amountMinor }
-            return monthLabel + "「" + custom.name + "」支出 " + LedgerFormat.hkd(total) + "。"
+                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            return monthLabel + "「" + custom.name + "」支出 " + LedgerFormat.display(total) + "。"
         }
         if query.contains("待確認") {
             let pending = transactions.filter { $0.status == .pending }.count
@@ -777,23 +822,24 @@ enum LocalAIAnswer {
             let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
             if budgetHKD <= 0 { return "你未設定每月預算，可以喺帳目 → 預算設定。" }
             let budgetMinor = Int(budgetHKD * 100.0)
-            let percent = Double(expense) / Double(budgetMinor) * 100.0
-            return String(format: "%@支出 %@，預算 %@，已用 %.1f%%。", monthLabel, LedgerFormat.hkd(expense), LedgerFormat.hkd(budgetMinor), percent)
+            let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
+            let percent = budgetDisplayMinor > 0 ? Double(expense) / Double(budgetDisplayMinor) * 100.0 : 0
+            return String(format: "%@支出 %@，預算 %@，已用 %.1f%%。", monthLabel, LedgerFormat.display(expense), LedgerFormat.display(budgetDisplayMinor), percent)
         }
         if query.contains("邊") && (query.contains("多") || query.contains("最大")) {
             let totals = LedgerStats.categoryTotals(spending, direction: .expense)
             if let top = totals.first {
-                return monthLabel + "使最多係「" + top.category.rawValue + "」" + LedgerFormat.hkd(top.total) + "。"
+                return monthLabel + "使最多係「" + top.category.rawValue + "」" + LedgerFormat.display(top.total) + "。"
             }
             return monthLabel + "未有支出紀錄。"
         }
         if query.contains("收入") || query.contains("賺") || query.contains("出糧") {
-            return monthLabel + "收入 " + LedgerFormat.hkd(income) + "，支出 " + LedgerFormat.hkd(expense) + "，結餘 " + LedgerFormat.signedHKD(income - expense) + "。"
+            return monthLabel + "收入 " + LedgerFormat.display(income) + "，支出 " + LedgerFormat.display(expense) + "，結餘 " + LedgerFormat.display(income - expense) + "。"
         }
         if query.contains("儲") {
             if income <= 0 { return monthLabel + "未有收入紀錄，計唔到儲蓄率。" }
             let rate = Double(income - expense) / Double(income) * 100.0
-            return String(format: "%@儲蓄率約 %.1f%%（收入 %@，支出 %@）。", monthLabel, rate, LedgerFormat.hkd(income), LedgerFormat.hkd(expense))
+            return String(format: "%@儲蓄率約 %.1f%%（收入 %@，支出 %@）。", monthLabel, rate, LedgerFormat.display(income), LedgerFormat.display(expense))
         }
         if query.contains("今日") || query.contains("今天") {
             let today = Calendar.current.startOfDay(for: Date())
@@ -805,15 +851,15 @@ enum LocalAIAnswer {
         if query.contains("商戶") || query.contains("邊間") {
             var totals: [String: Int] = [:]
             for transaction in spending where transaction.direction == .expense {
-                totals[transaction.merchant, default: 0] += transaction.amountMinor
+                totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
             }
             let sorted = totals.sorted { $0.value > $1.value }
             if let top = sorted.first {
-                return monthLabel + "使最多嘅商戶係「" + top.key + "」" + LedgerFormat.hkd(top.value) + "。"
+                return monthLabel + "使最多嘅商戶係「" + top.key + "」" + LedgerFormat.display(top.value) + "。"
             }
             return monthLabel + "未有支出紀錄。"
         }
-        return monthLabel + "支出 " + LedgerFormat.hkd(expense) + "，收入 " + LedgerFormat.hkd(income) + "。你可以問我：今個月食飯使咗幾多、邊度使最多、預算用咗幾多、今日使咗幾多。"
+        return monthLabel + "支出 " + LedgerFormat.display(expense) + "，收入 " + LedgerFormat.display(income) + "。你可以問我：今個月食飯使咗幾多、邊度使最多、預算用咗幾多、今日使咗幾多。"
     }
 
     /// 俾 AI 摘要用嘅結構化 JSON 字串：今個月 / 上個月分類總數、商戶總數、
@@ -845,7 +891,8 @@ enum LocalAIAnswer {
             balances[account] = opening
         }
         for transaction in transactions where transaction.status == .confirmed && transaction.direction != .transfer {
-            let signed = transaction.direction == .income ? transaction.amountMinor : -transaction.amountMinor
+            let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            let signed = transaction.direction == .income ? converted : -converted
             balances[transaction.accountName, default: 0] += signed
         }
 
