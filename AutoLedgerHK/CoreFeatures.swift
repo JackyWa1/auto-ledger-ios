@@ -172,6 +172,106 @@ enum FeatureStore {
         set { defaults.set(newValue, forKey: "overBudgetAlertsEnabled") }
     }
 
+    // v4.1.7：一般設定——日期格式（default = 跟語言預設：中文 2026年12月11日／英文 Dec 11, 2026；
+    // slash-ymd = 2026/12/11；slash-dmy = 11/12/2026）、顯示帳目時間、外觀、啟用通知。
+    static var dateFormat: String {
+        get { defaults.string(forKey: "dateFormat") ?? "default" }
+        set { defaults.set(newValue, forKey: "dateFormat") }
+    }
+
+    static var showTransactionTime: Bool {
+        get {
+            if defaults.object(forKey: "showTransactionTime") == nil { return true }
+            return defaults.bool(forKey: "showTransactionTime")
+        }
+        set { defaults.set(newValue, forKey: "showTransactionTime") }
+    }
+
+    /// 外觀：dark = 深色（預設，App 深綠主題）、light = 淺色、system = 跟隨系統。
+    /// App 介面本身用深綠主題，呢個設定主要控制系統介面（選單／鍵盤／彈窗）嘅深淺。
+    static var appearance: String {
+        get { defaults.string(forKey: "appearance") ?? "dark" }
+        set { defaults.set(newValue, forKey: "appearance") }
+    }
+
+    /// 啟用通知：總開關，關咗就唔彈任何本機通知（擷取／預算／異常／還款提醒）。
+    static var notificationsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "notificationsEnabled") == nil { return true }
+            return defaults.bool(forKey: "notificationsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "notificationsEnabled") }
+    }
+
+    /// 擷取時通知：交易入待確認嗰陣彈唔彈「已記帳待確認」通知。
+    static var captureNotificationsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "captureNotificationsEnabled") == nil { return true }
+            return defaults.bool(forKey: "captureNotificationsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "captureNotificationsEnabled") }
+    }
+
+    // v4.1.7：功能開關——預設全開。關咗只係隱藏入口（帳目頁分頁／編輯器欄位），
+    // 資料同計算唔受影響，隨時開返。
+    static var featureTagsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureTagsEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureTagsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureTagsEnabled") }
+    }
+
+    static var featureNotesEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureNotesEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureNotesEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureNotesEnabled") }
+    }
+
+    /// 每日備註：交易編輯器入面嘅備註欄（嗰筆交易嗰日嘅備註）。
+    static var featureDailyNotesEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureDailyNotesEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureDailyNotesEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureDailyNotesEnabled") }
+    }
+
+    static var featureCalendarEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureCalendarEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureCalendarEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureCalendarEnabled") }
+    }
+
+    static var featureBudgetEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureBudgetEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureBudgetEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureBudgetEnabled") }
+    }
+
+    static var featureSubscriptionsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureSubscriptionsEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureSubscriptionsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureSubscriptionsEnabled") }
+    }
+
+    // v4.1.7：AI 自動商家分類開關，預設開。關咗就用返規則分類＋待確認，唔問 AI。
+    static var aiAutoClassifyEnabled: Bool {
+        get {
+            if defaults.object(forKey: "aiAutoClassifyEnabled") == nil { return true }
+            return defaults.bool(forKey: "aiAutoClassifyEnabled")
+        }
+        set { defaults.set(newValue, forKey: "aiAutoClassifyEnabled") }
+    }
+
     // 戶口期初結餘（minor units）
     static var openingBalances: [String: Int] {
         get { load([String: Int].self, key: "openingBalances") ?? [:] }
@@ -336,62 +436,6 @@ enum AppLanguage {
     }
 }
 
-// MARK: - v4.1.6 Gemini API key：只存 iOS Keychain，唔經 UserDefaults，code 入面冇任何 key
-
-enum GeminiKeyStore {
-    private static let service = "com.wong.autoledger.gemini"
-    private static let account = "gemini-api-key"
-
-    static var apiKey: String? {
-        get {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne
-            ]
-            var result: AnyObject? = nil
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-            guard status == errSecSuccess, let data = result as? Data else { return nil }
-            let key = String(data: data, encoding: .utf8) ?? ""
-            return key.isEmpty ? nil : key
-        }
-        set {
-            if let key = newValue, !key.isEmpty {
-                save(key)
-            } else {
-                delete()
-            }
-        }
-    }
-
-    private static func save(_ key: String) {
-        guard let data = key.data(using: .utf8) else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        let attributes: [String: Any] = [kSecValueData as String: data]
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            var addQuery = query
-            addQuery[kSecValueData as String] = data
-            SecItemAdd(addQuery as CFDictionary, nil)
-        }
-    }
-
-    private static func delete() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        SecItemDelete(query as CFDictionary)
-    }
-}
-
 // MARK: - 本機通知
 
 enum NotificationHelper {
@@ -413,6 +457,8 @@ enum NotificationHelper {
     /// 內文：「{方向} {金額}・{商戶}」。
     /// 只喺授權狀態未決定嗰陣先 requestAuthorization，唔會重複彈授權。
     static func notifyCapture(transaction: LedgerTransaction) {
+        // v4.1.7：啟用通知／擷取時通知關咗就唔彈。
+        guard FeatureStore.notificationsEnabled && FeatureStore.captureNotificationsEnabled else { return }
         let amountText = LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         let title = transaction.direction == .transfer ? AppLanguage.text("轉賬，請確認", "Transfer — please confirm") : AppLanguage.text("已記帳待確認", "Recorded — pending confirmation")
         let detail = transaction.direction.localizedLabel + " " + amountText + "・" + transaction.merchant
@@ -452,6 +498,8 @@ enum NotificationHelper {
     }
 
     static func refreshCardReminders() {
+        // v4.1.7：啟用通知關咗就唔排還款提醒。
+        guard FeatureStore.notificationsEnabled else { return }
         for card in FeatureStore.cardRules {
             scheduleMonthly(
                 identifier: "card-due-" + card.id,
@@ -470,6 +518,8 @@ enum NotificationHelper {
 
     @MainActor
     static func checkBudgetAndAnomaly(context: ModelContext, newTransaction: LedgerTransaction) {
+        // v4.1.7：啟用通知關咗就唔做預算／異常提醒。
+        if !FeatureStore.notificationsEnabled { return }
         // v4.1.6：異常提醒唔再只睇 HKD，任何貨幣都先換算做港幣先同門檻比。
         if newTransaction.direction == .expense {
             let amountHKDMinor = FeatureStore.hkdEquivalent(amountMinor: newTransaction.amountMinor, currencyCode: newTransaction.currencyCode)
@@ -1181,6 +1231,32 @@ enum LocalAIAnswer {
     /// v4.1.6：問題入面提到嘅自訂分類，冇就回 nil。
     private static func matchedCustomCategory(in query: String) -> CustomCategory? {
         FeatureStore.customCategories.first { query.contains($0.name.lowercased()) }
+    }
+
+    /// v4.1.7：判斷問題係唔係記帳問題（用嚟決定 Gemini 提示模式同數字驗證）。
+    /// 條件同 answer() 嘅分支一致，另外加通用記帳意圖關鍵字；
+    /// 「今日」單獨唔計（例如「今日天氣點」唔係記帳問題）。
+    static func isLedgerQuestion(question: String) -> Bool {
+        let query = question.lowercased()
+        if query.contains("比上個月") || query.contains("上個月多幾多") || query.contains("compared to last month") || query.contains("vs last month") { return true }
+        if query.contains("待確認") || query.contains("pending") { return true }
+        if query.contains("預算") || query.contains("budget") { return true }
+        if query.contains("最大一筆") || query.contains("單筆最大") || query.contains("biggest") || query.contains("largest single") { return true }
+        if (query.contains("邊") && (query.contains("多") || query.contains("最大"))) || query.contains("most spent") || query.contains("biggest categor") { return true }
+        if query.contains("where") && (query.contains("spend") || query.contains("spent") || query.contains("most")) { return true }
+        if query.contains("收入") || query.contains("賺") || query.contains("出糧") || query.contains("income") || query.contains("salary") || query.contains("earn") { return true }
+        if query.contains("儲") || query.contains("save") || query.contains("saving") { return true }
+        if query.contains("商戶") || query.contains("邊間") || query.contains("merchant") || query.contains("which store") || query.contains("which shop") { return true }
+        if query.contains("仲可以洗") || query.contains("可以洗幾多") || query.contains("how much left") || query.contains("how much can i spend") || query.contains("remaining budget") { return true }
+        for category in ExpenseCategory.allCases {
+            if query.contains(category.rawValue) { return true }
+            if englishKeywords(for: category).contains(where: { query.contains($0) }) { return true }
+        }
+        for custom in FeatureStore.customCategories where query.contains(custom.name.lowercased()) { return true }
+        // 通用記帳意圖：問支出／消費／使錢（例如「今個月使咗幾多」）。
+        if query.contains("使咗幾多") || query.contains("使幾多") || query.contains("支出") || query.contains("消費") || query.contains("洗咗幾多") || query.contains("spend") || query.contains("spent") || query.contains("spending") || query.contains("帳目") || query.contains("ledger") { return true }
+        if (query.contains("今日") || query.contains("今天") || query.contains("today")) && (query.contains("使") || query.contains("洗") || query.contains("支出") || query.contains("消費") || query.contains("spend") || query.contains("spent")) { return true }
+        return false
     }
 
     static func answer(question: String, transactions: [LedgerTransaction]) -> String {
