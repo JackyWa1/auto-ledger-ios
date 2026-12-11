@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>自動記帳 — 網頁版原型 v4.1.6.2</title>
+<title>自動記帳 — 網頁版原型 v4.1.6.3</title>
 <style>
 :root{
   --bg:#0b1f14; --bg2:#0e2a1a; --card:#132e20; --card2:#173826;
@@ -102,7 +102,7 @@ select{max-width:100%;}
 <div id="app">
   <header>
     <h1 id="hdr-title">帳目・個人</h1>
-    <span class="ver" id="ver-label">網頁版原型 v4.1.6.2</span>
+    <span class="ver" id="ver-label">網頁版原型 v4.1.6.3</span>
   </header>
 
   <!-- ============ 帳目 ============ -->
@@ -203,7 +203,7 @@ select{max-width:100%;}
     </div>
     <div class="card"><h2 data-i18n="geminiTitle">Gemini 雲端 AI（真 API）</h2>
       <div class="field"><label data-i18n="geminiKeyLabel">Gemini API key</label><input type="password" id="gemini-key" placeholder="AIza…" autocomplete="off"></div>
-      <div class="btn-row"><button class="btn btn-green" onclick="saveGeminiKey()" data-i18n="saveKey">儲存 key</button><button class="btn btn-red" onclick="clearGeminiKey()" data-i18n="deleteKey">刪除 key</button></div>
+      <div class="btn-row"><button class="btn btn-green" onclick="saveGeminiKey()" data-i18n="saveKey">儲存 key</button><button class="btn btn-red" onclick="clearGeminiKey()" data-i18n="deleteKey">刪除 key</button><button class="btn" onclick="testGeminiKey()">測試 key</button><button class="btn" id="toggle-key-btn" onclick="toggleGeminiKey()">顯示 key</button></div>
       <p class="small" id="gemini-status" style="margin-top:8px"></p>
       <p class="small" id="gemini-key-info" style="margin-top:4px"></p>
       <p class="gemini-note" data-i18n="geminiNote">key 只存喺呢個瀏覽器嘅 localStorage，唔會上傳去其他地方；有 key 嗰陣問題會傳去 Google Gemini 攞答案，隨時刪除 key 就可以轉返本機回覆。</p>
@@ -263,7 +263,7 @@ select{max-width:100%;}
     </div>
 
     <div class="card"><h2 data-i18n="about">關於</h2>
-      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.2</b></div>
+      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.3</b></div>
       <p class="small" style="margin-top:8px" data-i18n="aboutText">自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。</p>
     </div>
   </section>
@@ -776,7 +776,7 @@ function render(){
   if(gs) gs.textContent = getGeminiKey() ? L('已設定 Gemini key（只存喺呢個瀏覽器），問題會傳去 Google。','Gemini key set (stored only in this browser); questions are sent to Google.') : L('未設定 key，用緊本機回覆。','No key set; using on-device answers.');
   const gki=document.getElementById('gemini-key-info');
   if(gki){ const k=getGeminiKey(); gki.textContent = k ? L('已存 key：長度 '+k.length+'，開頭 '+k.slice(0,4)+'…，結尾 …'+k.slice(-4),'Stored key: length '+k.length+', starts '+k.slice(0,4)+'… ends …'+k.slice(-4)) : ''; }
-  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.2','Web prototype v4.1.6.2');
+  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.3','Web prototype v4.1.6.3');
   // 設定控制同步
   document.getElementById('sw-hide').checked = S.hide;
   document.getElementById('sel-cur').value = S.currency;
@@ -833,6 +833,18 @@ function saveGeminiKey(){
   localStorage.setItem(GEMINI_KEY, v); render(); toast(L('Gemini key 已儲存（只存喺呢個瀏覽器）','Gemini key saved (stored only in this browser)'));
 }
 function clearGeminiKey(){ localStorage.removeItem(GEMINI_KEY); const i=document.getElementById('gemini-key'); if(i) i.value=''; render(); toast(L('已刪除 key，轉返本機回覆','Key deleted, back to on-device answers')); }
+function toggleGeminiKey(){ const i=document.getElementById('gemini-key'); if(!i) return; const show=i.type==='password'; i.type=show?'text':'password'; const b=document.getElementById('toggle-key-btn'); if(b) b.textContent=show?L('隱藏 key','Hide key'):L('顯示 key','Show key'); }
+async function testGeminiKey(){
+  const k=getGeminiKey(); const info=document.getElementById('gemini-key-info');
+  if(!k){ if(info) info.textContent=L('未設定 key，先貼上 key 再撳儲存。','No key set. Paste a key and save first.'); return; }
+  if(info) info.textContent=L('測試緊 key…','Testing key…');
+  try{
+    const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models?key='+encodeURIComponent(k));
+    if(res.status===200){ if(info) info.textContent=L('key 有效：Google 認得呢條 key（長度 '+k.length+'）。如果問問題仲係 HTTP 400，問題就唔喺 key，而係發問嗰個請求。','Key is valid: Google recognises this key (length '+k.length+'). If questions still get HTTP 400, the key is not the problem.'); }
+    else if(res.status===400){ if(info) info.textContent=L('key 唔啱：Google 唔認呢條 key（HTTP 400）。長度 '+k.length+' 啱，但中間可能有字打錯咗。撳「顯示 key」對返你嗰句訊息逐個字檢查。','Key is invalid: Google does not recognise this key (HTTP 400). Length '+k.length+' matches, but a character in the middle may be wrong. Tap "Show key" and compare it character by character with your message.'); }
+    else { if(info) info.textContent=L('測試結果：HTTP '+res.status,'Test result: HTTP '+res.status); }
+  }catch(e){ if(info) info.textContent=L('連唔到 Google（網絡錯誤）。','Cannot reach Google (network error).'); }
+}
 function buildGeminiPrompt(q, localAns){
   return L('你係記帳助手。用戶問題：','You are a ledger assistant. User question: ')+q+'\n'+L('本機計好嘅答案（唯一可信數字來源）：','Locally computed answer (the only trusted source of numbers): ')+localAns+'\n'+L('規則：只可以用上面本機答案入面嘅數字同商戶名，唔好作任何新數字，唔好估算；金額要照抄本機答案嘅寫法，一個字都唔好改（例如 10,050 就寫返 10,050，唔好寫成 0,050 或者一萬零五十）；如果本機答案話唔識答，就話唔識答。用同用戶問題一樣嘅語言回覆。','Rules: only use numbers and merchant names from the local answer above. Do not invent any new numbers or estimate. Copy amounts exactly as written in the local answer, character for character (e.g. write 10,050 as 10,050, never as 0,050 or in words). If the local answer says it cannot answer, say so. Reply in the same language as the user question.');
 }
