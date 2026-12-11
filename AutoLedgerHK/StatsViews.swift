@@ -86,11 +86,19 @@ struct StatsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
+    private func directionLabel(_ value: TransactionDirection) -> String {
+        switch value {
+        case .expense: return AppLanguage.text("支出", "Expenses", code: appLanguage)
+        case .income: return AppLanguage.text("收入", "Income", code: appLanguage)
+        case .transfer: return AppLanguage.text("轉帳", "Transfer", code: appLanguage)
+        }
+    }
+
     private func toggleButton(_ value: TransactionDirection) -> some View {
         Button {
             direction = value
         } label: {
-            Text(value.label)
+            Text(directionLabel(value))
                 .font(.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
@@ -103,7 +111,7 @@ struct StatsView: View {
 
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("最近 6 個月\(direction.label)（\(displayCurrency)・已確認）")
+            Text(AppLanguage.text("最近 6 個月\(directionLabel(direction))（\(displayCurrency)・已確認）", "Last 6 months \(directionLabel(direction)) (\(displayCurrency) · Confirmed)", code: appLanguage))
                 .font(.headline)
                 .foregroundStyle(.white)
             HStack(alignment: .bottom, spacing: 14) {
@@ -161,11 +169,11 @@ struct StatsView: View {
 
     private var breakdownCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(LedgerFormat.monthTitle(displayedMonth))\(direction.label)分類")
+            Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))\(directionLabel(direction))分類", "\(LedgerFormat.monthTitle(displayedMonth)) \(directionLabel(direction)) by Category", code: appLanguage))
                 .font(.headline)
                 .foregroundStyle(.white)
             if categoryTotals.isEmpty {
-                Text("呢個月未有\(direction.label)紀錄。")
+                Text(AppLanguage.text("呢個月未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records this month.", code: appLanguage))
                     .foregroundStyle(Theme.secondaryText)
             } else {
                 ForEach(categoryTotals) { item in
@@ -215,6 +223,7 @@ struct AIInsightsView: View {
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("appLanguage") private var appLanguage = "system"
 
     private var currentMonthConfirmed: [LedgerTransaction] {
         LedgerStats.confirmed(transactions, in: LedgerFormat.month(byAdding: 0, to: Date()))
@@ -284,7 +293,13 @@ struct AIInsightsView: View {
         LedgerStats.total(currentMonthConfirmed, direction: .expense)
     }
 
-    private let suggestedQuestions = ["今個月飲食使咗幾多？", "邊度使最多？", "呢個月用咗幾多？"]
+    private var suggestedQuestions: [String] {
+        [
+            AppLanguage.text("今個月飲食使咗幾多？", "How much did I spend on dining this month?", code: appLanguage),
+            AppLanguage.text("邊度使最多？", "Where did I spend the most?", code: appLanguage),
+            AppLanguage.text("呢個月用咗幾多？", "How much did I spend this month?", code: appLanguage)
+        ]
+    }
 
     private func insightCard(icon: String, title: String, value: String, subtitle: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
@@ -321,35 +336,35 @@ struct AIInsightsView: View {
 
         var lines: [String] = []
         if currentExpense == 0 && currentIncome == 0 {
-            lines.append("今個月仲未有已確認交易。確認待確認交易之後，呢度會自動分析你嘅消費。")
+            lines.append(AppLanguage.text("今個月仲未有已確認交易。確認待確認交易之後，呢度會自動分析你嘅消費。", "No confirmed transactions this month yet. Once you confirm pending transactions, this page will automatically analyse your spending."))
             return lines
         }
 
         // v4.1.4：洞察文字入面嘅金額全部經 maskedBalanceText，隱藏結餘開咗就變「****」。
-        lines.append("今個月支出 \(FeatureStore.maskedBalanceText(currentExpense))，收入 \(FeatureStore.maskedBalanceText(currentIncome))。")
+        lines.append(AppLanguage.text("今個月支出 \(FeatureStore.maskedBalanceText(currentExpense))，收入 \(FeatureStore.maskedBalanceText(currentIncome))。", "This month: expenses \(FeatureStore.maskedBalanceText(currentExpense)), income \(FeatureStore.maskedBalanceText(currentIncome))."))
 
         if previousExpense > 0 {
             let change = Double(currentExpense - previousExpense) / Double(previousExpense) * 100.0
             if change >= 0 {
-                lines.append(String(format: "支出比上個月多咗 %.1f%%（上個月 %@）。", change, FeatureStore.maskedBalanceText(previousExpense)))
+                lines.append(String(format: AppLanguage.text("支出比上個月多咗 %.1f%%（上個月 %@）。", "Expenses are up %.1f%% vs last month (last month %@)."), change, FeatureStore.maskedBalanceText(previousExpense)))
             } else {
-                lines.append(String(format: "支出比上個月少咗 %.1f%%（上個月 %@），控制得唔錯。", -change, FeatureStore.maskedBalanceText(previousExpense)))
+                lines.append(String(format: AppLanguage.text("支出比上個月少咗 %.1f%%（上個月 %@），控制得唔錯。", "Expenses are down %.1f%% vs last month (last month %@). Well controlled."), -change, FeatureStore.maskedBalanceText(previousExpense)))
             }
         }
 
         if currentIncome > 0 {
             let savingsRate = Double(currentIncome - currentExpense) / Double(currentIncome) * 100.0
             if savingsRate >= 0 {
-                lines.append(String(format: "儲蓄率約 %.1f%%，即係每賺 $100 儲到 $%.0f。", savingsRate, savingsRate))
+                lines.append(String(format: AppLanguage.text("儲蓄率約 %.1f%%，即係每賺 $100 儲到 $%.0f。", "Savings rate is about %.1f%% — for every $100 earned, you save about $%.0f."), savingsRate, savingsRate))
             } else {
-                lines.append(String(format: "今個月支出超出收入 %.1f%%，要留意現金流。", -savingsRate))
+                lines.append(String(format: AppLanguage.text("今個月支出超出收入 %.1f%%，要留意現金流。", "Expenses exceed income by %.1f%% this month. Watch your cash flow."), -savingsRate))
             }
         }
 
         let currentCategories = LedgerStats.categoryTotals(current, direction: .expense)
         if let top = currentCategories.first {
             let share = currentExpense > 0 ? Double(top.total) / Double(currentExpense) * 100.0 : 0
-            lines.append(String(format: "最大支出分類係「%@」，佔 %.1f%%（%@）。", top.category.rawValue, share, FeatureStore.maskedBalanceText(top.total)))
+            lines.append(String(format: AppLanguage.text("最大支出分類係「%@」，佔 %.1f%%（%@）。", "Top spending category is \"%@\" at %.1f%% (%@)."), top.category.rawValue, share, FeatureStore.maskedBalanceText(top.total)))
         }
 
         let previousCategories = LedgerStats.categoryTotals(previous, direction: .expense)
@@ -372,19 +387,19 @@ struct AIInsightsView: View {
         }
         if let increase = biggestIncrease, previousExpense > 0 {
             // v4.1.4：寫明「比上個月多咗」，同 AI 答案「今個月總額」分清楚，唔好撈亂。
-            lines.append("比上個月升得最多係「\(increase.category.rawValue)」，比上個月多咗 \(FeatureStore.maskedBalanceText(increase.increase))。")
+            lines.append(AppLanguage.text("比上個月升得最多係「\(increase.category.rawValue)」，比上個月多咗 \(FeatureStore.maskedBalanceText(increase.increase))。", "The category up most vs last month is \"\(increase.category.rawValue)\", up \(FeatureStore.maskedBalanceText(increase.increase)) vs last month."))
         }
 
         let pendingCount = transactions.filter { $0.status == .pending }.count
         if pendingCount > 0 {
-            lines.append("仲有 \(pendingCount) 筆待確認交易未入帳，確認之後分析會再準啲。")
+            lines.append(AppLanguage.text("仲有 \(pendingCount) 筆待確認交易未入帳，確認之後分析會再準啲。", "There are still \(pendingCount) pending transactions not yet posted. Confirm them and the analysis will be more accurate."))
         }
 
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         if budgetHKD > 0 {
             let budgetMinor = Int(budgetHKD * 100.0)
             let used = Double(currentExpense) / Double(budgetMinor) * 100.0
-            lines.append(String(format: "每月預算已用 %.1f%%。", used))
+            lines.append(String(format: AppLanguage.text("每月預算已用 %.1f%%。", "Monthly budget used: %.1f%%."), used))
         }
 
         return lines
@@ -401,11 +416,11 @@ struct AIInsightsView: View {
                                 .font(.title2)
                                 .foregroundStyle(Theme.accent)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("消費洞察")
+                                Text(AppLanguage.text("消費洞察", "Spending Insights", code: appLanguage))
                                     .font(.title3)
                                     .fontWeight(.bold)
                                     .foregroundStyle(.white)
-                                Text("本機分析・唔上網・唔使 API key")
+                                Text(AppLanguage.text("本機分析・唔上網・唔使 API key", "On-device analysis · No internet · No API key", code: appLanguage))
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
                             }
@@ -415,7 +430,7 @@ struct AIInsightsView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "bubble.left.and.bubble.right.fill")
-                                Text("AI 對話問帳目（本機 A+C）")
+                                Text(AppLanguage.text("AI 對話問帳目（本機 A+C）", "Ask AI about your ledger (on-device A+C)", code: appLanguage))
                                     .font(.headline)
                                 Spacer()
                                 Image(systemName: "chevron.right")
@@ -429,27 +444,27 @@ struct AIInsightsView: View {
                         if let increase = biggestCategoryIncrease {
                             insightCard(
                                 icon: "chart.line.uptrend.xyaxis",
-                                title: "比上個月升最多嘅分類",
+                                title: AppLanguage.text("比上個月升最多嘅分類", "Category up most vs last month", code: appLanguage),
                                 // v4.1.4：金額經 maskedBalanceText 遮住；副標題寫明「比上個月多咗」。
                                 value: increase.category.rawValue + " +" + FeatureStore.maskedBalanceText(increase.increase),
-                                subtitle: String(format: "比上個月多咗 %@（升咗 %.1f%%）", FeatureStore.maskedBalanceText(increase.increase), increase.percent)
+                                subtitle: String(format: AppLanguage.text("比上個月多咗 %@（升咗 %.1f%%）", "Up %@ vs last month (+%.1f%%)", code: appLanguage), FeatureStore.maskedBalanceText(increase.increase), increase.percent)
                             )
                         }
                         if let biggest = biggestExpense {
                             insightCard(
                                 icon: "creditcard.fill",
-                                title: "最大一筆消費",
+                                title: AppLanguage.text("最大一筆消費", "Largest single expense", code: appLanguage),
                                 value: biggest.merchant + " " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: biggest.amountMinor, currencyCode: biggest.currencyCode)),
                                 subtitle: LedgerFormat.dateTimeText(biggest.createdAt)
                             )
                         }
                         insightCard(
                             icon: "calendar.badge.clock",
-                            title: "週末消費佔比",
+                            title: AppLanguage.text("週末消費佔比", "Weekend spending share", code: appLanguage),
                             value: String(format: "%.1f%%", weekendExpenseShare * 100.0),
-                            subtitle: "六日支出 " + FeatureStore.maskedBalanceText(weekendExpenseMinor) + "／今個月支出 " + FeatureStore.maskedBalanceText(currentMonthExpenseMinor)
+                            subtitle: AppLanguage.text("六日支出 ", "Weekend spending ", code: appLanguage) + FeatureStore.maskedBalanceText(weekendExpenseMinor) + AppLanguage.text("／今個月支出 ", " / this month's spending ", code: appLanguage) + FeatureStore.maskedBalanceText(currentMonthExpenseMinor)
                         )
-                        Text("建議問題（撳落去直接問 AI）")
+                        Text(AppLanguage.text("建議問題（撳落去直接問 AI）", "Suggested questions (tap to ask AI)", code: appLanguage))
                             .font(.headline)
                             .foregroundStyle(.white)
                         ForEach(suggestedQuestions, id: \.self) { question in
@@ -484,7 +499,7 @@ struct AIInsightsView: View {
                             .background(Theme.card)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
-                        Text("分析只用你部機入面已確認嘅交易計算（金額已換算做顯示貨幣），資料唔會離開部機。")
+                        Text(AppLanguage.text("分析只用你部機入面已確認嘅交易計算（金額已換算做顯示貨幣），資料唔會離開部機。", "Analysis uses only confirmed transactions on your device (amounts converted to your display currency). Your data never leaves your device.", code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -577,7 +592,7 @@ struct AccountsView: View {
                 List {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("淨資產（已確認交易推算・" + FeatureStore.displayCurrency + "）")
+                            Text(AppLanguage.text("淨資產（已確認交易推算・" + FeatureStore.displayCurrency + "）", "Net assets (estimated from confirmed transactions · " + FeatureStore.displayCurrency + ")", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                             Text(FeatureStore.maskedBalanceText(netAssets))
@@ -586,7 +601,7 @@ struct AccountsView: View {
                                 .foregroundStyle(netAssets >= 0 ? Theme.income : Theme.expense)
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("資產")
+                                    Text(AppLanguage.text("資產", "Assets", code: appLanguage))
                                         .font(.caption)
                                         .foregroundStyle(Theme.secondaryText)
                                     Text(FeatureStore.maskedBalanceText(totalAssets))
@@ -594,7 +609,7 @@ struct AccountsView: View {
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 2) {
-                                    Text("負債")
+                                    Text(AppLanguage.text("負債", "Liabilities", code: appLanguage))
                                         .font(.caption)
                                         .foregroundStyle(Theme.secondaryText)
                                     Text(FeatureStore.maskedBalanceText(totalLiabilities))
@@ -606,7 +621,7 @@ struct AccountsView: View {
                     }
                     .listRowBackground(Theme.cardLight)
 
-                    Section("戶口") {
+                    Section(AppLanguage.text("戶口", "Accounts", code: appLanguage)) {
                         ForEach(balances) { account in
                             HStack(spacing: 12) {
                                 Image(systemName: "wallet.pass.fill")
@@ -625,21 +640,21 @@ struct AccountsView: View {
                         }
                     }
 
-                    Section("戶口期初結餘") {
+                    Section(AppLanguage.text("戶口期初結餘", "Opening balances", code: appLanguage)) {
                         ForEach(balances) { account in
                             OpeningBalanceRow(accountName: account.name)
                                 .listRowBackground(Theme.card)
                         }
-                        Text("入返每個戶口開始記帳嗰陣嘅真實結餘，淨資產先準。")
+                        Text(AppLanguage.text("入返每個戶口開始記帳嗰陣嘅真實結餘，淨資產先準。", "Enter each account's real balance when you started tracking, so net assets are accurate.", code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                             .listRowBackground(Color.clear)
                     }
 
-                    Section("新增戶口") {
+                    Section(AppLanguage.text("新增戶口", "Add account", code: appLanguage)) {
                         HStack {
-                            TextField("戶口名稱，例如 渣打銀行", text: $newAccountName)
-                            Button("新增") {
+                            TextField(AppLanguage.text("戶口名稱，例如 渣打銀行", "Account name, e.g. Standard Chartered", code: appLanguage), text: $newAccountName)
+                            Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
                                 addAccount()
                             }
                             .foregroundStyle(Theme.accent)
@@ -649,7 +664,7 @@ struct AccountsView: View {
                     }
 
                     Section {
-                        Text("結餘 = 期初結餘 + 已確認交易（收入加、支出減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。")
+                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed.", code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -682,6 +697,7 @@ struct AccountsView: View {
 
 struct OpeningBalanceRow: View {
     var accountName: String
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var text = ""
     @State private var saved = false
 
@@ -694,7 +710,7 @@ struct OpeningBalanceRow: View {
                 .keyboardType(.numbersAndPunctuation)
                 .multilineTextAlignment(.trailing)
                 .frame(width: 110)
-            Button(saved ? "已存" : "儲存") {
+            Button(AppLanguage.text(saved ? "已存" : "儲存", saved ? "Saved" : "Save", code: appLanguage)) {
                 var balances = FeatureStore.openingBalances
                 balances[accountName] = Int(((Double(text) ?? 0) * 100.0).rounded())
                 FeatureStore.openingBalances = balances
