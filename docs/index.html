@@ -442,6 +442,15 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       <div class="card"><h2 data-i18n="shortcutSettings">Shortcut 設定</h2>
         <p class="small" data-i18n="shortcutNote">銀行／付款訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。網頁版原型冇得安裝捷徑，捷徑要喺 iPhone app 入面設定。</p>
       </div>
+      <div class="card"><h2 id="sc-title">🧭 捷徑設定核對</h2><div id="shortcut-checklist"></div></div>
+      <div class="card" id="screen-card" tabindex="0" onpaste="onScreenPaste(event)"><h2 id="screen-title">📸 見屏入帳</h2>
+        <p class="small" id="screen-hint">上載或貼上收據／付款截圖，Gemini 讀出商戶、金額、分類，入待確認俾你核對。</p>
+        <div class="field"><input type="file" id="screen-file" accept="image/*" onchange="onScreenFile(this)"></div>
+        <img id="screen-img" alt="" style="display:none;max-width:100%;border-radius:12px;margin-top:8px">
+        <div class="btn-row"><button class="btn btn-green" onclick="analyzeScreen()" id="screen-analyze">讀取截圖</button></div>
+        <p class="small" id="screen-result" style="margin-top:8px"></p>
+        <div id="screen-preview"></div>
+      </div>
       <div class="card"><h2 data-i18n="pasteTest">貼上訊息測試解析</h2>
         <p class="small" data-i18n="pasteHint">貼上銀行／付款訊息，測試解析結果。廣告推廣訊息（有推廣字眼又冇真交易字眼）會俾過濾，唔會入待確認。</p>
         <textarea class="paste" id="paste-input" rows="5" placeholder="貼上訊息…"></textarea>
@@ -915,7 +924,7 @@ function openSettingsPage(name){
   const home=document.getElementById('settings-home'); if(home) home.style.display='none';
   document.querySelectorAll('.set-page').forEach(p=>p.classList.toggle('active', p.id==='settings-'+name));
   const t=SET_TITLES[name]; const ht=document.getElementById('hdr-title');
-  if(ht && t) ht.textContent = L(t[0],t[1]);
+  if(ht && t) ht.textContent = L(t[0],t[1]); if(name==='shortcut') renderShortcutChecklist();
 }
 function closeSettingsPage(){
   _setPage=null;
@@ -973,10 +982,10 @@ function txnRow(t, showActions){
     <button class="iconbtn orange" title="${L('編輯','Edit')}" onclick="event.stopPropagation();openTxnDetail('${t.id}')"><span>✎</span></button>
     <button class="iconbtn green" title="${L('確認','Confirm')}" onclick="event.stopPropagation();confirmTxn('${t.id}')"><span>✓</span></button></span>` : '';
   const click = showActions ? '' : ` onclick="openTxnDetail('${t.id}')"`;
-  const aiHtml = showActions ? aiClassifyRowHtml(t) : '';
+  const aiHtml = showActions ? aiClassifyRowHtml(t) : ''; const dupHtml = showActions ? dupBadgeHtml(t) : '';
   if(showActions){
     return `<div class="txn pending-row"><div style="display:flex; align-items:center;"><span class="catic" title="${escAttr(t.category)}">${catIcon(t.category)}</span><div style="flex:1; min-width:0"><div class="m" title="${escAttr(t.merchant)}">${escHtml(t.merchant)}${tag}</div></div><div class="amt ${cls}" style="white-space:nowrap">${sign}${txnAmtHtml(t)}</div></div>
-    <div class="pending-r2"><div class="s">${escHtml(t.account)}・${fmtTxnDate(t.date)}${t.note && !S.hide && getFeatures().notes?'<br>'+escHtml(t.note):''}${aiHtml}</div>${actions}</div></div>`;
+    <div class="pending-r2"><div class="s">${escHtml(t.account)}・${fmtTxnDate(t.date)}${t.note && !S.hide && getFeatures().notes?'<br>'+escHtml(t.note):''}${aiHtml}${dupHtml}</div>${actions}</div></div>`;
   }
   return `<div class="txn"${click}><span class="catic" title="${escAttr(t.category)}">${catIcon(t.category)}</span><div><div class="m" title="${escAttr(t.merchant)}">${escHtml(t.merchant)}${tag}</div><div class="s">${escHtml(t.account)}・${fmtTxnDate(t.date)}${t.note && !S.hide && getFeatures().notes?'<br>'+escHtml(t.note):''}</div>${aiHtml}</div>
     <div style="display:flex; align-items:center;"><div class="amt ${cls}">${sign}${txnAmtHtml(t)}</div></div></div>`;
@@ -1825,7 +1834,7 @@ function runPasteTest(add){
     status:'pending', note:L('貼上測試解析','Paste-test parse')});
   save(); render();
   out.textContent='✅ '+desc+L('，已加入待確認。',', added to pending.');
-  toast(L('已加入待確認：','Added to pending: ')+r.merchant);
+  notifyCaptured(S.txns[S.txns.length-1]);
 }
 // ---------- FAB 手動新增交易 ----------
 function openAddTxn(){
@@ -2233,7 +2242,7 @@ function doImportFromUI(){
   });
   const n=doImport(_importRows||[], choices);
   cancelImport();
-  toast(L('已匯入 ','Imported ')+n+L(' 筆',' transactions'));
+  S.lastCaptureAt=Date.now(); save(); toast(L('✅ 已記錄匯入 ','✅ Recorded import of ')+n+L(' 筆',' transactions')); renderShortcutChecklist();
 }
 function doImport(txns, choices){
   choices=choices||{};
@@ -2261,6 +2270,149 @@ function doImport(txns, choices){
   save(); render();
   return n;
 }
+
+// ---------- ReceiptGPT-inspired: 見屏入帳 / 捷徑核對 / 記錄通知 / 疑似重複 ----------
+function notifyCaptured(t){
+  if(!t) return;
+  S.lastCaptureAt=Date.now(); save();
+  if(S.captureNotify===false) return;
+  const msg='✅ '+L('已記錄：','Recorded: ')+t.merchant+' '+fmt(amountInHKD(t),'HKD')+L('（待確認）',' (pending)');
+  toast(msg);
+  try{ if(typeof Notification!=='undefined' && Notification.permission==='granted') new Notification('Meowney',{body:msg}); }catch(e){}
+  renderShortcutChecklist();
+}
+function dupSuspect(t){
+  const norm=x=>String(x||'').trim().toLowerCase();
+  const d0=new Date(String(t.date).slice(0,10)).getTime();
+  return S.txns.some(o=>o.id!==t.id && norm(o.merchant)===norm(t.merchant)
+    && o.amountMinor===t.amountMinor && o.currency===t.currency
+    && Math.abs(new Date(String(o.date).slice(0,10)).getTime()-d0)<=86400000);
+}
+function dupBadgeHtml(t){
+  return dupSuspect(t) ? `<div class="s" style="color:#e8a13a;margin-top:4px">⚠️ ${L('疑似重複：附近日期有相同商戶同金額，兩筆都保留，你決定。','Possible duplicate: same merchant and amount nearby. Both kept — you decide.')}</div>` : '';
+}
+// --- 捷徑設定核對頁 ---
+function shortcutItems(){
+  const c=S.shortcutChecks||{};
+  const notif = (typeof Notification!=='undefined') ? Notification.permission : 'unsupported';
+  return [
+    {id:'gemini', auto:true, ok:geminiUnlocked(), zh:'Gemini 已解鎖', en:'Gemini unlocked', hintZh:'設定→AI 及私隱貼上轉發密鑰', hintEn:'Paste relay secret in AI & privacy'},
+    {id:'notif', auto:true, ok:notif==='granted', zh:'通知權限', en:'Notification permission', hintZh:notif==='unsupported'?'呢個瀏覽器唔支援通知':'允許通知先收到記錄成功提示', hintEn:notif==='unsupported'?'Not supported in this browser':'Allow notifications for capture alerts'},
+    {id:'activity', auto:true, ok:!!S.lastCaptureAt, zh:'有擷取紀錄', en:'Capture activity seen', hintZh:S.lastCaptureAt?('上次：'+new Date(S.lastCaptureAt).toLocaleString()):'未有擷取紀錄', hintEn:S.lastCaptureAt?('Last: '+new Date(S.lastCaptureAt).toLocaleString()):'No capture yet'},
+    {id:'test', auto:true, ok:!!c.test, zh:'測試交易', en:'Test transaction', hintZh:'撳下面寄一筆測試待確認', hintEn:'Send a sample pending below'},
+    {id:'added', ok:!!c.added, zh:'已加入捷徑', en:'Shortcut added', hintZh:'iPhone 捷徑 App 加入「記錄到自動記帳」', hintEn:'Add the shortcut in the iOS Shortcuts app'},
+    {id:'automation', ok:!!c.automation, zh:'已開啟自動化', en:'Automation enabled', hintZh:'捷徑→自動化→當我收到通知時，開關打開', hintEn:'Shortcuts → Automation → notification trigger on'},
+    {id:'preview', ok:!!c.preview, zh:'通知預覽「永遠」', en:'Notification preview: Always', hintZh:'設定→通知→銀行／付款 App→顯示預覽→永遠', hintEn:'Settings → Notifications → bank/payment apps → Show Previews → Always'},
+    {id:'trigPayme', ok:!!c.trigPayme, zh:'觸發：PayMe／AlipayHK／WeChat Pay', en:'Triggers: PayMe / AlipayHK / WeChat Pay', hintZh:'自動化第一格逐個加付款 App', hintEn:'Add each payment app to the automation'},
+    {id:'trigBank', ok:!!c.trigBank, zh:'觸發：八達通／ZA／HSBC／銀行 App', en:'Triggers: Octopus / ZA / HSBC / bank apps', hintZh:'通知要有金額先入到帳', hintEn:'Notifications must show an amount'},
+    {id:'triggerChoice', ok:!!c.triggerChoice, zh:'見屏觸發方式', en:'Screen-capture trigger', hintZh:'動作按鈕／背部輕點／輔助觸控揀一樣', hintEn:'Action Button / Back Tap / AssistiveTouch'},
+  ];
+}
+function toggleShortcutCheck(id,v){ S.shortcutChecks=S.shortcutChecks||{}; S.shortcutChecks[id]=!!v; save(); renderShortcutChecklist(); }
+function sendShortcutTest(){
+  const t={id:'test'+Date.now(),merchant:L('測試商戶','Test merchant'),category:'其他',account:'現金',
+    date:'2026-12-12',amountMinor:100,currency:'HKD',dir:'expense',status:'pending',note:L('捷徑設定測試','Shortcut setup test')};
+  S.txns.push(t); S.shortcutChecks=S.shortcutChecks||{}; S.shortcutChecks.test=true; save(); render();
+  notifyCaptured(t); renderShortcutChecklist();
+}
+function renderShortcutChecklist(){
+  const box=document.getElementById('shortcut-checklist'); if(!box) return;
+  const items=shortcutItems(); const done=items.filter(i=>i.ok).length;
+  const pct=Math.round(done/items.length*100);
+  const ring=`<div style="display:flex;align-items:center;gap:14px;margin-bottom:10px">
+    <svg width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="26" fill="none" stroke="var(--border)" stroke-width="7"/>
+    <circle cx="32" cy="32" r="26" fill="none" stroke="var(--accent)" stroke-width="7" stroke-linecap="round"
+      stroke-dasharray="${(pct/100*163.4).toFixed(1)} 163.4" transform="rotate(-90 32 32)"/>
+    <text x="32" y="37" text-anchor="middle" font-size="15" font-weight="700" fill="var(--text)">${done}/${items.length}</text></svg>
+    <div><b>${done===items.length?L('全部完成 🎉','All done 🎉'):L('就快完成','Almost there')}</b>
+    <div class="small">${L('返回 App 時會重新檢查自動項目。','Auto items re-check when you return.')}</div></div></div>`;
+  box.innerHTML=ring+items.map(i=>`<div class="set-row" style="align-items:flex-start">
+    <span>${i.ok?'✅':'⬜'} ${L(i.zh,i.en)}<div class="small">${L(i.hintZh,i.hintEn)}</div></span>
+    ${i.auto?`<span class="small">${L('自動檢查','Auto')}</span>`
+      :`<label class="switch"><input type="checkbox" ${i.ok?'checked':''} onchange="toggleShortcutCheck('${i.id}',this.checked)"><span class="slider"></span></label>`}
+    </div>`).join('')
+    +`<div class="btn-row" style="margin-top:10px"><button class="btn btn-green" onclick="sendShortcutTest()">${L('寄測試交易','Send test transaction')}</button>
+      <button class="btn btn-ghost" onclick="requestNotifPerm()">${L('允許通知','Allow notifications')}</button></div>
+      <details style="margin-top:10px"><summary>${L('📖 完整教學','📖 Full guide')}</summary>
+      <p class="small" style="margin-top:6px">${L('1. iPhone 加入「記錄到自動記帳」捷徑。2. 捷徑→自動化→「當我收到通知時」加入錢包、PayMe、AlipayHK、WeChat Pay、八達通、ZA、HSBC 等 App，開關打開。3. 每個 App 通知預覽設「永遠」，通知要有金額。4. 見屏入帳：截圖後上載／貼上呢頁，或者用背部輕點觸發。5. 廣告通知會自動跳過；入帳先入待確認，你撳 ✓ 先正式入帳。','1. Add the Meowney shortcut on iPhone. 2. Shortcuts → Automation → notification trigger: add Wallet, PayMe, AlipayHK, WeChat Pay, Octopus, ZA, HSBC; switch it on. 3. Set each app notification preview to Always; amounts must show. 4. Screen capture: upload/paste a screenshot here, or trigger with Back Tap. 5. Promo notifications are skipped; captures land in pending until you confirm.')}</p></details>`;
+  const st=document.getElementById('screen-title'); if(st) st.textContent='📸 '+L('見屏入帳','Screen to expense');
+  const sh=document.getElementById('screen-hint'); if(sh) sh.textContent=L('上載或貼上收據／付款截圖，Gemini 讀出商戶、金額、分類，入待確認俾你核對。','Upload or paste a receipt/payment screenshot; Gemini extracts merchant, amount and category into pending for your review.');
+  const sa=document.getElementById('screen-analyze'); if(sa) sa.textContent=L('讀取截圖','Read screenshot');
+  const ct=document.getElementById('sc-title'); if(ct) ct.textContent='🧭 '+L('捷徑設定核對','Shortcut setup check');
+}
+function requestNotifPerm(){
+  try{ if(typeof Notification!=='undefined' && Notification.requestPermission) Notification.requestPermission().then(()=>renderShortcutChecklist()); }catch(e){}
+}
+// --- 見屏入帳 ---
+let _screenImg=null; // {dataUrl, mime, b64}
+function setScreenImage(dataUrl){
+  const m=String(dataUrl).match(/^data:([^;]+);base64,(.*)$/); if(!m) return false;
+  _screenImg={dataUrl, mime:m[1], b64:m[2]};
+  const img=document.getElementById('screen-img'); if(img){ img.src=dataUrl; img.style.display='block'; }
+  return true;
+}
+function onScreenFile(input){
+  const f=input.files&&input.files[0]; if(!f) return;
+  const r=new FileReader(); r.onload=()=>setScreenImage(r.result); r.readAsDataURL(f);
+}
+function onScreenPaste(ev){
+  const items=(ev.clipboardData&&ev.clipboardData.items)||[];
+  for(const it of items){ if(it.type&&it.type.indexOf('image')===0){ const f=it.getAsFile(); const r=new FileReader(); r.onload=()=>setScreenImage(r.result); r.readAsDataURL(f); ev.preventDefault(); return; } }
+}
+function screenPreviewHtml(d){
+  const cats=CATS.map(c=>`<option ${c===d.category?'selected':''}>${escHtml(c)}</option>`).join('');
+  const accs=allAccounts().map(a=>`<option ${a.name===d.account?'selected':''}>${escHtml(a.name)}</option>`).join('');
+  return `<div style="margin-top:10px">
+    <div class="field"><label>${L('商戶','Merchant')}</label><input type="text" id="scr-merchant" value="${escAttr(d.merchant||'')}"></div>
+    <div class="field"><label>${L('金額（HKD）','Amount (HKD)')}</label><input type="text" id="scr-amount" value="${escAttr(d.amount!=null?d.amount:'')}"></div>
+    <div class="field"><label>${L('日期','Date')}</label><input type="text" id="scr-date" value="${escAttr(d.date||'2026-12-12')}"></div>
+    <div class="field"><label>${L('分類','Category')}</label><select id="scr-category">${cats}</select></div>
+    <div class="field"><label>${L('戶口','Account')}</label><select id="scr-account">${accs}</select></div>
+    <div class="btn-row"><button class="btn btn-green" onclick="confirmScreen()">${L('加入待確認','Add to pending')}</button>
+    <button class="btn btn-ghost" onclick="skipScreen()">${L('跳過','Skip')}</button></div></div>`;
+}
+function confirmScreen(){
+  const merchant=document.getElementById('scr-merchant').value.trim();
+  const amount=parseFloat(document.getElementById('scr-amount').value);
+  if(!merchant||!(amount>0)){ toast(L('商戶同金額要填啱','Merchant and a positive amount are required')); return; }
+  const t={id:'scr'+Date.now(),merchant,category:document.getElementById('scr-category').value,
+    account:document.getElementById('scr-account').value,date:document.getElementById('scr-date').value||'2026-12-12',
+    amountMinor:Math.round(amount*100),currency:'HKD',dir:'expense',status:'pending',note:L('見屏入帳','Screen capture')};
+  S.txns.push(t); save(); render(); skipScreen(); notifyCaptured(t);
+}
+function skipScreen(){ const p=document.getElementById('screen-preview'); if(p) p.innerHTML=''; const r=document.getElementById('screen-result'); if(r) r.textContent=''; }
+async function analyzeScreen(){
+  const out=document.getElementById('screen-result');
+  if(!_screenImg){ out.textContent=L('先上載或貼上截圖。','Upload or paste a screenshot first.'); return; }
+  if(!geminiUnlocked() || !getRelayUrl()){
+    out.innerHTML=L('未解鎖 Gemini，網頁版冇 OCR 讀唔到圖。可以用下面貼上文字解析代替，或者去 AI 及私隱解鎖。','Gemini is locked and the web version has no OCR. Paste the text below instead, or unlock in AI & privacy.')
+      +`<textarea class="paste" id="scr-text" rows="3" placeholder="${L('貼上收據文字…','Paste receipt text…')}"></textarea>
+        <div class="btn-row"><button class="btn btn-ghost" onclick="screenFromText()">${L('用文字解析','Parse text')}</button></div>`;
+    return;
+  }
+  out.textContent=L('Gemini 讀緊截圖…','Gemini is reading the screenshot…');
+  const prompt='Extract one expense from this receipt/payment screenshot. Reply ONLY JSON: {"merchant":"...","amount":123.45,"date":"YYYY-MM-DD","category":"one of: '+CATS.join(',')+'","payment":"payment method text or empty"}. Amount is the total paid in HKD if shown.';
+  try{
+    const res=await fetch(getRelayUrl(),{method:'POST',headers:relayHeaders(),body:JSON.stringify({contents:[{parts:[{text:prompt},{inlineData:{mimeType:_screenImg.mime,data:_screenImg.b64}}]}]})});
+    if(!res.ok){ out.textContent=L('Gemini 讀唔到（HTTP ','Gemini failed (HTTP ')+res.status+')'; return; }
+    const data=await res.json();
+    const raw=data&&data.candidates&&data.candidates[0]&&data.candidates[0].content&&data.candidates[0].content.parts?data.candidates[0].content.parts.map(x=>x.text||'').join(''):'';
+    const jm=String(raw).match(/\{[\s\S]*\}/); if(!jm){ out.textContent=L('Gemini 回覆解析唔到：','Could not parse Gemini reply: ')+String(raw).slice(0,120); return; }
+    const d=JSON.parse(jm[0]);
+    if(!CATS.includes(d.category)) d.category=suggestCategory(d.merchant||'')||'其他';
+    d.account=allAccounts().some(a=>a.name===d.payment)?d.payment:'現金';
+    out.textContent='✨ '+L('Gemini 讀到，核對後加入待確認：','Gemini extracted — review, then add to pending:');
+    document.getElementById('screen-preview').innerHTML=screenPreviewHtml(d);
+  }catch(e){ out.textContent=L('連唔到轉發（網絡錯誤）。','Cannot reach the relay (network error).'); }
+}
+function screenFromText(){
+  const r=parseBankMessage(document.getElementById('scr-text').value);
+  const out=document.getElementById('screen-result');
+  if(!r.ok){ out.textContent='🚫 '+r.reason; return; }
+  document.getElementById('screen-preview').innerHTML=screenPreviewHtml({merchant:r.merchant,amount:r.amount,category:r.category,account:'現金',date:'2026-12-12'});
+}
+renderShortcutChecklist();
+
 </script>
 </body>
 </html>
