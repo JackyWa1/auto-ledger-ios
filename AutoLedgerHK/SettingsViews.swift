@@ -15,6 +15,17 @@ extension FeatureStore {
         hideBalances ? "****" : LedgerFormat.display(amountMinor)
     }
 
+    /// 已拼好嘅金額文字（例如 AA 分帳 splitInfo 入面嘅「總額 HKD 1,000.00」）：
+    /// 隱藏結餘開咗就將入面嘅貨幣金額全部換成「****」，其餘文字保留。
+    /// 數字金額先用 maskedBalanceText 處理，呢度只係補返已經拼成字串嘅情況。
+    static func maskedText(_ text: String) -> String {
+        if !hideBalances { return text }
+        let pattern = "(HKD|USD|JPY|CNY|EUR|GBP) [0-9,]+(\\.[0-9]{2})?"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "****")
+    }
+
     static func displayColor(for category: ExpenseCategory) -> Color {
         if let override = customOverride(for: category) {
             return Color(hex: override.colorHex)
@@ -212,7 +223,7 @@ Section(t("關於", "About")) {
 HStack {
 Text(t("版本", "Version"))
 Spacer()
-Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.3")
+Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.4")
 .foregroundStyle(Theme.secondaryText)
 }
 Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。")
