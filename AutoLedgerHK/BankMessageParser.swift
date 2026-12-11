@@ -37,18 +37,30 @@ enum BankMessageParser {
     // MARK: 主入口
 
     static func parse(_ rawMessage: String) -> BankMessageParseResult {
-        let message = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else {
+        let trimmedMessage = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedMessage.isEmpty else {
+            return .ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty"))
+        }
+        // 先刪走 footer 行／footer 部分（例如「切勿向任何人透露」），
+        // 等真交易唔會因為 footer 字眼成條被忽略；刪剩嘅先再判斷係咪 OTP。
+        let message = strippingFooter(trimmedMessage)
+        if message.isEmpty {
+            if containsAny(trimmedMessage.lowercased(), otpKeywords) {
+                return .ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored"))
+            }
             return .ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty"))
         }
         let lower = message.lowercased()
 
-        // 1. 驗證碼 / OTP：一律忽略，唔入帳、唔儲存內容去分析。
-        if containsAny(lower, otpKeywords) {
+        // 1. 驗證碼 / OTP：只喺同時滿足以下三點先忽略，唔入帳、唔儲存內容去分析。
+        // (a) 有驗證碼字眼；(b) 有 4-8 位獨立數字碼；(c) 完全冇交易關鍵字。
+        // 有交易關鍵字＋金額嘅一律當交易解析，唔會因為 footer 殘留字眼而消失。
+        let hasTransactionKeywordForOTP = containsAny(lower, expenseKeywords + incomeKeywords)
+        if containsAny(lower, otpKeywords), containsStandaloneCode(message), !hasTransactionKeywordForOTP {
             return .ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored"))
         }
 
-        let hasTransactionKeyword = containsAny(lower, expenseKeywords + incomeKeywords)
+        let hasTransactionKeyword = hasTransactionKeywordForOTP
 
         // 2. 推廣訊息：如果冇交易關鍵字，當推廣忽略。
         if containsAny(lower, promotionKeywords), !hasTransactionKeyword {
@@ -79,18 +91,21 @@ enum BankMessageParser {
 
         var reviewReasons: [String] = []
 
-        // 4. 方向：支出 vs 收入／退款。
-        var (direction, directionAmbiguous) = detectDirection(lower: lower)
+        // 4. 方向：支出 vs 收入／退款。用離最佳金額最近嘅方向詞決定。
+        var (direction, directionAmbiguous) = detectDirection(lower: lower, amountRange: best.range)
+        // 還款／增值：係轉賬（例如信用卡還款、八達通增值），唔再當支出。
+        // 呢個情況方向係肯定嘅，唔再標「唔肯定係支出定收入」。
+        let isRepaymentOrTopUp = lower.contains("還款") || lower.contains("增值")
+        let isOctopusTopUp = (lower.contains("增值") || lower.contains("top-up") || lower.contains("top up"))
+            && (lower.contains("八達通") || lower.contains("octopus"))
+        if isRepaymentOrTopUp || isOctopusTopUp {
+            direction = .transfer
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
-        // 八達通增值 / top-up：係轉賬（由銀行戶口增值去八達通），唔好再當支出。
-        let isOctopusTopUp = (lower.contains("增值") || lower.contains("top-up") || lower.contains("top up"))
-            && (lower.contains("八達通") || lower.contains("octopus"))
-        if isOctopusTopUp {
-            direction = .transfer
-        }
-        if lower.contains("還款") || lower.contains("增值") {
+        if isRepaymentOrTopUp {
             reviewReasons.append(AppLanguage.text("還款／增值可能係轉帳，唔係真支出", "Repayment / top-up may be a transfer, not real spending"))
         }
 
@@ -173,17 +188,18 @@ enum BankMessageParser {
 
     /// 解析捷徑傳入嘅金額字串，例如 "HK$12.50"、"HKD 342.50"、"¥88.00"、"12.5"。
     /// 冇貨幣標記嗰陣預設港幣（錢包點卡自動化傳入嘅通常係純數字）。
-    /// ¥ 喺呢度當人民幣（微信／支付寶情境）；訊息內文入面嘅 ¥ 仍然跟 parse() 嘅規則。
+    /// ¥ / ￥ 喺呢度當日圓（同 parse() 嘅 normalizeCurrency 一致）；
+    /// CNY 只喺明確寫 CNY／RMB／人民幣嗰陣先判。
     static func parseAmountString(_ raw: String) -> (amountMinor: Int, currencyCode: String)? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let upper = text.uppercased()
         var currencyCode = "HKD"
-        if upper.contains("CNY") || upper.contains("RMB") || text.contains("人民幣") || text.contains("¥") || text.contains("￥") {
+        if upper.contains("CNY") || upper.contains("RMB") || text.contains("人民幣") {
             currencyCode = "CNY"
         } else if upper.contains("USD") || upper.contains("US$") || text.contains("美元") {
             currencyCode = "USD"
-        } else if upper.contains("JPY") || text.contains("日圓") || text.contains("日元") || text.contains("円") {
+        } else if upper.contains("JPY") || text.contains("日圓") || text.contains("日元") || text.contains("円") || text.contains("¥") || text.contains("￥") {
             currencyCode = "JPY"
         } else if upper.contains("EUR") || text.contains("€") || text.contains("歐元") {
             currencyCode = "EUR"
@@ -203,6 +219,180 @@ enum BankMessageParser {
         guard let amountMinor = minorUnits(amountToken: amountToken, currencyCode: currencyCode) else { return nil }
         guard amountMinor > 0 else { return nil }
         return (amountMinor: amountMinor, currencyCode: currencyCode)
+    }
+
+    // MARK: - 中文數字金額（俾語音入帳用）
+
+    /// 將中文／阿拉伯數字金額文字轉做港幣 minor units（分），搵唔到金額回 nil。
+    /// 支援中文數字（十／百／千／萬／億、兩）＋ 蚊／元／圓 ＋ 毫（0.1）／仙（0.01），
+    /// 例如「六十蚊」→ 6000、「十二蚊五毫」→ 1250、「兩千蚊」→ 200000；
+    /// 亦支援阿拉伯數字，例如「60蚊」→ 6000。永遠搵第一個金額。
+    static func parseChineseAmount(_ text: String) -> Int? {
+        let chars = Array(text)
+        var index = 0
+        while index < chars.count {
+            let unit = chars[index]
+            guard unit == "蚊" || unit == "元" || unit == "圓" else {
+                index += 1
+                continue
+            }
+            // 向前搵數字部分（中文數字／阿拉伯數字／小數點）。
+            var start = index
+            while start > 0 && isChineseAmountChar(chars[start - 1]) {
+                start -= 1
+            }
+            if start < index {
+                let numberChars = Array(chars[start ..< index])
+                if var totalDollars = chineseOrArabicDollars(numberChars) {
+                    // 後面可選嘅毫／仙，例如「十二蚊五毫」、「一蚊五仙」。
+                    var cursor = index + 1
+                    while cursor < chars.count {
+                        var tokenEnd = cursor
+                        while tokenEnd < chars.count && isChineseAmountChar(chars[tokenEnd]) {
+                            tokenEnd += 1
+                        }
+                        if tokenEnd == cursor || tokenEnd >= chars.count {
+                            break
+                        }
+                        let fractionUnit = chars[tokenEnd]
+                        guard fractionUnit == "毫" || fractionUnit == "仙" else {
+                            break
+                        }
+                        let tokenChars = Array(chars[cursor ..< tokenEnd])
+                        guard let tokenValue = chineseNumeralValue(tokenChars) ?? arabicIntegerValue(tokenChars) else {
+                            break
+                        }
+                        if fractionUnit == "毫" {
+                            totalDollars += Decimal(tokenValue) / 10
+                        } else {
+                            totalDollars += Decimal(tokenValue) / 100
+                        }
+                        cursor = tokenEnd + 1
+                    }
+                    var scaled = totalDollars * Decimal(100)
+                    var rounded = Decimal()
+                    NSDecimalRound(&rounded, &scaled, 0, .plain)
+                    let minor = NSDecimalNumber(decimal: rounded).intValue
+                    if minor > 0 {
+                        return minor
+                    }
+                }
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    private static func isChineseAmountChar(_ ch: Character) -> Bool {
+        if singleChineseDigit(ch) != nil {
+            return true
+        }
+        return ch == "十" || ch == "百" || ch == "千" || ch == "萬" || ch == "億" || ch == "." || ch == "點"
+    }
+
+    private static func singleChineseDigit(_ ch: Character) -> Int? {
+        switch ch {
+        case "零", "0":
+            return 0
+        case "一", "1":
+            return 1
+        case "二", "兩", "2":
+            return 2
+        case "三", "3":
+            return 3
+        case "四", "4":
+            return 4
+        case "五", "5":
+            return 5
+        case "六", "6":
+            return 6
+        case "七", "7":
+            return 7
+        case "八", "8":
+            return 8
+        case "九", "9":
+            return 9
+        default:
+            return nil
+        }
+    }
+
+    private static func arabicIntegerValue(_ chars: [Character]) -> Int? {
+        guard !chars.isEmpty, chars.allSatisfy({ $0 >= "0" && $0 <= "9" }) else { return nil }
+        return Int(String(chars))
+    }
+
+    /// 數字文字轉做元（Decimal），支援純阿拉伯數字、小數點（「60.5蚊」「六十點五蚊」）同中文數字。
+    private static func chineseOrArabicDollars(_ chars: [Character]) -> Decimal? {
+        guard !chars.isEmpty else { return nil }
+        if let pointIndex = chars.firstIndex(where: { $0 == "點" || $0 == "." }) {
+            guard pointIndex + 1 < chars.count else { return nil }
+            let intPart = Array(chars[..<pointIndex])
+            let fractionPart = Array(chars[(pointIndex + 1)...])
+            guard !fractionPart.isEmpty else { return nil }
+            var fractionString = "0."
+            for digitChar in fractionPart {
+                guard let digit = singleChineseDigit(digitChar) else { return nil }
+                fractionString += String(digit)
+            }
+            let intValue: Decimal
+            if intPart.isEmpty {
+                intValue = Decimal(0)
+            } else if let parsed = chineseOrArabicDollars(intPart) {
+                intValue = parsed
+            } else {
+                return nil
+            }
+            guard let fractionValue = Decimal(string: fractionString) else { return nil }
+            return intValue + fractionValue
+        }
+        if chars.allSatisfy({ $0 >= "0" && $0 <= "9" }) {
+            return Decimal(string: String(chars))
+        }
+        if let value = chineseNumeralValue(chars) {
+            return Decimal(value)
+        }
+        return nil
+    }
+
+    /// 標準中文數字解析：「六十」→ 60、「一百」→ 100、「一萬二千三百四十五」→ 12345。
+    /// 「十」／「百」前面冇數字嗰陣當 1（「十」→ 10）；「兩」當 2。
+    private static func chineseNumeralValue(_ chars: [Character]) -> Int? {
+        var total = 0
+        var section = 0
+        var current = 0
+        var sawValue = false
+        var previousWasASCIIDigit = false
+        for ch in chars {
+            if let digit = singleChineseDigit(ch) {
+                if previousWasASCIIDigit && ch >= "0" && ch <= "9" {
+                    current = current * 10 + digit
+                } else {
+                    current = digit
+                }
+                previousWasASCIIDigit = ch >= "0" && ch <= "9"
+                sawValue = true
+                continue
+            }
+            previousWasASCIIDigit = false
+            if ch == "十" || ch == "百" || ch == "千" {
+                let unitValue = ch == "十" ? 10 : ch == "百" ? 100 : 1000
+                section += (current == 0 ? 1 : current) * unitValue
+                current = 0
+                sawValue = true
+            } else if ch == "萬" || ch == "億" {
+                let unitValue = ch == "萬" ? 10000 : 100000000
+                let sectionValue = section + current
+                total += (sectionValue == 0 ? 1 : sectionValue) * unitValue
+                section = 0
+                current = 0
+                sawValue = true
+            } else {
+                return nil
+            }
+        }
+        guard sawValue else { return nil }
+        return total + section + current
     }
 
     /// 俾捷徑直接入帳用：按商戶名同附加文字推斷分類。
@@ -345,7 +535,42 @@ enum BankMessageParser {
 
     // MARK: - 方向
 
-    private static func detectDirection(lower: String) -> (direction: TransactionDirection, ambiguous: Bool) {
+    /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
+    private static let incomeDirectionKeywords = [
+        "存入", "入賬", "入帳", "收到", "退款", "轉入",
+        "credited", "received", "refund", "deposited", "salary"
+    ]
+
+    private static let expenseDirectionKeywords = [
+        "簽賬", "消費", "付款", "扣賬", "轉出", "提款",
+        "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal"
+    ]
+
+    /// 用離最佳金額最近嘅方向詞決定方向。
+    /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
+    ///   方向 .transfer ＋ ambiguous（標待確認）。
+    /// - 冇金額位置嗰陣沿用計數法，但打和／零命中都改做 .transfer ＋ ambiguous。
+    private static func detectDirection(lower: String, amountRange: NSRange?) -> (direction: TransactionDirection, ambiguous: Bool) {
+        if let amountRange = amountRange {
+            let nsLower = lower as NSString
+            let incomeDistance = nearestDirectionDistance(keywords: incomeDirectionKeywords, amountRange: amountRange, in: nsLower)
+            let expenseDistance = nearestDirectionDistance(keywords: expenseDirectionKeywords, amountRange: amountRange, in: nsLower)
+            let incomeNear = incomeDistance.flatMap { $0 <= 80 ? $0 : nil }
+            let expenseNear = expenseDistance.flatMap { $0 <= 80 ? $0 : nil }
+            if incomeNear == nil && expenseNear == nil {
+                return (.transfer, true)
+            }
+            if let income = incomeNear, let expense = expenseNear {
+                if abs(income - expense) < 10 {
+                    return (.transfer, true)
+                }
+                return income < expense ? (.income, false) : (.expense, false)
+            }
+            if incomeNear != nil {
+                return (.income, false)
+            }
+            return (.expense, false)
+        }
         let incomeHits = incomeKeywords.filter { lower.contains($0) }.count
         let expenseHits = expenseKeywords.filter { lower.contains($0) }.count
         if incomeHits > expenseHits {
@@ -354,8 +579,80 @@ enum BankMessageParser {
         if expenseHits > incomeHits {
             return (.expense, false)
         }
-        // 冇關鍵字或者打和：預設支出（銀行訊息大多數係簽賬），但標記待確認。
-        return (.expense, true)
+        // 冇關鍵字或者打和：方向唔肯定，改做轉賬＋待確認，唔再預設支出。
+        return (.transfer, true)
+    }
+
+    /// 搵一組方向關鍵字入面離金額最近嗰個出現位置嘅距離（字符數），搵唔到回 nil。
+    private static func nearestDirectionDistance(keywords: [String], amountRange: NSRange, in nsLower: NSString) -> Int? {
+        var nearest: Int? = nil
+        for keyword in keywords {
+            var searchRange = NSRange(location: 0, length: nsLower.length)
+            while searchRange.location < nsLower.length {
+                let found = nsLower.range(of: keyword, options: [], range: searchRange)
+                if found.location == NSNotFound {
+                    break
+                }
+                let distance = gapBetween(found, amountRange)
+                if nearest == nil || distance < nearest! {
+                    nearest = distance
+                }
+                let nextLocation = found.location + max(found.length, 1)
+                if nextLocation >= nsLower.length {
+                    break
+                }
+                searchRange = NSRange(location: nextLocation, length: nsLower.length - nextLocation)
+            }
+        }
+        return nearest
+    }
+
+    /// 兩個 NSRange 之間嘅字符距離；重疊嗰陣係 0。
+    private static func gapBetween(_ first: NSRange, _ second: NSRange) -> Int {
+        if NSIntersectionRange(first, second).length > 0 {
+            return 0
+        }
+        if first.location + first.length <= second.location {
+            return second.location - (first.location + first.length)
+        }
+        return first.location - (second.location + second.length)
+    }
+
+    // MARK: - OTP / footer
+
+    /// 刪走 footer 行／footer 部分：行入面由 footer 字眼開始嘅部分成段刪走，
+    /// 前面嘅交易內容保留（例如同一行「簽賬 HKD 100。切勿向任何人透露。」）。
+    private static func strippingFooter(_ message: String) -> String {
+        let lines = message.components(separatedBy: .newlines)
+        var cleanedLines: [String] = []
+        for line in lines {
+            var kept = line
+            var earliest: Range<String.Index>? = nil
+            for phrase in footerPhrases {
+                if let range = line.range(of: phrase, options: .caseInsensitive) {
+                    if earliest == nil || range.lowerBound < earliest!.lowerBound {
+                        earliest = range
+                    }
+                }
+            }
+            if let cut = earliest {
+                kept = String(line[..<cut.lowerBound])
+            }
+            cleanedLines.append(kept)
+        }
+        return cleanedLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 係咪有 4-8 位獨立數字碼（一段連續數字啱啱 4-8 位，例如 OTP 123456；9 位或以上唔計）。
+    private static func containsStandaloneCode(_ text: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: "[0-9]+", options: []) else { return false }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        for match in regex.matches(in: text, range: range) {
+            if match.range.length >= 4 && match.range.length <= 8 {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - 商戶
@@ -379,12 +676,20 @@ enum BankMessageParser {
                 }
             }
         }
-        // 後備：訊息入面出現已知商戶名。
+        // 後備：訊息入面出現已知商戶名。按訊息入面最早出現位置揀，
+        // 唔係按 list 順序（例如訊息同時有「八達通」同「麥當勞」，唔會永遠揀錯）。
         let lower = message.lowercased()
-        for known in knownMerchants where lower.contains(known.lowercased()) {
-            return known
+        let nsLower = lower as NSString
+        var bestKnown: String? = nil
+        var bestLocation = Int.max
+        for known in knownMerchants {
+            let range = nsLower.range(of: known.lowercased())
+            if range.location != NSNotFound && range.location < bestLocation {
+                bestLocation = range.location
+                bestKnown = known
+            }
         }
-        return nil
+        return bestKnown
     }
 
     private static func cleanMerchant(_ raw: String) -> String? {
@@ -424,8 +729,46 @@ enum BankMessageParser {
 
     // MARK: - 分類
 
+    /// 商戶名優先分類表：淨係睇商戶名，唔睇全文。次序重要：飲食行先，
+    /// 等「麥當勞用八達通付款」唔會因為全文有八達通而變交通。
+    /// 便利店（7-Eleven／Circle K／OK 便利店）歸入超市；「其他」一欄按本身性質分類
+    ///（醫院／診所／藥房 → 醫療；中電／港燈／煤氣／水務 → 家居水電；
+    /// Netflix／Spotify → 訂閱；戲院 → 娛樂）。
+    private static let merchantCategoryTable: [(ExpenseCategory, [String])] = [
+        (.dining, ["麥當勞", "mcdonald", "kfc", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "deliveroo", "keeta"]),
+        (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站"]),
+        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "7-eleven", "circle k", "ok 便利店"]),
+        (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall"]),
+        (.medical, ["醫院", "診所", "藥房"]),
+        (.home, ["中電", "港燈", "煤氣", "水務"]),
+        (.subscription, ["netflix", "spotify"]),
+        (.entertainment, ["戲院"])
+    ]
+
+    /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
+    private static let paymentMethodWords = [
+        "八達通", "octopus", "mox", "wechat", "微信", "alipay", "支付寶", "payme", "銀包", "wallet", "apple pay"
+    ]
+
     private static func classify(merchant: String, messageLower: String) -> ExpenseCategory {
-        let haystack = (merchant + " " + messageLower).lowercased()
+        // (a) 先用商戶名對商戶表判斷，淨係睇商戶名。
+        let merchantLower = merchant.lowercased()
+        for (category, keywords) in merchantCategoryTable where containsAny(merchantLower, keywords) {
+            return category
+        }
+        // (c) 商戶係「未知商戶」（或者商戶名本身就係付款方式，例如「八達通」）
+        // 而且訊息提到八達通／Octopus，就預設交通，等用戶喺待確認改，
+        // 改過一次會記入商戶規則。
+        let merchantIsUnknownOrPayment = merchant == unknownMerchant
+            || paymentMethodWords.contains { merchantLower.contains($0) }
+        if merchantIsUnknownOrPayment && (messageLower.contains("八達通") || messageLower.contains("octopus")) {
+            return .transport
+        }
+        // (b) 商戶表搵唔到，先用返原本全文規則，但 haystack 要剔走付款方式字。
+        var haystack = (merchant + " " + messageLower).lowercased()
+        for word in paymentMethodWords {
+            haystack = haystack.replacingOccurrences(of: word, with: " ")
+        }
         // 次序重要：超市／交通要喺購物之前判斷。
         let rules: [(ExpenseCategory, [String])] = [
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃"]),
@@ -452,8 +795,12 @@ enum BankMessageParser {
 
     private static let otpKeywords = [
         "驗證碼", "一次性密碼", "保安編碼", "動態密碼", "otp",
-        "one-time password", "one time password", "verification code",
-        "切勿向任何人透露", "do not share"
+        "one-time password", "one time password", "verification code"
+    ]
+
+    /// footer 字眼：parse() 入口先刪走呢啲字眼開始嘅部分，唔係當 OTP 關鍵字。
+    private static let footerPhrases = [
+        "切勿向任何人透露", "請勿向任何人透露", "do not share", "never share"
     ]
 
     private static let promotionKeywords = [
@@ -492,6 +839,13 @@ enum BankMessageParser {
         "麥當勞", "Starbucks", "星巴克", "7-Eleven", "Circle K",
         "莎莎", "萬寧", "屈臣氏", "Amazon", "Netflix", "Spotify",
         "Foodpanda", "Deliveroo", "Keeta", "Uber", "HKTVmall",
-        "大家樂", "大快活", "美心", "IKEA", "Uniqlo", "淘寶"
+        "大家樂", "大快活", "美心", "IKEA", "Uniqlo", "淘寶",
+        "KFC", "吉野家", "譚仔", "一蘭", "元氣壽司", "爭鮮",
+        "Pacific Coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣",
+        "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士",
+        "小巴", "停車場", "隧道", "油站", "一田", "AEON", "759",
+        "Market Place", "City'super", "大生", "UNY", "OK 便利店",
+        "豐澤", "百老匯", "醫院", "診所", "藥房", "中電", "港燈",
+        "煤氣", "水務", "戲院"
     ]
 }
