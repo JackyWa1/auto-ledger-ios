@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import UserNotifications
+import Security
 #if canImport(PDFKit)
 import PDFKit
 #endif
@@ -37,6 +38,30 @@ struct CardRule: Codable, Identifiable, Equatable {
     var statementDay: Int = 1
     var dueDay: Int = 21
     var cashbackPercent: Double = 0
+    /// 卡尾號（俾回贈配對用：交易嘅 cardLast4 對上呢個先用呢張卡）。
+    var last4: String = ""
+}
+
+/// v4.1.6：回贈共用計算（ContentView / TransactionEditorView 共用同一套規則）。
+/// 規則：非支出回 0；搵卡次序：(1) 交易 cardLast4 對上 CardRule.last4；
+/// (2) cardAccountMap[cardLast4] 查到嘅戶口名對上 CardRule.name；
+/// (3) 交易 accountName 對上 CardRule.name。搵唔到或者回贈率 <= 0 就回 0。
+enum CashbackHelper {
+    static func cashbackMinor(for transaction: LedgerTransaction) -> Int {
+        if transaction.direction != .expense { return 0 }
+        var rule: CardRule? = nil
+        if let last4 = transaction.cardLast4, !last4.isEmpty {
+            rule = FeatureStore.cardRules.first { $0.last4 == last4 && !$0.last4.isEmpty }
+            if rule == nil, let accountName = FeatureStore.accountName(forCardLast4: last4) {
+                rule = FeatureStore.cardRules.first { $0.name == accountName }
+            }
+        }
+        if rule == nil {
+            rule = FeatureStore.cardRules.first { $0.name == transaction.accountName }
+        }
+        guard let cardRule = rule, cardRule.cashbackPercent > 0 else { return 0 }
+        return Int((Double(transaction.amountMinor) * cardRule.cashbackPercent / 100.0).rounded())
+    }
 }
 
 struct SavingsGoal: Codable, Identifiable, Equatable {
@@ -230,9 +255,18 @@ enum FeatureStore {
         set { save(newValue, key: "exchangeRates") }
     }
 
+    // v4.1.6：靜態後備匯率（匯率表缺某貨幣嗰陣用，唔再當 1.0）。
+    // 1 單位外幣 = 幾多港幣。
+    static let fallbackExchangeRates: [String: Double] = ["HKD": 1.0, "USD": 7.8, "JPY": 0.052, "CNY": 1.08, "EUR": 8.5, "GBP": 10.0]
+
+    static func exchangeRate(for currencyCode: String) -> Double {
+        if currencyCode == "HKD" { return 1.0 }
+        return exchangeRates[currencyCode] ?? fallbackExchangeRates[currencyCode] ?? 1.0
+    }
+
     static func hkdEquivalent(amountMinor: Int, currencyCode: String) -> Int {
         if currencyCode == "HKD" { return amountMinor }
-        let rate = exchangeRates[currencyCode] ?? 1.0
+        let rate = exchangeRate(for: currencyCode)
         let divisor = currencyCode == "JPY" ? 1.0 : 100.0
         return Int((Double(amountMinor) / divisor * rate * 100.0).rounded())
     }
@@ -244,7 +278,7 @@ enum FeatureStore {
         let display = displayCurrency
         let hkdMinor = hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
         if display == "HKD" { return hkdMinor }
-        let displayRate = exchangeRates[display] ?? 1.0
+        let displayRate = exchangeRate(for: display)
         if displayRate <= 0 { return hkdMinor }
         let displayMajor = Double(hkdMinor) / 100.0 / displayRate
         let multiplier = display == "JPY" ? 1.0 : 100.0
@@ -299,6 +333,62 @@ enum AppLanguage {
 
     static func text(_ zh: String, _ en: String, code: String) -> String {
         isEnglish(code: code) ? en : zh
+    }
+}
+
+// MARK: - v4.1.6 Gemini API key：只存 iOS Keychain，唔經 UserDefaults，code 入面冇任何 key
+
+enum GeminiKeyStore {
+    private static let service = "com.wong.autoledger.gemini"
+    private static let account = "gemini-api-key"
+
+    static var apiKey: String? {
+        get {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            var result: AnyObject? = nil
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            guard status == errSecSuccess, let data = result as? Data else { return nil }
+            let key = String(data: data, encoding: .utf8) ?? ""
+            return key.isEmpty ? nil : key
+        }
+        set {
+            if let key = newValue, !key.isEmpty {
+                save(key)
+            } else {
+                delete()
+            }
+        }
+    }
+
+    private static func save(_ key: String) {
+        guard let data = key.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [kSecValueData as String: data]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    private static func delete() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 }
 
@@ -380,12 +470,14 @@ enum NotificationHelper {
 
     @MainActor
     static func checkBudgetAndAnomaly(context: ModelContext, newTransaction: LedgerTransaction) {
-        if newTransaction.direction == .expense && newTransaction.currencyCode == "HKD" {
-            let amountHKD = Double(newTransaction.amountMinor) / 100.0
+        // v4.1.6：異常提醒唔再只睇 HKD，任何貨幣都先換算做港幣先同門檻比。
+        if newTransaction.direction == .expense {
+            let amountHKDMinor = FeatureStore.hkdEquivalent(amountMinor: newTransaction.amountMinor, currencyCode: newTransaction.currencyCode)
+            let amountHKD = Double(amountHKDMinor) / 100.0
             if amountHKD >= FeatureStore.anomalyThresholdHKD {
                 notify(
                     title: AppLanguage.text("異常消費提醒", "Unusual spending alert"),
-                    body: newTransaction.merchant + AppLanguage.text(" 支出 ", " spent ") + LedgerFormat.hkd(newTransaction.amountMinor) + AppLanguage.text("，請核對。", " — please check."),
+                    body: newTransaction.merchant + AppLanguage.text(" 支出 ", " spent ") + LedgerFormat.hkd(amountHKDMinor) + AppLanguage.text("，請核對。", " — please check."),
                     identifier: "anomaly-" + newTransaction.fingerprint
                 )
             }
@@ -398,13 +490,16 @@ enum NotificationHelper {
         let month = LedgerFormat.month(byAdding: 0, to: Date())
         let confirmed = LedgerStats.confirmed(all, in: month)
         let expense = LedgerStats.total(confirmed, direction: .expense)
+        // v4.1.6：LedgerStats.total 已經係顯示貨幣，預算（HKD 計）要先換算做顯示貨幣先比較。
         let budgetMinor = Int(budgetHKD * 100.0)
-        let key = "budgetAlerted-" + LedgerFormat.monthKey(month)
+        let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
+        // 提醒狀態 key 包含預算值（顯示貨幣 minor），用戶改預算之後同一月可以再提醒。
+        let key = "budgetAlerted-" + LedgerFormat.monthKey(month) + "-" + String(budgetDisplayMinor)
         let alerted = UserDefaults.standard.integer(forKey: key)
-        if expense >= budgetMinor && alerted < 2 {
-            notify(title: AppLanguage.text("預算超支提醒", "Budget exceeded"), body: AppLanguage.text("今個月支出已超出預算 ", "This month's spending has exceeded your budget ") + LedgerFormat.hkd(budgetMinor) + AppLanguage.text("。", "."), identifier: key + "-100")
+        if expense >= budgetDisplayMinor && alerted < 2 {
+            notify(title: AppLanguage.text("預算超支提醒", "Budget exceeded"), body: AppLanguage.text("今個月支出已超出預算 ", "This month's spending has exceeded your budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + AppLanguage.text("。", "."), identifier: key + "-100")
             UserDefaults.standard.set(2, forKey: key)
-        } else if Double(expense) >= Double(budgetMinor) * 0.8 && alerted < 1 {
+        } else if Double(expense) >= Double(budgetDisplayMinor) * 0.8 && alerted < 1 {
             notify(title: AppLanguage.text("預算提醒", "Budget reminder"), body: AppLanguage.text("今個月支出已用預算 80% 以上。", "This month's spending has used over 80% of your budget."), identifier: key + "-80")
             UserDefaults.standard.set(1, forKey: key)
         }
@@ -520,6 +615,10 @@ struct TransactionBackup: Codable {
     var splitInfo: String
     var cashbackMinor: Int
     var tags: String = ""
+    /// v4.1.6：轉賬目的地戶口（Models.swift 嘅 LedgerTransaction.destinationAccount）。
+    var destinationAccount: String = ""
+    var isTrashed: Bool = false
+    var trashedAt: Date? = nil
     /// 收據相片唔入 JSON backup：CodingKeys 刻意唔包佢，encode / decode 都會略過。
     var receiptPhotoData: Data? = nil
 
@@ -544,6 +643,9 @@ struct TransactionBackup: Codable {
         case splitInfo
         case cashbackMinor
         case tags
+        case destinationAccount
+        case isTrashed
+        case trashedAt
     }
 }
 
@@ -559,7 +661,16 @@ struct LedgerBackupFile: Codable {
     var ledgers: [String]
 }
 
+/// v4.1.6：還原模式。merge = 交易去重插入、設定只合併唔覆寫；
+/// overwrite = 而家嘅行為（設定無條件覆寫）。
+enum BackupRestoreMode {
+    case merge
+    case overwrite
+}
+
 enum BackupHelper {
+    /// 而家支援嘅最高備份檔版本；版本大過呢個就唔還原。
+    static let supportedBackupVersion = 4
     static func makeBackupData(transactions: [LedgerTransaction]) -> Data? {
         let items = transactions.map { transaction in
             TransactionBackup(
@@ -583,6 +694,9 @@ enum BackupHelper {
                 splitInfo: transaction.splitInfo,
                 cashbackMinor: transaction.cashbackMinor,
                 tags: transaction.tags,
+                destinationAccount: transaction.destinationAccount,
+                isTrashed: transaction.isTrashed,
+                trashedAt: transaction.trashedAt,
                 receiptPhotoData: nil
             )
         }
@@ -602,11 +716,18 @@ enum BackupHelper {
     }
 
     @MainActor
-    static func restore(data: Data, context: ModelContext) -> String {
+    static func restore(data: Data, context: ModelContext, mode: BackupRestoreMode) -> String {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let backup = try? decoder.decode(LedgerBackupFile.self, from: data) else {
             return AppLanguage.text("檔案格式唔啱，唔係本 app 嘅備份檔。", "File format doesn't match — this isn't a backup file from this app.")
+        }
+        // v4.1.6：還原前檢查版本，太新就唔還原。
+        if backup.version > supportedBackupVersion {
+            return AppLanguage.text(
+                "備份檔版本太新（v" + String(backup.version) + "），呢個版本 app 唔支援，請更新 app 再試。",
+                "Backup file version is too new (v" + String(backup.version) + ") — this app version doesn't support it. Please update the app and try again."
+            )
         }
         let descriptor = FetchDescriptor<LedgerTransaction>()
         let existing = (try? context.fetch(descriptor)) ?? []
@@ -637,17 +758,57 @@ enum BackupHelper {
             transaction.splitInfo = item.splitInfo
             transaction.cashbackMinor = item.cashbackMinor
             transaction.tags = item.tags
+            transaction.destinationAccount = item.destinationAccount
+            transaction.isTrashed = item.isTrashed
+            transaction.trashedAt = item.trashedAt
             transaction.receiptPhotoData = item.receiptPhotoData
             context.insert(transaction)
             inserted += 1
         }
-        FeatureStore.openingBalances = backup.openingBalances
-        FeatureStore.customCategories = backup.customCategories
-        FeatureStore.recurringRules = backup.recurringRules
-        FeatureStore.cardRules = backup.cardRules
-        FeatureStore.savingsGoals = backup.savingsGoals
-        if !backup.ledgers.isEmpty {
-            FeatureStore.ledgers = backup.ledgers
+        switch mode {
+        case .overwrite:
+            FeatureStore.openingBalances = backup.openingBalances
+            FeatureStore.customCategories = backup.customCategories
+            FeatureStore.recurringRules = backup.recurringRules
+            FeatureStore.cardRules = backup.cardRules
+            FeatureStore.savingsGoals = backup.savingsGoals
+            if !backup.ledgers.isEmpty {
+                FeatureStore.ledgers = backup.ledgers
+            }
+        case .merge:
+            // 設定唔覆寫，只合併：期初結餘按戶口逐個補，已有嘅戶口唔覆寫。
+            var openingBalances = FeatureStore.openingBalances
+            for (account, balance) in backup.openingBalances where openingBalances[account] == nil {
+                openingBalances[account] = balance
+            }
+            FeatureStore.openingBalances = openingBalances
+            // 自訂分類／定期規則／卡規則／儲蓄目標按 id 去重合併，已有 id 唔覆寫。
+            var customCategories = FeatureStore.customCategories
+            for item in backup.customCategories where !customCategories.contains(where: { $0.id == item.id }) {
+                customCategories.append(item)
+            }
+            FeatureStore.customCategories = customCategories
+            var recurringRules = FeatureStore.recurringRules
+            for item in backup.recurringRules where !recurringRules.contains(where: { $0.id == item.id }) {
+                recurringRules.append(item)
+            }
+            FeatureStore.recurringRules = recurringRules
+            var cardRules = FeatureStore.cardRules
+            for item in backup.cardRules where !cardRules.contains(where: { $0.id == item.id }) {
+                cardRules.append(item)
+            }
+            FeatureStore.cardRules = cardRules
+            var savingsGoals = FeatureStore.savingsGoals
+            for item in backup.savingsGoals where !savingsGoals.contains(where: { $0.id == item.id }) {
+                savingsGoals.append(item)
+            }
+            FeatureStore.savingsGoals = savingsGoals
+            // 帳本取兩邊 union（保留原有次序，新帳本追加喺後面）。
+            var ledgers = FeatureStore.ledgers
+            for ledger in backup.ledgers where !ledgers.contains(ledger) {
+                ledgers.append(ledger)
+            }
+            FeatureStore.ledgers = ledgers
         }
         try? context.save()
         if AppLanguage.isEnglish {
@@ -664,15 +825,21 @@ enum StatementImporter {
     static func importCSV(text: String, context: ModelContext, ledgerName: String) -> String {
         let lines = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         if lines.isEmpty { return AppLanguage.text("檔案係空嘅。", "The file is empty.") }
+        // v4.1.6：第一行如果係 header（欄名），按欄名對應，唔再靠啟發式估。
+        var header: CSVHeader? = nil
+        var startIndex = 0
+        if let detected = CSVHeader(from: splitCSVLine(lines[0])), detected.matchedCount >= 2 {
+            header = detected
+            startIndex = 1
+        }
         var inserted = 0
         var skipped = 0
-        for line in lines {
+        for line in lines[startIndex...] {
             let fields = splitCSVLine(line)
             if fields.count < 2 { skipped += 1; continue }
-            let joined = fields.joined(separator: " ")
-            if joined.contains("日期") && joined.contains("金額") { continue }
-            if joined.lowercased().contains("date") && joined.lowercased().contains("amount") { continue }
-            guard let parsed = parseStatementLine(fields: fields) else {
+            // PDF 內文可能每頁重複 header 行，見到就略過。
+            if let repeated = CSVHeader(from: fields), repeated.matchedCount >= 2 { continue }
+            guard let parsed = parseStatementLine(fields: fields, header: header) else {
                 skipped += 1
                 continue
             }
@@ -685,7 +852,7 @@ enum StatementImporter {
             let transaction = LedgerTransaction(
                 createdAt: parsed.date,
                 amountMinor: parsed.amountMinor,
-                currencyCode: "HKD",
+                currencyCode: parsed.currencyCode,
                 direction: parsed.direction,
                 merchant: parsed.merchant,
                 category: BankMessageParser.category(merchant: parsed.merchant, message: parsed.merchant),
@@ -728,66 +895,251 @@ enum StatementImporter {
         #endif
     }
 
+    /// v4.1.6：真正 CSV 解析：支援引號內逗號（"百佳, 超市" 唔切開）同引號轉義（"" 代表一個引號）。
     private static func splitCSVLine(_ line: String) -> [String] {
         if line.contains(",") {
-            return line.components(separatedBy: ",").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"\t")) }
+            var fields: [String] = []
+            var current = ""
+            var inQuotes = false
+            var index = line.startIndex
+            while index < line.endIndex {
+                let char = line[index]
+                if char == "\"" {
+                    let next = line.index(after: index)
+                    if inQuotes && next < line.endIndex && line[next] == "\"" {
+                        current.append("\"")
+                        index = line.index(after: next)
+                        continue
+                    }
+                    inQuotes.toggle()
+                    index = next
+                    continue
+                }
+                if char == "," && !inQuotes {
+                    fields.append(current.trimmingCharacters(in: .whitespaces))
+                    current = ""
+                    index = line.index(after: index)
+                    continue
+                }
+                current.append(char)
+                index = line.index(after: index)
+            }
+            fields.append(current.trimmingCharacters(in: .whitespaces))
+            return fields
         }
         return line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+    }
+
+    /// CSV header 欄位對應（日期／商戶／金額／貨幣／方向）。
+    private struct CSVHeader {
+        var date: Int? = nil
+        var merchant: Int? = nil
+        var amount: Int? = nil
+        var currency: Int? = nil
+        var direction: Int? = nil
+
+        var matchedCount: Int {
+            [date, merchant, amount, currency, direction].compactMap { $0 }.count
+        }
+
+        init?(from fields: [String]) {
+            for (index, field) in fields.enumerated() {
+                let lower = field.lowercased().trimmingCharacters(in: .whitespaces)
+                if date == nil && (lower.contains("date") || lower.contains("日期") || lower.contains("交易日")) {
+                    date = index
+                } else if merchant == nil && (lower.contains("merchant") || lower.contains("商戶") || lower.contains("商店") || lower.contains("名稱") || lower.contains("description") || lower.contains("描述") || lower.contains("摘要")) {
+                    merchant = index
+                } else if amount == nil && (lower.contains("amount") || lower.contains("金額")) {
+                    amount = index
+                } else if currency == nil && (lower.contains("currency") || lower.contains("貨幣") || lower.contains("幣別") || lower.contains("幣種")) {
+                    currency = index
+                } else if direction == nil && (lower.contains("direction") || lower.contains("方向") || lower.contains("dr/cr") || lower.contains("借貸") || lower.contains("收支") || lower.contains("type") || lower.contains("類型")) {
+                    direction = index
+                }
+            }
+            if matchedCount == 0 { return nil }
+        }
     }
 
     private struct ParsedLine {
         var date: Date
         var merchant: String
         var amountMinor: Int
+        var currencyCode: String
         var direction: TransactionDirection
     }
 
-    private static func parseStatementLine(fields: [String]) -> ParsedLine? {
+    /// 由欄位文字認貨幣；認唔到回 nil（呼叫方預設 HKD）。
+    /// ¥ → JPY、元 → HKD（要先認其他貨幣，唔好俾「元」搶走美元／日圓）。
+    private static func currencyCode(from text: String) -> String? {
+        let lower = text.lowercased()
+        if lower.contains("hkd") || lower.contains("hk$") || lower.contains("港幣") || lower.contains("港元") { return "HKD" }
+        if lower.contains("usd") || lower.contains("us$") || lower.contains("美元") || lower.contains("美金") { return "USD" }
+        if lower.contains("jpy") || lower.contains("日圓") || lower.contains("日元") || lower.contains("日幣") { return "JPY" }
+        if lower.contains("cny") || lower.contains("rmb") || lower.contains("人民幣") { return "CNY" }
+        if lower.contains("eur") || lower.contains("歐元") { return "EUR" }
+        if lower.contains("gbp") || lower.contains("英鎊") { return "GBP" }
+        if lower.contains("¥") { return "JPY" }
+        if lower.contains("元") { return "HKD" }
+        return nil
+    }
+
+    /// 解析一個金額欄位：支援括號負數「(1,234.50)」、千分位逗號、貨幣標記。
+    /// 連續 8 位以上純數字（戶口號／參考編號）唔當金額，回 nil。
+    /// 回傳已帶正負號嘅數值、有冇貨幣標記、有冇小數兩位。
+    private static func amountValue(from field: String) -> (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool)? {
+        var text = field.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { return nil }
+        var negative = false
+        if text.hasPrefix("(") && text.hasSuffix(")") {
+            negative = true
+            text = String(text.dropFirst().dropLast())
+        }
+        let hasCurrencyMarker = currencyCode(from: text) != nil || text.contains("$") || text.contains("¥")
+        let digitsOnly = text.filter { $0.isNumber }
+        let cleanedCheck = text
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "$", with: "")
+            .replacingOccurrences(of: "¥", with: "")
+        if digitsOnly.count >= 8 && cleanedCheck.allSatisfy({ $0.isNumber }) {
+            return nil
+        }
+        let numeric = text.filter { "0123456789.-".contains($0) }
+        guard let value = Double(numeric), numeric.contains(where: { $0.isNumber }) else { return nil }
+        let hasTwoDecimals: Bool = {
+            guard let dot = numeric.lastIndex(of: ".") else { return false }
+            return numeric.distance(from: dot, to: numeric.endIndex) == 3
+        }()
+        return (value: negative ? -value : value, hasCurrencyMarker: hasCurrencyMarker, hasTwoDecimals: hasTwoDecimals)
+    }
+
+    /// 方向欄位文字：DR → 支出、CR → 收入；其餘回 nil（再按正負號判斷）。
+    private static func directionHint(from field: String) -> TransactionDirection? {
+        let lower = field.lowercased().trimmingCharacters(in: .whitespaces)
+        if lower == "dr" || lower == "debit" || lower == "借方" || lower == "支出" { return .expense }
+        if lower == "cr" || lower == "credit" || lower == "貸方" || lower == "收入" { return .income }
+        return nil
+    }
+
+    private static let statementDateFormats = ["yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy年M月d日", "dd-MM-yyyy", "yyyy.MM.dd", "d/M/yyyy", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "dd-MMM-yyyy", "d MMM yyyy"]
+
+    private static func dateValue(from field: String) -> Date? {
+        for format in statementDateFormats {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = format
+            if let value = formatter.date(from: field) { return value }
+        }
+        return nil
+    }
+
+    private static func amountMinor(for value: Double, currencyCode: String) -> Int {
+        // JPY 冇小數位，minor 就係日圓本身；其餘貨幣用分。
+        if currencyCode == "JPY" { return Int(abs(value).rounded()) }
+        return Int((abs(value) * 100.0).rounded())
+    }
+
+    private static func parseStatementLine(fields: [String], header: CSVHeader?) -> ParsedLine? {
+        if let header = header {
+            return parseHeaderLine(fields: fields, header: header)
+        }
+        return parseHeuristicLine(fields: fields)
+    }
+
+    private static func parseHeaderLine(fields: [String], header: CSVHeader) -> ParsedLine? {
+        guard let dateIndex = header.date, dateIndex < fields.count,
+              let date = dateValue(from: fields[dateIndex]) else {
+            return nil
+        }
+        guard let amountIndex = header.amount, amountIndex < fields.count,
+              let amount = amountValue(from: fields[amountIndex]), amount.value != 0 else {
+            return nil
+        }
+        var currencyCode = "HKD"
+        if let currencyIndex = header.currency, currencyIndex < fields.count,
+           let found = currencyCode(from: fields[currencyIndex]) {
+            currencyCode = found
+        } else if let found = currencyCode(from: fields[amountIndex]) {
+            currencyCode = found
+        }
+        var direction: TransactionDirection? = nil
+        if let directionIndex = header.direction, directionIndex < fields.count {
+            direction = directionHint(from: fields[directionIndex])
+        }
+        let finalDirection = direction ?? (amount.value < 0 ? .expense : .income)
+        var merchant = ""
+        if let merchantIndex = header.merchant, merchantIndex < fields.count {
+            merchant = fields[merchantIndex]
+        } else {
+            let skip = Set([header.date, header.amount, header.currency, header.direction].compactMap { $0 })
+            merchant = fields.enumerated().filter { !skip.contains($0.offset) }.map { $0.element }.joined(separator: " ")
+        }
+        return ParsedLine(
+            date: date,
+            merchant: merchant.trimmingCharacters(in: .whitespaces).isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant.trimmingCharacters(in: .whitespaces),
+            amountMinor: amountMinor(for: amount.value, currencyCode: currencyCode),
+            currencyCode: currencyCode,
+            direction: finalDirection
+        )
+    }
+
+    private static func parseHeuristicLine(fields: [String]) -> ParsedLine? {
         var date: Date? = nil
-        var amount: Double? = nil
+        var dateIndex: Int? = nil
+        var bestAmount: (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool)? = nil
+        var bestScore = -1
+        var amountIndex: Int? = nil
+        var direction: TransactionDirection? = nil
+        var directionIndex: Int? = nil
+        for (index, field) in fields.enumerated() {
+            if date == nil, let value = dateValue(from: field) {
+                date = value
+                dateIndex = index
+                continue
+            }
+            if direction == nil, let hint = directionHint(from: field) {
+                direction = hint
+                directionIndex = index
+                continue
+            }
+            if let candidate = amountValue(from: field) {
+                // 唔再揀「絕對值最大」：優先有貨幣標記／小數兩位嘅數字，同分揀最早出現嗰個。
+                let score = (candidate.hasCurrencyMarker ? 2 : 0) + (candidate.hasTwoDecimals ? 1 : 0)
+                if score > bestScore {
+                    bestScore = score
+                    bestAmount = candidate
+                    amountIndex = index
+                }
+            }
+        }
+        guard let finalDate = date, let finalAmount = bestAmount, finalAmount.value != 0 else {
+            return nil
+        }
+        var currencyCode = "HKD"
+        if let amountIndex = amountIndex, let found = currencyCode(from: fields[amountIndex]) {
+            currencyCode = found
+        } else if let found = currencyCode(from: fields.joined(separator: " ")) {
+            currencyCode = found
+        }
+        let finalDirection = direction ?? (finalAmount.value < 0 ? .expense : .income)
         var merchantParts: [String] = []
-        // v4.1.4：CSV 匯入有日期欄就用嗰個日期（唔再預設今日）；常見格式都試埋，
-        // 包括帶時間嘅日期，解析到先當係日期欄，解析唔到先當商戶／金額。
-        let dateFormats = ["yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy年M月d日", "dd-MM-yyyy", "yyyy.MM.dd", "d/M/yyyy", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "dd-MMM-yyyy", "d MMM yyyy"]
-        for field in fields {
-            if date == nil {
-                var matched = false
-                for format in dateFormats {
-                    let formatter = DateFormatter()
-                    formatter.locale = Locale(identifier: "en_US_POSIX")
-                    formatter.dateFormat = format
-                    if let value = formatter.date(from: field) {
-                        date = value
-                        matched = true
-                        break
-                    }
-                }
-                if matched { continue }
-            }
-            let cleaned = field.replacingOccurrences(of: ",", with: "")
-                .replacingOccurrences(of: "HK$", with: "")
-                .replacingOccurrences(of: "HKD", with: "")
-                .replacingOccurrences(of: "$", with: "")
-                .trimmingCharacters(in: .whitespaces)
-            if let value = Double(cleaned), cleaned.contains(".") || abs(value) >= 1 {
-                if amount == nil || abs(value) > abs(amount ?? 0) {
-                    amount = value
-                    continue
-                }
-            }
+        for (index, field) in fields.enumerated() {
+            if index == dateIndex || index == amountIndex || index == directionIndex { continue }
+            // 純貨幣標記欄（例如 "HKD"）同其他數字欄（例如結餘）唔係商戶名。
+            if currencyCode(from: field) != nil && amountValue(from: field) == nil { continue }
+            if amountValue(from: field) != nil { continue }
             if !field.isEmpty {
                 merchantParts.append(field)
             }
         }
-        guard let finalDate = date, let finalAmount = amount, finalAmount != 0 else {
-            return nil
-        }
         let merchant = merchantParts.joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return ParsedLine(
             date: finalDate,
-            merchant: merchant.isEmpty ? "月結單交易" : merchant,
-            amountMinor: Int((abs(finalAmount) * 100.0).rounded()),
-            direction: finalAmount < 0 ? .expense : .income
+            merchant: merchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant,
+            amountMinor: amountMinor(for: finalAmount.value, currencyCode: currencyCode),
+            currencyCode: currencyCode,
+            direction: finalDirection
         )
     }
 }
@@ -816,6 +1168,21 @@ enum LocalAIAnswer {
         }
     }
 
+    /// v4.1.6：問題入面提到嘅內置分類（中文名或英文關鍵字），冇就回 nil。
+    private static func matchedCategory(in query: String) -> ExpenseCategory? {
+        for category in ExpenseCategory.allCases {
+            let matchesChinese = query.contains(category.rawValue)
+            let matchesEnglish = englishKeywords(for: category).contains { query.contains($0) }
+            if matchesChinese || matchesEnglish { return category }
+        }
+        return nil
+    }
+
+    /// v4.1.6：問題入面提到嘅自訂分類，冇就回 nil。
+    private static func matchedCustomCategory(in query: String) -> CustomCategory? {
+        FeatureStore.customCategories.first { query.contains($0.name.lowercased()) }
+    }
+
     static func answer(question: String, transactions: [LedgerTransaction]) -> String {
         let query = question.lowercased()
         let en = AppLanguage.isEnglish
@@ -830,6 +1197,86 @@ enum LocalAIAnswer {
         let expense = LedgerStats.total(spending, direction: .expense)
         let income = LedgerStats.total(spending, direction: .income)
 
+        // v4.1.6：先判斷時間範圍再判斷分類，唔好俾分類 loop 搶先答錯月份。
+        // (a) 今日分支：如果同時提到某分類，就只計今日嗰個分類嘅支出。
+        if query.contains("今日") || query.contains("今天") || query.contains("today") {
+            let today = Calendar.current.startOfDay(for: Date())
+            let todayExpense = transactions.filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
+            if let category = matchedCategory(in: query) {
+                let total = todayExpense
+                    .filter { $0.category == category }
+                    .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                if en {
+                    return "Today's spending on \"" + category.rawValue + "\" is " + FeatureStore.maskedBalanceText(total) + "."
+                }
+                return "今日「" + category.rawValue + "」支出 " + FeatureStore.maskedBalanceText(total) + "。"
+            }
+            if let custom = matchedCustomCategory(in: query) {
+                let total = todayExpense
+                    .filter { $0.customCategoryName == custom.name }
+                    .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                if en {
+                    return "Today's spending on \"" + custom.name + "\" is " + FeatureStore.maskedBalanceText(total) + "."
+                }
+                return "今日「" + custom.name + "」支出 " + FeatureStore.maskedBalanceText(total) + "。"
+            }
+            let total = todayExpense
+                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            if en {
+                return "Today's spending is " + FeatureStore.maskedBalanceText(total) + "."
+            }
+            return "今日支出 " + FeatureStore.maskedBalanceText(total) + "。"
+        }
+        // (b) 比較分支：今個月同上個月總支出對比（差幾多、升定跌幾多 %）加升得最多嘅分類。
+        if query.contains("比上個月") || query.contains("上個月多幾多") || query.contains("compared to last month") || query.contains("vs last month") {
+            let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
+            let lastMonth = LedgerFormat.month(byAdding: -1, to: Date())
+            let current = LedgerStats.confirmed(transactions, in: thisMonth).filter { $0.direction != .transfer }
+            let previous = LedgerStats.confirmed(transactions, in: lastMonth).filter { $0.direction != .transfer }
+            let currentExpense = LedgerStats.total(current, direction: .expense)
+            let previousExpense = LedgerStats.total(previous, direction: .expense)
+            let diff = currentExpense - previousExpense
+            let percent = previousExpense > 0 ? Double(diff) / Double(previousExpense) * 100.0 : 0
+            var answer: String
+            if diff > 0 {
+                if en {
+                    answer = String(format: "This month's spending is %@, last month's was %@ — up %@ (+%.1f%%).", FeatureStore.maskedBalanceText(currentExpense), FeatureStore.maskedBalanceText(previousExpense), FeatureStore.maskedBalanceText(diff), percent)
+                } else {
+                    answer = String(format: "今個月支出 %@，上個月 %@，多咗 %@（升咗 %.1f%%）。", FeatureStore.maskedBalanceText(currentExpense), FeatureStore.maskedBalanceText(previousExpense), FeatureStore.maskedBalanceText(diff), percent)
+                }
+            } else if diff < 0 {
+                if en {
+                    answer = String(format: "This month's spending is %@, last month's was %@ — down %@ (-%.1f%%).", FeatureStore.maskedBalanceText(currentExpense), FeatureStore.maskedBalanceText(previousExpense), FeatureStore.maskedBalanceText(-diff), -percent)
+                } else {
+                    answer = String(format: "今個月支出 %@，上個月 %@，少咗 %@（跌咗 %.1f%%）。", FeatureStore.maskedBalanceText(currentExpense), FeatureStore.maskedBalanceText(previousExpense), FeatureStore.maskedBalanceText(-diff), -percent)
+                }
+            } else {
+                if en {
+                    answer = "This month's spending is " + FeatureStore.maskedBalanceText(currentExpense) + ", the same as last month."
+                } else {
+                    answer = "今個月支出 " + FeatureStore.maskedBalanceText(currentExpense) + "，同上個月一樣。"
+                }
+            }
+            let currentTotals = LedgerStats.categoryTotals(current, direction: .expense)
+            let previousTotals = LedgerStats.categoryTotals(previous, direction: .expense)
+            var topIncrease: (category: ExpenseCategory, increase: Int)? = nil
+            for item in currentTotals {
+                let previousTotal = previousTotals.first { $0.category == item.category }?.total ?? 0
+                let increase = item.total - previousTotal
+                if increase > 0 && (topIncrease == nil || increase > topIncrease!.increase) {
+                    topIncrease = (category: item.category, increase: increase)
+                }
+            }
+            if let top = topIncrease {
+                if en {
+                    answer += " The category up most is \"" + top.category.rawValue + "\", up " + FeatureStore.maskedBalanceText(top.increase) + " vs last month."
+                } else {
+                    answer += "升得最多嘅分類係「" + top.category.rawValue + "」，比上個月多咗 " + FeatureStore.maskedBalanceText(top.increase) + "。"
+                }
+            }
+            return answer
+        }
+
         for category in ExpenseCategory.allCases {
             let matchesChinese = query.contains(category.rawValue)
             let matchesEnglish = englishKeywords(for: category).contains { query.contains($0) }
@@ -837,7 +1284,7 @@ enum LocalAIAnswer {
                 let total = spending
                     .filter { $0.category == category && $0.direction == .expense }
                     .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
-                let count = spending.filter { $0.category == category }.count
+                let count = spending.filter { $0.category == category && $0.direction == .expense }.count
                 if en {
                     return monthLabel + " spending on \"" + category.rawValue + "\" is " + FeatureStore.maskedBalanceText(total) + ", " + String(count) + " transactions."
                 }
@@ -928,17 +1375,6 @@ enum LocalAIAnswer {
             }
             return String(format: "%@儲蓄率約 %.1f%%（收入 %@，支出 %@）。", monthLabel, rate, FeatureStore.maskedBalanceText(income), FeatureStore.maskedBalanceText(expense))
         }
-        if query.contains("今日") || query.contains("今天") || query.contains("today") {
-            let today = Calendar.current.startOfDay(for: Date())
-            // v4.1.4：唔再只計 HKD，全部貨幣換算做顯示貨幣先加總。
-            let total = transactions
-                .filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
-                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
-            if en {
-                return "Today's spending is " + FeatureStore.maskedBalanceText(total) + "."
-            }
-            return "今日支出 " + FeatureStore.maskedBalanceText(total) + "。"
-        }
         if query.contains("商戶") || query.contains("邊間") || query.contains("merchant") || query.contains("which store") || query.contains("which shop") {
             var totals: [String: Int] = [:]
             for transaction in spending where transaction.direction == .expense {
@@ -988,18 +1424,27 @@ enum LocalAIAnswer {
 
         var balances: [String: Int] = [:]
         for (account, opening) in FeatureStore.openingBalances {
-            balances[account] = opening
+            // v4.1.6：期初結餘係 HKD 原值，要換算做顯示貨幣先加落已換算嘅交易金額度。
+            balances[account] = FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
         }
         for transaction in transactions where transaction.status == .confirmed && transaction.direction != .transfer {
             let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
             let signed = transaction.direction == .income ? converted : -converted
             balances[transaction.accountName, default: 0] += signed
         }
+        // v4.1.6：已確認轉賬雙邊入賬（同戶口頁一致），目的地為空嘅舊數據跳過。
+        for transaction in transactions where transaction.status == .confirmed && transaction.direction == .transfer && !transaction.destinationAccount.isEmpty {
+            let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            balances[transaction.accountName, default: 0] -= converted
+            balances[transaction.destinationAccount, default: 0] += converted
+        }
 
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         let budgetMinor = Int(budgetHKD * 100.0)
         let thisExpense = thisMonthSummary["expenseMinor"] as? Int ?? 0
-        let budgetUsageRate: Double = budgetMinor > 0 ? Double(thisExpense) / Double(budgetMinor) : 0
+        // v4.1.6：thisExpense 係顯示貨幣，budgetMinor 係 HKD，要先換算做顯示貨幣先計比率。
+        let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
+        let budgetUsageRate: Double = budgetDisplayMinor > 0 ? Double(thisExpense) / Double(budgetDisplayMinor) : 0
 
         let summary: [String: Any] = [
             "thisMonth": thisMonthSummary,
@@ -1026,7 +1471,8 @@ enum LocalAIAnswer {
         }
         var merchantMap: [String: Int] = [:]
         for transaction in spending where transaction.direction == .expense {
-            merchantMap[transaction.merchant, default: 0] += transaction.amountMinor
+            // v4.1.6：唔同貨幣唔可以直接加原值，先換算做顯示貨幣先加總。
+            merchantMap[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         }
         var merchantTotals: [[String: Any]] = []
         for (merchant, total) in merchantMap.sorted(by: { $0.value > $1.value }) {
