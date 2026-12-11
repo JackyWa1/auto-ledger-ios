@@ -279,7 +279,7 @@ enum FeatureStore {
     }
 }
 
-// MARK: - v4.1.3 語言：只支援繁體中文 + English；tab 同設定頁主要文字跟呢度切換
+// MARK: - v4.1.5 語言：全 app 繁體中文 + English；所有用戶可見字串經 AppLanguage.text 切換
 
 enum AppLanguage {
     /// "system" / "跟隨系統" / 空字串 = 跟系統語言（英文系統用英文，其餘用中文）。
@@ -324,9 +324,9 @@ enum NotificationHelper {
     /// 只喺授權狀態未決定嗰陣先 requestAuthorization，唔會重複彈授權。
     static func notifyCapture(transaction: LedgerTransaction) {
         let amountText = LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
-        let title = transaction.direction == .transfer ? "轉賬，請確認" : "已記帳待確認"
-        let detail = transaction.direction.label + " " + amountText + "・" + transaction.merchant
-        let body = transaction.status == .confirmed ? "已入帳 " + detail : detail
+        let title = transaction.direction == .transfer ? AppLanguage.text("轉賬，請確認", "Transfer — please confirm") : AppLanguage.text("已記帳待確認", "Recorded — pending confirmation")
+        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + transaction.merchant
+        let body = transaction.status == .confirmed ? AppLanguage.text("已入帳 ", "Recorded ") + detail : detail
         let request = makeCaptureRequest(transaction: transaction, title: title, body: body)
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             if settings.authorizationStatus == .notDetermined {
@@ -365,14 +365,14 @@ enum NotificationHelper {
         for card in FeatureStore.cardRules {
             scheduleMonthly(
                 identifier: "card-due-" + card.id,
-                title: "信用卡還款提醒",
-                body: card.name + " 還款日係每月 " + String(card.dueDay) + " 號，記得還款。",
+                title: AppLanguage.text("信用卡還款提醒", "Credit card payment reminder"),
+                body: card.name + AppLanguage.text(" 還款日係每月 ", " payment due on day ") + String(card.dueDay) + AppLanguage.text(" 號，記得還款。", " each month. Don't forget to pay."),
                 day: card.dueDay
             )
             scheduleMonthly(
                 identifier: "card-statement-" + card.id,
-                title: "信用卡截數提醒",
-                body: card.name + " 今日截數，留意今期結欠。",
+                title: AppLanguage.text("信用卡截數提醒", "Credit card statement reminder"),
+                body: card.name + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance."),
                 day: card.statementDay
             )
         }
@@ -384,8 +384,8 @@ enum NotificationHelper {
             let amountHKD = Double(newTransaction.amountMinor) / 100.0
             if amountHKD >= FeatureStore.anomalyThresholdHKD {
                 notify(
-                    title: "異常消費提醒",
-                    body: newTransaction.merchant + " 支出 " + LedgerFormat.hkd(newTransaction.amountMinor) + "，請核對。",
+                    title: AppLanguage.text("異常消費提醒", "Unusual spending alert"),
+                    body: newTransaction.merchant + AppLanguage.text(" 支出 ", " spent ") + LedgerFormat.hkd(newTransaction.amountMinor) + AppLanguage.text("，請核對。", " — please check."),
                     identifier: "anomaly-" + newTransaction.fingerprint
                 )
             }
@@ -402,10 +402,10 @@ enum NotificationHelper {
         let key = "budgetAlerted-" + LedgerFormat.monthKey(month)
         let alerted = UserDefaults.standard.integer(forKey: key)
         if expense >= budgetMinor && alerted < 2 {
-            notify(title: "預算超支提醒", body: "今個月支出已超出預算 " + LedgerFormat.hkd(budgetMinor) + "。", identifier: key + "-100")
+            notify(title: AppLanguage.text("預算超支提醒", "Budget exceeded"), body: AppLanguage.text("今個月支出已超出預算 ", "This month's spending has exceeded your budget ") + LedgerFormat.hkd(budgetMinor) + AppLanguage.text("。", "."), identifier: key + "-100")
             UserDefaults.standard.set(2, forKey: key)
         } else if Double(expense) >= Double(budgetMinor) * 0.8 && alerted < 1 {
-            notify(title: "預算提醒", body: "今個月支出已用預算 80% 以上。", identifier: key + "-80")
+            notify(title: AppLanguage.text("預算提醒", "Budget reminder"), body: AppLanguage.text("今個月支出已用預算 80% 以上。", "This month's spending has used over 80% of your budget."), identifier: key + "-80")
             UserDefaults.standard.set(1, forKey: key)
         }
     }
@@ -606,7 +606,7 @@ enum BackupHelper {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let backup = try? decoder.decode(LedgerBackupFile.self, from: data) else {
-            return "檔案格式唔啱，唔係本 app 嘅備份檔。"
+            return AppLanguage.text("檔案格式唔啱，唔係本 app 嘅備份檔。", "File format doesn't match — this isn't a backup file from this app.")
         }
         let descriptor = FetchDescriptor<LedgerTransaction>()
         let existing = (try? context.fetch(descriptor)) ?? []
@@ -650,6 +650,9 @@ enum BackupHelper {
             FeatureStore.ledgers = backup.ledgers
         }
         try? context.save()
+        if AppLanguage.isEnglish {
+            return "Restore done: added " + String(inserted) + " transactions (duplicates skipped)."
+        }
         return "還原完成：新增 " + String(inserted) + " 筆交易（重複嘅已略過）。"
     }
 }
@@ -660,7 +663,7 @@ enum StatementImporter {
     @MainActor
     static func importCSV(text: String, context: ModelContext, ledgerName: String) -> String {
         let lines = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        if lines.isEmpty { return "檔案係空嘅。" }
+        if lines.isEmpty { return AppLanguage.text("檔案係空嘅。", "The file is empty.") }
         var inserted = 0
         var skipped = 0
         for line in lines {
@@ -698,6 +701,9 @@ enum StatementImporter {
             inserted += 1
         }
         try? context.save()
+        if AppLanguage.isEnglish {
+            return "Import done: added " + String(inserted) + " transactions to pending, skipped " + String(skipped) + " lines."
+        }
         return "匯入完成：新增 " + String(inserted) + " 筆入待確認，略過 " + String(skipped) + " 行。"
     }
 
@@ -705,7 +711,7 @@ enum StatementImporter {
     static func importPDF(url: URL, context: ModelContext, ledgerName: String) -> String {
         #if canImport(PDFKit)
         guard let document = PDFDocument(url: url) else {
-            return "開唔到呢個 PDF。"
+            return AppLanguage.text("開唔到呢個 PDF。", "Couldn't open this PDF.")
         }
         var text = ""
         for index in 0..<document.pageCount {
@@ -714,11 +720,11 @@ enum StatementImporter {
             }
         }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "PDF 抽唔到文字（可能係掃描圖片），請改用 CSV。"
+            return AppLanguage.text("PDF 抽唔到文字（可能係掃描圖片），請改用 CSV。", "No text found in the PDF (it may be a scanned image) — please use CSV instead.")
         }
         return importCSV(text: text, context: context, ledgerName: ledgerName)
         #else
-        return "呢個平台唔支援 PDF 匯入。"
+        return AppLanguage.text("呢個平台唔支援 PDF 匯入。", "PDF import isn't supported on this platform.")
         #endif
     }
 
@@ -789,11 +795,34 @@ enum StatementImporter {
 // MARK: - AI 本機問答（A 方案）
 
 enum LocalAIAnswer {
+    /// v4.1.5：分類英文關鍵字（用嚟認英文問題；顯示嗰陣分類名照原樣，唔翻譯）。
+    private static func englishKeywords(for category: ExpenseCategory) -> [String] {
+        switch category {
+        case .dining: return ["dining", "food", "eat", "restaurant", "meal"]
+        case .transport: return ["transport", "travel", "taxi", "mtr", "bus"]
+        case .supermarket: return ["supermarket", "grocery", "groceries"]
+        case .shopping: return ["shopping"]
+        case .entertainment: return ["entertainment", "movie", "cinema"]
+        case .medical: return ["medical", "doctor", "health", "clinic"]
+        case .home: return ["home", "utilities", "rent", "electricity"]
+        case .education: return ["education", "school", "course"]
+        case .misc: return ["misc"]
+        case .clothing: return ["clothing", "clothes"]
+        case .subscription: return ["subscription"]
+        case .social: return ["social"]
+        case .beauty: return ["beauty", "salon"]
+        case .salary: return ["salary"]
+        case .other: return ["other"]
+        }
+    }
+
     static func answer(question: String, transactions: [LedgerTransaction]) -> String {
         let query = question.lowercased()
-        let monthOffset = query.contains("上個月") ? -1 : 0
+        let en = AppLanguage.isEnglish
+        let monthOffset = query.contains("上個月") || query.contains("last month") ? -1 : 0
         let month = LedgerFormat.month(byAdding: monthOffset, to: Date())
-        let monthLabel = monthOffset == 0 ? "今個月" : "上個月"
+        let monthLabel = monthOffset == 0 ? (en ? "This month" : "今個月") : (en ? "Last month" : "上個月")
+        let monthLabelLower = monthOffset == 0 ? (en ? "this month" : "今個月") : (en ? "last month" : "上個月")
         let confirmed = LedgerStats.confirmed(transactions, in: month)
         // 轉賬唔計入支出／收入；八達通增值類交易（merchant 含 Octopus / 八達通 + direction transfer）
         // 亦係轉賬，已經喺呢度一併過濾。
@@ -802,11 +831,16 @@ enum LocalAIAnswer {
         let income = LedgerStats.total(spending, direction: .income)
 
         for category in ExpenseCategory.allCases {
-            if query.contains(category.rawValue) {
+            let matchesChinese = query.contains(category.rawValue)
+            let matchesEnglish = englishKeywords(for: category).contains { query.contains($0) }
+            if matchesChinese || matchesEnglish {
                 let total = spending
                     .filter { $0.category == category && $0.direction == .expense }
                     .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
                 let count = spending.filter { $0.category == category }.count
+                if en {
+                    return monthLabel + " spending on \"" + category.rawValue + "\" is " + FeatureStore.maskedBalanceText(total) + ", " + String(count) + " transactions."
+                }
                 return monthLabel + "「" + category.rawValue + "」支出 " + FeatureStore.maskedBalanceText(total) + "，共 " + String(count) + " 筆。"
             }
         }
@@ -814,67 +848,116 @@ enum LocalAIAnswer {
             let total = spending
                 .filter { $0.customCategoryName == custom.name && $0.direction == .expense }
                 .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            if en {
+                return monthLabel + " spending on \"" + custom.name + "\" is " + FeatureStore.maskedBalanceText(total) + "."
+            }
             return monthLabel + "「" + custom.name + "」支出 " + FeatureStore.maskedBalanceText(total) + "。"
         }
-        if query.contains("待確認") {
+        if query.contains("待確認") || query.contains("pending") {
             let pending = transactions.filter { $0.status == .pending }.count
+            if en {
+                return "You have " + String(pending) + " pending transactions."
+            }
             return "而家有 " + String(pending) + " 筆待確認交易。"
         }
-        if query.contains("預算") {
+        if query.contains("預算") || query.contains("budget") {
             let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-            if budgetHKD <= 0 { return "你未設定每月預算，可以喺帳目 → 預算設定。" }
+            if budgetHKD <= 0 {
+                if en {
+                    return "You haven't set a monthly budget yet. You can set it in Ledger → Budget."
+                }
+                return "你未設定每月預算，可以喺帳目 → 預算設定。"
+            }
             let budgetMinor = Int(budgetHKD * 100.0)
             let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
             let percent = budgetDisplayMinor > 0 ? Double(expense) / Double(budgetDisplayMinor) * 100.0 : 0
+            if en {
+                return String(format: "%@ spending %@, budget %@, %.1f%% used.", monthLabel, FeatureStore.maskedBalanceText(expense), FeatureStore.maskedBalanceText(budgetDisplayMinor), percent)
+            }
             return String(format: "%@支出 %@，預算 %@，已用 %.1f%%。", monthLabel, FeatureStore.maskedBalanceText(expense), FeatureStore.maskedBalanceText(budgetDisplayMinor), percent)
         }
         // v4.1.4：問「最大一筆／最大一筆消費」答單筆最大支出交易（商戶＋金額＋日期），
         // 轉賬已經喺 spending 過濾咗；同 StatsViews.swift biggestExpense 同一套邏輯（只計支出、按換算後金額比）。
         // 放喺通用「邊度使最多」分支之前，免得「最大一筆」被當成分類總額答。
-        if query.contains("最大一筆") || query.contains("單筆最大") {
+        if query.contains("最大一筆") || query.contains("單筆最大") || query.contains("biggest") || query.contains("largest single") {
             let biggest = spending
                 .filter { $0.direction == .expense }
                 .max { FeatureStore.convertedMinor(amountMinor: $0.amountMinor, currencyCode: $0.currencyCode) < FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
             if let biggest = biggest {
                 let amount = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: biggest.amountMinor, currencyCode: biggest.currencyCode))
+                if en {
+                    return monthLabel + "'s biggest expense is \"" + biggest.merchant + "\" " + amount + " (" + LedgerFormat.dateTimeText(biggest.createdAt) + ")."
+                }
                 return monthLabel + "最大一筆消費係「" + biggest.merchant + "」" + amount + "（" + LedgerFormat.dateTimeText(biggest.createdAt) + "）。"
+            }
+            if en {
+                return monthLabel + " has no spending records."
             }
             return monthLabel + "未有支出紀錄。"
         }
-        if query.contains("邊") && (query.contains("多") || query.contains("最大")) {
+        if (query.contains("邊") && (query.contains("多") || query.contains("最大"))) || query.contains("where") || query.contains("most spent") || query.contains("biggest categor") {
             let totals = LedgerStats.categoryTotals(spending, direction: .expense)
             if let top = totals.first {
                 // v4.1.4：呢度答嘅係分類總額，寫明「今個月總額」，同洞察卡「比上個月多咗」分清楚。
+                if en {
+                    return monthLabel + " top spending category is \"" + top.category.rawValue + "\", total " + FeatureStore.maskedBalanceText(top.total) + "."
+                }
                 return monthLabel + "使最多嘅分類係「" + top.category.rawValue + "」，" + monthLabel + "總額 " + FeatureStore.maskedBalanceText(top.total) + "。"
+            }
+            if en {
+                return monthLabel + " has no spending records."
             }
             return monthLabel + "未有支出紀錄。"
         }
-        if query.contains("收入") || query.contains("賺") || query.contains("出糧") {
+        if query.contains("收入") || query.contains("賺") || query.contains("出糧") || query.contains("income") || query.contains("salary") || query.contains("earn") {
+            if en {
+                return monthLabel + " income " + FeatureStore.maskedBalanceText(income) + ", spending " + FeatureStore.maskedBalanceText(expense) + ", balance " + FeatureStore.maskedBalanceText(income - expense) + "."
+            }
             return monthLabel + "收入 " + FeatureStore.maskedBalanceText(income) + "，支出 " + FeatureStore.maskedBalanceText(expense) + "，結餘 " + FeatureStore.maskedBalanceText(income - expense) + "。"
         }
-        if query.contains("儲") {
-            if income <= 0 { return monthLabel + "未有收入紀錄，計唔到儲蓄率。" }
+        if query.contains("儲") || query.contains("save") || query.contains("saving") {
+            if income <= 0 {
+                if en {
+                    return monthLabel + " has no income records, so I can't calculate a savings rate."
+                }
+                return monthLabel + "未有收入紀錄，計唔到儲蓄率。"
+            }
             let rate = Double(income - expense) / Double(income) * 100.0
+            if en {
+                return String(format: "%@ savings rate is about %.1f%% (income %@, spending %@).", monthLabel, rate, FeatureStore.maskedBalanceText(income), FeatureStore.maskedBalanceText(expense))
+            }
             return String(format: "%@儲蓄率約 %.1f%%（收入 %@，支出 %@）。", monthLabel, rate, FeatureStore.maskedBalanceText(income), FeatureStore.maskedBalanceText(expense))
         }
-        if query.contains("今日") || query.contains("今天") {
+        if query.contains("今日") || query.contains("今天") || query.contains("today") {
             let today = Calendar.current.startOfDay(for: Date())
             // v4.1.4：唔再只計 HKD，全部貨幣換算做顯示貨幣先加總。
             let total = transactions
                 .filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
                 .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            if en {
+                return "Today's spending is " + FeatureStore.maskedBalanceText(total) + "."
+            }
             return "今日支出 " + FeatureStore.maskedBalanceText(total) + "。"
         }
-        if query.contains("商戶") || query.contains("邊間") {
+        if query.contains("商戶") || query.contains("邊間") || query.contains("merchant") || query.contains("which store") || query.contains("which shop") {
             var totals: [String: Int] = [:]
             for transaction in spending where transaction.direction == .expense {
                 totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
             }
             let sorted = totals.sorted { $0.value > $1.value }
             if let top = sorted.first {
+                if en {
+                    return "The merchant you spent most on " + monthLabelLower + " is \"" + top.key + "\" " + FeatureStore.maskedBalanceText(top.value) + "."
+                }
                 return monthLabel + "使最多嘅商戶係「" + top.key + "」" + FeatureStore.maskedBalanceText(top.value) + "。"
             }
+            if en {
+                return monthLabel + " has no spending records."
+            }
             return monthLabel + "未有支出紀錄。"
+        }
+        if en {
+            return monthLabel + " spending " + FeatureStore.maskedBalanceText(expense) + ", income " + FeatureStore.maskedBalanceText(income) + ". You can ask me: how much did I spend on dining this month, where did I spend the most, how much of my budget have I used, how much did I spend today?"
         }
         return monthLabel + "支出 " + FeatureStore.maskedBalanceText(expense) + "，收入 " + FeatureStore.maskedBalanceText(income) + "。你可以問我：今個月食飯使咗幾多、邊度使最多、預算用咗幾多、今日使咗幾多。"
     }
