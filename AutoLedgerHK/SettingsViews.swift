@@ -9,9 +9,10 @@ extension FeatureStore {
         customCategories.first { $0.name == category.rawValue }
     }
 
-    /// 戶口頁結餘顯示用：隱藏結餘開咗就顯示「****」，否則顯示金額。
+    /// 戶口頁結餘顯示用：隱藏結餘開咗就顯示「****」，否則顯示金額（顯示貨幣）。
+    /// 傳入嘅 amountMinor 已經係顯示貨幣 minor units（見 FeatureStore.convertedMinor）。
     static func maskedBalanceText(_ amountMinor: Int) -> String {
-        hideBalances ? "****" : LedgerFormat.signedHKD(amountMinor)
+        hideBalances ? "****" : LedgerFormat.display(amountMinor)
     }
 
     static func displayColor(for category: ExpenseCategory) -> Color {
@@ -55,13 +56,18 @@ private var transactions: [LedgerTransaction]
 @State private var exportRange: CSVExportRange = .thisMonth
 @State private var customExportStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
 @State private var customExportEnd = Date()
+@State private var showExportPreview = false
+
+private func t(_ zh: String, _ en: String) -> String {
+AppLanguage.text(zh, en, code: appLanguage)
+}
 
 var body: some View {
 NavigationStack {
 ZStack {
 Theme.background.ignoresSafeArea()
 List {
-Section("自動記帳") {
+Section(t("自動記帳", "Auto Logging")) {
 Button {
 showingShortcutSetup = true
 } label: {
@@ -69,9 +75,9 @@ HStack(spacing: 10) {
 Image(systemName: "bolt.fill")
 .font(.headline)
 VStack(alignment: .leading, spacing: 2) {
-Text("一鍵設定自動記帳捷徑")
+Text(t("一鍵設定自動記帳捷徑", "One-tap auto-logging Shortcut setup"))
 .font(.headline)
-Text("通知同錢包點卡自動入待確認，撳入去跟住設定")
+Text(t("通知同錢包點卡自動入待確認，撳入去跟住設定", "Notifications and card taps auto-enter the pending queue"))
 .font(.caption)
 }
 Spacer()
@@ -89,78 +95,78 @@ Image(systemName: "chevron.right")
 NavigationLink {
 SetupGuideView()
 } label: {
-Label("捷徑自動化設定指南", systemImage: "wand.and.stars")
+Label(t("捷徑自動化設定指南", "Shortcut automation guide"), systemImage: "wand.and.stars")
 }
 NavigationLink {
 PasteTestView()
 } label: {
-Label("貼上訊息測試匯入", systemImage: "doc.on.clipboard")
+Label(t("貼上訊息測試匯入", "Paste message to test import"), systemImage: "doc.on.clipboard")
 }
 NavigationLink {
 PendingTransactionsView(transactions: transactions.filter { $0.status == .pending && $0.ledgerName == FeatureStore.currentLedger })
 } label: {
-Label("待確認交易", systemImage: "clock.badge.exclamationmark")
+Label(t("待確認交易", "Pending transactions"), systemImage: "clock.badge.exclamationmark")
 }
 NavigationLink {
 TrashView()
 } label: {
- Label("已刪除待確認", systemImage: "trash")
+ Label(t("已刪除待確認", "Deleted pending"), systemImage: "trash")
 }
-Text("刪咗嘅待確認交易會喺呢度只保留 3 日，3 日內可以還原，過期自動永久刪除。")
+Text(t("刪咗嘅待確認交易會喺呢度只保留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay here for 3 days and can be restored within that time."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 }
 .listRowBackground(Theme.card)
 
-Section("全部功能") {
+Section(t("全部功能", "All Features")) {
 NavigationLink {
 FeatureCenterView()
 } label: {
-Label("功能中心（OCR/語音/AI/備份/共享等）", systemImage: "square.grid.3x3.fill")
+Label(t("功能中心（OCR/語音/AI/備份/共享等）", "Feature Centre (OCR / Voice / AI / Backup / Sharing)"), systemImage: "square.grid.3x3.fill")
 }
 }
 .listRowBackground(Theme.card)
 
-Section("顯示 / 偏好") {
-Toggle("隱藏結餘", isOn: $hideBalances)
-Text("開咗之後，戶口頁結餘會顯示「****」。")
+Section(t("顯示 / 偏好", "Display")) {
+Toggle(t("隱藏結餘", "Hide balances"), isOn: $hideBalances)
+Text(t("開咗之後，戶口頁結餘、帳目總計同統計金額會顯示「****」。", "When on, account balances, ledger totals and stats amounts show as \"****\"."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
-Picker("顯示貨幣", selection: $displayCurrency) {
+Picker(t("顯示貨幣", "Display currency"), selection: $displayCurrency) {
 ForEach(["HKD", "USD", "JPY", "CNY", "EUR", "GBP"], id: \.self) { code in
 Text(code).tag(code)
 }
 }
-Picker("語言", selection: $appLanguage) {
+Picker(t("語言", "Language"), selection: $appLanguage) {
 Text("跟隨系統").tag("system")
 Text("繁體中文").tag("zh-Hant")
 Text("English").tag("en")
 }
-Toggle("超支提醒", isOn: $overBudgetAlertsEnabled)
-Text("開咗先會喺超出預算嗰陣彈本機通知。")
+Toggle(t("超支提醒", "Over-budget alerts"), isOn: $overBudgetAlertsEnabled)
+Text(t("開咗先會喺超出預算嗰陣彈本機通知。", "Only alerts you on-device when you go over budget."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 }
 .listRowBackground(Theme.card)
 
-Section("記帳") {
+Section(t("記帳", "Ledger")) {
 NavigationLink {
 CategoryListView()
 } label: {
-Label("分類", systemImage: "square.grid.2x2.fill")
+Label(t("分類", "Categories"), systemImage: "square.grid.2x2.fill")
 }
 NavigationLink {
 SubscriptionListView(transactions: transactions)
 .background(Theme.background)
 .navigationTitle("定期交易")
 } label: {
-Label("定期交易 / 訂閱", systemImage: "repeat.circle.fill")
+Label(t("定期交易 / 訂閱", "Recurring / Subscriptions"), systemImage: "repeat.circle.fill")
 }
 }
 .listRowBackground(Theme.card)
 
-Section("資料") {
-Picker("匯出範圍", selection: $exportRange) {
+Section(t("資料", "Data")) {
+Picker(t("匯出範圍", "Export range"), selection: $exportRange) {
 ForEach(CSVExportRange.allCases) { range in
 Text(range.label).tag(range)
 }
@@ -181,6 +187,7 @@ Label("匯出 CSV（\(exportFilteredTransactions.count) 筆）", systemImage: "s
 }
 .disabled(transactions.isEmpty || exportFilteredTransactions.isEmpty)
 }
+DisclosureGroup(t("匯出預覽（共 \(exportFilteredTransactions.count) 筆）", "Export preview (\(exportFilteredTransactions.count) transactions)"), isExpanded: $showExportPreview) {
 Text("預覽：共 \(exportFilteredTransactions.count) 筆交易。")
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
@@ -198,13 +205,14 @@ Text("共 \(transactions.count) 筆交易（包括待確認）。資料只儲喺
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 }
+}
 .listRowBackground(Theme.card)
 
-Section("關於") {
+Section(t("關於", "About")) {
 HStack {
-Text("版本")
+Text(t("版本", "Version"))
 Spacer()
-Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.2")
+Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.3")
 .foregroundStyle(Theme.secondaryText)
 }
 Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。")
@@ -216,7 +224,7 @@ Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你
 .listStyle(.insetGrouped)
 .scrollContentBackground(.hidden)
 }
-.navigationTitle("設定")
+.navigationTitle(t("設定", "Settings"))
 .navigationBarTitleDisplayMode(.inline)
 .sheet(isPresented: $showingShortcutSetup) {
 ShortcutSetupView()
