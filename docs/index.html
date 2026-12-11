@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>自動記帳 — 網頁版原型 v4.1.6</title>
+<title>自動記帳 — 網頁版原型 v4.1.6.1</title>
 <style>
 :root{
   --bg:#0b1f14; --bg2:#0e2a1a; --card:#132e20; --card2:#173826;
@@ -102,7 +102,7 @@ select{max-width:100%;}
 <div id="app">
   <header>
     <h1 id="hdr-title">帳目・個人</h1>
-    <span class="ver" id="ver-label">網頁版原型 v4.1.6</span>
+    <span class="ver" id="ver-label">網頁版原型 v4.1.6.1</span>
   </header>
 
   <!-- ============ 帳目 ============ -->
@@ -262,7 +262,7 @@ select{max-width:100%;}
     </div>
 
     <div class="card"><h2 data-i18n="about">關於</h2>
-      <div class="row"><span data-i18n="version">版本</span><b>4.1.6</b></div>
+      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.1</b></div>
       <p class="small" style="margin-top:8px" data-i18n="aboutText">自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。</p>
     </div>
   </section>
@@ -773,7 +773,7 @@ function render(){
   if(gk && document.activeElement!==gk) gk.value=getGeminiKey();
   const gs=document.getElementById('gemini-status');
   if(gs) gs.textContent = getGeminiKey() ? L('已設定 Gemini key（只存喺呢個瀏覽器），問題會傳去 Google。','Gemini key set (stored only in this browser); questions are sent to Google.') : L('未設定 key，用緊本機回覆。','No key set; using on-device answers.');
-  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6','Web prototype v4.1.6');
+  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.1','Web prototype v4.1.6.1');
   // 設定控制同步
   document.getElementById('sw-hide').checked = S.hide;
   document.getElementById('sel-cur').value = S.currency;
@@ -843,17 +843,18 @@ async function askGemini(q, localAns){
   const key=getGeminiKey(); if(!key) return null;
   const f=window.fetch; if(typeof f!=='function') return null;
   const res=await f(GEMINI_URL+'?key='+encodeURIComponent(key), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns)}]}]})});
-  if(!res.ok) return null;
+  if(!res.ok) return {fallback:true, why:'HTTP '+res.status};
   const data=await res.json();
   const text=data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] ? data.candidates[0].content.parts[0].text : '';
-  if(!text) return null;
+  if(!text) return {fallback:true, why:'no-text'};
   if(!validateGeminiReply(text, localAns)){
     // 驗證唔過可能係 Gemini 改寫咗數字，再試一次
     const res2=await f(GEMINI_URL+'?key='+encodeURIComponent(key), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns)}]}]})});
-    if(!res2.ok) return {fallback:true, text:''};
+    if(!res2.ok) return {fallback:true, why:'HTTP '+res2.status};
     const data2=await res2.json();
     const text2=data2 && data2.candidates && data2.candidates[0] && data2.candidates[0].content && data2.candidates[0].content.parts && data2.candidates[0].content.parts[0] ? data2.candidates[0].content.parts[0].text : '';
-    if(!text2 || !validateGeminiReply(text2, localAns)) return {fallback:true, text:''};
+    if(!text2) return {fallback:true, why:'no-text'};
+    if(!validateGeminiReply(text2, localAns)) return {fallback:true, why:'verify'};
     return {fallback:false, text:text2};
   }
   return {fallback:false, text};
@@ -870,11 +871,15 @@ async function answerWithGemini(q){
     const bubbles=chat.querySelectorAll('.card');
     const last=bubbles[bubbles.length-1];
     if(r && !r.fallback){ if(last) last.innerHTML=`<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI（Gemini）：</b>${escHtml(r.text)}`; return {source:'gemini'}; }
-    if(last) last.innerHTML=aiBubbleInner(q, local+`<br><span class="small">${L('Gemini 回覆驗證唔到，已用返本機答案。','Gemini reply could not be verified; showing the on-device answer instead.')}</span>`);
+    const why=(r && r.why)||'verify';
+    const whyText = why==='verify' ? L('Gemini 回覆驗證唔到','Gemini reply could not be verified')
+      : why==='no-text' ? L('Gemini 冇回覆內容','Gemini returned no content')
+      : L('Gemini 叫唔到（','Gemini call failed (')+why+')';
+    if(last) last.innerHTML=aiBubbleInner(q, local+`<br><span class="small">${whyText}，${L('已用返本機答案。','showing the on-device answer instead.')}</span>`);
     return {source:'local-fallback'};
   }catch(e){
     const bubbles=chat.querySelectorAll('.card'); const last=bubbles[bubbles.length-1];
-    if(last) last.innerHTML=aiBubbleInner(q, local);
+    if(last) last.innerHTML=aiBubbleInner(q, local+`<br><span class="small">${L('Gemini 連線失敗（網絡錯誤），已用返本機答案。','Gemini connection failed (network error); showing the on-device answer instead.')}</span>`);
     return {source:'local-fallback'};
   }
 }
