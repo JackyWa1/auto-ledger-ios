@@ -4,11 +4,13 @@ import SwiftData
 import FoundationModels
 #endif
 
-// MARK: - AI 對話 A+C（＋ Gemini 雲端 B）
+// MARK: - AI 對話 A+C（＋ Gemini 雲端 B，經轉發）
 // A：本機規則問答（計數）。C：Apple Intelligence 本機模型（iOS 26 + 支援機型先有）。
-// B：Gemini 雲端（要喺設定入面填 Gemini API key 先用；有 key 嗰陣優先用，
-//    問題同本機計好嘅數字會傳去 Google；任何失敗都靜靜跌返去 A＋C。
-// AI（B／C）回傳嘅文字要通過數字驗證先會用：入面每個數字都要喺本機答案搵到，唔可以作新數。
+// B：Gemini 雲端（v4.1.7 經 Cloudflare Worker 轉發，新加坡出口；唔使喺 App 入面貼 key，
+//    問題同本機計好嘅數字會經轉發傳去 Google；任何失敗都靜靜跌返去 A＋C。
+// 記帳問題：AI（B／C）回傳嘅文字要通過數字驗證先會用：入面每個數字都要喺本機答案搵到，唔可以作新數。
+// 一般問題（本機答唔到嗰啲）：由 Gemini／Apple Intelligence 直接答，唔做數字驗證，
+// 但提示會禁佢作任何記帳數字。
 
 struct ChatMessage: Identifiable {
     var id = UUID()
@@ -23,10 +25,14 @@ struct AIChatView: View {
     private var transactions: [LedgerTransaction]
     @State private var didAskInitial = false
     @State private var messages: [ChatMessage] = [
-        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係本機 AI。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your on-device AI. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
+        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係記帳 AI。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your ledger AI. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
     ]
     @State private var input = ""
     @State private var isThinking = false
+    // v4.1.7：AI 密碼鎖——每次入 AI 頁都要重新入 PIN（預設 PIN 已寫入 App）。
+    @ObservedObject private var pinGate = AIPinGate.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pinSheet: AIPinSheet? = nil
 
     // 上一次答案嘅來源（nil = 未答過任何問題）。Gemini 嗰陣要寫明係雲端回答（資料會傳去 Google）。
     private enum AnswerSource {
@@ -47,6 +53,54 @@ struct AIChatView: View {
     ]
 
     var body: some View {
+        Group {
+            if pinGate.unlocked {
+                chatContent
+            } else {
+                AIPinLockView(onEnterPin: { pinSheet = .entry })
+            }
+        }
+        .navigationTitle(AppLanguage.text("AI 對話", "AI Chat", code: appLanguage))
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $pinSheet) { sheet in
+            switch sheet {
+            case .entry:
+                AIPinEntrySheet(onUnlocked: { pinGate.unlock(); pinSheet = nil; askInitialIfNeeded() }, onReset: { pinSheet = .setup })
+            case .setup:
+                AIPinSetupSheet(onDone: { pinGate.unlock(); pinSheet = nil; askInitialIfNeeded() })
+            }
+        }
+        .onAppear {
+            requirePinIfNeeded()
+            if pinGate.unlocked {
+                askInitialIfNeeded()
+            }
+        }
+        .onChange(of: scenePhase) { _, newValue in
+            if newValue == .background {
+                pinGate.lock()
+            } else if newValue == .active {
+                requirePinIfNeeded()
+            }
+        }
+    }
+
+    /// 未解鎖就彈入 PIN 表（PIN 已經預設咗，唔係設定新 PIN）。
+    private func requirePinIfNeeded() {
+        if !pinGate.unlocked && pinSheet == nil {
+            pinSheet = .entry
+        }
+    }
+
+    /// 解鎖之後先問傳入嘅初始問題（未解鎖嗰陣唔問）。
+    private func askInitialIfNeeded() {
+        if !initialQuestion.isEmpty && !didAskInitial {
+            didAskInitial = true
+            ask(initialQuestion)
+        }
+    }
+
+    private var chatContent: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
             VStack(spacing: 0) {
@@ -110,14 +164,6 @@ struct AIChatView: View {
                 .padding(16)
             }
         }
-        .navigationTitle(AppLanguage.text("AI 對話（本機）", "AI Chat (On-device)", code: appLanguage))
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            if !initialQuestion.isEmpty && !didAskInitial {
-                didAskInitial = true
-                ask(initialQuestion)
-            }
-        }
     }
 
     // 上一次答案來源嘅顯示文字（nil = 未答過，唔顯示）。
@@ -143,18 +189,20 @@ struct AIChatView: View {
         let languageCode = appLanguage
         Task {
             let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: snapshot)
+            let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
             var finalAnswer = localAnswer
             var source: AnswerSource = .local
-            // 有 Gemini key 嗰陣優先用 Gemini；失敗（nil）就跌返去 Apple Intelligence。
-            if let geminiAnswer = await geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode) {
-                // Gemini 有回覆：數字驗證通過先用；作咗新數就棄用，用返本機答案。
-                if numbersMatch(aiText: geminiAnswer, localAnswer: localAnswer) {
+            // v4.1.7：經轉發問 Gemini（唔使 key）；失敗（nil）就跌返去 Apple Intelligence。
+            // 記帳問題：數字驗證通過先用；作咗新數就棄用，用返本機答案。
+            // 一般問題：唔做數字驗證（答案本身唔會有記帳數字）。
+            if let geminiAnswer = await geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
+                if !isLedger || numbersMatch(aiText: geminiAnswer, localAnswer: localAnswer) {
                     finalAnswer = geminiAnswer
                     source = .gemini
                 }
-            } else if let aiAnswer = await appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer) {
-                // Apple Intelligence 一樣要通過數字驗證先用。
-                if numbersMatch(aiText: aiAnswer, localAnswer: localAnswer) {
+            } else if let aiAnswer = await appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
+                // Apple Intelligence 一樣：記帳問題要通過數字驗證先用；一般問題直接用。
+                if !isLedger || numbersMatch(aiText: aiAnswer, localAnswer: localAnswer) {
                     finalAnswer = aiAnswer
                     source = .appleIntelligence
                 }
@@ -165,19 +213,20 @@ struct AIChatView: View {
         }
     }
 
-    // MARK: - Gemini 雲端 AI（option B）
-    // 有 GeminiKeyStore.apiKey（CoreFeatures.swift，Keychain 儲存）先會呼叫；
-    // 冇 key 就直接回 nil，維持而家嘅本機 A＋C 行為。任何失敗都回 nil，唔彈 error。
-    // 絕對唔好將 API key 寫入 log。
-    private func geminiAnswer(question: String, localAnswer: String, languageCode: String) async -> String? {
-        guard let key = GeminiKeyStore.apiKey, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" + key) else { return nil }
-        let prompt = AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + question + "\". Data calculated on-device: " + localAnswer + ". Restate it in a natural tone and give one suggestion. Do not invent new figures.", code: languageCode)
+    // MARK: - Gemini 雲端 AI（option B，經轉發）
+    // v4.1.7：經 Cloudflare Worker 轉發問 Gemini（新加坡出口，避開香港地區限制），
+    // 唔使喺 App 入面貼 key；網址同 shared secret 喺 RelayConfig.swift 混淆存放，
+    // 每次呼叫帶 X-Relay-Secret header。任何失敗都回 nil，唔彈 error。
+    // 絕對唔好將 secret 或者解出嚟嘅網址寫入 log。
+    private func geminiAnswer(question: String, localAnswer: String, languageCode: String, isLedger: Bool) async -> String? {
+        guard let url = RelayConfig.relayURL, let secret = RelayConfig.relaySecret else { return nil }
+        let prompt = geminiPrompt(question: question, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
         let body: [String: Any] = ["contents": [["parts": [["text": prompt]]]]]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(secret, forHTTPHeaderField: "X-Relay-Secret")
         request.httpBody = bodyData
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -194,6 +243,16 @@ struct AIChatView: View {
         } catch {
             return nil
         }
+    }
+
+    // v4.1.7：兩個模式，同網頁版一致。
+    // 記帳問題：數字／商戶名只可以用本機答案，照抄，唔好作新數。
+    // 一般問題：本機答唔到，直接答，唔好作任何記帳數字／金額／商戶名。
+    private func geminiPrompt(question: String, localAnswer: String, languageCode: String, isLedger: Bool) -> String {
+        if isLedger {
+            return AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，金額照抄（例如 10,050 唔可以寫成 0,050），唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + question + "\". Data calculated on-device: " + localAnswer + ". Restate it in a natural tone and give one suggestion. Copy amounts verbatim (e.g. 10,050 must never become 0,050). Do not invent new figures.", code: languageCode)
+        }
+        return AppLanguage.text("你係記帳助手 Gemini。呢個唔係記帳問題，本機答唔到，你可以直接答（例如你係咩 model、你識做咩、一般知識）。規則：絕對唔好作任何記帳數字、金額、商戶名或者交易記錄出嚟；如果用戶追問記帳數字，就話要問記帳問題先計到。用同用戶問題一樣嘅語言回覆。用戶問題：「" + question + "」。", "You are the ledger assistant Gemini. This is not a ledger question and the on-device AI cannot answer it, so answer it directly (for example what model you are, what you can do, general knowledge). Rules: never invent any ledger figures, amounts, merchant names or transaction records; if the user asks for ledger figures, say they need to ask a ledger question first. Reply in the same language as the user's question. User question: \"" + question + "\".", code: languageCode)
     }
 
     // MARK: - AI 數字驗證（審計第 14 項）
@@ -224,14 +283,14 @@ struct AIChatView: View {
         return numbers
     }
 
-    private func appleIntelligenceAnswer(question: String, localAnswer: String) async -> String? {
+    private func appleIntelligenceAnswer(question: String, localAnswer: String, languageCode: String, isLedger: Bool) async -> String? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             if SystemLanguageModel.default.availability != .available {
                 return nil
             }
             let session = LanguageModelSession()
-            let prompt = AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + question + "\". Data calculated on-device: " + localAnswer + ". Restate it in a natural tone and give one suggestion. Do not invent new figures.")
+            let prompt = geminiPrompt(question: question, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
             do {
                 let response = try await session.respond(to: prompt)
                 let text = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
