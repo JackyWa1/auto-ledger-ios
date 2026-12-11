@@ -219,6 +219,9 @@ struct FeatureSwitchesView: View {
                 Text(AppLanguage.text("關咗會隱藏編輯器嘅備註欄（嗰筆交易嗰日嘅備註）。", "When off, the note field in the transaction editor (the note for that transaction's day) is hidden."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+            }
+            .listRowBackground(Theme.card)
+            Section {
                 Toggle(AppLanguage.text("日曆", "Calendar", code: appLanguage), isOn: $featureCalendarEnabled)
                 Text(AppLanguage.text("關咗會隱藏帳目嘅日曆分頁。", "When off, the Calendar tab in the ledger is hidden."))
                     .font(.caption)
