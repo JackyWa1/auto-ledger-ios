@@ -17,6 +17,16 @@ enum TransactionDirection: String, Codable, CaseIterable, Identifiable {
         case .transfer: return "轉帳"
         }
     }
+
+    /// v4.1.5：跟語言切換嘅顯示標籤。label 本身保持中文（有地方用嚟做 state 比較，
+    /// 例如 ContentView 嘅方向篩選），顯示嗰陣先用呢個。
+    var localizedLabel: String {
+        switch self {
+        case .expense: return AppLanguage.text("支出", "Expense")
+        case .income: return AppLanguage.text("收入", "Income")
+        case .transfer: return AppLanguage.text("轉帳", "Transfer")
+        }
+    }
 }
 
 enum TransactionStatus: String, Codable, CaseIterable, Identifiable {
@@ -29,6 +39,14 @@ enum TransactionStatus: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .pending: return "待確認"
         case .confirmed: return "已確認"
+        }
+    }
+
+    /// v4.1.5：跟語言切換嘅顯示標籤。
+    var localizedLabel: String {
+        switch self {
+        case .pending: return AppLanguage.text("待確認", "Pending")
+        case .confirmed: return AppLanguage.text("已確認", "Confirmed")
         }
     }
 }
@@ -83,6 +101,15 @@ enum TransactionSource: String, Codable {
         case .shortcut: return "捷徑自動匯入"
         case .pasteTest: return "貼上測試"
         case .manual: return "手動新增"
+        }
+    }
+
+    /// v4.1.5：跟語言切換嘅顯示標籤。
+    var localizedLabel: String {
+        switch self {
+        case .shortcut: return AppLanguage.text("捷徑自動匯入", "Shortcut auto-import")
+        case .pasteTest: return AppLanguage.text("貼上測試", "Paste test")
+        case .manual: return AppLanguage.text("手動新增", "Added manually")
         }
     }
 }
@@ -253,11 +280,14 @@ enum ImportOutcome: Equatable {
     var dialogText: String {
         switch self {
         case .inserted(let summary, let needsReview):
+            if AppLanguage.isEnglish {
+                return needsReview ? "Added to pending (please check): \(summary)" : "Added to pending: \(summary)"
+            }
             return needsReview ? "已加入待確認（請核對）：\(summary)" : "已加入待確認：\(summary)"
         case .duplicate:
-            return "呢條訊息之前已經記過，唔重複入帳。"
+            return AppLanguage.text("呢條訊息之前已經記過，唔重複入帳。", "This message was already recorded — not added again.")
         case .ignored(let reason):
-            return "冇入帳：\(reason)。"
+            return AppLanguage.text("冇入帳：", "Not added: ") + reason + AppLanguage.text("。", ".")
         }
     }
 }
@@ -334,7 +364,7 @@ enum TransactionImporter {
                 amountMinor: parsed.amountMinor,
                 currencyCode: parsed.currencyCode
             )
-            let summary = "\(parsed.direction.label) \(amountText)・\(parsed.merchant)（\(parsed.category.rawValue)）"
+            let summary = "\(parsed.direction.localizedLabel) \(amountText)・\(parsed.merchant)（\(parsed.category.rawValue)）"
             return .inserted(summary: summary, needsReview: parsed.needsReview)
         }
     }
@@ -430,7 +460,7 @@ extension TransactionImporter {
         // 2. 錢包點卡等情況：用金額欄位直接入帳。
         guard let providedAmount = amountText,
               let parsedAmount = BankMessageParser.parseAmountString(providedAmount) else {
-            return .ignored(reason: "搵唔到金額，請檢查捷徑有冇接駁金額或者通知內文")
+            return .ignored(reason: AppLanguage.text("搵唔到金額，請檢查捷徑有冇接駁金額或者通知內文", "No amount found — check whether the Shortcut passes the amount or the notification text"))
         }
 
         let finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
@@ -555,7 +585,7 @@ extension TransactionImporter {
         NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
         NotificationHelper.notifyCapture(transaction: transaction)
         let amountText = LedgerTransaction.format(amountMinor: amountMinor, currencyCode: currencyCode)
-        let summary = "\(direction.label) \(amountText)・\(merchant)（\(finalCategory.rawValue)）"
+        let summary = "\(direction.localizedLabel) \(amountText)・\(merchant)（\(finalCategory.rawValue)）"
         return .inserted(summary: summary, needsReview: needsReview)
     }
 }
