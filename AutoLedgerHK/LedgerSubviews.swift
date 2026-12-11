@@ -7,6 +7,7 @@ struct CalendarMonthView: View {
     var month: Date
     var transactions: [LedgerTransaction]
     var onSelectDay: ((Date) -> Void)? = nil
+    @AppStorage("hideBalances") private var hideBalances = false
 
     private var daysInMonth: Int {
         Calendar.current.range(of: .day, in: .month, for: month)?.count ?? 30
@@ -77,7 +78,8 @@ struct CalendarMonthView: View {
                     .background(isToday(day) ? Theme.accent : Color.clear)
                     .clipShape(Circle())
                 if total > 0 {
-                    Text(LedgerFormat.display(total))
+                    // v4.1.4：每日支出總額經 maskedBalanceText，隱藏結餘開咗就變「****」。
+                    Text(FeatureStore.maskedBalanceText(total))
                         .font(.system(size: 9))
                         .foregroundStyle(Theme.expense)
                         .lineLimit(1)
@@ -104,6 +106,7 @@ struct BudgetView: View {
     var transactions: [LedgerTransaction] = []
 
     @AppStorage("monthlyBudgetHKD") private var budgetHKD: Double = 0
+    @AppStorage("hideBalances") private var hideBalances = false
     @State private var showingEditor = false
     @State private var budgetText = ""
 
@@ -232,7 +235,8 @@ struct BudgetView: View {
                             }
                             .foregroundStyle(Theme.accent)
                         }
-                        Text("已用 \(LedgerFormat.display(monthExpense)) / \(LedgerFormat.display(budgetDisplayMinor))")
+                        // v4.1.4：預算金額全部經 maskedBalanceText，隱藏結餘開咗就變「****」。
+                        Text("已用 \(FeatureStore.maskedBalanceText(monthExpense)) / \(FeatureStore.maskedBalanceText(budgetDisplayMinor))")
                             .foregroundStyle(Theme.secondaryText)
                         GeometryReader { geometry in
                             ZStack(alignment: .leading) {
@@ -245,11 +249,11 @@ struct BudgetView: View {
                         }
                         .frame(height: 14)
                         if monthExpense > budgetDisplayMinor {
-                            Text("已超出預算 \(LedgerFormat.display(monthExpense - budgetDisplayMinor))")
+                            Text("已超出預算 \(FeatureStore.maskedBalanceText(monthExpense - budgetDisplayMinor))")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.expense)
                         } else {
-                            Text("仲剩 \(LedgerFormat.display(budgetDisplayMinor - monthExpense))")
+                            Text("仲剩 \(FeatureStore.maskedBalanceText(budgetDisplayMinor - monthExpense))")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.income)
                         }
@@ -283,11 +287,11 @@ struct BudgetView: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.expense)
             } else {
-                Text(LedgerFormat.display(dailyAvailableMinor) + " / 日")
+                Text(FeatureStore.maskedBalanceText(dailyAvailableMinor) + " / 日")
                     .font(.title3)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.accent)
-                Text("剩餘預算 \(LedgerFormat.display(remainingBudgetMinor))，今個月仲剩 \(remainingDays) 日。")
+                Text("剩餘預算 \(FeatureStore.maskedBalanceText(remainingBudgetMinor))，今個月仲剩 \(remainingDays) 日。")
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -326,7 +330,7 @@ struct BudgetView: View {
                 Text(split.name)
                     .foregroundStyle(.white)
                 Spacer()
-                Text(LedgerFormat.display(split.total))
+                Text(FeatureStore.maskedBalanceText(split.total))
                     .foregroundStyle(.white)
                 Text(String(format: "%.1f%%", share * 100.0))
                     .font(.caption)
@@ -625,7 +629,8 @@ struct SubscriptionListView: View {
                     .foregroundStyle(Theme.secondaryText)
             }
             Spacer()
-            Text(LedgerFormat.hkd(rule.wrappedValue.amountMinor))
+            // v4.1.4：定期規則金額按原貨幣換算做顯示貨幣，隱藏結餘開咗就遮住。
+            Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: rule.wrappedValue.amountMinor, currencyCode: rule.wrappedValue.currencyCode)))
                 .foregroundStyle(Theme.expense)
             Toggle("", isOn: rule.enabled)
                 .labelsHidden()
@@ -757,7 +762,11 @@ struct PendingTransactionsView: View {
     }
 
     private func pendingCard(_ transaction: LedgerTransaction) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // v4.1.4：金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
+        let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let signed = transaction.direction == .expense ? -converted : converted
+        let amountText = FeatureStore.maskedBalanceText(signed)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(transaction.merchant)
@@ -773,7 +782,7 @@ struct PendingTransactionsView: View {
                     }
                 }
                 Spacer()
-                Text(transaction.formattedAmount)
+                Text(amountText)
                     .font(.title3)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.directionColor(transaction.direction))
@@ -891,7 +900,8 @@ struct TrashView: View {
                                         .foregroundStyle(Theme.secondaryText)
                                 }
                                 Spacer()
-                                Text(transaction.formattedAmount)
+                                // v4.1.4：金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
+                                Text(FeatureStore.maskedBalanceText(transaction.direction == .expense ? -FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode) : FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
                                     .font(.headline)
                                     .foregroundStyle(Theme.directionColor(transaction.direction))
                             }
