@@ -422,12 +422,19 @@ function txnRow(t, showActions){
   return `<div class="txn"${click}><div><div class="m">${t.merchant}${tag}</div><div class="s">${t.account}・${t.date}${t.note && !S.hide?'<br>'+t.note:''}</div></div>
     <div style="display:flex; align-items:center;"><div class="amt ${cls}">${sign}${txnAmtHtml(t)}</div>${actions}</div></div>`;
 }
-function confirmTxn(id){ const t=S.txns.find(x=>x.id===id); if(t){t.status='confirmed'; save(); render(); toast(L('已確認：','Confirmed: ')+t.merchant);} }
+// BUG#1（新）：確認入帳要更新戶口結餘。ACCOUNTS 係期初結餘，S.balAdj 記住每次確認
+// 帶來嘅變化（HKD 仙），render 嗰陣加埋；轉賬唔郁結餘，同真 app 一致。
+function applyBalAdj(t, sign){
+  if(t.dir==='transfer') return;
+  const deltaMinor = Math.round(amountInHKD(t)*100) * (t.dir==='income'?1:-1) * sign;
+  S.balAdj = S.balAdj||{}; S.balAdj[t.account]=(S.balAdj[t.account]||0)+deltaMinor;
+}
+function confirmTxn(id){ const t=S.txns.find(x=>x.id===id); if(t){ applyBalAdj(t, +1); t.counted=true; t.status='confirmed'; save(); render(); toast(L('已確認：','Confirmed: ')+t.merchant);} }
 function trashTxn(id){
   const t=S.txns.find(x=>x.id===id); if(!t) return;
   askConfirm(L('移去垃圾桶？（3 日內可在設定還原）','Move to trash? You can restore it in Settings within 3 days.'), ()=>{
     const i=S.txns.findIndex(x=>x.id===id); if(i<0) return;
-    const tx=S.txns[i]; tx.trashedAt=Date.now(); S.trash.push(tx); S.txns.splice(i,1); save(); render();
+    const tx=S.txns[i]; tx._prevStatus=tx.status; tx.trashedAt=Date.now(); S.trash.push(tx); S.txns.splice(i,1); save(); render();
     toast(L('已移去垃圾桶（3 日內可還原）','Moved to trash (restorable within 3 days)'));
   });
 }
@@ -451,7 +458,9 @@ function confirmTrashAll(){
 }
 function restoreTrash(id){
   const i=S.trash.findIndex(x=>x.id===id); if(i<0) return;
-  const t=S.trash[i]; delete t.trashedAt; t.status='pending'; S.txns.push(t); S.trash.splice(i,1); save(); render(); toast(L('已還原：','Restored: ')+t.merchant);
+  const t=S.trash[i]; delete t.trashedAt; t.status=t._prevStatus||'pending'; delete t._prevStatus;
+  if(t.status==='confirmed' && t._wasCounted){ applyBalAdj(t, +1); t.counted=true; delete t._wasCounted; }
+  S.txns.push(t); S.trash.splice(i,1); save(); render(); toast(L('已還原：','Restored: ')+t.merchant);
 }
 function deleteTrash(id){
   askConfirm(L('永久刪除呢筆？刪除咗就還原唔返。','Permanently delete this transaction? This cannot be undone.'), ()=>{
@@ -552,12 +561,12 @@ function render(){
     <div class="card" style="background:var(--card2)"><b>${L('轉賬唔計支出','Transfers excluded from expenses')}</b><p class="muted">${L('八達通增值 ','Octopus top-up ')}${masked('$600')} ${L('同轉賬 ','and transfer ')}${masked('$10,050')} ${L('已排除在支出外。','excluded from expenses.')}</p></div>`;
   // 戶口
   let assets=0, liab=0;
-  ACCOUNTS.forEach(a=>{ const v=a.bal/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
+  ACCOUNTS.forEach(a=>{ const v=(a.bal + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
   document.getElementById('acc-net').textContent = masked(fmt(assets-liab, S.currency));
   document.getElementById('acc-assets').textContent = masked(fmt(assets, S.currency));
   document.getElementById('acc-liab').textContent = masked(fmt(liab, S.currency));
   document.getElementById('acc-list').innerHTML = ACCOUNTS.map(a=>{
-    const v=a.bal/100*RATES[S.currency];
+    const v=(a.bal + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency];
     return `<div class="txn"><div><div class="m">${a.name}</div></div><div class="amt ${v<0?'exp':'inc'}">${masked(fmt(v,S.currency))}</div></div>`;
   }).join('');
   // 垃圾桶
@@ -652,9 +661,13 @@ function saveTxnDetail(){
 }
 function deleteTxnDetail(){
   const t=S.txns.find(x=>x.id===_editId); if(!t) return;
-  askConfirm(L(`刪除「${t.merchant}」呢筆？`,'Delete "'+t.merchant+'"?'), ()=>{
+  // BUG#3（新）：已確認交易刪除唔應該即刻永久消失，改為移去垃圾桶（3 日內可還原），同真 app 一致；
+  // 如果呢筆係確認入帳嗰陣計過入結餘，就要扣返。
+  askConfirm(L(`移去垃圾桶？「${t.merchant}」會喺設定 → 已刪除待確認留 3 日，3 日內可以還原。`,'Move "'+t.merchant+'" to trash? It stays in Settings → Trash for 3 days and can be restored.'), ()=>{
+    if(t.counted){ applyBalAdj(t, -1); t.counted=false; t._wasCounted=true; }
+    t._prevStatus=t.status; t.trashedAt=Date.now(); S.trash.push(t);
     S.txns = S.txns.filter(x=>x.id!==_editId);
-    save(); render(); closeTxnSheet(); toast(L('已刪除','Deleted'));
+    save(); render(); closeTxnSheet(); toast(L('已移去垃圾桶（3 日內可還原）','Moved to trash (restorable within 3 days)'));
   });
 }
 // B12：商戶規則、卡尾號 → 戶口（唔再係 stub）
