@@ -1,1 +1,926 @@
-__CONTENT_PLACEHOLDER__
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>自動記帳 — 網頁版原型 v4.1.4</title>
+<style>
+:root{
+  --bg:#0b1f14; --bg2:#0e2a1a; --card:#132e20; --card2:#173826;
+  --accent:#2ed573; --accent-dk:#1e9e52; --text:#f2f7f3; --muted:#9db8a8;
+  --expense:#ff6b81; --income:#2ed573; --orange:#ffa502; --border:#234d33;
+}
+*{box-sizing:border-box; margin:0; padding:0}
+body{background:var(--bg); color:var(--text); font-family:-apple-system,"PingFang HK","Microsoft JhengHei",sans-serif; min-height:100vh;}
+#app{max-width:480px; margin:0 auto; min-height:100vh; background:var(--bg); padding-bottom:130px; position:relative;}
+header{padding:18px 16px 8px; display:flex; justify-content:space-between; align-items:center;}
+header h1{font-size:20px}
+header .ver{font-size:12px; color:var(--muted)}
+.page{display:none; padding:0 16px;}
+.page.active{display:block;}
+.card{background:var(--card); border-radius:14px; padding:14px; margin-bottom:14px; border:1px solid var(--border);}
+.card h2{font-size:16px; margin-bottom:8px; color:var(--orange);}
+.row{display:flex; justify-content:space-between; align-items:center; gap:8px;}
+.muted{color:var(--muted); font-size:13px;}
+.small{font-size:12px; color:var(--muted);}
+.exp{color:var(--expense);} .inc{color:var(--income);}
+button{cursor:pointer; border:none; font-family:inherit;}
+.btn{display:inline-block; padding:10px 14px; border-radius:10px; font-size:14px; font-weight:600; min-height:44px;}
+.btn-green{background:var(--accent); color:#000; flex:1;}
+.btn-red{background:transparent; color:var(--expense); border:1px solid var(--expense); flex:1;}
+.btn-ghost{background:var(--card2); color:var(--text); border:1px solid var(--border);}
+.btn-row{display:flex; gap:10px; margin-top:10px;}
+.txn{display:flex; justify-content:space-between; align-items:center; padding:10px 2px; border-bottom:1px solid var(--border); cursor:pointer;}
+.txn:last-child{border-bottom:none;}
+.txn>div:first-child{min-width:0; flex:1;}
+.txn .m{font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+.txn .s{font-size:12px; color:var(--muted);}
+.txn .amt{font-weight:700; text-align:right; white-space:nowrap; flex-shrink:0;}
+.txn .amt .conv{display:block; font-size:11px; color:var(--muted); font-weight:400; white-space:nowrap;}
+.txn .actions{display:flex; gap:4px; flex-shrink:0; margin-left:6px;}
+.iconbtn{width:34px; height:34px; border-radius:50%; font-size:15px; display:inline-flex; align-items:center; justify-content:center; margin-left:4px;}
+.iconbtn.red{background:rgba(255,107,129,.15); color:var(--expense);}
+.iconbtn.orange{background:rgba(255,165,2,.15); color:var(--orange);}
+.iconbtn.green{background:rgba(46,213,115,.15); color:var(--accent);}
+.tabbar{position:fixed; bottom:0; left:50%; transform:translateX(-50%); width:100%; max-width:480px;
+  background:#0a1a10; border-top:1px solid var(--border); display:flex; padding:8px 0 calc(8px + env(safe-area-inset-bottom));}
+.tabbar button{flex:1; background:none; color:var(--muted); font-size:11px; display:flex; flex-direction:column; align-items:center; gap:3px;}
+.tabbar button .ic{font-size:22px;}
+.tabbar button.active{color:var(--accent);}
+/* sheet */
+.sheet-wrap{position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:flex-end; justify-content:center; z-index:50;}
+.sheet-wrap.open{display:flex;}
+.sheet{background:var(--bg2); width:100%; max-width:480px; max-height:80vh; overflow:auto; border-radius:18px 18px 0 0; padding:18px 16px 30px;}
+.sheet h2{text-align:center; margin-bottom:12px;}
+.sheet .close{width:100%; margin-top:14px;}
+/* subtabs */
+.subtabs{display:flex; gap:4px; margin-bottom:12px; overflow-x:auto;}
+.subtabs button{flex:1; white-space:nowrap; background:none; color:var(--muted); padding:8px 4px; font-size:14px; border-bottom:2px solid transparent;}
+.subtabs button.active{color:var(--accent); border-bottom-color:var(--accent);}
+/* calendar */
+.cal{display:grid; grid-template-columns:repeat(7,1fr); gap:4px; text-align:center; font-size:13px;}
+.cal div{padding:8px 0; border-radius:8px;}
+.cal .today{background:var(--accent); color:#000; font-weight:700;}
+.cal .hasdot::after{content:"•"; display:block; color:var(--accent); line-height:6px;}
+/* settings */
+.set-row{display:flex; justify-content:space-between; align-items:center; padding:12px 2px; border-bottom:1px solid var(--border); gap:10px;}
+.set-row:last-child{border-bottom:none;}
+select{background:var(--card2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px; font-size:14px;}
+.switch{position:relative; width:52px; height:30px; flex-shrink:0;}
+.switch input{opacity:0; width:0; height:0;}
+.slider{position:absolute; inset:0; background:#3a5a46; border-radius:30px; transition:.2s; cursor:pointer;}
+.slider:before{content:""; position:absolute; width:24px; height:24px; left:3px; top:3px; background:#fff; border-radius:50%; transition:.2s;}
+.switch input:checked + .slider{background:var(--accent);}
+.switch input:checked + .slider:before{transform:translateX(22px);}
+details summary{cursor:pointer; font-weight:600; padding:6px 0; list-style:none;}
+details summary::after{content:" ▾"; color:var(--muted);}
+details[open ] summary::after{content:" ▴";}
+.badge{display:inline-block; background:var(--orange); color:#000; font-size:11px; font-weight:700; border-radius:10px; padding:2px 7px;}
+.trash-item{border:1px solid var(--border); border-radius:10px; padding:10px; margin-bottom:8px;}
+pre{background:#07130c; padding:10px; border-radius:8px; font-size:12px; overflow:auto; color:#bfe9c9;}
+.toast{position:fixed; left:50%; transform:translateX(-50%); top:64px; background:var(--accent); color:#000; padding:10px 18px; border-radius:20px; font-weight:600; display:none; z-index:99; max-width:90vw; text-align:center;}
+button:disabled{cursor:not-allowed;}
+.card input[type=text]{width:100%; background:var(--card2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px; font-size:14px;}
+select{max-width:100%;}
+.sheet input[type=text], .sheet select{width:100%; background:var(--card2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px; font-size:14px; margin-top:6px;}
+.sheet textarea{width:100%; background:var(--card2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px; font-size:14px; margin-top:6px; font-family:inherit;}
+.field{margin:10px 0; text-align:left;}
+.field label{font-size:13px; color:var(--muted);}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1 id="hdr-title">帳目・個人</h1>
+    <span class="ver" id="ver-label">網頁版原型 v4.1.4</span>
+  </header>
+
+  <!-- ============ 帳目 ============ -->
+  <section class="page active" id="page-ledger">
+    <div class="card">
+      <div class="row"><span class="muted" id="month-label">2026 年 12 月</span><span>
+        <button class="btn btn-ghost" onclick="changeMonth(-1)">‹</button>
+        <button class="btn btn-ghost" onclick="changeMonth(1)">›</button></span></div>
+      <div class="row" style="margin-top:10px">
+        <div><div class="small" data-i18n="income">收入</div><div class="inc" id="tot-income">—</div></div>
+        <div><div class="small" data-i18n="expense">支出</div><div class="exp" id="tot-expense">—</div></div>
+        <div><div class="small" data-i18n="net">淨額</div><div id="tot-net">—</div></div>
+      </div>
+    </div>
+
+    <div class="card" id="pending-card">
+      <div class="row"><h2 style="color:var(--orange)">⏰ <span data-i18n="pending">待確認交易</span></h2><span class="muted" id="pending-count"></span></div>
+      <div id="pending-list"></div>
+      <div class="btn-row">
+        <button class="btn btn-green" onclick="openPendingSheet()" data-i18n="viewAll">查看全部</button>
+        <button class="btn btn-red" id="btn-trash-all" onclick="confirmTrashAll()" data-i18n="trashAll">全部移去垃圾桶</button>
+      </div>
+    </div>
+
+    <div class="subtabs" id="subtabs">
+      <button class="active" data-sub="daily" onclick="setSub('daily')" data-i18n="daily">每日</button>
+      <button data-sub="cal" onclick="setSub('cal')" data-i18n="cal">日曆</button>
+      <button data-sub="budget" onclick="setSub('budget')" data-i18n="budget">預算</button>
+      <button data-sub="notes" onclick="setSub('notes')" data-i18n="notes">備註</button>
+      <button data-sub="subs" onclick="setSub('subs')" data-i18n="subs">訂閱</button>
+    </div>
+
+    <div id="sub-daily">
+      <div id="daily-groups"></div>
+    </div>
+    <div id="sub-cal" style="display:none">
+      <div class="card"><h2 id="cal-title">2026 年 12 月</h2><div class="cal" id="calendar"></div>
+      <p class="small" style="margin-top:8px" data-i18n="calNote">撳日期會跳返「每日」並捲去嗰日。</p></div>
+    </div>
+    <div id="sub-budget" style="display:none">
+      <div class="card"><h2 data-i18n="budget">預算</h2>
+        <div class="row"><span data-i18n="monthlyBudget">每月預算</span><span><b id="budget-total">—</b> <button class="btn btn-ghost" style="min-height:34px; padding:6px 10px;" onclick="openBudgetEdit()" title="更改每月預算">✎</button></span></div>
+        <div class="row" style="margin-top:6px"><span class="muted" data-i18n="dailyAvail">每日可用</span><b id="budget-daily">—</b></div>
+        <div class="row" style="margin-top:6px"><span class="muted" data-i18n="used">本月已用</span><b id="budget-used">—</b></div>
+      </div>
+    </div>
+    <div id="sub-notes" style="display:none">
+      <div class="card"><h2 data-i18n="notes">每月備註</h2><div id="notes-list"></div>
+      <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openNoteForm(-1)" data-i18n="addNote">＋ 新增備註</button></div>
+    </div>
+    <div id="sub-subs" style="display:none">
+      <div class="card"><h2 data-i18n="subs">訂閱</h2><div id="subs-list"></div>
+      <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openSubForm(-1)" data-i18n="addSub">＋ 新增訂閱</button>
+      <div class="row" style="margin-top:8px; border-top:1px solid var(--border); padding-top:8px"><span data-i18n="subsTotal">每月總數</span><b id="subs-total">—</b></div></div>
+    </div>
+  </section>
+
+  <!-- ============ 統計 ============ -->
+  <section class="page" id="page-stats">
+    <div class="card"><h2>📊 <span data-i18n="stats">統計</span> · <span id="stats-month">2026 年 12 月</span></h2>
+      <div class="row"><span class="muted" data-i18n="totalExpense">總支出</span><b class="exp" id="stats-expense">—</b></div>
+      <div class="row" style="margin-top:6px"><span class="muted" data-i18n="totalIncome">總收入</span><b class="inc" id="stats-income">—</b></div>
+    </div>
+    <div class="card"><h2 data-i18n="cats">支出分類</h2><div id="stats-cats"></div></div>
+    <div class="card"><h2 data-i18n="merchantRank">商戶排行榜</h2><div id="stats-merchants"></div></div>
+    <div class="card"><h2 data-i18n="dailyTrend">每日支出趨勢</h2><div id="stats-chart"></div></div>
+  </section>
+
+  <!-- ============ AI ============ -->
+  <section class="page" id="page-ai">
+    <div class="card"><h2>✨ <span data-i18n="aiInsights">AI 洞察</span></h2><div id="ai-cards"></div></div>
+    <div class="card"><h2 data-i18n="askAI">問 AI（本機）</h2>
+      <div id="ai-chat"></div>
+      <div class="btn-row">
+        <button class="btn btn-ghost" onclick="askAI('cat')" data-i18n="askCat">邊個分類升最多？</button>
+        <button class="btn btn-ghost" onclick="askAI('big')" data-i18n="askBig">最大一筆係咩？</button>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <input type="text" id="ai-input" placeholder="打字問 AI…" style="flex:1;" onkeydown="if(event.key==='Enter')askAIFree()">
+        <button class="btn btn-green" style="flex:0 0 auto;" onclick="askAIFree()" data-i18n="send">發送</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 戶口 ============ -->
+  <section class="page" id="page-accounts">
+    <div class="card"><h2>💰 <span data-i18n="accounts">戶口</span></h2>
+      <div class="row"><span class="muted" data-i18n="netAssets">淨資產</span><b id="acc-net">—</b></div>
+      <div class="row" style="margin-top:6px"><span class="muted" data-i18n="totalAssets">總資產</span><b id="acc-assets">—</b></div>
+      <div class="row" style="margin-top:6px"><span class="muted" data-i18n="totalLiab">總負債</span><b class="exp" id="acc-liab">—</b></div>
+    </div>
+    <div class="card"><div id="acc-list"></div></div>
+  </section>
+
+  <!-- ============ 設定 ============ -->
+  <section class="page" id="page-settings">
+    <div class="card"><h2 data-i18n="settings">設定</h2>
+      <div class="set-row"><span>🙈 <span data-i18n="hideBal">隱藏結餘</span></span>
+        <label class="switch"><input type="checkbox" id="sw-hide" onchange="setHide(this.checked)"><span class="slider"></span></label></div>
+      <div class="set-row"><span>💱 <span data-i18n="dispCur">顯示貨幣</span></span>
+        <select id="sel-cur" onchange="setCurrency(this.value)">
+          <option>HKD</option><option>USD</option><option>CNY</option><option>JPY</option><option>GBP</option><option>EUR</option>
+        </select></div>
+      <div class="set-row"><span>🌐 <span data-i18n="lang">語言</span></span>
+        <select id="sel-lang" onchange="setLang(this.value)">
+          <option value="zh">繁體中文</option><option value="en">English</option><option value="system">跟隨系統</option>
+        </select></div>
+      <div class="set-row"><span>🔔 <span data-i18n="overAlert">超支提醒</span></span>
+        <label class="switch"><input type="checkbox" id="sw-alert" checked onchange="setAlert(this.checked)"><span class="slider"></span></label></div>
+    </div>
+
+    <div class="card"><h2 data-i18n="demoData">🔄 示範數據</h2>
+      <p class="small" style="margin-bottom:8px" id="demo-count"></p>
+      <p class="small" style="margin-bottom:8px" data-i18n="demoText">測試整爛咗啲數據？撳下面還原返預設示範數據（百佳 $818 待確認、轉賬 $10,050、日圓 ¥1,250）。</p>
+      <button class="btn btn-ghost" style="width:100%" onclick="askConfirm(L('還原返預設示範數據？而家啲改動會冇晒。','Reset to demo data? Current changes will be lost.'), ()=>{ localStorage.removeItem('alweb'); location.reload(); })" data-i18n="resetDemo">重設示範數據</button>
+    </div>
+
+    <div class="card"><h2>🗑️ <span data-i18n="trash">已刪除待確認</span> <span class="badge" id="trash-badge">0</span></h2>
+      <p class="small" data-i18n="trashText">刪咗嘅待確認交易會喺呢度留 3 日，3 日內可以還原，過期自動永久刪除。</p>
+      <div id="trash-list" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card"><h2>📤 <span data-i18n="export">匯出</span></h2>
+      <details id="export-preview"><summary id="export-summary">匯出預覽</summary>
+        <div id="export-body" style="margin-top:8px"></div>
+      </details>
+      <div class="btn-row"><button class="btn btn-green" onclick="exportCSV()" data-i18n="exportCSV">匯出 CSV</button></div>
+    </div>
+
+    <div class="card"><h2>⚙️ <span data-i18n="featureCenter">功能中心</span></h2>
+      <div class="set-row"><span data-i18n="merchantRules">商戶規則</span><button class="btn btn-ghost" onclick="openFeature('rules')">›</button></div>
+      <div class="set-row"><span data-i18n="cardMap">卡尾號 → 戶口</span><button class="btn btn-ghost" onclick="openFeature('cards')">›</button></div>
+      <div class="set-row"><span data-i18n="rates">匯率表</span><button class="btn btn-ghost" onclick="showRates()">›</button></div>
+      <div id="rates-box" style="display:none; margin-top:8px"></div>
+    </div>
+
+    <div class="card"><h2 data-i18n="about">關於</h2>
+      <div class="row"><span data-i18n="version">版本</span><b>4.1.4</b></div>
+      <p class="small" style="margin-top:8px" data-i18n="aboutText">自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。</p>
+    </div>
+  </section>
+
+  <!-- 待確認 sheet -->
+  <div class="sheet-wrap" id="pending-sheet" onclick="if(event.target===this)closePendingSheet()">
+    <div class="sheet">
+      <h2>⏰ <span data-i18n="pending">待確認交易</span></h2>
+      <p class="small" style="text-align:center; margin-bottom:10px" data-i18n="sheetHint">撳 ✓ 確認、✕ 移去垃圾桶、✎ 編輯</p>
+      <div id="sheet-list"></div>
+      <button class="btn btn-ghost close" onclick="closePendingSheet()" data-i18n="close">關閉</button>
+    </div>
+  </div>
+
+  <!-- 交易詳情 / 編輯 sheet -->
+  <div class="sheet-wrap" id="txn-sheet" onclick="if(event.target===this)closeTxnSheet()">
+    <div class="sheet">
+      <h2 id="txn-sheet-title">交易詳情</h2>
+      <div id="txn-sheet-body"></div>
+      <div class="field"><label data-i18n="merchant">商戶</label><input type="text" id="edit-merchant"></div>
+      <div class="field"><label data-i18n="category">分類</label><select id="edit-category"></select></div>
+      <div class="btn-row">
+        <button class="btn btn-green" onclick="saveTxnDetail()" data-i18n="save">儲存</button>
+        <button class="btn btn-red" onclick="deleteTxnDetail()" data-i18n="delete">刪除</button>
+      </div>
+      <button class="btn btn-ghost close" onclick="closeTxnSheet()" data-i18n="close">關閉</button>
+    </div>
+  </div>
+
+  <!-- 功能中心 sheet（商戶規則 / 卡尾號） -->
+  <div class="sheet-wrap" id="feature-sheet" onclick="if(event.target===this)closeFeatureSheet()">
+    <div class="sheet">
+      <h2 id="feature-sheet-title">功能中心</h2>
+      <div id="feature-sheet-body"></div>
+      <button class="btn btn-ghost close" onclick="closeFeatureSheet()" data-i18n="close">關閉</button>
+    </div>
+  </div>
+
+  <!-- 通用編輯 sheet（訂閱／備註／預算共用） -->
+  <div class="sheet-wrap" id="form-sheet" onclick="if(event.target===this)closeForm()">
+    <div class="sheet">
+      <h2 id="form-title">編輯</h2>
+      <div id="form-body"></div>
+      <div class="btn-row">
+        <button class="btn btn-green" onclick="saveForm()" data-i18n="save">儲存</button>
+        <button class="btn btn-red" id="form-del" onclick="deleteForm()" data-i18n="delete">刪除</button>
+      </div>
+      <button class="btn btn-ghost close" onclick="closeForm()" data-i18n="close">關閉</button>
+    </div>
+  </div>
+
+  <!-- 戶口詳情 sheet -->
+  <div class="sheet-wrap" id="acc-sheet" onclick="if(event.target===this)closeAccSheet()">
+    <div class="sheet">
+      <h2 id="acc-sheet-title">戶口</h2>
+      <div id="acc-sheet-body"></div>
+      <button class="btn btn-ghost close" onclick="closeAccSheet()" data-i18n="close">關閉</button>
+    </div>
+  </div>
+
+  <!-- 確認對話框（頁內，唔用原生 confirm，自動化瀏覽器都撳到） -->
+  <div class="sheet-wrap" id="confirm-sheet" onclick="if(event.target===this)closeConfirm(false)">
+    <div class="sheet">
+      <h2 id="confirm-msg">確定？</h2>
+      <div class="btn-row">
+        <button class="btn btn-ghost" onclick="closeConfirm(false)" data-i18n="cancel">取消</button>
+        <button class="btn btn-green" onclick="closeConfirm(true)" data-i18n="confirm">確定</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <nav class="tabbar">
+    <button class="active" data-tab="ledger" onclick="setTab('ledger')"><span class="ic">📋</span><span data-i18n="ledger">帳目</span></button>
+    <button data-tab="stats" onclick="setTab('stats')"><span class="ic">📊</span><span data-i18n="stats">統計</span></button>
+    <button data-tab="ai" onclick="setTab('ai')"><span class="ic">✨</span>AI</button>
+    <button data-tab="accounts" onclick="setTab('accounts')"><span class="ic">💳</span><span data-i18n="accounts">戶口</span></button>
+    <button data-tab="settings" onclick="setTab('settings')"><span class="ic">⚙️</span><span data-i18n="settings">設定</span></button>
+  </nav>
+</div>
+<script>
+// ---------- 匯率：以 1 HKD 計（固定匯率表，frankfurter 離線 fallback 概念） ----------
+const RATES = { HKD:1, USD:0.128, CNY:0.91, JPY:19.5, GBP:0.095, EUR:0.11 }; // 1 HKD = X 外幣
+const SYM = { HKD:'$', USD:'US$', CNY:'¥', JPY:'¥', GBP:'£', EUR:'€' };
+const DEC = { JPY:0 };
+
+// ---------- 測試數據（用戶真實例子） ----------
+const SEED = [
+  {id:'t1', merchant:'百佳', category:'超市', account:'Mox 信用卡', date:'2026-12-11 00:39', amountMinor:81800, currency:'HKD', dir:'expense', status:'pending', note:'Mox 通知入帳'},
+  {id:'t2', merchant:'轉賬金（LIAN J…）', category:'轉賬', account:'中銀 012***304', date:'2026-12-05', amountMinor:1005000, currency:'HKD', dir:'transfer', status:'confirmed', note:'即時轉賬，收據 OCR 應認 $10,050'},
+  {id:'t3', merchant:'未知商戶', category:'其他', account:'中銀', date:'2026-12-05', amountMinor:26300, currency:'HKD', dir:'expense', status:'confirmed', note:'⚠️ 舊版 OCR 錯認：參考編號 2633905140974 頭幾位變成 $263，正確應為轉賬 $10,050'},
+  {id:'t4', merchant:'7-Eleven（東京）', category:'餐飲', account:'Mox 信用卡', date:'2026-12-09', amountMinor:1250, currency:'JPY', dir:'expense', status:'confirmed', note:'日圓交易：¥1,250'},
+  {id:'t5', merchant:'食飯', category:'餐飲', account:'現金', date:'2026-12-11', amountMinor:12000, currency:'HKD', dir:'expense', status:'confirmed', note:''},
+  {id:'t6', merchant:'八達通增值', category:'轉賬', account:'八達通', date:'2026-12-10', amountMinor:60000, currency:'HKD', dir:'transfer', status:'confirmed', note:'增值判轉賬，唔計支出'},
+  {id:'t7', merchant:'Beans Cafe', category:'餐飲', account:'Mox 信用卡', date:'2026-12-08', amountMinor:6800, currency:'HKD', dir:'expense', status:'confirmed', note:''},
+  {id:'t8', merchant:'薪金', category:'收入', account:'中銀', date:'2026-12-01', amountMinor:2500000, currency:'HKD', dir:'income', status:'confirmed', note:''},
+];
+const ACCOUNTS = [
+  {name:'現金', bal:250000}, {name:'Mox 信用卡', bal:-2287350},
+  {name:'中銀 012***304', bal:1500000}, {name:'八達通', bal:12000},
+];
+const SUBS = [{n:'Netflix', a:9800, c:'HKD', next:'2026-12-15'}, {n:'iCloud+', a:2800, c:'HKD', next:'2026-12-20'}];
+const CATS = ['超市','餐飲','交通','轉賬','收入','其他'];
+
+// ---------- 狀態（localStorage） ----------
+let S = JSON.parse(localStorage.getItem('alweb') || 'null') || {
+  txns: SEED, trash: [], hide:false, currency:'HKD', lang:'zh', alert:true, monthOffset:0
+};
+function save(){ localStorage.setItem('alweb', JSON.stringify(S)); }
+// 舊存檔升級：補返後加嘅欄位
+if(!S.subs) S.subs = SUBS.map(s=>({...s}));
+if(!S.notes) S.notes = [{id:'n1', text:'12 月：雙 12 消費多，留意八達通增值唔計支出。'}];
+if(S.budgetMinor==null) S.budgetMinor = 800000;
+
+// ---------- 換算（統一經 HKD 計：先將金額化做 HKD 並捨入至仙，
+// 再轉顯示貨幣，咁無論邊條路徑換算結果都一致） ----------
+function amountInHKD(t){
+  const major = t.amountMinor / (t.currency==='JPY'?1:100);
+  const hkd = major / RATES[t.currency];
+  return Math.round(hkd*100)/100; // 捨入至 HKD 仙，消除日圓→美元 1 仙差
+}
+function converted(t, target){
+  return amountInHKD(t) * RATES[target];
+}
+function fmt(amount, cur){
+  const d = (cur in DEC) ? DEC[cur] : 2;
+  return SYM[cur] + ' ' + amount.toLocaleString('en-US',{minimumFractionDigits:d, maximumFractionDigits:d});
+}
+function fmtTxn(t){
+  const major = t.amountMinor / (t.currency==='JPY'?1:100);
+  return fmt(major, t.currency);
+}
+function dispAmount(t){
+  // 顯示貨幣下的金額（總數用）
+  return converted(t, S.currency);
+}
+function masked(v){ return S.hide ? '****' : v; }
+function escHtml(v){ return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function escAttr(v){ return escHtml(v).replace(/"/g,'&quot;'); }
+
+// ---------- 語言 ----------
+function L(zh, en){ return S.lang==='en' ? en : zh; }
+const MONTHS_EN = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const MONTHS_SHORT_EN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function fmtDate(ds){ // ds: '2026-12-11' 或 '2026-12-11 00:39'
+  const d = ds.slice(0,10), m = +d.slice(5,7), day = +d.slice(8,10);
+  return S.lang==='en' ? MONTHS_SHORT_EN[m-1]+' '+day : m+' 月 '+day+' 日';
+}
+function fmtMonthLabel(){ return S.lang==='en' ? MONTHS_EN[11]+' 2026' : '2026 年 12 月'; }
+const I18N = {
+  zh:{ledger:'帳目',stats:'統計',accounts:'戶口',settings:'設定',pending:'待確認交易',income:'收入',expense:'支出',net:'淨額',
+    hideBal:'隱藏結餘',dispCur:'顯示貨幣',lang:'語言',viewAll:'查看全部',trashAll:'全部移去垃圾桶',
+    daily:'每日',cal:'日曆',budget:'預算',notes:'備註',subs:'訂閱',calNote:'撳日期會跳返「每日」並捲去嗰日。',
+    monthlyBudget:'每月預算',dailyAvail:'每日可用',used:'本月已用',notesText:'12 月：雙 12 消費多，留意八達通增值唔計支出。',
+    subsTotal:'每月總數',nextCharge:'下次扣款',totalExpense:'總支出',totalIncome:'總收入',cats:'支出分類',
+    merchantRank:'商戶排行榜',dailyTrend:'每日支出趨勢',aiInsights:'AI 洞察',askAI:'問 AI（本機）',
+    askCat:'邊個分類升最多？',askBig:'最大一筆係咩？',netAssets:'淨資產',totalAssets:'總資產',totalLiab:'總負債',
+    overAlert:'超支提醒',demoData:'示範數據',demoText:'測試整爛咗啲數據？撳下面還原返預設示範數據（百佳 $818 待確認、轉賬 $10,050、日圓 ¥1,250）。',
+    resetDemo:'重設示範數據',trash:'已刪除待確認',trashText:'刪咗嘅待確認交易會喺呢度留 3 日，3 日內可以還原，過期自動永久刪除。',
+    export:'匯出',exportCSV:'匯出 CSV',featureCenter:'功能中心',merchantRules:'商戶規則',cardMap:'卡尾號 → 戶口',
+    rates:'匯率表',about:'關於',version:'版本',aboutText:'自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。',
+    sheetHint:'撳 ✓ 確認、✕ 移去垃圾桶、✎ 編輯',close:'關閉',cancel:'取消',confirm:'確定',
+    merchant:'商戶',category:'分類',save:'儲存',delete:'刪除',transfer:'轉賬',monthly:'每月',
+    addSub:'新增訂閱',addNote:'新增備註',addRule:'新增規則',addCard:'新增卡尾號',send:'發送'},
+  en:{ledger:'Ledger',stats:'Stats',accounts:'Accounts',settings:'Settings',pending:'Pending',income:'Income',expense:'Expense',net:'Net',
+    hideBal:'Hide balances',dispCur:'Display currency',lang:'Language',viewAll:'View all',trashAll:'Move all to trash',
+    daily:'Daily',cal:'Calendar',budget:'Budget',notes:'Notes',subs:'Subscriptions',calNote:'Tap a date to jump to that day in Daily.',
+    monthlyBudget:'Monthly budget',dailyAvail:'Daily available',used:'Used this month',notesText:'December: Double 12 spending is high. Octopus top-ups are transfers, not expenses.',
+    subsTotal:'Monthly total',nextCharge:'Next charge',totalExpense:'Total expenses',totalIncome:'Total income',cats:'Spending by category',
+    merchantRank:'Top merchants',dailyTrend:'Daily spending trend',aiInsights:'AI insights',askAI:'Ask AI (on-device)',
+    askCat:'Which category grew the most?',askBig:'What is the biggest transaction?',netAssets:'Net worth',totalAssets:'Total assets',totalLiab:'Total liabilities',
+    overAlert:'Overspend alerts',demoData:'Demo data',demoText:'Messed up the test data? Tap below to restore the demo data (ParknShop $818 pending, transfer $10,050, JPY ¥1,250).',
+    resetDemo:'Reset demo data',trash:'Deleted pending',trashText:'Deleted pending transactions stay here for 3 days. Restore within 3 days; they are permanently deleted after.',
+    export:'Export',exportCSV:'Export CSV',featureCenter:'Features',merchantRules:'Merchant rules',cardMap:'Card last-4 → account',
+    rates:'Exchange rates',about:'About',version:'Version',aboutText:'Auto Ledger: bank messages flow into the pending queue via an iOS Shortcut. Tap ✓ to confirm. All data stays on your iPhone.',
+    sheetHint:'Tap ✓ to confirm, ✕ to move to trash, ✎ to edit',close:'Close',cancel:'Cancel',confirm:'Confirm',
+    merchant:'Merchant',category:'Category',save:'Save',delete:'Delete',transfer:'Transfer',monthly:'Monthly',
+    addSub:'Add subscription',addNote:'Add note',addRule:'Add rule',addCard:'Add card',send:'Send'}
+};
+function applyLang(){
+  const Lx = I18N[S.lang==='en'?'en':'zh'];
+  document.querySelectorAll('[data-i18n]').forEach(el=>{ const k=el.dataset.i18n; if(Lx[k]) el.textContent=Lx[k]; });
+  document.getElementById('hdr-title').textContent = S.lang==='en' ? 'Ledger' : '帳目・個人';
+  const ai=document.getElementById('ai-input'); if(ai) ai.placeholder = L('打字問 AI…','Type a question for AI…');
+  const ml = document.getElementById('month-label'); if(ml) ml.textContent = fmtMonthLabel();
+  const sm = document.getElementById('stats-month'); if(sm) sm.textContent = fmtMonthLabel();
+  const ct = document.getElementById('cal-title'); if(ct) ct.textContent = fmtMonthLabel();
+}
+function setLang(v){
+  if(v==='system') S.lang = (navigator.language||'zh').startsWith('en')?'en':'zh';
+  else S.lang = v;
+  save(); applyLang(); render();
+}
+function setCurrency(v){ S.currency=v; save(); render(); toast(L('顯示貨幣：','Display currency: ')+v); }
+function setHide(v){ S.hide=v; save(); render(); }
+function setAlert(v){ S.alert=v; save(); }
+
+// ---------- Tab / subtab ----------
+function setTab(t){
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  document.getElementById('page-'+t).classList.add('active');
+  document.querySelectorAll('.tabbar button').forEach(b=>b.classList.toggle('active', b.dataset.tab===t));
+  render();
+}
+function setSub(s){
+  document.querySelectorAll('#subtabs button').forEach(b=>b.classList.toggle('active', b.dataset.sub===s));
+  ['daily','cal','budget','notes','subs'].forEach(x=>document.getElementById('sub-'+x).style.display = x===s?'block':'none');
+}
+
+// ---------- 待確認 ----------
+function pending(){ return S.txns.filter(t=>t.status==='pending'); }
+function confirmed(){ return S.txns.filter(t=>t.status==='confirmed'); }
+function txnAmtHtml(t){
+  // B3：主金額永遠係顯示貨幣換算後金額，原本金額改做細字
+  const main = masked(fmt(converted(t, S.currency), S.currency));
+  const sub = (t.currency!==S.currency) ? `<span class="conv">${masked(L('原 ','Orig. ') + fmtTxn(t))}</span>` : '';
+  return main + sub;
+}
+function txnRow(t, showActions){
+  const sign = t.dir==='income'?'+':(t.dir==='transfer'?'⇄ ':'−');
+  const cls = t.dir==='income'?'inc':(t.dir==='transfer'?'':'exp');
+  const tag = t.dir==='transfer' ? ` <span class="small">(${L('轉賬','Transfer')})</span>` : '';
+  const actions = showActions ? `<span class="actions">
+    <button class="iconbtn red" title="${L('移去垃圾桶','Move to trash')}" onclick="event.stopPropagation();trashTxn('${t.id}')">✕</button>
+    <button class="iconbtn orange" title="${L('編輯','Edit')}" onclick="event.stopPropagation();openTxnDetail('${t.id}')">✎</button>
+    <button class="iconbtn green" title="${L('確認','Confirm')}" onclick="event.stopPropagation();confirmTxn('${t.id}')">✓</button></span>` : '';
+  const click = showActions ? '' : ` onclick="openTxnDetail('${t.id}')"`;
+  return `<div class="txn"${click}><div><div class="m" title="${escAttr(t.merchant)}">${t.merchant}${tag}</div><div class="s">${t.account}・${t.date}${t.note && !S.hide?'<br>'+t.note:''}</div></div>
+    <div style="display:flex; align-items:center;"><div class="amt ${cls}">${sign}${txnAmtHtml(t)}</div>${actions}</div></div>`;
+}
+// BUG#1（新）：確認入帳要更新戶口結餘。ACCOUNTS 係期初結餘，S.balAdj 記住每次確認
+// 帶來嘅變化（HKD 仙），render 嗰陣加埋；轉賬唔郁結餘，同真 app 一致。
+function applyBalAdj(t, sign){
+  if(t.dir==='transfer') return;
+  const deltaMinor = Math.round(amountInHKD(t)*100) * (t.dir==='income'?1:-1) * sign;
+  S.balAdj = S.balAdj||{}; S.balAdj[t.account]=(S.balAdj[t.account]||0)+deltaMinor;
+}
+function confirmTxn(id){ const t=S.txns.find(x=>x.id===id); if(t){ if(S.merchantRules && S.merchantRules[t.merchant]) t.category=S.merchantRules[t.merchant]; applyBalAdj(t, +1); t.counted=true; t.status='confirmed'; save(); render(); toast(L('已確認：','Confirmed: ')+t.merchant);} }
+function trashTxn(id){
+  const t=S.txns.find(x=>x.id===id); if(!t) return;
+  askConfirm(L('移去垃圾桶？（3 日內可在設定還原）','Move to trash? You can restore it in Settings within 3 days.'), ()=>{
+    const i=S.txns.findIndex(x=>x.id===id); if(i<0) return;
+    const tx=S.txns[i]; tx._prevStatus=tx.status; tx.trashedAt=Date.now(); S.trash.push(tx); S.txns.splice(i,1); save(); render();
+    toast(L('已移去垃圾桶（3 日內可還原）','Moved to trash (restorable within 3 days)'));
+  });
+}
+let _confirmCb=null;
+function askConfirm(msg, cb){
+  document.getElementById('confirm-msg').textContent = msg;
+  _confirmCb = cb;
+  document.getElementById('confirm-sheet').classList.add('open');
+}
+function closeConfirm(ok){
+  document.getElementById('confirm-sheet').classList.remove('open');
+  const cb=_confirmCb; _confirmCb=null;
+  if(ok && cb) cb();
+}
+function confirmTrashAll(){
+  if(!pending().length){ toast(L('冇待確認交易','No pending transactions')); return; }
+  askConfirm(L('全部移去垃圾桶？（3 日內可在設定還原）','Move all to trash? You can restore them in Settings within 3 days.'), ()=>{
+    pending().forEach(t=>{ t.trashedAt=Date.now(); S.trash.push(t); });
+    S.txns = S.txns.filter(t=>t.status!=='pending'); save(); render();
+  });
+}
+function restoreTrash(id){
+  const i=S.trash.findIndex(x=>x.id===id); if(i<0) return;
+  const t=S.trash[i]; delete t.trashedAt; t.status=t._prevStatus||'pending'; delete t._prevStatus;
+  if(t.status==='confirmed' && t._wasCounted){ applyBalAdj(t, +1); t.counted=true; delete t._wasCounted; }
+  S.txns.push(t); S.trash.splice(i,1); save(); render(); toast(L('已還原：','Restored: ')+t.merchant);
+}
+function deleteTrash(id){
+  askConfirm(L('永久刪除呢筆？刪除咗就還原唔返。','Permanently delete this transaction? This cannot be undone.'), ()=>{
+    S.trash = S.trash.filter(x=>x.id!==id); save(); render(); toast(L('已永久刪除','Permanently deleted'));
+  });
+}
+// 過期 3 日自動清
+function purgeExpired(){
+  const now=Date.now();
+  S.trash = S.trash.filter(t=> now - (t.trashedAt||now) < 3*24*3600*1000);
+}
+
+// ---------- 待確認 sheet：用主頁同一個 list ----------
+function openPendingSheet(){
+  const list = pending(); // ← 主頁同一個 list，唔自己再查
+  document.getElementById('sheet-list').innerHTML = list.length
+    ? list.map(t=>txnRow(t,true)).join('')
+    : '<p style="text-align:center; color:var(--muted); padding:20px">冇待確認交易</p>';
+  document.getElementById('pending-sheet').classList.add('open');
+}
+function closePendingSheet(){ document.getElementById('pending-sheet').classList.remove('open'); }
+
+// ---------- 渲染 ----------
+function totals(){
+  let inc=0, exp=0;
+  confirmed().forEach(t=>{
+    if(t.dir==='transfer') return;
+    const v = converted(t, S.currency);
+    if(t.dir==='income') inc+=v; else exp+=v;
+  });
+  return {inc, exp, net: inc-exp};
+}
+function render(){
+  purgeExpired();
+  if(!S.merchantRules) S.merchantRules = {};
+  if(!S.cardMap) S.cardMap = {'1234':'Mox 信用卡', '304':'中銀 012***304'};
+  const {inc, exp, net} = totals();
+  const f = v => fmt(v, S.currency);
+  document.getElementById('tot-income').textContent = masked('+'+f(inc));
+  document.getElementById('tot-expense').textContent = masked('−'+f(exp));
+  document.getElementById('tot-net').textContent = masked(f(net));
+  const p = pending();
+  document.getElementById('pending-count').textContent = p.length+' '+L('筆','');
+  // 0 筆待確認時「全部移去垃圾桶」停用，撳唔到
+  const tb=document.getElementById('btn-trash-all'); if(tb){ tb.disabled = p.length===0; tb.style.opacity = p.length===0?'0.45':'1'; }
+  document.getElementById('pending-list').innerHTML = p.length ? p.slice(0,2).map(t=>txnRow(t,true)).join('') : `<p class="muted">${L('冇待確認交易','No pending transactions')}</p>`;
+  // B1：每日列表按日期自動分組，顯示全部已確認交易（收入、轉賬齊全）
+  const groups = {};
+  confirmed().forEach(t=>{ const d=t.date.slice(0,10); (groups[d]=groups[d]||[]).push(t); });
+  const days = Object.keys(groups).sort().reverse();
+  document.getElementById('daily-groups').innerHTML = days.length ? days.map(d=>{
+    const rows = groups[d].map(t=>txnRow(t,false)).join('');
+    return `<div class="card" id="day-${d}"><h2>${fmtDate(d)}</h2>${rows}</div>`;
+  }).join('') : `<p class="muted">${L('冇紀錄','No records')}</p>`;
+  // 日曆（B12：撳日期真跳去每日嗰組）
+  const wd = S.lang==='en' ? ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'] : ['日','一','二','三','四','五','六'];
+  let cal=''; wd.forEach(d=>cal+=`<div class="muted">${d}</div>`);
+  for(let d=1; d<=31; d++){
+    const ds='2026-12-'+String(d).padStart(2,'0');
+    const has=!!groups[ds];
+    cal+=`<div class="${d===11?'today':''} ${has?'hasdot':''}" onclick="jumpToDay(${d})">${d}</div>`;
+  }
+  document.getElementById('calendar').innerHTML = cal;
+  // 預算：全部用整數分（HKD minor）計，唔再有浮點 1 仙誤差
+  // (8000−1333.10)÷20 = 666690÷20 = 33334.5 分 → 四捨五入 33335 分 = $333.35
+  const budgetMinor = S.budgetMinor ?? 800000;
+  const usedMinorHKD = Math.round((exp / RATES[S.currency]) * 100);
+  const dailyMinorHKD = Math.round((budgetMinor - usedMinorHKD) / 20);
+  document.getElementById('budget-total').textContent = masked(fmt(budgetMinor/100*RATES[S.currency], S.currency));
+  document.getElementById('budget-daily').textContent = masked(fmt(dailyMinorHKD/100*RATES[S.currency], S.currency));
+  document.getElementById('budget-used').textContent = masked(fmt(exp, S.currency));
+  // 備註：撳落去可以改／刪除
+  document.getElementById('notes-list').innerHTML = (S.notes||[]).map((n,i)=>`<div class="txn" onclick="openNoteForm(${i})"><div><div class="m" style="white-space:normal;">${escHtml(n.text)}</div></div><span class="muted">›</span></div>`).join('') || `<p class="muted">${L('冇備註','No notes')}</p>`;
+  // 訂閱（加每月總數 + 下次扣款日；撳落去可以改／刪除）
+  document.getElementById('subs-list').innerHTML = (S.subs||[]).map((s,i)=>`<div class="txn" onclick="openSubForm(${i})"><div><div class="m" title="${escAttr(s.n)}">${s.n}</div><div class="s">${L('每月','Monthly')}・${L('下次扣款','Next charge')} ${fmtDate(s.next)}</div></div><div class="amt exp">−${masked(fmt(s.a/100*RATES[S.currency], S.currency))}</div></div>`).join('') || `<p class="muted">${L('冇訂閱','No subscriptions')}</p>`;
+  const subsTotal = (S.subs||[]).reduce((a,s)=>a + s.a/100*RATES[S.currency], 0);
+  document.getElementById('subs-total').textContent = masked(fmt(subsTotal, S.currency));
+  // 統計
+  document.getElementById('stats-expense').textContent = masked(fmt(exp, S.currency));
+  document.getElementById('stats-income').textContent = masked(fmt(inc, S.currency));
+  const cats={};
+  confirmed().forEach(t=>{ if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
+  document.getElementById('stats-cats').innerHTML = Object.entries(cats).sort((a,b)=>b[1]-a[1])
+    .map(([c,v])=>`<div class="row" style="padding:6px 0"><span>${c}</span><b class="exp">${masked(fmt(v,S.currency))}</b></div>`).join('');
+  // B7：商戶排行榜（任何闊度都顯示；全檔冇按闊度隱藏嘅 CSS/JS）
+  const merch={};
+  confirmed().forEach(t=>{ if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
+  document.getElementById('stats-merchants').innerHTML = Object.entries(merch).sort((a,b)=>b[1]-a[1])
+    .map(([m,v],i)=>`<div class="row" style="padding:6px 0"><span title="${escAttr(m)}">${i+1}. ${m}</span><b class="exp">${masked(fmt(v,S.currency))}</b></div>`).join('') || `<p class="muted">${L('冇紀錄','No records')}</p>`;
+  // B4：每日趨勢只計支出（轉賬唔計），同一個數據每次結果一致
+  // B6：長條按當月最大一日比例；隱藏結餘時全部同一長度，唔洩漏大細
+  const daily={};
+  confirmed().forEach(t=>{ if(t.dir!=='expense')return; const d=t.date.slice(0,10); daily[d]=(daily[d]||0)+converted(t,S.currency); });
+  const maxDay = Math.max(0, ...Object.values(daily));
+  document.getElementById('stats-chart').innerHTML = Object.entries(daily).sort().map(([d,v])=>{
+    const w = S.hide ? 60 : (maxDay ? Math.round(v/maxDay*100) : 0);
+    return `<div style="margin:6px 0"><div class="small">${fmtDate(d)} · ${masked(fmt(v,S.currency))}</div><div style="height:10px; background:var(--accent); width:${w}%; border-radius:5px"></div></div>`;
+  }).join('');
+  // AI
+  const topCat = Object.entries(cats).sort((a,b)=>b[1]-a[1])[0];
+  const biggest = confirmed().filter(t=>t.dir==='expense').sort((a,b)=>converted(b,S.currency)-converted(a,S.currency))[0];
+  document.getElementById('ai-cards').innerHTML = `
+    <div class="card" style="background:var(--card2)"><b>${L('本月最多分類：','Top category this month: ')}${topCat?topCat[0]:'—'}</b><p class="muted">${topCat?masked(fmt(topCat[1],S.currency)):''}</p></div>
+    <div class="card" style="background:var(--card2)"><b>${L('最大一筆：','Biggest transaction: ')}${biggest?biggest.merchant:''}</b><p class="muted">${biggest?masked(fmt(converted(biggest,S.currency),S.currency)):''}</p></div>
+    <div class="card" style="background:var(--card2)"><b>${L('轉賬唔計支出','Transfers excluded from expenses')}</b><p class="muted">${L('八達通增值 ','Octopus top-up ')}${masked('$600')} ${L('同轉賬 ','and transfer ')}${masked('$10,050')} ${L('已排除在支出外。','excluded from expenses.')}</p></div>`;
+  // 戶口
+  let assets=0, liab=0;
+  ACCOUNTS.forEach(a=>{ const v=(a.bal + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
+  document.getElementById('acc-net').textContent = masked(fmt(assets-liab, S.currency));
+  document.getElementById('acc-assets').textContent = masked(fmt(assets, S.currency));
+  document.getElementById('acc-liab').textContent = masked(fmt(liab, S.currency));
+  document.getElementById('acc-list').innerHTML = ACCOUNTS.map(a=>{
+    const v=(a.bal + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency];
+    return `<div class="txn" onclick="openAccountDetail('${a.name.replace(/'/g,"\\'")}')"><div><div class="m">${a.name}</div></div><div class="amt ${v<0?'exp':'inc'}">${masked(fmt(v,S.currency))}</div></div>`;
+  }).join('');
+  // 垃圾桶
+  document.getElementById('trash-badge').textContent = S.trash.length;
+  document.getElementById('trash-list').innerHTML = S.trash.length ? S.trash.map(t=>{
+    const daysLeft = Math.max(0, 3 - Math.floor((Date.now()-(t.trashedAt||Date.now()))/(24*3600*1000)));
+    return `<div class="trash-item">
+      <div class="row"><b style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escAttr(t.merchant)}">${t.merchant}</b><span class="exp" style="white-space:nowrap;">−${txnAmtHtml(t)}</span></div>
+      <div class="small" style="margin:4px 0">${L('剩 ','')}${daysLeft}${L(' 日自動刪除',' days left before auto-delete')}</div>
+      <div class="btn-row" style="margin-top:6px">
+        <button class="btn btn-green" onclick="restoreTrash('${t.id}')">${L('還原','Restore')}</button>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn btn-red" onclick="deleteTrash('${t.id}')">${L('永久刪除','Delete permanently')}</button>
+      </div></div>`;
+  }).join('') : `<p class="muted">${L('垃圾桶係空嘅','Trash is empty')}</p>`;
+  // B9：匯出預覽標題筆數跟數據即時變；B13：種子數據共 8 筆
+  const totalN = S.txns.length;
+  document.getElementById('export-summary').textContent = L(`匯出預覽（共 ${totalN} 筆交易）`, `Export preview (${totalN} transactions)`);
+  document.getElementById('export-body').innerHTML = `
+    <p>${L('預覽：共 ','Preview: ')}${totalN}${L(' 筆交易。',' transactions.')}</p>
+    <p style="margin-top:4px">${L('分類第 1 名：','Top category: ')}${topCat?topCat[0]:'—'}（${topCat?masked(fmt(topCat[1],S.currency)):''}）</p>
+    <p>${L('付款方式第 1 名：','Top payment method: ')}Mox 信用卡</p>
+    <p class="small" style="margin-top:6px">${L('資料只儲喺部機，建議定期匯出 CSV 備份。','Data stays on this device. Export a CSV backup regularly.')}</p>`;
+  // B13：示範數據筆數即時顯示（已確認＋待確認＋垃圾桶分開計，唔會消失）
+  const confN = confirmed().length, pendN = pending().length;
+  document.getElementById('demo-count').textContent = L(`而家共 ${S.txns.length} 筆交易（${confN} 筆已確認＋${pendN} 筆待確認），垃圾桶 ${S.trash.length} 筆。`, `Currently ${S.txns.length} transactions (${confN} confirmed + ${pendN} pending), ${S.trash.length} in trash.`);
+  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.4','Web prototype v4.1.4');
+  // 設定控制同步
+  document.getElementById('sw-hide').checked = S.hide;
+  document.getElementById('sel-cur').value = S.currency;
+  document.getElementById('sw-alert').checked = S.alert;
+  applyLang();
+}
+// B2：AI 答案要同洞察卡用同一組數——分類總額、最大支出（排除轉賬）
+// 打字問答：識答先答，唔識就直認唔識，唔亂作數
+function answerAI(q){
+  const qq=q.toLowerCase();
+  const cats={};
+  confirmed().forEach(t=>{ if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
+  const topCat = Object.entries(cats).sort((a,b)=>b[1]-a[1])[0];
+  const biggest = confirmed().filter(t=>t.dir==='expense').sort((a,b)=>converted(b,S.currency)-converted(a,S.currency))[0];
+  if(/最大一筆|biggest/.test(qq)){
+    return biggest
+      ? L(`最大一筆消費係 ${biggest.merchant} ${masked(fmt(converted(biggest,S.currency),S.currency))}（${fmtDate(biggest.date)}），轉賬唔計。`, `The biggest expense is ${biggest.merchant} ${masked(fmt(converted(biggest,S.currency),S.currency))} (${fmtDate(biggest.date)}). Transfers excluded.`)
+      : L('今個月冇支出紀錄。','No expenses this month.');
+  }
+  if(/分類|category|邊類/.test(qq)){
+    return topCat
+      ? L(`今個月最多係${topCat[0]}，總共 ${masked(fmt(topCat[1],S.currency))}。`, `The top category this month is ${topCat[0]}, totalling ${masked(fmt(topCat[1],S.currency))}.`)
+      : L('今個月冇支出紀錄。','No expenses this month.');
+  }
+  if(/今日|today/.test(qq)){
+    const today='2026-12-11';
+    const v=confirmed().filter(t=>t.dir==='expense'&&t.date.slice(0,10)===today).reduce((a,t)=>a+converted(t,S.currency),0);
+    return L(`今日（${fmtDate(today)}）支出 ${masked(fmt(v,S.currency))}。`, `Today (${fmtDate(today)}) you spent ${masked(fmt(v,S.currency))}.`);
+  }
+  if(/仲可以洗|仲有幾多|剩低幾多|how much (left|can i)|remaining|left to spend/.test(qq)){
+    const budgetMinor=S.budgetMinor ?? 800000;
+    const usedMinorHKD=Math.round((totals().exp / RATES[S.currency]) * 100);
+    const leftMinor=budgetMinor-usedMinorHKD;
+    return L(`呢個月仲可以洗 ${masked(fmt(leftMinor/100*RATES[S.currency],S.currency))}（每月預算 ${masked(fmt(budgetMinor/100*RATES[S.currency],S.currency))}，已用 ${masked(fmt(totals().exp,S.currency))}）。`, `You can still spend ${masked(fmt(leftMinor/100*RATES[S.currency],S.currency))} this month (budget ${masked(fmt(budgetMinor/100*RATES[S.currency],S.currency))}, used ${masked(fmt(totals().exp,S.currency))}).`);
+  }
+  const mName=S.txns.map(t=>t.merchant).find(m=>qq.includes(m.toLowerCase()));
+  if(mName){
+    const list=confirmed().filter(t=>t.merchant===mName&&t.dir==='expense');
+    const v=list.reduce((a,t)=>a+converted(t,S.currency),0);
+    return list.length
+      ? L(`${mName} 今個月使咗 ${masked(fmt(v,S.currency))}（${list.length} 筆）。`, `${mName} cost ${masked(fmt(v,S.currency))} this month (${list.length} transactions).`)
+      : L(`${mName} 今個月冇支出紀錄。`, `No expenses at ${mName} this month.`);
+  }
+  return L('唔識答呢個問題，我識答：邊個分類使最多、最大一筆係咩、今日支出、呢個月仲可以洗幾多、某商戶使咗幾多。', "I don't know how to answer that. I can answer: which category spent most, the biggest transaction, today's spending, how much is left this month, or how much a merchant cost.");
+}
+function askAI(kind){
+  const q = kind==='cat'
+    ? L('今個月邊個分類升最多？','Which category grew the most this month?')
+    : L('最大一筆消費係咩？','What is the biggest transaction?');
+  document.getElementById('ai-chat').innerHTML += `<div class="card" style="background:var(--card2)"><b>${L('你：','You: ')}</b>${q}<br><b>AI：</b>${answerAI(q)}</div>`;
+}
+function askAIFree(){
+  const inp=document.getElementById('ai-input');
+  const q=inp.value.trim(); if(!q) return;
+  inp.value='';
+  document.getElementById('ai-chat').innerHTML += `<div class="card" style="background:var(--card2)"><b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI：</b>${answerAI(q)}</div>`;
+}
+// B12：日曆撳日期真係跳去「每日」並捲去嗰日嗰組
+function jumpToDay(d){
+  setSub('daily');
+  const ds='2026-12-'+String(d).padStart(2,'0');
+  setTimeout(()=>{
+    const el=document.getElementById('day-'+ds);
+    if(el) el.scrollIntoView({behavior:'smooth', block:'start'});
+    else toast(L(fmtDate(ds)+' 冇紀錄', 'No records on '+fmtDate(ds)));
+  }, 50);
+}
+// B12：已確認交易詳情 sheet（可改商戶名／分類／刪除）
+let _editId=null;
+function openTxnDetail(id){
+  const t=S.txns.find(x=>x.id===id); if(!t) return;
+  _editId=id;
+  const sign = t.dir==='income'?'+':(t.dir==='transfer'?'⇄ ':'−');
+  document.getElementById('txn-sheet-title').textContent = t.merchant;
+  document.getElementById('txn-sheet-body').innerHTML = `
+    <div class="row"><span class="muted">${L('金額','Amount')}</span><b>${sign}${txnAmtHtml(t)}</b></div>
+    <div class="row" style="margin-top:6px"><span class="muted">${L('日期','Date')}</span><b>${fmtDate(t.date)}</b></div>
+    <div class="row" style="margin-top:6px"><span class="muted">${L('戶口','Account')}</span><b>${t.account}</b></div>
+    <div class="row" style="margin-top:6px"><span class="muted">${L('狀態','Status')}</span><b>${t.status==='pending'?L('待確認','Pending'):L('已確認','Confirmed')}</b></div>
+    ${t.note?`<p class="small" style="margin-top:8px">${t.note}</p>`:''}`;
+  document.getElementById('edit-merchant').value = t.merchant;
+  document.getElementById('edit-category').innerHTML = CATS.map(c=>`<option ${c===t.category?'selected':''}>${c}</option>`).join('');
+  document.getElementById('txn-sheet').classList.add('open');
+}
+function closeTxnSheet(){ document.getElementById('txn-sheet').classList.remove('open'); _editId=null; }
+function saveTxnDetail(){
+  const t=S.txns.find(x=>x.id===_editId); if(!t) return;
+  const newName=document.getElementById('edit-merchant').value.trim();
+  const newCat=document.getElementById('edit-category').value;
+  if(newName) t.merchant=newName;
+  t.category=newCat;
+  S.merchantRules = S.merchantRules||{};
+  S.merchantRules[t.merchant]=newCat; // 同步商戶規則
+  save(); render(); closeTxnSheet(); toast(L('已儲存','Saved'));
+}
+function deleteTxnDetail(){
+  const t=S.txns.find(x=>x.id===_editId); if(!t) return;
+  // BUG#3（新）：已確認交易刪除唔應該即刻永久消失，改為移去垃圾桶（3 日內可還原），同真 app 一致；
+  // 如果呢筆係確認入帳嗰陣計過入結餘，就要扣返。
+  askConfirm(L(`移去垃圾桶？「${t.merchant}」會喺設定 → 已刪除待確認留 3 日，3 日內可以還原。`,'Move "'+t.merchant+'" to trash? It stays in Settings → Trash for 3 days and can be restored.'), ()=>{
+    if(t.counted){ applyBalAdj(t, -1); t.counted=false; t._wasCounted=true; }
+    t._prevStatus=t.status; t.trashedAt=Date.now(); S.trash.push(t);
+    S.txns = S.txns.filter(x=>x.id!==_editId);
+    save(); render(); closeTxnSheet(); toast(L('已移去垃圾桶（3 日內可還原）','Moved to trash (restorable within 3 days)'));
+  });
+}
+// B12：商戶規則、卡尾號 → 戶口（唔再係 stub）＋新增／刪除入口
+function openFeature(kind){
+  const body=document.getElementById('feature-sheet-body');
+  if(kind==='rules'){
+    document.getElementById('feature-sheet-title').textContent = L('商戶規則','Merchant rules');
+    const merchants=[...new Set([...S.txns.map(t=>t.merchant), ...Object.keys(S.merchantRules||{})])];
+    body.innerHTML = merchants.map(m=>{
+      const cur=(S.merchantRules&&S.merchantRules[m]) || (S.txns.find(t=>t.merchant===m)||{}).category || '其他';
+      const esc=m.replace(/'/g,"\\'");
+      return `<div class="field"><label title="${escAttr(m)}">${m}</label><div style="display:flex; gap:6px;"><select style="flex:1" onchange="setRule('${esc}', this.value)">${CATS.map(c=>`<option ${c===cur?'selected':''}>${c}</option>`).join('')}</select><button class="btn btn-ghost" style="flex:0 0 auto; min-height:34px; padding:6px 10px;" title="${L('刪除規則','Delete rule')}" onclick="delRule('${esc}')">✕</button></div></div>`;
+    }).join('') + `<p class="small">${L('改分類會即時套用到該商戶全部交易。','Changing a category applies to all transactions of that merchant immediately.')}</p>
+    <div style="border-top:1px solid var(--border); margin-top:12px; padding-top:12px">
+      <div class="field"><label>${L('新增規則：商戶名','New rule: merchant name')}</label><input type="text" id="new-rule-name" placeholder="${L('例如：大家樂','e.g. Cafe de Coral')}"></div>
+      <div class="field"><label>${L('分類','Category')}</label><select id="new-rule-cat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
+      <button class="btn btn-green" style="width:100%" onclick="addRule()">${L('新增規則','Add rule')}</button>
+    </div>`;
+  } else {
+    document.getElementById('feature-sheet-title').textContent = L('卡尾號 → 戶口','Card last-4 → account');
+    S.cardMap = S.cardMap || {'1234':'Mox 信用卡', '304':'中銀 012***304'};
+    body.innerHTML = Object.entries(S.cardMap).map(([last4,acc])=>{
+      return `<div class="field"><label>**** ${last4}</label><div style="display:flex; gap:6px;"><select style="flex:1" onchange="setCardMap('${last4}', this.value)">${ACCOUNTS.map(a=>`<option ${a.name===acc?'selected':''}>${a.name}</option>`).join('')}</select><button class="btn btn-ghost" style="flex:0 0 auto; min-height:34px; padding:6px 10px;" title="${L('刪除對應','Delete mapping')}" onclick="delCardMap('${last4}')">✕</button></div></div>`;
+    }).join('') + `<p class="small">${L('收到該卡尾號嘅通知時，會自動對應去呢個戶口。','Notifications from this card are mapped to the selected account.')}</p>
+    <div style="border-top:1px solid var(--border); margin-top:12px; padding-top:12px">
+      <div class="field"><label>${L('新增卡尾號（3 至 4 位數字）','New card last-4 (3-4 digits)')}</label><input type="text" id="new-card-last4" placeholder="${L('例如：1234','e.g. 1234')}" inputmode="numeric"></div>
+      <div class="field"><label>${L('對應戶口','Account')}</label><select id="new-card-acc">${ACCOUNTS.map(a=>`<option>${a.name}</option>`).join('')}</select></div>
+      <button class="btn btn-green" style="width:100%" onclick="addCardMap()">${L('新增卡尾號','Add card')}</button>
+    </div>`;
+  }
+  document.getElementById('feature-sheet').classList.add('open');
+}
+function closeFeatureSheet(){ document.getElementById('feature-sheet').classList.remove('open'); }
+function addRule(){
+  const name=document.getElementById('new-rule-name').value.trim();
+  const cat=document.getElementById('new-rule-cat').value;
+  if(!name){ toast(L('請輸入商戶名','Please enter a merchant name')); return; }
+  S.merchantRules=S.merchantRules||{};
+  if(S.merchantRules[name]){ toast(L('呢個商戶已經有規則','This merchant already has a rule')); return; }
+  S.merchantRules[name]=cat;
+  S.txns.forEach(t=>{ if(t.merchant===name) t.category=cat; });
+  save(); render(); openFeature('rules'); toast(L('已新增商戶規則','Merchant rule added'));
+}
+function delRule(merchant){
+  if(S.merchantRules) delete S.merchantRules[merchant];
+  save(); render(); openFeature('rules'); toast(L('已刪除商戶規則','Merchant rule deleted'));
+}
+function addCardMap(){
+  const last4=document.getElementById('new-card-last4').value.replace(/\D/g,'');
+  const acc=document.getElementById('new-card-acc').value;
+  if(last4.length<3||last4.length>4){ toast(L('卡尾號請輸入 3 至 4 位數字','Please enter 3-4 digits for the last 4')); return; }
+  S.cardMap=S.cardMap||{};
+  if(S.cardMap[last4]){ toast(L('呢個卡尾號已經有對應','This card already has a mapping')); return; }
+  S.cardMap[last4]=acc; save(); openFeature('cards'); toast(L('已新增卡尾號對應','Card mapping added'));
+}
+function delCardMap(last4){
+  if(S.cardMap) delete S.cardMap[last4];
+  save(); openFeature('cards'); toast(L('已刪除卡尾號對應','Card mapping deleted'));
+}
+function setRule(merchant, cat){
+  S.merchantRules = S.merchantRules||{};
+  S.merchantRules[merchant]=cat;
+  S.txns.forEach(t=>{ if(t.merchant===merchant) t.category=cat; });
+  save(); render(); toast(L('商戶規則已更新','Merchant rule updated'));
+}
+function setCardMap(last4, acc){
+  S.cardMap = S.cardMap||{};
+  S.cardMap[last4]=acc;
+  save(); toast(L('卡尾號對應已更新','Card mapping updated'));
+}
+// ---------- 通用編輯表單（訂閱／備註／預算共用） ----------
+let _formSave=null, _formDelete=null;
+function openForm(title, fields, onSave, onDelete){
+  document.getElementById('form-title').textContent=title;
+  document.getElementById('form-body').innerHTML = fields.map(f=>{
+    if(f.type==='select') return `<div class="field"><label>${f.label}</label><select id="form-${f.key}">${f.options.map(o=>`<option value="${escAttr(o)}" ${o===f.value?'selected':''}>${o}</option>`).join('')}</select></div>`;
+    if(f.type==='textarea') return `<div class="field"><label>${f.label}</label><textarea id="form-${f.key}" rows="3">${escHtml(f.value||'')}</textarea></div>`;
+    return `<div class="field"><label>${f.label}</label><input type="${f.type||'text'}" id="form-${f.key}" value="${escAttr(f.value??'')}"></div>`;
+  }).join('');
+  _formSave=onSave; _formDelete=onDelete||null;
+  document.getElementById('form-del').style.display=onDelete?'inline-block':'none';
+  document.getElementById('form-sheet').classList.add('open');
+}
+function closeForm(){ document.getElementById('form-sheet').classList.remove('open'); _formSave=null; _formDelete=null; }
+function saveForm(){
+  const vals={};
+  document.querySelectorAll('#form-body input, #form-body select, #form-body textarea').forEach(el=>{ vals[el.id.replace('form-','')]=el.value; });
+  const cb=_formSave; closeForm(); if(cb) cb(vals);
+}
+function deleteForm(){ const cb=_formDelete; closeForm(); if(cb) cb(); }
+// ---------- 每月預算：撳落去改金額（整數分計，冇浮點誤差） ----------
+function openBudgetEdit(){
+  const cur=((S.budgetMinor ?? 800000)/100).toFixed(2);
+  openForm(L('每月預算','Monthly budget'), [
+    {key:'amount', label:L('每月預算（HKD）','Monthly budget (HKD)'), type:'text', value:cur}
+  ], (v)=>{
+    const n=parseFloat(v.amount);
+    if(!isFinite(n)||n<=0){ toast(L('請輸入大過 0 嘅金額','Please enter an amount over 0')); return; }
+    S.budgetMinor=Math.round(n*100); save(); render(); toast(L('每月預算已更新','Monthly budget updated'));
+  });
+}
+// ---------- 訂閱：新增／改／刪除 ----------
+function openSubForm(i){
+  const list=S.subs||[];
+  const s = i>=0 ? list[i] : {n:'', a:0, c:'HKD', next:'2026-12-15'};
+  openForm(i>=0?L('編輯訂閱','Edit subscription'):L('新增訂閱','Add subscription'), [
+    {key:'name', label:L('名稱','Name'), type:'text', value:s.n},
+    {key:'amount', label:L('金額（HKD）','Amount (HKD)'), type:'text', value: s.a? (s.a/100).toFixed(2):''},
+    {key:'next', label:L('下次扣款日','Next charge date'), type:'date', value:s.next}
+  ], (v)=>{
+    const n=parseFloat(v.amount);
+    if(!v.name.trim()){ toast(L('請輸入名稱','Please enter a name')); return; }
+    if(!isFinite(n)||n<=0){ toast(L('請輸入大過 0 嘅金額','Please enter an amount over 0')); return; }
+    const rec={n:v.name.trim(), a:Math.round(n*100), c:'HKD', next:v.next||s.next};
+    if(i>=0) list[i]=rec; else list.push(rec);
+    S.subs=list; save(); render(); toast(L('已儲存','Saved'));
+  }, i>=0 ? ()=>{ list.splice(i,1); S.subs=list; save(); render(); toast(L('已刪除','Deleted')); } : null);
+}
+// ---------- 備註：新增／改／刪除 ----------
+function openNoteForm(i){
+  const list=S.notes||[];
+  const n = i>=0 ? list[i] : {id:'n'+Date.now(), text:''};
+  openForm(i>=0?L('編輯備註','Edit note'):L('新增備註','Add note'), [
+    {key:'text', label:L('備註','Note'), type:'textarea', value:n.text}
+  ], (v)=>{
+    if(!v.text.trim()){ toast(L('請輸入備註','Please enter a note')); return; }
+    if(i>=0) list[i].text=v.text.trim(); else list.push({id:'n'+Date.now(), text:v.text.trim()});
+    S.notes=list; save(); render(); toast(L('已儲存','Saved'));
+  }, i>=0 ? ()=>{ list.splice(i,1); S.notes=list; save(); render(); toast(L('已刪除','Deleted')); } : null);
+}
+// ---------- 戶口詳情：開戶結餘、調整、現時結餘、交易列表 ----------
+function openAccountDetail(name){
+  const a=ACCOUNTS.find(x=>x.name===name); if(!a) return;
+  const adj=(S.balAdj||{})[name]||0;
+  const balMinor=a.bal+adj;
+  const list=S.txns.filter(t=>t.account===name).slice().sort((x,y)=>y.date.localeCompare(x.date));
+  document.getElementById('acc-sheet-title').textContent=name;
+  document.getElementById('acc-sheet-body').innerHTML = `
+    <div class="row"><span class="muted">${L('開戶結餘','Opening balance')}</span><b>${masked(fmt(a.bal/100,'HKD'))}</b></div>
+    ${adj!==0?`<div class="row" style="margin-top:6px"><span class="muted">${L('已確認入帳調整','Confirmed adjustments')}</span><b>${masked(fmt(adj/100,'HKD'))}</b></div>`:''}
+    <div class="row" style="margin-top:6px"><span class="muted">${L('現時結餘','Current balance')}</span><b>${masked(fmt(balMinor/100*RATES[S.currency], S.currency))}</b></div>
+    <h2 style="margin-top:14px; text-align:left;">${L('交易','Transactions')}（${list.length}）</h2>
+    ${list.length?list.map(t=>`<div class="txn" onclick="closeAccSheet();openTxnDetail('${t.id}')"><div><div class="m" title="${escAttr(t.merchant)}">${t.merchant}</div><div class="s">${fmtDate(t.date)}・${t.category}</div></div><div class="amt ${t.dir==='income'?'inc':(t.dir==='transfer'?'':'exp')}">${t.dir==='income'?'+':(t.dir==='transfer'?'⇄ ':'−')}${txnAmtHtml(t)}</div></div>`).join(''):`<p class="muted">${L('呢個戶口冇交易','No transactions for this account')}</p>`}`;
+  document.getElementById('acc-sheet').classList.add('open');
+}
+function closeAccSheet(){ document.getElementById('acc-sheet').classList.remove('open'); }
+// B10：匯出 CSV 真下載
+function exportCSV(){
+  const head=['日期','商戶','分類','戶口','金額','貨幣','方向','狀態'];
+  const lines=[head.join(',')];
+  S.txns.forEach(t=>{
+    const major = t.amountMinor / (t.currency==='JPY'?1:100);
+    const row=[t.date.slice(0,10), t.merchant, t.category, t.account, major.toFixed(t.currency==='JPY'?0:2), t.currency, t.dir, t.status];
+    lines.push(row.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(','));
+  });
+  const blob=new Blob(['\ufeff'+lines.join('\n')], {type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='auto-ledger-2026-12.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+  toast(L('已下載 CSV','CSV downloaded'));
+}
+function showRates(){
+  const box=document.getElementById('rates-box');
+  box.style.display = box.style.display==='none'?'block':'none';
+  box.innerHTML = '<pre>'+Object.entries(RATES).map(([c,r])=>`1 HKD = ${r} ${c}`).join('\n')+'</pre><p class="small">固定匯率表（原型用；真 app 用 frankfurter＋離線 fallback）。</p>';
+}
+function changeMonth(d){ S.monthOffset=(S.monthOffset||0)+d; save(); toast(L('月份切換（原型只示範 12 月數據）','Month switching (this prototype only shows December data)')); }
+function toast(msg){
+  const t=document.getElementById('toast'); t.textContent=msg; t.style.display='block';
+  setTimeout(()=>t.style.display='none', 2200);
+}
+document.getElementById('sel-lang').value = S.lang;
+render();
+</script>
+</body>
+</html>
