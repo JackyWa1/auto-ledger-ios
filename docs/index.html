@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>自動記帳 — 網頁版原型 v4.1.6.1</title>
+<title>自動記帳 — 網頁版原型 v4.1.6.2</title>
 <style>
 :root{
   --bg:#0b1f14; --bg2:#0e2a1a; --card:#132e20; --card2:#173826;
@@ -102,7 +102,7 @@ select{max-width:100%;}
 <div id="app">
   <header>
     <h1 id="hdr-title">帳目・個人</h1>
-    <span class="ver" id="ver-label">網頁版原型 v4.1.6.1</span>
+    <span class="ver" id="ver-label">網頁版原型 v4.1.6.2</span>
   </header>
 
   <!-- ============ 帳目 ============ -->
@@ -205,6 +205,7 @@ select{max-width:100%;}
       <div class="field"><label data-i18n="geminiKeyLabel">Gemini API key</label><input type="password" id="gemini-key" placeholder="AIza…" autocomplete="off"></div>
       <div class="btn-row"><button class="btn btn-green" onclick="saveGeminiKey()" data-i18n="saveKey">儲存 key</button><button class="btn btn-red" onclick="clearGeminiKey()" data-i18n="deleteKey">刪除 key</button></div>
       <p class="small" id="gemini-status" style="margin-top:8px"></p>
+      <p class="small" id="gemini-key-info" style="margin-top:4px"></p>
       <p class="gemini-note" data-i18n="geminiNote">key 只存喺呢個瀏覽器嘅 localStorage，唔會上傳去其他地方；有 key 嗰陣問題會傳去 Google Gemini 攞答案，隨時刪除 key 就可以轉返本機回覆。</p>
     </div>
   </section>
@@ -262,7 +263,7 @@ select{max-width:100%;}
     </div>
 
     <div class="card"><h2 data-i18n="about">關於</h2>
-      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.1</b></div>
+      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.2</b></div>
       <p class="small" style="margin-top:8px" data-i18n="aboutText">自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。</p>
     </div>
   </section>
@@ -773,7 +774,9 @@ function render(){
   if(gk && document.activeElement!==gk) gk.value=getGeminiKey();
   const gs=document.getElementById('gemini-status');
   if(gs) gs.textContent = getGeminiKey() ? L('已設定 Gemini key（只存喺呢個瀏覽器），問題會傳去 Google。','Gemini key set (stored only in this browser); questions are sent to Google.') : L('未設定 key，用緊本機回覆。','No key set; using on-device answers.');
-  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.1','Web prototype v4.1.6.1');
+  const gki=document.getElementById('gemini-key-info');
+  if(gki){ const k=getGeminiKey(); gki.textContent = k ? L('已存 key：長度 '+k.length+'，開頭 '+k.slice(0,4)+'…，結尾 …'+k.slice(-4),'Stored key: length '+k.length+', starts '+k.slice(0,4)+'… ends …'+k.slice(-4)) : ''; }
+  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.2','Web prototype v4.1.6.2');
   // 設定控制同步
   document.getElementById('sw-hide').checked = S.hide;
   document.getElementById('sel-cur').value = S.currency;
