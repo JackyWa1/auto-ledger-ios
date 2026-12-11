@@ -9,6 +9,7 @@ import AVFoundation
 
 struct ReceiptOCRView: View {
     @Environment(\.modelContext) private var modelContext
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var pickerItem: PhotosPickerItem? = nil
     @State private var recognizedText = ""
     @State private var merchant = ""
@@ -26,46 +27,46 @@ struct ReceiptOCRView: View {
         ZStack {
             Theme.background.ignoresSafeArea()
             Form {
-                Section("影相 / 揀相") {
+                Section(AppLanguage.text("影相 / 揀相", "Take a photo / Choose a photo", code: appLanguage)) {
                     PhotosPicker(selection: $pickerItem, matching: .images) {
-                        Label("揀收據相片", systemImage: "photo.on.rectangle")
+                        Label(AppLanguage.text("揀收據相片", "Choose receipt photo", code: appLanguage), systemImage: "photo.on.rectangle")
                     }
-                    Text("用 iPhone 本機 Vision 文字辨識，唔上傳。辨識完請核對金額先入帳。")
+                    Text(AppLanguage.text("用 iPhone 本機 Vision 文字辨識，唔上傳。辨識完請核對金額先入帳。", "On-device Vision text recognition — nothing is uploaded. Please check the amount before saving.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                     if isWorking {
-                        ProgressView("辨識緊…")
+                        ProgressView(AppLanguage.text("辨識緊…", "Recognising…", code: appLanguage))
                     }
                 }
                 .listRowBackground(Theme.card)
-                Section("辨識結果（可修改）") {
+                Section(AppLanguage.text("辨識結果（可修改）", "Recognition result (editable)", code: appLanguage)) {
                     if !detectedTypeText.isEmpty {
                         Text(detectedTypeText)
                             .font(.subheadline)
                             .foregroundStyle(Theme.accent)
                     }
-                    Picker("類型", selection: $detectedDirection) {
+                    Picker(AppLanguage.text("類型", "Type", code: appLanguage), selection: $detectedDirection) {
                         ForEach(TransactionDirection.allCases) { direction in
-                            Text(direction.label).tag(direction)
+                            Text(direction.localizedLabel).tag(direction)
                         }
                     }
                     .pickerStyle(.segmented)
-                    TextField("商戶", text: $merchant)
-                    TextField("金額", text: $amountText)
+                    TextField(AppLanguage.text("商戶", "Merchant", code: appLanguage), text: $merchant)
+                    TextField(AppLanguage.text("金額", "Amount", code: appLanguage), text: $amountText)
                         .keyboardType(.decimalPad)
-                    Picker("幣別", selection: $currencyCode) {
+                    Picker(AppLanguage.text("幣別", "Currency", code: appLanguage), selection: $currencyCode) {
                         ForEach(["HKD", "CNY", "JPY", "USD", "EUR", "GBP"], id: \.self) { code in
                             Text(code).tag(code)
                         }
                     }
                     if !detectedCurrencyText.isEmpty {
-                        Text("偵測到幣別：" + detectedCurrencyText)
+                        Text(AppLanguage.text("偵測到幣別：", "Detected currency: ", code: appLanguage) + detectedCurrencyText)
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
-                    DatePicker("交易日期", selection: $receiptDate, displayedComponents: [.date, .hourAndMinute])
+                    DatePicker(AppLanguage.text("交易日期", "Transaction date", code: appLanguage), selection: $receiptDate, displayedComponents: [.date, .hourAndMinute])
                     if !detectedDateText.isEmpty {
-                        Text("偵測到日期：" + detectedDateText)
+                        Text(AppLanguage.text("偵測到日期：", "Detected date: ", code: appLanguage) + detectedDateText)
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -75,7 +76,7 @@ struct ReceiptOCRView: View {
                             .foregroundStyle(Theme.secondaryText)
                             .lineLimit(8)
                     }
-                    Button("入帳（待確認）") { saveTransaction() }
+                    Button(AppLanguage.text("入帳（待確認）", "Save (pending)", code: appLanguage)) { saveTransaction() }
                         .disabled(Double(amountText) == nil)
                     if !message.isEmpty {
                         Text(message)
@@ -87,7 +88,7 @@ struct ReceiptOCRView: View {
             }
             .scrollContentBackground(.hidden)
         }
-        .navigationTitle("收據 OCR")
+        .navigationTitle(AppLanguage.text("收據 OCR", "Receipt OCR", code: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: pickerItem) { _, newItem in
             guard let newItem = newItem else { return }
@@ -104,7 +105,7 @@ struct ReceiptOCRView: View {
         guard let data = try? await item.loadTransferable(type: Data.self),
               let image = UIImage(data: data),
               let cgImage = image.cgImage else {
-            message = "讀唔到相片。"
+            message = AppLanguage.text("讀唔到相片。", "Couldn't read the photo.")
             return
         }
         let request = VNRecognizeTextRequest()
@@ -115,7 +116,7 @@ struct ReceiptOCRView: View {
         do {
             try handler.perform([request])
         } catch {
-            message = "辨識失敗：" + error.localizedDescription
+            message = AppLanguage.text("辨識失敗：", "Recognition failed: ") + error.localizedDescription
             return
         }
         let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
@@ -125,10 +126,10 @@ struct ReceiptOCRView: View {
         detectedDirection = transferInfo.isTransfer ? .transfer : .expense
         if let counterparty = transferInfo.counterparty, !counterparty.isEmpty {
             merchant = counterparty
-            detectedTypeText = "偵測到轉賬，收款人：" + counterparty
+            detectedTypeText = AppLanguage.text("偵測到轉賬，收款人：", "Transfer detected, payee: ") + counterparty
         } else if transferInfo.isTransfer {
             merchant = "銀行轉賬"
-            detectedTypeText = "偵測到轉賬單"
+            detectedTypeText = AppLanguage.text("偵測到轉賬單", "Transfer slip detected")
         } else {
             detectedTypeText = ""
             if let first = lines.first {
@@ -149,7 +150,7 @@ struct ReceiptOCRView: View {
         } else {
             detectedDateText = ""
         }
-        message = "辨識完成，請核對商戶、金額、幣別同日期。"
+        message = AppLanguage.text("辨識完成，請核對商戶、金額、幣別同日期。", "Recognition done. Please check the merchant, amount, currency and date.")
     }
 
     // MARK: - 轉賬偵測
@@ -328,7 +329,7 @@ struct ReceiptOCRView: View {
         modelContext.insert(transaction)
         try? modelContext.save()
         // v4.1.4：確認訊息入面嘅金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
-        message = "已入待確認隊列：" + detectedDirection.label + " " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: currencyCode)) + "。"
+        message = AppLanguage.text("已入待確認隊列：", "Added to pending queue: ") + detectedDirection.localizedLabel + " " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: currencyCode)) + AppLanguage.text("。", ".")
     }
 }
 
@@ -336,6 +337,7 @@ struct ReceiptOCRView: View {
 
 struct VoiceEntryView: View {
     @Environment(\.modelContext) private var modelContext
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var transcript = ""
     @State private var isRecording = false
     @State private var message = ""
@@ -346,16 +348,16 @@ struct VoiceEntryView: View {
             Theme.background.ignoresSafeArea()
             VStack(spacing: 0) {
                 Form {
-                    Section("講一句就入帳") {
-                    Text("例如：「食飯六十蚊」「搭車十二蚊五毫」。辨識優先用本機，唔得先用系統服務。")
+                    Section(AppLanguage.text("講一句就入帳", "Say it to log it", code: appLanguage)) {
+                    Text(AppLanguage.text("例如：「食飯六十蚊」「搭車十二蚊五毫」。辨識優先用本機，唔得先用系統服務。", "E.g. \"食飯六十蚊\" (lunch, sixty dollars) or \"搭車十二蚊五毫\" (bus fare, twelve dollars fifty). On-device recognition is tried first, then the system service.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
-                    Text(transcript.isEmpty ? "（未有錄音）" : transcript)
+                    Text(transcript.isEmpty ? AppLanguage.text("（未有錄音）", "(No recording yet)", code: appLanguage) : transcript)
                         .foregroundStyle(transcript.isEmpty ? Theme.secondaryText : .white)
                     Button {
                         toggleRecording()
                     } label: {
-                        Label(isRecording ? "停止錄音" : "開始講", systemImage: isRecording ? "stop.circle.fill" : "mic.circle.fill")
+                        Label(isRecording ? AppLanguage.text("停止錄音", "Stop recording", code: appLanguage) : AppLanguage.text("開始講", "Start speaking", code: appLanguage), systemImage: isRecording ? "stop.circle.fill" : "mic.circle.fill")
                     }
                     .foregroundStyle(isRecording ? Theme.expense : Theme.accent)
                     if !message.isEmpty {
@@ -365,8 +367,8 @@ struct VoiceEntryView: View {
                     }
                 }
                 .listRowBackground(Theme.card)
-                Section("手動輸入（語音唔得時）") {
-                    TextField("例如 食飯 60", text: $transcript)
+                Section(AppLanguage.text("手動輸入（語音唔得時）", "Type it instead (if voice doesn't work)", code: appLanguage)) {
+                    TextField(AppLanguage.text("例如 食飯 60", "e.g. Lunch 60", code: appLanguage), text: $transcript)
                 }
                 .listRowBackground(Theme.card)
                 }
@@ -374,7 +376,7 @@ struct VoiceEntryView: View {
                 Button {
                     saveFromTranscript()
                 } label: {
-                    Text(transcript.isEmpty ? "先撳「開始講」錄音" : "用呢句入帳（待確認）")
+                    Text(transcript.isEmpty ? AppLanguage.text("先撳「開始講」錄音", "Tap \"Start speaking\" to record first", code: appLanguage) : AppLanguage.text("用呢句入帳（待確認）", "Save this as pending", code: appLanguage))
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
@@ -386,7 +388,7 @@ struct VoiceEntryView: View {
                 .padding(16)
             }
         }
-        .navigationTitle("語音入帳")
+        .navigationTitle(AppLanguage.text("語音入帳", "Voice entry", code: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -398,7 +400,7 @@ struct VoiceEntryView: View {
         }
         recognizer.requestPermissions { granted in
             if !granted {
-                message = "冇咪高峰/語音辨識權限，請去系統設定開啟，或者手動輸入。"
+                message = AppLanguage.text("冇咪高峰/語音辨識權限，請去系統設定開啟，或者手動輸入。", "No microphone / speech-recognition permission. Please enable it in System Settings, or type it in manually.")
                 return
             }
             do {
@@ -406,9 +408,9 @@ struct VoiceEntryView: View {
                     transcript = text
                 }
                 isRecording = true
-                message = "錄音緊，講完撳停止。"
+                message = AppLanguage.text("錄音緊，講完撳停止。", "Recording — tap Stop when you're done.")
             } catch {
-                message = "開唔到錄音：" + error.localizedDescription
+                message = AppLanguage.text("開唔到錄音：", "Couldn't start recording: ") + error.localizedDescription
             }
         }
     }
@@ -423,7 +425,7 @@ struct VoiceEntryView: View {
             normalized = normalized.replacingOccurrences(of: chinese, with: digit)
         }
         guard let parsed = BankMessageParser.parseAmountString(extractNumber(from: normalized)) else {
-            message = "聽唔到金額，請講清楚啲，例如「食飯六十蚊」。"
+            message = AppLanguage.text("聽唔到金額，請講清楚啲，例如「食飯六十蚊」。", "Couldn't hear an amount. Please say it more clearly, e.g. \"食飯六十蚊\".")
             return
         }
         let merchant = transcript
@@ -446,7 +448,7 @@ struct VoiceEntryView: View {
         modelContext.insert(transaction)
         try? modelContext.save()
         // v4.1.4：確認訊息入面嘅金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
-        message = "已入待確認：" + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: parsed.amountMinor, currencyCode: parsed.currencyCode)) + "。"
+        message = AppLanguage.text("已入待確認：", "Added to pending: ") + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: parsed.amountMinor, currencyCode: parsed.currencyCode)) + AppLanguage.text("。", ".")
     }
 
     private func extractNumber(from text: String) -> String {
