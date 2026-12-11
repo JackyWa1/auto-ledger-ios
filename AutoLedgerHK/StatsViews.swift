@@ -319,6 +319,15 @@ struct StatsView: View {
                         )
                         .foregroundStyle(Theme.categoryColor(item.category))
                         .opacity(selectedPieCategory == nil || selectedPieCategory == item.category ? 1.0 : 0.45)
+                        .annotation(position: .overlay, alignment: .center) {
+                            // v4.1.7：扇形上面加百分比字（太細嘅扇形唔加）。
+                            if currentMonthExpenseTotal > 0 && Double(item.total) / Double(currentMonthExpenseTotal) >= 0.05 {
+                                Text(String(format: "%.0f%%", Double(item.total) / Double(currentMonthExpenseTotal) * 100.0))
+                                    .font(.caption2)
+                                    .fontWeight(.bold)
+                                    .foregroundStyle(.white)
+                            }
+                        }
                     }
                     .chartAngleSelection(value: $selectedAngle)
                     .frame(height: 220)
@@ -524,6 +533,17 @@ struct AIInsightsView: View {
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("currentLedger") private var currentLedger = "個人"
+    // v4.1.7：AI 密碼鎖——每次入 AI 頁都要重新入 PIN（預設 PIN 已寫入 App）。
+    @ObservedObject private var pinGate = AIPinGate.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pinSheet: AIPinSheet? = nil
+
+    /// 未解鎖就彈入 PIN 表（PIN 已經預設咗，唔係設定新 PIN）。
+    private func requirePinIfNeeded() {
+        if !pinGate.unlocked && pinSheet == nil {
+            pinSheet = .entry
+        }
+    }
 
     // v4.1.6：AI 洞察只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
     private var ledgerTransactions: [LedgerTransaction] {
@@ -714,6 +734,7 @@ struct AIInsightsView: View {
         NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
+                if pinGate.unlocked {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack(spacing: 10) {
@@ -735,7 +756,7 @@ struct AIInsightsView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "bubble.left.and.bubble.right.fill")
-                                Text(AppLanguage.text("AI 對話問帳目（本機 A+C）", "Ask AI about your ledger (on-device A+C)", code: appLanguage))
+                                Text(AppLanguage.text("AI 對話問帳目", "Ask AI about your ledger", code: appLanguage))
                                     .font(.headline)
                                 Spacer()
                                 Image(systemName: "chevron.right")
@@ -746,6 +767,9 @@ struct AIInsightsView: View {
                             .background(Theme.accent)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
+                        Text(AppLanguage.text("AI 對話經加密轉發問 Gemini 雲端（問題會傳去 Google），每次入都要輸入 AI 密碼。", "AI chat answers via Gemini in the cloud through an encrypted relay (questions are sent to Google). You will need to enter your AI PIN every time you open it.", code: appLanguage))
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
                         if let increase = biggestCategoryIncrease {
                             insightCard(
                                 icon: "chart.line.uptrend.xyaxis",
@@ -810,9 +834,30 @@ struct AIInsightsView: View {
                     }
                     .padding(16)
                 }
+                } else {
+                    AIPinLockView(onEnterPin: { pinSheet = .entry })
+                }
             }
             .navigationTitle("AI")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $pinSheet) { sheet in
+                switch sheet {
+                case .entry:
+                    AIPinEntrySheet(onUnlocked: { pinGate.unlock(); pinSheet = nil }, onReset: { pinSheet = .setup })
+                case .setup:
+                    AIPinSetupSheet(onDone: { pinGate.unlock(); pinSheet = nil })
+                }
+            }
+            .onAppear {
+                requirePinIfNeeded()
+            }
+            .onChange(of: scenePhase) { _, newValue in
+                if newValue == .background {
+                    pinGate.lock()
+                } else if newValue == .active {
+                    requirePinIfNeeded()
+                }
+            }
         }
     }
 }
