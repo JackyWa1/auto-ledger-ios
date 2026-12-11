@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import Charts
 
 // MARK: - 統計
 
@@ -12,13 +13,33 @@ struct StatsView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("displayCurrency") private var displayCurrency = "HKD"
+    @AppStorage("currentLedger") private var currentLedger = "個人"
+    @State private var editingTransaction: LedgerTransaction? = nil
+    @State private var selectedMerchant: String? = nil
+    @State private var showingMerchantSheet = false
+    @State private var selectedPieCategory: ExpenseCategory? = nil
+    @State private var selectedAngle: Double? = nil
 
     private var displayedMonth: Date {
         LedgerFormat.month(byAdding: monthOffset, to: Date())
     }
 
+    // v4.1.6：統計只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
+
     private var monthConfirmed: [LedgerTransaction] {
-        LedgerStats.confirmed(transactions, in: displayedMonth)
+        LedgerStats.confirmed(ledgerTransactions, in: displayedMonth)
+    }
+
+    // v4.1.6：顯示月份全部已確認轉賬（按建立時間倒序）。
+    private var monthTransfers: [LedgerTransaction] {
+        monthConfirmed.filter { $0.direction == .transfer }
+    }
+
+    private var transferTotal: Int {
+        LedgerStats.total(monthConfirmed, direction: .transfer)
     }
 
     private var categoryTotals: [LedgerStats.CategoryTotal] {
@@ -27,6 +48,51 @@ struct StatsView: View {
 
     private var grandTotal: Int {
         LedgerStats.total(monthConfirmed, direction: direction)
+    }
+
+    // v4.1.6：商戶排名 — 今個月支出按商戶加總，頭 10 名。
+    private struct MerchantTotal: Identifiable {
+        var merchant: String
+        var total: Int
+        var id: String { merchant }
+    }
+
+    private var merchantRanking: [MerchantTotal] {
+        var totals: [String: Int] = [:]
+        for transaction in monthConfirmed where transaction.direction == .expense {
+            totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        }
+        var result: [MerchantTotal] = []
+        for (merchant, total) in totals {
+            result.append(MerchantTotal(merchant: merchant, total: total))
+        }
+        result.sort { $0.total > $1.total }
+        return Array(result.prefix(10))
+    }
+
+    private var currentMonthExpenseTotal: Int {
+        LedgerStats.total(monthConfirmed, direction: .expense)
+    }
+
+    // v4.1.6：選中商戶今個月全部已確認支出交易。
+    private var selectedMerchantTransactions: [LedgerTransaction] {
+        guard let merchant = selectedMerchant else { return [] }
+        return monthConfirmed.filter { $0.direction == .expense && $0.merchant == merchant }
+    }
+
+    // v4.1.6：圓餅圖選中分類今個月全部已確認支出交易。
+    private var selectedCategoryTransactions: [LedgerTransaction] {
+        guard let category = selectedPieCategory else { return [] }
+        return monthConfirmed.filter { $0.direction == .expense && $0.category == category }
+    }
+
+    private var selectedCategoryTotal: Int {
+        guard let category = selectedPieCategory else { return 0 }
+        var sum = 0
+        for transaction in selectedCategoryTransactions {
+            sum += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        }
+        return sum
     }
 
     private struct MonthBar: Identifiable {
@@ -40,7 +106,7 @@ struct StatsView: View {
         var bars: [MonthBar] = []
         for offset in stride(from: monthOffset - 5, through: monthOffset, by: 1) {
             let month = LedgerFormat.month(byAdding: offset, to: Date())
-            let confirmed = LedgerStats.confirmed(transactions, in: month)
+            let confirmed = LedgerStats.confirmed(ledgerTransactions, in: month)
             let segments = LedgerStats.categoryTotals(confirmed, direction: direction)
             let total = LedgerStats.total(confirmed, direction: direction)
             bars.append(MonthBar(month: month, segments: segments, total: total))
@@ -67,20 +133,57 @@ struct StatsView: View {
                         MonthSwitcher(monthOffset: $monthOffset)
                         directionToggle
                         chartCard
+                        pieChartCard
                         breakdownCard
+                        merchantRankingCard
                     }
                     .padding(16)
                 }
             }
             .navigationTitle(AppLanguage.text("統計", "Stats", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $editingTransaction) { transaction in
+                TransactionEditorView(transaction: transaction)
+            }
+            .sheet(isPresented: $showingMerchantSheet) {
+                merchantSheet
+            }
+            .onChange(of: selectedAngle) { _, newValue in
+                updateSelectedPieCategory(from: newValue)
+            }
+            .onChange(of: direction) { _, _ in
+                selectedPieCategory = nil
+                selectedAngle = nil
+            }
+            .onChange(of: monthOffset) { _, _ in
+                selectedPieCategory = nil
+                selectedAngle = nil
+            }
         }
+    }
+
+    // v4.1.6：由圓餅圖撳中嘅角度值推算出對應分類。注意 chartAngleSelection 綁定嘅
+    // 唔係 0–360 度，而係數據值域（0 至分類總額），所以用累計金額區間去對應。
+    private func updateSelectedPieCategory(from angle: Double?) {
+        guard let angle = angle else { return }
+        guard grandTotal > 0 else { return }
+        var start = 0.0
+        for item in categoryTotals {
+            let end = start + Double(item.total)
+            if angle >= start && angle < end {
+                selectedPieCategory = item.category
+                return
+            }
+            start = end
+        }
+        selectedPieCategory = categoryTotals.last?.category
     }
 
     private var directionToggle: some View {
         HStack(spacing: 0) {
             toggleButton(.expense)
             toggleButton(.income)
+            toggleButton(.transfer)
         }
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -167,23 +270,219 @@ struct StatsView: View {
         .frame(height: chartHeight)
     }
 
+    // v4.1.6：共用交易行（撳落去開 TransactionEditorView 編輯）。
+    private func transactionRowButton(_ transaction: LedgerTransaction) -> some View {
+        Button {
+            editingTransaction = transaction
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(transaction.merchant)
+                        .foregroundStyle(.white)
+                    Text(LedgerFormat.dateTimeText(transaction.createdAt))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                Spacer()
+                Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
+                    .foregroundStyle(.white)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // v4.1.6：圓餅圖 — 只喺支出方向而且有數據嗰陣顯示。隱藏結餘開咗就唔顯示比例，
+    // 改顯示灰色佔位 +「已隱藏」，唔洩漏任何金額或比例。
+    @ViewBuilder
+    private var pieChartCard: some View {
+        if direction == .expense && !categoryTotals.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))支出分類比例", "\(LedgerFormat.monthTitle(displayedMonth)) Spending by Category", code: appLanguage))
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                if hideBalances {
+                    VStack(spacing: 10) {
+                        Circle()
+                            .fill(Theme.cardLight)
+                            .frame(width: 160, height: 160)
+                        Text(AppLanguage.text("已隱藏", "Hidden", code: appLanguage))
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                } else {
+                    Chart(categoryTotals) { item in
+                        SectorMark(
+                            angle: .value(AppLanguage.text("金額", "Amount", code: appLanguage), item.total),
+                            innerRadius: .ratio(0.55),
+                            angularInset: 1.5
+                        )
+                        .foregroundStyle(Theme.categoryColor(item.category))
+                        .opacity(selectedPieCategory == nil || selectedPieCategory == item.category ? 1.0 : 0.45)
+                    }
+                    .chartAngleSelection(value: $selectedAngle)
+                    .frame(height: 220)
+                    if let category = selectedPieCategory {
+                        let percent = currentMonthExpenseTotal > 0 ? Double(selectedCategoryTotal) / Double(currentMonthExpenseTotal) : 0
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                Image(systemName: category.systemImageName)
+                                    .foregroundStyle(Theme.categoryColor(category))
+                                    .frame(width: 24)
+                                Text(category.rawValue)
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Text(FeatureStore.maskedBalanceText(selectedCategoryTotal))
+                                    .foregroundStyle(.white)
+                                Text(String(format: "%.1f%%", percent * 100.0))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                                    .frame(width: 52, alignment: .trailing)
+                            }
+                            ForEach(selectedCategoryTransactions) { transaction in
+                                transactionRowButton(transaction)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
     private var breakdownCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))\(directionLabel(direction))分類", "\(LedgerFormat.monthTitle(displayedMonth)) \(directionLabel(direction)) by Category", code: appLanguage))
-                .font(.headline)
-                .foregroundStyle(.white)
-            if categoryTotals.isEmpty {
-                Text(AppLanguage.text("呢個月未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records this month.", code: appLanguage))
+            if direction == .transfer {
+                Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))轉帳", "\(LedgerFormat.monthTitle(displayedMonth)) Transfers", code: appLanguage))
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text(AppLanguage.text("轉賬總額（唔計入支出／收入）", "Total transfers (not counted as expenses / income)", code: appLanguage) + " " + FeatureStore.maskedBalanceText(transferTotal))
                     .foregroundStyle(Theme.secondaryText)
+                if monthTransfers.isEmpty {
+                    Text(AppLanguage.text("呢個月未有轉賬紀錄。", "No transfers this month.", code: appLanguage))
+                        .foregroundStyle(Theme.secondaryText)
+                } else {
+                    ForEach(monthTransfers) { transaction in
+                        transferRow(transaction)
+                    }
+                }
             } else {
-                ForEach(categoryTotals) { item in
-                    breakdownRow(item)
+                Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))\(directionLabel(direction))分類", "\(LedgerFormat.monthTitle(displayedMonth)) \(directionLabel(direction)) by Category", code: appLanguage))
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                if categoryTotals.isEmpty {
+                    Text(AppLanguage.text("呢個月未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records this month.", code: appLanguage))
+                        .foregroundStyle(Theme.secondaryText)
+                } else {
+                    ForEach(categoryTotals) { item in
+                        breakdownRow(item)
+                    }
                 }
             }
         }
         .padding(16)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    // v4.1.6：轉賬行 — 商戶、轉出戶口 → 轉入戶口、金額、日期；撳落去編輯。
+    private func transferRow(_ transaction: LedgerTransaction) -> some View {
+        Button {
+            editingTransaction = transaction
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Text(transaction.merchant)
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
+                        .foregroundStyle(.white)
+                }
+                HStack(spacing: 10) {
+                    Text(transferRouteText(transaction))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                    Spacer()
+                    Text(LedgerFormat.dateTimeText(transaction.createdAt))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func transferRouteText(_ transaction: LedgerTransaction) -> String {
+        if transaction.destinationAccount.isEmpty {
+            return transaction.accountName
+        }
+        return transaction.accountName + " → " + transaction.destinationAccount
+    }
+
+    // v4.1.6：商戶排名 — 只喺支出方向顯示；撳商戶開 sheet 睇該商戶今個月全部支出交易。
+    @ViewBuilder
+    private var merchantRankingCard: some View {
+        if direction == .expense && !merchantRanking.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(AppLanguage.text("商戶排名", "Top Merchants", code: appLanguage))
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                ForEach(merchantRanking) { item in
+                    let percent = currentMonthExpenseTotal > 0 ? Double(item.total) / Double(currentMonthExpenseTotal) : 0
+                    Button {
+                        selectedMerchant = item.merchant
+                        showingMerchantSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(item.merchant)
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Text(FeatureStore.maskedBalanceText(item.total))
+                                .foregroundStyle(.white)
+                            Text(String(format: "%.1f%%", percent * 100.0))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                                .frame(width: 52, alignment: .trailing)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    // v4.1.6：選中商戶今個月全部已確認支出交易；撳交易開 TransactionEditorView 編輯。
+    private var merchantSheet: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                List {
+                    ForEach(selectedMerchantTransactions) { transaction in
+                        NavigationLink {
+                            TransactionEditorView(transaction: transaction)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(LedgerFormat.dateTimeText(transaction.createdAt))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .listRowBackground(Theme.card)
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+            }
+            .navigationTitle(selectedMerchant ?? "")
+            .navigationBarTitleDisplayMode(.inline)
+        }
     }
 
     private func breakdownRow(_ item: LedgerStats.CategoryTotal) -> some View {
@@ -224,13 +523,19 @@ struct AIInsightsView: View {
     private var transactions: [LedgerTransaction]
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("currentLedger") private var currentLedger = "個人"
+
+    // v4.1.6：AI 洞察只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
 
     private var currentMonthConfirmed: [LedgerTransaction] {
-        LedgerStats.confirmed(transactions, in: LedgerFormat.month(byAdding: 0, to: Date()))
+        LedgerStats.confirmed(ledgerTransactions, in: LedgerFormat.month(byAdding: 0, to: Date()))
     }
 
     private var previousMonthConfirmed: [LedgerTransaction] {
-        LedgerStats.confirmed(transactions, in: LedgerFormat.month(byAdding: -1, to: Date()))
+        LedgerStats.confirmed(ledgerTransactions, in: LedgerFormat.month(byAdding: -1, to: Date()))
     }
 
     private struct CategoryIncrease {
@@ -328,8 +633,8 @@ struct AIInsightsView: View {
     private var insights: [String] {
         let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
         let lastMonth = LedgerFormat.month(byAdding: -1, to: Date())
-        let current = LedgerStats.confirmed(transactions, in: thisMonth)
-        let previous = LedgerStats.confirmed(transactions, in: lastMonth)
+        let current = LedgerStats.confirmed(ledgerTransactions, in: thisMonth)
+        let previous = LedgerStats.confirmed(ledgerTransactions, in: lastMonth)
         let currentExpense = LedgerStats.total(current, direction: .expense)
         let previousExpense = LedgerStats.total(previous, direction: .expense)
         let currentIncome = LedgerStats.total(current, direction: .income)
@@ -390,7 +695,7 @@ struct AIInsightsView: View {
             lines.append(AppLanguage.text("比上個月升得最多係「\(increase.category.rawValue)」，比上個月多咗 \(FeatureStore.maskedBalanceText(increase.increase))。", "The category up most vs last month is \"\(increase.category.rawValue)\", up \(FeatureStore.maskedBalanceText(increase.increase)) vs last month."))
         }
 
-        let pendingCount = transactions.filter { $0.status == .pending }.count
+        let pendingCount = ledgerTransactions.filter { $0.status == .pending }.count
         if pendingCount > 0 {
             lines.append(AppLanguage.text("仲有 \(pendingCount) 筆待確認交易未入帳，確認之後分析會再準啲。", "There are still \(pendingCount) pending transactions not yet posted. Confirm them and the analysis will be more accurate."))
         }
@@ -522,6 +827,12 @@ struct AccountsView: View {
     @State private var newAccountName = ""
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("currentLedger") private var currentLedger = "個人"
+
+    // v4.1.6：戶口結餘只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
 
     private let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
 
@@ -536,22 +847,42 @@ struct AccountsView: View {
         for name in customAccounts where !names.contains(name) {
             names.append(name)
         }
-        for transaction in transactions where !names.contains(transaction.accountName) {
-            names.append(transaction.accountName)
+        for transaction in ledgerTransactions {
+            if !names.contains(transaction.accountName) {
+                names.append(transaction.accountName)
+            }
+            // v4.1.6：轉入戶口都要出現喺戶口列表，否則轉入嗰邊無戶口顯示結餘。
+            if !transaction.destinationAccount.isEmpty && !names.contains(transaction.destinationAccount) {
+                names.append(transaction.destinationAccount)
+            }
         }
         var result: [AccountBalance] = []
         let opening = FeatureStore.openingBalances
         for name in names {
             // 期初結餘以港幣儲存，顯示嗰陣換算做顯示貨幣；交易逐筆換算後加總。
             var balance = FeatureStore.convertedMinor(amountMinor: opening[name] ?? 0, currencyCode: "HKD")
-            for transaction in transactions {
-                if transaction.accountName == name
-                    && transaction.status == .confirmed {
+            for transaction in ledgerTransactions {
+                if transaction.status == .confirmed {
                     let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
                     if transaction.direction == .income {
-                        balance += converted
+                        if transaction.accountName == name {
+                            balance += converted
+                        }
                     } else if transaction.direction == .expense {
-                        balance -= converted
+                        if transaction.accountName == name {
+                            balance -= converted
+                        }
+                    } else if transaction.direction == .transfer {
+                        // v4.1.6：轉賬雙邊結餘 — 來源戶口減、目的戶口加（金額已換算做顯示貨幣）。
+                        // destinationAccount 係空（舊數據）就跳過唔計，維持舊行為。
+                        if !transaction.destinationAccount.isEmpty {
+                            if transaction.accountName == name {
+                                balance -= converted
+                            }
+                            if transaction.destinationAccount == name {
+                                balance += converted
+                            }
+                        }
                     }
                 }
             }
@@ -664,7 +995,7 @@ struct AccountsView: View {
                     }
 
                     Section {
-                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed.", code: appLanguage))
+                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減；轉賬會由來源戶口轉去目的戶口，來源減、目的加），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract; a transfer moves money from the source account to the destination account — source subtracts, destination adds). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed.", code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
