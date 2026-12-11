@@ -252,7 +252,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       <div id="daily-groups"></div>
     </div>
     <div id="sub-cal" style="display:none">
-      <div class="card"><h2 id="cal-title">2026 年 12 月</h2><div class="cal" id="calendar"></div>
+      <div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px"><button class="btn btn-ghost" style="min-height:36px;padding:2px 14px;font-size:18px" id="cal-prev" onclick="changeMonth(-1)" aria-label="上個月 Previous month">‹</button><h2 id="cal-title" style="margin:0">2026 年 12 月</h2><button class="btn btn-ghost" style="min-height:36px;padding:2px 14px;font-size:18px" id="cal-next" onclick="changeMonth(1)" aria-label="下個月 Next month">›</button></div><div class="cal" id="calendar"></div>
       <p class="small" style="margin-top:8px" data-i18n="calNote">撳日期會跳返「每日」並捲去嗰日。</p></div>
     </div>
     <div id="sub-budget" style="display:none">
@@ -1298,6 +1298,8 @@ function render(){
     cal+=`<div class="${(d===11&&mp.y===2026&&mp.m===12)?'today':''}" onclick="jumpToDay(${d})">${d}${amtHtml}</div>`;
   }
   document.getElementById('calendar').innerHTML = cal;
+  const _ct=document.getElementById('cal-title'); if(_ct) _ct.textContent=fmtMonthLabel();
+  const _cnCal=document.getElementById('cal-next'); if(_cnCal){ _cnCal.disabled=(S.monthOffset||0)>=0; _cnCal.style.opacity=(S.monthOffset||0)>=0?'0.35':'1'; }
   // 預算：全部用整數分（HKD minor）計，唔再有浮點 1 仙誤差
   // (8000−1333.10)÷20 = 666690÷20 = 33334.5 分 → 四捨五入 33335 分 = $333.35
   const budgetMinor = S.budgetMinor ?? 800000;
