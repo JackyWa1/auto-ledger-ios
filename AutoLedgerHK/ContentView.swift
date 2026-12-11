@@ -8,7 +8,18 @@ struct ContentView: View {
     // v4.1.7：Tab 選擇——每次撳入 AI 頁（tag 2）都要重新入 PIN。
     @State private var selectedTab = 0
     @Environment(\.scenePhase) private var scenePhase
+    // v4.1.7：外觀設定（深色／淺色／跟隨系統）。
+    @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("appLanguage") private var appLanguage = "system"
+
+    /// 外觀設定對應嘅 colorScheme：深色固定深色，淺色固定淺色，跟隨系統就由系統決定。
+    private var preferredScheme: ColorScheme? {
+        switch appearance {
+        case "light": return .light
+        case "system": return nil
+        default: return .dark
+        }
+    }
 
     var body: some View {
         Group {
@@ -18,7 +29,7 @@ struct ContentView: View {
                 lockScreen
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(preferredScheme)
         .onAppear {
             if !unlocked {
                 authenticate()
@@ -124,8 +135,26 @@ struct LedgerView: View {
     @State private var currentLedger = FeatureStore.currentLedger
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
+    // v4.1.7：功能開關——關咗嘅分頁唔顯示（只係隱藏入口，資料同計算唔受影響）。
+    @AppStorage("featureCalendarEnabled") private var featureCalendarEnabled = true
+    @AppStorage("featureBudgetEnabled") private var featureBudgetEnabled = true
+    @AppStorage("featureNotesEnabled") private var featureNotesEnabled = true
+    @AppStorage("featureSubscriptionsEnabled") private var featureSubscriptionsEnabled = true
+    @AppStorage("featureTagsEnabled") private var featureTagsEnabled = true
 
-    private let subTabs = ["每日", "日曆", "預算", "備註", "訂閱"]
+    private var subTabs: [String] {
+        var tabs = ["每日"]
+        if featureCalendarEnabled { tabs.append("日曆") }
+        if featureBudgetEnabled { tabs.append("預算") }
+        if featureNotesEnabled { tabs.append("備註") }
+        if featureSubscriptionsEnabled { tabs.append("訂閱") }
+        return tabs
+    }
+
+    /// 而家揀緊嘅分頁如果俾功能開關隱藏咗，就顯示每日（唔會空白頁）。
+    private var effectiveSubTab: String {
+        subTabs.contains(subTab) ? subTab : "每日"
+    }
 
     private func subTabTitle(_ tab: String) -> String {
         switch tab {
@@ -278,10 +307,13 @@ struct LedgerView: View {
                                 Text(category.name).tag(category.name)
                             }
                         }
-                        Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
-                            Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
-                            ForEach(TagStore.allTags, id: \.self) { tag in
-                                Text(tag).tag(tag)
+                        // v4.1.7：標籤功能關咗就唔顯示標籤篩選。
+                        if featureTagsEnabled {
+                            Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
+                                Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
+                                ForEach(TagStore.allTags, id: \.self) { tag in
+                                    Text(tag).tag(tag)
+                                }
                             }
                         }
                         Picker(AppLanguage.text("方向篩選", "Direction Filter", code: appLanguage), selection: $filterDirection) {
@@ -387,16 +419,16 @@ struct LedgerView: View {
 
     @ViewBuilder
     private var content: some View {
-        if subTab == "日曆" {
+        if effectiveSubTab == "日曆" {
             CalendarMonthView(month: displayedMonth, transactions: monthConfirmed, onSelectDay: { date in
                 subTab = "每日"
                 jumpToDay = Calendar.current.startOfDay(for: date)
             })
-        } else if subTab == "預算" {
+        } else if effectiveSubTab == "預算" {
             BudgetView(month: displayedMonth, monthExpense: monthExpense, transactions: monthConfirmed)
-        } else if subTab == "備註" {
+        } else if effectiveSubTab == "備註" {
             MonthlyNoteView(month: displayedMonth)
-        } else if subTab == "訂閱" {
+        } else if effectiveSubTab == "訂閱" {
             SubscriptionListView(transactions: ledgerTransactions)
         } else {
             dailyList
