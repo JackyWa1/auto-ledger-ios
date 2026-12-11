@@ -191,6 +191,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       </div>
     </div>
 
+    <div id="practical-banners"></div>
     <div class="card" id="pending-card">
       <div class="row"><h2>⏰ <span data-i18n="pending">待確認交易</span></h2><span class="muted" id="pending-count"></span></div>
       <div id="pending-list"></div>
@@ -229,7 +230,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openNoteForm(-1)" data-i18n="addNote">＋ 新增備註</button></div>
     </div>
     <div id="sub-subs" style="display:none">
-      <div class="card"><h2 data-i18n="subs">訂閱</h2><div id="subs-list"></div>
+      <div class="card"><h2 data-i18n="subs">訂閱</h2><div id="subs-radar"></div><div id="subs-list"></div>
       <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openSubForm(-1)" data-i18n="addSub">＋ 新增訂閱</button>
       <div class="row" style="margin-top:8px; border-top:1px solid var(--border); padding-top:8px"><span data-i18n="subsTotal">每月總數</span><b id="subs-total">—</b></div></div>
     </div>
@@ -272,7 +273,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
 
   <!-- ============ AI ============ -->
   <section class="page" id="page-ai">
-    <div id="ai-cards"></div>
+    <div id="ai-cards"></div><div id="ai-weekly"></div>
     <div class="card"><div id="ai-groups"></div>
       <div id="ai-chips" style="margin-top:10px"></div>
     </div>
@@ -295,7 +296,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       <div class="row" style="margin-top:6px"><span class="muted" data-i18n="totalAssets">總資產</span><b id="acc-assets">—</b></div>
       <div class="row" style="margin-top:6px"><span class="muted" data-i18n="totalLiab">總負債</span><b class="exp" id="acc-liab">—</b></div>
     </div>
-    <div class="card"><div id="acc-list"></div></div>
+    <div id="practical-banners-acc"></div><div class="card"><div id="acc-list"></div></div><div class="card" id="card-settings-card"><h2>💳 <span id="card-settings-title">信用卡還款提醒</span></h2><div id="card-settings"></div></div>
     <div style="display:flex; gap:12px; margin-bottom:14px">
       <button class="btn btn-green" style="flex:1" onclick="openOpeningSheet()">⚙ 期初結餘</button>
       <button class="btn btn-green" style="flex:1" onclick="openAddAccountSheet()">＋ 新增戶口</button>
@@ -540,6 +541,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
         <button class="btn btn-green" onclick="saveTxnDetail()" data-i18n="save">儲存</button>
         <button class="btn btn-red" onclick="deleteTxnDetail()" data-i18n="delete">刪除</button>
       </div>
+      <div class="btn-row"><button class="btn btn-ghost" style="width:100%" onclick="openSplit(_editId)" id="split-btn">✂️ 分拆交易</button></div>
       <div class="btn-row" id="move-back-row" style="display:none"><button class="btn btn-ghost" style="width:100%" onclick="moveBackToPending()" data-i18n="moveBackPending">移返待確認</button></div>
       <button class="btn btn-ghost close" onclick="closeTxnSheet()" data-i18n="close">關閉</button>
     </div>
@@ -1372,6 +1374,7 @@ function render(){
       ${alerts.length?alerts.map(a=>`<p style="padding:4px 0; overflow-wrap:anywhere">${a}</p>`).join(''):`<p class="muted">${L('冇超支或者訂閱提示。','No overspend or subscription alerts.')}</p>`}
     </div>`;
   renderAiGroups();
+  if(typeof renderPractical==='function') renderPractical();
   // 戶口
   let assets=0, liab=0;
   allAccounts().forEach(a=>{ const v=(openingOf(a) + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
@@ -2368,6 +2371,7 @@ function screenPreviewHtml(d){
     <div class="field"><label>${L('日期','Date')}</label><input type="text" id="scr-date" value="${escAttr(d.date||'2026-12-12')}"></div>
     <div class="field"><label>${L('分類','Category')}</label><select id="scr-category">${cats}</select></div>
     <div class="field"><label>${L('戶口','Account')}</label><select id="scr-account">${accs}</select></div>
+    ${receiptMatchHtml(d)}
     <div class="btn-row"><button class="btn btn-green" onclick="confirmScreen()">${L('加入待確認','Add to pending')}</button>
     <button class="btn btn-ghost" onclick="skipScreen()">${L('跳過','Skip')}</button></div></div>`;
 }
@@ -2411,8 +2415,224 @@ function screenFromText(){
   if(!r.ok){ out.textContent='🚫 '+r.reason; return; }
   document.getElementById('screen-preview').innerHTML=screenPreviewHtml({merchant:r.merchant,amount:r.amount,category:r.category,account:'現金',date:'2026-12-12'});
 }
-renderShortcutChecklist();
 
+// ---------- 實用批：還款提醒/訂閱雷達/分拆/收據配對/每週慳錢卡 ----------
+function todayDate(){ return statsToday(); }
+function addDaysKey(k,n){ const d=new Date(k+'T00:00:00'); d.setDate(d.getDate()+n); return dateKey(d); }
+function daysBetween(a,b){ return Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/86400000); }
+function accountBalanceMinor(name){ const a=allAccounts().find(x=>x.name===name); if(!a) return 0; return openingOf(a)+((S.balAdj||{})[name]||0); }
+function cardDueInfo(name){
+  const cfg=(S.cardSettings||{})[name]; if(!cfg||!cfg.dueDay) return null;
+  const today=todayDate(); let due=new Date(today.getFullYear(),today.getMonth(),Math.min(cfg.dueDay,28));
+  if(dateKey(due)<dateKey(today)) due=new Date(today.getFullYear(),today.getMonth()+1,Math.min(cfg.dueDay,28));
+  if(cfg.paidFor===dateKey(due).slice(0,7)) due=new Date(due.getFullYear(),due.getMonth()+1,Math.min(cfg.dueDay,28));
+  const owed=Math.max(0,-accountBalanceMinor(name))/100;
+  return {name,cfg,due:dateKey(due),days:daysBetween(dateKey(today),dateKey(due)),owed};
+}
+function cardBanners(){
+  return Object.keys(S.cardSettings||{}).map(cardDueInfo).filter(x=>x&&x.owed>0&&x.days<=(x.cfg.remindDays!=null?x.cfg.remindDays:3))
+    .map(x=>`<div class="card" style="border:1px solid var(--expense)"><b>💳 ${escHtml(x.name)}</b><p style="margin:6px 0">${L('還款到期','Payment due')} ${fmtDate(x.due)}（${x.days<=0?L('今日','today'):x.days+L(' 日後',' days')})・${L('結欠','Owed')} ${masked(fmt(x.owed*RATES[S.currency],S.currency))}</p><div class="btn-row"><button class="btn btn-green" onclick="markCardPaid('${x.name.replace(/'/g,"\\'")}',true)">${L('已還款（記轉賬）','Paid (record transfer)')}</button><button class="btn btn-ghost" onclick="markCardPaid('${x.name.replace(/'/g,"\\'")}',false)">${L('已還款','Mark paid')}</button></div></div>`).join('');
+}
+function markCardPaid(name,record){
+  const info=cardDueInfo(name); if(!info) return;
+  S.cardSettings=S.cardSettings||{}; S.cardSettings[name]=S.cardSettings[name]||{};
+  if(record&&info.owed>0){
+    const from=allAccounts().find(a=>a.name==='現金')?'現金':(allAccounts().find(a=>accountBalanceMinor(a.name)>0)||{}).name;
+    if(from&&from!==name){ const t={id:'pay'+Date.now(),merchant:L('信用卡還款','Card payment'),category:'轉賬',account:from,destinationAccount:name,date:dateKey(todayDate()),amountMinor:Math.round(info.owed*100),currency:'HKD',dir:'transfer',status:'confirmed',note:L('還款提醒','Payment reminder'),counted:true};
+      S.txns.push(t); applyBalAdj(t,+1); }
+  }
+  S.cardSettings[name].paidFor=info.due.slice(0,7);
+  save(); render(); toast(L('已標記還款：','Marked paid: ')+name);
+}
+function saveCardSettings(){
+  S.cardSettings=S.cardSettings||{};
+  document.querySelectorAll('[data-card]').forEach(el=>{
+    const name=el.dataset.card, field=el.dataset.field;
+    S.cardSettings[name]=S.cardSettings[name]||{};
+    const v=parseInt(el.value,10); S.cardSettings[name][field]=isNaN(v)?null:v;
+  });
+  Object.keys(S.cardSettings).forEach(k=>{ if(!S.cardSettings[k].dueDay) delete S.cardSettings[k]; });
+  save(); render(); toast(L('還款提醒已儲存','Payment reminders saved'));
+}
+function renderCardSettings(){
+  const el=document.getElementById('card-settings'); if(!el) return;
+  const t=document.getElementById('card-settings-title'); if(t) t.textContent=L('信用卡還款提醒','Credit card payment reminders');
+  el.innerHTML=allAccounts().map(a=>{ const c=(S.cardSettings||{})[a.name]||{};
+    return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><b>${escHtml(a.name)}</b>
+    <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+    <label class="small">${L('結單日','Statement day')}<input type="number" min="1" max="28" data-card="${escAttr(a.name)}" data-field="statementDay" value="${c.statementDay||''}" style="width:64px"></label>
+    <label class="small">${L('到期日','Due day')}<input type="number" min="1" max="28" data-card="${escAttr(a.name)}" data-field="dueDay" value="${c.dueDay||''}" style="width:64px"></label>
+    <label class="small">${L('提前提醒（日）','Remind days before')}<input type="number" min="0" max="30" data-card="${escAttr(a.name)}" data-field="remindDays" value="${c.remindDays!=null?c.remindDays:3}" style="width:64px"></label></div></div>`;}).join('')
+    +`<button class="btn btn-green" style="width:100%;margin-top:10px" onclick="saveCardSettings()">${L('儲存還款提醒','Save reminders')}</button>`;
+}
+// 訂閱雷達
+function detectRecurring(){
+  const groups={};
+  confirmed().filter(t=>t.dir==='expense').forEach(t=>{ (groups[t.merchant]=groups[t.merchant]||[]).push(t); });
+  const out=[];
+  Object.entries(groups).forEach(([m,list])=>{
+    if(list.length<2) return;
+    const sorted=[...list].sort((a,b)=>a.date<b.date?-1:1);
+    const gaps=[]; for(let i=1;i<sorted.length;i++) gaps.push(daysBetween(sorted[i-1].date.slice(0,10),sorted[i].date.slice(0,10)));
+    const avg=gaps.reduce((a,b)=>a+b,0)/gaps.length;
+    if(avg<20||avg>40) return;
+    const last=sorted[sorted.length-1], prev=sorted[sorted.length-2];
+    const lastAmt=amountInHKD(last), prevAmt=amountInHKD(prev);
+    out.push({merchant:m,count:sorted.length,amount:lastAmt,prevAmount:prevAmt,priceUp:lastAmt>prevAmt*1.02,next:addDaysKey(last.date.slice(0,10),Math.round(avg)),detected:true});
+  });
+  return out.sort((a,b)=>a.next<b.next?-1:1);
+}
+function subRadarItems(){
+  const detected=detectRecurring();
+  const manual=(S.subs||[]).map(s=>({merchant:s.n,amount:s.a/100,next:s.next,trialEnd:s.trialEnd||null,manual:true,priceUp:false}));
+  const names=new Set(manual.map(x=>x.merchant.toLowerCase()));
+  return manual.concat(detected.filter(d=>!names.has(d.merchant.toLowerCase()))).sort((a,b)=>a.next<b.next?-1:1);
+}
+function renderSubRadar(){
+  const el=document.getElementById('subs-radar'); if(!el) return;
+  const items=subRadarItems(); const today=dateKey(todayDate());
+  el.innerHTML=`<h3 style="margin:4px 0 8px">📡 ${L('訂閱雷達','Subscription radar')}</h3>`+(items.length?items.map(x=>{
+    const d=daysBetween(today,x.next); const trialD=x.trialEnd?daysBetween(today,x.trialEnd):null;
+    return `<div class="txn"><div><div class="m">${escHtml(x.merchant)}${x.detected?' <span class="badge">'+L('自動偵測','Detected')+'</span>':''}${x.priceUp?' <span class="badge" style="color:var(--expense)">⚠️ '+L('加價','Price up')+' '+masked(fmt(x.prevAmount*RATES[S.currency],S.currency))+' → '+masked(fmt(x.amount*RATES[S.currency],S.currency))+'</span>':''}</div>
+    <div class="s">${L('下次預計','Next expected')} ${fmtDate(x.next)}${d>=0&&d<=3?' ⚠️ '+L('3 日內到期','due within 3 days'):''}${x.trialEnd?'・'+L('試用／到期','Trial/ends')+' '+fmtDate(x.trialEnd)+(trialD>=0&&trialD<=3?' ⚠️':''):''}</div></div>
+    <div class="amt exp">−${masked(fmt(x.amount*RATES[S.currency],S.currency))}</div></div>`;}).join(''):`<p class="muted">${L('未偵測到定期扣款','No recurring charges detected')}</p>`)
+    +(S.subs||[]).map((s,i)=>`<div class="row" style="padding:6px 0"><span class="small">${escHtml(s.n)} ${L('試用／到期日','trial/end date')}</span><span><input type="date" id="sub-trial-${i}" value="${s.trialEnd||''}" style="width:150px"> <button class="btn btn-ghost" style="min-height:34px" onclick="saveSubTrial(${i})">${L('儲存','Save')}</button></span></div>`).join('');
+}
+function saveSubTrial(i){ const v=document.getElementById('sub-trial-'+i).value; if(S.subs&&S.subs[i]){ S.subs[i].trialEnd=v||null; save(); render(); toast(L('已儲存','Saved')); } }
+function subBanners(){
+  const today=dateKey(todayDate());
+  return subRadarItems().filter(x=>{ const d=daysBetween(today,x.next); const td=x.trialEnd?daysBetween(today,x.trialEnd):99; return (d>=0&&d<=3)||(td>=0&&td<=3); })
+    .map(x=>`<div class="card" style="border:1px solid var(--expense)"><b>📡 ${escHtml(x.merchant)}</b><p style="margin:6px 0">${x.trialEnd&&daysBetween(today,x.trialEnd)<=3?L('試用／訂閱即將到期','Trial/subscription ending soon')+' '+fmtDate(x.trialEnd):L('訂閱即將扣款','Subscription charging soon')+' '+fmtDate(x.next)}・${masked(fmt(x.amount*RATES[S.currency],S.currency))}${x.priceUp?' ⚠️ '+L('已加價','price increased'):''}</p></div>`).join('');
+}
+// 分拆交易
+var _splitId=null;
+function ensureSplitSheet(){
+  if(document.getElementById('split-sheet')) return;
+  const d=document.createElement('div'); d.className='sheet-wrap'; d.id='split-sheet';
+  d.innerHTML=`<div class="sheet"><h2>✂️ ${L('分拆交易','Split transaction')}</h2><div id="split-body"></div>
+  <button class="btn btn-ghost" style="width:100%;margin-top:8px" onclick="addSplitRow()">${L('＋ 加一部分','+ Add part')}</button>
+  <p class="small" id="split-sum" style="margin-top:8px"></p>
+  <div class="btn-row"><button class="btn btn-green" onclick="saveSplit()">${L('確認分拆','Confirm split')}</button>
+  <button class="btn btn-ghost" onclick="closeSplit()">${L('取消','Cancel')}</button></div></div>`;
+  d.onclick=e=>{ if(e.target===d) closeSplit(); };
+  document.body.appendChild(d);
+}
+function splitRowHtml(amount,cat,acc){
+  return `<div class="split-row" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+  <input type="text" inputmode="decimal" class="split-amount" value="${amount}" style="flex:1;min-width:90px" oninput="updateSplitSum()">
+  <select class="split-cat" style="flex:1;min-width:110px">${CATS.map(c=>`<option ${c===cat?'selected':''}>${escHtml(c)}</option>`).join('')}</select>
+  <select class="split-acc" style="flex:1;min-width:110px">${allAccounts().map(a=>`<option ${a.name===acc?'selected':''}>${escHtml(a.name)}</option>`).join('')}</select></div>`;
+}
+function openSplit(id){
+  const t=S.txns.find(x=>x.id===id); if(!t) return;
+  ensureSplitSheet(); _splitId=id;
+  const major=t.amountMinor/(t.currency==='JPY'?1:100);
+  document.getElementById('split-body').innerHTML=`<p class="small">${escHtml(t.merchant)}・${fmt(major,t.currency)}・${L('各部分總和要等於原金額','Parts must sum to the original')}</p>`
+    +splitRowHtml((major/2).toFixed(2),t.category,t.account)+splitRowHtml((major-major/2).toFixed(2),t.category,t.account);
+  document.getElementById('split-sheet').classList.add('open'); updateSplitSum();
+}
+function addSplitRow(){ const t=S.txns.find(x=>x.id===_splitId); document.getElementById('split-body').insertAdjacentHTML('beforeend',splitRowHtml('0.00',t?t.category:'其他',t?t.account:'現金')); updateSplitSum(); }
+function closeSplit(){ const el=document.getElementById('split-sheet'); if(el) el.classList.remove('open'); _splitId=null; }
+function splitParts(){
+  return [...document.querySelectorAll('.split-row')].map(r=>({amount:parseFloat(r.querySelector('.split-amount').value),category:r.querySelector('.split-cat').value,account:r.querySelector('.split-acc').value}));
+}
+function updateSplitSum(){
+  const t=S.txns.find(x=>x.id===_splitId); const el=document.getElementById('split-sum'); if(!t||!el) return;
+  const sum=splitParts().reduce((a,p)=>a+(p.amount||0),0); const major=t.amountMinor/(t.currency==='JPY'?1:100);
+  el.textContent=L('已分 ','Allocated ')+fmt(sum,t.currency)+' / '+fmt(major,t.currency)+(Math.abs(sum-major)<0.005?' ✓':' ⚠️');
+}
+function saveSplit(){
+  const t=S.txns.find(x=>x.id===_splitId); if(!t) return false;
+  const parts=splitParts(); const major=t.amountMinor/(t.currency==='JPY'?1:100);
+  const sum=parts.reduce((a,p)=>a+(p.amount||0),0);
+  if(parts.length<2||parts.some(p=>!(p.amount>0))||Math.abs(sum-major)>=0.005){ toast(L('分拆總和要等於原金額，每部分要大過 0','Parts must be positive and sum to the original')); return false; }
+  const wasCounted=!!t.counted;
+  if(wasCounted) applyBalAdj(t,-1);
+  S.txns=S.txns.filter(x=>x.id!==t.id);
+  parts.forEach((p,i)=>{
+    const nt={...t,id:t.id+'-s'+i+'-'+Date.now(),category:p.category,account:p.account,
+      amountMinor:Math.round(p.amount*(t.currency==='JPY'?1:100)),
+      hkdMinor:t.hkdMinor!=null?Math.round(t.hkdMinor*p.amount/major):undefined,
+      note:((t.note||'')+' '+L('分拆','Split')).trim(),counted:wasCounted};
+    if(nt.hkdMinor===undefined) delete nt.hkdMinor;
+    S.txns.push(nt); if(wasCounted) applyBalAdj(nt,+1);
+  });
+  save(); closeSplit(); closeTxnSheet(); render(); toast(L('已分拆成 ','Split into ')+parts.length+L(' 筆',' parts'));
+  return true;
+}
+// 收據配對
+function normMerchant(m){ return String(m||'').toLowerCase().replace(/[\s\-_·・]/g,''); }
+function findReceiptMatch(d){
+  const amt=Math.round((parseFloat(d.amount)||0)*100); if(!amt) return null;
+  const dm=normMerchant(d.merchant);
+  return S.txns.find(t=>t.dir==='expense'&&Math.abs(amountInHKD(t)*100-amt)<1
+    &&Math.abs(daysBetween((d.date||'2026-12-12').slice(0,10),t.date.slice(0,10)))<=1
+    &&(normMerchant(t.merchant).includes(dm)||dm.includes(normMerchant(t.merchant))))||null;
+}
+function receiptMatchHtml(d){
+  const m=findReceiptMatch(d); if(!m) return '';
+  return `<div class="card" style="border:1px solid var(--expense);margin-top:10px"><b>🔗 ${L('疑似同一筆','Possible match')}</b>
+  <p style="margin:6px 0">${escHtml(m.merchant)}・${txnAmtHtml(m)}・${fmtDate(m.date)}（${m.status==='pending'?L('待確認','Pending'):L('已確認','Confirmed')}）</p>
+  <div class="btn-row"><button class="btn btn-green" onclick="pairScreen('${m.id}')">${L('配對，唔重複入','Match — don\'t duplicate')}</button></div>
+  <p class="small">${L('唔係同一筆就照撳下面「加入待確認」。','If it is a different purchase, add it as new below.')}</p></div>`;
+}
+function pairScreen(id){
+  const t=S.txns.find(x=>x.id===id); if(!t) return;
+  t.note=((t.note||'')+' '+L('已配對收據','Receipt matched')).trim(); t.receiptMatched=true;
+  save(); render(); skipScreen(); toast(L('已配對收據：','Receipt matched: ')+t.merchant);
+}
+// AI 每週慳錢建議卡
+function weeklyAnalysis(){
+  const today=dateKey(todayDate());
+  const inRange=(t,a,b)=>{ const k=t.date.slice(0,10); return k>=a&&k<=b; };
+  const cur=confirmed().filter(t=>t.dir==='expense'&&inRange(t,addDaysKey(today,-6),today));
+  const prev=confirmed().filter(t=>t.dir==='expense'&&inRange(t,addDaysKey(today,-13),addDaysKey(today,-7)));
+  const sum=list=>list.reduce((a,t)=>a+converted(t,S.currency),0);
+  const byCat=list=>{ const m={}; list.forEach(t=>m[t.category]=(m[t.category]||0)+converted(t,S.currency)); return m; };
+  const cc=byCat(cur), pc=byCat(prev);
+  let topChange=null;
+  Object.keys({...cc,...pc}).forEach(c=>{ const d=(cc[c]||0)-(pc[c]||0); if(!topChange||Math.abs(d)>Math.abs(topChange.delta)) topChange={cat:c,delta:d,cur:cc[c]||0,prev:pc[c]||0}; });
+  const merch={}; cur.forEach(t=>merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency));
+  const topMerch=Object.entries(merch).sort((a,b)=>b[1]-a[1])[0]||null;
+  const spendDays=new Set(cur.map(t=>t.date.slice(0,10)));
+  return {curTotal:sum(cur),prevTotal:sum(prev),topChange,topMerch,subsTotal:subsMonthly(),noSpendDays:7-spendDays.size};
+}
+function weeklyText(w){
+  const f=v=>masked(fmt(v,S.currency));
+  const parts=[L('今個星期支出 ','This week you spent ')+f(w.curTotal)+L('，上星期 ',' vs ')+f(w.prevTotal)+'。'];
+  if(w.topChange&&Math.abs(w.topChange.delta)>=1) parts.push(L('變化最大係「','Biggest change: ')+w.topChange.cat+L('」', '')+' '+(w.topChange.delta>0?'+':'−')+f(Math.abs(w.topChange.delta))+'。');
+  if(w.topMerch) parts.push(L('使最多商戶係 ','Top merchant: ')+w.topMerch[0]+' '+f(w.topMerch[1])+'。');
+  parts.push(L('訂閱每月共 ','Subscriptions total ')+f(w.subsTotal)+L('；今個星期有 ','; ')+w.noSpendDays+L(' 日冇使錢。',' no-spend day(s) this week.'));
+  if(w.curTotal>w.prevTotal&&w.topChange) parts.push(L('建議：下星期留意「','Tip: watch ')+w.topChange.cat+L('」，定個上限會易控制啲。',' next week — a cap would help.'));
+  else parts.push(L('建議：保持而家節奏，訂閱定期檢查有冇唔用。','Tip: keep this pace and review unused subscriptions.'));
+  return parts.join('');
+}
+var _weeklyGemini=null;
+function renderWeekly(){
+  const el=document.getElementById('ai-weekly'); if(!el) return;
+  const w=weeklyAnalysis(); const local=weeklyText(w);
+  el.innerHTML=`<div class="card"><h2>🐱 ${L('每週慳錢建議','Weekly saving tips')}</h2>
+  <p id="weekly-body">${_weeklyGemini?escHtml(_weeklyGemini):escHtml(local)}</p>
+  ${_weeklyGemini?aiSourceLine('gemini'):aiSourceLine('local')}
+  ${geminiUnlocked()?`<button class="btn btn-ghost" style="margin-top:8px" onclick="weeklyGemini()">${L('用 Gemini 講一次','Rephrase with Gemini')}</button>`:''}</div>`;
+}
+async function weeklyGemini(){
+  const local=weeklyText(weeklyAnalysis());
+  const r=await askGemini(L('用廣東話俾每週慳錢建議，數字唔好改','Give weekly saving tips, keep numbers unchanged'),local,true);
+  if(r&&!r.fallback){ _weeklyGemini=r.text; renderWeekly(); return {source:'gemini'}; }
+  toast(L('Gemini 叫唔到，用返本機建議','Gemini unavailable — keeping on-device tips'));
+  return {source:'local-fallback'};
+}
+function renderPractical(){
+  const html=cardBanners()+subBanners();
+  const a=document.getElementById('practical-banners'); if(a) a.innerHTML=html;
+  const b=document.getElementById('practical-banners-acc'); if(b) b.innerHTML=html;
+  renderCardSettings(); renderSubRadar(); renderWeekly();
+  const sb=document.getElementById('split-btn'); if(sb) sb.textContent='✂️ '+L('分拆交易','Split transaction');
+}
+
+renderShortcutChecklist();
+renderPractical();
 </script>
 </body>
 </html>
