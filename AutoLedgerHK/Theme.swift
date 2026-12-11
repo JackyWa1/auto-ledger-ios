@@ -59,6 +59,16 @@ enum LedgerFormat {
         Calendar.current.isDate(date, equalTo: month, toGranularity: .month)
     }
 
+    /// 兩個月份相差幾多個月，from 早過 to 係正數，例如 2026-10 到 2026-12 回 2。
+    static func monthsBetween(_ from: Date, _ to: Date) -> Int {
+        let calendar = Calendar.current
+        let fromComponents = calendar.dateComponents([.year, .month], from: from)
+        let toComponents = calendar.dateComponents([.year, .month], from: to)
+        let yearDiff = (toComponents.year ?? 0) - (fromComponents.year ?? 0)
+        let monthDiff = (toComponents.month ?? 0) - (fromComponents.month ?? 0)
+        return yearDiff * 12 + monthDiff
+    }
+
     /// v4.1.5：跟語言切換。英文時顯示 December 2026，中文時顯示 12月 2026。
     static func monthTitle(_ month: Date) -> String {
         let formatter = DateFormatter()
@@ -229,6 +239,8 @@ struct MonthSwitcher: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.headline)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             Text(LedgerFormat.monthTitle(LedgerFormat.month(byAdding: monthOffset, to: Date())))
                 .font(.headline)
@@ -238,7 +250,11 @@ struct MonthSwitcher: View {
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.headline)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .disabled(monthOffset >= 0)
+            .opacity(monthOffset >= 0 ? 0.3 : 1.0)
         }
         .foregroundStyle(.white)
     }
