@@ -559,6 +559,15 @@ struct LedgerView: View {
 
 struct TransactionRowView: View {
     var transaction: LedgerTransaction
+    @AppStorage("hideBalances") private var hideBalances = false
+
+    /// v4.1.4：主金額換算做顯示貨幣再經 maskedBalanceText 顯示，
+    /// 隱藏結餘開咗就變「****」；原本貨幣金額改放喺 ≈ 細字。
+    private var maskedAmountText: String {
+        let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let signed = transaction.direction == .expense ? -converted : converted
+        return FeatureStore.maskedBalanceText(signed)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -577,11 +586,11 @@ struct TransactionRowView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Text(transaction.formattedAmount)
+                Text(maskedAmountText)
                     .font(.headline)
                     .foregroundStyle(Theme.directionColor(transaction.direction))
                 if transaction.currencyCode != FeatureStore.displayCurrency {
-                    Text("≈ " + FeatureStore.convertedText(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
+                    Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
                         .font(.caption2)
                         .foregroundStyle(Theme.secondaryText)
                 }
@@ -610,6 +619,14 @@ struct PendingRowView: View {
     var onSkip: () -> Void
     var onEdit: () -> Void
     var onConfirm: () -> Void
+    @AppStorage("hideBalances") private var hideBalances = false
+
+    /// v4.1.4：同 TransactionRowView 一樣，主金額經 maskedBalanceText 顯示。
+    private var maskedAmountText: String {
+        let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let signed = transaction.direction == .expense ? -converted : converted
+        return FeatureStore.maskedBalanceText(signed)
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -622,11 +639,11 @@ struct PendingRowView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Text(transaction.formattedAmount)
+                Text(maskedAmountText)
                     .font(.headline)
                     .foregroundStyle(Theme.directionColor(transaction.direction))
                 if transaction.currencyCode != FeatureStore.displayCurrency {
-                    Text("≈ " + FeatureStore.convertedText(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
+                    Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
                         .font(.caption2)
                         .foregroundStyle(Theme.secondaryText)
                 }
