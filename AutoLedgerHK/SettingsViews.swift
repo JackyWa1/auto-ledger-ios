@@ -60,18 +60,12 @@ private var transactions: [LedgerTransaction]
 
 @State private var exportURL: URL? = nil
 @State private var showingShortcutSetup = false
-@State private var hideBalances = false
-@State private var displayCurrency = "HKD"
-@State private var appLanguage = "system"
-@State private var overBudgetAlertsEnabled = true
-@State private var aiAutoClassifyEnabled = true
+@State private var showingAccounts = false
+@AppStorage("appLanguage") private var appLanguage = "system"
 @State private var exportRange: CSVExportRange = .thisMonth
 @State private var customExportStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
 @State private var customExportEnd = Date()
 @State private var showExportPreview = false
-@State private var showingPinChange = false
-@State private var showingPinSetup = false
-@State private var pinResetMessage = ""
 
 private func t(_ zh: String, _ en: String) -> String {
 AppLanguage.text(zh, en, code: appLanguage)
@@ -112,110 +106,15 @@ Image(systemName: "chevron.right")
 }
 .buttonStyle(.plain)
 NavigationLink {
-SetupGuideView()
+PaymentCaptureView()
 } label: {
-Label(t("捷徑自動化設定指南", "Shortcut automation guide"), systemImage: "wand.and.stars")
-}
-NavigationLink {
-PasteTestView()
-} label: {
-Label(t("貼上訊息測試匯入", "Paste message to test import"), systemImage: "doc.on.clipboard")
+Label(t("付款擷取", "Payment Capture"), systemImage: "creditcard.fill")
 }
 NavigationLink {
 PendingTransactionsView(transactions: transactions.filter { $0.status == .pending && $0.ledgerName == FeatureStore.currentLedger })
 } label: {
 Label(t("待確認交易", "Pending transactions"), systemImage: "clock.badge.exclamationmark")
 }
-NavigationLink {
-TrashView()
-} label: {
- Label(t("已刪除待確認", "Deleted pending"), systemImage: "trash")
-}
-Text(t("刪咗嘅待確認交易會喺呢度只保留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay here for 3 days and can be restored within that time."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(3)
-.fixedSize(horizontal: false, vertical: true)
-}
-.listRowBackground(Theme.card)
-
-Section(t("全部功能", "All Features")) {
-NavigationLink {
-FeatureCenterView()
-} label: {
-Label(t("功能中心（OCR/語音/AI/備份/共享等）", "Feature Centre (OCR / Voice / AI / Backup / Sharing)"), systemImage: "square.grid.3x3.fill")
-}
-}
-.listRowBackground(Theme.card)
-
-Section(t("顯示 / 偏好", "Display")) {
-Toggle(t("隱藏結餘", "Hide balances"), isOn: $hideBalances)
-Text(t("開咗之後，戶口頁結餘、帳目總計同統計金額會顯示「****」。", "When on, account balances, ledger totals and stats amounts show as \"****\"."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(3)
-.fixedSize(horizontal: false, vertical: true)
-Picker(t("顯示貨幣", "Display currency"), selection: $displayCurrency) {
-ForEach(["HKD", "USD", "JPY", "CNY", "EUR", "GBP"], id: \.self) { code in
-Text(code).tag(code)
-}
-}
-Picker(t("語言", "Language"), selection: $appLanguage) {
-Text(t("跟隨系統", "Follow system")).tag("system")
-Text("繁體中文").tag("zh-Hant")
-Text("English").tag("en")
-}
-Toggle(t("超支提醒", "Over-budget alerts"), isOn: $overBudgetAlertsEnabled)
-Text(t("開咗先會喺超出預算嗰陣彈本機通知。", "Only alerts you on-device when you go over budget."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(3)
-.fixedSize(horizontal: false, vertical: true)
-}
-.listRowBackground(Theme.card)
-
-Section(t("AI 密碼", "AI PIN")) {
-if AIPinStore.hasOverride {
-Text(t("已設定自訂密碼。每次入 AI 頁都要輸入密碼。", "A custom PIN is set. You will need to enter it every time you open the AI page."))
-.font(.caption)
-.foregroundStyle(Theme.accent)
-} else {
-Text(t("AI 已用預設密碼保護，只有知道密碼嘅人先開到。每次入 AI 頁都要輸入密碼。", "AI is protected by a preset PIN. Only people who know the PIN can open it. You will need to enter it every time you open the AI page."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(3)
-.fixedSize(horizontal: false, vertical: true)
-}
-Button(t("更改 AI 密碼", "Change AI PIN")) {
-showingPinChange = true
-}
-Button(t("唔記得密碼", "Forgot PIN")) {
-AIPinStore.resetWithBiometrics { success in
-if success {
-pinResetMessage = t("舊密碼已清除，請設定新密碼。", "Old PIN cleared. Please set a new one.")
-showingPinSetup = true
-} else {
-pinResetMessage = t("驗證失敗，請再試。", "Verification failed. Please try again.")
-}
-}
-}
-if !pinResetMessage.isEmpty {
-Text(pinResetMessage)
-.font(.caption)
-.foregroundStyle(Theme.accent)
-}
-Text(t("AI 對話經加密轉發問 Gemini 雲端（問題會傳去 Google），轉發失敗用返本機 AI。", "AI chat answers via Gemini in the cloud through an encrypted relay (questions are sent to Google); if the relay fails it falls back to on-device AI."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(3)
-.fixedSize(horizontal: false, vertical: true)
-// v4.1.7：AI 自動商家分類——規則認唔出嘅商戶，背景問 Gemini 建議分類（只傳商戶名）。
-Toggle(t("AI 自動商家分類", "AI auto merchant classification"), isOn: $aiAutoClassifyEnabled)
-Text(t("開咗之後，規則認唔出分類嘅新商戶會由 AI 建議分類（只會傳商戶名去 Google），建議喺待確認隊列等你確認先入帳。", "When on, new merchants the rules cannot classify will get an AI-suggested category (only the merchant name is sent to Google). The suggestion waits in the pending queue for you to confirm."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(4)
-.fixedSize(horizontal: false, vertical: true)
 }
 .listRowBackground(Theme.card)
 
@@ -226,16 +125,74 @@ CategoryListView()
 Label(t("分類", "Categories"), systemImage: "square.grid.2x2.fill")
 }
 NavigationLink {
-SubscriptionListView(transactions: transactions)
-.background(Theme.background)
-.navigationTitle(t("定期交易", "Recurring"))
+TagsManagementView()
 } label: {
-Label(t("定期交易 / 訂閱", "Recurring / Subscriptions"), systemImage: "repeat.circle.fill")
+Label(t("標籤", "Tags"), systemImage: "tag.fill")
+}
+NavigationLink {
+RecurringRulesView()
+} label: {
+Label(t("定期交易", "Recurring transactions"), systemImage: "repeat.circle.fill")
+}
+Button {
+showingAccounts = true
+} label: {
+Label(t("戶口分組", "Account groups"), systemImage: "wallet.pass.fill")
+}
+NavigationLink {
+CurrencyView()
+} label: {
+Label(t("貨幣", "Currency"), systemImage: "dollarsign.arrow.circlepath")
 }
 }
 .listRowBackground(Theme.card)
 
+Section(t("顯示與功能", "Display & Features")) {
+NavigationLink {
+GeneralSettingsView()
+} label: {
+Label(t("一般", "General"), systemImage: "gearshape.fill")
+}
+NavigationLink {
+FeatureSwitchesView()
+} label: {
+Label(t("功能開關", "Feature switches"), systemImage: "switch.2")
+}
+NavigationLink {
+AlertSettingsView()
+} label: {
+Label(t("預算提示", "Budget alerts"), systemImage: "bell.badge.fill")
+}
+NavigationLink {
+AIPrivacyView()
+} label: {
+Label(t("AI 及私隱", "AI & Privacy"), systemImage: "lock.shield.fill")
+}
+}
+.listRowBackground(Theme.card)
+
+
 Section(t("資料", "Data")) {
+NavigationLink {
+BackupView()
+} label: {
+Label(t("備份與還原", "Backup & restore"), systemImage: "externaldrive.fill")
+}
+NavigationLink {
+StatementImportView()
+} label: {
+Label(t("從其他 App 匯入", "Import from other apps"), systemImage: "square.and.arrow.down")
+}
+NavigationLink {
+TrashView()
+} label: {
+Label(t("垃圾桶", "Trash"), systemImage: "trash")
+}
+Text(t("刪咗嘅待確認交易會喺垃圾桶只保留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay in Trash for 3 days and can be restored within that time."))
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+.lineLimit(3)
+.fixedSize(horizontal: false, vertical: true)
 Picker(t("匯出範圍", "Export range"), selection: $exportRange) {
 ForEach(CSVExportRange.allCases) { range in
 Text(range.label).tag(range)
@@ -286,6 +243,15 @@ Text(t("共 \(transactions.count) 筆交易（包括待確認）。資料只儲�
 }
 .listRowBackground(Theme.card)
 
+Section(t("全部功能", "All Features")) {
+NavigationLink {
+FeatureCenterView()
+} label: {
+Label(t("功能中心（OCR/語音/AI/備份/共享等）", "Feature Centre (OCR / Voice / AI / Backup / Sharing)"), systemImage: "square.grid.3x3.fill")
+}
+}
+.listRowBackground(Theme.card)
+
 Section(t("關於", "About")) {
 HStack {
 Text(t("版本", "Version"))
@@ -312,33 +278,8 @@ Text(t("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，�
 .sheet(isPresented: $showingShortcutSetup) {
 ShortcutSetupView()
 }
-.sheet(isPresented: $showingPinChange) {
-AIPinChangeSheet(onDone: { showingPinChange = false })
-}
-.sheet(isPresented: $showingPinSetup) {
-AIPinSetupSheet(onDone: { showingPinSetup = false })
-}
-.onAppear {
-hideBalances = FeatureStore.hideBalances
-displayCurrency = FeatureStore.displayCurrency
-appLanguage = FeatureStore.appLanguage
-overBudgetAlertsEnabled = FeatureStore.overBudgetAlertsEnabled
-aiAutoClassifyEnabled = FeatureStore.aiAutoClassifyEnabled
-}
-.onChange(of: hideBalances) { _, newValue in
-FeatureStore.hideBalances = newValue
-}
-.onChange(of: displayCurrency) { _, newValue in
-FeatureStore.displayCurrency = newValue
-}
-.onChange(of: appLanguage) { _, newValue in
-FeatureStore.appLanguage = newValue
-}
-.onChange(of: overBudgetAlertsEnabled) { _, newValue in
-FeatureStore.overBudgetAlertsEnabled = newValue
-}
-.onChange(of: aiAutoClassifyEnabled) { _, newValue in
-FeatureStore.aiAutoClassifyEnabled = newValue
+.sheet(isPresented: $showingAccounts) {
+AccountsView()
 }
 .onChange(of: transactions.count) { _, _ in
 exportURL = nil
