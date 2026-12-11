@@ -5,7 +5,21 @@ import LocalAuthentication
 struct ContentView: View {
     @State private var unlocked = !FeatureStore.faceIDEnabled
     @State private var authFailed = false
+    // v4.1.7：Tab 選擇——每次撳入 AI 頁（tag 2）都要重新入 PIN。
+    @State private var selectedTab = 0
+    @Environment(\.scenePhase) private var scenePhase
+    // v4.1.7：外觀設定（深色／淺色／跟隨系統）。
+    @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("appLanguage") private var appLanguage = "system"
+
+    /// 外觀設定對應嘅 colorScheme：深色固定深色，淺色固定淺色，跟隨系統就由系統決定。
+    private var preferredScheme: ColorScheme? {
+        switch appearance {
+        case "light": return .light
+        case "system": return nil
+        default: return .dark
+        }
+    }
 
     var body: some View {
         Group {
@@ -15,7 +29,7 @@ struct ContentView: View {
                 lockScreen
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(preferredScheme)
         .onAppear {
             if !unlocked {
                 authenticate()
@@ -66,19 +80,35 @@ struct ContentView: View {
     }
 
     private var mainTabs: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             LedgerView()
                 .tabItem { Label(AppLanguage.text("帳目", "Ledger", code: appLanguage), systemImage: "list.bullet.rectangle.fill") }
+                .tag(0)
             StatsView()
                 .tabItem { Label(AppLanguage.text("統計", "Stats", code: appLanguage), systemImage: "chart.bar.fill") }
+                .tag(1)
             AIInsightsView()
                 .tabItem { Label("AI", systemImage: "sparkles") }
+                .tag(2)
             AccountsView()
                 .tabItem { Label(AppLanguage.text("戶口", "Accounts", code: appLanguage), systemImage: "wallet.pass.fill") }
+                .tag(3)
             SettingsView()
                 .tabItem { Label(AppLanguage.text("設定", "Settings", code: appLanguage), systemImage: "gearshape.fill") }
+                .tag(4)
         }
         .tint(Theme.accent)
+        .onChange(of: selectedTab) { _, newValue in
+            // v4.1.7：每次撳入 AI 頁都要重新入 PIN，就算 App 一直開住、俾咗人用都一樣。
+            if newValue == 2 {
+                AIPinGate.shared.lock()
+            }
+        }
+        .onChange(of: scenePhase) { _, newValue in
+            if newValue == .background {
+                AIPinGate.shared.lock()
+            }
+        }
     }
 }
 
@@ -105,8 +135,26 @@ struct LedgerView: View {
     @State private var currentLedger = FeatureStore.currentLedger
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
+    // v4.1.7：功能開關——關咗嘅分頁唔顯示（只係隱藏入口，資料同計算唔受影響）。
+    @AppStorage("featureCalendarEnabled") private var featureCalendarEnabled = true
+    @AppStorage("featureBudgetEnabled") private var featureBudgetEnabled = true
+    @AppStorage("featureNotesEnabled") private var featureNotesEnabled = true
+    @AppStorage("featureSubscriptionsEnabled") private var featureSubscriptionsEnabled = true
+    @AppStorage("featureTagsEnabled") private var featureTagsEnabled = true
 
-    private let subTabs = ["每日", "日曆", "預算", "備註", "訂閱"]
+    private var subTabs: [String] {
+        var tabs = ["每日"]
+        if featureCalendarEnabled { tabs.append("日曆") }
+        if featureBudgetEnabled { tabs.append("預算") }
+        if featureNotesEnabled { tabs.append("備註") }
+        if featureSubscriptionsEnabled { tabs.append("訂閱") }
+        return tabs
+    }
+
+    /// 而家揀緊嘅分頁如果俾功能開關隱藏咗，就顯示每日（唔會空白頁）。
+    private var effectiveSubTab: String {
+        subTabs.contains(subTab) ? subTab : "每日"
+    }
 
     private func subTabTitle(_ tab: String) -> String {
         switch tab {
@@ -236,6 +284,8 @@ struct LedgerView: View {
                     summaryRow
                     content
                 }
+                // v4.1.7：底部留白，等卡內容唔好俾浮動 + 掣遮住。
+                .padding(.bottom, 84)
                 addButton
             }
             .navigationTitle(AppLanguage.text("帳目", "Ledger", code: appLanguage) + "・" + currentLedger)
@@ -257,10 +307,13 @@ struct LedgerView: View {
                                 Text(category.name).tag(category.name)
                             }
                         }
-                        Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
-                            Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
-                            ForEach(TagStore.allTags, id: \.self) { tag in
-                                Text(tag).tag(tag)
+                        // v4.1.7：標籤功能關咗就唔顯示標籤篩選。
+                        if featureTagsEnabled {
+                            Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
+                                Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
+                                ForEach(TagStore.allTags, id: \.self) { tag in
+                                    Text(tag).tag(tag)
+                                }
                             }
                         }
                         Picker(AppLanguage.text("方向篩選", "Direction Filter", code: appLanguage), selection: $filterDirection) {
@@ -327,6 +380,9 @@ struct LedgerView: View {
                     VStack(spacing: 4) {
                         Text(subTabTitle(tab))
                             .font(.subheadline)
+                            .lineLimit(1)
+                            // v4.1.7：英文分頁名（例如 Subscriptions）自動縮細，等 5 個一行顯示到，唔斷兩行。
+                            .minimumScaleFactor(0.7)
                             .foregroundStyle(subTab == tab ? Theme.accent : Theme.secondaryText)
                         Rectangle()
                             .fill(subTab == tab ? Theme.accent : Color.clear)
@@ -363,16 +419,16 @@ struct LedgerView: View {
 
     @ViewBuilder
     private var content: some View {
-        if subTab == "日曆" {
+        if effectiveSubTab == "日曆" {
             CalendarMonthView(month: displayedMonth, transactions: monthConfirmed, onSelectDay: { date in
                 subTab = "每日"
                 jumpToDay = Calendar.current.startOfDay(for: date)
             })
-        } else if subTab == "預算" {
+        } else if effectiveSubTab == "預算" {
             BudgetView(month: displayedMonth, monthExpense: monthExpense, transactions: monthConfirmed)
-        } else if subTab == "備註" {
+        } else if effectiveSubTab == "備註" {
             MonthlyNoteView(month: displayedMonth)
-        } else if subTab == "訂閱" {
+        } else if effectiveSubTab == "訂閱" {
             SubscriptionListView(transactions: ledgerTransactions)
         } else {
             dailyList
@@ -637,6 +693,7 @@ struct PendingRowView: View {
     var onEdit: () -> Void
     var onConfirm: () -> Void
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("appLanguage") private var appLanguage = "system"
 
     /// v4.1.4：同 TransactionRowView 一樣，主金額經 maskedBalanceText 顯示。
     private var maskedAmountText: String {
@@ -653,6 +710,13 @@ struct PendingRowView: View {
                 Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                // v4.1.7：AI 自動商家分類建議過嘅分類，顯示「AI 建議」標籤；
+                // 仍然待確認，等用戶撳 ✓ 先入帳。
+                if !transaction.aiSuggestedCategoryRaw.isEmpty {
+                    Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(transaction.aiSuggestedCategoryRaw)", code: appLanguage))
+                        .font(.caption2)
+                        .foregroundStyle(Theme.accent)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
