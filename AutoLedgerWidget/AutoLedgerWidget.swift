@@ -5,11 +5,13 @@ struct LedgerEntry: TimelineEntry {
     var date: Date
     var todayExpenseMinor: Int
     var pendingCount: Int
+    var displayCurrency: String
+    var hideBalances: Bool
 }
 
 struct LedgerProvider: TimelineProvider {
     func placeholder(in context: Context) -> LedgerEntry {
-        LedgerEntry(date: Date(), todayExpenseMinor: 0, pendingCount: 0)
+        LedgerEntry(date: Date(), todayExpenseMinor: 0, pendingCount: 0, displayCurrency: "HKD", hideBalances: false)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (LedgerEntry) -> Void) {
@@ -25,16 +27,33 @@ struct LedgerProvider: TimelineProvider {
     private func currentEntry() -> LedgerEntry {
         var expense = 0
         var pending = 0
+        var currency = "HKD"
+        var hideBalances = false
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
             expense = defaults.integer(forKey: "widgetTodayExpenseMinor")
             pending = defaults.integer(forKey: "widgetPendingCount")
+            currency = defaults.string(forKey: "widgetDisplayCurrency") ?? "HKD"
+            hideBalances = defaults.bool(forKey: "widgetHideBalances")
         }
-        return LedgerEntry(date: Date(), todayExpenseMinor: expense, pendingCount: pending)
+        return LedgerEntry(date: Date(), todayExpenseMinor: expense, pendingCount: pending, displayCurrency: currency, hideBalances: hideBalances)
     }
 }
 
 struct LedgerWidgetView: View {
     var entry: LedgerEntry
+
+    private var expenseText: String {
+        if entry.hideBalances { return "****" }
+        if entry.displayCurrency == "JPY" {
+            return "JPY " + String(entry.todayExpenseMinor)
+        }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        let text = formatter.string(from: NSNumber(value: Double(entry.todayExpenseMinor) / 100.0)) ?? "0.00"
+        return entry.displayCurrency + " " + text
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -44,7 +63,9 @@ struct LedgerWidgetView: View {
             Text("今日支出")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            Text(String(format: "$%.2f", Double(entry.todayExpenseMinor) / 100.0))
+            // v4.1.4：今日支出已經換算做顯示貨幣（見 WidgetSnapshot.update）；
+            // JPY 冇小數位，其他貨幣兩位小數；隱藏結餘開咗就顯示「****」。
+            Text(expenseText)
                 .font(.title3)
                 .fontWeight(.bold)
             Text("待確認 " + String(entry.pendingCount) + " 筆")
