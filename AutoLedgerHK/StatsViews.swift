@@ -214,6 +214,7 @@ struct StatsView: View {
 struct AIInsightsView: View {
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
+    @AppStorage("hideBalances") private var hideBalances = false
 
     private var currentMonthConfirmed: [LedgerTransaction] {
         LedgerStats.confirmed(transactions, in: LedgerFormat.month(byAdding: 0, to: Date()))
@@ -324,14 +325,15 @@ struct AIInsightsView: View {
             return lines
         }
 
-        lines.append("今個月支出 \(LedgerFormat.display(currentExpense))，收入 \(LedgerFormat.display(currentIncome))。")
+        // v4.1.4：洞察文字入面嘅金額全部經 maskedBalanceText，隱藏結餘開咗就變「****」。
+        lines.append("今個月支出 \(FeatureStore.maskedBalanceText(currentExpense))，收入 \(FeatureStore.maskedBalanceText(currentIncome))。")
 
         if previousExpense > 0 {
             let change = Double(currentExpense - previousExpense) / Double(previousExpense) * 100.0
             if change >= 0 {
-                lines.append(String(format: "支出比上個月多咗 %.1f%%（上個月 %@）。", change, LedgerFormat.display(previousExpense)))
+                lines.append(String(format: "支出比上個月多咗 %.1f%%（上個月 %@）。", change, FeatureStore.maskedBalanceText(previousExpense)))
             } else {
-                lines.append(String(format: "支出比上個月少咗 %.1f%%（上個月 %@），控制得唔錯。", -change, LedgerFormat.display(previousExpense)))
+                lines.append(String(format: "支出比上個月少咗 %.1f%%（上個月 %@），控制得唔錯。", -change, FeatureStore.maskedBalanceText(previousExpense)))
             }
         }
 
@@ -347,7 +349,7 @@ struct AIInsightsView: View {
         let currentCategories = LedgerStats.categoryTotals(current, direction: .expense)
         if let top = currentCategories.first {
             let share = currentExpense > 0 ? Double(top.total) / Double(currentExpense) * 100.0 : 0
-            lines.append(String(format: "最大支出分類係「%@」，佔 %.1f%%（%@）。", top.category.rawValue, share, LedgerFormat.display(top.total)))
+            lines.append(String(format: "最大支出分類係「%@」，佔 %.1f%%（%@）。", top.category.rawValue, share, FeatureStore.maskedBalanceText(top.total)))
         }
 
         let previousCategories = LedgerStats.categoryTotals(previous, direction: .expense)
@@ -369,7 +371,8 @@ struct AIInsightsView: View {
             }
         }
         if let increase = biggestIncrease, previousExpense > 0 {
-            lines.append("比上個月升得最多係「\(increase.category.rawValue)」，多咗 \(LedgerFormat.display(increase.increase))。")
+            // v4.1.4：寫明「比上個月多咗」，同 AI 答案「今個月總額」分清楚，唔好撈亂。
+            lines.append("比上個月升得最多係「\(increase.category.rawValue)」，比上個月多咗 \(FeatureStore.maskedBalanceText(increase.increase))。")
         }
 
         let pendingCount = transactions.filter { $0.status == .pending }.count
@@ -427,15 +430,16 @@ struct AIInsightsView: View {
                             insightCard(
                                 icon: "chart.line.uptrend.xyaxis",
                                 title: "比上個月升最多嘅分類",
-                                value: increase.category.rawValue + " +" + LedgerFormat.display(increase.increase),
-                                subtitle: String(format: "比上個月升咗 %.1f%%", increase.percent)
+                                // v4.1.4：金額經 maskedBalanceText 遮住；副標題寫明「比上個月多咗」。
+                                value: increase.category.rawValue + " +" + FeatureStore.maskedBalanceText(increase.increase),
+                                subtitle: String(format: "比上個月多咗 %@（升咗 %.1f%%）", FeatureStore.maskedBalanceText(increase.increase), increase.percent)
                             )
                         }
                         if let biggest = biggestExpense {
                             insightCard(
                                 icon: "creditcard.fill",
                                 title: "最大一筆消費",
-                                value: biggest.merchant + " " + LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: biggest.amountMinor, currencyCode: biggest.currencyCode)),
+                                value: biggest.merchant + " " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: biggest.amountMinor, currencyCode: biggest.currencyCode)),
                                 subtitle: LedgerFormat.dateTimeText(biggest.createdAt)
                             )
                         }
@@ -443,7 +447,7 @@ struct AIInsightsView: View {
                             icon: "calendar.badge.clock",
                             title: "週末消費佔比",
                             value: String(format: "%.1f%%", weekendExpenseShare * 100.0),
-                            subtitle: "六日支出 " + LedgerFormat.display(weekendExpenseMinor) + "／今個月支出 " + LedgerFormat.display(currentMonthExpenseMinor)
+                            subtitle: "六日支出 " + FeatureStore.maskedBalanceText(weekendExpenseMinor) + "／今個月支出 " + FeatureStore.maskedBalanceText(currentMonthExpenseMinor)
                         )
                         Text("建議問題（撳落去直接問 AI）")
                             .font(.headline)
