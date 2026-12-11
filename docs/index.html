@@ -1393,7 +1393,7 @@ function render(){
   document.getElementById('export-body').innerHTML = `
     <p>${L('預覽：共 ','Preview: ')}${totalN}${L(' 筆交易。',' transactions.')}</p>
     <p style="margin-top:4px">${L('分類第 1 名：','Top category: ')}${topCat?escHtml(topCat[0]):'—'}（${topCat?masked(fmt(topCat[1],S.currency)):''}）</p>
-    <p>${L('付款方式第 1 名：','Top payment method: ')}Mox 信用卡</p>
+    <p>${L('付款方式第 1 名：','Top payment method: ')}${escHtml((()=>{const m={};confirmed().forEach(t=>{if(t.dir==='expense')m[t.account]=(m[t.account]||0)+converted(t,S.currency);});const top=Object.entries(m).sort((a,b)=>b[1]-a[1])[0];return top?top[0]:'—';})())}</p>
     <p class="small" style="margin-top:6px">${L('資料只儲喺部機，建議定期匯出 CSV 備份。','Data stays on this device. Export a CSV backup regularly.')}</p>`;
   // B13：示範數據筆數即時顯示（已確認＋待確認＋垃圾桶分開計，唔會消失）
   const confN = confirmed().length, pendN = pending().length;
@@ -1416,7 +1416,7 @@ function render(){
   if(_hr){
     if(currentTab==='ai') _hr.innerHTML = `<button class="gem-badge${geminiUnlocked()?' unlocked':''}" onclick="goAiPrivacy()">${geminiUnlocked()?L('Gemini 已解鎖','Gemini unlocked'):L('未解鎖 Gemini ›','Gemini locked ›')}</button>`;
     else if(currentTab==='accounts') _hr.innerHTML = `<button class="hdr-pill" onclick="openAddTxn()">＋ ${L('新增','Add')}</button>`;
-    else if(currentTab==='settings') _hr.innerHTML = `<span class="hdr-pill">Meowney 4.1.9</span>`;
+    else if(currentTab==='settings') _hr.innerHTML = `<span class="hdr-pill">Meowney 4.1.11</span>`;
     else if(currentTab==='ledger') _hr.innerHTML = `<button class="hdr-iconbtn" onclick="openSearch()" aria-label="搜尋">🔍</button>`;
     else if(currentTab==='stats') _hr.innerHTML = '';
     else _hr.innerHTML = `<span class="hdr-pill"><button onclick="changeMonth(-1)" aria-label="上個月">‹</button>${fmtMonthLabel()}<button onclick="changeMonth(1)" aria-label="下個月">›</button></span>`;
