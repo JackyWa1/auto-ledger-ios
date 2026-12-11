@@ -311,9 +311,9 @@ struct TransactionEditorView: View {
                                 .foregroundStyle(Theme.secondaryText)
                             suggestedTagChips
                         }
+                        }
+                        .listRowBackground(Theme.card)
                     }
-                    }
-                    .listRowBackground(Theme.card)
 
                     Section(AppLanguage.text("收據", "Receipt", code: appLanguage)) {
                         PhotosPicker(selection: $receiptItem, matching: .images) {
