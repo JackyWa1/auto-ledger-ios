@@ -10,13 +10,16 @@ import WidgetKit
 enum WidgetSnapshot {
     static func update(transactions: [LedgerTransaction]) {
         let today = Calendar.current.startOfDay(for: Date())
+        // v4.1.4：唔再只計 HKD，全部貨幣換算做顯示貨幣先加總（同 AI「今日支出」一致）。
         let todayExpense = transactions
-            .filter { $0.status == .confirmed && $0.currencyCode == "HKD" && $0.direction == .expense && $0.createdAt >= today }
-            .reduce(0) { $0 + $1.amountMinor }
+            .filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
         let pending = transactions.filter { $0.status == .pending }.count
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
             defaults.set(todayExpense, forKey: "widgetTodayExpenseMinor")
             defaults.set(pending, forKey: "widgetPendingCount")
+            defaults.set(FeatureStore.displayCurrency, forKey: "widgetDisplayCurrency")
+            defaults.set(FeatureStore.hideBalances, forKey: "widgetHideBalances")
         }
         UserDefaults.standard.set(todayExpense, forKey: "widgetTodayExpenseMinor")
         UserDefaults.standard.set(pending, forKey: "widgetPendingCount")
@@ -345,7 +348,7 @@ struct RecurringRulesView: View {
                                 .foregroundStyle(Theme.secondaryText)
                         }
                         Spacer()
-                        Text(LedgerFormat.hkd(rule.amountMinor))
+                        Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)))
                             .foregroundStyle(Theme.expense)
                     }
                 }
@@ -461,14 +464,15 @@ struct CardRulesView: View {
     @State private var dueText = "21"
     @State private var cashbackText = ""
 
+    // v4.1.4：回贈按逐筆交易原貨幣換算做顯示貨幣先加總，唔再當全部係港幣。
     private var totalCashback: Int {
-        transactions.filter { $0.status == .confirmed }.reduce(0) { $0 + $1.cashbackMinor }
+        transactions.filter { $0.status == .confirmed }.reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.cashbackMinor, currencyCode: $1.currencyCode) }
     }
 
     var body: some View {
         featureForm(title: "信用卡還款 / 回贈") {
             Section("回贈總覽") {
-                Text("已記錄回贈：" + LedgerFormat.hkd(totalCashback))
+                Text("已記錄回贈：" + FeatureStore.maskedBalanceText(totalCashback))
                 Text("回贈率設定好之後，新交易入帳會按戶口名配對卡名計算回贈。")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
@@ -481,7 +485,7 @@ struct CardRulesView: View {
                         Text("截數每月 " + String(card.statementDay) + " 號・還款每月 " + String(card.dueDay) + " 號・回贈 " + String(format: "%.2f%%", card.cashbackPercent))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
-                        Text("本月支出：" + LedgerFormat.hkd(monthSpend(cardName: card.name)))
+                        Text("本月支出：" + FeatureStore.maskedBalanceText(monthSpend(cardName: card.name)))
                             .font(.caption)
                             .foregroundStyle(Theme.expense)
                     }
@@ -562,11 +566,12 @@ struct CardRulesView: View {
         .onAppear { cards = FeatureStore.cardRules; cardAccountMap = FeatureStore.cardAccountMap }
     }
 
+    // v4.1.4：唔再只計 HKD，外幣按匯率換算做顯示貨幣計入。
     private func monthSpend(cardName: String) -> Int {
         let month = LedgerFormat.month(byAdding: 0, to: Date())
         return transactions
-            .filter { $0.accountName == cardName && $0.status == .confirmed && $0.currencyCode == "HKD" && $0.direction == .expense && LedgerFormat.isSameMonth($0.createdAt, as: month) }
-            .reduce(0) { $0 + $1.amountMinor }
+            .filter { $0.accountName == cardName && $0.status == .confirmed && $0.direction == .expense && LedgerFormat.isSameMonth($0.createdAt, as: month) }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
     }
 
     private func addCard() {
@@ -590,6 +595,7 @@ struct SplitBillView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
+    @AppStorage("hideBalances") private var hideBalances = false
     @State private var merchant = ""
     @State private var totalText = ""
     @State private var peopleText = "2"
@@ -625,8 +631,9 @@ struct SplitBillView: View {
                 }
                 ForEach(splits) { transaction in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(transaction.merchant + " " + transaction.formattedAmount)
-                        Text(transaction.splitInfo)
+                        // v4.1.4：金額經 maskedBalanceText 遮住；splitInfo 係已拼好嘅字串，用 maskedText 遮入面嘅金額。
+                        Text(transaction.merchant + " " + (hideBalances ? "****" : transaction.formattedAmount))
+                        Text(FeatureStore.maskedText(transaction.splitInfo))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -656,10 +663,16 @@ struct SplitBillView: View {
             note: "AA 分帳"
         )
         transaction.ledgerName = FeatureStore.currentLedger
-        transaction.splitInfo = "總額 " + LedgerFormat.hkd(totalMinor) + "・" + String(people) + " 人・" + names + " 欠你 " + LedgerFormat.hkd(owedMinor)
+        // v4.1.4：分帳總額以港幣輸入，換算做顯示貨幣先儲存；
+        // 注意：splitInfo 存唔遮嘅金額（顯示嗰陣先經 maskedText 遮），唔好將「****」寫入資料。
+        let displayTotal = LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: totalMinor, currencyCode: "HKD"))
+        let displayOwed = LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: owedMinor, currencyCode: "HKD"))
+        let displayShare = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: shareMinor, currencyCode: "HKD"))
+        let displayOwedMasked = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: owedMinor, currencyCode: "HKD"))
+        transaction.splitInfo = "總額 " + displayTotal + "・" + String(people) + " 人・" + names + " 欠你 " + displayOwed
         modelContext.insert(transaction)
         try? modelContext.save()
-        message = "已入帳，你嗰份 " + LedgerFormat.hkd(shareMinor) + "，" + names + " 欠你 " + LedgerFormat.hkd(owedMinor) + "。"
+        message = "已入帳，你嗰份 " + displayShare + "，" + names + " 欠你 " + displayOwedMasked + "。"
         merchant = ""
         totalText = ""
     }
@@ -683,21 +696,25 @@ struct ForecastView: View {
         }
         let avgIncome = incomeSamples.reduce(0, +) / max(incomeSamples.count, 1)
         let avgExpense = expenseSamples.reduce(0, +) / max(expenseSamples.count, 1)
+        // v4.1.4：定期規則金額按各自原貨幣換算做顯示貨幣先加總，
+        // 唔可以直接將 HKD 假設嘅 raw minor 加落已經換算咗嘅今個月支出。
         let recurringTotal = FeatureStore.recurringRules
             .filter { $0.enabled && $0.directionRaw == "expense" }
-            .reduce(0) { $0 + $1.amountMinor }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
         let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
         let current = LedgerStats.confirmed(transactions, in: thisMonth)
         let currentExpense = LedgerStats.total(current, direction: .expense)
         let currentIncome = LedgerStats.total(current, direction: .income)
         let predictedExpense = max(avgExpense, currentExpense + recurringTotal)
         let predictedBalance = max(avgIncome, currentIncome) - predictedExpense
-        lines.append("過去 3 個月平均收入：" + LedgerFormat.hkd(avgIncome))
-        lines.append("過去 3 個月平均支出：" + LedgerFormat.hkd(avgExpense))
-        lines.append("每月定期支出合計：" + LedgerFormat.hkd(recurringTotal))
-        lines.append("今個月已支出：" + LedgerFormat.hkd(currentExpense))
-        lines.append("預測今個月總支出約：" + LedgerFormat.hkd(predictedExpense))
-        lines.append("預測月尾結餘約：" + LedgerFormat.signedHKD(predictedBalance))
+        // v4.1.4：上面嘅平均數／今個月數已經係顯示貨幣 minor，直接經 maskedBalanceText 顯示，
+        // 唔好再經 convertedMinor 換算多次；隱藏結餘開咗就變「****」。
+        lines.append("過去 3 個月平均收入：" + FeatureStore.maskedBalanceText(avgIncome))
+        lines.append("過去 3 個月平均支出：" + FeatureStore.maskedBalanceText(avgExpense))
+        lines.append("每月定期支出合計：" + FeatureStore.maskedBalanceText(recurringTotal))
+        lines.append("今個月已支出：" + FeatureStore.maskedBalanceText(currentExpense))
+        lines.append("預測今個月總支出約：" + FeatureStore.maskedBalanceText(predictedExpense))
+        lines.append("預測月尾結餘約：" + FeatureStore.maskedBalanceText(predictedBalance))
         if predictedBalance < 0 {
             lines.append("預測會入不敷支，建議減少非必要支出或者調整預算。")
         }
@@ -739,7 +756,8 @@ struct SavingsGoalsView: View {
                         HStack {
                             Text(goal.name)
                             Spacer()
-                            Text(LedgerFormat.hkd(goal.savedMinor) + " / " + LedgerFormat.hkd(goal.targetMinor))
+                            // v4.1.4：儲蓄目標以港幣儲存，換算做顯示貨幣顯示；隱藏結餘開咗就遮住。
+                            Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: goal.savedMinor, currencyCode: "HKD")) + " / " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: goal.targetMinor, currencyCode: "HKD")))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
@@ -798,6 +816,7 @@ struct SavingsGoalsView: View {
 struct CurrencyView: View {
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
+    @AppStorage("hideBalances") private var hideBalances = false
     @State private var rates: [String: Double] = [:]
     @State private var message = ""
 
@@ -841,12 +860,13 @@ struct CurrencyView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(transaction.merchant)
-                            Text(transaction.formattedAmount)
+                            // v4.1.4：原貨幣金額同換算金額都要遮；換算改做顯示貨幣，唔再硬寫港幣。
+                            Text(hideBalances ? "****" : transaction.formattedAmount)
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
                         Spacer()
-                        Text("≈ " + LedgerFormat.hkd(FeatureStore.hkdEquivalent(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
+                        Text(hideBalances ? "****" : "≈ " + FeatureStore.convertedText(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
                             .foregroundStyle(Theme.accent)
                     }
                 }
