@@ -16,16 +16,25 @@ struct ChatMessage: Identifiable {
 
 struct AIChatView: View {
     var initialQuestion: String = ""
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var didAskInitial = false
     @State private var messages: [ChatMessage] = [
-        ChatMessage(isUser: false, text: "你好，我係本機 AI。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？")
+        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係本機 AI。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your on-device AI. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
     ]
     @State private var input = ""
     @State private var isThinking = false
 
-    private let suggestions = ["今個月使咗幾多", "今個月餐飲使咗幾多", "邊度使最多", "預算用咗幾多", "今日使咗幾多", "有幾多待確認"]
+    // 建議問題：顯示跟語言翻譯，問嗰陣用返中文原句（LocalAIAnswer 嘅「邊度使最多」等分支只認中文，見 CoreFeatures.swift）。
+    private let suggestions: [(zh: String, en: String)] = [
+        (zh: "今個月使咗幾多", en: "How much did I spend this month"),
+        (zh: "今個月餐飲使咗幾多", en: "How much did I spend on dining this month"),
+        (zh: "邊度使最多", en: "Where did I spend the most"),
+        (zh: "預算用咗幾多", en: "How much of my budget have I used"),
+        (zh: "今日使咗幾多", en: "How much did I spend today"),
+        (zh: "有幾多待確認", en: "How many pending transactions")
+    ]
 
     var body: some View {
         ZStack {
@@ -45,7 +54,7 @@ struct AIChatView: View {
                             }
                         }
                         if isThinking {
-                            ProgressView("諗緊…")
+                            ProgressView(AppLanguage.text("諗緊…", "Thinking…", code: appLanguage))
                                 .foregroundStyle(Theme.secondaryText)
                         }
                     }
@@ -53,9 +62,9 @@ struct AIChatView: View {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(suggestions, id: \.self) { suggestion in
-                            Button(suggestion) {
-                                ask(suggestion)
+                        ForEach(suggestions, id: \.zh) { suggestion in
+                            Button(AppLanguage.text(suggestion.zh, suggestion.en, code: appLanguage)) {
+                                ask(suggestion.zh)
                             }
                             .font(.caption)
                             .padding(.horizontal, 10)
@@ -69,7 +78,7 @@ struct AIChatView: View {
                     .padding(.vertical, 8)
                 }
                 HStack(spacing: 10) {
-                    TextField("問下你嘅帳目…", text: $input)
+                    TextField(AppLanguage.text("問下你嘅帳目…", "Ask about your ledger…", code: appLanguage), text: $input)
                         .textFieldStyle(.roundedBorder)
                     Button {
                         ask(input)
@@ -83,7 +92,7 @@ struct AIChatView: View {
                 .padding(16)
             }
         }
-        .navigationTitle("AI 對話（本機）")
+        .navigationTitle(AppLanguage.text("AI 對話（本機）", "AI Chat (On-device)", code: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if !initialQuestion.isEmpty && !didAskInitial {
@@ -118,7 +127,7 @@ struct AIChatView: View {
                 return nil
             }
             let session = LanguageModelSession()
-            let prompt = "你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，唔好作新數字。"
+            let prompt = AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + question + "\". Data calculated on-device: " + localAnswer + ". Restate it in a natural tone and give one suggestion. Do not invent new figures.")
             do {
                 let response = try await session.respond(to: prompt)
                 let text = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
