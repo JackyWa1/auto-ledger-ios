@@ -135,6 +135,15 @@ button:disabled{cursor:not-allowed;}
 .rank-row .amt{font-size:15px;font-weight:800;color:var(--expense);white-space:nowrap;}
 .rank-row .share{font-size:11.5px;color:var(--muted);font-weight:700;margin-top:1px;}
 .rank-row .chev{flex:none;color:var(--muted);}
+
+/* 圖表左右拉切期（Apple 健康式）：跟手位移、放手吸附，垂直捲動保留 */
+.swipe-chart{touch-action:pan-y;overflow:hidden;cursor:grab;user-select:none;-webkit-user-select:none;}
+.swipe-chart:active{cursor:grabbing;}
+.swipe-chart .swipe-inner{will-change:transform;}
+.trend-nav{display:flex;align-items:center;gap:8px;margin-bottom:6px;}
+.trend-nav .win{flex:1;text-align:center;font-size:12.5px;color:var(--muted);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.trend-nav button{width:34px;height:30px;border-radius:9px;background:var(--card2);color:var(--text);border:1px solid var(--border);font-size:17px;line-height:1;}
+.trend-nav button:disabled{opacity:.4;}
 .dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:middle;}
 .dir-toggle{display:flex;gap:4px;margin-bottom:12px;}
 .dir-toggle button{flex:1;background:var(--card);color:var(--muted);padding:10px 4px;border-radius:10px;font-size:14px;border:1px solid var(--border);}
@@ -334,7 +343,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
     </div>
     <div class="row" style="margin-bottom:10px"><b id="stats-period-title" style="font-size:16px">統計</b>
       <span class="hdr-pill"><button onclick="shiftStatsPeriod(-1)" aria-label="上一段">‹</button><span id="stats-period-label"></span><button id="stats-period-next" onclick="shiftStatsPeriod(1)" aria-label="下一段">›</button></span></div>
-    <div class="card"><h2 id="stats-6m-title">最近 6 個月</h2><div id="stats-6m" style="display:flex; align-items:flex-end; gap:8px; height:190px; padding-top:8px"></div><div id="stats-bar-legend" class="bar-legend"></div></div>
+    <div class="card"><h2 id="stats-6m-title">最近 6 個月</h2><div id="stats-6m" class="swipe-chart" style="display:flex; align-items:flex-end; gap:8px; height:190px; padding-top:8px"></div><div id="stats-bar-legend" class="bar-legend"></div></div>
     <div id="stats-expense-view">
       <div class="card"><h2><span data-i18n="cats">支出分類</span><span id="stats-cat-total" style="float:right;color:var(--expense);font-size:15px"></span></h2><div id="stats-cat-list"></div></div>
       <div class="card"><h2 class="merch-head"><span data-i18n="merchantRank">商戶排行榜</span><span class="period" id="stats-merchants-period"></span><span class="total" id="stats-merchants-total"></span></h2><div id="stats-merchants"></div></div>
@@ -348,8 +357,9 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
           <button data-tdir="expense" class="active" onclick="setTrendDir('expense')" data-i18n="expense">支出</button>
           <button data-tdir="income" onclick="setTrendDir('income')" data-i18n="income">收入</button>
         </div>
+        <div class="trend-nav"><button id="trend-prev" onclick="shiftTrendWindow(-1)" aria-label="之前">‹</button><span class="win" id="trend-window"></span><button id="trend-next" onclick="shiftTrendWindow(1)" aria-label="之後">›</button></div>
         <div id="trend-summary" class="small" style="margin-bottom:6px"></div>
-        <div id="stats-chart"></div>
+        <div id="stats-chart" class="swipe-chart"></div>
         <div id="trend-detail" class="small" style="margin-top:6px;min-height:16px"></div>
       </div>
     </div>
@@ -1241,6 +1251,34 @@ let statsGran='month', statsPeriodOffset=0, statsDayShift=0;
 function setStatsGran(g){ statsGran=g; statsPeriodOffset=0; statsDayShift=0; render(); }
 function selectStatsBar(i,last){ if(i===last) return; if(statsGran==='day'){ statsDayShift+=i-last; } else { statsPeriodOffset=Math.min(0,statsPeriodOffset+i-last); } render(); }
 function shiftStatsPeriod(d){ statsPeriodOffset=Math.min(0, statsPeriodOffset+d); render(); }
+function shiftStatsWindow(dir){ // dir -1=之前 +1=之後，唔去未來
+  if(statsGran==='day'){ const total=statsPeriodOffset*7+statsDayShift+dir*7; if(total>0) return; statsDayShift+=dir*7; }
+  else { const next=Math.min(0,statsPeriodOffset+dir); if(next===statsPeriodOffset) return; statsPeriodOffset=next; }
+  render();
+}
+var _swipeSuppressClickUntil=0;
+function attachSwipeChart(el,onShift){
+  if(!el||el.dataset.swipeBound) return; el.dataset.swipeBound='1';
+  let startX=null,startY=null,dx=0,dragging=false;
+  const inner=()=>el.querySelector('.swipe-inner')||el;
+  el.addEventListener('pointerdown',e=>{ startX=e.clientX; startY=e.clientY; dx=0; dragging=false;
+    try{ el.setPointerCapture(e.pointerId); }catch(_){} });
+  el.addEventListener('pointermove',e=>{ if(startX==null) return;
+    const mx=e.clientX-startX, my=e.clientY-startY;
+    if(!dragging && Math.abs(mx)>8 && Math.abs(mx)>Math.abs(my)) dragging=true;
+    if(!dragging) return;
+    dx=mx; const t=inner(); t.style.transition='none';
+    t.style.transform='translateX('+(dx*0.65)+'px)'; });
+  const end=()=>{ if(startX==null) return;
+    const wasDrag=dragging, finalDx=dx; startX=null; dragging=false; dx=0;
+    const t=inner(); t.style.transition='transform .22s ease'; t.style.transform='translateX(0)';
+    if(wasDrag && Math.abs(finalDx)>=48){ _swipeSuppressClickUntil=Date.now()+350;
+      onShift(finalDx<0?-1:1); } // 向左拉=之前，向右拉=返嚟
+    else if(wasDrag){ _swipeSuppressClickUntil=Date.now()+350; } };
+  el.addEventListener('pointerup',end);
+  el.addEventListener('pointercancel',end);
+  el.addEventListener('click',e=>{ if(Date.now()<_swipeSuppressClickUntil){ e.stopPropagation(); e.preventDefault(); } },true);
+}
 function statsToday(){ const mp=monthParts(0); return new Date(mp.y, mp.m-1, 11); }
 function mondayOf(d){ const x=new Date(d.getFullYear(),d.getMonth(),d.getDate()); const diff=(x.getDay()+6)%7; x.setDate(x.getDate()-diff); return x; }
 function dateKey(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
@@ -1260,23 +1298,26 @@ function statsPeriodLabel(){
 }
 
 // 支出趨勢圖：日（近30日）／週（近12週）／月（近12個月），SVG 折線＋面積
-var _trendGran='day', _trendDir='expense', _trendSel=null;
-function setTrendGran(g){ _trendGran=g; _trendSel=null; render(); }
+var _trendGran='day', _trendDir='expense', _trendSel=null, _trendOffset=0;
+function setTrendGran(g){ _trendGran=g; _trendSel=null; _trendOffset=0; render(); }
+function shiftTrendWindow(dir){ const next=Math.min(0,_trendOffset+dir); if(next===_trendOffset) return; _trendOffset=next; _trendSel=null; render(); }
+function trendStepDays(){ return _trendGran==='day'?7:_trendGran==='week'?28:0; }
 function setTrendDir(d){ _trendDir=d; _trendSel=null; render(); }
 function selectTrendPoint(i){ _trendSel=i; render(); }
 function trendData(){
   const today=statsToday(); const pts=[];
   const sumIn=(start,end)=>confirmed().filter(t=>t.dir===_trendDir && t.date.slice(0,10)>=dateKey(start) && t.date.slice(0,10)<dateKey(end)).reduce((a,t)=>a+converted(t,S.currency),0);
   if(_trendGran==='day'){
-    for(let i=29;i>=0;i--){ const d=new Date(today); d.setDate(d.getDate()-i); const e=new Date(d); e.setDate(e.getDate()+1);
+    const anchor=new Date(today); anchor.setDate(anchor.getDate()+_trendOffset*7);
+    for(let i=29;i>=0;i--){ const d=new Date(anchor); d.setDate(d.getDate()-i); const e=new Date(d); e.setDate(e.getDate()+1);
       pts.push({label:(d.getMonth()+1)+'/'+d.getDate(), full:S.lang==='en'?d.getDate()+'/'+(d.getMonth()+1)+'/'+d.getFullYear():d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日', value:sumIn(d,e)}); }
   } else if(_trendGran==='week'){
-    const curMon=mondayOf(today);
+    const curMon=mondayOf(today); curMon.setDate(curMon.getDate()+_trendOffset*28);
     for(let i=11;i>=0;i--){ const d=new Date(curMon); d.setDate(d.getDate()-i*7); const e=new Date(d); e.setDate(e.getDate()+7);
       const endD=new Date(e); endD.setDate(endD.getDate()-1);
       pts.push({label:d.getDate()+'/'+(d.getMonth()+1), full:(d.getMonth()+1)+'月'+d.getDate()+'日–'+(endD.getMonth()+1)+'月'+endD.getDate()+'日', value:sumIn(d,e)}); }
   } else {
-    for(let i=11;i>=0;i--){ const d=new Date(today.getFullYear(),today.getMonth()-i,1); const e=new Date(today.getFullYear(),today.getMonth()-i+1,1);
+    for(let i=11;i>=0;i--){ const d=new Date(today.getFullYear(),today.getMonth()+_trendOffset-i,1); const e=new Date(today.getFullYear(),today.getMonth()+_trendOffset-i+1,1);
       pts.push({label:S.lang==='en'?MONTHS_EN[d.getMonth()].slice(0,3):(d.getMonth()+1)+'月', full:S.lang==='en'?MONTHS_EN[d.getMonth()]+' '+d.getFullYear():d.getFullYear()+'年'+(d.getMonth()+1)+'月', value:sumIn(d,e)}); }
   }
   return pts;
@@ -1302,14 +1343,18 @@ function renderTrend(){
   const labels=pts.map((p,i)=>i%step===0||i===pts.length-1?'<text x="'+X(i).toFixed(1)+'" y="'+(H-6)+'" font-size="10" fill="#748695" text-anchor="middle">'+escHtml(p.label)+'</text>':'').join('');
   const dots=pts.map((p,i)=>'<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(p.value).toFixed(1)+'" r="'+(_trendSel===i?5:3)+'" fill="'+(_trendSel===i?'#F5EFE8':color)+'" stroke="'+color+'" stroke-width="2"/>'
     +'<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(p.value).toFixed(1)+'" r="13" fill="transparent" style="cursor:pointer" onclick="selectTrendPoint('+i+')"><title>'+escHtml(p.full)+' '+escHtml(masked(fmt(p.value,S.currency)))+'</title></circle>').join('');
-  chart.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block" role="img" aria-label="'+L('支出趨勢圖','Spending trend chart')+'">'
+  chart.innerHTML='<div class="swipe-inner"><svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block" role="img" aria-label="'+L('支出趨勢圖','Spending trend chart')+'">'
     +'<defs><linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+color+'" stop-opacity="0.35"/><stop offset="1" stop-color="'+color+'" stop-opacity="0.02"/></linearGradient></defs>'
     +'<path d="'+area+'" fill="url(#trendFill)"/>'
     +'<line x1="'+padL+'" x2="'+(W-padR)+'" y1="'+avgY.toFixed(1)+'" y2="'+avgY.toFixed(1)+'" stroke="#748695" stroke-width="1" stroke-dasharray="5 4"/>'
     +'<text x="'+(W-padR)+'" y="'+(avgY-4).toFixed(1)+'" font-size="10" fill="#748695" text-anchor="end">'+L('平均 ','Avg ')+escHtml(masked(fmt(avg,S.currency)))+'</text>'
     +'<text x="'+padL+'" y="12" font-size="10" fill="#748695">'+escHtml(masked(fmt(maxV,S.currency)))+'</text>'
     +'<path d="'+line+'" fill="none" stroke="'+color+'" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>'
-    +dots+labels+'</svg>';
+    +dots+labels+'</svg></div>';
+  const winEl=document.getElementById('trend-window');
+  if(winEl&&pts.length) winEl.textContent=pts[0].full+' – '+pts[pts.length-1].full;
+  const nextBtn=document.getElementById('trend-next'); if(nextBtn) nextBtn.disabled=_trendOffset>=0;
+  attachSwipeChart(chart,dir=>shiftTrendWindow(dir));
   const det=document.getElementById('trend-detail');
   if(det){ const p=_trendSel!=null?pts[_trendSel]:null;
     det.innerHTML=p?('<b>'+escHtml(p.full)+'</b> · '+(_trendDir==='income'?L('收入','Income'):L('支出','Expenses'))+' <b>'+masked(fmt(p.value,S.currency))+'</b>')
@@ -1532,6 +1577,7 @@ function render(){
     // 圖例：只列可見期間出現過嘅分類，按總額大至細
     const legendTotals={};
     bars.forEach(b=>b.segs.forEach(([c,v])=>{ legendTotals[c]=(legendTotals[c]||0)+v; }));
+    attachSwipeChart(el,dir=>shiftStatsWindow(dir));
     const legendEl=document.getElementById('stats-bar-legend');
     if(legendEl) legendEl.innerHTML=Object.entries(legendTotals).sort((a,b)=>b[1]-a[1])
       .map(([c])=>'<span><span class="sq" style="background:'+catColor(c)+'"></span>'+catIcon(c)+' '+escHtml(c)+'</span>').join('');
