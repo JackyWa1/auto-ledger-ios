@@ -1056,12 +1056,12 @@ enum StatementImporter {
               let amount = amountValue(from: fields[amountIndex]), amount.value != 0 else {
             return nil
         }
-        var currencyCode = "HKD"
+        var detectedCurrency = "HKD"
         if let currencyIndex = header.currency, currencyIndex < fields.count,
            let found = currencyCode(from: fields[currencyIndex]) {
-            currencyCode = found
+            detectedCurrency = found
         } else if let found = currencyCode(from: fields[amountIndex]) {
-            currencyCode = found
+            detectedCurrency = found
         }
         var direction: TransactionDirection? = nil
         if let directionIndex = header.direction, directionIndex < fields.count {
@@ -1078,8 +1078,8 @@ enum StatementImporter {
         return ParsedLine(
             date: date,
             merchant: merchant.trimmingCharacters(in: .whitespaces).isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant.trimmingCharacters(in: .whitespaces),
-            amountMinor: amountMinor(for: amount.value, currencyCode: currencyCode),
-            currencyCode: currencyCode,
+            amountMinor: amountMinor(for: amount.value, currencyCode: detectedCurrency),
+            currencyCode: detectedCurrency,
             direction: finalDirection
         )
     }
@@ -1116,11 +1116,11 @@ enum StatementImporter {
         guard let finalDate = date, let finalAmount = bestAmount, finalAmount.value != 0 else {
             return nil
         }
-        var currencyCode = "HKD"
+        var detectedCurrency = "HKD"
         if let amountIndex = amountIndex, let found = currencyCode(from: fields[amountIndex]) {
-            currencyCode = found
+            detectedCurrency = found
         } else if let found = currencyCode(from: fields.joined(separator: " ")) {
-            currencyCode = found
+            detectedCurrency = found
         }
         let finalDirection = direction ?? (finalAmount.value < 0 ? .expense : .income)
         var merchantParts: [String] = []
@@ -1137,8 +1137,8 @@ enum StatementImporter {
         return ParsedLine(
             date: finalDate,
             merchant: merchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant,
-            amountMinor: amountMinor(for: finalAmount.value, currencyCode: currencyCode),
-            currencyCode: currencyCode,
+            amountMinor: amountMinor(for: finalAmount.value, currencyCode: detectedCurrency),
+            currencyCode: detectedCurrency,
             direction: finalDirection
         )
     }
