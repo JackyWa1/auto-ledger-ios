@@ -2742,21 +2742,31 @@ var SUB_CATALOG=[
  {n:'Nintendo Switch Online',icon:'🎮',cat:'遊戲',plans:[['個人（年費平均）',13,1],['家庭（年費平均）',25,8],['個人+擴充包（年費平均）',27,1],['家庭+擴充包（年費平均）',48,8]]},
  {n:'PS Plus',icon:'🕹️',cat:'遊戲',plans:[['基本',70,1],['升級',105,1],['高級',125,1]]},
  {n:'Xbox Game Pass',icon:'🎯',cat:'遊戲',plans:[['Ultimate',120,1],['PC（季費平均）',50,1]]},
+ {n:'中電',icon:'⚡',cat:'家居賬單',alias:'CLP 電力',plans:[['每月賬單',0,1]]},
+ {n:'港燈',icon:'💡',cat:'家居賬單',alias:'HK Electric 電力',plans:[['每月賬單',0,1]]},
+ {n:'煤氣公司',icon:'🔥',cat:'家居賬單',alias:'Towngas 煤氣',plans:[['每月賬單',0,1]]},
+ {n:'水務署',icon:'💧',cat:'家居賬單',alias:'WSD 水費',plans:[['每月賬單',0,1]]},
+ {n:'HKT 網上行',icon:'🌐',cat:'家居賬單',alias:'NETVIGATOR 寬頻 PCCW',plans:[['每月賬單',0,1]]},
+ {n:'CSL',icon:'📱',cat:'家居賬單',alias:'流動電話',plans:[['每月賬單',0,1]]},
+ {n:'SmarTone',icon:'📱',cat:'家居賬單',alias:'數碼通 流動電話',plans:[['每月賬單',0,1]]},
+ {n:'3HK',icon:'📱',cat:'家居賬單',alias:'和記 流動電話',plans:[['每月賬單',0,1]]},
+ {n:'HKBN',icon:'🌐',cat:'家居賬單',alias:'香港寬頻',plans:[['每月賬單',0,1]]},
+ {n:'i-Cable',icon:'📺',cat:'家居賬單',alias:'有線電視 寬頻',plans:[['每月賬單',0,1]]},
 ];
 var _subCatFilter=_subCatFilter||'';
 var _subCatCat=_subCatCat||'全部';
 var _subCatSelected=_subCatSelected||'';
-var SUB_BRAND={'YouTube Premium':'#FF0033','Netflix':'#E50914','Disney+':'#1B3FA0','Apple TV':'#555555','HBO Max':'#5822B4','Amazon Prime Video':'#00A8E1','Viu Premium':'#F5C518','myTV SUPER Gold':'#E60012','hmvod':'#7B2CBF','Spotify Premium':'#1DB954','Apple Music':'#FA2D48','KKBOX':'#00B4A2','JOOX VIP':'#8E44AD','iCloud+':'#3B82F6','Google One':'#4285F4','Microsoft 365':'#D83B01','ChatGPT Plus':'#10A37F','Google AI Pro':'#8B5CF6','Adobe 攝影計劃':'#ED1C24','Nintendo Switch Online':'#E60012','PS Plus':'#003791','Xbox Game Pass':'#107C10'};
-function subCatBucket(c){ return ['影視','音樂','雲端','遊戲','AI'].includes(c)?c:'其他'; }
+var SUB_BRAND={'YouTube Premium':'#FF0033','Netflix':'#E50914','Disney+':'#1B3FA0','Apple TV':'#555555','HBO Max':'#5822B4','Amazon Prime Video':'#00A8E1','Viu Premium':'#F5C518','myTV SUPER Gold':'#E60012','hmvod':'#7B2CBF','Spotify Premium':'#1DB954','Apple Music':'#FA2D48','KKBOX':'#00B4A2','JOOX VIP':'#8E44AD','iCloud+':'#3B82F6','Google One':'#4285F4','Microsoft 365':'#D83B01','ChatGPT Plus':'#10A37F','Google AI Pro':'#8B5CF6','Adobe 攝影計劃':'#ED1C24','Nintendo Switch Online':'#E60012','PS Plus':'#003791','Xbox Game Pass':'#107C10','中電':'#E31837','港燈':'#F26522','煤氣公司':'#005EB8','水務署':'#0099D8','HKT 網上行':'#7C3AED','CSL':'#E60012','SmarTone':'#8DC63F','3HK':'#FF6B00','HKBN':'#FFD200','i-Cable':'#003DA5'};
+function subCatBucket(c){ return ['影視','音樂','雲端','遊戲','AI','家居賬單'].includes(c)?c:'其他'; }
 function setSubCatCat(c){ _subCatCat=c; renderSubCatalog(); }
 function renderSubCatalog(){
   const el=document.getElementById('sub-catalog'); if(!el) return;
   const q=String(_subCatFilter||'').trim().toLowerCase();
-  const cats=['全部','影視','音樂','雲端','遊戲','AI','其他'];
-  const catEn={'全部':'All','影視':'Video','音樂':'Music','雲端':'Cloud','遊戲':'Games','AI':'AI','其他':'Other'};
-  const items=(SUB_CATALOG||[]).filter(x=>(_subCatCat==='全部'||subCatBucket(x.cat)===_subCatCat)&&(!q||x.n.toLowerCase().includes(q)||x.cat.includes(q)));
+  const cats=['全部','影視','音樂','雲端','遊戲','AI','家居賬單','其他'];
+  const catEn={'全部':'All','影視':'Video','音樂':'Music','雲端':'Cloud','遊戲':'Games','AI':'AI','家居賬單':'Utilities','其他':'Other'};
+  const items=(SUB_CATALOG||[]).filter(x=>(_subCatCat==='全部'||subCatBucket(x.cat)===_subCatCat)&&(!q||x.n.toLowerCase().includes(q)||x.cat.includes(q)||String(x.alias||'').toLowerCase().includes(q)));
   el.innerHTML=`<h3 style="margin:4px 0 4px">🇭🇰 ${L('香港常用訂閱','Popular HK subscriptions')}</h3>
-  <p class="muted" style="margin:0 0 10px">${L('參考價（2026-12 查證），撳計劃即填入，金額可以改。','Reference prices checked Dec 2026; tap a plan to prefill, amount stays editable.')}</p>
+  <p class="muted" style="margin:0 0 10px">${L('參考價（2026-12 查證），撳計劃即填入，金額可以改；家居賬單金額自己填。','Reference prices checked Dec 2026; tap a plan to prefill, amount stays editable. Utility bills: enter your own amount.')}</p>
   <input id="sub-cat-search" class="subcat-search" type="search" placeholder="🔍 ${L('搜尋服務…','Search services…')}" value="${escAttr(_subCatFilter||'')}" oninput="_subCatFilter=this.value;renderSubCatalog();const i=document.getElementById('sub-cat-search');i.focus();i.setSelectionRange(i.value.length,i.value.length)">
   <div class="subcat-filters">${cats.map(c=>`<button class="subcat-fchip${_subCatCat===c?' active':''}" onclick="setSubCatCat('${c}')">${L(c,catEn[c])}</button>`).join('')}</div>
   <div class="subcat-grid">`+items.map(x=>{
@@ -2765,7 +2775,7 @@ function renderSubCatalog(){
     return `<div class="subcat-card"><div class="subcat-head"><div class="subcat-avatar" style="background:${brand}">${initial}</div><div style="min-width:0"><div class="subcat-name" title="${escAttr(x.n)}">${escHtml(x.n)}</div><div class="subcat-cat">${x.icon} ${L(x.cat,catEn[subCatBucket(x.cat)]||x.cat)}</div></div></div><div class="subcat-plans">`+
     x.plans.map(pl=>{
       const sel=_subCatSelected===x.n+'|'+pl[0];
-      return `<button class="subcat-plan${sel?' sel':''}" onclick="pickSubCatalog('${escAttr(x.n)}','${escAttr(pl[0])}',${pl[1]},${pl[2]})"><span class="pn">${escHtml(pl[0])}</span><span class="pp"><span class="price">HK$${pl[1]}</span><span class="per">${L('/月','/mo')}${pl[2]>1?' · '+L('每人約 $','≈$')+(pl[1]/pl[2]).toFixed(1):''}</span></span></button>`;
+      return `<button class="subcat-plan${sel?' sel':''}" onclick="pickSubCatalog('${escAttr(x.n)}','${escAttr(pl[0])}',${pl[1]},${pl[2]})"><span class="pn">${escHtml(pl[0])}</span><span class="pp">${pl[1]>0?`<span class="price">HK$${pl[1]}</span><span class="per">${L('/月','/mo')}${pl[2]>1?' · '+L('每人約 $','≈$')+(pl[1]/pl[2]).toFixed(1):''}</span>`:`<span class="price">${L('自填金額','Your amount')}</span><span class="per">${L('/月','/mo')}</span>`}</span></button>`;
     }).join('')+`</div></div>`;
   }).join('')+`</div>`+(items.length?'':`<p class="muted">${L('搵唔到','No matches')}</p>`);
 }
@@ -2774,8 +2784,11 @@ function pickSubCatalog(service,plan,price,people){
   _subCatSelected=service+'|'+plan; renderSubCatalog();
   const next=new Date(); next.setMonth(next.getMonth()+1);
   const iso=next.toISOString().slice(0,10);
-  openSubForm(-1,{n:service+' '+plan,a:Math.round(price*100),next:iso,cycle:'monthly',category:'訂閱'});
-  if(people>1) toast(L('家庭計劃：','Family plan: ')+people+L(' 人攤分每人約 HK$',' people ≈ HK$')+(price/people).toFixed(1)+L('/月','/mo'));
+  const item=(SUB_CATALOG||[]).find(x=>x.n===service);
+  const isUtility=item&&item.cat==='家居賬單';
+  openSubForm(-1,{n:isUtility?service:service+' '+plan,a:Math.round(price*100),next:iso,cycle:'monthly',category:isUtility?'家居水電':'訂閱'});
+  if(isUtility) toast(L('家居賬單：填返你嘅金額同到期日','Utility bill: enter your amount and due date'));
+  else if(people>1) toast(L('家庭計劃：','Family plan: ')+people+L(' 人攤分每人約 HK$',' people ≈ HK$')+(price/people).toFixed(1)+L('/月','/mo'));
 }
 
 // ---------- 實用批：還款提醒/訂閱雷達/分拆/收據配對/每週慳錢卡 ----------
