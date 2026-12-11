@@ -2648,7 +2648,7 @@ function renderCardSettings(){
   }
   el.innerHTML=html;
 }
-// 訂閱雷達：只由交易紀錄偵測（同商戶≥2次、間隔20-40日、金額相近）
+// 訂閱雷達計分制：間隔/日子/金額/分類/已知商戶計分，≥85肯定、55-84疑似（3筆規律≥70肯定）、日常分類扣分
 function merchantKey(m){ return String(m||'').trim().toLowerCase().replace(/\s+/g,' '); }
 function isManualSubMerchant(m){
   const k=merchantKey(m); if(!k) return false;
@@ -2656,6 +2656,8 @@ function isManualSubMerchant(m){
 }
 function detectRecurring(){
   const generic=/^(消費|鐵路|巴士|octopus|八達通.*|支付寶|alipayhk)$/i;
+  const knownSub=/apple|icloud|netflix|spotify|youtube|disney|hbo|prime video|viu|mytv|kkbox|joox|chatgpt|google one|microsoft|adobe|nintendo|playstation|xbox|hutchison|csl|smt|smartone|3hk|3supreme|hkbn|now tv|now e/i;
+  const dailyCats=['餐飲','超市','交通','便利店'];
   const groups={};
   confirmed().filter(t=>t.dir==='expense'&&t.merchant&&!generic.test(String(t.merchant).trim()))
     .forEach(t=>{ const k=merchantKey(t.merchant); (groups[k]=groups[k]||[]).push(t); });
@@ -2663,7 +2665,6 @@ function detectRecurring(){
   Object.values(groups).forEach(list=>{
     if(list.length<2) return;
     const sorted=[...list].sort((a,b)=>a.date<b.date?-1:1);
-    // 搵鏈：相鄰兩筆間隔20-40日、金額相差≤10%；同一商戶可有多條唔同金額鏈（如 Apple $28+$78）
     const chains=[];
     for(let i=0;i<sorted.length;i++){
       const chain=[sorted[i]];
@@ -2689,17 +2690,45 @@ function detectRecurring(){
     const gaps=[]; for(let i=1;i<best.length;i++) gaps.push(daysBetween(best[i-1].date.slice(0,10),best[i].date.slice(0,10)));
     const avgGap=Math.round(gaps.reduce((a,b)=>a+b,0)/gaps.length);
     const lastAmt=amountInHKD(last), prevAmt=amountInHKD(prev);
-    out.push({merchant:last.merchant,count:best.length,amount:lastAmt,prevAmount:prevAmt,
+    // 計分制
+    let score=0; const reasons=[];
+    if(avgGap>=25&&avgGap<=35){score+=40;reasons.push(L('相隔約一個月','~monthly gap'));}
+    else {score+=20;reasons.push(L('相隔 20–40 日','20–40 day gap'));}
+    const domDiff=Math.abs(+last.date.slice(8,10)-(+prev.date.slice(8,10)));
+    if(domDiff<=2){score+=25;reasons.push(L('每月差唔多日子','similar day monthly'));}
+    else if(domDiff<=4){score+=15;reasons.push(L('日子接近','close day'));}
+    const amtDiff=prevAmt>0?Math.abs(lastAmt-prevAmt)/prevAmt:1;
+    if(amtDiff<=0.01){score+=25;reasons.push(L('金額一樣','same amount'));}
+    else if(amtDiff<=0.05){score+=15;reasons.push(L('金額接近','similar amount'));}
+    else {score+=5;}
+    const cats=best.map(t=>t.category);
+    if(cats.includes('訂閱')||cats.includes('電訊')||cats.includes('通訊')){score+=20;reasons.push(L('訂閱／電訊分類','subscription/telecom category'));}
+    if(knownSub.test(last.merchant)){score+=20;reasons.push(L('已知訂閱商戶','known subscription merchant'));}
+    const isDaily=cats.some(c=>dailyCats.includes(c));
+    if(isDaily){score-=25;reasons.push(L('日常分類扣分','daily category penalty'));}
+    if(best.length>=3){score+=15;reasons.push(L('3 筆或以上規律','3+ regular charges'));}
+    score=Math.max(0,Math.min(100,score));
+    if(isDaily&&best.length<3&&score>=80) score=79; // 日常分類2筆最高疑似
+    const confidence=(best.length>=3&&score>=70)||score>=85?'sure':(score>=55?'suspect':'none');
+    if(confidence==='none') return;
+    out.push({merchant:last.merchant,count:best.length,amount:lastAmt,prevAmount:prevAmt,score,confidence,reasons,
       priceUp:lastAmt>prevAmt*1.02,gapDays:avgGap,next:addDaysKey(last.date.slice(0,10),avgGap),detected:true,
       basis:best.map(t=>({date:t.date.slice(0,10),amount:amountInHKD(t),category:t.category}))});
     });
   });
-  return out.filter(d=>!isManualSubMerchant(d.merchant)).sort((a,b)=>a.next<b.next?-1:1);
+  return out.filter(d=>!isManualSubMerchant(d.merchant)&&!(S.detectIgnored||[]).includes(merchantKey(d.merchant)+'|'+Math.round(d.amount))).sort((a,b)=>b.score-a.score||(a.next<b.next?-1:1));
 }
 function subRadarItems(){ return detectRecurring(); }
 function addDetectedSub(idx){
   const d=detectRecurring()[idx]; if(!d) return;
   openSubForm(-1,{n:d.merchant,a:Math.round(d.amount*100),next:d.next,cycle:'monthly',category:'訂閱'});
+}
+function ignoreDetectedSub(idx){
+  const d=detectRecurring()[idx]; if(!d) return;
+  S.detectIgnored=S.detectIgnored||[];
+  const k=merchantKey(d.merchant)+'|'+Math.round(d.amount);
+  if(!S.detectIgnored.includes(k)) S.detectIgnored.push(k);
+  save(); render(); toast(L('已忽略，唔再提示：','Ignored, will not suggest again: ')+d.merchant);
 }
 function renderSubRadar(){
   const el=document.getElementById('subs-radar'); if(!el) return;
@@ -2707,11 +2736,11 @@ function renderSubRadar(){
   el.innerHTML=`<h3 style="margin:4px 0 8px">📡 ${L('訂閱雷達（自動偵測）','Subscription radar (auto-detected)')}</h3>`+(items.length?items.map((x,idx)=>{
     const d=daysBetween(today,x.next);
     const basis=x.basis.map(b=>fmtDate(b.date)+' '+masked(fmt(b.amount*RATES[S.currency],S.currency))).join('、');
-    return `<div class="txn"><div style="min-width:0"><div class="m">${escHtml(x.merchant)} <span class="badge">${L('自動偵測','Detected')}</span>${x.priceUp?' <span class="badge" style="color:var(--expense)">⚠️ '+L('加價','Price up')+' '+masked(fmt(x.prevAmount*RATES[S.currency],S.currency))+' → '+masked(fmt(x.amount*RATES[S.currency],S.currency))+'</span>':''}</div>
+    return `<div class="txn"><div style="min-width:0"><div class="m">${escHtml(x.merchant)} <span class="badge">${x.confidence==='sure'?L('肯定係訂閱','Likely subscription'):L('疑似訂閱','Possible subscription')} ${x.score}</span>${x.priceUp?' <span class="badge" style="color:var(--expense)">⚠️ '+L('加價','Price up')+' '+masked(fmt(x.prevAmount*RATES[S.currency],S.currency))+' → '+masked(fmt(x.amount*RATES[S.currency],S.currency))+'</span>':''}</div>
     <div class="s">${L('下次預計','Next expected')} ${fmtDate(x.next)}${d>=0&&d<=3?' ⚠️ '+L('3 日內到期','due within 3 days'):''}・${L('約每 ','every ~')}${x.gapDays}${L(' 日',' days')}</div>
-    <div class="s">${L('根據：','Based on: ')}${basis}</div>
-    <button class="btn btn-ghost" style="min-height:34px;margin-top:4px" onclick="addDetectedSub(${idx})">${L('＋ 加入訂閱','+ Add as subscription')}</button></div>
-    <div class="amt exp">−${masked(fmt(x.amount*RATES[S.currency],S.currency))}</div></div>`;}).join(''):`<p class="muted">${L('未偵測到定期扣款（要同商戶最少 2 次、相隔 20–40 日、金額相近）','No recurring charges detected (needs ≥2 charges, 20–40 days apart, similar amounts)')}</p>`);
+    <div class="s">${L('根據：','Based on: ')}${basis}・${(x.reasons||[]).join('、')}</div>
+    <button class="btn btn-ghost" style="min-height:34px;margin-top:4px" onclick="addDetectedSub(${idx})">${x.confidence==='sure'?L('＋ 加入訂閱','+ Add as subscription'):L('✓ 係訂閱，加入','✓ Yes, add')}</button> <button class="btn btn-ghost" style="min-height:34px;margin-top:4px" onclick="ignoreDetectedSub(${idx})">${L('忽略','Ignore')}</button></div>
+    <div class="amt exp">−${masked(fmt(x.amount*RATES[S.currency],S.currency))}</div></div>`;}).join(''):`<p class="muted">${L('未偵測到定期扣款（計分制：相隔約一個月、日子同金額接近先提示）','No recurring charges detected (scoring: ~monthly gap, similar day and amount)')}</p>`);
 }
 function subBanners(){
   const today=dateKey(todayDate());
