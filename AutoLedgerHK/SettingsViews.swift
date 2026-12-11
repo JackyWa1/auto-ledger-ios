@@ -60,16 +60,12 @@ private var transactions: [LedgerTransaction]
 
 @State private var exportURL: URL? = nil
 @State private var showingShortcutSetup = false
-@State private var hideBalances = false
-@State private var displayCurrency = "HKD"
-@State private var appLanguage = "system"
-@State private var overBudgetAlertsEnabled = true
+@State private var showingAccounts = false
+@AppStorage("appLanguage") private var appLanguage = "system"
 @State private var exportRange: CSVExportRange = .thisMonth
 @State private var customExportStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
 @State private var customExportEnd = Date()
 @State private var showExportPreview = false
-@State private var geminiKeyText = ""
-@State private var hasGeminiKey = false
 
 private func t(_ zh: String, _ en: String) -> String {
 AppLanguage.text(zh, en, code: appLanguage)
@@ -110,94 +106,14 @@ Image(systemName: "chevron.right")
 }
 .buttonStyle(.plain)
 NavigationLink {
-SetupGuideView()
+PaymentCaptureView()
 } label: {
-Label(t("捷徑自動化設定指南", "Shortcut automation guide"), systemImage: "wand.and.stars")
-}
-NavigationLink {
-PasteTestView()
-} label: {
-Label(t("貼上訊息測試匯入", "Paste message to test import"), systemImage: "doc.on.clipboard")
+Label(t("付款擷取", "Payment Capture"), systemImage: "creditcard.fill")
 }
 NavigationLink {
 PendingTransactionsView(transactions: transactions.filter { $0.status == .pending && $0.ledgerName == FeatureStore.currentLedger })
 } label: {
 Label(t("待確認交易", "Pending transactions"), systemImage: "clock.badge.exclamationmark")
-}
-NavigationLink {
-TrashView()
-} label: {
- Label(t("已刪除待確認", "Deleted pending"), systemImage: "trash")
-}
-Text(t("刪咗嘅待確認交易會喺呢度只保留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay here for 3 days and can be restored within that time."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(3)
-.fixedSize(horizontal: false, vertical: true)
-}
-.listRowBackground(Theme.card)
-
-Section(t("全部功能", "All Features")) {
-NavigationLink {
-FeatureCenterView()
-} label: {
-Label(t("功能中心（OCR/語音/AI/備份/共享等）", "Feature Centre (OCR / Voice / AI / Backup / Sharing)"), systemImage: "square.grid.3x3.fill")
-}
-}
-.listRowBackground(Theme.card)
-
-Section(t("顯示 / 偏好", "Display")) {
-Toggle(t("隱藏結餘", "Hide balances"), isOn: $hideBalances)
-Text(t("開咗之後，戶口頁結餘、帳目總計同統計金額會顯示「****」。", "When on, account balances, ledger totals and stats amounts show as \"****\"."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(3)
-.fixedSize(horizontal: false, vertical: true)
-Picker(t("顯示貨幣", "Display currency"), selection: $displayCurrency) {
-ForEach(["HKD", "USD", "JPY", "CNY", "EUR", "GBP"], id: \.self) { code in
-Text(code).tag(code)
-}
-}
-Picker(t("語言", "Language"), selection: $appLanguage) {
-Text(t("跟隨系統", "Follow system")).tag("system")
-Text("繁體中文").tag("zh-Hant")
-Text("English").tag("en")
-}
-Toggle(t("超支提醒", "Over-budget alerts"), isOn: $overBudgetAlertsEnabled)
-Text(t("開咗先會喺超出預算嗰陣彈本機通知。", "Only alerts you on-device when you go over budget."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(3)
-.fixedSize(horizontal: false, vertical: true)
-}
-.listRowBackground(Theme.card)
-
-Section(t("Gemini 雲端 AI", "Gemini Cloud AI")) {
-SecureField(t("貼上 Gemini API key", "Paste your Gemini API key"), text: $geminiKeyText)
-.textInputAutocapitalization(.never)
-.autocorrectionDisabled()
-if hasGeminiKey {
-Text(t("已設定 key。", "A key is set."))
-.font(.caption)
-.foregroundStyle(Theme.accent)
-}
-Text(t("Key 只存喺呢部機嘅 Keychain，唔會上傳去其他地方。有 key 嗰陣，AI 對話會用 Gemini 雲端回答，問題內容會傳去 Google；冇 key 嗰陣用返本機 AI。可以隨時刪除 key 轉返本機。", "Your key is stored only in this device's Keychain and is never uploaded anywhere else. With a key set, AI chat answers via Gemini in the cloud and your questions are sent to Google; without a key, it uses the on-device AI. You can delete the key at any time to switch back to on-device AI."))
-.font(.caption)
-.foregroundStyle(Theme.secondaryText)
-.lineLimit(6)
-.fixedSize(horizontal: false, vertical: true)
-Button(t("儲存 key", "Save key")) {
-let trimmed = geminiKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
-GeminiKeyStore.apiKey = trimmed.isEmpty ? nil : trimmed
-hasGeminiKey = GeminiKeyStore.apiKey != nil
-}
-.disabled(geminiKeyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-if hasGeminiKey {
-Button(t("刪除 key", "Delete key"), role: .destructive) {
-GeminiKeyStore.apiKey = nil
-geminiKeyText = ""
-hasGeminiKey = false
-}
 }
 }
 .listRowBackground(Theme.card)
@@ -209,16 +125,74 @@ CategoryListView()
 Label(t("分類", "Categories"), systemImage: "square.grid.2x2.fill")
 }
 NavigationLink {
-SubscriptionListView(transactions: transactions)
-.background(Theme.background)
-.navigationTitle(t("定期交易", "Recurring"))
+TagsManagementView()
 } label: {
-Label(t("定期交易 / 訂閱", "Recurring / Subscriptions"), systemImage: "repeat.circle.fill")
+Label(t("標籤", "Tags"), systemImage: "tag.fill")
+}
+NavigationLink {
+RecurringRulesView()
+} label: {
+Label(t("定期交易", "Recurring transactions"), systemImage: "repeat.circle.fill")
+}
+Button {
+showingAccounts = true
+} label: {
+Label(t("戶口分組", "Account groups"), systemImage: "wallet.pass.fill")
+}
+NavigationLink {
+CurrencyView()
+} label: {
+Label(t("貨幣", "Currency"), systemImage: "dollarsign.arrow.circlepath")
 }
 }
 .listRowBackground(Theme.card)
 
+Section(t("顯示與功能", "Display & Features")) {
+NavigationLink {
+GeneralSettingsView()
+} label: {
+Label(t("一般", "General"), systemImage: "gearshape.fill")
+}
+NavigationLink {
+FeatureSwitchesView()
+} label: {
+Label(t("功能開關", "Feature switches"), systemImage: "switch.2")
+}
+NavigationLink {
+AlertSettingsView()
+} label: {
+Label(t("預算提示", "Budget alerts"), systemImage: "bell.badge.fill")
+}
+NavigationLink {
+AIPrivacyView()
+} label: {
+Label(t("AI 及私隱", "AI & Privacy"), systemImage: "lock.shield.fill")
+}
+}
+.listRowBackground(Theme.card)
+
+
 Section(t("資料", "Data")) {
+NavigationLink {
+BackupView()
+} label: {
+Label(t("備份與還原", "Backup & restore"), systemImage: "externaldrive.fill")
+}
+NavigationLink {
+StatementImportView()
+} label: {
+Label(t("從其他 App 匯入", "Import from other apps"), systemImage: "square.and.arrow.down")
+}
+NavigationLink {
+TrashView()
+} label: {
+Label(t("垃圾桶", "Trash"), systemImage: "trash")
+}
+Text(t("刪咗嘅待確認交易會喺垃圾桶只保留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay in Trash for 3 days and can be restored within that time."))
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+.lineLimit(3)
+.fixedSize(horizontal: false, vertical: true)
 Picker(t("匯出範圍", "Export range"), selection: $exportRange) {
 ForEach(CSVExportRange.allCases) { range in
 Text(range.label).tag(range)
@@ -269,6 +243,15 @@ Text(t("共 \(transactions.count) 筆交易（包括待確認）。資料只儲�
 }
 .listRowBackground(Theme.card)
 
+Section(t("全部功能", "All Features")) {
+NavigationLink {
+FeatureCenterView()
+} label: {
+Label(t("功能中心（OCR/語音/AI/備份/共享等）", "Feature Centre (OCR / Voice / AI / Backup / Sharing)"), systemImage: "square.grid.3x3.fill")
+}
+}
+.listRowBackground(Theme.card)
+
 Section(t("關於", "About")) {
 HStack {
 Text(t("版本", "Version"))
@@ -295,25 +278,8 @@ Text(t("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，�
 .sheet(isPresented: $showingShortcutSetup) {
 ShortcutSetupView()
 }
-.onAppear {
-hideBalances = FeatureStore.hideBalances
-displayCurrency = FeatureStore.displayCurrency
-appLanguage = FeatureStore.appLanguage
-overBudgetAlertsEnabled = FeatureStore.overBudgetAlertsEnabled
-geminiKeyText = GeminiKeyStore.apiKey ?? ""
-hasGeminiKey = GeminiKeyStore.apiKey != nil
-}
-.onChange(of: hideBalances) { _, newValue in
-FeatureStore.hideBalances = newValue
-}
-.onChange(of: displayCurrency) { _, newValue in
-FeatureStore.displayCurrency = newValue
-}
-.onChange(of: appLanguage) { _, newValue in
-FeatureStore.appLanguage = newValue
-}
-.onChange(of: overBudgetAlertsEnabled) { _, newValue in
-FeatureStore.overBudgetAlertsEnabled = newValue
+.sheet(isPresented: $showingAccounts) {
+AccountsView()
 }
 .onChange(of: transactions.count) { _, _ in
 exportURL = nil
