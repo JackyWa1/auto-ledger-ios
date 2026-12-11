@@ -64,6 +64,15 @@ button{cursor:pointer; border:none; font-family:inherit;}
 .cal div{padding:8px 0; border-radius:8px;}
 .cal .today{background:var(--accent); color:#fff; font-weight:700;}
 .cal .hasdot::after{content:"•"; display:block; color:var(--accent); line-height:6px;}
+.cal .damt{display:block; font-size:9.5px; line-height:1.25; font-weight:700; white-space:nowrap; overflow:hidden;}
+.cal .damt.exp{color:var(--expense);} .cal .damt.inc{color:var(--income);}
+.cal .today .damt{color:#fff;}
+.budget-toggle{display:flex; gap:4px; margin:4px 0 10px;}
+.budget-toggle button{flex:1; background:var(--card2); color:var(--muted); padding:8px 4px; border-radius:9px; font-size:14px; border:1px solid var(--border);}
+.budget-toggle button.active{background:var(--accent); color:#fff; font-weight:700; border-color:var(--accent);}
+.budget-bar{height:8px; border-radius:4px; background:var(--card2); overflow:hidden; margin:8px 0;}
+.budget-bar .fill{height:100%; background:var(--accent); border-radius:4px;}
+.budget-bar .fill.over{background:var(--expense);}
 /* settings */
 .set-row{display:flex; justify-content:space-between; align-items:center; padding:12px 2px; border-bottom:1px solid var(--border); gap:10px;}
 .set-row:last-child{border-bottom:none;}
@@ -248,6 +257,12 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
     </div>
     <div id="sub-budget" style="display:none">
       <div class="card"><h2 data-i18n="budget">預算</h2>
+        <div class="budget-toggle" id="budget-toggle">
+          <button data-bp="day" onclick="setBudgetPeriod('day')">日</button>
+          <button data-bp="week" onclick="setBudgetPeriod('week')">週</button>
+          <button data-bp="month" onclick="setBudgetPeriod('month')">月</button>
+        </div>
+        <div id="budget-period"></div>
         <div class="row"><span data-i18n="monthlyBudget">每月預算</span><span><b id="budget-total">—</b> <button class="btn btn-ghost" style="min-height:34px; padding:6px 10px;" onclick="openBudgetEdit()" title="更改每月預算">✎</button></span></div>
         <div class="row" style="margin-top:6px"><span class="muted" data-i18n="dailyAvail">每日可用</span><b id="budget-daily">—</b></div>
         <div class="row" style="margin-top:6px"><span class="muted" data-i18n="used">本月已用</span><b id="budget-used">—</b></div>
@@ -1206,6 +1221,41 @@ function totals(){
   });
   return {inc, exp, net: inc-exp};
 }
+
+var _budgetPeriod='month';
+function setBudgetPeriod(p){ _budgetPeriod=p; render(); }
+function budgetPeriodData(){
+  const today=todayDate(), tk=dateKey(today);
+  const dim=new Date(today.getFullYear(),today.getMonth()+1,0).getDate();
+  const budget=(S.budgetMinor??800000)/100*RATES[S.currency];
+  const expOn=(from,to)=>confirmed().filter(t=>t.dir==='expense'&&t.date.slice(0,10)>=from&&t.date.slice(0,10)<=to).reduce((a,t)=>a+converted(t,S.currency),0);
+  const mFrom=tk.slice(0,8)+'01', mTo=tk.slice(0,8)+String(dim).padStart(2,'0');
+  const monthUsed=expOn(mFrom,mTo);
+  const mon=mondayOf(today), sun=new Date(mon); sun.setDate(mon.getDate()+6);
+  const weekBudget=budget*7/dim, weekUsed=expOn(dateKey(mon),dateKey(sun));
+  const remainDays=dim-today.getDate()+1;
+  const dayAvail=Math.max(0,budget-monthUsed)/remainDays, dayUsed=expOn(tk,tk);
+  return {budget,dim,monthUsed,weekBudget,weekUsed,weekFrom:dateKey(mon),weekTo:dateKey(sun),dayAvail,dayUsed,remainDays};
+}
+function renderBudgetPeriod(){
+  const el=document.getElementById('budget-period'); if(!el) return;
+  document.querySelectorAll('#budget-toggle button').forEach(b=>{ b.classList.toggle('active',b.dataset.bp===_budgetPeriod); b.textContent=L({day:'日',week:'週',month:'月'}[b.dataset.bp],{day:'Day',week:'Week',month:'Month'}[b.dataset.bp]); });
+  const d=budgetPeriodData(), f=v=>masked(fmt(v,S.currency));
+  const bar=(used,cap)=>{ const pc=cap>0?Math.min(100,used/cap*100):0; return `<div class="budget-bar"><div class="fill ${used>cap?'over':''}" style="width:${pc}%"></div></div>`; };
+  if(_budgetPeriod==='day'){
+    el.innerHTML=`<div class="row"><span class="muted">${L('今日可用','Available today')}</span><b style="font-size:17px;color:var(--accent)">${f(d.dayAvail)}</b></div>
+    <div class="row" style="margin-top:6px"><span class="muted">${L('今日已用','Used today')}</span><b class="exp">−${f(d.dayUsed)}</b></div>${bar(d.dayUsed,d.dayAvail)}
+    <p class="small">${L('計法：（月預算 − 本月已用）÷ 剩餘 '+d.remainDays+' 日（含今日）','(Monthly budget − used) ÷ '+d.remainDays+' remaining days incl. today')}</p>`;
+  }else if(_budgetPeriod==='week'){
+    el.innerHTML=`<div class="row"><span class="muted">${L('本週預算','Week budget')}（${fmtDate(d.weekFrom)} – ${fmtDate(d.weekTo)}）</span><b style="font-size:17px;color:var(--accent)">${f(d.weekBudget)}</b></div>
+    <div class="row" style="margin-top:6px"><span class="muted">${L('本週已用','Used this week')}</span><b class="exp">−${f(d.weekUsed)}</b></div>
+    <div class="row" style="margin-top:6px"><span class="muted">${L('本週剩餘','Left this week')}</span><b>${f(d.weekBudget-d.weekUsed)}</b></div>${bar(d.weekUsed,d.weekBudget)}
+    <p class="small">${L('計法：月預算 × 7 ÷ 當月 '+d.dim+' 日','Monthly budget × 7 ÷ '+d.dim+' days')}</p>`;
+  }else{
+    el.innerHTML=`<div class="row"><span class="muted">${L('本月已用','Used this month')}</span><b class="exp">−${f(d.monthUsed)}</b></div>
+    <div class="row" style="margin-top:6px"><span class="muted">${L('本月剩餘','Left this month')}</span><b>${f(d.budget-d.monthUsed)}</b></div>${bar(d.monthUsed,d.budget)}`;
+  }
+}
 function render(){
   purgeExpired();
   if(!S.merchantRules) S.merchantRules = {};
@@ -1227,7 +1277,9 @@ function render(){
   const days = Object.keys(groups).sort().reverse();
   document.getElementById('daily-groups').innerHTML = days.length ? days.map(d=>{
     const rows = groups[d].map(t=>txnRow(t,false)).join('');
-    return `<div class="card" id="day-${d}"><h2>${fmtDate(d)}</h2>${rows}</div>`;
+    let dExp=0,dInc=0; groups[d].forEach(t=>{ if(t.dir==='expense')dExp+=converted(t,S.currency); else if(t.dir==='income')dInc+=converted(t,S.currency); });
+    const tot=`<span style="float:right;font-size:15px">${dExp?`<b class="exp">−${masked(fmt(dExp,S.currency))}</b>`:''}${dInc?` <b class="inc">+${masked(fmt(dInc,S.currency))}</b>`:''}</span>`;
+    return `<div class="card" id="day-${d}"><h2>${fmtDate(d)}${tot}</h2>${rows}</div>`;
   }).join('') : `<p class="muted">${L('冇紀錄','No records')}</p>`;
   // 日曆（B12：撳日期真跳去每日嗰組）
   const wd = S.lang==='en' ? ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'] : ['日','一','二','三','四','五','六'];
@@ -1239,7 +1291,10 @@ function render(){
   for(let d=1; d<=dim; d++){
     const ds=mp.y+'-'+String(mp.m).padStart(2,'0')+'-'+String(d).padStart(2,'0');
     const has=!!groups[ds];
-    cal+=`<div class="${(d===11&&mp.y===2026&&mp.m===12)?'today':''} ${has?'hasdot':''}" onclick="jumpToDay(${d})">${d}</div>`;
+    let cExp=0,cInc=0; confirmed().forEach(t=>{ if(t.date.slice(0,10)!==ds)return; if(t.dir==='expense')cExp+=converted(t,S.currency); else if(t.dir==='income')cInc+=converted(t,S.currency); });
+    const short=v=>v>=1000?('$'+(v/1000).toFixed(v>=10000?0:1)+'K'):('$'+Math.round(v));
+    const amtHtml=(cExp||cInc)?`<span class="damt ${cExp?'exp':'inc'}">${S.hide?'•••':(cExp?'−'+short(cExp):'+'+short(cInc))}</span>`:'';
+    cal+=`<div class="${(d===11&&mp.y===2026&&mp.m===12)?'today':''}" onclick="jumpToDay(${d})">${d}${amtHtml}</div>`;
   }
   document.getElementById('calendar').innerHTML = cal;
   // 預算：全部用整數分（HKD minor）計，唔再有浮點 1 仙誤差
@@ -1250,6 +1305,7 @@ function render(){
   document.getElementById('budget-total').textContent = masked(fmt(budgetMinor/100*RATES[S.currency], S.currency));
   document.getElementById('budget-daily').textContent = masked(fmt(dailyMinorHKD/100*RATES[S.currency], S.currency));
   document.getElementById('budget-used').textContent = masked(fmt(exp, S.currency));
+  renderBudgetPeriod();
   // 每月分類支出：每次 render 都重畫（唔再靠一次性初始化），所以唔會 reload 後消失
   const budgetCats={}; ['超市','餐飲','交通','其他'].forEach(c=>budgetCats[c]=0);
   confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; budgetCats[t.category]=(budgetCats[t.category]||0)+converted(t,S.currency); });
