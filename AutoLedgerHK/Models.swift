@@ -138,6 +138,9 @@ final class LedgerTransaction {
     var statusRaw: String = TransactionStatus.confirmed.rawValue
     /// 戶口名稱，例如 現金 / 八達通 / 信用卡 / 銀行 / WeChat Pay。
     var accountName: String = "現金"
+    /// 轉賬目的地戶口名稱（轉賬先用；空 = 未指定）。v4.1.6：正式欄位，
+    /// 取代之前靠 note 前綴「轉入：XXX」存目的地嘅做法。
+    var destinationAccount: String = ""
     var note: String = ""
     /// 多帳本：所屬帳本名稱。
     var ledgerName: String = "個人"
@@ -307,8 +310,10 @@ enum TransactionImporter {
         case .transaction(let parsed):
             let context = SharedModelContainer.shared.mainContext
             let fingerprint = parsed.fingerprint
+            // v4.1.6：去重唔再排除垃圾桶——垃圾桶入面嘅紀錄都擋住重入，
+            // 避免同一訊息將已刪除嘅交易重新匯入。還原唔經匯入，唔受影響。
             let descriptor = FetchDescriptor<LedgerTransaction>(
-                predicate: #Predicate { $0.fingerprint == fingerprint && !$0.isTrashed }
+                predicate: #Predicate { $0.fingerprint == fingerprint }
             )
             if let existing = try? context.fetch(descriptor), !existing.isEmpty {
                 return .duplicate
@@ -465,7 +470,17 @@ extension TransactionImporter {
 
         let finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
         let directionText = [nameText ?? "", titleText ?? "", subtitleText ?? "", bodyText ?? ""].joined(separator: " ")
-        let direction: TransactionDirection = BankMessageParser.looksLikeIncome(directionText) ? .income : .expense
+        // v4.1.6：先檢查轉賬字眼（增值／還款／轉賬／轉帳／top-up／transfer），
+        // 有就方向 .transfer，避免八達通增值／信用卡還款被當成支出；冇先至用收入判斷。
+        let lowerDirectionText = directionText.lowercased()
+        let isTransfer = lowerDirectionText.contains("增值")
+            || lowerDirectionText.contains("還款")
+            || lowerDirectionText.contains("轉賬")
+            || lowerDirectionText.contains("轉帳")
+            || lowerDirectionText.contains("top-up")
+            || lowerDirectionText.contains("top up")
+            || lowerDirectionText.contains("transfer")
+        let direction: TransactionDirection = isTransfer ? .transfer : (BankMessageParser.looksLikeIncome(directionText) ? .income : .expense)
         let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", finalMerchant].joined(separator: " ")
         let rawParts = [combined, cardText ?? ""].filter { !$0.isEmpty }
         return insertPending(
@@ -532,8 +547,9 @@ extension TransactionImporter {
         accountName: String
     ) -> ImportOutcome {
         let context = SharedModelContainer.shared.mainContext
+        // v4.1.6：去重唔再排除垃圾桶——垃圾桶入面嘅紀錄都擋住重入。
         let descriptor = FetchDescriptor<LedgerTransaction>(
-            predicate: #Predicate { $0.fingerprint == fingerprint && !$0.isTrashed }
+            predicate: #Predicate { $0.fingerprint == fingerprint }
         )
         if let existing = try? context.fetch(descriptor), !existing.isEmpty {
             return .duplicate
@@ -610,7 +626,22 @@ extension TransactionImporter {
             let sameMerchant = existing.merchant.lowercased() == candidate.merchant.lowercased()
             let unknownMerchant = existing.merchant == BankMessageParser.unknownMerchant
                 || candidate.merchant == BankMessageParser.unknownMerchant
-            if sameMerchant || unknownMerchant {
+            // v4.1.6：純粹「其中一方係未知商戶」唔再係合併條件，否則兩筆唔同嘅
+            // $50 未知商戶消費會被食一筆。第一條路徑要同時有至少一項強證據：
+            // (a) 同商戶而且唔係未知商戶；(b) 同一 sender；(c) 同一卡尾號；
+            // (d) 兩邊 rawMessage 都包含同一金額字串。
+            let sameKnownMerchant = sameMerchant && !unknownMerchant
+            let sameSender = existing.sender != nil && candidate.sender != nil
+                && existing.sender?.lowercased() == candidate.sender?.lowercased()
+            let sameCardLast4 = existing.cardLast4 != nil && candidate.cardLast4 != nil
+                && existing.cardLast4 == candidate.cardLast4
+            let mergeAmountText = String(format: "%.2f", candidate.amountMajor)
+            let mergeFormattedAmountText = LedgerTransaction.format(amountMinor: candidate.amountMinor, currencyCode: candidate.currencyCode)
+            let sameAmountStringForMerge = [existing.rawMessage, candidate.rawMessage].allSatisfy { raw in
+                guard let raw = raw else { return false }
+                return raw.contains(mergeAmountText) || raw.contains(mergeFormattedAmountText)
+            }
+            if sameKnownMerchant || sameSender || sameCardLast4 || sameAmountStringForMerge {
                 if existing.merchant == BankMessageParser.unknownMerchant
                     && candidate.merchant != BankMessageParser.unknownMerchant {
                     existing.merchant = candidate.merchant
