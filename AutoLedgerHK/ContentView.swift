@@ -5,6 +5,9 @@ import LocalAuthentication
 struct ContentView: View {
     @State private var unlocked = !FeatureStore.faceIDEnabled
     @State private var authFailed = false
+    // v4.1.7：Tab 選擇——每次撳入 AI 頁（tag 2）都要重新入 PIN。
+    @State private var selectedTab = 0
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appLanguage") private var appLanguage = "system"
 
     var body: some View {
@@ -66,19 +69,35 @@ struct ContentView: View {
     }
 
     private var mainTabs: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             LedgerView()
                 .tabItem { Label(AppLanguage.text("帳目", "Ledger", code: appLanguage), systemImage: "list.bullet.rectangle.fill") }
+                .tag(0)
             StatsView()
                 .tabItem { Label(AppLanguage.text("統計", "Stats", code: appLanguage), systemImage: "chart.bar.fill") }
+                .tag(1)
             AIInsightsView()
                 .tabItem { Label("AI", systemImage: "sparkles") }
+                .tag(2)
             AccountsView()
                 .tabItem { Label(AppLanguage.text("戶口", "Accounts", code: appLanguage), systemImage: "wallet.pass.fill") }
+                .tag(3)
             SettingsView()
                 .tabItem { Label(AppLanguage.text("設定", "Settings", code: appLanguage), systemImage: "gearshape.fill") }
+                .tag(4)
         }
         .tint(Theme.accent)
+        .onChange(of: selectedTab) { _, newValue in
+            // v4.1.7：每次撳入 AI 頁都要重新入 PIN，就算 App 一直開住、俾咗人用都一樣。
+            if newValue == 2 {
+                AIPinGate.shared.lock()
+            }
+        }
+        .onChange(of: scenePhase) { _, newValue in
+            if newValue == .background {
+                AIPinGate.shared.lock()
+            }
+        }
     }
 }
 
@@ -236,6 +255,8 @@ struct LedgerView: View {
                     summaryRow
                     content
                 }
+                // v4.1.7：底部留白，等卡內容唔好俾浮動 + 掣遮住。
+                .padding(.bottom, 84)
                 addButton
             }
             .navigationTitle(AppLanguage.text("帳目", "Ledger", code: appLanguage) + "・" + currentLedger)
@@ -327,6 +348,9 @@ struct LedgerView: View {
                     VStack(spacing: 4) {
                         Text(subTabTitle(tab))
                             .font(.subheadline)
+                            .lineLimit(1)
+                            // v4.1.7：英文分頁名（例如 Subscriptions）自動縮細，等 5 個一行顯示到，唔斷兩行。
+                            .minimumScaleFactor(0.7)
                             .foregroundStyle(subTab == tab ? Theme.accent : Theme.secondaryText)
                         Rectangle()
                             .fill(subTab == tab ? Theme.accent : Color.clear)
@@ -653,6 +677,13 @@ struct PendingRowView: View {
                 Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                // v4.1.7：AI 自動商家分類建議過嘅分類，顯示「AI 建議」標籤；
+                // 仍然待確認，等用戶撳 ✓ 先入帳。
+                if !transaction.aiSuggestedCategoryRaw.isEmpty {
+                    Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(transaction.aiSuggestedCategoryRaw)", code: appLanguage))
+                        .font(.caption2)
+                        .foregroundStyle(Theme.accent)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
