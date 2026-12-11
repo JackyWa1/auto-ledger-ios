@@ -831,12 +831,13 @@ function saveGeminiKey(){
 }
 function clearGeminiKey(){ localStorage.removeItem(GEMINI_KEY); const i=document.getElementById('gemini-key'); if(i) i.value=''; render(); toast(L('已刪除 key，轉返本機回覆','Key deleted, back to on-device answers')); }
 function buildGeminiPrompt(q, localAns){
-  return L('你係記帳助手。用戶問題：','You are a ledger assistant. User question: ')+q+'\n'+L('本機計好嘅答案（唯一可信數字來源）：','Locally computed answer (the only trusted source of numbers): ')+localAns+'\n'+L('規則：只可以用上面本機答案入面嘅數字同商戶名，唔好作任何新數字，唔好估算；如果本機答案話唔識答，就話唔識答。用同用戶問題一樣嘅語言回覆。','Rules: only use numbers and merchant names from the local answer above. Do not invent any new numbers or estimate. If the local answer says it cannot answer, say so. Reply in the same language as the user question.');
+  return L('你係記帳助手。用戶問題：','You are a ledger assistant. User question: ')+q+'\n'+L('本機計好嘅答案（唯一可信數字來源）：','Locally computed answer (the only trusted source of numbers): ')+localAns+'\n'+L('規則：只可以用上面本機答案入面嘅數字同商戶名，唔好作任何新數字，唔好估算；金額要照抄本機答案嘅寫法，一個字都唔好改（例如 10,050 就寫返 10,050，唔好寫成 0,050 或者一萬零五十）；如果本機答案話唔識答，就話唔識答。用同用戶問題一樣嘅語言回覆。','Rules: only use numbers and merchant names from the local answer above. Do not invent any new numbers or estimate. Copy amounts exactly as written in the local answer, character for character (e.g. write 10,050 as 10,050, never as 0,050 or in words). If the local answer says it cannot answer, say so. Reply in the same language as the user question.');
 }
 function extractNumbers(s){ return (String(s).match(/-?\d[\d,]*(\.\d+)?/g)||[]).map(x=>parseFloat(x.replace(/,/g,''))); }
 function validateGeminiReply(reply, localAns){
-  const localNums=extractNumbers(localAns);
-  return extractNumbers(reply).every(n=> localNums.some(m=>Math.abs(m-n)<0.011));
+  const dropDateNum=n=>!(n<=31 || n===2025 || n===2026 || n===2027);
+  const localNums=extractNumbers(localAns).filter(dropDateNum);
+  return extractNumbers(reply).filter(dropDateNum).every(n=> localNums.some(m=>Math.abs(m-n)<0.011));
 }
 async function askGemini(q, localAns){
   const key=getGeminiKey(); if(!key) return null;
@@ -846,7 +847,15 @@ async function askGemini(q, localAns){
   const data=await res.json();
   const text=data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] ? data.candidates[0].content.parts[0].text : '';
   if(!text) return null;
-  if(!validateGeminiReply(text, localAns)) return {fallback:true, text:''};
+  if(!validateGeminiReply(text, localAns)){
+    // 驗證唔過可能係 Gemini 改寫咗數字，再試一次
+    const res2=await f(GEMINI_URL+'?key='+encodeURIComponent(key), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns)}]}]})});
+    if(!res2.ok) return {fallback:true, text:''};
+    const data2=await res2.json();
+    const text2=data2 && data2.candidates && data2.candidates[0] && data2.candidates[0].content && data2.candidates[0].content.parts && data2.candidates[0].content.parts[0] ? data2.candidates[0].content.parts[0].text : '';
+    if(!text2 || !validateGeminiReply(text2, localAns)) return {fallback:true, text:''};
+    return {fallback:false, text:text2};
+  }
   return {fallback:false, text};
 }
 function aiBubbleInner(q, a){ return `<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI：</b>${a}`; }
