@@ -133,10 +133,19 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(result?.currencyCode, "HKD")
     }
 
-    func testParseAmountStringCNY() {
-        let result = BankMessageParser.parseAmountString("¥88.00")
-        XCTAssertEqual(result?.amountMinor, 8800)
-        XCTAssertEqual(result?.currencyCode, "CNY")
+    func testParseAmountStringCNYAndYenJPY() {
+        // v4.1.6：¥ / ￥ 改做 JPY（同 parse() 嘅 normalizeCurrency 一致）；
+        // CNY 只喺明確寫 CNY／RMB／人民幣嗰陣先判。
+        // 舊期望「¥88.00 → CNY 8800」已按新規則改做 JPY 88（日圓冇小數位）。
+        let yen = BankMessageParser.parseAmountString("¥88.00")
+        XCTAssertEqual(yen?.amountMinor, 88)
+        XCTAssertEqual(yen?.currencyCode, "JPY")
+        let fullWidthYen = BankMessageParser.parseAmountString("￥1,200")
+        XCTAssertEqual(fullWidthYen?.amountMinor, 1200)
+        XCTAssertEqual(fullWidthYen?.currencyCode, "JPY")
+        let cny = BankMessageParser.parseAmountString("CNY 88.00")
+        XCTAssertEqual(cny?.amountMinor, 8800)
+        XCTAssertEqual(cny?.currencyCode, "CNY")
         let rmb = BankMessageParser.parseAmountString("RMB 1,200.00")
         XCTAssertEqual(rmb?.amountMinor, 120000)
         XCTAssertEqual(rmb?.currencyCode, "CNY")
@@ -201,5 +210,179 @@ final class BankMessageParserTests: XCTestCase {
         let learned = FeatureStore.learned(for: "測試商戶XYZ")
         XCTAssertEqual(learned?.categoryRaw, "餐飲")
         XCTAssertEqual(learned?.accountName, "信用卡")
+    }
+
+    // MARK: - v4.1.6
+
+    // 規則 1：OTP 誤判 — footer 行刪走之後，真交易唔會消失。
+
+    func testOTPTransactionWithFooterLineParses() {
+        // footer 喺獨立一行，真交易要照常解析。
+        let result = parsed("【合成範例】閣下信用卡於百佳簽賬 HKD 342.50\n切勿向任何人透露驗證碼")
+        XCTAssertEqual(result.amountMinor, 34250)
+        XCTAssertEqual(result.direction, .expense)
+        XCTAssertEqual(result.merchant, "百佳")
+        XCTAssertEqual(result.category, .supermarket)
+        XCTAssertFalse(result.needsReview)
+    }
+
+    func testOTPShortCodeWithoutTransactionIgnored() {
+        // 邊界：4 位驗證碼＋驗證碼字眼＋冇交易關鍵字 → 忽略。
+        let result = BankMessageParser.parse("【合成範例】你的一次性密碼是 1234，請勿向任何人透露。")
+        guard case .ignored = result else {
+            return XCTFail("4 位驗證碼訊息應該被忽略")
+        }
+    }
+
+    func testOTPCodeWithTransactionKeywordParses() {
+        // 有驗證碼字眼＋6 位碼，但同時有交易關鍵字＋金額 → 當交易解析，唔可以消失。
+        let result = parsed("【合成範例】你的一次性密碼是 123456，閣下於百佳簽賬 HKD 100.00")
+        XCTAssertEqual(result.amountMinor, 10000)
+        XCTAssertEqual(result.direction, .expense)
+        XCTAssertEqual(result.merchant, "百佳")
+    }
+
+    func testTransactionWithFooterOnSameLineParses() {
+        // 邊界：footer 同交易喺同一行，footer 部分刪走，前面交易內容保留。
+        let result = parsed("【合成範例】閣下於百佳簽賬 HKD 50.00，切勿向任何人透露")
+        XCTAssertEqual(result.amountMinor, 5000)
+        XCTAssertEqual(result.direction, .expense)
+        XCTAssertEqual(result.merchant, "百佳")
+    }
+
+    // 規則 2：還款／增值當轉賬，唔再當支出。
+
+    func testRepaymentIsTransfer() {
+        let result = parsed("【合成範例】閣下信用卡還款 HKD 5,000.00")
+        XCTAssertEqual(result.amountMinor, 500000)
+        XCTAssertEqual(result.direction, .transfer)
+        XCTAssertTrue(result.needsReview)
+    }
+
+    func testOctopusTopUpIsTransfer() {
+        let result = parsed("【合成範例】八達通增值 HKD 500.00")
+        XCTAssertEqual(result.amountMinor, 50000)
+        XCTAssertEqual(result.direction, .transfer)
+        XCTAssertEqual(result.merchant, "八達通")
+        XCTAssertTrue(result.needsReview)
+    }
+
+    // 規則 3：轉賬方向 — 離金額最近嘅方向詞決定。
+
+    func testDirectionNearestExpenseWins() {
+        // 收入詞（收到／退款）喺遠處，支出詞（消費）貼住金額 → 支出。
+        let result = parsed("【合成範例】閣下已收到退款通知，請注意，閣下於百佳消費 HKD 100.00")
+        XCTAssertEqual(result.amountMinor, 10000)
+        XCTAssertEqual(result.direction, .expense)
+        XCTAssertFalse(result.needsReview)
+    }
+
+    func testDirectionNearestIncomeWins() {
+        // 支出詞（消費）喺遠處，收入詞（退款）貼住金額 → 收入。
+        let result = parsed("【合成範例】閣下於百佳消費咗好多嘢，之後商戶退款 HKD 100.00 入閣下戶口")
+        XCTAssertEqual(result.amountMinor, 10000)
+        XCTAssertEqual(result.direction, .income)
+    }
+
+    func testDirectionTieIsTransferAmbiguous() {
+        // 邊界：消費同退款離金額距離相差少過 10 個字符 → 轉賬＋待確認。
+        let result = parsed("【合成範例】消費退款 HKD 100.00")
+        XCTAssertEqual(result.amountMinor, 10000)
+        XCTAssertEqual(result.direction, .transfer)
+        XCTAssertTrue(result.needsReview)
+    }
+
+    func testDirectionNoKeywordIsTransferAmbiguous() {
+        // 邊界：80 個字符內完全冇方向詞 → 轉賬＋待確認，唔再預設支出。
+        let result = parsed("【合成範例】閣下戶口 HKD 100.00")
+        XCTAssertEqual(result.amountMinor, 10000)
+        XCTAssertEqual(result.direction, .transfer)
+        XCTAssertTrue(result.needsReview)
+    }
+
+    // 規則 4：¥ 統一做 JPY。
+
+    func testParseAmountStringYenIsJPY() {
+        let yen = BankMessageParser.parseAmountString("¥88.00")
+        XCTAssertEqual(yen?.amountMinor, 88)
+        XCTAssertEqual(yen?.currencyCode, "JPY")
+        let fullWidthYen = BankMessageParser.parseAmountString("￥1,200")
+        XCTAssertEqual(fullWidthYen?.amountMinor, 1200)
+        XCTAssertEqual(fullWidthYen?.currencyCode, "JPY")
+    }
+
+    func testYenSignInMessageIsJPY() {
+        let result = parsed("【合成範例】閣下簽賬 ¥1,200")
+        XCTAssertEqual(result.amountMinor, 1200)
+        XCTAssertEqual(result.currencyCode, "JPY")
+        XCTAssertEqual(result.direction, .expense)
+    }
+
+    // 規則 5：八達通商戶優先分類。
+
+    func testMcDonaldsWithOctopusIsDining() {
+        // 麥當勞用八達通付款：商戶表飲食行先，唔可以變交通。
+        let result = parsed("【合成範例】閣下以八達通於麥當勞付款 HKD 68.00")
+        XCTAssertEqual(result.amountMinor, 6800)
+        XCTAssertEqual(result.merchant, "麥當勞")
+        XCTAssertEqual(result.category, .dining)
+    }
+
+    func testMerchantTableBeatsMessageKeywords() {
+        // 邊界：商戶係麥當勞（飲食），就算訊息入面有港鐵都唔可以變交通。
+        let result = parsed("【合成範例】閣下於麥當勞付款 HKD 68.00，港鐵站內分店")
+        XCTAssertEqual(result.merchant, "麥當勞")
+        XCTAssertEqual(result.category, .dining)
+    }
+
+    func testFallbackStripsPaymentMethodWords() {
+        // 商戶表搵唔到（某餐廳），全文規則嗰陣要剔走八達通，
+        // 剩低「餐廳」先決定到飲食，唔可以因為八達通變交通。
+        let result = parsed("【合成範例】閣下以八達通於某餐廳付款 HKD 100.00")
+        XCTAssertEqual(result.amountMinor, 10000)
+        XCTAssertEqual(result.merchant, "某餐廳")
+        XCTAssertEqual(result.category, .dining)
+    }
+
+    func testOctopusOnlyMessageDefaultsTransport() {
+        // 得八達通、冇商戶名：預設交通，等用戶喺待確認改。
+        let result = parsed("【合成範例】八達通扣賬 HK$12.50")
+        XCTAssertEqual(result.amountMinor, 1250)
+        XCTAssertEqual(result.direction, .expense)
+        XCTAssertEqual(result.category, .transport)
+    }
+
+    // 規則 6：商戶抽取 — 按訊息入面最早出現位置揀。
+
+    func testExtractMerchantEarliestPositionWins() {
+        // 麥當勞喺訊息入面先出現，八達通後出現：舊 list 順序會揀錯八達通，
+        // 最早位置要揀麥當勞。
+        let result = parsed("麥當勞 八達通 消費 HKD 68.00")
+        XCTAssertEqual(result.merchant, "麥當勞")
+        XCTAssertEqual(result.category, .dining)
+    }
+
+    // 規則 7：中文數字解析器。
+
+    func testParseChineseAmountExamples() {
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("六十蚊"), 6000)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("一百蚊"), 10000)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("十二蚊五毫"), 1250)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("三百四十五蚊六毫"), 34560)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("兩千蚊"), 200000)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("一萬二千三百四十五蚊"), 1234500)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("60蚊"), 6000)
+    }
+
+    func testParseChineseAmountBoundaries() {
+        // 邊界：單字「十」、毫＋仙、搵第一個金額、搵唔到回 nil。
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("十蚊"), 1000)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("一蚊五仙"), 105)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("六十蚊同三十蚊"), 6000)
+        XCTAssertEqual(BankMessageParser.parseChineseAmount("六十點五蚊"), 6050)
+        XCTAssertNil(BankMessageParser.parseChineseAmount(""))
+        XCTAssertNil(BankMessageParser.parseChineseAmount("冇金額"))
+        XCTAssertNil(BankMessageParser.parseChineseAmount("今日天氣好好"))
+        XCTAssertNil(BankMessageParser.parseChineseAmount("零蚊"))
     }
 }
