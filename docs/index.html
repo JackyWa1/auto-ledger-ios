@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>自動記帳 — 網頁版原型 v4.1.6.3</title>
+<title>自動記帳 — 網頁版原型 v4.1.6.4</title>
 <style>
 :root{
   --bg:#0b1f14; --bg2:#0e2a1a; --card:#132e20; --card2:#173826;
@@ -102,7 +102,7 @@ select{max-width:100%;}
 <div id="app">
   <header>
     <h1 id="hdr-title">帳目・個人</h1>
-    <span class="ver" id="ver-label">網頁版原型 v4.1.6.3</span>
+    <span class="ver" id="ver-label">網頁版原型 v4.1.6.4</span>
   </header>
 
   <!-- ============ 帳目 ============ -->
@@ -204,6 +204,9 @@ select{max-width:100%;}
     <div class="card"><h2 data-i18n="geminiTitle">Gemini 雲端 AI（真 API）</h2>
       <div class="field"><label data-i18n="geminiKeyLabel">Gemini API key</label><input type="password" id="gemini-key" placeholder="AIza…" autocomplete="off"></div>
       <div class="btn-row"><button class="btn btn-green" onclick="saveGeminiKey()" data-i18n="saveKey">儲存 key</button><button class="btn btn-red" onclick="clearGeminiKey()" data-i18n="deleteKey">刪除 key</button><button class="btn" onclick="testGeminiKey()">測試 key</button><button class="btn" id="toggle-key-btn" onclick="toggleGeminiKey()">顯示 key</button></div>
+      <div class="field" style="margin-top:10px"><label>Gemini 轉發網址（Cloudflare Worker）</label><input type="text" id="gemini-relay" placeholder="https://….workers.dev" autocomplete="off"></div>
+      <div class="btn-row"><button class="btn btn-green" onclick="saveRelayUrl()">儲存轉發網址</button><button class="btn" onclick="testRelay()">測試轉發</button><button class="btn btn-red" onclick="clearRelayUrl()">刪除轉發</button></div>
+      <p class="small" id="relay-status" style="margin-top:8px"></p>
       <p class="small" id="gemini-status" style="margin-top:8px"></p>
       <p class="small" id="gemini-key-info" style="margin-top:4px"></p>
       <p class="gemini-note" data-i18n="geminiNote">key 只存喺呢個瀏覽器嘅 localStorage，唔會上傳去其他地方；有 key 嗰陣問題會傳去 Google Gemini 攞答案，隨時刪除 key 就可以轉返本機回覆。</p>
@@ -263,7 +266,7 @@ select{max-width:100%;}
     </div>
 
     <div class="card"><h2 data-i18n="about">關於</h2>
-      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.3</b></div>
+      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.4</b></div>
       <p class="small" style="margin-top:8px" data-i18n="aboutText">自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。</p>
     </div>
   </section>
@@ -773,10 +776,14 @@ function render(){
   const gk=document.getElementById('gemini-key');
   if(gk && document.activeElement!==gk) gk.value=getGeminiKey();
   const gs=document.getElementById('gemini-status');
-  if(gs) gs.textContent = getGeminiKey() ? L('已設定 Gemini key（只存喺呢個瀏覽器），問題會傳去 Google。','Gemini key set (stored only in this browser); questions are sent to Google.') : L('未設定 key，用緊本機回覆。','No key set; using on-device answers.');
+  if(gs) gs.textContent = getRelayUrl() ? L('用緊 Cloudflare 轉發問 Gemini（唔使 key）。','Using the Cloudflare relay for Gemini (no key needed).') : getGeminiKey() ? L('已設定 Gemini key（只存喺呢個瀏覽器），問題會傳去 Google。','Gemini key set (stored only in this browser); questions are sent to Google.') : L('未設定 key，用緊本機回覆。','No key set; using on-device answers.');
   const gki=document.getElementById('gemini-key-info');
   if(gki){ const k=getGeminiKey(); gki.textContent = k ? L('已存 key：長度 '+k.length+'，開頭 '+k.slice(0,4)+'…，結尾 …'+k.slice(-4),'Stored key: length '+k.length+', starts '+k.slice(0,4)+'… ends …'+k.slice(-4)) : ''; }
-  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.3','Web prototype v4.1.6.3');
+  const gr=document.getElementById('gemini-relay');
+  if(gr && document.activeElement!==gr) gr.value=getRelayUrl();
+  const rs=document.getElementById('relay-status');
+  if(rs) rs.textContent = getRelayUrl() ? L('已設定轉發：問題會經 Cloudflare Worker 去 Gemini，唔使 key。','Relay set: questions go to Gemini via the Cloudflare Worker, no key needed.') : '';
+  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.4','Web prototype v4.1.6.4');
   // 設定控制同步
   document.getElementById('sw-hide').checked = S.hide;
   document.getElementById('sel-cur').value = S.currency;
@@ -845,6 +852,27 @@ async function testGeminiKey(){
     else { if(info) info.textContent=L('測試結果：HTTP '+res.status,'Test result: HTTP '+res.status); }
   }catch(e){ if(info) info.textContent=L('連唔到 Google（網絡錯誤）。','Cannot reach Google (network error).'); }
 }
+// ---------- Gemini 轉發（Cloudflare Worker）：key 留喺伺服器，呢度唔使 key ----------
+// 轉發網址只存 localStorage，唔會寫入呢個 HTML。
+const RELAY_KEY='alweb_relay_url';
+function getRelayUrl(){ try{ return (localStorage.getItem(RELAY_KEY)||'').trim(); }catch(e){ return ''; } }
+function saveRelayUrl(){
+  const v=document.getElementById('gemini-relay').value.trim();
+  if(!v){ toast(L('請貼上轉發網址','Please paste the relay URL')); return; }
+  localStorage.setItem(RELAY_KEY, v); render(); toast(L('轉發網址已儲存（只存喺呢個瀏覽器）','Relay URL saved (stored only in this browser)'));
+}
+function clearRelayUrl(){ localStorage.removeItem(RELAY_KEY); const i=document.getElementById('gemini-relay'); if(i) i.value=''; render(); toast(L('已刪除轉發網址','Relay URL deleted')); }
+async function testRelay(){
+  const u=getRelayUrl(); const rs=document.getElementById('relay-status');
+  if(!u){ if(rs) rs.textContent=L('未設定轉發網址，先貼上再撳儲存。','No relay URL set. Paste it and save first.'); return; }
+  if(rs) rs.textContent=L('測試緊轉發…','Testing relay…');
+  try{
+    const res=await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({contents:[{parts:[{text:'用一句廣東話答：你係邊個？'}]}]})});
+    const t=await res.text();
+    if(res.status===200){ if(rs) rs.textContent=L('轉發得：Gemini 經轉發答到（你部電話去到 Google 喇）。','Relay works: Gemini answered via the relay (your phone can reach Google this way).'); }
+    else { const snip=t.slice(0,120); if(rs) rs.textContent=L('轉發唔到：HTTP '+res.status+'。'+(snip?' Google 話：'+snip:''),'Relay failed: HTTP '+res.status+'.'+(snip?' Google says: '+snip:'')); }
+  }catch(e){ if(rs) rs.textContent=L('連唔到轉發網址（網絡錯誤）。','Cannot reach the relay URL (network error).'); }
+}
 function buildGeminiPrompt(q, localAns){
   return L('你係記帳助手。用戶問題：','You are a ledger assistant. User question: ')+q+'\n'+L('本機計好嘅答案（唯一可信數字來源）：','Locally computed answer (the only trusted source of numbers): ')+localAns+'\n'+L('規則：只可以用上面本機答案入面嘅數字同商戶名，唔好作任何新數字，唔好估算；金額要照抄本機答案嘅寫法，一個字都唔好改（例如 10,050 就寫返 10,050，唔好寫成 0,050 或者一萬零五十）；如果本機答案話唔識答，就話唔識答。用同用戶問題一樣嘅語言回覆。','Rules: only use numbers and merchant names from the local answer above. Do not invent any new numbers or estimate. Copy amounts exactly as written in the local answer, character for character (e.g. write 10,050 as 10,050, never as 0,050 or in words). If the local answer says it cannot answer, say so. Reply in the same language as the user question.');
 }
@@ -855,16 +883,19 @@ function validateGeminiReply(reply, localAns){
   return extractNumbers(reply).filter(dropDateNum).every(n=> localNums.some(m=>Math.abs(m-n)<0.011));
 }
 async function askGemini(q, localAns){
-  const key=getGeminiKey(); if(!key) return null;
+  const relay=getRelayUrl();
+  const key=relay?'':getGeminiKey(); if(!relay && !key) return null;
   const f=window.fetch; if(typeof f!=='function') return null;
-  const res=await f(GEMINI_URL+'?key='+encodeURIComponent(key), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns)}]}]})});
+  const url=relay?relay:GEMINI_URL+'?key='+encodeURIComponent(key);
+  const body=JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns)}]}]});
+  const res=await f(url, {method:'POST', headers:{'Content-Type':'application/json'}, body});
   if(!res.ok) return {fallback:true, why:'HTTP '+res.status};
   const data=await res.json();
   const text=data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] ? data.candidates[0].content.parts[0].text : '';
   if(!text) return {fallback:true, why:'no-text'};
   if(!validateGeminiReply(text, localAns)){
     // 驗證唔過可能係 Gemini 改寫咗數字，再試一次
-    const res2=await f(GEMINI_URL+'?key='+encodeURIComponent(key), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns)}]}]})});
+    const res2=await f(url, {method:'POST', headers:{'Content-Type':'application/json'}, body});
     if(!res2.ok) return {fallback:true, why:'HTTP '+res2.status};
     const data2=await res2.json();
     const text2=data2 && data2.candidates && data2.candidates[0] && data2.candidates[0].content && data2.candidates[0].content.parts && data2.candidates[0].content.parts[0] ? data2.candidates[0].content.parts[0].text : '';
@@ -878,7 +909,7 @@ function aiBubbleInner(q, a){ return `<b>${L('你：','You: ')}</b>${escHtml(q)}
 function aiBubble(q, a){ return `<div class="card" style="background:var(--card2)">${aiBubbleInner(q, a)}</div>`; }
 async function answerWithGemini(q){
   const local=answerAI(q);
-  if(!getGeminiKey()){ document.getElementById('ai-chat').innerHTML += aiBubble(q, local); return {source:'local'}; }
+  if(!getGeminiKey() && !getRelayUrl()){ document.getElementById('ai-chat').innerHTML += aiBubble(q, local); return {source:'local'}; }
   const chat=document.getElementById('ai-chat');
   chat.innerHTML += aiBubble(q, L('Gemini 諗緊…','Gemini is thinking…'));
   try{
