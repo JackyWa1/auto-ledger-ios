@@ -2752,21 +2752,29 @@ var SUB_CATALOG=[
  {n:'3HK',icon:'📱',cat:'家居賬單',alias:'和記 流動電話',plans:[['每月賬單',0,1]]},
  {n:'HKBN',icon:'🌐',cat:'家居賬單',alias:'香港寬頻',plans:[['每月賬單',0,1]]},
  {n:'i-Cable',icon:'📺',cat:'家居賬單',alias:'有線電視 寬頻',plans:[['每月賬單',0,1]]},
+ {n:'港鐵全月通',icon:'🚇',cat:'交通月票',alias:'MTR Monthly Pass 全月通加強版',plans:[['1 上水/烏溪沙-尖東',510,1],['1 特惠續購',425,1],['2 屯門-南昌',545,1],['2 特惠續購',425,1],['3 屯門-紅磡',635,1],['3 特惠續購',535,1],['4 東涌-南昌',430,1],['5 東涌-香港',675,1]]},
+ {n:'港鐵都會票',icon:'🎫',cat:'交通月票',alias:'MTR City Saver 40日40程',plans:[['40日40程',460,1]]},
+ {n:'九巴月票',icon:'🚌',cat:'交通月票',alias:'KMB 龍運 30日每日10程',plans:[['30日 每日10程',834,1]]},
+ {n:'城巴',icon:'🚌',cat:'交通月票',alias:'Citybus 無通勤月票',plans:[['無通勤月票（自填）',0,1]]},
+ {n:'香港電車月票',icon:'🚃',cat:'交通月票',alias:'叮叮 Tramways',plans:[['月票',260,1]]},
+ {n:'天星小輪月票',icon:'⛴️',cat:'交通月票',alias:'Star Ferry 中環 灣仔 尖沙咀',plans:[['月票',190,1]]},
+ {n:'新渡輪月票',icon:'⛴️',cat:'交通月票',alias:'Sun Ferry 長洲 梅窩 北角 紅磡 九龍城',plans:[['中環-長洲',626.8,1],['中環-長洲 學生',438.7,1],['中環-梅窩',652.8,1],['中環-梅窩 學生',456.8,1],['北角-紅磡/九龍城',400,1]]},
+ {n:'港九小輪月票',icon:'⛴️',cat:'交通月票',alias:'HKKF 坪洲 榕樹灣 索罟灣 南丫島',plans:[['中環-坪洲',730,1],['中環-坪洲 學生',511,1],['中環-榕樹灣',839,1],['中環-榕樹灣 學生',586,1],['中環-索罟灣',893,1],['中環-索罟灣 學生',625,1]]},
 ];
 var _subCatFilter=_subCatFilter||'';
 var _subCatCat=_subCatCat||'全部';
 var _subCatSelected=_subCatSelected||'';
-var SUB_BRAND={'YouTube Premium':'#FF0033','Netflix':'#E50914','Disney+':'#1B3FA0','Apple TV':'#555555','HBO Max':'#5822B4','Amazon Prime Video':'#00A8E1','Viu Premium':'#F5C518','myTV SUPER Gold':'#E60012','hmvod':'#7B2CBF','Spotify Premium':'#1DB954','Apple Music':'#FA2D48','KKBOX':'#00B4A2','JOOX VIP':'#8E44AD','iCloud+':'#3B82F6','Google One':'#4285F4','Microsoft 365':'#D83B01','ChatGPT Plus':'#10A37F','Google AI Pro':'#8B5CF6','Adobe 攝影計劃':'#ED1C24','Nintendo Switch Online':'#E60012','PS Plus':'#003791','Xbox Game Pass':'#107C10','中電':'#E31837','港燈':'#F26522','煤氣公司':'#005EB8','水務署':'#0099D8','HKT 網上行':'#7C3AED','CSL':'#E60012','SmarTone':'#8DC63F','3HK':'#FF6B00','HKBN':'#FFD200','i-Cable':'#003DA5'};
-function subCatBucket(c){ return ['影視','音樂','雲端','遊戲','AI','家居賬單'].includes(c)?c:'其他'; }
+var SUB_BRAND={'YouTube Premium':'#FF0033','Netflix':'#E50914','Disney+':'#1B3FA0','Apple TV':'#555555','HBO Max':'#5822B4','Amazon Prime Video':'#00A8E1','Viu Premium':'#F5C518','myTV SUPER Gold':'#E60012','hmvod':'#7B2CBF','Spotify Premium':'#1DB954','Apple Music':'#FA2D48','KKBOX':'#00B4A2','JOOX VIP':'#8E44AD','iCloud+':'#3B82F6','Google One':'#4285F4','Microsoft 365':'#D83B01','ChatGPT Plus':'#10A37F','Google AI Pro':'#8B5CF6','Adobe 攝影計劃':'#ED1C24','Nintendo Switch Online':'#E60012','PS Plus':'#003791','Xbox Game Pass':'#107C10','中電':'#E31837','港燈':'#F26522','煤氣公司':'#005EB8','水務署':'#0099D8','HKT 網上行':'#7C3AED','CSL':'#E60012','SmarTone':'#8DC63F','3HK':'#FF6B00','HKBN':'#FFD200','i-Cable':'#003DA5','港鐵全月通':'#E31837','港鐵都會票':'#8C1D40','九巴月票':'#E30613','城巴':'#FFD200','香港電車月票':'#009444','天星小輪月票':'#0072BC','新渡輪月票':'#00A19A','港九小輪月票':'#005EB8'};
+function subCatBucket(c){ return ['影視','音樂','雲端','遊戲','AI','家居賬單','交通月票'].includes(c)?c:'其他'; }
 function setSubCatCat(c){ _subCatCat=c; renderSubCatalog(); }
 function renderSubCatalog(){
   const el=document.getElementById('sub-catalog'); if(!el) return;
   const q=String(_subCatFilter||'').trim().toLowerCase();
-  const cats=['全部','影視','音樂','雲端','遊戲','AI','家居賬單','其他'];
-  const catEn={'全部':'All','影視':'Video','音樂':'Music','雲端':'Cloud','遊戲':'Games','AI':'AI','家居賬單':'Utilities','其他':'Other'};
+  const cats=['全部','影視','音樂','雲端','遊戲','AI','家居賬單','交通月票','其他'];
+  const catEn={'全部':'All','影視':'Video','音樂':'Music','雲端':'Cloud','遊戲':'Games','AI':'AI','家居賬單':'Utilities','交通月票':'Transport passes','其他':'Other'};
   const items=(SUB_CATALOG||[]).filter(x=>(_subCatCat==='全部'||subCatBucket(x.cat)===_subCatCat)&&(!q||x.n.toLowerCase().includes(q)||x.cat.includes(q)||String(x.alias||'').toLowerCase().includes(q)));
   el.innerHTML=`<h3 style="margin:4px 0 4px">🇭🇰 ${L('香港常用訂閱','Popular HK subscriptions')}</h3>
-  <p class="muted" style="margin:0 0 10px">${L('參考價（2026-12 查證），撳計劃即填入，金額可以改；家居賬單金額自己填。','Reference prices checked Dec 2026; tap a plan to prefill, amount stays editable. Utility bills: enter your own amount.')}</p>
+  <p class="muted" style="margin:0 0 10px">${L('參考價（2026-12 查證），撳計劃即填入，金額可以改；家居賬單金額自己填；交通月票價 2026-12 查證（港鐵/運輸署/電車官方等）。','Reference prices checked Dec 2026; tap a plan to prefill, amount stays editable. Utility bills: enter your own amount. Transport pass prices checked Dec 2026 (MTR/TD/Tramways etc.).')}</p>
   <input id="sub-cat-search" class="subcat-search" type="search" placeholder="🔍 ${L('搜尋服務…','Search services…')}" value="${escAttr(_subCatFilter||'')}" oninput="_subCatFilter=this.value;renderSubCatalog();const i=document.getElementById('sub-cat-search');i.focus();i.setSelectionRange(i.value.length,i.value.length)">
   <div class="subcat-filters">${cats.map(c=>`<button class="subcat-fchip${_subCatCat===c?' active':''}" onclick="setSubCatCat('${c}')">${L(c,catEn[c])}</button>`).join('')}</div>
   <div class="subcat-grid">`+items.map(x=>{
@@ -2786,7 +2794,8 @@ function pickSubCatalog(service,plan,price,people){
   const iso=next.toISOString().slice(0,10);
   const item=(SUB_CATALOG||[]).find(x=>x.n===service);
   const isUtility=item&&item.cat==='家居賬單';
-  openSubForm(-1,{n:isUtility?service:service+' '+plan,a:Math.round(price*100),next:iso,cycle:'monthly',category:isUtility?'家居水電':'訂閱'});
+  const isTransport=item&&item.cat==='交通月票';
+  openSubForm(-1,{n:isUtility?service:service+' '+plan,a:Math.round(price*100),next:iso,cycle:'monthly',category:isUtility?'家居水電':isTransport?'交通':'訂閱'});
   if(isUtility) toast(L('家居賬單：填返你嘅金額同到期日','Utility bill: enter your amount and due date'));
   else if(people>1) toast(L('家庭計劃：','Family plan: ')+people+L(' 人攤分每人約 HK$',' people ≈ HK$')+(price/people).toFixed(1)+L('/月','/mo'));
 }
