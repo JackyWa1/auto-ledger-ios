@@ -39,20 +39,20 @@ enum BankMessageParser {
     static func parse(_ rawMessage: String) -> BankMessageParseResult {
         let message = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else {
-            return .ignored(reason: "訊息係空嘅")
+            return .ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty"))
         }
         let lower = message.lowercased()
 
         // 1. 驗證碼 / OTP：一律忽略，唔入帳、唔儲存內容去分析。
         if containsAny(lower, otpKeywords) {
-            return .ignored(reason: "似係驗證碼訊息，已忽略")
+            return .ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored"))
         }
 
         let hasTransactionKeyword = containsAny(lower, expenseKeywords + incomeKeywords)
 
         // 2. 推廣訊息：如果冇交易關鍵字，當推廣忽略。
         if containsAny(lower, promotionKeywords), !hasTransactionKeyword {
-            return .ignored(reason: "似係推廣訊息，已忽略")
+            return .ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored"))
         }
 
         // 3. 搵金額候選，揀最似交易金額嗰個。
@@ -69,12 +69,12 @@ enum BankMessageParser {
             }
         }
         guard let best = bestCandidate else {
-            return .ignored(reason: "搵唔到有貨幣標記嘅金額")
+            return .ignored(reason: AppLanguage.text("搵唔到有貨幣標記嘅金額", "No amount with a currency marker found"))
         }
 
         // 純結餘通知：只有結餘金額、冇交易關鍵字。
         if !hasTransactionKeyword, best.score < 0 {
-            return .ignored(reason: "似係純結餘通知，已忽略")
+            return .ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored"))
         }
 
         var reviewReasons: [String] = []
@@ -82,7 +82,7 @@ enum BankMessageParser {
         // 4. 方向：支出 vs 收入／退款。
         var (direction, directionAmbiguous) = detectDirection(lower: lower)
         if directionAmbiguous {
-            reviewReasons.append("唔肯定係支出定收入")
+            reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
         // 八達通增值 / top-up：係轉賬（由銀行戶口增值去八達通），唔好再當支出。
         let isOctopusTopUp = (lower.contains("增值") || lower.contains("top-up") || lower.contains("top up"))
@@ -91,26 +91,26 @@ enum BankMessageParser {
             direction = .transfer
         }
         if lower.contains("還款") || lower.contains("增值") {
-            reviewReasons.append("還款／增值可能係轉帳，唔係真支出")
+            reviewReasons.append(AppLanguage.text("還款／增值可能係轉帳，唔係真支出", "Repayment / top-up may be a transfer, not real spending"))
         }
 
         // 5. 商戶 + 分類。
         let merchant = extractMerchant(from: message) ?? unknownMerchant
         if merchant == unknownMerchant {
-            reviewReasons.append("搵唔到商戶名稱")
+            reviewReasons.append(AppLanguage.text("搵唔到商戶名稱", "Merchant name not found"))
         }
         let category = classify(merchant: merchant, messageLower: lower)
 
         // 6. 其他不確定因素。
         if best.currencyAmbiguous {
-            reviewReasons.append("貨幣符號有歧義（例如 ¥ / 元）")
+            reviewReasons.append(AppLanguage.text("貨幣符號有歧義（例如 ¥ / 元）", "Currency symbol is ambiguous (e.g. ¥ / 元)"))
         }
         let rivalCandidates = candidates.filter { $0.range != best.range && $0.score >= best.score - 10 && $0.amountMinor != best.amountMinor }
         if !rivalCandidates.isEmpty {
-            reviewReasons.append("訊息入面有多個相近金額")
+            reviewReasons.append(AppLanguage.text("訊息入面有多個相近金額", "Multiple similar amounts in the message"))
         }
         if best.score <= 0 {
-            reviewReasons.append("金額附近冇交易關鍵字")
+            reviewReasons.append(AppLanguage.text("金額附近冇交易關鍵字", "No transaction keyword near the amount"))
         }
 
         let parsed = ParsedTransaction(
