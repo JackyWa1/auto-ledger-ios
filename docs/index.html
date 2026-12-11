@@ -232,6 +232,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
     <div id="sub-subs" style="display:none">
       <div class="card"><h2 data-i18n="subs">訂閱</h2><div id="subs-radar"></div><div id="subs-list"></div>
       <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openSubForm(-1)" data-i18n="addSub">＋ 新增訂閱</button>
+      <div id="sub-catalog" style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px"></div>
       <div class="row" style="margin-top:8px; border-top:1px solid var(--border); padding-top:8px"><span data-i18n="subsTotal">每月總數</span><b id="subs-total">—</b></div></div>
     </div>
   </section>
@@ -1228,6 +1229,7 @@ function render(){
   document.getElementById('notes-list').innerHTML = (S.notes||[]).map((n,i)=>`<div class="txn" onclick="openNoteForm(${i})"><div><div class="m" style="white-space:normal;">${escHtml(n.text)}</div></div><span class="muted">›</span></div>`).join('') || `<p class="muted">${L('冇備註','No notes')}</p>`;
   // 訂閱（加每月總數 + 下次扣款日；撳落去可以改／刪除）
   document.getElementById('subs-list').innerHTML = (S.subs||[]).map((s,i)=>`<div class="txn" onclick="openSubForm(${i})"><div><div class="m" title="${escAttr(s.n)}">${escHtml(s.n)}</div><div class="s">${L('每月','Monthly')}・${L('下次扣款','Next charge')} ${fmtDate(s.next)}</div></div><div class="amt exp">−${masked(fmt(s.a/100*RATES[S.currency], S.currency))}</div></div>`).join('') || `<p class="muted">${L('冇訂閱','No subscriptions')}</p>`;
+  renderSubCatalog();
   const subsTotal = (S.subs||[]).reduce((a,s)=>a + s.a/100*RATES[S.currency], 0);
   document.getElementById('subs-total').textContent = masked(fmt(subsTotal, S.currency));
   // 統計
@@ -2414,6 +2416,60 @@ function screenFromText(){
   const out=document.getElementById('screen-result');
   if(!r.ok){ out.textContent='🚫 '+r.reason; return; }
   document.getElementById('screen-preview').innerHTML=screenPreviewHtml({merchant:r.merchant,amount:r.amount,category:r.category,account:'現金',date:'2026-12-12'});
+}
+
+
+// ---------- 香港常用訂閱價錢目錄（2026-12 查證，參考價可改） ----------
+var SUB_CATALOG=[
+ {n:'YouTube Premium',icon:'▶️',cat:'影視',plans:[['Lite',48,1],['個人',88,1],['學生',58,1],['雙人',128,2],['家庭',208,6]]},
+ {n:'Netflix',icon:'🎬',cat:'影視',plans:[['基本 720p',78,1],['標準 1080p',98,2],['高級 4K',118,4],['額外成員',31,1]]},
+ {n:'Disney+',icon:'🏰',cat:'影視',plans:[['標準',88,2],['高級 4K',108,4]]},
+ {n:'Apple TV',icon:'🍎',cat:'影視',plans:[['個人/家庭共享',68,6]]},
+ {n:'HBO Max',icon:'🎞️',cat:'影視',plans:[['標準（年費平均）',65,2],['高級（年費平均）',82,4]]},
+ {n:'Amazon Prime Video',icon:'📦',cat:'影視',plans:[['US$5.99 約',47,3]]},
+ {n:'Viu Premium',icon:'📺',cat:'影視',plans:[['Premium',42,1],['Premium+',78,1]]},
+ {n:'myTV SUPER Gold',icon:'📡',cat:'影視',plans:[['App/網頁版',78,3],['智能電視/解碼器',98,3]]},
+ {n:'hmvod',icon:'🎥',cat:'影視',plans:[['月費',48,2]]},
+ {n:'Spotify Premium',icon:'🎵',cat:'音樂',plans:[['個人',78,1],['學生',48,1],['雙人 Duo',98,2],['家庭',128,6]]},
+ {n:'Apple Music',icon:'🎧',cat:'音樂',plans:[['個人',78,1],['學生',48,1],['家庭',128,6]]},
+ {n:'KKBOX',icon:'🎤',cat:'音樂',plans:[['個人標準',65,1],['學生',32.5,1],['家庭 3人',79,3],['無損個人',116,1]]},
+ {n:'JOOX VIP',icon:'🎶',cat:'音樂',plans:[['個人',49,1],['家庭 3人',66,3]]},
+ {n:'iCloud+',icon:'☁️',cat:'雲端',plans:[['50GB',8,6],['200GB',23,6],['2TB',78,6],['6TB',238,6],['12TB',468,6]]},
+ {n:'Google One',icon:'🗄️',cat:'雲端',plans:[['100GB',15,6],['200GB',23,6],['2TB',79,6]]},
+ {n:'Microsoft 365',icon:'🪟',cat:'軟件',plans:[['個人',78,1],['家庭',102,6]]},
+ {n:'ChatGPT Plus',icon:'🤖',cat:'AI',plans:[['Plus US$20 約',156,1]]},
+ {n:'Google AI Pro',icon:'✨',cat:'AI',plans:[['US$19.99 約',156,6]]},
+ {n:'Adobe 攝影計劃',icon:'📷',cat:'軟件',plans:[['Photography',148,1],['Lightroom',88,1],['Creative Cloud Pro',528,1]]},
+ {n:'Nintendo Switch Online',icon:'🎮',cat:'遊戲',plans:[['個人（年費平均）',13,1],['家庭（年費平均）',25,8],['個人+擴充包（年費平均）',27,1],['家庭+擴充包（年費平均）',48,8]]},
+ {n:'PS Plus',icon:'🕹️',cat:'遊戲',plans:[['基本',70,1],['升級',105,1],['高級',125,1]]},
+ {n:'Xbox Game Pass',icon:'🎯',cat:'遊戲',plans:[['Ultimate',120,1],['PC（季費平均）',50,1]]},
+];
+var _subCatFilter=_subCatFilter||'';
+function renderSubCatalog(){
+  const el=document.getElementById('sub-catalog'); if(!el) return;
+  const q=String(_subCatFilter||'').trim().toLowerCase();
+  const items=(SUB_CATALOG||[]).filter(x=>!q||x.n.toLowerCase().includes(q)||x.cat.includes(q));
+  el.innerHTML=`<h3 style="margin:4px 0 4px">🇭🇰 ${L('香港常用訂閱','Popular HK subscriptions')}</h3>
+  <p class="muted" style="margin:0 0 8px">${L('參考價（2026-12 查證），撳計劃即填入，金額可以改。','Reference prices checked Dec 2026; tap a plan to prefill, amount stays editable.')}</p>
+  <input id="sub-cat-search" type="search" placeholder="${L('搜尋服務…','Search services…')}" value="${escAttr(_subCatFilter||'')}" oninput="_subCatFilter=this.value;renderSubCatalog();const i=document.getElementById('sub-cat-search');i.focus();i.setSelectionRange(i.value.length,i.value.length)" style="width:100%;max-width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--card2);color:var(--text);margin-bottom:8px">
+  `+items.map(x=>`<div style="padding:8px 0;border-top:1px solid var(--border)"><b>${x.icon} ${escHtml(x.n)}</b> <span class="muted">${escHtml(x.cat)}</span><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">`+
+    x.plans.map(pl=>`<button class="btn btn-ghost" style="min-height:40px;padding:6px 10px" onclick="pickSubCatalog('${escAttr(x.n)}','${escAttr(pl[0])}',${pl[1]},${pl[2]})">${escHtml(pl[0])} HK$${pl[1]}/月${pl[2]>1?' · '+L('每人約','≈HK$')+(pl[1]/pl[2]).toFixed(1):''}</button>`).join('')+
+  `</div></div>`).join('')+(items.length?'':`<p class="muted">${L('搵唔到','No matches')}</p>`);
+}
+function pickSubCatalog(service,plan,price,people){
+  const next=new Date(); next.setMonth(next.getMonth()+1);
+  const iso=next.toISOString().slice(0,10);
+  openForm(L('新增訂閱','Add subscription'),[
+    {key:'name',label:L('名稱','Name'),type:'text',value:service+' '+plan},
+    {key:'amount',label:L('金額（HKD）','Amount (HKD)'),type:'text',value:String(price)},
+    {key:'next',label:L('下次扣款日','Next charge date'),type:'date',value:iso}
+  ],(v)=>{
+    const n=parseFloat(v.amount);
+    if(!v.name.trim()||!isFinite(n)||n<=0){toast(L('請檢查名稱同金額','Check name and amount'));return;}
+    const list=S.subs||[]; list.push({n:v.name.trim(),a:Math.round(n*100),c:'HKD',next:v.next||iso});
+    S.subs=list; save(); render(); toast(L('已加入訂閱：','Subscription added: ')+v.name.trim());
+  },null);
+  if(people>1) toast(L('家庭計劃：','Family plan: ')+people+L(' 人攤分每人約 HK$',' people ≈ HK$')+(price/people).toFixed(1)+L('/月','/mo'));
 }
 
 // ---------- 實用批：還款提醒/訂閱雷達/分拆/收據配對/每週慳錢卡 ----------
