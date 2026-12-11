@@ -327,7 +327,8 @@ struct ReceiptOCRView: View {
         transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
         try? modelContext.save()
-        message = "已入待確認隊列：" + detectedDirection.label + " " + currencyCode + " " + amountText + "。"
+        // v4.1.4：確認訊息入面嘅金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
+        message = "已入待確認隊列：" + detectedDirection.label + " " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: currencyCode)) + "。"
     }
 }
 
@@ -444,7 +445,8 @@ struct VoiceEntryView: View {
         transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
         try? modelContext.save()
-        message = "已入待確認：" + LedgerFormat.hkd(parsed.amountMinor) + "。"
+        // v4.1.4：確認訊息入面嘅金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
+        message = "已入待確認：" + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: parsed.amountMinor, currencyCode: parsed.currencyCode)) + "。"
     }
 
     private func extractNumber(from text: String) -> String {
