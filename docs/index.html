@@ -1140,7 +1140,8 @@ function netWorth(){
   allAccounts().forEach(a=>{ const v=(openingOf(a)+((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
   return {assets, liab, net:assets-liab};
 }
-function subsMonthly(){ return (S.subs||[]).reduce((a,s)=>a+s.a/100*RATES[S.currency],0); }
+function subMonthlyAmt(s){ return s.a/100/(s.cycle==='yearly'?12:1); }
+function subsMonthly(){ return (S.subs||[]).reduce((a,s)=>a+subMonthlyAmt(s)*RATES[S.currency],0); }
 function geminiUnlocked(){ return !!getRelaySecret(); }
 const AI_CHIPS=[
   ['今個月使咗幾多？','How much did I spend this month?'],
@@ -1314,9 +1315,9 @@ function render(){
   // 備註：撳落去可以改／刪除
   document.getElementById('notes-list').innerHTML = (S.notes||[]).map((n,i)=>`<div class="txn" onclick="openNoteForm(${i})"><div><div class="m" style="white-space:normal;">${escHtml(n.text)}</div></div><span class="muted">›</span></div>`).join('') || `<p class="muted">${L('冇備註','No notes')}</p>`;
   // 訂閱（加每月總數 + 下次扣款日；撳落去可以改／刪除）
-  document.getElementById('subs-list').innerHTML = (S.subs||[]).map((s,i)=>`<div class="txn" onclick="openSubForm(${i})"><div><div class="m" title="${escAttr(s.n)}">${escHtml(s.n)}</div><div class="s">${L('每月','Monthly')}・${L('下次扣款','Next charge')} ${fmtDate(s.next)}</div></div><div class="amt exp">−${masked(fmt(s.a/100*RATES[S.currency], S.currency))}</div></div>`).join('') || `<p class="muted">${L('冇訂閱','No subscriptions')}</p>`;
+  document.getElementById('subs-list').innerHTML = (S.subs||[]).map((s,i)=>`<div class="txn" onclick="openSubForm(${i})" role="button" aria-label="${escAttr(L('編輯訂閱 ','Edit subscription ')+s.n)}"><div style="min-width:0"><div class="m" title="${escAttr(s.n)}">${escHtml(s.n)} <span class="muted">✎</span></div><div class="s">${s.cycle==='yearly'?L('每年','Yearly'):L('每月','Monthly')}・${L('下次扣款','Next charge')} ${fmtDate(s.next)}${s.account?'・'+escHtml(s.account):''}${s.category?'・'+escHtml(s.category):''}${s.trialEnd?'・'+L('到期日','Expiry date')+' '+fmtDate(s.trialEnd):''}</div></div><div class="amt exp">−${masked(fmt(s.a/100*RATES[S.currency], S.currency))} <span class="muted">›</span></div></div>`).join('') || `<p class="muted">${L('冇訂閱','No subscriptions')}</p>`;
   renderSubCatalog();
-  const subsTotal = (S.subs||[]).reduce((a,s)=>a + s.a/100*RATES[S.currency], 0);
+  const subsTotal = subsMonthly();
   document.getElementById('subs-total').textContent = L('每月共 ','')+masked(fmt(subsTotal, S.currency))+L('（'+(S.subs||[]).length+' 個訂閱）',' per month ('+(S.subs||[]).length+' subscriptions)');
   // 統計
   document.getElementById('stats-expense').textContent = masked(fmt(exp, S.currency));
@@ -2103,7 +2104,7 @@ let _formSave=null, _formDelete=null;
 function openForm(title, fields, onSave, onDelete){
   document.getElementById('form-title').textContent=title;
   document.getElementById('form-body').innerHTML = fields.map(f=>{
-    if(f.type==='select') return `<div class="field"><label>${f.label}</label><select id="form-${f.key}">${f.options.map(o=>`<option value="${escAttr(o)}" ${o===f.value?'selected':''}>${o}</option>`).join('')}</select></div>`;
+    if(f.type==='select') return `<div class="field"><label>${f.label}</label><select id="form-${f.key}">${f.options.map(o=>{const v=(o&&typeof o==='object')?o.value:o,lab=(o&&typeof o==='object')?o.label:o;return `<option value="${escAttr(v)}" ${v===f.value?'selected':''}>${escHtml(lab)}</option>`}).join('')}</select></div>`;
     if(f.type==='textarea') return `<div class="field"><label>${f.label}</label><textarea id="form-${f.key}" rows="3">${escHtml(f.value||'')}</textarea></div>`;
     if(f.type==='date') return `<div class="field"><label>${f.label}</label><input type="date" id="form-${f.key}" value="${escAttr(f.value??'')}" lang="${S.lang==='en'?'en':'zh-Hant'}" onchange="updateDateFmt('${f.key}')"><div class="small" id="form-${f.key}-fmt" style="margin-top:4px">${f.value?fmtDateFull(f.value):''}</div></div>`;
     return `<div class="field"><label>${f.label}</label><input type="${f.type||'text'}" id="form-${f.key}" value="${escAttr(f.value??'')}"></div>`;
@@ -2131,21 +2132,39 @@ function openBudgetEdit(){
   });
 }
 // ---------- 訂閱：新增／改／刪除 ----------
-function openSubForm(i){
-  const list=S.subs||[];
-  const s = i>=0 ? list[i] : {n:'', a:0, c:'HKD', next:'2026-12-15'};
-  openForm(i>=0?L('編輯訂閱','Edit subscription'):L('新增訂閱','Add subscription'), [
+function subFormFields(s){
+  const accounts=allAccounts().map(a=>a.name);
+  if(s.account && !accounts.includes(s.account)) accounts.push(s.account);
+  const cats=[...new Set([...CATS,...(S.customCats||[]),s.category||'訂閱'])];
+  return [
     {key:'name', label:L('名稱','Name'), type:'text', value:s.n},
-    {key:'amount', label:L('金額（HKD）','Amount (HKD)'), type:'text', value: s.a? (s.a/100).toFixed(2):''},
-    {key:'next', label:L('下次扣款日','Next charge date'), type:'date', value:s.next}
-  ], (v)=>{
-    const n=parseFloat(v.amount);
-    if(!v.name.trim()){ toast(L('請輸入名稱','Please enter a name')); return; }
-    if(!isFinite(n)||n<=0){ toast(L('請輸入大過 0 嘅金額','Please enter an amount over 0')); return; }
-    const rec={n:v.name.trim(), a:Math.round(n*100), c:'HKD', next:v.next||s.next};
-    if(i>=0) list[i]=rec; else list.push(rec);
-    S.subs=list; save(); render(); toast(L('已儲存','Saved'));
-  }, i>=0 ? ()=>{ list.splice(i,1); S.subs=list; save(); render(); toast(L('已刪除','Deleted')); } : null);
+    {key:'amount', label:L('金額（HKD）','Amount (HKD)'), type:'text', value:s.a?(s.a/100).toFixed(2):''},
+    {key:'cycle', label:L('週期','Cycle'), type:'select', value:s.cycle||'monthly', options:[{value:'monthly',label:L('每月','Monthly')},{value:'yearly',label:L('每年','Yearly')}]},
+    {key:'next', label:L('下次扣款日','Next charge date'), type:'date', value:s.next},
+    {key:'account', label:L('戶口','Account'), type:'select', value:s.account||accounts[0]||'現金', options:accounts},
+    {key:'category', label:L('分類','Category'), type:'select', value:s.category||'訂閱', options:cats},
+    {key:'expiry', label:L('到期日（可留空）','Expiry date (optional)'), type:'date', value:s.trialEnd||''}
+  ];
+}
+function saveSubFromForm(i,s,v){
+  const n=parseFloat(v.amount);
+  if(!v.name.trim()){ toast(L('請輸入名稱','Please enter a name')); return false; }
+  if(!isFinite(n)||n<=0){ toast(L('請輸入大過 0 嘅金額','Please enter an amount over 0')); return false; }
+  const list=S.subs||[];
+  const rec={...s,n:v.name.trim(),a:Math.round(n*100),c:'HKD',cycle:v.cycle==='yearly'?'yearly':'monthly',next:v.next||s.next,account:v.account,category:v.category||'訂閱',trialEnd:v.expiry||null};
+  if(i>=0) list[i]=rec; else list.push(rec);
+  S.subs=list; save(); render(); toast(L('已儲存','Saved')); return true;
+}
+function openSubForm(i,prefill){
+  const list=S.subs||[];
+  const s = i>=0 ? list[i] : {n:'',a:0,c:'HKD',next:'2026-12-15',cycle:'monthly',account:(allAccounts()[0]||{}).name||'現金',category:'訂閱',trialEnd:null,...(prefill||{})};
+  openForm(i>=0?L('編輯訂閱','Edit subscription'):L('新增訂閱','Add subscription'), subFormFields(s),
+    (v)=>saveSubFromForm(i,s,v),
+    i>=0 ? ()=>askConfirm(L('刪除訂閱「','Delete subscription "')+s.n+L('」？','"?'),()=>{
+      const l=S.subs||[]; const idx=l.indexOf(s)>=0?l.indexOf(s):i;
+      if(idx>=0) l.splice(idx,1);
+      S.subs=l; save(); render(); toast(L('已刪除','Deleted'));
+    }) : null);
 }
 // ---------- 備註：新增／改／刪除 ----------
 function openNoteForm(i){
@@ -2561,16 +2580,7 @@ function pickSubCatalog(service,plan,price,people){
   _subCatSelected=service+'|'+plan; renderSubCatalog();
   const next=new Date(); next.setMonth(next.getMonth()+1);
   const iso=next.toISOString().slice(0,10);
-  openForm(L('新增訂閱','Add subscription'),[
-    {key:'name',label:L('名稱','Name'),type:'text',value:service+' '+plan},
-    {key:'amount',label:L('金額（HKD）','Amount (HKD)'),type:'text',value:String(price)},
-    {key:'next',label:L('下次扣款日','Next charge date'),type:'date',value:iso}
-  ],(v)=>{
-    const n=parseFloat(v.amount);
-    if(!v.name.trim()||!isFinite(n)||n<=0){toast(L('請檢查名稱同金額','Check name and amount'));return;}
-    const list=S.subs||[]; list.push({n:v.name.trim(),a:Math.round(n*100),c:'HKD',next:v.next||iso});
-    S.subs=list; save(); render(); toast(L('已加入訂閱：','Subscription added: ')+v.name.trim());
-  },null);
+  openSubForm(-1,{n:service+' '+plan,a:Math.round(price*100),next:iso,cycle:'monthly',category:'訂閱'});
   if(people>1) toast(L('家庭計劃：','Family plan: ')+people+L(' 人攤分每人約 HK$',' people ≈ HK$')+(price/people).toFixed(1)+L('/月','/mo'));
 }
 
@@ -2636,45 +2646,75 @@ function renderCardSettings(){
   }
   el.innerHTML=html;
 }
-// 訂閱雷達
+// 訂閱雷達：只由交易紀錄偵測（同商戶≥2次、間隔20-40日、金額相近）
+function merchantKey(m){ return String(m||'').trim().toLowerCase().replace(/\s+/g,' '); }
+function isManualSubMerchant(m){
+  const k=merchantKey(m); if(!k) return false;
+  return (S.subs||[]).some(s=>{ const sk=merchantKey(s.n); return sk===k||sk.startsWith(k+' ')||k.startsWith(sk+' '); });
+}
 function detectRecurring(){
+  const generic=/^(消費|鐵路|巴士|octopus|八達通.*|支付寶|alipayhk)$/i;
   const groups={};
-  confirmed().filter(t=>t.dir==='expense').forEach(t=>{ (groups[t.merchant]=groups[t.merchant]||[]).push(t); });
+  confirmed().filter(t=>t.dir==='expense'&&t.merchant&&!generic.test(String(t.merchant).trim()))
+    .forEach(t=>{ const k=merchantKey(t.merchant); (groups[k]=groups[k]||[]).push(t); });
   const out=[];
-  Object.entries(groups).forEach(([m,list])=>{
+  Object.values(groups).forEach(list=>{
     if(list.length<2) return;
     const sorted=[...list].sort((a,b)=>a.date<b.date?-1:1);
-    const gaps=[]; for(let i=1;i<sorted.length;i++) gaps.push(daysBetween(sorted[i-1].date.slice(0,10),sorted[i].date.slice(0,10)));
-    const avg=gaps.reduce((a,b)=>a+b,0)/gaps.length;
-    if(avg<20||avg>40) return;
-    const last=sorted[sorted.length-1], prev=sorted[sorted.length-2];
+    // 搵鏈：相鄰兩筆間隔20-40日、金額相差≤10%；同一商戶可有多條唔同金額鏈（如 Apple $28+$78）
+    const chains=[];
+    for(let i=0;i<sorted.length;i++){
+      const chain=[sorted[i]];
+      for(let j=i+1;j<sorted.length;j++){
+        const prev=chain[chain.length-1];
+        const gap=daysBetween(prev.date.slice(0,10),sorted[j].date.slice(0,10));
+        const a=amountInHKD(prev), b=amountInHKD(sorted[j]);
+        if(gap>=20&&gap<=40&&a>0&&Math.abs(b-a)/a<=0.10) chain.push(sorted[j]);
+      }
+      if(chain.length>=2) chains.push(chain);
+    }
+    if(!chains.length) return;
+    chains.sort((x,y)=>y[y.length-1].date<x[x.length-1].date?-1:1);
+    const accepted=[];
+    chains.forEach(chain=>{
+      const amt=amountInHKD(chain[chain.length-1]);
+      const overlap=accepted.some(c=>c.some(t=>chain.includes(t)));
+      const sameAmt=accepted.some(c=>Math.abs(amountInHKD(c[c.length-1])-amt)/amt<=0.10);
+      if(!overlap&&!sameAmt) accepted.push(chain);
+    });
+    accepted.forEach(best=>{
+    const last=best[best.length-1], prev=best[best.length-2];
+    const gaps=[]; for(let i=1;i<best.length;i++) gaps.push(daysBetween(best[i-1].date.slice(0,10),best[i].date.slice(0,10)));
+    const avgGap=Math.round(gaps.reduce((a,b)=>a+b,0)/gaps.length);
     const lastAmt=amountInHKD(last), prevAmt=amountInHKD(prev);
-    out.push({merchant:m,count:sorted.length,amount:lastAmt,prevAmount:prevAmt,priceUp:lastAmt>prevAmt*1.02,next:addDaysKey(last.date.slice(0,10),Math.round(avg)),detected:true});
+    out.push({merchant:last.merchant,count:best.length,amount:lastAmt,prevAmount:prevAmt,
+      priceUp:lastAmt>prevAmt*1.02,gapDays:avgGap,next:addDaysKey(last.date.slice(0,10),avgGap),detected:true,
+      basis:best.map(t=>({date:t.date.slice(0,10),amount:amountInHKD(t),category:t.category}))});
+    });
   });
-  return out.sort((a,b)=>a.next<b.next?-1:1);
+  return out.filter(d=>!isManualSubMerchant(d.merchant)).sort((a,b)=>a.next<b.next?-1:1);
 }
-function subRadarItems(){
-  const detected=detectRecurring();
-  const manual=(S.subs||[]).map(s=>({merchant:s.n,amount:s.a/100,next:s.next,trialEnd:s.trialEnd||null,manual:true,priceUp:false}));
-  const names=new Set(manual.map(x=>x.merchant.toLowerCase()));
-  return manual.concat(detected.filter(d=>!names.has(d.merchant.toLowerCase()))).sort((a,b)=>a.next<b.next?-1:1);
+function subRadarItems(){ return detectRecurring(); }
+function addDetectedSub(idx){
+  const d=detectRecurring()[idx]; if(!d) return;
+  openSubForm(-1,{n:d.merchant,a:Math.round(d.amount*100),next:d.next,cycle:'monthly',category:'訂閱'});
 }
 function renderSubRadar(){
   const el=document.getElementById('subs-radar'); if(!el) return;
-  const items=subRadarItems(); const today=dateKey(todayDate());
-  el.innerHTML=`<h3 style="margin:4px 0 8px">📡 ${L('訂閱雷達','Subscription radar')}</h3>`+(items.length?items.map(x=>{
-    const d=daysBetween(today,x.next); const trialD=x.trialEnd?daysBetween(today,x.trialEnd):null;
-    return `<div class="txn"><div><div class="m">${escHtml(x.merchant)}${x.detected?' <span class="badge">'+L('自動偵測','Detected')+'</span>':''}${x.priceUp?' <span class="badge" style="color:var(--expense)">⚠️ '+L('加價','Price up')+' '+masked(fmt(x.prevAmount*RATES[S.currency],S.currency))+' → '+masked(fmt(x.amount*RATES[S.currency],S.currency))+'</span>':''}</div>
-    <div class="s">${L('下次預計','Next expected')} ${fmtDate(x.next)}${d>=0&&d<=3?' ⚠️ '+L('3 日內到期','due within 3 days'):''}${x.trialEnd?'・'+L('到期日','Expiry date')+' '+fmtDate(x.trialEnd)+(trialD>=0&&trialD<=3?' ⚠️':''):''}</div></div>
-    <div class="amt exp">−${masked(fmt(x.amount*RATES[S.currency],S.currency))}</div></div>`;}).join(''):`<p class="muted">${L('未偵測到定期扣款','No recurring charges detected')}</p>`)
-    +(S.subs||[]).map((s,i)=>`<div style="padding:2px 0"><button class="trial-toggle" id="sub-trial-toggle-${i}" onclick="toggleSubTrial(${i})">${escHtml(s.n)}・${L('到期日','Expiry date')}${s.trialEnd?'：'+fmtDate(s.trialEnd):'（'+L('未設定','not set')+'）'} ▾</button><div class="trial-edit" id="sub-trial-edit-${i}"><input type="date" id="sub-trial-${i}" value="${s.trialEnd||''}" style="width:160px;max-width:100%"> <button class="btn btn-ghost" style="min-height:34px" onclick="saveSubTrial(${i})">${L('儲存','Save')}</button>${s.trialEnd?` <button class="btn btn-ghost" style="min-height:34px" onclick="clearSubTrial(${i})">${L('清除','Clear')}</button>`:''}</div></div>`).join('');
+  const items=detectRecurring(); const today=dateKey(todayDate());
+  el.innerHTML=`<h3 style="margin:4px 0 8px">📡 ${L('訂閱雷達（自動偵測）','Subscription radar (auto-detected)')}</h3>`+(items.length?items.map((x,idx)=>{
+    const d=daysBetween(today,x.next);
+    const basis=x.basis.map(b=>fmtDate(b.date)+' '+masked(fmt(b.amount*RATES[S.currency],S.currency))).join('、');
+    return `<div class="txn"><div style="min-width:0"><div class="m">${escHtml(x.merchant)} <span class="badge">${L('自動偵測','Detected')}</span>${x.priceUp?' <span class="badge" style="color:var(--expense)">⚠️ '+L('加價','Price up')+' '+masked(fmt(x.prevAmount*RATES[S.currency],S.currency))+' → '+masked(fmt(x.amount*RATES[S.currency],S.currency))+'</span>':''}</div>
+    <div class="s">${L('下次預計','Next expected')} ${fmtDate(x.next)}${d>=0&&d<=3?' ⚠️ '+L('3 日內到期','due within 3 days'):''}・${L('約每 ','every ~')}${x.gapDays}${L(' 日',' days')}</div>
+    <div class="s">${L('根據：','Based on: ')}${basis}</div>
+    <button class="btn btn-ghost" style="min-height:34px;margin-top:4px" onclick="addDetectedSub(${idx})">${L('＋ 加入訂閱','+ Add as subscription')}</button></div>
+    <div class="amt exp">−${masked(fmt(x.amount*RATES[S.currency],S.currency))}</div></div>`;}).join(''):`<p class="muted">${L('未偵測到定期扣款（要同商戶最少 2 次、相隔 20–40 日、金額相近）','No recurring charges detected (needs ≥2 charges, 20–40 days apart, similar amounts)')}</p>`);
 }
-function toggleSubTrial(i){ const el=document.getElementById('sub-trial-edit-'+i); if(el) el.classList.toggle('open'); }
-function clearSubTrial(i){ if(S.subs&&S.subs[i]){ S.subs[i].trialEnd=null; save(); render(); toast(L('已清除','Cleared')); } }
-function saveSubTrial(i){ const v=document.getElementById('sub-trial-'+i).value; if(S.subs&&S.subs[i]){ S.subs[i].trialEnd=v||null; save(); render(); toast(L('已儲存','Saved')); } }
 function subBanners(){
   const today=dateKey(todayDate());
-  return subRadarItems().filter(x=>{ const d=daysBetween(today,x.next); const td=x.trialEnd?daysBetween(today,x.trialEnd):99; return (d>=0&&d<=3)||(td>=0&&td<=3); })
+  const manual=(S.subs||[]).map(s=>({merchant:s.n,amount:s.a/100,next:s.next,trialEnd:s.trialEnd||null,priceUp:false}));
+  return manual.concat(detectRecurring()).filter(x=>{ const d=daysBetween(today,x.next); const td=x.trialEnd?daysBetween(today,x.trialEnd):99; return (d>=0&&d<=3)||(td>=0&&td<=3); })
     .map(x=>`<div class="card" style="border:1px solid var(--expense)"><b>📡 ${escHtml(x.merchant)}</b><p style="margin:6px 0">${x.trialEnd&&daysBetween(today,x.trialEnd)<=3?L('訂閱即將到期','Subscription ending soon')+' '+fmtDate(x.trialEnd):L('訂閱即將扣款','Subscription charging soon')+' '+fmtDate(x.next)}・${masked(fmt(x.amount*RATES[S.currency],S.currency))}${x.priceUp?' ⚠️ '+L('已加價','price increased'):''}</p></div>`).join('');
 }
 // 分拆交易
