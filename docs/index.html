@@ -997,7 +997,7 @@ function trashTxn(id){
   const t=S.txns.find(x=>x.id===id); if(!t) return;
   askConfirm(L('移去垃圾桶？（3 日內可在設定還原）','Move to trash? You can restore it in Settings within 3 days.'), ()=>{
     const i=S.txns.findIndex(x=>x.id===id); if(i<0) return;
-    const tx=S.txns[i]; tx._prevStatus=tx.status; tx.trashedAt=Date.now(); S.trash.push(tx); S.txns.splice(i,1); save(); render();
+    const tx=S.txns[i]; if(tx.counted){ applyBalAdj(tx,-1); tx.counted=false; tx._wasCounted=true; } tx._prevStatus=tx.status; tx.trashedAt=Date.now(); S.trash.push(tx); S.txns.splice(i,1); save(); render();
     toast(L('已移去垃圾桶（3 日內可還原）','Moved to trash (restorable within 3 days)'));
   });
 }
@@ -1218,7 +1218,7 @@ function render(){
   document.getElementById('stats-expense').textContent = masked(fmt(exp, S.currency));
   document.getElementById('stats-income').textContent = masked(fmt(inc, S.currency));
   const cats={};
-  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
+  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
   const catEntries=Object.entries(cats).sort((a,b)=>b[1]-a[1]);
   const catTotal=catEntries.reduce((a,[,v])=>a+v,0);
   // v4.1.10：分類清單照 Ching 款——色點＋logo＋名＋金額＋%＋›，下面幼進度條用分類色（圓餅圖刪走）
@@ -1232,7 +1232,7 @@ function render(){
   if(catTotalEl) catTotalEl.textContent=masked(fmt(catTotal,S.currency));
   // B7：商戶排行榜（任何闊度都顯示；全檔冇按闊度隱藏嘅 CSS/JS）
   const merch={};
-  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
+  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
   const merchTotal = Object.values(merch).reduce((a,b)=>a+b,0);
   document.getElementById('stats-merchants').innerHTML = Object.entries(merch).sort((a,b)=>b[1]-a[1]).slice(0,10)
     .map(([m,v],i)=>{ const share=merchTotal?Math.round(v/merchTotal*100):0; const esc=m.replace(/'/g,"\\'");
@@ -1442,10 +1442,10 @@ function render(){
 function answerAI(q){
   const qq=q.toLowerCase();
   const cats={};
-  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
+  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
   const topCat = Object.entries(cats).sort((a,b)=>b[1]-a[1])[0];
   const merch={};
-  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
+  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
   const topMerch = Object.entries(merch).sort((a,b)=>b[1]-a[1])[0];
   const biggest = confirmed().filter(t=>t.dir==='expense'&&inCurrentMonth(t)).sort((a,b)=>converted(b,S.currency)-converted(a,S.currency))[0];
   const expNow = totals().exp;
@@ -1656,7 +1656,7 @@ function isUnknownLocal(localAns){ const s=String(localAns); return s.indexOf('�
 function hkNowStr(){ try{ return new Date().toLocaleString('zh-HK',{timeZone:'Asia/Hong_Kong',hour12:false}); }catch(e){ return new Date().toString(); } }
 function isLedgerQuestion(q){
   const qq=String(q).toLowerCase();
-  const money=/使咗|用咗|洗咗|花咗|支出|收入|預算|訂閱|資產|負債|邊度|邊間|邊日|分類|商戶|金額|幾多錢|轉賬|戶口|結餘|月尾|spent|spend|expense|income|budget|subscription|net worth|category|merchant|balance|account/.test(qq);
+  const money=/上個月|今個月|使最多|比較|比點|使咗|用咗|洗咗|花咗|支出|收入|預算|訂閱|資產|負債|邊度|邊間|邊日|分類|商戶|金額|幾多錢|轉賬|戶口|結餘|月尾|spent|spend|expense|income|budget|subscription|net worth|category|merchant|balance|account/.test(qq);
   if(money) return true;
   if(/幾多號|日期|幾點|星期幾|今日係|而家係|時間|model|你係邊個|你叫咩|天氣|翻譯|date|time|weather|who are you/.test(qq)) return false;
   return false;
@@ -1829,7 +1829,7 @@ function openAddTxn(){
     {key:'amount', label:L('金額（HKD）','Amount (HKD)'), type:'text', value:''},
     {key:'dir', label:L('方向','Direction'), type:'select', options:[L('支出','Expense'),L('收入','Income')], value:L('支出','Expense')},
     {key:'category', label:L('分類','Category'), type:'select', options:CATS.slice(), value:'餐飲'},
-    {key:'account', label:L('戶口','Account'), type:'select', options:ACCOUNTS.map(a=>a.name), value:'現金'},
+    {key:'account', label:L('戶口','Account'), type:'select', options:allAccounts().map(a=>a.name), value:'現金'},
     {key:'date', label:L('日期','Date'), type:'date', value:'2026-12-11'}
   ], (v)=>{
     const n=parseFloat(v.amount);
