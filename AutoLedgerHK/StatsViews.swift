@@ -230,12 +230,7 @@ struct StatsView: View {
                 .foregroundStyle(Theme.text)
             HStack(alignment: .bottom, spacing: 14) {
                 ForEach(lastSixMonths) { bar in
-                    VStack(spacing: 6) {
-                        Text(bar.total > 0 ? (hideBalances ? "****" : LedgerFormat.display(bar.total)) : "")
-                            .font(.system(size: 9))
-                            .foregroundStyle(Theme.secondaryText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
+                    VStack(spacing: 4) {
                         stackedBar(bar)
                         Text(LedgerFormat.shortMonthTitle(bar.month))
                             .font(.caption)
@@ -244,6 +239,13 @@ struct StatsView: View {
                                     ? Theme.accent
                                     : Theme.secondaryText
                             )
+                        // v4.1.9：金額放月份標籤下面，唔寫貨幣前綴，唔截斷。
+                        Text(hideBalances ? "****" : compactBarAmount(bar.total))
+                            .font(.system(size: 10))
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -253,6 +255,22 @@ struct StatsView: View {
         .padding(16)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func compactBarAmount(_ totalMinor: Int) -> String {
+        if totalMinor == 0 {
+            return "0"
+        }
+        let full = LedgerFormat.display(totalMinor)
+        let prefix = displayCurrency + " "
+        var text = full
+        if text.hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count))
+        }
+        if text.hasSuffix(".00") {
+            text = String(text.dropLast(3))
+        }
+        return text
     }
 
     private func stackedBar(_ bar: MonthBar) -> some View {
@@ -711,6 +729,7 @@ struct AIInsightsView: View {
             ZStack {
                 Theme.background.ignoresSafeArea()
                 VStack(spacing: 0) {
+                    ScrollViewReader { scrollProxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             headerView
@@ -725,9 +744,18 @@ struct AIInsightsView: View {
                             chipsView
                             if !chipAnswer.isEmpty {
                                 answerCard
+                                    .id("chipAnswerCard")
                             }
                         }
                         .padding(16)
+                    }
+                    .onChange(of: chipAnswer) { _, newValue in
+                        if !newValue.isEmpty {
+                            withAnimation {
+                                scrollProxy.scrollTo("chipAnswerCard", anchor: .bottom)
+                            }
+                        }
+                    }
                     }
                     askBar
                 }
@@ -1009,10 +1037,10 @@ struct AIInsightsView: View {
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .padding(.horizontal, 12)
-                            .background(Theme.card)
+                            .background(chipQuestion == t(question.zh, question.en) ? Theme.accent.opacity(0.25) : Theme.card)
                             .overlay(
                                 Capsule()
-                                    .stroke(Color(red: 0.0, green: 92.0 / 255.0, blue: 153.0 / 255.0), lineWidth: 1)
+                                    .stroke(chipQuestion == t(question.zh, question.en) ? Theme.accent : Color(red: 0.0, green: 92.0 / 255.0, blue: 153.0 / 255.0), lineWidth: chipQuestion == t(question.zh, question.en) ? 2 : 1)
                             )
                             .clipShape(Capsule())
                             .contentShape(Capsule())

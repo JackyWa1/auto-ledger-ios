@@ -29,6 +29,8 @@ struct AIChatView: View {
     ]
     @State private var input = ""
     @State private var isThinking = false
+    // v4.1.9：諗緊嗰陣可以取消，唔好似 hang 機咁乜都撳唔到。
+    @State private var askTask: Task<Void, Never>? = nil
     // v4.1.8：本機 AI 免費唔使密碼；Gemini 雲端只喺已解鎖嗰陣先用。
     @ObservedObject private var pinGate = AIPinGate.shared
 
@@ -85,8 +87,17 @@ struct AIChatView: View {
                             }
                         }
                         if isThinking {
-                            ProgressView(AppLanguage.text("諗緊…", "Thinking…", code: appLanguage))
-                                .foregroundStyle(Theme.secondaryText)
+                            HStack(spacing: 12) {
+                                ProgressView(AppLanguage.text("諗緊…", "Thinking…", code: appLanguage))
+                                    .foregroundStyle(Theme.secondaryText)
+                                Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
+                                    askTask?.cancel()
+                                }
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Theme.accent)
+                                .frame(minWidth: 44, minHeight: 44)
+                            }
                         }
                     }
                     .padding(16)
@@ -155,7 +166,7 @@ struct AIChatView: View {
         let snapshot = transactions
         let languageCode = appLanguage
         let geminiUnlocked = pinGate.unlocked
-        Task {
+        askTask = Task {
             let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: snapshot)
             let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
             var finalAnswer = localAnswer
@@ -163,21 +174,34 @@ struct AIChatView: View {
             // v4.1.7：經轉發問 Gemini（唔使 key）；失敗（nil）就跌返去 Apple Intelligence。
             // 記帳問題：數字驗證通過先用；作咗新數就棄用，用返本機答案。
             // 一般問題：唔做數字驗證（答案本身唔會有記帳數字）。
-            if geminiUnlocked, let geminiAnswer = await geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
-                if !isLedger || numbersMatch(aiText: geminiAnswer, localAnswer: localAnswer) {
-                    finalAnswer = geminiAnswer
-                    source = .gemini
+            var geminiFailed = false
+            if geminiUnlocked {
+                if let geminiAnswer = await geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
+                    if !isLedger || numbersMatch(aiText: geminiAnswer, localAnswer: localAnswer) {
+                        finalAnswer = geminiAnswer
+                        source = .gemini
+                    }
+                } else if !Task.isCancelled {
+                    geminiFailed = true
                 }
-            } else if let aiAnswer = await appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
+            }
+            if source == .local && !Task.isCancelled, let aiAnswer = await appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
                 // Apple Intelligence 一樣：記帳問題要通過數字驗證先用；一般問題直接用。
                 if !isLedger || numbersMatch(aiText: aiAnswer, localAnswer: localAnswer) {
                     finalAnswer = aiAnswer
                     source = .appleIntelligence
                 }
             }
+            if Task.isCancelled {
+                finalAnswer = localAnswer + AppLanguage.text("\n（已取消 Gemini，上面係本機回答。）", "\n(Gemini cancelled — the above is the on-device answer.)", code: languageCode)
+                source = .local
+            } else if geminiFailed && source == .local {
+                finalAnswer = localAnswer + AppLanguage.text("\n（Gemini 冇回應，已用本機回答。）", "\n(Gemini did not respond — using the on-device answer.)", code: languageCode)
+            }
             messages.append(ChatMessage(isUser: false, text: finalAnswer))
             lastAnswerSource = source
             isThinking = false
+            askTask = nil
         }
     }
 
@@ -192,6 +216,8 @@ struct AIChatView: View {
         let body: [String: Any] = ["contents": [["parts": [["text": prompt]]]]]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
+        // v4.1.9：20 秒逾時，唔好等足預設 60 秒似 hang 機。
+        request.timeoutInterval = 20
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(secret, forHTTPHeaderField: "X-Relay-Secret")

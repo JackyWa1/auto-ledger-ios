@@ -110,6 +110,9 @@ struct LedgerView: View {
     @State private var didAutoJumpMonth = false
     @State private var subTab = "每日"
     @State private var searchText = ""
+    // v4.1.9：搜尋平時收埋，撳放大鏡先彈出。
+    @State private var searchExpanded = false
+    @FocusState private var searchFocused: Bool
     @State private var showingAdd = false
     @State private var showingPending = false
     @State private var showingTrashAllConfirm = false
@@ -265,76 +268,17 @@ struct LedgerView: View {
             ZStack(alignment: .bottomTrailing) {
                 Theme.background.ignoresSafeArea()
                 VStack(spacing: 0) {
-                    MeowneyHeader(title: AppLanguage.text("帳目", "Ledger", code: appLanguage) + "・" + currentLedger) {
-                        Text(LedgerFormat.monthTitle(displayedMonth))
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(Theme.secondaryText)
-                            .lineLimit(1)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Theme.card)
-                            .clipShape(Capsule())
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    MonthSwitcher(monthOffset: $monthOffset)
-                        .padding(.vertical, 10)
+                    ledgerHeader
                     subTabBar
                     summaryRow
                     content
                 }
                 // v4.1.7：底部留白，等卡內容唔好俾浮動 + 掣遮住。
-                .padding(.bottom, 84)
+                .padding(.bottom, 72)
                 addButton
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Picker(AppLanguage.text("帳本", "Ledger", code: appLanguage), selection: $currentLedger) {
-                            ForEach(FeatureStore.ledgers, id: \.self) { name in
-                                Text(name).tag(name)
-                            }
-                        }
-                        Picker(AppLanguage.text("分類篩選", "Category Filter", code: appLanguage), selection: $filterCategory) {
-                            Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
-                            ForEach(ExpenseCategory.allCases) { category in
-                                Text(category.rawValue).tag(category.rawValue)
-                            }
-                            ForEach(FeatureStore.customCategories) { category in
-                                Text(category.name).tag(category.name)
-                            }
-                        }
-                        // v4.1.7：標籤功能關咗就唔顯示標籤篩選。
-                        if featureTagsEnabled {
-                            Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
-                                Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
-                                ForEach(TagStore.allTags, id: \.self) { tag in
-                                    Text(tag).tag(tag)
-                                }
-                            }
-                        }
-                        Picker(AppLanguage.text("方向篩選", "Direction Filter", code: appLanguage), selection: $filterDirection) {
-                            Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
-                            Text(AppLanguage.text("支出", "Expense", code: appLanguage)).tag("支出")
-                            Text(AppLanguage.text("收入", "Income", code: appLanguage)).tag("收入")
-                            Text(AppLanguage.text("轉帳", "Transfer", code: appLanguage)).tag("轉帳")
-                        }
-                        Button(AppLanguage.text("清除篩選", "Clear Filters")) {
-                            filterCategory = "全部"
-                            filterAccount = "全部"
-                            filterDirection = "全部"
-                            filterTag = "全部"
-                            searchText = ""
-                        }
-                    } label: {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
-                    }
-                }
-            }
-            .searchable(text: $searchText, prompt: AppLanguage.text("搜尋商戶、備註、戶口、分類、標籤", "Search merchant, note, account, category, tag", code: appLanguage))
             .onAppear {
                 currentLedger = FeatureStore.currentLedger
                 if !didAutoJumpMonth {
@@ -371,13 +315,190 @@ struct LedgerView: View {
         }
     }
 
+
+    // v4.1.9：緊湊頁首——logo＋搜尋／篩選一行、標題＋月份一行，
+    // 搜尋平時收埋撳放大鏡先彈出，主體佔返六七成畫面。
+    private var ledgerHeader: some View {
+        VStack(spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                MeowneyWordmark()
+                Spacer(minLength: 8)
+                Button {
+                    withAnimation {
+                        searchExpanded = true
+                    }
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(searchText.isEmpty ? Theme.secondaryText : Theme.accent)
+                        .frame(width: 36, height: 36)
+                        .background(Theme.card)
+                        .overlay(
+                            Circle()
+                                .stroke(Theme.border, lineWidth: 1)
+                        )
+                        .clipShape(Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                filterMenu
+            }
+            if searchExpanded {
+                HStack(spacing: 10) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(Theme.secondaryText)
+                        TextField(AppLanguage.text("搜尋商戶、備註、戶口、分類、標籤", "Search merchant, note, account, category, tag", code: appLanguage), text: $searchText)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.text)
+                            .focused($searchFocused)
+                            .submitLabel(.search)
+                        if !searchText.isEmpty {
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(minHeight: 40)
+                    .background(Theme.card)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Theme.border, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
+                        searchText = ""
+                        searchFocused = false
+                        withAnimation {
+                            searchExpanded = false
+                        }
+                    }
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.accent)
+                    .frame(minHeight: 44)
+                }
+            }
+            HStack(alignment: .center, spacing: 8) {
+                Text(AppLanguage.text("帳目", "Ledger", code: appLanguage) + "・" + currentLedger)
+                    .font(.title3)
+                    .fontWeight(.bold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 8)
+                compactMonthSwitcher
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    private var compactMonthSwitcher: some View {
+        HStack(spacing: 2) {
+            Button {
+                monthOffset -= 1
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline)
+                    .fontWeight(.bold)
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Text(LedgerFormat.monthTitle(displayedMonth))
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Button {
+                monthOffset += 1
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline)
+                    .fontWeight(.bold)
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(monthOffset >= 0)
+            .opacity(monthOffset >= 0 ? 0.3 : 1.0)
+        }
+        .foregroundStyle(Theme.text)
+        .padding(.horizontal, 4)
+        .background(Theme.card)
+        .clipShape(Capsule())
+    }
+
+    private var filterMenu: some View {
+            Menu {
+                Picker(AppLanguage.text("帳本", "Ledger", code: appLanguage), selection: $currentLedger) {
+                    ForEach(FeatureStore.ledgers, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                Picker(AppLanguage.text("分類篩選", "Category Filter", code: appLanguage), selection: $filterCategory) {
+                    Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
+                    ForEach(ExpenseCategory.allCases) { category in
+                        Text(category.rawValue).tag(category.rawValue)
+                    }
+                    ForEach(FeatureStore.customCategories) { category in
+                        Text(category.name).tag(category.name)
+                    }
+                }
+                // v4.1.7：標籤功能關咗就唔顯示標籤篩選。
+                if featureTagsEnabled {
+                    Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
+                        Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
+                        ForEach(TagStore.allTags, id: \.self) { tag in
+                            Text(tag).tag(tag)
+                        }
+                    }
+                }
+                Picker(AppLanguage.text("方向篩選", "Direction Filter", code: appLanguage), selection: $filterDirection) {
+                    Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
+                    Text(AppLanguage.text("支出", "Expense", code: appLanguage)).tag("支出")
+                    Text(AppLanguage.text("收入", "Income", code: appLanguage)).tag("收入")
+                    Text(AppLanguage.text("轉帳", "Transfer", code: appLanguage)).tag("轉帳")
+                }
+                Button(AppLanguage.text("清除篩選", "Clear Filters")) {
+                    filterCategory = "全部"
+                    filterAccount = "全部"
+                    filterDirection = "全部"
+                    filterTag = "全部"
+                    searchText = ""
+                }
+            } label: {
+                Image(systemName: "line.3.horizontal.decrease")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 36, height: 36)
+                        .background(Theme.card)
+                        .overlay(
+                            Circle()
+                                .stroke(Theme.border, lineWidth: 1)
+                        )
+                        .clipShape(Circle())
+                        .contentShape(Circle())
+            }
+    }
+
     private var subTabBar: some View {
         HStack(spacing: 0) {
             ForEach(subTabs, id: \.self) { tab in
                 Button {
                     subTab = tab
                 } label: {
-                    VStack(spacing: 4) {
+                    VStack(spacing: 3) {
                         Text(subTabTitle(tab))
                             .font(.subheadline)
                             .lineLimit(1)
@@ -393,28 +514,50 @@ struct LedgerView: View {
             }
         }
         .padding(.horizontal, 8)
+        .padding(.top, 2)
     }
 
+    // v4.1.9：一條緊湊 strip，金額一行過唔斷行（唔寫貨幣前綴，數值照舊）。
     private var summaryRow: some View {
-        HStack {
+        HStack(spacing: 8) {
             summaryCell(title: AppLanguage.text("收入", "Income", code: appLanguage), amount: monthIncome, color: Theme.income)
             summaryCell(title: AppLanguage.text("支出", "Expenses", code: appLanguage), amount: monthExpense, color: Theme.expense)
             summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: monthIncome - monthExpense, color: Theme.text)
         }
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(Theme.heroGradient)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 
     private func summaryCell(title: String, amount: Int, color: Color) -> some View {
-        VStack(spacing: 2) {
+        VStack(alignment: .leading, spacing: 1) {
             Text(title)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(Theme.secondaryText)
-            Text(hideBalances ? "****" : LedgerFormat.display(amount))
-                .font(.headline)
+            Text(hideBalances ? "****" : stripAmountText(amount))
+                .font(.subheadline)
+                .fontWeight(.bold)
                 .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func stripAmountText(_ amount: Int) -> String {
+        let full = LedgerFormat.display(amount)
+        let prefix = FeatureStore.displayCurrency + " "
+        if full.hasPrefix(prefix) {
+            return String(full.dropFirst(prefix.count))
+        }
+        let negativePrefix = "-" + prefix
+        if full.hasPrefix(negativePrefix) {
+            return "-" + String(full.dropFirst(negativePrefix.count))
+        }
+        return full
     }
 
     @ViewBuilder
@@ -592,18 +735,17 @@ struct LedgerView: View {
         Button {
             showingAdd = true
         } label: {
+            // v4.1.9：46pt 藍色漸變，完全冇黑邊，柔和陰影。
             Image(systemName: "plus")
-                .font(.title2)
+                .font(.headline)
                 .fontWeight(.bold)
-                .foregroundStyle(Theme.text)
-                .frame(width: 58, height: 58)
-                .background(Theme.accent.opacity(0.55))
-                .overlay(
-                    Circle()
-                        .stroke(Color.black.opacity(0.55), lineWidth: 1.5)
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(
+                    LinearGradient(colors: [Color(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0), Theme.accent], startPoint: .topLeading, endPoint: .bottomTrailing)
                 )
                 .clipShape(Circle())
-                .shadow(color: .black.opacity(0.4), radius: 6, x: 0, y: 3)
+                .shadow(color: Theme.accent.opacity(0.35), radius: 8, x: 0, y: 4)
         }
         .padding(.trailing, 20)
         .padding(.bottom, 20)
@@ -706,63 +848,72 @@ struct PendingRowView: View {
         return FeatureStore.maskedBalanceText(signed)
     }
 
+    // v4.1.9：兩行式——第一行 icon＋商戶（成行闊）＋金額；
+    // 第二行戶口・時間＋三個細掣集中右邊（視覺 30pt，撳位 44pt）。
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 9) {
+                CategoryIconView(category: transaction.category, customCategoryName: transaction.customCategoryName, size: 34)
                 Text(transaction.merchant)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                    .layoutPriority(2)
-                Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-                    .lineLimit(1)
-                // v4.1.7：AI 自動商家分類建議過嘅分類，顯示「AI 建議」標籤；
-                // 仍然待確認，等用戶撳 ✓ 先入帳。
-                if !transaction.aiSuggestedCategoryRaw.isEmpty {
-                    Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(transaction.aiSuggestedCategoryRaw)", code: appLanguage))
-                        .font(.caption2)
-                        .foregroundStyle(Theme.accent)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(maskedAmountText)
+                        .font(.subheadline)
+                        .fontWeight(.bold)
+                        .foregroundStyle(Theme.directionColor(transaction.direction))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if transaction.currencyCode != FeatureStore.displayCurrency {
+                        Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
+                            .font(.caption2)
+                            .foregroundStyle(Theme.secondaryText)
+                            .lineLimit(1)
+                    }
                 }
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(maskedAmountText)
-                    .font(.headline)
-                    .foregroundStyle(Theme.directionColor(transaction.direction))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(2)
-                if transaction.currencyCode != FeatureStore.displayCurrency {
-                    Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
-                        .font(.caption2)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
+                        .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                    if !transaction.aiSuggestedCategoryRaw.isEmpty {
+                        Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(transaction.aiSuggestedCategoryRaw)", code: appLanguage))
+                            .font(.caption2)
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 5) {
+                    pendingButton(systemName: "xmark", color: Theme.expense, action: onSkip)
+                    pendingButton(systemName: "pencil", color: .orange, action: onEdit)
+                    pendingButton(systemName: "checkmark", color: Theme.accent, action: onConfirm)
                 }
             }
-            Button {
-                onSkip()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(Theme.expense)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            Button {
-                onEdit()
-            } label: {
-                Image(systemName: "pencil.circle.fill")
-                    .foregroundStyle(.orange)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            Button {
-                onConfirm()
-            } label: {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Theme.accent)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
+            .padding(.leading, 43)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func pendingButton(systemName: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+        } label: {
+            Image(systemName: systemName)
+                .font(.caption)
+                .fontWeight(.bold)
+                .foregroundStyle(color)
+                .frame(width: 30, height: 30)
+                .background(color.opacity(0.14))
+                .clipShape(Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
