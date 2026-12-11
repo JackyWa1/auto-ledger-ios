@@ -90,6 +90,7 @@ struct LedgerView: View {
     private var transactions: [LedgerTransaction]
 
     @State private var monthOffset = 0
+    @State private var didAutoJumpMonth = false
     @State private var subTab = "每日"
     @State private var searchText = ""
     @State private var showingAdd = false
@@ -283,6 +284,14 @@ struct LedgerView: View {
             .searchable(text: $searchText, prompt: AppLanguage.text("搜尋商戶、備註、戶口、分類、標籤", "Search merchant, note, account, category, tag", code: appLanguage))
             .onAppear {
                 currentLedger = FeatureStore.currentLedger
+                if !didAutoJumpMonth {
+                    didAutoJumpMonth = true
+                    if monthConfirmed.isEmpty {
+                        if let latest = ledgerTransactions.filter({ $0.status == .confirmed }).max(by: { $0.createdAt < $1.createdAt }) {
+                            monthOffset = min(0, LedgerFormat.monthsBetween(Date(), latest.createdAt))
+                        }
+                    }
+                }
                 TrashHelper.purgeExpired(context: modelContext)
                 RecurringGenerator.generateDue(context: modelContext)
                 NotificationHelper.refreshCardReminders()
@@ -545,15 +554,8 @@ struct LedgerView: View {
         transaction.needsReview = false
         let learnedCategory = transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName
         FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
-        applyCashback(transaction)
+        transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
         try? modelContext.save()
-    }
-
-    private func applyCashback(_ transaction: LedgerTransaction) {
-        if transaction.direction != .expense { return }
-        for card in FeatureStore.cardRules where card.name == transaction.accountName && card.cashbackPercent > 0 {
-            transaction.cashbackMinor = Int((Double(transaction.amountMinor) * card.cashbackPercent / 100.0).rounded())
-        }
     }
 
     /// 刪除唔係真刪：移去垃圾桶，設定 → 已刪除待確認可以喺 3 日內還原。
@@ -644,7 +646,7 @@ struct PendingRowView: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(transaction.merchant)
                     .foregroundStyle(.white)
@@ -668,18 +670,24 @@ struct PendingRowView: View {
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(Theme.expense)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             Button {
                 onEdit()
             } label: {
                 Image(systemName: "pencil.circle.fill")
                     .foregroundStyle(.orange)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             Button {
                 onConfirm()
             } label: {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Theme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
