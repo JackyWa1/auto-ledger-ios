@@ -318,7 +318,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openNoteForm(-1)" data-i18n="addNote">＋ 新增備註</button></div>
     </div>
     <div id="sub-subs" style="display:none">
-      <div class="card"><h2 data-i18n="subs">訂閱</h2><div id="subs-total" style="font-size:17px;font-weight:700;color:var(--accent);margin:2px 0 10px">—</div><div id="subs-radar"></div><div id="subs-list"></div>
+      <div class="card"><h2 data-i18n="subs">訂閱</h2><div id="subs-total" style="font-size:17px;font-weight:700;color:var(--accent);margin:2px 0 10px">—</div><div class="set-row" style="padding:4px 0 8px"><span>🔔 <span id="sub-reminder-label">扣款提醒</span></span><label class="switch"><input type="checkbox" id="sw-sub-reminder" checked onchange="setSubReminder(this.checked)"><span class="slider"></span></label></div><div id="subs-radar"></div><div id="subs-list"></div>
       <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openSubForm(-1)" data-i18n="addSub">＋ 新增訂閱</button>
       <div id="sub-catalog" style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px"></div>
 </div>
@@ -2956,11 +2956,32 @@ function renderSubRadar(){
     <button class="btn btn-ghost" style="min-height:34px;margin-top:4px" onclick="addDetectedSub(${idx})">${x.confidence==='sure'?L('＋ 加入訂閱','+ Add as subscription'):L('✓ 係訂閱，加入','✓ Yes, add')}</button> <button class="btn btn-ghost" style="min-height:34px;margin-top:4px" onclick="ignoreDetectedSub(${idx})">${L('忽略','Ignore')}</button></div>
     <div class="amt exp">−${masked(fmt(x.amount*RATES[S.currency],S.currency))}</div></div>`;}).join(''):`<p class="muted">${L('未偵測到定期扣款（計分制：相隔約一個月、日子同金額接近先提示）','No recurring charges detected (scoring: ~monthly gap, similar day and amount)')}</p>`);
 }
+function subReminderKey(x,date){ return merchantKey(x.merchant)+'|'+date+'|'+Math.round(x.amount*100); }
+function hideSubReminder(key){
+  S.subReminderHidden=S.subReminderHidden||[];
+  if(!S.subReminderHidden.includes(key)) S.subReminderHidden.push(key);
+  save(); renderPractical();
+}
+function setSubReminder(on){
+  S.subReminderOff=!on; save(); renderPractical();
+  toast(on?L('扣款提醒已開啟','Charge reminders on'):L('扣款提醒已關閉','Charge reminders off'));
+}
 function subBanners(){
+  if(S.subReminderOff) return '';
   const today=dateKey(todayDate());
+  const hidden=S.subReminderHidden||[];
   const manual=(S.subs||[]).map(s=>({merchant:s.n,amount:s.a/100,next:s.next,trialEnd:s.trialEnd||null,priceUp:false}));
-  return manual.concat(detectRecurring()).filter(x=>{ const d=daysBetween(today,x.next); const td=x.trialEnd?daysBetween(today,x.trialEnd):99; return (d>=0&&d<=3)||(td>=0&&td<=3); })
-    .map(x=>`<div class="card" style="border:1px solid var(--expense)"><b>📡 ${escHtml(x.merchant)}</b><p style="margin:6px 0">${x.trialEnd&&daysBetween(today,x.trialEnd)<=3?L('訂閱即將到期','Subscription ending soon')+' '+fmtDate(x.trialEnd):L('訂閱即將扣款','Subscription charging soon')+' '+fmtDate(x.next)}・${masked(fmt(x.amount*RATES[S.currency],S.currency))}${x.priceUp?' ⚠️ '+L('已加價','price increased'):''}</p></div>`).join('');
+  return manual.concat(detectRecurring()).map(x=>{
+    const d=daysBetween(today,x.next); const td=x.trialEnd?daysBetween(today,x.trialEnd):99;
+    const expiry=td>=0&&td<=3&&!(d>=0&&d<=3);
+    if(!((d>=0&&d<=3)||(td>=0&&td<=3))) return '';
+    const date=expiry?x.trialEnd:x.next; const days=expiry?td:d;
+    const key=subReminderKey(x,date);
+    if(hidden.includes(key)) return '';
+    const when=days<=0?L('今日','today'):days+L(' 日後','d');
+    const text='🔔 '+escHtml(x.merchant)+' '+(expiry?L('即將到期','ending soon'):L('即將扣款','charging soon'))+' '+fmtDate(date)+'（'+when+'）・'+masked(fmt(x.amount*RATES[S.currency],S.currency))+(x.priceUp?' ⚠️ '+L('已加價','price up'):'');
+    return `<div class="sub-reminder" style="display:flex;align-items:center;gap:6px;padding:5px 6px 5px 10px;margin:0 0 8px;border:1px solid var(--border);border-left:3px solid var(--expense);border-radius:10px;background:var(--card);font-size:13px;line-height:1.35"><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${text}</span><button aria-label="${escAttr(L('隱藏呢個提醒','Hide this reminder'))}" title="${escAttr(L('隱藏','Hide'))}" onclick="hideSubReminder('${key.replace(/'/g,"\\'")}')" style="flex:none;width:36px;height:36px;margin:-4px 0;border:0;border-radius:8px;background:transparent;color:var(--muted);font-size:15px;cursor:pointer">✕</button></div>`;
+  }).join('');
 }
 // 分拆交易
 var _splitId=null;
@@ -3082,6 +3103,8 @@ async function weeklyGemini(){
   return {source:'local-fallback'};
 }
 function renderPractical(){
+  const sw=document.getElementById('sw-sub-reminder'); if(sw) sw.checked=!S.subReminderOff;
+  const lb=document.getElementById('sub-reminder-label'); if(lb) lb.textContent=L('扣款提醒','Charge reminders');
   const html=cardBanners()+subBanners();
   const a=document.getElementById('practical-banners'); if(a) a.innerHTML=html;
   const b=document.getElementById('practical-banners-acc'); if(b) b.innerHTML=html;
