@@ -5,6 +5,7 @@ import LocalAuthentication
 struct ContentView: View {
     @State private var unlocked = !FeatureStore.faceIDEnabled
     @State private var authFailed = false
+    @AppStorage("appLanguage") private var appLanguage = "system"
 
     var body: some View {
         Group {
@@ -67,15 +68,15 @@ struct ContentView: View {
     private var mainTabs: some View {
         TabView {
             LedgerView()
-                .tabItem { Label("帳目", systemImage: "list.bullet.rectangle.fill") }
+                .tabItem { Label(AppLanguage.text("帳目", "Ledger", code: appLanguage), systemImage: "list.bullet.rectangle.fill") }
             StatsView()
-                .tabItem { Label("統計", systemImage: "chart.bar.fill") }
+                .tabItem { Label(AppLanguage.text("統計", "Stats", code: appLanguage), systemImage: "chart.bar.fill") }
             AIInsightsView()
                 .tabItem { Label("AI", systemImage: "sparkles") }
             AccountsView()
-                .tabItem { Label("戶口", systemImage: "wallet.pass.fill") }
+                .tabItem { Label(AppLanguage.text("戶口", "Accounts", code: appLanguage), systemImage: "wallet.pass.fill") }
             SettingsView()
-                .tabItem { Label("設定", systemImage: "gearshape.fill") }
+                .tabItem { Label(AppLanguage.text("設定", "Settings", code: appLanguage), systemImage: "gearshape.fill") }
         }
         .tint(Theme.accent)
     }
@@ -101,6 +102,8 @@ struct LedgerView: View {
     @State private var filterTag = "全部"
     @State private var jumpToDay: Date? = nil
     @State private var currentLedger = FeatureStore.currentLedger
+    @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("hideBalances") private var hideBalances = false
 
     private let subTabs = ["每日", "日曆", "預算", "備註", "訂閱"]
 
@@ -134,15 +137,15 @@ struct LedgerView: View {
         var id: Date { day }
         var expenseTotal: Int {
             var sum = 0
-            for item in items where item.direction == .expense && item.currencyCode == "HKD" {
-                sum += item.amountMinor
+            for item in items where item.direction == .expense {
+                sum += FeatureStore.convertedMinor(amountMinor: item.amountMinor, currencyCode: item.currencyCode)
             }
             return sum
         }
         var incomeTotal: Int {
             var sum = 0
-            for item in items where item.direction == .income && item.currencyCode == "HKD" {
-                sum += item.amountMinor
+            for item in items where item.direction == .income {
+                sum += FeatureStore.convertedMinor(amountMinor: item.amountMinor, currencyCode: item.currencyCode)
             }
             return sum
         }
@@ -219,7 +222,7 @@ struct LedgerView: View {
                 }
                 addButton
             }
-            .navigationTitle("帳目・" + currentLedger)
+            .navigationTitle(AppLanguage.text("帳目", "Ledger", code: appLanguage) + "・" + currentLedger)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -314,9 +317,9 @@ struct LedgerView: View {
 
     private var summaryRow: some View {
         HStack {
-            summaryCell(title: "收入", amount: monthIncome, color: Theme.income)
-            summaryCell(title: "支出", amount: monthExpense, color: Theme.expense)
-            summaryCell(title: "總計", amount: monthIncome - monthExpense, color: .white)
+            summaryCell(title: AppLanguage.text("收入", "Income", code: appLanguage), amount: monthIncome, color: Theme.income)
+            summaryCell(title: AppLanguage.text("支出", "Expenses", code: appLanguage), amount: monthExpense, color: Theme.expense)
+            summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: monthIncome - monthExpense, color: .white)
         }
         .padding(.vertical, 10)
         .background(Theme.card)
@@ -327,7 +330,7 @@ struct LedgerView: View {
             Text(title)
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
-            Text(LedgerFormat.signedHKD(amount))
+            Text(hideBalances ? "****" : LedgerFormat.display(amount))
                 .font(.headline)
                 .foregroundStyle(color)
         }
@@ -415,12 +418,12 @@ struct LedgerView: View {
                 .foregroundStyle(Theme.secondaryText)
             Spacer()
             if group.incomeTotal > 0 {
-                Text("+" + LedgerFormat.hkd(group.incomeTotal))
+                Text(hideBalances ? "****" : "+" + LedgerFormat.display(group.incomeTotal))
                     .font(.caption)
                     .foregroundStyle(Theme.income)
             }
             if group.expenseTotal > 0 {
-                Text("-" + LedgerFormat.hkd(group.expenseTotal))
+                Text(hideBalances ? "****" : "-" + LedgerFormat.display(group.expenseTotal))
                     .font(.caption)
                     .foregroundStyle(Theme.expense)
             }
@@ -573,9 +576,16 @@ struct TransactionRowView: View {
                     .foregroundStyle(Theme.secondaryText)
             }
             Spacer()
-            Text(transaction.formattedAmount)
-                .font(.headline)
-                .foregroundStyle(Theme.directionColor(transaction.direction))
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(transaction.formattedAmount)
+                    .font(.headline)
+                    .foregroundStyle(Theme.directionColor(transaction.direction))
+                if transaction.currencyCode != FeatureStore.displayCurrency {
+                    Text("≈ " + FeatureStore.convertedText(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
         }
         .padding(.vertical, 2)
     }
@@ -611,9 +621,16 @@ struct PendingRowView: View {
                     .foregroundStyle(Theme.secondaryText)
             }
             Spacer()
-            Text(transaction.formattedAmount)
-                .font(.headline)
-                .foregroundStyle(Theme.directionColor(transaction.direction))
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(transaction.formattedAmount)
+                    .font(.headline)
+                    .foregroundStyle(Theme.directionColor(transaction.direction))
+                if transaction.currencyCode != FeatureStore.displayCurrency {
+                    Text("≈ " + FeatureStore.convertedText(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
             Button {
                 onSkip()
             } label: {
