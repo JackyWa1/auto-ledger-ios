@@ -989,7 +989,7 @@ struct TrashView: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .navigationTitle(AppLanguage.text("已刪除待確認", "Deleted pending", code: appLanguage))
+        .navigationTitle(AppLanguage.text("垃圾桶", "Trash", code: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
