@@ -64,12 +64,14 @@ private var transactions: [LedgerTransaction]
 @State private var displayCurrency = "HKD"
 @State private var appLanguage = "system"
 @State private var overBudgetAlertsEnabled = true
+@State private var aiAutoClassifyEnabled = true
 @State private var exportRange: CSVExportRange = .thisMonth
 @State private var customExportStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
 @State private var customExportEnd = Date()
 @State private var showExportPreview = false
-@State private var geminiKeyText = ""
-@State private var hasGeminiKey = false
+@State private var showingPinChange = false
+@State private var showingPinSetup = false
+@State private var pinResetMessage = ""
 
 private func t(_ zh: String, _ en: String) -> String {
 AppLanguage.text(zh, en, code: appLanguage)
@@ -172,33 +174,48 @@ Text(t("開咗先會喺超出預算嗰陣彈本機通知。", "Only alerts you o
 }
 .listRowBackground(Theme.card)
 
-Section(t("Gemini 雲端 AI", "Gemini Cloud AI")) {
-SecureField(t("貼上 Gemini API key", "Paste your Gemini API key"), text: $geminiKeyText)
-.textInputAutocapitalization(.never)
-.autocorrectionDisabled()
-if hasGeminiKey {
-Text(t("已設定 key。", "A key is set."))
+Section(t("AI 密碼", "AI PIN")) {
+if AIPinStore.hasOverride {
+Text(t("已設定自訂密碼。每次入 AI 頁都要輸入密碼。", "A custom PIN is set. You will need to enter it every time you open the AI page."))
+.font(.caption)
+.foregroundStyle(Theme.accent)
+} else {
+Text(t("AI 已用預設密碼保護，只有知道密碼嘅人先開到。每次入 AI 頁都要輸入密碼。", "AI is protected by a preset PIN. Only people who know the PIN can open it. You will need to enter it every time you open the AI page."))
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+.lineLimit(3)
+.fixedSize(horizontal: false, vertical: true)
+}
+Button(t("更改 AI 密碼", "Change AI PIN")) {
+showingPinChange = true
+}
+Button(t("唔記得密碼", "Forgot PIN")) {
+AIPinStore.resetWithBiometrics { success in
+if success {
+pinResetMessage = t("舊密碼已清除，請設定新密碼。", "Old PIN cleared. Please set a new one.")
+showingPinSetup = true
+} else {
+pinResetMessage = t("驗證失敗，請再試。", "Verification failed. Please try again.")
+}
+}
+}
+if !pinResetMessage.isEmpty {
+Text(pinResetMessage)
 .font(.caption)
 .foregroundStyle(Theme.accent)
 }
-Text(t("Key 只存喺呢部機嘅 Keychain，唔會上傳去其他地方。有 key 嗰陣，AI 對話會用 Gemini 雲端回答，問題內容會傳去 Google；冇 key 嗰陣用返本機 AI。可以隨時刪除 key 轉返本機。", "Your key is stored only in this device's Keychain and is never uploaded anywhere else. With a key set, AI chat answers via Gemini in the cloud and your questions are sent to Google; without a key, it uses the on-device AI. You can delete the key at any time to switch back to on-device AI."))
+Text(t("AI 對話經加密轉發問 Gemini 雲端（問題會傳去 Google），轉發失敗用返本機 AI。", "AI chat answers via Gemini in the cloud through an encrypted relay (questions are sent to Google); if the relay fails it falls back to on-device AI."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
-.lineLimit(6)
+.lineLimit(3)
 .fixedSize(horizontal: false, vertical: true)
-Button(t("儲存 key", "Save key")) {
-let trimmed = geminiKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
-GeminiKeyStore.apiKey = trimmed.isEmpty ? nil : trimmed
-hasGeminiKey = GeminiKeyStore.apiKey != nil
-}
-.disabled(geminiKeyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-if hasGeminiKey {
-Button(t("刪除 key", "Delete key"), role: .destructive) {
-GeminiKeyStore.apiKey = nil
-geminiKeyText = ""
-hasGeminiKey = false
-}
-}
+// v4.1.7：AI 自動商家分類——規則認唔出嘅商戶，背景問 Gemini 建議分類（只傳商戶名）。
+Toggle(t("AI 自動商家分類", "AI auto merchant classification"), isOn: $aiAutoClassifyEnabled)
+Text(t("開咗之後，規則認唔出分類嘅新商戶會由 AI 建議分類（只會傳商戶名去 Google），建議喺待確認隊列等你確認先入帳。", "When on, new merchants the rules cannot classify will get an AI-suggested category (only the merchant name is sent to Google). The suggestion waits in the pending queue for you to confirm."))
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+.lineLimit(4)
+.fixedSize(horizontal: false, vertical: true)
 }
 .listRowBackground(Theme.card)
 
@@ -295,13 +312,18 @@ Text(t("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，�
 .sheet(isPresented: $showingShortcutSetup) {
 ShortcutSetupView()
 }
+.sheet(isPresented: $showingPinChange) {
+AIPinChangeSheet(onDone: { showingPinChange = false })
+}
+.sheet(isPresented: $showingPinSetup) {
+AIPinSetupSheet(onDone: { showingPinSetup = false })
+}
 .onAppear {
 hideBalances = FeatureStore.hideBalances
 displayCurrency = FeatureStore.displayCurrency
 appLanguage = FeatureStore.appLanguage
 overBudgetAlertsEnabled = FeatureStore.overBudgetAlertsEnabled
-geminiKeyText = GeminiKeyStore.apiKey ?? ""
-hasGeminiKey = GeminiKeyStore.apiKey != nil
+aiAutoClassifyEnabled = FeatureStore.aiAutoClassifyEnabled
 }
 .onChange(of: hideBalances) { _, newValue in
 FeatureStore.hideBalances = newValue
@@ -314,6 +336,9 @@ FeatureStore.appLanguage = newValue
 }
 .onChange(of: overBudgetAlertsEnabled) { _, newValue in
 FeatureStore.overBudgetAlertsEnabled = newValue
+}
+.onChange(of: aiAutoClassifyEnabled) { _, newValue in
+FeatureStore.aiAutoClassifyEnabled = newValue
 }
 .onChange(of: transactions.count) { _, _ in
 exportURL = nil
