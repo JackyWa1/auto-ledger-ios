@@ -1220,114 +1220,6 @@ enum LocalAIAnswer {
 
     /// v4.1.6：問題入面提到嘅內置分類（中文名或英文關鍵字），冇就回 nil。
     private static func matchedCategory(in query: String) -> ExpenseCategory? {
-        // v4.1.8 (c) 淨資產：期初結餘＋全部已確認交易（轉賬雙邊），同戶口頁同一套算法。
-        if query.contains("淨資產") || query.contains("net worth") || query.contains("net assets") {
-            var netAssets = 0
-            for (_, opening) in FeatureStore.openingBalances {
-                netAssets += FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
-            }
-            for transaction in transactions where transaction.status == .confirmed {
-                let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
-                if transaction.direction == .income {
-                    netAssets += converted
-                } else if transaction.direction == .expense {
-                    netAssets -= converted
-                }
-            }
-            if en {
-                return "Your net assets are " + FeatureStore.maskedBalanceText(netAssets) + " (opening balances plus confirmed transactions)."
-            }
-            return "你嘅淨資產係 " + FeatureStore.maskedBalanceText(netAssets) + "（期初結餘加已確認交易推算）。"
-        }
-        // v4.1.8 (d) 邊日使最多：今個月逐日支出加總，揀最高嗰日。
-        if query.contains("邊日") || query.contains("which day") {
-            var dailyTotals: [Date: Int] = [:]
-            for transaction in spending where transaction.direction == .expense {
-                let day = Calendar.current.startOfDay(for: transaction.createdAt)
-                dailyTotals[day, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
-            }
-            if let topDay = dailyTotals.max(by: { $0.value < $1.value }) {
-                if en {
-                    return "Your highest-spending day " + monthLabelLower + " was " + LedgerFormat.dateTimeText(topDay.key) + ", " + FeatureStore.maskedBalanceText(topDay.value) + "."
-                }
-                return monthLabel + "使最多嗰日係 " + LedgerFormat.dateTimeText(topDay.key) + "，支出 " + FeatureStore.maskedBalanceText(topDay.value) + "。"
-            }
-            if en {
-                return monthLabel + " has no spending records yet, highest day " + FeatureStore.maskedBalanceText(0) + "."
-            }
-            return monthLabel + "未有支出紀錄，使最多嗰日支出 " + FeatureStore.maskedBalanceText(0) + "。"
-        }
-        // v4.1.8 (e) 訂閱每月幾多：定期規則換算做每月總額＋今個月訂閱分類實際支出。
-        if query.contains("訂閱") || query.contains("subscription") {
-            var monthlyRuleTotal = 0
-            for rule in FeatureStore.recurringRules where rule.enabled && rule.directionRaw == "expense" {
-                let converted = FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
-                if rule.frequencyRaw == "daily" {
-                    monthlyRuleTotal += converted * 30
-                } else if rule.frequencyRaw == "weekly" {
-                    monthlyRuleTotal += converted * 52 / 12
-                } else {
-                    monthlyRuleTotal += converted
-                }
-            }
-            let subscriptionSpent = spending
-                .filter { $0.category == .subscription && $0.direction == .expense }
-                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
-            if en {
-                return "Subscriptions cost about " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + " per month (recurring rules), and you have spent " + FeatureStore.maskedBalanceText(subscriptionSpent) + " on subscriptions " + monthLabelLower + "."
-            }
-            return "訂閱每月約 " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + "（定期規則計），" + monthLabel + "訂閱實際支出 " + FeatureStore.maskedBalanceText(subscriptionSpent) + "。"
-        }
-        // v4.1.8 (f) 預算仲剩幾多：預算減今個月支出，超支就講超咗幾多。
-        if (query.contains("預算") || query.contains("budget")) && (query.contains("剩") || query.contains("remaining") || query.contains("left")) {
-            let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-            if budgetHKD <= 0 {
-                if en {
-                    return "You haven't set a monthly budget yet. Spending " + monthLabelLower + " is " + FeatureStore.maskedBalanceText(expense) + ". You can set a budget in Ledger → Budget."
-                }
-                return "你未設定每月預算，" + monthLabel + "支出 " + FeatureStore.maskedBalanceText(expense) + "。可以喺帳目 → 預算設定。"
-            }
-            let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: Int(budgetHKD * 100.0), currencyCode: "HKD")
-            let remaining = budgetDisplayMinor - expense
-            if remaining >= 0 {
-                if en {
-                    return "Budget remaining " + monthLabelLower + ": " + FeatureStore.maskedBalanceText(remaining) + " (budget " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + ", spent " + FeatureStore.maskedBalanceText(expense) + ")."
-                }
-                return monthLabel + "預算仲剩 " + FeatureStore.maskedBalanceText(remaining) + "（預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已支出 " + FeatureStore.maskedBalanceText(expense) + "）。"
-            }
-            if en {
-                return "You are over budget by " + FeatureStore.maskedBalanceText(-remaining) + " " + monthLabelLower + " (budget " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + ", spent " + FeatureStore.maskedBalanceText(expense) + ")."
-            }
-            return monthLabel + "預算已超支 " + FeatureStore.maskedBalanceText(-remaining) + "（預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已支出 " + FeatureStore.maskedBalanceText(expense) + "）。"
-        }
-        // v4.1.8 (g) 邊間商戶使最多（要喺「邊度使最多」分類分支之前判斷）。
-        if query.contains("商戶") || query.contains("邊間") || query.contains("merchant") || query.contains("which store") || query.contains("which shop") {
-            var merchantTotals: [String: Int] = [:]
-            for transaction in spending where transaction.direction == .expense {
-                merchantTotals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
-            }
-            if let topMerchant = merchantTotals.max(by: { $0.value < $1.value }) {
-                if en {
-                    return "The merchant you spent most on " + monthLabelLower + " is \"" + topMerchant.key + "\" " + FeatureStore.maskedBalanceText(topMerchant.value) + "."
-                }
-                return monthLabel + "使最多嘅商戶係「" + topMerchant.key + "」" + FeatureStore.maskedBalanceText(topMerchant.value) + "。"
-            }
-            if en {
-                return monthLabel + " has no spending records yet, top merchant " + FeatureStore.maskedBalanceText(0) + "."
-            }
-            return monthLabel + "未有支出紀錄，使最多嘅商戶支出 " + FeatureStore.maskedBalanceText(0) + "。"
-        }
-        // v4.1.8 (h) 今個月總支出同義詞：今個月／呢個月／本月 × 使咗／用咗／洗咗／花咗 × 幾多
-        // （冇提到分類先入呢度，提到分類就由下面分類分支答）。
-        let mentionsMonth = query.contains("今個月") || query.contains("呢個月") || query.contains("本月") || query.contains("this month")
-        let mentionsSpendingVerb = query.contains("使") || query.contains("用") || query.contains("洗") || query.contains("花") || query.contains("spent") || query.contains("spend")
-        if mentionsMonth && mentionsSpendingVerb && (query.contains("幾多") || query.contains("how much")) && matchedCategory(in: query) == nil && matchedCustomCategory(in: query) == nil {
-            if en {
-                return monthLabel + " spending is " + FeatureStore.maskedBalanceText(expense) + ", income " + FeatureStore.maskedBalanceText(income) + "."
-            }
-            return monthLabel + "支出 " + FeatureStore.maskedBalanceText(expense) + "，收入 " + FeatureStore.maskedBalanceText(income) + "。"
-        }
-
         for category in ExpenseCategory.allCases {
             let matchesChinese = query.contains(category.rawValue)
             let matchesEnglish = englishKeywords(for: category).contains { query.contains($0) }
@@ -1464,6 +1356,114 @@ enum LocalAIAnswer {
                 }
             }
             return answer
+        }
+
+        // v4.1.8 (c) 淨資產：期初結餘＋全部已確認交易（轉賬雙邊），同戶口頁同一套算法。
+        if query.contains("淨資產") || query.contains("net worth") || query.contains("net assets") {
+            var netAssets = 0
+            for (_, opening) in FeatureStore.openingBalances {
+                netAssets += FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
+            }
+            for transaction in transactions where transaction.status == .confirmed {
+                let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                if transaction.direction == .income {
+                    netAssets += converted
+                } else if transaction.direction == .expense {
+                    netAssets -= converted
+                }
+            }
+            if en {
+                return "Your net assets are " + FeatureStore.maskedBalanceText(netAssets) + " (opening balances plus confirmed transactions)."
+            }
+            return "你嘅淨資產係 " + FeatureStore.maskedBalanceText(netAssets) + "（期初結餘加已確認交易推算）。"
+        }
+        // v4.1.8 (d) 邊日使最多：今個月逐日支出加總，揀最高嗰日。
+        if query.contains("邊日") || query.contains("which day") {
+            var dailyTotals: [Date: Int] = [:]
+            for transaction in spending where transaction.direction == .expense {
+                let day = Calendar.current.startOfDay(for: transaction.createdAt)
+                dailyTotals[day, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            }
+            if let topDay = dailyTotals.max(by: { $0.value < $1.value }) {
+                if en {
+                    return "Your highest-spending day " + monthLabelLower + " was " + LedgerFormat.dateTimeText(topDay.key) + ", " + FeatureStore.maskedBalanceText(topDay.value) + "."
+                }
+                return monthLabel + "使最多嗰日係 " + LedgerFormat.dateTimeText(topDay.key) + "，支出 " + FeatureStore.maskedBalanceText(topDay.value) + "。"
+            }
+            if en {
+                return monthLabel + " has no spending records yet, highest day " + FeatureStore.maskedBalanceText(0) + "."
+            }
+            return monthLabel + "未有支出紀錄，使最多嗰日支出 " + FeatureStore.maskedBalanceText(0) + "。"
+        }
+        // v4.1.8 (e) 訂閱每月幾多：定期規則換算做每月總額＋今個月訂閱分類實際支出。
+        if query.contains("訂閱") || query.contains("subscription") {
+            var monthlyRuleTotal = 0
+            for rule in FeatureStore.recurringRules where rule.enabled && rule.directionRaw == "expense" {
+                let converted = FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
+                if rule.frequencyRaw == "daily" {
+                    monthlyRuleTotal += converted * 30
+                } else if rule.frequencyRaw == "weekly" {
+                    monthlyRuleTotal += converted * 52 / 12
+                } else {
+                    monthlyRuleTotal += converted
+                }
+            }
+            let subscriptionSpent = spending
+                .filter { $0.category == .subscription && $0.direction == .expense }
+                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            if en {
+                return "Subscriptions cost about " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + " per month (recurring rules), and you have spent " + FeatureStore.maskedBalanceText(subscriptionSpent) + " on subscriptions " + monthLabelLower + "."
+            }
+            return "訂閱每月約 " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + "（定期規則計），" + monthLabel + "訂閱實際支出 " + FeatureStore.maskedBalanceText(subscriptionSpent) + "。"
+        }
+        // v4.1.8 (f) 預算仲剩幾多：預算減今個月支出，超支就講超咗幾多。
+        if (query.contains("預算") || query.contains("budget")) && (query.contains("剩") || query.contains("remaining") || query.contains("left")) {
+            let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+            if budgetHKD <= 0 {
+                if en {
+                    return "You haven't set a monthly budget yet. Spending " + monthLabelLower + " is " + FeatureStore.maskedBalanceText(expense) + ". You can set a budget in Ledger → Budget."
+                }
+                return "你未設定每月預算，" + monthLabel + "支出 " + FeatureStore.maskedBalanceText(expense) + "。可以喺帳目 → 預算設定。"
+            }
+            let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: Int(budgetHKD * 100.0), currencyCode: "HKD")
+            let remaining = budgetDisplayMinor - expense
+            if remaining >= 0 {
+                if en {
+                    return "Budget remaining " + monthLabelLower + ": " + FeatureStore.maskedBalanceText(remaining) + " (budget " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + ", spent " + FeatureStore.maskedBalanceText(expense) + ")."
+                }
+                return monthLabel + "預算仲剩 " + FeatureStore.maskedBalanceText(remaining) + "（預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已支出 " + FeatureStore.maskedBalanceText(expense) + "）。"
+            }
+            if en {
+                return "You are over budget by " + FeatureStore.maskedBalanceText(-remaining) + " " + monthLabelLower + " (budget " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + ", spent " + FeatureStore.maskedBalanceText(expense) + ")."
+            }
+            return monthLabel + "預算已超支 " + FeatureStore.maskedBalanceText(-remaining) + "（預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已支出 " + FeatureStore.maskedBalanceText(expense) + "）。"
+        }
+        // v4.1.8 (g) 邊間商戶使最多（要喺「邊度使最多」分類分支之前判斷）。
+        if query.contains("商戶") || query.contains("邊間") || query.contains("merchant") || query.contains("which store") || query.contains("which shop") {
+            var merchantTotals: [String: Int] = [:]
+            for transaction in spending where transaction.direction == .expense {
+                merchantTotals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            }
+            if let topMerchant = merchantTotals.max(by: { $0.value < $1.value }) {
+                if en {
+                    return "The merchant you spent most on " + monthLabelLower + " is \"" + topMerchant.key + "\" " + FeatureStore.maskedBalanceText(topMerchant.value) + "."
+                }
+                return monthLabel + "使最多嘅商戶係「" + topMerchant.key + "」" + FeatureStore.maskedBalanceText(topMerchant.value) + "。"
+            }
+            if en {
+                return monthLabel + " has no spending records yet, top merchant " + FeatureStore.maskedBalanceText(0) + "."
+            }
+            return monthLabel + "未有支出紀錄，使最多嘅商戶支出 " + FeatureStore.maskedBalanceText(0) + "。"
+        }
+        // v4.1.8 (h) 今個月總支出同義詞：今個月／呢個月／本月 × 使咗／用咗／洗咗／花咗 × 幾多
+        // （冇提到分類先入呢度，提到分類就由下面分類分支答）。
+        let mentionsMonth = query.contains("今個月") || query.contains("呢個月") || query.contains("本月") || query.contains("this month")
+        let mentionsSpendingVerb = query.contains("使") || query.contains("用") || query.contains("洗") || query.contains("花") || query.contains("spent") || query.contains("spend")
+        if mentionsMonth && mentionsSpendingVerb && (query.contains("幾多") || query.contains("how much")) && matchedCategory(in: query) == nil && matchedCustomCategory(in: query) == nil {
+            if en {
+                return monthLabel + " spending is " + FeatureStore.maskedBalanceText(expense) + ", income " + FeatureStore.maskedBalanceText(income) + "."
+            }
+            return monthLabel + "支出 " + FeatureStore.maskedBalanceText(expense) + "，收入 " + FeatureStore.maskedBalanceText(income) + "。"
         }
 
         for category in ExpenseCategory.allCases {
