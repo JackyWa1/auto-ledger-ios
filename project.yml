@@ -132,3 +132,5 @@ schemes:
       config: Debug
     archive:
       config: Release
+
+# v4.1.11 build retrigger 2026-12-12 (runner queue)
