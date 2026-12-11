@@ -288,7 +288,7 @@ HStack {
 Text(t("版本", "Version"))
 .lineLimit(1)
 Spacer()
-Text("Meowney " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.9"))
+Text("Meowney " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.10"))
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(1)
 .minimumScaleFactor(0.8)

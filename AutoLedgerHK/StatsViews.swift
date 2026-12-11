@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import Charts
 
 // MARK: - 統計
 
@@ -20,8 +19,8 @@ struct StatsView: View {
     @State private var editingTransaction: LedgerTransaction? = nil
     @State private var selectedMerchant: String? = nil
     @State private var showingMerchantSheet = false
-    @State private var selectedPieCategory: ExpenseCategory? = nil
-    @State private var selectedAngle: Double? = nil
+    // v4.1.10：日粒度撳柱揀日（窗口尾日偏移，箭嘴照舊逐段移）。
+    @State private var dayShift = 0
 
     private var displayedMonth: Date {
         LedgerFormat.month(byAdding: monthOffset, to: Date())
@@ -41,7 +40,7 @@ struct StatsView: View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
         if granularity == "日" {
-            let endDay = calendar.date(byAdding: .day, value: periodOffset * 7, to: today) ?? today
+            let endDay = calendar.date(byAdding: .day, value: periodOffset * 7 + dayShift, to: today) ?? today
             let start = calendar.date(byAdding: .day, value: -6, to: endDay) ?? endDay
             let end = calendar.date(byAdding: .day, value: 1, to: endDay) ?? endDay
             return (start, end)
@@ -129,21 +128,6 @@ struct StatsView: View {
         return periodConfirmed.filter { $0.direction == .expense && $0.merchant == merchant }
     }
 
-    // v4.1.6：圓餅圖選中分類今個月全部已確認支出交易。
-    private var selectedCategoryTransactions: [LedgerTransaction] {
-        guard let category = selectedPieCategory else { return [] }
-        return periodConfirmed.filter { $0.direction == .expense && $0.category == category }
-    }
-
-    private var selectedCategoryTotal: Int {
-        guard let category = selectedPieCategory else { return 0 }
-        var sum = 0
-        for transaction in selectedCategoryTransactions {
-            sum += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
-        }
-        return sum
-    }
-
     private struct MonthBar: Identifiable {
         var month: Date
         var label: String
@@ -227,7 +211,6 @@ struct StatsView: View {
                         directionToggle
                         granularityToggle
                         chartCard
-                        pieChartCard
                         breakdownCard
                         merchantRankingCard
                     }
@@ -242,40 +225,11 @@ struct StatsView: View {
             .sheet(isPresented: $showingMerchantSheet) {
                 merchantSheet
             }
-            .onChange(of: selectedAngle) { _, newValue in
-                updateSelectedPieCategory(from: newValue)
-            }
-            .onChange(of: direction) { _, _ in
-                selectedPieCategory = nil
-                selectedAngle = nil
-            }
-            .onChange(of: periodOffset) { _, _ in
-                selectedPieCategory = nil
-                selectedAngle = nil
-            }
             .onChange(of: granularity) { _, _ in
                 periodOffset = 0
-                selectedPieCategory = nil
-                selectedAngle = nil
+                dayShift = 0
             }
         }
-    }
-
-    // v4.1.6：由圓餅圖撳中嘅角度值推算出對應分類。注意 chartAngleSelection 綁定嘅
-    // 唔係 0–360 度，而係數據值域（0 至分類總額），所以用累計金額區間去對應。
-    private func updateSelectedPieCategory(from angle: Double?) {
-        guard let angle = angle else { return }
-        guard grandTotal > 0 else { return }
-        var start = 0.0
-        for item in categoryTotals {
-            let end = start + Double(item.total)
-            if angle >= start && angle < end {
-                selectedPieCategory = item.category
-                return
-            }
-            start = end
-        }
-        selectedPieCategory = categoryTotals.last?.category
     }
 
     private var directionToggle: some View {
@@ -358,8 +312,8 @@ struct StatsView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(periodOffset >= 0)
-            .opacity(periodOffset >= 0 ? 0.3 : 1.0)
+            .disabled(periodOffset >= 0 && dayShift >= 0)
+            .opacity(periodOffset >= 0 && dayShift >= 0 ? 0.3 : 1.0)
         }
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 4)
@@ -393,37 +347,97 @@ struct StatsView: View {
         .buttonStyle(.plain)
     }
 
+    // v4.1.10：疊色 Bar（照 Ching 款，Wong 22:41 批准）——每段一條柱按分類顏色疊，
+    // 金額喺柱頂，揀緊嗰段白框，撳柱揀段，下面圖例色塊＋logo＋名。圓環圖刪走。
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(chartTitle)
                 .font(.headline)
                 .foregroundStyle(Theme.text)
             HStack(alignment: .bottom, spacing: 10) {
-                ForEach(periodBars) { bar in
-                    VStack(spacing: 4) {
-                        stackedBar(bar)
-                        Text(bar.label)
-                            .font(.caption)
-                            .fontWeight(bar.isCurrent ? .bold : .regular)
-                            .foregroundStyle(bar.isCurrent ? Theme.accent : Theme.secondaryText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                        // v4.1.9：金額放月份標籤下面，唔寫貨幣前綴，唔截斷。
-                        Text(hideBalances ? "****" : compactBarAmount(bar.total))
-                            .font(.system(size: 10))
-                            .fontWeight(.semibold)
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
+                ForEach(Array(periodBars.enumerated()), id: \.element.id) { index, bar in
+                    Button {
+                        selectBar(at: index)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Text(hideBalances ? "****" : compactBarAmount(bar.total))
+                                .font(.system(size: 10))
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            stackedBar(bar, isSelected: index == periodBars.count - 1)
+                            Text(bar.label)
+                                .font(.caption)
+                                .fontWeight(bar.isCurrent || index == periodBars.count - 1 ? .bold : .regular)
+                                .foregroundStyle(bar.isCurrent ? Theme.accent : Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.plain)
                 }
             }
             .frame(height: 210)
+            if !legendCategories.isEmpty {
+                legendView
+            }
         }
         .padding(16)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    // 撳柱揀段：周／月直接移 periodOffset；日就將窗口尾日移去嗰日。
+    private func selectBar(at index: Int) {
+        let lastIndex = periodBars.count - 1
+        if index == lastIndex {
+            return
+        }
+        if granularity == "日" {
+            dayShift += index - lastIndex
+        } else {
+            periodOffset += index - lastIndex
+        }
+    }
+
+    // 圖例：只列可見期間出現過嘅分類，按總額大至細。
+    private var legendCategories: [ExpenseCategory] {
+        var totals: [ExpenseCategory: Int] = [:]
+        for bar in periodBars {
+            for segment in bar.segments where segment.total > 0 {
+                totals[segment.category, default: 0] += segment.total
+            }
+        }
+        return totals.sorted { $0.value > $1.value }.map { $0.key }
+    }
+
+    private var legendView: some View {
+        let columns = [GridItem(.adaptive(minimum: 92), alignment: .leading)]
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+            ForEach(legendCategories, id: \.self) { category in
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(segmentColor(category))
+                        .frame(width: 11, height: 11)
+                    CategoryIconView(category: category, size: 18, showBackground: false)
+                    Text(category.rawValue)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    // 分類顏色：自訂分類有自訂色就用自訂色，冇就用內置分類色。
+    private func segmentColor(_ category: ExpenseCategory) -> Color {
+        if let custom = FeatureStore.customCategories.first(where: { $0.name == category.rawValue }) {
+            return Color(hex: custom.colorHex)
+        }
+        return Theme.categoryColor(category)
     }
 
     private var chartTitle: String {
@@ -438,9 +452,21 @@ struct StatsView: View {
         return periodText + directionLabel(direction) + "（" + displayCurrency + "・" + AppLanguage.text("已確認", "Confirmed", code: appLanguage) + "）"
     }
 
+    // 柱頂金額：0 顯示 0；大數用 $x.xxK；細數顯示準確值。
     private func compactBarAmount(_ totalMinor: Int) -> String {
         if totalMinor == 0 {
             return "0"
+        }
+        let dollars = Double(totalMinor) / 100.0
+        if dollars >= 1000 {
+            var text = String(format: "$%.2fK", dollars / 1000.0)
+            if text.hasSuffix("0K") {
+                text = String(text.dropLast(2)) + "K"
+            }
+            if text.hasSuffix(".0K") {
+                text = String(text.dropLast(3)) + "K"
+            }
+            return text
         }
         let full = LedgerFormat.display(totalMinor)
         let prefix = displayCurrency + " "
@@ -454,119 +480,38 @@ struct StatsView: View {
         return text
     }
 
-    private func stackedBar(_ bar: MonthBar) -> some View {
+    private func stackedBar(_ bar: MonthBar, isSelected: Bool) -> some View {
         let chartHeight: CGFloat = 150
         let barHeight = chartHeight * CGFloat(bar.total) / CGFloat(maxBarTotal)
         return VStack(spacing: 0) {
             Spacer(minLength: 0)
             if bar.total > 0 {
                 VStack(spacing: 0) {
-                    ForEach(bar.segments) { segment in
+                    ForEach(bar.segments.reversed()) { segment in
                         Rectangle()
-                            .fill(Theme.categoryColor(segment.category))
+                            .fill(segmentColor(segment.category))
                             .frame(
-                                width: 30,
+                                width: 34,
                                 height: max(barHeight * CGFloat(segment.total) / CGFloat(bar.total), 2)
                             )
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
+                )
             } else {
                 RoundedRectangle(cornerRadius: 4)
                     .fill(Theme.cardLight)
-                    .frame(width: 30, height: 4)
+                    .frame(width: 34, height: 4)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
+                    )
             }
         }
         .frame(height: chartHeight)
-    }
-
-    // v4.1.6：共用交易行（撳落去開 TransactionEditorView 編輯）。
-    private func transactionRowButton(_ transaction: LedgerTransaction) -> some View {
-        Button {
-            editingTransaction = transaction
-        } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(transaction.merchant)
-                        .foregroundStyle(Theme.text)
-                    Text(LedgerFormat.dateTimeText(transaction.createdAt))
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                Spacer()
-                Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
-                    .foregroundStyle(Theme.text)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    // v4.1.6：圓餅圖 — 只喺支出方向而且有數據嗰陣顯示。隱藏結餘開咗就唔顯示比例，
-    // 改顯示灰色佔位 +「已隱藏」，唔洩漏任何金額或比例。
-    @ViewBuilder
-    private var pieChartCard: some View {
-        if direction == .expense && !categoryTotals.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(AppLanguage.text("\(periodSelectorLabel)支出分類比例", "\(periodSelectorLabel) Spending by Category", code: appLanguage))
-                    .font(.headline)
-                    .foregroundStyle(Theme.text)
-                if hideBalances {
-                    VStack(spacing: 10) {
-                        Circle()
-                            .fill(Theme.cardLight)
-                            .frame(width: 160, height: 160)
-                        Text(AppLanguage.text("已隱藏", "Hidden", code: appLanguage))
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                } else {
-                    Chart(categoryTotals) { item in
-                        SectorMark(
-                            angle: .value(AppLanguage.text("金額", "Amount", code: appLanguage), item.total),
-                            innerRadius: .ratio(0.55),
-                            angularInset: 1.5
-                        )
-                        .foregroundStyle(Theme.categoryColor(item.category))
-                        .opacity(selectedPieCategory == nil || selectedPieCategory == item.category ? 1.0 : 0.45)
-                        .annotation(position: .overlay, alignment: .center) {
-                            // v4.1.7：扇形上面加百分比字（太細嘅扇形唔加）。
-                            if currentMonthExpenseTotal > 0 && Double(item.total) / Double(currentMonthExpenseTotal) >= 0.05 {
-                                Text(String(format: "%.0f%%", Double(item.total) / Double(currentMonthExpenseTotal) * 100.0))
-                                    .font(.caption2)
-                                    .fontWeight(.bold)
-                                    .foregroundStyle(Theme.text)
-                            }
-                        }
-                    }
-                    .chartAngleSelection(value: $selectedAngle)
-                    .frame(height: 220)
-                    if let category = selectedPieCategory {
-                        let percent = currentMonthExpenseTotal > 0 ? Double(selectedCategoryTotal) / Double(currentMonthExpenseTotal) : 0
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 10) {
-                                CategoryIconView(category: category, size: 28)
-                                Text(category.rawValue)
-                                    .foregroundStyle(Theme.text)
-                                Spacer()
-                                Text(FeatureStore.maskedBalanceText(selectedCategoryTotal))
-                                    .foregroundStyle(Theme.text)
-                                Text(String(format: "%.1f%%", percent * 100.0))
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.secondaryText)
-                                    .frame(width: 52, alignment: .trailing)
-                            }
-                            ForEach(selectedCategoryTransactions) { transaction in
-                                transactionRowButton(transaction)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(16)
-            .background(Theme.card)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-        }
     }
 
     private var breakdownCard: some View {
@@ -586,9 +531,15 @@ struct StatsView: View {
                     }
                 }
             } else {
-                Text(AppLanguage.text("\(periodSelectorLabel)\(directionLabel(direction))分類", "\(periodSelectorLabel) \(directionLabel(direction)) by Category", code: appLanguage))
-                    .font(.headline)
-                    .foregroundStyle(Theme.text)
+                HStack {
+                    Text(AppLanguage.text("\(periodSelectorLabel)\(directionLabel(direction))分類", "\(periodSelectorLabel) \(directionLabel(direction)) by Category", code: appLanguage))
+                        .font(.headline)
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Text(FeatureStore.maskedBalanceText(grandTotal))
+                        .font(.headline)
+                        .foregroundStyle(direction == .expense ? Theme.expense : Theme.income)
+                }
                 if categoryTotals.isEmpty {
                     Text(AppLanguage.text("呢個月未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records this month.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
@@ -702,32 +653,41 @@ struct StatsView: View {
         }
     }
 
+    // v4.1.10：分類行照 Ching 款——色點＋logo＋名＋金額＋%＋›，下面幼進度條用分類色。
     private func breakdownRow(_ item: LedgerStats.CategoryTotal) -> some View {
         let percent = grandTotal > 0 ? Double(item.total) / Double(grandTotal) : 0
-        return VStack(spacing: 6) {
-            HStack(spacing: 10) {
+        return VStack(spacing: 8) {
+            HStack(spacing: 9) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(segmentColor(item.category))
+                    .frame(width: 11, height: 11)
                 CategoryIconView(category: item.category, size: 28)
                 Text(item.category.rawValue)
                     .foregroundStyle(Theme.text)
                 Spacer()
                 Text(hideBalances ? "****" : LedgerFormat.display(item.total))
                     .foregroundStyle(Theme.text)
-                Text(String(format: "%.1f%%", percent * 100.0))
+                Text(hideBalances ? "****" : String(format: "%.0f%%", percent * 100.0))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 52, alignment: .trailing)
+                    .frame(width: 40, alignment: .trailing)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .fontWeight(.bold)
+                    .foregroundStyle(Theme.secondaryText)
             }
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 4)
+                    RoundedRectangle(cornerRadius: 3)
                         .fill(Theme.cardLight)
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Theme.categoryColor(item.category))
-                        .frame(width: geometry.size.width * CGFloat(percent))
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(segmentColor(item.category))
+                        .frame(width: hideBalances ? 0 : geometry.size.width * CGFloat(percent))
                 }
             }
-            .frame(height: 8)
+            .frame(height: 5)
         }
+        .padding(.vertical, 2)
     }
 }
 
@@ -742,11 +702,12 @@ struct AIInsightsView: View {
     // v4.1.8：本機 AI 免費入頁唔使密碼；Gemini 解鎖狀態只影響 badge／ask bar／自動分類。
     @ObservedObject private var pinGate = AIPinGate.shared
     @State private var askText = ""
-    @State private var chatQuestion = ""
-    @State private var showingChat = false
     @State private var showingUnlock = false
     @State private var chipQuestion = ""
-    @State private var chipAnswer = ""
+    // v4.1.10 AI 一版過：月份選擇、預測／分析／查數分組、內嵌對話串。
+    @ObservedObject private var chatStore = AIChatStore.shared
+    @State private var aiMonthOffset = 0
+    @State private var aiGroup = 0
 
     private func t(_ zh: String, _ en: String) -> String {
         AppLanguage.text(zh, en, code: appLanguage)
@@ -758,11 +719,11 @@ struct AIInsightsView: View {
     }
 
     private var currentMonthConfirmed: [LedgerTransaction] {
-        LedgerStats.confirmed(ledgerTransactions, in: LedgerFormat.month(byAdding: 0, to: Date()))
+        LedgerStats.confirmed(ledgerTransactions, in: LedgerFormat.month(byAdding: aiMonthOffset, to: Date()))
     }
 
     private var previousMonthConfirmed: [LedgerTransaction] {
-        LedgerStats.confirmed(ledgerTransactions, in: LedgerFormat.month(byAdding: -1, to: Date()))
+        LedgerStats.confirmed(ledgerTransactions, in: LedgerFormat.month(byAdding: aiMonthOffset - 1, to: Date()))
     }
 
     private var currentMonthExpenseMinor: Int {
@@ -781,11 +742,31 @@ struct AIInsightsView: View {
     }
 
     private var dailyAverageMinor: Int {
-        let dayOfMonth = Calendar.current.component(.day, from: Date())
-        if dayOfMonth <= 0 {
+        let elapsed = aiMonthOffset == 0 ? Calendar.current.component(.day, from: Date()) : daysInSelectedMonth
+        if elapsed <= 0 {
             return 0
         }
-        return currentMonthExpenseMinor / dayOfMonth
+        return currentMonthExpenseMinor / elapsed
+    }
+
+    private var selectedMonthDate: Date {
+        LedgerFormat.month(byAdding: aiMonthOffset, to: Date())
+    }
+
+    private var daysInSelectedMonth: Int {
+        Calendar.current.range(of: .day, in: .month, for: selectedMonthDate)?.count ?? 30
+    }
+
+    private var monthLabel: String {
+        let formatter = DateFormatter()
+        if AppLanguage.isEnglish(code: appLanguage) {
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MMM yyyy"
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+            formatter.dateFormat = "yyyy年M月"
+        }
+        return formatter.string(from: selectedMonthDate)
     }
 
     private var budgetDisplayMinor: Int {
@@ -914,27 +895,27 @@ struct AIInsightsView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             headerView
-                            observationCard
-                            heroCard
-                            statsRow
-                            categoryCard
-                            merchantCard
+                            monthSelector
+                            summaryCard
+                            metricsGrid
                             if let alertText = alertText {
                                 alertCard(alertText)
                             }
-                            chipsView
-                            if !chipAnswer.isEmpty {
-                                answerCard
-                                    .id("chipAnswerCard")
-                            }
+                            groupsView
+                            threadView
+                            disclaimerText
+                                .id("aiThreadBottom")
                         }
                         .padding(16)
                     }
-                    .onChange(of: chipAnswer) { _, newValue in
-                        if !newValue.isEmpty {
-                            withAnimation {
-                                scrollProxy.scrollTo("chipAnswerCard", anchor: .bottom)
-                            }
+                    .onChange(of: chatStore.messages.count) { _, _ in
+                        withAnimation {
+                            scrollProxy.scrollTo("aiThreadBottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: chatStore.isThinking) { _, _ in
+                        withAnimation {
+                            scrollProxy.scrollTo("aiThreadBottom", anchor: .bottom)
                         }
                     }
                     }
@@ -943,14 +924,20 @@ struct AIInsightsView: View {
             }
             .navigationTitle("")
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $showingChat) {
-                AIChatView(initialQuestion: chatQuestion)
-            }
             .navigationDestination(isPresented: $showingUnlock) {
                 AIPrivacyView()
             }
             .onAppear {
                 pinGate.refresh()
+                MainActor.assumeIsolated {
+                    chatStore.isChatVisible = true
+                    chatStore.hasUnreadAnswer = false
+                }
+            }
+            .onDisappear {
+                MainActor.assumeIsolated {
+                    chatStore.isChatVisible = false
+                }
             }
         }
     }
@@ -977,6 +964,203 @@ struct AIInsightsView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+
+    private var monthSelector: some View {
+        HStack {
+            Button {
+                aiMonthOffset -= 1
+            } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: 44, height: 44)
+            }
+            Spacer()
+            Text(monthLabel)
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+            Spacer()
+            Button {
+                if aiMonthOffset < 0 {
+                    aiMonthOffset += 1
+                }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .frame(width: 44, height: 44)
+            }
+            .disabled(aiMonthOffset >= 0)
+            .opacity(aiMonthOffset >= 0 ? 0.3 : 1.0)
+        }
+        .foregroundStyle(Theme.secondaryText)
+    }
+
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("✦ " + t("摘要", "Summary"))
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+            Text(observationText)
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(t("本機分析・唔上網・唔使密碼", "On-device analysis · No internet · No PIN needed"))
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.card)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.border, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var metricsGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            statCard(title: t("本月支出", "Spending this month"), value: FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
+            statCard(title: t("對比上月", "Vs last month"), value: previousMonthExpenseMinor > 0 ? String(format: "%+.1f%%", monthChangePercent) : t("冇紀錄", "No data"))
+            statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
+            statCard(title: t("預算使用", "Budget used"), value: budgetDisplayMinor > 0 ? String(format: "%.0f%%", Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set"))
+        }
+    }
+
+    private var groupQuestions: [[(zh: String, en: String)]] {
+        [
+            [(zh: "照現在這樣用，月尾會用多少？", en: "At this pace, how much by month end?"),
+             (zh: "預算仲剩幾多？", en: "How much budget is left?"),
+             (zh: "訂閱每月幾多？", en: "How much are subscriptions per month?")],
+            [(zh: "同上個月比點？", en: "How does it compare to last month?"),
+             (zh: "邊度使最多？", en: "Where did I spend the most?"),
+             (zh: "邊日使最多？", en: "Which day did I spend the most?")],
+            [(zh: "今個月使咗幾多？", en: "How much did I spend this month?"),
+             (zh: "邊間商戶使最多？", en: "Which merchant did I spend most on?"),
+             (zh: "淨資產幾多？", en: "What are my net assets?")]
+        ]
+    }
+
+    private var groupsView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                ForEach(0..<3, id: \.self) { index in
+                    Button {
+                        aiGroup = index
+                    } label: {
+                        Text([t("預測", "Forecast"), t("分析", "Analyse"), t("查數", "Look up")][index])
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(aiGroup == index ? Theme.accent : Theme.secondaryText)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(aiGroup == index ? Theme.accent.opacity(0.10) : Theme.card)
+                            .overlay(RoundedRectangle(cornerRadius: 13).stroke(aiGroup == index ? Theme.accent : Theme.border, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 13))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            ForEach(groupQuestions[aiGroup], id: \.zh) { question in
+                Button {
+                    askPreset(question)
+                } label: {
+                    HStack {
+                        Text(t(question.zh, question.en))
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.text)
+                            .multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 13)
+                    .background(chipQuestion == question.zh ? Theme.accent.opacity(0.18) : Theme.card)
+                    .overlay(RoundedRectangle(cornerRadius: 13).stroke(chipQuestion == question.zh ? Theme.accent : Theme.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func askPreset(_ question: (zh: String, en: String)) {
+        chipQuestion = question.zh
+        let answer: String
+        if question.zh.hasPrefix("照現在") {
+            let projected = dailyAverageMinor * daysInSelectedMonth
+            answer = t("按目前速度推算，月尾大約會用到 ", "At the current pace, month-end spending will be about ") + FeatureStore.maskedBalanceText(projected) + t("。呢個係用已記錄消費按日平均直線推出嘅粗略估計。", ". This is a rough straight-line projection from recorded spending.")
+        } else {
+            answer = LocalAIAnswer.answer(question: question.zh, transactions: ledgerTransactions)
+        }
+        MainActor.assumeIsolated {
+            chatStore.appendLocal(question: t(question.zh, question.en), answer: answer)
+        }
+    }
+
+    private var threadView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(chatStore.messages) { message in
+                HStack {
+                    if message.isUser { Spacer(minLength: 40) }
+                    Text(message.text)
+                        .font(.subheadline)
+                        .foregroundStyle(message.isUser ? Color.white : Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(12)
+                        .background(message.isUser ? Color(red: 13.0 / 255.0, green: 58.0 / 255.0, blue: 92.0 / 255.0) : Theme.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                    if !message.isUser { Spacer(minLength: 24) }
+                }
+            }
+            if chatStore.isThinking {
+                HStack(spacing: 12) {
+                    ProgressView(t("諗緊…", "Thinking…"))
+                        .foregroundStyle(Theme.secondaryText)
+                    Button(t("取消", "Cancel")) {
+                        MainActor.assumeIsolated {
+                            chatStore.cancelAsk()
+                        }
+                    }
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                }
+            } else if chatStore.messages.count > 1 {
+                followUpsView
+            }
+        }
+    }
+
+    private var followUpsView: some View {
+        let followUps: [(zh: String, en: String)] = [
+            (zh: "邊度使最多？", en: "Where did I spend the most?"),
+            (zh: "同上個月比點？", en: "How does it compare to last month?"),
+            (zh: "預算仲剩幾多？", en: "How much budget is left?")
+        ]
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
+            ForEach(followUps, id: \.zh) { question in
+                Button {
+                    askPreset(question)
+                } label: {
+                    Text(t(question.zh, question.en))
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var disclaimerText: some View {
+        Text(t("AI 可能會出錯，回應僅供參考，請自行核實。僅供參考，並非財務或投資建議。", "AI can make mistakes. Answers are for reference only — please verify. Not financial or investment advice."))
+            .font(.caption2)
+            .foregroundStyle(Theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var observationCard: some View {
@@ -1199,64 +1383,6 @@ struct AIInsightsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private var chipsView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(t("撳一撳即刻答（本機計算）", "Tap for an instant on-device answer"))
-                .font(.caption)
-                .fontWeight(.bold)
-                .foregroundStyle(Theme.secondaryText)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
-                ForEach(presetQuestions, id: \.zh) { question in
-                    Button {
-                        chipQuestion = t(question.zh, question.en)
-                        chipAnswer = LocalAIAnswer.answer(question: question.zh, transactions: ledgerTransactions)
-                    } label: {
-                        Text(t(question.zh, question.en))
-                            .font(.caption)
-                            .foregroundStyle(Color(red: 207.0 / 255.0, green: 233.0 / 255.0, blue: 1.0))
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .background(chipQuestion == t(question.zh, question.en) ? Theme.accent.opacity(0.25) : Theme.card)
-                            .overlay(
-                                Capsule()
-                                    .stroke(chipQuestion == t(question.zh, question.en) ? Theme.accent : Color(red: 0.0, green: 92.0 / 255.0, blue: 153.0 / 255.0), lineWidth: chipQuestion == t(question.zh, question.en) ? 2 : 1)
-                            )
-                            .clipShape(Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
-    private var answerCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                MeowneyLogoAvatar(size: 30)
-                Text(chipQuestion)
-                    .font(.caption)
-                    .fontWeight(.bold)
-                    .foregroundStyle(Theme.secondaryText)
-                    .lineLimit(2)
-            }
-            Text(chipAnswer)
-                .font(.subheadline)
-                .foregroundStyle(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Theme.card)
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Theme.border, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
-
     private var askBar: some View {
         HStack(spacing: 10) {
             TextField(t("問問 Meowney AI…", "Ask Meowney AI…"), text: $askText)
@@ -1280,9 +1406,10 @@ struct AIInsightsView: View {
                 Image(systemName: "arrow.up")
                     .font(.headline)
                     .fontWeight(.bold)
-                    .foregroundStyle(Theme.text)
-                    .frame(width: 44, height: 44)
-                    .background(Theme.accent)
+                    .foregroundStyle(Color.white)
+                    .frame(width: 46, height: 46)
+                    .background(Theme.accent.opacity(0.35))
+                    .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
                     .clipShape(Circle())
                     .contentShape(Circle())
             }
@@ -1295,10 +1422,21 @@ struct AIInsightsView: View {
 
     private func submitAsk() {
         let question = askText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if question.isEmpty {
+            return
+        }
         if pinGate.unlocked {
-            chatQuestion = question
             askText = ""
-            showingChat = true
+            MainActor.assumeIsolated {
+                chatStore.ask(question: question, transactions: ledgerTransactions, languageCode: appLanguage, geminiUnlocked: true)
+            }
+        } else if LocalAIAnswer.isLedgerQuestion(question: question) {
+            // 未解鎖：記帳問題本機即答，免費。
+            askText = ""
+            let answer = LocalAIAnswer.answer(question: question, transactions: ledgerTransactions)
+            MainActor.assumeIsolated {
+                chatStore.appendLocal(question: question, answer: answer)
+            }
         } else {
             showingUnlock = true
         }

@@ -737,17 +737,19 @@ struct LedgerView: View {
         Button {
             showingAdd = true
         } label: {
-            // v4.1.9：46pt 藍色漸變，完全冇黑邊，柔和陰影。
+            // v4.1.10：46pt 半透明藍，底下內容透得見；絕對冇黑邊，
+            // 淨係 1pt 淺藍半透明幼邊定圓形，冇深色陰影光暈。
             Image(systemName: "plus")
                 .font(.headline)
                 .fontWeight(.bold)
                 .foregroundStyle(.white)
                 .frame(width: 46, height: 46)
-                .background(
-                    LinearGradient(colors: [Color(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0), Theme.accent], startPoint: .topLeading, endPoint: .bottomTrailing)
-                )
+                .background(Theme.accent.opacity(0.35))
                 .clipShape(Circle())
-                .shadow(color: Theme.accent.opacity(0.35), radius: 8, x: 0, y: 4)
+                .overlay(
+                    Circle()
+                        .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                )
         }
         .padding(.trailing, 20)
         .padding(.bottom, 20)

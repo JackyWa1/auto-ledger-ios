@@ -20,6 +20,10 @@ struct ChatMessage: Identifiable {
 
 // v4.1.9：共用對話 store——問緊嗰陣可以離開去睇其他嘢，
 // 請求唔會因導航取消，答案保留喺歷史，返嚟之前 AI tab 有紅點提示。
+// v4.1.10 修 hang：成個 store 綁死 MainActor，所有 @Published 改動只喺主線程發生。
+// 之前 ask() 嘅 unstructured Task 喺背景 executor 行，喺背景掂 SwiftData @Model
+// 物件同改 @Published，搞到成個 UI hang 死（取消／返回／tab 全部撳唔到）。
+@MainActor
 final class AIChatStore: ObservableObject {
     static let shared = AIChatStore()
     @Published var messages: [ChatMessage] = [
@@ -29,7 +33,103 @@ final class AIChatStore: ObservableObject {
     @Published var hasUnreadAnswer = false
     var isChatVisible = false
     var askTask: Task<Void, Never>? = nil
+    var watchdogTask: Task<Void, Never>? = nil
     var lastAnswerSource: AIAnswerSource? = nil
+    // generation token：取消／死線／看門狗同正常完成邊個先到就邊個入答案，
+    // 之後到嘅一律唔准再 append，避免重複答案。
+    var generation = 0
+    // 問緊嗰陣嘅本機後備答案，取消／逾時即刻用佢入答案解鎖 UI。
+    var pendingFallback: (generation: Int, text: String, languageCode: String)? = nil
+
+    // 唯一入答案嘅入口（主線程）。generation 對唔上或者已經唔係諗緊就唔做嘢。
+    func finish(generation gen: Int, answer: String, source: AIAnswerSource) {
+        guard gen == generation, isThinking else { return }
+        messages.append(ChatMessage(isUser: false, text: answer))
+        lastAnswerSource = source
+        isThinking = false
+        askTask = nil
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        pendingFallback = nil
+        if !isChatVisible {
+            hasUnreadAnswer = true
+        }
+    }
+
+
+    // v4.1.10 AI 一版過：預設問題本機即答，直接入對話串。
+    func appendLocal(question: String, answer: String) {
+        if isThinking { return }
+        messages.append(ChatMessage(isUser: true, text: question))
+        messages.append(ChatMessage(isUser: false, text: answer))
+        lastAnswerSource = .local
+    }
+
+    // v4.1.10：ask 入口搬入 store，AI 一版過同舊對話頁共用。
+    // 全程主線程開波，本機答案同步計，網絡 async，背景問＋紅點保留。
+    func ask(question: String, transactions: [LedgerTransaction], languageCode: String, geminiUnlocked: Bool) {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || isThinking { return }
+        messages.append(ChatMessage(isUser: true, text: trimmed))
+        isThinking = true
+        generation += 1
+        let gen = generation
+        let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: transactions)
+        let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
+        pendingFallback = (generation: gen, text: localAnswer, languageCode: languageCode)
+        askTask = Task { @MainActor in
+            var finalAnswer = localAnswer
+            var source: AIAnswerSource = .local
+            var geminiFailed = false
+            if geminiUnlocked {
+                let result = await AIChatView.withDeadline(seconds: 15) {
+                    await AIChatView.geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+                }
+                if let geminiText = result {
+                    if !isLedger || AIChatView.numbersMatch(aiText: geminiText, localAnswer: localAnswer) {
+                        finalAnswer = geminiText
+                        source = .gemini
+                    }
+                } else if !Task.isCancelled {
+                    geminiFailed = true
+                }
+            } else {
+                let result = await AIChatView.withDeadline(seconds: 15) {
+                    await AIChatView.appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+                }
+                if let aiText = result {
+                    if !isLedger || AIChatView.numbersMatch(aiText: aiText, localAnswer: localAnswer) {
+                        finalAnswer = aiText
+                        source = .appleIntelligence
+                    }
+                }
+            }
+            if Task.isCancelled { return }
+            if geminiFailed && source == .local {
+                finalAnswer = localAnswer + AppLanguage.text("\n（Gemini 冇回應，已用本機回答。）", "\n(Gemini did not respond — using the on-device answer.)", code: languageCode)
+            }
+            self.finish(generation: gen, answer: finalAnswer, source: source)
+        }
+        watchdogTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if Task.isCancelled { return }
+            guard self.isThinking, let fallback = self.pendingFallback, fallback.generation == gen else { return }
+            self.askTask?.cancel()
+            let note = AppLanguage.text("\n（等太耐，已用本機回答。）", "\n(Took too long — using the on-device answer.)", code: fallback.languageCode)
+            self.finish(generation: gen, answer: fallback.text + note, source: .local)
+        }
+    }
+
+    // 取消掣：即刻取消請求兼即刻入本機答案解鎖，唔使等網絡自己收尾。
+    func cancelAsk() {
+        guard isThinking, let fallback = pendingFallback else {
+            askTask?.cancel()
+            return
+        }
+        askTask?.cancel()
+        let note = AppLanguage.text("\n（已取消 Gemini，上面係本機回答。）", "\n(Gemini cancelled — the above is the on-device answer.)", code: fallback.languageCode)
+        finish(generation: fallback.generation, answer: fallback.text + note, source: .local)
+    }
 }
 
 enum AIAnswerSource {
@@ -46,12 +146,12 @@ struct AIChatView: View {
     @State private var didAskInitial = false
     @ObservedObject private var store = AIChatStore.shared
     @State private var input = ""
-    private var messages: [ChatMessage] { store.messages }
-    private var isThinking: Bool { store.isThinking }
+    @MainActor private var messages: [ChatMessage] { store.messages }
+    @MainActor private var isThinking: Bool { store.isThinking }
     // v4.1.8：本機 AI 免費唔使密碼；Gemini 雲端只喺已解鎖嗰陣先用。
     @ObservedObject private var pinGate = AIPinGate.shared
 
-    private var lastAnswerSource: AIAnswerSource? { store.lastAnswerSource }
+    @MainActor private var lastAnswerSource: AIAnswerSource? { store.lastAnswerSource }
 
     // 建議問題：顯示跟語言翻譯，問嗰陣用返中文原句（LocalAIAnswer 嘅「邊度使最多」等分支只認中文，見 CoreFeatures.swift）。
     private let suggestions: [(zh: String, en: String)] = [
@@ -68,16 +168,22 @@ struct AIChatView: View {
             .navigationTitle(AppLanguage.text("AI 對話", "AI Chat", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                pinGate.refresh()
-                store.isChatVisible = true
-                store.hasUnreadAnswer = false
-                askInitialIfNeeded()
+                // SwiftUI 保證 onAppear／掣 action 喺主線程行。
+                MainActor.assumeIsolated {
+                    pinGate.refresh()
+                    store.isChatVisible = true
+                    store.hasUnreadAnswer = false
+                    askInitialIfNeeded()
+                }
             }
             .onDisappear {
-                store.isChatVisible = false
+                MainActor.assumeIsolated {
+                    store.isChatVisible = false
+                }
             }
     }
 
+    @MainActor
     private func askInitialIfNeeded() {
         if !initialQuestion.isEmpty && !didAskInitial {
             didAskInitial = true
@@ -107,7 +213,9 @@ struct AIChatView: View {
                                 ProgressView(AppLanguage.text("諗緊…", "Thinking…", code: appLanguage))
                                     .foregroundStyle(Theme.secondaryText)
                                 Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
-                                    store.askTask?.cancel()
+                                    MainActor.assumeIsolated {
+                                        store.cancelAsk()
+                                    }
                                 }
                                 .font(.subheadline)
                                 .fontWeight(.semibold)
@@ -122,7 +230,9 @@ struct AIChatView: View {
                     HStack(spacing: 8) {
                         ForEach(suggestions, id: \.zh) { suggestion in
                             Button(AppLanguage.text(suggestion.zh, suggestion.en, code: appLanguage)) {
-                                ask(suggestion.zh)
+                                MainActor.assumeIsolated {
+                                    ask(suggestion.zh)
+                                }
                             }
                             .font(.caption)
                             .padding(.horizontal, 10)
@@ -147,7 +257,9 @@ struct AIChatView: View {
                     TextField(AppLanguage.text("問下你嘅帳目…", "Ask about your ledger…", code: appLanguage), text: $input)
                         .textFieldStyle(.roundedBorder)
                     Button {
-                        ask(input)
+                        MainActor.assumeIsolated {
+                            ask(input)
+                        }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title2)
@@ -161,6 +273,7 @@ struct AIChatView: View {
     }
 
     // 上一次答案來源嘅顯示文字（nil = 未答過，唔顯示）。
+    @MainActor
     private var lastAnswerSourceText: String? {
         guard let lastAnswerSource = lastAnswerSource else { return nil }
         switch lastAnswerSource {
@@ -173,54 +286,87 @@ struct AIChatView: View {
         }
     }
 
+    // v4.1.10：ask 全程喺主線程開波。本機答案同步喺主線程計（chips 一直係咁做，
+    // 證明夠快），SwiftData @Model 物件永遠唔離開主線程；只有網絡／Apple Intelligence
+    // 係 async，await 嗰陣主線程係放空嘅，取消／返回／切 tab 全部撳到，
+    // 離開對話頁亦唔會取消請求（背景問功能保留）。
+    @MainActor
     private func ask(_ question: String) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || store.isThinking { return }
         store.messages.append(ChatMessage(isUser: true, text: trimmed))
         input = ""
         store.isThinking = true
-        let snapshot = transactions
+        store.generation += 1
+        let gen = store.generation
         let languageCode = appLanguage
         let geminiUnlocked = pinGate.unlocked
-        store.askTask = Task {
-            let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: snapshot)
-            let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
+        let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: transactions)
+        let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
+        store.pendingFallback = (generation: gen, text: localAnswer, languageCode: languageCode)
+        store.askTask = Task { @MainActor in
             var finalAnswer = localAnswer
             var source: AIAnswerSource = .local
-            // v4.1.7：經轉發問 Gemini（唔使 key）；失敗（nil）就跌返去 Apple Intelligence。
-            // 記帳問題：數字驗證通過先用；作咗新數就棄用，用返本機答案。
-            // 一般問題：唔做數字驗證（答案本身唔會有記帳數字）。
             var geminiFailed = false
+            // 硬性總死線 15 秒：網絡同計時競賽，邊個先到用邊個；
+            // URLRequest.timeoutInterval 只係閒置逾時，唔係總死線，唔可以淨靠佢。
             if geminiUnlocked {
-                if let geminiAnswer = await geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
-                    if !isLedger || numbersMatch(aiText: geminiAnswer, localAnswer: localAnswer) {
-                        finalAnswer = geminiAnswer
+                let result = await Self.withDeadline(seconds: 15) {
+                    await Self.geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+                }
+                if let geminiText = result {
+                    if !isLedger || Self.numbersMatch(aiText: geminiText, localAnswer: localAnswer) {
+                        finalAnswer = geminiText
                         source = .gemini
                     }
                 } else if !Task.isCancelled {
                     geminiFailed = true
                 }
-            }
-            if !geminiUnlocked && source == .local && !Task.isCancelled, let aiAnswer = await appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
-                // Apple Intelligence 一樣：記帳問題要通過數字驗證先用；一般問題直接用。
-                if !isLedger || numbersMatch(aiText: aiAnswer, localAnswer: localAnswer) {
-                    finalAnswer = aiAnswer
-                    source = .appleIntelligence
+            } else {
+                // 未解鎖 Gemini 先用 Apple Intelligence，同樣受 15 秒死線管。
+                let result = await Self.withDeadline(seconds: 15) {
+                    await Self.appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+                }
+                if let aiText = result {
+                    if !isLedger || Self.numbersMatch(aiText: aiText, localAnswer: localAnswer) {
+                        finalAnswer = aiText
+                        source = .appleIntelligence
+                    }
                 }
             }
-            if Task.isCancelled {
-                finalAnswer = localAnswer + AppLanguage.text("\n（已取消 Gemini，上面係本機回答。）", "\n(Gemini cancelled — the above is the on-device answer.)", code: languageCode)
-                source = .local
-            } else if geminiFailed && source == .local {
+            // 俾取消掣／看門狗搶先入咗答案就唔好再入多次。
+            if Task.isCancelled { return }
+            if geminiFailed && source == .local {
                 finalAnswer = localAnswer + AppLanguage.text("\n（Gemini 冇回應，已用本機回答。）", "\n(Gemini did not respond — using the on-device answer.)", code: languageCode)
             }
-            store.messages.append(ChatMessage(isUser: false, text: finalAnswer))
-            store.lastAnswerSource = source
-            store.isThinking = false
-            store.askTask = nil
-            if !store.isChatVisible {
-                store.hasUnreadAnswer = true
+            store.finish(generation: gen, answer: finalAnswer, source: source)
+        }
+        // 看門狗：20 秒後仲諗緊就強制入本機答案解鎖，點都唔會 hang 到要殺 app。
+        store.watchdogTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if Task.isCancelled { return }
+            guard store.isThinking, let fallback = store.pendingFallback, fallback.generation == gen else { return }
+            store.askTask?.cancel()
+            let note = AppLanguage.text("\n（等太耐，已用本機回答。）", "\n(Took too long — using the on-device answer.)", code: fallback.languageCode)
+            store.finish(generation: gen, answer: fallback.text + note, source: .local)
+        }
+    }
+
+    // 死線競賽：operation 同 sleep 一齊跑，先完成嗰個贏，輸嗰個取消。
+    // URLSession 同 Apple Intelligence 都食取消；就算有嘢唔食取消，
+    // UI 嗰邊有取消掣同看門狗即刻解鎖，唔會塞住畫面。
+    static func withDeadline(seconds: Double, operation: @escaping () async -> String?) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                await operation()
             }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 
@@ -229,9 +375,9 @@ struct AIChatView: View {
     // 唔使喺 App 入面貼 key；網址同 shared secret 喺 RelayConfig.swift 混淆存放，
     // 每次呼叫帶 X-Relay-Secret header。任何失敗都回 nil，唔彈 error。
     // 絕對唔好將 secret 或者解出嚟嘅網址寫入 log。
-    private func geminiAnswer(question: String, localAnswer: String, languageCode: String, isLedger: Bool) async -> String? {
+    static func geminiAnswer(question: String, localAnswer: String, languageCode: String, isLedger: Bool) async -> String? {
         guard let url = RelayConfig.relayURL, let secret = RelayConfig.relaySecret else { return nil }
-        let prompt = geminiPrompt(question: question, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+        let prompt = Self.geminiPrompt(question: question, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
         let body: [String: Any] = ["contents": [["parts": [["text": prompt]]]]]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
@@ -261,7 +407,7 @@ struct AIChatView: View {
     // v4.1.7：兩個模式，同網頁版一致。
     // 記帳問題：數字／商戶名只可以用本機答案，照抄，唔好作新數。
     // 一般問題：本機答唔到，直接答，唔好作任何記帳數字／金額／商戶名。
-    private func geminiPrompt(question: String, localAnswer: String, languageCode: String, isLedger: Bool) -> String {
+    private static func geminiPrompt(question: String, localAnswer: String, languageCode: String, isLedger: Bool) -> String {
         if isLedger {
             return AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，金額照抄（例如 10,050 唔可以寫成 0,050），唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + question + "\". Data calculated on-device: " + localAnswer + ". Restate it in a natural tone and give one suggestion. Copy amounts verbatim (e.g. 10,050 must never become 0,050). Do not invent new figures.", code: languageCode)
         }
@@ -271,10 +417,10 @@ struct AIChatView: View {
     // MARK: - AI 數字驗證（審計第 14 項）
     // AI 文字入面每一個數字都要喺本機答案入面搵到相同數值（容差 0.01）先接受；
     // AI 文字完全冇數字嗰陣直接接受。
-    private func numbersMatch(aiText: String, localAnswer: String) -> Bool {
-        let aiNumbers = extractNumbers(from: aiText)
+    static func numbersMatch(aiText: String, localAnswer: String) -> Bool {
+        let aiNumbers = Self.extractNumbers(from: aiText)
         if aiNumbers.isEmpty { return true }
-        let localNumbers = extractNumbers(from: localAnswer)
+        let localNumbers = Self.extractNumbers(from: localAnswer)
         for number in aiNumbers {
             if !localNumbers.contains(where: { abs($0 - number) <= 0.01 }) { return false }
         }
@@ -282,7 +428,7 @@ struct AIChatView: View {
     }
 
     // 由文字抽出全部十進制數字（金額／百分比／筆數），忽略千分位逗號。
-    private func extractNumbers(from text: String) -> [Double] {
+    private static func extractNumbers(from text: String) -> [Double] {
         let cleaned = text.replacingOccurrences(of: ",", with: "")
         var numbers: [Double] = []
         let pattern = #"\d+(?:\.\d+)?"#
@@ -296,14 +442,14 @@ struct AIChatView: View {
         return numbers
     }
 
-    private func appleIntelligenceAnswer(question: String, localAnswer: String, languageCode: String, isLedger: Bool) async -> String? {
+    static func appleIntelligenceAnswer(question: String, localAnswer: String, languageCode: String, isLedger: Bool) async -> String? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             if SystemLanguageModel.default.availability != .available {
                 return nil
             }
             let session = LanguageModelSession()
-            let prompt = geminiPrompt(question: question, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+            let prompt = Self.geminiPrompt(question: question, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
             do {
                 let response = try await session.respond(to: prompt)
                 let text = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
