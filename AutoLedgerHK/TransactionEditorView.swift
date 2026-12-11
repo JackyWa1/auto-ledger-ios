@@ -78,6 +78,9 @@ struct TransactionEditorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appLanguage") private var appLanguage = "system"
+    // v4.1.7：功能開關——標籤／每日備註關咗就唔顯示對應輸入欄（資料唔受影響）。
+    @AppStorage("featureTagsEnabled") private var featureTagsEnabled = true
+    @AppStorage("featureDailyNotesEnabled") private var featureDailyNotesEnabled = true
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var allTransactions: [LedgerTransaction]
 
@@ -285,11 +288,16 @@ struct TransactionEditorView: View {
                             }
                         }
                         TextField(AppLanguage.text("說明（商戶）", "Description (merchant)", code: appLanguage), text: $merchant)
-                        TextField(AppLanguage.text("備註", "Notes", code: appLanguage), text: $note)
+                        // v4.1.7：每日備註開關關咗就唔顯示備註欄。
+                        if featureDailyNotesEnabled {
+                            TextField(AppLanguage.text("備註", "Notes", code: appLanguage), text: $note)
+                        }
                     }
                     .listRowBackground(Theme.card)
 
-                    Section(AppLanguage.text("標籤", "Tags", code: appLanguage)) {
+                    // v4.1.7：標籤開關關咗就唔顯示標籤欄。
+                    if featureTagsEnabled {
+                        Section(AppLanguage.text("標籤", "Tags", code: appLanguage)) {
                         TextField(AppLanguage.text("打字新增標籤，逗號分隔", "Type to add tags, separated by commas", code: appLanguage), text: $tagInput)
                             .onSubmit {
                                 addTagsFromInput()
@@ -303,6 +311,7 @@ struct TransactionEditorView: View {
                                 .foregroundStyle(Theme.secondaryText)
                             suggestedTagChips
                         }
+                    }
                     }
                     .listRowBackground(Theme.card)
 
