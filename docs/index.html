@@ -238,6 +238,13 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       <button data-dir="income" onclick="setStatsDir('income')" data-i18n="income">收入</button>
       <button data-dir="transfer" onclick="setStatsDir('transfer')" data-i18n="transfer">轉帳</button>
     </div>
+    <div class="dir-toggle" id="stats-gran-toggle" style="margin-bottom:10px">
+      <button data-gran="day" onclick="setStatsGran('day')">日</button>
+      <button data-gran="week" onclick="setStatsGran('week')">周</button>
+      <button data-gran="month" class="active" onclick="setStatsGran('month')">月</button>
+    </div>
+    <div class="row" style="margin-bottom:10px"><b id="stats-period-title" style="font-size:16px">統計</b>
+      <span class="hdr-pill"><button onclick="shiftStatsPeriod(-1)" aria-label="上一段">‹</button><span id="stats-period-label"></span><button id="stats-period-next" onclick="shiftStatsPeriod(1)" aria-label="下一段">›</button></span></div>
     <div class="card"><h2 id="stats-6m-title">最近 6 個月</h2><div id="stats-6m" style="display:flex; align-items:flex-end; gap:8px; height:190px; padding-top:8px"></div></div>
     <div id="stats-expense-view">
       <div class="card"><h2 data-i18n="cats">支出分類</h2><div id="stats-pie" class="pie"></div><div id="stats-pie-legend" class="pie-legend"></div></div>
@@ -279,7 +286,20 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       <div class="row" style="margin-top:6px"><span class="muted" data-i18n="totalLiab">總負債</span><b class="exp" id="acc-liab">—</b></div>
     </div>
     <div class="card"><div id="acc-list"></div></div>
+    <div style="display:flex; gap:12px; margin-bottom:14px">
+      <button class="btn btn-green" style="flex:1" onclick="openOpeningSheet()">⚙ 期初結餘</button>
+      <button class="btn btn-green" style="flex:1" onclick="openAddAccountSheet()">＋ 新增戶口</button>
+    </div>
   </section>
+  <div class="sheet-wrap" id="opening-sheet" onclick="if(event.target===this)closeOpeningSheet()">
+    <div class="sheet"><h2>⚙ 期初結餘</h2><div id="opening-list"></div>
+      <button class="btn btn-green" style="width:100%; margin-top:12px" onclick="saveOpeningAll()">一次過儲存</button></div>
+  </div>
+  <div class="sheet-wrap" id="add-account-sheet" onclick="if(event.target===this)closeAddAccountSheet()">
+    <div class="sheet"><h2>＋ 新增戶口</h2>
+      <div class="field"><label>戶口名稱</label><input type="text" id="new-account-name" placeholder="例如 渣打銀行"></div>
+      <button class="btn btn-green" style="width:100%; margin-top:12px" onclick="saveNewAccount()">新增</button></div>
+  </div>
 
   <!-- ============ 設定（v4.1.7 重組：4 大組＋子頁，跟 Ching 結構） ============ -->
   <section class="page" id="page-settings">
@@ -1014,9 +1034,31 @@ function monthExpense(off){
   return confirmed().filter(t=>t.dir==='expense'&&t.date.slice(0,7)===k)
     .reduce((a,t)=>a+converted(t,S.currency),0);
 }
+function allAccounts(){ return ACCOUNTS.concat(S.customAccounts||[]); }
+function openingOf(a){ return (S.opening && S.opening[a.name]!=null) ? S.opening[a.name] : a.bal; }
+function openOpeningSheet(){
+  document.getElementById('opening-list').innerHTML=allAccounts().map(a=>
+    `<div class="row" style="padding:8px 0"><span>${escHtml(a.name)}</span><input type="text" inputmode="decimal" data-opening="${escAttr(a.name)}" value="${(openingOf(a)/100).toFixed(2)}" style="width:120px; text-align:right"></div>`).join('');
+  document.getElementById('opening-sheet').classList.add('open');
+}
+function closeOpeningSheet(){ document.getElementById('opening-sheet').classList.remove('open'); }
+function saveOpeningAll(){
+  S.opening=S.opening||{};
+  document.querySelectorAll('[data-opening]').forEach(i=>{ S.opening[i.dataset.opening]=Math.round((parseFloat(i.value)||0)*100); });
+  save(); closeOpeningSheet(); render(); toast(L('期初結餘已儲存','Opening balances saved'));
+}
+function openAddAccountSheet(){ document.getElementById('add-account-sheet').classList.add('open'); }
+function closeAddAccountSheet(){ document.getElementById('add-account-sheet').classList.remove('open'); }
+function saveNewAccount(){
+  const name=document.getElementById('new-account-name').value.trim(); if(!name) return;
+  S.customAccounts=S.customAccounts||[];
+  if(!allAccounts().some(a=>a.name===name)) S.customAccounts.push({name, bal:0});
+  document.getElementById('new-account-name').value='';
+  save(); closeAddAccountSheet(); render(); toast(L('已新增戶口：','Account added: ')+name);
+}
 function netWorth(){
   let assets=0, liab=0;
-  ACCOUNTS.forEach(a=>{ const v=(a.bal+((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
+  allAccounts().forEach(a=>{ const v=(openingOf(a)+((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
   return {assets, liab, net:assets-liab};
 }
 function subsMonthly(){ return (S.subs||[]).reduce((a,s)=>a+s.a/100*RATES[S.currency],0); }
@@ -1042,6 +1084,27 @@ function askChip(q){
   if(last && last.scrollIntoView) last.scrollIntoView({behavior:'smooth', block:'center'});
 }
 
+// v4.1.9 統計日／周／月
+let statsGran='month', statsPeriodOffset=0;
+function setStatsGran(g){ statsGran=g; statsPeriodOffset=0; render(); }
+function shiftStatsPeriod(d){ statsPeriodOffset=Math.min(0, statsPeriodOffset+d); render(); }
+function statsToday(){ const mp=monthParts(0); return new Date(mp.y, mp.m-1, 11); }
+function mondayOf(d){ const x=new Date(d.getFullYear(),d.getMonth(),d.getDate()); const diff=(x.getDay()+6)%7; x.setDate(x.getDate()-diff); return x; }
+function dateKey(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function statsPeriodRange(){
+  const today=statsToday();
+  if(statsGran==='day'){ const end=new Date(today); end.setDate(end.getDate()+statsPeriodOffset*7); const start=new Date(end); start.setDate(start.getDate()-6); const endEx=new Date(end); endEx.setDate(endEx.getDate()+1); return {start,end:endEx}; }
+  if(statsGran==='week'){ const start=mondayOf(today); start.setDate(start.getDate()+statsPeriodOffset*7); const end=new Date(start); end.setDate(end.getDate()+7); return {start,end}; }
+  const mp=monthParts(statsPeriodOffset); return {start:new Date(mp.y,mp.m-1,1), end:new Date(mp.y,mp.m,1)};
+}
+function inStatsPeriod(t){ const r=statsPeriodRange(); const k=t.date.slice(0,10); return k>=dateKey(r.start) && k<dateKey(r.end); }
+function statsPeriodLabel(){
+  const r=statsPeriodRange(); const end=new Date(r.end); end.setDate(end.getDate()-1);
+  if(statsGran==='month'){ const mp=monthParts(statsPeriodOffset); return S.lang==='en'?MONTHS_EN[mp.m-1]+' '+mp.y:mp.m+'月 '+mp.y; }
+  if(S.lang==='en') return r.start.getDate()+'/'+(r.start.getMonth()+1)+'–'+end.getDate()+'/'+(end.getMonth()+1);
+  if(r.start.getMonth()===end.getMonth()) return (r.start.getMonth()+1)+'月'+r.start.getDate()+'–'+end.getDate()+'日';
+  return (r.start.getMonth()+1)+'月'+r.start.getDate()+'日–'+(end.getMonth()+1)+'月'+end.getDate()+'日';
+}
 // ---------- 渲染 ----------
 function totals(){
   let inc=0, exp=0;
@@ -1110,7 +1173,7 @@ function render(){
   document.getElementById('stats-expense').textContent = masked(fmt(exp, S.currency));
   document.getElementById('stats-income').textContent = masked(fmt(inc, S.currency));
   const cats={};
-  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
+  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
   // v4.1.7：分類只喺圓餅圖圖例列一次（下面），呢度唔再重複列多一次
   const PIE_COLORS=['#0099FF','#F5EFE8','#748695','#A78BFA','#E8A04C','#4ADE80','#FF6B81','#66C2FF'];
   const catEntries=Object.entries(cats).sort((a,b)=>b[1]-a[1]);
@@ -1134,7 +1197,7 @@ function render(){
     return '<button onclick="openCategoryDetail(\''+esc+'\')"><span>'+catIcon(c)+' <span class="dot" style="background:'+(S.hide?'#888':PIE_COLORS[i%PIE_COLORS.length])+'"></span>'+c+'</span><span>'+masked(fmt(v,S.currency))+' · '+(S.hide?'****':share+'%')+'</span></button>'; }).join('');
   // B7：商戶排行榜（任何闊度都顯示；全檔冇按闊度隱藏嘅 CSS/JS）
   const merch={};
-  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
+  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
   const merchTotal = Object.values(merch).reduce((a,b)=>a+b,0);
   document.getElementById('stats-merchants').innerHTML = Object.entries(merch).sort((a,b)=>b[1]-a[1]).slice(0,10)
     .map(([m,v],i)=>{ const share=merchTotal?Math.round(v/merchTotal*100):0; const esc=m.replace(/'/g,"\\'");
@@ -1150,26 +1213,40 @@ function render(){
   }).join('');
   // v4.1.6 統計方向：支出／收入／轉帳
   document.querySelectorAll('#stats-dir-toggle button').forEach(b=>b.classList.toggle('active', b.dataset.dir===statsDir));
-  // v4.1.9：最近 6 個月柱圖，金額放月份標籤下面，唔截斷（支出／收入／轉帳跟方向）
+  // v4.1.9：日7日／周6周／月6個月柱圖，金額放標籤下面唔截斷
   (function(){
+    document.querySelectorAll('#stats-gran-toggle button').forEach(b=>b.classList.toggle('active', b.dataset.gran===statsGran));
+    const pl=document.getElementById('stats-period-label'); if(pl) pl.textContent=statsPeriodLabel();
+    const pn=document.getElementById('stats-period-next'); if(pn){ pn.disabled=statsPeriodOffset>=0; pn.style.opacity=statsPeriodOffset>=0?'0.45':'1'; }
     const dirLabel = statsDir==='income'?L('收入','Income'):statsDir==='transfer'?L('轉帳','Transfer'):L('支出','Expenses');
+    const periodText = statsGran==='day'?L('最近 7 日','Last 7 days'):statsGran==='week'?L('最近 6 周','Last 6 weeks'):L('最近 6 個月','Last 6 months');
     const titleEl=document.getElementById('stats-6m-title');
-    if(titleEl) titleEl.textContent=L('最近 6 個月','Last 6 months')+dirLabel+'（'+S.currency+'・'+L('已確認','Confirmed')+'）';
-    const base=monthParts(S.monthOffset||0);
-    const months=[];
-    for(let i=5;i>=0;i--){ let y=base.y, m=base.m-i; while(m<=0){ m+=12; y-=1; } months.push({y,m,key:y+'-'+String(m).padStart(2,'0')}); }
-    const totals6=months.map(mo=>confirmed().filter(t=>t.dir===statsDir && t.date.slice(0,7)===mo.key).reduce((a,t)=>a+converted(t,S.currency),0));
-    const max6=Math.max(0,...totals6);
+    if(titleEl) titleEl.textContent=periodText+dirLabel+'（'+S.currency+'・'+L('已確認','Confirmed')+'）';
+    const today=statsToday(); const bars=[];
+    const totalIn=(start,end)=>confirmed().filter(t=>t.dir===statsDir && t.date.slice(0,10)>=dateKey(start) && t.date.slice(0,10)<dateKey(end)).reduce((a,t)=>a+converted(t,S.currency),0);
+    if(statsGran==='day'){
+      const r=statsPeriodRange();
+      for(let i=0;i<7;i++){ const d=new Date(r.start); d.setDate(d.getDate()+i); const e=new Date(d); e.setDate(e.getDate()+1);
+        const isToday=dateKey(d)===dateKey(today);
+        bars.push({label:isToday?L('今日','Today'):d.getDate()+'/'+(d.getMonth()+1), cur:isToday, total:totalIn(d,e)}); }
+    } else if(statsGran==='week'){
+      const sel=statsPeriodRange().start; const curMon=mondayOf(today);
+      for(let i=-5;i<=0;i++){ const d=new Date(sel); d.setDate(d.getDate()+i*7); const e=new Date(d); e.setDate(e.getDate()+7);
+        const isCur=dateKey(d)===dateKey(curMon);
+        bars.push({label:isCur?L('今周','This week'):d.getDate()+'/'+(d.getMonth()+1), cur:isCur, total:totalIn(d,e)}); }
+    } else {
+      for(let i=-5;i<=0;i++){ const mp=monthParts(statsPeriodOffset+i); const d=new Date(mp.y,mp.m-1,1); const e=new Date(mp.y,mp.m,1);
+        bars.push({label:S.lang==='en'?MONTHS_EN[mp.m-1].slice(0,3):mp.m+'月', cur:(statsPeriodOffset+i)===0, total:totalIn(d,e)}); }
+    }
+    const maxB=Math.max(0,...bars.map(b=>b.total));
     const fmtCompact=v=>{ if(!v) return '0'; let txt=fmt(v,S.currency).replace(/^[^0-9\-]+/,'').replace(/ (JPY|CNY)$/,''); if(txt.endsWith('.00')) txt=txt.slice(0,-3); return txt; };
     const el=document.getElementById('stats-6m');
-    if(el) el.innerHTML=months.map((mo,i)=>{
-      const h=max6?Math.max(4,Math.round(totals6[i]/max6*120)):4;
-      const label=S.lang==='en'?MONTHS_EN[mo.m-1].slice(0,3):mo.m+'月';
-      const cur=(i===5);
+    if(el) el.innerHTML=bars.map(b=>{
+      const h=maxB?Math.max(4,Math.round(b.total/maxB*120)):4;
       return `<div style="flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; gap:4px; height:100%">
-        <div style="width:30px; height:${h}px; border-radius:4px; background:${totals6[i]?'var(--accent)':'var(--card2)'}"></div>
-        <div style="font-size:12px; color:${cur?'var(--accent)':'var(--muted)'}">${label}</div>
-        <div style="font-size:10px; font-weight:600; white-space:nowrap">${S.hide?'****':fmtCompact(totals6[i])}</div></div>`;
+        <div style="width:30px; height:${h}px; border-radius:4px; background:${b.total?'var(--accent)':'var(--card2)'}"></div>
+        <div style="font-size:12px; ${b.cur?'color:var(--accent); font-weight:700':'color:var(--muted)'}; white-space:nowrap">${b.label}</div>
+        <div style="font-size:10px; font-weight:600; white-space:nowrap">${S.hide?'****':fmtCompact(b.total)}</div></div>`;
     }).join('');
   })();
   document.getElementById('stats-expense-view').style.display = statsDir==='expense'?'block':'none';
@@ -1222,13 +1299,13 @@ function render(){
     `<button class="chip${selectedChip===zh?' selected':''}" data-q="${zh}" onclick="askChip('${zh}')">${L(zh,en)}</button>`).join('');
   // 戶口
   let assets=0, liab=0;
-  ACCOUNTS.forEach(a=>{ const v=(a.bal + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
+  allAccounts().forEach(a=>{ const v=(openingOf(a) + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; if(v>=0) assets+=v; else liab+=-v; });
   document.getElementById('acc-net').textContent = masked(fmt(assets-liab, S.currency));
   document.getElementById('acc-assets').textContent = masked(fmt(assets, S.currency));
   document.getElementById('acc-liab').textContent = masked(fmt(liab, S.currency));
-  document.getElementById('acc-list').innerHTML = ACCOUNTS.map(a=>{
-    const v=(a.bal + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency];
-    return `<div class="txn" onclick="openAccountDetail('${a.name.replace(/'/g,"\\'")}')"><div><div class="m">${a.name}</div></div><div class="amt ${v<0?'exp':'inc'}">${masked(fmt(v,S.currency))}</div></div>`;
+  document.getElementById('acc-list').innerHTML = allAccounts().map(a=>{
+    const v=(openingOf(a) + ((S.balAdj||{})[a.name]||0))/100*RATES[S.currency]; const owed=v<0?' <span class="badge" style="color:var(--expense)">'+L('欠款','Owed')+'</span>':'';
+    return `<div class="txn" onclick="openAccountDetail('${a.name.replace(/'/g,"\\'")}')"><div><div class="m">${a.name}${owed}</div></div><div class="amt ${v<0?'exp':'inc'}">${masked(fmt(v,S.currency))}</div></div>`;
   }).join('');
   // 垃圾桶
   document.getElementById('trash-badge').textContent = S.trash.length;
@@ -1275,6 +1352,7 @@ function render(){
     else if(currentTab==='accounts') _hr.innerHTML = `<button class="hdr-pill" onclick="openAddTxn()">＋ ${L('新增','Add')}</button>`;
     else if(currentTab==='settings') _hr.innerHTML = `<span class="hdr-pill">Meowney 4.1.9</span>`;
     else if(currentTab==='ledger') _hr.innerHTML = `<button class="hdr-iconbtn" onclick="openSearch()" aria-label="搜尋">🔍</button>`;
+    else if(currentTab==='stats') _hr.innerHTML = '';
     else _hr.innerHTML = `<span class="hdr-pill"><button onclick="changeMonth(-1)" aria-label="上個月">‹</button>${fmtMonthLabel()}<button onclick="changeMonth(1)" aria-label="下個月">›</button></span>`;
   }
   const _apb=document.getElementById('ai-privacy-badge');
@@ -1303,10 +1381,10 @@ function render(){
 function answerAI(q){
   const qq=q.toLowerCase();
   const cats={};
-  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
+  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return; cats[t.category]=(cats[t.category]||0)+converted(t,S.currency); });
   const topCat = Object.entries(cats).sort((a,b)=>b[1]-a[1])[0];
   const merch={};
-  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
+  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
   const topMerch = Object.entries(merch).sort((a,b)=>b[1]-a[1])[0];
   const biggest = confirmed().filter(t=>t.dir==='expense'&&inCurrentMonth(t)).sort((a,b)=>converted(b,S.currency)-converted(a,S.currency))[0];
   const expNow = totals().exp;
@@ -1535,9 +1613,9 @@ async function askGemini(q, localAns){
   const url=relay?relay:GEMINI_URL+'?key='+encodeURIComponent(key);
   const body=JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns)}]}]});
   const headers = relay ? relayHeaders() : {'Content-Type':'application/json'};
-  // v4.1.9：20 秒逾時＋可取消，唔好似 hang 機。
+  // v4.1.9：總預算 15 秒逾時＋可取消，唔好似 hang 機。
   geminiAbort = (typeof AbortController!=='undefined') ? new AbortController() : null;
-  const timer = geminiAbort ? setTimeout(()=>geminiAbort.abort(), 20000) : null;
+  const timer = geminiAbort ? setTimeout(()=>geminiAbort.abort(), 15000) : null;
   const signal = geminiAbort ? geminiAbort.signal : undefined;
   try{
   const res=await f(url, {method:'POST', headers, body, signal});

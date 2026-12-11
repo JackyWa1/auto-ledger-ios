@@ -185,7 +185,7 @@ struct AIChatView: View {
                     geminiFailed = true
                 }
             }
-            if source == .local && !Task.isCancelled, let aiAnswer = await appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
+            if !geminiUnlocked && source == .local && !Task.isCancelled, let aiAnswer = await appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
                 // Apple Intelligence 一樣：記帳問題要通過數字驗證先用；一般問題直接用。
                 if !isLedger || numbersMatch(aiText: aiAnswer, localAnswer: localAnswer) {
                     finalAnswer = aiAnswer
@@ -216,8 +216,8 @@ struct AIChatView: View {
         let body: [String: Any] = ["contents": [["parts": [["text": prompt]]]]]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
-        // v4.1.9：20 秒逾時，唔好等足預設 60 秒似 hang 機。
-        request.timeoutInterval = 20
+        // v4.1.9：總預算——Gemini 15 秒逾時，唔再串連 Apple Intelligence 長等。
+        request.timeoutInterval = 15
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(secret, forHTTPHeaderField: "X-Relay-Secret")

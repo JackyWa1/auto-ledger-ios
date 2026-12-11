@@ -9,6 +9,9 @@ struct StatsView: View {
     private var transactions: [LedgerTransaction]
 
     @State private var monthOffset = 0
+    // v4.1.9：日／周／月粒度＋期間偏移（0 = 而家嗰段）。
+    @State private var granularity = "月"
+    @State private var periodOffset = 0
     @State private var direction: TransactionDirection = .expense
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
@@ -33,21 +36,67 @@ struct StatsView: View {
         LedgerStats.confirmed(ledgerTransactions, in: displayedMonth)
     }
 
+    // v4.1.9：揀緊嗰段期間（日=7日窗、周=一星期、月=一個月）。
+    private var periodRange: (start: Date, end: Date) {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        if granularity == "日" {
+            let endDay = calendar.date(byAdding: .day, value: periodOffset * 7, to: today) ?? today
+            let start = calendar.date(byAdding: .day, value: -6, to: endDay) ?? endDay
+            let end = calendar.date(byAdding: .day, value: 1, to: endDay) ?? endDay
+            return (start, end)
+        }
+        if granularity == "周" {
+            let monday = StatsView.mondayOfWeek(containing: today)
+            let start = calendar.date(byAdding: .day, value: periodOffset * 7, to: monday) ?? monday
+            let end = calendar.date(byAdding: .day, value: 7, to: start) ?? start
+            return (start, end)
+        }
+        let month = LedgerFormat.month(byAdding: periodOffset, to: Date())
+        let start = calendar.date(from: calendar.dateComponents([.year, .month], from: month)) ?? month
+        let end = calendar.date(byAdding: .month, value: 1, to: start) ?? start
+        return (start, end)
+    }
+
+    private static func mondayOfWeek(containing date: Date) -> Date {
+        let calendar = Calendar.current
+        let weekday = calendar.component(.weekday, from: date)
+        let daysFromMonday = (weekday + 5) % 7
+        return calendar.date(byAdding: .day, value: -daysFromMonday, to: calendar.startOfDay(for: date)) ?? date
+    }
+
+    private var periodConfirmed: [LedgerTransaction] {
+        let range = periodRange
+        return ledgerTransactions.filter { transaction in
+            transaction.status == .confirmed
+                && transaction.createdAt >= range.start
+                && transaction.createdAt < range.end
+        }
+    }
+
+    private func confirmedInRange(start: Date, end: Date) -> [LedgerTransaction] {
+        ledgerTransactions.filter { transaction in
+            transaction.status == .confirmed
+                && transaction.createdAt >= start
+                && transaction.createdAt < end
+        }
+    }
+
     // v4.1.6：顯示月份全部已確認轉賬（按建立時間倒序）。
     private var monthTransfers: [LedgerTransaction] {
-        monthConfirmed.filter { $0.direction == .transfer }
+        periodConfirmed.filter { $0.direction == .transfer }
     }
 
     private var transferTotal: Int {
-        LedgerStats.total(monthConfirmed, direction: .transfer)
+        LedgerStats.total(periodConfirmed, direction: .transfer)
     }
 
     private var categoryTotals: [LedgerStats.CategoryTotal] {
-        LedgerStats.categoryTotals(monthConfirmed, direction: direction)
+        LedgerStats.categoryTotals(periodConfirmed, direction: direction)
     }
 
     private var grandTotal: Int {
-        LedgerStats.total(monthConfirmed, direction: direction)
+        LedgerStats.total(periodConfirmed, direction: direction)
     }
 
     // v4.1.6：商戶排名 — 今個月支出按商戶加總，頭 10 名。
@@ -59,7 +108,7 @@ struct StatsView: View {
 
     private var merchantRanking: [MerchantTotal] {
         var totals: [String: Int] = [:]
-        for transaction in monthConfirmed where transaction.direction == .expense {
+        for transaction in periodConfirmed where transaction.direction == .expense {
             totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         }
         var result: [MerchantTotal] = []
@@ -71,19 +120,19 @@ struct StatsView: View {
     }
 
     private var currentMonthExpenseTotal: Int {
-        LedgerStats.total(monthConfirmed, direction: .expense)
+        LedgerStats.total(periodConfirmed, direction: .expense)
     }
 
     // v4.1.6：選中商戶今個月全部已確認支出交易。
     private var selectedMerchantTransactions: [LedgerTransaction] {
         guard let merchant = selectedMerchant else { return [] }
-        return monthConfirmed.filter { $0.direction == .expense && $0.merchant == merchant }
+        return periodConfirmed.filter { $0.direction == .expense && $0.merchant == merchant }
     }
 
     // v4.1.6：圓餅圖選中分類今個月全部已確認支出交易。
     private var selectedCategoryTransactions: [LedgerTransaction] {
         guard let category = selectedPieCategory else { return [] }
-        return monthConfirmed.filter { $0.direction == .expense && $0.category == category }
+        return periodConfirmed.filter { $0.direction == .expense && $0.category == category }
     }
 
     private var selectedCategoryTotal: Int {
@@ -97,26 +146,59 @@ struct StatsView: View {
 
     private struct MonthBar: Identifiable {
         var month: Date
+        var label: String
+        var isCurrent: Bool
         var segments: [LedgerStats.CategoryTotal]
         var total: Int
         var id: Date { month }
     }
 
-    private var lastSixMonths: [MonthBar] {
+    // v4.1.9：日=最近7日、周=最近6周（星期一開始）、月=最近6個月。
+    private var periodBars: [MonthBar] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
         var bars: [MonthBar] = []
-        for offset in stride(from: monthOffset - 5, through: monthOffset, by: 1) {
+        if granularity == "日" {
+            let range = periodRange
+            for index in 0..<7 {
+                let day = calendar.date(byAdding: .day, value: index, to: range.start) ?? range.start
+                let end = calendar.date(byAdding: .day, value: 1, to: day) ?? day
+                let confirmed = confirmedInRange(start: day, end: end)
+                let isToday = calendar.isDate(day, inSameDayAs: today)
+                let label = isToday ? AppLanguage.text("今日", "Today", code: appLanguage) : StatsView.dayMonthLabel(day)
+                bars.append(MonthBar(month: day, label: label, isCurrent: isToday, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction)))
+            }
+            return bars
+        }
+        if granularity == "周" {
+            let selectedMonday = periodRange.start
+            let currentMonday = StatsView.mondayOfWeek(containing: today)
+            for offset in stride(from: -5, through: 0, by: 1) {
+                let monday = calendar.date(byAdding: .day, value: offset * 7, to: selectedMonday) ?? selectedMonday
+                let end = calendar.date(byAdding: .day, value: 7, to: monday) ?? monday
+                let confirmed = confirmedInRange(start: monday, end: end)
+                let isCurrent = calendar.isDate(monday, inSameDayAs: currentMonday)
+                let label = isCurrent ? AppLanguage.text("今周", "This week", code: appLanguage) : StatsView.dayMonthLabel(monday)
+                bars.append(MonthBar(month: monday, label: label, isCurrent: isCurrent, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction)))
+            }
+            return bars
+        }
+        for offset in stride(from: periodOffset - 5, through: periodOffset, by: 1) {
             let month = LedgerFormat.month(byAdding: offset, to: Date())
             let confirmed = LedgerStats.confirmed(ledgerTransactions, in: month)
-            let segments = LedgerStats.categoryTotals(confirmed, direction: direction)
-            let total = LedgerStats.total(confirmed, direction: direction)
-            bars.append(MonthBar(month: month, segments: segments, total: total))
+            bars.append(MonthBar(month: month, label: LedgerFormat.shortMonthTitle(month), isCurrent: offset == 0, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction)))
         }
         return bars
     }
 
+    private static func dayMonthLabel(_ date: Date) -> String {
+        let calendar = Calendar.current
+        return "\(calendar.component(.day, from: date))/\(calendar.component(.month, from: date))"
+    }
+
     private var maxBarTotal: Int {
         var maximum = 1
-        for bar in lastSixMonths {
+        for bar in periodBars {
             if bar.total > maximum {
                 maximum = bar.total
             }
@@ -129,20 +211,21 @@ struct StatsView: View {
             ZStack {
                 Theme.background.ignoresSafeArea()
                 ScrollView {
-                    VStack(spacing: 16) {
-                        MeowneyHeader(title: AppLanguage.text("統計", "Stats", code: appLanguage)) {
-                            Text(LedgerFormat.monthTitle(displayedMonth))
-                                .font(.caption)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(Theme.secondaryText)
-                                .lineLimit(1)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Theme.card)
-                                .clipShape(Capsule())
+                    VStack(spacing: 14) {
+                        HStack {
+                            MeowneyWordmark()
+                            Spacer()
                         }
-                        MonthSwitcher(monthOffset: $monthOffset)
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(AppLanguage.text("統計", "Stats", code: appLanguage))
+                                .font(.title3)
+                                .fontWeight(.bold)
+                                .foregroundStyle(Theme.text)
+                            Spacer(minLength: 8)
+                            periodSelector
+                        }
                         directionToggle
+                        granularityToggle
                         chartCard
                         pieChartCard
                         breakdownCard
@@ -166,7 +249,12 @@ struct StatsView: View {
                 selectedPieCategory = nil
                 selectedAngle = nil
             }
-            .onChange(of: monthOffset) { _, _ in
+            .onChange(of: periodOffset) { _, _ in
+                selectedPieCategory = nil
+                selectedAngle = nil
+            }
+            .onChange(of: granularity) { _, _ in
+                periodOffset = 0
                 selectedPieCategory = nil
                 selectedAngle = nil
             }
@@ -223,22 +311,103 @@ struct StatsView: View {
         .buttonStyle(.plain)
     }
 
+    private var periodSelectorLabel: String {
+        let range = periodRange
+        let calendar = Calendar.current
+        if granularity == "月" {
+            return LedgerFormat.monthTitle(LedgerFormat.month(byAdding: periodOffset, to: Date()))
+        }
+        let endDay = calendar.date(byAdding: .day, value: -1, to: range.end) ?? range.end
+        let startMonth = calendar.component(.month, from: range.start)
+        let startDay = calendar.component(.day, from: range.start)
+        let endMonth = calendar.component(.month, from: endDay)
+        let endDayNumber = calendar.component(.day, from: endDay)
+        if appLanguage == "en" {
+            return "\(startDay)/\(startMonth)–\(endDayNumber)/\(endMonth)"
+        }
+        if startMonth == endMonth {
+            return "\(startMonth)月\(startDay)–\(endDayNumber)日"
+        }
+        return "\(startMonth)月\(startDay)日–\(endMonth)月\(endDayNumber)日"
+    }
+
+    private var periodSelector: some View {
+        HStack(spacing: 2) {
+            Button {
+                periodOffset -= 1
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline)
+                    .fontWeight(.bold)
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Text(periodSelectorLabel)
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Button {
+                periodOffset += 1
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline)
+                    .fontWeight(.bold)
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(periodOffset >= 0)
+            .opacity(periodOffset >= 0 ? 0.3 : 1.0)
+        }
+        .foregroundStyle(Theme.text)
+        .padding(.horizontal, 4)
+        .background(Theme.card)
+        .clipShape(Capsule())
+    }
+
+    private var granularityToggle: some View {
+        HStack(spacing: 0) {
+            granularityButton("日", AppLanguage.text("日", "Day", code: appLanguage))
+            granularityButton("周", AppLanguage.text("周", "Week", code: appLanguage))
+            granularityButton("月", AppLanguage.text("月", "Month", code: appLanguage))
+        }
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func granularityButton(_ value: String, _ label: String) -> some View {
+        Button {
+            granularity = value
+        } label: {
+            Text(label)
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(granularity == value ? Theme.accent : Color.clear)
+                .foregroundStyle(granularity == value ? Color.white : Theme.secondaryText)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(AppLanguage.text("最近 6 個月\(directionLabel(direction))（\(displayCurrency)・已確認）", "Last 6 months \(directionLabel(direction)) (\(displayCurrency) · Confirmed)", code: appLanguage))
+            Text(chartTitle)
                 .font(.headline)
                 .foregroundStyle(Theme.text)
-            HStack(alignment: .bottom, spacing: 14) {
-                ForEach(lastSixMonths) { bar in
+            HStack(alignment: .bottom, spacing: 10) {
+                ForEach(periodBars) { bar in
                     VStack(spacing: 4) {
                         stackedBar(bar)
-                        Text(LedgerFormat.shortMonthTitle(bar.month))
+                        Text(bar.label)
                             .font(.caption)
-                            .foregroundStyle(
-                                LedgerFormat.isSameMonth(bar.month, as: displayedMonth)
-                                    ? Theme.accent
-                                    : Theme.secondaryText
-                            )
+                            .fontWeight(bar.isCurrent ? .bold : .regular)
+                            .foregroundStyle(bar.isCurrent ? Theme.accent : Theme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                         // v4.1.9：金額放月份標籤下面，唔寫貨幣前綴，唔截斷。
                         Text(hideBalances ? "****" : compactBarAmount(bar.total))
                             .font(.system(size: 10))
@@ -255,6 +424,18 @@ struct StatsView: View {
         .padding(16)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var chartTitle: String {
+        let periodText: String
+        if granularity == "日" {
+            periodText = AppLanguage.text("最近 7 日", "Last 7 days", code: appLanguage)
+        } else if granularity == "周" {
+            periodText = AppLanguage.text("最近 6 周", "Last 6 weeks", code: appLanguage)
+        } else {
+            periodText = AppLanguage.text("最近 6 個月", "Last 6 months", code: appLanguage)
+        }
+        return periodText + directionLabel(direction) + "（" + displayCurrency + "・" + AppLanguage.text("已確認", "Confirmed", code: appLanguage) + "）"
     }
 
     private func compactBarAmount(_ totalMinor: Int) -> String {
@@ -326,7 +507,7 @@ struct StatsView: View {
     private var pieChartCard: some View {
         if direction == .expense && !categoryTotals.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))支出分類比例", "\(LedgerFormat.monthTitle(displayedMonth)) Spending by Category", code: appLanguage))
+                Text(AppLanguage.text("\(periodSelectorLabel)支出分類比例", "\(periodSelectorLabel) Spending by Category", code: appLanguage))
                     .font(.headline)
                     .foregroundStyle(Theme.text)
                 if hideBalances {
@@ -391,7 +572,7 @@ struct StatsView: View {
     private var breakdownCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             if direction == .transfer {
-                Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))轉帳", "\(LedgerFormat.monthTitle(displayedMonth)) Transfers", code: appLanguage))
+                Text(AppLanguage.text("\(periodSelectorLabel)轉帳", "\(periodSelectorLabel) Transfers", code: appLanguage))
                     .font(.headline)
                     .foregroundStyle(Theme.text)
                 Text(AppLanguage.text("轉賬總額（唔計入支出／收入）", "Total transfers (not counted as expenses / income)", code: appLanguage) + " " + FeatureStore.maskedBalanceText(transferTotal))
@@ -405,7 +586,7 @@ struct StatsView: View {
                     }
                 }
             } else {
-                Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))\(directionLabel(direction))分類", "\(LedgerFormat.monthTitle(displayedMonth)) \(directionLabel(direction)) by Category", code: appLanguage))
+                Text(AppLanguage.text("\(periodSelectorLabel)\(directionLabel(direction))分類", "\(periodSelectorLabel) \(directionLabel(direction)) by Category", code: appLanguage))
                     .font(.headline)
                     .foregroundStyle(Theme.text)
                 if categoryTotals.isEmpty {
@@ -1134,6 +1315,7 @@ struct AccountsView: View {
     @State private var customAccounts: [String] = []
     @State private var newAccountName = ""
     @State private var showingAddAccount = false
+    @State private var showingOpeningBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("currentLedger") private var currentLedger = "個人"
@@ -1293,6 +1475,16 @@ struct AccountsView: View {
                                     .clipShape(Circle())
                                 Text(account.name)
                                     .foregroundStyle(Theme.text)
+                                if account.balance < 0 {
+                                    Text(AppLanguage.text("欠款", "Owed", code: appLanguage))
+                                        .font(.caption2)
+                                        .fontWeight(.bold)
+                                        .foregroundStyle(Theme.expense)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.expense.opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
                                 Spacer()
                                 Text(FeatureStore.maskedBalanceText(account.balance))
                                     .font(.headline)
@@ -1302,27 +1494,37 @@ struct AccountsView: View {
                         }
                     }
 
-                    Section(AppLanguage.text("戶口期初結餘", "Opening balances", code: appLanguage)) {
-                        ForEach(balances) { account in
-                            OpeningBalanceRow(accountName: account.name)
-                                .listRowBackground(Theme.card)
-                        }
-                        Text(AppLanguage.text("入返每個戶口開始記帳嗰陣嘅真實結餘，淨資產先準。", "Enter each account's real balance when you started tracking, so net assets are accurate.", code: appLanguage))
-                            .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
-                            .listRowBackground(Color.clear)
-                    }
-
-                    Section(AppLanguage.text("新增戶口", "Add account", code: appLanguage)) {
-                        HStack {
-                            TextField(AppLanguage.text("戶口名稱，例如 渣打銀行", "Account name, e.g. Standard Chartered", code: appLanguage), text: $newAccountName)
-                            Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
-                                addAccount()
+                    Section {
+                        HStack(spacing: 12) {
+                            Button {
+                                showingOpeningBalances = true
+                            } label: {
+                                Text(AppLanguage.text("⚙ 期初結餘", "⚙ Opening balances", code: appLanguage))
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(Theme.accent.opacity(0.13))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .contentShape(RoundedRectangle(cornerRadius: 10))
                             }
-                            .foregroundStyle(Theme.accent)
-                            .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .buttonStyle(.plain)
+                            Button {
+                                showingAddAccount = true
+                            } label: {
+                                Text(AppLanguage.text("＋ 新增戶口", "+ Add account", code: appLanguage))
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(Theme.accent.opacity(0.13))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .contentShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .listRowBackground(Theme.card)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     }
 
                     Section {
@@ -1357,6 +1559,10 @@ struct AccountsView: View {
                 }
                 .preferredColorScheme(.dark)
             }
+            .sheet(isPresented: $showingOpeningBalances) {
+                OpeningBalancesSheet(accountNames: balances.map { $0.name })
+                    .preferredColorScheme(.dark)
+            }
             .onAppear {
                 customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
             }
@@ -1376,6 +1582,70 @@ struct AccountsView: View {
     }
 }
 
+
+// v4.1.9：期初結餘收埋喺 sheet，一次過儲存全部戶口。
+struct OpeningBalancesSheet: View {
+    var accountNames: [String]
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("appLanguage") private var appLanguage = "system"
+    @State private var texts: [String: String] = [:]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(AppLanguage.text("戶口期初結餘", "Opening balances", code: appLanguage)) {
+                    ForEach(accountNames, id: \.self) { name in
+                        HStack {
+                            Text(name)
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                            TextField("0.00", text: binding(for: name))
+                                .keyboardType(.numbersAndPunctuation)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 120)
+                        }
+                        .listRowBackground(Theme.card)
+                    }
+                    Text(AppLanguage.text("入返每個戶口開始記帳嗰陣嘅真實結餘，淨資產先準。", "Enter each account's real balance when you started tracking, so net assets are accurate.", code: appLanguage))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .listRowBackground(Color.clear)
+                }
+                Section {
+                    Button(AppLanguage.text("一次過儲存", "Save all", code: appLanguage)) {
+                        var balances = FeatureStore.openingBalances
+                        for name in accountNames {
+                            balances[name] = Int(((Double(texts[name] ?? "") ?? 0) * 100.0).rounded())
+                        }
+                        FeatureStore.openingBalances = balances
+                        dismiss()
+                    }
+                    .font(.headline)
+                    .foregroundStyle(Theme.accent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .listRowBackground(Theme.card)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle(AppLanguage.text("期初結餘", "Opening balances", code: appLanguage))
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                let opening = FeatureStore.openingBalances
+                for name in accountNames {
+                    texts[name] = String(format: "%.2f", Double(opening[name] ?? 0) / 100.0)
+                }
+            }
+        }
+    }
+
+    private func binding(for name: String) -> Binding<String> {
+        Binding(
+            get: { texts[name] ?? "" },
+            set: { texts[name] = $0 }
+        )
+    }
+}
 
 struct OpeningBalanceRow: View {
     var accountName: String
