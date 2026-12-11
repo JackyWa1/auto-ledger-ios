@@ -384,6 +384,10 @@ struct ReceiptOCRView: View {
         transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
         try? modelContext.save()
+        // v4.1.7：OCR 商戶名係真名但規則認唔出分類嗰陣，背景問 AI 建議分類（只傳商戶名）。
+        Task { @MainActor in
+            AICategorySuggester.classifyIfNeeded(transaction: transaction)
+        }
         // v4.1.4：確認訊息入面嘅金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
         message = AppLanguage.text("已入待確認隊列：", "Added to pending queue: ") + detectedDirection.localizedLabel + " " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: currencyCode)) + AppLanguage.text("。", ".")
     }
