@@ -750,6 +750,18 @@ enum BankMessageParser {
         "八達通", "octopus", "mox", "wechat", "微信", "alipay", "支付寶", "payme", "銀包", "wallet", "apple pay"
     ]
 
+    /// 商戶名係咪真名（唔係「未知商戶」／付款方式本身／OCR 佔位名）。
+    /// v4.1.7：AI 自動商家分類只會問真名商戶——冇名就冇得問。
+    static func isRealMerchantName(_ merchant: String) -> Bool {
+        let name = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return false }
+        if name == unknownMerchant { return false }
+        if name == "收據消費" || name == "銀行轉賬" { return false }
+        let lower = name.lowercased()
+        if paymentMethodWords.contains(where: { lower.contains($0) }) { return false }
+        return true
+    }
+
     private static func classify(merchant: String, messageLower: String) -> ExpenseCategory {
         // (a) 先用商戶名對商戶表判斷，淨係睇商戶名。
         let merchantLower = merchant.lowercased()
