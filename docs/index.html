@@ -101,6 +101,40 @@ button:disabled{cursor:not-allowed;}
 .cat-row .pc{margin-left:auto;color:var(--muted);font-size:13.5px;font-weight:600;}
 .cat-row .track{height:5px;border-radius:3px;background:var(--card2);margin-top:9px;overflow:hidden;}
 .cat-row .fill{height:100%;border-radius:3px;}
+
+/* 商戶排行榜：頒獎台＋排名行（流體闊度，375–669 都唔溢出） */
+.merch-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}
+.merch-head .period{font-size:12px;color:var(--muted);font-weight:600;}
+.merch-head .total{margin-left:auto;font-size:14px;color:var(--expense);font-weight:800;white-space:nowrap;}
+.podium{display:flex;align-items:flex-end;gap:8px;margin:14px 0 6px;}
+.podium .pod{flex:1 1 0;min-width:0;text-align:center;cursor:pointer;background:none;border:none;color:var(--text);font-family:inherit;padding:0;}
+.podium .medal{font-size:22px;line-height:1.1;}
+.podium .avatar{width:52px;height:52px;margin:4px auto 6px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.35);position:relative;}
+.podium .pod.gold .avatar{width:64px;height:64px;font-size:27px;outline:3px solid #F2C14E;outline-offset:2px;}
+.podium .pod.silver .avatar{outline:3px solid #C9D1D9;outline-offset:2px;}
+.podium .pod.bronze .avatar{outline:3px solid #D08A4E;outline-offset:2px;}
+.podium .paw{position:absolute;right:-7px;bottom:-7px;font-size:16px;}
+.podium .pname{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.podium .pamt{font-size:14px;font-weight:800;color:var(--expense);white-space:nowrap;}
+.podium .pod.gold .pamt{font-size:16px;}
+.podium .pmeta{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.podium .step{margin-top:8px;border-radius:10px 10px 0 0;display:flex;align-items:flex-start;justify-content:center;padding-top:7px;font-size:18px;font-weight:900;color:rgba(20,14,12,.75);}
+.podium .pod.gold .step{height:74px;background:linear-gradient(180deg,#F6D365,#D9A441);}
+.podium .pod.silver .step{height:54px;background:linear-gradient(180deg,#E6EBEF,#AEB9C2);}
+.podium .pod.bronze .step{height:42px;background:linear-gradient(180deg,#E0A266,#B87333);}
+.rank-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:none;border-bottom:1px solid var(--border);color:var(--text);font-family:inherit;padding:10px 2px;cursor:pointer;box-sizing:border-box;}
+.rank-row:last-child{border-bottom:none;}
+.rank-row .no{width:22px;flex:none;text-align:center;font-size:14px;font-weight:800;color:var(--muted);}
+.rank-row .avatar{width:38px;height:38px;flex:none;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:800;color:#fff;}
+.rank-row .main{flex:1 1 auto;min-width:0;}
+.rank-row .name{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.rank-row .meta{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;}
+.rank-row .track{height:5px;border-radius:3px;background:var(--card2);margin-top:7px;overflow:hidden;}
+.rank-row .fill{height:100%;border-radius:3px;}
+.rank-row .side{flex:none;text-align:right;}
+.rank-row .amt{font-size:15px;font-weight:800;color:var(--expense);white-space:nowrap;}
+.rank-row .share{font-size:11.5px;color:var(--muted);font-weight:700;margin-top:1px;}
+.rank-row .chev{flex:none;color:var(--muted);}
 .dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:middle;}
 .dir-toggle{display:flex;gap:4px;margin-bottom:12px;}
 .dir-toggle button{flex:1;background:var(--card);color:var(--muted);padding:10px 4px;border-radius:10px;font-size:14px;border:1px solid var(--border);}
@@ -303,7 +337,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
     <div class="card"><h2 id="stats-6m-title">最近 6 個月</h2><div id="stats-6m" style="display:flex; align-items:flex-end; gap:8px; height:190px; padding-top:8px"></div><div id="stats-bar-legend" class="bar-legend"></div></div>
     <div id="stats-expense-view">
       <div class="card"><h2><span data-i18n="cats">支出分類</span><span id="stats-cat-total" style="float:right;color:var(--expense);font-size:15px"></span></h2><div id="stats-cat-list"></div></div>
-      <div class="card"><h2 data-i18n="merchantRank">商戶排行榜</h2><div id="stats-merchants"></div></div>
+      <div class="card"><h2 class="merch-head"><span data-i18n="merchantRank">商戶排行榜</span><span class="period" id="stats-merchants-period"></span><span class="total" id="stats-merchants-total"></span></h2><div id="stats-merchants"></div></div>
       <div class="card"><h2 data-i18n="dailyTrend">支出趨勢</h2>
         <div class="budget-toggle" id="trend-gran-toggle" style="display:flex;gap:6px;margin-bottom:8px">
           <button data-tgran="day" class="active" onclick="setTrendGran('day')">日</button>
@@ -1408,13 +1442,49 @@ function render(){
   }
   const catTotalEl=document.getElementById('stats-cat-total');
   if(catTotalEl) catTotalEl.textContent=masked(fmt(catTotal,S.currency));
-  // B7：商戶排行榜（任何闊度都顯示；全檔冇按闊度隱藏嘅 CSS/JS）
-  const merch={};
-  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
-  const merchTotal = Object.values(merch).reduce((a,b)=>a+b,0);
-  document.getElementById('stats-merchants').innerHTML = Object.entries(merch).sort((a,b)=>b[1]-a[1]).slice(0,10)
-    .map(([m,v],i)=>{ const share=merchTotal?Math.round(v/merchTotal*100):0; const esc=m.replace(/'/g,"\\'");
-      return `<div class="row" style="padding:6px 0; cursor:pointer" onclick="openMerchantDetail('${esc}')"><span title="${escAttr(m)}">${i+1}. ${escHtml(m)}</span><span><b class="exp">${masked(fmt(v,S.currency))}</b> <span class="muted">${S.hide?'****':share+'%'}</span></span></div>`; }).join('') || `<p class="muted">${L('冇紀錄','No records')}</p>`;
+  // 商戶排行榜：跟統計選期（日/周/月＋前後段），頒獎台頭三＋排名行，撳商戶睇該段明細
+  const merchMap={};
+  confirmed().forEach(t=>{ if(!inStatsPeriod(t))return; if(t.dir!=='expense')return;
+    const v=converted(t,S.currency);
+    const e=merchMap[t.merchant]||(merchMap[t.merchant]={name:t.merchant,total:0,count:0,cats:{}});
+    e.total+=v; e.count++; e.cats[t.category]=(e.cats[t.category]||0)+v; });
+  const merchList=Object.values(merchMap).map(e=>{ e.cat=Object.entries(e.cats).sort((a,b)=>b[1]-a[1])[0][0]; return e; })
+    .sort((a,b)=>b.total-a.total||b.count-a.count||a.name.localeCompare(b.name)).slice(0,10);
+  const merchTotal=merchList.reduce((a,e)=>a+e.total,0);
+  const merchAllTotal=Object.values(merchMap).reduce((a,e)=>a+e.total,0);
+  const mpEl=document.getElementById('stats-merchants-period'); if(mpEl) mpEl.textContent=statsPeriodLabel();
+  const mtEl=document.getElementById('stats-merchants-total'); if(mtEl) mtEl.textContent=merchList.length?masked(fmt(merchAllTotal,S.currency)):'';
+  const merchEnc=m=>encodeURIComponent(m).replace(/'/g,'%27');
+  const merchInitial=m=>{ const a=Array.from(String(m).trim()); return a.length?a[0].toUpperCase():'🐾'; };
+  const merchShare=e=>merchAllTotal?e.total/merchAllTotal*100:0;
+  const merchMeta=e=>catIcon(e.cat)+' '+escHtml(e.cat)+'・'+e.count+L(' 筆',' txns');
+  const merchAttrs=(e,i)=>'data-rank="'+(i+1)+'" data-merchant="'+escAttr(e.name)+'" data-amount="'+e.total.toFixed(2)+'" data-count="'+e.count+'" data-share="'+merchShare(e).toFixed(1)+'"';
+  let merchHtml='';
+  if(merchList.length){
+    const medals=['🥇','🥈','🥉'], podCls=['gold','silver','bronze'];
+    const top=merchList.slice(0,3);
+    const order=top.length===3?[1,0,2]:top.map((_,i)=>i);
+    merchHtml+='<div class="podium">'+order.map(i=>{ const e=top[i];
+      return '<button type="button" class="pod '+podCls[i]+'" '+merchAttrs(e,i)+' onclick="openMerchantDetail(decodeURIComponent(\''+merchEnc(e.name)+'\'))" aria-label="'+escAttr(e.name)+'">'
+        +'<div class="medal">'+medals[i]+'</div>'
+        +'<div class="avatar" style="background:'+catColor(e.cat)+'">'+escHtml(merchInitial(e.name))+'<span class="paw">🐾</span></div>'
+        +'<div class="pname" title="'+escAttr(e.name)+'">'+escHtml(e.name)+'</div>'
+        +'<div class="pamt">'+masked(fmt(e.total,S.currency))+'</div>'
+        +'<div class="pmeta">'+(S.hide?'****':merchShare(e).toFixed(1)+'%')+'・'+merchMeta(e)+'</div>'
+        +'<div class="step">'+(i+1)+'</div></button>'; }).join('')+'</div>';
+    const maxMerch=merchList[0].total||1;
+    merchHtml+=merchList.slice(3).map((e,j)=>{ const i=j+3;
+      return '<button type="button" class="rank-row" '+merchAttrs(e,i)+' onclick="openMerchantDetail(decodeURIComponent(\''+merchEnc(e.name)+'\'))">'
+        +'<span class="no">'+(i+1)+'</span>'
+        +'<span class="avatar" style="background:'+catColor(e.cat)+'">'+escHtml(merchInitial(e.name))+'</span>'
+        +'<span class="main"><span class="name" title="'+escAttr(e.name)+'">'+escHtml(e.name)+'</span>'
+        +'<span class="meta" style="display:block">'+merchMeta(e)+'</span>'
+        +'<span class="track" style="display:block"><span class="fill" style="display:block;background:'+catColor(e.cat)+';width:'+(S.hide?0:Math.max(3,Math.round(e.total/maxMerch*100)))+'%"></span></span></span>'
+        +'<span class="side"><span class="amt">'+masked(fmt(e.total,S.currency))+'</span>'
+        +'<span class="share" style="display:block">'+(S.hide?'****':merchShare(e).toFixed(1)+'%')+'</span></span>'
+        +'<span class="chev">›</span></button>'; }).join('');
+  }
+  document.getElementById('stats-merchants').innerHTML = merchHtml || `<p class="muted">${L('冇紀錄','No records')}</p>`;
   renderTrend();
   // v4.1.6 統計方向：支出／收入／轉帳
   document.querySelectorAll('#stats-dir-toggle button').forEach(b=>b.classList.toggle('active', b.dataset.dir===statsDir));
@@ -1488,6 +1558,7 @@ function render(){
   const budgetPct = budgetDisp ? Math.min(100, Math.round(exp/budgetDisp*100)) : 0;
   const vsLast = lastExp ? Math.round((exp-lastExp)/lastExp*100) : null;
   const topCat = catEntries[0];
+  const merch={}; confirmed().forEach(t=>{ if(inCurrentMonth(t)&&t.dir==='expense') merch[t.merchant]=(merch[t.merchant]||0)+converted(t,S.currency); });
   const merchTop = Object.entries(merch).sort((a,b)=>b[1]-a[1]).slice(0,3);
   const alerts=[];
   if(budgetDisp && exp>budgetDisp) alerts.push(L('⚠️ 今個月已超支 ','⚠️ Over budget this month by ')+masked(fmt(exp-budgetDisp,S.currency)));
@@ -2259,11 +2330,23 @@ function openAccountDetail(name){
   document.getElementById('acc-sheet').classList.add('open');
 }
 function closeAccSheet(){ document.getElementById('acc-sheet').classList.remove('open'); }
+function searchMerchantInLedger(m){
+  closeDetailSheet();
+  const r=statsPeriodRange(); const end=new Date(r.end); end.setDate(end.getDate()-1);
+  S.monthOffset=(end.getFullYear()-2026)*12+(end.getMonth()-11);
+  setTab('ledger');
+  const row=document.getElementById('search-row'); if(row) row.classList.add('open');
+  const inp=document.getElementById('search-input'); if(inp) inp.value=m;
+  searchQuery=String(m).trim().toLowerCase(); render();
+}
 function openMerchantDetail(m){
-  const list=confirmed().filter(t=>t.dir==='expense'&&inCurrentMonth(t)&&t.merchant===m);
+  const list=confirmed().filter(t=>t.dir==='expense'&&inStatsPeriod(t)&&t.merchant===m)
+    .slice().sort((a,b)=>b.date.localeCompare(a.date));
   const total=list.reduce((a,t)=>a+converted(t,S.currency),0);
   document.getElementById('detail-sheet-title').textContent=m;
-  document.getElementById('detail-sheet-body').innerHTML = `<div class="row" style="margin-bottom:8px"><span class="muted">${L('今個月總計','This month total')}</span><b class="exp">${masked(fmt(total,S.currency))}</b></div>` + (list.length?list.map(t=>txnRow(t,false)).join(''):`<p class="muted">${L('冇紀錄','No records')}</p>`);
+  document.getElementById('detail-sheet-body').innerHTML = `<div class="row" style="margin-bottom:8px"><span class="muted">${statsPeriodLabel()} ${L('總計','total')}・${list.length}${L(' 筆',' txns')}</span><b class="exp">${masked(fmt(total,S.currency))}</b></div>`
+    + (list.length?list.map(t=>txnRow(t,false)).join(''):`<p class="muted">${L('冇紀錄','No records')}</p>`)
+    + `<button class="btn btn-ghost" style="width:100%;margin-top:12px" onclick="searchMerchantInLedger(decodeURIComponent('${encodeURIComponent(m).replace(/'/g,'%27')}'))">🔍 ${L('喺帳目搜尋呢個商戶','Search this merchant in ledger')}</button>`;
   document.getElementById('detail-sheet').classList.add('open');
 }
 function openCategoryDetail(c){
