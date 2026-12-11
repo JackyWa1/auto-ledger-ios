@@ -719,6 +719,7 @@ if(S.budgetMinor==null) S.budgetMinor = 800000;
 // ---------- 換算（統一經 HKD 計：先將金額化做 HKD 並捨入至仙，
 // 再轉顯示貨幣，咁無論邊條路徑換算結果都一致） ----------
 function amountInHKD(t){
+  if(t.hkdMinor!=null) return t.hkdMinor/100; // 匯入行用 Ching 原本 HKD 金額，唔用匯率表重算
   const major = t.amountMinor / (t.currency==='JPY'?1:100);
   const hkd = major / RATES[t.currency];
   return Math.round(hkd*100)/100; // 捨入至 HKD 仙，消除日圓→美元 1 仙差
@@ -986,7 +987,7 @@ function applyBalAdj(t, sign){
     // v4.1.6 雙邊：來源減、目的加；目的地為空嘅舊轉賬維持唔郁
     if(!t.destinationAccount) return;
     S.balAdj[t.account]=(S.balAdj[t.account]||0)-deltaMinor;
-    S.balAdj[t.destinationAccount]=(S.balAdj[t.destinationAccount]||0)+deltaMinor;
+    S.balAdj[t.destinationAccount]=(S.balAdj[t.destinationAccount]||0)+(t.toHkdMinor!=null?t.toHkdMinor*sign:deltaMinor);
     return;
   }
   S.balAdj[t.account]=(S.balAdj[t.account]||0)+deltaMinor*(t.dir==='income'?1:-1);
@@ -2147,6 +2148,7 @@ function chingRowsToTxns(rows){
     const dir=type==='transfer'?'transfer':(type==='income'?'income':'expense');
     const cur=(r['Currency']||'HKD').toUpperCase();
     const amt=parseFloat(String(r['Amount']||'0').replace(/,/g,''))||0;
+    const hkdAmt=parseFloat(String(r['Amount (HKD)']||'').replace(/,/g,''));
     const catRaw=(r['Category']||'').trim();
     const merchant=(r['Description']||'').trim()||(r['Note']||'').trim()||catRaw||L('未知商戶','Unknown merchant');
     const t={id:'imp'+Date.now()+'_'+i, merchant,
@@ -2154,7 +2156,17 @@ function chingRowsToTxns(rows){
       _catRaw:catRaw, account:(r['Account']||'現金').trim()||'現金',
       date:(r['Date']||'').trim(), amountMinor:Math.round(amt*(cur==='JPY'?1:100)),
       currency:cur, dir, status:'confirmed', note:(r['Note']||'').trim(), importedFrom:'ching-csv'};
-    if(dir==='transfer') t.destinationAccount=(r['To account']||'').trim();
+    if(!isNaN(hkdAmt) && hkdAmt>0) t.hkdMinor=Math.round(hkdAmt*100);
+    if(dir==='transfer'){
+      t.destinationAccount=(r['To account']||'').trim();
+      const toCur=(r['To currency']||'').trim().toUpperCase();
+      const toAmt=parseFloat(String(r['To amount']||'').replace(/,/g,''));
+      if(!isNaN(toAmt) && toAmt>0){
+        t.destinationAmountMinor=Math.round(toAmt*(toCur==='JPY'?1:100));
+        t.destinationCurrency=toCur||cur;
+        if(t.destinationCurrency==='HKD') t.toHkdMinor=Math.round(toAmt*100);
+      }
+    }
     return t;
   }).filter(t=>t.date && t.amountMinor>0);
 }
