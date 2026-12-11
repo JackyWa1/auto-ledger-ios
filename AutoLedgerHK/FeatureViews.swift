@@ -459,6 +459,7 @@ struct AlertSettingsView: View {
 
 struct CardRulesView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("currentLedger") private var currentLedger = "個人"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var cards: [CardRule] = []
@@ -470,9 +471,14 @@ struct CardRulesView: View {
     @State private var dueText = "21"
     @State private var cashbackText = ""
 
+    // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
+
     // v4.1.4：回贈按逐筆交易原貨幣換算做顯示貨幣先加總，唔再當全部係港幣。
     private var totalCashback: Int {
-        transactions.filter { $0.status == .confirmed }.reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.cashbackMinor, currencyCode: $1.currencyCode) }
+        ledgerTransactions.filter { $0.status == .confirmed }.reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.cashbackMinor, currencyCode: $1.currencyCode) }
     }
 
     var body: some View {
@@ -575,7 +581,7 @@ struct CardRulesView: View {
     // v4.1.4：唔再只計 HKD，外幣按匯率換算做顯示貨幣計入。
     private func monthSpend(cardName: String) -> Int {
         let month = LedgerFormat.month(byAdding: 0, to: Date())
-        return transactions
+        return ledgerTransactions
             .filter { $0.accountName == cardName && $0.status == .confirmed && $0.direction == .expense && LedgerFormat.isSameMonth($0.createdAt, as: month) }
             .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
     }
@@ -599,6 +605,7 @@ struct CardRulesView: View {
 
 struct SplitBillView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("currentLedger") private var currentLedger = "個人"
     @Environment(\.modelContext) private var modelContext
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
@@ -609,8 +616,13 @@ struct SplitBillView: View {
     @State private var namesText = ""
     @State private var message = ""
 
+    // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
+
     private var splits: [LedgerTransaction] {
-        transactions.filter { !$0.splitInfo.isEmpty }
+        ledgerTransactions.filter { !$0.splitInfo.isEmpty }
     }
 
     var body: some View {
@@ -689,8 +701,14 @@ struct SplitBillView: View {
 
 struct ForecastView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("currentLedger") private var currentLedger = "個人"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
+
+    // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
 
     private var forecastLines: [String] {
         var lines: [String] = []
@@ -698,7 +716,7 @@ struct ForecastView: View {
         var expenseSamples: [Int] = []
         for offset in [-3, -2, -1] {
             let month = LedgerFormat.month(byAdding: offset, to: Date())
-            let confirmed = LedgerStats.confirmed(transactions, in: month)
+            let confirmed = LedgerStats.confirmed(ledgerTransactions, in: month)
             incomeSamples.append(LedgerStats.total(confirmed, direction: .income))
             expenseSamples.append(LedgerStats.total(confirmed, direction: .expense))
         }
@@ -710,7 +728,7 @@ struct ForecastView: View {
             .filter { $0.enabled && $0.directionRaw == "expense" }
             .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
         let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
-        let current = LedgerStats.confirmed(transactions, in: thisMonth)
+        let current = LedgerStats.confirmed(ledgerTransactions, in: thisMonth)
         let currentExpense = LedgerStats.total(current, direction: .expense)
         let currentIncome = LedgerStats.total(current, direction: .income)
         let predictedExpense = max(avgExpense, currentExpense + recurringTotal)
@@ -824,6 +842,7 @@ struct SavingsGoalsView: View {
 
 struct CurrencyView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("currentLedger") private var currentLedger = "個人"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @AppStorage("hideBalances") private var hideBalances = false
@@ -831,6 +850,11 @@ struct CurrencyView: View {
     @State private var message = ""
 
     private let codes = ["USD", "JPY", "CNY", "EUR", "GBP"]
+
+    // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
 
     var body: some View {
         featureForm(title: AppLanguage.text("多貨幣換算", "Multi-Currency Conversion", code: appLanguage)) {
@@ -861,7 +885,7 @@ struct CurrencyView: View {
             }
             .listRowBackground(Theme.card)
             Section(AppLanguage.text("外幣交易折合港幣", "Foreign Transactions (Converted)", code: appLanguage)) {
-                let foreign = transactions.filter { $0.currencyCode != "HKD" && $0.status == .confirmed }
+                let foreign = ledgerTransactions.filter { $0.currencyCode != "HKD" && $0.status == .confirmed }
                 if foreign.isEmpty {
                     Text(AppLanguage.text("未有外幣交易。", "No foreign-currency transactions yet.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
@@ -891,12 +915,20 @@ struct CurrencyView: View {
 
 struct BackupView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("currentLedger") private var currentLedger = "個人"
     @Environment(\.modelContext) private var modelContext
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var exportURL: URL? = nil
     @State private var showingImporter = false
     @State private var message = ""
+    @State private var pendingRestoreData: Data? = nil
+    @State private var showingRestoreChoice = false
+
+    // v4.1.6：備份只包目前帳本嘅交易，唔包其他帳本。
+    private var ledgerTransactions: [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == currentLedger }
+    }
 
     var body: some View {
         featureForm(title: AppLanguage.text("備份 / 還原 / 共享", "Backup / Restore / Sharing", code: appLanguage)) {
@@ -910,16 +942,16 @@ struct BackupView: View {
                         exportURL = makeBackupFile()
                     }
                 }
-                Text(AppLanguage.text("備份包含全部交易、期初結餘、自訂分類、定期規則、卡同目標。存去檔案/iCloud Drive 就得。", "The backup includes all transactions, opening balances, custom categories, recurring rules, cards and goals. Save it to Files or iCloud Drive.", code: appLanguage))
+                Text(AppLanguage.text("備份包含目前帳本嘅全部交易、期初結餘、自訂分類、定期規則、卡同目標。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger, opening balances, custom categories, recurring rules, cards and goals. Save it to Files or iCloud Drive.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
             Section(AppLanguage.text("還原 / 共享帳本", "Restore / Shared Ledger", code: appLanguage)) {
-                Button(AppLanguage.text("匯入備份檔（合併，唔覆蓋）", "Import Backup File (Merge, Doesn't Overwrite)", code: appLanguage)) {
+                Button(AppLanguage.text("匯入備份檔…", "Import Backup File…", code: appLanguage)) {
                     showingImporter = true
                 }
-                Text(AppLanguage.text("共享帳本做法：將備份檔傳畀屋企人（AirDrop/訊息/iCloud Drive 共享資料夾），對方喺度匯入就會合併，重複交易自動略過。證書簽名版用唔到 CloudKit 即時同步，所以用檔案共享代替，唔使開帳戶。", "To share a ledger: send the backup file to family (AirDrop, Messages, or a shared iCloud Drive folder). When they import it here, transactions merge and duplicates are skipped automatically. The certificate-signed build can't use CloudKit live sync, so file sharing is used instead — no account needed.", code: appLanguage))
+                Text(AppLanguage.text("揀咗備份檔之後會問你「合併定覆寫」：合併係交易去重加入，設定只合併唔覆寫；覆寫係交易去重加入，設定全部用備份檔嘅值取代。共享帳本做法：將備份檔傳畀屋企人（AirDrop/訊息/iCloud Drive 共享資料夾），對方喺度匯入就會合併，重複交易自動略過。證書簽名版用唔到 CloudKit 即時同步，所以用檔案共享代替，唔使開帳戶。", "After you pick a backup file, you'll be asked \"Merge or overwrite?\": Merge adds transactions with duplicates skipped and merges settings without overwriting them; Overwrite adds transactions with duplicates skipped and replaces all settings with the backup's values. To share a ledger: send the backup file to family (AirDrop, Messages, or a shared iCloud Drive folder). When they import it here, transactions merge and duplicates are skipped automatically. The certificate-signed build can't use CloudKit live sync, so file sharing is used instead — no account needed.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 if !message.isEmpty {
@@ -933,10 +965,30 @@ struct BackupView: View {
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json, .data]) { result in
             handleImport(result)
         }
+        // v4.1.6：揀咗備份檔之後先問「合併定覆寫」，用戶揀咗先至還原，唔再無條件覆寫設定。
+        .confirmationDialog(AppLanguage.text("合併定覆寫？", "Merge or overwrite?", code: appLanguage), isPresented: $showingRestoreChoice) {
+            Button(AppLanguage.text("合併", "Merge", code: appLanguage)) {
+                restorePending(mode: .merge)
+            }
+            Button(AppLanguage.text("覆寫", "Overwrite", code: appLanguage), role: .destructive) {
+                restorePending(mode: .overwrite)
+            }
+            Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {
+                pendingRestoreData = nil
+            }
+        } message: {
+            Text(AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：交易去重加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: transactions are added with duplicates skipped, and all settings are replaced with the backup's values — your current settings will be lost.", code: appLanguage))
+        }
+    }
+
+    private func restorePending(mode: BackupRestoreMode) {
+        guard let data = pendingRestoreData else { return }
+        pendingRestoreData = nil
+        message = BackupHelper.restore(data: data, context: modelContext, mode: mode)
     }
 
     private func makeBackupFile() -> URL? {
-        guard let data = BackupHelper.makeBackupData(transactions: transactions) else { return nil }
+        guard let data = BackupHelper.makeBackupData(transactions: ledgerTransactions) else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("auto-ledger-backup.json")
         do {
             try data.write(to: url)
@@ -959,7 +1011,9 @@ struct BackupView: View {
                 message = AppLanguage.text("讀唔到檔案。", "Couldn't read the file.", code: appLanguage)
                 return
             }
-            message = BackupHelper.restore(data: data, context: modelContext)
+            // v4.1.6：唔喺呢度直接還原，先存起等用戶喺確認對話揀「合併」定「覆寫」。
+            pendingRestoreData = data
+            showingRestoreChoice = true
         case .failure(let error):
             message = AppLanguage.text("匯入失敗：", "Import failed: ", code: appLanguage) + error.localizedDescription
         }
