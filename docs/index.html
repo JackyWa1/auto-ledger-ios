@@ -304,7 +304,20 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
     <div id="stats-expense-view">
       <div class="card"><h2><span data-i18n="cats">支出分類</span><span id="stats-cat-total" style="float:right;color:var(--expense);font-size:15px"></span></h2><div id="stats-cat-list"></div></div>
       <div class="card"><h2 data-i18n="merchantRank">商戶排行榜</h2><div id="stats-merchants"></div></div>
-      <div class="card"><h2 data-i18n="dailyTrend">每日支出趨勢</h2><div id="stats-chart"></div></div>
+      <div class="card"><h2 data-i18n="dailyTrend">支出趨勢</h2>
+        <div class="budget-toggle" id="trend-gran-toggle" style="display:flex;gap:6px;margin-bottom:8px">
+          <button data-tgran="day" class="active" onclick="setTrendGran('day')">日</button>
+          <button data-tgran="week" onclick="setTrendGran('week')">週</button>
+          <button data-tgran="month" onclick="setTrendGran('month')">月</button>
+        </div>
+        <div class="budget-toggle" id="trend-dir-toggle" style="display:flex;gap:6px;margin-bottom:8px">
+          <button data-tdir="expense" class="active" onclick="setTrendDir('expense')" data-i18n="expense">支出</button>
+          <button data-tdir="income" onclick="setTrendDir('income')" data-i18n="income">收入</button>
+        </div>
+        <div id="trend-summary" class="small" style="margin-bottom:6px"></div>
+        <div id="stats-chart"></div>
+        <div id="trend-detail" class="small" style="margin-top:6px;min-height:16px"></div>
+      </div>
     </div>
     <div id="stats-income-view" style="display:none">
       <div class="card"><h2 data-i18n="incomeList">收入明細</h2><div id="stats-income-list"></div></div>
@@ -840,7 +853,7 @@ const I18N = {
     daily:'每日',cal:'日曆',budget:'預算',notes:'備註',subs:'訂閱',calNote:'撳日期會跳返「每日」並捲去嗰日。',
     monthlyBudget:'每月預算',dailyAvail:'每日可用',used:'本月已用',notesText:'12 月：雙 12 消費多，留意八達通增值唔計支出。',
     subsTotal:'每月總數',nextCharge:'下次扣款',totalExpense:'總支出',totalIncome:'總收入',cats:'支出分類',
-    merchantRank:'商戶排行榜',dailyTrend:'每日支出趨勢',aiInsights:'AI 洞察',askAI:'問 AI（本機）',
+    merchantRank:'商戶排行榜',dailyTrend:'支出趨勢',aiInsights:'AI 洞察',askAI:'問 AI（本機）',
     askCat:'邊個分類升最多？',askBig:'最大一筆係咩？',netAssets:'淨資產',totalAssets:'總資產',totalLiab:'總負債',
     overAlert:'超支提醒',demoData:'示範數據',demoText:'測試整爛咗啲數據？撳下面還原返預設示範數據。',
     resetDemo:'重設示範數據',trash:'垃圾桶',trashText:'刪咗嘅交易會喺呢度留 3 日，3 日內可以還原，過期自動永久刪除。',
@@ -874,7 +887,7 @@ const I18N = {
     daily:'Daily',cal:'Calendar',budget:'Budget',notes:'Notes',subs:'Subscriptions',calNote:'Tap a date to jump to that day in Daily.',
     monthlyBudget:'Monthly budget',dailyAvail:'Daily available',used:'Used this month',notesText:'December: Double 12 spending is high. Octopus top-ups are transfers, not expenses.',
     subsTotal:'Monthly total',nextCharge:'Next charge',totalExpense:'Total expenses',totalIncome:'Total income',cats:'Spending by category',
-    merchantRank:'Top merchants',dailyTrend:'Daily spending trend',aiInsights:'AI insights',askAI:'Ask AI (on-device)',
+    merchantRank:'Top merchants',dailyTrend:'Spending trend',aiInsights:'AI insights',askAI:'Ask AI (on-device)',
     askCat:'Which category grew the most?',askBig:'What is the biggest transaction?',netAssets:'Net worth',totalAssets:'Total assets',totalLiab:'Total liabilities',
     overAlert:'Overspend alerts',demoData:'Demo data',demoText:'Messed up the test data? Tap below to restore the demo data.',
     resetDemo:'Reset demo data',trash:'Trash',trashText:'Deleted transactions stay here for 3 days. Restore within 3 days; they are permanently deleted after.',
@@ -1211,6 +1224,64 @@ function statsPeriodLabel(){
   if(r.start.getMonth()===end.getMonth()) return (r.start.getMonth()+1)+'月'+r.start.getDate()+'–'+end.getDate()+'日';
   return (r.start.getMonth()+1)+'月'+r.start.getDate()+'日–'+(end.getMonth()+1)+'月'+end.getDate()+'日';
 }
+
+// 支出趨勢圖：日（近30日）／週（近12週）／月（近12個月），SVG 折線＋面積
+var _trendGran='day', _trendDir='expense', _trendSel=null;
+function setTrendGran(g){ _trendGran=g; _trendSel=null; render(); }
+function setTrendDir(d){ _trendDir=d; _trendSel=null; render(); }
+function selectTrendPoint(i){ _trendSel=i; render(); }
+function trendData(){
+  const today=statsToday(); const pts=[];
+  const sumIn=(start,end)=>confirmed().filter(t=>t.dir===_trendDir && t.date.slice(0,10)>=dateKey(start) && t.date.slice(0,10)<dateKey(end)).reduce((a,t)=>a+converted(t,S.currency),0);
+  if(_trendGran==='day'){
+    for(let i=29;i>=0;i--){ const d=new Date(today); d.setDate(d.getDate()-i); const e=new Date(d); e.setDate(e.getDate()+1);
+      pts.push({label:(d.getMonth()+1)+'/'+d.getDate(), full:S.lang==='en'?d.getDate()+'/'+(d.getMonth()+1)+'/'+d.getFullYear():d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日', value:sumIn(d,e)}); }
+  } else if(_trendGran==='week'){
+    const curMon=mondayOf(today);
+    for(let i=11;i>=0;i--){ const d=new Date(curMon); d.setDate(d.getDate()-i*7); const e=new Date(d); e.setDate(e.getDate()+7);
+      const endD=new Date(e); endD.setDate(endD.getDate()-1);
+      pts.push({label:d.getDate()+'/'+(d.getMonth()+1), full:(d.getMonth()+1)+'月'+d.getDate()+'日–'+(endD.getMonth()+1)+'月'+endD.getDate()+'日', value:sumIn(d,e)}); }
+  } else {
+    for(let i=11;i>=0;i--){ const d=new Date(today.getFullYear(),today.getMonth()-i,1); const e=new Date(today.getFullYear(),today.getMonth()-i+1,1);
+      pts.push({label:S.lang==='en'?MONTHS_EN[d.getMonth()].slice(0,3):(d.getMonth()+1)+'月', full:S.lang==='en'?MONTHS_EN[d.getMonth()]+' '+d.getFullYear():d.getFullYear()+'年'+(d.getMonth()+1)+'月', value:sumIn(d,e)}); }
+  }
+  return pts;
+}
+function renderTrend(){
+  const chart=document.getElementById('stats-chart'); if(!chart) return;
+  document.querySelectorAll('#trend-gran-toggle button').forEach(b=>b.classList.toggle('active',b.dataset.tgran===_trendGran));
+  document.querySelectorAll('#trend-dir-toggle button').forEach(b=>b.classList.toggle('active',b.dataset.tdir===_trendDir));
+  const pts=trendData();
+  const total=pts.reduce((a,p)=>a+p.value,0), avg=pts.length?total/pts.length:0;
+  const maxP=pts.reduce((m,p)=>p.value>m.value?p:m,pts[0]||{value:0,label:''});
+  const sumEl=document.getElementById('trend-summary');
+  if(sumEl) sumEl.innerHTML=L('總數 ','Total ')+'<b>'+masked(fmt(total,S.currency))+'</b> · '+L('平均 ','Avg ')+'<b>'+masked(fmt(avg,S.currency))+'</b> · '+L('最高 ','Max ')+'<b>'+masked(fmt(maxP.value,S.currency))+'</b>'+(S.hide?'':'（'+escHtml(maxP.full||maxP.label)+'）');
+  const W=340,H=180,padL=8,padR=8,padT=18,padB=24;
+  const maxV=S.hide?1:Math.max(avg,...pts.map(p=>p.value),1);
+  const X=i=>padL+(W-padL-padR)*(pts.length>1?i/(pts.length-1):0.5);
+  const Y=v=>padT+(H-padT-padB)*(1-(S.hide?0.5:v/maxV));
+  const color=_trendDir==='income'?'#4ADE80':'#FF6B81';
+  const line=pts.map((p,i)=>(i?'L':'M')+X(i).toFixed(1)+' '+Y(p.value).toFixed(1)).join(' ');
+  const area=line+' L'+X(pts.length-1).toFixed(1)+' '+(H-padB)+' L'+X(0).toFixed(1)+' '+(H-padB)+' Z';
+  const avgY=Y(avg);
+  const step=Math.ceil(pts.length/6);
+  const labels=pts.map((p,i)=>i%step===0||i===pts.length-1?'<text x="'+X(i).toFixed(1)+'" y="'+(H-6)+'" font-size="10" fill="#748695" text-anchor="middle">'+escHtml(p.label)+'</text>':'').join('');
+  const dots=pts.map((p,i)=>'<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(p.value).toFixed(1)+'" r="'+(_trendSel===i?5:3)+'" fill="'+(_trendSel===i?'#F5EFE8':color)+'" stroke="'+color+'" stroke-width="2"/>'
+    +'<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(p.value).toFixed(1)+'" r="13" fill="transparent" style="cursor:pointer" onclick="selectTrendPoint('+i+')"><title>'+escHtml(p.full)+' '+escHtml(masked(fmt(p.value,S.currency)))+'</title></circle>').join('');
+  chart.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block" role="img" aria-label="'+L('支出趨勢圖','Spending trend chart')+'">'
+    +'<defs><linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+color+'" stop-opacity="0.35"/><stop offset="1" stop-color="'+color+'" stop-opacity="0.02"/></linearGradient></defs>'
+    +'<path d="'+area+'" fill="url(#trendFill)"/>'
+    +'<line x1="'+padL+'" x2="'+(W-padR)+'" y1="'+avgY.toFixed(1)+'" y2="'+avgY.toFixed(1)+'" stroke="#748695" stroke-width="1" stroke-dasharray="5 4"/>'
+    +'<text x="'+(W-padR)+'" y="'+(avgY-4).toFixed(1)+'" font-size="10" fill="#748695" text-anchor="end">'+L('平均 ','Avg ')+escHtml(masked(fmt(avg,S.currency)))+'</text>'
+    +'<text x="'+padL+'" y="12" font-size="10" fill="#748695">'+escHtml(masked(fmt(maxV,S.currency)))+'</text>'
+    +'<path d="'+line+'" fill="none" stroke="'+color+'" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>'
+    +dots+labels+'</svg>';
+  const det=document.getElementById('trend-detail');
+  if(det){ const p=_trendSel!=null?pts[_trendSel]:null;
+    det.innerHTML=p?('<b>'+escHtml(p.full)+'</b> · '+(_trendDir==='income'?L('收入','Income'):L('支出','Expenses'))+' <b>'+masked(fmt(p.value,S.currency))+'</b>')
+      :L('撳圖上面嘅點睇嗰段金額','Tap a point to see that period'); }
+}
+
 // ---------- 渲染 ----------
 function totals(){
   let inc=0, exp=0;
@@ -1344,15 +1415,7 @@ function render(){
   document.getElementById('stats-merchants').innerHTML = Object.entries(merch).sort((a,b)=>b[1]-a[1]).slice(0,10)
     .map(([m,v],i)=>{ const share=merchTotal?Math.round(v/merchTotal*100):0; const esc=m.replace(/'/g,"\\'");
       return `<div class="row" style="padding:6px 0; cursor:pointer" onclick="openMerchantDetail('${esc}')"><span title="${escAttr(m)}">${i+1}. ${escHtml(m)}</span><span><b class="exp">${masked(fmt(v,S.currency))}</b> <span class="muted">${S.hide?'****':share+'%'}</span></span></div>`; }).join('') || `<p class="muted">${L('冇紀錄','No records')}</p>`;
-  // B4：每日趨勢只計支出（轉賬唔計），同一個數據每次結果一致
-  // B6：長條按當月最大一日比例；隱藏結餘時全部同一長度，唔洩漏大細
-  const daily={};
-  confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; const d=t.date.slice(0,10); daily[d]=(daily[d]||0)+converted(t,S.currency); });
-  const maxDay = Math.max(0, ...Object.values(daily));
-  document.getElementById('stats-chart').innerHTML = Object.entries(daily).sort().map(([d,v])=>{
-    const w = S.hide ? 60 : (maxDay ? Math.round(v/maxDay*100) : 0);
-    return `<div style="margin:6px 0"><div class="small">${fmtDate(d)} · ${masked(fmt(v,S.currency))}</div><div style="height:10px; background:var(--accent); width:${w}%; border-radius:5px"></div></div>`;
-  }).join('');
+  renderTrend();
   // v4.1.6 統計方向：支出／收入／轉帳
   document.querySelectorAll('#stats-dir-toggle button').forEach(b=>b.classList.toggle('active', b.dataset.dir===statsDir));
   // v4.1.9：日7日／周6周／月6個月柱圖，金額放標籤下面唔截斷
