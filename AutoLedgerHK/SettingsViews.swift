@@ -44,10 +44,10 @@ enum CSVExportRange: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .thisMonth: return "本月"
-        case .lastMonth: return "上個月"
-        case .last30Days: return "最近30日"
-        case .custom: return "自訂日期"
+        case .thisMonth: return AppLanguage.text("本月", "This month")
+        case .lastMonth: return AppLanguage.text("上個月", "Last month")
+        case .last30Days: return AppLanguage.text("最近30日", "Last 30 days")
+        case .custom: return AppLanguage.text("自訂日期", "Custom dates")
         }
     }
 }
@@ -149,7 +149,7 @@ Text(code).tag(code)
 }
 }
 Picker(t("語言", "Language"), selection: $appLanguage) {
-Text("跟隨系統").tag("system")
+Text(t("跟隨系統", "Follow system")).tag("system")
 Text("繁體中文").tag("zh-Hant")
 Text("English").tag("en")
 }
@@ -169,7 +169,7 @@ Label(t("分類", "Categories"), systemImage: "square.grid.2x2.fill")
 NavigationLink {
 SubscriptionListView(transactions: transactions)
 .background(Theme.background)
-.navigationTitle("定期交易")
+.navigationTitle(t("定期交易", "Recurring"))
 } label: {
 Label(t("定期交易 / 訂閱", "Recurring / Subscriptions"), systemImage: "repeat.circle.fill")
 }
@@ -183,36 +183,36 @@ Text(range.label).tag(range)
 }
 }
 if exportRange == .custom {
-DatePicker("由", selection: $customExportStart, displayedComponents: .date)
-DatePicker("至", selection: $customExportEnd, displayedComponents: .date)
+DatePicker(t("由", "From"), selection: $customExportStart, displayedComponents: .date)
+DatePicker(t("至", "To"), selection: $customExportEnd, displayedComponents: .date)
 }
 if let exportURL = exportURL {
 ShareLink(item: exportURL) {
-Label("分享 CSV", systemImage: "square.and.arrow.up")
+Label(t("分享 CSV", "Share CSV"), systemImage: "square.and.arrow.up")
 }
 } else {
 Button {
 exportURL = makeCSVFile(transactions: exportFilteredTransactions)
 } label: {
-Label("匯出 CSV（\(exportFilteredTransactions.count) 筆）", systemImage: "square.and.arrow.up")
+Label(t("匯出 CSV（\(exportFilteredTransactions.count) 筆）", "Export CSV (\(exportFilteredTransactions.count) transactions)"), systemImage: "square.and.arrow.up")
 }
 .disabled(transactions.isEmpty || exportFilteredTransactions.isEmpty)
 }
 DisclosureGroup(t("匯出預覽（共 \(exportFilteredTransactions.count) 筆）", "Export preview (\(exportFilteredTransactions.count) transactions)"), isExpanded: $showExportPreview) {
-Text("預覽：共 \(exportFilteredTransactions.count) 筆交易。")
+Text(t("預覽：共 \(exportFilteredTransactions.count) 筆交易。", "Preview: \(exportFilteredTransactions.count) transactions in total."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 ForEach(Array(exportTopCategories.enumerated()), id: \.offset) { pair in
-Text("分類第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）")
+Text(t("分類第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）", "Category #\(pair.offset + 1): \(pair.element.name) (\(pair.element.count))"))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 }
 ForEach(Array(exportTopAccounts.enumerated()), id: \.offset) { pair in
-Text("付款方式第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）")
+Text(t("付款方式第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）", "Payment method #\(pair.offset + 1): \(pair.element.name) (\(pair.element.count))"))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 }
-Text("共 \(transactions.count) 筆交易（包括待確認）。資料只儲喺部機，建議定期匯出 CSV 備份。")
+Text(t("共 \(transactions.count) 筆交易（包括待確認）。資料只儲喺部機，建議定期匯出 CSV 備份。", "\(transactions.count) transactions in total (including pending). Data is stored only on this device — export a CSV backup regularly."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 }
@@ -226,7 +226,7 @@ Spacer()
 Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.4")
 .foregroundStyle(Theme.secondaryText)
 }
-Text("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。")
+Text(t("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。", "Auto Ledger: bank messages enter the pending queue via iOS Shortcut automations — tap ✓ to confirm them into your ledger. All data stays on your iPhone and is never uploaded."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 }
@@ -352,22 +352,29 @@ struct CategoryPaletteOption {
 
 enum CategoryEditorPalette {
     static let emojis = ["🍜", "🚇", "🛒", "🛍️", "🎬", "💊", "🏠", "📚", "👔", "💄", "🎁", "✈️", "🐶", "⚽", "🎮", "💰"]
-    static let colors: [CategoryPaletteOption] = [
-        CategoryPaletteOption(name: "綠色", hex: "2ED573"),
-        CategoryPaletteOption(name: "紅色", hex: "FF4757"),
-        CategoryPaletteOption(name: "藍色", hex: "1E90FF"),
-        CategoryPaletteOption(name: "橙色", hex: "FFA502"),
-        CategoryPaletteOption(name: "紫色", hex: "A55EEA"),
-        CategoryPaletteOption(name: "粉紅", hex: "FF6B81"),
-        CategoryPaletteOption(name: "黃色", hex: "FFD32A"),
-        CategoryPaletteOption(name: "青色", hex: "2BCBBA"),
-        CategoryPaletteOption(name: "灰色", hex: "8395A7")
-    ]
+    static var colors: [CategoryPaletteOption] {
+        [
+            CategoryPaletteOption(name: AppLanguage.text("綠色", "Green"), hex: "2ED573"),
+            CategoryPaletteOption(name: AppLanguage.text("紅色", "Red"), hex: "FF4757"),
+            CategoryPaletteOption(name: AppLanguage.text("藍色", "Blue"), hex: "1E90FF"),
+            CategoryPaletteOption(name: AppLanguage.text("橙色", "Orange"), hex: "FFA502"),
+            CategoryPaletteOption(name: AppLanguage.text("紫色", "Purple"), hex: "A55EEA"),
+            CategoryPaletteOption(name: AppLanguage.text("粉紅", "Pink"), hex: "FF6B81"),
+            CategoryPaletteOption(name: AppLanguage.text("黃色", "Yellow"), hex: "FFD32A"),
+            CategoryPaletteOption(name: AppLanguage.text("青色", "Teal"), hex: "2BCBBA"),
+            CategoryPaletteOption(name: AppLanguage.text("灰色", "Grey"), hex: "8395A7")
+        ]
+    }
 }
 
 struct CustomCategoryEditor: View {
     var onSave: (CustomCategory) -> Void
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("appLanguage") private var appLanguage = "system"
+
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
     @State private var name: String
     @State private var icon: String
     @State private var colorHex: String
@@ -384,11 +391,11 @@ struct CustomCategoryEditor: View {
             ZStack {
                 Theme.background.ignoresSafeArea()
                 Form {
-                    Section("名稱") {
-                        TextField("分類名", text: $name)
+                    Section(t("名稱", "Name")) {
+                        TextField(t("分類名", "Category name"), text: $name)
                     }
                     .listRowBackground(Theme.card)
-                    Section("圖示（撳一個 emoji）") {
+                    Section(t("圖示（撳一個 emoji）", "Icon (tap an emoji)")) {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
                             ForEach(CategoryEditorPalette.emojis, id: \.self) { emoji in
                                 Button {
@@ -406,7 +413,7 @@ struct CustomCategoryEditor: View {
                         }
                     }
                     .listRowBackground(Theme.card)
-                    Section("顏色") {
+                    Section(t("顏色", "Colour")) {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
                             ForEach(CategoryEditorPalette.colors, id: \.hex) { option in
                                 Button {
@@ -432,12 +439,12 @@ struct CustomCategoryEditor: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        Text("顏色係分類圖示嘅顏色，唔係文字顏色。")
+                        Text(t("顏色係分類圖示嘅顏色，唔係文字顏色。", "This is the colour of the category icon, not the text colour."))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
                     .listRowBackground(Theme.card)
-                    Section("即時預覽") {
+                    Section(t("即時預覽", "Live preview")) {
                         HStack(spacing: 12) {
                             Text(icon.isEmpty ? "🏷️" : icon)
                                 .font(.largeTitle)
@@ -447,13 +454,13 @@ struct CustomCategoryEditor: View {
                             Circle()
                                 .fill(Color(hex: colorHex))
                                 .frame(width: 20, height: 20)
-                            Text(name.isEmpty ? "分類名" : name)
+                            Text(name.isEmpty ? t("分類名", "Category name") : name)
                                 .foregroundStyle(.white)
                         }
                     }
                     .listRowBackground(Theme.card)
                     Section {
-                        Button("儲存") {
+                        Button(t("儲存", "Save")) {
                             let trimmed = name.trimmingCharacters(in: .whitespaces)
                             if !trimmed.isEmpty {
                                 onSave(CustomCategory(name: trimmed, icon: icon.isEmpty ? "🏷️" : icon, colorHex: colorHex))
@@ -466,11 +473,11 @@ struct CustomCategoryEditor: View {
                 }
                 .scrollContentBackground(.hidden)
             }
-            .navigationTitle("編輯分類")
+            .navigationTitle(t("編輯分類", "Edit category"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
+                    Button(t("取消", "Cancel")) {
                         dismiss()
                     }
                 }
@@ -480,12 +487,17 @@ struct CustomCategoryEditor: View {
 }
 
 struct CategoryListView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var overrides: [CustomCategory] = []
     @State private var showingEditor = false
     @State private var editingOldName: String? = nil
     @State private var editingName = ""
     @State private var editingIcon = "🏷️"
     @State private var editingColorHex = "2ED573"
+
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
 
     private var customOnly: [CustomCategory] {
         let builtInNames = Set(ExpenseCategory.allCases.map { $0.rawValue })
@@ -496,7 +508,7 @@ struct CategoryListView: View {
         ZStack {
             Theme.background.ignoresSafeArea()
             List {
-                Section("內置分類（撳入去改名、換圖示、改顏色）") {
+                Section(t("內置分類（撳入去改名、換圖示、改顏色）", "Built-in categories (tap to rename, change icon or colour)")) {
                     ForEach(ExpenseCategory.allCases) { category in
                         Button {
                             openEditor(oldName: category.rawValue, name: category.rawValue, icon: FeatureStore.customOverride(for: category)?.icon ?? "🏷️", colorHex: FeatureStore.customOverride(for: category)?.colorHex ?? "2ED573")
@@ -527,9 +539,9 @@ struct CategoryListView: View {
                         .listRowBackground(Theme.card)
                     }
                 }
-                Section("自訂分類") {
+                Section(t("自訂分類", "Custom categories")) {
                     if customOnly.isEmpty {
-                        Text("未有自訂分類。")
+                        Text(t("未有自訂分類。", "No custom categories yet."))
                             .foregroundStyle(Theme.secondaryText)
                     }
                     ForEach(customOnly) { category in
@@ -563,7 +575,7 @@ struct CategoryListView: View {
                     }
                 }
                 Section {
-                    Button("新增自訂分類") {
+                    Button(t("新增自訂分類", "Add custom category")) {
                         openEditor(oldName: nil, name: "", icon: "🏷️", colorHex: "2ED573")
                     }
                     .foregroundStyle(Theme.accent)
@@ -573,7 +585,7 @@ struct CategoryListView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
         }
-        .navigationTitle("分類")
+        .navigationTitle(t("分類", "Categories"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingEditor) {
             CustomCategoryEditor(initialName: editingName, initialIcon: editingIcon, initialColorHex: editingColorHex) { saved in
@@ -608,38 +620,44 @@ struct CategoryListView: View {
 // MARK: - 設定指南
 
 struct SetupGuideView: View {
+@AppStorage("appLanguage") private var appLanguage = "system"
+
+private func t(_ zh: String, _ en: String) -> String {
+AppLanguage.text(zh, en, code: appLanguage)
+}
+
 var body: some View {
 ZStack {
 Theme.background.ignoresSafeArea()
 List {
-Section("設定自動記帳（做一次就得）") {
-step(1, "開 iPhone 內置「捷徑」app，去底部「自動化」分頁。")
-step(2, "撳右上角「＋」，揀「訊息」。")
-step(3, "寄件人揀你銀行發訊息嘅號碼／名稱；或者喺「訊息包含」填一個交易訊息先有嘅字眼，例如「簽賬」或者卡尾號。")
-step(4, "揀「立即執行」，唔好揀「執行前詢問」，咁先會全自動。")
-step(5, "撳「下一步」→「新增空白捷徑」，搜尋並加入本 app 嘅「匯入銀行訊息」動作。")
-step(6, "撳動作入面嘅「訊息內容」欄位，揀「捷徑輸入」（Shortcut Input）。呢步最重要，唔揀就冇訊息內容傳入。")
-step(7, "完成儲存。之後每次收到符合條件嘅銀行訊息，就會自動入「待確認交易」，你撳 ✓ 先正式入帳。")
+Section(t("設定自動記帳（做一次就得）", "Set up auto-logging (one-time setup)")) {
+step(1, t("開 iPhone 內置「捷徑」app，去底部「自動化」分頁。", "Open the built-in Shortcuts app on your iPhone and go to the \"Automation\" tab at the bottom."))
+step(2, t("撳右上角「＋」，揀「訊息」。", "Tap \"+\" at the top right and choose \"Messages\"."))
+step(3, t("寄件人揀你銀行發訊息嘅號碼／名稱；或者喺「訊息包含」填一個交易訊息先有嘅字眼，例如「簽賬」或者卡尾號。", "For sender, pick the number / name your bank sends messages from; or under \"Message contains\", enter a word that only appears in transaction messages, e.g. \"簽賬\" or the card's last 4 digits."))
+step(4, t("揀「立即執行」，唔好揀「執行前詢問」，咁先會全自動。", "Choose \"Run Immediately\" — not \"Ask Before Running\" — so it runs fully automatically."))
+step(5, t("撳「下一步」→「新增空白捷徑」，搜尋並加入本 app 嘅「匯入銀行訊息」動作。", "Tap \"Next\" → \"New Blank Automation\", then search for and add this app's \"Import Bank Message\" action."))
+step(6, t("撳動作入面嘅「訊息內容」欄位，揀「捷徑輸入」（Shortcut Input）。呢步最重要，唔揀就冇訊息內容傳入。", "Tap the action's \"Message Content\" field and choose \"Shortcut Input\". This step matters most — without it, no message content is passed in."))
+step(7, t("完成儲存。之後每次收到符合條件嘅銀行訊息，就會自動入「待確認交易」，你撳 ✓ 先正式入帳。", "Save it. From then on, every matching bank message goes into Pending Transactions automatically, and you tap ✓ to confirm it into your ledger."))
 }
 .listRowBackground(Theme.card)
 
-Section("要留意") {
-Label("只會處理設定好之後新收到嘅訊息，舊訊息唔會自動補入。", systemImage: "clock.arrow.circlepath")
-Label("銀行 app 嘅 push 通知唔等於 SMS，呢個自動化只睇到「訊息」app 入面嘅訊息。", systemImage: "bell.slash")
-Label("驗證碼同推廣訊息會被忽略；自動匯入嘅交易會先入待確認隊列。", systemImage: "checkmark.shield")
-Label("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", systemImage: "lock.fill")
+Section(t("要留意", "Things to note")) {
+Label(t("只會處理設定好之後新收到嘅訊息，舊訊息唔會自動補入。", "Only messages received after setup are processed — older messages are not imported retroactively."), systemImage: "clock.arrow.circlepath")
+Label(t("銀行 app 嘅 push 通知唔等於 SMS，呢個自動化只睇到「訊息」app 入面嘅訊息。", "A bank app's push notifications are not SMS — this automation only sees messages in the Messages app."), systemImage: "bell.slash")
+Label(t("驗證碼同推廣訊息會被忽略；自動匯入嘅交易會先入待確認隊列。", "Verification codes and promotional messages are ignored; auto-imported transactions go to the pending queue first."), systemImage: "checkmark.shield")
+Label(t("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", "All data is stored only on your iPhone and is never uploaded to any server."), systemImage: "lock.fill")
 }
 .listRowBackground(Theme.card)
 
-Section("測試方法") {
-Text("去「設定 → 貼上訊息測試匯入」，貼一條銀行訊息（記得遮住卡號同結餘先好分享俾人睇），即刻知 parser 啱唔啱。")
+Section(t("測試方法", "How to test")) {
+Text(t("去「設定 → 貼上訊息測試匯入」，貼一條銀行訊息（記得遮住卡號同結餘先好分享俾人睇），即刻知 parser 啱唔啱。", "Go to \"Settings → Paste message to test import\", paste a bank message (remember to hide card numbers and balances before sharing it with anyone), and you'll see right away whether the parser reads it correctly."))
 }
 .listRowBackground(Theme.card)
 }
 .listStyle(.insetGrouped)
 .scrollContentBackground(.hidden)
 }
-.navigationTitle("設定指南")
+.navigationTitle(t("設定指南", "Setup guide"))
 .navigationBarTitleDisplayMode(.inline)
 }
 
@@ -661,9 +679,14 @@ Text(text)
 // MARK: - 貼上訊息測試匯入
 
 struct PasteTestView: View {
+@AppStorage("appLanguage") private var appLanguage = "system"
 @State private var messageText = ""
 @State private var senderText = ""
 @State private var resultText: String? = nil
+
+private func t(_ zh: String, _ en: String) -> String {
+AppLanguage.text(zh, en, code: appLanguage)
+}
 
 private struct SampleMessage: Identifiable {
 var title: String
@@ -672,25 +695,25 @@ var id: String { title}
 }
 
 private let samples: [SampleMessage] = [
-SampleMessage(title: "超市簽賬（合成）", message: "閣下信用卡(尾1234)於百佳簽賬 HKD 342.50，結餘 HKD 12,345.67"),
-SampleMessage(title: "薪金入賬（合成）", message: "閣下戶口已存入薪金 HKD 25,000.00，結餘 HKD 40,000.00"),
-SampleMessage(title: "港鐵扣賬（合成）", message: "八達通於港鐵站扣賬 HK$12.50"),
-SampleMessage(title: "驗證碼（應忽略）", message: "你的一次性密碼是 123456，切勿向任何人透露。")
+SampleMessage(title: AppLanguage.text("超市簽賬（合成）", "Supermarket spend (sample)"), message: "閣下信用卡(尾1234)於百佳簽賬 HKD 342.50，結餘 HKD 12,345.67"),
+SampleMessage(title: AppLanguage.text("薪金入賬（合成）", "Salary received (sample)"), message: "閣下戶口已存入薪金 HKD 25,000.00，結餘 HKD 40,000.00"),
+SampleMessage(title: AppLanguage.text("港鐵扣賬（合成）", "MTR deduction (sample)"), message: "八達通於港鐵站扣賬 HK$12.50"),
+SampleMessage(title: AppLanguage.text("驗證碼（應忽略）", "Verification code (should be ignored)"), message: "你的一次性密碼是 123456，切勿向任何人透露。")
 ]
 
 var body: some View {
 ZStack {
 Theme.background.ignoresSafeArea()
 Form {
-Section("貼上銀行訊息測試") {
-Text("唔使等真 SMS，而家就可以貼一條訊息入嚟。匯入後會去「待確認交易」隊列。")
+Section(t("貼上銀行訊息測試", "Paste a bank message to test")) {
+Text(t("唔使等真 SMS，而家就可以貼一條訊息入嚟。匯入後會去「待確認交易」隊列。", "No need to wait for a real SMS — paste a message here now. Imported items go to the pending queue."))
 .font(.footnote)
 .foregroundStyle(Theme.secondaryText)
 TextEditor(text: $messageText)
 .scrollContentBackground(.hidden)
 .frame(minHeight: 110)
-TextField("寄件人（可選）", text: $senderText)
-Button("匯入呢條訊息") {
+TextField(t("寄件人（可選）", "Sender (optional)"), text: $senderText)
+Button(t("匯入呢條訊息", "Import this message")) {
 importPastedMessage()
 }
 .disabled(messageText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
@@ -702,7 +725,7 @@ Text(resultText)
 }
 .listRowBackground(Theme.card)
 
-Section("合成範例（撳一下填入）") {
+Section(t("合成範例（撳一下填入）", "Sample messages (tap to fill in)")) {
 ForEach(samples) { sample in
 Button(sample.title) {
 messageText = sample.message
@@ -714,7 +737,7 @@ resultText = nil
 }
 .scrollContentBackground(.hidden)
 }
-.navigationTitle("匯入測試")
+.navigationTitle(t("匯入測試", "Import test"))
 .navigationBarTitleDisplayMode(.inline)
 }
 
@@ -737,8 +760,13 @@ resultText = outcome.dialogText
 struct ShortcutSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var openFailed = false
     @State private var showShortcutMissing = false
+
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
 
     var body: some View {
         NavigationStack {
@@ -751,7 +779,7 @@ struct ShortcutSetupView: View {
                                 HStack(spacing: 10) {
                                     Image(systemName: "square.and.arrow.down.fill")
                                         .font(.headline)
-                                    Text("加入完整版捷徑（一撳加入）")
+                                    Text(t("加入完整版捷徑（一撳加入）", "Add the full Shortcut (one tap)"))
                                         .font(.headline)
                                     Spacer()
                                     Image(systemName: "chevron.right")
@@ -772,7 +800,7 @@ struct ShortcutSetupView: View {
                                 HStack(spacing: 10) {
                                     Image(systemName: "square.and.arrow.down.fill")
                                         .font(.headline)
-                                    Text("加入完整版捷徑（一撳加入）")
+                                    Text(t("加入完整版捷徑（一撳加入）", "Add the full Shortcut (one tap)"))
                                         .font(.headline)
                                     Spacer()
                                     Image(systemName: "chevron.right")
@@ -788,7 +816,7 @@ struct ShortcutSetupView: View {
                             .buttonStyle(.plain)
                         }
                         if showShortcutMissing {
-                            Text("捷徑檔案未包含喺呢個版本，請去對話下載。")
+                            Text(t("捷徑檔案未包含喺呢個版本，請去對話下載。", "The Shortcut file isn't included in this build — please download it from the chat."))
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }
@@ -801,7 +829,7 @@ struct ShortcutSetupView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "bolt.fill")
                                     .font(.headline)
-                                Text("開啟捷徑 App 建立自動化")
+                                Text(t("開啟捷徑 App 建立自動化", "Open the Shortcuts app to create automations"))
                                     .font(.headline)
                                 Spacer()
                                 Image(systemName: "arrow.up.forward.app")
@@ -815,53 +843,53 @@ struct ShortcutSetupView: View {
                         }
                         .buttonStyle(.plain)
                         if openFailed {
-                            Text("開唔到捷徑 App，請自己去主畫面開「捷徑」，再跟下面步驟做。")
+                            Text(t("開唔到捷徑 App，請自己去主畫面開「捷徑」，再跟下面步驟做。", "Couldn't open the Shortcuts app. Please open \"Shortcuts\" from your Home Screen and follow the steps below."))
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }
-                        Text("iOS 唔俾其他 app 直接幫你建立自動化，所以要喺捷徑 App 入面撳幾下。設定一次就得，之後交易會自動入「待確認」，你撳 ✓ 先正式入帳。")
+                        Text(t("iOS 唔俾其他 app 直接幫你建立自動化，所以要喺捷徑 App 入面撳幾下。設定一次就得，之後交易會自動入「待確認」，你撳 ✓ 先正式入帳。", "iOS doesn't let other apps create automations directly, so you'll need a few taps in the Shortcuts app. It's a one-time setup — afterwards transactions enter the pending queue automatically, and you tap ✓ to confirm them into your ledger."))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
                     .listRowBackground(Theme.card)
 
-                    Section("自動化一：通知（AlipayHK／Mox／WeChat 等）") {
-                        stepRow(1, "開「捷徑」→ 底部「自動化」→ 右上角「＋」。")
-                        stepRow(2, "揀「通知」（如果搵唔到，代表你部機 iOS 版本未有呢個觸發，改用下面錢包點卡或者訊息自動化）。")
-                        stepRow(3, "App 預選名單：AlipayHK、WeChat、PayMe、八達通、支付寶、銀包、Mox、ZA Bank、HSBC、恒生、BOCHK、渣打、DBS、訊息、拼多多、淘寶。你冇裝嘅 app 唔使理，唔會觸發，亦唔影響其他 app。")
-                        stepRow(4, "揀「立即執行」，唔好揀「執行前詢問」。")
-                        stepRow(5, "撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。")
-                        stepRow(6, "只接一個欄位：撳「Body」→ 揀「內文」。其他欄位全部唔使填，留空就得。")
-                        stepRow(7, "完成儲存。之後嗰個 app 一出交易通知，就會自動入待確認隊列。")
+                    Section(t("自動化一：通知（AlipayHK／Mox／WeChat 等）", "Automation 1: Notifications (AlipayHK / Mox / WeChat etc.)")) {
+                        stepRow(1, t("開「捷徑」→ 底部「自動化」→ 右上角「＋」。", "Open \"Shortcuts\" → \"Automation\" at the bottom → \"+\" at the top right."))
+                        stepRow(2, t("揀「通知」（如果搵唔到，代表你部機 iOS 版本未有呢個觸發，改用下面錢包點卡或者訊息自動化）。", "Choose \"Notifications\" (if you can't find it, your iOS version doesn't have this trigger — use the wallet card-tap or Messages automation below instead)."))
+                        stepRow(3, t("App 預選名單：AlipayHK、WeChat、PayMe、八達通、支付寶、銀包、Mox、ZA Bank、HSBC、恒生、BOCHK、渣打、DBS、訊息、拼多多、淘寶。你冇裝嘅 app 唔使理，唔會觸發，亦唔影響其他 app。", "Pre-selected apps: AlipayHK, WeChat, PayMe, Octopus, Alipay, Wallet, Mox, ZA Bank, HSBC, Hang Seng, BOCHK, Standard Chartered, DBS, Messages, Pinduoduo, Taobao. Apps you haven't installed can be ignored — they won't trigger and won't affect other apps."))
+                        stepRow(4, t("揀「立即執行」，唔好揀「執行前詢問」。", "Choose \"Run Immediately\" — not \"Ask Before Running\"."))
+                        stepRow(5, t("撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。", "Tap \"Next\" → \"New Blank Automation\", search for \"Record Transaction\" and add this app's \"Record Transaction\" action."))
+                        stepRow(6, t("只接一個欄位：撳「Body」→ 揀「內文」。其他欄位全部唔使填，留空就得。", "Connect just one field: tap \"Body\" → choose \"Body\". Leave all other fields blank."))
+                        stepRow(7, t("完成儲存。之後嗰個 app 一出交易通知，就會自動入待確認隊列。", "Save it. From then on, whenever that app shows a transaction notification, it goes into the pending queue automatically."))
                     }
                     .listRowBackground(Theme.card)
 
-                    Section("自動化二：錢包點卡（八達通／Apple Pay）") {
-                        stepRow(1, "開「捷徑」→ 底部「自動化」→ 右上角「＋」。")
-                        stepRow(2, "揀「錢包」，再揀「點一下任何卡」（或者揀指定嗰張八達通／信用卡）。")
-                        stepRow(3, "揀「立即執行」，唔好揀「執行前詢問」。")
-                        stepRow(4, "撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。")
-                        stepRow(5, "只接一個欄位：撳「金額」→ 揀「數量／金額」。其他欄位全部唔使填，留空就得。")
-                        stepRow(6, "完成儲存。之後每次拍卡／Apple Pay 付款，就會自動入待確認隊列。")
+                    Section(t("自動化二：錢包點卡（八達通／Apple Pay）", "Automation 2: Wallet card tap (Octopus / Apple Pay)")) {
+                        stepRow(1, t("開「捷徑」→ 底部「自動化」→ 右上角「＋」。", "Open \"Shortcuts\" → \"Automation\" at the bottom → \"+\" at the top right."))
+                        stepRow(2, t("揀「錢包」，再揀「點一下任何卡」（或者揀指定嗰張八達通／信用卡）。", "Choose \"Wallet\", then \"Tap any card\" (or pick a specific Octopus / credit card)."))
+                        stepRow(3, t("揀「立即執行」，唔好揀「執行前詢問」。", "Choose \"Run Immediately\" — not \"Ask Before Running\"."))
+                        stepRow(4, t("撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。", "Tap \"Next\" → \"New Blank Automation\", search for \"Record Transaction\" and add this app's \"Record Transaction\" action."))
+                        stepRow(5, t("只接一個欄位：撳「金額」→ 揀「數量／金額」。其他欄位全部唔使填，留空就得。", "Connect just one field: tap \"Amount\" → choose \"Amount\". Leave all other fields blank."))
+                        stepRow(6, t("完成儲存。之後每次拍卡／Apple Pay 付款，就會自動入待確認隊列。", "Save it. From then on, every card tap / Apple Pay payment goes into the pending queue automatically."))
                     }
                     .listRowBackground(Theme.card)
 
-                    Section("要留意") {
-                        Label("自動化只會處理設定好之後嘅新通知／新交易，舊嘅唔會補入。", systemImage: "clock.arrow.circlepath")
-                        Label("驗證碼通知會被忽略；唔肯定嘅交易會標記「請核對」。", systemImage: "checkmark.shield")
-                        Label("銀行 SMS 亦可以用「訊息」自動化加「匯入銀行訊息」動作，詳情睇設定指南。", systemImage: "message.fill")
-                        Label("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", systemImage: "lock.fill")
+                    Section(t("要留意", "Things to note")) {
+                        Label(t("自動化只會處理設定好之後嘅新通知／新交易，舊嘅唔會補入。", "Automations only handle new notifications / transactions after setup — older ones are not imported."), systemImage: "clock.arrow.circlepath")
+                        Label(t("驗證碼通知會被忽略；唔肯定嘅交易會標記「請核對」。", "Verification-code notifications are ignored; uncertain transactions are flagged \"Please check\"."), systemImage: "checkmark.shield")
+                        Label(t("銀行 SMS 亦可以用「訊息」自動化加「匯入銀行訊息」動作，詳情睇設定指南。", "Bank SMS can also use a \"Messages\" automation with the \"Import Bank Message\" action — see the setup guide for details."), systemImage: "message.fill")
+                        Label(t("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", "All data is stored only on your iPhone and is never uploaded to any server."), systemImage: "lock.fill")
                     }
                     .listRowBackground(Theme.card)
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
             }
-            .navigationTitle("一鍵設定自動記帳")
+            .navigationTitle(t("一鍵設定自動記帳", "One-tap auto-logging setup"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
+                    Button(t("完成", "Done")) {
                         dismiss()
                     }
                 }
