@@ -1653,9 +1653,16 @@ async function testRelay(){
 }
 function isUnknownLocal(localAns){ const s=String(localAns); return s.indexOf('唔識答')!==-1 || s.indexOf("I don't know how to answer")!==-1; }
 function hkNowStr(){ try{ return new Date().toLocaleString('zh-HK',{timeZone:'Asia/Hong_Kong',hour12:false}); }catch(e){ return new Date().toString(); } }
-function buildGeminiPrompt(q, localAns){
+function isLedgerQuestion(q){
+  const qq=String(q).toLowerCase();
+  const money=/使咗|用咗|洗咗|花咗|支出|收入|預算|訂閱|資產|負債|邊度|邊間|邊日|分類|商戶|金額|幾多錢|轉賬|戶口|結餘|月尾|spent|spend|expense|income|budget|subscription|net worth|category|merchant|balance|account/.test(qq);
+  if(money) return true;
+  if(/幾多號|日期|幾點|星期幾|今日係|而家係|時間|model|你係邊個|你叫咩|天氣|翻譯|date|time|weather|who are you/.test(qq)) return false;
+  return false;
+}
+function buildGeminiPrompt(q, localAns, ledger){
   const nowLine=L('而家香港日期時間：','Current Hong Kong date/time: ')+hkNowStr()+'\n';
-  if(isUnknownLocal(localAns)){
+  if(!ledger || isUnknownLocal(localAns)){
     return nowLine+L('你係記帳助手 Gemini。用戶問題：','You are the ledger assistant Gemini. User question: ')+q+'\n'+L('呢個唔係記帳問題，本機答唔到，你可以直接答（例如你係咩 model、你識做咩、一般知識）。規則：絕對唔好作任何記帳數字、金額、商戶名或者交易記錄出嚟；如果用戶追問記帳數字，就話要問記帳問題先計到。用同用戶問題一樣嘅語言回覆。','This is not a ledger question and the on-device answer cannot answer it, so answer it directly (for example, what model you are, what you can do, or general knowledge). Rules: never invent any ledger figures, amounts, merchant names or transactions; if the user asks for ledger figures, say they need to ask a ledger question first. Reply in the same language as the user question.');
   }
   return nowLine+L('你係記帳助手。用戶問題：','You are a ledger assistant. User question: ')+q+'\n'+L('本機計好嘅答案（唯一可信數字來源）：','Locally computed answer (the only trusted source of numbers): ')+localAns+'\n'+L('規則：只可以用上面本機答案入面嘅數字同商戶名，唔好作任何新數字，唔好估算；金額要照抄本機答案嘅寫法，一個字都唔好改（例如 10,050 就寫返 10,050，唔好寫成 0,050 或者一萬零五十）；如果本機答案話唔識答，就話唔識答。用同用戶問題一樣嘅語言回覆。','Rules: only use numbers and merchant names from the local answer above. Do not invent any new numbers or estimate. Copy amounts exactly as written in the local answer, character for character (e.g. write 10,050 as 10,050, never as 0,050 or in words). If the local answer says it cannot answer, say so. Reply in the same language as the user question.');
@@ -1668,12 +1675,12 @@ function validateGeminiReply(reply, localAns){
 }
 let geminiAbort=null;
 function cancelGemini(){ if(geminiAbort) geminiAbort.abort(); }
-async function askGemini(q, localAns){
+async function askGemini(q, localAns, ledger){
   const relay=getRelayUrl();
   const key=relay?'':getGeminiKey(); if(!relay && !key) return null;
   const f=window.fetch; if(typeof f!=='function') return null;
   const url=relay?relay:GEMINI_URL+'?key='+encodeURIComponent(key);
-  const body=JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns)}]}]});
+  const body=JSON.stringify({contents:[{parts:[{text:buildGeminiPrompt(q, localAns, ledger)}]}]});
   const headers = relay ? relayHeaders() : {'Content-Type':'application/json'};
   // v4.1.9：總預算 15 秒逾時＋可取消，唔好似 hang 機。
   geminiAbort = (typeof AbortController!=='undefined') ? new AbortController() : null;
@@ -1686,7 +1693,7 @@ async function askGemini(q, localAns){
   const text=data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] ? data.candidates[0].content.parts[0].text : '';
   if(!text) return {fallback:true, why:'no-text'};
   // 唔係記帳問題：本機冇數字可核對，唔做數字驗證，直接信 Gemini（提示已禁佢作記帳數字）
-  if(isUnknownLocal(localAns)) return {fallback:false, text};
+  if(!ledger || isUnknownLocal(localAns)) return {fallback:false, text};
   if(!validateGeminiReply(text, localAns)){
     // 驗證唔過可能係 Gemini 改寫咗數字，再試一次
     const res2=await f(url, {method:'POST', headers, body, signal});
@@ -1729,12 +1736,14 @@ function aiBubbleInner(q, a, src){ return `<b>${L('你：','You: ')}</b>${escHtm
 function aiBubble(q, a, src){ return `<div class="card" style="background:var(--card2)">${aiBubbleInner(q, a, src)}</div>`; }
 function markAiUnread(){ if(currentTab!=='ai'){ const dot=document.getElementById('ai-dot'); if(dot) dot.style.display='block'; } }
 async function answerWithGemini(q, localOverride){
+  const ledger=!!localOverride || isLedgerQuestion(q);
   const local=localOverride||answerAI(q);
+  const fallbackAns=ledger?local:L('呢條唔係記帳問題，本機答唔到；Gemini 而家叫唔到，遲啲再試。','Not a ledger question, so on-device cannot answer; Gemini is unavailable right now, try again later.');
   if(!getGeminiKey() && !getRelayUrl()){ document.getElementById('ai-chat').innerHTML += aiBubble(q, local, 'local'); return {source:'local'}; }
   const chat=document.getElementById('ai-chat');
   chat.innerHTML += aiBubble(q, L('Gemini 諗緊…','Gemini is thinking…')+' <button class="btn btn-ghost" style="min-height:36px; padding:4px 12px" onclick="cancelGemini()">'+L('取消','Cancel')+'</button>');
   try{
-    const r=await askGemini(q, local);
+    const r=await askGemini(q, local, ledger);
     const bubbles=chat.querySelectorAll('.card');
     const last=bubbles[bubbles.length-1];
     if(r && !r.fallback){ if(last) last.innerHTML=`<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI：</b>${renderMarkdown(r.text)}`+aiSourceLine('gemini'); markAiUnread(); return {source:'gemini'}; }
@@ -1743,14 +1752,14 @@ async function answerWithGemini(q, localOverride){
       : why==='no-text' ? L('Gemini 冇回覆內容','Gemini returned no content')
       : why==='HTTP 401' ? L('轉發密鑰唔啱或者未設定，請去「AI 及私隱」檢查密鑰','Relay secret is missing or wrong — check it in AI & privacy')
       : L('Gemini 叫唔到（','Gemini call failed (')+why+')';
-    if(last) last.innerHTML=aiBubbleInner(q, local, 'fallback');
+    if(last) last.innerHTML=aiBubbleInner(q, fallbackAns, 'fallback');
     markAiUnread();
     return {source:'local-fallback'};
   }catch(e){
     const bubbles=chat.querySelectorAll('.card'); const last=bubbles[bubbles.length-1];
     const aborted = e && e.name==='AbortError';
     markAiUnread();
-    if(last) last.innerHTML=aiBubbleInner(q, local, 'fallback');
+    if(last) last.innerHTML=aiBubbleInner(q, fallbackAns, 'fallback');
     return {source:'local-fallback'};
   }
 }
