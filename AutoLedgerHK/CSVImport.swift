@@ -47,14 +47,24 @@ enum ChingCSVImporter {
         "拼多多💸": "購物", "拼多多": "購物", "服飾": "購物", "美容": "購物", "家居": "家居水電"
     ]
 
-    /// 係咪 Ching 匯出格式（header 有 Date/Type/Amount (HKD)/Category/Account）。
-    static func isChingCSV(text: String) -> Bool {
-        var clean = text
-        if clean.hasPrefix("\u{FEFF}") {
-            clean = String(clean.dropFirst())
+    /// header 欄位正規化：剝 BOM、trim 空白/換行、轉細楷。
+    /// 真檔係 BOM + CRLF；BOM 黏住 Date 或自成一行都處理到。
+    static func normalizedHeaderFields(_ line: String) -> [String] {
+        splitCSVLine(line).map {
+            $0.replacingOccurrences(of: "\u{FEFF}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
         }
-        let firstLine = clean.components(separatedBy: .newlines).first ?? ""
-        let fields = splitCSVLine(firstLine).map { $0.lowercased() }
+    }
+
+    /// 係咪 Ching 匯出格式（header 有 Date/Type/Amount (HKD)/Category/Account）。
+    /// 用第一行非空行做 header（同 parse 一致），唔好用 .first：
+    /// BOM/前導空行會令 .first 係空字串，誤判唔係 Ching 格式。
+    static func isChingCSV(text: String) -> Bool {
+        let firstLine = text.components(separatedBy: .newlines)
+            .first { !$0.replacingOccurrences(of: "\u{FEFF}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+        let fields = normalizedHeaderFields(firstLine)
         return fields.contains("date") && fields.contains("type")
             && fields.contains("amount (hkd)") && fields.contains("category")
             && fields.contains("account")
@@ -67,9 +77,10 @@ enum ChingCSVImporter {
             clean = String(clean.dropFirst())
         }
         let lines = clean.components(separatedBy: .newlines)
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .filter { !$0.replacingOccurrences(of: "\u{FEFF}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard lines.count > 1 else { return [] }
-        let header = splitCSVLine(lines[0]).map { $0.lowercased() }
+        let header = normalizedHeaderFields(lines[0])
         func column(_ name: String) -> Int? { header.firstIndex(of: name) }
         guard let dateCol = column("date"), let typeCol = column("type"),
               let amountCol = column("amount"), let currencyCol = column("currency"),
