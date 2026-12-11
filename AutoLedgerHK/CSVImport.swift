@@ -49,7 +49,11 @@ enum ChingCSVImporter {
 
     /// 係咪 Ching 匯出格式（header 有 Date/Type/Amount (HKD)/Category/Account）。
     static func isChingCSV(text: String) -> Bool {
-        let firstLine = text.components(separatedBy: .newlines).first ?? ""
+        var clean = text
+        if clean.hasPrefix("\u{FEFF}") {
+            clean = String(clean.dropFirst())
+        }
+        let firstLine = clean.components(separatedBy: .newlines).first ?? ""
         let fields = splitCSVLine(firstLine).map { $0.lowercased() }
         return fields.contains("date") && fields.contains("type")
             && fields.contains("amount (hkd)") && fields.contains("category")
