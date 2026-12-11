@@ -33,67 +33,68 @@ enum WidgetSnapshot {
 // MARK: - 功能中心（設定入面）
 
 struct FeatureCenterView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
             List {
-                Section("自動化規則") {
+                Section(AppLanguage.text("自動化規則", "Automation Rules", code: appLanguage)) {
                     NavigationLink { AutoConfirmView() } label: {
-                        Label("自動確認規則", systemImage: "checkmark.seal.fill")
+                        Label(AppLanguage.text("自動確認規則", "Auto-Confirm Rules", code: appLanguage), systemImage: "checkmark.seal.fill")
                     }
                     NavigationLink { LearnedMerchantsView() } label: {
-                        Label("分類學習紀錄", systemImage: "brain.head.profile")
+                        Label(AppLanguage.text("分類學習紀錄", "Learned Categories", code: appLanguage), systemImage: "brain.head.profile")
                     }
                     NavigationLink { RecurringRulesView() } label: {
-                        Label("訂閱 / 定期自動產生", systemImage: "repeat.circle.fill")
+                        Label(AppLanguage.text("訂閱 / 定期自動產生", "Subscriptions / Recurring", code: appLanguage), systemImage: "repeat.circle.fill")
                     }
                     NavigationLink { AlertSettingsView() } label: {
-                        Label("預算 / 異常提醒", systemImage: "bell.badge.fill")
+                        Label(AppLanguage.text("預算 / 異常提醒", "Budget / Anomaly Alerts", code: appLanguage), systemImage: "bell.badge.fill")
                     }
                 }
                 .listRowBackground(Theme.card)
-                Section("入帳方式") {
+                Section(AppLanguage.text("入帳方式", "Ways to Record", code: appLanguage)) {
                     NavigationLink { ReceiptOCRView() } label: {
-                        Label("收據影相 OCR 入帳", systemImage: "camera.viewfinder")
+                        Label(AppLanguage.text("收據影相 OCR 入帳", "Receipt Photo OCR", code: appLanguage), systemImage: "camera.viewfinder")
                     }
                     NavigationLink { VoiceEntryView() } label: {
-                        Label("語音入帳", systemImage: "mic.fill")
+                        Label(AppLanguage.text("語音入帳", "Voice Entry", code: appLanguage), systemImage: "mic.fill")
                     }
                     NavigationLink { StatementImportView() } label: {
-                        Label("匯入月結單 CSV / PDF", systemImage: "doc.text.fill")
+                        Label(AppLanguage.text("匯入月結單 CSV / PDF", "Import Statement CSV / PDF", code: appLanguage), systemImage: "doc.text.fill")
                     }
                 }
                 .listRowBackground(Theme.card)
-                Section("財務工具") {
+                Section(AppLanguage.text("財務工具", "Finance Tools", code: appLanguage)) {
                     NavigationLink { CardRulesView() } label: {
-                        Label("信用卡還款 / 回贈", systemImage: "creditcard.fill")
+                        Label(AppLanguage.text("信用卡還款 / 回贈", "Credit Card Repayment / Cashback", code: appLanguage), systemImage: "creditcard.fill")
                     }
                     NavigationLink { SplitBillView() } label: {
-                        Label("AA 分帳", systemImage: "person.2.fill")
+                        Label(AppLanguage.text("AA 分帳", "Split Bill", code: appLanguage), systemImage: "person.2.fill")
                     }
                     NavigationLink { ForecastView() } label: {
-                        Label("現金流預測", systemImage: "chart.line.uptrend.xyaxis")
+                        Label(AppLanguage.text("現金流預測", "Cash Flow Forecast", code: appLanguage), systemImage: "chart.line.uptrend.xyaxis")
                     }
                     NavigationLink { SavingsGoalsView() } label: {
-                        Label("儲蓄目標", systemImage: "target")
+                        Label(AppLanguage.text("儲蓄目標", "Savings Goals", code: appLanguage), systemImage: "target")
                     }
                     NavigationLink { CurrencyView() } label: {
-                        Label("多貨幣換算", systemImage: "dollarsign.arrow.circlepath")
+                        Label(AppLanguage.text("多貨幣換算", "Multi-Currency Conversion", code: appLanguage), systemImage: "dollarsign.arrow.circlepath")
                     }
                 }
                 .listRowBackground(Theme.card)
-                Section("資料同共享") {
+                Section(AppLanguage.text("資料同共享", "Data & Sharing", code: appLanguage)) {
                     NavigationLink { BackupView() } label: {
-                        Label("備份 / 還原 / 共享帳本", systemImage: "externaldrive.fill")
+                        Label(AppLanguage.text("備份 / 還原 / 共享帳本", "Backup / Restore / Shared Ledger", code: appLanguage), systemImage: "externaldrive.fill")
                     }
                     NavigationLink { LedgersView() } label: {
-                        Label("多帳本", systemImage: "books.vertical.fill")
+                        Label(AppLanguage.text("多帳本", "Multiple Ledgers", code: appLanguage), systemImage: "books.vertical.fill")
                     }
                     NavigationLink { CustomCategoriesView() } label: {
-                        Label("自訂分類", systemImage: "square.grid.2x2.fill")
+                        Label(AppLanguage.text("自訂分類", "Custom Categories", code: appLanguage), systemImage: "square.grid.2x2.fill")
                     }
                     NavigationLink { SecurityView() } label: {
-                        Label("Face ID 鎖", systemImage: "faceid")
+                        Label(AppLanguage.text("Face ID 鎖", "Face ID Lock", code: appLanguage), systemImage: "faceid")
                     }
                 }
                 .listRowBackground(Theme.card)
@@ -101,7 +102,7 @@ struct FeatureCenterView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
         }
-        .navigationTitle("全部功能")
+        .navigationTitle(AppLanguage.text("全部功能", "All Features", code: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -119,30 +120,31 @@ private func featureForm<Content: View>(title: String, @ViewBuilder content: () 
 // MARK: - 自動確認
 
 struct AutoConfirmView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var thresholdText = ""
     @State private var trustedText = ""
     @State private var trusted: [String] = []
 
     var body: some View {
-        featureForm(title: "自動確認規則") {
-            Section("細額自動確認") {
-                Text("金額細過門檻嘅自動交易會直接入帳，唔入待確認。0 = 關閉。")
+        featureForm(title: AppLanguage.text("自動確認規則", "Auto-Confirm Rules", code: appLanguage)) {
+            Section(AppLanguage.text("細額自動確認", "Small-Amount Auto-Confirm", code: appLanguage)) {
+                Text(AppLanguage.text("金額細過門檻嘅自動交易會直接入帳，唔入待確認。0 = 關閉。", "Auto transactions below the threshold go straight into the ledger without pending confirmation. 0 = off.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 HStack {
-                    Text("門檻（港幣）")
+                    Text(AppLanguage.text("門檻（港幣）", "Threshold (HKD)", code: appLanguage))
                     Spacer()
                     TextField("0", text: $thresholdText)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 100)
                 }
-                Button("儲存門檻") {
+                Button(AppLanguage.text("儲存門檻", "Save Threshold", code: appLanguage)) {
                     FeatureStore.autoConfirmThresholdHKD = Double(thresholdText) ?? 0
                 }
             }
             .listRowBackground(Theme.card)
-            Section("信任商戶（永遠自動確認）") {
+            Section(AppLanguage.text("信任商戶（永遠自動確認）", "Trusted Merchants (Always Auto-Confirm)", code: appLanguage)) {
                 ForEach(trusted, id: \.self) { name in
                     Text(name)
                 }
@@ -151,8 +153,8 @@ struct AutoConfirmView: View {
                     FeatureStore.trustedMerchants = trusted
                 }
                 HStack {
-                    TextField("商戶名，例如 港鐵", text: $trustedText)
-                    Button("新增") {
+                    TextField(AppLanguage.text("商戶名，例如 港鐵", "Merchant name, e.g. MTR", code: appLanguage), text: $trustedText)
+                    Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
                         let name = trustedText.trimmingCharacters(in: .whitespaces)
                         if !name.isEmpty && !trusted.contains(name) {
                             trusted.append(name)
@@ -172,6 +174,7 @@ struct AutoConfirmView: View {
 }
 
 struct LearnedMerchantsView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var map: [String: String] = [:]
     @State private var searchText = ""
     @State private var newMerchant = ""
@@ -222,27 +225,27 @@ struct LearnedMerchantsView: View {
     }
 
     var body: some View {
-        featureForm(title: "分類學習") {
+        featureForm(title: AppLanguage.text("分類學習", "Learned Categories", code: appLanguage)) {
             Section {
-                Text("你編輯交易改分類/戶口之後，app 會記住商戶，下次自動入帳會用返。")
+                Text(AppLanguage.text("你編輯交易改分類/戶口之後，app 會記住商戶，下次自動入帳會用返。", "When you change a transaction's category or account, the app remembers the merchant and reuses it next time.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
-                TextField("搜尋商戶或分類", text: $searchText)
+                TextField(AppLanguage.text("搜尋商戶或分類", "Search merchants or categories", code: appLanguage), text: $searchText)
             }
             .listRowBackground(Theme.card)
-            Section("自己加商戶規則") {
-                TextField("商戶名，例如 麥當勞", text: $newMerchant)
-                Picker("分類", selection: $newCategoryRaw) {
+            Section(AppLanguage.text("自己加商戶規則", "Add Your Own Merchant Rule", code: appLanguage)) {
+                TextField(AppLanguage.text("商戶名，例如 麥當勞", "Merchant name, e.g. McDonald's", code: appLanguage), text: $newMerchant)
+                Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $newCategoryRaw) {
                     ForEach(categoryOptions, id: \.self) { name in
                         Text(name).tag(name)
                     }
                 }
-                Picker("戶口", selection: $newAccount) {
+                Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $newAccount) {
                     ForEach(accountOptions, id: \.self) { name in
                         Text(name).tag(name)
                     }
                 }
-                Button("新增規則") {
+                Button(AppLanguage.text("新增規則", "Add Rule", code: appLanguage)) {
                     let name = newMerchant.trimmingCharacters(in: .whitespaces)
                     if !name.isEmpty {
                         FeatureStore.learn(merchant: name, categoryRaw: newCategoryRaw, accountName: newAccount)
@@ -254,23 +257,23 @@ struct LearnedMerchantsView: View {
             }
             .listRowBackground(Theme.card)
             if let editingMerchant = editingMerchant {
-                Section("改分類：\(editingMerchant)") {
-                    Picker("分類", selection: $editingCategoryRaw) {
+                Section(AppLanguage.text("改分類：", "Change category: ", code: appLanguage) + editingMerchant) {
+                    Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $editingCategoryRaw) {
                         ForEach(categoryOptions, id: \.self) { name in
                             Text(name).tag(name)
                         }
                     }
-                    Picker("戶口", selection: $editingAccount) {
+                    Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $editingAccount) {
                         ForEach(accountOptions, id: \.self) { name in
                             Text(name).tag(name)
                         }
                     }
-                    Button("儲存修改") {
+                    Button(AppLanguage.text("儲存修改", "Save Changes", code: appLanguage)) {
                         FeatureStore.learn(merchant: editingMerchant, categoryRaw: editingCategoryRaw, accountName: editingAccount)
                         map = FeatureStore.learnedMap
                         self.editingMerchant = nil
                     }
-                    Button("取消") {
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
                         self.editingMerchant = nil
                     }
                     .foregroundStyle(Theme.secondaryText)
@@ -279,7 +282,7 @@ struct LearnedMerchantsView: View {
             }
             if groupedMerchants.isEmpty {
                 Section {
-                    Text("未有學習紀錄。")
+                    Text(AppLanguage.text("未有學習紀錄。", "No learned merchants yet.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 }
                 .listRowBackground(Theme.card)
@@ -323,6 +326,7 @@ struct LearnedMerchantsView: View {
 // MARK: - 定期交易
 
 struct RecurringRulesView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Environment(\.modelContext) private var modelContext
     @State private var rules: [RecurringRule] = []
     @State private var merchant = ""
@@ -332,10 +336,10 @@ struct RecurringRulesView: View {
     @State private var accountName = "信用卡"
 
     var body: some View {
-        featureForm(title: "定期自動產生") {
-            Section("規則") {
+        featureForm(title: AppLanguage.text("定期自動產生", "Recurring Transactions", code: appLanguage)) {
+            Section(AppLanguage.text("規則", "Rules", code: appLanguage)) {
                 if rules.isEmpty {
-                    Text("未有規則。加咗之後，每月到指定日子開 app 就會自動產生一筆入待確認。")
+                    Text(AppLanguage.text("未有規則。加咗之後，每月到指定日子開 app 就會自動產生一筆入待確認。", "No rules yet. Once added, opening the app on the set day each month will auto-create a pending transaction.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                 }
@@ -343,7 +347,7 @@ struct RecurringRulesView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(rule.merchant)
-                            Text("每月 " + String(rule.dayOfMonth) + " 號・" + rule.categoryRaw + "・" + rule.accountName)
+                            Text(AppLanguage.text("每月 ", "Monthly, day ", code: appLanguage) + String(rule.dayOfMonth) + AppLanguage.text(" 號・", " ・ ", code: appLanguage) + rule.categoryRaw + "・" + rule.accountName)
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
@@ -358,23 +362,23 @@ struct RecurringRulesView: View {
                 }
             }
             .listRowBackground(Theme.card)
-            Section("新增規則") {
-                TextField("名稱，例如 Netflix", text: $merchant)
-                TextField("金額（港幣）", text: $amountText)
+            Section(AppLanguage.text("新增規則", "Add Rule", code: appLanguage)) {
+                TextField(AppLanguage.text("名稱，例如 Netflix", "Name, e.g. Netflix", code: appLanguage), text: $merchant)
+                TextField(AppLanguage.text("金額（港幣）", "Amount (HKD)", code: appLanguage), text: $amountText)
                     .keyboardType(.decimalPad)
-                TextField("每月幾號（1-28）", text: $dayText)
+                TextField(AppLanguage.text("每月幾號（1-28）", "Day of month (1-28)", code: appLanguage), text: $dayText)
                     .keyboardType(.numberPad)
-                Picker("分類", selection: $categoryRaw) {
+                Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $categoryRaw) {
                     ForEach(ExpenseCategory.allCases) { category in
                         Text(category.rawValue).tag(category.rawValue)
                     }
                 }
-                Picker("戶口", selection: $accountName) {
+                Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $accountName) {
                     ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
                         Text(name).tag(name)
                     }
                 }
-                Button("新增") { addRule() }
+                Button(AppLanguage.text("新增", "Add", code: appLanguage)) { addRule() }
                     .disabled(merchant.isEmpty || Double(amountText) == nil)
             }
             .listRowBackground(Theme.card)
@@ -402,38 +406,39 @@ struct RecurringRulesView: View {
 // MARK: - 提醒設定
 
 struct AlertSettingsView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("monthlyBudgetHKD") private var budgetHKD: Double = 0
     @State private var budgetText = ""
     @State private var anomalyText = ""
     @State private var message = ""
 
     var body: some View {
-        featureForm(title: "預算 / 異常提醒") {
-            Section("每月預算") {
-                TextField("預算（港幣）", text: $budgetText)
+        featureForm(title: AppLanguage.text("預算 / 異常提醒", "Budget / Anomaly Alerts", code: appLanguage)) {
+            Section(AppLanguage.text("每月預算", "Monthly Budget", code: appLanguage)) {
+                TextField(AppLanguage.text("預算（港幣）", "Budget (HKD)", code: appLanguage), text: $budgetText)
                     .keyboardType(.decimalPad)
-                Text("支出去到預算 80% 同超支嗰陣會彈本機通知。")
+                Text(AppLanguage.text("支出去到預算 80% 同超支嗰陣會彈本機通知。", "You'll get a local notification when spending reaches 80% of budget and when it goes over.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
-            Section("異常消費") {
-                TextField("單筆門檻（港幣）", text: $anomalyText)
+            Section(AppLanguage.text("異常消費", "Unusual Spending", code: appLanguage)) {
+                TextField(AppLanguage.text("單筆門檻（港幣）", "Single-transaction threshold (HKD)", code: appLanguage), text: $anomalyText)
                     .keyboardType(.decimalPad)
-                Text("單筆支出大過門檻會即刻提醒核對。")
+                Text(AppLanguage.text("單筆支出大過門檻會即刻提醒核對。", "You'll be alerted right away to check any single expense above this amount.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
             Section {
-                Button("儲存並開啟通知權限") {
+                Button(AppLanguage.text("儲存並開啟通知權限", "Save & Enable Notifications", code: appLanguage)) {
                     budgetHKD = Double(budgetText) ?? 0
                     if let value = Double(anomalyText), value > 0 {
                         FeatureStore.anomalyThresholdHKD = value
                     }
                     NotificationHelper.requestAuthorization()
                     NotificationHelper.refreshCardReminders()
-                    message = "已儲存。通知權限如果之前拒絕咗，要去系統設定開啟。"
+                    message = AppLanguage.text("已儲存。通知權限如果之前拒絕咗，要去系統設定開啟。", "Saved. If you previously declined notifications, enable them in System Settings.", code: appLanguage)
                 }
                 if !message.isEmpty {
                     Text(message)
@@ -453,6 +458,7 @@ struct AlertSettingsView: View {
 // MARK: - 信用卡 / 回贈
 
 struct CardRulesView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var cards: [CardRule] = []
@@ -470,22 +476,22 @@ struct CardRulesView: View {
     }
 
     var body: some View {
-        featureForm(title: "信用卡還款 / 回贈") {
-            Section("回贈總覽") {
-                Text("已記錄回贈：" + FeatureStore.maskedBalanceText(totalCashback))
-                Text("回贈率設定好之後，新交易入帳會按戶口名配對卡名計算回贈。")
+        featureForm(title: AppLanguage.text("信用卡還款 / 回贈", "Credit Card Repayment / Cashback", code: appLanguage)) {
+            Section(AppLanguage.text("回贈總覽", "Cashback Overview", code: appLanguage)) {
+                Text(AppLanguage.text("已記錄回贈：", "Cashback recorded: ", code: appLanguage) + FeatureStore.maskedBalanceText(totalCashback))
+                Text(AppLanguage.text("回贈率設定好之後，新交易入帳會按戶口名配對卡名計算回贈。", "Once cashback rates are set, new transactions earn cashback by matching the account name to the card name.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
-            Section("我嘅卡") {
+            Section(AppLanguage.text("我嘅卡", "My Cards", code: appLanguage)) {
                 ForEach(cards) { card in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(card.name)
-                        Text("截數每月 " + String(card.statementDay) + " 號・還款每月 " + String(card.dueDay) + " 號・回贈 " + String(format: "%.2f%%", card.cashbackPercent))
+                        Text(AppLanguage.text("截數每月 ", "Statement day ", code: appLanguage) + String(card.statementDay) + AppLanguage.text(" 號・還款每月 ", " ・ Payment due day ", code: appLanguage) + String(card.dueDay) + AppLanguage.text(" 號・回贈 ", " ・ Cashback ", code: appLanguage) + String(format: "%.2f%%", card.cashbackPercent))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
-                        Text("本月支出：" + FeatureStore.maskedBalanceText(monthSpend(cardName: card.name)))
+                        Text(AppLanguage.text("本月支出：", "This month's spending: ", code: appLanguage) + FeatureStore.maskedBalanceText(monthSpend(cardName: card.name)))
                             .font(.caption)
                             .foregroundStyle(Theme.expense)
                     }
@@ -497,12 +503,12 @@ struct CardRulesView: View {
                 }
             }
             .listRowBackground(Theme.card)
-            Section("卡片對應（卡尾號 → 戶口）") {
-                Text("收到銀行訊息嗰陣，app 會用卡尾號搵返對應戶口入帳。")
+            Section(AppLanguage.text("卡片對應（卡尾號 → 戶口）", "Card Mapping (Last 4 Digits → Account)", code: appLanguage)) {
+                Text(AppLanguage.text("收到銀行訊息嗰陣，app 會用卡尾號搵返對應戶口入帳。", "When a bank message arrives, the app uses the card's last 4 digits to find the matching account.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 if cardAccountMap.isEmpty {
-                    Text("未有對應。")
+                    Text(AppLanguage.text("未有對應。", "No mappings yet.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 }
                 ForEach(Array(cardAccountMap.keys.sorted()), id: \.self) { last4 in
@@ -511,7 +517,7 @@ struct CardRulesView: View {
                         newCardAccount = cardAccountMap[last4] ?? "信用卡"
                     } label: {
                         HStack {
-                            Text("尾號 " + last4)
+                            Text(AppLanguage.text("尾號 ", "Last 4 digits ", code: appLanguage) + last4)
                                 .foregroundStyle(.white)
                             Text("→")
                                 .foregroundStyle(Theme.secondaryText)
@@ -532,14 +538,14 @@ struct CardRulesView: View {
                     }
                     FeatureStore.cardAccountMap = cardAccountMap
                 }
-                TextField("卡尾號 4 位，例如 1234", text: $newLast4)
+                TextField(AppLanguage.text("卡尾號 4 位，例如 1234", "Last 4 digits, e.g. 1234", code: appLanguage), text: $newLast4)
                     .keyboardType(.numberPad)
-                Picker("對應戶口", selection: $newCardAccount) {
+                Picker(AppLanguage.text("對應戶口", "Linked Account", code: appLanguage), selection: $newCardAccount) {
                     ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
                         Text(name).tag(name)
                     }
                 }
-                Button(cardAccountMap[newLast4] == nil ? "新增對應" : "更新對應") {
+                Button(cardAccountMap[newLast4] == nil ? AppLanguage.text("新增對應", "Add Mapping", code: appLanguage) : AppLanguage.text("更新對應", "Update Mapping", code: appLanguage)) {
                     let last4 = newLast4.trimmingCharacters(in: .whitespaces)
                     if last4.count == 4 {
                         cardAccountMap[last4] = newCardAccount
@@ -550,15 +556,15 @@ struct CardRulesView: View {
                 .disabled(newLast4.trimmingCharacters(in: .whitespaces).count != 4)
             }
             .listRowBackground(Theme.card)
-            Section("新增卡") {
-                TextField("卡名（要同戶口名一樣先配對到）", text: $name)
-                TextField("截數日（1-28）", text: $statementText)
+            Section(AppLanguage.text("新增卡", "Add Card", code: appLanguage)) {
+                TextField(AppLanguage.text("卡名（要同戶口名一樣先配對到）", "Card name (must match the account name to pair)", code: appLanguage), text: $name)
+                TextField(AppLanguage.text("截數日（1-28）", "Statement day (1-28)", code: appLanguage), text: $statementText)
                     .keyboardType(.numberPad)
-                TextField("還款日（1-28）", text: $dueText)
+                TextField(AppLanguage.text("還款日（1-28）", "Payment due day (1-28)", code: appLanguage), text: $dueText)
                     .keyboardType(.numberPad)
-                TextField("回贈率 %，例如 2", text: $cashbackText)
+                TextField(AppLanguage.text("回贈率 %，例如 2", "Cashback %, e.g. 2", code: appLanguage), text: $cashbackText)
                     .keyboardType(.decimalPad)
-                Button("新增並設定提醒") { addCard() }
+                Button(AppLanguage.text("新增並設定提醒", "Add Card & Set Reminder", code: appLanguage)) { addCard() }
                     .disabled(name.isEmpty)
             }
             .listRowBackground(Theme.card)
@@ -592,6 +598,7 @@ struct CardRulesView: View {
 // MARK: - AA 分帳
 
 struct SplitBillView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Environment(\.modelContext) private var modelContext
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
@@ -607,15 +614,15 @@ struct SplitBillView: View {
     }
 
     var body: some View {
-        featureForm(title: "AA 分帳") {
-            Section("新增分帳") {
-                TextField("項目，例如 同朋友食飯", text: $merchant)
-                TextField("總額（港幣）", text: $totalText)
+        featureForm(title: AppLanguage.text("AA 分帳", "Split Bill", code: appLanguage)) {
+            Section(AppLanguage.text("新增分帳", "New Split", code: appLanguage)) {
+                TextField(AppLanguage.text("項目，例如 同朋友食飯", "Item, e.g. dinner with friends", code: appLanguage), text: $merchant)
+                TextField(AppLanguage.text("總額（港幣）", "Total (HKD)", code: appLanguage), text: $totalText)
                     .keyboardType(.decimalPad)
-                TextField("人數（包括你）", text: $peopleText)
+                TextField(AppLanguage.text("人數（包括你）", "Number of people (including you)", code: appLanguage), text: $peopleText)
                     .keyboardType(.numberPad)
-                TextField("朋友名（逗號分隔，可選）", text: $namesText)
-                Button("入帳（你嗰份入支出，其餘記應收）") { addSplit() }
+                TextField(AppLanguage.text("朋友名（逗號分隔，可選）", "Friends' names (comma-separated, optional)", code: appLanguage), text: $namesText)
+                Button(AppLanguage.text("入帳（你嗰份入支出，其餘記應收）", "Record (your share as expense, the rest as owed to you)", code: appLanguage)) { addSplit() }
                     .disabled(merchant.isEmpty || Double(totalText) == nil)
                 if !message.isEmpty {
                     Text(message)
@@ -624,9 +631,9 @@ struct SplitBillView: View {
                 }
             }
             .listRowBackground(Theme.card)
-            Section("分帳紀錄") {
+            Section(AppLanguage.text("分帳紀錄", "Split History", code: appLanguage)) {
                 if splits.isEmpty {
-                    Text("未有分帳紀錄。")
+                    Text(AppLanguage.text("未有分帳紀錄。", "No splits yet.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 }
                 ForEach(splits) { transaction in
@@ -649,7 +656,7 @@ struct SplitBillView: View {
         let totalMinor = Int((total * 100.0).rounded())
         let shareMinor = totalMinor / people
         let owedMinor = totalMinor - shareMinor
-        let names = namesText.isEmpty ? "朋友" : namesText
+        let names = namesText.isEmpty ? AppLanguage.text("朋友", "Friends", code: appLanguage) : namesText
         let transaction = LedgerTransaction(
             amountMinor: shareMinor,
             currencyCode: "HKD",
@@ -669,10 +676,10 @@ struct SplitBillView: View {
         let displayOwed = LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: owedMinor, currencyCode: "HKD"))
         let displayShare = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: shareMinor, currencyCode: "HKD"))
         let displayOwedMasked = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: owedMinor, currencyCode: "HKD"))
-        transaction.splitInfo = "總額 " + displayTotal + "・" + String(people) + " 人・" + names + " 欠你 " + displayOwed
+        transaction.splitInfo = AppLanguage.text("總額 ", "Total ", code: appLanguage) + displayTotal + "・" + String(people) + AppLanguage.text(" 人・", " people・", code: appLanguage) + names + AppLanguage.text(" 欠你 ", " owes you ", code: appLanguage) + displayOwed
         modelContext.insert(transaction)
         try? modelContext.save()
-        message = "已入帳，你嗰份 " + displayShare + "，" + names + " 欠你 " + displayOwedMasked + "。"
+        message = AppLanguage.text("已入帳，你嗰份 ", "Recorded. Your share ", code: appLanguage) + displayShare + AppLanguage.text("，", ", ", code: appLanguage) + names + AppLanguage.text(" 欠你 ", " owe you ", code: appLanguage) + displayOwedMasked + AppLanguage.text("。", ".", code: appLanguage)
         merchant = ""
         totalText = ""
     }
@@ -681,6 +688,7 @@ struct SplitBillView: View {
 // MARK: - 現金流預測
 
 struct ForecastView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
@@ -709,25 +717,25 @@ struct ForecastView: View {
         let predictedBalance = max(avgIncome, currentIncome) - predictedExpense
         // v4.1.4：上面嘅平均數／今個月數已經係顯示貨幣 minor，直接經 maskedBalanceText 顯示，
         // 唔好再經 convertedMinor 換算多次；隱藏結餘開咗就變「****」。
-        lines.append("過去 3 個月平均收入：" + FeatureStore.maskedBalanceText(avgIncome))
-        lines.append("過去 3 個月平均支出：" + FeatureStore.maskedBalanceText(avgExpense))
-        lines.append("每月定期支出合計：" + FeatureStore.maskedBalanceText(recurringTotal))
-        lines.append("今個月已支出：" + FeatureStore.maskedBalanceText(currentExpense))
-        lines.append("預測今個月總支出約：" + FeatureStore.maskedBalanceText(predictedExpense))
-        lines.append("預測月尾結餘約：" + FeatureStore.maskedBalanceText(predictedBalance))
+        lines.append(AppLanguage.text("過去 3 個月平均收入：", "Average income (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(avgIncome))
+        lines.append(AppLanguage.text("過去 3 個月平均支出：", "Average expenses (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(avgExpense))
+        lines.append(AppLanguage.text("每月定期支出合計：", "Monthly recurring expenses: ", code: appLanguage) + FeatureStore.maskedBalanceText(recurringTotal))
+        lines.append(AppLanguage.text("今個月已支出：", "Spent so far this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(currentExpense))
+        lines.append(AppLanguage.text("預測今個月總支出約：", "Predicted total spending this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(predictedExpense))
+        lines.append(AppLanguage.text("預測月尾結餘約：", "Predicted end-of-month balance: ", code: appLanguage) + FeatureStore.maskedBalanceText(predictedBalance))
         if predictedBalance < 0 {
-            lines.append("預測會入不敷支，建議減少非必要支出或者調整預算。")
+            lines.append(AppLanguage.text("預測會入不敷支，建議減少非必要支出或者調整預算。", "Forecast shows spending may exceed income. Consider cutting non-essential spending or adjusting your budget.", code: appLanguage))
         }
         return lines
     }
 
     var body: some View {
-        featureForm(title: "現金流預測") {
-            Section("預測（本機計算）") {
+        featureForm(title: AppLanguage.text("現金流預測", "Cash Flow Forecast", code: appLanguage)) {
+            Section(AppLanguage.text("預測（本機計算）", "Forecast (calculated on-device)", code: appLanguage)) {
                 ForEach(forecastLines, id: \.self) { line in
                     Text(line)
                 }
-                Text("用過去 3 個月平均同定期支出推算，只供參考。")
+                Text(AppLanguage.text("用過去 3 個月平均同定期支出推算，只供參考。", "Estimated from the past 3 months' averages and recurring expenses. For reference only.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -739,16 +747,17 @@ struct ForecastView: View {
 // MARK: - 儲蓄目標
 
 struct SavingsGoalsView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var goals: [SavingsGoal] = []
     @State private var name = ""
     @State private var targetText = ""
     @State private var addText: [String: String] = [:]
 
     var body: some View {
-        featureForm(title: "儲蓄目標") {
-            Section("目標") {
+        featureForm(title: AppLanguage.text("儲蓄目標", "Savings Goals", code: appLanguage)) {
+            Section(AppLanguage.text("目標", "Goals", code: appLanguage)) {
                 if goals.isEmpty {
-                    Text("未有目標。")
+                    Text(AppLanguage.text("未有目標。", "No goals yet.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 }
                 ForEach(goals) { goal in
@@ -764,9 +773,9 @@ struct SavingsGoalsView: View {
                         ProgressView(value: goal.targetMinor > 0 ? min(Double(goal.savedMinor) / Double(goal.targetMinor), 1.0) : 0)
                             .tint(Theme.accent)
                         HStack {
-                            TextField("存入金額", text: binding(for: goal.id))
+                            TextField(AppLanguage.text("存入金額", "Amount to deposit", code: appLanguage), text: binding(for: goal.id))
                                 .keyboardType(.decimalPad)
-                            Button("存入") { deposit(goalID: goal.id) }
+                            Button(AppLanguage.text("存入", "Deposit", code: appLanguage)) { deposit(goalID: goal.id) }
                                 .foregroundStyle(Theme.accent)
                         }
                     }
@@ -777,11 +786,11 @@ struct SavingsGoalsView: View {
                 }
             }
             .listRowBackground(Theme.card)
-            Section("新增目標") {
-                TextField("名稱，例如 旅行基金", text: $name)
-                TextField("目標金額（港幣）", text: $targetText)
+            Section(AppLanguage.text("新增目標", "New Goal", code: appLanguage)) {
+                TextField(AppLanguage.text("名稱，例如 旅行基金", "Name, e.g. Travel Fund", code: appLanguage), text: $name)
+                TextField(AppLanguage.text("目標金額（港幣）", "Target amount (HKD)", code: appLanguage), text: $targetText)
                     .keyboardType(.decimalPad)
-                Button("新增") {
+                Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
                     guard let target = Double(targetText), target > 0, !name.isEmpty else { return }
                     goals.append(SavingsGoal(name: name, targetMinor: Int((target * 100.0).rounded())))
                     FeatureStore.savingsGoals = goals
@@ -814,6 +823,7 @@ struct SavingsGoalsView: View {
 // MARK: - 多貨幣
 
 struct CurrencyView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @AppStorage("hideBalances") private var hideBalances = false
@@ -823,8 +833,8 @@ struct CurrencyView: View {
     private let codes = ["USD", "JPY", "CNY", "EUR", "GBP"]
 
     var body: some View {
-        featureForm(title: "多貨幣換算") {
-            Section("匯率（1 單位 = 港幣）") {
+        featureForm(title: AppLanguage.text("多貨幣換算", "Multi-Currency Conversion", code: appLanguage)) {
+            Section(AppLanguage.text("匯率（1 單位 = 港幣）", "Exchange Rates (1 unit = HKD)", code: appLanguage)) {
                 ForEach(codes, id: \.self) { code in
                     HStack {
                         Text(code)
@@ -833,11 +843,11 @@ struct CurrencyView: View {
                             .foregroundStyle(Theme.secondaryText)
                     }
                 }
-                Button("上網更新匯率（免費來源）") {
+                Button(AppLanguage.text("上網更新匯率（免費來源）", "Update Rates Online (Free Source)", code: appLanguage)) {
                     Task {
                         let ok = await FeatureStore.refreshExchangeRates()
                         rates = FeatureStore.exchangeRates
-                        message = ok ? "匯率已更新。" : "更新失敗，繼續用離線匯率。"
+                        message = ok ? AppLanguage.text("匯率已更新。", "Rates updated.", code: appLanguage) : AppLanguage.text("更新失敗，繼續用離線匯率。", "Update failed. Continuing with offline rates.", code: appLanguage)
                     }
                 }
                 if !message.isEmpty {
@@ -845,15 +855,15 @@ struct CurrencyView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.accent)
                 }
-                Text("冇網絡嗰陣會用上次/預設匯率，唔會阻住記帳。")
+                Text(AppLanguage.text("冇網絡嗰陣會用上次/預設匯率，唔會阻住記帳。", "Without a connection, the last saved or default rates are used, so recording isn't interrupted.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
-            Section("外幣交易折合港幣") {
+            Section(AppLanguage.text("外幣交易折合港幣", "Foreign Transactions (Converted)", code: appLanguage)) {
                 let foreign = transactions.filter { $0.currencyCode != "HKD" && $0.status == .confirmed }
                 if foreign.isEmpty {
-                    Text("未有外幣交易。")
+                    Text(AppLanguage.text("未有外幣交易。", "No foreign-currency transactions yet.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 }
                 ForEach(Array(foreign.prefix(20))) { transaction in
@@ -880,6 +890,7 @@ struct CurrencyView: View {
 // MARK: - 備份 / 還原 / 共享
 
 struct BackupView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Environment(\.modelContext) private var modelContext
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
@@ -888,27 +899,27 @@ struct BackupView: View {
     @State private var message = ""
 
     var body: some View {
-        featureForm(title: "備份 / 還原 / 共享") {
-            Section("備份") {
+        featureForm(title: AppLanguage.text("備份 / 還原 / 共享", "Backup / Restore / Sharing", code: appLanguage)) {
+            Section(AppLanguage.text("備份", "Backup", code: appLanguage)) {
                 if let exportURL = exportURL {
                     ShareLink(item: exportURL) {
-                        Label("分享備份檔", systemImage: "square.and.arrow.up")
+                        Label(AppLanguage.text("分享備份檔", "Share Backup File", code: appLanguage), systemImage: "square.and.arrow.up")
                     }
                 } else {
-                    Button("產生備份檔") {
+                    Button(AppLanguage.text("產生備份檔", "Create Backup File", code: appLanguage)) {
                         exportURL = makeBackupFile()
                     }
                 }
-                Text("備份包含全部交易、期初結餘、自訂分類、定期規則、卡同目標。存去檔案/iCloud Drive 就得。")
+                Text(AppLanguage.text("備份包含全部交易、期初結餘、自訂分類、定期規則、卡同目標。存去檔案/iCloud Drive 就得。", "The backup includes all transactions, opening balances, custom categories, recurring rules, cards and goals. Save it to Files or iCloud Drive.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
-            Section("還原 / 共享帳本") {
-                Button("匯入備份檔（合併，唔覆蓋）") {
+            Section(AppLanguage.text("還原 / 共享帳本", "Restore / Shared Ledger", code: appLanguage)) {
+                Button(AppLanguage.text("匯入備份檔（合併，唔覆蓋）", "Import Backup File (Merge, Doesn't Overwrite)", code: appLanguage)) {
                     showingImporter = true
                 }
-                Text("共享帳本做法：將備份檔傳畀屋企人（AirDrop/訊息/iCloud Drive 共享資料夾），對方喺度匯入就會合併，重複交易自動略過。證書簽名版用唔到 CloudKit 即時同步，所以用檔案共享代替，唔使開帳戶。")
+                Text(AppLanguage.text("共享帳本做法：將備份檔傳畀屋企人（AirDrop/訊息/iCloud Drive 共享資料夾），對方喺度匯入就會合併，重複交易自動略過。證書簽名版用唔到 CloudKit 即時同步，所以用檔案共享代替，唔使開帳戶。", "To share a ledger: send the backup file to family (AirDrop, Messages, or a shared iCloud Drive folder). When they import it here, transactions merge and duplicates are skipped automatically. The certificate-signed build can't use CloudKit live sync, so file sharing is used instead — no account needed.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 if !message.isEmpty {
@@ -945,12 +956,12 @@ struct BackupView: View {
                 }
             }
             guard let data = try? Data(contentsOf: url) else {
-                message = "讀唔到檔案。"
+                message = AppLanguage.text("讀唔到檔案。", "Couldn't read the file.", code: appLanguage)
                 return
             }
             message = BackupHelper.restore(data: data, context: modelContext)
         case .failure(let error):
-            message = "匯入失敗：" + error.localizedDescription
+            message = AppLanguage.text("匯入失敗：", "Import failed: ", code: appLanguage) + error.localizedDescription
         }
     }
 }
@@ -958,13 +969,14 @@ struct BackupView: View {
 // MARK: - 多帳本
 
 struct LedgersView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var ledgers: [String] = []
     @State private var current = "個人"
     @State private var newName = ""
 
     var body: some View {
-        featureForm(title: "多帳本") {
-            Section("目前帳本") {
+        featureForm(title: AppLanguage.text("多帳本", "Multiple Ledgers", code: appLanguage)) {
+            Section(AppLanguage.text("目前帳本", "Current Ledger", code: appLanguage)) {
                 ForEach(ledgers, id: \.self) { name in
                     Button {
                         current = name
@@ -996,15 +1008,15 @@ struct LedgersView: View {
                         FeatureStore.currentLedger = current
                     }
                 }
-                Text("新交易會入目前帳本；帳目頁只顯示目前帳本。")
+                Text(AppLanguage.text("新交易會入目前帳本；帳目頁只顯示目前帳本。", "New transactions go into the current ledger; the Ledger tab only shows the current ledger.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
-            Section("新增帳本") {
+            Section(AppLanguage.text("新增帳本", "New Ledger", code: appLanguage)) {
                 HStack {
-                    TextField("名稱，例如 旅行 / 生意", text: $newName)
-                    Button("新增") {
+                    TextField(AppLanguage.text("名稱，例如 旅行 / 生意", "Name, e.g. Travel / Business", code: appLanguage), text: $newName)
+                    Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
                         let name = newName.trimmingCharacters(in: .whitespaces)
                         if !name.isEmpty && !ledgers.contains(name) {
                             ledgers.append(name)
@@ -1026,6 +1038,7 @@ struct LedgersView: View {
 // MARK: - 自訂分類
 
 struct CustomCategoriesView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var categories: [CustomCategory] = []
     @State private var showingEditor = false
     @State private var editingOldName: String? = nil
@@ -1034,10 +1047,10 @@ struct CustomCategoriesView: View {
     @State private var editingColorHex = "2ED573"
 
     var body: some View {
-        featureForm(title: "自訂分類") {
-            Section("我嘅分類（撳入去改名、換圖示、改顏色）") {
+        featureForm(title: AppLanguage.text("自訂分類", "Custom Categories", code: appLanguage)) {
+            Section(AppLanguage.text("我嘅分類（撳入去改名、換圖示、改顏色）", "My Categories (tap to rename, change icon or colour)", code: appLanguage)) {
                 if categories.isEmpty {
-                    Text("未有自訂分類。")
+                    Text(AppLanguage.text("未有自訂分類。", "No custom categories yet.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 }
                 ForEach(categories) { category in
@@ -1067,11 +1080,11 @@ struct CustomCategoriesView: View {
             }
             .listRowBackground(Theme.card)
             Section {
-                Button("新增分類") {
+                Button(AppLanguage.text("新增分類", "Add Category", code: appLanguage)) {
                     openEditor(oldName: nil, name: "", icon: "🏷️", colorHex: "2ED573")
                 }
                 .foregroundStyle(Theme.accent)
-                Text("新增交易嗰陣可以揀自訂分類；分類學習亦會記住。")
+                Text(AppLanguage.text("新增交易嗰陣可以揀自訂分類；分類學習亦會記住。", "You can pick a custom category when adding a transaction; merchant learning remembers it too.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -1120,16 +1133,17 @@ extension Color {
 // MARK: - Face ID
 
 struct SecurityView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var enabled = false
 
     var body: some View {
-        featureForm(title: "Face ID 鎖") {
+        featureForm(title: AppLanguage.text("Face ID 鎖", "Face ID Lock", code: appLanguage)) {
             Section {
-                Toggle("開 app 需要 Face ID / 密碼", isOn: $enabled)
+                Toggle(AppLanguage.text("開 app 需要 Face ID / 密碼", "Require Face ID / passcode to open the app", code: appLanguage), isOn: $enabled)
                     .onChange(of: enabled) { _, newValue in
                         FeatureStore.faceIDEnabled = newValue
                     }
-                Text("開啟之後，每次開 app 都要驗證先睇到帳目。")
+                Text(AppLanguage.text("開啟之後，每次開 app 都要驗證先睇到帳目。", "Once enabled, you'll need to verify every time you open the app to see your ledger.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -1142,17 +1156,18 @@ struct SecurityView: View {
 // MARK: - 月結單匯入
 
 struct StatementImportView: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Environment(\.modelContext) private var modelContext
     @State private var showingImporter = false
     @State private var message = ""
 
     var body: some View {
-        featureForm(title: "匯入月結單") {
+        featureForm(title: AppLanguage.text("匯入月結單", "Import Statement", code: appLanguage)) {
             Section {
-                Button("揀 CSV / PDF 月結單") {
+                Button(AppLanguage.text("揀 CSV / PDF 月結單", "Choose a CSV / PDF Statement", code: appLanguage)) {
                     showingImporter = true
                 }
-                Text("支援銀行 CSV 同文字型 PDF。匯入嘅交易會入待確認，你核對先正式入帳；重複行自動略過。舊帳 CSV 亦可以用呢度匯入。")
+                Text(AppLanguage.text("支援銀行 CSV 同文字型 PDF。匯入嘅交易會入待確認，你核對先正式入帳；重複行自動略過。舊帳 CSV 亦可以用呢度匯入。", "Supports bank CSVs and text-based PDFs. Imported transactions go to Pending for you to check before they're posted; duplicate rows are skipped automatically. You can also import older CSVs here.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 if !message.isEmpty {
@@ -1182,10 +1197,10 @@ struct StatementImportView: View {
             } else if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
                 message = StatementImporter.importCSV(text: text, context: modelContext, ledgerName: FeatureStore.currentLedger)
             } else {
-                message = "讀唔到檔案，或者唔係 UTF-8 文字。"
+                message = AppLanguage.text("讀唔到檔案，或者唔係 UTF-8 文字。", "Couldn't read the file, or it isn't UTF-8 text.", code: appLanguage)
             }
         case .failure(let error):
-            message = "匯入失敗：" + error.localizedDescription
+            message = AppLanguage.text("匯入失敗：", "Import failed: ", code: appLanguage) + error.localizedDescription
         }
     }
 }
