@@ -256,6 +256,30 @@ struct LearnedMerchantsView: View {
                 .disabled(newMerchant.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .listRowBackground(Theme.card)
+            if let editingMerchant = editingMerchant {
+                Section(AppLanguage.text("改分類：", "Change category: ", code: appLanguage) + editingMerchant) {
+                    Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $editingCategoryRaw) {
+                        ForEach(categoryOptions, id: \.self) { name in
+                            Text(name).tag(name)
+                        }
+                    }
+                    Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $editingAccount) {
+                        ForEach(accountOptions, id: \.self) { name in
+                            Text(name).tag(name)
+                        }
+                    }
+                    Button(AppLanguage.text("儲存修改", "Save Changes", code: appLanguage)) {
+                        FeatureStore.learn(merchant: editingMerchant, categoryRaw: editingCategoryRaw, accountName: editingAccount)
+                        map = FeatureStore.learnedMap
+                        self.editingMerchant = nil
+                    }
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
+                        self.editingMerchant = nil
+                    }
+                    .foregroundStyle(Theme.secondaryText)
+                }
+                .listRowBackground(Theme.card)
+            }
             if groupedMerchants.isEmpty {
                 Section {
                     Text(AppLanguage.text("未有學習紀錄。", "No learned merchants yet.", code: appLanguage))
@@ -264,8 +288,7 @@ struct LearnedMerchantsView: View {
                 .listRowBackground(Theme.card)
             }
             ForEach(groupedMerchants, id: \.category) { group in
-                // v4.1.7：組標題加數量（例如「餐飲（3）」）。
-                Section(group.category + "（\(group.items.count)）") {
+                Section(group.category) {
                     ForEach(group.items, id: \.merchant) { item in
                         Button {
                             editingMerchant = item.merchant
@@ -297,120 +320,6 @@ struct LearnedMerchantsView: View {
             }
         }
         .onAppear { map = FeatureStore.learnedMap }
-        // v4.1.7：編輯改用對話框（商戶名稱＋分類＋戶口，底部刪除／取消／儲存）。
-        .sheet(isPresented: Binding(get: { editingMerchant != nil }, set: { if !$0 { editingMerchant = nil } })) {
-            if let editingMerchant = editingMerchant {
-                MerchantRuleEditSheet(originalMerchant: editingMerchant, categoryRaw: editingCategoryRaw, account: editingAccount) {
-                    map = FeatureStore.learnedMap
-                    self.editingMerchant = nil
-                }
-            }
-        }
-    }
-}
-
-// MARK: - 商戶規則編輯對話框（v4.1.7）
-
-struct MerchantRuleEditSheet: View {
-    var originalMerchant: String
-    var onDone: () -> Void
-    @AppStorage("appLanguage") private var appLanguage = "system"
-    @Environment(\.dismiss) private var dismiss
-    @State private var name: String
-    @State private var categoryRaw: String
-    @State private var account: String
-
-    private let accountOptions = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
-
-    private var categoryOptions: [String] {
-        var options = ExpenseCategory.allCases.map { $0.rawValue }
-        for custom in FeatureStore.customCategories where !options.contains(custom.name) {
-            options.append(custom.name)
-        }
-        return options
-    }
-
-    init(originalMerchant: String, categoryRaw: String, account: String, onDone: @escaping () -> Void) {
-        self.originalMerchant = originalMerchant
-        self.onDone = onDone
-        _name = State(initialValue: originalMerchant)
-        _categoryRaw = State(initialValue: categoryRaw)
-        _account = State(initialValue: account)
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                Form {
-                    Section(AppLanguage.text("商戶名稱", "Merchant name", code: appLanguage)) {
-                        TextField(AppLanguage.text("商戶名，例如 麥當勞", "Merchant name, e.g. McDonald's", code: appLanguage), text: $name)
-                    }
-                    .listRowBackground(Theme.card)
-                    Section(AppLanguage.text("分類", "Category", code: appLanguage)) {
-                        Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $categoryRaw) {
-                            ForEach(categoryOptions, id: \.self) { option in
-                                Text(option).tag(option)
-                            }
-                        }
-                    }
-                    .listRowBackground(Theme.card)
-                    Section(AppLanguage.text("戶口", "Account", code: appLanguage)) {
-                        Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $account) {
-                            ForEach(accountOptions, id: \.self) { option in
-                                Text(option).tag(option)
-                            }
-                        }
-                    }
-                    .listRowBackground(Theme.card)
-                }
-                .scrollContentBackground(.hidden)
-                HStack(spacing: 12) {
-                    Button(AppLanguage.text("刪除", "Delete", code: appLanguage), role: .destructive) {
-                        FeatureStore.removeLearned(merchant: originalMerchant)
-                        dismiss()
-                        onDone()
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Theme.cardLight)
-                    .foregroundStyle(Theme.expense)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
-                        dismiss()
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Theme.cardLight)
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
-                        save()
-                        dismiss()
-                        onDone()
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Theme.accent)
-                    .foregroundStyle(.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                .padding(16)
-            }
-            .background(Theme.background)
-            .navigationTitle(AppLanguage.text("編輯商戶規則", "Edit Merchant Rule", code: appLanguage))
-            .navigationBarTitleDisplayMode(.inline)
-        }
-    }
-
-    private func save() {
-        let newName = name.trimmingCharacters(in: .whitespaces)
-        guard !newName.isEmpty else { return }
-        // 改咗商戶名就刪舊規則、寫新規則；淨係改分類／戶口就直接覆蓋。
-        if newName != originalMerchant {
-            FeatureStore.removeLearned(merchant: originalMerchant)
-        }
-        FeatureStore.learn(merchant: newName, categoryRaw: categoryRaw, accountName: account)
     }
 }
 
@@ -499,21 +408,12 @@ struct RecurringRulesView: View {
 struct AlertSettingsView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("monthlyBudgetHKD") private var budgetHKD: Double = 0
-    // v4.1.7：超支提醒開關由設定頁搬入嚟（顯示與功能 → 預算提示）。
-    @AppStorage("overBudgetAlertsEnabled") private var overBudgetAlertsEnabled = true
     @State private var budgetText = ""
     @State private var anomalyText = ""
     @State private var message = ""
 
     var body: some View {
         featureForm(title: AppLanguage.text("預算 / 異常提醒", "Budget / Anomaly Alerts", code: appLanguage)) {
-            Section(AppLanguage.text("超支提醒", "Over-budget alerts", code: appLanguage)) {
-                Toggle(AppLanguage.text("超支提醒", "Over-budget alerts", code: appLanguage), isOn: $overBudgetAlertsEnabled)
-                Text(AppLanguage.text("開咗先會喺超出預算嗰陣彈本機通知。", "Only alerts you on-device when you go over budget."))
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            .listRowBackground(Theme.card)
             Section(AppLanguage.text("每月預算", "Monthly Budget", code: appLanguage)) {
                 TextField(AppLanguage.text("預算（港幣）", "Budget (HKD)", code: appLanguage), text: $budgetText)
                     .keyboardType(.decimalPad)
@@ -946,8 +846,6 @@ struct CurrencyView: View {
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @AppStorage("hideBalances") private var hideBalances = false
-    // v4.1.7：顯示貨幣由設定頁搬入嚟（記帳 → 貨幣）。
-    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
     @State private var rates: [String: Double] = [:]
     @State private var message = ""
 
@@ -960,17 +858,6 @@ struct CurrencyView: View {
 
     var body: some View {
         featureForm(title: AppLanguage.text("多貨幣換算", "Multi-Currency Conversion", code: appLanguage)) {
-            Section(AppLanguage.text("顯示貨幣", "Display currency", code: appLanguage)) {
-                Picker(AppLanguage.text("顯示貨幣", "Display currency", code: appLanguage), selection: $displayCurrency) {
-                    ForEach(["HKD", "USD", "JPY", "CNY", "EUR", "GBP"], id: \.self) { code in
-                        Text(code).tag(code)
-                    }
-                }
-                Text(AppLanguage.text("帳目總計、統計同戶口結餘會換算做呢個貨幣顯示；交易本身保留原本貨幣。", "Ledger totals, stats and account balances are converted to this currency. Each transaction keeps its original currency."))
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            .listRowBackground(Theme.card)
             Section(AppLanguage.text("匯率（1 單位 = 港幣）", "Exchange Rates (1 unit = HKD)", code: appLanguage)) {
                 ForEach(codes, id: \.self) { code in
                     HStack {
