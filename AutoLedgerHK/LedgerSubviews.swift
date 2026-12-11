@@ -8,6 +8,7 @@ struct CalendarMonthView: View {
     var transactions: [LedgerTransaction]
     var onSelectDay: ((Date) -> Void)? = nil
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("appLanguage") private var appLanguage = "system"
 
     private var daysInMonth: Int {
         Calendar.current.range(of: .day, in: .month, for: month)?.count ?? 30
@@ -40,8 +41,8 @@ struct CalendarMonthView: View {
         ScrollView {
             VStack(spacing: 12) {
                 HStack(spacing: 0) {
-                    ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { title in
-                        Text(title)
+                    ForEach([("一", "Mon"), ("二", "Tue"), ("三", "Wed"), ("四", "Thu"), ("五", "Fri"), ("六", "Sat"), ("日", "Sun")], id: \.0) { pair in
+                        Text(AppLanguage.text(pair.0, pair.1, code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                             .frame(maxWidth: .infinity)
@@ -55,7 +56,7 @@ struct CalendarMonthView: View {
                         dayCell(day)
                     }
                 }
-                Text("格仔下面係嗰日支出總額（已確認，顯示貨幣）。撳任何一日會跳去每日列表睇嗰日交易。")
+                Text(AppLanguage.text("格仔下面係嗰日支出總額（已確認，顯示貨幣）。撳任何一日會跳去每日列表睇嗰日交易。", "Each cell shows that day's confirmed spending total (in the display currency). Tap any day to see that day's transactions.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -107,6 +108,7 @@ struct BudgetView: View {
 
     @AppStorage("monthlyBudgetHKD") private var budgetHKD: Double = 0
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var showingEditor = false
     @State private var budgetText = ""
 
@@ -203,14 +205,14 @@ struct BudgetView: View {
                         Image(systemName: "chart.pie")
                             .font(.largeTitle)
                             .foregroundStyle(Theme.secondaryText)
-                        Text("未設定每月預算")
+                        Text(AppLanguage.text("未設定每月預算", "No monthly budget set", code: appLanguage))
                             .font(.headline)
                             .foregroundStyle(.white)
-                        Text("設定之後，呢度會顯示本月支出用咗預算幾多。")
+                        Text(AppLanguage.text("設定之後，呢度會顯示本月支出用咗預算幾多。", "Once set, this shows how much of the monthly budget this month's spending has used.", code: appLanguage))
                             .font(.subheadline)
                             .foregroundStyle(Theme.secondaryText)
                             .multilineTextAlignment(.center)
-                        Button("設定預算") {
+                        Button(AppLanguage.text("設定預算", "Set budget", code: appLanguage)) {
                             budgetText = ""
                             showingEditor = true
                         }
@@ -225,18 +227,18 @@ struct BudgetView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("\(LedgerFormat.monthTitle(month))預算")
+                            Text(AppLanguage.text("\(LedgerFormat.monthTitle(month))預算", "\(LedgerFormat.monthTitle(month)) Budget", code: appLanguage))
                                 .font(.headline)
                                 .foregroundStyle(.white)
                             Spacer()
-                            Button("修改") {
+                            Button(AppLanguage.text("修改", "Edit", code: appLanguage)) {
                                 budgetText = String(format: "%.0f", budgetHKD)
                                 showingEditor = true
                             }
                             .foregroundStyle(Theme.accent)
                         }
                         // v4.1.4：預算金額全部經 maskedBalanceText，隱藏結餘開咗就變「****」。
-                        Text("已用 \(FeatureStore.maskedBalanceText(monthExpense)) / \(FeatureStore.maskedBalanceText(budgetDisplayMinor))")
+                        Text(AppLanguage.text("已用", "Used", code: appLanguage) + " \(FeatureStore.maskedBalanceText(monthExpense)) / \(FeatureStore.maskedBalanceText(budgetDisplayMinor))")
                             .foregroundStyle(Theme.secondaryText)
                         GeometryReader { geometry in
                             ZStack(alignment: .leading) {
@@ -249,11 +251,11 @@ struct BudgetView: View {
                         }
                         .frame(height: 14)
                         if monthExpense > budgetDisplayMinor {
-                            Text("已超出預算 \(FeatureStore.maskedBalanceText(monthExpense - budgetDisplayMinor))")
+                            Text(AppLanguage.text("已超出預算", "Over budget by", code: appLanguage) + " \(FeatureStore.maskedBalanceText(monthExpense - budgetDisplayMinor))")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.expense)
                         } else {
-                            Text("仲剩 \(FeatureStore.maskedBalanceText(budgetDisplayMinor - monthExpense))")
+                            Text(AppLanguage.text("仲剩", "Remaining", code: appLanguage) + " \(FeatureStore.maskedBalanceText(budgetDisplayMinor - monthExpense))")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.income)
                         }
@@ -275,23 +277,23 @@ struct BudgetView: View {
 
     private var dailyAvailableCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("每日可用金額")
+            Text(AppLanguage.text("每日可用金額", "Daily available amount", code: appLanguage))
                 .font(.headline)
                 .foregroundStyle(.white)
             if remainingDays <= 0 {
-                Text("呢個月已經完結。")
+                Text(AppLanguage.text("呢個月已經完結。", "This month has ended.", code: appLanguage))
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             } else if remainingBudgetMinor <= 0 {
-                Text("預算已經用晒，剩低 \(remainingDays) 日每日可用 $0.00。")
+                Text(AppLanguage.text("預算已經用晒，剩低 \(remainingDays) 日每日可用 $0.00。", remainingDays == 1 ? "Budget used up — $0.00 per day for the remaining 1 day." : "Budget used up — $0.00 per day for the remaining \(remainingDays) days.", code: appLanguage))
                     .font(.subheadline)
                     .foregroundStyle(Theme.expense)
             } else {
-                Text(FeatureStore.maskedBalanceText(dailyAvailableMinor) + " / 日")
+                Text(FeatureStore.maskedBalanceText(dailyAvailableMinor) + AppLanguage.text(" / 日", " / day", code: appLanguage))
                     .font(.title3)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.accent)
-                Text("剩餘預算 \(FeatureStore.maskedBalanceText(remainingBudgetMinor))，今個月仲剩 \(remainingDays) 日。")
+                Text(AppLanguage.text("剩餘預算 \(FeatureStore.maskedBalanceText(remainingBudgetMinor))，今個月仲剩 \(remainingDays) 日。", remainingDays == 1 ? "Remaining budget \(FeatureStore.maskedBalanceText(remainingBudgetMinor)), 1 day left this month." : "Remaining budget \(FeatureStore.maskedBalanceText(remainingBudgetMinor)), \(remainingDays) days left this month.", code: appLanguage))
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -304,11 +306,11 @@ struct BudgetView: View {
 
     private var accountSplitCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("按付款方式分拆")
+            Text(AppLanguage.text("按付款方式分拆", "Split by payment method", code: appLanguage))
                 .font(.headline)
                 .foregroundStyle(.white)
             if accountSplits.isEmpty {
-                Text("今個月未有已確認支出。")
+                Text(AppLanguage.text("今個月未有已確認支出。", "No confirmed expenses this month.", code: appLanguage))
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             } else {
@@ -353,11 +355,11 @@ struct BudgetView: View {
 
     private var dailyTrendCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("每日支出趨勢")
+            Text(AppLanguage.text("每日支出趨勢", "Daily spending trend", code: appLanguage))
                 .font(.headline)
                 .foregroundStyle(.white)
             if maxDailyExpense <= 0 {
-                Text("今個月未有已確認支出。")
+                Text(AppLanguage.text("今個月未有已確認支出。", "No confirmed expenses this month.", code: appLanguage))
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             } else {
@@ -398,24 +400,24 @@ struct BudgetView: View {
     private var budgetEditor: some View {
         NavigationStack {
             Form {
-                Section("每月預算（港幣）") {
-                    TextField("例如 8000", text: $budgetText)
+                Section(AppLanguage.text("每月預算（港幣）", "Monthly budget (HKD)", code: appLanguage)) {
+                    TextField(AppLanguage.text("例如 8000", "e.g. 8000", code: appLanguage), text: $budgetText)
                         .keyboardType(.decimalPad)
                 }
                 Section {
-                    Button("儲存預算") {
+                    Button(AppLanguage.text("儲存預算", "Save budget", code: appLanguage)) {
                         if let value = Double(budgetText), value > 0 {
                             budgetHKD = value
                         }
                         showingEditor = false
                     }
-                    Button("清除預算", role: .destructive) {
+                    Button(AppLanguage.text("清除預算", "Clear budget", code: appLanguage), role: .destructive) {
                         budgetHKD = 0
                         showingEditor = false
                     }
                 }
             }
-            .navigationTitle("設定預算")
+            .navigationTitle(AppLanguage.text("設定預算", "Set budget", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
         }
         .preferredColorScheme(.dark)
@@ -428,6 +430,7 @@ struct MonthlyNoteView: View {
     var month: Date
 
     @State private var noteText = ""
+    @AppStorage("appLanguage") private var appLanguage = "system"
 
     private var storageKey: String {
         "monthlyNote-" + LedgerFormat.monthKey(month)
@@ -435,7 +438,7 @@ struct MonthlyNoteView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("\(LedgerFormat.monthTitle(month))備註")
+            Text(AppLanguage.text("\(LedgerFormat.monthTitle(month))備註", "\(LedgerFormat.monthTitle(month)) Notes", code: appLanguage))
                 .font(.headline)
                 .foregroundStyle(.white)
             TextEditor(text: $noteText)
@@ -444,7 +447,7 @@ struct MonthlyNoteView: View {
                 .background(Theme.card)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .frame(minHeight: 180)
-            Text("備註只儲喺部機，自動儲存。")
+            Text(AppLanguage.text("備註只儲喺部機，自動儲存。", "Notes are stored only on this device and save automatically.", code: appLanguage))
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
             Spacer()
@@ -527,6 +530,7 @@ enum RecurringFrequencyStore {
 struct SubscriptionListView: View {
     var transactions: [LedgerTransaction]
 
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var rules: [RecurringRule] = []
     @State private var showingAddRule = false
     @State private var newMerchant = ""
@@ -552,11 +556,20 @@ struct SubscriptionListView: View {
         return options
     }
 
+    /// 頻率係儲存用嘅中文 key（"每日" / "每週" / "每月"），顯示嗰陣先翻譯，唔改儲存值。
+    private func frequencyLabel(_ zh: String) -> String {
+        switch zh {
+        case "每日": return AppLanguage.text("每日", "Daily", code: appLanguage)
+        case "每週": return AppLanguage.text("每週", "Weekly", code: appLanguage)
+        default: return AppLanguage.text("每月", "Monthly", code: appLanguage)
+        }
+    }
+
     var body: some View {
         List {
-            Section("定期交易規則") {
+            Section(AppLanguage.text("定期交易規則", "Recurring rules", code: appLanguage)) {
                 if rules.isEmpty {
-                    Text("未有定期交易規則。撳右上角 + 新增，例如 Netflix 每月扣款。")
+                    Text(AppLanguage.text("未有定期交易規則。撳右上角 + 新增，例如 Netflix 每月扣款。", "No recurring rules yet. Tap + at the top right to add one, e.g. Netflix charged monthly.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 } else {
                     ForEach($rules) { $rule in
@@ -572,9 +585,9 @@ struct SubscriptionListView: View {
                 }
             }
             .listRowBackground(Theme.card)
-            Section("訂閱交易（已確認）") {
+            Section(AppLanguage.text("訂閱交易（已確認）", "Subscription transactions (confirmed)", code: appLanguage)) {
                 if subscriptions.isEmpty {
-                    Text("未有訂閱交易。將 Netflix、Spotify 等交易分類揀做「訂閱」，就會喺呢度列出。")
+                    Text(AppLanguage.text("未有訂閱交易。將 Netflix、Spotify 等交易分類揀做「訂閱」，就會喺呢度列出。", "No subscription transactions yet. Set a transaction's category to \"訂閱\" (e.g. Netflix, Spotify) and it will appear here.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 } else {
                     ForEach(subscriptions) { transaction in
@@ -617,14 +630,19 @@ struct SubscriptionListView: View {
         let frequency = RecurringFrequencyStore.frequency(for: rule.wrappedValue)
         let nextDate = RecurringFrequencyStore.nextDate(for: rule.wrappedValue)
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_HK")
-        formatter.dateFormat = "yyyy年M月d日"
+        if AppLanguage.isEnglish(code: appLanguage) {
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MMM d, yyyy"
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+            formatter.dateFormat = "yyyy年M月d日"
+        }
         let nextText = formatter.string(from: nextDate)
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(rule.wrappedValue.merchant)
                     .foregroundStyle(.white)
-                Text(frequency + "・下次 " + nextText + "・" + rule.wrappedValue.categoryRaw + "・" + rule.wrappedValue.accountName)
+                Text(frequencyLabel(frequency) + "・" + AppLanguage.text("下次 ", "Next ", code: appLanguage) + nextText + "・" + rule.wrappedValue.categoryRaw + "・" + rule.wrappedValue.accountName)
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -641,42 +659,42 @@ struct SubscriptionListView: View {
     private var addRuleSheet: some View {
         NavigationStack {
             Form {
-                Section("新增定期交易") {
-                    TextField("商戶，例如 Netflix", text: $newMerchant)
-                    TextField("金額（港幣）", text: $newAmountText)
+                Section(AppLanguage.text("新增定期交易", "Add recurring transaction", code: appLanguage)) {
+                    TextField(AppLanguage.text("商戶，例如 Netflix", "Merchant, e.g. Netflix", code: appLanguage), text: $newMerchant)
+                    TextField(AppLanguage.text("金額（港幣）", "Amount (HKD)", code: appLanguage), text: $newAmountText)
                         .keyboardType(.decimalPad)
-                    Picker("頻率", selection: $newFrequency) {
+                    Picker(AppLanguage.text("頻率", "Frequency", code: appLanguage), selection: $newFrequency) {
                         ForEach(RecurringFrequencyStore.frequencies, id: \.self) { frequency in
-                            Text(frequency).tag(frequency)
+                            Text(frequencyLabel(frequency)).tag(frequency)
                         }
                     }
-                    DatePicker("下次日期", selection: $newNextDate, displayedComponents: .date)
-                    Picker("戶口", selection: $newAccountName) {
+                    DatePicker(AppLanguage.text("下次日期", "Next date", code: appLanguage), selection: $newNextDate, displayedComponents: .date)
+                    Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $newAccountName) {
                         ForEach(accountOptions, id: \.self) { name in
                             Text(name).tag(name)
                         }
                     }
-                    Picker("分類", selection: $newCategoryRaw) {
+                    Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $newCategoryRaw) {
                         ForEach(ExpenseCategory.allCases) { category in
                             Text(category.rawValue).tag(category.rawValue)
                         }
                     }
-                    Text("每日 / 每週 / 每月頻率都會按設定自動產生入待確認。")
+                    Text(AppLanguage.text("每日 / 每週 / 每月頻率都會按設定自動產生入待確認。", "Daily / Weekly / Monthly rules auto-generate into the pending queue as set.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                 }
                 Section {
-                    Button("儲存定期交易") {
+                    Button(AppLanguage.text("儲存定期交易", "Save recurring transaction", code: appLanguage)) {
                         saveNewRule()
                     }
                     .disabled(newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || Double(newAmountText) == nil)
                 }
             }
-            .navigationTitle("新增定期交易")
+            .navigationTitle(AppLanguage.text("新增定期交易", "Add recurring transaction", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showingAddRule = false }
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) { showingAddRule = false }
                 }
             }
         }
@@ -713,6 +731,7 @@ struct PendingTransactionsView: View {
     // 主頁已經按當前帳本、待確認狀態、排除垃圾桶篩好，sheet 唔再自己篩。
     let transactions: [LedgerTransaction]
 
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var editingTransaction: LedgerTransaction? = nil
 
     private var pending: [LedgerTransaction] {
@@ -728,7 +747,7 @@ struct PendingTransactionsView: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.largeTitle)
                             .foregroundStyle(Theme.accent)
-                        Text("冇待確認交易")
+                        Text(AppLanguage.text("冇待確認交易", "No pending transactions", code: appLanguage))
                             .foregroundStyle(.white)
                     }
                 } else {
@@ -737,7 +756,7 @@ struct PendingTransactionsView: View {
                             ForEach(pending) { transaction in
                                 pendingCard(transaction)
                             }
-                            Text("呢版只係睇，唔會改動任何紀錄。唔要嘅交易請返去主頁撳 ✕，會移去垃圾桶，3 日內可以喺設定還原。")
+                            Text(AppLanguage.text("呢版只係睇，唔會改動任何紀錄。唔要嘅交易請返去主頁撳 ✕，會移去垃圾桶，3 日內可以喺設定還原。", "This page is view-only and changes nothing. To discard a transaction, go back to the Ledger tab and tap ✕ — it moves to Trash, where you can restore it within 3 days from Settings.", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                                 .multilineTextAlignment(.center)
@@ -747,11 +766,11 @@ struct PendingTransactionsView: View {
                     }
                 }
             }
-            .navigationTitle("待確認交易")
+            .navigationTitle(AppLanguage.text("待確認交易", "Pending transactions", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("關閉") { dismiss() }
+                    Button(AppLanguage.text("關閉", "Close", code: appLanguage)) { dismiss() }
                 }
             }
             .sheet(item: $editingTransaction) { transaction in
@@ -776,7 +795,7 @@ struct PendingTransactionsView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                     if let sender = transaction.sender, !sender.isEmpty {
-                        Text("來源：\(sender)")
+                        Text(AppLanguage.text("來源：", "Source: ", code: appLanguage) + sender)
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -795,7 +814,7 @@ struct PendingTransactionsView: View {
                     color: Theme.categoryColor(transaction.category)
                 )
                 if transaction.needsReview {
-                    ChipView(text: "請核對", systemImage: "exclamationmark.triangle.fill", color: .orange)
+                    ChipView(text: AppLanguage.text("請核對", "Please check", code: appLanguage), systemImage: "exclamationmark.triangle.fill", color: .orange)
                 }
                 Spacer()
             }
@@ -811,7 +830,7 @@ struct PendingTransactionsView: View {
                 Button {
                     editingTransaction = transaction
                 } label: {
-                    Label("編輯", systemImage: "pencil")
+                    Label(AppLanguage.text("編輯", "Edit", code: appLanguage), systemImage: "pencil")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(Theme.cardLight)
@@ -862,8 +881,14 @@ struct TrashView: View {
     @Query(filter: #Predicate<LedgerTransaction> { $0.isTrashed }, sort: \LedgerTransaction.trashedAt, order: .reverse)
     private var trashed: [LedgerTransaction]
 
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var showingClearConfirm = false
     @State private var deleteTarget: LedgerTransaction? = nil
+
+    private func daysLeftText(for transaction: LedgerTransaction) -> String {
+        let days = TrashHelper.daysLeft(for: transaction)
+        return AppLanguage.text("剩 \(days) 日自動刪除", days == 1 ? "Auto-deletes in 1 day" : "Auto-deletes in \(days) days", code: appLanguage)
+    }
 
     var body: some View {
         ZStack {
@@ -873,9 +898,9 @@ struct TrashView: View {
                     Image(systemName: "trash")
                         .font(.largeTitle)
                         .foregroundStyle(Theme.secondaryText)
-                    Text("垃圾桶係空嘅")
+                    Text(AppLanguage.text("垃圾桶係空嘅", "Trash is empty", code: appLanguage))
                         .foregroundStyle(.white)
-                    Text("刪咗嘅待確認交易會喺呢度留 3 日，3 日內可以還原，過期自動永久刪除。")
+                    Text(AppLanguage.text("刪咗嘅待確認交易會喺呢度留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay here for 3 days. You can restore them within 3 days; after that they are permanently deleted automatically.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .multilineTextAlignment(.center)
@@ -884,7 +909,7 @@ struct TrashView: View {
             } else {
                 List {
                     Section {
-                        Text("只保留 3 日：刪咗超過 3 日會自動永久刪除，之後還原唔返。")
+                        Text(AppLanguage.text("只保留 3 日：刪咗超過 3 日會自動永久刪除，之後還原唔返。", "Kept for 3 days only: items deleted over 3 days ago are permanently deleted automatically and cannot be restored.", code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -909,7 +934,7 @@ struct TrashView: View {
                             // 背景 + 邊框、.buttonStyle(.plain) + .contentShape），撳位完全分開，
                             // 撳「還原」唔會同時觸發「永久刪除」。
                             HStack {
-                                Text("剩 \(TrashHelper.daysLeft(for: transaction)) 日自動刪除")
+                                Text(daysLeftText(for: transaction))
                                     .font(.caption)
                                     .foregroundStyle(.orange)
                                 Spacer()
@@ -917,7 +942,7 @@ struct TrashView: View {
                                     transaction.restoreFromTrash()
                                     try? modelContext.save()
                                 } label: {
-                                    Text("還原")
+                                    Text(AppLanguage.text("還原", "Restore", code: appLanguage))
                                         .font(.subheadline)
                                         .fontWeight(.semibold)
                                         .foregroundStyle(.black)
@@ -932,7 +957,7 @@ struct TrashView: View {
                             Button(role: .destructive) {
                                 deleteTarget = transaction
                             } label: {
-                                Text("永久刪除")
+                                Text(AppLanguage.text("永久刪除", "Delete permanently", code: appLanguage))
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
                                     .foregroundStyle(.red)
@@ -955,11 +980,11 @@ struct TrashView: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .navigationTitle("已刪除待確認")
+        .navigationTitle(AppLanguage.text("已刪除待確認", "Deleted pending", code: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("清空垃圾桶", role: .destructive) {
+                Button(AppLanguage.text("清空垃圾桶", "Empty trash", code: appLanguage), role: .destructive) {
                     showingClearConfirm = true
                 }
                 .disabled(trashed.isEmpty)
@@ -968,31 +993,31 @@ struct TrashView: View {
         .onAppear {
             TrashHelper.purgeExpired(context: modelContext)
         }
-        .confirmationDialog("永久刪除全部？", isPresented: $showingClearConfirm) {
-            Button("全部永久刪除", role: .destructive) {
+        .confirmationDialog(AppLanguage.text("永久刪除全部？", "Delete everything permanently?", code: appLanguage), isPresented: $showingClearConfirm) {
+            Button(AppLanguage.text("全部永久刪除", "Delete all permanently", code: appLanguage), role: .destructive) {
                 for transaction in trashed {
                     modelContext.delete(transaction)
                 }
                 try? modelContext.save()
             }
-            Button("取消", role: .cancel) {}
+            Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
         } message: {
-            Text("刪除咗就還原唔返。")
+            Text(AppLanguage.text("刪除咗就還原唔返。", "This cannot be undone.", code: appLanguage))
         }
-        .confirmationDialog("永久刪除呢筆？", isPresented: Binding(
+        .confirmationDialog(AppLanguage.text("永久刪除呢筆？", "Delete this transaction permanently?", code: appLanguage), isPresented: Binding(
             get: { deleteTarget != nil },
             set: { if !$0 { deleteTarget = nil } }
         )) {
-            Button("永久刪除", role: .destructive) {
+            Button(AppLanguage.text("永久刪除", "Delete permanently", code: appLanguage), role: .destructive) {
                 if let transaction = deleteTarget {
                     modelContext.delete(transaction)
                     try? modelContext.save()
                 }
                 deleteTarget = nil
             }
-            Button("取消", role: .cancel) { deleteTarget = nil }
+            Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) { deleteTarget = nil }
         } message: {
-            Text("刪除咗就還原唔返。")
+            Text(AppLanguage.text("刪除咗就還原唔返。", "This cannot be undone.", code: appLanguage))
         }
         .preferredColorScheme(.dark)
     }
