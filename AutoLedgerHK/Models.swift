@@ -55,6 +55,7 @@ enum ExpenseCategory: String, Codable, CaseIterable, Identifiable {
     case dining = "餐飲"
     case transport = "交通"
     case supermarket = "超市"
+    case convenience = "便利店"
     case shopping = "購物"
     case entertainment = "娛樂"
     case medical = "醫療"
@@ -75,6 +76,7 @@ enum ExpenseCategory: String, Codable, CaseIterable, Identifiable {
         case .dining: return "fork.knife"
         case .transport: return "tram.fill"
         case .supermarket: return "cart.fill"
+        case .convenience: return "storefront.fill"
         case .shopping: return "bag.fill"
         case .entertainment: return "play.tv.fill"
         case .medical: return "cross.case.fill"
@@ -95,12 +97,14 @@ enum TransactionSource: String, Codable {
     case shortcut
     case pasteTest
     case manual
+    case csvImport
 
     var label: String {
         switch self {
         case .shortcut: return "捷徑自動匯入"
         case .pasteTest: return "貼上測試"
         case .manual: return "手動新增"
+        case .csvImport: return "CSV 匯入"
         }
     }
 
@@ -110,6 +114,7 @@ enum TransactionSource: String, Codable {
         case .shortcut: return AppLanguage.text("捷徑自動匯入", "Shortcut auto-import")
         case .pasteTest: return AppLanguage.text("貼上測試", "Paste test")
         case .manual: return AppLanguage.text("手動新增", "Added manually")
+        case .csvImport: return AppLanguage.text("CSV 匯入", "CSV import")
         }
     }
 }
@@ -121,6 +126,9 @@ final class LedgerTransaction {
     var createdAt: Date
     /// 金額（minor units，例如港幣分）。永遠係正數，方向睇 directionRaw。
     var amountMinor: Int
+    /// v4.1.11：匯入時原檔嘅港幣金額（minor units，0 = 冇，照匯率換算）。
+    /// 總數／統計／AI／結餘優先用佢，唔用估計匯率重算外幣。
+    var hkdMinor: Int = 0
     var currencyCode: String
     var directionRaw: String
     var merchant: String

@@ -288,7 +288,7 @@ HStack {
 Text(t("版本", "Version"))
 .lineLimit(1)
 Spacer()
-Text("Meowney " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.10"))
+Text("Meowney " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.11"))
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(1)
 .minimumScaleFactor(0.8)
@@ -570,6 +570,7 @@ struct CustomCategoryEditor: View {
 }
 
 struct CategoryListView: View {
+    @Environment(\.modelContext) private var modelContext
     @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var overrides: [CustomCategory] = []
     @State private var showingEditor = false
@@ -697,6 +698,10 @@ struct CategoryListView: View {
         updated.append(saved)
         FeatureStore.customCategories = updated
         overrides = updated
+        if let oldName = editingOldName, oldName != saved.name,
+           ExpenseCategory(rawValue: oldName) == nil {
+            FeatureStore.renameCustomCategory(from: oldName, to: saved.name, context: modelContext)
+        }
     }
 }
 

@@ -117,6 +117,23 @@ enum FeatureStore {
         learnedMap = map
     }
 
+    /// 自訂分類改名同步：交易 customCategoryName + 商戶學習規則一齊改，持久化。
+    static func renameCustomCategory(from oldName: String, to newName: String, context: ModelContext) {
+        guard !oldName.isEmpty, oldName != newName else { return }
+        let descriptor = FetchDescriptor<LedgerTransaction>(
+            predicate: #Predicate { $0.customCategoryName == oldName }
+        )
+        if let rows = try? context.fetch(descriptor) {
+            for row in rows { row.customCategoryName = newName }
+            try? context.save()
+        }
+        var map = learnedMap
+        for (key, value) in map where value.hasPrefix(oldName + "|") {
+            map[key] = newName + String(value.dropFirst(oldName.count))
+        }
+        learnedMap = map
+    }
+
     // 交易用過嘅 tag 集合（UserDefaults stringArray）。
     static var allTags: [String] {
         get { defaults.stringArray(forKey: "allTags") ?? [] }
@@ -383,6 +400,15 @@ enum FeatureStore {
         let displayMajor = Double(hkdMinor) / 100.0 / displayRate
         let multiplier = display == "JPY" ? 1.0 : 100.0
         return Int((displayMajor * multiplier).rounded())
+    }
+
+    /// v4.1.11：一筆交易嘅顯示貨幣金額。匯入交易有原檔港幣金額（hkdMinor > 0）
+    /// 就用佢做基準，唔用匯率表重算，總數先同原檔一仙不差。
+    static func convertedMinor(for transaction: LedgerTransaction) -> Int {
+        if transaction.hkdMinor > 0 {
+            return convertedMinor(amountMinor: transaction.hkdMinor, currencyCode: "HKD")
+        }
+        return convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
     }
 
     /// 換算後金額文字（顯示貨幣），例如 JPY 交易揀 HKD 顯示就係「HKD 52.00」。
@@ -667,6 +693,8 @@ struct TransactionBackup: Codable {
     var tags: String = ""
     /// v4.1.6：轉賬目的地戶口（Models.swift 嘅 LedgerTransaction.destinationAccount）。
     var destinationAccount: String = ""
+    /// v4.1.11：匯入原檔港幣金額，舊備份冇呢欄就當 0。
+    var hkdMinor: Int? = nil
     var isTrashed: Bool = false
     var trashedAt: Date? = nil
     /// 收據相片唔入 JSON backup：CodingKeys 刻意唔包佢，encode / decode 都會略過。
@@ -694,6 +722,7 @@ struct TransactionBackup: Codable {
         case cashbackMinor
         case tags
         case destinationAccount
+        case hkdMinor
         case isTrashed
         case trashedAt
     }
@@ -745,6 +774,7 @@ enum BackupHelper {
                 cashbackMinor: transaction.cashbackMinor,
                 tags: transaction.tags,
                 destinationAccount: transaction.destinationAccount,
+                hkdMinor: transaction.hkdMinor,
                 isTrashed: transaction.isTrashed,
                 trashedAt: transaction.trashedAt,
                 receiptPhotoData: nil
@@ -809,6 +839,7 @@ enum BackupHelper {
             transaction.cashbackMinor = item.cashbackMinor
             transaction.tags = item.tags
             transaction.destinationAccount = item.destinationAccount
+            transaction.hkdMinor = item.hkdMinor ?? 0
             transaction.isTrashed = item.isTrashed
             transaction.trashedAt = item.trashedAt
             transaction.receiptPhotoData = item.receiptPhotoData
@@ -1203,6 +1234,7 @@ enum LocalAIAnswer {
         case .dining: return ["dining", "food", "eat", "restaurant", "meal"]
         case .transport: return ["transport", "travel", "taxi", "mtr", "bus"]
         case .supermarket: return ["supermarket", "grocery", "groceries"]
+        case .convenience: return ["convenience", "7-eleven", "circle k"]
         case .shopping: return ["shopping"]
         case .entertainment: return ["entertainment", "movie", "cinema"]
         case .medical: return ["medical", "doctor", "health", "clinic"]
@@ -1286,7 +1318,7 @@ enum LocalAIAnswer {
             if let category = matchedCategory(in: query) {
                 let total = todayExpense
                     .filter { $0.category == category }
-                    .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                    .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
                 if en {
                     return "Today's spending on \"" + category.rawValue + "\" is " + FeatureStore.maskedBalanceText(total) + "."
                 }
@@ -1295,14 +1327,14 @@ enum LocalAIAnswer {
             if let custom = matchedCustomCategory(in: query) {
                 let total = todayExpense
                     .filter { $0.customCategoryName == custom.name }
-                    .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                    .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
                 if en {
                     return "Today's spending on \"" + custom.name + "\" is " + FeatureStore.maskedBalanceText(total) + "."
                 }
                 return "今日「" + custom.name + "」支出 " + FeatureStore.maskedBalanceText(total) + "。"
             }
             let total = todayExpense
-                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
             if en {
                 return "Today's spending is " + FeatureStore.maskedBalanceText(total) + "."
             }
@@ -1365,7 +1397,7 @@ enum LocalAIAnswer {
                 netAssets += FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
             }
             for transaction in transactions where transaction.status == .confirmed {
-                let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                let converted = FeatureStore.convertedMinor(for: transaction)
                 if transaction.direction == .income {
                     netAssets += converted
                 } else if transaction.direction == .expense {
@@ -1382,7 +1414,7 @@ enum LocalAIAnswer {
             var dailyTotals: [Date: Int] = [:]
             for transaction in spending where transaction.direction == .expense {
                 let day = Calendar.current.startOfDay(for: transaction.createdAt)
-                dailyTotals[day, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                dailyTotals[day, default: 0] += FeatureStore.convertedMinor(for: transaction)
             }
             if let topDay = dailyTotals.max(by: { $0.value < $1.value }) {
                 if en {
@@ -1410,7 +1442,7 @@ enum LocalAIAnswer {
             }
             let subscriptionSpent = spending
                 .filter { $0.category == .subscription && $0.direction == .expense }
-                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
             if en {
                 return "Subscriptions cost about " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + " per month (recurring rules), and you have spent " + FeatureStore.maskedBalanceText(subscriptionSpent) + " on subscriptions " + monthLabelLower + "."
             }
@@ -1442,7 +1474,7 @@ enum LocalAIAnswer {
         if query.contains("商戶") || query.contains("邊間") || query.contains("merchant") || query.contains("which store") || query.contains("which shop") {
             var merchantTotals: [String: Int] = [:]
             for transaction in spending where transaction.direction == .expense {
-                merchantTotals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                merchantTotals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(for: transaction)
             }
             if let topMerchant = merchantTotals.max(by: { $0.value < $1.value }) {
                 if en {
@@ -1472,7 +1504,7 @@ enum LocalAIAnswer {
             if matchesChinese || matchesEnglish {
                 let total = spending
                     .filter { $0.category == category && $0.direction == .expense }
-                    .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                    .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
                 let count = spending.filter { $0.category == category && $0.direction == .expense }.count
                 if en {
                     return monthLabel + " spending on \"" + category.rawValue + "\" is " + FeatureStore.maskedBalanceText(total) + ", " + String(count) + " transactions."
@@ -1483,7 +1515,7 @@ enum LocalAIAnswer {
         for custom in FeatureStore.customCategories where query.contains(custom.name.lowercased()) {
             let total = spending
                 .filter { $0.customCategoryName == custom.name && $0.direction == .expense }
-                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
             if en {
                 return monthLabel + " spending on \"" + custom.name + "\" is " + FeatureStore.maskedBalanceText(total) + "."
             }
@@ -1518,9 +1550,9 @@ enum LocalAIAnswer {
         if query.contains("最大一筆") || query.contains("單筆最大") || query.contains("biggest") || query.contains("largest single") {
             let biggest = spending
                 .filter { $0.direction == .expense }
-                .max { FeatureStore.convertedMinor(amountMinor: $0.amountMinor, currencyCode: $0.currencyCode) < FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+                .max { FeatureStore.convertedMinor(for: $0) < FeatureStore.convertedMinor(for: $1) }
             if let biggest = biggest {
-                let amount = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: biggest.amountMinor, currencyCode: biggest.currencyCode))
+                let amount = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(for: biggest))
                 if en {
                     return monthLabel + "'s biggest expense is \"" + biggest.merchant + "\" " + amount + " (" + LedgerFormat.dateTimeText(biggest.createdAt) + ")."
                 }
@@ -1567,7 +1599,7 @@ enum LocalAIAnswer {
         if query.contains("商戶") || query.contains("邊間") || query.contains("merchant") || query.contains("which store") || query.contains("which shop") {
             var totals: [String: Int] = [:]
             for transaction in spending where transaction.direction == .expense {
-                totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(for: transaction)
             }
             let sorted = totals.sorted { $0.value > $1.value }
             if let top = sorted.first {
@@ -1617,13 +1649,13 @@ enum LocalAIAnswer {
             balances[account] = FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
         }
         for transaction in transactions where transaction.status == .confirmed && transaction.direction != .transfer {
-            let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            let converted = FeatureStore.convertedMinor(for: transaction)
             let signed = transaction.direction == .income ? converted : -converted
             balances[transaction.accountName, default: 0] += signed
         }
         // v4.1.6：已確認轉賬雙邊入賬（同戶口頁一致），目的地為空嘅舊數據跳過。
         for transaction in transactions where transaction.status == .confirmed && transaction.direction == .transfer && !transaction.destinationAccount.isEmpty {
-            let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            let converted = FeatureStore.convertedMinor(for: transaction)
             balances[transaction.accountName, default: 0] -= converted
             balances[transaction.destinationAccount, default: 0] += converted
         }
@@ -1661,7 +1693,7 @@ enum LocalAIAnswer {
         var merchantMap: [String: Int] = [:]
         for transaction in spending where transaction.direction == .expense {
             // v4.1.6：唔同貨幣唔可以直接加原值，先換算做顯示貨幣先加總。
-            merchantMap[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            merchantMap[transaction.merchant, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var merchantTotals: [[String: Any]] = []
         for (merchant, total) in merchantMap.sorted(by: { $0.value > $1.value }) {

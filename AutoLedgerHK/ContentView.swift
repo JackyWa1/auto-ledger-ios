@@ -28,6 +28,7 @@ struct ContentView: View {
                 lockScreen
             }
         }
+        .keyboardDismissable()
         .preferredColorScheme(preferredScheme)
         .onAppear {
             if !unlocked {
@@ -194,14 +195,14 @@ struct LedgerView: View {
         var expenseTotal: Int {
             var sum = 0
             for item in items where item.direction == .expense {
-                sum += FeatureStore.convertedMinor(amountMinor: item.amountMinor, currencyCode: item.currencyCode)
+                sum += FeatureStore.convertedMinor(for: item)
             }
             return sum
         }
         var incomeTotal: Int {
             var sum = 0
             for item in items where item.direction == .income {
-                sum += FeatureStore.convertedMinor(amountMinor: item.amountMinor, currencyCode: item.currencyCode)
+                sum += FeatureStore.convertedMinor(for: item)
             }
             return sum
         }
@@ -787,7 +788,7 @@ struct TransactionRowView: View {
     /// v4.1.4：主金額換算做顯示貨幣再經 maskedBalanceText 顯示，
     /// 隱藏結餘開咗就變「****」；原本貨幣金額改放喺 ≈ 細字。
     private var maskedAmountText: String {
-        let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let converted = FeatureStore.convertedMinor(for: transaction)
         let signed = transaction.direction == .expense ? -converted : converted
         return FeatureStore.maskedBalanceText(signed)
     }
@@ -847,7 +848,7 @@ struct PendingRowView: View {
 
     /// v4.1.4：同 TransactionRowView 一樣，主金額經 maskedBalanceText 顯示。
     private var maskedAmountText: String {
-        let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let converted = FeatureStore.convertedMinor(for: transaction)
         let signed = transaction.direction == .expense ? -converted : converted
         return FeatureStore.maskedBalanceText(signed)
     }

@@ -169,9 +169,18 @@ struct TransactionEditorView: View {
 
     private var accountOptions: [String] {
         var options = presetAccounts
+        // v4.1.11：匯入／自訂戶口都要揀到（customAccounts + 交易出現過嘅戶口）。
+        for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? [] {
+            if !options.contains(name) {
+                options.append(name)
+            }
+        }
         for item in allTransactions {
             if !options.contains(item.accountName) {
                 options.append(item.accountName)
+            }
+            if !item.destinationAccount.isEmpty && !options.contains(item.destinationAccount) {
+                options.append(item.destinationAccount)
             }
         }
         if !options.contains(accountName) {
@@ -378,6 +387,7 @@ struct TransactionEditorView: View {
                 }
                 .scrollContentBackground(.hidden)
             }
+            .keyboardDismissable()
             .navigationTitle(transaction == nil ? AppLanguage.text("新增交易", "Add Transaction", code: appLanguage) : AppLanguage.text("編輯交易", "Edit Transaction", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -666,6 +666,7 @@ enum BankMessageParser {
             #"(?:商戶名稱|商戶|merchant)\s*[:：]?\s*([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|\$)|[，。;；]|$)"#,
             #"(?:\bat\b|@)\s*([A-Za-z0-9][A-Za-z0-9 .&'\-]{1,40}?)(?:\s+on\s|\s+for\s|[.,;]|$)"#,
             #"(?:於|在)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
+            #"(?:於|在)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|USD)|[，。;；]|$)"#,
             #"(?:付款予|轉賬予|轉帳予|收款人|向)\s*([^\s,，。;；]{2,30}?)(?:付款|轉賬|轉帳|HKD|HK\$|\$|,|。|$)"#
         ]
         for pattern in patterns {
@@ -734,13 +735,14 @@ enum BankMessageParser {
 
     /// 商戶名優先分類表：淨係睇商戶名，唔睇全文。次序重要：飲食行先，
     /// 等「麥當勞用八達通付款」唔會因為全文有八達通而變交通。
-    /// 便利店（7-Eleven／Circle K／OK 便利店）歸入超市；「其他」一欄按本身性質分類
+    /// 便利店（7-Eleven／Circle K／OK 便利店）歸入便利店；「其他」一欄按本身性質分類
     ///（醫院／診所／藥房 → 醫療；中電／港燈／煤氣／水務 → 家居水電；
     /// Netflix／Spotify → 訂閱；戲院 → 娛樂）。
     private static let merchantCategoryTable: [(ExpenseCategory, [String])] = [
         (.dining, ["麥當勞", "mcdonald", "kfc", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "deliveroo", "keeta"]),
         (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站"]),
-        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "7-eleven", "circle k", "ok 便利店"]),
+        (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
+        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny"]),
         (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall"]),
         (.medical, ["醫院", "診所", "藥房"]),
         (.home, ["中電", "港燈", "煤氣", "水務"]),
@@ -788,6 +790,7 @@ enum BankMessageParser {
         let rules: [(ExpenseCategory, [String])] = [
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃"]),
             (.salary, ["薪金", "出糧", "salary"]),
+            (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
             (.supermarket, ["百佳", "惠康", "超市", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper"]),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星"]),
             (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food"]),

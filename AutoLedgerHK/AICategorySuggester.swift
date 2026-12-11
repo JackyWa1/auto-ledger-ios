@@ -20,7 +20,7 @@ enum AICategorySuggester {
     /// 問 Gemini 嗰陣可以揀嘅分類（唔包薪金——商戶消費唔會係薪金；
     /// 唔包其他——答「其他」即係等於認唔出，唔當建議）。
     static let suggestableCategories: [ExpenseCategory] = [
-        .dining, .transport, .supermarket, .shopping, .entertainment,
+        .dining, .transport, .supermarket, .convenience, .shopping, .entertainment,
         .medical, .home, .education, .misc, .clothing,
         .subscription, .social, .beauty
     ]

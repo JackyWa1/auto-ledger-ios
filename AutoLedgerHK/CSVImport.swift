@@ -1,0 +1,482 @@
+import Foundation
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - v4.1.11 從其他 App 匯入（Ching CSV）
+// 網頁版 v4.1.11 已驗證行為嘅 app 版：揀檔 → 預覽 → 唔啱分類逐個問
+// （加做新分類／對應去現有分類）→ 確認先入。飲食自動對餐飲唔使問。
+// 外幣存原幣金額 + 原檔港幣金額（hkdMinor），總數用港幣，一仙不差。
+// 轉賬入做轉賬型，唔計支出。重複（同一檔再入）全部跳過。
+
+struct ChingCSVRow: Identifiable {
+    var id: Int
+    var date: Date
+    var direction: TransactionDirection
+    var amountMinor: Int
+    var currencyCode: String
+    var hkdMinor: Int
+    var categoryName: String
+    var accountName: String
+    var destinationAccount: String
+    var merchant: String
+    var note: String
+    var fingerprint: String
+}
+
+struct ChingCSVPreview {
+    var rows: [ChingCSVRow]
+    var freshRows: [ChingCSVRow]
+    var duplicateCount: Int
+    var expenseCount: Int
+    var incomeCount: Int
+    var transferCount: Int
+    var fromDate: Date?
+    var toDate: Date?
+    var accounts: [String]
+    var newAccounts: [String]
+    /// Meowney 冇嘅分類（名稱 → 筆數），要逐個問用戶。
+    var unmatchedCategories: [(name: String, count: Int)]
+}
+
+enum ChingCSVImporter {
+    /// 自動對應，唔使問用戶。
+    static let autoMap: [String: String] = ["飲食": "餐飲"]
+    /// 對應去現有分類嗰陣嘅預設建議。
+    static let suggestedMap: [String: String] = [
+        "拼多多💸": "購物", "拼多多": "購物", "服飾": "購物", "美容": "購物", "家居": "家居水電"
+    ]
+
+    /// 係咪 Ching 匯出格式（header 有 Date/Type/Amount (HKD)/Category/Account）。
+    static func isChingCSV(text: String) -> Bool {
+        let firstLine = text.components(separatedBy: .newlines).first ?? ""
+        let fields = splitCSVLine(firstLine).map { $0.lowercased() }
+        return fields.contains("date") && fields.contains("type")
+            && fields.contains("amount (hkd)") && fields.contains("category")
+            && fields.contains("account")
+    }
+
+    /// 解析成行。解析唔到嘅行跳過。純函數，方便 unit test。
+    static func parse(text: String) -> [ChingCSVRow] {
+        var clean = text
+        if clean.hasPrefix("\u{FEFF}") {
+            clean = String(clean.dropFirst())
+        }
+        let lines = clean.components(separatedBy: .newlines)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard lines.count > 1 else { return [] }
+        let header = splitCSVLine(lines[0]).map { $0.lowercased() }
+        func column(_ name: String) -> Int? { header.firstIndex(of: name) }
+        guard let dateCol = column("date"), let typeCol = column("type"),
+              let amountCol = column("amount"), let currencyCol = column("currency"),
+              let hkdCol = column("amount (hkd)"), let categoryCol = column("category"),
+              let accountCol = column("account") else { return [] }
+        let toAccountCol = column("to account")
+        let noteCol = column("note")
+        let descriptionCol = column("description")
+
+        var rows: [ChingCSVRow] = []
+        for (offset, line) in lines.dropFirst().enumerated() {
+            let fields = splitCSVLine(line)
+            func field(_ index: Int?) -> String {
+                guard let index = index, index < fields.count else { return "" }
+                return fields[index].trimmingCharacters(in: .whitespaces)
+            }
+            guard let date = parseDate(field(dateCol)),
+                  let amountMinor = minorUnits(field(amountCol), currencyCode: field(currencyCol)) else {
+                continue
+            }
+            let currencyCode = field(currencyCol).uppercased().isEmpty ? "HKD" : field(currencyCol).uppercased()
+            let hkdMinor = minorUnits(field(hkdCol), currencyCode: "HKD") ?? 0
+            let direction: TransactionDirection
+            switch field(typeCol).lowercased() {
+            case "income": direction = .income
+            case "transfer": direction = .transfer
+            default: direction = .expense
+            }
+            let description = field(descriptionCol)
+            let note = field(noteCol)
+            let categoryName = field(categoryCol)
+            let merchant: String
+            if !description.isEmpty {
+                merchant = description
+            } else if !note.isEmpty {
+                merchant = note
+            } else if direction == .transfer {
+                merchant = AppLanguage.text("轉賬", "Transfer")
+            } else {
+                merchant = categoryName.isEmpty ? AppLanguage.text("未知商戶", "Unknown merchant") : categoryName
+            }
+            let accountName = field(accountCol).isEmpty ? "現金" : field(accountCol)
+            let destination = field(toAccountCol)
+            // 指紋用成行原文：同一檔再入，逐行撞返，全部判重複。
+            let fingerprint = BankMessageParser.fingerprint(for: "ching-csv|" + line)
+            rows.append(ChingCSVRow(
+                id: offset,
+                date: date,
+                direction: direction,
+                amountMinor: amountMinor,
+                currencyCode: currencyCode,
+                hkdMinor: hkdMinor,
+                categoryName: categoryName,
+                accountName: accountName,
+                destinationAccount: destination,
+                merchant: merchant,
+                note: note,
+                fingerprint: fingerprint
+            ))
+        }
+        return rows
+    }
+
+    /// 預覽：去重、戶口、唔啱分類。existingFingerprints 包括垃圾桶入面嘅。
+    static func preview(
+        rows: [ChingCSVRow],
+        existingFingerprints: Set<String>,
+        knownAccounts: [String],
+        knownCategoryNames: Set<String>
+    ) -> ChingCSVPreview {
+        var seen = existingFingerprints
+        var fresh: [ChingCSVRow] = []
+        var duplicates = 0
+        for row in rows {
+            if seen.contains(row.fingerprint) {
+                duplicates += 1
+            } else {
+                seen.insert(row.fingerprint)
+                fresh.append(row)
+            }
+        }
+        var accounts: [String] = []
+        for row in fresh {
+            if !accounts.contains(row.accountName) { accounts.append(row.accountName) }
+            if !row.destinationAccount.isEmpty && !accounts.contains(row.destinationAccount) {
+                accounts.append(row.destinationAccount)
+            }
+        }
+        let newAccounts = accounts.filter { !knownAccounts.contains($0) }
+        var unmatchedCounts: [String: Int] = [:]
+        var unmatchedOrder: [String] = []
+        for row in fresh where row.direction != .transfer {
+            let name = row.categoryName
+            if name.isEmpty || autoMap[name] != nil || knownCategoryNames.contains(name) { continue }
+            if unmatchedCounts[name] == nil { unmatchedOrder.append(name) }
+            unmatchedCounts[name, default: 0] += 1
+        }
+        let dates = fresh.map { $0.date }
+        return ChingCSVPreview(
+            rows: rows,
+            freshRows: fresh,
+            duplicateCount: duplicates,
+            expenseCount: fresh.filter { $0.direction == .expense }.count,
+            incomeCount: fresh.filter { $0.direction == .income }.count,
+            transferCount: fresh.filter { $0.direction == .transfer }.count,
+            fromDate: dates.min(),
+            toDate: dates.max(),
+            accounts: accounts,
+            newAccounts: newAccounts,
+            unmatchedCategories: unmatchedOrder.map { (name: $0, count: unmatchedCounts[$0] ?? 0) }
+        )
+    }
+
+    /// 用戶對每個唔啱分類嘅決定。
+    enum CategoryChoice: Equatable {
+        case addNew
+        case mapTo(String)
+    }
+
+    /// 確認匯入：入已確認交易，新增戶口記入 customAccounts，新分類記入 customCategories。
+    @MainActor
+    static func performImport(
+        preview: ChingCSVPreview,
+        choices: [String: CategoryChoice],
+        context: ModelContext,
+        ledgerName: String
+    ) -> Int {
+        // 新分類先建立（圖示攞名稱入面嘅 emoji，冇就用預設）。
+        var customCategories = FeatureStore.customCategories
+        for (name, choice) in choices where choice == .addNew {
+            if !customCategories.contains(where: { $0.name == name }) {
+                customCategories.append(CustomCategory(
+                    name: name,
+                    icon: emojiIcon(from: name),
+                    colorHex: "#748695"
+                ))
+            }
+        }
+        FeatureStore.customCategories = customCategories
+
+        var customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+        for name in preview.newAccounts where !customAccounts.contains(name) {
+            customAccounts.append(name)
+        }
+        UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
+
+        var inserted = 0
+        for row in preview.freshRows {
+            let resolved = resolveCategory(row: row, choices: choices)
+            let transaction = LedgerTransaction(
+                createdAt: row.date,
+                amountMinor: row.amountMinor,
+                currencyCode: row.currencyCode,
+                direction: row.direction,
+                merchant: row.merchant,
+                category: resolved.category,
+                fingerprint: row.fingerprint,
+                source: .csvImport,
+                status: .confirmed,
+                accountName: row.accountName,
+                note: row.note
+            )
+            transaction.hkdMinor = row.hkdMinor
+            transaction.destinationAccount = row.destinationAccount
+            transaction.ledgerName = ledgerName
+            transaction.customCategoryName = resolved.customName
+            context.insert(transaction)
+            inserted += 1
+        }
+        try? context.save()
+        return inserted
+    }
+
+    /// 分類解析：轉賬固定其他＋自訂名轉賬；飲食→餐飲；已知分類照用；
+    /// 用戶揀加新分類就用自訂名；對應就用揀咗嘅現有分類。
+    static func resolveCategory(
+        row: ChingCSVRow,
+        choices: [String: CategoryChoice]
+    ) -> (category: ExpenseCategory, customName: String) {
+        if row.direction == .transfer {
+            return (.other, "轉賬")
+        }
+        let name = row.categoryName
+        if name.isEmpty {
+            return (.other, "")
+        }
+        if let mapped = autoMap[name], let category = ExpenseCategory(rawValue: mapped) {
+            return (category, "")
+        }
+        if let category = ExpenseCategory(rawValue: name) {
+            return (category, "")
+        }
+        if FeatureStore.customCategories.contains(where: { $0.name == name }) {
+            return (.other, name)
+        }
+        switch choices[name] {
+        case .addNew:
+            return (.other, name)
+        case .mapTo(let target):
+            if let category = ExpenseCategory(rawValue: target) {
+                return (category, "")
+            }
+            return (.other, target)
+        case nil:
+            // 用戶未揀（唔應該發生，UI 會俾預設）：跟建議對應，冇建議就其他。
+            if let suggested = suggestedMap[name], let category = ExpenseCategory(rawValue: suggested) {
+                return (category, "")
+            }
+            return (.other, "")
+        }
+    }
+
+    static func emojiIcon(from name: String) -> String {
+        for character in name where character.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation }) {
+            return String(character)
+        }
+        return "🐾"
+    }
+
+    /// 金額文字 → minor units（JPY 冇小數，其餘兩位）。支援千分位逗號。
+    static func minorUnits(_ text: String, currencyCode: String) -> Int? {
+        let cleaned = text.replacingOccurrences(of: ",", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else {
+            return nil
+        }
+        let exponent = currencyCode.uppercased() == "JPY" ? 0 : 2
+        var scaled = value
+        for _ in 0..<exponent { scaled *= 10 }
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .plain)
+        let result = NSDecimalNumber(decimal: rounded).intValue
+        return result > 0 ? result : nil
+    }
+
+    static func parseDate(_ text: String) -> Date? {
+        let formats = ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"]
+        for format in formats {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
+            formatter.dateFormat = format
+            if let date = formatter.date(from: text.trimmingCharacters(in: .whitespaces)) {
+                return date
+            }
+        }
+        return nil
+    }
+
+    /// CSV 一行解析：引號內逗號唔切、"" 轉義、BOM 喺 parse() 已剝。
+    static func splitCSVLine(_ line: String) -> [String] {
+        var fields: [String] = []
+        var current = ""
+        var inQuotes = false
+        var index = line.startIndex
+        while index < line.endIndex {
+            let character = line[index]
+            if character == "\"" {
+                let next = line.index(after: index)
+                if inQuotes && next < line.endIndex && line[next] == "\"" {
+                    current.append("\"")
+                    index = line.index(after: next)
+                    continue
+                }
+                inQuotes.toggle()
+                index = next
+                continue
+            }
+            if character == "," && !inQuotes {
+                fields.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+                index = line.index(after: index)
+                continue
+            }
+            current.append(character)
+            index = line.index(after: index)
+        }
+        fields.append(current.trimmingCharacters(in: .whitespaces))
+        return fields
+    }
+}
+
+// MARK: - 匯入預覽畫面
+
+struct ChingCSVImportPreviewView: View {
+    var preview: ChingCSVPreview
+    var onConfirm: ([String: ChingCSVImporter.CategoryChoice]) -> Void
+    var onCancel: () -> Void
+
+    @AppStorage("appLanguage") private var appLanguage = "system"
+    @State private var choices: [String: ChingCSVImporter.CategoryChoice] = [:]
+
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
+
+    private var existingCategoryNames: [String] {
+        ExpenseCategory.allCases.map { $0.rawValue }
+            + FeatureStore.customCategories.map { $0.name }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(t("預覽", "Preview")) {
+                    Text(t("共 ", "Total ") + String(preview.freshRows.count) + t(" 筆新交易（支出 ", " new transactions (expense ")
+                        + String(preview.expenseCount) + t("、收入 ", ", income ") + String(preview.incomeCount)
+                        + t("、轉賬 ", ", transfer ") + String(preview.transferCount) + t("）", ")"))
+                    if preview.duplicateCount > 0 {
+                        Text(t("重複 ", "Duplicates skipped: ") + String(preview.duplicateCount) + t(" 筆會跳過", ""))
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    if let from = preview.fromDate, let to = preview.toDate {
+                        Text(t("日期：", "Dates: ") + Self.dateText(from) + " → " + Self.dateText(to))
+                    }
+                    Text(t("戶口：", "Accounts: ") + preview.accounts.joined(separator: "、"))
+                    if !preview.newAccounts.isEmpty {
+                        Text(t("會新增戶口：", "New accounts: ") + preview.newAccounts.joined(separator: "、"))
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    Text(t("飲食會自動對應去餐飲。", "飲食 auto-maps to 餐飲."))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                .listRowBackground(Theme.card)
+
+                if !preview.unmatchedCategories.isEmpty {
+                    Section(t("呢啲分類 Meowney 冇，點處理？", "These categories don't exist in Meowney — what to do?")) {
+                        ForEach(preview.unmatchedCategories, id: \.name) { item in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(item.name + t("（", " (") + String(item.count) + t(" 筆）", " transactions)"))
+                                    .font(.headline)
+                                Picker(t("處理方式", "Action"), selection: choiceBinding(for: item.name)) {
+                                    Text(t("加做新分類", "Add as new category")).tag("new")
+                                    Text(t("對應去現有分類", "Map to existing category")).tag("map")
+                                }
+                                .pickerStyle(.segmented)
+                                if case .mapTo = choices[item.name] {
+                                    Picker(t("對應去", "Map to"), selection: mapTargetBinding(for: item.name)) {
+                                        ForEach(existingCategoryNames, id: \.self) { name in
+                                            Text(name).tag(name)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .listRowBackground(Theme.card)
+                }
+
+                Section {
+                    Button(t("確認匯入", "Confirm import")) {
+                        onConfirm(choices)
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(preview.freshRows.isEmpty)
+                    Button(t("取消", "Cancel"), role: .cancel) {
+                        onCancel()
+                    }
+                }
+                .listRowBackground(Theme.card)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle(t("匯入預覽", "Import preview"))
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                for item in preview.unmatchedCategories where choices[item.name] == nil {
+                    let suggested = ChingCSVImporter.suggestedMap[item.name] ?? "購物"
+                    choices[item.name] = .mapTo(suggested)
+                }
+            }
+        }
+        .keyboardDismissable()
+    }
+
+    private func choiceBinding(for name: String) -> Binding<String> {
+        Binding(
+            get: {
+                if case .addNew = choices[name] { return "new" }
+                return "map"
+            },
+            set: { value in
+                if value == "new" {
+                    choices[name] = .addNew
+                } else {
+                    let suggested = ChingCSVImporter.suggestedMap[name] ?? "購物"
+                    choices[name] = .mapTo(suggested)
+                }
+            }
+        )
+    }
+
+    private func mapTargetBinding(for name: String) -> Binding<String> {
+        Binding(
+            get: {
+                if case .mapTo(let target) = choices[name] { return target }
+                return ChingCSVImporter.suggestedMap[name] ?? "購物"
+            },
+            set: { value in
+                choices[name] = .mapTo(value)
+            }
+        )
+    }
+
+    private static func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+}

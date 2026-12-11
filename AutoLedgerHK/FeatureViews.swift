@@ -13,7 +13,7 @@ enum WidgetSnapshot {
         // v4.1.4：唔再只計 HKD，全部貨幣換算做顯示貨幣先加總（同 AI「今日支出」一致）。
         let todayExpense = transactions
             .filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
         let pending = transactions.filter { $0.status == .pending }.count
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
             defaults.set(todayExpense, forKey: "widgetTodayExpenseMinor")
@@ -683,7 +683,7 @@ struct CardRulesView: View {
         let month = LedgerFormat.month(byAdding: 0, to: Date())
         return ledgerTransactions
             .filter { $0.accountName == cardName && $0.status == .confirmed && $0.direction == .expense && LedgerFormat.isSameMonth($0.createdAt, as: month) }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
     }
 
     private func addCard() {
@@ -826,7 +826,7 @@ struct ForecastView: View {
         // 唔可以直接將 HKD 假設嘅 raw minor 加落已經換算咗嘅今個月支出。
         let recurringTotal = FeatureStore.recurringRules
             .filter { $0.enabled && $0.directionRaw == "expense" }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
         let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
         let current = LedgerStats.confirmed(ledgerTransactions, in: thisMonth)
         let currentExpense = LedgerStats.total(current, direction: .expense)
@@ -1205,6 +1205,7 @@ struct LedgersView: View {
 // MARK: - 自訂分類
 
 struct CustomCategoriesView: View {
+    @Environment(\.modelContext) private var modelContext
     @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var categories: [CustomCategory] = []
     @State private var showingEditor = false
@@ -1282,6 +1283,10 @@ struct CustomCategoriesView: View {
         updated.append(saved)
         FeatureStore.customCategories = updated
         categories = updated
+        if let oldName = editingOldName, oldName != saved.name,
+           ExpenseCategory(rawValue: oldName) == nil {
+            FeatureStore.renameCustomCategory(from: oldName, to: saved.name, context: modelContext)
+        }
     }
 }
 
@@ -1325,16 +1330,20 @@ struct SecurityView: View {
 struct StatementImportView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @Environment(\.modelContext) private var modelContext
+    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
+    private var allTransactions: [LedgerTransaction]
     @State private var showingImporter = false
     @State private var message = ""
+    @State private var chingPreview: ChingCSVPreview? = nil
+    @State private var showingChingPreview = false
 
     var body: some View {
-        featureForm(title: AppLanguage.text("匯入月結單", "Import Statement", code: appLanguage)) {
+        featureForm(title: AppLanguage.text("從其他 App 匯入", "Import from other apps", code: appLanguage)) {
             Section {
                 Button(AppLanguage.text("揀 CSV / PDF 月結單", "Choose a CSV / PDF Statement", code: appLanguage)) {
                     showingImporter = true
                 }
-                Text(AppLanguage.text("支援銀行 CSV 同文字型 PDF。匯入嘅交易會入待確認，你核對先正式入帳；重複行自動略過。舊帳 CSV 亦可以用呢度匯入。", "Supports bank CSVs and text-based PDFs. Imported transactions go to Pending for you to check before they're posted; duplicate rows are skipped automatically. You can also import older CSVs here.", code: appLanguage))
+                Text(AppLanguage.text("支援 Ching 匯出 CSV（預覽、唔啱分類逐個問、確認先入已確認）、銀行 CSV 同文字型 PDF（入待確認）。重複行自動略過。", "Supports Ching CSV exports (preview, unmatched categories asked one by one, confirmed on import), bank CSVs and text-based PDFs (go to Pending). Duplicate rows are skipped.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 if !message.isEmpty {
@@ -1347,6 +1356,32 @@ struct StatementImportView: View {
         }
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.commaSeparatedText, .pdf, .plainText, .data]) { result in
             handleImport(result)
+        }
+        .sheet(isPresented: $showingChingPreview) {
+            if let preview = chingPreview {
+                ChingCSVImportPreviewView(
+                    preview: preview,
+                    onConfirm: { choices in
+                        let inserted = ChingCSVImporter.performImport(
+                            preview: preview,
+                            choices: choices,
+                            context: modelContext,
+                            ledgerName: FeatureStore.currentLedger
+                        )
+                        message = AppLanguage.text(
+                            "匯入完成：新增 " + String(inserted) + " 筆已確認交易，重複 " + String(preview.duplicateCount) + " 筆已跳過。",
+                            "Import done: added " + String(inserted) + " confirmed transactions, skipped " + String(preview.duplicateCount) + " duplicates.",
+                            code: appLanguage
+                        )
+                        showingChingPreview = false
+                        chingPreview = nil
+                    },
+                    onCancel: {
+                        showingChingPreview = false
+                        chingPreview = nil
+                    }
+                )
+            }
         }
     }
 
@@ -1362,7 +1397,33 @@ struct StatementImportView: View {
             if url.pathExtension.lowercased() == "pdf" {
                 message = StatementImporter.importPDF(url: url, context: modelContext, ledgerName: FeatureStore.currentLedger)
             } else if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
-                message = StatementImporter.importCSV(text: text, context: modelContext, ledgerName: FeatureStore.currentLedger)
+                if ChingCSVImporter.isChingCSV(text: text) {
+                    // v4.1.11：Ching 格式行預覽流程，唔啱分類逐個問，確認先入。
+                    let rows = ChingCSVImporter.parse(text: text)
+                    var knownAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
+                    for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? [] {
+                        if !knownAccounts.contains(name) { knownAccounts.append(name) }
+                    }
+                    for transaction in allTransactions {
+                        if !knownAccounts.contains(transaction.accountName) {
+                            knownAccounts.append(transaction.accountName)
+                        }
+                        if !transaction.destinationAccount.isEmpty && !knownAccounts.contains(transaction.destinationAccount) {
+                            knownAccounts.append(transaction.destinationAccount)
+                        }
+                    }
+                    let knownCategories = Set(ExpenseCategory.allCases.map { $0.rawValue })
+                        .union(FeatureStore.customCategories.map { $0.name })
+                    chingPreview = ChingCSVImporter.preview(
+                        rows: rows,
+                        existingFingerprints: Set(allTransactions.map { $0.fingerprint }),
+                        knownAccounts: knownAccounts,
+                        knownCategoryNames: knownCategories
+                    )
+                    showingChingPreview = true
+                } else {
+                    message = StatementImporter.importCSV(text: text, context: modelContext, ledgerName: FeatureStore.currentLedger)
+                }
             } else {
                 message = AppLanguage.text("讀唔到檔案，或者唔係 UTF-8 文字。", "Couldn't read the file, or it isn't UTF-8 text.", code: appLanguage)
             }

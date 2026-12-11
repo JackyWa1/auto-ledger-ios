@@ -1,4 +1,22 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// v4.1.11：撳鍵盤以外地方收埋鍵盤＋碌頁自動收，全 app 輸入頁共用。
+extension View {
+    func keyboardDismissable() -> some View {
+        self
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    #if canImport(UIKit)
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    #endif
+                }
+            )
+    }
+}
 
 // MARK: - Meowney 主題（v4.1.8：深啡奶油＋暹羅藍眼色，啡藍漸變主卡）
 // 色號跟定案設計圖：bg #140E0C / card #201714 / text #F5EFE8 /
@@ -41,6 +59,7 @@ enum Theme {
         case .dining: return Color(red: 0.98, green: 0.60, blue: 0.25)
         case .transport: return accent
         case .supermarket: return Color(red: 0.45, green: 0.85, blue: 0.35)
+        case .convenience: return Color(red: 0.30, green: 0.80, blue: 0.55)
         case .shopping: return Color(red: 0.95, green: 0.45, blue: 0.70)
         case .entertainment: return Color(red: 0.65, green: 0.45, blue: 0.98)
         case .medical: return Color(red: 0.95, green: 0.40, blue: 0.40)
@@ -208,7 +227,7 @@ enum LedgerStats {
     static func total(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> Int {
         var sum = 0
         for transaction in transactions where transaction.direction == direction {
-            sum += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            sum += FeatureStore.convertedMinor(for: transaction)
         }
         return sum
     }
@@ -222,7 +241,7 @@ enum LedgerStats {
     static func categoryTotals(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> [CategoryTotal] {
         var totals: [ExpenseCategory: Int] = [:]
         for transaction in transactions where transaction.direction == direction {
-            totals[transaction.category, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            totals[transaction.category, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [CategoryTotal] = []
         for (category, total) in totals {

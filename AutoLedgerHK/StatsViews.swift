@@ -108,7 +108,7 @@ struct StatsView: View {
     private var merchantRanking: [MerchantTotal] {
         var totals: [String: Int] = [:]
         for transaction in periodConfirmed where transaction.direction == .expense {
-            totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [MerchantTotal] = []
         for (merchant, total) in totals {
@@ -565,7 +565,7 @@ struct StatsView: View {
                     Text(transaction.merchant)
                         .foregroundStyle(Theme.text)
                     Spacer()
-                    Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
+                    Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(for: transaction)))
                         .foregroundStyle(Theme.text)
                 }
                 HStack(spacing: 10) {
@@ -638,7 +638,7 @@ struct StatsView: View {
                                 Text(LedgerFormat.dateTimeText(transaction.createdAt))
                                     .foregroundStyle(Theme.text)
                                 Spacer()
-                                Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
+                                Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(for: transaction)))
                                     .foregroundStyle(Theme.text)
                             }
                         }
@@ -797,7 +797,7 @@ struct AIInsightsView: View {
     private var topMerchants: [MerchantTotal] {
         var totals: [String: Int] = [:]
         for transaction in currentMonthConfirmed where transaction.direction == .expense {
-            totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [MerchantTotal] = []
         for (merchant, total) in totals {
@@ -1090,23 +1090,38 @@ struct AIInsightsView: View {
         } else {
             answer = LocalAIAnswer.answer(question: question.zh, transactions: ledgerTransactions)
         }
-        MainActor.assumeIsolated {
-            chatStore.appendLocal(question: t(question.zh, question.en), answer: answer)
+        // v4.1.11：解鎖咗 Gemini，預設／跟進選項都經 Gemini 答（本機答案做底）；
+        // 未解鎖照舊本機即答。
+        if pinGate.unlocked {
+            MainActor.assumeIsolated {
+                chatStore.ask(question: t(question.zh, question.en), transactions: ledgerTransactions, languageCode: appLanguage, geminiUnlocked: true, localOverride: answer, forceLedger: true)
+            }
+        } else {
+            MainActor.assumeIsolated {
+                chatStore.appendLocal(question: t(question.zh, question.en), answer: answer)
+            }
         }
     }
 
     private var threadView: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(chatStore.messages) { message in
-                HStack {
+                HStack(alignment: .top) {
                     if message.isUser { Spacer(minLength: 40) }
-                    Text(message.text)
-                        .font(.subheadline)
-                        .foregroundStyle(message.isUser ? Color.white : Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(12)
-                        .background(message.isUser ? Color(red: 13.0 / 255.0, green: 58.0 / 255.0, blue: 92.0 / 255.0) : Theme.card)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                    VStack(alignment: message.isUser ? .trailing : .leading, spacing: 3) {
+                        Text(message.text)
+                            .font(.subheadline)
+                            .foregroundStyle(message.isUser ? Color.white : Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(12)
+                            .background(message.isUser ? Color(red: 13.0 / 255.0, green: 58.0 / 255.0, blue: 92.0 / 255.0) : Theme.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                        if !message.isUser, let source = message.source {
+                            Text(source.label(languageCode: appLanguage))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                    }
                     if !message.isUser { Spacer(minLength: 24) }
                 }
             }
@@ -1454,6 +1469,7 @@ struct AccountsView: View {
     @State private var newAccountName = ""
     @State private var showingAddAccount = false
     @State private var showingOpeningBalances = false
+    @State private var selectedAccount: AccountBalance? = nil
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("currentLedger") private var currentLedger = "個人"
@@ -1492,7 +1508,7 @@ struct AccountsView: View {
             var balance = FeatureStore.convertedMinor(amountMinor: opening[name] ?? 0, currencyCode: "HKD")
             for transaction in ledgerTransactions {
                 if transaction.status == .confirmed {
-                    let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                    let converted = FeatureStore.convertedMinor(for: transaction)
                     if transaction.direction == .income {
                         if transaction.accountName == name {
                             balance += converted
@@ -1627,7 +1643,12 @@ struct AccountsView: View {
                                 Text(FeatureStore.maskedBalanceText(account.balance))
                                     .font(.headline)
                                     .foregroundStyle(account.balance >= 0 ? Theme.income : Theme.expense)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
                             }
+                            .contentShape(Rectangle())
+                            .onTapGesture { selectedAccount = account }
                             .listRowBackground(Theme.card)
                         }
                     }
@@ -1697,6 +1718,13 @@ struct AccountsView: View {
                 }
                 .preferredColorScheme(.dark)
             }
+            .sheet(item: $selectedAccount) { account in
+                AccountDetailSheet(accountName: account.name, balance: account.balance,
+                                   transactions: ledgerTransactions.filter {
+                                       $0.accountName == account.name || $0.destinationAccount == account.name
+                                   })
+                    .preferredColorScheme(.dark)
+            }
             .sheet(isPresented: $showingOpeningBalances) {
                 OpeningBalancesSheet(accountNames: balances.map { $0.name })
                     .preferredColorScheme(.dark)
@@ -1720,6 +1748,82 @@ struct AccountsView: View {
     }
 }
 
+
+// 戶口詳情：自訂／匯入戶口撳入去睇交易＋改期初結餘。
+struct AccountDetailSheet: View {
+    var accountName: String
+    var balance: Int
+    var transactions: [LedgerTransaction]
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("appLanguage") private var appLanguage = "system"
+    @State private var openingText = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        Text(AppLanguage.text("結餘", "Balance", code: appLanguage))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Text(FeatureStore.maskedBalanceText(balance))
+                            .font(.headline)
+                            .foregroundStyle(balance >= 0 ? Theme.income : Theme.expense)
+                    }
+                    HStack {
+                        Text(AppLanguage.text("期初結餘", "Opening balance", code: appLanguage))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        TextField("0.00", text: $openingText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 120)
+                    }
+                    Button(AppLanguage.text("儲存期初結餘", "Save opening balance", code: appLanguage)) {
+                        var balances = FeatureStore.openingBalances
+                        balances[accountName] = Int(((Double(openingText) ?? 0) * 100.0).rounded())
+                        FeatureStore.openingBalances = balances
+                        dismiss()
+                    }
+                    .foregroundStyle(Theme.accent)
+                    .frame(minHeight: 44)
+                }
+                .listRowBackground(Theme.card)
+                Section(AppLanguage.text("交易", "Transactions", code: appLanguage)) {
+                    if transactions.isEmpty {
+                        Text(AppLanguage.text("未有交易。", "No transactions yet.", code: appLanguage))
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    ForEach(transactions) { transaction in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(transaction.merchant)
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                Text(LedgerFormat.dateTimeText(transaction.createdAt))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+                            Spacer()
+                            Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(for: transaction)))
+                                .foregroundStyle(transaction.direction == .income ? Theme.income : Theme.text)
+                        }
+                    }
+                }
+                .listRowBackground(Theme.card)
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle(accountName)
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                let opening = FeatureStore.openingBalances[accountName] ?? 0
+                openingText = String(format: "%.2f", Double(opening) / 100.0)
+            }
+        }
+    }
+}
 
 // v4.1.9：期初結餘收埋喺 sheet，一次過儲存全部戶口。
 struct OpeningBalancesSheet: View {

@@ -25,7 +25,7 @@ struct CalendarMonthView: View {
         for transaction in transactions {
             let transactionDay = Calendar.current.component(.day, from: transaction.createdAt)
             if transactionDay == day && transaction.direction == .expense {
-                sum += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                sum += FeatureStore.convertedMinor(for: transaction)
             }
         }
         return sum
@@ -169,7 +169,7 @@ struct BudgetView: View {
     private var accountSplits: [AccountSplit] {
         var totals: [String: Int] = [:]
         for transaction in monthExpenses {
-            totals[transaction.accountName, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            totals[transaction.accountName, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [AccountSplit] = []
         for (name, total) in totals {
@@ -183,7 +183,7 @@ struct BudgetView: View {
         var sum = 0
         for transaction in monthExpenses {
             if Calendar.current.component(.day, from: transaction.createdAt) == day {
-                sum += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                sum += FeatureStore.convertedMinor(for: transaction)
             }
         }
         return sum
@@ -791,7 +791,7 @@ struct PendingTransactionsView: View {
 
     private func pendingCard(_ transaction: LedgerTransaction) -> some View {
         // v4.1.4：金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
-        let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let converted = FeatureStore.convertedMinor(for: transaction)
         let signed = transaction.direction == .expense ? -converted : converted
         let amountText = FeatureStore.maskedBalanceText(signed)
         return VStack(alignment: .leading, spacing: 10) {
@@ -935,7 +935,7 @@ struct TrashView: View {
                                 }
                                 Spacer()
                                 // v4.1.4：金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
-                                Text(FeatureStore.maskedBalanceText(transaction.direction == .expense ? -FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode) : FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
+                                Text(FeatureStore.maskedBalanceText(transaction.direction == .expense ? -FeatureStore.convertedMinor(for: transaction) : FeatureStore.convertedMinor(for: transaction)))
                                     .font(.headline)
                                     .foregroundStyle(Theme.directionColor(transaction.direction))
                             }

@@ -16,6 +16,8 @@ struct ChatMessage: Identifiable {
     var id = UUID()
     var isUser: Bool
     var text: String
+    /// v4.1.11：答案來源，氣泡下面細字顯示（邊個答緊）。
+    var source: AIAnswerSource? = nil
 }
 
 // v4.1.9：共用對話 store——問緊嗰陣可以離開去睇其他嘢，
@@ -39,12 +41,12 @@ final class AIChatStore: ObservableObject {
     // 之後到嘅一律唔准再 append，避免重複答案。
     var generation = 0
     // 問緊嗰陣嘅本機後備答案，取消／逾時即刻用佢入答案解鎖 UI。
-    var pendingFallback: (generation: Int, text: String, languageCode: String)? = nil
+    var pendingFallback: (generation: Int, text: String, languageCode: String, geminiUnlocked: Bool, isLedger: Bool)? = nil
 
     // 唯一入答案嘅入口（主線程）。generation 對唔上或者已經唔係諗緊就唔做嘢。
     func finish(generation gen: Int, answer: String, source: AIAnswerSource) {
         guard gen == generation, isThinking else { return }
-        messages.append(ChatMessage(isUser: false, text: answer))
+        messages.append(ChatMessage(isUser: false, text: answer, source: source))
         lastAnswerSource = source
         isThinking = false
         askTask = nil
@@ -61,22 +63,22 @@ final class AIChatStore: ObservableObject {
     func appendLocal(question: String, answer: String) {
         if isThinking { return }
         messages.append(ChatMessage(isUser: true, text: question))
-        messages.append(ChatMessage(isUser: false, text: answer))
+        messages.append(ChatMessage(isUser: false, text: answer, source: .local))
         lastAnswerSource = .local
     }
 
     // v4.1.10：ask 入口搬入 store，AI 一版過同舊對話頁共用。
     // 全程主線程開波，本機答案同步計，網絡 async，背景問＋紅點保留。
-    func ask(question: String, transactions: [LedgerTransaction], languageCode: String, geminiUnlocked: Bool) {
+    func ask(question: String, transactions: [LedgerTransaction], languageCode: String, geminiUnlocked: Bool, localOverride: String? = nil, forceLedger: Bool = false) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || isThinking { return }
         messages.append(ChatMessage(isUser: true, text: trimmed))
         isThinking = true
         generation += 1
         let gen = generation
-        let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: transactions)
-        let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
-        pendingFallback = (generation: gen, text: localAnswer, languageCode: languageCode)
+        let localAnswer = localOverride ?? LocalAIAnswer.answer(question: trimmed, transactions: transactions)
+        let isLedger = forceLedger || LocalAIAnswer.isLedgerQuestion(question: trimmed)
+        pendingFallback = (generation: gen, text: localAnswer, languageCode: languageCode, geminiUnlocked: geminiUnlocked, isLedger: isLedger)
         askTask = Task { @MainActor in
             var finalAnswer = localAnswer
             var source: AIAnswerSource = .local
@@ -106,7 +108,10 @@ final class AIChatStore: ObservableObject {
             }
             if Task.isCancelled { return }
             if geminiFailed && source == .local {
-                finalAnswer = localAnswer + AppLanguage.text("\n（Gemini 冇回應，已用本機回答。）", "\n(Gemini did not respond — using the on-device answer.)", code: languageCode)
+                source = .localGeminiFailed
+                if !isLedger {
+                    finalAnswer = AppLanguage.text("本機 AI 答唔到呢條一般問題（Gemini 叫唔到）。", "The on-device AI can't answer this general question (Gemini unreachable).", code: languageCode)
+                }
             }
             self.finish(generation: gen, answer: finalAnswer, source: source)
         }
@@ -116,7 +121,7 @@ final class AIChatStore: ObservableObject {
             guard self.isThinking, let fallback = self.pendingFallback, fallback.generation == gen else { return }
             self.askTask?.cancel()
             let note = AppLanguage.text("\n（等太耐，已用本機回答。）", "\n(Took too long — using the on-device answer.)", code: fallback.languageCode)
-            self.finish(generation: gen, answer: fallback.text + note, source: .local)
+            self.finish(generation: gen, answer: fallback.text + note, source: fallback.geminiUnlocked ? .localGeminiFailed : .local)
         }
     }
 
@@ -128,7 +133,7 @@ final class AIChatStore: ObservableObject {
         }
         askTask?.cancel()
         let note = AppLanguage.text("\n（已取消 Gemini，上面係本機回答。）", "\n(Gemini cancelled — the above is the on-device answer.)", code: fallback.languageCode)
-        finish(generation: fallback.generation, answer: fallback.text + note, source: .local)
+        finish(generation: fallback.generation, answer: fallback.text + note, source: fallback.geminiUnlocked ? .localGeminiFailed : .local)
     }
 }
 
@@ -136,6 +141,21 @@ enum AIAnswerSource {
     case local
     case gemini
     case appleIntelligence
+    case localGeminiFailed
+
+    /// v4.1.11：氣泡下面嘅來源細字。
+    func label(languageCode: String) -> String {
+        switch self {
+        case .local:
+            return AppLanguage.text("本機回答", "On-device answer", code: languageCode)
+        case .gemini:
+            return AppLanguage.text("Gemini 回答", "Answered by Gemini", code: languageCode)
+        case .appleIntelligence:
+            return AppLanguage.text("Apple Intelligence 回答", "Answered by Apple Intelligence", code: languageCode)
+        case .localGeminiFailed:
+            return AppLanguage.text("本機回答（Gemini 叫唔到）", "On-device answer (Gemini unreachable)", code: languageCode)
+        }
+    }
 }
 
 struct AIChatView: View {
@@ -198,13 +218,20 @@ struct AIChatView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(messages) { message in
-                            HStack {
+                            HStack(alignment: .top) {
                                 if message.isUser { Spacer() }
-                                Text(message.text)
-                                    .foregroundStyle(message.isUser ? .white : Theme.text)
-                                    .padding(12)
-                                    .background(message.isUser ? Theme.accent : Theme.card)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                                VStack(alignment: message.isUser ? .trailing : .leading, spacing: 3) {
+                                    Text(message.text)
+                                        .foregroundStyle(message.isUser ? .white : Theme.text)
+                                        .padding(12)
+                                        .background(message.isUser ? Theme.accent : Theme.card)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                                    if !message.isUser, let source = message.source {
+                                        Text(source.label(languageCode: appLanguage))
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.secondaryText)
+                                    }
+                                }
                                 if !message.isUser { Spacer() }
                             }
                         }
@@ -283,6 +310,8 @@ struct AIChatView: View {
             return AppLanguage.text("上一次由 Gemini 雲端回答（資料會傳去 Google）", "Last answer from Gemini cloud (data is sent to Google)", code: appLanguage)
         case .appleIntelligence:
             return AppLanguage.text("上一次由 Apple Intelligence 回答", "Last answer from Apple Intelligence", code: appLanguage)
+        case .localGeminiFailed:
+            return AppLanguage.text("上一次由本機回答（Gemini 叫唔到）", "Last answer on-device (Gemini unreachable)", code: appLanguage)
         }
     }
 
@@ -303,7 +332,7 @@ struct AIChatView: View {
         let geminiUnlocked = pinGate.unlocked
         let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: transactions)
         let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
-        store.pendingFallback = (generation: gen, text: localAnswer, languageCode: languageCode)
+        store.pendingFallback = (generation: gen, text: localAnswer, languageCode: languageCode, geminiUnlocked: geminiUnlocked, isLedger: isLedger)
         store.askTask = Task { @MainActor in
             var finalAnswer = localAnswer
             var source: AIAnswerSource = .local
@@ -337,7 +366,10 @@ struct AIChatView: View {
             // 俾取消掣／看門狗搶先入咗答案就唔好再入多次。
             if Task.isCancelled { return }
             if geminiFailed && source == .local {
-                finalAnswer = localAnswer + AppLanguage.text("\n（Gemini 冇回應，已用本機回答。）", "\n(Gemini did not respond — using the on-device answer.)", code: languageCode)
+                source = .localGeminiFailed
+                if !isLedger {
+                    finalAnswer = AppLanguage.text("本機 AI 答唔到呢條一般問題（Gemini 叫唔到）。", "The on-device AI can't answer this general question (Gemini unreachable).", code: languageCode)
+                }
             }
             store.finish(generation: gen, answer: finalAnswer, source: source)
         }
@@ -348,7 +380,7 @@ struct AIChatView: View {
             guard store.isThinking, let fallback = store.pendingFallback, fallback.generation == gen else { return }
             store.askTask?.cancel()
             let note = AppLanguage.text("\n（等太耐，已用本機回答。）", "\n(Took too long — using the on-device answer.)", code: fallback.languageCode)
-            store.finish(generation: gen, answer: fallback.text + note, source: .local)
+            store.finish(generation: gen, answer: fallback.text + note, source: fallback.geminiUnlocked ? .localGeminiFailed : .local)
         }
     }
 
@@ -408,10 +440,17 @@ struct AIChatView: View {
     // 記帳問題：數字／商戶名只可以用本機答案，照抄，唔好作新數。
     // 一般問題：本機答唔到，直接答，唔好作任何記帳數字／金額／商戶名。
     private static func geminiPrompt(question: String, localAnswer: String, languageCode: String, isLedger: Bool) -> String {
+        // v4.1.11：俾埋香港而家日期時間，Gemini 唔再答錯年份／唔知今日幾多號。
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
+        dateFormatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let nowText = dateFormatter.string(from: Date())
+        let nowNote = AppLanguage.text("而家係香港時間 " + nowText + "。", "Current Hong Kong date/time: " + nowText + ".", code: languageCode)
         if isLedger {
-            return AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，金額照抄（例如 10,050 唔可以寫成 0,050），唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + question + "\". Data calculated on-device: " + localAnswer + ". Restate it in a natural tone and give one suggestion. Copy amounts verbatim (e.g. 10,050 must never become 0,050). Do not invent new figures.", code: languageCode)
+            return nowNote + AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，金額照抄（例如 10,050 唔可以寫成 0,050），唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + question + "\". Data calculated on-device: " + localAnswer + ". Restate it in a natural tone and give one suggestion. Copy amounts verbatim (e.g. 10,050 must never become 0,050). Do not invent new figures.", code: languageCode)
         }
-        return AppLanguage.text("你係記帳助手 Gemini。呢個唔係記帳問題，本機答唔到，你可以直接答（例如你係咩 model、你識做咩、一般知識）。規則：絕對唔好作任何記帳數字、金額、商戶名或者交易記錄出嚟；如果用戶追問記帳數字，就話要問記帳問題先計到。用同用戶問題一樣嘅語言回覆。用戶問題：「" + question + "」。", "You are the ledger assistant Gemini. This is not a ledger question and the on-device AI cannot answer it, so answer it directly (for example what model you are, what you can do, general knowledge). Rules: never invent any ledger figures, amounts, merchant names or transaction records; if the user asks for ledger figures, say they need to ask a ledger question first. Reply in the same language as the user's question. User question: \"" + question + "\".", code: languageCode)
+        return nowNote + AppLanguage.text("你係記帳助手 Gemini。呢個唔係記帳問題，本機答唔到，你可以直接答（例如你係咩 model、你識做咩、一般知識）。規則：絕對唔好作任何記帳數字、金額、商戶名或者交易記錄出嚟；如果用戶追問記帳數字，就話要問記帳問題先計到。用同用戶問題一樣嘅語言回覆。用戶問題：「" + question + "」。", "You are the ledger assistant Gemini. This is not a ledger question and the on-device AI cannot answer it, so answer it directly (for example what model you are, what you can do, general knowledge). Rules: never invent any ledger figures, amounts, merchant names or transaction records; if the user asks for ledger figures, say they need to ask a ledger question first. Reply in the same language as the user's question. User question: \"" + question + "\".", code: languageCode)
     }
 
     // MARK: - AI 數字驗證（審計第 14 項）
