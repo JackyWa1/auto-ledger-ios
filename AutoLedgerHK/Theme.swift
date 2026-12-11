@@ -59,10 +59,16 @@ enum LedgerFormat {
         Calendar.current.isDate(date, equalTo: month, toGranularity: .month)
     }
 
+    /// v4.1.5：跟語言切換。英文時顯示 December 2026，中文時顯示 12月 2026。
     static func monthTitle(_ month: Date) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_HK")
-        formatter.dateFormat = "M月 yyyy"
+        if AppLanguage.isEnglish {
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MMMM yyyy"
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+            formatter.dateFormat = "M月 yyyy"
+        }
         return formatter.string(from: month)
     }
 
@@ -73,24 +79,41 @@ enum LedgerFormat {
         return formatter.string(from: month)
     }
 
+    /// v4.1.5：跟語言切換。英文時顯示 Dec，中文時顯示 12月。
     static func shortMonthTitle(_ month: Date) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_HK")
-        formatter.dateFormat = "M月"
+        if AppLanguage.isEnglish {
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MMM"
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+            formatter.dateFormat = "M月"
+        }
         return formatter.string(from: month)
     }
 
+    /// v4.1.5：跟語言切換。英文時顯示 Friday，中文時顯示 星期五。
     static func dayTitle(_ date: Date) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_HK")
+        if AppLanguage.isEnglish {
+            formatter.locale = Locale(identifier: "en_US")
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+        }
         formatter.dateFormat = "EEEE"
         return formatter.string(from: date)
     }
 
+    /// v4.1.5：跟語言切換。英文時顯示 Dec 11, 2026 07:44。
     static func dateTimeText(_ date: Date) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_HK")
-        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        if AppLanguage.isEnglish {
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MMM d, yyyy HH:mm"
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+            formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        }
         return formatter.string(from: date)
     }
 
