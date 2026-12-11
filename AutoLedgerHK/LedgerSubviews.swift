@@ -638,20 +638,29 @@ struct SubscriptionListView: View {
             formatter.dateFormat = "yyyy年M月d日"
         }
         let nextText = formatter.string(from: nextDate)
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+        // v4.1.6 D3：舊佈局將商戶、頻率、下次日期、分類、戶口、金額、開關全部
+        // 擠喺一個唔會換行嘅 HStack 入面，長文字會同金額／開關重疊。
+        // 改做兩行：第一行商戶＋金額＋開關，第二行詳細資料獨立一行，可換兩行。
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
                 Text(rule.wrappedValue.merchant)
                     .foregroundStyle(.white)
-                Text(frequencyLabel(frequency) + "・" + AppLanguage.text("下次 ", "Next ", code: appLanguage) + nextText + "・" + rule.wrappedValue.categoryRaw + "・" + rule.wrappedValue.accountName)
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer()
+                // v4.1.4：定期規則金額按原貨幣換算做顯示貨幣，隱藏結餘開咗就遮住。
+                Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: rule.wrappedValue.amountMinor, currencyCode: rule.wrappedValue.currencyCode)))
+                    .foregroundStyle(Theme.expense)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Toggle("", isOn: rule.enabled)
+                    .labelsHidden()
             }
-            Spacer()
-            // v4.1.4：定期規則金額按原貨幣換算做顯示貨幣，隱藏結餘開咗就遮住。
-            Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: rule.wrappedValue.amountMinor, currencyCode: rule.wrappedValue.currencyCode)))
-                .foregroundStyle(Theme.expense)
-            Toggle("", isOn: rule.enabled)
-                .labelsHidden()
+            Text(frequencyLabel(frequency) + "・" + AppLanguage.text("下次 ", "Next ", code: appLanguage) + nextText + "・" + rule.wrappedValue.categoryRaw + "・" + rule.wrappedValue.accountName)
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .listRowBackground(Theme.card)
     }
