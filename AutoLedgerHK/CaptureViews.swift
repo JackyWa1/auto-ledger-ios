@@ -184,9 +184,11 @@ struct ReceiptOCRView: View {
     }
 
     // MARK: - 金額抽取
-    // 只認兩種情況，唔可以亂拎數字：
+    // 只認三種情況，唔可以亂拎數字：
     // 1. 標籤行：「轉賬金額 / 金額 / 總計 / 合共」等標籤後面嗰個金額。
     // 2. 後備：行入面似金額格式嘅數字（有千分位逗號，或者有小數兩位）。
+    // 3. 純整數（例如「$50」「¥1250」）：只限嗰行含有貨幣標記嗰陣先認，
+    //    而且唔認長串數字（參考編號）同日期／時間入面嘅數字。
     // 絕對唔認：參考編號、賬戶號碼、轉賬編號、電話等長串純數字
     // （例如 2633905140974 唔可以變成 $263）。
 
@@ -203,7 +205,7 @@ struct ReceiptOCRView: View {
             for keyword in amountLabelKeywords where line.contains(keyword) {
                 guard let labelRange = line.range(of: keyword) else { continue }
                 let afterLabel = String(line[labelRange.upperBound...])
-                if let number = amountNumber(in: afterLabel), let value = amountValue(number), value > labelBest {
+                if let number = amountNumber(in: afterLabel, allowPlainInteger: lineHasCurrencyMarker(line)), let value = amountValue(number), value > labelBest {
                     labelBest = value
                     labelBestText = number
                 }
@@ -219,7 +221,7 @@ struct ReceiptOCRView: View {
         for line in lines {
             if amountLineIgnoreKeywords.contains(where: { line.contains($0) }) { continue }
             if ignoreKeywords.contains(where: { line.contains($0) }) { continue }
-            if let number = amountNumber(in: line), let value = amountValue(number), value > largest {
+            if let number = amountNumber(in: line, allowPlainInteger: lineHasCurrencyMarker(line)), let value = amountValue(number), value > largest {
                 largest = value
                 largestText = number
             }
@@ -227,10 +229,23 @@ struct ReceiptOCRView: View {
         return largestText
     }
 
+    /// 行入面有冇貨幣標記：純整數金額只喺有標記嗰陣先認，
+    /// 避免參考編號／年份／電話被當金額。
+    private let currencyMarkers = ["HKD", "HK$", "$", "¥", "€", "£", "港幣", "美元", "日圓", "人民幣", "歐元", "英鎊", "元"]
+
+    private func lineHasCurrencyMarker(_ line: String) -> Bool {
+        currencyMarkers.contains(where: { line.contains($0) })
+    }
+
     /// 喺一段文字入面搵似金額嘅數字：要有千分位逗號（10,050.00），
     /// 或者有小數兩位（10,050.00 / 349.00），純整數長串唔計。
-    private func amountNumber(in text: String) -> String? {
-        let pattern = "[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]+\\.[0-9]{2}"
+    /// allowPlainInteger 開咗嗰陣，冇小數嘅整數都認（例如「$50」「¥1250」），
+    /// 但會跳過超過 7 位嘅長串數字同日期／時間入面嘅數字。
+    private func amountNumber(in text: String, allowPlainInteger: Bool = false) -> String? {
+        var pattern = "[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]+\\.[0-9]{2}"
+        if allowPlainInteger {
+            pattern += "|[0-9]+"
+        }
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         var best: String? = nil
@@ -238,6 +253,10 @@ struct ReceiptOCRView: View {
         for match in regex.matches(in: text, range: range) {
             guard let matchRange = Range(match.range, in: text) else { continue }
             let token = String(text[matchRange])
+            if allowPlainInteger, !token.contains(","), !token.contains(".") {
+                if token.count > 7 { continue }
+                if isDateOrTimeFragment(around: matchRange, in: text) { continue }
+            }
             if let value = amountValue(token), value > bestValue {
                 bestValue = value
                 best = token
@@ -246,28 +265,65 @@ struct ReceiptOCRView: View {
         return best
     }
 
+    /// 純整數係咪日期／時間嘅一部分（例如「2026/12/11」「12:30」）：
+    /// 前後掂住「/」「-」「:」「年」「月」「日」就當係，唔當金額。
+    private func isDateOrTimeFragment(around range: Range<String.Index>, in text: String) -> Bool {
+        if range.lowerBound > text.startIndex {
+            let before = text[text.index(before: range.lowerBound)]
+            if before == "/" || before == "-" || before == ":" || before == "月" {
+                return true
+            }
+        }
+        if range.upperBound < text.endIndex {
+            let after = text[range.upperBound]
+            if after == "/" || after == "-" || after == ":" || after == "年" || after == "月" || after == "日" {
+                return true
+            }
+        }
+        return false
+    }
+
     private func amountValue(_ token: String) -> Double? {
         Double(token.replacingOccurrences(of: ",", with: ""))
     }
 
     private func detectCurrency(from text: String) -> String {
-        if text.contains("港幣") || text.contains("港元") || text.contains("HKD") || text.contains("HK$") {
-            return "HKD"
-        }
-        if text.contains("人民幣") || text.contains("CNY") || text.contains("元") {
-            return "CNY"
-        }
-        if text.contains("日圓") || text.contains("円") || text.contains("JPY") {
-            return "JPY"
-        }
-        if text.contains("美元") || text.contains("USD") {
+        // 1. 完整詞（連埋幣別代碼）優先：「美元」「歐元」都含「元」，
+        //    一定唔可以先認單字「元」做人民幣。
+        if text.contains("美元") || text.contains("USD") || text.contains("US$") {
             return "USD"
         }
         if text.contains("歐元") || text.contains("EUR") {
             return "EUR"
         }
+        if text.contains("日圓") || text.contains("日元") || text.contains("円") || text.contains("JPY") {
+            return "JPY"
+        }
+        if text.contains("人民幣") || text.contains("CNY") || text.contains("RMB") {
+            return "CNY"
+        }
+        if text.contains("港幣") || text.contains("港元") || text.contains("HKD") || text.contains("HK$") {
+            return "HKD"
+        }
         if text.contains("英鎊") || text.contains("GBP") {
             return "GBP"
+        }
+        // 2. 符號：「$」要睇埋上下文，有「美元」先係 USD，否則係 HKD。
+        if text.contains("€") {
+            return "EUR"
+        }
+        if text.contains("£") {
+            return "GBP"
+        }
+        if text.contains("¥") || text.contains("￥") {
+            return "JPY"
+        }
+        if text.contains("$") {
+            return text.contains("美元") ? "USD" : "HKD"
+        }
+        // 3. 最後先認單字「元」：香港情境預設港幣。
+        if text.contains("元") {
+            return "HKD"
         }
         return "HKD"
     }
@@ -416,26 +472,19 @@ struct VoiceEntryView: View {
     }
 
     private func saveFromTranscript() {
-        let chineseDigits: [String: String] = [
-            "一": "1", "二": "2", "兩": "2", "三": "3", "四": "4", "五": "5",
-            "六": "6", "七": "7", "八": "8", "九": "9", "十": "10", "百": "100"
-        ]
-        var normalized = transcript
-        for (chinese, digit) in chineseDigits {
-            normalized = normalized.replacingOccurrences(of: chinese, with: digit)
-        }
-        guard let parsed = BankMessageParser.parseAmountString(extractNumber(from: normalized)) else {
+        // 用 BankMessageParser.parseChineseAmount 直接解中文數字金額
+        // （「食飯六十蚊」→ 6000 minor units），唔再逐字取代中文數字
+        // （舊做法會將「六十」變成「610」，入錯 $610）。
+        guard let amountMinor = BankMessageParser.parseChineseAmount(transcript), amountMinor > 0 else {
             message = AppLanguage.text("聽唔到金額，請講清楚啲，例如「食飯六十蚊」。", "Couldn't hear an amount. Please say it more clearly, e.g. \"食飯六十蚊\".")
             return
         }
-        let merchant = transcript
-            .replacingOccurrences(of: "蚊", with: "")
-            .trimmingCharacters(in: .whitespaces)
+        let merchant = merchantName(from: transcript)
         let transaction = LedgerTransaction(
-            amountMinor: parsed.amountMinor,
+            amountMinor: amountMinor,
             currencyCode: "HKD",
             direction: .expense,
-            merchant: merchant.isEmpty ? "語音入帳" : merchant,
+            merchant: merchant,
             category: BankMessageParser.category(merchant: merchant, message: transcript),
             rawMessage: transcript,
             fingerprint: "voice-" + UUID().uuidString,
@@ -448,18 +497,59 @@ struct VoiceEntryView: View {
         modelContext.insert(transaction)
         try? modelContext.save()
         // v4.1.4：確認訊息入面嘅金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
-        message = AppLanguage.text("已入待確認：", "Added to pending: ") + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: parsed.amountMinor, currencyCode: parsed.currencyCode)) + AppLanguage.text("。", ".")
+        message = AppLanguage.text("已入待確認：", "Added to pending: ") + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: "HKD")) + AppLanguage.text("。", ".")
     }
 
-    private func extractNumber(from text: String) -> String {
-        let pattern = "[0-9]+(\\.[0-9]{1,2})?"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return "" }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        if let match = regex.firstMatch(in: text, range: range),
-           let matchRange = Range(match.range, in: text) {
-            return String(text[matchRange])
+    /// 由語音逐字稿抽商戶名：先刪走金額部份，剩低嘅文字 trim 完就係商戶名。
+    /// 刪走嘅包括中文數字金額（「六十蚊」「十二蚊五毫」）同阿拉伯數字金額
+    /// （「12.5」「$60」「60蚊」）。剩低係空或者只剩數字，就用「語音入帳」。
+    private func merchantName(from transcript: String) -> String {
+        var cleaned = transcript
+        cleaned = removingMatches(pattern: "[一二兩三四五六七八九十百千萬零點幾]+[蚊元圓毫仙]", from: cleaned)
+        cleaned = removingMatches(pattern: "\\$\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:蚊|元|圓|毫|仙|HKD|HK\\$)", from: cleaned)
+        cleaned = removingBareNumbers(from: cleaned)
+        let trimmed = cleaned
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "，,。"))
+        if trimmed.isEmpty || trimmed.allSatisfy({ $0.isNumber }) {
+            return AppLanguage.text("語音入帳", "Voice entry")
         }
-        return ""
+        return trimmed
+    }
+
+    private func removingMatches(pattern: String, from text: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+    }
+
+    /// 刪走剩低嘅純阿拉伯數字（例如「食飯 60」入面嘅 60），但唔刪連字符
+    /// 商戶名入面嘅數字（例如「7-11」），亦唔刪掂住英文字母嘅數字。
+    private func removingBareNumbers(from text: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "[0-9][0-9,]*(?:\\.[0-9]{1,2})?") else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var result = ""
+        var cursor = text.startIndex
+        for match in regex.matches(in: text, range: range) {
+            guard let matchRange = Range(match.range, in: text) else { continue }
+            let beforeOK = matchRange.lowerBound == text.startIndex || !isAsciiLetterOrHyphen(text[text.index(before: matchRange.lowerBound)])
+            let afterOK = matchRange.upperBound == text.endIndex || !isAsciiLetterOrHyphen(text[matchRange.upperBound])
+            result += text[cursor..<matchRange.lowerBound]
+            if beforeOK && afterOK {
+                // 係獨立金額數字，刪走佢。
+            } else {
+                result += text[matchRange]
+            }
+            cursor = matchRange.upperBound
+        }
+        result += text[cursor...]
+        return result
+    }
+
+    private func isAsciiLetterOrHyphen(_ character: Character) -> Bool {
+        character == "-" || ("a" <= character && character <= "z") || ("A" <= character && character <= "Z")
     }
 }
 
