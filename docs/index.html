@@ -598,7 +598,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
   <nav class="tabbar">
     <button class="active" data-tab="ledger" onclick="setTab('ledger')"><span class="ic">📋</span><span data-i18n="ledger">帳目</span></button>
     <button data-tab="stats" onclick="setTab('stats')"><span class="ic">📊</span><span data-i18n="stats">統計</span></button>
-    <button data-tab="ai" onclick="setTab('ai')"><span class="ic">✨</span>AI</button>
+    <button data-tab="ai" onclick="setTab('ai')"><span class="ic">✨</span>AI<span id="ai-dot" style="display:none; width:8px; height:8px; border-radius:50%; background:#EF4444"></span></button>
     <button data-tab="accounts" onclick="setTab('accounts')"><span class="ic">💳</span><span data-i18n="accounts">戶口</span></button>
     <button data-tab="settings" onclick="setTab('settings')"><span class="ic">⚙️</span><span data-i18n="settings">設定</span></button>
   </nav>
@@ -908,6 +908,7 @@ function goAiPrivacy(){ setTab('settings'); openSettingsPage('ai'); window.scrol
 // ---------- Tab / subtab ----------
 function setTab(t){
   currentTab=t;
+  if(t==='ai'){ const dot=document.getElementById('ai-dot'); if(dot) dot.style.display='none'; }
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.getElementById('page-'+t).classList.add('active');
   document.querySelectorAll('.tabbar button').forEach(b=>b.classList.toggle('active', b.dataset.tab===t));
@@ -1659,6 +1660,7 @@ function renderMarkdown(t){
 }
 function aiBubbleInner(q, a){ return `<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI：</b>${a}`; }
 function aiBubble(q, a){ return `<div class="card" style="background:var(--card2)">${aiBubbleInner(q, a)}</div>`; }
+function markAiUnread(){ if(currentTab!=='ai'){ const dot=document.getElementById('ai-dot'); if(dot) dot.style.display='block'; } }
 async function answerWithGemini(q){
   const local=answerAI(q);
   if(!getGeminiKey() && !getRelayUrl()){ document.getElementById('ai-chat').innerHTML += aiBubble(q, local); return {source:'local'}; }
@@ -1668,17 +1670,19 @@ async function answerWithGemini(q){
     const r=await askGemini(q, local);
     const bubbles=chat.querySelectorAll('.card');
     const last=bubbles[bubbles.length-1];
-    if(r && !r.fallback){ if(last) last.innerHTML=`<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI（Gemini）：</b>${renderMarkdown(r.text)}`; return {source:'gemini'}; }
+    if(r && !r.fallback){ if(last) last.innerHTML=`<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI（Gemini）：</b>${renderMarkdown(r.text)}`; markAiUnread(); return {source:'gemini'}; }
     const why=(r && r.why)||'verify';
     const whyText = why==='verify' ? L('Gemini 回覆驗證唔到','Gemini reply could not be verified')
       : why==='no-text' ? L('Gemini 冇回覆內容','Gemini returned no content')
       : why==='HTTP 401' ? L('轉發密鑰唔啱或者未設定，請去「AI 及私隱」檢查密鑰','Relay secret is missing or wrong — check it in AI & privacy')
       : L('Gemini 叫唔到（','Gemini call failed (')+why+')';
     if(last) last.innerHTML=aiBubbleInner(q, local+`<br><span class="small">${whyText}，${L('已用返本機答案。','showing the on-device answer instead.')}</span>`);
+    markAiUnread();
     return {source:'local-fallback'};
   }catch(e){
     const bubbles=chat.querySelectorAll('.card'); const last=bubbles[bubbles.length-1];
     const aborted = e && e.name==='AbortError';
+    markAiUnread();
     if(last) last.innerHTML=aiBubbleInner(q, local+`<br><span class="small">${aborted?L('Gemini 冇回應或者已取消，已用返本機答案。','Gemini did not respond or was cancelled; showing the on-device answer instead.'):L('Gemini 連線失敗（網絡錯誤），已用返本機答案。','Gemini connection failed (network error); showing the on-device answer instead.')}</span>`);
     return {source:'local-fallback'};
   }

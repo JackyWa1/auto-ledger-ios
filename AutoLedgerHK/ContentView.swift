@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var unlocked = !FeatureStore.faceIDEnabled
     @State private var authFailed = false
     @State private var selectedTab = 0
+    @ObservedObject private var chatStore = AIChatStore.shared
     // v4.1.7：外觀設定（深色／淺色／跟隨系統）。
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("appLanguage") private var appLanguage = "system"
@@ -87,6 +88,7 @@ struct ContentView: View {
                 .tag(1)
             AIInsightsView()
                 .tabItem { Label("AI", systemImage: "sparkles") }
+                .badge(chatStore.hasUnreadAnswer ? "●" : nil)
                 .tag(2)
             AccountsView()
                 .tabItem { Label(AppLanguage.text("戶口", "Accounts", code: appLanguage), systemImage: "wallet.pass.fill") }

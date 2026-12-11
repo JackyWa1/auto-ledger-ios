@@ -18,29 +18,40 @@ struct ChatMessage: Identifiable {
     var text: String
 }
 
+// v4.1.9：共用對話 store——問緊嗰陣可以離開去睇其他嘢，
+// 請求唔會因導航取消，答案保留喺歷史，返嚟之前 AI tab 有紅點提示。
+final class AIChatStore: ObservableObject {
+    static let shared = AIChatStore()
+    @Published var messages: [ChatMessage] = [
+        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係 Meowney AI 貓喵助理。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your Meowney AI cat assistant. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
+    ]
+    @Published var isThinking = false
+    @Published var hasUnreadAnswer = false
+    var isChatVisible = false
+    var askTask: Task<Void, Never>? = nil
+    var lastAnswerSource: AIAnswerSource? = nil
+}
+
+enum AIAnswerSource {
+    case local
+    case gemini
+    case appleIntelligence
+}
+
 struct AIChatView: View {
     var initialQuestion: String = ""
     @AppStorage("appLanguage") private var appLanguage = "system"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var didAskInitial = false
-    @State private var messages: [ChatMessage] = [
-        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係 Meowney AI 貓喵助理。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your Meowney AI cat assistant. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
-    ]
+    @ObservedObject private var store = AIChatStore.shared
     @State private var input = ""
-    @State private var isThinking = false
-    // v4.1.9：諗緊嗰陣可以取消，唔好似 hang 機咁乜都撳唔到。
-    @State private var askTask: Task<Void, Never>? = nil
+    private var messages: [ChatMessage] { store.messages }
+    private var isThinking: Bool { store.isThinking }
     // v4.1.8：本機 AI 免費唔使密碼；Gemini 雲端只喺已解鎖嗰陣先用。
     @ObservedObject private var pinGate = AIPinGate.shared
 
-    // 上一次答案嘅來源（nil = 未答過任何問題）。Gemini 嗰陣要寫明係雲端回答（資料會傳去 Google）。
-    private enum AnswerSource {
-        case local
-        case gemini
-        case appleIntelligence
-    }
-    @State private var lastAnswerSource: AnswerSource? = nil
+    private var lastAnswerSource: AIAnswerSource? { store.lastAnswerSource }
 
     // 建議問題：顯示跟語言翻譯，問嗰陣用返中文原句（LocalAIAnswer 嘅「邊度使最多」等分支只認中文，見 CoreFeatures.swift）。
     private let suggestions: [(zh: String, en: String)] = [
@@ -58,7 +69,12 @@ struct AIChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 pinGate.refresh()
+                store.isChatVisible = true
+                store.hasUnreadAnswer = false
                 askInitialIfNeeded()
+            }
+            .onDisappear {
+                store.isChatVisible = false
             }
     }
 
@@ -91,7 +107,7 @@ struct AIChatView: View {
                                 ProgressView(AppLanguage.text("諗緊…", "Thinking…", code: appLanguage))
                                     .foregroundStyle(Theme.secondaryText)
                                 Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
-                                    askTask?.cancel()
+                                    store.askTask?.cancel()
                                 }
                                 .font(.subheadline)
                                 .fontWeight(.semibold)
@@ -159,18 +175,18 @@ struct AIChatView: View {
 
     private func ask(_ question: String) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || isThinking { return }
-        messages.append(ChatMessage(isUser: true, text: trimmed))
+        if trimmed.isEmpty || store.isThinking { return }
+        store.messages.append(ChatMessage(isUser: true, text: trimmed))
         input = ""
-        isThinking = true
+        store.isThinking = true
         let snapshot = transactions
         let languageCode = appLanguage
         let geminiUnlocked = pinGate.unlocked
-        askTask = Task {
+        store.askTask = Task {
             let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: snapshot)
             let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
             var finalAnswer = localAnswer
-            var source: AnswerSource = .local
+            var source: AIAnswerSource = .local
             // v4.1.7：經轉發問 Gemini（唔使 key）；失敗（nil）就跌返去 Apple Intelligence。
             // 記帳問題：數字驗證通過先用；作咗新數就棄用，用返本機答案。
             // 一般問題：唔做數字驗證（答案本身唔會有記帳數字）。
@@ -198,10 +214,13 @@ struct AIChatView: View {
             } else if geminiFailed && source == .local {
                 finalAnswer = localAnswer + AppLanguage.text("\n（Gemini 冇回應，已用本機回答。）", "\n(Gemini did not respond — using the on-device answer.)", code: languageCode)
             }
-            messages.append(ChatMessage(isUser: false, text: finalAnswer))
-            lastAnswerSource = source
-            isThinking = false
-            askTask = nil
+            store.messages.append(ChatMessage(isUser: false, text: finalAnswer))
+            store.lastAnswerSource = source
+            store.isThinking = false
+            store.askTask = nil
+            if !store.isChatVisible {
+                store.hasUnreadAnswer = true
+            }
         }
     }
 
