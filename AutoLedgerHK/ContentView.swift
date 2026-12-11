@@ -30,14 +30,14 @@ struct ContentView: View {
                 Image(systemName: "faceid")
                     .font(.system(size: 56))
                     .foregroundStyle(Theme.accent)
-                Text("自動記帳已鎖定")
+                Text(AppLanguage.text("自動記帳已鎖定", "Auto Ledger is locked", code: appLanguage))
                     .font(.headline)
                     .foregroundStyle(.white)
                 if authFailed {
-                    Text("驗證失敗，請再試。")
+                    Text(AppLanguage.text("驗證失敗，請再試。", "Verification failed. Please try again.", code: appLanguage))
                         .foregroundStyle(Theme.expense)
                 }
-                Button("用 Face ID / 密碼解鎖") {
+                Button(AppLanguage.text("用 Face ID / 密碼解鎖", "Unlock with Face ID / Passcode")) {
                     authenticate()
                 }
                 .font(.headline)
@@ -54,7 +54,7 @@ struct ContentView: View {
         let context = LAContext()
         var error: NSError? = nil
         if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解鎖自動記帳") { success, _ in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: AppLanguage.text("解鎖自動記帳", "Unlock Auto Ledger")) { success, _ in
                 DispatchQueue.main.async {
                     unlocked = success
                     authFailed = !success
@@ -106,6 +106,21 @@ struct LedgerView: View {
     @AppStorage("hideBalances") private var hideBalances = false
 
     private let subTabs = ["每日", "日曆", "預算", "備註", "訂閱"]
+
+    private func subTabTitle(_ tab: String) -> String {
+        switch tab {
+        case "日曆":
+            return AppLanguage.text("日曆", "Calendar", code: appLanguage)
+        case "預算":
+            return AppLanguage.text("預算", "Budget", code: appLanguage)
+        case "備註":
+            return AppLanguage.text("備註", "Notes", code: appLanguage)
+        case "訂閱":
+            return AppLanguage.text("訂閱", "Subscriptions", code: appLanguage)
+        default:
+            return AppLanguage.text("每日", "Daily", code: appLanguage)
+        }
+    }
 
     private var displayedMonth: Date {
         LedgerFormat.month(byAdding: monthOffset, to: Date())
@@ -227,13 +242,13 @@ struct LedgerView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
-                        Picker("帳本", selection: $currentLedger) {
+                        Picker(AppLanguage.text("帳本", "Ledger", code: appLanguage), selection: $currentLedger) {
                             ForEach(FeatureStore.ledgers, id: \.self) { name in
                                 Text(name).tag(name)
                             }
                         }
-                        Picker("分類篩選", selection: $filterCategory) {
-                            Text("全部").tag("全部")
+                        Picker(AppLanguage.text("分類篩選", "Category Filter", code: appLanguage), selection: $filterCategory) {
+                            Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
                             ForEach(ExpenseCategory.allCases) { category in
                                 Text(category.rawValue).tag(category.rawValue)
                             }
@@ -241,19 +256,19 @@ struct LedgerView: View {
                                 Text(category.name).tag(category.name)
                             }
                         }
-                        Picker("標籤篩選", selection: $filterTag) {
-                            Text("全部").tag("全部")
+                        Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
+                            Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
                             ForEach(TagStore.allTags, id: \.self) { tag in
                                 Text(tag).tag(tag)
                             }
                         }
-                        Picker("方向篩選", selection: $filterDirection) {
-                            Text("全部").tag("全部")
-                            Text("支出").tag("支出")
-                            Text("收入").tag("收入")
-                            Text("轉帳").tag("轉帳")
+                        Picker(AppLanguage.text("方向篩選", "Direction Filter", code: appLanguage), selection: $filterDirection) {
+                            Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
+                            Text(AppLanguage.text("支出", "Expense", code: appLanguage)).tag("支出")
+                            Text(AppLanguage.text("收入", "Income", code: appLanguage)).tag("收入")
+                            Text(AppLanguage.text("轉帳", "Transfer", code: appLanguage)).tag("轉帳")
                         }
-                        Button("清除篩選") {
+                        Button(AppLanguage.text("清除篩選", "Clear Filters")) {
                             filterCategory = "全部"
                             filterAccount = "全部"
                             filterDirection = "全部"
@@ -265,7 +280,7 @@ struct LedgerView: View {
                     }
                 }
             }
-            .searchable(text: $searchText, prompt: "搜尋商戶、備註、戶口、分類、標籤")
+            .searchable(text: $searchText, prompt: AppLanguage.text("搜尋商戶、備註、戶口、分類、標籤", "Search merchant, note, account, category, tag", code: appLanguage))
             .onAppear {
                 currentLedger = FeatureStore.currentLedger
                 TrashHelper.purgeExpired(context: modelContext)
@@ -301,7 +316,7 @@ struct LedgerView: View {
                     subTab = tab
                 } label: {
                     VStack(spacing: 4) {
-                        Text(tab)
+                        Text(subTabTitle(tab))
                             .font(.subheadline)
                             .foregroundStyle(subTab == tab ? Theme.accent : Theme.secondaryText)
                         Rectangle()
@@ -367,7 +382,7 @@ struct LedgerView: View {
                 }
                 if visibleDayGroups.isEmpty {
                     Section {
-                        Text("呢個月未有已確認交易。撳右下角 + 新增，或者等銀行訊息自動入待確認。")
+                        Text(AppLanguage.text("呢個月未有已確認交易。撳右下角 + 新增，或者等銀行訊息自動入待確認。", "No confirmed transactions this month. Tap + at the bottom right to add one, or wait for a bank message to enter pending confirmation.", code: appLanguage))
                             .foregroundStyle(Theme.secondaryText)
                     }
                     .listRowBackground(Theme.card)
@@ -375,7 +390,7 @@ struct LedgerView: View {
                 ForEach(visibleDayGroups) { group in
                     Section {
                         if group.items.isEmpty {
-                            Text("呢日未有已確認交易。")
+                            Text(AppLanguage.text("呢日未有已確認交易。", "No confirmed transactions on this day.", code: appLanguage))
                                 .foregroundStyle(Theme.secondaryText)
                                 .listRowBackground(Theme.card)
                         }
@@ -434,11 +449,11 @@ struct LedgerView: View {
     private var pendingCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("待確認交易", systemImage: "clock.badge.exclamationmark")
+                Label(AppLanguage.text("待確認交易", "Pending Transactions", code: appLanguage), systemImage: "clock.badge.exclamationmark")
                     .font(.headline)
                     .foregroundStyle(.orange)
                 Spacer()
-                Text("\(pendingTransactions.count) 筆")
+                Text(AppLanguage.text("\(pendingTransactions.count) 筆", "\(pendingTransactions.count) pending", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -457,7 +472,7 @@ struct LedgerView: View {
                 Button {
                     showingPending = true
                 } label: {
-                    Text(pendingTransactions.count > 2 ? "仲有 \(pendingTransactions.count - 2) 筆，查看全部" : "查看全部")
+                    Text(pendingTransactions.count > 2 ? AppLanguage.text("仲有 \(pendingTransactions.count - 2) 筆，查看全部", "\(pendingTransactions.count - 2) more — View All", code: appLanguage) : AppLanguage.text("查看全部", "View All", code: appLanguage))
                         .font(.subheadline)
                         .fontWeight(.semibold)
                         .foregroundStyle(Theme.accent)
@@ -475,7 +490,7 @@ struct LedgerView: View {
                 Button(role: .destructive) {
                     showingTrashAllConfirm = true
                 } label: {
-                    Text("全部移去垃圾桶")
+                    Text(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage))
                         .font(.subheadline)
                         .fontWeight(.semibold)
                         .foregroundStyle(.red)
@@ -491,16 +506,16 @@ struct LedgerView: View {
                 .buttonStyle(.plain)
                 .contentShape(RoundedRectangle(cornerRadius: 10))
             }
-            .confirmationDialog("全部移去垃圾桶？", isPresented: $showingTrashAllConfirm) {
-                Button("全部移去垃圾桶", role: .destructive) {
+            .confirmationDialog(AppLanguage.text("全部移去垃圾桶？", "Move all to Trash?", code: appLanguage), isPresented: $showingTrashAllConfirm) {
+                Button(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage), role: .destructive) {
                     for transaction in pendingTransactions {
                         transaction.moveToTrash()
                     }
                     try? modelContext.save()
                 }
-                Button("取消", role: .cancel) {}
+                Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
             } message: {
-                Text("全部待確認交易會移去垃圾桶，3 日內可以喺設定還原。")
+                Text(AppLanguage.text("全部待確認交易會移去垃圾桶，3 日內可以喺設定還原。", "All pending transactions will be moved to Trash. You can restore them in Settings within 3 days.", code: appLanguage))
             }
         }
         .padding(12)
