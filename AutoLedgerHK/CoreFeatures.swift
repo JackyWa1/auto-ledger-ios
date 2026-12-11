@@ -172,6 +172,97 @@ enum FeatureStore {
         set { defaults.set(newValue, forKey: "overBudgetAlertsEnabled") }
     }
 
+    // v4.1.7：一般設定——日期格式（default = 跟語言預設：中文 2026年12月11日／英文 Dec 11, 2026；
+    // slash-ymd = 2026/12/11；slash-dmy = 11/12/2026）、顯示帳目時間、外觀、啟用通知。
+    static var dateFormat: String {
+        get { defaults.string(forKey: "dateFormat") ?? "default" }
+        set { defaults.set(newValue, forKey: "dateFormat") }
+    }
+
+    static var showTransactionTime: Bool {
+        get {
+            if defaults.object(forKey: "showTransactionTime") == nil { return true }
+            return defaults.bool(forKey: "showTransactionTime")
+        }
+        set { defaults.set(newValue, forKey: "showTransactionTime") }
+    }
+
+    /// 外觀：dark = 深色（預設，App 深綠主題）、light = 淺色、system = 跟隨系統。
+    /// App 介面本身用深綠主題，呢個設定主要控制系統介面（選單／鍵盤／彈窗）嘅深淺。
+    static var appearance: String {
+        get { defaults.string(forKey: "appearance") ?? "dark" }
+        set { defaults.set(newValue, forKey: "appearance") }
+    }
+
+    /// 啟用通知：總開關，關咗就唔彈任何本機通知（擷取／預算／異常／還款提醒）。
+    static var notificationsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "notificationsEnabled") == nil { return true }
+            return defaults.bool(forKey: "notificationsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "notificationsEnabled") }
+    }
+
+    /// 擷取時通知：交易入待確認嗰陣彈唔彈「已記帳待確認」通知。
+    static var captureNotificationsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "captureNotificationsEnabled") == nil { return true }
+            return defaults.bool(forKey: "captureNotificationsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "captureNotificationsEnabled") }
+    }
+
+    // v4.1.7：功能開關——預設全開。關咗只係隱藏入口（帳目頁分頁／編輯器欄位），
+    // 資料同計算唔受影響，隨時開返。
+    static var featureTagsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureTagsEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureTagsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureTagsEnabled") }
+    }
+
+    static var featureNotesEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureNotesEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureNotesEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureNotesEnabled") }
+    }
+
+    /// 每日備註：交易編輯器入面嘅備註欄（嗰筆交易嗰日嘅備註）。
+    static var featureDailyNotesEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureDailyNotesEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureDailyNotesEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureDailyNotesEnabled") }
+    }
+
+    static var featureCalendarEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureCalendarEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureCalendarEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureCalendarEnabled") }
+    }
+
+    static var featureBudgetEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureBudgetEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureBudgetEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureBudgetEnabled") }
+    }
+
+    static var featureSubscriptionsEnabled: Bool {
+        get {
+            if defaults.object(forKey: "featureSubscriptionsEnabled") == nil { return true }
+            return defaults.bool(forKey: "featureSubscriptionsEnabled")
+        }
+        set { defaults.set(newValue, forKey: "featureSubscriptionsEnabled") }
+    }
+
     // v4.1.7：AI 自動商家分類開關，預設開。關咗就用返規則分類＋待確認，唔問 AI。
     static var aiAutoClassifyEnabled: Bool {
         get {
@@ -366,6 +457,8 @@ enum NotificationHelper {
     /// 內文：「{方向} {金額}・{商戶}」。
     /// 只喺授權狀態未決定嗰陣先 requestAuthorization，唔會重複彈授權。
     static func notifyCapture(transaction: LedgerTransaction) {
+        // v4.1.7：啟用通知／擷取時通知關咗就唔彈。
+        guard FeatureStore.notificationsEnabled && FeatureStore.captureNotificationsEnabled else { return }
         let amountText = LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         let title = transaction.direction == .transfer ? AppLanguage.text("轉賬，請確認", "Transfer — please confirm") : AppLanguage.text("已記帳待確認", "Recorded — pending confirmation")
         let detail = transaction.direction.localizedLabel + " " + amountText + "・" + transaction.merchant
@@ -405,6 +498,8 @@ enum NotificationHelper {
     }
 
     static func refreshCardReminders() {
+        // v4.1.7：啟用通知關咗就唔排還款提醒。
+        guard FeatureStore.notificationsEnabled else { return }
         for card in FeatureStore.cardRules {
             scheduleMonthly(
                 identifier: "card-due-" + card.id,
@@ -423,6 +518,8 @@ enum NotificationHelper {
 
     @MainActor
     static func checkBudgetAndAnomaly(context: ModelContext, newTransaction: LedgerTransaction) {
+        // v4.1.7：啟用通知關咗就唔做預算／異常提醒。
+        if !FeatureStore.notificationsEnabled { return }
         // v4.1.6：異常提醒唔再只睇 HKD，任何貨幣都先換算做港幣先同門檻比。
         if newTransaction.direction == .expense {
             let amountHKDMinor = FeatureStore.hkdEquivalent(amountMinor: newTransaction.amountMinor, currencyCode: newTransaction.currencyCode)
