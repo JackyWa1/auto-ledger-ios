@@ -185,8 +185,15 @@ final class BankMessageParserTests: XCTestCase {
     }
 
     func testLocalAIAnswerPending() {
-        let answer = LocalAIAnswer.answer(question: "有幾多待確認", transactions: [])
-        XCTAssertTrue(answer.contains("0 筆"))
+        // v4.1.5：答案跟語言切換，測試要明確指定語言，唔可以靠 runner 嘅系統語言
+        //（GitHub runner 係 en_US，預設會行英文分支，答案入面就冇「0 筆」）。
+        FeatureStore.appLanguage = "zh-Hant"
+        let zhAnswer = LocalAIAnswer.answer(question: "有幾多待確認", transactions: [])
+        XCTAssertTrue(zhAnswer.contains("0 筆"))
+        FeatureStore.appLanguage = "en"
+        let enAnswer = LocalAIAnswer.answer(question: "how many pending", transactions: [])
+        XCTAssertTrue(enAnswer.contains("0 pending"))
+        FeatureStore.appLanguage = "system"
     }
 
     func testCategoryLearningRoundTrip() {
