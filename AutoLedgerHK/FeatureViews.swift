@@ -826,7 +826,7 @@ struct ForecastView: View {
         // 唔可以直接將 HKD 假設嘅 raw minor 加落已經換算咗嘅今個月支出。
         let recurringTotal = FeatureStore.recurringRules
             .filter { $0.enabled && $0.directionRaw == "expense" }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
         let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
         let current = LedgerStats.confirmed(ledgerTransactions, in: thisMonth)
         let currentExpense = LedgerStats.total(current, direction: .expense)

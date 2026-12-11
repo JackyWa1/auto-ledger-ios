@@ -367,67 +367,91 @@ struct ChingCSVImportPreviewView: View {
             + FeatureStore.customCategories.map { $0.name }
     }
 
+    private var summaryText: String {
+        var text = t("共 ", "Total ") + String(preview.freshRows.count)
+        text += t(" 筆新交易（支出 ", " new transactions (expense ") + String(preview.expenseCount)
+        text += t("、收入 ", ", income ") + String(preview.incomeCount)
+        text += t("、轉賬 ", ", transfer ") + String(preview.transferCount) + t("）", ")")
+        return text
+    }
+
+    @ViewBuilder
+    private var summarySection: some View {
+        Section(t("預覽", "Preview")) {
+            Text(summaryText)
+            if preview.duplicateCount > 0 {
+                Text(t("重複 ", "Duplicates skipped: ") + String(preview.duplicateCount) + t(" 筆會跳過", ""))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            if let from = preview.fromDate, let to = preview.toDate {
+                Text(t("日期：", "Dates: ") + Self.dateText(from) + " → " + Self.dateText(to))
+            }
+            Text(t("戶口：", "Accounts: ") + preview.accounts.joined(separator: "、"))
+            if !preview.newAccounts.isEmpty {
+                Text(t("會新增戶口：", "New accounts: ") + preview.newAccounts.joined(separator: "、"))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            Text(t("飲食會自動對應去餐飲。", "飲食 auto-maps to 餐飲."))
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+        }
+        .listRowBackground(Theme.card)
+    }
+
+    @ViewBuilder
+    private var unmatchedSection: some View {
+        if !preview.unmatchedCategories.isEmpty {
+            Section(t("呢啲分類 Meowney 冇，點處理？", "These categories don't exist in Meowney — what to do?")) {
+                ForEach(preview.unmatchedCategories, id: \.name) { item in
+                    categoryChoiceRow(item)
+                }
+            }
+            .listRowBackground(Theme.card)
+        }
+    }
+
+    @ViewBuilder
+    private func categoryChoiceRow(_ item: (name: String, count: Int)) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(item.name + t("（", " (") + String(item.count) + t(" 筆）", " transactions)"))
+                .font(.headline)
+            Picker(t("處理方式", "Action"), selection: choiceBinding(for: item.name)) {
+                Text(t("加做新分類", "Add as new category")).tag("new")
+                Text(t("對應去現有分類", "Map to existing category")).tag("map")
+            }
+            .pickerStyle(.segmented)
+            if case .mapTo = choices[item.name] {
+                Picker(t("對應去", "Map to"), selection: mapTargetBinding(for: item.name)) {
+                    ForEach(existingCategoryNames, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var actionSection: some View {
+        Section {
+            Button(t("確認匯入", "Confirm import")) {
+                onConfirm(choices)
+            }
+            .fontWeight(.semibold)
+            .disabled(preview.freshRows.isEmpty)
+            Button(t("取消", "Cancel"), role: .cancel) {
+                onCancel()
+            }
+        }
+        .listRowBackground(Theme.card)
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section(t("預覽", "Preview")) {
-                    Text(t("共 ", "Total ") + String(preview.freshRows.count) + t(" 筆新交易（支出 ", " new transactions (expense ")
-                        + String(preview.expenseCount) + t("、收入 ", ", income ") + String(preview.incomeCount)
-                        + t("、轉賬 ", ", transfer ") + String(preview.transferCount) + t("）", ")"))
-                    if preview.duplicateCount > 0 {
-                        Text(t("重複 ", "Duplicates skipped: ") + String(preview.duplicateCount) + t(" 筆會跳過", ""))
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                    if let from = preview.fromDate, let to = preview.toDate {
-                        Text(t("日期：", "Dates: ") + Self.dateText(from) + " → " + Self.dateText(to))
-                    }
-                    Text(t("戶口：", "Accounts: ") + preview.accounts.joined(separator: "、"))
-                    if !preview.newAccounts.isEmpty {
-                        Text(t("會新增戶口：", "New accounts: ") + preview.newAccounts.joined(separator: "、"))
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                    Text(t("飲食會自動對應去餐飲。", "飲食 auto-maps to 餐飲."))
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                .listRowBackground(Theme.card)
-
-                if !preview.unmatchedCategories.isEmpty {
-                    Section(t("呢啲分類 Meowney 冇，點處理？", "These categories don't exist in Meowney — what to do?")) {
-                        ForEach(preview.unmatchedCategories, id: \.name) { item in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(item.name + t("（", " (") + String(item.count) + t(" 筆）", " transactions)"))
-                                    .font(.headline)
-                                Picker(t("處理方式", "Action"), selection: choiceBinding(for: item.name)) {
-                                    Text(t("加做新分類", "Add as new category")).tag("new")
-                                    Text(t("對應去現有分類", "Map to existing category")).tag("map")
-                                }
-                                .pickerStyle(.segmented)
-                                if case .mapTo = choices[item.name] {
-                                    Picker(t("對應去", "Map to"), selection: mapTargetBinding(for: item.name)) {
-                                        ForEach(existingCategoryNames, id: \.self) { name in
-                                            Text(name).tag(name)
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                    .listRowBackground(Theme.card)
-                }
-
-                Section {
-                    Button(t("確認匯入", "Confirm import")) {
-                        onConfirm(choices)
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(preview.freshRows.isEmpty)
-                    Button(t("取消", "Cancel"), role: .cancel) {
-                        onCancel()
-                    }
-                }
-                .listRowBackground(Theme.card)
+                summarySection
+                unmatchedSection
+                actionSection
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)
