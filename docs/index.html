@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>自動記帳 — 網頁版原型 v4.1.6.4</title>
+<title>自動記帳 — 網頁版原型 v4.1.6.5</title>
 <style>
 :root{
   --bg:#0b1f14; --bg2:#0e2a1a; --card:#132e20; --card2:#173826;
@@ -102,7 +102,7 @@ select{max-width:100%;}
 <div id="app">
   <header>
     <h1 id="hdr-title">帳目・個人</h1>
-    <span class="ver" id="ver-label">網頁版原型 v4.1.6.4</span>
+    <span class="ver" id="ver-label">網頁版原型 v4.1.6.5</span>
   </header>
 
   <!-- ============ 帳目 ============ -->
@@ -266,7 +266,7 @@ select{max-width:100%;}
     </div>
 
     <div class="card"><h2 data-i18n="about">關於</h2>
-      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.4</b></div>
+      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.5</b></div>
       <p class="small" style="margin-top:8px" data-i18n="aboutText">自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。</p>
     </div>
   </section>
@@ -783,7 +783,7 @@ function render(){
   if(gr && document.activeElement!==gr) gr.value=getRelayUrl();
   const rs=document.getElementById('relay-status');
   if(rs) rs.textContent = getRelayUrl() ? L('已設定轉發：問題會經 Cloudflare Worker 去 Gemini，唔使 key。','Relay set: questions go to Gemini via the Cloudflare Worker, no key needed.') : '';
-  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.4','Web prototype v4.1.6.4');
+  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.5','Web prototype v4.1.6.5');
   // 設定控制同步
   document.getElementById('sw-hide').checked = S.hide;
   document.getElementById('sel-cur').value = S.currency;
@@ -873,7 +873,11 @@ async function testRelay(){
     else { const snip=t.slice(0,120); if(rs) rs.textContent=L('轉發唔到：HTTP '+res.status+'。'+(snip?' Google 話：'+snip:''),'Relay failed: HTTP '+res.status+'.'+(snip?' Google says: '+snip:'')); }
   }catch(e){ if(rs) rs.textContent=L('連唔到轉發網址（網絡錯誤）。','Cannot reach the relay URL (network error).'); }
 }
+function isUnknownLocal(localAns){ const s=String(localAns); return s.indexOf('唔識答')!==-1 || s.indexOf("I don't know how to answer")!==-1; }
 function buildGeminiPrompt(q, localAns){
+  if(isUnknownLocal(localAns)){
+    return L('你係記帳助手 Gemini。用戶問題：','You are the ledger assistant Gemini. User question: ')+q+'\n'+L('呢個唔係記帳問題，本機答唔到，你可以直接答（例如你係咩 model、你識做咩、一般知識）。規則：絕對唔好作任何記帳數字、金額、商戶名或者交易記錄出嚟；如果用戶追問記帳數字，就話要問記帳問題先計到。用同用戶問題一樣嘅語言回覆。','This is not a ledger question and the on-device answer cannot answer it, so answer it directly (for example, what model you are, what you can do, or general knowledge). Rules: never invent any ledger figures, amounts, merchant names or transactions; if the user asks for ledger figures, say they need to ask a ledger question first. Reply in the same language as the user question.');
+  }
   return L('你係記帳助手。用戶問題：','You are a ledger assistant. User question: ')+q+'\n'+L('本機計好嘅答案（唯一可信數字來源）：','Locally computed answer (the only trusted source of numbers): ')+localAns+'\n'+L('規則：只可以用上面本機答案入面嘅數字同商戶名，唔好作任何新數字，唔好估算；金額要照抄本機答案嘅寫法，一個字都唔好改（例如 10,050 就寫返 10,050，唔好寫成 0,050 或者一萬零五十）；如果本機答案話唔識答，就話唔識答。用同用戶問題一樣嘅語言回覆。','Rules: only use numbers and merchant names from the local answer above. Do not invent any new numbers or estimate. Copy amounts exactly as written in the local answer, character for character (e.g. write 10,050 as 10,050, never as 0,050 or in words). If the local answer says it cannot answer, say so. Reply in the same language as the user question.');
 }
 function extractNumbers(s){ return (String(s).match(/-?\d[\d,]*(\.\d+)?/g)||[]).map(x=>parseFloat(x.replace(/,/g,''))); }
@@ -893,6 +897,8 @@ async function askGemini(q, localAns){
   const data=await res.json();
   const text=data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] ? data.candidates[0].content.parts[0].text : '';
   if(!text) return {fallback:true, why:'no-text'};
+  // 唔係記帳問題：本機冇數字可核對，唔做數字驗證，直接信 Gemini（提示已禁佢作記帳數字）
+  if(isUnknownLocal(localAns)) return {fallback:false, text};
   if(!validateGeminiReply(text, localAns)){
     // 驗證唔過可能係 Gemini 改寫咗數字，再試一次
     const res2=await f(url, {method:'POST', headers:{'Content-Type':'application/json'}, body});
