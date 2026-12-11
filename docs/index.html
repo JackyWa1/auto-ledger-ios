@@ -2507,19 +2507,32 @@ function saveCardSettings(){
     S.cardSettings[name]=S.cardSettings[name]||{};
     const v=parseInt(el.value,10); S.cardSettings[name][field]=isNaN(v)?null:v;
   });
-  Object.keys(S.cardSettings).forEach(k=>{ if(!S.cardSettings[k].dueDay) delete S.cardSettings[k]; });
+  document.querySelectorAll('[data-card]').forEach(el=>{ const n=el.dataset.card; if(S.cardSettings[n]&&!S.cardSettings[n].dueDay) delete S.cardSettings[n]; });
   save(); render(); toast(L('還款提醒已儲存','Payment reminders saved'));
 }
+var _cardSettingsOpen=false, _cardSettingsAccount='';
+function toggleCardSettings(){ _cardSettingsOpen=!_cardSettingsOpen; renderCardSettings(); }
 function renderCardSettings(){
   const el=document.getElementById('card-settings'); if(!el) return;
   const t=document.getElementById('card-settings-title'); if(t) t.textContent=L('信用卡還款提醒','Credit card payment reminders');
-  el.innerHTML=allAccounts().map(a=>{ const c=(S.cardSettings||{})[a.name]||{};
-    return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><b>${escHtml(a.name)}</b>
-    <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
-    <label class="small">${L('結單日','Statement day')}<input type="number" min="1" max="28" data-card="${escAttr(a.name)}" data-field="statementDay" value="${c.statementDay||''}" style="width:64px"></label>
-    <label class="small">${L('到期日','Due day')}<input type="number" min="1" max="28" data-card="${escAttr(a.name)}" data-field="dueDay" value="${c.dueDay||''}" style="width:64px"></label>
-    <label class="small">${L('提前提醒（日）','Remind days before')}<input type="number" min="0" max="30" data-card="${escAttr(a.name)}" data-field="remindDays" value="${c.remindDays!=null?c.remindDays:3}" style="width:64px"></label></div></div>`;}).join('')
-    +`<button class="btn btn-green" style="width:100%;margin-top:10px" onclick="saveCardSettings()">${L('儲存還款提醒','Save reminders')}</button>`;
+  const configured=Object.entries(S.cardSettings||{}).filter(([k,c])=>c&&c.dueDay);
+  let html=configured.length?configured.map(([name,c])=>`<div class="row" style="padding:6px 0"><span>💳 ${escHtml(name)}</span><span class="muted">${L('每月','Monthly')} ${c.dueDay} ${L('號到期','due')}・${L('提前','remind')} ${c.remindDays!=null?c.remindDays:3} ${L('日','days')}</span></div>`).join('')
+    :`<p class="muted" style="margin:4px 0">${L('未設定還款提醒','No payment reminders set')}</p>`;
+  html+=`<button class="btn btn-ghost" style="width:100%;margin-top:8px" onclick="toggleCardSettings()">⚙ ${L('信用卡還款提醒','Credit card payment reminders')} ${_cardSettingsOpen?'▴':'▾'}</button>`;
+  if(_cardSettingsOpen){
+    const accounts=allAccounts();
+    if(!_cardSettingsAccount||!accounts.some(a=>a.name===_cardSettingsAccount)) _cardSettingsAccount=accounts.length?accounts[0].name:'';
+    const c=(S.cardSettings||{})[_cardSettingsAccount]||{};
+    html+=`<div style="margin-top:10px">
+    <label class="small">${L('揀戶口','Choose account')}<select onchange="_cardSettingsAccount=this.value;renderCardSettings()" style="width:100%;max-width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--card2);color:var(--text);margin:4px 0 8px">`+
+      accounts.map(a=>`<option value="${escAttr(a.name)}" ${a.name===_cardSettingsAccount?'selected':''}>${escHtml(a.name)}</option>`).join('')+`</select></label>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <label class="small">${L('結單日','Statement day')}<input type="number" min="1" max="28" data-card="${escAttr(_cardSettingsAccount)}" data-field="statementDay" value="${c.statementDay||''}" style="width:64px"></label>
+    <label class="small">${L('到期日','Due day')}<input type="number" min="1" max="28" data-card="${escAttr(_cardSettingsAccount)}" data-field="dueDay" value="${c.dueDay||''}" style="width:64px"></label>
+    <label class="small">${L('提前提醒（日）','Remind days before')}<input type="number" min="0" max="30" data-card="${escAttr(_cardSettingsAccount)}" data-field="remindDays" value="${c.remindDays!=null?c.remindDays:3}" style="width:64px"></label></div>
+    <button class="btn btn-green" style="width:100%;margin-top:10px" onclick="saveCardSettings()">${L('儲存還款提醒','Save reminders')}</button></div>`;
+  }
+  el.innerHTML=html;
 }
 // 訂閱雷達
 function detectRecurring(){
