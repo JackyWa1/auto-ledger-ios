@@ -68,6 +68,8 @@ private var transactions: [LedgerTransaction]
 @State private var customExportStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
 @State private var customExportEnd = Date()
 @State private var showExportPreview = false
+@State private var geminiKeyText = ""
+@State private var hasGeminiKey = false
 
 private func t(_ zh: String, _ en: String) -> String {
 AppLanguage.text(zh, en, code: appLanguage)
@@ -88,8 +90,12 @@ Image(systemName: "bolt.fill")
 VStack(alignment: .leading, spacing: 2) {
 Text(t("一鍵設定自動記帳捷徑", "One-tap auto-logging Shortcut setup"))
 .font(.headline)
+.lineLimit(2)
+.fixedSize(horizontal: false, vertical: true)
 Text(t("通知同錢包點卡自動入待確認，撳入去跟住設定", "Notifications and card taps auto-enter the pending queue"))
 .font(.caption)
+.lineLimit(2)
+.fixedSize(horizontal: false, vertical: true)
 }
 Spacer()
 Image(systemName: "chevron.right")
@@ -126,6 +132,8 @@ TrashView()
 Text(t("刪咗嘅待確認交易會喺呢度只保留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay here for 3 days and can be restored within that time."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(3)
+.fixedSize(horizontal: false, vertical: true)
 }
 .listRowBackground(Theme.card)
 
@@ -143,6 +151,8 @@ Toggle(t("隱藏結餘", "Hide balances"), isOn: $hideBalances)
 Text(t("開咗之後，戶口頁結餘、帳目總計同統計金額會顯示「****」。", "When on, account balances, ledger totals and stats amounts show as \"****\"."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(3)
+.fixedSize(horizontal: false, vertical: true)
 Picker(t("顯示貨幣", "Display currency"), selection: $displayCurrency) {
 ForEach(["HKD", "USD", "JPY", "CNY", "EUR", "GBP"], id: \.self) { code in
 Text(code).tag(code)
@@ -157,6 +167,38 @@ Toggle(t("超支提醒", "Over-budget alerts"), isOn: $overBudgetAlertsEnabled)
 Text(t("開咗先會喺超出預算嗰陣彈本機通知。", "Only alerts you on-device when you go over budget."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(3)
+.fixedSize(horizontal: false, vertical: true)
+}
+.listRowBackground(Theme.card)
+
+Section(t("Gemini 雲端 AI", "Gemini Cloud AI")) {
+SecureField(t("貼上 Gemini API key", "Paste your Gemini API key"), text: $geminiKeyText)
+.textInputAutocapitalization(.never)
+.autocorrectionDisabled()
+if hasGeminiKey {
+Text(t("已設定 key。", "A key is set."))
+.font(.caption)
+.foregroundStyle(Theme.accent)
+}
+Text(t("Key 只存喺呢部機嘅 Keychain，唔會上傳去其他地方。有 key 嗰陣，AI 對話會用 Gemini 雲端回答，問題內容會傳去 Google；冇 key 嗰陣用返本機 AI。可以隨時刪除 key 轉返本機。", "Your key is stored only in this device's Keychain and is never uploaded anywhere else. With a key set, AI chat answers via Gemini in the cloud and your questions are sent to Google; without a key, it uses the on-device AI. You can delete the key at any time to switch back to on-device AI."))
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+.lineLimit(6)
+.fixedSize(horizontal: false, vertical: true)
+Button(t("儲存 key", "Save key")) {
+let trimmed = geminiKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
+GeminiKeyStore.apiKey = trimmed.isEmpty ? nil : trimmed
+hasGeminiKey = GeminiKeyStore.apiKey != nil
+}
+.disabled(geminiKeyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+if hasGeminiKey {
+Button(t("刪除 key", "Delete key"), role: .destructive) {
+GeminiKeyStore.apiKey = nil
+geminiKeyText = ""
+hasGeminiKey = false
+}
+}
 }
 .listRowBackground(Theme.card)
 
@@ -202,19 +244,27 @@ DisclosureGroup(t("匯出預覽（共 \(exportFilteredTransactions.count) 筆）
 Text(t("預覽：共 \(exportFilteredTransactions.count) 筆交易。", "Preview: \(exportFilteredTransactions.count) transactions in total."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(2)
+.fixedSize(horizontal: false, vertical: true)
 ForEach(Array(exportTopCategories.enumerated()), id: \.offset) { pair in
 Text(t("分類第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）", "Category #\(pair.offset + 1): \(pair.element.name) (\(pair.element.count))"))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(2)
+.fixedSize(horizontal: false, vertical: true)
 }
 ForEach(Array(exportTopAccounts.enumerated()), id: \.offset) { pair in
 Text(t("付款方式第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）", "Payment method #\(pair.offset + 1): \(pair.element.name) (\(pair.element.count))"))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(2)
+.fixedSize(horizontal: false, vertical: true)
 }
 Text(t("共 \(transactions.count) 筆交易（包括待確認）。資料只儲喺部機，建議定期匯出 CSV 備份。", "\(transactions.count) transactions in total (including pending). Data is stored only on this device — export a CSV backup regularly."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(3)
+.fixedSize(horizontal: false, vertical: true)
 }
 }
 .listRowBackground(Theme.card)
@@ -222,13 +272,18 @@ Text(t("共 \(transactions.count) 筆交易（包括待確認）。資料只儲�
 Section(t("關於", "About")) {
 HStack {
 Text(t("版本", "Version"))
+.lineLimit(1)
 Spacer()
 Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.4")
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(1)
+.minimumScaleFactor(0.8)
 }
 Text(t("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。", "Auto Ledger: bank messages enter the pending queue via iOS Shortcut automations — tap ✓ to confirm them into your ledger. All data stays on your iPhone and is never uploaded."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
+.lineLimit(4)
+.fixedSize(horizontal: false, vertical: true)
 }
 .listRowBackground(Theme.card)
 }
@@ -245,6 +300,8 @@ hideBalances = FeatureStore.hideBalances
 displayCurrency = FeatureStore.displayCurrency
 appLanguage = FeatureStore.appLanguage
 overBudgetAlertsEnabled = FeatureStore.overBudgetAlertsEnabled
+geminiKeyText = GeminiKeyStore.apiKey ?? ""
+hasGeminiKey = GeminiKeyStore.apiKey != nil
 }
 .onChange(of: hideBalances) { _, newValue in
 FeatureStore.hideBalances = newValue
@@ -709,9 +766,16 @@ Section(t("貼上銀行訊息測試", "Paste a bank message to test")) {
 Text(t("唔使等真 SMS，而家就可以貼一條訊息入嚟。匯入後會去「待確認交易」隊列。", "No need to wait for a real SMS — paste a message here now. Imported items go to the pending queue."))
 .font(.footnote)
 .foregroundStyle(Theme.secondaryText)
+// v4.1.6 D2：解析只喺用戶撳「匯入呢條訊息」嗰陣跑一次 importPastedMessage()。
+// 呢個 view 入面冇任何打字期間觸發解析嘅路徑：TextEditor / TextField 冇
+// onChange 解析、冇 onSubmit 解析，範例掣只係填文字唔解析。
+// 下面嘅 onChange 只係打字嗰陣清空舊 resultText，等舊結果唔會令人誤會係新解析。
 TextEditor(text: $messageText)
 .scrollContentBackground(.hidden)
 .frame(minHeight: 110)
+.onChange(of: messageText) { _, _ in
+resultText = nil
+}
 TextField(t("寄件人（可選）", "Sender (optional)"), text: $senderText)
 Button(t("匯入呢條訊息", "Import this message")) {
 importPastedMessage()
