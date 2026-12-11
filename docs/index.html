@@ -6,6 +6,7 @@
 <title>Meowney — 網頁版原型 v4.1.11（網頁預覽）</title>
 <style>
 :root{
+  color-scheme:dark;
   --bg:#140E0C; --bg2:#1A120E; --card:#201714; --card2:#2C2118;
   --accent:#0099FF; --accent-dk:#0077CC; --text:#F5EFE8; --muted:#748695;
   --expense:#FF6B81; --income:#4ADE80; --orange:#E8A04C; --border:#33261D;
@@ -104,6 +105,14 @@ select{max-width:100%;}
 .sheet textarea{width:100%; background:var(--card2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px; font-size:14px; margin-top:6px; font-family:inherit;}
 .field{margin:10px 0; text-align:left;}
 .field input,.field select{max-width:100%; box-sizing:border-box;}
+/* 日期/數字輸入框深色化（iOS Safari 白框修正）：全域，唔淨 sheet */
+input[type=date],input[type=number]{background:var(--card2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:14px; font-family:inherit; color-scheme:dark;}
+body[data-theme="light"] input[type=date],body[data-theme="light"] input[type=number]{color-scheme:light;}
+input[type=date]::-webkit-calendar-picker-indicator{filter:invert(.85); cursor:pointer;}
+body[data-theme="light"] input[type=date]::-webkit-calendar-picker-indicator{filter:none;}
+.trial-toggle{background:none; color:var(--accent); font-size:12px; padding:4px 0; text-align:left;}
+.trial-edit{display:none; padding:4px 0 8px;}
+.trial-edit.open{display:flex; gap:8px; align-items:center; flex-wrap:wrap;}
 .field label{font-size:13px; color:var(--muted);}
 /* v4.1.7 設定重組：分組＋子頁；外觀（深色／淺色／跟隨系統） */
 .set-page{display:none;}
@@ -111,6 +120,7 @@ select{max-width:100%;}
 .set-back{margin-bottom:12px;}
 .set-sub{font-size:12px; color:var(--muted); margin:10px 0 2px;}
 body[data-theme="light"]{
+  color-scheme:light;
   --bg:#F7F1E8; --bg2:#FFFDF8; --card:#FFFFFF; --card2:#F3E9D7;
   --text:#241A12; --muted:#5F7180; --border:#E3D5C3;
   --tabbar:#FFFDF8; --pre-bg:#F3E9D7;
@@ -2601,8 +2611,10 @@ function renderSubRadar(){
     return `<div class="txn"><div><div class="m">${escHtml(x.merchant)}${x.detected?' <span class="badge">'+L('自動偵測','Detected')+'</span>':''}${x.priceUp?' <span class="badge" style="color:var(--expense)">⚠️ '+L('加價','Price up')+' '+masked(fmt(x.prevAmount*RATES[S.currency],S.currency))+' → '+masked(fmt(x.amount*RATES[S.currency],S.currency))+'</span>':''}</div>
     <div class="s">${L('下次預計','Next expected')} ${fmtDate(x.next)}${d>=0&&d<=3?' ⚠️ '+L('3 日內到期','due within 3 days'):''}${x.trialEnd?'・'+L('試用／到期','Trial/ends')+' '+fmtDate(x.trialEnd)+(trialD>=0&&trialD<=3?' ⚠️':''):''}</div></div>
     <div class="amt exp">−${masked(fmt(x.amount*RATES[S.currency],S.currency))}</div></div>`;}).join(''):`<p class="muted">${L('未偵測到定期扣款','No recurring charges detected')}</p>`)
-    +(S.subs||[]).map((s,i)=>`<div class="row" style="padding:6px 0"><span class="small">${escHtml(s.n)} ${L('試用／到期日','trial/end date')}</span><span><input type="date" id="sub-trial-${i}" value="${s.trialEnd||''}" style="width:150px"> <button class="btn btn-ghost" style="min-height:34px" onclick="saveSubTrial(${i})">${L('儲存','Save')}</button></span></div>`).join('');
+    +(S.subs||[]).map((s,i)=>`<div style="padding:2px 0"><button class="trial-toggle" id="sub-trial-toggle-${i}" onclick="toggleSubTrial(${i})">${escHtml(s.n)}・${L('試用／到期日','Trial/end date')}${s.trialEnd?'：'+fmtDate(s.trialEnd):'（'+L('未設定','not set')+'）'} ▾</button><div class="trial-edit" id="sub-trial-edit-${i}"><input type="date" id="sub-trial-${i}" value="${s.trialEnd||''}" style="width:160px;max-width:100%"> <button class="btn btn-ghost" style="min-height:34px" onclick="saveSubTrial(${i})">${L('儲存','Save')}</button>${s.trialEnd?` <button class="btn btn-ghost" style="min-height:34px" onclick="clearSubTrial(${i})">${L('清除','Clear')}</button>`:''}</div></div>`).join('');
 }
+function toggleSubTrial(i){ const el=document.getElementById('sub-trial-edit-'+i); if(el) el.classList.toggle('open'); }
+function clearSubTrial(i){ if(S.subs&&S.subs[i]){ S.subs[i].trialEnd=null; save(); render(); toast(L('已清除','Cleared')); } }
 function saveSubTrial(i){ const v=document.getElementById('sub-trial-'+i).value; if(S.subs&&S.subs[i]){ S.subs[i].trialEnd=v||null; save(); render(); toast(L('已儲存','Saved')); } }
 function subBanners(){
   const today=dateKey(todayDate());
