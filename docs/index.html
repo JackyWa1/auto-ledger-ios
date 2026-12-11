@@ -490,7 +490,7 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
         <p class="small" data-i18n="shortcutNote">銀行／付款訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。網頁版原型冇得安裝捷徑，捷徑要喺 iPhone app 入面設定。</p>
       </div>
       <div class="card"><h2 id="sc-title">🧭 捷徑設定核對</h2><div id="shortcut-checklist"></div></div>
-      <div class="card" id="screen-card" tabindex="0" onpaste="onScreenPaste(event)"><h2 id="screen-title">📸 見屏入帳</h2>
+      <div class="card" id="screen-card" tabindex="0" onpaste="onScreenPaste(event)"><h2 id="screen-title">📸 見圖入帳</h2>
         <p class="small" id="screen-hint">上載或貼上收據／付款截圖，Gemini 讀出商戶、金額、分類，入待確認俾你核對。</p>
         <div class="field"><input type="file" id="screen-file" accept="image/*" onchange="onScreenFile(this)"></div>
         <img id="screen-img" alt="" style="display:none;max-width:100%;border-radius:12px;margin-top:8px">
@@ -2362,7 +2362,7 @@ function doImport(txns, choices){
   return n;
 }
 
-// ---------- ReceiptGPT-inspired: 見屏入帳 / 捷徑核對 / 記錄通知 / 疑似重複 ----------
+// ---------- ReceiptGPT-inspired: 見圖入帳 / 捷徑核對 / 記錄通知 / 疑似重複 ----------
 function notifyCaptured(t){
   if(!t) return;
   S.lastCaptureAt=Date.now(); save();
@@ -2396,7 +2396,7 @@ function shortcutItems(){
     {id:'preview', ok:!!c.preview, zh:'通知預覽「永遠」', en:'Notification preview: Always', hintZh:'設定→通知→銀行／付款 App→顯示預覽→永遠', hintEn:'Settings → Notifications → bank/payment apps → Show Previews → Always'},
     {id:'trigPayme', ok:!!c.trigPayme, zh:'觸發：PayMe／AlipayHK／WeChat Pay', en:'Triggers: PayMe / AlipayHK / WeChat Pay', hintZh:'自動化第一格逐個加付款 App', hintEn:'Add each payment app to the automation'},
     {id:'trigBank', ok:!!c.trigBank, zh:'觸發：八達通／ZA／HSBC／銀行 App', en:'Triggers: Octopus / ZA / HSBC / bank apps', hintZh:'通知要有金額先入到帳', hintEn:'Notifications must show an amount'},
-    {id:'triggerChoice', ok:!!c.triggerChoice, zh:'見屏觸發方式', en:'Screen-capture trigger', hintZh:'動作按鈕／背部輕點／輔助觸控揀一樣', hintEn:'Action Button / Back Tap / AssistiveTouch'},
+    {id:'triggerChoice', ok:!!c.triggerChoice, zh:'見圖觸發方式', en:'Image-capture trigger', hintZh:'動作按鈕／背部輕點／輔助觸控揀一樣', hintEn:'Action Button / Back Tap / AssistiveTouch'},
   ];
 }
 function toggleShortcutCheck(id,v){ S.shortcutChecks=S.shortcutChecks||{}; S.shortcutChecks[id]=!!v; save(); renderShortcutChecklist(); }
@@ -2425,8 +2425,8 @@ function renderShortcutChecklist(){
     +`<div class="btn-row" style="margin-top:10px"><button class="btn btn-green" onclick="sendShortcutTest()">${L('寄測試交易','Send test transaction')}</button>
       <button class="btn btn-ghost" onclick="requestNotifPerm()">${L('允許通知','Allow notifications')}</button></div>
       <details style="margin-top:10px"><summary>${L('📖 完整教學','📖 Full guide')}</summary>
-      <p class="small" style="margin-top:6px">${L('1. iPhone 加入「記錄到自動記帳」捷徑。2. 捷徑→自動化→「當我收到通知時」加入錢包、PayMe、AlipayHK、WeChat Pay、八達通、ZA、HSBC 等 App，開關打開。3. 每個 App 通知預覽設「永遠」，通知要有金額。4. 見屏入帳：截圖後上載／貼上呢頁，或者用背部輕點觸發。5. 廣告通知會自動跳過；入帳先入待確認，你撳 ✓ 先正式入帳。','1. Add the Meowney shortcut on iPhone. 2. Shortcuts → Automation → notification trigger: add Wallet, PayMe, AlipayHK, WeChat Pay, Octopus, ZA, HSBC; switch it on. 3. Set each app notification preview to Always; amounts must show. 4. Screen capture: upload/paste a screenshot here, or trigger with Back Tap. 5. Promo notifications are skipped; captures land in pending until you confirm.')}</p></details>`;
-  const st=document.getElementById('screen-title'); if(st) st.textContent='📸 '+L('見屏入帳','Screen to expense');
+      <p class="small" style="margin-top:6px">${L('1. iPhone 加入「記錄到自動記帳」捷徑。2. 捷徑→自動化→「當我收到通知時」加入錢包、PayMe、AlipayHK、WeChat Pay、八達通、ZA、HSBC 等 App，開關打開。3. 每個 App 通知預覽設「永遠」，通知要有金額。4. 見圖入帳：截圖後上載／貼上呢頁，或者用背部輕點觸發。5. 廣告通知會自動跳過；入帳先入待確認，你撳 ✓ 先正式入帳。','1. Add the Meowney shortcut on iPhone. 2. Shortcuts → Automation → notification trigger: add Wallet, PayMe, AlipayHK, WeChat Pay, Octopus, ZA, HSBC; switch it on. 3. Set each app notification preview to Always; amounts must show. 4. Image to expense: upload/paste a screenshot here, or trigger with Back Tap. 5. Promo notifications are skipped; captures land in pending until you confirm.')}</p></details>`;
+  const st=document.getElementById('screen-title'); if(st) st.textContent='📸 '+L('見圖入帳','Image to expense');
   const sh=document.getElementById('screen-hint'); if(sh) sh.textContent=L('上載或貼上收據／付款截圖，Gemini 讀出商戶、金額、分類，入待確認俾你核對。','Upload or paste a receipt/payment screenshot; Gemini extracts merchant, amount and category into pending for your review.');
   const sa=document.getElementById('screen-analyze'); if(sa) sa.textContent=L('讀取截圖','Read screenshot');
   const ct=document.getElementById('sc-title'); if(ct) ct.textContent='🧭 '+L('捷徑設定核對','Shortcut setup check');
@@ -2434,7 +2434,7 @@ function renderShortcutChecklist(){
 function requestNotifPerm(){
   try{ if(typeof Notification!=='undefined' && Notification.requestPermission) Notification.requestPermission().then(()=>renderShortcutChecklist()); }catch(e){}
 }
-// --- 見屏入帳 ---
+// --- 見圖入帳 ---
 let _screenImg=null; // {dataUrl, mime, b64}
 function setScreenImage(dataUrl){
   const m=String(dataUrl).match(/^data:([^;]+);base64,(.*)$/); if(!m) return false;
@@ -2469,7 +2469,7 @@ function confirmScreen(){
   if(!merchant||!(amount>0)){ toast(L('商戶同金額要填啱','Merchant and a positive amount are required')); return; }
   const t={id:'scr'+Date.now(),merchant,category:document.getElementById('scr-category').value,
     account:document.getElementById('scr-account').value,date:document.getElementById('scr-date').value||'2026-12-12',
-    amountMinor:Math.round(amount*100),currency:'HKD',dir:'expense',status:'pending',note:L('見屏入帳','Screen capture')};
+    amountMinor:Math.round(amount*100),currency:'HKD',dir:'expense',status:'pending',note:L('見圖入帳','Image capture')};
   S.txns.push(t); save(); render(); skipScreen(); notifyCaptured(t);
 }
 function skipScreen(){ const p=document.getElementById('screen-preview'); if(p) p.innerHTML=''; const r=document.getElementById('screen-result'); if(r) r.textContent=''; }
