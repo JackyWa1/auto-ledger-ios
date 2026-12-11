@@ -2609,9 +2609,9 @@ function renderSubRadar(){
   el.innerHTML=`<h3 style="margin:4px 0 8px">📡 ${L('訂閱雷達','Subscription radar')}</h3>`+(items.length?items.map(x=>{
     const d=daysBetween(today,x.next); const trialD=x.trialEnd?daysBetween(today,x.trialEnd):null;
     return `<div class="txn"><div><div class="m">${escHtml(x.merchant)}${x.detected?' <span class="badge">'+L('自動偵測','Detected')+'</span>':''}${x.priceUp?' <span class="badge" style="color:var(--expense)">⚠️ '+L('加價','Price up')+' '+masked(fmt(x.prevAmount*RATES[S.currency],S.currency))+' → '+masked(fmt(x.amount*RATES[S.currency],S.currency))+'</span>':''}</div>
-    <div class="s">${L('下次預計','Next expected')} ${fmtDate(x.next)}${d>=0&&d<=3?' ⚠️ '+L('3 日內到期','due within 3 days'):''}${x.trialEnd?'・'+L('試用／到期','Trial/ends')+' '+fmtDate(x.trialEnd)+(trialD>=0&&trialD<=3?' ⚠️':''):''}</div></div>
+    <div class="s">${L('下次預計','Next expected')} ${fmtDate(x.next)}${d>=0&&d<=3?' ⚠️ '+L('3 日內到期','due within 3 days'):''}${x.trialEnd?'・'+L('到期日','Expiry date')+' '+fmtDate(x.trialEnd)+(trialD>=0&&trialD<=3?' ⚠️':''):''}</div></div>
     <div class="amt exp">−${masked(fmt(x.amount*RATES[S.currency],S.currency))}</div></div>`;}).join(''):`<p class="muted">${L('未偵測到定期扣款','No recurring charges detected')}</p>`)
-    +(S.subs||[]).map((s,i)=>`<div style="padding:2px 0"><button class="trial-toggle" id="sub-trial-toggle-${i}" onclick="toggleSubTrial(${i})">${escHtml(s.n)}・${L('試用／到期日','Trial/end date')}${s.trialEnd?'：'+fmtDate(s.trialEnd):'（'+L('未設定','not set')+'）'} ▾</button><div class="trial-edit" id="sub-trial-edit-${i}"><input type="date" id="sub-trial-${i}" value="${s.trialEnd||''}" style="width:160px;max-width:100%"> <button class="btn btn-ghost" style="min-height:34px" onclick="saveSubTrial(${i})">${L('儲存','Save')}</button>${s.trialEnd?` <button class="btn btn-ghost" style="min-height:34px" onclick="clearSubTrial(${i})">${L('清除','Clear')}</button>`:''}</div></div>`).join('');
+    +(S.subs||[]).map((s,i)=>`<div style="padding:2px 0"><button class="trial-toggle" id="sub-trial-toggle-${i}" onclick="toggleSubTrial(${i})">${escHtml(s.n)}・${L('到期日','Expiry date')}${s.trialEnd?'：'+fmtDate(s.trialEnd):'（'+L('未設定','not set')+'）'} ▾</button><div class="trial-edit" id="sub-trial-edit-${i}"><input type="date" id="sub-trial-${i}" value="${s.trialEnd||''}" style="width:160px;max-width:100%"> <button class="btn btn-ghost" style="min-height:34px" onclick="saveSubTrial(${i})">${L('儲存','Save')}</button>${s.trialEnd?` <button class="btn btn-ghost" style="min-height:34px" onclick="clearSubTrial(${i})">${L('清除','Clear')}</button>`:''}</div></div>`).join('');
 }
 function toggleSubTrial(i){ const el=document.getElementById('sub-trial-edit-'+i); if(el) el.classList.toggle('open'); }
 function clearSubTrial(i){ if(S.subs&&S.subs[i]){ S.subs[i].trialEnd=null; save(); render(); toast(L('已清除','Cleared')); } }
@@ -2619,7 +2619,7 @@ function saveSubTrial(i){ const v=document.getElementById('sub-trial-'+i).value;
 function subBanners(){
   const today=dateKey(todayDate());
   return subRadarItems().filter(x=>{ const d=daysBetween(today,x.next); const td=x.trialEnd?daysBetween(today,x.trialEnd):99; return (d>=0&&d<=3)||(td>=0&&td<=3); })
-    .map(x=>`<div class="card" style="border:1px solid var(--expense)"><b>📡 ${escHtml(x.merchant)}</b><p style="margin:6px 0">${x.trialEnd&&daysBetween(today,x.trialEnd)<=3?L('試用／訂閱即將到期','Trial/subscription ending soon')+' '+fmtDate(x.trialEnd):L('訂閱即將扣款','Subscription charging soon')+' '+fmtDate(x.next)}・${masked(fmt(x.amount*RATES[S.currency],S.currency))}${x.priceUp?' ⚠️ '+L('已加價','price increased'):''}</p></div>`).join('');
+    .map(x=>`<div class="card" style="border:1px solid var(--expense)"><b>📡 ${escHtml(x.merchant)}</b><p style="margin:6px 0">${x.trialEnd&&daysBetween(today,x.trialEnd)<=3?L('訂閱即將到期','Subscription ending soon')+' '+fmtDate(x.trialEnd):L('訂閱即將扣款','Subscription charging soon')+' '+fmtDate(x.next)}・${masked(fmt(x.amount*RATES[S.currency],S.currency))}${x.priceUp?' ⚠️ '+L('已加價','price increased'):''}</p></div>`).join('');
 }
 // 分拆交易
 var _splitId=null;
