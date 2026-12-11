@@ -114,12 +114,18 @@ struct TransactionEditorView: View {
             _category = State(initialValue: transaction.category)
             _accountName = State(initialValue: transaction.accountName)
             _merchant = State(initialValue: transaction.merchant)
-            // 轉賬嘅轉入戶口存喺 note 開頭「轉入：XXX」，編輯時拆返出嚟做 picker，唔好加新 model 欄位。
-            let parsedNote = Self.parseDestination(from: transaction.note)
-            _note = State(initialValue: parsedNote.note)
+            // 轉賬嘅轉入戶口正式存喺 transaction.destinationAccount；
+            // 舊資料如果係空，先試下由 note 開頭「轉入：XXX」parse 返出嚟做一次過渡。
+            if transaction.destinationAccount.isEmpty {
+                let parsedNote = Self.parseDestination(from: transaction.note)
+                _note = State(initialValue: parsedNote.note)
+                _destinationAccount = State(initialValue: parsedNote.destination)
+            } else {
+                _note = State(initialValue: transaction.note)
+                _destinationAccount = State(initialValue: transaction.destinationAccount)
+            }
             _customCategoryName = State(initialValue: transaction.customCategoryName)
             _tags = State(initialValue: TagStore.tags(for: transaction))
-            _destinationAccount = State(initialValue: parsedNote.destination)
             let storedReceipt = ReceiptStore.data(for: transaction)
             _receiptData = State(initialValue: storedReceipt)
             _receiptImage = State(initialValue: storedReceipt.flatMap { UIImage(data: $0) })
@@ -204,16 +210,14 @@ struct TransactionEditorView: View {
         tagInput = ""
     }
 
-    // 轉賬時轉入戶口寫入 note 開頭「轉入：XXX」，其他方向用返原本備註。
+    // 備註只存純備註，轉入戶口另外存喺 transaction.destinationAccount，唔再加「轉入：」前綴。
     private var finalNote: String {
-        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        if direction == .transfer && !destinationAccount.isEmpty {
-            if trimmedNote.isEmpty {
-                return "轉入：" + destinationAccount
-            }
-            return "轉入：" + destinationAccount + "・" + trimmedNote
-        }
-        return note
+        note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 轉入戶口選項：排除已經揀咗嘅轉出戶口，唔可以揀返同一個。
+    private var destinationAccountOptions: [String] {
+        accountOptions.filter { $0 != accountName }
     }
 
     var body: some View {
@@ -275,7 +279,7 @@ struct TransactionEditorView: View {
                         if direction == .transfer {
                             Picker(AppLanguage.text("轉入戶口", "Transfer to", code: appLanguage), selection: $destinationAccount) {
                                 Text(AppLanguage.text("（未選擇）", "(Not selected)", code: appLanguage)).tag("")
-                                ForEach(accountOptions, id: \.self) { account in
+                                ForEach(destinationAccountOptions, id: \.self) { account in
                                     Text(account).tag(account)
                                 }
                             }
@@ -350,6 +354,13 @@ struct TransactionEditorView: View {
 
                     if transaction != nil {
                         Section {
+                            if let existing = transaction, existing.status == .confirmed {
+                                Button(AppLanguage.text("移返待確認", "Move back to Pending", code: appLanguage)) {
+                                    existing.status = .pending
+                                    try? modelContext.save()
+                                    dismiss()
+                                }
+                            }
                             Button(AppLanguage.text("移去垃圾桶", "Move to Trash", code: appLanguage), role: .destructive) {
                                 showingDeleteConfirm = true
                             }
@@ -471,12 +482,14 @@ struct TransactionEditorView: View {
     }
 
     private func save() {
+        addTagsFromInput()
         guard let minor = amountMinor else {
             return
         }
         let trimmedMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalMerchant = trimmedMerchant.isEmpty ? category.rawValue : trimmedMerchant
         let savedNote = finalNote
+        let savedDestination = direction == .transfer ? destinationAccount : ""
         if let existing = transaction {
             existing.createdAt = date
             existing.amountMinor = minor
@@ -486,9 +499,11 @@ struct TransactionEditorView: View {
             existing.categoryRaw = category.rawValue
             existing.accountName = accountName
             existing.note = savedNote
-            existing.status = .confirmed
-            existing.needsReview = false
+            existing.destinationAccount = savedDestination
             existing.customCategoryName = customCategoryName
+            if direction == .expense && existing.status == .confirmed {
+                existing.cashbackMinor = CashbackHelper.cashbackMinor(for: existing)
+            }
             TagStore.setTags(tags, for: existing)
             if let data = receiptData {
                 ReceiptStore.save(data, for: existing)
@@ -511,6 +526,10 @@ struct TransactionEditorView: View {
             )
             newTransaction.ledgerName = FeatureStore.currentLedger
             newTransaction.customCategoryName = customCategoryName
+            newTransaction.destinationAccount = savedDestination
+            if direction == .expense {
+                newTransaction.cashbackMinor = CashbackHelper.cashbackMinor(for: newTransaction)
+            }
             modelContext.insert(newTransaction)
             TagStore.setTags(tags, for: newTransaction)
             if let data = receiptData {
