@@ -89,7 +89,7 @@ select{max-width:100%;}
 <div id="app">
   <header>
     <h1 id="hdr-title">帳目・個人</h1>
-    <span class="ver">網頁版原型 v4.1.3</span>
+    <span class="ver" id="ver-label">網頁版原型 v4.1.3</span>
   </header>
 
   <!-- ============ 帳目 ============ -->
@@ -196,6 +196,7 @@ select{max-width:100%;}
     </div>
 
     <div class="card"><h2 data-i18n="demoData">🔄 示範數據</h2>
+      <p class="small" style="margin-bottom:8px" id="demo-count"></p>
       <p class="small" style="margin-bottom:8px" data-i18n="demoText">測試整爛咗啲數據？撳下面還原返預設示範數據（百佳 $818 待確認、轉賬 $10,050、日圓 ¥1,250）。</p>
       <button class="btn btn-ghost" style="width:100%" onclick="askConfirm(L('還原返預設示範數據？而家啲改動會冇晒。','Reset to demo data? Current changes will be lost.'), ()=>{ localStorage.removeItem('alweb'); location.reload(); })" data-i18n="resetDemo">重設示範數據</button>
     </div>
@@ -581,6 +582,10 @@ function render(){
     <p style="margin-top:4px">${L('分類第 1 名：','Top category: ')}${topCat?topCat[0]:'—'}（${topCat?masked(fmt(topCat[1],S.currency)):''}）</p>
     <p>${L('付款方式第 1 名：','Top payment method: ')}Mox 信用卡</p>
     <p class="small" style="margin-top:6px">${L('資料只儲喺部機，建議定期匯出 CSV 備份。','Data stays on this device. Export a CSV backup regularly.')}</p>`;
+  // B13：示範數據筆數即時顯示（已確認＋待確認＋垃圾桶分開計，唔會消失）
+  const confN = confirmed().length, pendN = pending().length;
+  document.getElementById('demo-count').textContent = L(`而家共 ${S.txns.length} 筆交易（${confN} 筆已確認＋${pendN} 筆待確認），垃圾桶 ${S.trash.length} 筆。`, `Currently ${S.txns.length} transactions (${confN} confirmed + ${pendN} pending), ${S.trash.length} in trash.`);
+  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.3','Web prototype v4.1.3');
   // 設定控制同步
   document.getElementById('sw-hide').checked = S.hide;
   document.getElementById('sel-cur').value = S.currency;
