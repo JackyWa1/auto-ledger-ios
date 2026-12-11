@@ -740,7 +740,9 @@ enum StatementImporter {
         var date: Date? = nil
         var amount: Double? = nil
         var merchantParts: [String] = []
-        let dateFormats = ["yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy年M月d日", "dd-MM-yyyy"]
+        // v4.1.4：CSV 匯入有日期欄就用嗰個日期（唔再預設今日）；常見格式都試埋，
+        // 包括帶時間嘅日期，解析到先當係日期欄，解析唔到先當商戶／金額。
+        let dateFormats = ["yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy年M月d日", "dd-MM-yyyy", "yyyy.MM.dd", "d/M/yyyy", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "dd-MMM-yyyy", "d MMM yyyy"]
         for field in fields {
             if date == nil {
                 var matched = false
@@ -805,14 +807,14 @@ enum LocalAIAnswer {
                     .filter { $0.category == category && $0.direction == .expense }
                     .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
                 let count = spending.filter { $0.category == category }.count
-                return monthLabel + "「" + category.rawValue + "」支出 " + LedgerFormat.display(total) + "，共 " + String(count) + " 筆。"
+                return monthLabel + "「" + category.rawValue + "」支出 " + FeatureStore.maskedBalanceText(total) + "，共 " + String(count) + " 筆。"
             }
         }
         for custom in FeatureStore.customCategories where query.contains(custom.name.lowercased()) {
             let total = spending
                 .filter { $0.customCategoryName == custom.name && $0.direction == .expense }
                 .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
-            return monthLabel + "「" + custom.name + "」支出 " + LedgerFormat.display(total) + "。"
+            return monthLabel + "「" + custom.name + "」支出 " + FeatureStore.maskedBalanceText(total) + "。"
         }
         if query.contains("待確認") {
             let pending = transactions.filter { $0.status == .pending }.count
@@ -824,29 +826,44 @@ enum LocalAIAnswer {
             let budgetMinor = Int(budgetHKD * 100.0)
             let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
             let percent = budgetDisplayMinor > 0 ? Double(expense) / Double(budgetDisplayMinor) * 100.0 : 0
-            return String(format: "%@支出 %@，預算 %@，已用 %.1f%%。", monthLabel, LedgerFormat.display(expense), LedgerFormat.display(budgetDisplayMinor), percent)
+            return String(format: "%@支出 %@，預算 %@，已用 %.1f%%。", monthLabel, FeatureStore.maskedBalanceText(expense), FeatureStore.maskedBalanceText(budgetDisplayMinor), percent)
+        }
+        // v4.1.4：問「最大一筆／最大一筆消費」答單筆最大支出交易（商戶＋金額＋日期），
+        // 轉賬已經喺 spending 過濾咗；同 StatsViews.swift biggestExpense 同一套邏輯（只計支出、按換算後金額比）。
+        // 放喺通用「邊度使最多」分支之前，免得「最大一筆」被當成分類總額答。
+        if query.contains("最大一筆") || query.contains("單筆最大") {
+            let biggest = spending
+                .filter { $0.direction == .expense }
+                .max { FeatureStore.convertedMinor(amountMinor: $0.amountMinor, currencyCode: $0.currencyCode) < FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            if let biggest = biggest {
+                let amount = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: biggest.amountMinor, currencyCode: biggest.currencyCode))
+                return monthLabel + "最大一筆消費係「" + biggest.merchant + "」" + amount + "（" + LedgerFormat.dateTimeText(biggest.createdAt) + "）。"
+            }
+            return monthLabel + "未有支出紀錄。"
         }
         if query.contains("邊") && (query.contains("多") || query.contains("最大")) {
             let totals = LedgerStats.categoryTotals(spending, direction: .expense)
             if let top = totals.first {
-                return monthLabel + "使最多係「" + top.category.rawValue + "」" + LedgerFormat.display(top.total) + "。"
+                // v4.1.4：呢度答嘅係分類總額，寫明「今個月總額」，同洞察卡「比上個月多咗」分清楚。
+                return monthLabel + "使最多嘅分類係「" + top.category.rawValue + "」，" + monthLabel + "總額 " + FeatureStore.maskedBalanceText(top.total) + "。"
             }
             return monthLabel + "未有支出紀錄。"
         }
         if query.contains("收入") || query.contains("賺") || query.contains("出糧") {
-            return monthLabel + "收入 " + LedgerFormat.display(income) + "，支出 " + LedgerFormat.display(expense) + "，結餘 " + LedgerFormat.display(income - expense) + "。"
+            return monthLabel + "收入 " + FeatureStore.maskedBalanceText(income) + "，支出 " + FeatureStore.maskedBalanceText(expense) + "，結餘 " + FeatureStore.maskedBalanceText(income - expense) + "。"
         }
         if query.contains("儲") {
             if income <= 0 { return monthLabel + "未有收入紀錄，計唔到儲蓄率。" }
             let rate = Double(income - expense) / Double(income) * 100.0
-            return String(format: "%@儲蓄率約 %.1f%%（收入 %@，支出 %@）。", monthLabel, rate, LedgerFormat.display(income), LedgerFormat.display(expense))
+            return String(format: "%@儲蓄率約 %.1f%%（收入 %@，支出 %@）。", monthLabel, rate, FeatureStore.maskedBalanceText(income), FeatureStore.maskedBalanceText(expense))
         }
         if query.contains("今日") || query.contains("今天") {
             let today = Calendar.current.startOfDay(for: Date())
+            // v4.1.4：唔再只計 HKD，全部貨幣換算做顯示貨幣先加總。
             let total = transactions
-                .filter { $0.status == .confirmed && $0.currencyCode == "HKD" && $0.direction == .expense && $0.createdAt >= today }
-                .reduce(0) { $0 + $1.amountMinor }
-            return "今日支出 " + LedgerFormat.hkd(total) + "。"
+                .filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
+                .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+            return "今日支出 " + FeatureStore.maskedBalanceText(total) + "。"
         }
         if query.contains("商戶") || query.contains("邊間") {
             var totals: [String: Int] = [:]
@@ -855,11 +872,11 @@ enum LocalAIAnswer {
             }
             let sorted = totals.sorted { $0.value > $1.value }
             if let top = sorted.first {
-                return monthLabel + "使最多嘅商戶係「" + top.key + "」" + LedgerFormat.display(top.value) + "。"
+                return monthLabel + "使最多嘅商戶係「" + top.key + "」" + FeatureStore.maskedBalanceText(top.value) + "。"
             }
             return monthLabel + "未有支出紀錄。"
         }
-        return monthLabel + "支出 " + LedgerFormat.display(expense) + "，收入 " + LedgerFormat.display(income) + "。你可以問我：今個月食飯使咗幾多、邊度使最多、預算用咗幾多、今日使咗幾多。"
+        return monthLabel + "支出 " + FeatureStore.maskedBalanceText(expense) + "，收入 " + FeatureStore.maskedBalanceText(income) + "。你可以問我：今個月食飯使咗幾多、邊度使最多、預算用咗幾多、今日使咗幾多。"
     }
 
     /// 俾 AI 摘要用嘅結構化 JSON 字串：今個月 / 上個月分類總數、商戶總數、
