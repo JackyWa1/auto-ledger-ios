@@ -260,10 +260,10 @@ textarea.paste{width:100%; background:var(--card2); color:var(--text); border:1p
       <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openNoteForm(-1)" data-i18n="addNote">＋ 新增備註</button></div>
     </div>
     <div id="sub-subs" style="display:none">
-      <div class="card"><h2 data-i18n="subs">訂閱</h2><div id="subs-radar"></div><div id="subs-list"></div>
+      <div class="card"><h2 data-i18n="subs">訂閱</h2><div id="subs-total" style="font-size:17px;font-weight:700;color:var(--accent);margin:2px 0 10px">—</div><div id="subs-radar"></div><div id="subs-list"></div>
       <button class="btn btn-ghost" style="width:100%; margin-top:8px" onclick="openSubForm(-1)" data-i18n="addSub">＋ 新增訂閱</button>
       <div id="sub-catalog" style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px"></div>
-      <div class="row" style="margin-top:8px; border-top:1px solid var(--border); padding-top:8px"><span data-i18n="subsTotal">每月總數</span><b id="subs-total">—</b></div></div>
+</div>
     </div>
   </section>
 
@@ -1261,7 +1261,7 @@ function render(){
   document.getElementById('subs-list').innerHTML = (S.subs||[]).map((s,i)=>`<div class="txn" onclick="openSubForm(${i})"><div><div class="m" title="${escAttr(s.n)}">${escHtml(s.n)}</div><div class="s">${L('每月','Monthly')}・${L('下次扣款','Next charge')} ${fmtDate(s.next)}</div></div><div class="amt exp">−${masked(fmt(s.a/100*RATES[S.currency], S.currency))}</div></div>`).join('') || `<p class="muted">${L('冇訂閱','No subscriptions')}</p>`;
   renderSubCatalog();
   const subsTotal = (S.subs||[]).reduce((a,s)=>a + s.a/100*RATES[S.currency], 0);
-  document.getElementById('subs-total').textContent = masked(fmt(subsTotal, S.currency));
+  document.getElementById('subs-total').textContent = L('每月共 ','')+masked(fmt(subsTotal, S.currency))+L('（'+(S.subs||[]).length+' 個訂閱）',' per month ('+(S.subs||[]).length+' subscriptions)');
   // 統計
   document.getElementById('stats-expense').textContent = masked(fmt(exp, S.currency));
   document.getElementById('stats-income').textContent = masked(fmt(inc, S.currency));
