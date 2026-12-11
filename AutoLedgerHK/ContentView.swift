@@ -5,9 +5,7 @@ import LocalAuthentication
 struct ContentView: View {
     @State private var unlocked = !FeatureStore.faceIDEnabled
     @State private var authFailed = false
-    // v4.1.7：Tab 選擇——每次撳入 AI 頁（tag 2）都要重新入 PIN。
     @State private var selectedTab = 0
-    @Environment(\.scenePhase) private var scenePhase
     // v4.1.7：外觀設定（深色／淺色／跟隨系統）。
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("appLanguage") private var appLanguage = "system"
@@ -44,9 +42,9 @@ struct ContentView: View {
                 Image(systemName: "faceid")
                     .font(.system(size: 56))
                     .foregroundStyle(Theme.accent)
-                Text(AppLanguage.text("自動記帳已鎖定", "Auto Ledger is locked", code: appLanguage))
+                Text(AppLanguage.text("Meowney 已鎖定", "Meowney is locked", code: appLanguage))
                     .font(.headline)
-                    .foregroundStyle(.white)
+                     .foregroundStyle(Theme.text)
                 if authFailed {
                     Text(AppLanguage.text("驗證失敗，請再試。", "Verification failed. Please try again.", code: appLanguage))
                         .foregroundStyle(Theme.expense)
@@ -55,7 +53,7 @@ struct ContentView: View {
                     authenticate()
                 }
                 .font(.headline)
-                .foregroundStyle(.black)
+                .foregroundStyle(.white)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
                 .background(Theme.accent)
@@ -68,7 +66,7 @@ struct ContentView: View {
         let context = LAContext()
         var error: NSError? = nil
         if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: AppLanguage.text("解鎖自動記帳", "Unlock Auto Ledger")) { success, _ in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: AppLanguage.text("解鎖 Meowney", "Unlock Meowney")) { success, _ in
                 DispatchQueue.main.async {
                     unlocked = success
                     authFailed = !success
@@ -98,17 +96,6 @@ struct ContentView: View {
                 .tag(4)
         }
         .tint(Theme.accent)
-        .onChange(of: selectedTab) { _, newValue in
-            // v4.1.7：每次撳入 AI 頁都要重新入 PIN，就算 App 一直開住、俾咗人用都一樣。
-            if newValue == 2 {
-                AIPinGate.shared.lock()
-            }
-        }
-        .onChange(of: scenePhase) { _, newValue in
-            if newValue == .background {
-                AIPinGate.shared.lock()
-            }
-        }
     }
 }
 
@@ -278,6 +265,19 @@ struct LedgerView: View {
             ZStack(alignment: .bottomTrailing) {
                 Theme.background.ignoresSafeArea()
                 VStack(spacing: 0) {
+                    MeowneyHeader(title: AppLanguage.text("帳目", "Ledger", code: appLanguage) + "・" + currentLedger) {
+                        Text(LedgerFormat.monthTitle(displayedMonth))
+                            .font(.caption)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Theme.secondaryText)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Theme.card)
+                            .clipShape(Capsule())
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
                     MonthSwitcher(monthOffset: $monthOffset)
                         .padding(.vertical, 10)
                     subTabBar
@@ -288,7 +288,7 @@ struct LedgerView: View {
                 .padding(.bottom, 84)
                 addButton
             }
-            .navigationTitle(AppLanguage.text("帳目", "Ledger", code: appLanguage) + "・" + currentLedger)
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -399,10 +399,10 @@ struct LedgerView: View {
         HStack {
             summaryCell(title: AppLanguage.text("收入", "Income", code: appLanguage), amount: monthIncome, color: Theme.income)
             summaryCell(title: AppLanguage.text("支出", "Expenses", code: appLanguage), amount: monthExpense, color: Theme.expense)
-            summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: monthIncome - monthExpense, color: .white)
+            summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: monthIncome - monthExpense, color: Theme.text)
         }
         .padding(.vertical, 10)
-        .background(Theme.card)
+        .background(Theme.heroGradient)
     }
 
     private func summaryCell(title: String, amount: Int, color: Color) -> some View {
@@ -492,7 +492,7 @@ struct LedgerView: View {
             Text("\(Calendar.current.component(.day, from: group.day))")
                 .font(.title2)
                 .fontWeight(.bold)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
             Text(LedgerFormat.dayTitle(group.day))
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
@@ -595,9 +595,13 @@ struct LedgerView: View {
             Image(systemName: "plus")
                 .font(.title2)
                 .fontWeight(.bold)
-                .foregroundStyle(.black)
+                .foregroundStyle(Theme.text)
                 .frame(width: 58, height: 58)
-                .background(Theme.accent)
+                .background(Theme.accent.opacity(0.55))
+                .overlay(
+                    Circle()
+                        .stroke(Color.black.opacity(0.55), lineWidth: 1.5)
+                )
                 .clipShape(Circle())
                 .shadow(color: .black.opacity(0.4), radius: 6, x: 0, y: 3)
         }
@@ -644,15 +648,12 @@ struct TransactionRowView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: transaction.category.systemImageName)
-                .font(.body)
-                .foregroundStyle(Theme.categoryColor(transaction.category))
-                .frame(width: 36, height: 36)
-                .background(Theme.categoryColor(transaction.category).opacity(0.16))
-                .clipShape(Circle())
+            CategoryIconView(category: transaction.category, customCategoryName: transaction.customCategoryName)
             VStack(alignment: .leading, spacing: 2) {
                 Text(transaction.merchant)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 Text(detailText)
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
@@ -662,6 +663,9 @@ struct TransactionRowView: View {
                 Text(maskedAmountText)
                     .font(.headline)
                     .foregroundStyle(Theme.directionColor(transaction.direction))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
                 if transaction.currencyCode != FeatureStore.displayCurrency {
                     Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
                         .font(.caption2)
@@ -706,10 +710,13 @@ struct PendingRowView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(transaction.merchant)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .layoutPriority(2)
                 Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
                 // v4.1.7：AI 自動商家分類建議過嘅分類，顯示「AI 建議」標籤；
                 // 仍然待確認，等用戶撳 ✓ 先入帳。
                 if !transaction.aiSuggestedCategoryRaw.isEmpty {
@@ -723,6 +730,9 @@ struct PendingRowView: View {
                 Text(maskedAmountText)
                     .font(.headline)
                     .foregroundStyle(Theme.directionColor(transaction.direction))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
                 if transaction.currencyCode != FeatureStore.displayCurrency {
                     Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
                         .font(.caption2)

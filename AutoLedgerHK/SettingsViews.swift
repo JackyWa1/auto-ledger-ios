@@ -66,6 +66,7 @@ private var transactions: [LedgerTransaction]
 @State private var customExportStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
 @State private var customExportEnd = Date()
 @State private var showExportPreview = false
+@ObservedObject private var pinGate = AIPinGate.shared
 
 private func t(_ zh: String, _ en: String) -> String {
 AppLanguage.text(zh, en, code: appLanguage)
@@ -76,6 +77,29 @@ NavigationStack {
 ZStack {
 Theme.background.ignoresSafeArea()
 List {
+Section {
+MeowneyHeader(title: t("設定", "Settings")) {
+EmptyView()
+}
+}
+.listRowBackground(Color.clear)
+.listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 0, trailing: 16))
+Section {
+HStack(spacing: 12) {
+MeowneyLogoAvatar(size: 40)
+VStack(alignment: .leading, spacing: 2) {
+Text("Meowney")
+.font(.headline)
+.foregroundStyle(Theme.text)
+Text(t("雙貓理財伴侶", "Your two-cat finance companion"))
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+}
+Spacer()
+}
+.frame(minHeight: 44)
+}
+.listRowBackground(Theme.card)
 Section(t("自動記帳", "Auto Logging")) {
 Button {
 showingShortcutSetup = true
@@ -97,7 +121,7 @@ Spacer()
 Image(systemName: "chevron.right")
 .font(.caption)
 }
-.foregroundStyle(.black)
+.foregroundStyle(.white)
 .frame(maxWidth: .infinity, alignment: .leading)
 .padding(.vertical, 10)
 .padding(.horizontal, 12)
@@ -166,7 +190,14 @@ Label(t("預算提示", "Budget alerts"), systemImage: "bell.badge.fill")
 NavigationLink {
 AIPrivacyView()
 } label: {
+HStack(spacing: 10) {
 Label(t("AI 及私隱", "AI & Privacy"), systemImage: "lock.shield.fill")
+Spacer()
+if !pinGate.unlocked {
+GeminiLockedBadge(text: t("未解鎖 Gemini", "Gemini locked"))
+}
+}
+.frame(minHeight: 44)
 }
 }
 .listRowBackground(Theme.card)
@@ -257,12 +288,12 @@ HStack {
 Text(t("版本", "Version"))
 .lineLimit(1)
 Spacer()
-Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.4")
+Text("Meowney " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.8"))
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(1)
 .minimumScaleFactor(0.8)
 }
-Text(t("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。", "Auto Ledger: bank messages enter the pending queue via iOS Shortcut automations — tap ✓ to confirm them into your ledger. All data stays on your iPhone and is never uploaded."))
+Text(t("Meowney：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。", "Meowney: bank messages enter the pending queue via iOS Shortcut automations — tap ✓ to confirm them into your ledger. All data stays on your iPhone and is never uploaded."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(4)
@@ -273,8 +304,11 @@ Text(t("自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，�
 .listStyle(.insetGrouped)
 .scrollContentBackground(.hidden)
 }
-.navigationTitle(t("設定", "Settings"))
-.navigationBarTitleDisplayMode(.inline)
+.navigationTitle("")
+.toolbar(.hidden, for: .navigationBar)
+.onAppear {
+pinGate.refresh()
+}
 .sheet(isPresented: $showingShortcutSetup) {
 ShortcutSetupView()
 }
@@ -401,6 +435,17 @@ struct CustomCategoryEditor: View {
     @State private var name: String
     @State private var icon: String
     @State private var colorHex: String
+    // v4.1.8：自訂圖示輸入——打 emoji 或文字，攞第一個字元（grapheme cluster）做圖示；
+    // 空就用返而家揀緊嘅圖示。
+    @State private var customIconText = ""
+
+    private var effectiveIcon: String {
+        let trimmed = customIconText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = trimmed.first {
+            return String(first)
+        }
+        return icon.isEmpty ? "🏷️" : icon
+    }
 
     init(initialName: String, initialIcon: String, initialColorHex: String, onSave: @escaping (CustomCategory) -> Void) {
         self.onSave = onSave
@@ -413,9 +458,24 @@ struct CustomCategoryEditor: View {
         NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
+                VStack(spacing: 0) {
+                MeowneyHeader(title: t("編輯分類", "Edit category"), showBack: true, onBack: { dismiss() }) {
+                    EmptyView()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
                 Form {
                     Section(t("名稱", "Name")) {
                         TextField(t("分類名", "Category name"), text: $name)
+                    }
+                    .listRowBackground(Theme.card)
+                    Section(t("自訂圖示（打 emoji 或文字，攞第一個字）", "Custom icon (type an emoji or text — first character is used)")) {
+                        TextField(t("例如 🍜 或者 食", "e.g. 🍜 or a letter"), text: $customIconText)
+                            .font(.title3)
+                            .frame(minHeight: 44)
+                        Text(t("打咗嘢就用第一個字做圖示；留空就用下面揀嘅圖示。儲存後全 App 用呢個圖示。", "If you type something, its first character becomes the icon. Leave it empty to use the icon picked below. After saving, the whole app uses this icon."))
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
                     }
                     .listRowBackground(Theme.card)
                     Section(t("圖示（撳一個 emoji）", "Icon (tap an emoji)")) {
@@ -423,12 +483,13 @@ struct CustomCategoryEditor: View {
                             ForEach(CategoryEditorPalette.emojis, id: \.self) { emoji in
                                 Button {
                                     icon = emoji
+                                    customIconText = ""
                                 } label: {
                                     Text(emoji)
                                         .font(.title2)
-                                        .frame(maxWidth: .infinity)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
                                         .padding(.vertical, 6)
-                                        .background(icon == emoji ? Theme.accent.opacity(0.3) : Theme.cardLight)
+                                        .background(effectiveIcon == emoji ? Theme.accent.opacity(0.3) : Theme.cardLight)
                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                 }
                                 .buttonStyle(.plain)
@@ -452,7 +513,7 @@ struct CustomCategoryEditor: View {
                                             )
                                         Text(option.name)
                                             .font(.caption)
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(Theme.text)
                                     }
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
@@ -469,7 +530,7 @@ struct CustomCategoryEditor: View {
                     .listRowBackground(Theme.card)
                     Section(t("即時預覽", "Live preview")) {
                         HStack(spacing: 12) {
-                            Text(icon.isEmpty ? "🏷️" : icon)
+                            Text(effectiveIcon)
                                 .font(.largeTitle)
                                 .frame(width: 44, height: 44)
                                 .background(Color(hex: colorHex).opacity(0.16))
@@ -477,8 +538,13 @@ struct CustomCategoryEditor: View {
                             Circle()
                                 .fill(Color(hex: colorHex))
                                 .frame(width: 20, height: 20)
-                            Text(name.isEmpty ? t("分類名", "Category name") : name)
-                                .foregroundStyle(.white)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(name.isEmpty ? t("分類名", "Category name") : name)
+                                    .foregroundStyle(Theme.text)
+                                Text(t("儲存後全 App 用呢個圖示", "After saving, the whole app uses this icon"))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
                         }
                     }
                     .listRowBackground(Theme.card)
@@ -486,7 +552,7 @@ struct CustomCategoryEditor: View {
                         Button(t("儲存", "Save")) {
                             let trimmed = name.trimmingCharacters(in: .whitespaces)
                             if !trimmed.isEmpty {
-                                onSave(CustomCategory(name: trimmed, icon: icon.isEmpty ? "🏷️" : icon, colorHex: colorHex))
+                                onSave(CustomCategory(name: trimmed, icon: effectiveIcon, colorHex: colorHex))
                                 dismiss()
                             }
                         }
@@ -495,16 +561,10 @@ struct CustomCategoryEditor: View {
                     .listRowBackground(Theme.card)
                 }
                 .scrollContentBackground(.hidden)
-            }
-            .navigationTitle(t("編輯分類", "Edit category"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(t("取消", "Cancel")) {
-                        dismiss()
-                    }
                 }
             }
+            .navigationTitle("")
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 }
@@ -551,7 +611,7 @@ struct CategoryListView: View {
                                         .clipShape(Circle())
                                 }
                                 Text(category.rawValue)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
@@ -578,7 +638,7 @@ struct CategoryListView: View {
                                     .background(Color(hex: category.colorHex).opacity(0.16))
                                     .clipShape(Circle())
                                 Text(category.name)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
@@ -688,12 +748,12 @@ private func step(_ number: Int, _ text: String) -> some View {
 HStack(alignment:.top, spacing: 12) {
 Text("\(number)")
 .font(.headline)
-.foregroundStyle(.black)
+.foregroundStyle(.white)
 .frame(width: 26, height: 26)
 .background(Theme.accent)
 .clipShape(Circle())
 Text(text)
-.foregroundStyle(.white)
+.foregroundStyle(Theme.text)
 }
 .padding(.vertical, 2)
 }
@@ -815,7 +875,7 @@ struct ShortcutSetupView: View {
                                     Image(systemName: "chevron.right")
                                         .font(.caption)
                                 }
-                                .foregroundStyle(.black)
+                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 14)
                                 .padding(.horizontal, 12)
@@ -836,7 +896,7 @@ struct ShortcutSetupView: View {
                                     Image(systemName: "chevron.right")
                                         .font(.caption)
                                 }
-                                .foregroundStyle(.black)
+                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 14)
                                 .padding(.horizontal, 12)
@@ -864,7 +924,7 @@ struct ShortcutSetupView: View {
                                 Spacer()
                                 Image(systemName: "arrow.up.forward.app")
                             }
-                            .foregroundStyle(.black)
+                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 12)
                             .padding(.horizontal, 12)
@@ -943,12 +1003,12 @@ struct ShortcutSetupView: View {
         HStack(alignment: .top, spacing: 12) {
             Text("\(number)")
                 .font(.headline)
-                .foregroundStyle(.black)
+                .foregroundStyle(.white)
                 .frame(width: 26, height: 26)
                 .background(Theme.accent)
                 .clipShape(Circle())
             Text(text)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
         }
         .padding(.vertical, 2)
     }

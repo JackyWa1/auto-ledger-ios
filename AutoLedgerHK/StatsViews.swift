@@ -130,6 +130,17 @@ struct StatsView: View {
                 Theme.background.ignoresSafeArea()
                 ScrollView {
                     VStack(spacing: 16) {
+                        MeowneyHeader(title: AppLanguage.text("統計", "Stats", code: appLanguage)) {
+                            Text(LedgerFormat.monthTitle(displayedMonth))
+                                .font(.caption)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Theme.secondaryText)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Theme.card)
+                                .clipShape(Capsule())
+                        }
                         MonthSwitcher(monthOffset: $monthOffset)
                         directionToggle
                         chartCard
@@ -140,8 +151,8 @@ struct StatsView: View {
                     .padding(16)
                 }
             }
-            .navigationTitle(AppLanguage.text("統計", "Stats", code: appLanguage))
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("")
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $editingTransaction) { transaction in
                 TransactionEditorView(transaction: transaction)
             }
@@ -216,7 +227,7 @@ struct StatsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(AppLanguage.text("最近 6 個月\(directionLabel(direction))（\(displayCurrency)・已確認）", "Last 6 months \(directionLabel(direction)) (\(displayCurrency) · Confirmed)", code: appLanguage))
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
             HStack(alignment: .bottom, spacing: 14) {
                 ForEach(lastSixMonths) { bar in
                     VStack(spacing: 6) {
@@ -278,14 +289,14 @@ struct StatsView: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(transaction.merchant)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.text)
                     Text(LedgerFormat.dateTimeText(transaction.createdAt))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                 }
                 Spacer()
                 Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
             }
         }
         .buttonStyle(.plain)
@@ -299,7 +310,7 @@ struct StatsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))支出分類比例", "\(LedgerFormat.monthTitle(displayedMonth)) Spending by Category", code: appLanguage))
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                 if hideBalances {
                     VStack(spacing: 10) {
                         Circle()
@@ -325,7 +336,7 @@ struct StatsView: View {
                                 Text(String(format: "%.0f%%", Double(item.total) / Double(currentMonthExpenseTotal) * 100.0))
                                     .font(.caption2)
                                     .fontWeight(.bold)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                             }
                         }
                     }
@@ -335,14 +346,12 @@ struct StatsView: View {
                         let percent = currentMonthExpenseTotal > 0 ? Double(selectedCategoryTotal) / Double(currentMonthExpenseTotal) : 0
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 10) {
-                                Image(systemName: category.systemImageName)
-                                    .foregroundStyle(Theme.categoryColor(category))
-                                    .frame(width: 24)
+                                CategoryIconView(category: category, size: 28)
                                 Text(category.rawValue)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                                 Spacer()
                                 Text(FeatureStore.maskedBalanceText(selectedCategoryTotal))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                                 Text(String(format: "%.1f%%", percent * 100.0))
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
@@ -366,7 +375,7 @@ struct StatsView: View {
             if direction == .transfer {
                 Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))轉帳", "\(LedgerFormat.monthTitle(displayedMonth)) Transfers", code: appLanguage))
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                 Text(AppLanguage.text("轉賬總額（唔計入支出／收入）", "Total transfers (not counted as expenses / income)", code: appLanguage) + " " + FeatureStore.maskedBalanceText(transferTotal))
                     .foregroundStyle(Theme.secondaryText)
                 if monthTransfers.isEmpty {
@@ -380,7 +389,7 @@ struct StatsView: View {
             } else {
                 Text(AppLanguage.text("\(LedgerFormat.monthTitle(displayedMonth))\(directionLabel(direction))分類", "\(LedgerFormat.monthTitle(displayedMonth)) \(directionLabel(direction)) by Category", code: appLanguage))
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                 if categoryTotals.isEmpty {
                     Text(AppLanguage.text("呢個月未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records this month.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
@@ -404,10 +413,10 @@ struct StatsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
                     Text(transaction.merchant)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.text)
                     Spacer()
                     Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.text)
                 }
                 HStack(spacing: 10) {
                     Text(transferRouteText(transaction))
@@ -437,7 +446,7 @@ struct StatsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(AppLanguage.text("商戶排名", "Top Merchants", code: appLanguage))
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                 ForEach(merchantRanking) { item in
                     let percent = currentMonthExpenseTotal > 0 ? Double(item.total) / Double(currentMonthExpenseTotal) : 0
                     Button {
@@ -446,10 +455,10 @@ struct StatsView: View {
                     } label: {
                         HStack(spacing: 10) {
                             Text(item.merchant)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.text)
                             Spacer()
                             Text(FeatureStore.maskedBalanceText(item.total))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.text)
                             Text(String(format: "%.1f%%", percent * 100.0))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
@@ -477,10 +486,10 @@ struct StatsView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Text(LedgerFormat.dateTimeText(transaction.createdAt))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                                 Spacer()
                                 Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                             }
                         }
                         .listRowBackground(Theme.card)
@@ -498,14 +507,12 @@ struct StatsView: View {
         let percent = grandTotal > 0 ? Double(item.total) / Double(grandTotal) : 0
         return VStack(spacing: 6) {
             HStack(spacing: 10) {
-                Image(systemName: item.category.systemImageName)
-                    .foregroundStyle(Theme.categoryColor(item.category))
-                    .frame(width: 24)
+                CategoryIconView(category: item.category, size: 28)
                 Text(item.category.rawValue)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                 Spacer()
                 Text(hideBalances ? "****" : LedgerFormat.display(item.total))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                 Text(String(format: "%.1f%%", percent * 100.0))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
@@ -533,19 +540,20 @@ struct AIInsightsView: View {
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("currentLedger") private var currentLedger = "個人"
-    // v4.1.7：AI 密碼鎖——每次入 AI 頁都要重新入 PIN（預設 PIN 已寫入 App）。
+    // v4.1.8：本機 AI 免費入頁唔使密碼；Gemini 解鎖狀態只影響 badge／ask bar／自動分類。
     @ObservedObject private var pinGate = AIPinGate.shared
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var pinSheet: AIPinSheet? = nil
+    @State private var askText = ""
+    @State private var chatQuestion = ""
+    @State private var showingChat = false
+    @State private var showingUnlock = false
+    @State private var chipQuestion = ""
+    @State private var chipAnswer = ""
 
-    /// 未解鎖就彈入 PIN 表（PIN 已經預設咗，唔係設定新 PIN）。
-    private func requirePinIfNeeded() {
-        if !pinGate.unlocked && pinSheet == nil {
-            pinSheet = .entry
-        }
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
     }
 
-    // v4.1.6：AI 洞察只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
+    // AI 洞察只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
     private var ledgerTransactions: [LedgerTransaction] {
         transactions.filter { $0.ledgerName == currentLedger }
     }
@@ -556,6 +564,92 @@ struct AIInsightsView: View {
 
     private var previousMonthConfirmed: [LedgerTransaction] {
         LedgerStats.confirmed(ledgerTransactions, in: LedgerFormat.month(byAdding: -1, to: Date()))
+    }
+
+    private var currentMonthExpenseMinor: Int {
+        LedgerStats.total(currentMonthConfirmed, direction: .expense)
+    }
+
+    private var previousMonthExpenseMinor: Int {
+        LedgerStats.total(previousMonthConfirmed, direction: .expense)
+    }
+
+    private var monthChangePercent: Double {
+        if previousMonthExpenseMinor <= 0 {
+            return 0
+        }
+        return Double(currentMonthExpenseMinor - previousMonthExpenseMinor) / Double(previousMonthExpenseMinor) * 100.0
+    }
+
+    private var dailyAverageMinor: Int {
+        let dayOfMonth = Calendar.current.component(.day, from: Date())
+        if dayOfMonth <= 0 {
+            return 0
+        }
+        return currentMonthExpenseMinor / dayOfMonth
+    }
+
+    private var budgetDisplayMinor: Int {
+        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+        if budgetHKD <= 0 {
+            return 0
+        }
+        return FeatureStore.convertedMinor(amountMinor: Int(budgetHKD * 100.0), currencyCode: "HKD")
+    }
+
+    private var budgetProgress: Double {
+        if budgetDisplayMinor <= 0 {
+            return 0
+        }
+        return min(Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor), 1.0)
+    }
+
+    private var categoryTotals: [LedgerStats.CategoryTotal] {
+        LedgerStats.categoryTotals(currentMonthConfirmed, direction: .expense)
+    }
+
+    private struct MerchantTotal: Identifiable {
+        var merchant: String
+        var total: Int
+        var id: String { merchant }
+    }
+
+    private var topMerchants: [MerchantTotal] {
+        var totals: [String: Int] = [:]
+        for transaction in currentMonthConfirmed where transaction.direction == .expense {
+            totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        }
+        var result: [MerchantTotal] = []
+        for (merchant, total) in totals {
+            result.append(MerchantTotal(merchant: merchant, total: total))
+        }
+        result.sort { $0.total > $1.total }
+        return Array(result.prefix(3))
+    }
+
+    private var subscriptionMonthlyMinor: Int {
+        var total = 0
+        for rule in FeatureStore.recurringRules where rule.enabled && rule.directionRaw == "expense" {
+            let converted = FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
+            if rule.frequencyRaw == "daily" {
+                total += converted * 30
+            } else if rule.frequencyRaw == "weekly" {
+                total += converted * 52 / 12
+            } else {
+                total += converted
+            }
+        }
+        return total
+    }
+
+    private var alertText: String? {
+        if budgetDisplayMinor > 0 && currentMonthExpenseMinor > budgetDisplayMinor {
+            return t("今個月已超支 ", "Over budget by ") + FeatureStore.maskedBalanceText(currentMonthExpenseMinor - budgetDisplayMinor) + t("，要留意喵。", " this month — watch out.")
+        }
+        if subscriptionMonthlyMinor > 0 {
+            return t("訂閱每月約 ", "Subscriptions cost about ") + FeatureStore.maskedBalanceText(subscriptionMonthlyMinor) + t("，記得定期檢查有冇唔用嘅訂閱喵。", " per month — review unused subscriptions regularly.")
+        }
+        return nil
     }
 
     private struct CategoryIncrease {
@@ -588,279 +682,420 @@ struct AIInsightsView: View {
         return best
     }
 
-    private var biggestExpense: LedgerTransaction? {
-        currentMonthConfirmed
-            .filter { $0.direction == .expense }
-            .max { FeatureStore.convertedMinor(amountMinor: $0.amountMinor, currencyCode: $0.currencyCode) < FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
-    }
-
-    private var weekendExpenseShare: Double {
-        let currentExpense = LedgerStats.total(currentMonthConfirmed, direction: .expense)
-        if currentExpense <= 0 {
-            return 0
+    private var observationText: String {
+        if let increase = biggestCategoryIncrease, previousMonthExpenseMinor > 0 {
+            return t("主子提示：今個月「", "Heads up: \"") + increase.category.rawValue + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), increase.percent)
         }
-        var weekend = 0
-        for transaction in currentMonthConfirmed where transaction.direction == .expense {
-            let weekday = Calendar.current.component(.weekday, from: transaction.createdAt)
-            if weekday == 1 || weekday == 7 {
-                weekend += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
-            }
+        if currentMonthExpenseMinor == 0 {
+            return t("今個月仲未有已確認支出，確認待確認交易之後，呢度會自動分析你嘅消費喵。", "No confirmed spending yet this month. Confirm pending transactions and this page will analyse your spending.")
         }
-        return Double(weekend) / Double(currentExpense)
+        return t("今個月支出 ", "Spending this month is ") + FeatureStore.maskedBalanceText(currentMonthExpenseMinor) + t("，撳下面嘅問題即刻有答案喵。", ". Tap a question below for an instant answer.")
     }
 
-    private var weekendExpenseMinor: Int {
-        let currentExpense = LedgerStats.total(currentMonthConfirmed, direction: .expense)
-        return Int((Double(currentExpense) * weekendExpenseShare).rounded())
-    }
-
-    private var currentMonthExpenseMinor: Int {
-        LedgerStats.total(currentMonthConfirmed, direction: .expense)
-    }
-
-    private var suggestedQuestions: [String] {
+    // 預設問題：顯示跟語言，問嗰陣用中文原句（本機問答引擎認中文分支）。
+    private var presetQuestions: [(zh: String, en: String)] {
         [
-            AppLanguage.text("今個月飲食使咗幾多？", "How much did I spend on dining this month?", code: appLanguage),
-            AppLanguage.text("邊度使最多？", "Where did I spend the most?", code: appLanguage),
-            AppLanguage.text("呢個月用咗幾多？", "How much did I spend this month?", code: appLanguage)
+            (zh: "今個月使咗幾多？", en: "How much did I spend this month?"),
+            (zh: "邊度使最多？", en: "Where did I spend the most?"),
+            (zh: "邊間商戶使最多？", en: "Which merchant did I spend most on?"),
+            (zh: "同上個月比點？", en: "How does it compare to last month?"),
+            (zh: "預算仲剩幾多？", en: "How much budget is left?"),
+            (zh: "邊日使最多？", en: "Which day did I spend the most?"),
+            (zh: "訂閱每月幾多？", en: "How much are subscriptions per month?"),
+            (zh: "淨資產幾多？", en: "What are my net assets?")
         ]
-    }
-
-    private func insightCard(icon: String, title: String, value: String, subtitle: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
-                .font(.title2)
-                .foregroundStyle(Theme.accent)
-                .frame(width: 36)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-                Text(value)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            Spacer()
-        }
-        .padding(14)
-        .background(Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var insights: [String] {
-        let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
-        let lastMonth = LedgerFormat.month(byAdding: -1, to: Date())
-        let current = LedgerStats.confirmed(ledgerTransactions, in: thisMonth)
-        let previous = LedgerStats.confirmed(ledgerTransactions, in: lastMonth)
-        let currentExpense = LedgerStats.total(current, direction: .expense)
-        let previousExpense = LedgerStats.total(previous, direction: .expense)
-        let currentIncome = LedgerStats.total(current, direction: .income)
-
-        var lines: [String] = []
-        if currentExpense == 0 && currentIncome == 0 {
-            lines.append(AppLanguage.text("今個月仲未有已確認交易。確認待確認交易之後，呢度會自動分析你嘅消費。", "No confirmed transactions this month yet. Once you confirm pending transactions, this page will automatically analyse your spending."))
-            return lines
-        }
-
-        // v4.1.4：洞察文字入面嘅金額全部經 maskedBalanceText，隱藏結餘開咗就變「****」。
-        lines.append(AppLanguage.text("今個月支出 \(FeatureStore.maskedBalanceText(currentExpense))，收入 \(FeatureStore.maskedBalanceText(currentIncome))。", "This month: expenses \(FeatureStore.maskedBalanceText(currentExpense)), income \(FeatureStore.maskedBalanceText(currentIncome))."))
-
-        if previousExpense > 0 {
-            let change = Double(currentExpense - previousExpense) / Double(previousExpense) * 100.0
-            if change >= 0 {
-                lines.append(String(format: AppLanguage.text("支出比上個月多咗 %.1f%%（上個月 %@）。", "Expenses are up %.1f%% vs last month (last month %@)."), change, FeatureStore.maskedBalanceText(previousExpense)))
-            } else {
-                lines.append(String(format: AppLanguage.text("支出比上個月少咗 %.1f%%（上個月 %@），控制得唔錯。", "Expenses are down %.1f%% vs last month (last month %@). Well controlled."), -change, FeatureStore.maskedBalanceText(previousExpense)))
-            }
-        }
-
-        if currentIncome > 0 {
-            let savingsRate = Double(currentIncome - currentExpense) / Double(currentIncome) * 100.0
-            if savingsRate >= 0 {
-                lines.append(String(format: AppLanguage.text("儲蓄率約 %.1f%%，即係每賺 $100 儲到 $%.0f。", "Savings rate is about %.1f%% — for every $100 earned, you save about $%.0f."), savingsRate, savingsRate))
-            } else {
-                lines.append(String(format: AppLanguage.text("今個月支出超出收入 %.1f%%，要留意現金流。", "Expenses exceed income by %.1f%% this month. Watch your cash flow."), -savingsRate))
-            }
-        }
-
-        let currentCategories = LedgerStats.categoryTotals(current, direction: .expense)
-        if let top = currentCategories.first {
-            let share = currentExpense > 0 ? Double(top.total) / Double(currentExpense) * 100.0 : 0
-            lines.append(String(format: AppLanguage.text("最大支出分類係「%@」，佔 %.1f%%（%@）。", "Top spending category is \"%@\" at %.1f%% (%@)."), top.category.rawValue, share, FeatureStore.maskedBalanceText(top.total)))
-        }
-
-        let previousCategories = LedgerStats.categoryTotals(previous, direction: .expense)
-        var biggestIncrease: (category: ExpenseCategory, increase: Int)? = nil
-        for item in currentCategories {
-            var previousTotal = 0
-            for previousItem in previousCategories where previousItem.category == item.category {
-                previousTotal = previousItem.total
-            }
-            let increase = item.total - previousTotal
-            if increase > 0 {
-                if let existing = biggestIncrease {
-                    if increase > existing.increase {
-                        biggestIncrease = (category: item.category, increase: increase)
-                    }
-                } else {
-                    biggestIncrease = (category: item.category, increase: increase)
-                }
-            }
-        }
-        if let increase = biggestIncrease, previousExpense > 0 {
-            // v4.1.4：寫明「比上個月多咗」，同 AI 答案「今個月總額」分清楚，唔好撈亂。
-            lines.append(AppLanguage.text("比上個月升得最多係「\(increase.category.rawValue)」，比上個月多咗 \(FeatureStore.maskedBalanceText(increase.increase))。", "The category up most vs last month is \"\(increase.category.rawValue)\", up \(FeatureStore.maskedBalanceText(increase.increase)) vs last month."))
-        }
-
-        let pendingCount = ledgerTransactions.filter { $0.status == .pending }.count
-        if pendingCount > 0 {
-            lines.append(AppLanguage.text("仲有 \(pendingCount) 筆待確認交易未入帳，確認之後分析會再準啲。", "There are still \(pendingCount) pending transactions not yet posted. Confirm them and the analysis will be more accurate."))
-        }
-
-        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-        if budgetHKD > 0 {
-            let budgetMinor = Int(budgetHKD * 100.0)
-            let used = Double(currentExpense) / Double(budgetMinor) * 100.0
-            lines.append(String(format: AppLanguage.text("每月預算已用 %.1f%%。", "Monthly budget used: %.1f%%."), used))
-        }
-
-        return lines
     }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
-                if pinGate.unlocked {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "sparkles")
-                                .font(.title2)
-                                .foregroundStyle(Theme.accent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(AppLanguage.text("消費洞察", "Spending Insights", code: appLanguage))
-                                    .font(.title3)
-                                    .fontWeight(.bold)
-                                    .foregroundStyle(.white)
-                                Text(AppLanguage.text("本機分析・唔上網・唔使 API key", "On-device analysis · No internet · No API key", code: appLanguage))
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.secondaryText)
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerView
+                            observationCard
+                            heroCard
+                            statsRow
+                            categoryCard
+                            merchantCard
+                            if let alertText = alertText {
+                                alertCard(alertText)
+                            }
+                            chipsView
+                            if !chipAnswer.isEmpty {
+                                answerCard
                             }
                         }
-                        NavigationLink {
-                            AIChatView()
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "bubble.left.and.bubble.right.fill")
-                                Text(AppLanguage.text("AI 對話問帳目", "Ask AI about your ledger", code: appLanguage))
-                                    .font(.headline)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                            }
-                            .foregroundStyle(.black)
-                            .padding(14)
-                            .background(Theme.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        Text(AppLanguage.text("AI 對話經加密轉發問 Gemini 雲端（問題會傳去 Google），每次入都要輸入 AI 密碼。", "AI chat answers via Gemini in the cloud through an encrypted relay (questions are sent to Google). You will need to enter your AI PIN every time you open it.", code: appLanguage))
-                            .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
-                        if let increase = biggestCategoryIncrease {
-                            insightCard(
-                                icon: "chart.line.uptrend.xyaxis",
-                                title: AppLanguage.text("比上個月升最多嘅分類", "Category up most vs last month", code: appLanguage),
-                                // v4.1.4：金額經 maskedBalanceText 遮住；副標題寫明「比上個月多咗」。
-                                value: increase.category.rawValue + " +" + FeatureStore.maskedBalanceText(increase.increase),
-                                subtitle: String(format: AppLanguage.text("比上個月多咗 %@（升咗 %.1f%%）", "Up %@ vs last month (+%.1f%%)", code: appLanguage), FeatureStore.maskedBalanceText(increase.increase), increase.percent)
-                            )
-                        }
-                        if let biggest = biggestExpense {
-                            insightCard(
-                                icon: "creditcard.fill",
-                                title: AppLanguage.text("最大一筆消費", "Largest single expense", code: appLanguage),
-                                value: biggest.merchant + " " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: biggest.amountMinor, currencyCode: biggest.currencyCode)),
-                                subtitle: LedgerFormat.dateTimeText(biggest.createdAt)
-                            )
-                        }
-                        insightCard(
-                            icon: "calendar.badge.clock",
-                            title: AppLanguage.text("週末消費佔比", "Weekend spending share", code: appLanguage),
-                            value: String(format: "%.1f%%", weekendExpenseShare * 100.0),
-                            subtitle: AppLanguage.text("六日支出 ", "Weekend spending ", code: appLanguage) + FeatureStore.maskedBalanceText(weekendExpenseMinor) + AppLanguage.text("／今個月支出 ", " / this month's spending ", code: appLanguage) + FeatureStore.maskedBalanceText(currentMonthExpenseMinor)
-                        )
-                        Text(AppLanguage.text("建議問題（撳落去直接問 AI）", "Suggested questions (tap to ask AI)", code: appLanguage))
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                        ForEach(suggestedQuestions, id: \.self) { question in
-                            NavigationLink {
-                                AIChatView(initialQuestion: question)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "bubble.left.fill")
-                                    Text(question)
-                                        .foregroundStyle(.white)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption)
-                                        .foregroundStyle(Theme.secondaryText)
-                                }
-                                .padding(14)
-                                .background(Theme.card)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        ForEach(Array(insights.enumerated()), id: \.offset) { pair in
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: "lightbulb.fill")
-                                    .foregroundStyle(Theme.accent)
-                                Text(pair.element)
-                                    .foregroundStyle(.white)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer()
-                            }
-                            .padding(14)
-                            .background(Theme.card)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        Text(AppLanguage.text("分析只用你部機入面已確認嘅交易計算（金額已換算做顯示貨幣），資料唔會離開部機。", "Analysis uses only confirmed transactions on your device (amounts converted to your display currency). Your data never leaves your device.", code: appLanguage))
-                            .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
+                        .padding(16)
                     }
-                    .padding(16)
-                }
-                } else {
-                    AIPinLockView(onEnterPin: { pinSheet = .entry })
+                    askBar
                 }
             }
-            .navigationTitle("AI")
-            .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $pinSheet) { sheet in
-                switch sheet {
-                case .entry:
-                    AIPinEntrySheet(onUnlocked: { pinGate.unlock(); pinSheet = nil }, onReset: { pinSheet = .setup })
-                case .setup:
-                    AIPinSetupSheet(onDone: { pinGate.unlock(); pinSheet = nil })
-                }
+            .navigationTitle("")
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $showingChat) {
+                AIChatView(initialQuestion: chatQuestion)
+            }
+            .navigationDestination(isPresented: $showingUnlock) {
+                AIPrivacyView()
             }
             .onAppear {
-                requirePinIfNeeded()
+                pinGate.refresh()
             }
-            .onChange(of: scenePhase) { _, newValue in
-                if newValue == .background {
-                    pinGate.lock()
-                } else if newValue == .active {
-                    requirePinIfNeeded()
+        }
+    }
+
+    private var headerView: some View {
+        MeowneyHeader(title: t("AI 貓喵助理", "AI Cat Assistant")) {
+            if pinGate.unlocked {
+                Text(t("已解鎖 Gemini", "Gemini unlocked"))
+                    .font(.caption2)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.income)
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Theme.income.opacity(0.10))
+                    .clipShape(Capsule())
+                    .frame(minHeight: 44)
+            } else {
+                Button {
+                    showingUnlock = true
+                } label: {
+                    GeminiLockedBadge(text: t("未解鎖 Gemini", "Gemini locked"))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var observationCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                MeowneyLogoAvatar(size: 30)
+                Text(t("本月消費觀察", "This month's spending"))
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+            }
+            Text(observationText)
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(t("本機分析・唔上網・唔使密碼", "On-device analysis · No internet · No PIN needed"))
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var heroCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(t("本月支出", "Spending this month"))
+                .font(.caption)
+                .foregroundStyle(Theme.heroCaption)
+            Text(FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
+                .font(.largeTitle)
+                .fontWeight(.bold)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(heroSubtitle)
+                .font(.caption)
+                .foregroundStyle(Theme.heroCaption)
+                .fixedSize(horizontal: false, vertical: true)
+            if budgetDisplayMinor > 0 {
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.12))
+                        Capsule()
+                            .fill(Theme.accent)
+                            .frame(width: geometry.size.width * budgetProgress)
+                    }
+                }
+                .frame(height: 6)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Theme.heroGradient)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var heroSubtitle: String {
+        var parts: [String] = []
+        if previousMonthExpenseMinor > 0 {
+            let sign = monthChangePercent >= 0 ? "+" : ""
+            parts.append(t("比上個月 ", "vs last month ") + sign + String(format: "%.1f%%", monthChangePercent) + t("（上個月 ", " (last month ") + FeatureStore.maskedBalanceText(previousMonthExpenseMinor) + "）")
+        } else {
+            parts.append(t("上個月支出 ", "Last month ") + FeatureStore.maskedBalanceText(previousMonthExpenseMinor))
+        }
+        if budgetDisplayMinor > 0 {
+            let usedPercent = Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0
+            parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + String(format: t("・用咗 %.0f%%", " · %.0f%% used"), usedPercent))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var statsRow: some View {
+        HStack(spacing: 12) {
+            statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
+            statCard(title: t("預算仲剩", "Budget left"), value: budgetDisplayMinor > 0 ? FeatureStore.maskedBalanceText(max(budgetDisplayMinor - currentMonthExpenseMinor, 0)) : t("未設定", "Not set"))
+        }
+    }
+
+    private func statCard(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+            Text(value)
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var categoryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(t("分類佔比", "Category share"))
+                .font(.caption)
+                .fontWeight(.bold)
+                .foregroundStyle(Theme.secondaryText)
+            if categoryTotals.isEmpty {
+                Text(t("今個月未有支出，分類佔比 0%。", "No spending this month yet — category share 0%."))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+            } else {
+                ForEach(Array(categoryTotals.prefix(4))) { item in
+                    categoryBarRow(item)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func categoryBarRow(_ item: LedgerStats.CategoryTotal) -> some View {
+        let share = currentMonthExpenseMinor > 0 ? Double(item.total) / Double(currentMonthExpenseMinor) : 0
+        return HStack(spacing: 8) {
+            Text(item.category.rawValue)
+                .font(.caption)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .frame(width: 64, alignment: .leading)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Theme.cardLight)
+                    Capsule()
+                        .fill(Theme.categoryColor(item.category))
+                        .frame(width: geometry.size.width * share)
+                }
+            }
+            .frame(height: 6)
+            Text(String(format: "%.0f%%", share * 100.0) + " · " + FeatureStore.maskedBalanceText(item.total))
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(minHeight: 24)
+    }
+
+    private var merchantCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(t("使最多商戶 Top 3", "Top 3 merchants"))
+                .font(.caption)
+                .fontWeight(.bold)
+                .foregroundStyle(Theme.secondaryText)
+            if topMerchants.isEmpty {
+                Text(t("今個月未有商戶支出，總額 ", "No merchant spending this month, total ") + FeatureStore.maskedBalanceText(0) + "。")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+            } else {
+                ForEach(topMerchants) { merchant in
+                    HStack(spacing: 8) {
+                        Text(merchant.merchant)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        Text(FeatureStore.maskedBalanceText(merchant.total))
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(2)
+                    }
+                    .frame(minHeight: 28)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func alertCard(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.orange.opacity(0.5), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var chipsView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(t("撳一撳即刻答（本機計算）", "Tap for an instant on-device answer"))
+                .font(.caption)
+                .fontWeight(.bold)
+                .foregroundStyle(Theme.secondaryText)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
+                ForEach(presetQuestions, id: \.zh) { question in
+                    Button {
+                        chipQuestion = t(question.zh, question.en)
+                        chipAnswer = LocalAIAnswer.answer(question: question.zh, transactions: ledgerTransactions)
+                    } label: {
+                        Text(t(question.zh, question.en))
+                            .font(.caption)
+                            .foregroundStyle(Color(red: 207.0 / 255.0, green: 233.0 / 255.0, blue: 1.0))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .background(Theme.card)
+                            .overlay(
+                                Capsule()
+                                    .stroke(Color(red: 0.0, green: 92.0 / 255.0, blue: 153.0 / 255.0), lineWidth: 1)
+                            )
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
     }
+
+    private var answerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                MeowneyLogoAvatar(size: 30)
+                Text(chipQuestion)
+                    .font(.caption)
+                    .fontWeight(.bold)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
+            }
+            Text(chipAnswer)
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var askBar: some View {
+        HStack(spacing: 10) {
+            TextField(t("問問 Meowney AI…", "Ask Meowney AI…"), text: $askText)
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(Theme.card)
+                .overlay(
+                    Capsule()
+                        .stroke(Theme.border, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+                .submitLabel(.send)
+                .onSubmit {
+                    submitAsk()
+                }
+            Button {
+                submitAsk()
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.headline)
+                    .fontWeight(.bold)
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.accent)
+                    .clipShape(Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Theme.background)
+    }
+
+    private func submitAsk() {
+        let question = askText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if pinGate.unlocked {
+            chatQuestion = question
+            askText = ""
+            showingChat = true
+        } else {
+            showingUnlock = true
+        }
+    }
 }
+
 
 // MARK: - 戶口
 
@@ -870,6 +1105,7 @@ struct AccountsView: View {
 
     @State private var customAccounts: [String] = []
     @State private var newAccountName = ""
+    @State private var showingAddAccount = false
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("currentLedger") private var currentLedger = "個人"
@@ -967,8 +1203,30 @@ struct AccountsView: View {
                 Theme.background.ignoresSafeArea()
                 List {
                     Section {
+                        MeowneyHeader(title: AppLanguage.text("戶口", "Accounts", code: appLanguage)) {
+                            Button {
+                                showingAddAccount = true
+                            } label: {
+                                Text(AppLanguage.text("＋ 新增", "+ Add", code: appLanguage))
+                                    .font(.caption)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Theme.secondaryText)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Theme.card)
+                                    .clipShape(Capsule())
+                                    .frame(minHeight: 44)
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 0, trailing: 16))
+                    Section {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(AppLanguage.text("淨資產（已確認交易推算・" + FeatureStore.displayCurrency + "）", "Net assets (estimated from confirmed transactions · " + FeatureStore.displayCurrency + ")", code: appLanguage))
+                            Text(AppLanguage.text("總資產淨值（已確認交易推算・" + FeatureStore.displayCurrency + "）", "Net assets (estimated from confirmed transactions · " + FeatureStore.displayCurrency + ")", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                             Text(FeatureStore.maskedBalanceText(netAssets))
@@ -995,7 +1253,7 @@ struct AccountsView: View {
                         }
                         .padding(.vertical, 6)
                     }
-                    .listRowBackground(Theme.cardLight)
+                    .listRowBackground(Theme.heroGradient)
 
                     Section(AppLanguage.text("戶口", "Accounts", code: appLanguage)) {
                         ForEach(balances) { account in
@@ -1006,7 +1264,7 @@ struct AccountsView: View {
                                     .background(Theme.accent.opacity(0.16))
                                     .clipShape(Circle())
                                 Text(account.name)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                                 Spacer()
                                 Text(FeatureStore.maskedBalanceText(account.balance))
                                     .font(.headline)
@@ -1049,8 +1307,28 @@ struct AccountsView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
             }
-            .navigationTitle(AppLanguage.text("戶口", "Accounts", code: appLanguage))
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("")
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showingAddAccount) {
+                NavigationStack {
+                    Form {
+                        Section(AppLanguage.text("新增戶口", "Add account", code: appLanguage)) {
+                            TextField(AppLanguage.text("戶口名稱，例如 渣打銀行", "Account name, e.g. Standard Chartered", code: appLanguage), text: $newAccountName)
+                            Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
+                                addAccount()
+                                showingAddAccount = false
+                            }
+                            .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                        .listRowBackground(Theme.card)
+                    }
+                    .scrollContentBackground(.hidden)
+                    .background(Theme.background)
+                    .navigationTitle(AppLanguage.text("新增戶口", "Add account", code: appLanguage))
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+                .preferredColorScheme(.dark)
+            }
             .onAppear {
                 customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
             }
@@ -1080,7 +1358,7 @@ struct OpeningBalanceRow: View {
     var body: some View {
         HStack {
             Text(accountName)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
             Spacer()
             TextField("0.00", text: $text)
                 .keyboardType(.numbersAndPunctuation)

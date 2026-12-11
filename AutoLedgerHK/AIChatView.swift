@@ -25,14 +25,12 @@ struct AIChatView: View {
     private var transactions: [LedgerTransaction]
     @State private var didAskInitial = false
     @State private var messages: [ChatMessage] = [
-        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係記帳 AI。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your ledger AI. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
+        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係 Meowney AI 貓喵助理。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your Meowney AI cat assistant. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
     ]
     @State private var input = ""
     @State private var isThinking = false
-    // v4.1.7：AI 密碼鎖——每次入 AI 頁都要重新入 PIN（預設 PIN 已寫入 App）。
+    // v4.1.8：本機 AI 免費唔使密碼；Gemini 雲端只喺已解鎖嗰陣先用。
     @ObservedObject private var pinGate = AIPinGate.shared
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var pinSheet: AIPinSheet? = nil
 
     // 上一次答案嘅來源（nil = 未答過任何問題）。Gemini 嗰陣要寫明係雲端回答（資料會傳去 Google）。
     private enum AnswerSource {
@@ -53,46 +51,15 @@ struct AIChatView: View {
     ]
 
     var body: some View {
-        Group {
-            if pinGate.unlocked {
-                chatContent
-            } else {
-                AIPinLockView(onEnterPin: { pinSheet = .entry })
-            }
-        }
-        .navigationTitle(AppLanguage.text("AI 對話", "AI Chat", code: appLanguage))
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $pinSheet) { sheet in
-            switch sheet {
-            case .entry:
-                AIPinEntrySheet(onUnlocked: { pinGate.unlock(); pinSheet = nil; askInitialIfNeeded() }, onReset: { pinSheet = .setup })
-            case .setup:
-                AIPinSetupSheet(onDone: { pinGate.unlock(); pinSheet = nil; askInitialIfNeeded() })
-            }
-        }
-        .onAppear {
-            requirePinIfNeeded()
-            if pinGate.unlocked {
+        chatContent
+            .navigationTitle(AppLanguage.text("AI 對話", "AI Chat", code: appLanguage))
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                pinGate.refresh()
                 askInitialIfNeeded()
             }
-        }
-        .onChange(of: scenePhase) { _, newValue in
-            if newValue == .background {
-                pinGate.lock()
-            } else if newValue == .active {
-                requirePinIfNeeded()
-            }
-        }
     }
 
-    /// 未解鎖就彈入 PIN 表（PIN 已經預設咗，唔係設定新 PIN）。
-    private func requirePinIfNeeded() {
-        if !pinGate.unlocked && pinSheet == nil {
-            pinSheet = .entry
-        }
-    }
-
-    /// 解鎖之後先問傳入嘅初始問題（未解鎖嗰陣唔問）。
     private func askInitialIfNeeded() {
         if !initialQuestion.isEmpty && !didAskInitial {
             didAskInitial = true
@@ -110,7 +77,7 @@ struct AIChatView: View {
                             HStack {
                                 if message.isUser { Spacer() }
                                 Text(message.text)
-                                    .foregroundStyle(message.isUser ? .black : .white)
+                                    .foregroundStyle(message.isUser ? .white : Theme.text)
                                     .padding(12)
                                     .background(message.isUser ? Theme.accent : Theme.card)
                                     .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -187,6 +154,7 @@ struct AIChatView: View {
         isThinking = true
         let snapshot = transactions
         let languageCode = appLanguage
+        let geminiUnlocked = pinGate.unlocked
         Task {
             let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: snapshot)
             let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
@@ -195,7 +163,7 @@ struct AIChatView: View {
             // v4.1.7：經轉發問 Gemini（唔使 key）；失敗（nil）就跌返去 Apple Intelligence。
             // 記帳問題：數字驗證通過先用；作咗新數就棄用，用返本機答案。
             // 一般問題：唔做數字驗證（答案本身唔會有記帳數字）。
-            if let geminiAnswer = await geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
+            if geminiUnlocked, let geminiAnswer = await geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger) {
                 if !isLedger || numbersMatch(aiText: geminiAnswer, localAnswer: localAnswer) {
                     finalAnswer = geminiAnswer
                     source = .gemini

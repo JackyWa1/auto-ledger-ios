@@ -62,8 +62,11 @@ enum BankMessageParser {
 
         let hasTransactionKeyword = hasTransactionKeywordForOTP
 
-        // 2. 推廣訊息：如果冇交易關鍵字，當推廣忽略。
-        if containsAny(lower, promotionKeywords), !hasTransactionKeyword {
+        // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
+        // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
+        // 而且冇強交易字眼（付款成功／已扣賬／簽賬／交易成功／入賬…），成條忽略，
+        // 唔入待確認。強交易字眼贏推廣字眼：真收據寫住「優惠」照常入帳。
+        if isPromoMessage(lower), !containsAny(lower, strongTransactionKeywords) {
             return .ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored"))
         }
 
@@ -815,10 +818,33 @@ enum BankMessageParser {
         "切勿向任何人透露", "請勿向任何人透露", "do not share", "never share"
     ]
 
+    /// v4.1.8：推廣訊號。任何一個出現＋冇強交易字眼，就當廣告忽略。
     private static let promotionKeywords = [
-        "推廣", "優惠", "迎新獎賞", "立即申請", "promotion", "offer",
-        "現金回贈高達", "抽獎"
+        "推廣", "廣告", "優惠", "優惠期", "優惠碼", "禮遇", "折扣", "特價",
+        "價值高達", "售價", "原價", "低至", "只需", "數量有限", "送完即止",
+        "售完即止", "條款及細則", "親臨門市", "立即選購", "立即申請",
+        "迎新獎賞", "現金回贈高達", "抽獎", "promotion", "offer"
     ]
+
+    /// 短連結域名（廣告訊息常用）；同推廣訊號一樣，要冇強交易字眼先忽略。
+    private static let promoLinkKeywords = [
+        "bit.ly", "tinyurl", "t.co/", "shorturl", "reurl.cc"
+    ]
+
+    /// 強交易字眼：出現就贏推廣字眼，真收據／真交易照常入帳。
+    private static let strongTransactionKeywords = [
+        "付款成功", "已付款", "已扣賬", "扣賬", "簽賬", "交易成功",
+        "轉賬成功", "轉帳成功", "入賬", "入帳", "收款", "消費成功",
+        "payment successful", "paid successfully", "transaction successful"
+    ]
+
+    /// 係咪推廣訊息：推廣關鍵字／短連結／「查詢：…取消：」opt-out footer。
+    private static func isPromoMessage(_ lower: String) -> Bool {
+        if containsAny(lower, promotionKeywords) { return true }
+        if containsAny(lower, promoLinkKeywords) { return true }
+        if lower.contains("查詢") && lower.contains("取消") { return true }
+        return false
+    }
 
     private static let expenseKeywords = [
         "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "購物", "繳費",

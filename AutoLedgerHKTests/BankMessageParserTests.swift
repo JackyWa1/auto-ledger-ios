@@ -385,4 +385,83 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertNil(BankMessageParser.parseChineseAmount("今日天氣好好"))
         XCTAssertNil(BankMessageParser.parseChineseAmount("零蚊"))
     }
+
+    // MARK: - v4.1.8 推廣訊息過濾
+
+    func testPromo3SupremeIgnored() {
+        // Wong 2026-12-11 報告嘅 3SUPREME 廣告（姓名已遮）：禮遇／價值高達／
+        // 優惠期／條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／
+        // bit.ly 全部齊，冇強交易字眼，唔可以入待確認。
+        let message = """
+        親愛的MR X：
+        🎅佳節未至，禮遇率先呈獻！3SUPREME為你準備節日數據GB賞🎁，選用精選5G 計劃每月送多12GB內地及澳門數據（首12個月），價值高達$2,880💰❗無論留港歡度佳節或北上暢遊，隨時隨地自在連繫✨。
+        🎄更有外遊禮遇：
+        🎁上指定Plan送24程跨境巴車票* 💰價值高達$7,200❗
+        🎁「世界PLAN」玩盡全世界兼送台北來回機票✈️
+        現晉升至3SUPREME更可享私人助理服務及多項非凡體驗！
+        📍親臨門市查詢：尖沙咀金馬倫道14A號
+        📍更多禮遇詳情： https://bit.ly/4l2pDk0
+        優惠期至2026年12月31日。須簽指定合約。於指定地區及網絡使用。*只適用於指定路線及時段。數量有限，售/送完即止。受條款及細則約束。
+        和記電話有限公司|青衣長輝路99號和記電訊大廈
+        [查詢：1033 | 取消：21864818]
+        """
+        let result = BankMessageParser.parse(message)
+        guard case .ignored = result else {
+            return XCTFail("3SUPREME 推廣訊息應該被忽略，唔入待確認")
+        }
+    }
+
+    func testPromoPriceClaimIgnored() {
+        // 價錢宣稱（原價／低至／只需）＋優惠碼，冇強交易字眼 → 忽略。
+        let result = BankMessageParser.parse("【合成範例】限時優惠：原價 $1,999，低至 $999，只需輸入優惠碼 SALE50，立即選購！")
+        guard case .ignored = result else {
+            return XCTFail("價錢宣稱推廣訊息應該被忽略")
+        }
+    }
+
+    func testPromoOptOutFooterIgnored() {
+        // 「查詢…取消」opt-out footer 本身就係推廣訊號。
+        let result = BankMessageParser.parse("【合成範例】精選計劃每月 $88，詳情 bit.ly/example [查詢：1000 | 取消：2000]")
+        guard case .ignored = result else {
+            return XCTFail("有查詢／取消 footer 嘅推廣訊息應該被忽略")
+        }
+    }
+
+    func testRealReceiptWithPromoWordingStillImports() {
+        // 真收據寫住「優惠」但有強交易字眼（付款成功）→ 照常入帳，唔好誤殺。
+        let result = parsed("【合成範例】閣下於惠康付款成功 HKD 88.20，已享會員優惠，結餘 HKD 1,000.00")
+        XCTAssertEqual(result.amountMinor, 8820)
+        XCTAssertEqual(result.direction, .expense)
+        XCTAssertEqual(result.merchant, "惠康")
+    }
+
+    func testRealCardChargeWithDiscountStillImports() {
+        // 簽賬係強交易字眼，就算訊息提折扣都要入帳。
+        let result = parsed("【合成範例】閣下信用卡(尾1234)於百佳簽賬 HKD 342.50（已扣減折扣），結餘 HKD 12,345.67")
+        XCTAssertEqual(result.amountMinor, 34250)
+        XCTAssertEqual(result.direction, .expense)
+        XCTAssertEqual(result.merchant, "百佳")
+    }
+
+    // MARK: - v4.1.8 本機問答同義詞
+
+    func testLocalAIThisMonthSynonyms() {
+        FeatureStore.appLanguage = "zh-Hant"
+        for question in ["今個月使咗幾多？", "呢個月用咗幾多？", "本月花咗幾多？", "呢個月洗咗幾多？"] {
+            let answer = LocalAIAnswer.answer(question: question, transactions: [])
+            XCTAssertTrue(answer.contains("0.00"), "問題「\(question)」應該答今個月支出 0，實際：\(answer)")
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question))
+        }
+        FeatureStore.appLanguage = "system"
+    }
+
+    func testLocalAIChipQuestionsZeroData() {
+        FeatureStore.appLanguage = "zh-Hant"
+        for question in ["邊度使最多？", "邊間商戶使最多？", "同上個月比點？", "預算仲剩幾多？", "邊日使最多？", "訂閱每月幾多？", "淨資產幾多？"] {
+            let answer = LocalAIAnswer.answer(question: question, transactions: [])
+            XCTAssertFalse(answer.isEmpty, "問題「\(question)」唔應該冇答案")
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), "問題「\(question)」應該係記帳問題")
+        }
+        FeatureStore.appLanguage = "system"
+    }
 }

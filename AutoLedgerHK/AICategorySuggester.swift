@@ -13,7 +13,7 @@ import SwiftData
 // 用戶確認嗰陣，confirmTransaction 會將商戶→分類記入商戶規則，
 // 下次同一個商戶唔使再問 AI。Gemini 回覆唔係清單入面嘅分類，就當未知。
 //
-// 唔使入 AI 密碼：分類喺背景自動做，密碼鎖只係鎖 AI 對話頁。
+// v4.1.8：Gemini 未解鎖就唔做自動分類（唔傳任何嘢出去）；解鎖一次記住之後先做。
 
 enum AICategorySuggester {
 
@@ -32,6 +32,7 @@ enum AICategorySuggester {
         category: ExpenseCategory,
         direction: TransactionDirection
     ) -> Bool {
+        guard AIPinStore.isGeminiUnlocked else { return false }
         guard FeatureStore.aiAutoClassifyEnabled else { return false }
         guard direction != .transfer else { return false }
         guard category == .other else { return false }
@@ -65,6 +66,7 @@ enum AICategorySuggester {
 
     /// 只傳商戶名＋分類清單問 Gemini，揀一個分類。回覆唔係清單入面就回 nil。
     static func suggestCategory(for merchant: String) async -> ExpenseCategory? {
+        guard AIPinStore.isGeminiUnlocked else { return nil }
         guard FeatureStore.aiAutoClassifyEnabled else { return nil }
         guard let url = RelayConfig.relayURL, let secret = RelayConfig.relaySecret else { return nil }
         let list = suggestableCategories.map { $0.rawValue }.joined(separator: "、")

@@ -275,7 +275,7 @@ struct LearnedMerchantsView: View {
                         } label: {
                             HStack {
                                 Text(item.merchant)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                                 Spacer()
                                 Text(item.account)
                                     .foregroundStyle(Theme.secondaryText)
@@ -381,7 +381,7 @@ struct MerchantRuleEditSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                     .background(Theme.cardLight)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
                         save()
@@ -391,7 +391,7 @@ struct MerchantRuleEditSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                     .background(Theme.accent)
-                    .foregroundStyle(.black)
+                    .foregroundStyle(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
@@ -624,11 +624,11 @@ struct CardRulesView: View {
                     } label: {
                         HStack {
                             Text(AppLanguage.text("尾號 ", "Last 4 digits ", code: appLanguage) + last4)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.text)
                             Text("→")
                                 .foregroundStyle(Theme.secondaryText)
                             Text(cardAccountMap[last4] ?? "")
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.text)
                             Spacer()
                             Image(systemName: "chevron.right")
                                 .font(.caption)
@@ -1151,7 +1151,7 @@ struct LedgersView: View {
                     } label: {
                         HStack {
                             Text(name)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.text)
                             Spacer()
                             if name == current {
                                 Image(systemName: "checkmark.circle.fill")
@@ -1231,7 +1231,7 @@ struct CustomCategoriesView: View {
                                 .background(Color(hex: category.colorHex).opacity(0.16))
                                 .clipShape(Circle())
                             Text(category.name)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.text)
                             Spacer()
                             Image(systemName: "chevron.right")
                                 .font(.caption)

@@ -1,16 +1,32 @@
 import SwiftUI
 
-// MARK: - 深色綠主題
+// MARK: - Meowney 主題（v4.1.8：深啡奶油＋暹羅藍眼色，啡藍漸變主卡）
+// 色號跟定案設計圖：bg #140E0C / card #201714 / text #F5EFE8 /
+// secondary #748695 / accent #0099FF。
 
 enum Theme {
-    static let background = Color(red: 0.02, green: 0.06, blue: 0.04)
-    static let card = Color(red: 0.06, green: 0.11, blue: 0.08)
-    static let cardLight = Color(red: 0.10, green: 0.16, blue: 0.12)
-    static let accent = Color(red: 0.18, green: 0.85, blue: 0.42)
+    static let background = Color(red: 20.0 / 255.0, green: 14.0 / 255.0, blue: 12.0 / 255.0)
+    static let card = Color(red: 32.0 / 255.0, green: 23.0 / 255.0, blue: 20.0 / 255.0)
+    static let cardLight = Color(red: 44.0 / 255.0, green: 33.0 / 255.0, blue: 24.0 / 255.0)
+    static let border = Color(red: 51.0 / 255.0, green: 38.0 / 255.0, blue: 29.0 / 255.0)
+    static let text = Color(red: 245.0 / 255.0, green: 239.0 / 255.0, blue: 232.0 / 255.0)
+    static let accent = Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0)
     static let expense = Color(red: 0.95, green: 0.35, blue: 0.35)
-    static let income = Color(red: 0.25, green: 0.90, blue: 0.45)
+    static let income = Color(red: 74.0 / 255.0, green: 222.0 / 255.0, blue: 128.0 / 255.0)
     static let transfer = Color(red: 0.35, green: 0.60, blue: 0.98)
-    static let secondaryText = Color(red: 0.62, green: 0.72, blue: 0.66)
+    static let secondaryText = Color(red: 116.0 / 255.0, green: 134.0 / 255.0, blue: 149.0 / 255.0)
+    static let heroBrown = Color(red: 58.0 / 255.0, green: 36.0 / 255.0, blue: 23.0 / 255.0)
+    static let heroBlue = Color(red: 13.0 / 255.0, green: 43.0 / 255.0, blue: 69.0 / 255.0)
+    static let heroCaption = Color(red: 201.0 / 255.0, green: 184.0 / 255.0, blue: 150.0 / 255.0)
+
+    /// 主卡啡藍漸變（左上深啡 → 中間卡色 → 右下深藍）。
+    static var heroGradient: LinearGradient {
+        LinearGradient(
+            colors: [heroBrown, card, heroBlue],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
 
     static func directionColor(_ direction: TransactionDirection) -> Color {
         switch direction {
@@ -23,20 +39,20 @@ enum Theme {
     static func categoryColor(_ category: ExpenseCategory) -> Color {
         switch category {
         case .dining: return Color(red: 0.98, green: 0.60, blue: 0.25)
-        case .transport: return Color(red: 0.30, green: 0.65, blue: 0.98)
+        case .transport: return accent
         case .supermarket: return Color(red: 0.45, green: 0.85, blue: 0.35)
         case .shopping: return Color(red: 0.95, green: 0.45, blue: 0.70)
         case .entertainment: return Color(red: 0.65, green: 0.45, blue: 0.98)
         case .medical: return Color(red: 0.95, green: 0.40, blue: 0.40)
         case .home: return Color(red: 0.85, green: 0.70, blue: 0.30)
         case .education: return Color(red: 0.35, green: 0.80, blue: 0.85)
-        case .misc: return Color(red: 0.60, green: 0.65, blue: 0.60)
+        case .misc: return secondaryText
         case .clothing: return Color(red: 0.90, green: 0.55, blue: 0.85)
         case .subscription: return Color(red: 0.55, green: 0.55, blue: 0.98)
         case .social: return Color(red: 0.98, green: 0.75, blue: 0.35)
         case .beauty: return Color(red: 0.98, green: 0.50, blue: 0.60)
-        case .salary: return Color(red: 0.25, green: 0.90, blue: 0.45)
-        case .other: return Color(red: 0.55, green: 0.60, blue: 0.58)
+        case .salary: return income
+        case .other: return secondaryText
         }
     }
 }
@@ -268,6 +284,150 @@ struct MonthSwitcher: View {
             .disabled(monthOffset >= 0)
             .opacity(monthOffset >= 0 ? 0.3 : 1.0)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.text)
+    }
+}
+
+// MARK: - Meowney 共用頁首（v4.1.8）
+// 每頁：左上角貓眼字樣 logo（高 28pt）、右上角月份／badge／新增、
+// 頁面標題置中喺下面一行。子頁左邊加返回 chevron。
+// 闊度 375–669pt 都唔重疊：logo 同右邊內容各佔一行兩邊，標題獨立一行置中。
+
+struct MeowneyWordmark: View {
+    var body: some View {
+        Image("MeowneyWordmark")
+            .resizable()
+            .scaledToFit()
+            .frame(height: 28)
+            .accessibilityLabel("Meowney")
+    }
+}
+
+struct MeowneyLogoAvatar: View {
+    var size: CGFloat = 30
+
+    var body: some View {
+        Image("MeowneyLogo")
+            .resizable()
+            .scaledToFill()
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+            .accessibilityLabel("Meowney")
+    }
+}
+
+struct MeowneyHeader<RightContent: View>: View {
+    var title: String
+    var showBack: Bool = false
+    var onBack: (() -> Void)? = nil
+    @ViewBuilder var rightContent: () -> RightContent
+
+    var body: some View {
+        VStack(spacing: 7) {
+            HStack(alignment: .center, spacing: 6) {
+                if showBack {
+                    Button {
+                        onBack?()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.headline)
+                            .fontWeight(.bold)
+                            .foregroundStyle(Theme.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                MeowneyWordmark()
+                Spacer(minLength: 8)
+                rightContent()
+            }
+            .frame(minHeight: 44)
+            Text(title)
+                .font(.title3)
+                .fontWeight(.bold)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, alignment: .center)
+        }
+    }
+}
+
+/// Gemini 未解鎖 badge（只准出現喺 AI 頁右上角同設定 AI 及私隱行）。
+struct GeminiLockedBadge: View {
+    var text: String
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Text(text)
+                .font(.caption2)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+        }
+        .foregroundStyle(Color(red: 102.0 / 255.0, green: 194.0 / 255.0, blue: 1.0))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(Theme.accent.opacity(0.08))
+        .overlay(
+            Capsule()
+                .stroke(Color(red: 0.0, green: 92.0 / 255.0, blue: 153.0 / 255.0), lineWidth: 1)
+        )
+        .clipShape(Capsule())
+        .frame(minHeight: 44)
+        .contentShape(Capsule())
+    }
+}
+
+/// 分類圖示（全 App 共用）：自訂分類／內置分類覆寫有自訂圖示就顯示嗰個字元，
+/// 冇就顯示內置 SF Symbol。v4.1.8 分類圖示自訂輸入儲存後全 App 生效。
+struct CategoryIconView: View {
+    var category: ExpenseCategory
+    var customCategoryName: String = ""
+    var size: CGFloat = 36
+    var showBackground: Bool = true
+
+    private var customIcon: String? {
+        if !customCategoryName.isEmpty {
+            if let custom = FeatureStore.customCategories.first(where: { $0.name == customCategoryName }) {
+                return custom.icon
+            }
+        }
+        if let override = FeatureStore.customCategories.first(where: { $0.name == category.rawValue }) {
+            return override.icon
+        }
+        return nil
+    }
+
+    private var iconColor: Color {
+        if !customCategoryName.isEmpty {
+            if let custom = FeatureStore.customCategories.first(where: { $0.name == customCategoryName }) {
+                return Color(hex: custom.colorHex)
+            }
+        }
+        if let override = FeatureStore.customCategories.first(where: { $0.name == category.rawValue }) {
+            return Color(hex: override.colorHex)
+        }
+        return Theme.categoryColor(category)
+    }
+
+    var body: some View {
+        Group {
+            if let icon = customIcon, !icon.isEmpty {
+                Text(icon)
+                    .font(.body)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            } else {
+                Image(systemName: category.systemImageName)
+                    .font(.body)
+                    .foregroundStyle(iconColor)
+            }
+        }
+        .frame(width: size, height: size)
+        .background(showBackground ? iconColor.opacity(0.16) : Color.clear)
+        .clipShape(Circle())
     }
 }

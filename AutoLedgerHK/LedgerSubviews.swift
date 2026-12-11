@@ -207,7 +207,7 @@ struct BudgetView: View {
                             .foregroundStyle(Theme.secondaryText)
                         Text(AppLanguage.text("未設定每月預算", "No monthly budget set", code: appLanguage))
                             .font(.headline)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.text)
                         Text(AppLanguage.text("設定之後，呢度會顯示本月支出用咗預算幾多。", "Once set, this shows how much of the monthly budget this month's spending has used.", code: appLanguage))
                             .font(.subheadline)
                             .foregroundStyle(Theme.secondaryText)
@@ -217,7 +217,7 @@ struct BudgetView: View {
                             showingEditor = true
                         }
                         .font(.headline)
-                        .foregroundStyle(.black)
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 24)
                         .padding(.vertical, 12)
                         .background(Theme.accent)
@@ -229,7 +229,7 @@ struct BudgetView: View {
                         HStack {
                             Text(AppLanguage.text("\(LedgerFormat.monthTitle(month))預算", "\(LedgerFormat.monthTitle(month)) Budget", code: appLanguage))
                                 .font(.headline)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.text)
                             Spacer()
                             Button(AppLanguage.text("修改", "Edit", code: appLanguage)) {
                                 budgetText = String(format: "%.0f", budgetHKD)
@@ -279,7 +279,7 @@ struct BudgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(AppLanguage.text("每日可用金額", "Daily available amount", code: appLanguage))
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
             if remainingDays <= 0 {
                 Text(AppLanguage.text("呢個月已經完結。", "This month has ended.", code: appLanguage))
                     .font(.subheadline)
@@ -308,7 +308,7 @@ struct BudgetView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(AppLanguage.text("按付款方式分拆", "Split by payment method", code: appLanguage))
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
             if accountSplits.isEmpty {
                 Text(AppLanguage.text("今個月未有已確認支出。", "No confirmed expenses this month.", code: appLanguage))
                     .font(.subheadline)
@@ -330,10 +330,10 @@ struct BudgetView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(split.name)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                 Spacer()
                 Text(FeatureStore.maskedBalanceText(split.total))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                 Text(String(format: "%.1f%%", share * 100.0))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
@@ -357,7 +357,7 @@ struct BudgetView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(AppLanguage.text("每日支出趨勢", "Daily spending trend", code: appLanguage))
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
             if maxDailyExpense <= 0 {
                 Text(AppLanguage.text("今個月未有已確認支出。", "No confirmed expenses this month.", code: appLanguage))
                     .font(.subheadline)
@@ -440,7 +440,7 @@ struct MonthlyNoteView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(AppLanguage.text("\(LedgerFormat.monthTitle(month))備註", "\(LedgerFormat.monthTitle(month)) Notes", code: appLanguage))
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.text)
             TextEditor(text: $noteText)
                 .scrollContentBackground(.hidden)
                 .padding(10)
@@ -644,7 +644,7 @@ struct SubscriptionListView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 Text(rule.wrappedValue.merchant)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer()
@@ -757,7 +757,7 @@ struct PendingTransactionsView: View {
                             .font(.largeTitle)
                             .foregroundStyle(Theme.accent)
                         Text(AppLanguage.text("冇待確認交易", "No pending transactions", code: appLanguage))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.text)
                     }
                 } else {
                     ScrollView {
@@ -799,7 +799,7 @@ struct PendingTransactionsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(transaction.merchant)
                         .font(.headline)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.text)
                     Text(LedgerFormat.dateTimeText(transaction.createdAt))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
@@ -908,7 +908,7 @@ struct TrashView: View {
                         .font(.largeTitle)
                         .foregroundStyle(Theme.secondaryText)
                     Text(AppLanguage.text("垃圾桶係空嘅", "Trash is empty", code: appLanguage))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.text)
                     Text(AppLanguage.text("刪咗嘅待確認交易會喺呢度留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay here for 3 days. You can restore them within 3 days; after that they are permanently deleted automatically.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
@@ -928,7 +928,7 @@ struct TrashView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(transaction.merchant)
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(Theme.text)
                                     Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                                         .font(.caption)
                                         .foregroundStyle(Theme.secondaryText)
@@ -954,7 +954,7 @@ struct TrashView: View {
                                     Text(AppLanguage.text("還原", "Restore", code: appLanguage))
                                         .font(.subheadline)
                                         .fontWeight(.semibold)
-                                        .foregroundStyle(.black)
+                                        .foregroundStyle(.white)
                                         .frame(minWidth: 88, minHeight: 44)
                                         .padding(.horizontal, 16)
                                         .background(Theme.accent)

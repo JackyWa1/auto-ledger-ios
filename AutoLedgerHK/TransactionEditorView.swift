@@ -255,11 +255,10 @@ struct TransactionEditorView: View {
                         } label: {
                             HStack {
                                 Text(AppLanguage.text("分類", "Category", code: appLanguage))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.text)
                                 Spacer()
-                                Image(systemName: category.systemImageName)
-                                    .foregroundStyle(Theme.categoryColor(category))
-                                Text(category.rawValue)
+                                CategoryIconView(category: category, customCategoryName: customCategoryName, size: 28)
+                                Text(customCategoryName.isEmpty ? category.rawValue : customCategoryName)
                                     .foregroundStyle(Theme.secondaryText)
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
@@ -357,7 +356,7 @@ struct TransactionEditorView: View {
                                 .padding(.vertical, 6)
                         }
                         .listRowBackground(Theme.directionColor(direction))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(.white)
                         .disabled(amountMinor == nil)
                     }
 
@@ -579,10 +578,7 @@ struct CategoryGridView: View {
                                     dismiss()
                                 } label: {
                                     VStack(spacing: 6) {
-                                        Image(systemName: category.systemImageName)
-                                            .font(.title3)
-                                            .foregroundStyle(Theme.categoryColor(category))
-                                            .frame(width: 52, height: 52)
+                                        CategoryIconView(category: category, size: 52, showBackground: false)
                                             .background(
                                                 selected == category && (customSelected?.wrappedValue ?? "").isEmpty
                                                     ? Theme.categoryColor(category).opacity(0.35)
@@ -598,7 +594,7 @@ struct CategoryGridView: View {
                                             )
                                         Text(category.rawValue)
                                             .font(.caption)
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(Theme.text)
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -607,7 +603,7 @@ struct CategoryGridView: View {
                         if !FeatureStore.customCategories.isEmpty {
                             Text(AppLanguage.text("自訂分類", "Custom Categories", code: appLanguage))
                                 .font(.headline)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.text)
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 16) {
                                 ForEach(FeatureStore.customCategories) { custom in
                                     Button {
@@ -639,7 +635,7 @@ struct CategoryGridView: View {
                                             }
                                             Text(custom.name)
                                                 .font(.caption)
-                                                .foregroundStyle(.white)
+                                                .foregroundStyle(Theme.text)
                                         }
                                     }
                                     .buttonStyle(.plain)

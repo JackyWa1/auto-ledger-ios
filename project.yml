@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.7"
-    CURRENT_PROJECT_VERSION: "12"
+    MARKETING_VERSION: "4.1.8"
+    CURRENT_PROJECT_VERSION: "13"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -18,9 +18,23 @@ targets:
     type: application
     platform: iOS
     sources:
-      - AutoLedgerHK
+      - path: AutoLedgerHK
+        excludes:
+          - "AssetData/**"
     resources:
       - AutoLedgerHK/ShortcutData.b64
+    preBuildScripts:
+      - name: Decode Meowney image assets
+        script: |
+          set -e
+          decode_asset() {
+            mkdir -p "$(dirname "$2")"
+            base64 -D -i "$1" -o "$2"
+          }
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/AppIcon-1024.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/MeowneyLogo-512.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/MeowneyLogo.imageset/MeowneyLogo-512.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/MeowneyWordmark@2x.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/MeowneyWordmark.imageset/MeowneyWordmark@2x.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/MeowneyWordmark@3x.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/MeowneyWordmark.imageset/MeowneyWordmark@3x.png"
     dependencies:
       - target: AutoLedgerWidget
         embed: true
@@ -36,7 +50,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.wong.autoledger
         PRODUCT_NAME: AutoLedgerHK
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: "自動記帳"
+        INFOPLIST_KEY_CFBundleDisplayName: "Meowney"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
@@ -44,8 +58,10 @@ targets:
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "揀收據相片做本機 OCR 入帳，唔會上傳。"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "語音入帳用，優先本機辨識。"
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "語音入帳用，優先本機辨識。"
-        INFOPLIST_KEY_NSFaceIDUsageDescription: "解鎖自動記帳，保障帳目私隱。"
+        INFOPLIST_KEY_NSFaceIDUsageDescription: "解鎖 Meowney，保障帳目私隱。"
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
 
   AutoLedgerWidget:
     type: app-extension
@@ -55,7 +71,7 @@ targets:
     info:
       path: AutoLedgerWidget/Info.plist
       properties:
-        CFBundleDisplayName: "自動記帳"
+        CFBundleDisplayName: "Meowney"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
@@ -79,7 +95,7 @@ targets:
     info:
       path: AutoLedgerWatch/Info.plist
       properties:
-        CFBundleDisplayName: "自動記帳"
+        CFBundleDisplayName: "Meowney"
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.wong.autoledger
     settings:

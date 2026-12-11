@@ -5,7 +5,7 @@ import SwiftData
 // 新分組頁全部放喺呢個檔案：付款擷取、一般、AI 及私隱、功能開關、標籤管理。
 // 只係將現有功能重新分組，唔改月份計算、分類邏輯或者其他功能邏輯。
 
-/// 設定分組頁共用外殼（深綠背景＋ insetGrouped List）。
+/// 設定分組頁共用外殼（Meowney 深啡背景＋ insetGrouped List）。
 private func settingsList<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
     ZStack {
         Theme.background.ignoresSafeArea()
@@ -101,7 +101,7 @@ struct GeneralSettingsView: View {
                     Text(AppLanguage.text("淺色", "Light", code: appLanguage)).tag("light")
                     Text(AppLanguage.text("跟隨系統", "Follow system", code: appLanguage)).tag("system")
                 }
-                Text(AppLanguage.text("記帳 App 用深綠主題；外觀主要影響系統介面（選單、鍵盤、彈窗）嘅深淺。", "The ledger app uses its dark-green theme; appearance mainly affects system UI (menus, keyboard, alerts)."))
+                Text(AppLanguage.text("Meowney 用深啡奶油主題；外觀主要影響系統介面（選單、鍵盤、彈窗）嘅深淺。", "Meowney uses its dark brown and cream theme; appearance mainly affects system UI (menus, keyboard, alerts)."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -129,63 +129,136 @@ struct GeneralSettingsView: View {
 // MARK: - AI 及私隱
 
 struct AIPrivacyView: View {
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("aiAutoClassifyEnabled") private var aiAutoClassifyEnabled = true
-    @State private var showingPinChange = false
-    @State private var showingPinSetup = false
-    @State private var pinResetMessage = ""
+    @ObservedObject private var pinGate = AIPinGate.shared
+
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
 
     var body: some View {
-        settingsList(title: AppLanguage.text("AI 及私隱", "AI & Privacy", code: appLanguage)) {
-            Section(AppLanguage.text("AI 自動商家分類", "AI Auto Merchant Classification", code: appLanguage)) {
-                Toggle(AppLanguage.text("AI 自動商家分類", "AI auto merchant classification", code: appLanguage), isOn: $aiAutoClassifyEnabled)
-                Text(AppLanguage.text("開咗之後，規則認唔出分類嘅新商戶會由 AI 建議分類（只會傳商戶名去 Google），建議喺待確認隊列等你確認先入帳。", "When on, new merchants the rules cannot classify will get an AI-suggested category (only the merchant name is sent to Google). The suggestion waits in the pending queue for you to confirm."))
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-                Text(AppLanguage.text("AI 對話經加密轉發問 Gemini 雲端（問題會傳去 Google），轉發失敗用返本機 AI。", "AI chat answers via Gemini in the cloud through an encrypted relay (questions are sent to Google); if the relay fails it falls back to on-device AI."))
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            .listRowBackground(Theme.card)
-            Section(AppLanguage.text("AI 密碼", "AI PIN", code: appLanguage)) {
-                if AIPinStore.hasOverride {
-                    Text(AppLanguage.text("已設定自訂密碼。每次入 AI 頁都要輸入密碼。", "A custom PIN is set. You will need to enter it every time you open the AI page."))
-                        .font(.caption)
-                        .foregroundStyle(Theme.accent)
-                } else {
-                    Text(AppLanguage.text("AI 已用預設密碼保護，只有知道密碼嘅人先開到。每次入 AI 頁都要輸入密碼。", "AI is protected by a preset PIN. Only people who know the PIN can open it. You will need to enter it every time you open the AI page."))
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    MeowneyHeader(title: t("AI 及私隱", "AI & Privacy"), showBack: true, onBack: { dismiss() }) {
+                        EmptyView()
+                    }
+                    statusCard
+                    if pinGate.unlocked {
+                        unlockedCard
+                    } else {
+                        GeminiUnlockPadView(onUnlocked: { pinGate.unlock() })
+                            .padding(16)
+                            .background(Theme.card)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(Theme.border, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    Text(t("本機 AI 免費使用，唔使密碼。Gemini 雲端對話經加密轉發（問題會傳去 Google），轉發失敗用返本機 AI。", "On-device AI is free and needs no PIN. Gemini cloud chat goes through an encrypted relay (questions are sent to Google); if the relay fails it falls back to on-device AI."))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Button(AppLanguage.text("更改 AI 密碼", "Change AI PIN", code: appLanguage)) {
-                    showingPinChange = true
-                }
-                Button(AppLanguage.text("唔記得密碼", "Forgot PIN", code: appLanguage)) {
-                    AIPinStore.resetWithBiometrics { success in
-                        if success {
-                            pinResetMessage = AppLanguage.text("舊密碼已清除，請設定新密碼。", "Old PIN cleared. Please set a new one.", code: appLanguage)
-                            showingPinSetup = true
-                        } else {
-                            pinResetMessage = AppLanguage.text("驗證失敗，請再試。", "Verification failed. Please try again.", code: appLanguage)
-                        }
-                    }
-                }
-                if !pinResetMessage.isEmpty {
-                    Text(pinResetMessage)
-                        .font(.caption)
-                        .foregroundStyle(Theme.accent)
-                }
+                .padding(16)
             }
-            .listRowBackground(Theme.card)
         }
-        .sheet(isPresented: $showingPinChange) {
-            AIPinChangeSheet(onDone: { showingPinChange = false })
-        }
-        .sheet(isPresented: $showingPinSetup) {
-            AIPinSetupSheet(onDone: { showingPinSetup = false })
+        .navigationTitle("")
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            pinGate.refresh()
         }
     }
+
+    private var statusCard: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(t("Gemini 功能", "Gemini features"))
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                if pinGate.unlocked {
+                    Text(t("已解鎖", "Unlocked"))
+                        .font(.caption2)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Theme.income)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Theme.income.opacity(0.10))
+                        .clipShape(Capsule())
+                } else {
+                    Text(t("未解鎖", "Locked"))
+                        .font(.caption2)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Color(red: 102.0 / 255.0, green: 194.0 / 255.0, blue: 1.0))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Theme.accent.opacity(0.08))
+                        .overlay(
+                            Capsule()
+                                .stroke(Color(red: 0.0, green: 92.0 / 255.0, blue: 153.0 / 255.0), lineWidth: 1)
+                        )
+                        .clipShape(Capsule())
+                }
+            }
+            .frame(minHeight: 44)
+            Divider()
+                .background(Theme.border)
+            Toggle(isOn: $aiAutoClassifyEnabled) {
+                HStack(spacing: 8) {
+                    Text(t("AI 自動商家分類", "AI auto merchant classification"))
+                        .foregroundStyle(Theme.text)
+                    Text(aiAutoClassifyEnabled ? t("開", "On") : t("關", "Off"))
+                        .font(.caption)
+                        .fontWeight(.bold)
+                        .foregroundStyle(aiAutoClassifyEnabled ? Theme.income : Theme.secondaryText)
+                }
+            }
+            .frame(minHeight: 44)
+            Text(t("開咗之後，規則認唔出分類嘅新商戶會由 AI 建議分類（只會傳商戶名去 Google），建議喺待確認隊列等你確認先入帳。Gemini 未解鎖嗰陣唔會做自動分類。", "When on, new merchants the rules cannot classify will get an AI-suggested category (only the merchant name is sent to Google). The suggestion waits in the pending queue for you to confirm. Auto classification does not run while Gemini is locked."))
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 10)
+        }
+        .padding(.horizontal, 14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var unlockedCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Theme.income)
+                Text(t("Gemini 已解鎖", "Gemini is unlocked"))
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+            }
+            Text(t("呢部機已經記住解鎖，以後唔使再入密碼。", "This device remembers the unlock — you will not need to enter the PIN again."))
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
 }
+
 
 // MARK: - 功能開關
 
@@ -280,7 +353,7 @@ struct TagsManagementView: View {
                 ForEach(tags, id: \.self) { tag in
                     HStack {
                         Text("#" + tag)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.text)
                         Spacer()
                         Text(AppLanguage.text("\(tagCount(tag)) 筆", "\(tagCount(tag)) transactions", code: appLanguage))
                             .font(.caption)
