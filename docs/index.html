@@ -1119,8 +1119,9 @@ function askChip(q){
     const projected=elapsed?exp/elapsed*dim:0;
     ans=L('按目前速度推算，月尾大約會用到 ','At the current pace, month-end spending will be about ')+masked(fmt(projected,S.currency))+L('。呢個係粗略直線估計。','. Rough straight-line projection.');
   } else ans=answerAI(q);
-  chat.innerHTML += aiBubble(L(q,q), ans);
   renderAiGroups();
+  if(geminiUnlocked()){ return answerWithGemini(q, ans); }
+  chat.innerHTML += aiBubble(L(q,q), ans, 'local');
   const bubbles=chat.querySelectorAll('.card');
   const last=bubbles[bubbles.length-1];
   if(last && last.scrollIntoView) last.scrollIntoView({behavior:'smooth', block:'center'});
@@ -1718,32 +1719,38 @@ function renderMarkdown(t){
   if(inList) html+='</ul>';
   return html.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
 }
-function aiBubbleInner(q, a){ return `<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI：</b>${a}`; }
-function aiBubble(q, a){ return `<div class="card" style="background:var(--card2)">${aiBubbleInner(q, a)}</div>`; }
+function aiSourceLine(src){
+  const t = src==='gemini' ? L('Gemini 回答','Answered by Gemini')
+    : src==='fallback' ? L('本機回答（Gemini 叫唔到）','On-device (Gemini unavailable)')
+    : L('本機回答','On-device');
+  return `<div class="small" style="color:var(--muted); margin-top:6px">${t}</div>`;
+}
+function aiBubbleInner(q, a, src){ return `<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI：</b>${a}`+(src?aiSourceLine(src):''); }
+function aiBubble(q, a, src){ return `<div class="card" style="background:var(--card2)">${aiBubbleInner(q, a, src)}</div>`; }
 function markAiUnread(){ if(currentTab!=='ai'){ const dot=document.getElementById('ai-dot'); if(dot) dot.style.display='block'; } }
-async function answerWithGemini(q){
-  const local=answerAI(q);
-  if(!getGeminiKey() && !getRelayUrl()){ document.getElementById('ai-chat').innerHTML += aiBubble(q, local); return {source:'local'}; }
+async function answerWithGemini(q, localOverride){
+  const local=localOverride||answerAI(q);
+  if(!getGeminiKey() && !getRelayUrl()){ document.getElementById('ai-chat').innerHTML += aiBubble(q, local, 'local'); return {source:'local'}; }
   const chat=document.getElementById('ai-chat');
   chat.innerHTML += aiBubble(q, L('Gemini 諗緊…','Gemini is thinking…')+' <button class="btn btn-ghost" style="min-height:36px; padding:4px 12px" onclick="cancelGemini()">'+L('取消','Cancel')+'</button>');
   try{
     const r=await askGemini(q, local);
     const bubbles=chat.querySelectorAll('.card');
     const last=bubbles[bubbles.length-1];
-    if(r && !r.fallback){ if(last) last.innerHTML=`<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI（Gemini）：</b>${renderMarkdown(r.text)}`; markAiUnread(); return {source:'gemini'}; }
+    if(r && !r.fallback){ if(last) last.innerHTML=`<b>${L('你：','You: ')}</b>${escHtml(q)}<br><b>AI：</b>${renderMarkdown(r.text)}`+aiSourceLine('gemini'); markAiUnread(); return {source:'gemini'}; }
     const why=(r && r.why)||'verify';
     const whyText = why==='verify' ? L('Gemini 回覆驗證唔到','Gemini reply could not be verified')
       : why==='no-text' ? L('Gemini 冇回覆內容','Gemini returned no content')
       : why==='HTTP 401' ? L('轉發密鑰唔啱或者未設定，請去「AI 及私隱」檢查密鑰','Relay secret is missing or wrong — check it in AI & privacy')
       : L('Gemini 叫唔到（','Gemini call failed (')+why+')';
-    if(last) last.innerHTML=aiBubbleInner(q, local+`<br><span class="small">${whyText}，${L('已用返本機答案。','showing the on-device answer instead.')}</span>`);
+    if(last) last.innerHTML=aiBubbleInner(q, local, 'fallback');
     markAiUnread();
     return {source:'local-fallback'};
   }catch(e){
     const bubbles=chat.querySelectorAll('.card'); const last=bubbles[bubbles.length-1];
     const aborted = e && e.name==='AbortError';
     markAiUnread();
-    if(last) last.innerHTML=aiBubbleInner(q, local+`<br><span class="small">${aborted?L('Gemini 冇回應或者已取消，已用返本機答案。','Gemini did not respond or was cancelled; showing the on-device answer instead.'):L('Gemini 連線失敗（網絡錯誤），已用返本機答案。','Gemini connection failed (network error); showing the on-device answer instead.')}</span>`);
+    if(last) last.innerHTML=aiBubbleInner(q, local, 'fallback');
     return {source:'local-fallback'};
   }
 }
