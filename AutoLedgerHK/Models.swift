@@ -146,6 +146,9 @@ final class LedgerTransaction {
     var ledgerName: String = "個人"
     /// 自訂分類名稱（空 = 用內置分類）。
     var customCategoryName: String = ""
+    /// v4.1.7：AI 自動商家分類建議嘅分類（空 = 冇建議／規則分類）。
+    /// 建議只係建議，交易仍然待確認，等用戶確認先入帳；確認嗰陣會記入商戶規則。
+    var aiSuggestedCategoryRaw: String = ""
     /// AA 分帳資料文字。
     var splitInfo: String = ""
     /// 回贈金額（minor units）。
@@ -364,6 +367,8 @@ enum TransactionImporter {
             }
             NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
             NotificationHelper.notifyCapture(transaction: transaction)
+            // v4.1.7：規則認唔出分類嗰陣，背景問 AI 建議分類（只傳商戶名）。
+            AICategorySuggester.classifyIfNeeded(transaction: transaction)
 
             let amountText = LedgerTransaction.format(
                 amountMinor: parsed.amountMinor,
@@ -600,6 +605,8 @@ extension TransactionImporter {
         }
         NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
         NotificationHelper.notifyCapture(transaction: transaction)
+        // v4.1.7：規則認唔出分類嗰陣，背景問 AI 建議分類（只傳商戶名）。
+        AICategorySuggester.classifyIfNeeded(transaction: transaction)
         let amountText = LedgerTransaction.format(amountMinor: amountMinor, currencyCode: currencyCode)
         let summary = "\(direction.localizedLabel) \(amountText)・\(merchant)（\(finalCategory.rawValue)）"
         return .inserted(summary: summary, needsReview: needsReview)
