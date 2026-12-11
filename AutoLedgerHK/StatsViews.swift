@@ -9,6 +9,9 @@ struct StatsView: View {
 
     @State private var monthOffset = 0
     @State private var direction: TransactionDirection = .expense
+    @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
 
     private var displayedMonth: Date {
         LedgerFormat.month(byAdding: monthOffset, to: Date())
@@ -69,7 +72,7 @@ struct StatsView: View {
                     .padding(16)
                 }
             }
-            .navigationTitle("統計")
+            .navigationTitle(AppLanguage.text("統計", "Stats", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
         }
     }
@@ -100,13 +103,13 @@ struct StatsView: View {
 
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("最近 6 個月\(direction.label)（港幣・已確認）")
+            Text("最近 6 個月\(direction.label)（\(displayCurrency)・已確認）")
                 .font(.headline)
                 .foregroundStyle(.white)
             HStack(alignment: .bottom, spacing: 14) {
                 ForEach(lastSixMonths) { bar in
                     VStack(spacing: 6) {
-                        Text(bar.total > 0 ? LedgerFormat.hkd(bar.total) : "")
+                        Text(bar.total > 0 ? (hideBalances ? "****" : LedgerFormat.display(bar.total)) : "")
                             .font(.system(size: 9))
                             .foregroundStyle(Theme.secondaryText)
                             .lineLimit(1)
@@ -185,7 +188,7 @@ struct StatsView: View {
                 Text(item.category.rawValue)
                     .foregroundStyle(.white)
                 Spacer()
-                Text(LedgerFormat.hkd(item.total))
+                Text(hideBalances ? "****" : LedgerFormat.display(item.total))
                     .foregroundStyle(.white)
                 Text(String(format: "%.1f%%", percent * 100.0))
                     .font(.caption)
@@ -253,7 +256,7 @@ struct AIInsightsView: View {
     private var biggestExpense: LedgerTransaction? {
         currentMonthConfirmed
             .filter { $0.direction == .expense }
-            .max { $0.amountMinor < $1.amountMinor }
+            .max { FeatureStore.convertedMinor(amountMinor: $0.amountMinor, currencyCode: $0.currencyCode) < FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
     }
 
     private var weekendExpenseShare: Double {
@@ -265,7 +268,7 @@ struct AIInsightsView: View {
         for transaction in currentMonthConfirmed where transaction.direction == .expense {
             let weekday = Calendar.current.component(.weekday, from: transaction.createdAt)
             if weekday == 1 || weekday == 7 {
-                weekend += transaction.amountMinor
+                weekend += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
             }
         }
         return Double(weekend) / Double(currentExpense)
@@ -321,14 +324,14 @@ struct AIInsightsView: View {
             return lines
         }
 
-        lines.append("今個月支出 \(LedgerFormat.hkd(currentExpense))，收入 \(LedgerFormat.hkd(currentIncome))。")
+        lines.append("今個月支出 \(LedgerFormat.display(currentExpense))，收入 \(LedgerFormat.display(currentIncome))。")
 
         if previousExpense > 0 {
             let change = Double(currentExpense - previousExpense) / Double(previousExpense) * 100.0
             if change >= 0 {
-                lines.append(String(format: "支出比上個月多咗 %.1f%%（上個月 %@）。", change, LedgerFormat.hkd(previousExpense)))
+                lines.append(String(format: "支出比上個月多咗 %.1f%%（上個月 %@）。", change, LedgerFormat.display(previousExpense)))
             } else {
-                lines.append(String(format: "支出比上個月少咗 %.1f%%（上個月 %@），控制得唔錯。", -change, LedgerFormat.hkd(previousExpense)))
+                lines.append(String(format: "支出比上個月少咗 %.1f%%（上個月 %@），控制得唔錯。", -change, LedgerFormat.display(previousExpense)))
             }
         }
 
@@ -344,7 +347,7 @@ struct AIInsightsView: View {
         let currentCategories = LedgerStats.categoryTotals(current, direction: .expense)
         if let top = currentCategories.first {
             let share = currentExpense > 0 ? Double(top.total) / Double(currentExpense) * 100.0 : 0
-            lines.append(String(format: "最大支出分類係「%@」，佔 %.1f%%（%@）。", top.category.rawValue, share, LedgerFormat.hkd(top.total)))
+            lines.append(String(format: "最大支出分類係「%@」，佔 %.1f%%（%@）。", top.category.rawValue, share, LedgerFormat.display(top.total)))
         }
 
         let previousCategories = LedgerStats.categoryTotals(previous, direction: .expense)
@@ -366,7 +369,7 @@ struct AIInsightsView: View {
             }
         }
         if let increase = biggestIncrease, previousExpense > 0 {
-            lines.append("比上個月升得最多係「\(increase.category.rawValue)」，多咗 \(LedgerFormat.hkd(increase.increase))。")
+            lines.append("比上個月升得最多係「\(increase.category.rawValue)」，多咗 \(LedgerFormat.display(increase.increase))。")
         }
 
         let pendingCount = transactions.filter { $0.status == .pending }.count
@@ -424,7 +427,7 @@ struct AIInsightsView: View {
                             insightCard(
                                 icon: "chart.line.uptrend.xyaxis",
                                 title: "比上個月升最多嘅分類",
-                                value: increase.category.rawValue + " +" + LedgerFormat.hkd(increase.increase),
+                                value: increase.category.rawValue + " +" + LedgerFormat.display(increase.increase),
                                 subtitle: String(format: "比上個月升咗 %.1f%%", increase.percent)
                             )
                         }
@@ -432,7 +435,7 @@ struct AIInsightsView: View {
                             insightCard(
                                 icon: "creditcard.fill",
                                 title: "最大一筆消費",
-                                value: biggest.merchant + " " + LedgerFormat.hkd(biggest.amountMinor),
+                                value: biggest.merchant + " " + LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: biggest.amountMinor, currencyCode: biggest.currencyCode)),
                                 subtitle: LedgerFormat.dateTimeText(biggest.createdAt)
                             )
                         }
@@ -440,7 +443,7 @@ struct AIInsightsView: View {
                             icon: "calendar.badge.clock",
                             title: "週末消費佔比",
                             value: String(format: "%.1f%%", weekendExpenseShare * 100.0),
-                            subtitle: "六日支出 " + LedgerFormat.hkd(weekendExpenseMinor) + "／今個月支出 " + LedgerFormat.hkd(currentMonthExpenseMinor)
+                            subtitle: "六日支出 " + LedgerFormat.display(weekendExpenseMinor) + "／今個月支出 " + LedgerFormat.display(currentMonthExpenseMinor)
                         )
                         Text("建議問題（撳落去直接問 AI）")
                             .font(.headline)
@@ -477,7 +480,7 @@ struct AIInsightsView: View {
                             .background(Theme.card)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
-                        Text("分析只用你部機入面已確認嘅港幣交易計算，資料唔會離開部機。")
+                        Text("分析只用你部機入面已確認嘅交易計算（金額已換算做顯示貨幣），資料唔會離開部機。")
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -498,6 +501,8 @@ struct AccountsView: View {
 
     @State private var customAccounts: [String] = []
     @State private var newAccountName = ""
+    @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("hideBalances") private var hideBalances = false
 
     private let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
 
@@ -518,15 +523,16 @@ struct AccountsView: View {
         var result: [AccountBalance] = []
         let opening = FeatureStore.openingBalances
         for name in names {
-            var balance = opening[name] ?? 0
+            // 期初結餘以港幣儲存，顯示嗰陣換算做顯示貨幣；交易逐筆換算後加總。
+            var balance = FeatureStore.convertedMinor(amountMinor: opening[name] ?? 0, currencyCode: "HKD")
             for transaction in transactions {
                 if transaction.accountName == name
-                    && transaction.status == .confirmed
-                    && transaction.currencyCode == "HKD" {
+                    && transaction.status == .confirmed {
+                    let converted = FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
                     if transaction.direction == .income {
-                        balance += transaction.amountMinor
+                        balance += converted
                     } else if transaction.direction == .expense {
-                        balance -= transaction.amountMinor
+                        balance -= converted
                     }
                 }
             }
@@ -567,10 +573,10 @@ struct AccountsView: View {
                 List {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("淨資產（已確認港幣交易推算）")
+                            Text("淨資產（已確認交易推算・" + FeatureStore.displayCurrency + "）")
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
-                            Text(LedgerFormat.signedHKD(netAssets))
+                            Text(FeatureStore.maskedBalanceText(netAssets))
                                 .font(.largeTitle)
                                 .fontWeight(.bold)
                                 .foregroundStyle(netAssets >= 0 ? Theme.income : Theme.expense)
@@ -579,7 +585,7 @@ struct AccountsView: View {
                                     Text("資產")
                                         .font(.caption)
                                         .foregroundStyle(Theme.secondaryText)
-                                    Text(LedgerFormat.hkd(totalAssets))
+                                    Text(FeatureStore.maskedBalanceText(totalAssets))
                                         .foregroundStyle(Theme.income)
                                 }
                                 Spacer()
@@ -587,7 +593,7 @@ struct AccountsView: View {
                                     Text("負債")
                                         .font(.caption)
                                         .foregroundStyle(Theme.secondaryText)
-                                    Text(LedgerFormat.hkd(totalLiabilities))
+                                    Text(FeatureStore.maskedBalanceText(totalLiabilities))
                                         .foregroundStyle(Theme.expense)
                                 }
                             }
@@ -607,7 +613,7 @@ struct AccountsView: View {
                                 Text(account.name)
                                     .foregroundStyle(.white)
                                 Spacer()
-                                Text(LedgerFormat.signedHKD(account.balance))
+                                Text(FeatureStore.maskedBalanceText(account.balance))
                                     .font(.headline)
                                     .foregroundStyle(account.balance >= 0 ? Theme.income : Theme.expense)
                             }
@@ -639,7 +645,7 @@ struct AccountsView: View {
                     }
 
                     Section {
-                        Text("結餘 = 期初結餘 + 已確認港幣交易（收入加、支出減），唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。")
+                        Text("結餘 = 期初結餘 + 已確認交易（收入加、支出減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。")
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -648,7 +654,7 @@ struct AccountsView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
             }
-            .navigationTitle("戶口")
+            .navigationTitle(AppLanguage.text("戶口", "Accounts", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
