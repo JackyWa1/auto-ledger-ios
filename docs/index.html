@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>自動記帳 — 網頁版原型 v4.1.6.6</title>
+<title>自動記帳 — 網頁版原型 v4.1.6.7</title>
 <style>
 :root{
   --bg:#0b1f14; --bg2:#0e2a1a; --card:#132e20; --card2:#173826;
@@ -102,7 +102,7 @@ select{max-width:100%;}
 <div id="app">
   <header>
     <h1 id="hdr-title">帳目・個人</h1>
-    <span class="ver" id="ver-label">網頁版原型 v4.1.6.6</span>
+    <span class="ver" id="ver-label">網頁版原型 v4.1.6.7</span>
   </header>
 
   <!-- ============ 帳目 ============ -->
@@ -266,7 +266,7 @@ select{max-width:100%;}
     </div>
 
     <div class="card"><h2 data-i18n="about">關於</h2>
-      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.6</b></div>
+      <div class="row"><span data-i18n="version">版本</span><b>4.1.6.7</b></div>
       <p class="small" style="margin-top:8px" data-i18n="aboutText">自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。</p>
     </div>
   </section>
@@ -694,7 +694,7 @@ function render(){
   if(pieEl){
     if(S.hide){ pieEl.style.background='#3a5a46'; pieEl.innerHTML='<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px">'+L('已隱藏','Hidden')+'</div>'; }
     else if(!catTotal){ pieEl.style.background='#234d33'; pieEl.innerHTML=''; }
-    else { let acc=0; const stops=catEntries.map(([c,v],i)=>{ const from=acc/catTotal*360; acc+=v; const to=acc/catTotal*360; return PIE_COLORS[i%PIE_COLORS.length]+' '+from+'deg '+to+'deg'; });
+    else { let acc=0; const stops=[]; catEntries.forEach(([c,v],i)=>{ const from=acc/catTotal*360; acc+=v; const to=acc/catTotal*360; const col=PIE_COLORS[i%PIE_COLORS.length]; stops.push(col+' '+from+'deg', col+' '+to+'deg'); });
       pieEl.style.background='conic-gradient('+stops.join(',')+')';
       // 餅上面加百分比字（太細嘅扇形唔加，免得疊埋一齊）
       let acc2=0; let labels='';
@@ -787,7 +787,7 @@ function render(){
   if(gr && document.activeElement!==gr) gr.value=getRelayUrl();
   const rs=document.getElementById('relay-status');
   if(rs) rs.textContent = getRelayUrl() ? L('已設定轉發：問題會經 Cloudflare Worker 去 Gemini，唔使 key。','Relay set: questions go to Gemini via the Cloudflare Worker, no key needed.') : '';
-  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.6','Web prototype v4.1.6.6');
+  document.getElementById('ver-label').textContent = L('網頁版原型 v4.1.6.7','Web prototype v4.1.6.7');
   // 設定控制同步
   document.getElementById('sw-hide').checked = S.hide;
   document.getElementById('sel-cur').value = S.currency;
