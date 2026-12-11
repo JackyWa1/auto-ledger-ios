@@ -77,6 +77,7 @@ enum ReceiptStore {
 struct TransactionEditorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var allTransactions: [LedgerTransaction]
 
@@ -226,15 +227,15 @@ struct TransactionEditorView: View {
                     .listRowBackground(Theme.card)
 
                     Section {
-                        DatePicker("日期", selection: $date)
+                        DatePicker(AppLanguage.text("日期", "Date", code: appLanguage), selection: $date)
                         HStack {
-                            Text("金額")
+                            Text(AppLanguage.text("金額", "Amount", code: appLanguage))
                             Spacer()
                             TextField("0.00", text: $amountText)
                                 .keyboardType(.decimalPad)
                                 .multilineTextAlignment(.trailing)
                                 .frame(width: 130)
-                            Picker("貨幣", selection: $currencyCode) {
+                            Picker(AppLanguage.text("貨幣", "Currency", code: appLanguage), selection: $currencyCode) {
                                 ForEach(currencies, id: \.self) { code in
                                     Text(code).tag(code)
                                 }
@@ -246,7 +247,7 @@ struct TransactionEditorView: View {
                             showingCategoryGrid = true
                         } label: {
                             HStack {
-                                Text("分類")
+                                Text(AppLanguage.text("分類", "Category", code: appLanguage))
                                     .foregroundStyle(.white)
                                 Spacer()
                                 Image(systemName: category.systemImageName)
@@ -259,33 +260,33 @@ struct TransactionEditorView: View {
                             }
                         }
                         if !FeatureStore.customCategories.isEmpty {
-                            Picker("自訂分類", selection: $customCategoryName) {
-                                Text("（用內置分類）").tag("")
+                            Picker(AppLanguage.text("自訂分類", "Custom Category", code: appLanguage), selection: $customCategoryName) {
+                                Text(AppLanguage.text("（用內置分類）", "(Use built-in category)", code: appLanguage)).tag("")
                                 ForEach(FeatureStore.customCategories) { custom in
                                     Text(custom.name).tag(custom.name)
                                 }
                             }
                         }
-                        Picker("戶口", selection: $accountName) {
+                        Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $accountName) {
                             ForEach(accountOptions, id: \.self) { account in
                                 Text(account).tag(account)
                             }
                         }
                         if direction == .transfer {
-                            Picker("轉入戶口", selection: $destinationAccount) {
-                                Text("（未選擇）").tag("")
+                            Picker(AppLanguage.text("轉入戶口", "Transfer to", code: appLanguage), selection: $destinationAccount) {
+                                Text(AppLanguage.text("（未選擇）", "(Not selected)", code: appLanguage)).tag("")
                                 ForEach(accountOptions, id: \.self) { account in
                                     Text(account).tag(account)
                                 }
                             }
                         }
-                        TextField("說明（商戶）", text: $merchant)
-                        TextField("備註", text: $note)
+                        TextField(AppLanguage.text("說明（商戶）", "Description (merchant)", code: appLanguage), text: $merchant)
+                        TextField(AppLanguage.text("備註", "Notes", code: appLanguage), text: $note)
                     }
                     .listRowBackground(Theme.card)
 
-                    Section("標籤") {
-                        TextField("打字新增標籤，逗號分隔", text: $tagInput)
+                    Section(AppLanguage.text("標籤", "Tags", code: appLanguage)) {
+                        TextField(AppLanguage.text("打字新增標籤，逗號分隔", "Type to add tags, separated by commas", code: appLanguage), text: $tagInput)
                             .onSubmit {
                                 addTagsFromInput()
                             }
@@ -293,7 +294,7 @@ struct TransactionEditorView: View {
                             tagChips
                         }
                         if !suggestedTags.isEmpty {
-                            Text("建議標籤")
+                            Text(AppLanguage.text("建議標籤", "Suggested tags", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                             suggestedTagChips
@@ -301,9 +302,9 @@ struct TransactionEditorView: View {
                     }
                     .listRowBackground(Theme.card)
 
-                    Section("收據") {
+                    Section(AppLanguage.text("收據", "Receipt", code: appLanguage)) {
                         PhotosPicker(selection: $receiptItem, matching: .images) {
-                            Label(receiptImage == nil ? "附上收據相片" : "更換收據相片", systemImage: "photo")
+                            Label(receiptImage == nil ? AppLanguage.text("附上收據相片", "Attach receipt photo", code: appLanguage) : AppLanguage.text("更換收據相片", "Replace receipt photo", code: appLanguage), systemImage: "photo")
                         }
                         if let receiptImage = receiptImage {
                             Image(uiImage: receiptImage)
@@ -311,13 +312,13 @@ struct TransactionEditorView: View {
                                 .scaledToFit()
                                 .frame(maxHeight: 180)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
-                            Button("移除收據相片", role: .destructive) {
+                            Button(AppLanguage.text("移除收據相片", "Remove receipt photo", code: appLanguage), role: .destructive) {
                                 self.receiptImage = nil
                                 receiptData = nil
                                 receiptItem = nil
                             }
                         } else {
-                            Text("收據相片只儲喺部機，唔會上傳。")
+                            Text(AppLanguage.text("收據相片只儲喺部機，唔會上傳。", "Receipt photos stay on this device and are never uploaded.", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
@@ -325,7 +326,7 @@ struct TransactionEditorView: View {
                     .listRowBackground(Theme.card)
 
                     if let existing = transaction, let raw = existing.rawMessage, !raw.isEmpty {
-                        Section("原始訊息") {
+                        Section(AppLanguage.text("原始訊息", "Original message", code: appLanguage)) {
                             Text(raw)
                                 .font(.footnote)
                                 .foregroundStyle(Theme.secondaryText)
@@ -337,7 +338,7 @@ struct TransactionEditorView: View {
                         Button {
                             save()
                         } label: {
-                            Text("儲存")
+                            Text(AppLanguage.text("儲存", "Save", code: appLanguage))
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
@@ -349,7 +350,7 @@ struct TransactionEditorView: View {
 
                     if transaction != nil {
                         Section {
-                            Button("移去垃圾桶", role: .destructive) {
+                            Button(AppLanguage.text("移去垃圾桶", "Move to Trash", code: appLanguage), role: .destructive) {
                                 showingDeleteConfirm = true
                             }
                         }
@@ -358,11 +359,11 @@ struct TransactionEditorView: View {
                 }
                 .scrollContentBackground(.hidden)
             }
-            .navigationTitle(transaction == nil ? "新增交易" : "編輯交易")
+            .navigationTitle(transaction == nil ? AppLanguage.text("新增交易", "Add Transaction", code: appLanguage) : AppLanguage.text("編輯交易", "Edit Transaction", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) { dismiss() }
                 }
             }
             .sheet(isPresented: $showingCategoryGrid) {
@@ -377,17 +378,17 @@ struct TransactionEditorView: View {
                     }
                 }
             }
-            .confirmationDialog("移去垃圾桶？", isPresented: $showingDeleteConfirm) {
-                Button("移去垃圾桶", role: .destructive) {
+            .confirmationDialog(AppLanguage.text("移去垃圾桶？", "Move to Trash?", code: appLanguage), isPresented: $showingDeleteConfirm) {
+                Button(AppLanguage.text("移去垃圾桶", "Move to Trash", code: appLanguage), role: .destructive) {
                     if let existing = transaction {
                         existing.moveToTrash()
                         try? modelContext.save()
                     }
                     dismiss()
                 }
-                Button("取消", role: .cancel) {}
+                Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
             } message: {
-                Text("唔會即刻刪除，喺設定 → 已刪除待確認留 3 日，3 日內可以還原。")
+                Text(AppLanguage.text("唔會即刻刪除，喺設定 → 已刪除待確認留 3 日，3 日內可以還原。", "It won't be deleted right away. It stays in Settings → Deleted (Pending) for 3 days and can be restored within 3 days.", code: appLanguage))
             }
         }
         .preferredColorScheme(.dark)
@@ -445,11 +446,20 @@ struct TransactionEditorView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
+    // 方向顯示文字跟語言；state 值保持 TransactionDirection（中文 key 唔變）。
+    private func directionLabel(_ value: TransactionDirection) -> String {
+        switch value {
+        case .income: return AppLanguage.text("收入", "Income", code: appLanguage)
+        case .expense: return AppLanguage.text("支出", "Expense", code: appLanguage)
+        case .transfer: return AppLanguage.text("轉帳", "Transfer", code: appLanguage)
+        }
+    }
+
     private func directionButton(_ value: TransactionDirection) -> some View {
         Button {
             direction = value
         } label: {
-            Text(value.label)
+            Text(directionLabel(value))
                 .font(.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
@@ -518,6 +528,7 @@ struct TransactionEditorView: View {
 
 struct CategoryGridView: View {
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("appLanguage") private var appLanguage = "system"
     @Binding var selected: ExpenseCategory
     var customSelected: Binding<String>? = nil
 
@@ -566,7 +577,7 @@ struct CategoryGridView: View {
                             }
                         }
                         if !FeatureStore.customCategories.isEmpty {
-                            Text("自訂分類")
+                            Text(AppLanguage.text("自訂分類", "Custom Categories", code: appLanguage))
                                 .font(.headline)
                                 .foregroundStyle(.white)
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 16) {
@@ -611,11 +622,11 @@ struct CategoryGridView: View {
                     .padding(20)
                 }
             }
-            .navigationTitle("揀分類")
+            .navigationTitle(AppLanguage.text("揀分類", "Choose Category", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) { dismiss() }
                 }
             }
         }
