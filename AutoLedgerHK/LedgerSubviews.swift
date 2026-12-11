@@ -23,7 +23,7 @@ struct CalendarMonthView: View {
         for transaction in transactions {
             let transactionDay = Calendar.current.component(.day, from: transaction.createdAt)
             if transactionDay == day && transaction.direction == .expense {
-                sum += transaction.amountMinor
+                sum += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
             }
         }
         return sum
@@ -54,7 +54,7 @@ struct CalendarMonthView: View {
                         dayCell(day)
                     }
                 }
-                Text("格仔下面係嗰日港幣支出總額（已確認）。撳任何一日會跳去每日列表睇嗰日交易。")
+                Text("格仔下面係嗰日支出總額（已確認，顯示貨幣）。撳任何一日會跳去每日列表睇嗰日交易。")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -77,7 +77,7 @@ struct CalendarMonthView: View {
                     .background(isToday(day) ? Theme.accent : Color.clear)
                     .clipShape(Circle())
                 if total > 0 {
-                    Text(LedgerFormat.hkd(total))
+                    Text(LedgerFormat.display(total))
                         .font(.system(size: 9))
                         .foregroundStyle(Theme.expense)
                         .lineLimit(1)
@@ -111,11 +111,16 @@ struct BudgetView: View {
         Int(budgetHKD * 100.0)
     }
 
+    /// 預算以港幣輸入儲存，比較／顯示嗰陣換算做顯示貨幣。
+    private var budgetDisplayMinor: Int {
+        FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
+    }
+
     private var progress: Double {
         if budgetMinor <= 0 {
             return 0
         }
-        return min(Double(monthExpense) / Double(budgetMinor), 1.0)
+        return min(Double(monthExpense) / Double(budgetDisplayMinor), 1.0)
     }
 
     private var daysInMonth: Int {
@@ -136,7 +141,7 @@ struct BudgetView: View {
     }
 
     private var remainingBudgetMinor: Int {
-        max(budgetMinor - monthExpense, 0)
+        max(budgetDisplayMinor - monthExpense, 0)
     }
 
     private var dailyAvailableMinor: Int {
@@ -159,7 +164,7 @@ struct BudgetView: View {
     private var accountSplits: [AccountSplit] {
         var totals: [String: Int] = [:]
         for transaction in monthExpenses {
-            totals[transaction.accountName, default: 0] += transaction.amountMinor
+            totals[transaction.accountName, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         }
         var result: [AccountSplit] = []
         for (name, total) in totals {
@@ -173,7 +178,7 @@ struct BudgetView: View {
         var sum = 0
         for transaction in monthExpenses {
             if Calendar.current.component(.day, from: transaction.createdAt) == day {
-                sum += transaction.amountMinor
+                sum += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
             }
         }
         return sum
@@ -227,7 +232,7 @@ struct BudgetView: View {
                             }
                             .foregroundStyle(Theme.accent)
                         }
-                        Text("已用 \(LedgerFormat.hkd(monthExpense)) / \(LedgerFormat.hkd(budgetMinor))")
+                        Text("已用 \(LedgerFormat.display(monthExpense)) / \(LedgerFormat.display(budgetDisplayMinor))")
                             .foregroundStyle(Theme.secondaryText)
                         GeometryReader { geometry in
                             ZStack(alignment: .leading) {
@@ -239,12 +244,12 @@ struct BudgetView: View {
                             }
                         }
                         .frame(height: 14)
-                        if monthExpense > budgetMinor {
-                            Text("已超出預算 \(LedgerFormat.hkd(monthExpense - budgetMinor))")
+                        if monthExpense > budgetDisplayMinor {
+                            Text("已超出預算 \(LedgerFormat.display(monthExpense - budgetDisplayMinor))")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.expense)
                         } else {
-                            Text("仲剩 \(LedgerFormat.hkd(budgetMinor - monthExpense))")
+                            Text("仲剩 \(LedgerFormat.display(budgetDisplayMinor - monthExpense))")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.income)
                         }
@@ -278,11 +283,11 @@ struct BudgetView: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.expense)
             } else {
-                Text(LedgerFormat.hkd(dailyAvailableMinor) + " / 日")
+                Text(LedgerFormat.display(dailyAvailableMinor) + " / 日")
                     .font(.title3)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.accent)
-                Text("剩餘預算 \(LedgerFormat.hkd(remainingBudgetMinor))，今個月仲剩 \(remainingDays) 日。")
+                Text("剩餘預算 \(LedgerFormat.display(remainingBudgetMinor))，今個月仲剩 \(remainingDays) 日。")
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -321,7 +326,7 @@ struct BudgetView: View {
                 Text(split.name)
                     .foregroundStyle(.white)
                 Spacer()
-                Text(LedgerFormat.hkd(split.total))
+                Text(LedgerFormat.display(split.total))
                     .foregroundStyle(.white)
                 Text(String(format: "%.1f%%", share * 100.0))
                     .font(.caption)
