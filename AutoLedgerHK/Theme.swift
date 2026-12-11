@@ -118,15 +118,28 @@ enum LedgerFormat {
         }
         return hkd(amountMinor)
     }
+
+    /// v4.1.3：顯示貨幣金額（minor units 已經係顯示貨幣，見 FeatureStore.convertedMinor）。
+    /// 例如顯示貨幣 USD 就係「USD 1,234.50」，HKD 就係「HKD 1,234.50」。
+    static func display(_ amountMinor: Int) -> String {
+        let code = FeatureStore.displayCurrency
+        if amountMinor < 0 {
+            return "-" + LedgerTransaction.format(amountMinor: -amountMinor, currencyCode: code)
+        }
+        return LedgerTransaction.format(amountMinor: amountMinor, currencyCode: code)
+    }
+
+    static func signedDisplay(_ amountMinor: Int) -> String {
+        display(amountMinor)
+    }
 }
 
-// MARK: - 統計 helper（只計已確認港幣交易）
+// MARK: - 統計 helper（只計已確認交易；v4.1.3：金額一律換算做顯示貨幣先加總，唔再只計 HKD）
 
 enum LedgerStats {
     static func confirmed(_ transactions: [LedgerTransaction], in month: Date) -> [LedgerTransaction] {
         transactions.filter { transaction in
             transaction.status == .confirmed
-                && transaction.currencyCode == "HKD"
                 && LedgerFormat.isSameMonth(transaction.createdAt, as: month)
         }
     }
@@ -134,7 +147,7 @@ enum LedgerStats {
     static func total(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> Int {
         var sum = 0
         for transaction in transactions where transaction.direction == direction {
-            sum += transaction.amountMinor
+            sum += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         }
         return sum
     }
@@ -148,7 +161,7 @@ enum LedgerStats {
     static func categoryTotals(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> [CategoryTotal] {
         var totals: [ExpenseCategory: Int] = [:]
         for transaction in transactions where transaction.direction == direction {
-            totals[transaction.category, default: 0] += transaction.amountMinor
+            totals[transaction.category, default: 0] += FeatureStore.convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         }
         var result: [CategoryTotal] = []
         for (category, total) in totals {
