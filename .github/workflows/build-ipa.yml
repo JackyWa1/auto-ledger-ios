@@ -101,6 +101,8 @@ jobs:
           sys.exit(1)
           ")
           echo "Using simulator: $SIM_ID"
+          xcrun simctl boot "$SIM_ID" || true
+          xcrun simctl bootstatus "$SIM_ID" -b || true
           mkdir -p TestResults
           # UI test 紅咗都要出截圖，所以唔 set -e，記低結果最後先報。
           xcodebuild test \
@@ -109,7 +111,7 @@ jobs:
             -only-testing:AutoLedgerHKUITests \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             -resultBundlePath TestResults/UITests.xcresult \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO
           echo "UI_TEST_EXIT=$?" >> "$GITHUB_ENV"
 
       - name: Export screenshots from xcresult
