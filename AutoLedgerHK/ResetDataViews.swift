@@ -217,7 +217,8 @@ struct ResetDataView: View {
             acknowledgedBackup = false
             didReset = true
         } catch {
-            errorText = error.localizedDescription
+            // Round21：唔出系統原文；講明可能只清咗一部份＋下一步。
+            errorText = UserFacingError.message(.reset, code: appLanguage)
         }
     }
 }

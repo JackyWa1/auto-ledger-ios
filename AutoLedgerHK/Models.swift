@@ -325,7 +325,11 @@ enum ImportOutcome: Equatable {
         case .duplicate:
             return AppLanguage.text("呢條訊息之前已經記過，唔重複入帳。", "This message was already recorded — not added again.")
         case .ignored(let reason):
-            return AppLanguage.text("冇入帳：", "Not added: ") + reason + AppLanguage.text("。", ".")
+            // Round21：reason 本身已有句號（儲存失敗訊息）就唔好
+            // 再加，唔好出「。。」／「..」。
+            let needsPeriod = !reason.hasSuffix("。") && !reason.hasSuffix(".")
+            return AppLanguage.text("冇入帳：", "Not added: ") + reason
+                + (needsPeriod ? AppLanguage.text("。", ".") : "")
         }
     }
 }
@@ -440,7 +444,11 @@ enum TransactionImporter {
             do {
                 try context.save()
             } catch {
-                return .ignored(reason: "儲存失敗：\(error.localizedDescription)")
+                // Round21：rollback 埋已 insert 交易＋退款配對改動，
+                // 唔好口講冇入帳、之後 save 又生效；訊息跟 app
+                // 語言，唔拼系統原文（dialog 會加句號，呢度唔加）。
+                context.rollback()
+                return .ignored(reason: UserFacingError.message(.save))
             }
             NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
             NotificationHelper.notifyCapture(transaction: transaction)
@@ -827,7 +835,9 @@ extension TransactionImporter {
         do {
             try context.save()
         } catch {
-            return .ignored(reason: "儲存失敗：\(error.localizedDescription)")
+            // Round21：同 importMessage 一致——rollback＋跟語言訊息。
+            context.rollback()
+            return .ignored(reason: UserFacingError.message(.save))
         }
         NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: transaction)
         NotificationHelper.notifyCapture(transaction: transaction)

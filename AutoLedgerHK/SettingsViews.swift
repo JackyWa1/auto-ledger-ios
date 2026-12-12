@@ -419,8 +419,7 @@ return counts.sorted { $0.value > $1.value }.prefix(3).map { ExportTopItem(name:
 }
 
 private func makeCSVFile(transactions: [LedgerTransaction]) -> URL? {
-// Round17：尾加帳本＋分帳欄——以前全部帳本撈埋匯出又冇帳本欄，
-家庭同個人交易分唔開，AA 欠款亦唔見咗。加喺尾唔郁原有欄序。
+// Round17: add ledger and split columns at end.
 var lines = ["日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源,帳本,分帳"]
 let formatter = ISO8601DateFormatter()
 for transaction in transactions {

@@ -1611,7 +1611,7 @@ struct ImageCaptureView: View {
             // 儲存失敗要 rollback：唔好留低已 insert 嘅交易喺 context，
             // 用戶再撳入帳會變兩筆，之後任何一次 save 就一齊入晒。
             modelContext.rollback()
-            errorMessage = t("儲存失敗：", "Save failed: ") + error.localizedDescription
+            errorMessage = UserFacingError.message(.save, code: appLanguage)
             return
         }
         let masked = FeatureStore.maskedBalanceText(
@@ -1645,7 +1645,7 @@ struct ImageCaptureView: View {
         } catch {
             // rollback 埋相片同備註改動，唔好口講失敗、之後 save 又生效。
             modelContext.rollback()
-            errorMessage = t("儲存失敗：", "Save failed: ") + error.localizedDescription
+            errorMessage = UserFacingError.message(.save, code: appLanguage)
             return
         }
         let merchantName = match.merchant

@@ -297,7 +297,7 @@ struct GeminiUnlockPadView: View {
             pin = ""
         } else {
             let left = max(0, 5 - AIPinStore.failedAttempts)
-            errorText = t("密碼唔啱，仲有 \(left) 次機會。", "Wrong PIN. \(left) attempts left.")
+            errorText = UserFacingError.pinAttemptsMessage(left: left, code: appLanguage)
             pin = ""
         }
     }

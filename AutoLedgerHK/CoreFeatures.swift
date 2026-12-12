@@ -891,6 +891,93 @@ enum AppLanguage {
     }
 }
 
+/// Round21：用戶睇到嘅錯誤訊息統一出口。以前多處直接拼
+/// 系統錯誤原文——系統語言同 app 語言唔一致嗰陣
+/// 會出睇唔明嘅原文，仲可能帶技術細節／路徑，而且淨係講
+/// 「失敗」唔講有冇入帳、下一步做乜。而家每種失敗都講明：
+/// 發生咩事、咩冇做到（冇入帳／冇匯入）、下一步點做，
+/// 並跟 app 語言。用戶自己取消（揀檔撳取消、Face ID 取消）
+/// 唔係錯誤，唔出訊息。
+enum UserFacingError {
+    enum Kind {
+        case save
+        case importFile
+        case importSave
+        case restoreSave
+        case backupCreate
+        case reset
+        case recognition
+        case recording
+        case fileRead
+    }
+
+    static func message(_ kind: Kind, code: String? = nil) -> String {
+        let pair: (zh: String, en: String)
+        switch kind {
+        case .save:
+            pair = ("儲存唔到，今次改動未入帳。請檢查手機儲存空間，再試一次。",
+                    "Couldn't save — this change was not recorded. Check your phone's storage and try again.")
+        case .importFile:
+            pair = ("匯入唔到，冇加入任何數據。請確認檔案完整、可以開啟，再揀過一次。",
+                    "Couldn't import — nothing was added. Make sure the file is complete and can be opened, then choose it again.")
+        case .importSave:
+            pair = ("匯入儲存唔到，交易冇加入。請檢查手機儲存空間，再匯入一次；重複交易會自動略過。",
+                    "The import couldn't be saved — no transactions were added. Check your phone's storage and import again; duplicates are skipped automatically.")
+        case .restoreSave:
+            pair = ("還原儲存唔到：交易未確認入帳，部份設定可能已經改變。請檢查手機儲存空間，再還原一次；重複交易會自動略過。",
+                    "The restore couldn't be saved: transactions were not confirmed as added, and some settings may have changed. Check your phone's storage and restore again; duplicates are skipped automatically.")
+        case .backupCreate:
+            pair = ("產生唔到備份檔，冇分享任何檔案。請檢查手機儲存空間，再試一次。",
+                    "Couldn't create the backup file — nothing was shared. Check your phone's storage and try again.")
+        case .reset:
+            pair = ("重置未完成，資料可能只清走咗一部份。請重新開 app 檢查清楚，先再試一次。",
+                    "The reset didn't finish — data may only be partly cleared. Reopen the app and check before trying again.")
+        case .recognition:
+            pair = ("辨識唔到呢張相，冇入帳。請揀一張清楚啲嘅相，或者手填下面欄位。",
+                    "Couldn't recognise that photo — nothing was recorded. Choose a clearer photo, or fill in the fields below.")
+        case .recording:
+            pair = ("開唔到錄音，冇錄到任何內容。請檢查咪高峰／語音辨識權限，或者喺下面手動輸入。",
+                    "Couldn't start recording — nothing was recorded. Check microphone / speech-recognition permission, or type it in below.")
+        case .fileRead:
+            pair = ("讀唔到呢個檔案，冇匯入任何數據。請確認檔案完整，再揀過一次。",
+                    "Couldn't read that file — nothing was imported. Make sure the file is complete, then choose it again.")
+        }
+        if let code {
+            return AppLanguage.text(pair.zh, pair.en, code: code)
+        }
+        return AppLanguage.text(pair.zh, pair.en)
+    }
+
+    /// 取消回 nil（唔出訊息）；其他錯誤回上面嘅可行動訊息，
+    /// 永遠唔拼系統原文。
+    static func message(for error: Error, kind: Kind, code: String? = nil) -> String? {
+        isCancellation(error) ? nil : message(kind, code: code)
+    }
+
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let nsError = error as NSError
+        // 揀檔器取消：NSCocoaErrorDomain / NSUserCancelledError (3072)。
+        return nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError
+    }
+
+    /// Face ID／密碼驗證俾用戶自己取消（LAError userCancel -2、
+    /// systemCancel -4、appCancel -9）唔係「驗證失敗」，
+    /// 唔好出紅字嚇人；真失敗（-1 等）先出。
+    static func isAuthCancellation(code: Int) -> Bool {
+        code == -2 || code == -4 || code == -9
+    }
+
+    /// PIN 剩餘機會：英文單數唔好寫「1 attempts」。
+    static func pinAttemptsMessage(left: Int, code: String) -> String {
+        AppLanguage.text(
+            "密碼唔啱，仲有 \(left) 次機會。",
+            left == 1 ? "Wrong PIN. 1 attempt left." : "Wrong PIN. \(left) attempts left.",
+            code: code)
+    }
+}
+
 /// Preset values are stored in Chinese for compatibility; translate only for display.
 enum DisplayNames {
     static func localized(_ value: String) -> String {
@@ -1533,7 +1620,7 @@ enum BackupHelper {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let backup = try? decoder.decode(LedgerBackupFile.self, from: data) else {
-            return AppLanguage.text("檔案格式唔啱，唔係本 app 嘅備份檔。", "File format doesn't match — this isn't a backup file from this app.")
+            return AppLanguage.text("檔案格式唔啱，唔係本 app 嘅備份檔，冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。", "File format doesn't match — this isn't a backup file from this app, so nothing was restored. Please choose a backup exported from Meowneys.")
         }
         // v4.1.6：還原前檢查版本，太新就唔還原。
         if backup.version > supportedBackupVersion {
@@ -1689,7 +1776,15 @@ enum BackupHelper {
             }
             UserDefaults.standard.set(accounts, forKey: "customAccounts")
         }
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            // Round21：以前 try? 吞咗失敗照報「還原完成」。
+            // 交易改動 rollback；設定已寫入 UserDefaults 唔可以
+            // 當冇事，要老實講部份設定可能已改變。
+            context.rollback()
+            return UserFacingError.message(.restoreSave)
+        }
         // Round9：還原會覆寫／合併卡規則，以前冇 refresh——
         // overwrite 刪走嘅卡仲有 pending 還款提醒、新增嘅卡又冇提醒，
         // 要等下次入帳目頁先修正。還原完即刻按新卡清單重排（順便清已送達 stale）。
@@ -1714,7 +1809,7 @@ enum StatementImporter {
         var cleanText = text
         if cleanText.hasPrefix("\u{FEFF}") { cleanText = String(cleanText.dropFirst()) }
         let lines = splitCSVRecords(cleanText).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        if lines.isEmpty { return AppLanguage.text("檔案係空嘅。", "The file is empty.") }
+        if lines.isEmpty { return AppLanguage.text("檔案係空嘅，冇匯入任何數據。請揀返有交易紀錄嘅 CSV／PDF。", "The file is empty — nothing was imported. Please choose a CSV / PDF that contains transactions.") }
         // Round6：銀行 CSV（匯豐／恒生／中銀）成日喺 header 前有戶口資料行
         // （Account Number／Statement Period…），header 唔一定係第一行；
         // 喺頭 10 行入面搵真正 header，之前嘅行當 preamble 跳過。
@@ -1736,7 +1831,7 @@ enum StatementImporter {
         var skipped = 0
         var duplicates = 0
         if startIndex >= lines.count {
-            return AppLanguage.text("檔案得表頭，冇交易行。", "The file only has a header, no transaction rows.")
+            return AppLanguage.text("檔案得表頭，冇交易行，冇匯入任何數據。請確認揀啱月份嘅月結單再試。", "The file only has a header and no transaction rows — nothing was imported. Check you picked the right month's statement and try again.")
         }
         for line in lines[startIndex...] {
             let fields = splitCSVLine(line)
@@ -1780,7 +1875,14 @@ enum StatementImporter {
             context.insert(transaction)
             inserted += 1
         }
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            // Round21：儲存失敗唔好報「匯入完成」，rollback 埋
+            // 已 insert 嘅行，唔好下次 save 靜靜雞一齊入晒。
+            context.rollback()
+            return UserFacingError.message(.importSave)
+        }
         // v4.1.13：檔案選擇器放寬咗（冇副檔名都揀得），揀錯檔要講清楚，
         // 唔好淨係報「新增 0 筆」令人以為匯入咗。全重複就唔當錯。
         if inserted == 0 && duplicates == 0 {
@@ -1796,7 +1898,7 @@ enum StatementImporter {
     static func importPDF(url: URL, context: ModelContext, ledgerName: String) -> String {
         #if canImport(PDFKit)
         guard let document = PDFDocument(url: url) else {
-            return AppLanguage.text("開唔到呢個 PDF。", "Couldn't open this PDF.")
+            return AppLanguage.text("開唔到呢個 PDF，冇匯入任何數據。請確認檔案完整，或者改用 CSV。", "Couldn't open this PDF — nothing was imported. Make sure the file is complete, or use CSV instead.")
         }
         var text = ""
         for index in 0..<document.pageCount {
@@ -1805,7 +1907,7 @@ enum StatementImporter {
             }
         }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return AppLanguage.text("PDF 抽唔到文字（可能係掃描圖片），請改用 CSV。", "No text found in the PDF (it may be a scanned image) — please use CSV instead.")
+            return AppLanguage.text("PDF 抽唔到文字（可能係掃描圖片），冇匯入任何數據。請改用 CSV，或者用相片辨識入帳。", "No text found in the PDF (it may be a scanned image) — nothing was imported. Please use CSV instead, or record it from a photo.")
         }
         return importCSV(text: text, context: context, ledgerName: ledgerName)
         #else
@@ -2421,6 +2523,9 @@ enum LocalAIAnswer {
         // 「今個月出糧幾多」既有行為係答總收入，唔改。
         if query.contains("月薪") || query.contains("工資") || query.contains("工资")
             || query.contains("薪酬") || query.contains("花紅") || query.contains("雙糧")
+            // Round21：兼職／自由工作收入同薪金一樣係薪金分類。
+            || query.contains("兼職收入") || query.contains("自由工作收入")
+            || query.contains("稿費") || query.contains("版稅")
             || containsAnyEnglish(query, ["payroll", "bonus", "wages"]) {
             return .salary
         }
@@ -2478,6 +2583,41 @@ enum LocalAIAnswer {
                                  direction: .expense,
                                  chineseKeywords: ["稅"],
                                  englishKeywords: ["tax", "ird"])
+        }
+        // Round21：自由工作／gig 主題——收入同營運開支分開計，
+        // 唔好俾薪金分類總額（包正職）或者雜費總額（包寵物等）
+        // 答非所問。排喺稅務之後：「自由工作交稅幾多」照答稅。
+        // 主題按商戶／備註關鍵字配對，待確認／垃圾桶由分支篩走。
+        let asksBusinessExpense = query.contains("生意開支")
+            || query.contains("營運開支") || query.contains("自由工作開支")
+            || query.contains("自由工作支出") || query.contains("兼職開支")
+            || query.contains("兼職人工")
+            || query.contains("business expense")
+            || query.contains("freelance expense")
+        if asksBusinessExpense {
+            return TopicQuestion(labelZh: "生意開支", labelEn: "business expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["商業登記", "會計師", "會計服務",
+                                                   "審計", "平台抽佣", "抽佣",
+                                                   "共享工作空間", "工作室租金",
+                                                   "外判", "兼職人工", "廣告費",
+                                                   "推廣費", "包裝物料", "寄貨費"],
+                                 englishKeywords: ["coworking", "upwork", "fiverr"])
+        }
+        let asksFreelanceIncome = query.contains("自由工作")
+            || query.contains("兼職") || query.contains("稿費")
+            || query.contains("版稅") || query.contains("接案")
+            || query.contains("車手收入") || query.contains("平台結算")
+            || containsAnyEnglish(query, ["freelance", "gig", "royalty"])
+        if asksFreelanceIncome {
+            return TopicQuestion(labelZh: "自由工作收入", labelEn: "freelance income",
+                                 direction: .income,
+                                 chineseKeywords: ["兼職收入", "自由工作", "稿費",
+                                                   "版稅", "接案", "車手收入",
+                                                   "送遞員收入", "平台結算",
+                                                   "設計費", "顧問費", "尾款"],
+                                 englishKeywords: ["freelance", "gig", "royalty",
+                                                   "upwork", "fiverr", "payout"])
         }
         if asksYear && (query.contains("薪金") || query.contains("出糧")
             || query.contains("月薪") || query.contains("工資")

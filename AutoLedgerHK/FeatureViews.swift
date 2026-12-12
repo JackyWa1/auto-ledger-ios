@@ -908,7 +908,14 @@ struct SplitBillView: View {
         }.joined(separator: AppLanguage.text("、", ", ", code: appLanguage))
         transaction.splitInfo = AppLanguage.text("總額 ", "Total ", code: appLanguage) + displayTotal + "・" + String(people) + AppLanguage.text(" 人・", " people・", code: appLanguage) + perPerson
         modelContext.insert(transaction)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            // Round21：儲存失敗唔好報已入帳兼清走輸入欄。
+            modelContext.rollback()
+            message = UserFacingError.message(.save, code: appLanguage)
+            return
+        }
         message = AppLanguage.text("已入帳，你嗰份 ", "Recorded. Your share ", code: appLanguage) + displayShare + AppLanguage.text("，其他人合共欠你 ", ", others owe you ", code: appLanguage) + displayOwedMasked + AppLanguage.text("。", ".", code: appLanguage)
         merchant = ""
         totalText = ""
@@ -1088,7 +1095,7 @@ struct CurrencyView: View {
                     Task {
                         let ok = await FeatureStore.refreshExchangeRates()
                         rates = FeatureStore.exchangeRates
-                        message = ok ? AppLanguage.text("匯率已更新。", "Rates updated.", code: appLanguage) : AppLanguage.text("更新失敗，繼續用離線匯率。", "Update failed. Continuing with offline rates.", code: appLanguage)
+                        message = ok ? AppLanguage.text("匯率已更新。", "Rates updated.", code: appLanguage) : AppLanguage.text("更新唔到匯率，繼續用上次／預設匯率。請檢查網絡，再試一次。", "Couldn't update rates — continuing with the last saved / default rates. Check your connection and try again.", code: appLanguage)
                     }
                 }
                 if !message.isEmpty {
@@ -1158,7 +1165,11 @@ struct BackupView: View {
                     }
                 } else {
                     Button(AppLanguage.text("產生備份檔", "Create Backup File", code: appLanguage)) {
+                        // Round21：以前失敗靜靜雞乜都冇發生，撳極都係咁。
                         exportURL = makeBackupFile()
+                        message = exportURL == nil
+                            ? UserFacingError.message(.backupCreate, code: appLanguage)
+                            : ""
                     }
                 }
                 Text(AppLanguage.text("備份包含目前帳本嘅全部交易（包括垃圾桶入面嘅，等屋企人合併嗰陣刪除都會同步）、期初結餘、自訂分類、定期規則、卡同目標（原始銀行訊息同收據相片唔會入備份）。備份檔係明文 JSON，任何人開到就睇到全部帳目，唔好亂傳。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger (including trashed ones, so deletions sync when family merge it), opening balances, custom categories, recurring rules, cards and goals (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — anyone who opens it can read the whole ledger, so do not share it carelessly. Save it to Files or iCloud Drive.", code: appLanguage))
@@ -1237,14 +1248,16 @@ struct BackupView: View {
                 }
             }
             guard let data = try? Data(contentsOf: url) else {
-                message = AppLanguage.text("讀唔到檔案。", "Couldn't read the file.", code: appLanguage)
+                message = UserFacingError.message(.fileRead, code: appLanguage)
                 return
             }
             // v4.1.6：唔喺呢度直接還原，先存起等用戶喺確認對話揀「合併」定「覆寫」。
             pendingRestoreData = data
             showingRestoreChoice = true
         case .failure(let error):
-            message = AppLanguage.text("匯入失敗：", "Import failed: ", code: appLanguage) + error.localizedDescription
+            // Round21：取消唔出訊息；其他失敗講明冇匯入＋下一步，
+            // 唔拼系統原文。
+            message = UserFacingError.message(for: error, kind: .importFile, code: appLanguage) ?? "" 
         }
     }
 }
@@ -1541,11 +1554,15 @@ struct StatementImportView: View {
                             context: modelContext,
                             ledgerName: FeatureStore.currentLedger
                         )
-                        message = AppLanguage.text(
-                            "匯入完成：新增 " + String(inserted) + " 筆已確認交易，重複 " + String(preview.duplicateCount) + " 筆已跳過。",
-                            "Import done: added " + String(inserted) + " confirmed transactions, skipped " + String(preview.duplicateCount) + " duplicates.",
-                            code: appLanguage
-                        )
+                        // Round21：-1 = 儲存失敗（交易已 rollback），
+                        // 唔好報「新增 -1／0 筆」扮匯入完成。
+                        message = inserted < 0
+                            ? UserFacingError.message(.importSave, code: appLanguage)
+                            : AppLanguage.text(
+                                "匯入完成：新增 " + String(inserted) + " 筆已確認交易，重複 " + String(preview.duplicateCount) + " 筆已跳過。",
+                                "Import done: added " + String(inserted) + " confirmed transactions, skipped " + String(preview.duplicateCount) + " duplicates.",
+                                code: appLanguage
+                            )
                         showingChingPreview = false
                         chingPreview = nil
                     },
@@ -1608,7 +1625,9 @@ struct StatementImportView: View {
                 message = AppLanguage.text("讀唔到檔案內容，佢可能唔係 CSV / PDF。請揀 Ching 匯出 CSV、銀行 CSV 或者文字型 PDF。", "Couldn't read the file — it may not be a CSV / PDF. Please choose a Ching CSV export, a bank CSV, or a text-based PDF.", code: appLanguage)
             }
         case .failure(let error):
-            message = AppLanguage.text("匯入失敗：", "Import failed: ", code: appLanguage) + error.localizedDescription
+            // Round21：取消唔出訊息；其他失敗講明冇匯入＋下一步，
+            // 唔拼系統原文。
+            message = UserFacingError.message(for: error, kind: .importFile, code: appLanguage) ?? "" 
         }
     }
 }

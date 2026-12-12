@@ -138,7 +138,7 @@ struct ContentView: View {
                     .font(.headline)
                      .foregroundStyle(Theme.text)
                 if authFailed {
-                    Text(AppLanguage.text("驗證失敗，請再試。", "Verification failed. Please try again.", code: appLanguage))
+                    Text(AppLanguage.text("驗證唔成功，帳目未解鎖。請再試一次，或者用密碼解鎖。", "Verification didn't succeed — your ledger is still locked. Try again, or unlock with your passcode.", code: appLanguage))
                         .foregroundStyle(Theme.expense)
                 }
                 if authUnavailable {
@@ -191,11 +191,13 @@ struct ContentView: View {
         if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
             authenticating = true
             authUnavailable = false
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: AppLanguage.text("解鎖 Meowneys", "Unlock Meowneys")) { success, _ in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: AppLanguage.text("解鎖 Meowneys", "Unlock Meowneys")) { success, error in
                 DispatchQueue.main.async {
                     authenticating = false
                     unlocked = success
-                    authFailed = !success
+                    // Round21：用戶自己取消驗證唔係失敗，唔出紅字。
+                    let code = (error as? LAError)?.code.rawValue ?? 0
+                    authFailed = !success && !UserFacingError.isAuthCancellation(code: code)
                 }
             }
         } else {
@@ -1072,7 +1074,15 @@ struct LedgerView: View {
         let learnedCategory = transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName
         FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
         transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            // Round21：儲存失敗唔好彈「記錄成功」；rollback 令
+            // 呢筆返去待確認，用戶可以再撳確認。
+            modelContext.rollback()
+            successToast = .failure(UserFacingError.message(.save, code: appLanguage))
+            return
+        }
         // Round9：pending 嗰陣預算總額未計呢筆，確認先係真正入帳——
         // 以前確認唔 check，跨 80%／超支要等下一筆匯入先彈（或者永遠唔彈）。
         // 異常有 fingerprint 去重，匯入嗰陣彈過就唔會重彈。

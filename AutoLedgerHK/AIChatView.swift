@@ -110,7 +110,7 @@ final class AIChatStore: ObservableObject {
             if geminiFailed && source == .local {
                 source = .localGeminiFailed
                 if !isLedger {
-                    finalAnswer = AppLanguage.text("本機 AI 答唔到呢條一般問題（Gemini 叫唔到）。", "The on-device AI can't answer this general question (Gemini unreachable).", code: languageCode)
+                    finalAnswer = AppLanguage.text("本機 AI 答唔到呢條一般問題（Gemini 叫唔到）。請檢查網絡，稍後再問一次；帳目數字問題本機仍然答到。", "The on-device AI can't answer this general question (Gemini unreachable). Check your connection and ask again later; ledger questions still work on-device.", code: languageCode)
                 }
             }
             self.finish(generation: gen, answer: finalAnswer, source: source)
@@ -396,7 +396,7 @@ struct AIChatView: View {
             if geminiFailed && source == .local {
                 source = .localGeminiFailed
                 if !isLedger {
-                    finalAnswer = AppLanguage.text("本機 AI 答唔到呢條一般問題（Gemini 叫唔到）。", "The on-device AI can't answer this general question (Gemini unreachable).", code: languageCode)
+                    finalAnswer = AppLanguage.text("本機 AI 答唔到呢條一般問題（Gemini 叫唔到）。請檢查網絡，稍後再問一次；帳目數字問題本機仍然答到。", "The on-device AI can't answer this general question (Gemini unreachable). Check your connection and ask again later; ledger questions still work on-device.", code: languageCode)
                 }
             }
             store.finish(generation: gen, answer: finalAnswer, source: source)

@@ -24,6 +24,9 @@ enum RecordSuccessToast: Equatable {
     case pending(merchant: String, amountText: String)
     /// 自訂訊息。
     case custom(String)
+    /// Round21：儲存失敗。以前失敗都用 .custom 彈綠剔「記錄成功」，
+    /// 而家有專屬失敗樣式（紅色感嘆號＋停留耐啲俾用戶睇完）。
+    case failure(String)
 
     static func from(_ transaction: LedgerTransaction) -> RecordSuccessToast {
         // Round8：toast 同佢彈嘅本機通知都唔可以繞過隱藏結餘。
@@ -47,6 +50,8 @@ enum RecordSuccessToast: Equatable {
             return AppLanguage.text("已加入待確認", "Added to pending")
         case .custom:
             return AppLanguage.text("記錄成功", "Recorded")
+        case .failure:
+            return AppLanguage.text("儲存唔到", "Couldn't save")
         }
     }
 
@@ -56,9 +61,14 @@ enum RecordSuccessToast: Equatable {
             return AppLanguage.text("已入帳 ", "Recorded ") + amountText + "・" + merchant
         case .pending(let merchant, let amountText):
             return amountText + "・" + merchant
-        case .custom(let text):
+        case .custom(let text), .failure(let text):
             return text
         }
+    }
+
+    var isFailure: Bool {
+        if case .failure = self { return true }
+        return false
     }
 
     var systemImage: String {
@@ -67,6 +77,8 @@ enum RecordSuccessToast: Equatable {
             return "checkmark.circle.fill"
         case .pending:
             return "clock.badge.checkmark.fill"
+        case .failure:
+            return "exclamationmark.triangle.fill"
         }
     }
 
@@ -102,7 +114,7 @@ struct RecordSuccessToastView: View {
         HStack(spacing: 8) {
             Image(systemName: toast.systemImage)
                 .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
-                .foregroundStyle(Theme.income)
+                .foregroundStyle(toast.isFailure ? Theme.expense : Theme.income)
             Text(toast.message)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.text)
@@ -148,7 +160,9 @@ struct RecordSuccessToastOverlay<Content: View>: View {
             .animation(.easeInOut(duration: 0.25), value: toast)
             .task(id: toast) {
                 guard toast != nil else { return }
-                try? await Task.sleep(nanoseconds: UInt64(max(duration, 0.5) * 1_000_000_000))
+                // Round21：失敗訊息長過成功提示，停留最少 5 秒睇得完。
+                let effective = (toast?.isFailure ?? false) ? max(duration, 5) : duration
+                try? await Task.sleep(nanoseconds: UInt64(max(effective, 0.5) * 1_000_000_000))
                 if !Task.isCancelled {
                     toast = nil
                 }

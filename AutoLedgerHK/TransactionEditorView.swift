@@ -132,6 +132,8 @@ struct TransactionEditorView: View {
     @State private var receiptItem: PhotosPickerItem? = nil
     @State private var receiptImage: UIImage? = nil
     @State private var receiptData: Data? = nil
+    // Round21：儲存失敗訊息（以前 try? 吞咗照 dismiss，扮儲存咗）。
+    @State private var saveError = ""
 
     private let currencies = ["HKD", "USD", "JPY", "KRW", "THB", "TWD", "CNY", "EUR", "GBP"]
     private let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
@@ -421,6 +423,21 @@ struct TransactionEditorView: View {
                         // 6.37／7.36:1，同上面方向揀選器一致用黑字。
                         .foregroundStyle(.black)
                         .disabled(amountMinor == nil || (direction == .transfer && !destinationAccount.isEmpty && destinationAccount == accountName))
+                        // Round21：儲存掣灰咗要講明點解，唔好俾用戶估。
+                        if amountMinor == nil {
+                            Text(AppLanguage.text("填大過 0 嘅金額先儲存到。", "Enter an amount greater than 0 to save.", code: appLanguage))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                        } else if direction == .transfer && !destinationAccount.isEmpty && destinationAccount == accountName {
+                            Text(AppLanguage.text("轉入戶口唔可以同轉出戶口一樣，請揀過另一個戶口。", "The destination account can't be the same as the source — please choose a different account.", code: appLanguage))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                        if !saveError.isEmpty {
+                            Text(saveError)
+                                .font(.caption)
+                                .foregroundStyle(Theme.expense)
+                        }
                     }
 
                     if transaction != nil {
@@ -602,12 +619,8 @@ struct TransactionEditorView: View {
             if direction == .expense && existing.status == .confirmed {
                 existing.cashbackMinor = CashbackHelper.cashbackMinor(for: existing)
             }
-            TagStore.setTags(tags, for: existing)
-            if let data = receiptData {
-                ReceiptStore.save(data, for: existing)
-            } else {
-                ReceiptStore.remove(for: existing)
-            }
+            // Round21：標籤／收據係 UserDefaults sidecar，context
+            // save 成功先寫（見下面），失敗 rollback 先至真係冇改過。
         } else {
             let newTransaction = LedgerTransaction(
                 createdAt: date,
@@ -630,14 +643,28 @@ struct TransactionEditorView: View {
             }
             modelContext.insert(newTransaction)
             savedTransaction = newTransaction
-            TagStore.setTags(tags, for: newTransaction)
+        }
+        do {
+            try modelContext.save()
+        } catch {
+            // Round21：以前儲存失敗照 dismiss，用戶以為入咗帳。
+            // 而家 rollback、留喺編輯頁出訊息，輸入保留可再撳儲存
+            // （新交易 rollback 咗 insert，重撳唔會入兩筆）。
+            modelContext.rollback()
+            saveError = UserFacingError.message(.save, code: appLanguage)
+            return
+        }
+        saveError = ""
+        if let savedTransaction {
+            TagStore.setTags(tags, for: savedTransaction)
             if let data = receiptData {
-                ReceiptStore.save(data, for: newTransaction)
+                ReceiptStore.save(data, for: savedTransaction)
+            } else if transaction != nil {
+                ReceiptStore.remove(for: savedTransaction)
             }
         }
         let learnedCategory = customCategoryName.isEmpty ? category.rawValue : customCategoryName
         FeatureStore.learn(merchant: finalMerchant, categoryRaw: learnedCategory, accountName: accountName)
-        try? modelContext.save()
         // Round9：手動新增／編輯以前唔 check 預算／異常，
         // 手動入大額跨預算永遠唔彈。異常 fingerprint 去重，
         // 編輯同一筆唔會重彈；預算靠 alerted 狀態去重。

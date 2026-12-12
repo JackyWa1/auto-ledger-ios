@@ -105,7 +105,7 @@ struct ReceiptOCRView: View {
         guard let data = try? await item.loadTransferable(type: Data.self),
               let image = UIImage(data: data),
               let cgImage = image.cgImage else {
-            message = AppLanguage.text("讀唔到相片。", "Couldn't read the photo.")
+            message = UserFacingError.message(.recognition, code: appLanguage)
             return
         }
         let request = VNRecognizeTextRequest()
@@ -116,7 +116,7 @@ struct ReceiptOCRView: View {
         do {
             try handler.perform([request])
         } catch {
-            message = AppLanguage.text("辨識失敗：", "Recognition failed: ") + error.localizedDescription
+            message = UserFacingError.message(.recognition, code: appLanguage)
             return
         }
         let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
@@ -379,7 +379,10 @@ struct ReceiptOCRView: View {
 
     private func saveTransaction() {
         // 經 parseAmountMinor：擋 inf／超長數字貼上令 Int() crash，KRW 零小數位。
-        guard let amountMinor = SplitCalculator.parseAmountMinor(amountText, currencyCode: currencyCode) else { return }
+        guard let amountMinor = SplitCalculator.parseAmountMinor(amountText, currencyCode: currencyCode) else {
+            message = AppLanguage.text("金額唔啱，冇入帳。請填大過 0 嘅金額再試。", "Invalid amount — nothing was recorded. Enter an amount greater than 0 and try again.", code: appLanguage)
+            return
+        }
         let finalMerchant = merchant.isEmpty ? (detectedDirection == .transfer ? "銀行轉賬" : "收據消費") : merchant
         let transaction = LedgerTransaction(
             createdAt: receiptDate,
@@ -397,7 +400,14 @@ struct ReceiptOCRView: View {
         )
         transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            // Round21：儲存失敗唔好報已入待確認，rollback 埋。
+            modelContext.rollback()
+            message = UserFacingError.message(.save, code: appLanguage)
+            return
+        }
         // v4.1.7：OCR 商戶名係真名但規則認唔出分類嗰陣，背景問 AI 建議分類（只傳商戶名）。
         Task { @MainActor in
             AICategorySuggester.classifyIfNeeded(transaction: transaction)
@@ -484,7 +494,7 @@ struct VoiceEntryView: View {
                 isRecording = true
                 message = AppLanguage.text("錄音緊，講完撳停止。", "Recording — tap Stop when you're done.")
             } catch {
-                message = AppLanguage.text("開唔到錄音：", "Couldn't start recording: ") + error.localizedDescription
+                message = UserFacingError.message(.recording, code: appLanguage)
             }
         }
     }
@@ -513,7 +523,15 @@ struct VoiceEntryView: View {
         )
         transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            // Round21：儲存失敗唔好報已入待確認，rollback 埋，
+            // 逐字稿保留俾用戶再撳一次。
+            modelContext.rollback()
+            message = UserFacingError.message(.save, code: appLanguage)
+            return
+        }
         // v4.1.4：確認訊息入面嘅金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
         message = AppLanguage.text("已入待確認：", "Added to pending: ") + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: "HKD")) + AppLanguage.text("。", ".")
     }
