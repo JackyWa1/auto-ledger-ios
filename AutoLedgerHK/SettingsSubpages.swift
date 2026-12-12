@@ -112,6 +112,7 @@ struct GeneralSettingsView: View {
                         if newValue {
                             NotificationHelper.requestAuthorization()
                         }
+                        NotificationHelper.refreshCardReminders()
                     }
                 Text(AppLanguage.text("總開關：關咗就唔彈任何本機通知（擷取、預算、異常、還款提醒）。", "Master switch: when off, no local notifications are shown (capture, budget, anomaly, repayment reminders)."))
                     .font(.caption)

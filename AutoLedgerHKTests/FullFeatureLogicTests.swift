@@ -1497,31 +1497,93 @@ extension FullFeatureLogicTests {
     }
 
     func testRepaymentBalanceMinor() {
-        // 截數日每月 10 號；參考日 12-20 → 結欠計 12-10 或之後嘅卡支出。
-        // 日期用正午，runner 時區（UTC）下曆日不變。
+        // 截數 10 號、還款 21 號；12-12 參考：今期窗口 11-11 至 12-10（含）。
         let rule = cardRule(name: "測試信用卡", statementDay: 10, dueDay: 21)
-        let trashed = txn(date(2026, 12, 15), amountMinor: 9900,
+        let trashed = txn(date(2026, 12, 5), amountMinor: 9900,
             accountName: "測試信用卡", fingerprint: "trashed")
         trashed.isTrashed = true
         let txns = [
-            txn(date(2026, 12, 9), amountMinor: 1000, accountName: "測試信用卡", fingerprint: "before"),
-            txn(date(2026, 12, 10), amountMinor: 2000, accountName: "測試信用卡", fingerprint: "on"),
-            txn(date(2026, 12, 15), amountMinor: 4000, accountName: "測試信用卡", fingerprint: "after"),
-            txn(date(2026, 12, 15), amountMinor: 8000, accountName: "其他戶口", fingerprint: "other"),
-            txn(date(2026, 12, 15), amountMinor: 16000, direction: .income,
+            txn(date(2026, 11, 10), amountMinor: 1000, accountName: "測試信用卡", fingerprint: "prev-statement"),
+            txn(date(2026, 11, 11), amountMinor: 2000, accountName: "測試信用卡", fingerprint: "window-start"),
+            txn(date(2026, 12, 10), amountMinor: 4000, accountName: "測試信用卡", fingerprint: "statement-day"),
+            txn(date(2026, 12, 11), amountMinor: 8000, accountName: "測試信用卡", fingerprint: "next-cycle"),
+            txn(date(2026, 12, 5), amountMinor: 16000, accountName: "其他戶口", fingerprint: "other"),
+            txn(date(2026, 12, 5), amountMinor: 32000, direction: .income,
                 accountName: "測試信用卡", fingerprint: "income"),
-            txn(date(2026, 12, 15), amountMinor: 32000, direction: .transfer,
+            txn(date(2026, 12, 5), amountMinor: 64000, direction: .transfer,
                 accountName: "測試信用卡", fingerprint: "transfer"),
-            txn(date(2026, 12, 15), amountMinor: 64000, status: .pending,
+            txn(date(2026, 12, 5), amountMinor: 128000, status: .pending,
                 accountName: "測試信用卡", fingerprint: "pending"),
             trashed
         ]
         XCTAssertEqual(
-            CardRepaymentHelper.balanceMinor(rule: rule, transactions: txns, reference: date(2026, 12, 20)),
+            CardRepaymentHelper.balanceMinor(rule: rule, transactions: txns, reference: date(2026, 12, 12), calendar: calendar),
             6000)
         XCTAssertEqual(
-            CardRepaymentHelper.balanceMinor(rule: rule, transactions: [], reference: date(2026, 12, 20)),
+            CardRepaymentHelper.balanceMinor(rule: rule, transactions: [], reference: date(2026, 12, 12), calendar: calendar),
             0)
+    }
+
+    func testRepaymentBalanceCrossMonthStatement() {
+        // 截數 25、還款 15：12-12 今期係 11-25 截數，窗口 10-26 至 11-25。
+        let rule = cardRule(name: "跨月卡", statementDay: 25, dueDay: 15)
+        let txns = [
+            txn(date(2026, 11, 20), amountMinor: 5000, accountName: "跨月卡", fingerprint: "in"),
+            txn(date(2026, 12, 1), amountMinor: 9000, accountName: "跨月卡", fingerprint: "next")
+        ]
+        XCTAssertEqual(CardRepaymentHelper.statementDateForDueDate(
+            rule: rule, dueDate: date(2026, 12, 15), calendar: calendar),
+            calendar.startOfDay(for: date(2026, 11, 25)))
+        XCTAssertEqual(CardRepaymentHelper.balanceMinor(
+            rule: rule, transactions: txns, reference: date(2026, 12, 12), calendar: calendar), 5000)
+    }
+
+    func testRepaymentDueItemsWindowOverdueAndPaid() {
+        let soon = cardRule(id: "soon", name: "快到期卡", statementDay: 25, dueDay: 15)
+        let overdue = cardRule(id: "overdue", name: "逾期卡", statementDay: 20, dueDay: 10)
+        let future = cardRule(id: "future", name: "未到期卡", statementDay: 2, dueDay: 22)
+        CardRepaymentHelper.setRemindDays(7, for: soon)
+        CardRepaymentHelper.setRemindDays(7, for: overdue)
+        CardRepaymentHelper.setRemindDays(3, for: future)
+        let txns = [
+            txn(date(2026, 11, 20), amountMinor: 5000, accountName: "快到期卡", fingerprint: "soon-tx"),
+            txn(date(2026, 11, 15), amountMinor: 6000, accountName: "逾期卡", fingerprint: "overdue-tx"),
+            txn(date(2026, 11, 20), amountMinor: 7000, accountName: "未到期卡", fingerprint: "future-tx")
+        ]
+        let items = CardRepaymentHelper.dueItems(
+            rules: [soon, overdue, future], transactions: txns,
+            reference: date(2026, 12, 12), calendar: calendar)
+        XCTAssertEqual(items.map(\.rule.id), ["overdue", "soon"])
+        XCTAssertEqual(items.map(\.daysUntil), [-2, 3])
+        CardRepaymentHelper.markPaid(rule: overdue, dueDate: date(2026, 12, 10))
+        let afterPaid = CardRepaymentHelper.dueItems(
+            rules: [soon, overdue], transactions: txns,
+            reference: date(2026, 12, 12), calendar: calendar)
+        XCTAssertEqual(afterPaid.map(\.rule.id), ["soon"])
+    }
+
+    func testRepaymentNotificationPlanAdvanceCrossMonth() {
+        // 還款 1 月 2 號、提前 7 日 → 12 月 26 朝早 9 點（跨月）。
+        let rule = cardRule(id: "notify", name: "通知卡", statementDay: 15, dueDay: 2)
+        CardRepaymentHelper.setRemindDays(7, for: rule)
+        let plan = CardRepaymentHelper.notificationPlan(
+            rule: rule, reference: date(2026, 12, 12), calendar: calendar)
+        let dueItems = plan.filter { !$0.isStatement }
+        XCTAssertEqual(dueItems.count, 3)
+        XCTAssertEqual(calendar.component(.month, from: dueItems[0].fireDate), 12)
+        XCTAssertEqual(calendar.component(.day, from: dueItems[0].fireDate), 26)
+        XCTAssertEqual(calendar.component(.hour, from: dueItems[0].fireDate), 9)
+        XCTAssertTrue(plan.contains { $0.isStatement })
+        XCTAssertTrue(plan.allSatisfy { $0.fireDate > date(2026, 12, 12) })
+    }
+
+    func testRepaymentNotificationPlanSkipsPaidCycle() {
+        let rule = cardRule(id: "notify-paid", name: "已還卡", statementDay: 25, dueDay: 15)
+        CardRepaymentHelper.setRemindDays(7, for: rule)
+        CardRepaymentHelper.markPaid(rule: rule, dueDate: date(2026, 12, 15))
+        let plan = CardRepaymentHelper.notificationPlan(
+            rule: rule, reference: date(2026, 12, 12), calendar: calendar)
+        XCTAssertFalse(plan.contains { !$0.isStatement && calendar.component(.month, from: $0.dueDate) == 12 })
     }
 }
 

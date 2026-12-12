@@ -737,18 +737,96 @@ enum CardRepaymentHelper {
 
     // MARK: 結欠
 
-    /// 結欠（顯示貨幣 minor units）：截數日或之後、已確認、戶口名等於卡名嘅支出總和。
-    static func balanceMinor(rule: CardRule, transactions: [LedgerTransaction], reference: Date = Date()) -> Int {
-        let since = statementDate(for: rule, reference: reference)
+    /// 今期截數日：還款日之前最近一次截數（截數 25／還款 15 會係上月 25）。
+    static func statementDateForDueDate(rule: CardRule, dueDate: Date, calendar: Calendar = .current) -> Date {
+        let dayBeforeDue = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: dueDate)) ?? dueDate
+        return statementDate(for: rule, reference: dayBeforeDue, calendar: calendar)
+    }
+
+    /// 今期結欠：上次截數之後至今次截數日（含）嘅已確認卡支出。
+    /// 截數後新消費屬於下期，唔可以計入今期要還金額。
+    static func balanceMinor(rule: CardRule, transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current) -> Int {
+        let dueDate = relevantDueDate(for: rule, reference: reference, calendar: calendar)
+        let statement = statementDateForDueDate(rule: rule, dueDate: dueDate, calendar: calendar)
+        let previousStatementMonth = calendar.date(byAdding: .month, value: -1, to: statement) ?? statement
+        let previousStatement = date(day: rule.statementDay, inMonthOf: previousStatementMonth, calendar: calendar)
+        let startInclusive = calendar.date(byAdding: .day, value: 1, to: previousStatement) ?? previousStatement
+        let endExclusive = calendar.date(byAdding: .day, value: 1, to: statement) ?? statement
         return transactions
             .filter { transaction in
                 transaction.status == .confirmed
                     && !transaction.isTrashed
                     && transaction.direction == .expense
                     && transaction.accountName == rule.name
-                    && transaction.createdAt >= since
+                    && transaction.createdAt >= startInclusive
+                    && transaction.createdAt < endExclusive
             }
             .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+    }
+
+    struct DueItem: Identifiable {
+        var rule: CardRule
+        var balanceMinor: Int
+        var dueDate: Date
+        var daysUntil: Int
+        var id: String { rule.id }
+    }
+
+    /// Banner 顯示條件（純邏輯，可 unit test）：有結欠、未還、進入提前提醒窗口。
+    static func dueItems(rules: [CardRule], transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current) -> [DueItem] {
+        rules.compactMap { rule in
+            let balance = balanceMinor(rule: rule, transactions: transactions, reference: reference, calendar: calendar)
+            guard balance > 0 else { return nil }
+            let dueDate = relevantDueDate(for: rule, reference: reference, calendar: calendar)
+            guard !isPaid(rule: rule, dueDate: dueDate) else { return nil }
+            let days = daysUntilDue(for: rule, reference: reference, calendar: calendar)
+            guard days <= remindDays(for: rule) else { return nil }
+            return DueItem(rule: rule, balanceMinor: balance, dueDate: dueDate, daysUntil: days)
+        }
+        .sorted { $0.daysUntil < $1.daysUntil }
+    }
+
+    struct NotificationPlanItem: Equatable {
+        var identifier: String
+        var fireDate: Date
+        var dueDate: Date
+        var isStatement: Bool
+    }
+
+    /// 未來通知計劃：還款提醒喺 due-remindDays 朝早 9 點（可跨月），
+    /// 截數提醒喺截數日朝早 9 點；只排未來、跳過已還今期。
+    static func notificationPlan(rule: CardRule, reference: Date = Date(), calendar: Calendar = .current, cycles: Int = 3) -> [NotificationPlanItem] {
+        let today = calendar.startOfDay(for: reference)
+        var items: [NotificationPlanItem] = []
+        var due = relevantDueDate(for: rule, reference: reference, calendar: calendar)
+        for _ in 0..<max(cycles, 1) {
+            if !isPaid(rule: rule, dueDate: due) {
+                let remindDay = calendar.date(byAdding: .day, value: -remindDays(for: rule), to: due) ?? due
+                let fire = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: remindDay) ?? remindDay
+                if fire > reference {
+                    items.append(NotificationPlanItem(identifier: "card-due-" + paidCycleKey(rule: rule, dueDate: due), fireDate: fire, dueDate: due, isStatement: false))
+                } else if due >= today {
+                    // 已入提醒窗口但今日 9 點已過：即刻補排 1 分鐘後，唔好等下期。
+                    items.append(NotificationPlanItem(identifier: "card-due-" + paidCycleKey(rule: rule, dueDate: due), fireDate: reference.addingTimeInterval(60), dueDate: due, isStatement: false))
+                }
+            }
+            let nextMonth = calendar.date(byAdding: .month, value: 1, to: due) ?? due
+            due = date(day: rule.dueDay, inMonthOf: nextMonth, calendar: calendar)
+        }
+        var statement = statementDate(for: rule, reference: reference, calendar: calendar)
+        if statement < today || (statement == today && reference >= (calendar.date(bySettingHour: 9, minute: 0, second: 0, of: today) ?? today)) {
+            let nextMonth = calendar.date(byAdding: .month, value: 1, to: statement) ?? statement
+            statement = date(day: rule.statementDay, inMonthOf: nextMonth, calendar: calendar)
+        }
+        for _ in 0..<max(cycles, 1) {
+            let fire = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: statement) ?? statement
+            if fire > reference {
+                items.append(NotificationPlanItem(identifier: "card-statement-" + paidCycleKey(rule: rule, dueDate: statement), fireDate: fire, dueDate: statement, isStatement: true))
+            }
+            let nextMonth = calendar.date(byAdding: .month, value: 1, to: statement) ?? statement
+            statement = date(day: rule.statementDay, inMonthOf: nextMonth, calendar: calendar)
+        }
+        return items.sorted { $0.fireDate < $1.fireDate }
     }
 }
 
@@ -765,26 +843,9 @@ struct CardRepaymentBannerView: View {
 
     init() {}
 
-    private struct DueItem: Identifiable {
-        var rule: CardRule
-        var balanceMinor: Int
-        var dueDate: Date
-        var daysUntil: Int
-        var id: String { rule.id }
-    }
-
-    private var dueItems: [DueItem] {
+    private var dueItems: [CardRepaymentHelper.DueItem] {
         _ = refreshToken
-        return FeatureStore.cardRules.compactMap { rule in
-            let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
-            guard balance > 0 else { return nil }
-            let dueDate = CardRepaymentHelper.relevantDueDate(for: rule)
-            guard !CardRepaymentHelper.isPaid(rule: rule, dueDate: dueDate) else { return nil }
-            let days = CardRepaymentHelper.daysUntilDue(for: rule)
-            guard days <= CardRepaymentHelper.remindDays(for: rule) else { return nil }
-            return DueItem(rule: rule, balanceMinor: balance, dueDate: dueDate, daysUntil: days)
-        }
-        .sorted { $0.daysUntil < $1.daysUntil }
+        return CardRepaymentHelper.dueItems(rules: FeatureStore.cardRules, transactions: transactions)
     }
 
     var body: some View {
@@ -821,15 +882,15 @@ struct CardRepaymentBannerView: View {
         }
     }
 
-    private func bannerRow(item: DueItem) -> some View {
+    private func bannerRow(item: CardRepaymentHelper.DueItem) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "creditcard.fill")
                 .foregroundStyle(item.daysUntil < 0 ? Theme.expense : Theme.accent)
             Text(bannerText(item: item))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Button(AppLanguage.text("已還", "Paid")) {
                 pendingRule = item.rule
@@ -848,7 +909,7 @@ struct CardRepaymentBannerView: View {
         }
     }
 
-    private func bannerText(item: DueItem) -> String {
+    private func bannerText(item: CardRepaymentHelper.DueItem) -> String {
         let formatter = DateFormatter()
         if AppLanguage.isEnglish {
             formatter.locale = Locale(identifier: "en_US")
@@ -896,6 +957,7 @@ struct CardRepaymentBannerView: View {
         modelContext.insert(transfer)
         try? modelContext.save()
         CardRepaymentHelper.markPaid(rule: rule, dueDate: dueDate)
+        NotificationHelper.refreshCardReminders()
         refreshToken += 1
     }
 }
@@ -974,6 +1036,7 @@ struct CardRepaymentReminderView: View {
             set: { newValue in
                 remindDaysMap[rule.id] = newValue
                 CardRepaymentHelper.setRemindDays(newValue, for: rule)
+                NotificationHelper.refreshCardReminders()
             }
         )
         return VStack(alignment: .leading, spacing: 6) {

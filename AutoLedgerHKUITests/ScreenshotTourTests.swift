@@ -383,8 +383,14 @@ final class ScreenshotTourTests: XCTestCase {
         }
         if tapIfExists("信用卡還款提醒", containing: true, maxSwipes: 6) {
             snap("42-settings-repayment")
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已逾期")).firstMatch.exists,
+                          "逾期卡 banner 應該顯示已逾期")
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "提前 7 日提醒")).firstMatch.exists,
+                           "還款設定預設應該收埋")
             if tapIfExists("信用卡還款提醒設定", containing: true, maxSwipes: 2) {
                 snap("43-settings-repayment-expanded")
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "恒生信用卡")).firstMatch.exists,
+                              "展開後應該見到未到期卡")
             }
             goBack()
         }

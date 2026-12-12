@@ -524,21 +524,36 @@ enum NotificationHelper {
     }
 
     static func refreshCardReminders() {
-        // v4.1.7：啟用通知關咗就唔排還款提醒。
-        guard FeatureStore.notificationsEnabled else { return }
-        for card in FeatureStore.cardRules {
-            scheduleMonthly(
-                identifier: "card-due-" + card.id,
-                title: AppLanguage.text("信用卡還款提醒", "Credit card payment reminder"),
-                body: card.name + AppLanguage.text(" 還款日係每月 ", " payment due on day ") + String(card.dueDay) + AppLanguage.text(" 號，記得還款。", " each month. Don't forget to pay."),
-                day: card.dueDay
-            )
-            scheduleMonthly(
-                identifier: "card-statement-" + card.id,
-                title: AppLanguage.text("信用卡截數提醒", "Credit card statement reminder"),
-                body: card.name + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance."),
-                day: card.statementDay
-            )
+        let center = UNUserNotificationCenter.current()
+        // 先清走所有舊卡通知（包括已刪卡、改咗提前日數、已還今期、總開關關閉），
+        // 再按最新計劃重排，避免 stale 通知。
+        center.getPendingNotificationRequests { requests in
+            let stale = requests.map(\.identifier).filter {
+                $0.hasPrefix("card-due-") || $0.hasPrefix("card-statement-")
+            }
+            if !stale.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: stale)
+            }
+            guard FeatureStore.notificationsEnabled else { return }
+            for card in FeatureStore.cardRules {
+                for item in CardRepaymentHelper.notificationPlan(rule: card) {
+                    let content = UNMutableNotificationContent()
+                    content.sound = .default
+                    if item.isStatement {
+                        content.title = AppLanguage.text("信用卡截數提醒", "Credit card statement reminder")
+                        content.body = card.name + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance.")
+                    } else {
+                        content.title = AppLanguage.text("信用卡還款提醒", "Credit card payment reminder")
+                        let days = CardRepaymentHelper.remindDays(for: card)
+                        content.body = days == 0
+                            ? card.name + AppLanguage.text(" 今日還款到期，記得還款。", " payment is due today. Don't forget to pay.")
+                            : card.name + AppLanguage.text(" 仲有 \(days) 日還款到期，記得還款。", " payment is due in \(days) day(s). Don't forget to pay.")
+                    }
+                    let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireDate)
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                    center.add(UNNotificationRequest(identifier: item.identifier, content: content, trigger: trigger), withCompletionHandler: nil)
+                }
+            }
         }
     }
 

@@ -58,7 +58,7 @@ enum UITestSupport {
 
         // 戶口：preset（現金／八達通／信用卡／銀行／WeChat Pay／AlipayHK／PayMe）
         // 以外再加兩個自訂戶口；期初結餘單位係 minor（港幣分），信用卡係負數（結欠）。
-        defaults.set(["Mox", "儲蓄戶口"], forKey: "customAccounts")
+        defaults.set(["Mox", "儲蓄戶口", "恒生信用卡"], forKey: "customAccounts")
         FeatureStore.openingBalances = [
             "現金": 120_000,          // HK$1,200
             "八達通": 35_000,          // HK$350
@@ -68,7 +68,8 @@ enum UITestSupport {
             "AlipayHK": 60_000,
             "PayMe": 80_000,
             "Mox": 1_200_000,          // HK$12,000
-            "儲蓄戶口": 5_000_000       // HK$50,000
+            "儲蓄戶口": 5_000_000,      // HK$50,000
+            "恒生信用卡": -180_000      // 結欠 HK$1,800
         ]
         FeatureStore.cardAccountMap = ["1234": "信用卡"]
 
@@ -90,8 +91,22 @@ enum UITestSupport {
             cashbackPercent: 1.5,
             last4: "1234"
         )
-        FeatureStore.cardRules = [card]
+        // 逾期卡：還款日 2 日前、提前 7 日，banner 要紅字顯示已逾期。
+        let overdueCard = CardRule(
+            id: "uitest-card-mox", name: "Mox",
+            statementDay: ruleDay(daysFromNow(-22)), dueDay: ruleDay(daysFromNow(-2)),
+            cashbackPercent: 1.0, last4: "5678"
+        )
+        // 未入提醒窗口：還款 10 日後、提前 3 日，唔應該出 banner。
+        let futureCard = CardRule(
+            id: "uitest-card-hangseng", name: "恒生信用卡",
+            statementDay: ruleDay(daysFromNow(-10)), dueDay: ruleDay(daysFromNow(10)),
+            cashbackPercent: 0.4, last4: "9012"
+        )
+        FeatureStore.cardRules = [card, overdueCard, futureCard]
         CardRepaymentHelper.setRemindDays(7, for: card)
+        CardRepaymentHelper.setRemindDays(7, for: overdueCard)
+        CardRepaymentHelper.setRemindDays(3, for: futureCard)
 
         // 訂閱／定期規則（「我的訂閱」）。lastGeneratedMonth 填今個月（年費填今年），
         // 避免 RecurringGenerator 喺開 app 時即刻產生額外待確認，污染截圖。
@@ -411,6 +426,10 @@ enum UITestSupport {
         add(daysAgo(1, hour: 20), 128, .expense, "一蘭拉麵", .dining, "信用卡", tags: "日常")
         add(daysAgo(2, hour: 18), 96, .expense, "寵物店", .misc, "PayMe",
             note: "貓貓零食", tags: "貓咪", custom: "貓咪")
+
+        // 還款提醒種子結欠（入各自截數窗口）。
+        add(daysAgo(30, hour: 15), 2345.60, .expense, "網上購物", .shopping, "Mox", note: "逾期卡結欠")
+        add(daysAgo(15, hour: 15), 1234.50, .expense, "百貨公司", .shopping, "恒生信用卡", note: "未到期卡結欠")
 
         // MARK: 待確認隊列（3 筆，捷徑自動匯入）
 
