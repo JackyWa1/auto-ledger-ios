@@ -145,6 +145,10 @@ enum BankMessageParser {
             direction = .transfer
             directionAmbiguous = false
             reviewReasons.append(AppLanguage.text("已知消費商戶但有強轉賬字眼，當轉帳，請核對", "Known spending merchant but strong transfer wording — treated as a transfer, please check"))
+        } else if directionAmbiguous && isWalletNotification(message) && !isRepaymentOrTopUp {
+            // Wallet 點卡通知冇方向詞，預設支出（八達通增值上面已先處理）。
+            direction = .expense
+            directionAmbiguous = false
         } else if knownExpenseMerchant && (directionAmbiguous || direction == .transfer) {
             // 已知消費商戶＋方向唔肯定（冇方向詞／打和／淨係寫「轉賬」／
             // 增值但冇講增值去邊個戶口）：當支出，唔再當轉賬。
@@ -201,6 +205,13 @@ enum BankMessageParser {
             destinationAccount: octopusTopUp ? "八達通" : ""
         )
         return .transaction(parsed)
+    }
+
+    static func isWalletNotification(_ message: String) -> Bool {
+        let first = message.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .first { !$0.isEmpty } ?? ""
+        return first == "銀包" || first == "wallet" || first == "apple pay" || first == "apple 銀包"
     }
 
     /// 由寄件人／訊息內容推斷戶口名稱，俾待確認卡顯示戶口 chip。
@@ -665,7 +676,8 @@ enum BankMessageParser {
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款",
-        "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal"
+        "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal",
+        "approved", "authorised", "authorized", "車費", "支付成功", "txn of", "transaction of"
     ]
 
     /// 用離最佳金額最近嘅方向詞決定方向。
@@ -782,11 +794,14 @@ enum BankMessageParser {
     private static func extractMerchant(from message: String) -> String? {
         let nsMessage = message as NSString
         let patterns = [
-            #"(?:商戶名稱|商戶|merchant)\s*[:：]?\s*([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|\$)|[，。;；]|$)"#,
-            #"(?:\bat\b|@)\s*([A-Za-z0-9][A-Za-z0-9 .&'\-]{1,40}?)(?:\s+on\s|\s+for\s|[.,;]|$)"#,
-            #"(?:於|在)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
-            #"(?:於|在)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|USD)|[，。;；]|$)"#,
-            #"(?:付款予|轉賬予|轉帳予|收款人|向)\s*([^\s,，。;；]{2,30}?)(?:付款|轉賬|轉帳|HKD|HK\$|\$|,|。|$)"#
+            #"(?:商戶全稱|商戶名稱|收款方|付款對象|商戶|merchant)\s*[:：]\s*([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|\$)|[，。;；]|$)"#,
+            #"(?:商戶名稱|商戶|merchant)\s+([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|\$)|[，。;；]|$)"#,
+            #"(?:\bat\b|@)\s*([A-Za-z0-9][A-Za-z0-9 .&'*\-]{1,40}?)(?:\s+on\s|\s+for\s|[.,;]|$)"#,
+            #"(?:paid|payment)\s+(?:HKD|HK\$|\$)\s*[0-9,.]+\s+to\s+([^\n,，。;；]{2,40}?)(?:[，。;；]|$)"#,
+            #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
+            #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|USD)|[，。;；]|$)"#,
+            #"(?:付款予|轉賬予|轉帳予|收款人|向)\s*([^\s,，。;；]{2,30}?)(?:付款|支付|轉賬|轉帳|HKD|HK\$|\$|,|。|$)"#,
+            #"(?:交易|車費)\s*[:：]\s*([^\s,，。;；]{2,30}?)(?:\s|車費|扣賬|HK\$|HKD|$)"#
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
@@ -795,6 +810,19 @@ enum BankMessageParser {
                 guard match.numberOfRanges > 1 else { continue }
                 let raw = nsMessage.substring(with: match.range(at: 1))
                 if let cleaned = cleanMerchant(raw) {
+                    return cleaned
+                }
+            }
+        }
+        // Apple Wallet 通知格式：第一行「銀包/Wallet/Apple Pay」，
+        // 第二行商戶名，之後金額＋卡。商戶名喺標題，冇方向詞。
+        let lines = message.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if lines.count >= 3 {
+            let head = lines[0].lowercased()
+            if head == "銀包" || head == "wallet" || head == "apple pay" || head == "apple 銀包" {
+                if let cleaned = cleanMerchant(lines[1]) {
                     return cleaned
                 }
             }
@@ -996,7 +1024,7 @@ enum BankMessageParser {
     private static let expenseKeywords = [
         "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "購物", "繳費",
         "轉出", "提款", "還款", "增值", "交易",
-        "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment"
+        "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment", "approved"
     ]
 
     private static let incomeKeywords = [

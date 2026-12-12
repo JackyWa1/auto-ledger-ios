@@ -28,6 +28,48 @@ enum DuplicateDetector {
         return String(folded.filter { $0.isLetter || $0.isNumber })
     }
 
+    /// 中英商戶描述對照：銀行 descriptor（英文）同 app 通知（中文）
+    /// 係同一商戶，唔對照就會 double handling。
+    static func canonicalMerchant(_ normalized: String) -> String {
+        let aliases: [String: String] = [
+            "mcdonalds": "麥當勞", "mcdonaldshk": "麥當勞",
+            "parknshop": "百佳", "wellcome": "惠康",
+            "starbucks": "星巴克", "mtr": "港鐵", "octopus": "八達通",
+            "watsons": "屈臣氏", "mannings": "萬寧", "sasa": "莎莎",
+            "fortress": "豐澤", "broadway": "百老匯",
+            "cafedecoral": "大家樂", "fairwood": "大快活",
+            "maxims": "美心", "yoshinoya": "吉野家",
+            "tamjaisamgor": "譚仔", "tamjai": "譚仔",
+            "yata": "一田", "taobao": "淘寶", "uniqlo": "優衣庫",
+            "ikea": "宜家家居", "circlek": "ok便利店",
+            "seveneleven": "7eleven", "7eleven": "7eleven",
+            "foodpanda": "foodpanda", "hktvmall": "hktvmall",
+            "kfc": "肯德基", "pizzahut": "必勝客",
+            "saizeriya": "薩莉亞", "sushiro": "壽司郎",
+            "genkisushi": "元氣壽司", "aeon": "aeon",
+            "citysuper": "citysuper", "marketplace": "marketplace",
+            "decathlon": "迪卡儂", "eslite": "誠品",
+            "disneyplus": "disney", "netflix": "netflix",
+            "spotify": "spotify", "youtube": "youtube",
+            "applecombill": "apple", "itunes": "apple",
+            "google": "google", "ppgoogle": "google",
+            "paypal": "paypal", "amazon": "amazon",
+            "clp": "中電", "clppower": "中電", "oceanpark": "海洋公園",
+            "sfexpress": "順豐速運", "netflixcom": "netflix", "hkelectric": "港燈",
+            "towngas": "煤氣", "smartone": "數碼通",
+            "csl": "csl", "3hk": "3香港", "hkt": "香港電訊",
+            "hkbn": "香港寬頻", "kmb": "九巴", "citybus": "城巴",
+            "uber": "uber", "deliveroo": "deliveroo", "keeta": "keeta"
+        ]
+        if let hit = aliases[normalized] { return hit }
+        // descriptor 常有尾綴 hk/limited：剝走再查一次
+        for suffix in ["hklimited", "limited", "hk"] where normalized.hasSuffix(suffix) {
+            let trimmed = String(normalized.dropLast(suffix.count))
+            if let hit = aliases[trimmed] { return hit }
+        }
+        return normalized
+    }
+
     /// 商戶係咪相近：正規化後相同，或者一方包含另一方（短嗰邊至少 2 個字，
     /// 避免「茶」呢啲單字亂配）。任何一邊正規化後係空就唔算相近。
     static func merchantsSimilar(_ first: String, _ second: String) -> Bool {
@@ -35,6 +77,7 @@ enum DuplicateDetector {
         let b = normalizedMerchant(second)
         guard !a.isEmpty, !b.isEmpty else { return false }
         if a == b { return true }
+        if canonicalMerchant(a) == canonicalMerchant(b) { return true }
         let shorter = a.count <= b.count ? a : b
         let longer = a.count <= b.count ? b : a
         return shorter.count >= 2 && longer.contains(shorter)
