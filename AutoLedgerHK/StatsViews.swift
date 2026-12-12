@@ -295,7 +295,10 @@ struct StatsView: View {
                         breakdownCard(snap)
                         MerchantRankingCardView(transactions: monthConfirmed)
                     }
-                    .padding(16)
+                    .padding(.horizontal, Theme.pageMargin)
+                    .padding(.top, 16)
+                    // v4.1.17：底留位俾浮動 tab bar，趨勢卡提示字唔再俾佢遮住
+                    .padding(.bottom, 110)
                 }
             }
             .navigationTitle("")

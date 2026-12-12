@@ -610,20 +610,26 @@ struct LedgerView: View {
     private var dailyList: some View {
         ScrollViewReader { proxy in
             List {
-                Section {
-                    VStack(spacing: 6) {
-                        CardRepaymentBannerView()
-                        SubscriptionReminderBannerView()
+                // v4.1.17：冇還款／訂閱提醒就唔好出空 section（之前空行＋section
+                // spacing 撐出 summary 同待確認之間一大截空白）。
+                // insetGrouped 本身已有 16pt section inset，row insets 左右要 0，
+                // 唔係會疊加變 32pt，同 summary／列表卡唔對齊。
+                if !FeatureStore.cardRules.isEmpty || !FeatureStore.recurringRules.isEmpty {
+                    Section {
+                        VStack(spacing: 6) {
+                            CardRepaymentBannerView()
+                            SubscriptionReminderBannerView()
+                        }
                     }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0))
                 }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: Theme.pageMargin, bottom: 0, trailing: Theme.pageMargin))
                 if !pendingTransactions.isEmpty {
                     Section {
                         pendingCard
                     }
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 8, leading: Theme.pageMargin, bottom: 8, trailing: Theme.pageMargin))
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
                 if visibleDayGroups.isEmpty {
                     Section {
@@ -658,6 +664,7 @@ struct LedgerView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .listSectionSpacing(10)
             .scrollContentBackground(.hidden)
             .onAppear {
                 scrollToJump(proxy)
