@@ -75,6 +75,14 @@ private struct KeyboardDismissInstaller: UIViewRepresentable {
 #endif
 
 extension View {
+    /// Round13：內容闊度封頂置中（見 Theme.readableMaxWidth）。
+    /// 手機／Duo 闊度未到上限，版面同以前一模一樣。
+    func readableContentWidth() -> some View {
+        self
+            .frame(maxWidth: Theme.readableMaxWidth)
+            .frame(maxWidth: .infinity)
+    }
+
     func keyboardDismissable() -> some View {
         self
             .background {
@@ -103,6 +111,11 @@ extension View {
 enum Theme {
     /// v4.1.16：全 app 統一頁邊距 16pt（Duo 全屏右邊直 tab bar 由系統 safe area 處理，內容唔好再自行加右邊距）。
     static let pageMargin: CGFloat = 16
+    /// Round13：iPad／橫向 readable width 上限。Duo 內屏約 669pt、
+    /// 所有 iPhone 直向都細過呢個數，完全唔受影響；只有 iPad
+    /// （直向 820pt 起、橫向 1024pt 起）先至收窄置中，
+    /// 唔好成行文字／卡片拉到成千 pt 闊。
+    static let readableMaxWidth: CGFloat = 760
     static let background = Color(red: 20.0 / 255.0, green: 14.0 / 255.0, blue: 12.0 / 255.0)
     static let card = Color(red: 32.0 / 255.0, green: 23.0 / 255.0, blue: 20.0 / 255.0)
     static let cardLight = Color(red: 44.0 / 255.0, green: 33.0 / 255.0, blue: 24.0 / 255.0)
@@ -433,6 +446,8 @@ struct MonthSwitcher: View {
             .accessibilityLabel(AppLanguage.text("上個月", "Previous month", code: appLanguage))
             Text(LedgerFormat.monthTitle(LedgerFormat.month(byAdding: monthOffset, to: Date())))
                 .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(minWidth: 110)
             Button {
                 monthOffset += 1
@@ -528,8 +543,11 @@ struct GeminiLockedBadge: View {
                 .font(.caption2)
                 .fontWeight(.semibold)
                 .lineLimit(1)
+                // Round13：AX 字級下 badge 唔好同 wordmark 擠出畫面。
+                .minimumScaleFactor(0.7)
             Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .bold))
+                .font(.caption2)
+                .fontWeight(.bold)
         }
         .foregroundStyle(Color(red: 102.0 / 255.0, green: 194.0 / 255.0, blue: 1.0))
         .padding(.horizontal, 9)
@@ -552,6 +570,14 @@ struct CategoryIconView: View {
     var customCategoryName: String = ""
     var size: CGFloat = 36
     var showBackground: Bool = true
+    // Round13：圖示字體跟 Dynamic Type 放大，圓圈以前固定 size，
+    // AX 字級下 emoji／SF Symbol 會凸出圓圈。圓圈跟住放大但封頂
+    // 1.5 倍，唔好 AX5 撐爆成行；預設字級 scale = 1，版面不變。
+    @ScaledMetric(relativeTo: .body) private var iconScale: CGFloat = 1
+
+    private var scaledSize: CGFloat {
+        size * min(max(iconScale, 1), 1.5)
+    }
 
     private var customIcon: String? {
         if !customCategoryName.isEmpty {
@@ -590,7 +616,7 @@ struct CategoryIconView: View {
                     .foregroundStyle(iconColor)
             }
         }
-        .frame(width: size, height: size)
+        .frame(width: scaledSize, height: scaledSize)
         .background(showBackground ? iconColor.opacity(0.16) : Color.clear)
         .clipShape(Circle())
     }

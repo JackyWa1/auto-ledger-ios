@@ -469,6 +469,10 @@ struct SpendingTrendCardView: View {
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("displayCurrency") private var displayCurrency = "HKD"
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    // Round13：X 軸標籤以前固定 offset 18／預留 20pt，AX 字級標籤
+    // 高過預留位會同下面內容重疊。預留位跟 caption2 字級放大。
+    @ScaledMetric(relativeTo: .caption2) private var axisLabelSpace: CGFloat = 20
 
     private var buckets: [TrendBucket] {
         TrendCalculator.buckets(
@@ -502,7 +506,11 @@ struct SpendingTrendCardView: View {
                 systemImage: "chart.line.uptrend.xyaxis"
             )
 
-            HStack(spacing: 10) {
+            // Round13：AX 字級下兩排 pill 並排會截斷標籤，改疊直。
+            let selectorLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 10))
+                : AnyLayout(HStackLayout(spacing: 10))
+            selectorLayout {
                 InsightsPillSelector(
                     options: TrendGranularity.allCases.map { (value: $0, label: $0.label) },
                     selection: $granularity
@@ -651,9 +659,9 @@ struct SpendingTrendCardView: View {
         }
         .overlay(alignment: .bottom) {
             xAxisLabels
-                .offset(y: 18)
+                .offset(y: axisLabelSpace - 2)
         }
-        .padding(.bottom, 20)
+        .padding(.bottom, axisLabelSpace)
     }
 
     private var accessibilityChartLabel: String {

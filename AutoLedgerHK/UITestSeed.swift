@@ -13,6 +13,12 @@ enum UITestSupport {
         ProcessInfo.processInfo.arguments.contains("-UITestSeedData")
     }
 
+    /// Round13：-UITestAXLarge 將成個 app 固定做 accessibility3 字級，
+    /// UI test 唔使依賴模擬器系統字級設定都驗到大字級版面。
+    static var isAXLarge: Bool {
+        ProcessInfo.processInfo.arguments.contains("-UITestAXLarge")
+    }
+
     /// 固定語言／外觀／開關 + 示範設定（戶口、分類、訂閱規則、卡規則、預算…），
     /// 截圖每次一致；唔彈通知授權、唔鎖 Face ID。
     static func prepareDefaults() {

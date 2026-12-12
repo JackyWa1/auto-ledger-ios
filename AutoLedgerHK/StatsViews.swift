@@ -304,6 +304,7 @@ struct StatsView: View {
                         MerchantRankingCardView(transactions: monthConfirmed)
                     }
                     .padding(.horizontal, Theme.pageMargin)
+                    .readableContentWidth()
                     .padding(.top, 16)
                     // v4.1.17：底留位俾浮動 tab bar，趨勢卡提示字唔再俾佢遮住
                     .padding(.bottom, 110)
@@ -394,7 +395,7 @@ struct StatsView: View {
                 .font(.subheadline)
                 .fontWeight(.semibold)
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .minimumScaleFactor(0.7)
             Button {
                 movePeriod(by: 1)
             } label: {
@@ -608,13 +609,17 @@ struct StatsView: View {
                         HStack(spacing: 10) {
                             Text(item.merchant)
                                 .foregroundStyle(Theme.text)
+                                .lineLimit(1)
                             Spacer()
                             Text(FeatureStore.maskedBalanceText(item.total))
                                 .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                             Text(String(format: "%.1f%%", percent * 100.0))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
-                                .frame(width: 52, alignment: .trailing)
+                                .lineLimit(1)
+                                .frame(minWidth: 52, alignment: .trailing)
                         }
                     }
                     .buttonStyle(.plain)
@@ -667,13 +672,18 @@ struct StatsView: View {
                 CategoryIconView(category: item.category, size: 28)
                 Text(item.category.localizedLabel)
                     .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer()
                 Text(hideBalances ? "****" : LedgerFormat.display(item.total))
                     .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Text(hideBalances ? "****" : String(format: "%.0f%%", percent * 100.0))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 40, alignment: .trailing)
+                    .lineLimit(1)
+                    .frame(minWidth: 40, alignment: .trailing)
                 Image(systemName: "chevron.right")
                     .font(.caption2)
                     .fontWeight(.bold)
@@ -710,6 +720,7 @@ private struct StatsChartCardView: View {
     var onSelectBar: (Int) -> Void
 
     @State private var dragX: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -723,7 +734,7 @@ private struct StatsChartCardView: View {
                     } label: {
                         VStack(spacing: 4) {
                             Text(hideBalances ? "****" : compactBarAmount(bar.total))
-                                .font(.system(size: 10))
+                                .font(.caption2)
                                 .fontWeight(.semibold)
                                 .foregroundStyle(Theme.text)
                                 .lineLimit(1)
@@ -742,7 +753,9 @@ private struct StatsChartCardView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .frame(height: 210)
+            // Round13：固定 210pt 高喺 AX 字級下柱頂金額＋柱底標籤
+            // 會俾截，改 minHeight，圖表照舊、大字級自動撐高。
+            .frame(minHeight: 210)
             .offset(x: dragX)
             .simultaneousGesture(swipeGesture)
             if !legendCategories.isEmpty {
@@ -776,7 +789,10 @@ private struct StatsChartCardView: View {
     }
 
     private var legendView: some View {
-        let columns = [GridItem(.adaptive(minimum: AppLanguage.isEnglish ? 150 : 92), alignment: .leading)]
+        // Round13：AX 字級下圖例名（尤其英文長分類名）喺 92/150pt
+        // 格入面截斷，AX 時每格最少 220pt，自動變少欄。
+        let minimum: CGFloat = dynamicTypeSize.isAccessibilitySize ? 220 : (AppLanguage.isEnglish ? 150 : 92)
+        let columns = [GridItem(.adaptive(minimum: minimum), alignment: .leading)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
             ForEach(legendCategories, id: \.self) { category in
                 HStack(spacing: 5) {
@@ -859,6 +875,7 @@ private struct StatsChartCardView: View {
 // MARK: - AI 消費洞察（本機分析，唔上網）
 
 struct AIInsightsView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @AppStorage("hideBalances") private var hideBalances = false
@@ -1069,6 +1086,8 @@ struct AIInsightsView: View {
                     }
                     askBar
                 }
+                // Round13：iPad 內容＋ask bar 一齊封頂置中。
+                .readableContentWidth()
             }
             .navigationTitle("")
             .toolbar(.hidden, for: .navigationBar)
@@ -1165,7 +1184,11 @@ struct AIInsightsView: View {
     }
 
     private var metricsGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+        // Round13：AX 字級下兩欄金額格太窄會截斷，改單欄疊直。
+        let columns = dynamicTypeSize.isAccessibilitySize
+            ? [GridItem(.flexible(), spacing: 10)]
+            : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+        return LazyVGrid(columns: columns, spacing: 10) {
             statCard(title: t("本月支出", "Spending this month"), value: FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
             statCard(title: t("對比上月", "Vs last month"), value: previousMonthExpenseMinor > 0 ? String(format: "%+.1f%%", monthChangePercent) : t("冇紀錄", "No data"))
             statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
@@ -1463,12 +1486,22 @@ struct AIInsightsView: View {
 
     private func categoryBarRow(_ item: LedgerStats.CategoryTotal) -> some View {
         let share = currentMonthExpenseMinor > 0 ? Double(item.total) / Double(currentMonthExpenseMinor) : 0
-        return HStack(spacing: 8) {
-            Text(item.category.localizedLabel)
-                .font(.caption)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .frame(width: 64, alignment: .leading)
+        // Round13：以前分類名固定 64pt 闊，英文長名（Entertainment／
+        // Subscription）預設字級已經截斷，AX 更嚴重，進度條亦俾
+        // 右邊金額擠到得返一截。改兩行：名＋%・金額一行，條全闊一行。
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(item.category.localizedLabel)
+                    .font(.caption)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(String(format: "%.0f%%", share * 100.0) + " · " + FeatureStore.maskedBalanceText(item.total))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule()
@@ -1479,11 +1512,6 @@ struct AIInsightsView: View {
                 }
             }
             .frame(height: 6)
-            Text(String(format: "%.0f%%", share * 100.0) + " · " + FeatureStore.maskedBalanceText(item.total))
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryText)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
         }
         .frame(minHeight: 24)
     }
@@ -1512,7 +1540,7 @@ struct AIInsightsView: View {
                             .fontWeight(.semibold)
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .minimumScaleFactor(0.7)
                             .layoutPriority(2)
                     }
                     .frame(minHeight: 28)
@@ -1696,6 +1724,7 @@ struct AccountsView: View {
                                     .fontWeight(.semibold)
                                     .foregroundStyle(Theme.secondaryText)
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(Theme.card)
@@ -1717,6 +1746,8 @@ struct AccountsView: View {
                                 .font(.largeTitle)
                                 .fontWeight(.bold)
                                 .foregroundStyle(hideBalances ? Theme.text : (netAssets >= 0 ? Theme.income : Theme.expense))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(AppLanguage.text("資產", "Assets", code: appLanguage))
@@ -1724,6 +1755,8 @@ struct AccountsView: View {
                                         .foregroundStyle(Theme.secondaryText)
                                     Text(FeatureStore.maskedBalanceText(totalAssets))
                                         .foregroundStyle(Theme.income)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 2) {
@@ -1732,6 +1765,8 @@ struct AccountsView: View {
                                         .foregroundStyle(Theme.secondaryText)
                                     Text(FeatureStore.maskedBalanceText(totalLiabilities))
                                         .foregroundStyle(Theme.expense)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
                                 }
                             }
                         }
@@ -1819,6 +1854,8 @@ struct AccountsView: View {
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
+                // Round13：iPad 戶口列表封頂置中。
+                .readableContentWidth()
             }
             .navigationTitle("")
             .toolbar(.hidden, for: .navigationBar)
@@ -1936,7 +1973,7 @@ struct AccountDetailSheet: View {
                         TextField("0.00", text: $openingText)
                             .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
-                            .frame(width: 120)
+                            .frame(maxWidth: 150)
                     }
                     Button(AppLanguage.text("儲存期初結餘", "Save opening balance", code: appLanguage)) {
                         // Round10：輸入唔合法就唔好當 0 清走舊期初結餘。
@@ -1965,10 +2002,14 @@ struct AccountDetailSheet: View {
                                 Text(LedgerFormat.dateTimeText(transaction.createdAt))
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
                             Spacer()
                             Text(FeatureStore.maskedBalanceText(signedMinor(for: transaction)))
                                 .foregroundStyle(hideBalances ? Theme.text : (signedMinor(for: transaction) >= 0 ? Theme.income : Theme.expense))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                         }
                     }
                 }
@@ -2006,7 +2047,7 @@ struct OpeningBalancesSheet: View {
                             TextField("0.00", text: binding(for: name))
                                 .keyboardType(.numbersAndPunctuation)
                                 .multilineTextAlignment(.trailing)
-                                .frame(width: 120)
+                                .frame(maxWidth: 150)
                         }
                         .listRowBackground(Theme.card)
                     }
@@ -2069,7 +2110,7 @@ struct OpeningBalanceRow: View {
             TextField("0.00", text: $text)
                 .keyboardType(.numbersAndPunctuation)
                 .multilineTextAlignment(.trailing)
-                .frame(width: 110)
+                .frame(maxWidth: 140)
             Button(AppLanguage.text(saved ? "已存" : "儲存", saved ? "Saved" : "Save", code: appLanguage)) {
                 if let minor = OpeningBalanceParser.parseMinor(text) {
                     FeatureStore.openingBalances = AccountBalanceCalculator

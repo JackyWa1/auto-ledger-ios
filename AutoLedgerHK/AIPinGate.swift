@@ -177,6 +177,10 @@ struct GeminiUnlockPadView: View {
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
         }
+        // Round13：iPad 上 PIN pad 唔好拉到成千 pt 闊，封頂 420pt 置中；
+        // 手機闊度未到上限，版面不變。
+        .frame(maxWidth: 420)
+        .frame(maxWidth: .infinity)
         .onAppear {
             remaining = AIPinStore.lockRemainingSeconds
         }

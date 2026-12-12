@@ -331,13 +331,24 @@ enum SplitCalculator {
     }
 
     /// 用戶輸入文字 → minor units（JPY／KRW 無小數，THB 同其餘 2 位小數）。唔合法回 nil。
+    /// Round13：阿拉伯數字解唔到嗰陣 fallback 中文金額（「三百五」「一百二十蚊」
+    /// 「千二」「60蚊」），手動入帳／預算／分帳欄打中文都入到；負數唔 fallback。
     static func parseAmountMinor(_ text: String, currencyCode: String) -> Int? {
         let cleaned = text
             .replacingOccurrences(of: ",", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        // "inf"／超長數字 Double 會變 inf 或超出 Int，Int() 轉換會 crash，擋喺呢度。
-        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite, value > 0 else { return nil }
         let code = currencyCode.uppercased()
+        // "inf"／超長數字 Double 會變 inf 或超出 Int，Int() 轉換會 crash，擋喺呢度。
+        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite, value > 0 else {
+            guard !cleaned.hasPrefix("-"),
+                  let chineseMinor = BankMessageParser.parseChineseAmount(text) else { return nil }
+            // parseChineseAmount 回傳係兩位小數嘅 minor；JPY／KRW 無小數要除返 100。
+            if code == "JPY" || code == "KRW" {
+                let minor = (chineseMinor + 50) / 100
+                return minor > 0 ? minor : nil
+            }
+            return chineseMinor
+        }
         let multiplier = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
         let scaled = (value * multiplier).rounded()
         guard scaled.isFinite, scaled < 9_000_000_000_000_000_000.0 else { return nil }

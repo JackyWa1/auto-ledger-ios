@@ -160,7 +160,7 @@ struct AutoConfirmView: View {
                     TextField("0", text: $thresholdText)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
-                        .frame(width: 100)
+                        .frame(maxWidth: 130)
                 }
                 Button(AppLanguage.text("儲存門檻", "Save Threshold", code: appLanguage)) {
                     // 經 parseAmountMinor 擋 inf／超長數字，唔俾門檻變無限大。

@@ -30,6 +30,8 @@ enum AppLockPolicy {
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
+    // Round13：鎖定畫面 icon 跟 Dynamic Type 放大（以前固定 56pt）。
+    @ScaledMetric(relativeTo: .largeTitle) private var lockIconSize: CGFloat = 56
     @State private var unlocked = AppLockPolicy.initialUnlocked(faceIDEnabled: FeatureStore.faceIDEnabled)
     @State private var authFailed = false
     @State private var authUnavailable = false
@@ -67,6 +69,7 @@ struct ContentView: View {
         }
         .keyboardDismissable()
         .preferredColorScheme(preferredScheme)
+        .uiTestAXLarge()
         .onAppear {
             if !unlocked {
                 authenticate()
@@ -86,9 +89,15 @@ struct ContentView: View {
     private var lockScreen: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
-            VStack(spacing: 16) {
-                Image(systemName: "faceid")
-                    .font(.system(size: 56))
+            // Round13：AX 大字級＋iPad 橫向（高度得 ~744pt）之下，
+            // 長錯誤訊息＋大字會超出畫面，改做可捲動，解鎖掣永遠撳得到；
+            // 內容矮過畫面嗰陣用 minHeight + Spacer 保持垂直置中。
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Spacer(minLength: 24)
+                        Image(systemName: "faceid")
+                    .font(.system(size: lockIconSize))
                     .foregroundStyle(Theme.accent)
                 Text(AppLanguage.text("Meowneys 已鎖定", "Meowneys is locked", code: appLanguage))
                     .font(.headline)
@@ -112,6 +121,11 @@ struct ContentView: View {
                 .padding(.vertical, 12)
                 .background(Theme.accent)
                 .clipShape(Capsule())
+                .frame(minHeight: 44)
+                        Spacer(minLength: 24)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                }
             }
         }
     }
@@ -166,6 +180,7 @@ struct ContentView: View {
 
 struct LedgerView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
@@ -349,6 +364,8 @@ struct LedgerView: View {
                     summaryRow
                     content
                 }
+                // Round13：iPad 內容封頂置中（FAB 照舊貼畫面右下角）。
+                .readableContentWidth()
                 // FAB 半透明浮喺內容上面，內容用盡至 TabBar，唔留空白帶。
                 addButton
             }
@@ -524,7 +541,7 @@ struct LedgerView: View {
                 .font(.subheadline)
                 .fontWeight(.semibold)
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .minimumScaleFactor(0.7)
             Button {
                 monthOffset += 1
             } label: {
@@ -618,7 +635,8 @@ struct LedgerView: View {
                             .fill(subTab == tab ? Theme.accent : Color.clear)
                             .frame(height: 2)
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
             }
         }
@@ -628,7 +646,12 @@ struct LedgerView: View {
 
     // v4.1.9：一條緊湊 strip，金額一行過唔斷行（唔寫貨幣前綴，數值照舊）。
     private var summaryRow: some View {
-        HStack(spacing: 8) {
+        // Round13：AX 字級下三格金額橫排會互相截斷，改疊直三行，
+        // 金額完整顯示；一般字級照舊三格橫排。
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
             summaryCell(title: AppLanguage.text("收入", "Income", code: appLanguage), amount: monthIncome, color: Theme.income)
             summaryCell(title: AppLanguage.text("支出", "Expenses", code: appLanguage), amount: monthExpense, color: Theme.expense)
             summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: monthIncome - monthExpense, color: Theme.text)
@@ -774,6 +797,8 @@ struct LedgerView: View {
             Text(LedgerFormat.dayTitle(group.day))
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Spacer()
             if group.incomeTotal > 0 {
                 Text(hideBalances ? "****" : "+" + LedgerFormat.display(group.incomeTotal))
@@ -815,7 +840,11 @@ struct LedgerView: View {
             // v4.1.2：兩個掣繼續放同一行，但各自係獨立大掣（44pt 高、加 padding、
             // 背景 + 邊框、.buttonStyle(.plain) + .contentShape），撳位完全分開，
             // 一撳唔會同時觸發隔籬嗰個。「全部移去垃圾桶」要確認先至郁。
-            HStack(spacing: 12) {
+            // Round13：AX 字級下兩個掣橫排文字會擠到截斷，改疊直。
+            let pendingLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 12))
+                : AnyLayout(HStackLayout(spacing: 12))
+            pendingLayout {
                 Button {
                     showingPending = true
                 } label: {
@@ -954,7 +983,7 @@ struct TransactionRowView: View {
                     .font(.headline)
                     .foregroundStyle(Theme.directionColor(transaction.direction))
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.7)
                     .layoutPriority(2)
                 if transaction.currencyCode != FeatureStore.displayCurrency {
                     Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
@@ -1016,7 +1045,7 @@ struct PendingRowView: View {
                         .fontWeight(.bold)
                         .foregroundStyle(Theme.directionColor(transaction.direction))
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .minimumScaleFactor(0.7)
                     if transaction.currencyCode != FeatureStore.displayCurrency {
                         Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
                             .font(.caption2)
@@ -1069,3 +1098,24 @@ struct PendingRowView: View {
         .accessibilityLabel(label)
     }
 }
+
+// MARK: - Round13 UI test 大字級（DEBUG only，正式版完全唔行）
+
+#if DEBUG
+private extension View {
+    @ViewBuilder
+    func uiTestAXLarge() -> some View {
+        if UITestSupport.isAXLarge {
+            self.dynamicTypeSize(.accessibility3)
+        } else {
+            self
+        }
+    }
+}
+#else
+private extension View {
+    func uiTestAXLarge() -> some View {
+        self
+    }
+}
+#endif

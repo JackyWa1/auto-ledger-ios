@@ -198,11 +198,20 @@ struct TransactionEditorView: View {
         // 但貼上 inf／超長數字要擋：超出 Int 範圍回 nil，唔好 intValue 溢出亂值。
         let cleaned = amountText.replacingOccurrences(of: ",", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = currencyCode.uppercased()
         guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")),
               value > 0 else {
-            return nil
+            // Round13：打中文金額（「三百五」「一百二十蚊」）都入到，同其他金額欄一致。
+            guard !cleaned.hasPrefix("-"),
+                  let chineseMinor = BankMessageParser.parseChineseAmount(amountText) else {
+                return nil
+            }
+            if code == "JPY" || code == "KRW" {
+                let minor = (chineseMinor + 50) / 100
+                return minor > 0 ? minor : nil
+            }
+            return chineseMinor
         }
-        let code = currencyCode.uppercased()
         let exponent = (code == "JPY" || code == "KRW") ? 0 : 2
         var scaled = value
         for _ in 0..<exponent {
@@ -257,7 +266,9 @@ struct TransactionEditorView: View {
                             TextField("0.00", text: $amountText)
                                 .keyboardType(.decimalPad)
                                 .multilineTextAlignment(.trailing)
-                                .frame(width: 130)
+                                // Round13：固定 130pt 喺 AX 字級／細屏會擠壓
+                                // 「金額」標籤同貨幣 picker，改上限可縮。
+                                .frame(maxWidth: 150)
                             Picker(AppLanguage.text("貨幣", "Currency", code: appLanguage), selection: $currencyCode) {
                                 ForEach(currencyOptions, id: \.self) { code in
                                     Text(code).tag(code)
@@ -643,6 +654,10 @@ struct CategoryGridView: View {
                                         Text(category.localizedLabel)
                                             .font(.caption)
                                             .foregroundStyle(Theme.text)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.center)
+                                            .minimumScaleFactor(0.8)
+                                            .frame(maxWidth: .infinity)
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -684,6 +699,10 @@ struct CategoryGridView: View {
                                             Text(DisplayNames.localized(custom.name))
                                                 .font(.caption)
                                                 .foregroundStyle(Theme.text)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.center)
+                                                .minimumScaleFactor(0.8)
+                                                .frame(maxWidth: .infinity)
                                         }
                                     }
                                     .buttonStyle(.plain)

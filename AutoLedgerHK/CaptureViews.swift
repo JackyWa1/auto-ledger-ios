@@ -418,7 +418,7 @@ struct VoiceEntryView: View {
             VStack(spacing: 0) {
                 Form {
                     Section(AppLanguage.text("講一句就入帳", "Say it to log it", code: appLanguage)) {
-                    Text(AppLanguage.text("例如：「食飯六十蚊」「搭車十二蚊五毫」。辨識優先用本機，唔得先用系統服務。", "E.g. \"食飯六十蚊\" (lunch, sixty dollars) or \"搭車十二蚊五毫\" (bus fare, twelve dollars fifty). On-device recognition is tried first, then the system service.", code: appLanguage))
+                    Text(AppLanguage.text("例如：「食飯六十蚊」「搭車十二蚊五毫」「食飯三百五」。辨識優先用本機，唔得先用系統服務。", "E.g. \"食飯六十蚊\" (lunch, sixty dollars), \"搭車十二蚊五毫\" (bus fare, twelve dollars fifty) or \"食飯三百五\" (lunch, three-fifty). On-device recognition is tried first, then the system service.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                     Text(transcript.isEmpty ? AppLanguage.text("（未有錄音）", "(No recording yet)", code: appLanguage) : transcript)
@@ -514,11 +514,15 @@ struct VoiceEntryView: View {
     }
 
     /// 由語音逐字稿抽商戶名：先刪走金額部份，剩低嘅文字 trim 完就係商戶名。
-    /// 刪走嘅包括中文數字金額（「六十蚊」「十二蚊五毫」）同阿拉伯數字金額
-    /// （「12.5」「$60」「60蚊」）。剩低係空或者只剩數字，就用「語音入帳」。
+    /// 刪走嘅包括中文數字金額（「六十蚊」「十二蚊五毫」「十二蚊半」「半蚊」）、
+    /// 冇「蚊」嘅裸金額（「三百五」「千二」「萬五」）同阿拉伯數字金額
+    /// （「12.5」「$60」「60蚊」）。裸金額 pattern 要有數字黐住單位，
+    /// 「百佳」「萬寧」「十字牌」呢啲單字單位商戶名唔會誤刪。
+    /// 剩低係空或者只剩數字，就用「語音入帳」。
     private func merchantName(from transcript: String) -> String {
         var cleaned = transcript
-        cleaned = removingMatches(pattern: "[一二兩三四五六七八九十百千萬零點幾]+[蚊元圓毫仙]", from: cleaned)
+        cleaned = removingMatches(pattern: "[一二兩三四五六七八九零壹貳參肆伍陸柒捌玖十拾百佰千仟萬億廿卅點幾]+[蚊元圓毫仙角毛分](?:半)?|半[蚊元圓]", from: cleaned)
+        cleaned = removingMatches(pattern: "(?:[一二兩三四五六七八九零壹貳參肆伍陸柒捌玖]+[十拾百佰千仟萬億廿卅][一二兩三四五六七八九零壹貳參肆伍陸柒捌玖十拾百佰千仟萬億廿卅]*|[十拾百佰千仟萬億廿卅][一二兩三四五六七八九零壹貳參肆伍陸柒捌玖]+)", from: cleaned)
         cleaned = removingMatches(pattern: "\\$\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:蚊|元|圓|毫|仙|HKD|HK\\$)", from: cleaned)
         cleaned = removingBareNumbers(from: cleaned)
         let trimmed = cleaned

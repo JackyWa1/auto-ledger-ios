@@ -344,6 +344,8 @@ Text(t("Meowneys：銀行訊息經 iOS 捷徑自動化入待確認隊列，你�
 }
 .listStyle(.insetGrouped)
 .scrollContentBackground(.hidden)
+// Round13：iPad 設定列表封頂置中。
+.readableContentWidth()
 }
 .navigationTitle("")
 .toolbar(.hidden, for: .navigationBar)
@@ -530,7 +532,10 @@ struct CustomCategoryEditor: View {
                     }
                     .listRowBackground(Theme.card)
                     Section(t("圖示（撳一個 emoji）", "Icon (tap an emoji)")) {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
+                        // Round13：固定 8 欄喺 375pt 闊每格得 ~38pt，撳位
+                        // 細過 44pt，AX 字級 emoji 仲會凸出。改 adaptive，
+                        // 每格最少 44pt，窄屏自動變少欄。
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 8) {
                             ForEach(CategoryEditorPalette.emojis, id: \.self) { emoji in
                                 Button {
                                     icon = emoji
@@ -583,7 +588,7 @@ struct CustomCategoryEditor: View {
                         HStack(spacing: 12) {
                             Text(effectiveIcon)
                                 .font(.largeTitle)
-                                .frame(width: 44, height: 44)
+                                .frame(minWidth: 44, minHeight: 44)
                                 .background(Color(hex: colorHex).opacity(0.16))
                                 .clipShape(Circle())
                             Circle()

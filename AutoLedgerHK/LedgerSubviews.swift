@@ -9,6 +9,11 @@ struct CalendarMonthView: View {
     var onSelectDay: ((Date) -> Void)? = nil
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
+    // Round13：日曆格以前固定 56pt 高、28pt 圓圈、9pt 金額字，
+    // AX 字級下日期數字凸出圓圈、金額唔跟字級。改 ScaledMetric
+    // 跟住放大（預設字級數值不變）。
+    @ScaledMetric(relativeTo: .body) private var cellMinHeight: CGFloat = 56
+    @ScaledMetric(relativeTo: .subheadline) private var dayCircleSize: CGFloat = 28
 
     private var daysInMonth: Int {
         Calendar.current.range(of: .day, in: .month, for: month)?.count ?? 30
@@ -45,12 +50,14 @@ struct CalendarMonthView: View {
                         Text(AppLanguage.text(pair.0, pair.1, code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                             .frame(maxWidth: .infinity)
                     }
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
                     ForEach(0..<firstWeekdayOffset, id: \.self) { _ in
-                        Color.clear.frame(height: 56)
+                        Color.clear.frame(height: cellMinHeight)
                     }
                     ForEach(1...daysInMonth, id: \.self) { day in
                         dayCell(day)
@@ -75,22 +82,22 @@ struct CalendarMonthView: View {
                     .font(.subheadline)
                     .fontWeight(isToday(day) ? .bold : .regular)
                     .foregroundStyle(isToday(day) ? .black : .white)
-                    .frame(width: 28, height: 28)
+                    .frame(width: dayCircleSize, height: dayCircleSize)
                     .background(isToday(day) ? Theme.accent : Color.clear)
                     .clipShape(Circle())
                 if total > 0 {
                     // v4.1.4：每日支出總額經 maskedBalanceText，隱藏結餘開咗就變「****」。
                     Text(FeatureStore.maskedBalanceText(total))
-                        .font(.system(size: 9))
+                        .font(.caption2)
                         .foregroundStyle(Theme.expense)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.5)
                 } else {
                     Text(" ")
-                        .font(.system(size: 9))
+                        .font(.caption2)
                 }
             }
-            .frame(height: 56)
+            .frame(minHeight: cellMinHeight)
             .frame(maxWidth: .infinity)
             .background(Theme.card)
             .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -331,13 +338,19 @@ struct BudgetView: View {
             HStack {
                 Text(split.name)
                     .foregroundStyle(Theme.text)
+                    .lineLimit(1)
                 Spacer()
                 Text(FeatureStore.maskedBalanceText(split.total))
                     .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                // Round13：52pt 固定闊喺 AX 字級下會截斷／折行百分比，
+                // 改 minWidth 對齊照舊、大字級自動撐闊。
                 Text(String(format: "%.1f%%", share * 100.0))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 52, alignment: .trailing)
+                    .lineLimit(1)
+                    .frame(minWidth: 52, alignment: .trailing)
             }
             .font(.subheadline)
             GeometryReader { geometry in
@@ -372,8 +385,10 @@ struct BudgetView: View {
                 HStack(spacing: 2) {
                     ForEach(1...daysInMonth, id: \.self) { day in
                         Text(day % 5 == 0 || day == 1 ? "\(day)" : "")
-                            .font(.system(size: 8))
+                            .font(.caption2)
                             .foregroundStyle(Theme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
                             .frame(maxWidth: .infinity)
                     }
                 }

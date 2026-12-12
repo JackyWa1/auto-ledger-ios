@@ -466,14 +466,30 @@ enum BankMessageParser {
         return (amountMinor: amountMinor, currencyCode: currencyCode)
     }
 
-    // MARK: - 中文數字金額（俾語音入帳用）
+    // MARK: - 中文數字金額（俾語音入帳／手動輸入用）
 
     /// 將中文／阿拉伯數字金額文字轉做港幣 minor units（分），搵唔到金額回 nil。
-    /// 支援中文數字（十／百／千／萬／億、兩）＋ 蚊／元／圓 ＋ 毫（0.1）／仙（0.01），
-    /// 例如「六十蚊」→ 6000、「十二蚊五毫」→ 1250、「兩千蚊」→ 200000；
+    /// 支援中文數字（十／百／千／萬／億、兩、廿／卅、大寫壹佰貳拾）＋ 蚊／元／圓
+    /// ＋ 半／毫・角（0.1）／仙・分（0.01），例如「六十蚊」→ 6000、
+    /// 「十二蚊五毫」→ 1250、「十二蚊半」→ 1250、「兩千蚊」→ 200000；
     /// 亦支援阿拉伯數字，例如「60蚊」→ 6000。永遠搵第一個金額。
+    ///
+    /// Round13 口語省略位：尾數單字跟喺百／千／萬／億後面嗰陣，省略咗下一級單位，
+    /// 「三百五」係 350 唔係 305、「千二」係 1200、「萬五」係 15000、
+    /// 「一百二」係 120、「一千二百三」係 1230；寫明零就唔省略（「三百零五」= 305）。
+    /// 冇「蚊」都得（手動輸入／語音漏講）：「食飯三百五」「食飯 60」「$60」，
+    /// 但裸金額要避開日期／時間／量詞／電話號碼（「三月十五」「一百個人」
+    /// 「91234567」唔當金額），同埋「幾百蚊」呢啲唔確定金額回 nil。
     static func parseChineseAmount(_ text: String) -> Int? {
-        let chars = Array(text)
+        let chars = Array(normalizingFullWidth(text))
+        if let explicit = explicitChineseAmount(chars) {
+            return explicit
+        }
+        return bareChineseAmount(chars)
+    }
+
+    /// 有蚊／元／圓單位嘅金額（第一個成功解析嘅）。
+    private static func explicitChineseAmount(_ chars: [Character]) -> Int? {
         var index = 0
         while index < chars.count {
             let unit = chars[index]
@@ -481,17 +497,31 @@ enum BankMessageParser {
                 index += 1
                 continue
             }
+            // 「半蚊」= 0.5（前面唔可以黐住其他數字）。
+            if index > 0 && chars[index - 1] == "半"
+                && (index - 1 == 0 || !isChineseAmountChar(chars[index - 2])) {
+                return 50
+            }
             // 向前搵數字部分（中文數字／阿拉伯數字／小數點）。
             var start = index
             while start > 0 && isChineseAmountChar(chars[start - 1]) {
                 start -= 1
             }
-            if start < index {
-                let numberChars = Array(chars[start ..< index])
+            // 「幾百蚊」金額唔確定，跳過呢個，繼續搵後面嘅實數。
+            if start < index && !(start > 0 && chars[start - 1] == "幾") {
+                // 黐住嘅逗號（「,三百五蚊」）唔係數字一部分，trim 走先解。
+                var numberChars = Array(chars[start ..< index])
+                while numberChars.first == "," { numberChars.removeFirst() }
+                while numberChars.last == "," { numberChars.removeLast() }
                 if var totalDollars = chineseOrArabicDollars(numberChars) {
-                    // 後面可選嘅毫／仙，例如「十二蚊五毫」、「一蚊五仙」。
+                    // 後面可選嘅半／毫・角／仙・分，例如「十二蚊半」、「十二蚊五毫」。
                     var cursor = index + 1
                     while cursor < chars.count {
+                        if chars[cursor] == "半" {
+                            totalDollars += Decimal(1) / 2
+                            cursor += 1
+                            break
+                        }
                         var tokenEnd = cursor
                         while tokenEnd < chars.count && isChineseAmountChar(chars[tokenEnd]) {
                             tokenEnd += 1
@@ -500,25 +530,25 @@ enum BankMessageParser {
                             break
                         }
                         let fractionUnit = chars[tokenEnd]
-                        guard fractionUnit == "毫" || fractionUnit == "仙" else {
+                        guard fractionUnit == "毫" || fractionUnit == "角" || fractionUnit == "毛"
+                            || fractionUnit == "仙" || fractionUnit == "分" else {
                             break
                         }
                         let tokenChars = Array(chars[cursor ..< tokenEnd])
                         guard let tokenValue = chineseNumeralValue(tokenChars) ?? arabicIntegerValue(tokenChars) else {
                             break
                         }
-                        if fractionUnit == "毫" {
+                        if fractionUnit == "毫" || fractionUnit == "角" || fractionUnit == "毛" {
+                            // 毫位只可以係一位數，「三百五毫」唔當 35 元加落去。
+                            guard tokenValue <= 9 else { break }
                             totalDollars += Decimal(tokenValue) / 10
                         } else {
+                            guard tokenValue <= 99 else { break }
                             totalDollars += Decimal(tokenValue) / 100
                         }
                         cursor = tokenEnd + 1
                     }
-                    var scaled = totalDollars * Decimal(100)
-                    var rounded = Decimal()
-                    NSDecimalRound(&rounded, &scaled, 0, .plain)
-                    let minor = NSDecimalNumber(decimal: rounded).intValue
-                    if minor > 0 {
+                    if let minor = minorUnits(fromDollars: totalDollars) {
                         return minor
                     }
                 }
@@ -528,34 +558,170 @@ enum BankMessageParser {
         return nil
     }
 
+    /// 裸金額跟尾唔可以係呢啲字（日期／時間／量詞／單位），係嘅話唔當金額。
+    private static let bareAmountBlockedSuffix: Set<Character> = [
+        "幾", "個", "件", "人", "次", "隻", "本", "張", "條", "支", "瓶", "盒",
+        "包", "袋", "碗", "杯", "碟", "年", "月", "日", "號", "點", "時", "分",
+        "秒", "折", "成", "倍", "歲", "樓", "層", "線", "里", "米", "克", "斤",
+        "打", "對", "雙", "套", "組", "名", "位", "間", "房", "車", "站",
+        "半", "蚊", "元", "圓"
+    ]
+
+    /// 裸金額開頭唔可以黐住呢啲字（「幾百」「第三百」「月十五」唔當金額）。
+    private static let bareAmountBlockedPrefix: Set<Character> = ["幾", "第", "月", "日"]
+
+    /// 冇蚊／元／圓單位嘅裸金額：「食飯三百五」「食飯 60」「$60」「五毫」。
+    /// 中文裸金額必須有單位（十／百／千／萬／億／廿／卅）而且唔係單字單位
+    /// （「萬寧」「百佳」「十字牌」唔會中招）；阿拉伯裸數字最多 7 位整數
+    /// （$ 開頭放寬到 9 位），擋電話號碼；兩者都要避開日期／量詞跟尾。
+    private static func bareChineseAmount(_ chars: [Character]) -> Int? {
+        var index = 0
+        while index < chars.count {
+            let ch = chars[index]
+            if isChineseAmountChar(ch) && ch != "." && ch != "點" && !(ch >= "0" && ch <= "9") {
+                var end = index
+                while end < chars.count && isChineseAmountChar(chars[end]) {
+                    end += 1
+                }
+                let run = Array(chars[index ..< end])
+                let previous: Character? = index > 0 ? chars[index - 1] : nil
+                let next: Character? = end < chars.count ? chars[end] : nil
+                // 單字數字＋毫／仙：「五毫」= 0.5、「五仙」= 0.05。
+                if run.count == 1, let digit = singleChineseDigit(run[0]),
+                   let next = next,
+                   next == "毫" || next == "角" || next == "毛" || next == "仙" || next == "分",
+                   !(previous.map { bareAmountBlockedPrefix.contains($0) } ?? false) {
+                    let minor = (next == "仙" || next == "分") ? digit : digit * 10
+                    if minor > 0 {
+                        return minor
+                    }
+                    index = end
+                    continue
+                }
+                let hasUnit = run.contains { chineseUnitPlace($0) != nil || $0 == "廿" || $0 == "卅" }
+                let longEnough = run.count >= 2 || run[0] == "廿" || run[0] == "卅"
+                let prefixOK = !(previous.map { bareAmountBlockedPrefix.contains($0) } ?? false)
+                let suffixOK = !(next.map {
+                    bareAmountBlockedSuffix.contains($0)
+                        || $0 == "毫" || $0 == "角" || $0 == "毛" || $0 == "仙" || $0 == "分"
+                } ?? false)
+                var trimmedRun = run
+                while trimmedRun.first == "," { trimmedRun.removeFirst() }
+                while trimmedRun.last == "," { trimmedRun.removeLast() }
+                if hasUnit && longEnough && prefixOK && suffixOK,
+                   let dollars = chineseOrArabicDollars(trimmedRun),
+                   let minor = minorUnits(fromDollars: dollars) {
+                    return minor
+                }
+                index = end
+                continue
+            }
+            if ch >= "0" && ch <= "9" {
+                var end = index
+                while end < chars.count && ((chars[end] >= "0" && chars[end] <= "9") || chars[end] == ",") {
+                    end += 1
+                }
+                let intPart = Array(chars[index ..< end])
+                var fractionPart: [Character] = []
+                if end < chars.count && chars[end] == "."
+                    && end + 1 < chars.count && chars[end + 1] >= "0" && chars[end + 1] <= "9" {
+                    var fractionEnd = end + 1
+                    while fractionEnd < chars.count && chars[fractionEnd] >= "0" && chars[fractionEnd] <= "9" {
+                        fractionEnd += 1
+                    }
+                    fractionPart = Array(chars[(end + 1) ..< fractionEnd])
+                    end = fractionEnd
+                }
+                let previous: Character? = index > 0 ? chars[index - 1] : nil
+                let next: Character? = end < chars.count ? chars[end] : nil
+                let digitCount = intPart.filter { $0 >= "0" && $0 <= "9" }.count
+                var commaOK = true
+                if intPart.contains(",") {
+                    let groups = String(intPart).split(separator: ",", omittingEmptySubsequences: false)
+                    commaOK = groups.count >= 2
+                        && (1 ... 3).contains(groups[0].count)
+                        && groups.dropFirst().allSatisfy { $0.count == 3 }
+                }
+                let prefixBad = previous.map {
+                    ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z")
+                        || $0 == "-" || $0 == "." || $0 == ":" || $0 == "："
+                        || $0 == "幾" || $0 == "第"
+                } ?? false
+                let suffixBad = next.map {
+                    ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z")
+                        || $0 == "-" || $0 == "." || $0 == ":" || $0 == "：" || $0 == "%"
+                        || bareAmountBlockedSuffix.contains($0)
+                        || $0 == "毫" || $0 == "角" || $0 == "毛" || $0 == "仙" || $0 == "分"
+                } ?? false
+                let maxDigits = previous == Character("$") ? 9 : 7
+                if commaOK && !prefixBad && !suffixBad
+                    && digitCount <= maxDigits && fractionPart.count <= 2 {
+                    var token = String(intPart.filter { $0 >= "0" && $0 <= "9" })
+                    if !fractionPart.isEmpty {
+                        token += "." + String(fractionPart)
+                    }
+                    if let dollars = Decimal(string: token),
+                       let minor = minorUnits(fromDollars: dollars) {
+                        return minor
+                    }
+                }
+                index = end
+                continue
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    /// 元（Decimal）→ minor units；超大金額回 nil，唔俾 intValue 溢出亂值／crash。
+    private static func minorUnits(fromDollars dollars: Decimal) -> Int? {
+        var scaled = dollars * Decimal(100)
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .plain)
+        guard rounded > 0, rounded <= Decimal(9_000_000_000_000_000) else { return nil }
+        return NSDecimalNumber(decimal: rounded).intValue
+    }
+
     private static func isChineseAmountChar(_ ch: Character) -> Bool {
         if singleChineseDigit(ch) != nil {
             return true
         }
-        return ch == "十" || ch == "百" || ch == "千" || ch == "萬" || ch == "億" || ch == "." || ch == "點"
+        return chineseUnitPlace(ch) != nil || ch == "廿" || ch == "卅" || ch == "." || ch == "點" || ch == ","
+    }
+
+    /// 單位位值：十／拾 10、百／佰 100、千／仟 1000、萬 10000、億 100000000。
+    private static func chineseUnitPlace(_ ch: Character) -> Int? {
+        switch ch {
+        case "十", "拾": return 10
+        case "百", "佰": return 100
+        case "千", "仟": return 1000
+        case "萬": return 10000
+        case "億": return 100000000
+        default: return nil
+        }
     }
 
     private static func singleChineseDigit(_ ch: Character) -> Int? {
         switch ch {
         case "零", "0":
             return 0
-        case "一", "1":
+        case "一", "壹", "1":
             return 1
-        case "二", "兩", "2":
+        case "二", "兩", "貳", "2":
             return 2
-        case "三", "3":
+        case "三", "參", "3":
             return 3
-        case "四", "4":
+        case "四", "肆", "4":
             return 4
-        case "五", "5":
+        case "五", "伍", "5":
             return 5
-        case "六", "6":
+        case "六", "陸", "6":
             return 6
-        case "七", "7":
+        case "七", "柒", "7":
             return 7
-        case "八", "8":
+        case "八", "捌", "8":
             return 8
-        case "九", "9":
+        case "九", "玖", "9":
             return 9
         default:
             return nil
@@ -591,8 +757,15 @@ enum BankMessageParser {
             guard let fractionValue = Decimal(string: fractionString) else { return nil }
             return intValue + fractionValue
         }
-        if chars.allSatisfy({ $0 >= "0" && $0 <= "9" }) {
-            return Decimal(string: String(chars))
+        if chars.allSatisfy({ ($0 >= "0" && $0 <= "9") || $0 == "," }),
+           chars.contains(where: { $0 >= "0" && $0 <= "9" }) {
+            // 千分位逗號：「1,200蚊」係 1200 唔係 200；畸形分組（1,23）回 nil。
+            if chars.contains(",") {
+                let groups = String(chars).split(separator: ",", omittingEmptySubsequences: false)
+                guard groups.count >= 2, (1 ... 3).contains(groups[0].count),
+                      groups.dropFirst().allSatisfy({ $0.count == 3 }) else { return nil }
+            }
+            return Decimal(string: String(chars.filter { $0 >= "0" && $0 <= "9" }))
         }
         if let value = chineseNumeralValue(chars) {
             return Decimal(value)
@@ -600,44 +773,94 @@ enum BankMessageParser {
         return nil
     }
 
-    /// 標準中文數字解析：「六十」→ 60、「一百」→ 100、「一萬二千三百四十五」→ 12345。
-    /// 「十」／「百」前面冇數字嗰陣當 1（「十」→ 10）；「兩」當 2。
+    /// 中文數字解析：「六十」→ 60、「一百」→ 100、「一萬二千三百四十五」→ 12345。
+    /// 「十」／「百」前面冇數字嗰陣當 1（「十」→ 10）；「兩」當 2；「廿」20、「卅」30。
+    /// 口語省略位：尾數單字跟喺百／千／萬／億後面，省略咗下一級單位，
+    /// 「三百五」→ 350、「千二」→ 1200、「萬五」→ 15000（「三百零五」寫明零 → 305）。
+    /// 格式唔啱（重複單位「一百百」、連續數字「三五」、重複大單位「一億億」）
+    /// 或者大到離譜（> 9e13 元）回 nil，唔好亂估同溢出。
     private static func chineseNumeralValue(_ chars: [Character]) -> Int? {
+        let cap = 90_000_000_000_000
+        // 口語省略位：尾字係單一非零數字、尾二係百以上單位。
+        if chars.count >= 2,
+           let lastDigit = singleChineseDigit(chars[chars.count - 1]), lastDigit > 0,
+           let place = chineseUnitPlace(chars[chars.count - 2]), place >= 100,
+           let base = chineseNumeralValue(Array(chars.dropLast())) {
+            let value = base + lastDigit * (place / 10)
+            return value <= cap ? value : nil
+        }
         var total = 0
         var section = 0
         var current = 0
         var sawValue = false
         var previousWasASCIIDigit = false
+        var previousChineseDigit: Int? = nil
+        var lastSmallPlace: Int? = nil
+        var lastBigPlace: Int? = nil
         for ch in chars {
             if let digit = singleChineseDigit(ch) {
-                if previousWasASCIIDigit && ch >= "0" && ch <= "9" {
+                // 連續中文數字（「三五」）唔係合法寫法；「零五」嘅零係佔位，例外。
+                if let previous = previousChineseDigit, previous != 0 {
+                    return nil
+                }
+                let isASCII = ch >= "0" && ch <= "9"
+                if previousWasASCIIDigit && isASCII {
                     current = current * 10 + digit
+                } else if previousWasASCIIDigit && !isASCII {
+                    return nil
                 } else {
                     current = digit
                 }
-                previousWasASCIIDigit = ch >= "0" && ch <= "9"
+                previousWasASCIIDigit = isASCII
+                previousChineseDigit = isASCII ? nil : digit
                 sawValue = true
                 continue
             }
             previousWasASCIIDigit = false
-            if ch == "十" || ch == "百" || ch == "千" {
-                let unitValue = ch == "十" ? 10 : ch == "百" ? 100 : 1000
-                section += (current == 0 ? 1 : current) * unitValue
+            previousChineseDigit = nil
+            if ch == "廿" || ch == "卅" {
+                guard current == 0 else { return nil }
+                if let last = lastSmallPlace, last <= 10 {
+                    return nil
+                }
+                lastSmallPlace = 10
+                section += ch == "廿" ? 20 : 30
+                sawValue = true
+            } else if let place = chineseUnitPlace(ch), place <= 1000 {
+                if let last = lastSmallPlace, place >= last {
+                    return nil
+                }
+                lastSmallPlace = place
+                section += (current == 0 ? 1 : current) * place
                 current = 0
                 sawValue = true
-            } else if ch == "萬" || ch == "億" {
-                let unitValue = ch == "萬" ? 10000 : 100000000
-                let sectionValue = section + current
-                total += (sectionValue == 0 ? 1 : sectionValue) * unitValue
+            } else if let place = chineseUnitPlace(ch) {
+                // 萬／億：同級重複（「一億億」）唔合法；升級（「二萬億」）
+                // 就將之前累積嘅成個數乘上去。
+                if lastBigPlace == place {
+                    return nil
+                }
+                if let last = lastBigPlace, place > last {
+                    total = (total + section + current) * place
+                } else {
+                    let sectionValue = section + current
+                    total += (sectionValue == 0 ? 1 : sectionValue) * place
+                }
+                lastBigPlace = place
+                lastSmallPlace = nil
                 section = 0
                 current = 0
                 sawValue = true
             } else {
                 return nil
             }
+            if total > cap || section > cap {
+                return nil
+            }
         }
         guard sawValue else { return nil }
-        return total + section + current
+        let value = total + section + current
+        return value <= cap ? value : nil
     }
 
     /// 俾捷徑直接入帳用：按商戶名同附加文字推斷分類。
