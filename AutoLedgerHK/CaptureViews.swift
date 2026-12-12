@@ -55,7 +55,7 @@ struct ReceiptOCRView: View {
                     TextField(AppLanguage.text("金額", "Amount", code: appLanguage), text: $amountText)
                         .keyboardType(.decimalPad)
                     Picker(AppLanguage.text("幣別", "Currency", code: appLanguage), selection: $currencyCode) {
-                        ForEach(["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP"], id: \.self) { code in
+                        ForEach(["HKD", "CNY", "JPY", "KRW", "THB", "TWD", "USD", "EUR", "GBP"], id: \.self) { code in
                             Text(code).tag(code)
                         }
                     }
@@ -233,7 +233,7 @@ struct ReceiptOCRView: View {
 
     /// 行入面有冇貨幣標記：純整數金額只喺有標記嗰陣先認，
     /// 避免參考編號／年份／電話被當金額。
-    private let currencyMarkers = ["HKD", "HK$", "$", "¥", "€", "£", "₩", "฿", "KRW", "THB", "港幣", "美元", "日圓", "韓元", "韓圜", "泰銖", "泰幣", "人民幣", "歐元", "英鎊", "元"]
+    private let currencyMarkers = ["HKD", "HK$", "$", "¥", "￥", "€", "£", "₩", "원", "฿", "บาท", "KRW", "THB", "TWD", "NT$", "台幣", "新台幣", "港幣", "美元", "日圓", "韓元", "韓圜", "泰銖", "泰幣", "人民幣", "歐元", "英鎊", "元"]
 
     private func lineHasCurrencyMarker(_ line: String) -> Bool {
         currencyMarkers.contains(where: { line.contains($0) })
@@ -292,6 +292,11 @@ struct ReceiptOCRView: View {
     private func detectCurrency(from text: String) -> String {
         // 1. 完整詞（連埋幣別代碼）優先：「美元」「歐元」都含「元」，
         //    一定唔可以先認單字「元」做人民幣。
+        // Round16：台幣行先——NT$ 含「$」，以前跌落下面當港幣，
+        // 台灣收據 NT$1,200 入帳變 HKD 1,200（貴四倍）。
+        if text.contains("新台幣") || text.contains("台幣") || text.contains("TWD") || text.contains("NT$") {
+            return "TWD"
+        }
         if text.contains("美元") || text.contains("USD") || text.contains("US$") {
             return "USD"
         }
@@ -302,10 +307,10 @@ struct ReceiptOCRView: View {
             return "JPY"
         }
         // 「韓元」含「元」，一定要喺單字「元」兜底之前認。
-        if text.contains("韓元") || text.contains("韓圜") || text.contains("KRW") || text.contains("₩") {
+        if text.contains("韓元") || text.contains("韓圜") || text.contains("KRW") || text.contains("₩") || text.contains("원") {
             return "KRW"
         }
-        if text.contains("泰銖") || text.contains("泰幣") || text.contains("THB") || text.contains("฿") {
+        if text.contains("泰銖") || text.contains("泰幣") || text.contains("THB") || text.contains("฿") || text.contains("บาท") {
             return "THB"
         }
         if text.contains("人民幣") || text.contains("CNY") || text.contains("RMB") {

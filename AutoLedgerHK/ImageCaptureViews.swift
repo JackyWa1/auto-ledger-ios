@@ -301,6 +301,7 @@ struct DuplicateBadgeView: View {
         if count > 0 {
             HStack(spacing: 3) {
                 Image(systemName: "exclamationmark.triangle.fill")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.caption2)
                 Text(label)
                     .font(.caption2)
@@ -1210,7 +1211,7 @@ struct ImageCaptureView: View {
             }
             Picker(t("分類", "Category"), selection: $category) {
                 ForEach(ExpenseCategory.allCases) { item in
-                    Text(item.rawValue).tag(item)
+                    Text(item.localizedLabel).tag(item) // Round16：英文模式唔好顯示／讀中文分類名
                 }
             }
             Picker(t("戶口", "Account"), selection: $accountName) {

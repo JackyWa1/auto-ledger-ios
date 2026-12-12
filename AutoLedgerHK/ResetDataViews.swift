@@ -149,6 +149,8 @@ struct ResetDataView: View {
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("resetConfirmationField")
+                    .accessibilityLabel(t("確認輸入欄", "Confirmation field"))
+                    .accessibilityHint(t("輸入「清空」或 RESET 先可以繼續", "Type RESET or 清空 to continue"))
                 Button(role: .destructive) {
                     showingFinalConfirmation = true
                 } label: {

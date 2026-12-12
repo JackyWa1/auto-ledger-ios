@@ -19,6 +19,10 @@ struct ParsedTransaction: Equatable {
     var accountName: String = ""
     /// 轉賬目的地戶口（空 = 未指定）。八達通增值固定「八達通」。
     var destinationAccount: String = ""
+    /// Round16：訊息同時寫明折合港幣（「JPY 12,800，折合 HKD 665.60」）
+    /// 嗰陣嘅實際港幣金額（minor，0 = 冇）。入帳後存做 hkdMinor，
+    /// 統計用實際扣賬港幣，唔用估計匯率重算。
+    var hkdMinor: Int = 0
 }
 
 enum BankMessageParseResult: Equatable {
@@ -170,7 +174,16 @@ enum BankMessageParser {
         // 最佳候選都係強結餘分數（< -40，即結餘字眼貼住金額、冇交易
         // 字眼贏到）嗰陣，就算訊息有交易字眼都忽略：例如交易金額係
         // 零／超大／畸形逗號被拒，剩低結餘金額，唔可以拎結餘當交易入帳。
-        if (!hasTransactionKeyword && best.score < 0) || best.score < -40 {
+        // Round16：「簽賬（約 HKD 665）」得一個折合金額嗰陣，（約 嘅
+        // 扣分會令佢跌穿 -40 被當純結餘忽略——有交易字眼又冇真結餘
+        // 字眼嘅，唔好忽略，照入帳俾用戶確認。
+        let hasRealBalanceWording = containsAny(lower, [
+            "結餘", "餘額", "可用額", "信用額", "結欠", "尚欠", "應繳",
+            "balance", "available", "credit limit", "outstanding",
+            "amount due", "total due", "minimum payment"
+        ])
+        if (!hasTransactionKeyword && best.score < 0)
+            || (best.score < -40 && (hasRealBalanceWording || !hasTransactionKeyword)) {
             return (.ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored")), .balanceOnly)
         }
 
@@ -237,6 +250,18 @@ enum BankMessageParser {
             direction = .transfer
             directionAmbiguous = false
         }
+        // Round16：外幣兌換（唱錢）係資產搬移唔係消費：「兌換日圓
+        // JPY 50,000，扣賬 HKD 2,600」以前當支出，之後喺日本使日圓
+        // 再入一次支出，成個旅行雙重計算。要求訊息有外幣金額先觸發，
+        // 積分／里數／優惠券兌換唔受影響。
+        let isFXExchange = containsAny(lower, ["兌換", "換匯", "唱錢", "currency exchange", "foreign exchange"])
+            && !containsAny(lower, ["積分", "里數", "優惠券", "禮券"])
+            && candidates.contains { $0.currencyCode != "HKD" }
+        if isFXExchange {
+            direction = .transfer
+            directionAmbiguous = false
+            reviewReasons.append(AppLanguage.text("外幣兌換當轉賬（唔係消費），請核對戶口", "Currency exchange treated as a transfer (not spending) — please check the accounts"))
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -260,7 +285,25 @@ enum BankMessageParser {
         if best.currencyAmbiguous {
             reviewReasons.append(AppLanguage.text("貨幣符號有歧義（例如 ¥ / 元）", "Currency symbol is ambiguous (e.g. ¥ / 元)"))
         }
-        let rivalCandidates = candidates.filter { $0.range != best.range && $0.score >= best.score - 10 && $0.amountMinor != best.amountMinor }
+        // Round16：外幣交易＋折合港幣雙金額——港幣嗰個係實際扣賬額，
+        // 抽出嚟做 hkdMinor，唔當「多個相近金額」要用戶揀。只認
+        // 折合／約／等值標籤貼住嘅港幣金額，結餘港幣唔會誤抽。
+        var equivalentHKDMinor = 0
+        var equivalentRange: NSRange? = nil
+        if best.currencyCode != "HKD" {
+            let nsMessage = message as NSString
+            for candidate in candidates where candidate.currencyCode == "HKD" && candidate.range != best.range {
+                let start = max(0, candidate.range.location - 20)
+                let before = nsMessage.substring(with: NSRange(location: start, length: candidate.range.location - start)).lowercased()
+                if containsAny(before, ["折合", "約", "等值", "equivalent", "approx", "converted"])
+                    && !containsAny(before, ["結餘", "餘額", "balance", "手續費", "fee"]) {
+                    equivalentHKDMinor = candidate.amountMinor
+                    equivalentRange = candidate.range
+                    break
+                }
+            }
+        }
+        let rivalCandidates = candidates.filter { $0.range != best.range && $0.range != equivalentRange && $0.score >= best.score - 10 && $0.amountMinor != best.amountMinor }
         if !rivalCandidates.isEmpty {
             reviewReasons.append(AppLanguage.text("訊息入面有多個相近金額", "Multiple similar amounts in the message"))
         }
@@ -282,8 +325,9 @@ enum BankMessageParser {
             needsReview: !reviewReasons.isEmpty,
             reviewReasons: reviewReasons,
             fingerprint: fingerprint(for: message),
-            accountName: transferPair?.source ?? "",
-            destinationAccount: transferPair?.destination ?? ""
+            accountName: transferPair?.source ?? (isFXExchange ? "銀行" : ""),
+            destinationAccount: transferPair?.destination ?? (isFXExchange ? "現金" : ""),
+            hkdMinor: equivalentHKDMinor
         )
         return (.transaction(parsed), nil)
     }
@@ -419,9 +463,9 @@ enum BankMessageParser {
             currencyCode = "USD"
         } else if upper.contains("JPY") || text.contains("日圓") || text.contains("日元") || text.contains("円") || text.contains("¥") || text.contains("￥") {
             currencyCode = "JPY"
-        } else if upper.contains("KRW") || text.contains("韓元") || text.contains("韓圜") || text.contains("₩") {
+        } else if upper.contains("KRW") || text.contains("韓元") || text.contains("韓圜") || text.contains("₩") || text.contains("원") {
             currencyCode = "KRW"
-        } else if upper.contains("THB") || text.contains("泰銖") || text.contains("泰幣") || text.contains("฿") {
+        } else if upper.contains("THB") || text.contains("泰銖") || text.contains("泰幣") || text.contains("฿") || text.contains("บาท") {
             currencyCode = "THB"
         } else if upper.contains("EUR") || text.contains("€") || text.contains("歐元") {
             currencyCode = "EUR"
@@ -1016,10 +1060,10 @@ enum BankMessageParser {
         // 金額照取絕對值，方向由退款等字眼決定）；全形＄亦當港幣。
         // 貨幣同金額之間容許一兩個符號／emoji（「HKD💰68.00」「HKD: 68」）。
         // 金額尾隨畸形逗號（1,23）／三位小數（100.123）唔好截斷誤讀，拒絕成個候選。
-        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|KRW|THB|CNY|RMB|人民幣|韓元|韓圜|泰銖|泰幣|EUR|GBP|£|€|¥|円|₩|฿|TWD|NT\$|新台幣|台幣|SGD|S\$|新加坡元|坡幣|AUD|A\$|澳門幣|澳門元|MOP|澳元|澳幣|CAD|C\$|加元|加幣|NZD|NZ\$|紐元|紐幣|CHF|瑞士法郎|MYR|馬幣|(?<![A-Za-z])RM|PHP|₱|披索|IDR|印尼盾|(?<![A-Za-z])Rp|VND|₫|越南盾|INR|₹|盧比|AED|迪拉姆|\$)\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])"#
+        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|KRW|THB|CNY|RMB|人民幣|韓元|韓圜|泰銖|泰幣|EUR|GBP|£|€|¥|￥|円|₩|원|฿|บาท|TWD|NT\$|新台幣|台幣|SGD|S\$|新加坡元|坡幣|AUD|A\$|澳門幣|澳門元|MOP|澳元|澳幣|CAD|C\$|加元|加幣|NZD|NZ\$|紐元|紐幣|CHF|瑞士法郎|MYR|馬幣|(?<![A-Za-z])RM|PHP|₱|披索|IDR|印尼盾|(?<![A-Za-z])Rp|VND|₫|越南盾|INR|₹|盧比|AED|迪拉姆|\$)\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])"#
         // 格式 B：金額在前，例如 342.50港元 / 1,200日圓 / 88元 / 123.45 港元
         // 前面唔可以係數字／逗號，避免畸形「1,23港元」由 23 開始誤讀。
-        let patternB = #"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|泰銖|泰幣|美元|歐元|英鎊|新台幣|台幣|新加坡元|坡幣|澳門幣|澳門元|澳元|澳幣|加元|加幣|紐元|紐幣|瑞士法郎|馬幣|披索|印尼盾|越南盾|盧比|迪拉姆|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|元)"#
+        let patternB = #"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|원|泰銖|泰幣|บาท|美元|歐元|英鎊|新台幣|台幣|新加坡元|坡幣|澳門幣|澳門元|澳元|澳幣|加元|加幣|紐元|紐幣|瑞士法郎|馬幣|披索|印尼盾|越南盾|盧比|迪拉姆|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|元)"#
 
         collect(pattern: patternA, currencyGroup: 1, amountGroup: 2, in: nsMessage, into: &candidates)
         collect(pattern: patternB, currencyGroup: 2, amountGroup: 1, in: nsMessage, into: &candidates)
@@ -1144,9 +1188,9 @@ enum BankMessageParser {
             return ("JPY", false)
         case "CNY", "RMB", "人民幣":
             return ("CNY", false)
-        case "KRW", "韓元", "韓圜", "₩":
+        case "KRW", "韓元", "韓圜", "₩", "원":
             return ("KRW", false)
-        case "THB", "泰銖", "泰幣", "฿":
+        case "THB", "泰銖", "泰幣", "฿", "บาท":
             return ("THB", false)
         case "EUR", "€", "歐元":
             return ("EUR", false)
@@ -1178,8 +1222,9 @@ enum BankMessageParser {
             return ("INR", false)
         case "AED", "迪拉姆":
             return ("AED", false)
-        case "¥":
-            // ¥ 可以係日圓或者人民幣，預設日圓但標記待確認。
+        case "¥", "￥":
+            // ¥／￥（全形）可以係日圓或者人民幣，預設日圓但標記待確認。
+            // Round16：以前 pattern 冇 ￥，「簽賬 ￥12,800」成條搵唔到金額。
             return ("JPY", true)
         case "元":
             // 「元」可以係港元／人民幣，香港情境預設港幣但標記待確認。
@@ -1736,6 +1781,7 @@ enum BankMessageParser {
         "簽賬成功", "已簽賬", "轉賬成功", "轉帳成功", "已入賬", "已入帳",
         "已繳付", "繳付成功", "繳費成功", "已繳費", "已繳稅", "繳稅成功", "扣賬成功",
         "還款成功", "已還款", "已退款", "退款成功", "已存入", "增值成功", "已增值", "已出糧",
+        "正式簽賬", "正式扣賬",
         "已收款", "payment successful", "paid successfully",
         "transaction successful", "txn approved", "was approved"
     ]
@@ -1750,6 +1796,10 @@ enum BankMessageParser {
         "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
         "退稅失敗", "退款失敗",
         "payment failed", "autopay failed", "declined",
+        // Round16：酒店／租車預授權係凍結額度唔係消費，正式簽賬
+        // 之後先入帳；以前預授權當支出、退房再入一次，雙重計算。
+        "預授權", "預先授權", "授權凍結", "酒店按金", "按金授權",
+        "pre-authorization", "preauthorization", "pre-auth",
         "contribution failed", "credit failed"
     ]
 
@@ -1792,7 +1842,10 @@ enum BankMessageParser {
         "balance", "available", "credit limit", "available credit",
         "outstanding", "minimum payment", "amount due", "total due",
         "payment due", "statement balance",
-        "（約", "(約", "約等值", "approx", "原交易", "original amount"
+        "（約", "(約", "約等值", "approx", "原交易", "original amount",
+        // Round16：折合／等值港幣係等值金額唔係交易主金額，扣分等
+        // 外幣原額贏出（實際港幣另外抽做 hkdMinor）。
+        "折合", "等值", "equivalent", "converted"
     ]
 
     private static let knownMerchants = [

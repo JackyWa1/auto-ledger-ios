@@ -286,7 +286,8 @@ struct AIChatView: View {
                             }
                             .font(.caption)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            // Round16：建議 chips 撳位以前約 28pt 高，補到 44pt（視覺膠囊跟住高少少）。
+                            .frame(minHeight: 44)
                             .background(Theme.cardLight)
                             .foregroundStyle(Theme.accent)
                             .clipShape(Capsule())
@@ -312,6 +313,7 @@ struct AIChatView: View {
                         }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .font(.title2)
                             .foregroundStyle(Theme.accent)
                             .frame(minWidth: 44, minHeight: 44)

@@ -159,6 +159,7 @@ struct AutoConfirmView: View {
                     Spacer()
                     TextField("0", text: $thresholdText)
                         .keyboardType(.decimalPad)
+                        .accessibilityLabel(AppLanguage.text("自動確認門檻（港幣），0 係關閉", "Auto-confirm threshold (HKD), 0 is off", code: appLanguage))
                         .multilineTextAlignment(.trailing)
                         .frame(maxWidth: 130)
                 }
@@ -305,6 +306,7 @@ struct LearnedMerchantsView: View {
                                 Text(item.account)
                                     .foregroundStyle(Theme.secondaryText)
                                 Image(systemName: "chevron.right")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
                             }
@@ -668,6 +670,7 @@ struct CardRulesView: View {
                                 .foregroundStyle(Theme.text)
                             Spacer()
                             Image(systemName: "chevron.right")
+                                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
@@ -910,6 +913,8 @@ struct SavingsGoalsView: View {
                         }
                         ProgressView(value: goal.progressFraction)
                             .tint(Theme.accent)
+                            .accessibilityLabel(AppLanguage.text("\(goal.name) 儲蓄進度", "\(goal.name) savings progress", code: appLanguage))
+                            .accessibilityValue(AppLanguage.text("已儲 \(Int((goal.progressFraction * 100).rounded()))%", "\(Int((goal.progressFraction * 100).rounded()))% saved", code: appLanguage))
                         HStack {
                             TextField(AppLanguage.text("存入金額", "Amount to deposit", code: appLanguage), text: binding(for: goal.id))
                                 .keyboardType(.decimalPad)
@@ -974,7 +979,7 @@ struct CurrencyView: View {
     @State private var rates: [String: Double] = [:]
     @State private var message = ""
 
-    private let codes = ["USD", "JPY", "KRW", "THB", "CNY", "EUR", "GBP"]
+    private let codes = ["USD", "JPY", "KRW", "THB", "TWD", "CNY", "EUR", "GBP"]
 
     // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
@@ -985,7 +990,7 @@ struct CurrencyView: View {
         featureForm(title: AppLanguage.text("多貨幣換算", "Multi-Currency Conversion", code: appLanguage)) {
             Section(AppLanguage.text("顯示貨幣", "Display currency", code: appLanguage)) {
                 Picker(AppLanguage.text("顯示貨幣", "Display currency", code: appLanguage), selection: $displayCurrency) {
-                    ForEach(["HKD", "USD", "JPY", "KRW", "THB", "CNY", "EUR", "GBP"], id: \.self) { code in
+                    ForEach(["HKD", "USD", "JPY", "KRW", "THB", "TWD", "CNY", "EUR", "GBP"], id: \.self) { code in
                         Text(code).tag(code)
                     }
                 }
@@ -1021,7 +1026,7 @@ struct CurrencyView: View {
             }
             .listRowBackground(Theme.card)
             Section(AppLanguage.text("外幣交易折合港幣", "Foreign Transactions (Converted)", code: appLanguage)) {
-                let foreign = ledgerTransactions.filter { $0.currencyCode != "HKD" && $0.status == .confirmed }
+                let foreign = ledgerTransactions.filter { $0.currencyCode.uppercased() != "HKD" && $0.status == .confirmed }
                 if foreign.isEmpty {
                     Text(AppLanguage.text("未有外幣交易。", "No foreign-currency transactions yet.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
@@ -1036,7 +1041,7 @@ struct CurrencyView: View {
                                 .foregroundStyle(Theme.secondaryText)
                         }
                         Spacer()
-                        Text(hideBalances ? "****" : "≈ " + FeatureStore.convertedText(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
+                        Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: FeatureStore.convertedMinor(for: transaction), currencyCode: FeatureStore.displayCurrency))
                             .foregroundStyle(Theme.accent)
                     }
                 }
@@ -1186,6 +1191,7 @@ struct LedgersView: View {
                             Spacer()
                             if name == current {
                                 Image(systemName: "checkmark.circle.fill")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .foregroundStyle(Theme.accent)
                             }
                         }
@@ -1266,6 +1272,7 @@ struct CustomCategoriesView: View {
                                 .foregroundStyle(Theme.text)
                             Spacer()
                             Image(systemName: "chevron.right")
+                                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }

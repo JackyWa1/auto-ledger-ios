@@ -428,6 +428,7 @@ enum TransactionImporter {
                 status: autoConfirm ? .confirmed : .pending,
                 accountName: finalAccount
             )
+            transaction.hkdMinor = parsed.hkdMinor
             transaction.ledgerName = FeatureStore.currentLedger
             transaction.customCategoryName = customName
             transaction.destinationAccount = destinationAccount
@@ -577,7 +578,8 @@ extension TransactionImporter {
                     needsReview: parsed.needsReview || fieldMismatch
                         || finalMerchant == BankMessageParser.unknownMerchant,
                     accountName: finalAccount,
-                    destinationAccount: destinationAccount
+                    destinationAccount: destinationAccount,
+                    hkdMinor: parsed.hkdMinor
                 )
             case .ignored(let reason):
                 // Round7：OTP／推廣／失敗／釣魚／結餘係 hard ignore，
@@ -766,7 +768,8 @@ extension TransactionImporter {
         fingerprint: String,
         needsReview: Bool,
         accountName: String,
-        destinationAccount: String = ""
+        destinationAccount: String = "",
+        hkdMinor: Int = 0
     ) -> ImportOutcome {
         let context = SharedModelContainer.shared.mainContext
         // v4.1.6：去重唔再排除垃圾桶——垃圾桶入面嘅紀錄都擋住重入。
@@ -812,6 +815,7 @@ extension TransactionImporter {
             status: autoConfirm ? .confirmed : .pending,
             accountName: finalAccount
         )
+        transaction.hkdMinor = hkdMinor
         transaction.ledgerName = FeatureStore.currentLedger
         transaction.customCategoryName = customName
         transaction.destinationAccount = destinationAccount

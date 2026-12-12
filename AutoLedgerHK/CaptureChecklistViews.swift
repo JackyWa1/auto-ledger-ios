@@ -101,6 +101,7 @@ struct RecordSuccessToastView: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: toast.systemImage)
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .foregroundStyle(Theme.income)
             Text(toast.message)
                 .font(.subheadline.weight(.semibold))
@@ -531,6 +532,7 @@ struct SplitTransactionView: View {
                         rows.removeAll { $0.id == row.wrappedValue.id }
                     } label: {
                         Image(systemName: "trash")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel(AppLanguage.text("刪除呢一項", "Delete this part"))
@@ -574,6 +576,8 @@ struct SplitTransactionView: View {
                 .foregroundStyle(Theme.secondaryText)
             TextField("0.00", text: row.amountText)
                 .keyboardType(.decimalPad)
+                // Round16：placeholder「0.00」唔係 label，入咗數之後 VoiceOver 唔知係咩欄。
+                .accessibilityLabel(AppLanguage.text("呢一項金額", "Amount for this part"))
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
                 .frame(minWidth: 90, minHeight: 44)
@@ -1031,6 +1035,7 @@ struct CardRepaymentBannerView: View {
         HStack(spacing: 8) {
             Image(systemName: "creditcard.fill")
                 .foregroundStyle(item.daysUntil < 0 ? Theme.expense : Theme.accent)
+                .accessibilityHidden(true)
             Text(bannerText(item: item))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.text)
@@ -1042,6 +1047,8 @@ struct CardRepaymentBannerView: View {
             }
             .font(.subheadline.weight(.bold))
             .frame(minWidth: 52, minHeight: 44)
+            // Round16：多張卡時「已還」掣要講明邊張卡。
+            .accessibilityLabel(AppLanguage.text("標記 \(DisplayNames.localized(item.rule.name)) 已還款", "Mark \(DisplayNames.localized(item.rule.name)) as paid"))
             .buttonStyle(.bordered)
             .tint(Theme.accent)
         }
@@ -1129,6 +1136,7 @@ struct CardRepaymentReminderView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "bell.badge.fill")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .foregroundStyle(Theme.accent)
                     Text(AppLanguage.text("信用卡還款提醒設定", "Card repayment reminder settings"))
                         .font(.subheadline.weight(.semibold))
@@ -1137,6 +1145,7 @@ struct CardRepaymentReminderView: View {
                         .minimumScaleFactor(0.7)
                     Spacer(minLength: 4)
                     Image(systemName: settingsExpanded ? "chevron.up" : "chevron.down")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.caption.weight(.bold))
                         .foregroundStyle(Theme.secondaryText)
                 }
@@ -1144,6 +1153,9 @@ struct CardRepaymentReminderView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(settingsExpanded
+                ? AppLanguage.text("已展開", "Expanded")
+                : AppLanguage.text("已收埋", "Collapsed"))
 
             if settingsExpanded {
                 settingsList
@@ -1476,6 +1488,11 @@ struct CaptureChecklistView: View {
                     checkRowContent(done: done, title: item.title, detail: item.detail)
                 }
                 .buttonStyle(.plain)
+                // Round16：勾選狀態以前淨係靠圖示顏色，VoiceOver 讀唔出做咗未。
+                .accessibilityValue(done
+                    ? AppLanguage.text("已完成", "Done")
+                    : AppLanguage.text("未完成", "Not done"))
+                .accessibilityAddTraits(done ? [.isButton, .isSelected] : [.isButton])
             }
         }
     }
@@ -1576,12 +1593,14 @@ struct CaptureChecklistView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "list.number")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .foregroundStyle(Theme.accent)
                     Text(AppLanguage.text("設定教學步驟", "Setup tutorial steps"))
                         .font(.headline)
                         .foregroundStyle(Theme.text)
                     Spacer(minLength: 4)
                     Image(systemName: tutorialExpanded ? "chevron.up" : "chevron.down")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.caption.weight(.bold))
                         .foregroundStyle(Theme.secondaryText)
                 }
@@ -1589,6 +1608,9 @@ struct CaptureChecklistView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(tutorialExpanded
+                ? AppLanguage.text("已展開", "Expanded")
+                : AppLanguage.text("已收埋", "Collapsed"))
 
             if tutorialExpanded {
                 VStack(alignment: .leading, spacing: 10) {
@@ -1685,6 +1707,7 @@ struct CaptureChecklistView: View {
     private func checkRowContent(done: Bool, title: String, detail: String, boxed: Bool = true) -> some View {
         let content = HStack(alignment: .top, spacing: 10) {
             Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .font(.title3)
                 .foregroundStyle(done ? Theme.income : Theme.secondaryText)
                 .frame(width: 28, height: 28)

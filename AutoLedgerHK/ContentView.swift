@@ -97,6 +97,7 @@ struct ContentView: View {
                     VStack(spacing: 16) {
                         Spacer(minLength: 24)
                         Image(systemName: "faceid")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.system(size: lockIconSize))
                     .foregroundStyle(Theme.accent)
                 Text(AppLanguage.text("Meowneys 已鎖定", "Meowneys is locked", code: appLanguage))
@@ -436,6 +437,7 @@ struct LedgerView: View {
                     searchFocused = true
                 } label: {
                     Image(systemName: "magnifyingglass")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.subheadline)
                         .fontWeight(.semibold)
                         .foregroundStyle(searchText.isEmpty ? Theme.secondaryText : Theme.accent)
@@ -455,6 +457,7 @@ struct LedgerView: View {
                     showingImageCapture = true
                 } label: {
                     Image(systemName: "camera.viewfinder")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.subheadline)
                         .fontWeight(.semibold)
                         .foregroundStyle(Theme.secondaryText)
@@ -473,6 +476,7 @@ struct LedgerView: View {
                 HStack(spacing: 10) {
                     HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .foregroundStyle(Theme.secondaryText)
                         TextField(AppLanguage.text("搜尋商戶、備註、戶口、分類、標籤", "Search merchant, note, account, category, tag", code: appLanguage), text: $searchText)
                             .font(.subheadline)
@@ -484,6 +488,7 @@ struct LedgerView: View {
                                 searchText = ""
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .foregroundStyle(Theme.secondaryText)
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(Rectangle())
@@ -535,6 +540,7 @@ struct LedgerView: View {
                 monthOffset -= 1
             } label: {
                 Image(systemName: "chevron.left")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.subheadline)
                     .fontWeight(.bold)
                     .frame(width: 44, height: 44)
@@ -551,6 +557,7 @@ struct LedgerView: View {
                 monthOffset += 1
             } label: {
                 Image(systemName: "chevron.right")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.subheadline)
                     .fontWeight(.bold)
                     .frame(width: 44, height: 44)
@@ -607,6 +614,7 @@ struct LedgerView: View {
                 }
             } label: {
                 Image(systemName: "line.3.horizontal.decrease")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.subheadline)
                         .fontWeight(.semibold)
                         .foregroundStyle(Theme.secondaryText)
@@ -643,6 +651,8 @@ struct LedgerView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
                 }
+                // Round16：揀緊邊個子分頁以前淨係靠顏色／底線。
+                .accessibilityAddTraits(subTab == tab ? [.isButton, .isSelected] : [.isButton])
             }
         }
         .padding(.horizontal, Theme.pageMargin)
@@ -682,6 +692,10 @@ struct LedgerView: View {
                 .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(hideBalances
+            ? title + AppLanguage.text("，金額已隱藏", ", amount hidden", code: appLanguage)
+            : title + " " + stripAmountText(amount))
     }
 
     private func stripAmountText(_ amount: Int) -> String {
@@ -765,6 +779,11 @@ struct LedgerView: View {
                                 .onTapGesture {
                                     editingTransaction = transaction
                                 }
+                                // Round16：onTapGesture 行 VoiceOver 以前唔知撳得，
+                                // 商戶／詳情／金額仲要分三站讀。合併成一個 button。
+                                .accessibilityElement(children: .combine)
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityHint(AppLanguage.text("撳入去編輯呢筆交易", "Edits this transaction", code: appLanguage))
                                 .listRowBackground(Theme.card)
                                 .listRowInsets(EdgeInsets(top: 4, leading: Theme.pageMargin, bottom: 4, trailing: Theme.pageMargin))
                         }
@@ -918,6 +937,7 @@ struct LedgerView: View {
             // v4.1.10：46pt 半透明藍，底下內容透得見；絕對冇黑邊，
             // 淨係 1pt 淺藍半透明幼邊定圓形，冇深色陰影光暈。
             Image(systemName: "plus")
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .font(.headline)
                 .fontWeight(.bold)
                 .foregroundStyle(.white)
@@ -933,6 +953,7 @@ struct LedgerView: View {
         .padding(.bottom, 16)
         .accessibilityIdentifier("addTransactionButton")
         .accessibilityLabel(AppLanguage.text("新增交易", "Add transaction", code: appLanguage))
+        .accessibilityHint(AppLanguage.text("開新增交易表格", "Opens the add transaction form", code: appLanguage))
     }
 
     private func confirmTransaction(_ transaction: LedgerTransaction) {
@@ -1099,6 +1120,7 @@ struct PendingRowView: View {
             action()
         } label: {
             Image(systemName: systemName)
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .font(.caption)
                 .fontWeight(.bold)
                 .foregroundStyle(color)

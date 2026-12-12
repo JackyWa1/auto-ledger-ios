@@ -106,6 +106,7 @@ showingShortcutSetup = true
 } label: {
 HStack(spacing: 10) {
 Image(systemName: "bolt.fill")
+    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
 .font(.headline)
 VStack(alignment: .leading, spacing: 2) {
 Text(t("一鍵設定自動記帳捷徑", "One-tap auto-logging Shortcut setup"))
@@ -119,6 +120,7 @@ Text(t("通知同錢包點卡自動入待確認，撳入去跟住設定", "Notif
 }
 Spacer()
 Image(systemName: "chevron.right")
+    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
 .font(.caption)
 }
 .foregroundStyle(.white)
@@ -555,6 +557,8 @@ struct CustomCategoryEditor: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(t("圖示 \(emoji)", "Icon \(emoji)"))
+                                .accessibilityAddTraits(effectiveIcon == emoji ? [.isButton, .isSelected] : [.isButton])
                             }
                         }
                     }
@@ -583,6 +587,7 @@ struct CustomCategoryEditor: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(colorHex == option.hex ? [.isButton, .isSelected] : [.isButton])
                             }
                         }
                         Text(t("顏色係分類圖示嘅顏色，唔係文字顏色。", "This is the colour of the category icon, not the text colour."))
@@ -668,6 +673,7 @@ struct CategoryListView: View {
                                         .clipShape(Circle())
                                 } else {
                                     Image(systemName: category.systemImageName)
+                                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                         .foregroundStyle(Theme.categoryColor(category))
                                         .frame(width: 34, height: 34)
                                         .background(Theme.categoryColor(category).opacity(0.16))
@@ -677,6 +683,7 @@ struct CategoryListView: View {
                                     .foregroundStyle(Theme.text)
                                 Spacer()
                                 Image(systemName: "chevron.right")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
                             }
@@ -704,6 +711,7 @@ struct CategoryListView: View {
                                     .foregroundStyle(Theme.text)
                                 Spacer()
                                 Image(systemName: "chevron.right")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
                             }
@@ -935,11 +943,13 @@ struct ShortcutSetupView: View {
                             ShareLink(item: shortcutURL) {
                                 HStack(spacing: 10) {
                                     Image(systemName: "square.and.arrow.down.fill")
+                                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                         .font(.headline)
                                     Text(t("加入完整版捷徑（一撳加入）", "Add the full Shortcut (one tap)"))
                                         .font(.headline)
                                     Spacer()
                                     Image(systemName: "chevron.right")
+                                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                         .font(.caption)
                                 }
                                 .foregroundStyle(.white)
@@ -956,11 +966,13 @@ struct ShortcutSetupView: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "square.and.arrow.down.fill")
+                                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                         .font(.headline)
                                     Text(t("加入完整版捷徑（一撳加入）", "Add the full Shortcut (one tap)"))
                                         .font(.headline)
                                     Spacer()
                                     Image(systemName: "chevron.right")
+                                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                         .font(.caption)
                                 }
                                 .foregroundStyle(.white)
@@ -985,11 +997,13 @@ struct ShortcutSetupView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "bolt.fill")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .font(.headline)
                                 Text(t("開啟捷徑 App 建立自動化", "Open the Shortcuts app to create automations"))
                                     .font(.headline)
                                 Spacer()
                                 Image(systemName: "arrow.up.forward.app")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             }
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity, alignment: .leading)

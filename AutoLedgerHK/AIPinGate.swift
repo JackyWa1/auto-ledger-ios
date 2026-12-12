@@ -217,6 +217,9 @@ struct GeminiUnlockPadView: View {
             }
         }
         .padding(.vertical, 4)
+        // Round16：圓點以前 VoiceOver 完全讀唔到入咗幾多位（唔讀內容，只讀位數）。
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(t("已輸入 \(pin.count) 位，共 6 位", "\(pin.count) of 6 digits entered"))
     }
 
     private var padGrid: some View {
@@ -234,6 +237,7 @@ struct GeminiUnlockPadView: View {
                     }
                 } label: {
                     Image(systemName: "delete.left")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.title3)
                         .foregroundStyle(Theme.text)
                         .frame(maxWidth: .infinity, minHeight: 52)

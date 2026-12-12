@@ -397,6 +397,7 @@ private struct InsightsCardTitle: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: systemImage)
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 2) {
@@ -554,6 +555,7 @@ struct SpendingTrendCardView: View {
                 moveWindow(by: -1)
             } label: {
                 Image(systemName: "chevron.left")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.subheadline.weight(.semibold))
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
@@ -582,6 +584,7 @@ struct SpendingTrendCardView: View {
                 moveWindow(by: 1)
             } label: {
                 Image(systemName: "chevron.right")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.subheadline.weight(.semibold))
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
@@ -648,6 +651,7 @@ struct SpendingTrendCardView: View {
             .simultaneousGesture(swipeGesture)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityChartLabel)
+            .accessibilityHint(AppLanguage.text("撳圖表睇嗰段詳情，左右掃切換窗口；亦可以用上一個／下一個窗口掣", "Tap the chart for that period's detail, or swipe to change window; the previous and next window buttons do the same"))
         }
         .frame(height: 190)
         .overlay(alignment: .topLeading) {
@@ -900,8 +904,10 @@ struct SpendingTrendCardView: View {
                 }
             } label: {
                 Image(systemName: "xmark.circle.fill")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .foregroundStyle(Theme.secondaryText)
-                    .frame(minWidth: 36, minHeight: 36)
+                    // Round16：36pt 細過 HIG 44pt 最小撳位。
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1136,6 +1142,7 @@ struct MerchantRankingCardView: View {
                 ZStack(alignment: .bottomTrailing) {
                     merchantAvatar(entry.merchant, size: rank == 1 ? 52 : 44)
                     Image(systemName: "medal.fill")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.caption)
                         .foregroundStyle(medal.color)
                         .background(Circle().fill(Theme.card).padding(-2))
@@ -1237,6 +1244,7 @@ struct MerchantRankingCardView: View {
                         .foregroundStyle(Theme.secondaryText)
                 }
                 Image(systemName: "chevron.right")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -1312,6 +1320,7 @@ struct MerchantTransactionsSheet: View {
                     ForEach(Array(entry.transactions.enumerated()), id: \.offset) { _, transaction in
                         HStack(spacing: 12) {
                             Image(systemName: transaction.category.systemImageName)
+                                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                 .foregroundStyle(Theme.categoryColor(transaction.category))
                                 .frame(minWidth: 28)
                             VStack(alignment: .leading, spacing: 2) {
@@ -1505,6 +1514,7 @@ struct WeeklySavingsCardView: View {
 
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "lightbulb.fill")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .foregroundStyle(Color(red: 0.98, green: 0.78, blue: 0.25))
                 Text(suggestionText)
                     .font(.subheadline)
@@ -1615,6 +1625,7 @@ struct WeeklySavingsCardView: View {
     private func infoRow(systemImage: String, label: String, value: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: systemImage)
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .foregroundStyle(Theme.accent)
                 .frame(minWidth: 24)
             Text(label)
@@ -1699,6 +1710,7 @@ struct BudgetDayWeekMonthCardView: View {
                 if result.isOverBudget {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .foregroundStyle(Theme.expense)
                         Text(AppLanguage.text(
                             "本月已經超支 \(FeatureStore.maskedBalanceText(-result.remainingMinor))，日預算變負數，之後每日要慳返先追得返。",

@@ -437,6 +437,7 @@ struct ChipView: View {
         HStack(spacing: 4) {
             if let systemImage = systemImage {
                 Image(systemName: systemImage)
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.caption2)
             }
             Text(text)
@@ -460,6 +461,7 @@ struct MonthSwitcher: View {
                 monthOffset -= 1
             } label: {
                 Image(systemName: "chevron.left")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.headline)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
@@ -474,6 +476,7 @@ struct MonthSwitcher: View {
                 monthOffset += 1
             } label: {
                 Image(systemName: "chevron.right")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.headline)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
@@ -498,6 +501,7 @@ struct MeowneyWordmark: View {
             .scaledToFit()
             .frame(height: 28)
             .accessibilityLabel("Meowneys")
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -510,7 +514,8 @@ struct MeowneyLogoAvatar: View {
             .scaledToFill()
             .frame(width: size, height: size)
             .clipShape(Circle())
-            .accessibilityLabel("Meowneys")
+            // Round16：頭像旁邊永遠有文字標題，唔好同 VoiceOver 重覆讀「Meowneys」。
+            .accessibilityHidden(true)
     }
 }
 
@@ -529,6 +534,7 @@ struct MeowneyHeader<RightContent: View>: View {
                         onBack?()
                     } label: {
                         Image(systemName: "chevron.left")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .font(.headline)
                             .fontWeight(.bold)
                             .foregroundStyle(Theme.accent)
@@ -569,6 +575,7 @@ struct GeminiLockedBadge: View {
             Image(systemName: "chevron.right")
                 .font(.caption2)
                 .fontWeight(.bold)
+                .accessibilityHidden(true)
         }
         .foregroundStyle(Color(red: 102.0 / 255.0, green: 194.0 / 255.0, blue: 1.0))
         .padding(.horizontal, 9)
@@ -633,6 +640,7 @@ struct CategoryIconView: View {
                     .minimumScaleFactor(0.6)
             } else {
                 Image(systemName: category.systemImageName)
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.body)
                     .foregroundStyle(iconColor)
             }
@@ -640,5 +648,8 @@ struct CategoryIconView: View {
         .frame(width: scaledSize, height: scaledSize)
         .background(showBackground ? iconColor.opacity(0.16) : Color.clear)
         .clipShape(Circle())
+        // Round16：分類圖示係裝飾（旁邊永遠有分類名／商戶名文字），
+        // 唔隱藏 VoiceOver 會逐行讀 SF Symbol 名／emoji，遮住真正內容。
+        .accessibilityHidden(true)
     }
 }

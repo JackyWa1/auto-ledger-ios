@@ -133,7 +133,7 @@ struct TransactionEditorView: View {
     @State private var receiptImage: UIImage? = nil
     @State private var receiptData: Data? = nil
 
-    private let currencies = ["HKD", "USD", "JPY", "KRW", "THB", "CNY", "EUR", "GBP"]
+    private let currencies = ["HKD", "USD", "JPY", "KRW", "THB", "TWD", "CNY", "EUR", "GBP"]
     private let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
 
     init(transaction: LedgerTransaction?) {
@@ -293,6 +293,7 @@ struct TransactionEditorView: View {
                             Spacer()
                             TextField("0.00", text: $amountText)
                                 .keyboardType(.decimalPad)
+                                .accessibilityLabel(AppLanguage.text("金額", "Amount", code: appLanguage))
                                 .multilineTextAlignment(.trailing)
                                 // Round13：固定 130pt 喺 AX 字級／細屏會擠壓
                                 // 「金額」標籤同貨幣 picker，改上限可縮。
@@ -313,13 +314,16 @@ struct TransactionEditorView: View {
                                     .foregroundStyle(Theme.text)
                                 Spacer()
                                 CategoryIconView(category: category, customCategoryName: customCategoryName, size: 28)
-                                Text(customCategoryName.isEmpty ? category.rawValue : customCategoryName)
+                                Text(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))
                                     .foregroundStyle(Theme.secondaryText)
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
+                                    .accessibilityHidden(true)
                             }
                         }
+                        .accessibilityLabel(AppLanguage.text("分類，\(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))", "Category, \(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))", code: appLanguage))
+                        .accessibilityHint(AppLanguage.text("撳入去揀分類", "Choose a category", code: appLanguage))
                         if !FeatureStore.customCategories.isEmpty {
                             Picker(AppLanguage.text("自訂分類", "Custom Category", code: appLanguage), selection: $customCategoryName) {
                                 Text(AppLanguage.text("（用內置分類）", "(Use built-in category)", code: appLanguage)).tag("")
@@ -379,6 +383,7 @@ struct TransactionEditorView: View {
                                 .scaledToFit()
                                 .frame(maxHeight: 180)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .accessibilityLabel(AppLanguage.text("已附上嘅收據相片", "Attached receipt photo", code: appLanguage))
                             Button(AppLanguage.text("移除收據相片", "Remove receipt photo", code: appLanguage), role: .destructive) {
                                 self.receiptImage = nil
                                 receiptData = nil
@@ -486,11 +491,12 @@ struct TransactionEditorView: View {
                     HStack(spacing: 4) {
                         Text("#" + DisplayNames.localized(tag))
                         Image(systemName: "xmark")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .font(.caption2)
                     }
                     .font(.caption)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .frame(minHeight: 44)
                     .background(Theme.accent.opacity(0.18))
                     .foregroundStyle(Theme.accent)
                     .clipShape(Capsule())
@@ -510,7 +516,7 @@ struct TransactionEditorView: View {
                     Text("#" + DisplayNames.localized(tag))
                         .font(.caption)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .frame(minHeight: 44)
                         .background(Theme.cardLight)
                         .foregroundStyle(Theme.secondaryText)
                         .clipShape(Capsule())
@@ -546,13 +552,14 @@ struct TransactionEditorView: View {
         } label: {
             Text(directionLabel(value))
                 .font(.headline)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.vertical, 10)
                 .background(direction == value ? Theme.directionColor(value) : Color.clear)
                 .foregroundStyle(direction == value ? Color.black : Theme.secondaryText)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(direction == value ? [.isButton, .isSelected] : [.isButton])
     }
 
     private func save() {
@@ -689,6 +696,7 @@ struct CategoryGridView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(selected == category && (customSelected?.wrappedValue ?? "").isEmpty ? [.isButton, .isSelected] : [.isButton])
                             }
                         }
                         if !FeatureStore.customCategories.isEmpty {
@@ -714,6 +722,7 @@ struct CategoryGridView: View {
                                                     .clipShape(Circle())
                                             } else {
                                                 Image(systemName: custom.icon)
+                                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                                     .font(.title3)
                                                     .foregroundStyle(Theme.accent)
                                                     .frame(width: 52, height: 52)

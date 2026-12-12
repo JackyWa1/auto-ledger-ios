@@ -103,6 +103,31 @@ struct CalendarMonthView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
+        // Round16：日曆格以前淨係讀「15」同金額，唔知邊年邊月、係咪今日。
+        .accessibilityLabel(calendarDayAccessibilityLabel(day: day, total: total))
+        .accessibilityHint(AppLanguage.text("撳入去睇嗰日交易", "Shows that day's transactions", code: appLanguage))
+    }
+
+    private func calendarDayAccessibilityLabel(day: Int, total: Int) -> String {
+        let date = Calendar.current.date(byAdding: .day, value: day - 1, to: LedgerFormat.startOfMonth(month)) ?? month
+        let formatter = DateFormatter()
+        if AppLanguage.isEnglish(code: appLanguage) {
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MMMM d, yyyy"
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+            formatter.dateFormat = "yyyy年M月d日"
+        }
+        var parts = [formatter.string(from: date)]
+        if isToday(day) {
+            parts.append(AppLanguage.text("今日", "today", code: appLanguage))
+        }
+        if total > 0 {
+            parts.append(AppLanguage.text("支出 \(FeatureStore.maskedBalanceText(total))", "spending \(FeatureStore.maskedBalanceText(total))", code: appLanguage))
+        } else {
+            parts.append(AppLanguage.text("未有支出", "no spending", code: appLanguage))
+        }
+        return parts.joined(separator: AppLanguage.isEnglish(code: appLanguage) ? ", " : "，")
     }
 }
 
@@ -212,6 +237,7 @@ struct BudgetView: View {
                         Image(systemName: "chart.pie")
                             .font(.largeTitle)
                             .foregroundStyle(Theme.secondaryText)
+                            .accessibilityHidden(true)
                         Text(AppLanguage.text("未設定每月預算", "No monthly budget set", code: appLanguage))
                             .font(.headline)
                             .foregroundStyle(Theme.text)
@@ -243,6 +269,8 @@ struct BudgetView: View {
                                 showingEditor = true
                             }
                             .foregroundStyle(Theme.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityLabel(AppLanguage.text("修改每月預算", "Edit monthly budget", code: appLanguage))
                         }
                         // v4.1.4：預算金額全部經 maskedBalanceText，隱藏結餘開咗就變「****」。
                         Text(AppLanguage.text("已用", "Used", code: appLanguage) + " \(FeatureStore.maskedBalanceText(monthExpense)) / \(FeatureStore.maskedBalanceText(budgetDisplayMinor))")
@@ -257,6 +285,12 @@ struct BudgetView: View {
                             }
                         }
                         .frame(height: 14)
+                        // Round16：自畫進度條 VoiceOver 以前完全跳過，唔知用咗幾多成。
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(AppLanguage.text("預算使用進度", "Budget usage", code: appLanguage))
+                        .accessibilityValue(hideBalances
+                            ? AppLanguage.text("金額已隱藏", "amount hidden", code: appLanguage)
+                            : AppLanguage.text("已用 \(Int((progress * 100).rounded()))%", "\(Int((progress * 100).rounded()))% used", code: appLanguage))
                         if monthExpense > budgetDisplayMinor {
                             Text(AppLanguage.text("已超出預算", "Over budget by", code: appLanguage) + " \(FeatureStore.maskedBalanceText(monthExpense - budgetDisplayMinor))")
                                 .font(.subheadline)
@@ -363,7 +397,9 @@ struct BudgetView: View {
                 }
             }
             .frame(height: 8)
+            .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .combine)
     }
 
     private var dailyTrendCard: some View {
@@ -382,6 +418,8 @@ struct BudgetView: View {
                     }
                 }
                 .frame(height: 96)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(AppLanguage.text("每日支出趨勢圖，最高一日 \(FeatureStore.maskedBalanceText(maxDailyExpense))", "Daily spending trend chart, highest day \(FeatureStore.maskedBalanceText(maxDailyExpense))", code: appLanguage))
                 HStack(spacing: 2) {
                     ForEach(1...daysInMonth, id: \.self) { day in
                         Text(day % 5 == 0 || day == 1 ? "\(day)" : "")
@@ -392,6 +430,7 @@ struct BudgetView: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
+                .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -418,6 +457,7 @@ struct BudgetView: View {
                 Section(AppLanguage.text("每月預算（港幣）", "Monthly budget (HKD)", code: appLanguage)) {
                     TextField(AppLanguage.text("例如 8000", "e.g. 8000", code: appLanguage), text: $budgetText)
                         .keyboardType(.decimalPad)
+                        .accessibilityLabel(AppLanguage.text("每月預算（港幣）", "Monthly budget (HKD)", code: appLanguage))
                 }
                 Section {
                     Button(AppLanguage.text("儲存預算", "Save budget", code: appLanguage)) {
@@ -459,6 +499,7 @@ struct MonthlyNoteView: View {
                 .foregroundStyle(Theme.text)
             TextEditor(text: $noteText)
                 .scrollContentBackground(.hidden)
+                .accessibilityLabel(AppLanguage.text("\(LedgerFormat.monthTitle(month))備註內容", "\(LedgerFormat.monthTitle(month)) notes", code: appLanguage))
                 .padding(10)
                 .background(Theme.card)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -620,6 +661,9 @@ struct SubscriptionListView: View {
                     showingAddRule = true
                 } label: {
                     Image(systemName: "plus")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel(AppLanguage.text("新增定期交易", "Add recurring transaction", code: appLanguage))
             }
@@ -662,7 +706,8 @@ struct SubscriptionListView: View {
                     .foregroundStyle(Theme.expense)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Toggle("", isOn: rule.enabled)
+                // Round16：空 label Toggle VoiceOver 淨係讀「開關」，唔知邊條規則。
+                Toggle(AppLanguage.text("啟用 \(rule.wrappedValue.merchant) 定期交易", "Enable \(rule.wrappedValue.merchant) recurring transaction", code: appLanguage), isOn: rule.enabled)
                     .labelsHidden()
             }
             Text(frequencyLabel(frequency) + "・" + AppLanguage.text("下次 ", "Next ", code: appLanguage) + nextText + "・" + rule.wrappedValue.categoryRaw + "・" + rule.wrappedValue.accountName)
@@ -765,6 +810,7 @@ struct PendingTransactionsView: View {
                 if pending.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "checkmark.circle.fill")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .font(.largeTitle)
                             .foregroundStyle(Theme.accent)
                         Text(AppLanguage.text("冇待確認交易", "No pending transactions", code: appLanguage))
@@ -916,6 +962,7 @@ struct TrashView: View {
             if trashed.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "trash")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.largeTitle)
                         .foregroundStyle(Theme.secondaryText)
                     Text(AppLanguage.text("垃圾桶係空嘅", "Trash is empty", code: appLanguage))

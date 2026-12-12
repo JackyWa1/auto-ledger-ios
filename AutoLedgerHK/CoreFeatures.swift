@@ -515,7 +515,11 @@ enum FeatureStore {
     static let fallbackExchangeRates: [String: Double] = [
         "HKD": 1.0, "USD": 7.8, "JPY": 0.052, "CNY": 1.08, "EUR": 8.5,
         "GBP": 10.0, "KRW": 0.0055, "THB": 0.23, "AUD": 5.0, "CAD": 5.6,
-        "SGD": 5.8, "TWD": 0.25, "MOP": 0.97, "NZD": 4.6, "CHF": 8.8
+        "SGD": 5.8, "TWD": 0.25, "MOP": 0.97, "NZD": 4.6, "CHF": 8.8,
+        // Round16：parser 認得但以前冇後備匯率嘅貨幣會當 1.0——
+        // MYR 100 入帳變 HKD 100（實際約 185），統計成倍錯。
+        "MYR": 1.85, "PHP": 0.135, "IDR": 0.00048, "VND": 0.00030,
+        "INR": 0.092, "AED": 2.12
     ]
 
     static func exchangeRate(for currencyCode: String) -> Double {
@@ -565,7 +569,7 @@ enum FeatureStore {
     }
 
     static func refreshExchangeRates() async -> Bool {
-        guard let url = URL(string: "https://api.frankfurter.app/latest?from=HKD&to=USD,JPY,CNY,EUR,GBP,KRW,THB,AUD,CAD,SGD,NZD,CHF") else {
+        guard let url = URL(string: "https://api.frankfurter.app/latest?from=HKD&to=USD,JPY,CNY,EUR,GBP,KRW,THB,AUD,CAD,SGD,NZD,CHF,MYR,PHP,IDR,INR") else {
             return false
         }
         do {

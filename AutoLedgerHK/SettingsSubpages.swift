@@ -239,6 +239,7 @@ struct AIPrivacyView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .foregroundStyle(Theme.income)
                 Text(t("Gemini 已解鎖", "Gemini is unlocked"))
                     .font(.headline)

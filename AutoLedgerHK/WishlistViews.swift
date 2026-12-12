@@ -1006,6 +1006,7 @@ struct WishlistView: View {
                             showingForm = true
                         } label: {
                             Image(systemName: "plus")
+                                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                 .font(.headline)
                                 .fontWeight(.bold)
                                 .foregroundStyle(Theme.text)
@@ -1091,6 +1092,7 @@ struct WishlistView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.subheadline)
                 Text(title)
                     .font(.headline)
@@ -1242,6 +1244,7 @@ struct WishlistView: View {
             Spacer(minLength: 4)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.caption)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.secondaryText)
@@ -1267,6 +1270,7 @@ struct WishlistView: View {
         } label: {
             // 跟全 app FAB 規格：46pt 半透明藍，冇黑邊。
             Image(systemName: "plus")
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .font(.headline)
                 .fontWeight(.bold)
                 .foregroundStyle(.white)
@@ -1351,6 +1355,7 @@ private struct WishCardView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: isLiked ? "heart.fill" : "heart")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.subheadline)
                 Text("\(wish.likes)")
                     .font(.subheadline)
@@ -1481,6 +1486,7 @@ private struct WishDetailView: View {
                         .tint(Color.white)
                 } else {
                     Image(systemName: isLiked ? "heart.fill" : "heart")
+                        .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.headline)
                 }
                 Text(isLiked
@@ -1638,6 +1644,8 @@ private struct WishFormView: View {
 
     private func textField(placeholder: String, text: Binding<String>) -> some View {
         TextField(placeholder, text: text)
+            // Round16：placeholder 入咗字就消失，固定做 accessibility label。
+            .accessibilityLabel(placeholder)
             .font(.body)
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 14)

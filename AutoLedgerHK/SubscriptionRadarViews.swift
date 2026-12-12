@@ -1204,7 +1204,7 @@ struct SubscriptionRuleEditorView: View {
 
     /// 貨幣選項同其他入帳頁一致（含 KRW／THB）；舊規則貨幣唔喺清單都要顯示到。
     private var currencyOptions: [String] {
-        let options = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP"]
+        let options = ["HKD", "CNY", "JPY", "KRW", "THB", "TWD", "USD", "EUR", "GBP"]
         return options.contains(draft.currencyCode) ? options : options + [draft.currencyCode]
     }
 
@@ -1361,6 +1361,7 @@ struct SubscriptionCatalogView: View {
 
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .foregroundStyle(Theme.secondaryText)
                 TextField(t("搜尋服務…", "Search services…"), text: $searchText)
                     .autocorrectionDisabled()
@@ -1369,6 +1370,7 @@ struct SubscriptionCatalogView: View {
                         searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .foregroundStyle(Theme.secondaryText)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
@@ -1426,12 +1428,15 @@ struct SubscriptionCatalogView: View {
                 .overlay(Capsule().stroke(isSelected ? Theme.accent : Theme.border, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        // Round16：揀咗邊個分類淨係靠顏色，VoiceOver 要有 selected trait。
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
     }
 
     private func entryCard(_ entry: HKSubscriptionCatalog.Entry) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: entry.systemImage)
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .foregroundStyle(Theme.accent)
                     .frame(width: 30, height: 30)
                     .background(Theme.accent.opacity(0.14))
@@ -1611,6 +1616,7 @@ struct SubscriptionReminderBannerView: View {
                     Image(systemName: "bell.fill")
                         .font(.caption)
                         .foregroundStyle(Theme.expense)
+                        .accessibilityHidden(true)
                     Text(bannerText(item))
                         .font(.caption)
                         .foregroundStyle(Theme.text)
@@ -1622,6 +1628,7 @@ struct SubscriptionReminderBannerView: View {
                         hiddenKeys = SubscriptionRadarStore.hiddenReminderKeys
                     } label: {
                         Image(systemName: "xmark")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .font(.caption)
                             .fontWeight(.bold)
                             .foregroundStyle(Theme.secondaryText)
@@ -1629,7 +1636,7 @@ struct SubscriptionReminderBannerView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(t("隱藏呢個提醒", "Hide this reminder"))
+                    .accessibilityLabel(t("隱藏 \(item.rule.merchant) 提醒", "Hide the \(item.rule.merchant) reminder"))
                 }
                 .padding(.leading, 10)
                 .padding(.vertical, 2)
@@ -2018,6 +2025,7 @@ struct SubscriptionRadarView: View {
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "repeat.circle.fill")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .foregroundStyle(rule.enabled ? Theme.accent : Theme.secondaryText)
                     .frame(width: 30, height: 30)
                     .background(Theme.accent.opacity(0.14))
@@ -2057,6 +2065,7 @@ struct SubscriptionRadarView: View {
                     }
                 }
                 Image(systemName: "chevron.right")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                     .padding(.top, 4)
@@ -2103,6 +2112,7 @@ struct SubscriptionRadarView: View {
     private var reminderToggleRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "bell.fill")
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(t("扣款提醒", "Charge reminders"))
@@ -2115,7 +2125,8 @@ struct SubscriptionRadarView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
-            Toggle("", isOn: $reminderEnabled)
+            // Round16：空 label Toggle VoiceOver 淨係讀「開關」。
+            Toggle(t("扣款提醒", "Charge reminders"), isOn: $reminderEnabled)
                 .labelsHidden()
         }
         .padding(12)
@@ -2127,6 +2138,7 @@ struct SubscriptionRadarView: View {
     private func sectionHeader(title: String, systemImage: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: systemImage)
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .foregroundStyle(Theme.accent)
             Text(title)
                 .font(.headline)

@@ -349,13 +349,14 @@ struct StatsView: View {
         } label: {
             Text(directionLabel(value))
                 .font(.headline)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.vertical, 10)
                 .background(direction == value ? Theme.directionColor(value) : Color.clear)
                 .foregroundStyle(direction == value ? Color.black : Theme.secondaryText)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(direction == value ? [.isButton, .isSelected] : [.isButton])
     }
 
     private var periodSelectorLabel: String {
@@ -384,6 +385,7 @@ struct StatsView: View {
                 movePeriod(by: -1)
             } label: {
                 Image(systemName: "chevron.left")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.subheadline)
                     .fontWeight(.bold)
                     .frame(width: 44, height: 44)
@@ -400,6 +402,7 @@ struct StatsView: View {
                 movePeriod(by: 1)
             } label: {
                 Image(systemName: "chevron.right")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.subheadline)
                     .fontWeight(.bold)
                     .frame(width: 44, height: 44)
@@ -433,13 +436,14 @@ struct StatsView: View {
             Text(label)
                 .font(.subheadline)
                 .fontWeight(.semibold)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.vertical, 8)
                 .background(granularity == value ? Theme.accent : Color.clear)
                 .foregroundStyle(granularity == value ? Color.white : Theme.secondaryText)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(granularity == value ? [.isButton, .isSelected] : [.isButton])
     }
 
     // v4.1.10：疊色 Bar（照 Ching 款，Wong 22:41 批准）——每段一條柱按分類顏色疊，
@@ -684,10 +688,12 @@ struct StatsView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(1)
                     .frame(minWidth: 40, alignment: .trailing)
+                // Round16：呢行唔係掣，chevron 唔好俾 VoiceOver 當可撳提示讀。
                 Image(systemName: "chevron.right")
                     .font(.caption2)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.secondaryText)
+                    .accessibilityHidden(true)
             }
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
@@ -699,8 +705,10 @@ struct StatsView: View {
                 }
             }
             .frame(height: 5)
+            .accessibilityHidden(true)
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -751,6 +759,11 @@ private struct StatsChartCardView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // Round16：柱以前 VoiceOver 淨係讀縮寫金額同標籤，
+                    // 唔知邊支係揀緊嗰期、撳咗會點。
+                    .accessibilityLabel(bar.label + AppLanguage.text("，總數 ", ", total ") + (hideBalances ? AppLanguage.text("金額已隱藏", "amount hidden") : compactBarAmount(bar.total)))
+                    .accessibilityHint(AppLanguage.text("撳入去睇嗰期", "Shows that period"))
+                    .accessibilityAddTraits(index == bars.count - 1 ? [.isButton, .isSelected] : [.isButton])
                 }
             }
             // Round13：固定 210pt 高喺 AX 字級下柱頂金額＋柱底標籤
@@ -1140,6 +1153,7 @@ struct AIInsightsView: View {
                 aiMonthOffset -= 1
             } label: {
                 Image(systemName: "chevron.left")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .frame(width: 44, height: 44)
             }
             .accessibilityLabel(t("上個月", "Previous month"))
@@ -1154,6 +1168,7 @@ struct AIInsightsView: View {
                 }
             } label: {
                 Image(systemName: "chevron.right")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .frame(width: 44, height: 44)
             }
             .accessibilityLabel(t("下個月", "Next month"))
@@ -1240,6 +1255,7 @@ struct AIInsightsView: View {
                             .multilineTextAlignment(.leading)
                         Spacer()
                         Image(systemName: "chevron.right")
+                            .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -1560,6 +1576,7 @@ struct AIInsightsView: View {
     private func alertCard(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
+                .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .foregroundStyle(.orange)
             Text(text)
                 .font(.subheadline)
@@ -1597,6 +1614,7 @@ struct AIInsightsView: View {
                 submitAsk()
             } label: {
                 Image(systemName: "arrow.up")
+                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.headline)
                     .fontWeight(.bold)
                     .foregroundStyle(Color.white)
@@ -1762,6 +1780,7 @@ struct AccountsView: View {
                         ForEach(currentBalances) { account in
                             HStack(spacing: 12) {
                                 Image(systemName: "wallet.pass.fill")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .foregroundStyle(Theme.accent)
                                     .frame(width: 32, height: 32)
                                     .background(Theme.accent.opacity(0.16))
@@ -1787,11 +1806,16 @@ struct AccountsView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
                                 Image(systemName: "chevron.right")
+                                    .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
                             }
                             .contentShape(Rectangle())
                             .onTapGesture { selectedAccount = account }
+                            // Round16：onTapGesture 戶口行 VoiceOver 以前唔知撳得。
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHint(AppLanguage.text("撳入去睇戶口交易同設定期初結餘", "Shows account transactions and opening balance settings", code: appLanguage))
                             .listRowBackground(Theme.card)
                         }
                     }
@@ -1956,6 +1980,7 @@ struct AccountDetailSheet: View {
                         Spacer()
                         TextField("0.00", text: $openingText)
                             .keyboardType(.numbersAndPunctuation)
+                            .accessibilityLabel(AppLanguage.text("\(DisplayNames.localized(accountName)) 期初結餘（港幣）", "\(DisplayNames.localized(accountName)) opening balance (HKD)", code: appLanguage))
                             .multilineTextAlignment(.trailing)
                             .frame(maxWidth: 150)
                     }
@@ -2030,6 +2055,7 @@ struct OpeningBalancesSheet: View {
                             Spacer()
                             TextField("0.00", text: binding(for: name))
                                 .keyboardType(.numbersAndPunctuation)
+                                .accessibilityLabel(AppLanguage.text("\(DisplayNames.localized(name)) 期初結餘（港幣）", "\(DisplayNames.localized(name)) opening balance (HKD)", code: appLanguage))
                                 .multilineTextAlignment(.trailing)
                                 .frame(maxWidth: 150)
                         }
@@ -2093,6 +2119,7 @@ struct OpeningBalanceRow: View {
             Spacer()
             TextField("0.00", text: $text)
                 .keyboardType(.numbersAndPunctuation)
+                .accessibilityLabel(AppLanguage.text("\(DisplayNames.localized(accountName)) 期初結餘（港幣）", "\(DisplayNames.localized(accountName)) opening balance (HKD)", code: appLanguage))
                 .multilineTextAlignment(.trailing)
                 .frame(maxWidth: 140)
             Button(AppLanguage.text(saved ? "已存" : "儲存", saved ? "Saved" : "Save", code: appLanguage)) {
