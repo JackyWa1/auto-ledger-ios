@@ -250,6 +250,8 @@ enum BankMessageParser {
            // 係開支名本身，唔係推廣文案；推廣訊號少過兩
            // 組先豁免，租屋優惠推廣照忽略。
            !isRentShorthand(lower),
+           // Round58：現金回贈／簽帳簡寫入面嘅「回贈」係交易名本身，唔係推廣文案；推廣訊號少過兩組先豁免，回贈推廣照忽略。
+           !isCreditCardShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -330,7 +332,8 @@ enum BankMessageParser {
             || isTravelNotice(lower)
             || isSubscriptionNotice(lower)
             || isRentNotice(lower)
-            || isSalaryNotice(lower)) {
+            || isSalaryNotice(lower)
+            || isCreditCardNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -404,10 +407,15 @@ enum BankMessageParser {
         // 轉賬，支出統計見唔到供款，信用卡欠款仲無端端減。
         // 還卡數／結餘轉戶照舊係轉賬。
         let debt = debtKind(in: lower, merchantLower: merchantLower)
+        // Round58：信用卡種類早啲判，方向／分類覆寫共用。
+        let creditCard = creditCardKind(in: lower, merchantLower: merchantLower)
         let isRepaymentOrTopUp = (lower.contains("還款") || lower.contains("增值")
-            || debt == .cardTransfer || debt == .balanceTransfer)
+            || debt == .cardTransfer || debt == .balanceTransfer
+            || creditCard == .repayment || creditCard == .cashAdvance)
             && !isMortgageRepaymentWording(lower)
             && debt != .loanExpense && debt != .feeExpense
+            && creditCard != .fee && creditCard != .income
+            && creditCard != .spending && creditCard != .installment
         // 八達通增值：OCL*OCTOPUS 商戶描述／Octopus 增值／Mox 卡扣
         // Octopus 商戶都係增值轉賬，唔係消費——就算訊息寫住「消費」
         // （Mox 通知寫法）都唔可以變支出，否則會同八達通 app 嘅
@@ -1426,7 +1434,9 @@ enum BankMessageParser {
                 direction = .income
                 directionAmbiguous = false
             case .expense:
-                if containsAny(lower, ["退款", "退回", "refund"]),
+                // Round58 sweep：人工成本／招聘費回贈同
+                // 退款一樣係支出退回收入，唔係再俾多次。
+                if containsAny(lower, ["退款", "退回", "回贈", "refund"]),
                    !containsAny(lower, salaryIncomeKeywords) {
                     direction = .income
                     directionAmbiguous = false
@@ -1434,6 +1444,40 @@ enum BankMessageParser {
                     direction = .expense
                     directionAmbiguous = false
                 }
+            }
+        }
+        // Round58：信用卡方向覆寫——簽帳碌卡消費／
+        // 年費財務費用利息遲繳費／分期供款係支出；
+        // 現金回贈積分兌換現金／年費退回係收入；還
+        // 款找數自動還款係銀行→信用卡轉賬（簽賬嗰
+        // 陣已入支出，唔雙重計算）；預借現金現金透
+        // 支係信用卡→銀行轉賬（借返嚟嘅錢唔係收入，
+        // 之後還款再轉賬）；積分兌換禮券里數係轉賬
+        // 待確認（跟積分兌換機票先例）。零售商戶簽
+        // 帳回贈、信用卡捐款、八達通增值喺
+        // creditCardKind 排除，照跟商戶／慈善／交通。
+        if let creditCard = creditCard {
+            switch creditCard {
+            case .spending, .fee, .installment:
+                if containsAny(lower, ["退款", "退回", "refund"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .repayment, .cashAdvance:
+                direction = .transfer
+                directionAmbiguous = false
+                if creditCard == .cashAdvance {
+                    reviewReasons.append(AppLanguage.text("預借現金當轉賬（唔係收入），請核對戶口", "Cash advance treated as a transfer (not income) — please check the accounts"))
+                }
+            case .pointsTransfer:
+                direction = .transfer
+                directionAmbiguous = true
             }
         }
         // Round54：積分／里數／優惠券兌換機票酒店唔
@@ -1932,6 +1976,13 @@ enum BankMessageParser {
             category = rentCat
         } else if containsAny(lower, rentSalaryKeywords) {
             category = .salary
+        }
+        // Round58：信用卡分類固定「其他」（年費財務
+        // 費用唔俾年費訂閱搶、現金回贈唔俾回贈商戶
+        // 搶、預借現金唔俾現金購物搶）；零售商戶簽
+        // 帳喺 creditCardKind 排除，照跟商戶分類。
+        if creditCard != nil, !octopusTopUp {
+            category = .other
         }
         // Round54：積分兌換機票分類照舊其他，唔俾商
         // 戶表「機票」搶做交通支出（方向上面已拗返
@@ -2846,8 +2897,18 @@ enum BankMessageParser {
         }
         // Round57：人工成本／薪金支出／招聘費唔係收
         // 入——裸「人工成本」捷徑 fallback 唔可以當
-        // 收入；薪金花紅日薪職津先係收入。
+        // 收入；薪金花紅日薪職津先係收入。Round58
+        // sweep：人工成本／招聘費回贈係支出退回收入。
         if salaryKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
+            return false
+        }
+        // Round58：信用卡年費利息簽帳還款預借現金唔
+        // 係收入——裸「信用卡利息」有「利息」字眼，
+        // 捷徑 fallback 唔可以當收入；現金回贈／年
+        // 費退回／費用退款先係收入。
+        if let creditCard = creditCardKind(in: lower),
+           creditCard != .income,
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
@@ -3435,6 +3496,14 @@ enum BankMessageParser {
             in: merchantLower, merchantLower: merchantLower) {
             return salary == .expense
         }
+        // Round58：簽帳年費財務費用分期商戶係支出商
+        // 戶；現金回贈還款預借現金積分兌換唔係消費
+        // 商戶，捷徑 fallback 唔可以當支出。
+        if let creditCard = creditCardKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return creditCard == .spending || creditCard == .fee
+                || creditCard == .installment
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3702,6 +3771,17 @@ enum BankMessageParser {
         if salaryKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
+        }
+        // Round58：信用卡還款找數／預借現金係強轉賬
+        // 字眼；簽帳年費回贈「轉賬成功」係外部收支，
+        // 唔算；八達通增值照舊係。
+        if let creditCard = creditCardKind(in: lower) {
+            if creditCard == .repayment || creditCard == .cashAdvance {
+                return true
+            }
+            if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                return false
+            }
         }
         // Round33：搬屋費／按金「轉賬成功」係俾外人嘅錢，
         // 按金退回係外部收入，都唔算強轉賬字眼；信用卡
@@ -4009,6 +4089,26 @@ enum BankMessageParser {
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
+        }
+        // Round58：信用卡還款找數填銀行→信用卡、預
+        // 借現金填信用卡→銀行（櫃員機攞現金填現金）；
+        // 簽帳年費回贈積分係外部收支，唔填轉賬目的
+        // 地；八達通增值上面已先處理。
+        if let creditCard = creditCardKind(
+            in: lower, merchantLower: merchant.lowercased()) {
+            switch creditCard {
+            case .repayment:
+                return ("銀行", "信用卡")
+            case .cashAdvance:
+                let destination = containsAny(lower, ["atm", "櫃員機"])
+                    ? "現金" : "銀行"
+                return ("信用卡", destination)
+            case .spending, .fee, .income, .installment, .pointsTransfer:
+                if !containsAny(lower, ["還款", "repayment", "增值",
+                                        "top-up", "top up", "充值"]) {
+                    return nil
+                }
+            }
         }
         // Round57：薪金收入／人工成本支出係外部收
         // 支，唔填轉賬目的地；信用卡還款／八達通增值
@@ -8233,6 +8333,13 @@ enum BankMessageParser {
         "餐廳收入", "餐飲收入", "外賣收入",
         "廚師收入", "侍應收入", "餐廳工資",
         "廚師工資", "侍應工資", "餐飲津貼",
+        // Round58 sweep 修 Round57：餐飲品牌＋薪金工
+        // 資複合詞以前俾裸品牌判做餐飲支出商戶。
+        "麥當勞薪金", "麥當勞工資", "麥當勞收入",
+        "大家樂薪金", "大家樂工資",
+        "星巴克薪金", "星巴克工資",
+        "茶餐廳薪金", "茶餐廳工資",
+        "餐廳薪金", "廚師薪金", "侍應薪金",
         "膳食津貼", "伙食津貼", "餐費津貼",
         "meal allowance", "dining allowance",
         "restaurant income", "chef income",
@@ -8544,7 +8651,13 @@ enum BankMessageParser {
         "檔主收入", "賣菜收入", "賣肉收入",
         "賣魚收入", "買餸津貼", "超市津貼",
         "街市津貼", "supermarket income",
-        "grocery allowance", "wet market income"
+        "grocery allowance", "wet market income",
+        // Round58 sweep 修 Round57：超市品牌＋薪金工
+        // 資複合詞以前俾裸品牌判做買餸支出商戶。
+        "惠康薪金", "惠康工資", "惠康收入",
+        "百佳薪金", "百佳工資", "百佳收入",
+        "一田薪金", "一田工資", "超市薪金",
+        "街市薪金", "街市工資"
     ]
 
     private static let groceryExpenseAllKeywords =
@@ -8870,6 +8983,11 @@ enum BankMessageParser {
         "司機佣金", "司機獎金", "巴士收入", "小巴收入",
         "港鐵收入",
         "運輸公司薪金",
+        // Round58 sweep 修 Round57：交通品牌＋薪金工
+        // 資複合詞以前俾裸品牌判做交通支出商戶。
+        "九巴薪金", "九巴工資", "港鐵薪金",
+        "巴士薪金", "的士薪金", "小巴薪金",
+        "司機薪金", "運輸公司工資",
         "transport allowance", "transport subsidy",
         "fare subsidy", "taxi driver income",
         "bus driver wages"
@@ -9140,6 +9258,9 @@ enum BankMessageParser {
         "電訊收入",
         "中電佣金", "寬頻佣金", "電訊佣金",
         "中電獎金", "港燈獎金", "電訊獎金",
+        // Round58 sweep 修 Round57：電訊／寬頻泛稱＋
+        // 薪金複合詞以前俾水電字眼判做家居支出。
+        "電訊薪金", "寬頻薪金",
         "electricity subsidy", "utility subsidy",
         "electricity allowance"
     ]
@@ -9550,6 +9671,12 @@ enum BankMessageParser {
         "店員佣金", "零售佣金", "崇光佣金",
         "售貨員獎金", "店員獎金", "崇光獎金",
         "購物補貼", "服飾補貼",
+        // Round58 sweep 修 Round57：零售／便利店品牌
+        // ＋薪金工資複合詞以前俾裸品牌判做購物支出。
+        "屈臣氏工資", "萬寧工資", "京東薪金",
+        "淘寶薪金", "屈臣氏收入", "萬寧收入",
+        "宜家收入", "便利店薪金", "便利店工資",
+        "7-eleven薪金", "7-eleven工資",
         "shopping allowance",
         "clothing allowance", "salesperson salary",
         "retail salary", "shop assistant salary"
@@ -13108,9 +13235,13 @@ enum BankMessageParser {
                                "屈臣氏", "萬寧", "莎莎",
                                "淘寶", "京東", "崇光",
                                "hktvmall", "ikea", "宜家"]
+        // Round58 sweep 修 Round57：零售品牌＋薪金工
+        // 資複合詞（惠康薪金／麥當勞工資／九巴工資）
+        // 係員工收入，唔俾零售商戶優先搶走；商戶名
+        // 本身冇薪金字眼（惠康買薪金用品）照舊 nil。
         if containsAny(merchantLower, retailMerchants),
            !containsInsuranceKeyword(
-               merchantLower, salaryIncomeKeywords) {
+               merchantLower, salaryKeywords) {
             return nil
         }
         if containsAny(lower, ["收款人", "轉賬予", "轉帳予",
@@ -13162,6 +13293,167 @@ enum BankMessageParser {
             return nil
         }
         return kind == .expense ? .misc : .salary
+    }
+
+    /// Round58：香港信用卡深挖（唔重複 Round30 還
+    /// 卡數貸款財務費用嗰套：簽帳碌卡刷卡消費、信
+    /// 用卡年費 annual fee、信用卡利息財務費逾期
+    /// 利息遲還費超額費用海外簽賬手續費、現金回贈
+    /// 簽賬回贈 cashback、積分兌換現金回贈／禮券、
+    /// 年費退回、自動還款全數找數、預借現金現金透
+    /// 支 cash advance、簽賬分期）。以前簽帳碌卡全
+    /// repo 零命中、信用卡年費俾年費搶做訂閱、信
+    /// 用卡利息俾裸「利息」判收入、現金回贈裸簡寫
+    /// 俾推廣判斷吞咗、預借現金入賬當收入爆數、自
+    /// 動還款全數找數冇還款字眼變待確認、信用額度
+    /// 截數日到期還款日通知當交易入帳。分類一律
+    /// 「其他」，唔開新分類；零售商戶簽帳回贈照跟
+    /// 商戶、信用卡捐款照慈善、八達通增值照交通。
+    private static let creditCardSpendingKeywords = [
+        "簽帳消費", "碌卡消費", "刷卡消費",
+        "信用卡消費", "信用卡簽賬", "信用卡簽帳",
+        "簽帳", "碌卡", "刷卡",
+        "credit card purchase", "card purchase"
+    ]
+
+    /// Round58：信用卡年費／利息／財務費／遲還超
+    /// 額／海外簽賬手續費係借貸成本支出，歸「其
+    /// 他」。唔用裸「年費／利息」：健身會籍年費訂
+    /// 閱、存款利息收入各跟原本規格，只認信用卡複
+    /// 合詞同結單英文 annual fee。
+    private static let creditCardFeeKeywords = [
+        "信用卡年費", "卡年費", "credit card annual fee",
+        "annual fee", "信用卡利息", "財務費",
+        "逾期利息", "遲還費", "遲繳利息",
+        "超額費用", "超限費", "海外簽賬手續費",
+        "外幣交易手續費", "預借現金手續費",
+        "預借現金利息", "late charge", "finance fee"
+    ]
+
+    /// Round58：現金回贈／簽賬回贈／積分兌換現金
+    /// 回贈／年費退回係銀行俾返嘅錢，收入歸「其
+    /// 他」。唔用裸「回贈」：超市餐飲購物回贈跟返
+    /// 各自分類，只認信用卡回贈複合詞同 cashback。
+    private static let creditCardIncomeKeywords = [
+        "現金回贈", "簽賬回贈", "簽帳回贈",
+        "信用卡回贈", "回贈入賬", "積分兌換現金",
+        "積分兌換回贈", "年費退回", "退回年費",
+        "年費退款", "cashback", "cash back"
+    ]
+
+    /// Round58：自動還款／全數找數係銀行→信用卡
+    /// 轉賬，唔係支出（簽賬嗰陣已入支出）。還卡數
+    /// 信用卡還款喺 Round30 debt 表，呢度補冇「還
+    /// 款」字眼嘅找數／自動還款寫法。
+    private static let creditCardRepaymentKeywords = [
+        "信用卡自動還款", "自動轉賬還款", "自動還款",
+        "全數找數", "自動找數", "credit card payment",
+        "credit card autopay"
+    ]
+
+    /// Round58：預借現金／現金透支本金係信用卡→
+    /// 銀行轉賬，唔係收入亦唔係支出；手續費利息喺
+    /// 費用表先判，之後還款再轉賬，唔雙重計算。
+    private static let creditCardCashAdvanceKeywords = [
+        "預借現金", "現金透支", "信用卡提現",
+        "cash advance"
+    ]
+
+    /// Round58：簽賬分期／商戶分期供款係支出，歸
+    /// 「其他」（分期付款本身喺 Round30 debt 表，
+    /// 呢度補簽賬分期寫法，方向覆寫排最後唔俾還款
+    /// 字眼拗做轉賬）。
+    private static let creditCardInstallmentKeywords = [
+        "簽賬分期", "簽帳分期", "商戶分期",
+        "分期首期", "分期計劃供款", "信用卡分期供款"
+    ]
+
+    /// Round58：積分兌換禮券／里數唔係現金收支，
+    /// 轉賬＋其他待確認（跟積分兌換機票先例）；積
+    /// 分兌換現金回贈入賬喺收入表先判。
+    private static let creditCardPointsKeywords = [
+        "積分兌換禮券", "積分兌換現金券",
+        "里數兌換", "積分兌換"
+    ]
+
+    private static let creditCardExpenseKeywords =
+        creditCardSpendingKeywords + creditCardFeeKeywords
+        + creditCardRepaymentKeywords
+        + creditCardCashAdvanceKeywords
+        + creditCardInstallmentKeywords
+        + creditCardPointsKeywords
+
+    private static let creditCardCategoryKeywords =
+        creditCardExpenseKeywords + creditCardIncomeKeywords
+
+    /// Round58：信用卡訊息方向種類，全部歸「其他」。
+    private enum CreditCardKind {
+        case spending, fee, income, repayment
+        case cashAdvance, installment, pointsTransfer
+    }
+
+    /// 判斷訊息係邊種信用卡交易，唔係回 nil。次序
+    /// 重要：費用／收入贏預借現金同簽帳（預借現金
+    /// 手續費係費用、簽帳回贈係收入）、分期贏簽帳
+    /// （簽賬分期係供款）、還款贏簽帳。零售商戶優
+    /// 先：惠康太興簽帳／現金回贈照跟商戶分類，唔
+    /// 入呢度；年費財務費用還款預借現金唔受零售排
+    /// 除（聯營卡年費照其他）。信用卡捐款／月捐／
+    /// 八達通增值／按揭貸款自動還款全部唔入。
+    private static func creditCardKind(
+        in lower: String, merchantLower: String = ""
+    ) -> CreditCardKind? {
+        if containsAny(lower, ["捐款", "月捐", "八達通增值",
+                               "octopus top", "按揭", "供樓",
+                               "mortgage"]) {
+            return nil
+        }
+        if containsAny(lower, ["貸款", "loan"]),
+           !containsAny(lower, ["信用卡", "credit card"]) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "便利店", "7-eleven",
+                               "7-11", "circle k", "星巴克",
+                               "麥當勞", "大家樂", "太興",
+                               "茶餐廳", "咖啡", "港鐵",
+                               "九巴", "誠品", "書店",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "ikea", "宜家", "淘寶",
+                               "amazon", "豐澤", "hktvmall",
+                               "崇光", "中電", "港燈"]
+        let isRetail = containsAny(merchantLower, retailMerchants)
+            || containsAny(lower, retailMerchants)
+        if containsAny(lower, creditCardFeeKeywords) {
+            return .fee
+        }
+        if containsAny(lower, creditCardIncomeKeywords) {
+            return isRetail ? nil : .income
+        }
+        if containsAny(lower, creditCardCashAdvanceKeywords) {
+            return .cashAdvance
+        }
+        if containsAny(lower, creditCardRepaymentKeywords) {
+            return .repayment
+        }
+        if containsAny(lower, creditCardInstallmentKeywords) {
+            return .installment
+        }
+        if containsAny(lower, creditCardPointsKeywords) {
+            return .pointsTransfer
+        }
+        if containsAny(lower, creditCardSpendingKeywords) {
+            return isRetail ? nil : .spending
+        }
+        return nil
+    }
+
+    /// Round58：信用卡分類一律「其他」。
+    private static func creditCardCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        creditCardKind(in: lower, merchantLower: merchantLower) != nil
+            ? .other : nil
     }
 
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
@@ -13383,6 +13675,8 @@ enum BankMessageParser {
         // Round56：租金退款／收租係收入方向（租金喺
         // 支出表，距離決勝後 parse 租金覆寫定方向）。
         + rentIncomeKeywords
+        // Round58：現金回贈年費退回係收入字眼（簽帳年費唔入呢度，looksLikeIncome 信用卡守衛先判）。
+        + creditCardIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -13474,6 +13768,8 @@ enum BankMessageParser {
         // Round56：租金／交租／公屋租金係支出方向
         // （唔俾津貼薪金收入詞搶走）。
         + rentExpenseAllKeywords
+        // Round58：簽帳碌卡年費財務費用預借現金都係交易字眼（方向之後覆寫）。
+        + creditCardExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -14599,6 +14895,18 @@ enum BankMessageParser {
                        rentSalaryKeywords) {
             return .salary
         }
+        // Round58 sweep 修 Round57：薪金／花紅回贈係
+        // 銀行俾嘅現金回贈（跟現金回贈歸其他），唔係
+        // 僱主出糧，唔好俾薪金預檢搶做薪金分類；方
+        // 向照舊收入（salaryKind 判收入）。人工成本
+        // ／招聘費回贈係支出退回，照跟雜費，唔入呢度。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["薪金回贈", "花紅回贈", "工資回贈",
+                        "出糧回贈", "月薪回贈", "雙糧回贈",
+                        "獎金回贈", "薪金戶口回贈",
+                        "出糧戶口回贈"]) {
+            return .other
+        }
         // Round57：薪金預檢——日薪三糧勤工獎職津離
         // 職補償（未知商戶其他）、人工成本招聘費（雜
         // 費）按性質分，排喺津貼判斷同投資預檢之前。
@@ -14609,6 +14917,16 @@ enum BankMessageParser {
             in: merchantLower + " " + messageLower,
             merchantLower: merchantLower) {
             return salaryCat
+        }
+        // Round58：信用卡預檢——年費（年費訂閱）、財
+        // 務費用利息（利息收入）、現金回贈（回贈商
+        // 戶）、預借現金（現金購物）一律其他，排喺津
+        // 貼判斷同投資預檢之前。零售商戶簽帳回贈排
+        // 除喺 creditCardKind，照跟商戶表。
+        if creditCardCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) != nil {
+            return .other
         }
         // Round54：國泰君安係證券商唔係國泰航空，唔
         // 俾商戶表「國泰」搶做交通。
@@ -17509,39 +17827,61 @@ enum BankMessageParser {
     /// 同實收薪金照入實收嗰筆（金額計分預算標籤扣
     /// 分）。
     private static func isSalaryNotice(_ lower: String) -> Bool {
+        // Round58 sweep 修 Round57：薪金／工資／出糧
+        // 通知同花紅通知一樣係未收款通知（已有明確完
+        // 成字眼嗰陣 caller 豁免，真入賬通知照入帳）；
+        // 以前裸「薪金通知 HKD 30,000」會提早當收入。
+        let noticeKeywords = ["薪金預算", "工資預算",
+                              "花紅預算", "預計薪金",
+                              "預計工資", "預計花紅",
+                              "累計薪金", "累計工資",
+                              "薪金總額", "工資總額",
+                              "花紅總額", "薪金待領",
+                              "待收薪金", "花紅待領",
+                              "待收花紅", "未出糧",
+                              "欠薪", "拖欠薪金",
+                              "加薪通知", "減薪通知",
+                              "花紅通知", "出糧日",
+                              "薪金通知", "工資通知",
+                              "月薪通知", "雙糧通知",
+                              "獎金通知", "津貼通知",
+                              "職津通知", "日薪通知",
+                              "出糧通知", "人工成本通知",
+                              "薪金申請中", "工資申請中",
+                              "salary budget",
+                              "cumulative salary"]
         guard salaryKind(in: lower) != nil
-            || containsAny(lower, ["薪金預算", "工資預算",
-                                   "花紅預算", "預計薪金",
-                                   "預計工資", "預計花紅",
-                                   "累計薪金", "累計工資",
-                                   "薪金總額", "工資總額",
-                                   "花紅總額", "薪金待領",
-                                   "待收薪金", "花紅待領",
-                                   "待收花紅", "未出糧",
-                                   "欠薪", "拖欠薪金",
-                                   "加薪通知", "減薪通知",
-                                   "花紅通知", "出糧日",
-                                   "薪金申請中", "工資申請中",
-                                   "salary budget",
-                                   "cumulative salary"])
+            || containsAny(lower, noticeKeywords)
         else { return false }
-        if containsAny(lower, ["薪金預算", "工資預算",
-                               "花紅預算", "預計薪金",
-                               "預計工資", "預計花紅",
-                               "累計薪金", "累計工資",
-                               "薪金總額", "工資總額",
-                               "花紅總額", "薪金待領",
-                               "待收薪金", "花紅待領",
-                               "待收花紅", "未出糧",
-                               "欠薪", "拖欠薪金",
-                               "加薪通知", "減薪通知",
-                               "花紅通知", "出糧日",
-                               "薪金申請中", "工資申請中",
-                               "salary budget",
-                               "cumulative salary"]) {
-            return true
-        }
-        return false
+        return containsAny(lower, noticeKeywords)
+    }
+
+    /// Round58：信用額度提升調整／截數日／到期還
+    /// 款日／最低還款／積分結餘到期／年費豁免係通
+    /// 知快照，錢未郁，唔入帳；以前「信用額度已提
+    /// 升至 HKD 100,000」會當收入／轉賬爆數、「到
+    /// 期還款日 HKD 5,000」會提早當還款轉賬，真還
+    /// 款嗰陣再入一次。已有明確完成字眼（已扣賬／
+    /// 還款成功／簽帳成功…）嗰陣 caller 唔適用，明
+    /// 細同時寫還款成功同最低還款額照入還款嗰筆。
+    private static func isCreditCardNotice(_ lower: String) -> Bool {
+        containsAny(lower, ["信用額度", "可用信用額",
+                            "credit limit", "截數日",
+                            "結單日", "到期還款日",
+                            "還款到期日", "還款日通知",
+                            "payment due date",
+                            "statement date", "最低還款",
+                            "minimum payment", "積分結餘",
+                            "可用積分", "積分到期",
+                            "年費豁免", "annual fee waived"])
+    }
+
+    /// Round58：現金回贈／簽帳簡寫入面嘅「回贈」
+    /// 係交易名本身，唔係推廣文案；推廣訊號少過兩
+    /// 組先豁免，回贈高達立即申請（多組訊號）照忽
+    /// 略。
+    private static func isCreditCardShorthand(_ lower: String) -> Bool {
+        creditCardKind(in: lower) != nil && promoSignalCount(lower) < 2
     }
 
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
@@ -17670,6 +18010,8 @@ enum BankMessageParser {
         "已退按金", "按金已退回", "退按金成功", "搬屋完成",
         "已退款", "退款成功", "已存入", "增值成功", "已增值", "已出糧",
         "正式簽賬", "正式扣賬",
+        // Round58：簽帳碌卡找數完成係明確完成，額度截數通知判斷唔可以吞咗真交易。
+        "簽帳成功", "已簽帳", "碌卡成功", "找數成功", "已找數",
         "已收款", "payment successful", "paid successfully",
         "transaction successful", "txn approved", "was approved"
     ]
@@ -17799,6 +18141,9 @@ enum BankMessageParser {
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
+        // Round58 sweep 修 Round57：人工成本／招聘費
+        // 回贈係支出退回，捷徑 fallback 當收入。
+        "人工成本回贈", "招聘費回贈",
         "到賬", "到帳", "到账", "利息", "tax refund",
         "credited", "received", "refund", "deposited"
     ] + salaryKeywords + rentalIncomeKeywords + mortgageCashbackKeywords
@@ -18009,6 +18354,8 @@ enum BankMessageParser {
         // 交易金額；預算累計快照喺 balanceKeywords
         // 扣分。
         + salaryCategoryKeywords
+        // Round58：信用卡用詞貼住金額嗰陣係交易金額；還款金額標籤要贏最低還款結欠字眼。
+        + creditCardCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -18315,7 +18662,15 @@ enum BankMessageParser {
         "累計工資", "薪金總額", "工資總額",
         "花紅總額", "待收薪金", "薪金待領",
         "花紅待領", "加薪通知", "減薪通知",
-        "花紅通知", "未出糧", "欠薪"
+        "花紅通知", "未出糧", "欠薪",
+        // Round58 sweep：薪金通知快照唔好揀做交易金額。
+        "薪金通知", "工資通知", "月薪通知",
+        "雙糧通知", "獎金通知", "津貼通知",
+        "職津通知", "日薪通知", "出糧通知",
+        "人工成本通知",
+        // Round58：累計簽賬／積分結餘快照唔好揀做交易金額。
+        "累計簽賬", "簽賬總額", "本期簽賬",
+        "積分結餘", "可用積分", "信用額度"
     ]
 
     private static let knownMerchants = [
@@ -19629,6 +19984,18 @@ enum BankMessageParser {
         "花紅", "雙糧", "獎金", "佣金",
         "底薪", "薪酬", "加班費",
         "遣散費", "長期服務金", "代通知金",
-        "預支薪金"
+        "預支薪金",
+        // Round58：信用卡年費回贈預借現金還款簡寫，
+        // 冇商戶標籤都抽到商戶。長複合詞同位置揀較
+        // 長嗰個，唔會抽走「積分兌換現金回贈」剩
+        // 「現金回贈」、「信用卡年費」剩「年費」。
+        "積分兌換現金回贈", "積分兌換禮券",
+        "信用卡年費", "信用卡利息", "信用卡回贈",
+        "信用卡自動還款", "自動還款", "全數找數",
+        "現金回贈", "簽賬回贈", "簽帳回贈",
+        "預借現金", "現金透支", "年費退回",
+        "簽帳消費",
+        "碌卡消費", "刷卡消費", "信用卡消費",
+        "簽帳", "碌卡", "刷卡"
     ]
 }

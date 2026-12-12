@@ -5949,6 +5949,42 @@ enum LocalAIAnswer {
                                  chineseKeywords: ["佣金"],
                                  englishKeywords: ["commission"])
         }
+        // Round58：信用卡窄主題——現金回贈／信用卡
+        // 年費財務費用問法以前認唔到主題（分類名係
+        // 「其他」，跌入其他分類總額包埋稅務強積金
+        // 答非所問）；回贈收入同年費費用支出分開計。
+        // 排喺薪金窄主題之後、強積金之前。主題按商
+        // 戶／備註關鍵字配對。
+        let asksCashback = [
+            "現金回贈", "簽賬回贈", "簽帳回贈",
+            "信用卡回贈", "cashback", "cash back"
+        ].contains { query.contains($0) }
+        if asksCashback {
+            return TopicQuestion(labelZh: "現金回贈",
+                                 labelEn: "cashback",
+                                 direction: .income,
+                                 chineseKeywords: ["現金回贈",
+                                                   "簽賬回贈",
+                                                   "簽帳回贈",
+                                                   "信用卡回贈"],
+                                 englishKeywords: ["cashback",
+                                                   "cash back"])
+        }
+        let asksCardFee = [
+            "信用卡年費", "財務費用", "遲繳費",
+            "循環利息", "信用卡利息", "annual fee"
+        ].contains { query.contains($0) }
+        if asksCardFee {
+            return TopicQuestion(labelZh: "信用卡年費／財務費用",
+                                 labelEn: "credit card fees",
+                                 direction: .expense,
+                                 chineseKeywords: ["信用卡年費",
+                                                   "財務費用",
+                                                   "遲繳費",
+                                                   "循環利息",
+                                                   "信用卡利息"],
+                                 englishKeywords: ["annual fee"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",
@@ -7226,7 +7262,14 @@ enum LocalAIAnswer {
     private static func isIncomeQuestion(_ query: String) -> Bool {
         if query.contains("收入") || query.contains("賺") || query.contains("出糧")
             || query.contains("薪金") || query.contains("月薪") || query.contains("工資")
-            || query.contains("薪酬") || query.contains("花紅") || query.contains("雙糧") {
+            || query.contains("薪酬") || query.contains("花紅") || query.contains("雙糧")
+            // Round58 sweep 修 Round57：同 matchedCategory
+            // 配對——日薪三糧勤工獎職津加班費問法係收入
+            // 方向（商戶／最大一筆分支唔好當支出查）。
+            || query.contains("日薪") || query.contains("時薪")
+            || query.contains("週薪") || query.contains("三糧")
+            || query.contains("勤工獎") || query.contains("全勤獎")
+            || query.contains("職津") || query.contains("加班費") {
             return true
         }
         return containsAnyEnglish(query, ["income", "salary", "earn", "payroll", "bonus"])
