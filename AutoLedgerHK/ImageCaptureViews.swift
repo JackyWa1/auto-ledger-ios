@@ -30,44 +30,47 @@ enum DuplicateDetector {
 
     /// 中英商戶描述對照：銀行 descriptor（英文）同 app 通知（中文）
     /// 係同一商戶，唔對照就會 double handling。
-    static func canonicalMerchant(_ normalized: String) -> String {
-        let aliases: [String: String] = [
+    /// Round14：alias 表只起一次。以前每次 canonicalMerchant 都重建
+    /// 成個 dictionary，5000 筆逐筆查嗰陣係純浪費。
+    private static let merchantAliases: [String: String] = [
             "mcdonalds": "麥當勞", "mcdonaldshk": "麥當勞",
-            "parknshop": "百佳", "parknshopsuperstore": "百佳",
-            "wellcome": "惠康", "wellcomesupermarket": "惠康",
-            "starbucks": "星巴克", "starbuckscoffee": "星巴克",
-            "mtr": "港鐵", "mtrcorporation": "港鐵", "octopus": "八達通",
-            "watsons": "屈臣氏", "mannings": "萬寧", "sasa": "莎莎",
-            "fortress": "豐澤", "broadway": "百老匯",
-            "cafedecoral": "大家樂", "fairwood": "大快活",
-            "maxims": "美心", "yoshinoya": "吉野家",
-            "tamjaisamgor": "譚仔", "tamjai": "譚仔",
-            "yata": "一田", "taobao": "淘寶", "taobaocom": "淘寶", "uniqlo": "優衣庫",
-            "ikea": "宜家家居", "ikeahongkong": "宜家家居", "circlek": "ok便利店",
-            "seveneleven": "7eleven", "7eleven": "7eleven",
-            "foodpanda": "foodpanda", "hktvmall": "hktvmall",
-            "kfc": "肯德基", "pizzahut": "必勝客",
-            "saizeriya": "薩莉亞", "sushiro": "壽司郎",
-            "genkisushi": "元氣壽司", "aeon": "aeon",
-            "citysuper": "citysuper", "marketplace": "marketplace",
-            "decathlon": "迪卡儂", "eslite": "誠品",
-            "disneyplus": "disney", "netflix": "netflix",
-            "spotify": "spotify", "youtube": "youtube",
-            "applecombill": "apple", "itunes": "apple",
-            "google": "google", "ppgoogle": "google",
-            "paypal": "paypal", "amazon": "amazon",
-            "clp": "中電", "clppower": "中電", "oceanpark": "海洋公園",
-            "sfexpress": "順豐速運", "netflixcom": "netflix", "hkelectric": "港燈",
-            "towngas": "煤氣", "smartone": "數碼通",
-            "csl": "csl", "3hk": "3香港", "hkt": "香港電訊",
-            "hkbn": "香港寬頻", "kmb": "九巴", "citybus": "城巴",
-            "uber": "uber", "deliveroo": "deliveroo", "keeta": "keeta"
-        ]
-        if let hit = aliases[normalized] { return hit }
+        "parknshop": "百佳", "parknshopsuperstore": "百佳",
+        "wellcome": "惠康", "wellcomesupermarket": "惠康",
+        "starbucks": "星巴克", "starbuckscoffee": "星巴克",
+        "mtr": "港鐵", "mtrcorporation": "港鐵", "octopus": "八達通",
+        "watsons": "屈臣氏", "mannings": "萬寧", "sasa": "莎莎",
+        "fortress": "豐澤", "broadway": "百老匯",
+        "cafedecoral": "大家樂", "fairwood": "大快活",
+        "maxims": "美心", "yoshinoya": "吉野家",
+        "tamjaisamgor": "譚仔", "tamjai": "譚仔",
+        "yata": "一田", "taobao": "淘寶", "taobaocom": "淘寶", "uniqlo": "優衣庫",
+        "ikea": "宜家家居", "ikeahongkong": "宜家家居", "circlek": "ok便利店",
+        "seveneleven": "7eleven", "7eleven": "7eleven",
+        "foodpanda": "foodpanda", "hktvmall": "hktvmall",
+        "kfc": "肯德基", "pizzahut": "必勝客",
+        "saizeriya": "薩莉亞", "sushiro": "壽司郎",
+        "genkisushi": "元氣壽司", "aeon": "aeon",
+        "citysuper": "citysuper", "marketplace": "marketplace",
+        "decathlon": "迪卡儂", "eslite": "誠品",
+        "disneyplus": "disney", "netflix": "netflix",
+        "spotify": "spotify", "youtube": "youtube",
+        "applecombill": "apple", "itunes": "apple",
+        "google": "google", "ppgoogle": "google",
+        "paypal": "paypal", "amazon": "amazon",
+        "clp": "中電", "clppower": "中電", "oceanpark": "海洋公園",
+        "sfexpress": "順豐速運", "netflixcom": "netflix", "hkelectric": "港燈",
+        "towngas": "煤氣", "smartone": "數碼通",
+        "csl": "csl", "3hk": "3香港", "hkt": "香港電訊",
+        "hkbn": "香港寬頻", "kmb": "九巴", "citybus": "城巴",
+        "uber": "uber", "deliveroo": "deliveroo", "keeta": "keeta"
+    ]
+
+    static func canonicalMerchant(_ normalized: String) -> String {
+        if let hit = merchantAliases[normalized] { return hit }
         // descriptor 常有尾綴 hk/limited：剝走再查一次
         for suffix in ["hklimited", "limited", "hk"] where normalized.hasSuffix(suffix) {
             let trimmed = String(normalized.dropLast(suffix.count))
-            if let hit = aliases[trimmed] { return hit }
+            if let hit = merchantAliases[trimmed] { return hit }
         }
         return normalized
     }
@@ -125,11 +128,13 @@ enum DuplicateDetector {
                candidate.currencyCode.uppercased() != currencyCode.uppercased() { return false }
             if let direction = direction,
                candidate.direction != direction { return false }
+            // Round14：日期窗（平）行先，商戶正規化（貴：folding＋
+            // canonical 查表）行後——同金額但相隔好耐嘅交易唔使正規化。
+            guard abs(candidate.createdAt.timeIntervalSince(date)) <= 86_400 else { return false }
             guard candidate.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
                     != BankMessageParser.unknownMerchant,
                   canonicalMerchant(normalizedMerchant(candidate.merchant)) == key
             else { return false }
-            guard abs(candidate.createdAt.timeIntervalSince(date)) <= 86_400 else { return false }
             // 同 fingerprint 重複出現（匯入異常／query 重複）只計一次，
             // 唔好 badge 數目同列表重複行。放最後：唔合格嗰筆唔會擋住
             // 之後同 fingerprint 嘅合格嗰筆。
@@ -159,6 +164,123 @@ enum DuplicateDetector {
         in transactions: [LedgerTransaction]
     ) -> Bool {
         !suspectedDuplicates(of: transaction, in: transactions).isEmpty
+    }
+
+    /// Round14：批量版疑似重複計數，俾列表／待確認卡一次過計晒。
+    /// 舊做法每行 DuplicateBadgeView 各自掃全表（5000 筆 × 每行一次
+    /// O(N) = O(N²)，仲要每行各自 @Query 全表）。
+    /// 呢度：先按 targets 需要嘅（金額＋貨幣＋方向）預篩候選，
+    /// 只有可能配對嘅候選先做商戶正規化，再按
+    /// （canonical 商戶＋金額＋貨幣＋方向）分組，組內排序＋滑動窗
+    /// 計 ±1 日內唔同 fingerprint 嘅數目。結果同逐筆
+    /// suspectedDuplicates(of:in:).count 完全一致（有測試對數，
+    /// 包括同 fingerprint 重複行、未知商戶、垃圾桶、異幣／異方向）。
+    /// 回傳以 ObjectIdentifier 做 key（同 fingerprint 唔同日期嘅行
+    /// 計數可以唔同，唔可以用 fingerprint 做 key）。
+    static func duplicateCounts(
+        for targets: [LedgerTransaction],
+        in transactions: [LedgerTransaction]
+    ) -> [ObjectIdentifier: Int] {
+        struct GroupKey: Hashable {
+            var merchant: String
+            var amountMinor: Int
+            var currencyCode: String
+            var directionRaw: String
+        }
+        struct Triple: Hashable {
+            var amountMinor: Int
+            var currencyCode: String
+            var directionRaw: String
+        }
+        func groupKey(for transaction: LedgerTransaction) -> GroupKey? {
+            let normalized = normalizedMerchant(transaction.merchant)
+            guard !normalized.isEmpty, transaction.amountMinor > 0,
+                  transaction.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+                    != BankMessageParser.unknownMerchant
+            else { return nil }
+            return GroupKey(
+                merchant: canonicalMerchant(normalized),
+                amountMinor: transaction.amountMinor,
+                currencyCode: transaction.currencyCode.uppercased(),
+                directionRaw: transaction.direction.rawValue
+            )
+        }
+
+        var result: [ObjectIdentifier: Int] = [:]
+        var targetsByKey: [GroupKey: [LedgerTransaction]] = [:]
+        var wantedTriples: Set<Triple> = []
+        for target in targets {
+            result[ObjectIdentifier(target)] = 0
+            guard let key = groupKey(for: target) else { continue }
+            targetsByKey[key, default: []].append(target)
+            wantedTriples.insert(Triple(
+                amountMinor: key.amountMinor,
+                currencyCode: key.currencyCode,
+                directionRaw: key.directionRaw
+            ))
+        }
+        if targetsByKey.isEmpty { return result }
+
+        let wantedAmounts = Set(wantedTriples.map { $0.amountMinor })
+        var candidatesByKey: [GroupKey: [LedgerTransaction]] = [:]
+        for candidate in transactions where !candidate.isTrashed {
+            // 平嘅預篩行先：金額（Int 比較）對唔上就跳過，唔使
+            // uppercased／商戶正規化；金額對上先查貨幣＋方向。
+            guard wantedAmounts.contains(candidate.amountMinor) else { continue }
+            let triple = Triple(
+                amountMinor: candidate.amountMinor,
+                currencyCode: candidate.currencyCode.uppercased(),
+                directionRaw: candidate.direction.rawValue
+            )
+            guard wantedTriples.contains(triple),
+                  let key = groupKey(for: candidate),
+                  targetsByKey[key] != nil
+            else { continue }
+            candidatesByKey[key, default: []].append(candidate)
+        }
+
+        for (key, groupTargets) in targetsByKey {
+            guard let candidates = candidatesByKey[key], !candidates.isEmpty else { continue }
+            let sortedCandidates = candidates.sorted { $0.createdAt < $1.createdAt }
+            let sortedTargets = groupTargets.sorted { $0.createdAt < $1.createdAt }
+            // 滑動窗：[target-1日, target+1日] 內 fingerprint 嘅出現次數，
+            // distinct 數減走自己嗰個 fingerprint（如果喺窗入面）。
+            var fingerprintCounts: [String: Int] = [:]
+            var left = 0
+            var right = 0
+            for target in sortedTargets {
+                let windowStart = target.createdAt.addingTimeInterval(-86_400)
+                let windowEnd = target.createdAt.addingTimeInterval(86_400)
+                while right < sortedCandidates.count,
+                      sortedCandidates[right].createdAt <= windowEnd {
+                    fingerprintCounts[sortedCandidates[right].fingerprint, default: 0] += 1
+                    right += 1
+                }
+                while left < right,
+                      sortedCandidates[left].createdAt < windowStart {
+                    let fingerprint = sortedCandidates[left].fingerprint
+                    if let count = fingerprintCounts[fingerprint] {
+                        if count <= 1 {
+                            fingerprintCounts.removeValue(forKey: fingerprint)
+                        } else {
+                            fingerprintCounts[fingerprint] = count - 1
+                        }
+                    }
+                    left += 1
+                }
+                var count = fingerprintCounts.count
+                if fingerprintCounts[target.fingerprint] != nil { count -= 1 }
+                result[ObjectIdentifier(target)] = max(0, count)
+            }
+        }
+        return result
+    }
+
+    /// 全表批量版：每筆交易嘅疑似重複數目（O(N log N)，唔係逐筆 O(N²)）。
+    static func duplicateCounts(
+        in transactions: [LedgerTransaction]
+    ) -> [ObjectIdentifier: Int] {
+        duplicateCounts(for: transactions, in: transactions)
     }
 }
 

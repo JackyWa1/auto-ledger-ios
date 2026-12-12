@@ -319,12 +319,17 @@ struct LedgerView: View {
                     || TagStore.tags(for: transaction).joined(separator: " ").localizedCaseInsensitiveContains(searchText)
             }
         }
+        // Round14：日→index 查表，唔好每筆 firstIndex 線性掃 groups
+        // （一個月 5000 筆 × 31 日）。次序同舊版一致：items 跟
+        // filtered 原次序，groups 最後按日倒序。
         var groups: [DayGroup] = []
+        var indexByDay: [Date: Int] = [:]
         for transaction in filtered {
             let day = Calendar.current.startOfDay(for: transaction.createdAt)
-            if let index = groups.firstIndex(where: { $0.day == day }) {
+            if let index = indexByDay[day] {
                 groups[index].items.append(transaction)
             } else {
+                indexByDay[day] = groups.count
                 groups.append(DayGroup(day: day, items: [transaction]))
             }
         }
@@ -829,9 +834,16 @@ struct LedgerView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
-            ForEach(Array(pendingTransactions.prefix(2))) { transaction in
+            // Round14：疑似重複數目喺呢度一次過批量計（只篩同預覽
+            // 嗰兩筆同金額／貨幣／方向嘅候選），唔好每行 PendingRowView
+            // 各自 @Query 全表再 O(N) 掃一次。
+            let previewPending = Array(pendingTransactions.prefix(2))
+            let duplicateCounts = DuplicateDetector.duplicateCounts(
+                for: previewPending, in: transactions)
+            ForEach(previewPending) { transaction in
                 PendingRowView(
                     transaction: transaction,
+                    duplicateCount: duplicateCounts[ObjectIdentifier(transaction)] ?? 0,
                     onSkip: { trashTransaction(transaction) },
                     onEdit: { editingTransaction = transaction },
                     onConfirm: { confirmTransaction(transaction) }
@@ -1012,12 +1024,14 @@ struct TransactionRowView: View {
 
 struct PendingRowView: View {
     var transaction: LedgerTransaction
+    /// Round14：由父 view 批量計好傳入（DuplicateDetector.duplicateCounts），
+    /// 本行唔再自己 @Query 全表逐筆掃。
+    var duplicateCount: Int = 0
     var onSkip: () -> Void
     var onEdit: () -> Void
     var onConfirm: () -> Void
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
-    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }) private var allForDuplicateCheck: [LedgerTransaction]
 
     /// v4.1.4：同 TransactionRowView 一樣，主金額經 maskedBalanceText 顯示。
     private var maskedAmountText: String {
@@ -1060,7 +1074,7 @@ struct PendingRowView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(1)
-                    DuplicateBadgeView(transaction: transaction, in: allForDuplicateCheck)
+                    DuplicateBadgeView(count: duplicateCount)
                     if !transaction.aiSuggestedCategoryRaw.isEmpty {
                         Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(DisplayNames.localized(transaction.aiSuggestedCategoryRaw))", code: appLanguage))
                             .font(.caption2)

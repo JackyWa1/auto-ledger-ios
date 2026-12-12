@@ -482,7 +482,7 @@ private struct WishSubmitResponse: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         if let lossy = try? container.decodeIfPresent(LossyWish.self, forKey: .wish) {
-            wish = lossy?.wish
+            wish = lossy.wish
         } else {
             wish = nil
         }

@@ -156,14 +156,45 @@ extension SavingsGoal {
 enum FeatureStore {
     private static let defaults = UserDefaults.standard
 
+    // Round14：load 解碼快取。以前每次讀 customCategories／
+    // exchangeRates／cardRules／recurringRules 都由 UserDefaults
+    // 拎 Data 再 JSON decode 一次——而呢啲係逐行（CategoryIconView）、
+    // 逐筆換算（convertedMinor 非 HKD 顯示）、逐次回贈配對咁讀，
+    // 5000 筆就係 5000 次 decode。快取以原始 Data 做驗證：
+    // Data 冇變先用快取（memcmp 平過 decode 好多），所以經
+    // UserDefaults 直接寫入（備份還原、測試 tearDown）都唔會讀到舊值。
+    private static let loadCacheLock = NSLock()
+    private static var loadCache: [String: (data: Data, value: Any)] = [:]
+
     static func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+        guard let data = defaults.data(forKey: key) else {
+            loadCacheLock.lock()
+            loadCache.removeValue(forKey: key)
+            loadCacheLock.unlock()
+            return nil
+        }
+        loadCacheLock.lock()
+        if let cached = loadCache[key], cached.data == data,
+           let value = cached.value as? T {
+            loadCacheLock.unlock()
+            return value
+        }
+        loadCacheLock.unlock()
+        guard let decoded = try? JSONDecoder().decode(type, from: data) else {
+            return nil
+        }
+        loadCacheLock.lock()
+        loadCache[key] = (data: data, value: decoded)
+        loadCacheLock.unlock()
+        return decoded
     }
 
     static func save<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) {
             defaults.set(data, forKey: key)
+            loadCacheLock.lock()
+            loadCache[key] = (data: data, value: value)
+            loadCacheLock.unlock()
         }
     }
 
@@ -1392,7 +1423,10 @@ enum BackupHelper {
                 categoryRaw: transaction.categoryRaw,
                 cardLast4: transaction.cardLast4,
                 sender: transaction.sender,
-                rawMessage: transaction.rawMessage,
+                // Round14：原始銀行訊息只儲喺部機（Models.swift 承諾），
+                // 唔入可分享嘅備份檔——入面可能有結餘／卡資料。
+                // 舊備份有 rawMessage 照樣解到、還原到（decode 保留）。
+                rawMessage: nil,
                 fingerprint: transaction.fingerprint,
                 needsReview: transaction.needsReview,
                 sourceRaw: transaction.sourceRaw,

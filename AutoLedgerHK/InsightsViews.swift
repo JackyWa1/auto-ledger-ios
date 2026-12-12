@@ -985,8 +985,14 @@ enum MerchantRankingCalculator {
         direction: TransactionDirection = .expense,
         limit: Int = 10
     ) -> [MerchantRankEntry] {
+        // Round14：一遍過累計每商戶總額＋grandTotal，唔好以前咁
+        // flatMap 全表計一次 convertedMinor、分組再逐筆計第二次，
+        // 仲要每個商戶（唔只頭 limit 名）都 sort 成串交易。
+        // 而家只有入圍頭 limit 名嘅商戶先 sort 佢嘅交易俾詳情頁用。
         var grouped: [String: [LedgerTransaction]] = [:]
         var variants: [String: [String: Int]] = [:]
+        var totals: [String: Int] = [:]
+        var grandTotal = 0
         for transaction in transactions {
             guard transaction.status == .confirmed,
                   !transaction.isTrashed,
@@ -994,15 +1000,16 @@ enum MerchantRankingCalculator {
             let name = transaction.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
             let key = name.lowercased()
             grouped[key, default: []].append(transaction)
+            let converted = FeatureStore.convertedMinor(for: transaction)
+            totals[key, default: 0] += converted
+            grandTotal += converted
             if !name.isEmpty {
                 variants[key, default: [:]][name, default: 0] += 1
             }
         }
-        let grandTotal = grouped.values.flatMap { $0 }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
-        var entries = grouped.map { key, merchantTransactions -> MerchantRankEntry in
-            let sorted = merchantTransactions.sorted { $0.createdAt > $1.createdAt }
-            let total = sorted.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+        var ranked: [(key: String, merchant: String, total: Int, count: Int)] = []
+        ranked.reserveCapacity(grouped.count)
+        for (key, merchantTransactions) in grouped {
             let displayName: String
             if key.isEmpty {
                 displayName = AppLanguage.text("未命名商戶", "Unnamed merchant")
@@ -1018,19 +1025,26 @@ enum MerchantRankingCalculator {
                     return lhs < rhs
                 }.first ?? key
             }
-            return MerchantRankEntry(
+            ranked.append((
+                key: key,
                 merchant: displayName,
-                totalMinor: total,
-                count: sorted.count,
-                share: grandTotal > 0 ? Double(total) / Double(grandTotal) : 0,
-                transactions: sorted
-            )
+                total: totals[key] ?? 0,
+                count: merchantTransactions.count
+            ))
         }
-        entries.sort {
-            if $0.totalMinor != $1.totalMinor { return $0.totalMinor > $1.totalMinor }
+        ranked.sort {
+            if $0.total != $1.total { return $0.total > $1.total }
             return $0.merchant < $1.merchant
         }
-        return Array(entries.prefix(max(0, limit)))
+        return ranked.prefix(max(0, limit)).map { entry in
+            MerchantRankEntry(
+                merchant: entry.merchant,
+                totalMinor: entry.total,
+                count: entry.count,
+                share: grandTotal > 0 ? Double(entry.total) / Double(grandTotal) : 0,
+                transactions: (grouped[entry.key] ?? []).sorted { $0.createdAt > $1.createdAt }
+            )
+        }
     }
 }
 

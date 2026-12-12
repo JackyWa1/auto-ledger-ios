@@ -73,6 +73,8 @@ enum SubscriptionRadar {
 
     // MARK: 商戶正規化 / 已知商戶
 
+    private static let merchantStopwords: Set<String> = ["com", "hk", "ltd", "limited", "inc", "co"]
+
     static func normalizedMerchant(_ merchant: String) -> String {
         let lowered = merchant.lowercased()
         var scalars: [UnicodeScalar] = []
@@ -86,7 +88,7 @@ enum SubscriptionRadar {
         let collapsed = String(String.UnicodeScalarView(scalars))
             .split(separator: " ")
             .map(String.init)
-            .filter { !["com", "hk", "ltd", "limited", "inc", "co"].contains($0) }
+            .filter { !merchantStopwords.contains($0) }
         return collapsed.joined(separator: " ")
     }
 
@@ -106,20 +108,42 @@ enum SubscriptionRadar {
         "香港寬頻", "網上行", "有線", "健身", "管理費", "物業管理", "租金"
     ]
 
+    /// Round14：已知商戶關鍵字預先正規化＋分詞一次。以前每次
+    /// isKnownMerchant 都將 ~60 個關鍵字逐個 normalizedMerchant
+    /// 一次，5000 筆逐筆查就係 30 萬次正規化。
+    private struct KnownKeyword {
+        var normalized: String
+        var tokens: [String]
+        var isCJK: Bool
+    }
+
+    private static let knownKeywords: [KnownKeyword] = knownMerchantKeywords.compactMap { keyword in
+        let normalized = normalizedMerchant(keyword)
+        if normalized.isEmpty { return nil }
+        return KnownKeyword(
+            normalized: normalized,
+            tokens: normalized.split(separator: " ").map(String.init),
+            isCJK: normalized.unicodeScalars.contains(where: { $0.value > 0x2FFF })
+        )
+    }
+
     static func isKnownMerchant(_ merchant: String) -> Bool {
-        let normalized = normalizedMerchant(merchant)
+        isKnownNormalizedMerchant(normalizedMerchant(merchant))
+    }
+
+    /// 已正規化商戶名版本：detect() 分組嗰陣已經有 normalized key，
+    /// 唔使再正規化一次（同組商戶 normalized 相同，結果一樣）。
+    static func isKnownNormalizedMerchant(_ normalized: String) -> Bool {
         if normalized.isEmpty { return false }
         let tokens = normalized.split(separator: " ").map(String.init)
-        return knownMerchantKeywords.contains { keyword in
-            let normalizedKeyword = normalizedMerchant(keyword)
-            if normalizedKeyword.isEmpty { return false }
+        return knownKeywords.contains { keyword in
             // 中文關鍵字冇空格分詞，照用子字串（中電控股）。
-            if normalizedKeyword.unicodeScalars.contains(where: { $0.value > 0x2FFF }) {
-                return normalized.contains(normalizedKeyword)
+            if keyword.isCJK {
+                return normalized.contains(keyword.normalized)
             }
             // 英文關鍵字要成個詞對上，避免 "pineapple" 誤中 "apple"、
             // "now entertainment" 誤中 "now e"。
-            let keywordTokens = normalizedKeyword.split(separator: " ").map(String.init)
+            let keywordTokens = keyword.tokens
             guard !keywordTokens.isEmpty, keywordTokens.count <= tokens.count else { return false }
             for start in 0...(tokens.count - keywordTokens.count) {
                 if Array(tokens[start..<(start + keywordTokens.count)]) == keywordTokens {
@@ -131,11 +155,11 @@ enum SubscriptionRadar {
     }
 
     /// 通用商戶名（八達通／支付寶等）唔當訂閱證據，避免日常消費誤判。
-    private static func isGenericMerchant(_ merchant: String) -> Bool {
-        let normalized = normalizedMerchant(merchant)
+    private static let genericMerchants: Set<String> = ["消費", "鐵路", "巴士", "octopus", "八達通", "支付寶", "alipayhk", "alipay", "payme", "wechat pay", "未知商戶"]
+
+    private static func isGenericNormalizedMerchant(_ normalized: String) -> Bool {
         if normalized.isEmpty { return true }
-        let generic: Set<String> = ["消費", "鐵路", "巴士", "octopus", "八達通", "支付寶", "alipayhk", "alipay", "payme", "wechat pay", "未知商戶"]
-        if generic.contains(normalized) { return true }
+        if genericMerchants.contains(normalized) { return true }
         if normalized.hasPrefix("八達通") { return true }
         return false
     }
@@ -143,12 +167,20 @@ enum SubscriptionRadar {
     /// 可變金額賬單（電費／煤氣／水費）：金額跟用量走，串鏈容忍要放寬，
     /// 而且唔好將用量波動當「加價」。只認公用事業商戶，唔認分類——
     /// 租金／管理費同屬家居水電分類，但金額固定，加租要照出 priceUp。
+    /// Round14：關鍵字預先正規化一次（以前每筆交易將 10 個關鍵字
+    /// 逐個 normalizedMerchant，detect 仲要成組逐筆掃）。
+    private static let utilityKeywordsNormalized: [String] = [
+        "中電", "中華電力", "港燈", "電燈", "煤氣", "水務",
+        "clp", "towngas", "hk electric", "hong kong electric"
+    ].map { normalizedMerchant($0) }
+
     static func isVariableBillMerchant(_ merchant: String) -> Bool {
-        let normalized = normalizedMerchant(merchant)
+        isVariableBillNormalizedMerchant(normalizedMerchant(merchant))
+    }
+
+    static func isVariableBillNormalizedMerchant(_ normalized: String) -> Bool {
         if normalized.isEmpty { return false }
-        let utilityKeywords = ["中電", "中華電力", "港燈", "電燈", "煤氣", "水務",
-                               "clp", "towngas", "hk electric", "hong kong electric"]
-        return utilityKeywords.contains { normalized.contains(normalizedMerchant($0)) }
+        return utilityKeywordsNormalized.contains { normalized.contains($0) }
     }
 
     private static func effectiveCategoryName(_ transaction: LedgerTransaction) -> String {
@@ -197,8 +229,14 @@ enum SubscriptionRadar {
         PeriodSpec(frequencyRaw: "yearly", minGap: 335, maxGap: 395, idealGap: 365, idealMin: 355, idealMax: 375)
     ]
 
+    /// Round14：鏈只存 sorted 入面嘅 index，唔存交易物件陣列——
+    /// 密集商戶（例如每日一筆、5000 筆）每種週期每筆做起點，
+    /// 舊版每條鏈複製成串交易、重疊檢查仲要 accepted × chain
+    /// 雙重 contains 線性掃，係 O(鏈數 × 鏈長²)。Index 版重疊
+    /// 檢查用 union Set，O(鏈長)；gap 直接 dayNumbers 相減，
+    /// 唔使 ObjectIdentifier 查表。
     private struct Chain {
-        var transactions: [LedgerTransaction]
+        var indices: [Int]
         var spec: PeriodSpec
         var trialConverted: Bool
     }
@@ -209,16 +247,15 @@ enum SubscriptionRadar {
         ignoredKeys: Set<String> = [],
         calendar: Calendar = .current
     ) -> [Candidate] {
-        let confirmedExpenses = transactions.filter { transaction in
-            transaction.status == .confirmed
-                && transaction.direction == .expense
-                && !transaction.isTrashed
-                && !isGenericMerchant(transaction.merchant)
-        }
+        // Round14：每筆只正規化一次——以前 filter 入面 isGenericMerchant
+        // 正規化一次，分組再正規化第二次。
         var groups: [String: [LedgerTransaction]] = [:]
-        for transaction in confirmedExpenses {
+        for transaction in transactions
+        where transaction.status == .confirmed
+            && transaction.direction == .expense
+            && !transaction.isTrashed {
             let key = normalizedMerchant(transaction.merchant)
-            if key.isEmpty { continue }
+            if key.isEmpty || isGenericNormalizedMerchant(key) { continue }
             groups[key, default: []].append(transaction)
         }
 
@@ -227,8 +264,13 @@ enum SubscriptionRadar {
             if list.count < 2 { continue }
             let sorted = list.sorted { $0.createdAt < $1.createdAt }
             let amounts = sorted.map { hkdMinor(for: $0) }
-            let variableBill = sorted.contains { isVariableBillMerchant($0.merchant) }
-            guard let latest = sorted.last, let earliest = sorted.first else { continue }
+            // 同組商戶 normalized 相同，variableBill／knownMerchant
+            // 成組計一次就夠（以前 variableBill 逐筆掃、每筆再將
+            // 10 個公用事業關鍵字逐個正規化）。
+            let variableBill = isVariableBillNormalizedMerchant(normalized)
+            let knownMerchant = isKnownNormalizedMerchant(normalized)
+            let categoryNamesByIndex = sorted.map { effectiveCategoryName($0) }
+            guard let earliest = sorted.first else { continue }
             // 日數預先計一次（相對第一筆嘅曆日差），串鏈入面唔好逐對
             // 叫 dateComponents——商戶交易多嗰陣雷達頁會窒。
             let referenceDay = calendar.startOfDay(for: earliest.createdAt)
@@ -239,29 +281,24 @@ enum SubscriptionRadar {
                     to: calendar.startOfDay(for: transaction.createdAt)
                 ).day ?? 0
             }
-            let indexByIdentity: [ObjectIdentifier: Int] = Dictionary(
-                sorted.indices.map { (ObjectIdentifier(sorted[$0]), $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            func gapDays(from earlier: LedgerTransaction, to later: LedgerTransaction) -> Int {
-                guard let earlierIndex = indexByIdentity[ObjectIdentifier(earlier)],
-                      let laterIndex = indexByIdentity[ObjectIdentifier(later)] else { return 0 }
-                return dayNumbers[laterIndex] - dayNumbers[earlierIndex]
-            }
+            let latestDayNumber = dayNumbers.last ?? 0
 
             // 串鏈：每種週期、每筆做起點。
             var chains: [Chain] = []
             for spec in periodSpecs {
                 for startIndex in sorted.indices {
-                    var chain: [LedgerTransaction] = [sorted[startIndex]]
                     var chainIndices: [Int] = [startIndex]
+                    var chainIndexSet: Set<Int> = [startIndex]
+                    // 試用判斷要「成條鏈金額都 ≤ 正價/4」，等價於鏈入面
+                    // 最大金額 ≤ 正價/4——維護 max，唔好每步 allSatisfy 掃鏈。
+                    var chainMaxAmount = amounts[startIndex]
                     var trialConverted = false
-                    while let last = chain.last, let lastIndex = chainIndices.last {
+                    while let lastIndex = chainIndices.last {
                         let previousAmount = amounts[lastIndex]
                         var best: (cost: Double, index: Int, isTrial: Bool)? = nil
                         var index = lastIndex + 1
                         while index < sorted.count {
-                            let gap = gapDays(from: last, to: sorted[index])
+                            let gap = dayNumbers[index] - dayNumbers[lastIndex]
                             if gap > spec.maxGap { break }
                             let amount = amounts[index]
                             if amount > 0 {
@@ -270,11 +307,10 @@ enum SubscriptionRadar {
                                 let trialEligible = spec.frequencyRaw == "monthly"
                                     && gap >= 5 && gap <= 40
                                     && previousAmount <= amount / 4
-                                    && chainIndices.allSatisfy { amounts[$0] <= amount / 4 }
-                                    && (isKnownMerchant(sorted[index].merchant)
-                                        || isKnownMerchant(last.merchant)
-                                        || effectiveCategoryName(sorted[index]) == "訂閱"
-                                        || effectiveCategoryName(last) == "訂閱")
+                                    && chainMaxAmount <= amount / 4
+                                    && (knownMerchant
+                                        || categoryNamesByIndex[index] == "訂閱"
+                                        || categoryNamesByIndex[lastIndex] == "訂閱")
                                 if trialEligible {
                                     // 試用轉正價：揀最早嗰筆正價（成本跟間隔走），
                                     // 唔好跳過首筆付費直接串第二筆。
@@ -293,10 +329,10 @@ enum SubscriptionRadar {
                                         // 訂閱嘅扣款，唔係呢條鏈加價。
                                         var earlier = index - 1
                                         while earlier >= 0 {
-                                            let earlierGap = gapDays(from: sorted[earlier], to: sorted[index])
+                                            let earlierGap = dayNumbers[index] - dayNumbers[earlier]
                                             if earlierGap > spec.maxGap { break }
                                             if earlierGap >= spec.minGap
-                                                && !chainIndices.contains(earlier)
+                                                && !chainIndexSet.contains(earlier)
                                                 && amounts[earlier] > 0
                                                 && abs(Double(amount - amounts[earlier])) / Double(amounts[earlier]) <= 0.05 {
                                                 blocked = true
@@ -317,12 +353,13 @@ enum SubscriptionRadar {
                             index += 1
                         }
                         guard let chosen = best else { break }
-                        chain.append(sorted[chosen.index])
                         chainIndices.append(chosen.index)
+                        chainIndexSet.insert(chosen.index)
+                        chainMaxAmount = max(chainMaxAmount, amounts[chosen.index])
                         trialConverted = trialConverted || chosen.isTrial
                     }
-                    if chain.count >= 2 {
-                        chains.append(Chain(transactions: chain, spec: spec, trialConverted: trialConverted))
+                    if chainIndices.count >= 2 {
+                        chains.append(Chain(indices: chainIndices, spec: spec, trialConverted: trialConverted))
                     }
                 }
             }
@@ -331,42 +368,43 @@ enum SubscriptionRadar {
             // 最新、最多筆嘅鏈優先；重疊鏈（子鏈／雙月子集／年費子集）同
             // 過期鏈（取消咗、俾新價取代）唔出。
             chains.sort { lhs, rhs in
-                let lhsLast = lhs.transactions.last?.createdAt ?? .distantPast
-                let rhsLast = rhs.transactions.last?.createdAt ?? .distantPast
+                let lhsLast = lhs.indices.last.map { sorted[$0].createdAt } ?? .distantPast
+                let rhsLast = rhs.indices.last.map { sorted[$0].createdAt } ?? .distantPast
                 if lhsLast != rhsLast { return lhsLast > rhsLast }
-                return lhs.transactions.count > rhs.transactions.count
+                return lhs.indices.count > rhs.indices.count
             }
             var accepted: [Chain] = []
+            var acceptedIndices: Set<Int> = []
             for chain in chains {
-                guard let chainLast = chain.transactions.last else { continue }
-                if gapDays(from: chainLast, to: latest) > chain.spec.maxGap { continue }
-                let overlaps = accepted.contains { existing in
-                    existing.transactions.contains { item in
-                        chain.transactions.contains { $0 === item }
-                    }
-                }
-                if !overlaps { accepted.append(chain) }
+                guard let chainLastIndex = chain.indices.last else { continue }
+                if latestDayNumber - dayNumbers[chainLastIndex] > chain.spec.maxGap { continue }
+                if chain.indices.contains(where: { acceptedIndices.contains($0) }) { continue }
+                accepted.append(chain)
+                acceptedIndices.formUnion(chain.indices)
             }
 
             for chain in accepted {
-                let txns = chain.transactions
-                guard let last = txns.last, txns.count >= 2 else { continue }
+                let txns = chain.indices.map { sorted[$0] }
+                guard let last = txns.last, txns.count >= 2,
+                      let lastIndex = chain.indices.last else { continue }
                 let previous = txns[txns.count - 2]
                 let spec = chain.spec
-                let lastAmount = hkdMinor(for: last)
-                let previousAmount = hkdMinor(for: previous)
+                // Round14：金額用預計好嘅 amounts，唔好再 hkdMinor 換算。
+                let lastAmount = amounts[lastIndex]
+                let previousAmount = amounts[chain.indices[chain.indices.count - 2]]
                 let lastStepTrial = chain.trialConverted && previousAmount <= lastAmount / 4
 
                 var gaps: [Int] = []
-                for index in 1..<txns.count {
-                    gaps.append(gapDays(from: txns[index - 1], to: txns[index]))
+                for position in 1..<chain.indices.count {
+                    gaps.append(dayNumbers[chain.indices[position]]
+                        - dayNumbers[chain.indices[position - 1]])
                 }
                 // 試用鏈嘅平均間隔只計正價對正價嗰啲；未有就用週期理想值。
                 let effectiveGaps: [Int]
                 if chain.trialConverted {
                     effectiveGaps = gaps.indices.filter { index in
-                        hkdMinor(for: txns[index]) > lastAmount / 4
-                            && hkdMinor(for: txns[index + 1]) > lastAmount / 4
+                        amounts[chain.indices[index]] > lastAmount / 4
+                            && amounts[chain.indices[index + 1]] > lastAmount / 4
                     }.map { gaps[$0] }
                 } else {
                     effectiveGaps = gaps
@@ -421,7 +459,7 @@ enum SubscriptionRadar {
                     reasons.append(.similarAmount)
                 }
 
-                let categoryNames = txns.map { effectiveCategoryName($0) }
+                let categoryNames = chain.indices.map { categoryNamesByIndex[$0] }
                 if categoryNames.contains(where: { $0 == "訂閱" || $0 == "電訊" || $0 == "通訊" }) {
                     score += 20
                     reasons.append(.subscriptionCategory)
@@ -429,7 +467,7 @@ enum SubscriptionRadar {
                     score += 20
                     reasons.append(.billCategory)
                 }
-                if isKnownMerchant(last.merchant) {
+                if knownMerchant {
                     score += 20
                     reasons.append(.knownMerchant)
                 }
@@ -474,7 +512,7 @@ enum SubscriptionRadar {
                     amountMinor: last.amountMinor,
                     currencyCode: last.currencyCode,
                     accountName: last.accountName,
-                    categoryName: effectiveCategoryName(last),
+                    categoryName: categoryNamesByIndex[lastIndex],
                     averageGapDays: averageGap,
                     lastDate: last.createdAt,
                     nextExpectedDate: nextExpectedDate,
@@ -482,12 +520,12 @@ enum SubscriptionRadar {
                         && previousAmount > 0 && Double(lastAmount) > Double(previousAmount) * 1.02,
                     frequencyRaw: spec.frequencyRaw,
                     reasons: reasons,
-                    evidence: txns.map { transaction in
+                    evidence: chain.indices.map { index in
                         Evidence(
-                            date: transaction.createdAt,
-                            amountMinor: transaction.amountMinor,
-                            currencyCode: transaction.currencyCode,
-                            categoryName: effectiveCategoryName(transaction)
+                            date: sorted[index].createdAt,
+                            amountMinor: sorted[index].amountMinor,
+                            currencyCode: sorted[index].currencyCode,
+                            categoryName: categoryNamesByIndex[index]
                         )
                     }
                 )

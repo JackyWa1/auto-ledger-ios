@@ -1078,7 +1078,7 @@ struct BackupView: View {
                         exportURL = makeBackupFile()
                     }
                 }
-                Text(AppLanguage.text("備份包含目前帳本嘅全部交易、期初結餘、自訂分類、定期規則、卡同目標。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger, opening balances, custom categories, recurring rules, cards and goals. Save it to Files or iCloud Drive.", code: appLanguage))
+                Text(AppLanguage.text("備份包含目前帳本嘅全部交易、期初結餘、自訂分類、定期規則、卡同目標（原始銀行訊息同收據相片唔會入備份）。備份檔係明文 JSON，任何人開到就睇到全部帳目，唔好亂傳。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger, opening balances, custom categories, recurring rules, cards and goals (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — anyone who opens it can read the whole ledger, so do not share it carelessly. Save it to Files or iCloud Drive.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -1135,7 +1135,7 @@ struct BackupView: View {
         guard let data = BackupHelper.makeBackupData(transactions: ledgerTransactions) else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("auto-ledger-backup.json")
         do {
-            try data.write(to: url)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
             return url
         } catch {
             return nil

@@ -9,14 +9,18 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.36"
-    CURRENT_PROJECT_VERSION: "41"
+    MARKETING_VERSION: "4.1.37"
+    CURRENT_PROJECT_VERSION: "42"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
   AutoLedgerHK:
     type: application
     platform: iOS
+    # Round14: AutoLedgerHK/PrivacyInfo.xcprivacy 同
+    # AutoLedgerWidget/PrivacyInfo.xcprivacy 由 sources 自動入
+    # Copy Bundle Resources（XcodeGen 按副檔名分類），唔好再喺
+    # resources 重複加，唔係會 duplicate file error。
     sources:
       - path: AutoLedgerHK
         excludes:

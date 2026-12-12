@@ -438,7 +438,7 @@ lines.append(fields.map(csvEscape).joined(separator: ","))
 let url = FileManager.default.temporaryDirectory
 .appendingPathComponent("auto-ledger-transactions.csv")
 do {
-try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+try Data(lines.joined(separator: "\n").utf8).write(to: url, options: [.atomic, .completeFileProtection])
 return url
 } catch {
 return nil
@@ -446,10 +446,16 @@ return nil
 }
 
 private func csvEscape(_ field: String) -> String {
-if field.contains(",") || field.contains("\"") || field.contains("\n") {
-return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+// Round14：防 CSV formula injection——商戶／備註以 = + - @ 開頭嗰陣，
+// Excel／Sheets 會當公式行；加前置單引號令佢當純文字。
+var value = field
+if let first = value.first, "=+-@\t\r".contains(first) {
+value = "'" + value
 }
-return field
+if value.contains(",") || value.contains("\"") || value.contains("\n") {
+return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+}
+return value
 }
 }
 

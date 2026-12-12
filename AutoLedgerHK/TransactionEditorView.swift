@@ -13,14 +13,40 @@ enum TagStore {
         set { UserDefaults.standard.set(newValue, forKey: "allTags") }
     }
 
+    // Round14：解碼快取（以原始 Data 驗證，外部直接寫 UserDefaults
+    // 都唔會讀到舊值）。以前 tags(for:) 每行都 decode 成個 map——
+    // 列表每行、搜尋／標籤篩選每筆都中一次，5000 筆 × 成個 map
+    // 係 O(N × tags) 嘅隱形 O(N²)。
+    private static let mapCacheLock = NSLock()
+    private static var mapCache: (data: Data, value: [String: [String]])? = nil
+
     private static var map: [String: [String]] {
         get {
-            guard let data = UserDefaults.standard.data(forKey: "transactionTags") else { return [:] }
-            return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
+            guard let data = UserDefaults.standard.data(forKey: "transactionTags") else {
+                mapCacheLock.lock()
+                mapCache = nil
+                mapCacheLock.unlock()
+                return [:]
+            }
+            mapCacheLock.lock()
+            if let cached = mapCache, cached.data == data {
+                let value = cached.value
+                mapCacheLock.unlock()
+                return value
+            }
+            mapCacheLock.unlock()
+            let decoded = (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
+            mapCacheLock.lock()
+            mapCache = (data: data, value: decoded)
+            mapCacheLock.unlock()
+            return decoded
         }
         set {
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: "transactionTags")
+                mapCacheLock.lock()
+                mapCache = (data: data, value: newValue)
+                mapCacheLock.unlock()
             }
         }
     }

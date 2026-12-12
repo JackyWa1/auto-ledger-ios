@@ -373,10 +373,29 @@ enum LedgerStats {
         transactions: [LedgerTransaction],
         exchangeRates: [String: Double] = FeatureStore.exchangeRates
     ) -> String {
-        var lines: [String] = []
-        lines.reserveCapacity(transactions.count + exchangeRates.count)
+        // Round14：以前起 5000 條字串、排序、join 做一條大字串再
+        // FNV——而 signature 係統計頁每次 body 求值都要計嚟查快取，
+        // 快取未命中之前已經先貴一輪。改做逐筆 FNV 後用可交換嘅
+        // xor＋加總合併（同舊版一樣唔受 fetch 次序影響、涵蓋同一組
+        // 欄位），唔排序、唔起大字串。簽名值本身同舊版唔同，但佢
+        // 只係快取 key，唔係持久化數據。
+        func fnv(_ fields: [String]) -> UInt64 {
+            var hash: UInt64 = 0xcbf29ce484222325
+            for field in fields {
+                for byte in field.utf8 {
+                    hash ^= UInt64(byte)
+                    hash = hash &* 0x100000001b3
+                }
+                // 欄位分隔，防 "ab|c" 同 "a|bc" 撞簽名。
+                hash ^= 0x7c
+                hash = hash &* 0x100000001b3
+            }
+            return hash
+        }
+        var xorSum: UInt64 = 0
+        var total: UInt64 = 0
         for transaction in transactions {
-            lines.append([
+            let hash = fnv([
                 "\(transaction.createdAt.timeIntervalSince1970)",
                 "\(transaction.amountMinor)",
                 "\(transaction.hkdMinor)",
@@ -390,18 +409,20 @@ enum LedgerStats {
                 transaction.accountName,
                 transaction.destinationAccount,
                 transaction.isTrashed ? "1" : "0"
-            ].joined(separator: "|"))
+            ])
+            xorSum ^= hash
+            total = total &+ hash
         }
         for code in exchangeRates.keys.sorted() {
-            lines.append("rate|\(code)|\(exchangeRates[code] ?? 0)")
+            let hash = fnv(["rate", code, "\(exchangeRates[code] ?? 0)"])
+            xorSum ^= hash
+            total = total &+ hash
         }
-        lines.sort()
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in lines.joined(separator: "\n").utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x100000001b3
-        }
-        return String(hash, radix: 16)
+        // 筆數入簽名：兩筆完全相同嘅交易 xor 會互相抵消，
+        // 加總＋筆數令「多一筆相同交易」簽名一定唔同。
+        let combined = xorSum ^ (total &* 0x9e3779b97f4a7c15)
+            ^ (UInt64(transactions.count) &* 0x100000001b3)
+        return String(combined, radix: 16)
     }
 }
 

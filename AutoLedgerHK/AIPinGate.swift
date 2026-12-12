@@ -61,11 +61,16 @@ enum AIPinStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: unlockedAccount
         ]
-        let attributes: [String: Any] = [kSecValueData as String: data]
+        // Round14：解鎖 flag 只屬呢部機，唔跟加密備份搬去另一部機。
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             SecItemAdd(addQuery as CFDictionary, nil)
         }
     }
@@ -95,7 +100,17 @@ enum AIPinStore {
     /// 驗證固定密碼（只對 baked hash）。啱就清計數回 true；
     /// 錯就加計數，滿 5 次鎖 1 分鐘，回 false。
     static func verify(_ input: String) -> Bool {
-        if sha256Hex(input + presetSalt) == presetHash {
+        // Round14：鎖定期內一律拒絕（唔再淨靠 UI disable），
+        // 而且唔加計數，免得鎖定期被無限延長。
+        guard !isLocked else { return false }
+        // Round14：constant-time 比較，唔俾 timing 逐字估 hash。
+        let candidate = Array(sha256Hex(input + presetSalt).utf8)
+        let expected = Array(presetHash.utf8)
+        var diff: UInt8 = candidate.count == expected.count ? 0 : 1
+        for index in 0 ..< min(candidate.count, expected.count) {
+            diff |= candidate[index] ^ expected[index]
+        }
+        if diff == 0 {
             failedAttempts = 0
             lockedUntil = nil
             return true

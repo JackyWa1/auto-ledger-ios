@@ -1685,32 +1685,16 @@ struct AccountsView: View {
         return calculated
     }
 
-    private var netAssets: Int {
-        var sum = 0
-        for account in balances {
-            sum += account.balance
-        }
-        return sum
-    }
-
-    private var totalAssets: Int {
-        var sum = 0
-        for account in balances where account.balance > 0 {
-            sum += account.balance
-        }
-        return sum
-    }
-
-    private var totalLiabilities: Int {
-        var sum = 0
-        for account in balances where account.balance < 0 {
-            sum += -account.balance
-        }
-        return sum
-    }
-
+    // Round14：balances 係 O(N) 全表掃，body 入面只計一次再傳落去。
+    // 以前 netAssets（用兩次）／totalAssets／totalLiabilities／
+    // ForEach／sheet 各自再計一次 balances，一次 body 求值掃全表
+    // 六次，5000 筆嗰陣戶口頁明顯窒。
     var body: some View {
-        NavigationStack {
+        let currentBalances = balances
+        let netAssets = currentBalances.reduce(0) { $0 + $1.balance }
+        let totalAssets = currentBalances.reduce(0) { $0 + max($1.balance, 0) }
+        let totalLiabilities = currentBalances.reduce(0) { $0 + max(-$1.balance, 0) }
+        return NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
                 List {
@@ -1775,7 +1759,7 @@ struct AccountsView: View {
                     .listRowBackground(Theme.heroGradient)
 
                     Section(AppLanguage.text("戶口", "Accounts", code: appLanguage)) {
-                        ForEach(balances) { account in
+                        ForEach(currentBalances) { account in
                             HStack(spacing: 12) {
                                 Image(systemName: "wallet.pass.fill")
                                     .foregroundStyle(Theme.accent)
@@ -1889,7 +1873,7 @@ struct AccountsView: View {
                     .preferredColorScheme(.dark)
             }
             .sheet(isPresented: $showingOpeningBalances) {
-                OpeningBalancesSheet(accountNames: balances.map { $0.name })
+                OpeningBalancesSheet(accountNames: currentBalances.map { $0.name })
                     .preferredColorScheme(.dark)
             }
             .onAppear {
