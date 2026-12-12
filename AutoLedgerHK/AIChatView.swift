@@ -29,7 +29,7 @@ struct ChatMessage: Identifiable {
 final class AIChatStore: ObservableObject {
     static let shared = AIChatStore()
     @Published var messages: [ChatMessage] = [
-        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係 Meowney AI 貓喵助理。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your Meowney AI cat assistant. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
+        ChatMessage(isUser: false, text: AppLanguage.text("你好，我係 Meowneys AI 貓喵助理。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your Meowneys AI cat assistant. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
     ]
     @Published var isThinking = false
     @Published var hasUnreadAnswer = false

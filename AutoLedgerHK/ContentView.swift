@@ -44,7 +44,7 @@ struct ContentView: View {
                 Image(systemName: "faceid")
                     .font(.system(size: 56))
                     .foregroundStyle(Theme.accent)
-                Text(AppLanguage.text("Meowney 已鎖定", "Meowney is locked", code: appLanguage))
+                Text(AppLanguage.text("Meowneys 已鎖定", "Meowneys is locked", code: appLanguage))
                     .font(.headline)
                      .foregroundStyle(Theme.text)
                 if authFailed {
@@ -68,7 +68,7 @@ struct ContentView: View {
         let context = LAContext()
         var error: NSError? = nil
         if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: AppLanguage.text("解鎖 Meowney", "Unlock Meowney")) { success, _ in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: AppLanguage.text("解鎖 Meowneys", "Unlock Meowneys")) { success, _ in
                 DispatchQueue.main.async {
                     unlocked = success
                     authFailed = !success

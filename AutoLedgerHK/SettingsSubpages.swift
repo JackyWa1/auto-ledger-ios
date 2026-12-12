@@ -5,7 +5,7 @@ import SwiftData
 // 新分組頁全部放喺呢個檔案：付款擷取、一般、AI 及私隱、功能開關、標籤管理。
 // 只係將現有功能重新分組，唔改月份計算、分類邏輯或者其他功能邏輯。
 
-/// 設定分組頁共用外殼（Meowney 深啡背景＋ insetGrouped List）。
+/// 設定分組頁共用外殼（Meowneys 深啡背景＋ insetGrouped List）。
 private func settingsList<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
     ZStack {
         Theme.background.ignoresSafeArea()
@@ -101,7 +101,7 @@ struct GeneralSettingsView: View {
                     Text(AppLanguage.text("淺色", "Light", code: appLanguage)).tag("light")
                     Text(AppLanguage.text("跟隨系統", "Follow system", code: appLanguage)).tag("system")
                 }
-                Text(AppLanguage.text("Meowney 用深啡奶油主題；外觀主要影響系統介面（選單、鍵盤、彈窗）嘅深淺。", "Meowney uses its dark brown and cream theme; appearance mainly affects system UI (menus, keyboard, alerts)."))
+                Text(AppLanguage.text("Meowneys 用深啡奶油主題；外觀主要影響系統介面（選單、鍵盤、彈窗）嘅深淺。", "Meowneys uses its dark brown and cream theme; appearance mainly affects system UI (menus, keyboard, alerts)."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }

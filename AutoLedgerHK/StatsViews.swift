@@ -1552,7 +1552,7 @@ struct AIInsightsView: View {
 
     private var askBar: some View {
         HStack(spacing: 10) {
-            TextField(t("問問 Meowney AI…", "Ask Meowney AI…"), text: $askText)
+            TextField(t("問問 Meowneys AI…", "Ask Meowneys AI…"), text: $askText)
                 .font(.subheadline)
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 14)

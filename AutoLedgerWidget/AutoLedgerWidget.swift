@@ -57,7 +57,7 @@ struct LedgerWidgetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Meowney", systemImage: "wallet.pass.fill")
+            Label("Meowneys", systemImage: "wallet.pass.fill")
                 .font(.caption)
                 .foregroundStyle(Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0))
             Text("今日支出")
@@ -84,7 +84,7 @@ struct AutoLedgerWidget: Widget {
             LedgerWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("Meowney")
+        .configurationDisplayName("Meowneys")
         .description("今日支出同待確認交易數。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }

@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.20"
-    CURRENT_PROJECT_VERSION: "25"
+    MARKETING_VERSION: "4.1.21"
+    CURRENT_PROJECT_VERSION: "26"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -50,7 +50,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.wong.autoledger
         PRODUCT_NAME: AutoLedgerHK
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: "Meowney"
+        INFOPLIST_KEY_CFBundleDisplayName: "Meowneys"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_BackgroundColor: LaunchBackground
@@ -61,7 +61,7 @@ targets:
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "揀收據相片入帳；解鎖 Gemini 後相片會傳去辨識，未解鎖只存喺部機。"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "語音入帳用，優先本機辨識。"
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "語音入帳用，優先本機辨識。"
-        INFOPLIST_KEY_NSFaceIDUsageDescription: "解鎖 Meowney，保障帳目私隱。"
+        INFOPLIST_KEY_NSFaceIDUsageDescription: "解鎖 Meowneys，保障帳目私隱。"
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -74,7 +74,7 @@ targets:
     info:
       path: AutoLedgerWidget/Info.plist
       properties:
-        CFBundleDisplayName: "Meowney"
+        CFBundleDisplayName: "Meowneys"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
@@ -98,7 +98,7 @@ targets:
     info:
       path: AutoLedgerWatch/Info.plist
       properties:
-        CFBundleDisplayName: "Meowney"
+        CFBundleDisplayName: "Meowneys"
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.wong.autoledger
     settings:

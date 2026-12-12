@@ -96,7 +96,7 @@ extension View {
     }
 }
 
-// MARK: - Meowney 主題（v4.1.8：深啡奶油＋暹羅藍眼色，啡藍漸變主卡）
+// MARK: - Meowneys 主題（v4.1.8：深啡奶油＋暹羅藍眼色，啡藍漸變主卡）
 // 色號跟定案設計圖：bg #140E0C / card #201714 / text #F5EFE8 /
 // secondary #748695 / accent #0099FF。
 
@@ -387,7 +387,7 @@ struct MonthSwitcher: View {
     }
 }
 
-// MARK: - Meowney 共用頁首（v4.1.8）
+// MARK: - Meowneys 共用頁首（v4.1.8）
 // 每頁：左上角貓眼字樣 logo（高 28pt）、右上角月份／badge／新增、
 // 頁面標題置中喺下面一行。子頁左邊加返回 chevron。
 // 闊度 375–669pt 都唔重疊：logo 同右邊內容各佔一行兩邊，標題獨立一行置中。
@@ -398,7 +398,7 @@ struct MeowneyWordmark: View {
             .resizable()
             .scaledToFit()
             .frame(height: 28)
-            .accessibilityLabel("Meowney")
+            .accessibilityLabel("Meowneys")
     }
 }
 
@@ -411,7 +411,7 @@ struct MeowneyLogoAvatar: View {
             .scaledToFill()
             .frame(width: size, height: size)
             .clipShape(Circle())
-            .accessibilityLabel("Meowney")
+            .accessibilityLabel("Meowneys")
     }
 }
 

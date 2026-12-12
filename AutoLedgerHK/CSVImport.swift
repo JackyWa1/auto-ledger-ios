@@ -35,7 +35,7 @@ struct ChingCSVPreview {
     var toDate: Date?
     var accounts: [String]
     var newAccounts: [String]
-    /// Meowney 冇嘅分類（名稱 → 筆數），要逐個問用戶。
+    /// Meowneys 冇嘅分類（名稱 → 筆數），要逐個問用戶。
     var unmatchedCategories: [(name: String, count: Int)]
 }
 
@@ -416,7 +416,7 @@ struct ChingCSVImportPreviewView: View {
     @ViewBuilder
     private var unmatchedSection: some View {
         if !preview.unmatchedCategories.isEmpty {
-            Section(t("呢啲分類 Meowney 冇，點處理？", "These categories don't exist in Meowney — what to do?")) {
+            Section(t("呢啲分類 Meowneys 冇，點處理？", "These categories don't exist in Meowneys — what to do?")) {
                 ForEach(preview.unmatchedCategories, id: \.name) { item in
                     categoryChoiceRow(item)
                 }

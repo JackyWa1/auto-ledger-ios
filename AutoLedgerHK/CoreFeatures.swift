@@ -204,8 +204,8 @@ enum FeatureStore {
         set { defaults.set(newValue, forKey: "showTransactionTime") }
     }
 
-    /// 外觀：dark = 深色（預設，App Meowney 深啡主題）、light = 淺色、system = 跟隨系統。
-    /// App 介面本身用 Meowney 深啡主題，呢個設定主要控制系統介面（選單／鍵盤／彈窗）嘅深淺。
+    /// 外觀：dark = 深色（預設，App Meowneys 深啡主題）、light = 淺色、system = 跟隨系統。
+    /// App 介面本身用 Meowneys 深啡主題，呢個設定主要控制系統介面（選單／鍵盤／彈窗）嘅深淺。
     static var appearance: String {
         get { defaults.string(forKey: "appearance") ?? "dark" }
         set { defaults.set(newValue, forKey: "appearance") }

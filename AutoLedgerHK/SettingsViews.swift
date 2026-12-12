@@ -88,7 +88,7 @@ Section {
 HStack(spacing: 12) {
 MeowneyLogoAvatar(size: 40)
 VStack(alignment: .leading, spacing: 2) {
-Text("Meowney")
+Text("Meowneys")
 .font(.headline)
 .foregroundStyle(Theme.text)
 Text(t("雙貓理財伴侶", "Your two-cat finance companion"))
@@ -308,12 +308,12 @@ HStack {
 Text(t("版本", "Version"))
 .lineLimit(1)
 Spacer()
-Text("Meowney " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.11"))
+Text("Meowneys " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.11"))
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(1)
 .minimumScaleFactor(0.8)
 }
-Text(t("Meowney：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。", "Meowney: bank messages enter the pending queue via iOS Shortcut automations — tap ✓ to confirm them into your ledger. All data stays on your iPhone and is never uploaded."))
+Text(t("Meowneys：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。", "Meowneys: bank messages enter the pending queue via iOS Shortcut automations — tap ✓ to confirm them into your ledger. All data stays on your iPhone and is never uploaded."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(4)

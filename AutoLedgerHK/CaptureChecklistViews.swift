@@ -1111,7 +1111,7 @@ struct CaptureChecklistView: View {
             ManualItem(
                 id: "shortcutInstalled",
                 title: AppLanguage.text("已安裝自動記帳捷徑", "Auto-logging Shortcut installed"),
-                detail: AppLanguage.text("喺「捷徑」app 入面見到 Meowney 記帳捷徑", "The Meowney logging Shortcut is in the Shortcuts app")
+                detail: AppLanguage.text("喺「捷徑」app 入面見到 Meowneys 記帳捷徑", "The Meowneys logging Shortcut is in the Shortcuts app")
             ),
             ManualItem(
                 id: "automationTriggerApps",
@@ -1459,24 +1459,24 @@ struct CaptureChecklistView: View {
     private var tutorialSteps: [String] {
         [
             AppLanguage.text(
-                "喺 Meowney 設定撳「一鍵設定自動記帳捷徑」，跟住加入捷徑。",
-                "In Meowney Settings, tap the one-tap Shortcut setup and add the Shortcut."
+                "喺 Meowneys 設定撳「一鍵設定自動記帳捷徑」，跟住加入捷徑。",
+                "In Meowneys Settings, tap the one-tap Shortcut setup and add the Shortcut."
             ),
             AppLanguage.text(
                 "開「捷徑」app →「自動化」→「＋」→「App」，只揀你嘅銀行／支付 app。",
                 "Open Shortcuts → Automation → + → App, and pick only your bank/payment apps."
             ),
             AppLanguage.text(
-                "揀「已開啟」做觸發，動作揀 Meowney 記帳捷徑。",
-                "Choose “Is Opened” as the trigger and the Meowney logging Shortcut as the action."
+                "揀「已開啟」做觸發，動作揀 Meowneys 記帳捷徑。",
+                "Choose “Is Opened” as the trigger and the Meowneys logging Shortcut as the action."
             ),
             AppLanguage.text(
                 "開「立即執行」，關「執行時通知」，儲存自動化。",
                 "Turn on “Run Immediately”, turn off “Notify When Run”, then save."
             ),
             AppLanguage.text(
-                "真金白銀碌一次卡／轉一次帳，返 Meowney 睇待確認隊列有冇嗰筆。",
-                "Make one real payment, then check Meowney's pending queue for it."
+                "真金白銀碌一次卡／轉一次帳，返 Meowneys 睇待確認隊列有冇嗰筆。",
+                "Make one real payment, then check Meowneys's pending queue for it."
             ),
             AppLanguage.text(
                 "確認無誤之後，返嚟呢頁逐項勾選，進度環去到 10/10 就完成。",

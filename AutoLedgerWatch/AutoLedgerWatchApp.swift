@@ -19,7 +19,7 @@ struct WatchContentView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Meowney", systemImage: "wallet.pass.fill")
+                Label("Meowneys", systemImage: "wallet.pass.fill")
                     .foregroundStyle(Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0))
                 Text("今日支出")
                     .font(.caption)
