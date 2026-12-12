@@ -156,7 +156,8 @@ enum BankMessageParser {
             || isPaymentDueNotice(lower)
             || isUnpaidInvoiceNotice(lower)
             || isCarDueNotice(lower)
-            || isHomeownerDueNotice(lower) {
+            || isHomeownerDueNotice(lower)
+            || isInvestmentNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -303,6 +304,28 @@ enum BankMessageParser {
             direction = .expense
             directionAmbiguous = false
         }
+        // Round24：投資方向覆寫——買賣本金係資產搬移當轉賬
+        // （唔入支出／收入統計，同外幣兌換先例），股息／利息
+        // 係收入，證券佣金／存倉費／孖展利息係支出。以前買入
+        // 股票當支出、賣出當收入、證券佣金俾「佣金」判收入、
+        // 股息冇方向詞變轉賬待確認。費用退款照舊收入，唔拗。
+        let investment = investmentKind(in: lower)
+        if let investment = investment {
+            switch investment {
+            case .buy, .sell:
+                direction = .transfer
+                directionAmbiguous = false
+                reviewReasons.append(AppLanguage.text("投資買賣本金當轉賬（唔係消費／收入），請核對戶口", "Investment principal treated as a transfer (not spending / income) — please check the accounts"))
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .fee:
+                if !containsAny(lower, ["退款", "refund"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -335,6 +358,11 @@ enum BankMessageParser {
         }
         if octopusTopUp {
             category = .transport
+        }
+        // Round24：投資交易分類固定「其他」，唔俾商戶名／全文
+        // 其他關鍵字搶走（證券佣金唔係薪金、股票印花稅唔係家居）。
+        if investment != nil {
+            category = .other
         }
 
         // 7. 其他不確定因素。
@@ -972,6 +1000,13 @@ enum BankMessageParser {
     /// 俾捷徑直接入帳用：文字係咪似收入（收款／退款／入賬）。
     static func looksLikeIncome(_ text: String) -> Bool {
         let lower = text.lowercased()
+        // Round24：投資費用／買賣本金唔係收入——「證券佣金」
+        // 有「佣金」、「孖展利息」有「利息」、新股退款有「退款」，
+        // 唔排除嘅話捷徑金額 fallback 會全部當收入。股息／
+        // 派息照舊係收入。
+        if let kind = investmentKind(in: lower), kind != .income {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -984,6 +1019,16 @@ enum BankMessageParser {
         // Round23：收租／租金收入係業主收入，唔係消費商戶——
         // 唔排除嘅話捷徑金額 fallback 會將收租當支出。
         if containsAny(merchantLower, rentalIncomeKeywords) {
+            return false
+        }
+        // Round24：投資收入／買賣本金商戶唔係消費商戶；投資
+        // 費用商戶（證券佣金／存倉費）先係支出商戶，方向唔
+        // 肯定嗰陣當支出唔當轉賬。
+        if containsAny(merchantLower, investmentFeeKeywords) {
+            return true
+        }
+        if containsAny(merchantLower, investmentIncomeKeywords
+                       + investmentBuyKeywords + investmentSellKeywords) {
             return false
         }
         return containsAny(lower, foodDeliveryMerchantKeywords)
@@ -1003,6 +1048,11 @@ enum BankMessageParser {
         if isMortgageRepaymentWording(lower) {
             return isTopUpToAccount
                 || isOctopusTopUp(merchant: "", message: text)
+        }
+        // Round24：買入／賣出投資本金係自己戶口之間搬移，
+        // 係強轉賬字眼，唔好俾「已扣賬／已入賬」判做支出／收入。
+        if investmentTransferPair(in: lower) != nil {
+            return true
         }
         return containsAny(lower, strongTransferKeywords)
             || isTopUpToAccount
@@ -1051,6 +1101,11 @@ enum BankMessageParser {
         // Round23：按揭還款唔係入信用卡戶口，唔填轉賬目的地。
         if isMortgageRepaymentWording(lower) {
             return nil
+        }
+        // Round24：投資買賣本金填銀行 ↔ 證券戶口／定期存款，
+        // 結餘雙邊入賬，唔好當外部支出／收入。
+        if let pair = investmentTransferPair(in: lower) {
+            return pair
         }
         if lower.contains("還款") || lower.contains("repayment") {
             // 還款入信用卡戶口；來源預設銀行（用戶可喺待確認改）。
@@ -1248,12 +1303,22 @@ enum BankMessageParser {
                               // Round23：供款總額標籤同實付一樣加分。
                               "總供款", "供款總額", "每月供款", "每月還款",
                               "還款總額", "月供金額",
-                              "monthly repayment", "total repayment"]
+                              "monthly repayment", "total repayment",
+                              // Round24：投資總額標籤同實付一樣加分
+                              // （應付總額／派息總額／本息總額先係
+                              // 真正搬移／入賬嗰筆，唔係佣金分拆）。
+                              "應付總額", "成交總額", "總成交金額",
+                              "派息總額", "股息總額", "實收股息",
+                              "淨派息", "本息總額", "到期總額"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         let hasMortgageTotalLabel = containsAny(fullLower, [
             "總供款", "供款總額", "每月供款", "每月還款", "還款總額",
             "月供金額", "monthly repayment", "total repayment"
+        ])
+        let hasInvestmentTotalLabel = containsAny(fullLower, [
+            "應付總額", "成交總額", "總成交金額", "派息總額",
+            "股息總額", "實收股息", "淨派息", "本息總額", "到期總額"
         ])
         let labelGroups: [(keywords: [String], delta: Int)] = [
             (netPayKeywords, 40),
@@ -1266,8 +1331,16 @@ enum BankMessageParser {
                 : [], -40),
             // Round23：有供款總額標籤嗰陣，本金／利息分拆先扣分；
             // 淨係得「按揭利息」一個金額嗰陣照入帳，唔扣。
-            (hasMortgageTotalLabel
+            // Round24：定期存款本息總額一樣，本金／利息分拆扣分。
+            (hasMortgageTotalLabel || hasInvestmentTotalLabel
                 ? ["本金", "利息", "principal", "interest"]
+                : [], -40),
+            // Round24：有投資總額標籤嗰陣，佣金／印花稅／徵費／
+            // 每股派息分拆先扣分；淨係得「證券佣金」一個金額
+            // 嗰陣照入帳，唔扣。
+            (hasInvestmentTotalLabel
+                ? ["佣金", "印花稅", "徵費", "平台費", "存倉費",
+                   "每股派息", "每股股息", "commission", "stamp duty"]
                 : [], -40)
         ]
         var nearestLabel: (distance: Int, delta: Int)? = nil
@@ -1525,6 +1598,144 @@ enum BankMessageParser {
         "rental income", "rent received"
     ]
 
+    /// Round24：香港投資收入用詞（股息／派息／債券票息／基金
+    /// 分派／定期存款利息），同強積金／稅務一樣歸「其他」，
+    /// 唔開新分類。以前「股息 HKD 500」冇方向詞會變轉賬＋
+    /// 待確認，「定期存款利息」靠裸「利息」先入到收入。
+    /// 唔用裸「利息／分派」：按揭利息係家居開支、孖展利息係
+    /// 投資費用，只認明確複合詞。
+    private static let investmentIncomeKeywords = [
+        "股息", "派息", "收息", "債券利息", "票息", "基金分派",
+        "單位信託分派", "定期存款利息", "存款利息", "到期利息",
+        "利息收入",
+        "投資收入", "dividend", "dividends", "interest income",
+        "coupon payment", "fund distribution"
+    ]
+
+    /// Round24：投資費用用詞（證券佣金／平台費／存倉費／徵費／
+    /// 孖展利息），歸「其他」支出。以前「證券佣金」俾「佣金」
+    /// 薪金關鍵字判做收入、「基金管理費」俾「管理費」判做
+    /// 家居、「股票印花稅」俾業主印花稅判做家居、「孖展利息」
+    /// 俾「利息」判做收入。唔用裸「佣金／平台費／管理費」：
+    /// 地產佣金歸家居、平台服務費歸雜費、物業管理費歸家居。
+    private static let investmentFeeKeywords = [
+        "證券佣金", "股票佣金", "交易佣金", "經紀佣金",
+        "證券平台費", "交易平台費", "平台使用費",
+        "存倉費", "託管費", "交易徵費", "證監會徵費", "徵費",
+        "股票印花稅", "證券印花稅", "孖展利息", "融資利息",
+        "基金管理費", "認購手續費", "新股手續費", "轉倉費",
+        "交收費", "證券手續費", "投資費用",
+        "brokerage commission", "commission charge", "platform fee",
+        "custody fee", "margin interest", "transaction levy"
+    ]
+
+    /// Round24：買入投資用詞——本金由銀行搬去證券戶口／定期
+    /// 存款，係資產搬移唔係消費（同 Round16 外幣兌換先例）：
+    /// 當轉賬，唔入支出統計，唔係買一次股票成個月支出爆數。
+    /// 唔用裸「買入／認購／基金」：買入日用品、認購課程、
+    /// 維修基金都唔係投資，只認明確複合詞；強積金基金轉換
+    /// 另有判斷排除（見 investmentKind）。
+    private static let investmentBuyKeywords = [
+        "買入股票", "購入股票", "買股票", "股票買入", "買入成交",
+        "買入港股", "買入美股", "買入etf", "購入etf",
+        "買入基金", "認購基金", "申購基金", "基金認購", "基金申購",
+        "月供股票", "月供基金", "股票月供", "基金月供",
+        "認購新股", "新股認購", "抽新股", "ipo認購", "認購ipo",
+        "新股中籤", "中籤扣款", "供股付款", "供股認購",
+        "買入債券", "認購債券", "債券認購", "ibond認購",
+        "認購ibond", "綠色債券認購", "認購綠色債券",
+        "開立定期存款", "存入定期存款", "定期存款存入",
+        "證券戶口入金", "證券入金", "入金證券戶口",
+        "轉入證券戶口", "轉入證券賬戶", "轉入證券帳戶",
+        "bought shares", "buy order executed", "purchase of shares",
+        "subscribed to shares", "ipo subscription"
+    ]
+
+    /// Round24：賣出投資用詞——本金由證券戶口／定期存款搬返
+    /// 銀行，係資產搬移唔係收入（賣股收到錢唔係賺咗成筆）。
+    /// 新股未中籤退款一樣係凍結資金搬返，唔係收入。唔用裸
+    /// 「賣出／贖回／退款」：賣出二手嘢、一般退款照舊處理。
+    private static let investmentSellKeywords = [
+        "賣出股票", "出售股票", "賣股票", "股票賣出", "賣出成交",
+        "賣出港股", "賣出美股", "賣出etf", "賣出基金",
+        "贖回基金", "基金贖回", "贖回單位信託",
+        "賣出債券", "債券到期本金", "定期存款到期本金",
+        "定期存款本息", "本息總額",
+        "新股退款", "認購退款", "未中籤退款", "ipo退款",
+        "證券戶口出金", "證券出金", "出金至銀行",
+        "轉出證券戶口", "轉出證券賬戶", "轉出證券帳戶",
+        "sold shares", "sell order executed", "sale of shares",
+        "fund redemption", "redeemed fund", "ipo refund"
+    ]
+
+    /// Round24：香港常用證券行／投資平台商戶名。商戶係呢啲
+    /// 嗰陣，全文嘅股息／佣金／買賣先歸投資（「其他」），
+    /// 唔俾薪金／家居關鍵字搶走。唔用裸「老虎／盈透」以外
+    /// 嘅短名：老虎堂係奶茶店，只認「老虎證券」。
+    private static let investmentBrokerKeywords = [
+        "富途", "futu", "moomoo", "老虎證券", "tiger brokers",
+        "盈透", "interactive brokers", "ibkr", "耀才證券",
+        "輝立證券", "致富證券", "華盛證券", "長橋證券",
+        "longbridge", "雪盈證券", "微牛", "webull",
+        "嘉信理財", "charles schwab", "firstrade",
+        "證券戶口", "證券賬戶", "證券帳戶", "securities account",
+        "brokerage account"
+    ]
+
+    /// Round24：投資分類預檢用詞（收入＋費用＋買賣＋證券行，
+    /// 再加明確投資名詞）。唔入裸「基金／利息／佣金」，
+    /// 理由見上面各表註解。
+    private static let investmentCategoryKeywords =
+        investmentIncomeKeywords + investmentFeeKeywords
+        + investmentBuyKeywords + investmentSellKeywords
+        + investmentBrokerKeywords
+        + ["股票", "港股", "美股", "etf", "債券", "新股", "孖展",
+           "定期存款", "單位信託", "股票基金", "債券基金",
+           "基金單位", "ibond", "綠色債券"]
+
+    /// Round24：投資訊息方向種類。買賣本金係轉賬、股息利息
+    /// 係收入、費用係支出，分類一律「其他」。
+    private enum InvestmentKind {
+        case buy, sell, income, fee
+    }
+
+    /// 判斷訊息係邊種投資交易，唔係投資訊息回 nil。
+    /// 強積金（基金轉換／供款）同維修基金唔入呢度，照舊處理；
+    /// 股票書／股票課程／炒股講座係教育消費，唔係買股票。
+    /// 次序：買賣行先（成交明細同時有佣金／印花稅分拆，成筆
+    /// 係本金搬移），之後收入（股息訊息順帶提扣除手續費，
+    /// 成筆係收入），最後先費用。
+    private static func investmentKind(in lower: String) -> InvestmentKind? {
+        if containsAny(lower, ["強積金", "積金易", "mpf", "維修基金",
+                               "按揭", "供樓", "樓按",
+                               "股票書", "股票雜誌", "股票課程",
+                               "炒股課程", "炒股講座", "投資課程",
+                               "投資講座", "理財課程"]) {
+            return nil
+        }
+        if containsAny(lower, investmentBuyKeywords) { return .buy }
+        if containsAny(lower, investmentSellKeywords) { return .sell }
+        if containsAny(lower, investmentIncomeKeywords) { return .income }
+        if containsAny(lower, investmentFeeKeywords) { return .fee }
+        return nil
+    }
+
+    /// Round24：投資轉賬嘅來源／目的地。買入：銀行 → 證券戶口
+    /// （定期存款就銀行 → 定期存款）；賣出／贖回／退款：
+    /// 證券戶口 → 銀行（定期到期就定期存款 → 銀行）。
+    /// 唔係買賣本金回 nil，呼叫方用返原本推斷。
+    private static func investmentTransferPair(
+        in lower: String
+    ) -> (source: String, destination: String)? {
+        guard let kind = investmentKind(in: lower),
+              kind == .buy || kind == .sell else { return nil }
+        let isFixedDeposit = lower.contains("定期存款")
+        if kind == .buy {
+            return ("銀行", isFixedDeposit ? "定期存款" : "證券戶口")
+        }
+        return (isFixedDeposit ? "定期存款" : "證券戶口", "銀行")
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -1558,13 +1769,15 @@ enum BankMessageParser {
         // 唔係支出（「付款」嗰個出現位置會喺 nearestDirectionDistance 跳過）。
         "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
         "credited", "received", "refund", "deposited"
-    ] + salaryKeywords + rentalIncomeKeywords
+    ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
         "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal",
         "approved", "authorised", "authorized", "車費", "支付成功", "txn of", "transaction of"
-    ]
+        // Round24：投資費用係支出方向（證券佣金唔俾「佣金」薪金
+        // 收入詞搶走；打和嗰陣 parse 投資覆寫會定方向）。
+    ] + investmentFeeKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -2027,6 +2240,20 @@ enum BankMessageParser {
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
             return .salary
         }
+        // Round24：投資預檢——股息／證券佣金／買賣股票／定期
+        // 存款一律歸「其他」（唔開新分類，同強積金／稅務一致），
+        // 唔俾「佣金」薪金、「管理費／印花稅」家居、「平台服務費」
+        // 雜費搶走。商戶名優先：已知零售商戶（惠康訊息順便提
+        // 股票）唔入呢度，照跟商戶表；按揭證券／維修基金冇
+        // 投資複合詞，唔會中呢度。
+        let merchantIsInvestmentOrUnknown = merchant == unknownMerchant
+            || containsAny(merchantLower, investmentCategoryKeywords)
+            || paymentMethodWords.contains { merchantLower.contains($0) }
+        if merchantIsInvestmentOrUnknown,
+           containsAny(merchantLower + " " + messageLower,
+                       investmentCategoryKeywords) {
+            return .other
+        }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
         // 唔預檢就會俾商戶表搶走。要有收入字眼先拗，付款請人
@@ -2309,6 +2536,43 @@ enum BankMessageParser {
                                     "已繳付", "付款成功", "repayment"])
     }
 
+    /// Round24：投資通知但錢未郁——股價到價提示、未成交委託、
+    /// 派息預告／除淨日、追繳保證金、持倉市值快照，唔係交易；
+    /// 以前「股價提示 HKD 320」「持倉市值 HKD 500,000」會當
+    /// 轉賬＋待確認入帳，之後真成交／真派息再入一次雙重計算。
+    /// 已有明確完成字眼（已入賬／已扣賬…）嗰陣 caller 唔適用，
+    /// 照常解析；部分成交係真交易，唔入呢度。
+    private static func isInvestmentNotice(_ lower: String) -> Bool {
+        if containsAny(lower, ["股價提示", "到價提示", "價格提示",
+                               "股價到達", "price alert"]),
+           !containsAny(lower, ["成交", "已買入", "已賣出"]) {
+            return true
+        }
+        if containsAny(lower, ["未成交", "尚未成交", "委託已提交",
+                               "訂單已提交", "掛單中",
+                               "order submitted", "pending order"]),
+           !containsAny(lower, ["已成交", "成交金額", "部分成交"]) {
+            return true
+        }
+        if containsAny(lower, ["派息預告", "股息預告", "除淨日",
+                               "預計派息", "將派息", "派息日為"]),
+           !containsAny(lower, ["已入賬", "已入帳", "已派息"]) {
+            return true
+        }
+        if containsAny(lower, ["追繳保證金", "補倉通知", "孖展追繳",
+                               "margin call"]),
+           containsAny(lower, ["請存入", "須存入", "請於", "通知"]) {
+            return true
+        }
+        if containsAny(lower, ["持倉市值", "證券戶口結餘",
+                               "證券賬戶結餘", "證券帳戶結餘",
+                               "投資戶口結餘", "portfolio value"]),
+           investmentKind(in: lower) == nil {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -2435,6 +2699,8 @@ enum BankMessageParser {
         "繳稅失敗", "繳費失敗", "繳付失敗", "扣稅失敗", "供款失敗",
         "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
         "退稅失敗", "退款失敗",
+        // Round24：認購／買賣／派息失敗錢未郁，唔入帳。
+        "認購失敗", "買入失敗", "賣出失敗", "派息失敗", "成交失敗",
         "payment failed", "autopay failed", "declined",
         // Round16：酒店／租車預授權係凍結額度唔係消費，正式簽賬
         // 之後先入帳；以前預授權當支出、退房再入一次，雙重計算。
@@ -2455,13 +2721,15 @@ enum BankMessageParser {
         "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "購物", "繳費", "繳稅",
         "轉出", "提款", "還款", "增值", "交易",
         "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment", "approved"
-    ]
+        // Round24：投資買賣／費用都係交易字眼（買賣方向之後
+        // 覆寫做轉賬，呢度只係唔好俾純結餘判斷吞咗）。
+    ] + investmentBuyKeywords + investmentSellKeywords + investmentFeeKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
         "到賬", "到帳", "到账", "利息", "tax refund",
         "credited", "received", "refund", "deposited"
-    ] + salaryKeywords + rentalIncomeKeywords
+    ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -2473,7 +2741,7 @@ enum BankMessageParser {
         "purchase", "spent", "debited", "paid", "charged", "credited",
         "received", "refund", "amount", "payment"
     ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
-        + homeownerExpenseKeywords
+        + homeownerExpenseKeywords + investmentCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -2490,7 +2758,12 @@ enum BankMessageParser {
         // Round23：尚欠／未償還本金、貸款結餘係結欠唔係供款金額，
         // 唔好揀幾百萬尚欠本金當每月供款入帳。
         "未償還", "貸款結餘", "按揭結餘", "尚欠本金", "貸款額",
-        "outstanding principal", "loan balance"
+        "outstanding principal", "loan balance",
+        // Round24：持倉市值／證券結餘／購買力係資產快照，
+        // 唔係交易金額，唔好揀幾十萬市值當買入入帳。
+        "持倉市值", "市值", "證券結餘", "投資結餘", "可用資金",
+        "購買力", "孖展額度", "portfolio value", "market value",
+        "buying power"
     ]
 
     private static let knownMerchants = [
@@ -2565,6 +2838,15 @@ enum BankMessageParser {
         "樓按", "物業管理費", "物業管理公司", "業主立案法團",
         "維修基金", "強制驗樓", "大廈維修", "家居保險", "火險",
         "裝修費", "裝修工程", "家居維修", "地產佣金", "印花稅",
-        "買樓律師費", "收租", "租金收入", "HKMC", "香港按揭證券"
+        "買樓律師費", "收租", "租金收入", "HKMC", "香港按揭證券",
+        // Round24：投資收入／費用／買賣簡寫同證券行，冇商戶
+        // 標籤都抽到商戶（股價提示／未成交委託上面已先忽略，
+        // 唔會因為呢度入帳）。
+        "股息", "派息", "買入股票", "賣出股票", "月供股票",
+        "月供基金", "認購新股", "新股退款", "贖回基金",
+        "定期存款", "證券佣金", "存倉費", "孖展利息",
+        "富途證券", "moomoo", "老虎證券", "盈透證券",
+        "耀才證券", "輝立證券", "致富證券", "華盛證券",
+        "長橋證券", "iBond", "綠色債券"
     ]
 }

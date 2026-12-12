@@ -3048,6 +3048,46 @@ enum LocalAIAnswer {
                                                    "印花稅"],
                                  englishKeywords: ["mortgage", "hkmc"])
         }
+        // Round24：投資主題——股息／利息收入同證券費用分開計，
+        // 唔好俾「其他」分類總額（包稅／強積金）答非所問；買賣
+        // 本金係轉賬，分支本身唔計。排喺稅務之後：「股息稅幾多」
+        // 照答稅。主題按商戶／備註關鍵字配對。
+        let asksInvestmentExpense = query.contains("投資開支")
+            || query.contains("投資支出") || query.contains("證券費用")
+            || query.contains("股票費用") || query.contains("投資費用")
+            || query.contains("investment expense")
+            || query.contains("investment fee")
+        if asksInvestmentExpense {
+            return TopicQuestion(labelZh: "投資開支", labelEn: "investment expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["證券佣金", "股票佣金",
+                                                   "交易佣金", "存倉費",
+                                                   "託管費", "交易徵費",
+                                                   "徵費", "孖展利息",
+                                                   "融資利息", "基金管理費",
+                                                   "證券平台費", "轉倉費",
+                                                   "投資費用"],
+                                 englishKeywords: ["commission", "custody",
+                                                   "margin interest",
+                                                   "platform fee"])
+        }
+        let asksInvestmentIncome = query.contains("股息")
+            || query.contains("派息") || query.contains("收息")
+            || query.contains("投資收入") || query.contains("利息收入")
+            || containsAnyEnglish(query, ["dividend", "dividends"])
+            || query.contains("investment income")
+        if asksInvestmentIncome {
+            return TopicQuestion(labelZh: "股息／投資收入",
+                                 labelEn: "dividend / investment income",
+                                 direction: .income,
+                                 chineseKeywords: ["股息", "派息", "收息",
+                                                   "債券利息", "票息",
+                                                   "基金分派", "定期存款利息",
+                                                   "存款利息", "利息收入",
+                                                   "投資收入"],
+                                 englishKeywords: ["dividend", "dividends",
+                                                   "interest income"])
+        }
         if asksYear && (query.contains("薪金") || query.contains("出糧")
             || query.contains("月薪") || query.contains("工資")
             || containsAnyEnglish(query, ["salary", "payroll"])) {
