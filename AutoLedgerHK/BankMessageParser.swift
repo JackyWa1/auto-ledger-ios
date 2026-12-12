@@ -140,6 +140,9 @@ enum BankMessageParser {
            // 月捐登記確認，推廣訊號少過兩組先豁免，勸捐推廣
            // （多組訊號）照忽略。
            !isCharityShorthand(lower),
+           // Round32：廣告收益簡寫入面嘅「廣告」係收入名
+           // 本身，唔係推廣文案；推廣訊號少過兩組先豁免。
+           !isSideHustleShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -191,7 +194,8 @@ enum BankMessageParser {
             || isRetirementNotice(lower)
             || isEmergencyFundNotice(lower)
             || isDebtNotice(lower)
-            || isCharityNotice(lower) {
+            || isCharityNotice(lower)
+            || isSideHustleNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -533,6 +537,27 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round32：副業方向覆寫——二手賣出／代購團購／
+        // 市集擺檔／廣告收益／補習收入「轉賬成功」係買家
+        // 俾錢俾自己，係薪金收入唔係自己戶口轉賬；入貨／
+        // 檔租／寄賣佣金係俾外人嘅雜費支出，入貨退款先係
+        // 收入。信用卡還款喺 sideHustleKind 排除，照舊轉賬。
+        let sideHustle = sideHustleKind(in: lower, merchantLower: merchantLower)
+        if let sideHustle = sideHustle {
+            switch sideHustle {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -640,6 +665,14 @@ enum BankMessageParser {
         // 醫療／學費排除喺 charityKind 入面處理。
         if charity != nil {
             category = .misc
+        }
+
+        // Round32：副業分類按方向分（收入薪金、入貨檔租
+        // 雜費），唔俾補習教育／寵物雜費／YouTube 訂閱／
+        // 相機購物／Carousell 購物商戶名搶走；零售商戶
+        // 優先同慈善義賣／投資賣出排除喺 sideHustleKind。
+        if let sideHustle = sideHustle {
+            category = sideHustle == .income ? .salary : .misc
         }
 
         // 7. 其他不確定因素。
@@ -1338,6 +1371,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round32：入貨／檔租／副業開支唔係收入——裸
+        // 「入貨成本」捷徑 fallback 唔可以當收入；副業
+        // 收入／廣告收益／入貨退款先係收入。
+        if sideHustleKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1416,6 +1456,12 @@ enum BankMessageParser {
         if let charity = charityKind(
             in: merchantLower, merchantLower: merchantLower) {
             return charity == .expense
+        }
+        // Round32：入貨／檔租商戶係支出商戶；副業收入／
+        // 廣告收益／補習收入唔係消費商戶。
+        if let sideHustle = sideHustleKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return sideHustle == .expense
         }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
@@ -1496,6 +1542,12 @@ enum BankMessageParser {
         // Round31：捐款／月捐「轉賬成功」係俾外人嘅錢，
         // 唔算強轉賬字眼；信用卡還款／增值照舊係。
         if charityKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round32：副業收入／入貨「轉賬成功」係外部收支，
+        // 唔算強轉賬字眼；信用卡還款／增值照舊係。
+        if sideHustleKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -1616,6 +1668,13 @@ enum BankMessageParser {
         // Round31：慈善捐款／收到捐款係外部收支，唔填
         // 轉賬目的地；信用卡還款／銀包增值照舊填。
         if charityKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round32：副業收入／入貨檔租係外部收支，唔填
+        // 轉賬目的地；信用卡還款／銀包增值照舊填。
+        if sideHustleKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -3281,6 +3340,102 @@ enum BankMessageParser {
         return nil
     }
 
+
+    /// Round32：香港副業收入用詞（二手轉賣／Carousell 賣出／
+    /// 代購團購／市集擺檔／手作寄賣／YouTube 廣告收益／直播
+    /// 打賞／補習教琴／寵物托管放狗／出租相機器材），同兼職
+    /// 自由工作收入一樣歸「薪金」，唔開新分類。以前全 repo
+    /// 零命中：「副業收入 HKD 2,000」跌做其他＋未知商戶、
+    /// 「補習收入」俾補習教育搶走、「YouTube 廣告收益」俾
+    /// 訂閱搶走兼俾推廣判斷吞咗、「Carousell 賣出收入」俾
+    /// 購物搶走。裸「代購／團購／市集／補習」唔入表——俾錢
+    /// 代購／去市集買嘢／俾補習費嗰陣係支出，只認明確收入
+    /// 複合詞；裸「副業」入表（簡寫多數係講收入，副業開支
+    /// 複合詞喺 sideHustleKind 先判支出）。
+    private static let sideHustleIncomeKeywords = [
+        "副業收入", "副業",
+        "二手轉賣收入", "轉賣收入", "轉售收入", "二手賣出收入",
+        "二手收入", "賣出收入", "carousell收入", "旋轉拍賣收入",
+        "代購收入", "團購收入", "市集收入", "擺檔收入",
+        "手作收入", "手工藝收入", "寄賣收入",
+        "廣告收益", "頻道收益", "youtube收益", "直播打賞",
+        "補習收入", "教琴收入",
+        "寵物托管收入", "寵物託管收入", "放狗收入",
+        "出租相機收入", "出租器材收入", "ig shop收入",
+        "side hustle income", "resale income",
+        "youtube revenue", "ad revenue", "tutoring income"
+    ]
+
+    /// Round32：副業營運開支用詞（入貨成本／檔租攤位費／
+    /// 寄賣佣金／平台手續費／順豐寄貨／手作材料），歸
+    /// 「雜費」（同 Round21 營運開支一致）。以前「入貨成本
+    /// HKD 3,000 轉賬成功」變轉賬待確認、「檔租」跌做其他。
+    /// 裸「材料／順豐」唔入表：裝修材料歸購物、順豐到付
+    /// 買嘢唔肯定，只認寄貨／速運複合詞。
+    private static let sideHustleExpenseKeywords = [
+        "副業開支", "副業支出", "副業成本",
+        "入貨成本", "入貨費", "入貨",
+        "檔租", "市集檔租", "市集租金", "攤位租金", "攤位費",
+        "擺檔費", "寄賣佣金", "寄賣費", "平台手續費",
+        "carousell手續費", "旋轉拍賣手續費",
+        "順豐寄貨", "順豐速運", "寄貨運費",
+        "代購成本", "團購成本", "產品攝影費",
+        "手作材料", "手工材料"
+    ]
+
+    private static let sideHustleCategoryKeywords =
+        sideHustleIncomeKeywords + sideHustleExpenseKeywords
+
+    /// Round32：副業訊息方向種類。收入歸薪金、開支歸雜費。
+    private enum SideHustleKind {
+        case income, expense
+    }
+
+    /// 判斷訊息係邊種副業交易，唔係回 nil。慈善義賣
+    /// （Round31 雜費）、賣出股票／基金（Round24 轉賬）、
+    /// 副業課程／二手書（教育／購物）、信用卡還款全部唔入。
+    /// 商戶名優先：惠康買手作材料、誠品買副業書照跟商戶表
+    /// （跟 Round18–31 慣例）。次序重要：副業開支／入貨
+    /// 成本複合詞贏裸「副業」收入詞（除非明講實收／已
+    /// 入賬，嗰筆係扣成本後嘅收入）；其餘收入贏開支
+    /// （副業收入明細順帶提入貨成本，成筆係收入）。
+    private static func sideHustleKind(
+        in lower: String, merchantLower: String = ""
+    ) -> SideHustleKind? {
+        if containsAny(lower, ["副業課程", "網店課程", "代購課程",
+                               "副業書", "二手書", "慈善義賣",
+                               "義賣", "賣出股票", "賣股票",
+                               "賣出基金", "贖回基金",
+                               "side hustle course"]) {
+            return nil
+        }
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment"]) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, sideHustleCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, ["副業開支", "副業支出", "副業成本",
+                               "入貨成本", "代購成本", "團購成本"]),
+           !containsAny(lower, ["實收", "已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, sideHustleIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, sideHustleExpenseKeywords) {
+            return .expense
+        }
+        return nil
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -3305,6 +3460,9 @@ enum BankMessageParser {
         "payroll", "salary", "bonus", "allowance", "wages",
         "net pay", "gross pay"
     ] + freelancerIncomeKeywords
+        // Round32：副業收入同兼職收入一樣歸薪金，分類／
+        // 方向／收入判斷／金額計分共用。
+        + sideHustleIncomeKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -3332,6 +3490,9 @@ enum BankMessageParser {
         // Round31：收到捐款／籌款收入係收入方向（捐款支出
         // 唔入呢度，parse 慈善覆寫定方向）。
         + charityIncomeKeywords
+        // Round32：副業收入係收入方向（入貨檔租喺支出表，
+        // 距離決勝後 parse 副業覆寫定方向）。
+        + sideHustleIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -3352,6 +3513,8 @@ enum BankMessageParser {
         // Round31：捐款／月捐／助養係支出方向（收到捐款
         // 複合詞喺收入表，距離決勝後 parse 慈善覆寫定方向）。
         + charityExpenseKeywords
+        // Round32：入貨／檔租係支出方向。
+        + sideHustleExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -3612,7 +3775,9 @@ enum BankMessageParser {
         // 「外賣袋／保溫袋」唔係餐飲外賣、「平台抽佣」唔係平台消費。
         // 設計費等服務費商戶名預設支出（請人做嘢）；入賬嗰陣
         // classify 收入預檢／parse 方向覆寫會拗返做薪金收入。
-        (.misc, gigBusinessExpenseKeywords),
+        (.misc, gigBusinessExpenseKeywords
+            // Round32：副業入貨／檔租商戶名預設雜費支出。
+            + sideHustleExpenseKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -3701,6 +3866,9 @@ enum BankMessageParser {
             "電器", "蘇寧", "suning", "衛訊", "小米之家", "mi store", "xiaomi", "傢俬", "家具", "furniture", "宜家", "實惠", "pricerite", "家居用品", "家品", "迪卡儂", "健身用品", "運動用品", "體育用品", "運動店", "體育店", "gigasports", "sportshouse", "運動家", "馬拉松體育", "nike", "adidas", "玩具", "toys r us", "樂高", "lego", "模型店", "扭蛋", "百貨",
             // Round31：慈善機構二手店買嘢係購物，唔係捐款。
             "二手店", "二手商店",
+            // Round32：Carousell／旋轉拍賣裸名預設買嘢購物；
+            // 賣出收入有收入複合詞，classify 副業預檢拗薪金。
+            "carousell", "旋轉拍賣",
             // Round21：工作器材購買歸購物（同電器一致）。
             "攝影器材", "器材費", "相機", "鏡頭"]
             // Round26：嬰兒車／安全座椅／母嬰用品店歸購物。
@@ -3933,6 +4101,16 @@ enum BankMessageParser {
         if charityKind(in: merchantLower + " " + messageLower,
                        merchantLower: merchantLower) != nil {
             return .misc
+        }
+        // Round32：副業預檢——補習收入（教育）、寵物托管
+        // 收入（雜費）、YouTube 廣告收益（訂閱）、出租相機
+        // 收入（購物）一律薪金，入貨檔租一律雜費，排喺
+        // 自由工作預檢之前，入貨退款入賬唔會變薪金。零售
+        // 商戶優先同義賣／投資排除喺 sideHustleKind 處理。
+        if let sideHustle = sideHustleKind(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return sideHustle == .income ? .salary : .misc
         }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
@@ -4492,6 +4670,39 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round32：廣告收益簡寫入面嘅「廣告」係收入名本身，
+    /// 唔係推廣文案。推廣訊號少過兩組先豁免，真推廣
+    /// （多組訊號）照忽略。
+    private static func isSideHustleShorthand(_ lower: String) -> Bool {
+        sideHustleKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Round32：副業收入目標／預計收益／待收款／上架售價／
+    /// 累計副業收入／檔租未繳係未收未俾或者已入過帳嘅錢，
+    /// 唔係今次交易；以前「副業收入目標 HKD 100,000」
+    /// 「預計廣告收益 HKD 5,000」「Carousell 上架售價
+    /// HKD 800」會當收入入帳，真收款嗰陣再入一次雙重計算。
+    /// 已有明確完成字眼（已入賬／已賣出…）嗰陣 caller 唔
+    /// 適用，明細同時寫目標同已入賬照入入賬嗰筆。
+    private static func isSideHustleNotice(_ lower: String) -> Bool {
+        guard sideHustleKind(in: lower) != nil
+            || containsAny(lower, ["副業目標", "預計收益",
+                                   "上架售價", "放售價"])
+        else { return false }
+        if containsAny(lower, ["副業收入目標", "副業目標",
+                               "目標金額", "預計副業收入",
+                               "預計收益", "預計廣告收益",
+                               "待收款", "未收款", "尚未收款",
+                               "上架售價", "放售價", "標價出售",
+                               "累計副業收入", "副業收入總額",
+                               "檔租未繳", "檔租到期", "請繳付檔租",
+                               "side hustle goal",
+                               "expected revenue"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -4607,6 +4818,9 @@ enum BankMessageParser {
         // Round31：已捐款／捐款成功係明確完成，勸捐通知／
         // 推廣判斷唔可以吞咗真捐款確認。
         "已捐款", "捐款成功", "月捐成功", "已月捐",
+        // Round32：已賣出／已售出係明確完成，售價通知／
+        // 推廣判斷唔可以吞咗真賣出收款確認。
+        "已賣出", "賣出成功", "已售出",
         "已退款", "退款成功", "已存入", "增值成功", "已增值", "已出糧",
         "正式簽賬", "正式扣賬",
         "已收款", "payment successful", "paid successfully",
@@ -4622,6 +4836,8 @@ enum BankMessageParser {
         "繳稅失敗", "繳費失敗", "繳付失敗", "扣稅失敗", "供款失敗", "還款失敗",
         // Round31：捐款／月捐扣款失敗錢未郁，唔入帳。
         "捐款失敗", "月捐失敗",
+        // Round32：入貨／檔租扣款失敗錢未郁，唔入帳。
+        "入貨失敗", "檔租失敗",
         "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
         "退稅失敗", "退款失敗",
         // Round24：認購／買賣／派息失敗錢未郁，唔入帳。
@@ -4669,6 +4885,8 @@ enum BankMessageParser {
         // Round31：捐款／月捐／助養都係交易字眼（方向之後
         // 覆寫，呢度只係唔好俾純結餘判斷吞咗）。
         + charityExpenseKeywords
+        // Round32：入貨／檔租都係交易字眼（方向之後覆寫）。
+        + sideHustleExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -4688,6 +4906,9 @@ enum BankMessageParser {
         // Round31：收到捐款／籌款收入係收入字眼（捐款支出
         // 唔入呢度，looksLikeIncome 慈善守衛先判）。
         + charityIncomeKeywords
+        // Round32：副業收入係收入字眼（入貨檔租唔入呢度，
+        // looksLikeIncome 副業守衛先判）。
+        + sideHustleIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -4714,6 +4935,9 @@ enum BankMessageParser {
         // Round31：慈善用詞貼住金額嗰陣係交易金額；本月
         // 捐款標籤要贏累計捐款字眼。
         + charityCategoryKeywords
+        // Round32：副業用詞貼住金額嗰陣係交易金額；本月
+        // 副業收入標籤要贏累計／目標字眼。
+        + sideHustleCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -4750,7 +4974,11 @@ enum BankMessageParser {
         // Round31：累計捐款／捐款總額／籌款目標係快照／
         // 目標，唔係今期捐款金額，唔好揀累計數當月捐入帳。
         "累計捐款", "捐款總額", "年度捐款", "累計善款",
-        "籌款目標", "捐款目標"
+        "籌款目標", "捐款目標",
+        // Round32：副業收入目標／預計收益／累計副業收入
+        // 係目標快照，唔好揀目標數當今期收入入帳。
+        "副業收入目標", "預計副業收入", "預計收益",
+        "累計副業收入", "副業收入總額", "上架售價"
     ]
 
     private static let knownMerchants = [
@@ -4932,6 +5160,22 @@ enum BankMessageParser {
         "月捐", "捐款", "助養", "賣旗", "善款",
         "Oxfam", "World Vision", "Red Cross",
         "Community Chest", "Salvation Army", "Greenpeace",
-        "Caritas", "Orbis", "WWF"
+        "Caritas", "Orbis", "WWF",
+        // Round32：副業收入／入貨檔租簡寫，冇商戶標籤都
+        // 抽到商戶，方向唔肯定嗰陣收入詞當收入、開支詞
+        // 當支出（目標／預計／售價通知上面已先忽略）。長
+        // 複合詞同位置揀較長嗰個，唔會抽走「副業收入」
+        // 剩「副業」、「入貨成本」剩「入貨」。
+        "副業收入", "二手轉賣收入", "轉賣收入", "轉售收入",
+        "二手賣出收入", "賣出收入", "代購收入", "團購收入",
+        "市集收入", "擺檔收入", "手作收入", "手工藝收入",
+        "寄賣收入", "廣告收益", "頻道收益", "直播打賞",
+        "補習收入", "教琴收入", "寵物托管收入", "放狗收入",
+        "出租相機收入", "出租器材收入",
+        "副業開支", "副業成本", "入貨成本", "入貨費",
+        "市集檔租", "攤位租金", "攤位費", "擺檔費",
+        "寄賣佣金", "平台手續費", "順豐寄貨", "順豐速運",
+        "寄貨運費", "代購成本", "團購成本", "手作材料",
+        "副業", "入貨", "檔租", "Carousell", "旋轉拍賣"
     ]
 }

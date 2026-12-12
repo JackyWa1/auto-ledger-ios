@@ -3262,6 +3262,62 @@ enum LocalAIAnswer {
         // 要答全月總額，唔可以俾主題分支搶走答生意開支 HKD 0。
         // 英文要明講 freelance／gig 先算營運開支主題；中文
         // 「生意開支」等明確講法照舊入主題（Round21 測試）。
+        // Round32：副業主題——副業收入（轉賣／代購團購／
+        // 市集／廣告收益／補習收入）同副業開支（入貨／檔租）
+        // 分開計，唔好俾薪金分類總額（包正職）或者雜費總額
+        // （包寵物等）答非所問。排喺稅務之後：「副業交稅
+        // 幾多」照答稅；排喺自由工作主題之前，副業問法唔俾
+        // 兼職主題搶走。
+        let asksSideHustleExpense = query.contains("副業開支")
+            || query.contains("副業支出") || query.contains("副業成本")
+            || query.contains("入貨成本") || query.contains("檔租")
+            || query.contains("side hustle expense")
+        if asksSideHustleExpense {
+            return TopicQuestion(labelZh: "副業開支",
+                                 labelEn: "side hustle expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["副業開支",
+                                                   "副業支出",
+                                                   "副業成本",
+                                                   "入貨", "檔租",
+                                                   "攤位費", "寄賣佣金",
+                                                   "平台手續費",
+                                                   "順豐寄貨",
+                                                   "手作材料"],
+                                 englishKeywords: ["side hustle expense"])
+        }
+        let asksSideHustleIncome = query.contains("副業")
+            || query.contains("轉賣收入") || query.contains("代購收入")
+            || query.contains("團購收入") || query.contains("市集收入")
+            || query.contains("廣告收益") || query.contains("補習收入")
+            || query.contains("side hustle")
+        if asksSideHustleIncome {
+            return TopicQuestion(labelZh: "副業收入",
+                                 labelEn: "side hustle income",
+                                 direction: .income,
+                                 chineseKeywords: ["副業收入",
+                                                   "二手轉賣收入",
+                                                   "轉賣收入",
+                                                   "轉售收入",
+                                                   "賣出收入",
+                                                   "代購收入",
+                                                   "團購收入",
+                                                   "市集收入",
+                                                   "擺檔收入",
+                                                   "手作收入",
+                                                   "寄賣收入",
+                                                   "廣告收益",
+                                                   "頻道收益",
+                                                   "直播打賞",
+                                                   "補習收入",
+                                                   "教琴收入",
+                                                   "寵物托管收入",
+                                                   "放狗收入",
+                                                   "出租相機收入"],
+                                 englishKeywords: ["side hustle income",
+                                                   "resale income",
+                                                   "ad revenue"])
+        }
         let asksBusinessExpense = query.contains("生意開支")
             || query.contains("營運開支") || query.contains("自由工作開支")
             || query.contains("自由工作支出") || query.contains("兼職開支")
