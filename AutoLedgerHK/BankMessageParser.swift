@@ -203,6 +203,10 @@ enum BankMessageParser {
            // 記／申請」係開支名本身，唔係推廣文案；推廣
            // 訊號少過兩組先豁免，水電優惠推廣照忽略。
            !isUtilitiesShorthand(lower),
+           // Round47：崇光會員登記／購物登記簡寫入面嘅
+           // 「登記」係開支名本身，唔係推廣文案；推廣
+           // 訊號少過兩組先豁免，購物優惠推廣照忽略。
+           !isShoppingShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -272,7 +276,8 @@ enum BankMessageParser {
             || isDiningNotice(lower)
             || isGroceryNotice(lower)
             || isTransportNotice(lower)
-            || isUtilitiesNotice(lower)) {
+            || isUtilitiesNotice(lower)
+            || isShoppingNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1031,6 +1036,35 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round47：購物方向覆寫——網購／買衫／化妝品
+        // 「轉賬成功」係俾商戶嘅錢，唔係自己戶口轉
+        // 賬；購物／退貨退款係收入（跟返開支分類）。
+        // 排喺水電之後嘅效果靠 shoppingKind 排除：餐
+        // 飲買餸交通水電健身興趣醫療育兒裝修學校外傭
+        // 寵物保險訂閱戲院入貨副業、購物津貼售貨員薪
+        // 金（薪金）、信用卡還款全部唔入。商戶收到購
+        // 物入賬（商戶收入）喺 shoppingKind 判做收
+        // 入，分類照跟性質。
+        let shopping = shoppingKind(in: lower, merchantLower: merchantLower)
+        if let shopping = shopping {
+            switch shopping {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, shoppingIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, shoppingSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1322,6 +1356,22 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = utilitiesCat
         } else if containsAny(lower, utilitiesSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round47：購物分類按性質分（百貨商場網購電器
+        // 傢俬購物、買衫衫褲鞋襪手袋服飾、化妝品護膚
+        // 品香水美容、零售租金人工雜費），唔俾餐飲／
+        // 超市／交通／水電零售商戶名搶走；零售商戶優
+        // 先同餐飲買餸交通水電健身醫療育兒裝修排除喺
+        // shoppingKind。購物津貼售貨員薪金唔入
+        // shoppingKind，照歸薪金。
+        if shopping != nil, !octopusTopUp,
+           let shoppingCat = shoppingCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = shoppingCat
+        } else if containsAny(lower, shoppingSalaryKeywords) {
             category = .salary
         }
 
@@ -2118,6 +2168,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round47：購物／網購／買衫開支唔係收入——裸
+        // 「崇光／網購／買衫」捷徑 fallback 唔可以當
+        // 收入；購物退款／退貨／購物津貼先係收入。
+        if shoppingKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2459,6 +2516,29 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round47：崇光京東網購買衫化妝品商戶係支出商
+        // 戶；購物退款／退貨／購物津貼／售貨員薪金唔
+        // 係消費商戶。
+        if let shopping = shoppingKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return shopping == .expense
+        }
+        if containsAny(merchantLower, shoppingSalaryKeywords) {
+            return false
+        }
+        // Round47：商戶收到購物已入賬／存入／到帳／轉
+        // 入係商戶收入，shoppingKind 判做收入之後唔好
+        // 跌落商戶表「崇光／購物」字眼判做支出商戶
+        // （跟水電供應商守衛一致；裸「入賬」都算）。
+        if containsAny(merchantLower, shoppingExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -2641,6 +2721,13 @@ enum BankMessageParser {
         // 頻電訊公司嘅錢，電費退款係外部收入，都唔算
         // 強轉賬字眼；信用卡還款／八達通增值照舊係。
         if utilitiesKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round47：網購／買衫「轉賬成功」係俾商戶嘅
+        // 錢，購物退款係外部收入，都唔算強轉賬字眼；
+        // 信用卡還款／八達通增值照舊係。
+        if shoppingKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2868,6 +2955,13 @@ enum BankMessageParser {
         // Round46：電費／寬頻退款係外部收支，唔填轉賬
         // 目的地；信用卡還款／八達通增值照舊填。
         if utilitiesKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round47：購物開支／購物退款係外部收支，唔填
+        // 轉賬目的地；信用卡還款／八達通增值照舊填。
+        if shoppingKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -7933,6 +8027,14 @@ enum BankMessageParser {
         "煤氣退款", "水務署退款", "香港寬頻退款",
         "電費回贈", "中電回贈", "港燈回贈",
         "煤氣回贈", "寬頻回贈", "電話費回贈",
+        // Round47 compile sweep 修 Round46：水費／煤氣
+        // 費／上網費回贈以前冇入表，裸簡寫俾電費水費
+        // 支出詞判做支出；品牌退回複合詞同退款一樣係
+        // 收入跟返家居水電，唔靠裸退回先判到。
+        "水費回贈", "煤氣費回贈", "上網費回贈",
+        "水務署回贈", "香港寬頻回贈",
+        "中電退回", "港燈退回", "煤氣退回",
+        "水務署退回", "香港寬頻退回", "數碼通退回",
         "電費按金退回", "水費按金退回",
         "煤氣按金退回", "寬頻按金退回",
         "電話按金退回", "租客水電費", "租客電費",
@@ -7956,6 +8058,20 @@ enum BankMessageParser {
         "中電員工薪金", "中電薪金", "港燈員工薪金",
         "港燈薪金", "水務署薪金", "煤氣公司薪金",
         "電訊公司薪金", "香港寬頻薪金", "數碼通薪金",
+        // Round47 compile sweep 修 Round46：中電／港燈
+        // ／寬頻電訊工資、收入、佣金、獎金係收入歸薪
+        // 金（以前俾品牌字眼判做家居支出／供應商收
+        // 入，分類方向都錯，同 Round46 修港鐵工資一
+        // 樣）。電費收入唔入：供應商收到電費照歸家居。
+        "中電工資", "港燈工資", "煤氣公司工資",
+        "水務署工資", "香港寬頻工資", "寬頻公司工資",
+        "電訊公司工資", "數碼通工資", "中國移動工資",
+        "香港電訊工資",
+        "中電收入", "港燈收入", "煤氣公司收入",
+        "水務署收入", "香港寬頻收入", "寬頻收入",
+        "電訊收入",
+        "中電佣金", "寬頻佣金", "電訊佣金",
+        "中電獎金", "港燈獎金", "電訊獎金",
         "electricity subsidy", "utility subsidy",
         "electricity allowance"
     ]
@@ -8089,6 +8205,404 @@ enum BankMessageParser {
         return .home
     }
 
+    /// Round47：香港購物品零售品牌／商場（崇光連卡
+    /// 佛永安先施裕華千色店、海港城太古廣場又一城
+    /// 朗豪坊時代廣場、卓悅卡萊美莎莎屈臣氏萬寧、
+    /// 豐澤百老匯蘇寧中原電器、淘寶天貓京東拼多多
+    /// HKTVmall、宜家實惠日本城無印、優衣庫佐丹奴
+    /// G2000、周大福六福周生生、Cartier Rolex
+    /// Chanel Gucci 等）。以前崇光／京東／天貓／卓
+    /// 悅／海港城／周生生全 repo 零命中，裸「崇光
+    /// HKD 1,299」「京東 HKD 499」未知商戶＋其他＋
+    /// 轉賬待確認。百老匯院線係戲院、APPLE.COM/BILL
+    /// 係訂閱、周大福人壽係保險，喺 shoppingKind 排
+    /// 除。英文品牌用字界判斷，sasa／fila 唔會子字
+    /// 串亂中；唔入裸 gu／cos／apm／coach／vans／
+    /// guess／diesel，太易誤中其他意思。
+    private static let shoppingBrandKeywords = [
+        "崇光", "連卡佛", "永安百貨", "先施百貨",
+        "先施", "裕華國貨", "裕華", "千色店",
+        "百貨公司", "海港城", "太古廣場", "又一城",
+        "朗豪坊", "時代廣場", "希慎廣場", "德福廣場",
+        "奧海城", "新城市廣場", "屯門市廣場",
+        "荃灣廣場", "青衣城", "東薈城", "旺角中心",
+        "葵涌廣場", "波鞋街", "鴨寮街", "黃金商場",
+        "高登電腦中心", "信和中心", "圓方",
+        "置地廣場", "利園", "大埔超級城", "上水廣場",
+        "元朗廣場", "將軍澳中心", "卓悅", "卡萊美",
+        "莎莎", "屈臣氏", "萬寧", "松本清",
+        "豐澤", "百老匯", "蘇寧", "中原電器",
+        "電器幫", "衛訊", "小米之家", "三星",
+        "索尼", "樂聲", "飛利浦", "戴森", "華為",
+        "華碩", "宏碁", "聯想", "任天堂",
+        "淘寶", "天貓", "京東", "拼多多", "閑魚",
+        "旋轉拍賣", "宜家", "實惠", "日本城",
+        "名創優品", "無印良品", "優之良品",
+        "優衣庫", "佐丹奴", "班尼路", "堡獅龍",
+        "鱷魚恤", "馬拉松體育", "運動家", "迪卡儂",
+        "周大福", "六福珠寶", "六福", "周生生",
+        "謝瑞麟", "景福珠寶", "金至尊", "卡地亞",
+        "蒂芙尼", "勞力士", "歐米茄", "浪琴",
+        "香奈兒", "迪奧", "古馳", "愛馬仕",
+        "普拉達", "巴寶莉", "蔻馳", "瓏驤", "思琳",
+        "羅意威", "巴黎世家", "聖羅蘭", "紀梵希",
+        "華倫天奴", "范思哲", "阿瑪尼",
+        "sogo", "lane crawford",
+        "wing on department store", "citistore",
+        "colourmix", "harbour city", "pacific place",
+        "festival walk", "langham place",
+        "times square", "hysan place",
+        "telford plaza", "olympian city",
+        "new town plaza", "citygate outlets",
+        "watsons", "mannings", "sasa", "matsukiyo",
+        "fortress", "broadway", "suning", "samsung",
+        "sony", "panasonic", "philips", "dyson",
+        "bose", "jbl", "huawei", "asus", "acer",
+        "lenovo", "nintendo", "apple store",
+        "applestore", "taobao", "tmall", "jd.com",
+        "pinduoduo", "hktvmall", "amazon", "ebay",
+        "shein", "asos", "iherb", "zalora",
+        "farfetch", "ssense", "stockx", "ikea",
+        "pricerite", "japan home", "miniso", "muji",
+        "uniqlo", "zara", "h&m", "bershka",
+        "pull&bear", "stradivarius", "massimo dutti",
+        "arket", "giordano", "baleno", "bossini",
+        "g2000", "bauhaus", "nike", "adidas",
+        "new balance", "puma", "skechers", "fila",
+        "converse", "timberland", "clarks", "ecco",
+        "aldo", "pedro", "charles & keith",
+        "michael kors", "kate spade", "tory burch",
+        "longchamp", "furla", "bally", "celine",
+        "loewe", "balenciaga", "givenchy",
+        "valentino", "versace", "armani", "lacoste",
+        "levi's", "calvin klein", "hollister",
+        "abercrombie", "superdry", "ted baker",
+        "moncler", "patagonia", "salomon", "hoka",
+        "asics", "mizuno", "saucony", "cartier",
+        "tiffany", "rolex", "omega", "longines",
+        "iwc", "panerai", "chanel", "dior", "gucci",
+        "hermes", "prada", "burberry", "ferragamo",
+        "saint laurent", "bottega veneta",
+        "louis vuitton", "ralph lauren",
+        "tommy hilfiger", "hugo boss",
+        "vivienne westwood", "alexander mcqueen",
+        "decathlon", "gigasports", "sportshouse",
+        "toys r us", "lego", "carousell"
+    ]
+
+    /// Round47：購物開支泛稱（購物網購買嘢訂貨集運
+    /// 手信花束、百貨商場購物、電器家電電子產品手
+    /// 機電腦遊戲機、雪櫃洗衣機冷氣機電視機、梳化
+    /// 床褥衣櫃書枱地氈床單枕頭毛巾收納箱、玩具樂
+    /// 高運動用品、珠寶金飾手錶、退貨費），唔開新
+    /// 分類，一律歸「購物」。以前網購／訂貨／集運／
+    /// 手信／雪櫃／梳化分類表冇，裸簡寫跌做其他。
+    /// 裸「銀包」唔入表——係付款方式；送貨費／運費
+    /// 唔入——超市送貨費、外賣運費、寄貨運費各跟原
+    /// 本慣例，只認網購送貨費／集運費複合詞。
+    private static let shoppingExpenseKeywords = [
+        "購物開支", "購物支出", "購物", "網上購物",
+        "網購", "買嘢", "訂貨", "集運費", "集運",
+        "轉運費", "網購運費", "網購送貨費", "手信",
+        "伴手禮", "花束", "鮮花", "花店", "百貨",
+        "商場購物", "門市購物", "零售店", "專櫃",
+        "電器", "家電", "電子產品", "手機",
+        "手提電腦", "平板電腦", "電腦", "智能手錶",
+        "耳機", "相機", "鏡頭", "遊戲機", "雪櫃",
+        "洗衣機", "冷氣機", "電視機", "焗爐",
+        "微波爐", "電飯煲", "風筒", "吸塵機",
+        "除濕機", "空氣清新機", "暖爐", "風扇",
+        "枱燈", "梳化", "床褥", "床架", "衣櫃",
+        "書枱", "餐枱", "餐椅", "辦公椅", "地氈",
+        "床單", "被袋", "枕頭", "毛巾", "收納箱",
+        "衣架", "垃圾桶", "廚房用品", "家居用品",
+        "家品", "傢俬", "家具", "玩具", "樂高",
+        "運動用品", "健身用品", "體育用品", "珠寶",
+        "金飾", "首飾", "頸鏈", "耳環", "手鐲",
+        "戒指", "手錶", "退貨費", "退貨運費",
+        "換貨費", "shopping", "online shopping",
+        "department store", "electronics",
+        "appliance", "appliances", "smartphone",
+        "laptop", "smartwatch", "game console",
+        "ps5", "xbox", "refrigerator",
+        "washing machine", "air conditioner",
+        "television", "microwave", "vacuum cleaner",
+        "sofa", "mattress", "wardrobe", "carpet",
+        "pillow", "towel", "storage box", "souvenir",
+        "souvenirs", "flowers", "florist",
+        "jewellery", "jewelry", "necklace",
+        "earrings", "bracelet", "furniture"
+    ]
+
+    /// Round47：服飾按性質歸「服飾」（買衫衫褲鞋襪
+    /// 衣物外套牛仔褲連身裙、波鞋皮鞋高踭鞋、手袋
+    /// 背囊皮具），唔跌去購物／其他；時裝品牌裸名
+    /// （UNIQLO／Zara）照舊跟既有慣例歸購物，明講
+    /// 買衫先按性質歸服飾。校服校鞋教育、童裝服飾
+    /// （育兒）、婚紗姊妹裙社交、運動鞋跑鞋購物
+    /// （健身），喺 shoppingKind 排除或者唔入表。
+    private static let shoppingClothingKeywords = [
+        "服飾", "買衫", "衫褲鞋襪", "衣物", "衣服",
+        "上衣", "外套", "羽絨褸", "防曬衣",
+        "牛仔褲", "長褲", "短褲", "西褲", "休閒褲",
+        "連身裙", "長裙", "短裙", "半截裙", "恤衫",
+        "t恤", "衛衣", "毛衣", "內衣", "內褲",
+        "襪", "波鞋", "皮鞋", "高踭鞋", "涼鞋",
+        "拖鞋", "布鞋", "帆布鞋", "手袋", "背囊",
+        "皮具", "帽", "頸巾", "手套", "皮帶",
+        "clothing", "clothes",
+        "sneakers", "handbag", "backpack", "jacket",
+        "jeans", "t-shirt", "dress", "shoes", "scarf",
+        "gloves"
+    ]
+
+    /// Round47：美妝護膚按性質歸「美容」（化妝品護
+    /// 膚品香水口紅粉底面膜防曬、美容院理髮髮型屋
+    /// 美甲店），唔跌去購物／其他；莎莎屈臣氏萬寧
+    /// 裸名照舊跟既有慣例歸購物，明講買香水護膚品
+    /// 先按性質歸美容。裸 foundation 唔入表——慈善
+    /// 基金會唔係粉底。
+    private static let shoppingBeautyKeywords = [
+        "化妝品", "護膚品", "護膚", "香水", "口紅",
+        "唇膏", "粉底", "面膜", "防曬霜", "防曬",
+        "眼影", "睫毛膏", "指甲油", "洗面奶",
+        "爽膚水", "面霜", "身體乳", "潤手霜",
+        "髮膜", "美容院", "理髮店", "髮型屋",
+        "美甲店", "cosmetics", "skincare",
+        "perfume", "lipstick", "sunscreen", "makeup",
+        "nail polish"
+    ]
+
+    /// Round47：零售營運開支係雜費，唔係自己買嘢
+    /// ——零售店／店舖／商舖／專櫃／商場租金、零售
+    /// ／店舖／商場／百貨公司人工跟營運開支慣例歸
+    /// 雜費。入貨檔租照舊跟 Round32 副業，唔入呢度。
+    private static let shoppingBusinessKeywords = [
+        "零售店租金", "店舖租金", "商舖租金",
+        "專櫃租金", "商場租金", "百貨公司租金",
+        "零售人工", "店舖人工", "商場人工",
+        "百貨公司人工", "專櫃人工", "零售店牌照",
+        "商舖牌照", "retail rent", "store rent",
+        "shop rent"
+    ]
+
+    /// Round47：購物網購退貨退款、品牌退款、訂單商
+    /// 戶退款係收入，跟返開支分類（購物／服飾／美
+    /// 容），唔當薪金。裸「退貨」入表——退貨簡寫冇
+    /// 方向詞都係退款收入；退貨費係支出，喺
+    /// shoppingKind 先判。以前「購物退款 HKD 299」
+    /// 「退貨 HKD 299」裸簡寫變轉賬待確認，購物退
+    /// 款／退貨全 repo 零命中。
+    private static let shoppingIncomeKeywords = [
+        "購物退款", "購物退回", "網購退款",
+        "網購退回", "淘寶退款", "天貓退款",
+        "京東退款", "拼多多退款", "hktvmall退款",
+        "amazon退款", "崇光退款", "豐澤退款",
+        "百老匯退款", "莎莎退款", "屈臣氏退款",
+        "萬寧退款", "宜家退款", "退貨退款",
+        "退貨退回", "訂單退款", "商戶退款",
+        "服飾退款", "買衫退款", "化妝品退款",
+        "護膚品退款", "電器退款", "傢俬退款",
+        "手袋退款", "波鞋退款", "退貨",
+        "shopping refund", "online shopping refund",
+        "return refund", "department store refund",
+        "clothing refund", "cosmetics refund",
+        "electronics refund"
+    ]
+
+    /// Round47：購物服飾置裝津貼同售貨員店員零售員
+    /// 工薪金係收入，歸「薪金」；shoppingKind 排
+    /// 除，classify 另外認返薪金。以前購物津貼／售
+    /// 貨員薪金全 repo 零命中，入賬跌做其他。
+    private static let shoppingSalaryKeywords = [
+        "購物津貼", "服飾津貼", "置裝津貼",
+        "售貨員薪金", "店員薪金", "零售員工薪金",
+        "商場員工薪金", "百貨公司薪金", "崇光薪金",
+        "豐澤薪金", "莎莎薪金", "屈臣氏薪金",
+        "萬寧薪金", "宜家薪金", "shopping allowance",
+        "clothing allowance", "salesperson salary",
+        "retail salary", "shop assistant salary"
+    ]
+
+    private static let shoppingExpenseAllKeywords =
+        shoppingBrandKeywords + shoppingExpenseKeywords
+        + shoppingClothingKeywords
+        + shoppingBeautyKeywords
+        + shoppingBusinessKeywords
+
+    private static let shoppingCategoryKeywords =
+        shoppingExpenseAllKeywords
+        + shoppingIncomeKeywords
+
+    /// Round47：購物訊息方向種類。
+    private enum ShoppingKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種購物交易，唔係回 nil。買家角
+    /// 度：品牌名購物網購買衫化妝品裸簡寫係俾出去
+    /// 嘅錢；退貨退款跟返開支分類。餐飲買餸交通水
+    /// 電健身興趣醫療育兒裝修搬屋婚喪學校外傭寵物
+    /// 機票酒店保險捐款入貨副業投資訂閱戲院門票交
+    /// 稅貸款分期律師簽證院舍管理費差餉按揭緊急基
+    /// 金、購物津貼售貨員薪金（薪金）、信用卡還款
+    /// 全部唔入。商戶名優先：惠康買衫、星巴克買咖
+    /// 啡豆照跟商戶表；商戶名本身係購物品牌嗰陣唔
+    /// 俾零售排除搶走。實付複合詞贏退款收入詞；退
+    /// 貨費支出贏裸退貨收入詞；退款複合詞贏裸購物
+    /// 支出詞。商戶收到購物入賬係商戶收入，冇付款
+    /// 字眼判做收入，分類嗰陣 allowSupplierIncome
+    /// 照跟性質。
+    private static func shoppingKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> ShoppingKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "donation", "donate",
+                               "保險", "保費", "人壽",
+                               "婚禮", "婚宴", "婚戒", "結婚",
+                               "禮金", "人情", "帛金", "喪禮",
+                               "殯儀", "學校", "校服", "校鞋",
+                               "學費", "課程", "補習", "書店",
+                               "誠品", "文具", "教科書",
+                               "外傭", "家傭", "工人姐姐",
+                               "寵物", "貓糧", "狗糧", "獸醫",
+                               "機票", "航班", "酒店", "旅行團",
+                               "健身月費", "瑜伽堂", "普拉提堂",
+                               "私人教練", "康文署", "工作坊",
+                               "興趣堂", "鋼琴堂", "營地費",
+                               "醫院", "診所", "藥房", "牙醫",
+                               "中醫", "物理治療", "藥物",
+                               "疫苗", "體檢", "奶粉", "尿片",
+                               "嬰兒", "童裝", "陪月", "託嬰",
+                               "裝修", "泥水", "油漆工程",
+                               "水電工程", "冷氣安裝", "訂造",
+                               "搬屋", "迷你倉", "租金按金",
+                               "按金退回", "入貨", "檔租",
+                               "代購收入", "團購", "寄賣",
+                               "二手賣出", "副業", "股票",
+                               "基金", "投資", "股息",
+                               "強積金", "訂閱", "netflix",
+                               "spotify", "apple.com/bill",
+                               "now tv", "戲院", "院線",
+                               "broadway circuit", "電影",
+                               "門票", "演唱會", "海洋公園",
+                               "迪士尼", "交稅", "稅款",
+                               "貸款", "分期付款", "信用卡分期",
+                               "律師", "訴訟", "簽證", "移民",
+                               "護照", "院舍", "護老",
+                               "維修", "褥瘡", "護理床",
+                               "扶手", "管理費", "差餉", "按揭",
+                               "供樓", "交租", "緊急基金",
+                               "餐費", "外賣", "餐廳",
+                               "茶餐廳", "酒樓", "咖啡",
+                               "奶茶", "麵包", "蛋糕",
+                               "超市", "街市", "菜檔", "買餸",
+                               "百佳", "惠康", "一田",
+                               "便利店", "7-eleven", "車費",
+                               "月票", "港鐵", "巴士", "小巴",
+                               "電車", "渡輪", "的士",
+                               "停車場", "泊車", "隧道費",
+                               "油站", "電費", "水費", "煤氣費",
+                               "寬頻", "電話費", "手機月費",
+                               "上網費", "漫遊費", "中電",
+                               "港燈", "水務署", "school shoes"]
+                       + shoppingSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "菜檔", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "誠品", "書店", "星巴克",
+                               "麥當勞", "大家樂", "大快活",
+                               "茶餐廳", "餐廳", "酒樓",
+                               "咖啡", "藥房", "醫院", "診所",
+                               "學校", "幼稚園", "健身中心",
+                               "港鐵", "九巴", "城巴", "中電",
+                               "港燈", "水務署", "香港寬頻",
+                               "數碼通", "中國移動", "香港電訊",
+                               "煤氣公司"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, shoppingBrandKeywords
+                   + shoppingExpenseKeywords
+                   + shoppingClothingKeywords
+                   + shoppingBeautyKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "購物實付", "網購實付", "實付購物",
+               "服飾實付", "電器實付"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, ["退貨費", "退貨運費", "換貨費"]),
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, shoppingIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "refund"]),
+           containsInsuranceKeyword(
+               lower, shoppingBrandKeywords
+                   + shoppingExpenseKeywords
+                   + shoppingClothingKeywords
+                   + shoppingBeautyKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, shoppingExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round47：分類按性質分——零售租金人工雜費、
+    /// 買衫衫褲鞋襪手袋服飾、化妝品護膚品香水美容
+    /// 院美容，其餘百貨商場網購電器傢俬一律購物。
+    private static func shoppingCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard shoppingKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, shoppingBusinessKeywords) {
+            return .misc
+        }
+        if containsInsuranceKeyword(
+            lower, shoppingClothingKeywords) {
+            return .clothing
+        }
+        if containsInsuranceKeyword(
+            lower, shoppingBeautyKeywords) {
+            return .beauty
+        }
+        return .shopping
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -8150,6 +8664,9 @@ enum BankMessageParser {
         // 一樣歸薪金，分類／方向／收入判斷／金額計分
         // 共用。
         + utilitiesSalaryKeywords
+        // Round47：購物津貼／售貨員薪金同薪金一樣歸薪
+        // 金，分類／方向／收入判斷／金額計分共用。
+        + shoppingSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -8226,6 +8743,9 @@ enum BankMessageParser {
         // Round46：電費／寬頻退款係收入方向（電費喺支
         // 出表，距離決勝後 parse 水電覆寫定方向）。
         + utilitiesIncomeKeywords
+        // Round47：購物／退貨退款係收入方向（購物喺支
+        // 出表，距離決勝後 parse 購物覆寫定方向）。
+        + shoppingIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -8287,6 +8807,9 @@ enum BankMessageParser {
         // Round46：電費／中電港燈寬頻電話係支出方向
         // （唔俾補貼薪金收入詞搶走）。
         + utilitiesExpenseAllKeywords
+        // Round47：購物／崇光京東網購買衫係支出方向
+        // （唔俾津貼薪金收入詞搶走）。
+        + shoppingExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -8567,7 +9090,11 @@ enum BankMessageParser {
             // Round46：商舖水電／電訊公司租金人工商戶名
             // 預設雜費支出（classify 水電預檢行先按性質
             // 分，呢度係後備）。
-            + utilitiesBusinessKeywords),
+            + utilitiesBusinessKeywords
+            // Round47：零售租金人工商戶名預設雜費支出
+            // （classify 購物預檢行先按性質分，呢度係後
+            // 備）。
+            + shoppingBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -8684,9 +9211,17 @@ enum BankMessageParser {
         // 排，classify 裝修預檢會拗返做家居。
         (.home, renovationHomeTableKeywords),
         // 美容／理髮：排喺購物之前，明確寫美容／髮型嘅商戶贏個人護理鏈名。
-        (.beauty, ["美容", "美甲", "修甲", "salon", "理髮", "髮型", "髮廊", "美髮", "剪髮", "barber", "化妝品", "護膚", "facial", "脫毛", "瘦身", "水療", "足浴"]),
+        (.beauty, ["美容", "美甲", "修甲", "salon", "理髮", "髮型", "髮廊", "美髮", "剪髮", "barber", "化妝品", "護膚", "facial", "脫毛", "瘦身", "水療", "足浴"]
+            // Round47：化妝品護膚品香水美容院商戶名預設
+            // 美容（classify 購物預檢行先按性質分，呢度
+            // 係後備）。
+            + shoppingBeautyKeywords),
         // Round26：童裝／嬰兒衫歸服飾，唔跌去購物／其他。
-        (.clothing, babyClothingKeywords),
+        (.clothing, babyClothingKeywords
+            // Round47：買衫衫褲鞋襪手袋商戶名預設服飾
+            // （classify 購物預檢行先按性質分，呢度係後
+            // 備）。
+            + shoppingClothingKeywords),
         (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall", "watsons", "mannings", "sasa", "matsukiyo", "松本清", "japan home", "日本城", "miniso", "名創優品", "優之良品", "優衣庫", "無印良品", "applestore", "fortress", "broadway", "apple store", "amazon", "ikea", "muji", "decathlon", "taobao", "拼多多", "pinduoduo", "zalora", "zara",
             // 電器／傢俬／運動／玩具
             "電器", "蘇寧", "suning", "衛訊", "小米之家", "mi store", "xiaomi", "傢俬", "家具", "furniture", "宜家", "實惠", "pricerite", "家居用品", "家品", "迪卡儂", "健身用品", "運動用品", "體育用品", "運動店", "體育店", "gigasports", "sportshouse", "運動家", "馬拉松體育", "nike", "adidas", "玩具", "toys r us", "樂高", "lego", "模型店", "扭蛋", "百貨",
@@ -8704,7 +9239,14 @@ enum BankMessageParser {
             + renovationShoppingKeywords
             // Round43：廚具餐具咖啡豆茶葉酒舖商戶名預設
             // 購物（classify 餐飲預檢行先，呢度係後備）。
-            + diningShoppingKeywords),
+            + diningShoppingKeywords
+            // Round47：百貨商場網購電器品牌／購物泛稱／
+            // 退款商戶名預設購物（classify 購物預檢行
+            // 先，呢度係後備；津貼薪金唔入呢排，歸薪
+            // 金）。
+            + shoppingBrandKeywords
+            + shoppingExpenseKeywords
+            + shoppingIncomeKeywords),
         // 寵物：排喺醫療之前，寵物醫院／獸醫診所歸雜費唔歸醫療。
         // Round18 擴充：香港寵物連鎖／網店、糧食罐頭零食、貓砂尿墊、
         // 智能用品（小佩 Petkit）、常見糧食品品牌、領養／善終。
@@ -9054,6 +9596,23 @@ enum BankMessageParser {
                        utilitiesSalaryKeywords) {
             return .salary
         }
+        // Round47：購物預檢——零售租金人工（雜費）、買
+        // 衫手袋（服飾）、化妝品香水（美容）按性質
+        // 分，退款入賬唔會變薪金，排喺津貼判斷同投資
+        // 預檢之前。零售商戶優先同餐飲買餸交通水電健
+        // 身醫療育兒裝修排除喺 shoppingKind；商戶收到
+        // 購物入賬照跟性質。
+        if let shoppingCat = shoppingCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return shoppingCat
+        }
+        // Round47：購物津貼／售貨員薪金係收入歸薪金，
+        // 唔俾商戶表「崇光／購物」購物字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       shoppingSalaryKeywords) {
+            return .salary
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -9299,7 +9858,10 @@ enum BankMessageParser {
             (.medical, elderlyCareCategoryKeywords),
             // Round21：營運開支全文鏡像（未知商戶靠全文分類）；
             // 收入字眼預檢喺上面，平台結算入賬唔會變雜費支出。
-            (.misc, gigBusinessExpenseKeywords),
+            (.misc, gigBusinessExpenseKeywords
+             // Round47：零售租金人工全文鏡像（未知商戶靠
+             // 全文分類）。
+             + shoppingBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -9437,8 +9999,14 @@ enum BankMessageParser {
              // 分類）；用品購物排喺下面，鋼琴靠興趣預檢先
              // 判購物，唔會俾呢度「鋼琴堂」搶做娛樂。
              + hobbyEntertainmentKeywords),
-            (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
-            (.clothing, babyClothingKeywords),
+            (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]
+             // Round47：化妝品護膚品香水全文鏡像（未知商
+             // 戶靠全文分類）。
+             + shoppingBeautyKeywords),
+            (.clothing, babyClothingKeywords
+             // Round47：買衫衫褲鞋襪手袋全文鏡像（未知商
+             // 戶靠全文分類）。
+             + shoppingClothingKeywords),
             (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"]
              + babyShoppingKeywords + renovationShoppingKeywords
              // Round42：興趣用品全文鏡像（未知商戶靠全文
@@ -9448,7 +10016,13 @@ enum BankMessageParser {
              // Round43：廚具餐具咖啡豆全文鏡像（未知商戶
              // 靠全文分類）；餐飲排喺上面，星巴克買咖啡
              // 豆靠餐飲預檢先判餐飲。
-             + diningShoppingKeywords)
+             + diningShoppingKeywords
+             // Round47：百貨商場網購電器品牌／購物泛稱／
+             // 退款全文鏡像（未知商戶靠全文分類）；服飾美
+             // 容排喺上面，買衫化妝品靠購物預檢先判。
+             + shoppingBrandKeywords
+             + shoppingExpenseKeywords
+             + shoppingIncomeKeywords)
         ]
         for (category, keywords) in rules where containsAny(haystack, keywords) {
             return category
@@ -10792,7 +11366,15 @@ enum BankMessageParser {
                                    "電費補貼申請中",
                                    "待收電費退款",
                                    "電費退款申請中",
-                                   "寬頻退款申請中"])
+                                   "寬頻退款申請中",
+                                   // Round47 sweep：補貼待
+                                   // 領俾 salary 排除擋住
+                                   // utilitiesKind，guard
+                                   // 要明列先入到通知判斷。
+                                   "電費補貼待領",
+                                   "待收電費補貼",
+                                   "水費補貼待領",
+                                   "寬頻補貼待領"])
         else { return false }
         if containsAny(lower, ["水電預算", "水電開支預算",
                                "電費預算", "寬頻預算",
@@ -10818,12 +11400,100 @@ enum BankMessageParser {
                                "待收寬頻退款",
                                "電費退款申請中",
                                "寬頻退款申請中",
+                               // Round47 compile sweep 修
+                               // Round46：待繳／未清／逾
+                               // 期／未付未繳／申請中／
+                               // 補貼待領／退款待收都係
+                               // 錢未郁，唔好提早入帳雙
+                               // 重計算（同 Round46 修車
+                               // 費待繳一樣，之前淨係得
+                               // 待繳電費／電費逾期）。
+                               "電費待繳", "水費待繳",
+                               "煤氣費待繳", "寬頻待繳",
+                               "電話費待繳", "上網費待繳",
+                               "電費未清", "水費未清",
+                               "煤氣費未清", "寬頻未清",
+                               "電話費未清", "上網費未清",
+                               "水費逾期", "煤氣費逾期",
+                               "寬頻逾期", "電話費逾期",
+                               "上網費逾期", "逾期寬頻",
+                               "上網費未付", "上網費未繳",
+                               "寬頻未繳", "煤氣費未繳",
+                               "電話費未繳", "手機月費未付",
+                               "電費申請中", "水費申請中",
+                               "寬頻申請中", "電話費申請中",
+                               "電費補貼待領",
+                               "待收電費補貼",
+                               "水費補貼待領",
+                               "寬頻補貼待領",
+                               "電費退款待收",
+                               "寬頻退款待收",
+                               "水費退款待收",
+                               "電話費退款待收",
                                "utilities budget",
                                "electricity budget",
                                "broadband quote",
                                "free broadband",
                                "cumulative utilities",
                                "cumulative electricity"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round47：崇光會員登記費／購物登記簡寫入面嘅
+    /// 「登記／申請／參加」係開支名本身，唔係推廣文
+    /// 案。只認呢啲字眼嘅購物簡寫，購物優惠唔入呢
+    /// 度；推廣訊號少過兩組先豁免。
+    private static func isShoppingShorthand(_ lower: String) -> Bool {
+        shoppingKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "會員登記",
+                                   "購物登記"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round47：購物預算／預計購物／累計購物開支／
+    /// 免費購物／購物積分／購物車／訂單未付款／待收
+    /// 購物退款係未俾未收或者快照，唔係今次交易；以
+    /// 前「購物預算 HKD 2,000」「購物車 HKD 688」
+    /// 會當支出入帳，真俾錢嗰陣再入一次雙重計算。
+    /// 已有明確完成字眼（已扣賬／已付款…）嗰陣
+    /// caller 唔適用，明細同時寫預算同實付購物照入
+    /// 實付嗰筆（金額計分預算標籤扣分）。
+    private static func isShoppingNotice(_ lower: String) -> Bool {
+        guard shoppingKind(in: lower) != nil
+            || containsAny(lower, ["購物預算", "網購預算",
+                                   "服飾預算", "預計購物",
+                                   "預計網購", "累計購物",
+                                   "購物開支總額", "購物總額",
+                                   "網購總額", "免費購物",
+                                   "購物積分", "購物車",
+                                   "訂單未付款", "未付款訂單",
+                                   "訂單待付款", "待收購物退款",
+                                   "購物退款申請中",
+                                   "退貨申請中"])
+        else { return false }
+        if containsAny(lower, ["購物預算", "購物開支預算",
+                               "網購預算", "服飾預算",
+                               "預計購物開支", "預計網購開支",
+                               "累計購物開支", "購物開支總額",
+                               "累計網購開支", "購物總額",
+                               "網購總額", "免費購物",
+                               "免費網購", "購物積分",
+                               "積分價值", "購物車總額",
+                               "購物車", "訂單未付款",
+                               "未付款訂單", "訂單待付款",
+                               "待收購物退款",
+                               "待收網購退款",
+                               "購物退款申請中",
+                               "網購退款申請中",
+                               "退貨申請中",
+                               "shopping budget",
+                               "online shopping budget",
+                               "free shopping",
+                               "shopping cart",
+                               "cumulative shopping"]) {
             return true
         }
         return false
@@ -11051,6 +11721,9 @@ enum BankMessageParser {
         // Round46：電費／中電港燈寬頻電話都係交易字
         // 眼。
         + utilitiesExpenseAllKeywords
+        // Round47：購物／崇光京東網購買衫都係交易字
+        // 眼。
+        + shoppingExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -11119,6 +11792,9 @@ enum BankMessageParser {
         // Round46：電費／寬頻退款係收入字眼（電費唔入
         // 呢度，looksLikeIncome 水電守衛先判）。
         + utilitiesIncomeKeywords
+        // Round47：購物／退貨退款係收入字眼（購物唔入
+        // 呢度，looksLikeIncome 購物守衛先判）。
+        + shoppingIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -11191,6 +11867,9 @@ enum BankMessageParser {
         // 陣係交易金額；實付標籤要贏預算／累計開支字
         // 眼。
         + utilitiesCategoryKeywords
+        // Round47：購物品零售用詞／品牌貼住金額嗰陣係
+        // 交易金額；實付標籤要贏預算／累計開支字眼。
+        + shoppingCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -11334,7 +12013,21 @@ enum BankMessageParser {
         "水電預算", "電費預算", "預計電費",
         "寬頻報價", "累計水電開支", "水電開支總額",
         "電費開支總額", "電費總額", "水電總額",
-        "待收電費退款", "電費補貼未領取"
+        "待收電費退款", "電費補貼未領取",
+        // Round47 sweep：待收寬頻水費退款／累計寬頻電
+        // 話費開支／補貼待領快照唔好揀做交易金額。
+        "待收寬頻退款", "待收水費退款",
+        "累計寬頻開支", "寬頻開支總額", "寬頻總額",
+        "累計電話費開支", "電話費總額",
+        "累計煤氣費開支", "煤氣費總額",
+        "電費補貼待領", "電費退款待收",
+        "寬頻退款待收",
+        // Round47：購物預算／報價／累計購物開支係預算
+        // 快照，唔好揀預算數當今期購物入帳。
+        "購物預算", "網購預算", "預計購物",
+        "累計購物開支", "購物開支總額",
+        "購物總額", "網購總額", "待收購物退款",
+        "購物車總額", "服飾預算", "累計網購開支"
     ]
 
     private static let knownMerchants = [
@@ -12072,6 +12765,93 @@ enum BankMessageParser {
         "上網費", "電話費", "固網電話費",
         "手提電話費", "流動電話費", "手機月費",
         "漫遊費", "數據費", "上台費", "電訊費",
-        "CSL", "CMHK", "Netvigator"
+        // Round47 compile sweep 修 Round46：退款退回回
+        // 贈／補貼／商用複合詞簡寫要抽到成個商戶（以
+        // 前「水費退款」抽剩「水費」、「電費回贈」抽剩
+        // 「電費」）。品牌複合詞唔入：跟 Round46 預
+        // 期，中電退款／中電員工薪金商戶抽品牌名。
+        "水費退款", "水費退回", "煤氣費退款",
+        "煤氣費退回", "電話費退回", "上網費退款",
+        "電費回贈", "寬頻回贈", "水費回贈",
+        "租客電費", "租客水費", "商舖電費",
+        "寫字樓水電費", "公司水電費",
+        "電訊公司人工", "寬頻公司人工",
+        "水費補貼", "寬頻補貼", "電費津貼",
+        "CSL", "CMHK", "Netvigator",
+        // Round47：購物品零售品牌／商場／泛稱／退款簡
+        // 寫，冇商戶標籤都抽到商戶，方向唔肯定嗰陣開
+        // 支當支出、退款津貼當收入（預算／購物車／未
+        // 付款訂單通知上面已先忽略）。長複合詞同位置
+        // 揀較長嗰個，唔會抽走「購物退款」剩「購
+        // 物」、「購物津貼」剩「購物」。唔加裸「銀
+        // 包」：係付款方式唔係商戶。
+        "購物退款", "購物退回", "網購退款",
+        "退貨退款", "淘寶退款", "崇光退款",
+        "購物津貼", "服飾津貼", "售貨員薪金",
+        "店員薪金", "零售店租金", "商舖租金",
+        "崇光", "連卡佛", "永安百貨", "先施百貨",
+        "裕華國貨", "千色店", "海港城", "太古廣場",
+        "又一城", "朗豪坊", "時代廣場", "希慎廣場",
+        "德福廣場", "奧海城", "新城市廣場",
+        "屯門市廣場", "荃灣廣場", "青衣城",
+        "東薈城", "旺角中心", "葵涌廣場", "波鞋街",
+        "鴨寮街", "黃金商場", "高登電腦中心",
+        "信和中心", "卓悅", "卡萊美", "中原電器",
+        "電器幫", "三星", "索尼", "樂聲", "飛利浦",
+        "戴森", "華為", "華碩", "宏碁", "聯想",
+        "任天堂", "天貓", "京東", "閑魚",
+        "佐丹奴", "班尼路", "堡獅龍", "鱷魚恤",
+        "周大福", "六福珠寶", "周生生", "謝瑞麟",
+        "景福珠寶", "金至尊", "卡地亞", "蒂芙尼",
+        "勞力士", "歐米茄", "浪琴", "香奈兒",
+        "迪奧", "古馳", "愛馬仕", "普拉達",
+        "巴寶莉", "蔻馳", "瓏驤", "思琳", "羅意威",
+        "巴黎世家", "聖羅蘭", "紀梵希", "華倫天奴",
+        "范思哲", "阿瑪尼",
+        "SOGO", "Lane Crawford", "Citistore",
+        "Colourmix", "Harbour City", "Pacific Place",
+        "Festival Walk", "Langham Place",
+        "Times Square", "Hysan Place",
+        "Telford Plaza", "Olympian City",
+        "New Town Plaza", "Citygate Outlets",
+        "Samsung", "Sony", "Panasonic", "Philips",
+        "Dyson", "Bose", "Huawei", "Asus", "Acer",
+        "Lenovo", "Nintendo", "Tmall", "JD.com",
+        "eBay", "SHEIN", "ASOS", "iHerb",
+        "Farfetch", "SSENSE", "StockX", "H&M",
+        "Bershka", "Giordano", "Bossini", "G2000",
+        "Nike", "Adidas", "New Balance", "Puma",
+        "Skechers", "FILA", "Converse",
+        "Timberland", "Clarks", "ECCO", "ALDO",
+        "Pedro", "Michael Kors", "Kate Spade",
+        "Tory Burch", "Longchamp", "Furla", "Bally",
+        "Celine", "Loewe", "Balenciaga", "Givenchy",
+        "Valentino", "Versace", "Armani", "Lacoste",
+        "Calvin Klein", "Hollister", "Superdry",
+        "Ted Baker", "Moncler", "Patagonia",
+        "Salomon", "Hoka", "Asics", "Mizuno",
+        "Saucony", "Cartier", "Tiffany", "Rolex",
+        "Omega", "Longines", "IWC", "Panerai",
+        "Chanel", "Dior", "Gucci", "Hermes",
+        "Prada", "Burberry", "Ferragamo",
+        "Saint Laurent", "Bottega Veneta",
+        "Louis Vuitton", "Ralph Lauren",
+        "Tommy Hilfiger", "Hugo Boss",
+        "Vivienne Westwood", "Alexander McQueen",
+        "Decathlon",
+        "購物", "網購", "買嘢", "訂貨", "集運",
+        "手信", "花束", "鮮花", "花店", "百貨公司",
+        "家電", "電子產品", "手提電腦", "平板電腦",
+        "智能手錶", "遊戲機", "雪櫃", "洗衣機",
+        "冷氣機", "電視機", "焗爐", "微波爐",
+        "電飯煲", "風筒", "吸塵機", "除濕機",
+        "梳化", "床褥", "衣櫃", "書枱", "餐枱",
+        "地氈", "床單", "枕頭", "毛巾", "收納箱",
+        "服飾", "買衫", "衫褲鞋襪", "衣物", "衣服",
+        "外套", "牛仔褲", "連身裙", "波鞋", "皮鞋",
+        "高踭鞋", "手袋", "背囊", "化妝品",
+        "護膚品", "香水", "口紅", "粉底", "面膜",
+        "防曬", "美容院", "理髮店", "髮型屋",
+        "美甲店", "退貨費", "退貨"
     ]
 }
