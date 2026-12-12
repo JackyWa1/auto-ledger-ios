@@ -4890,6 +4890,12 @@ enum LocalAIAnswer {
             "狗糧退款", "獸醫退款", "寵物美容退款",
             "寵物回贈", "貓糧回贈", "貓糧退回",
             "獸醫回贈", "寵物店退款", "小佩退款",
+            // Round52 sweep：毛孩絕育狗牌貓砂回贈退
+            // 回問法以前俾開支主題搶走。
+            "毛孩退款", "毛孩回贈", "毛孩退回",
+            "絕育退款", "絕育回贈", "狗牌退款",
+            "貓砂退款", "貓砂回贈", "小佩退回",
+            "寵物寄宿退款", "寵物寄宿回贈",
             "pet refund", "vet refund"
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
@@ -4908,7 +4914,18 @@ enum LocalAIAnswer {
                                                    "貓糧退回",
                                                    "獸醫回贈",
                                                    "寵物店退款",
-                                                   "小佩退款"],
+                                                   "小佩退款",
+                                                   "毛孩退款",
+                                                   "毛孩回贈",
+                                                   "毛孩退回",
+                                                   "絕育退款",
+                                                   "絕育回贈",
+                                                   "狗牌退款",
+                                                   "貓砂退款",
+                                                   "貓砂回贈",
+                                                   "小佩退回",
+                                                   "寵物寄宿退款",
+                                                   "寵物寄宿回贈"],
                                  englishKeywords: ["pet refund",
                                                    "vet refund"])
         }
@@ -4919,6 +4936,9 @@ enum LocalAIAnswer {
             "狗牌", "寵物美容", "寵物寄宿",
             "寵物酒店", "寵物訓練", "寵物的士",
             "小佩", "petkit", "q-pets",
+            // Round52 sweep：寵物國度／愛護動物協會
+            // 問法以前認唔到主題。
+            "寵物國度", "愛護動物協會", "spca",
             "pet expense"
         ].contains { query.contains($0) }
             || containsEnglish(query, "pet")
@@ -4929,7 +4949,13 @@ enum LocalAIAnswer {
                 "獸醫工資", "寵物保險", "寵物咖啡",
                 "貓cafe", "貓 cafe", "寵物餐廳",
                 "課程", "捐款", "寵物美容師工資",
-                "寵物店工資", "寵物店收入"
+                "寵物店工資", "寵物店收入",
+                // Round52 sweep：品牌機構工資收入問法
+                // 唔俾寵物開支主題搶走。
+                "寵物國度工資", "寵物國度收入",
+                "愛護動物協會工資", "spca工資",
+                "小佩工資", "小佩收入",
+                "獸醫收入", "獸醫佣金"
             ].contains { query.contains($0) }
         if asksPetExpense {
             let narrowKeywords: [String]?
@@ -4964,10 +4990,13 @@ enum LocalAIAnswer {
                                   "寵物託管", "寵物保姆"]
             } else if query.contains("小佩")
                 || query.contains("petkit")
-                || query.contains("q-pets") {
+                || query.contains("q-pets")
+                || query.contains("寵物國度")
+                || query.contains("愛護動物協會") {
                 narrowKeywords = ["小佩", "petkit",
                                   "q-pets", "寵物國度",
-                                  "whiskers n paws"]
+                                  "whiskers n paws",
+                                  "愛護動物協會", "spca"]
             } else {
                 narrowKeywords = nil
             }
@@ -4988,6 +5017,129 @@ enum LocalAIAnswer {
                                                    "vet",
                                                    "petkit",
                                                    "q-pets"])
+        }
+        // Round52：社交主題——社交開支／利是／聚會
+        // ／派對／送禮／夾錢問法以前認唔到主題（分
+        // 類名係「社交」，但利是聚會問法跌入今個月
+        // 總支出答非所問）；收利是收紅包聚會退款同
+        // 開支分開計，社交津貼開工利是唔計入開支。
+        // 排喺寵物之後、強積金稅務之前：「社交交稅
+        // 幾多」照答稅（守衛）；婚禮人情禮金帛金喪
+        // 禮滿月百日宴謝師宴退休歡送（既有主題）、
+        // 外傭利是（家居）、校友會費（教育）、慈善
+        // 晚宴捐款（雜費）唔俾呢度搶走。明講種類
+        // （利是／聚會／送禮／團年飯）嗰陣只計嗰
+        // 種，唔俾全部社交總額答非所問。主題按商戶
+        // ／備註關鍵字配對。
+        let asksSocialIncome = [
+            "收利是", "收到利是", "利是收入",
+            "逗利是", "收紅包", "收到紅包",
+            "紅包收入", "收到賀禮", "賀禮收入",
+            "聚會退款", "聚餐退款", "派對退款",
+            "送禮退款", "利是退回",
+            "lai see received", "red packet received"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksSocialIncome {
+            return TopicQuestion(labelZh: "收利是",
+                                 labelEn: "lai see received",
+                                 direction: .income,
+                                 chineseKeywords: ["收利是",
+                                                   "收到利是",
+                                                   "利是收入",
+                                                   "逗利是",
+                                                   "收紅包",
+                                                   "收到紅包",
+                                                   "紅包收入",
+                                                   "收到賀禮",
+                                                   "賀禮收入",
+                                                   "聚會退款",
+                                                   "聚餐退款",
+                                                   "派對退款",
+                                                   "送禮退款",
+                                                   "利是退回"],
+                                 englishKeywords: ["lai see received",
+                                                   "red packet received"])
+        }
+        let asksSocialExpense = ([
+            "社交", "利是", "紅包", "聚會",
+            "聚餐", "派對", "送禮", "生日禮物",
+            "聖誕禮物", "團年飯", "開年飯",
+            "夾錢", "飯局", "慶功宴", "春茗",
+            "喜酒", "人情費", "同學會",
+            "social expense", "lai see",
+            "red packet"
+        ].contains { query.contains($0) }
+            || containsEnglish(query, "social")
+            || containsEnglish(query, "gathering"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && ![
+                "社交津貼", "社交補貼", "開工利是",
+                "活動統籌薪金", "派對公司工資",
+                "派對公司收入", "婚禮", "婚宴",
+                "禮金", "人情收入", "收到人情",
+                "帛金", "喪禮", "殯儀", "滿月",
+                "百日宴", "謝師宴", "退休",
+                "歡送宴", "外傭利是", "家傭利是",
+                "校友會", "課程", "捐款", "慈善",
+                "社交媒體", "寵物派對"
+            ].contains { query.contains($0) }
+        if asksSocialExpense {
+            let narrowKeywords: [String]?
+            if query.contains("利是")
+                || query.contains("紅包")
+                || query.contains("lai see")
+                || query.contains("red packet") {
+                narrowKeywords = ["利是", "紅包",
+                                  "派利是", "派紅包",
+                                  "人情費"]
+            } else if query.contains("聚會")
+                || query.contains("聚餐")
+                || query.contains("派對")
+                || query.contains("飯局")
+                || containsEnglish(query, "gathering") {
+                narrowKeywords = ["聚會", "聚餐",
+                                  "派對", "飯局",
+                                  "生日會", "慶功宴",
+                                  "歡送會", "迎新會"]
+            } else if query.contains("送禮")
+                || query.contains("禮物")
+                || query.contains("賀年禮盒") {
+                narrowKeywords = ["送禮", "生日禮物",
+                                  "聖誕禮物", "交換禮物",
+                                  "情人節禮物",
+                                  "母親節禮物",
+                                  "父親節禮物",
+                                  "賀年禮盒", "送月餅"]
+            } else if query.contains("團年飯")
+                || query.contains("開年飯")
+                || query.contains("春茗") {
+                narrowKeywords = ["團年飯", "開年飯",
+                                  "團年宴", "開年宴",
+                                  "春茗", "公司晚宴"]
+            } else if query.contains("夾錢")
+                || query.contains("aa制") {
+                narrowKeywords = ["夾錢", "aa制",
+                                  "夾份", "請客"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "社交開支",
+                                 labelEn: "social expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "社交", "利是", "紅包",
+                                     "聚會", "聚餐", "派對",
+                                     "送禮", "生日禮物",
+                                     "團年飯", "開年飯",
+                                     "夾錢", "飯局",
+                                     "慶功宴", "春茗",
+                                     "喜酒", "人情費",
+                                     "同學會"],
+                                 englishKeywords: ["social",
+                                                   "lai see",
+                                                   "red packet",
+                                                   "gathering"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {

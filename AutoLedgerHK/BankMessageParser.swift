@@ -227,6 +227,11 @@ enum BankMessageParser {
            // 本身，唔係推廣文案；推廣訊號少過兩組先豁
            // 免，寵物優惠推廣照忽略。
            !isPetShorthand(lower),
+           // Round52：聚會登記／派對報名參加簡寫入面
+           // 嘅「登記／報名／參加」係開支名本身，唔
+           // 係推廣文案；推廣訊號少過兩組先豁免，派
+           // 對優惠推廣照忽略。
+           !isSocialShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -301,7 +306,8 @@ enum BankMessageParser {
             || isEntertainmentNotice(lower)
             || isBeautyNotice(lower)
             || isMedicalNotice(lower)
-            || isPetNotice(lower)) {
+            || isPetNotice(lower)
+            || isSocialNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1215,6 +1221,39 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round52：社交方向覆寫——利是／聚會／聚餐
+        // ／派對／送禮／夾錢「轉賬成功」係俾親友同
+        // 場地嘅錢，唔係自己戶口轉賬；收利是／收紅
+        // 包／聚會派對退款係收入（跟返社交）。排喺
+        // 寵物之後嘅效果靠 socialKind 排除：婚禮禮
+        // 金帛金喪禮滿月百日宴謝師宴退休歡送（既有
+        // 社交輪次）、外傭利是（家居）、校友會費
+        // （教育）、超市禮券（超市）、花束手信（購
+        // 物）、生日蛋糕（餐飲）、慈善晚宴捐款（雜
+        // 費）、社交津貼開工利是（薪金）、信用卡還
+        // 款全部唔入。場地收到聚會費入賬（供應商收
+        // 入）喺 socialKind 判做收入，分類照跟性質。
+        let social = socialKind(
+            in: lower, merchantLower: merchantLower)
+        if let social = social {
+            switch social {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, socialIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, socialSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1585,6 +1624,21 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = petCat
         } else if containsAny(lower, petSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round52：社交分類按性質分（利是紅包人情
+        // 費聚會聚餐派對送禮夾錢團年飯一律社交、派
+        // 對場地聚會場地租金人工雜費），唔俾餐飲酒
+        // 樓／超市／購物零售商戶名搶走；零售商戶優
+        // 先同婚禮喪禮外傭校友會排除喺 socialKind。
+        // 社交津貼開工利是唔入 socialKind，照歸薪金。
+        if social != nil, !octopusTopUp,
+           let socialCat = socialCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = socialCat
+        } else if containsAny(lower, socialSalaryKeywords) {
             category = .salary
         }
 
@@ -2420,6 +2474,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round52：利是／聚會／派對／送禮開支唔係
+        // 收入——裸「利是／聚餐／生日禮物」捷徑
+        // fallback 唔可以當收入；收利是／聚會退款
+        // ／社交津貼先係收入。
+        if socialKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2880,6 +2942,30 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round52：利是／聚會／聚餐／派對商戶係支
+        // 出商戶；收利是／聚會退款／社交津貼唔係消
+        // 費商戶。
+        if let social = socialKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return social == .expense
+        }
+        if containsAny(merchantLower, socialSalaryKeywords) {
+            return false
+        }
+        // Round52：場地收到聚會費已入賬／存入／到
+        // 帳／轉入係供應商收入，socialKind 判做收
+        // 入之後唔好跌落商戶表「聚會／利是」字眼判
+        // 做支出商戶（跟寵物供應商守衛一致；裸「入
+        // 賬」都算）。
+        if containsAny(merchantLower, socialExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3100,6 +3186,14 @@ enum BankMessageParser {
         // 算強轉賬字眼；信用卡還款／八達通增值照舊
         // 係。
         if petKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round52：利是／聚會／夾錢「轉賬成功」係
+        // 俾親友場地嘅錢，收利是／聚會退款係外部收
+        // 入，都唔算強轉賬字眼；信用卡還款／八達通
+        // 增值照舊係。
+        if socialKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3366,6 +3460,14 @@ enum BankMessageParser {
         // 唔填轉賬目的地；信用卡還款／八達通增值照
         // 舊填。
         if petKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round52：利是／聚會／收利是係外部收支，
+        // 唔填轉賬目的地；信用卡還款／八達通增值照
+        // 舊填。
+        if socialKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -7635,6 +7737,15 @@ enum BankMessageParser {
                                "婚宴", "婚禮", "婚紗", "百日宴",
                                "滿月酒", "滿月宴", "喪宴",
                                "謝師宴", "歡送宴", "退休",
+                               // Round52：團年飯／開年飯／
+                               // 聚餐／聚會／派對／慶功宴／
+                               // 春茗／飯局／請客係社交，唔
+                               // 係一般食飯餐飲。
+                               "團年飯", "開年飯", "團年宴",
+                               "開年宴", "聚餐", "聚會",
+                               "派對", "慶功宴", "慶功酒",
+                               "春茗", "飯局", "請客",
+                               "請食飯", "散水宴",
                                "學校", "午膳",
                                "膳食費", "外傭", "家傭",
                                "工人姐姐", "寵物", "貓糧",
@@ -10456,6 +10567,13 @@ enum BankMessageParser {
         "貓砂退款", "小佩退款", "小佩回贈",
         "q-pets退款", "q-pets回贈",
         "寵物糧退款", "毛孩退款",
+        // Round52 sweep：毛孩／絕育／狗牌／貓砂／
+        // 寄宿回贈退回以前 looksLikeIncome 認唔到。
+        "毛孩回贈", "毛孩退回", "絕育退款",
+        "絕育回贈", "狗牌退款", "貓砂回贈",
+        "貓砂退回", "寵物寄宿回贈",
+        "寵物酒店回贈", "小佩退回",
+        "q-pets退回", "寵物用品回贈",
         "pet refund", "vet refund",
         "pet food refund"
     ]
@@ -10478,6 +10596,18 @@ enum BankMessageParser {
         "寵物托管工資", "寵物託管工資",
         "小佩工資", "小佩收入", "petkit工資",
         "q-pets工資", "q-pets收入",
+        // Round52 sweep：品牌機構工資收入佣金獎金
+        // 以前俾寵物字眼判做雜費支出（跟 Round51
+        // 醫療 sweep 一致）。
+        "寵物國度工資", "寵物國度收入",
+        "寵物國度佣金", "寵物國度獎金",
+        "whiskers n paws工資",
+        "愛護動物協會工資", "愛護動物協會收入",
+        "spca工資", "spca收入",
+        "城大動物醫療中心工資",
+        "royal canin工資", "漁護署工資",
+        "漁護署收入", "寵物保姆佣金",
+        "寵物保姆獎金", "放狗佣金",
         "pet allowance", "vet salary",
         "veterinarian salary"
     ]
@@ -10593,6 +10723,23 @@ enum BankMessageParser {
                                 "credited"]) {
             return .expense
         }
+        // Round52 sweep：明講已付款／已扣賬賺回贈
+        // 係買貓糧支出，唔係收入（跟醫療 Round51
+        // 修法一致）；以前「買貓糧回贈積分已付款」
+        // 俾通用回贈 fallback 判做收入。
+        if lower.contains("回贈"),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款",
+                               "扣賬", "扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "退款", "退回",
+                                "credited"]),
+           containsInsuranceKeyword(
+               lower, petBrandKeywords
+                   + petExpenseKeywords
+                   + petIncomeKeywords) {
+            return .expense
+        }
         if containsInsuranceKeyword(
             lower, petIncomeKeywords) {
             return .income
@@ -10633,6 +10780,266 @@ enum BankMessageParser {
             return nil
         }
         return .misc
+    }
+
+    /// Round52：香港日常社交開支用詞，全部歸「社
+    /// 交」（唔開新分類，同利是／人情／飲宴既有慣
+    /// 例一致）：社交開支泛稱、利是紅包人情費喜
+    /// 酒、聚會聚餐飯局派對慶生歡送迎新慶功散水
+    /// 團年開年春茗公司晚宴、送禮生日聖誕情人節
+    /// 母親節父親節禮物賀年禮盒送月餅探病慰問
+    /// 金、夾錢 AA 制請客做東、同學會社團工會會
+    /// 費。以前聚會／派對／送禮／生日禮物／夾錢
+    /// ／團年飯／收利是全 repo 零命中，裸「利是
+    /// HKD 500」「聚餐 HKD 680」未知商戶＋轉賬待
+    /// 確認。唔用裸「禮物／蛋糕／花」：一般購物／
+    /// 餐飲／花束購物既有規格，只認明確複合詞；
+    /// 英文 party 只認複合詞，唔搶 party 泛稱。
+    private static let socialExpenseKeywords = [
+        "社交開支", "社交支出", "社交費",
+        "社交活動", "社交",
+        "派利是", "利是錢", "利是", "派紅包",
+        "紅包", "人情費", "飲喜酒", "喜酒",
+        "賀禮",
+        "朋友聚會", "同事聚餐", "同學聚會",
+        "家庭聚會", "聚會費", "聚會",
+        "聚餐費", "聚餐", "朋友飯局",
+        "同事飯局", "飯局", "生日派對",
+        "聖誕派對", "新年派對", "派對費",
+        "派對", "生日會", "慶祝生日", "慶生",
+        "歡送會", "迎新會", "慶功宴",
+        "慶功酒", "散水宴", "團年飯",
+        "開年飯", "團年宴", "開年宴", "春茗",
+        "公司晚宴", "週年晚宴", "周年晚宴",
+        "送禮費", "送禮", "生日禮物",
+        "聖誕禮物", "交換禮物", "情人節禮物",
+        "母親節禮物", "父親節禮物",
+        "拜年賀禮", "賀年禮盒", "送月餅",
+        "月餅禮盒", "探病慰問", "慰問金",
+        "慰問禮物", "送花",
+        "夾錢食飯", "夾錢", "aa制", "夾份",
+        "請客", "請食飯", "做東",
+        "同學會費", "同學會", "社團會費",
+        "工會會費", "宗親會費", "鄉親會費",
+        "social expense", "social expenses",
+        "lai see", "laisee", "red packet",
+        "reunion dinner", "birthday party",
+        "christmas party", "party fee",
+        "birthday gift", "christmas gift",
+        "split bill", "gathering fee"
+    ]
+
+    /// Round52：派對／聚會場地營運開支係雜費，唔
+    /// 係自己社交——場地租金人工跟營運開支慣例歸
+    /// 雜費。
+    private static let socialBusinessKeywords = [
+        "派對場地租金", "聚會場地租金",
+        "派對公司租金", "派對公司人工",
+        "聚會場地人工", "party venue rent"
+    ]
+
+    /// Round52：收利是／收紅包／收到賀禮同聚會派
+    /// 對送禮退款退回係收入，跟返開支分類「社
+    /// 交」，唔當薪金。裸「利是／紅包」唔入呢度
+    /// ——派利是嗰陣係支出，方向由收／入賬字眼決
+    /// 定（見 socialKind）。以前「收利是 HKD
+    /// 500」全 repo 零命中，入賬跌做其他／轉賬。
+    private static let socialIncomeKeywords = [
+        "收到利是", "收利是", "利是收入",
+        "逗利是", "收到紅包", "收紅包",
+        "紅包收入", "收到賀禮", "賀禮收入",
+        "收到生日禮物", "聚會退款",
+        "聚餐退款", "派對退款", "派對退回",
+        "聚會退回", "聚餐退回", "送禮退款",
+        "利是退回", "紅包退回", "團年飯退款",
+        "夾錢退回", "慰問金收入",
+        "lai see received", "red packet received",
+        "party refund", "gathering refund"
+    ]
+
+    /// Round52：社交津貼補貼、開工利是（僱主俾）、
+    /// 活動統籌／派對公司薪金工資收入佣金係收
+    /// 入，歸「薪金」；socialKind 排除，classify
+    /// 另外認返薪金。以前社交津貼／開工利是全
+    /// repo 零命中。
+    private static let socialSalaryKeywords = [
+        "社交津貼", "社交補貼", "開工利是",
+        "活動統籌薪金", "活動統籌工資",
+        "活動統籌收入", "活動統籌佣金",
+        "派對公司薪金", "派對公司工資",
+        "派對公司收入", "派對公司佣金",
+        "social allowance"
+    ]
+
+    private static let socialExpenseAllKeywords =
+        socialExpenseKeywords + socialBusinessKeywords
+
+    private static let socialCategoryKeywords =
+        socialExpenseAllKeywords + socialIncomeKeywords
+
+    /// Round52：社交訊息方向種類。開支同收利是／
+    /// 退款歸社交，場地營運歸雜費，津貼開工利是
+    /// 歸薪金（唔入呢度）。
+    private enum SocialKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種社交交易，唔係回 nil。主人
+    /// 角度：利是聚會派對送禮夾錢裸簡寫係俾出去
+    /// 嘅錢；收利是收紅包退款跟返社交。婚禮禮金
+    /// 帛金喪禮滿月百日宴謝師宴歡送宴退休（既有
+    /// 社交輪次）、外傭利是（家居）、校友會費
+    /// （教育）、超市禮券（超市）、花束鮮花手信
+    /// （購物）、生日蛋糕（餐飲）、慈善晚宴捐款
+    /// （雜費）、寵物派對（雜費）、KTV 戲院演唱
+    /// 會（娛樂）、社交媒體訂閱、保險學校外傭機
+    /// 票移民健身美容醫療、社交津貼開工利是（薪
+    /// 金）、信用卡還款全部唔入。商戶名優先：惠
+    /// 康買賀年禮盒、崇光買生日禮物、麥當勞生日
+    /// 派對照跟商戶表；酒樓團年飯唔喺零售名單，
+    /// 照歸社交。實付複合詞贏退款收入詞；退款複
+    /// 合詞贏裸社交支出詞。場地收到聚會費入賬係
+    /// 供應商收入，冇付款字眼判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟性質。
+    private static func socialKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> SocialKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "donation", "donate",
+                               "保險", "保費", "人壽", "賠償",
+                               "婚禮", "婚宴", "婚紗", "結婚",
+                               "新娘", "禮金", "帛金",
+                               "喪禮", "殯儀", "遺體", "入殮",
+                               "滿月", "百日宴", "謝師宴",
+                               "歡送宴", "退休", "校友會",
+                               "學校", "校服", "校鞋", "學費",
+                               "課程", "補習", "書店", "誠品",
+                               "文具", "教科書", "培訓",
+                               "外傭", "家傭", "姐姐利是",
+                               "工人姐姐", "寵物", "貓糧",
+                               "狗糧", "機票", "航班",
+                               "旅行團", "簽證", "移民",
+                               "護照", "健身", "瑜伽",
+                               "普拉提", "私人教練", "康文署",
+                               "嬰兒", "童裝", "陪月", "託嬰",
+                               "幼稚園", "裝修", "泥水",
+                               "油漆工程", "水電工程",
+                               "冷氣安裝", "訂造", "搬屋",
+                               "搬遷", "迷你倉", "租金按金",
+                               "按金退回", "入貨", "檔租",
+                               "代購收入", "團購", "寄賣",
+                               "二手賣出", "副業", "股票",
+                               "基金", "投資", "股息",
+                               "強積金", "訂閱", "netflix",
+                               "spotify", "apple.com/bill",
+                               "社交媒體", "社交平台",
+                               "交稅", "稅款", "貸款",
+                               "分期付款", "信用卡分期",
+                               "律師", "訴訟", "管理費",
+                               "差餉", "按揭", "供樓", "交租",
+                               "緊急基金", "汽車", "車輛",
+                               "洗車", "車保", "超市禮券",
+                               "花束", "鮮花", "花店", "手信",
+                               "伴手禮", "生日蛋糕", "蛋糕店",
+                               "ktv", "卡拉ok", "戲院",
+                               "演唱會", "門票", "工作坊",
+                               "興趣堂", "太陽眼鏡",
+                               "醫院", "診所", "藥房",
+                               "美容院", "剪髮", "facial",
+                               "買樓", "首期",
+                               "school shoes"]
+                       + socialSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "菜檔", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "誠品", "書店", "星巴克",
+                               "麥當勞", "大家樂", "大快活",
+                               "茶餐廳", "咖啡", "學校",
+                               "幼稚園", "健身中心", "港鐵",
+                               "九巴", "城巴", "中電", "港燈",
+                               "水務署", "香港寬頻", "數碼通",
+                               "中國移動", "香港電訊",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "卓悅", "卡萊美", "淘寶",
+                               "京東", "崇光", "hktvmall"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, socialExpenseKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "社交實付", "利是實付", "聚會實付",
+               "實付社交"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        // Round52：明講已付款賺回贈係俾錢支出，唔
+        // 係收入（跟寵物 sweep 修法一致）。
+        if lower.contains("回贈"),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款",
+                               "扣賬", "扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "退款", "退回",
+                                "credited"]),
+           containsInsuranceKeyword(
+               lower, socialExpenseKeywords
+                   + socialIncomeKeywords) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, socialIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "回贈", "refund"]),
+           containsInsuranceKeyword(
+               lower, socialExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, socialExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round52：分類按性質分——利是聚會派對送禮
+    /// 夾錢一律社交，派對聚會場地租金人工雜費。
+    private static func socialCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard socialKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, socialBusinessKeywords) {
+            return .misc
+        }
+        return .social
     }
 
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
@@ -10715,6 +11122,10 @@ enum BankMessageParser {
         // 薪金，分類／方向／收入判斷／金額計分共
         // 用。
         + petSalaryKeywords
+        // Round52：社交津貼／開工利是／活動統籌薪
+        // 金同薪金一樣歸薪金，分類／方向／收入判斷
+        // ／金額計分共用。
+        + socialSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -10810,6 +11221,10 @@ enum BankMessageParser {
         // （貓糧喺支出表，距離決勝後 parse 寵物覆
         // 寫定方向）。
         + petIncomeKeywords
+        // Round52：收利是／聚會退款係收入方向（利
+        // 是喺支出表，距離決勝後 parse 社交覆寫定方
+        // 向）。
+        + socialIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -10886,6 +11301,9 @@ enum BankMessageParser {
         // Round51：寵物開支／毛孩／貓糧／獸醫係支
         // 出方向（唔俾津貼薪金收入詞搶走）。
         + petExpenseAllKeywords
+        // Round52：利是／聚會／派對／送禮係支出方
+        // 向（唔俾津貼薪金收入詞搶走）。
+        + socialExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -11186,7 +11604,11 @@ enum BankMessageParser {
             // Round51：寵物店獸醫診所租金人工商戶名
             // 預設雜費支出（classify 寵物預檢行先按性
             // 質分，呢度係後備）。
-            + petBusinessKeywords),
+            + petBusinessKeywords
+            // Round52：派對聚會場地租金人工商戶名預
+            // 設雜費支出（classify 社交預檢行先按性質
+            // 分，呢度係後備）。
+            + socialBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -11512,7 +11934,13 @@ enum BankMessageParser {
             + funeralExpenseKeywords + funeralIncomeKeywords
             // Round43：壽宴生日宴入伙宴商戶名預設社交
             // （classify 餐飲預檢行先，呢度係後備）。
-            + diningSocialKeywords),
+            + diningSocialKeywords
+            // Round52：利是聚會派對送禮夾錢／收利是
+            // 退款商戶名預設社交（classify 社交預檢行
+            // 先，呢度係後備；津貼開工利是唔入呢排，
+            // 歸薪金）。
+            + socialExpenseKeywords
+            + socialIncomeKeywords),
         // Round39：律師費／訴訟費／賠償金商戶名預設其他
         // （classify 法律預檢行先，呢度係後備，排最後唔
         // 搶買樓律師費家居／移民律師費雜費／證婚律師費
@@ -11846,6 +12274,30 @@ enum BankMessageParser {
                         "獸醫培訓"]) {
             return .education
         }
+        // Round52：社交媒體／社交平台訂閱係訂閱，
+        // 唔俾商戶表裸「社交」搶做社交開支
+        // （socialKind 已排除，呢度拗返訂閱）。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["社交媒體訂閱", "社交平台訂閱"]) {
+            return .subscription
+        }
+        // Round52：社交預檢——酒樓團年飯（酒樓餐
+        // 飲）、派對場地租金（雜費）按性質分，收利
+        // 是退款入賬唔會變薪金，排喺津貼判斷同投資
+        // 預檢之前。零售商戶優先同婚禮喪禮外傭校友
+        // 會排除喺 socialKind；場地收到聚會費入賬
+        // 照歸社交。
+        if let socialCat = socialCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return socialCat
+        }
+        // Round52：社交津貼／開工利是係收入歸薪
+        // 金，唔俾商戶表「利是／社交」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       socialSalaryKeywords) {
+            return .salary
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -12107,7 +12559,10 @@ enum BankMessageParser {
             // Round51：寵物店獸醫診所租金人工商戶名
             // 預設雜費支出（classify 寵物預檢行先按性
             // 質分，呢度係後備）。
-            + petBusinessKeywords),
+            + petBusinessKeywords
+             // Round52：派對聚會場地租金人工全文鏡像
+             // （未知商戶靠全文分類）。
+             + socialBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -12244,7 +12699,12 @@ enum BankMessageParser {
                 + funeralExpenseKeywords + funeralIncomeKeywords
                 // Round43：壽宴生日宴全文鏡像（未知商戶靠
                 // 全文分類）。
-                + diningSocialKeywords),
+                + diningSocialKeywords
+                // Round52：利是聚會派對送禮夾錢／收利
+                // 是退款全文鏡像（未知商戶靠全文分
+                // 類）。
+                + socialExpenseKeywords
+                + socialIncomeKeywords),
             // Round39：法律全文鏡像（未知商戶靠全文分
             // 類）；教育排喺上面，法律課程唔會變其他。
             (.other, legalCategoryKeywords),
@@ -14170,9 +14630,89 @@ enum BankMessageParser {
                                "寵物寄宿待繳",
                                "寵物美容未清",
                                "寵物寄宿未清",
+                               // Round52 sweep：毛孩／絕育
+                               // ／貓糧待繳未清逾期、毛孩預
+                               // 算累計以前提早入帳。
+                               "毛孩待繳", "毛孩未清",
+                               "毛孩逾期", "絕育待繳",
+                               "絕育未清", "貓糧未清",
+                               "毛孩預算", "累計毛孩開支",
+                               "毛孩開支總額", "毛孩總額",
+                               "寵物退款待收", "絕育預算",
                                "pet budget",
                                "free pet grooming",
                                "cumulative pet"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round52：聚會登記／派對報名參加簡寫入面
+    /// 嘅「登記／報名／參加」係開支名本身，唔係
+    /// 推廣文案。只認呢啲字眼嘅社交簡寫，派對優
+    /// 惠唔入呢度；推廣訊號少過兩組先豁免。
+    private static func isSocialShorthand(_ lower: String) -> Bool {
+        socialKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "預約", "會員登記",
+                                   "聚會登記", "派對報名"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round52：社交預算／預計社交開支／累計社交
+    /// 開支／免費派對／待收利是／聚餐未付款係未
+    /// 俾未收或者快照，唔係今次交易；以前「社交
+    /// 預算 HKD 5,000」「免費派對 HKD 680」會當
+    /// 支出入帳，真俾錢嗰陣再入一次雙重計算。已
+    /// 有明確完成字眼（已扣賬／已付款…）嗰陣
+    /// caller 唔適用，明細同時寫預算同實付利是照
+    /// 入實付嗰筆（金額計分預算標籤扣分）。
+    private static func isSocialNotice(_ lower: String) -> Bool {
+        guard socialKind(in: lower) != nil
+            || containsAny(lower, ["社交預算", "利是預算",
+                                   "聚會預算", "預計社交",
+                                   "累計社交", "社交開支總額",
+                                   "社交總額", "免費派對",
+                                   "聚餐未付款", "未付款聚餐",
+                                   "待收利是", "利是待領",
+                                   "聚會退款申請中",
+                                   "社交津貼待領",
+                                   "社交補貼待領",
+                                   "待收社交津貼",
+                                   "社交補貼申請中",
+                                   "待收社交補貼"])
+        else { return false }
+        if containsAny(lower, ["社交預算", "社交開支預算",
+                               "利是預算", "聚會預算",
+                               "派對預算", "預計社交",
+                               "預計社交開支", "預計利是開支",
+                               "累計社交開支", "社交開支總額",
+                               "累計利是開支", "社交總額",
+                               "利是總額", "聚會總額",
+                               "免費派對", "免費聚會",
+                               "免費社交", "社交積分",
+                               "積分價值", "聚餐未付款",
+                               "未付款聚餐", "聚餐待付款",
+                               "待收利是", "待收紅包",
+                               "利是待領", "紅包待領",
+                               "聚會退款申請中",
+                               "派對退款申請中",
+                               "社交待繳", "聚餐待繳",
+                               "派對待繳", "社交未清",
+                               "聚餐未清", "社交逾期",
+                               "聚餐逾期", "社交退款待收",
+                               "聚會退款待收",
+                               "社交津貼待領",
+                               "社交補貼待領",
+                               "待收社交津貼",
+                               "累計聚會開支",
+                               "聚會開支總額",
+                               "社交補貼申請中",
+                               "待收社交補貼",
+                               "派對待繳", "派對未清",
+                               "social budget",
+                               "free party",
+                               "cumulative social"]) {
             return true
         }
         return false
@@ -14415,6 +14955,9 @@ enum BankMessageParser {
         // Round51：寵物開支／毛孩／貓糧／獸醫都係
         // 交易字眼。
         + petExpenseAllKeywords
+        // Round52：利是／聚會／派對／送禮都係交易
+        // 字眼。
+        + socialExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -14502,6 +15045,10 @@ enum BankMessageParser {
         // （貓糧喺支出表，距離決勝後 parse 寵物守
         // 衛先判）。
         + petIncomeKeywords
+        // Round52：收利是／聚會退款係收入字眼（利
+        // 是喺支出表，距離決勝後 parse 社交守衛先
+        // 判）。
+        + socialIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -14589,6 +15136,9 @@ enum BankMessageParser {
         // Round51：寵物用詞／品牌貼住金額嗰陣係交
         // 易金額；實付標籤要贏預算／累計開支字眼。
         + petCategoryKeywords
+        // Round52：社交用詞貼住金額嗰陣係交易金
+        // 額；實付標籤要贏預算／累計開支字眼。
+        + socialCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -14809,7 +15359,22 @@ enum BankMessageParser {
         "免費寵物美容", "累計貓糧開支",
         "寵物退款待收", "寵物津貼待領",
         "寵物補貼待領", "累計獸醫開支",
-        "獸醫開支總額", "獸醫預算"
+        "獸醫開支總額", "獸醫預算",
+        // Round52 sweep：毛孩預算／累計毛孩開支快
+        // 照唔好揀做交易金額。
+        "毛孩預算", "累計毛孩開支",
+        "毛孩開支總額", "毛孩總額",
+        "寵物退款待收", "絕育預算",
+        // Round52：社交預算／累計社交開支係預算快
+        // 照，唔好揀預算數當今期利是入帳。
+        "社交預算", "利是預算", "聚會預算",
+        "預計社交", "累計社交開支",
+        "社交開支總額", "社交總額",
+        "累計利是開支", "利是總額",
+        "待收利是", "利是待領",
+        "社交退款待收", "聚會退款待收",
+        "免費派對", "累計聚會開支",
+        "聚會開支總額", "派對預算"
     ]
 
     private static let knownMerchants = [
@@ -15830,6 +16395,55 @@ enum BankMessageParser {
         "Petkit", "水族", "魚缸", "寵物驅蟲",
         "跳蚤", "心絲蟲", "杜蟲", "寵物領養",
         "領養費", "買貓", "買狗", "寵物火化",
-        "寵物善終", "貓咪", "狗狗", "寵物"
+        "寵物善終", "貓咪", "狗狗", "寵物",
+        // Round52 sweep：品牌工資／回贈退回複合詞
+        // 簡寫，冇商戶標籤都抽到商戶，唔跌做未知商
+        // 戶（跟 Round51 醫療 sweep 一致）。品牌工
+        // 資抽品牌名，方向收入分類薪金。
+        "寵物國度工資", "寵物國度收入",
+        "愛護動物協會工資", "SPCA工資",
+        "毛孩回贈", "毛孩退回", "絕育退款",
+        "絕育回贈", "狗牌退款", "貓砂回贈",
+        "小佩退回", "寵物寄宿回贈",
+        // Round52：社交開支／收利是退款簡寫，冇商
+        // 戶標籤都抽到商戶，方向唔肯定嗰陣開支當支
+        // 出、收利是津貼當收入（預算／免費派對／未
+        // 付款聚餐通知上面已先忽略）。長複合詞同位
+        // 置揀較長嗰個，唔會抽走「收利是」剩「利
+        // 是」、「社交津貼」剩「社交」。唔加裸「禮
+        // 物／蛋糕／花」：購物餐飲既有規格。
+        "收到利是", "收利是", "利是收入",
+        "逗利是", "收到紅包", "收紅包",
+        "紅包收入", "收到賀禮", "賀禮收入",
+        "聚會退款", "聚餐退款", "派對退款",
+        "派對退回", "聚會退回", "送禮退款",
+        "利是退回", "團年飯退款",
+        "社交津貼", "開工利是", "社交補貼",
+        "活動統籌薪金", "派對公司工資",
+        "派對場地租金", "聚會場地租金",
+        "派對公司租金", "派對公司人工",
+        "社交開支", "社交支出", "社交費",
+        "社交活動", "派利是", "利是錢",
+        "派紅包", "人情費", "飲喜酒", "喜酒",
+        "朋友聚會", "同事聚餐", "同學聚會",
+        "家庭聚會", "聚會費", "聚會",
+        "聚餐費", "聚餐", "朋友飯局", "飯局",
+        "生日派對", "聖誕派對", "新年派對",
+        "派對費", "派對", "生日會", "慶生",
+        "歡送會", "迎新會", "慶功宴",
+        "慶功酒", "散水宴", "團年飯",
+        "開年飯", "團年宴", "開年宴", "春茗",
+        "公司晚宴", "週年晚宴", "周年晚宴",
+        "送禮費", "送禮", "生日禮物",
+        "聖誕禮物", "交換禮物", "情人節禮物",
+        "母親節禮物", "父親節禮物",
+        "拜年賀禮", "賀年禮盒", "送月餅",
+        "月餅禮盒", "探病慰問", "慰問金",
+        "慰問禮物", "送花", "夾錢食飯",
+        "夾錢", "AA制", "夾份", "請客",
+        "請食飯", "做東", "同學會費",
+        "同學會", "社團會費", "工會會費",
+        "宗親會費", "賀禮", "紅包", "利是",
+        "社交"
     ]
 }
