@@ -52,5 +52,15 @@ final class EnglishTourTests: XCTestCase {
                 back.tap(); Thread.sleep(forTimeInterval: 0.4)
             }
         }
+        // Wishlist & Feedback section at Settings bottom.
+        for _ in 0..<8 {
+            if app.staticTexts["Wishlist & Feedback"].exists { break }
+            app.swipeUp(); Thread.sleep(forTimeInterval: 0.4)
+        }
+        XCTAssertTrue(app.staticTexts["Wishlist & Feedback"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Make a wish"].exists || app.links["Make a wish"].exists)
+        XCTAssertTrue(app.buttons["View feedback"].exists || app.links["View feedback"].exists)
+        XCTAssertTrue(app.buttons["Report a bug"].exists || app.links["Report a bug"].exists)
+        shot(app, "en-settings-feedback")
     }
 }

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 睇意見 / View feedback
+    url: https://github.com/JackyWa1/auto-ledger-ios/issues
+    about: 睇其他人嘅許願同 bug，讚好支持。Browse wishes and bugs, react to support them.

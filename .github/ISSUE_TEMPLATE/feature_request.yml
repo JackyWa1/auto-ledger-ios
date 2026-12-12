@@ -1,0 +1,24 @@
+name: 許願 / Feature request
+description: 想要咩新功能？Tell us what you wish Meowneys could do.
+title: "[許願] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ 公開區：所有人睇到。唔好填個人資料、卡號、結餘或交易截圖。
+        Public area: everyone can see this. Do not include personal data, card numbers, balances, or transaction screenshots.
+  - type: textarea
+    id: wish
+    attributes:
+      label: 你想要咩功能？/ What do you wish for?
+      description: 講下你想解決咩問題。Describe the problem it would solve.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 補充 / Details
+      description: 有例子或參考 app 可以寫低。Examples or reference apps welcome.
+    validations:
+      required: false

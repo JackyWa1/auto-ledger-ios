@@ -1,0 +1,37 @@
+name: 報 bug / Bug report
+description: 有咩唔正常？Something not working?
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ 公開區：所有人睇到。唔好填個人資料、卡號、結餘；截圖記得遮住金額同卡號。
+        Public area: everyone can see this. Do not include personal data, card numbers, or balances; hide amounts and card numbers in screenshots.
+  - type: textarea
+    id: what
+    attributes:
+      label: 發生咩事？/ What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 點樣重現？/ Steps to reproduce
+      placeholder: "1. ...\n2. ..."
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Meowneys 版本 / App version
+      placeholder: "例如 v4.1.24"
+    validations:
+      required: false
+  - type: input
+    id: device
+    attributes:
+      label: iPhone 型號 / iOS 版本
+      placeholder: "例如 iPhone 16 Pro / iOS 27"
+    validations:
+      required: false

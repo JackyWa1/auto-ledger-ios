@@ -303,6 +303,23 @@ Label(t("功能中心（OCR/語音/AI/備份/共享等）", "Feature Centre (OCR
 }
 .listRowBackground(Theme.card)
 
+Section(t("許願意見區", "Wishlist & Feedback")) {
+Text(t("公開收集：所有人睇到。唔好填個人資料、卡號、結餘或交易截圖。", "Public: everyone can see submissions. Do not include personal data, card numbers, balances, or transaction screenshots."))
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+.fixedSize(horizontal: false, vertical: true)
+Link(destination: URL(string: "https://github.com/JackyWa1/auto-ledger-ios/issues/new?template=feature_request.yml")!) {
+Label(t("提許願", "Make a wish"), systemImage: "sparkles")
+}
+Link(destination: URL(string: "https://github.com/JackyWa1/auto-ledger-ios/issues")!) {
+Label(t("睇意見", "View feedback"), systemImage: "text.bubble.fill")
+}
+Link(destination: URL(string: "https://github.com/JackyWa1/auto-ledger-ios/issues/new?template=bug_report.yml")!) {
+Label(t("報 bug", "Report a bug"), systemImage: "ladybug.fill")
+}
+}
+.listRowBackground(Theme.card)
+
 Section(t("關於", "About")) {
 HStack {
 Text(t("版本", "Version"))
