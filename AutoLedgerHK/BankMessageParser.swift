@@ -181,6 +181,11 @@ enum BankMessageParser {
            // 文案；推廣訊號少過兩組先豁免，健身優惠推廣照
            // 忽略。
            !isFitnessShorthand(lower),
+           // Round42：工作坊登記／興趣堂報名／營地申請簡
+           // 寫入面嘅「登記／報名／申請」係開支名本身，
+           // 唔係推廣文案；推廣訊號少過兩組先豁免，興趣
+           // 優惠推廣照忽略。
+           !isHobbyShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -245,7 +250,8 @@ enum BankMessageParser {
             || isFuneralNotice(lower)
             || isLegalNotice(lower)
             || isInsuranceNotice(lower)
-            || isFitnessNotice(lower)) {
+            || isFitnessNotice(lower)
+            || isHobbyNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -856,6 +862,34 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round42：興趣方向覆寫——工作坊費／興趣堂費／
+        // 營地費「轉賬成功」係俾工作坊／營地嘅錢，唔係
+        // 自己戶口轉賬；工作坊／門票退款係收入（跟返娛
+        // 樂）。排喺健身之後嘅效果靠 hobbyKind 排除：兒
+        // 童興趣班（教育）、婚禮攝影（社交）、手作收入
+        // （副業薪金）、興趣導師收入（薪金）、捐款、信
+        // 用卡還款全部唔入。工作坊收到堂費入賬（供應商
+        // 收入）喺 hobbyKind 判做收入，分類照娛樂。
+        let hobby = hobbyKind(in: lower, merchantLower: merchantLower)
+        if let hobby = hobby {
+            switch hobby {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, hobbyIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, hobbySalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1069,6 +1103,21 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = fitnessCat
         } else if containsAny(lower, fitnessSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round42：興趣分類按性質分（工作坊堂費營地門
+        // 票體驗娛樂、樂器用品器材同琴行戶外品牌購物、
+        // 導師認證課程教育），唔俾咖啡餐飲／課程教育／
+        // 用品購物商戶名搶走；零售商戶優先同兒童班／婚
+        // 禮攝影／手作副業排除喺 hobbyKind。導師收入唔
+        // 入 hobbyKind，照歸薪金。
+        if hobby != nil, !octopusTopUp,
+           let hobbyCat = hobbyCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = hobbyCat
+        } else if containsAny(lower, hobbySalaryKeywords) {
             category = .salary
         }
 
@@ -1829,6 +1878,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round42：工作坊費／興趣堂費／營地費唔係收入
+        // ——裸「陶藝工作坊／鋼琴堂」捷徑 fallback 唔可
+        // 以當收入；工作坊退款／導師收入／興趣津貼先係
+        // 收入。
+        if hobbyKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2050,7 +2107,31 @@ enum BankMessageParser {
         // 裸「入賬」都算）。
         if containsAny(merchantLower, fitnessExpenseKeywords),
            containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
-                                       "入帳", "到賬", "收到",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
+        // Round42：工作坊／興趣堂／營地門票商戶係支出
+        // 商戶；工作坊退款／導師收入／興趣津貼唔係消費
+        // 商戶。
+        if let hobby = hobbyKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return hobby == .expense
+        }
+        if containsAny(merchantLower, hobbySalaryKeywords) {
+            return false
+        }
+        // Round42：工作坊收到堂費已入賬／存入／到帳／
+        // 轉入係供應商收入，hobbyKind 判做收入之後唔好
+        // 跌落商戶表「工作坊」字眼判做支出商戶（跟健身
+        // 供應商守衛一致；裸「入賬」都算）。
+        if containsAny(merchantLower, hobbyExpenseKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
                                        "收款", "credited", "received"]),
            !containsAny(merchantLower, ["已付款", "付款成功",
                                         "已扣賬", "已扣款"]) {
@@ -2203,6 +2284,13 @@ enum BankMessageParser {
         // 身中心／康文署嘅錢，會籍退款係外部收入，都唔算
         // 強轉賬字眼；信用卡還款／增值照舊係。
         if fitnessKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round42：工作坊費／營地費「轉賬成功」係俾工
+        // 作坊／營地嘅錢，工作坊退款係外部收入，都唔算
+        // 強轉賬字眼；信用卡還款／增值照舊係。
+        if hobbyKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2395,6 +2483,13 @@ enum BankMessageParser {
         // Round41：健身月費／會籍退款係外部收支，唔填轉
         // 賬目的地；信用卡還款／增值照舊填。
         if fitnessKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round42：工作坊費／工作坊退款係外部收支，唔
+        // 填轉賬目的地；信用卡還款／增值照舊填。
+        if hobbyKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -4936,7 +5031,19 @@ enum BankMessageParser {
                                "學生貸款", "學貸", "student loan",
                                "學校儲蓄", "教育基金", "教育儲蓄",
                                "學費儲蓄",
-                               "託嬰", "托兒", "陪月", "寵物"]
+                               "託嬰", "托兒", "陪月", "寵物",
+                               // Round42 compile sweep 修
+                               // Round41：健身／瑜伽／普拉
+                               // 提／教練堂費含裸「堂費」，
+                               // 以前俾學校預檢搶做教育，
+                               // 唔係學校堂費；興趣堂費同
+                               // 理。兒童班冇堂費字眼照舊
+                               // 教育。
+                               "健身堂費", "瑜伽堂費",
+                               "瑜珈堂費", "普拉提堂費",
+                               "教練堂費", "興趣堂費",
+                               "鋼琴堂費", "結他堂費",
+                               "音樂堂費", "舞蹈堂費"]
                        + schoolSalaryKeywords) {
             return nil
         }
@@ -5914,6 +6021,18 @@ enum BankMessageParser {
         "教練費退款", "場地租用退款", "羽毛球場退款",
         "網球場退款", "馬拉松報名退款", "賽事報名退款",
         "比賽報名退款", "康文署退款",
+        // Round42 compile sweep 修 Round41：「退回」寫
+        // 法以前只有按金認到，健身月費退回／會籍退回俾
+        // fitnessKind 判做支出商戶（跟 Round41 保險退
+        // 回修法一致）。
+        "健身退回", "健身費退回", "健身月費退回",
+        "健身年費退回", "健身會籍退回", "會籍退回",
+        "會費退回", "入會費退回", "瑜伽退回",
+        "瑜伽堂退回", "瑜伽月費退回", "普拉提退回",
+        "私人教練退回", "教練費退回", "場地租用退回",
+        "羽毛球場退回", "網球場退回",
+        "馬拉松報名退回", "賽事報名退回",
+        "比賽報名退回", "康文署退回",
         "gym refund", "fitness refund",
         "yoga refund", "membership refund",
         "court booking refund", "marathon entry refund"
@@ -5928,6 +6047,11 @@ enum BankMessageParser {
         "瑜伽教練收入", "普拉提導師收入", "教練收入",
         "教練佣金", "健身佣金", "健身室薪金",
         "健身中心薪金", "健身津貼", "運動津貼",
+        // Round42 compile sweep 修 Round41：健身工資／
+        // 健身收入／教練工資以前俾裸「健身」判做娛樂支
+        // 出商戶，唔係薪金收入。
+        "健身工資", "健身收入", "教練工資",
+        "教練薪金", "瑜伽導師工資",
         "體育津貼", "fitness instructor income",
         "personal trainer income", "yoga instructor income",
         "gym salary", "fitness allowance"
@@ -5973,6 +6097,14 @@ enum BankMessageParser {
                                "羽毛球班", "網球班", "跆拳道班",
                                "空手道班", "體操班", "溜冰班",
                                "舞蹈班", "芭蕾舞班", "學校體育",
+                               // Round42 sweep：兒童瑜伽
+                               // ／健身／攀石班係興趣班教
+                               // 育，唔係成人健身娛樂。
+                               "兒童瑜伽", "兒童健身",
+                               "兒童普拉提", "兒童攀石",
+                               "兒童泰拳", "兒童劍擊",
+                               "小朋友瑜伽", "青少年健身",
+                               "青少年瑜伽",
                                "校隊", "陸運會", "水運會",
                                "持續進修基金", "物理治療",
                                "physical therapy"]
@@ -6018,7 +6150,8 @@ enum BankMessageParser {
             // 已知消費商戶拗返做支出。
             if !allowSupplierIncome,
                containsAny(lower, ["已入賬", "已入帳", "入賬",
-                                   "入帳", "到賬", "收到",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
                                    "收款", "收入", "credited",
                                    "received"]),
                !containsAny(lower, ["已付款", "付款成功",
@@ -6069,6 +6202,271 @@ enum BankMessageParser {
         return .entertainment
     }
 
+/// Round42：香港興趣品牌／零售商戶（通利琴行 Tom
+    /// Lee／柏斯琴行 Parsons Music／毅成戶外 RC
+    /// Outfitters／探險家 Protrek／萬成攝影）。以前全
+    /// repo 零命中：裸「通利琴行 HKD 3,800」未知商戶＋
+    /// 其他＋轉賬待確認。琴行／戶外店／攝影店係零售，
+    /// 分類歸購物（見 hobbyCategory），唔係娛樂活動。
+    private static let hobbyBrandKeywords = [
+        "通利琴行", "柏斯琴行", "tom lee music",
+        "parsons music", "毅成戶外", "rc outfitters",
+        "protrek", "探險家戶外", "萬成攝影",
+        "大華攝影器材", "樂器行", "琴行"
+    ]
+
+    /// Round42：成人興趣活動開支（興趣堂／陶藝花藝烹飪
+    /// 烘焙咖啡拉花品酒工作坊、鋼琴結他小提琴音樂堂、
+    /// 繪畫書法舞蹈堂、圍棋棋藝會費、攝影模型手作編織
+    /// 木工園藝工作坊、露營營地行山團釣魚船潛水衝浪滑
+    /// 板體驗、密室逃脫劇本殺桌遊 cafe 夾公仔、博物館
+    /// 展覽文化中心演奏會門票），唔開新分類，一律歸
+    /// 「娛樂」。以前陶藝／花藝／烹飪／烘焙／露營／行
+    /// 山／桌遊／劇本殺／博物館門票全 repo 零命中，跌
+    /// 做其他＋轉賬待確認。兒童興趣班（鋼琴班／畫班／
+    /// 舞蹈班／興趣班）照舊教育，喺 hobbyKind 排除；
+    /// 裸「興趣／音樂／舞蹈／咖啡／單車」唔入表——興趣
+    /// 班教育、咖啡餐飲、電單車交通，只認活動複合詞。
+    private static let hobbyEntertainmentKeywords = [
+        "興趣開支", "興趣支出", "興趣費用", "興趣費",
+        "興趣堂費", "興趣堂", "工作坊費", "工作坊",
+        "陶藝工作坊", "陶藝堂", "拉坯堂", "拉坯工作坊",
+        "花藝工作坊", "花藝堂", "插花堂", "插花工作坊",
+        "烹飪工作坊", "烹飪堂", "烘焙工作坊", "烘焙堂",
+        "咖啡拉花堂", "拉花堂", "手沖咖啡堂",
+        "品酒會", "品酒堂", "鋼琴堂費", "鋼琴堂",
+        "教琴費", "結他堂費", "結他堂", "吉他堂",
+        "小提琴堂", "音樂堂費", "音樂堂",
+        "畫畫工作坊", "繪畫工作坊", "素描堂",
+        "水彩堂", "油畫堂", "書法堂",
+        "舞蹈堂費", "舞蹈堂", "芭蕾舞堂", "街舞堂",
+        "圍棋會費", "棋藝會費", "象棋會費",
+        "攝影工作坊", "攝影堂", "模型工作坊",
+        "手作工作坊", "手作堂", "編織堂",
+        "木工工作坊", "園藝工作坊",
+        "露營營地費", "營地費", "露營費",
+        "行山團費", "行山團", "登山團費",
+        "釣魚船費", "釣魚團費", "出海釣魚",
+        "潛水體驗", "體驗潛水", "潛水團費",
+        "衝浪堂", "衝浪體驗", "滑板堂",
+        "密室逃脫", "劇本殺", "桌遊cafe", "桌遊店",
+        "夾公仔", "博物館門票", "博物館入場費",
+        "展覽門票", "藝術館門票", "文化中心門票",
+        "演奏會門票", "音樂會門票", "演唱會門票",
+        "話劇門票", "舞台劇門票", "興趣登記費",
+        "hobby class", "hobby workshop", "workshop fee",
+        "pottery workshop", "floral workshop",
+        "cooking workshop", "baking workshop",
+        "piano lesson", "guitar lesson", "violin lesson",
+        "dance lesson", "calligraphy class",
+        "photography workshop", "escape room",
+        "board game cafe", "museum ticket",
+        "exhibition ticket", "concert ticket",
+        "camping fee", "campsite fee", "fishing trip",
+        "diving experience", "surf lesson", "glamping"
+    ]
+
+    /// Round42：興趣用品／器材係購物，唔係娛樂——樂器
+    /// （鋼琴結他小提琴）／相機鏡頭／模型高達／釣具／
+    /// 露營行山用品／畫具／陶泥／毛冷／盆栽園藝／黑膠
+    /// 唱片音響耳機／卡牌收藏／單車滑板衝浪潛水用品以
+    /// 前大半零命中，裸簡寫「結他 HKD 2,800」「帳篷
+    /// HKD 1,200」跌做其他。hobbyCategory 排喺娛樂之
+    /// 前判（商戶名係活動先歸娛樂）。
+    private static let hobbyShoppingKeywords = [
+        "興趣用品", "樂器", "鋼琴", "電子琴",
+        "結他", "吉他", "小提琴", "大提琴",
+        "長笛", "薩克斯", "鼓棍", "琴譜", "樂譜",
+        "相機", "鏡頭", "三腳架", "攝影器材",
+        "菲林", "即影即有相紙", "模型用品", "模型油",
+        "高達模型", "釣魚用品", "釣具", "魚竿", "魚餌",
+        "露營用品", "帳篷", "睡袋", "露營燈",
+        "行山用品", "行山鞋", "登山鞋", "行山杖",
+        "背囊", "畫具", "顏料", "畫紙", "素描簿",
+        "陶藝用品", "陶泥", "毛冷", "編織用品",
+        "刺繡用品", "盆栽", "園藝用品", "花盆",
+        "黑膠唱片", "唱片", "音響器材", "耳機",
+        "收藏卡", "卡牌", "郵票收藏", "錢幣收藏",
+        "單車用品", "滑板", "衝浪板", "潛水用品",
+        "潛水鏡", "桌遊", "模型",
+        "musical instrument", "piano", "guitar",
+        "violin", "camera lens", "tripod",
+        "fishing rod", "camping gear", "tent",
+        "hiking shoes", "vinyl record", "headphones",
+        "board game", "model kit"
+    ]
+
+    /// Round42：興趣導師／認證課程係教育開支，唔係自
+    /// 己玩嘅娛樂；兒童興趣班喺 hobbyKind 排除，照跟
+    /// 學校／教育慣例。
+    private static let hobbyEducationKeywords = [
+        "鋼琴導師課程", "音樂導師課程", "樂理課程",
+        "陶藝證書課程", "花藝證書課程", "品酒課程",
+        "咖啡師課程", "拉花課程", "潛水證書課程",
+        "舞蹈導師課程", "攝影證書課程", "wset",
+        "padi課程", "piano teacher course",
+        "wine course", "barista course",
+        "diving certification course"
+    ]
+
+    /// Round42：工作坊／興趣堂／營地／門票退款同退回
+    /// 係收入，跟返開支分類「娛樂」，唔當薪金。裸「退
+    /// 款」唔入呢度，只認興趣複合詞；以前「工作坊退款
+    /// HKD 680」靠入賬字眼先判收入，裸簡寫變轉賬待確
+    /// 認。
+    private static let hobbyIncomeKeywords = [
+        "興趣退款", "興趣費退款", "興趣堂退款",
+        "興趣堂費退款", "工作坊退款", "工作坊退回",
+        "陶藝工作坊退款", "花藝工作坊退款",
+        "烹飪工作坊退款", "烘焙工作坊退款",
+        "鋼琴堂退款", "鋼琴堂退回", "結他堂退款",
+        "舞蹈堂退款", "畫畫工作坊退款",
+        "露營退款", "營地退款", "營地費退款",
+        "營地費退回", "博物館門票退款",
+        "展覽門票退款", "門票退款", "門票退回",
+        "密室逃脫退款", "劇本殺退款",
+        "潛水體驗退款", "釣魚船費退款",
+        "workshop refund", "hobby refund",
+        "piano lesson refund", "camping refund",
+        "museum ticket refund", "concert ticket refund"
+    ]
+
+    /// Round42：興趣導師收入同興趣津貼係收入，歸「薪
+    /// 金」，唔係自己俾嘅堂費；hobbyKind 排除，
+    /// classify／isKnownExpenseMerchant 另外認返薪金。
+    /// 手作收入照舊副業薪金，唔入呢度重複。
+    private static let hobbySalaryKeywords = [
+        "興趣導師收入", "鋼琴老師收入", "教琴收入",
+        "結他老師收入", "舞蹈導師收入",
+        "陶藝導師收入", "音樂導師收入",
+        "畫畫老師收入", "工作坊收入",
+        "興趣班導師收入", "興趣津貼",
+        "piano teacher income", "hobby instructor income",
+        "workshop income", "hobby allowance"
+    ]
+
+    private static let hobbyExpenseKeywords =
+        hobbyBrandKeywords + hobbyEntertainmentKeywords
+        + hobbyShoppingKeywords + hobbyEducationKeywords
+
+    private static let hobbyCategoryKeywords =
+        hobbyExpenseKeywords + hobbyIncomeKeywords
+
+    /// Round42：興趣訊息方向種類。開支同退款一律按性
+    /// 質分類（見 hobbyCategory）。
+    private enum HobbyKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種興趣交易，唔係回 nil。企喺消費者
+    /// 角度：工作坊／堂費／營地費／門票／品牌名裸簡寫
+    /// 係俾出去嘅錢；退款跟返娛樂。兒童興趣班同學校考
+    /// 試（教育）、婚禮攝影（社交）、手作收入材料（副
+    /// 業）、咖啡店（餐飲）、電單車（交通）、釣魚詐騙
+    /// 訊息、AI 模型、裝修木工、保險、捐款、信用卡還
+    /// 款全部唔入。商戶名優先：惠康／迪卡儂買帳篷照跟
+    /// 商戶表（跟 Round18–41 慣例）。次序重要：實付複
+    /// 合詞贏退款收入詞；退款複合詞贏裸活動支出詞。工
+    /// 作坊收到堂費入賬係供應商收入，冇付款字眼嗰陣判
+    /// 做收入，分類嗰陣 allowSupplierIncome 照跟性質。
+    private static func hobbyKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> HobbyKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "donation", "donate",
+                               "興趣保險", "樂器保險", "保險",
+                               "保費", "興趣班", "鋼琴班",
+                               "音樂班", "畫班", "舞蹈班",
+                               "芭蕾舞班", "棋藝班", "書法班",
+                               "圍棋班", "象棋班", "結他班",
+                               "戲劇班", "唱歌班", "游泳班",
+                               "學校", "學費", "鋼琴考試",
+                               "樂理考試", "abrsm",
+                               "婚禮攝影", "婚紗攝影",
+                               "手作收入", "手作材料",
+                               "咖啡店", "星巴克", "starbucks",
+                               "電單車", "釣魚訊息",
+                               "釣魚網站", "釣魚連結",
+                               "ai模型", "語言模型",
+                               "裝修", "持續進修基金"]
+                       + hobbySalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite",
+                               "迪卡儂", "decathlon"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, hobbyCategoryKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "工作坊費", "興趣堂費", "鋼琴堂費",
+               "營地費", "博物館門票", "workshop fee"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, hobbyIncomeKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, hobbyExpenseKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round42：興趣分類按性質分——導師認證課程教育、
+    /// 用品器材同琴行戶外攝影零售品牌購物，其餘工作坊
+    /// 堂費營地門票體驗一律娛樂。商戶名本身係活動（鋼
+    /// 琴堂／陶藝工作坊）嗰陣，訊息順帶提用品都照娛
+    /// 樂，唔俾用品字眼搶走；商戶名係用品先歸購物。
+    private static func hobbyCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard hobbyKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, hobbyEducationKeywords) {
+            return .education
+        }
+        if containsInsuranceKeyword(
+               merchantLower, hobbyEntertainmentKeywords) {
+            return .entertainment
+        }
+        if containsInsuranceKeyword(
+            lower, hobbyShoppingKeywords)
+            || containsInsuranceKeyword(
+                merchantLower, hobbyBrandKeywords) {
+            return .shopping
+        }
+        return .entertainment
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -6111,6 +6509,9 @@ enum BankMessageParser {
         // Round41：健身教練收入／健身津貼同薪金一樣歸
         // 薪金，分類／方向／收入判斷共用。
         + fitnessSalaryKeywords
+        // Round42：興趣導師收入／興趣津貼同薪金一樣歸
+        // 薪金，分類／方向／收入判斷共用。
+        + hobbySalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -6172,6 +6573,9 @@ enum BankMessageParser {
         // Round41：健身會籍／堂費退款係收入方向（月費喺
         // 支出表，距離決勝後 parse 健身覆寫定方向）。
         + fitnessIncomeKeywords
+        // Round42：工作坊／門票退款係收入方向（堂費喺
+        // 支出表，距離決勝後 parse 興趣覆寫定方向）。
+        + hobbyIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -6218,6 +6622,9 @@ enum BankMessageParser {
         // Round41：健身月費／瑜伽堂／場地租用係支出方向
         // （唔俾「津貼／佣金」薪金收入詞搶走）。
         + fitnessExpenseKeywords
+        // Round42：工作坊費／興趣堂／營地門票係支出方
+        // 向（唔俾「津貼／佣金」薪金收入詞搶走）。
+        + hobbyExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -6666,6 +7073,10 @@ enum BankMessageParser {
             "操卷班", "呈分試", "升中面試", "面試班",
             "英語班", "英文班", "數學班", "中文班", "普通話班",
             "編程班", "音樂班", "鋼琴班", "小提琴班", "游泳班",
+            // Round42 sweep：兒童瑜伽／健身／攀石班係興
+            // 趣班教育（fitnessKind 已排除，呢度係後備）。
+            "兒童瑜伽班", "兒童健身班", "兒童攀石班",
+            "兒童瑜伽", "兒童健身",
             "畫班", "舞蹈班", "芭蕾舞班", "跆拳道班", "空手道班",
             "棋藝班", "科學班", "stem班", "電子學習", "網上學習",
             "考試費", "考試報名", "考評局", "hkeaa", "hkdse",
@@ -6851,6 +7262,23 @@ enum BankMessageParser {
         // 唔俾商戶表「健身中心」娛樂字眼搶走。
         if containsAny(merchantLower + " " + messageLower,
                        fitnessSalaryKeywords) {
+            return .salary
+        }
+        // Round42：興趣預檢——鋼琴（樂器購物）、導師課
+        // 程（課程教育）、咖啡拉花堂（咖啡餐飲）按性質
+        // 分，退款入賬唔會變薪金，排喺津貼判斷同投資預
+        // 檢之前。零售商戶優先同兒童班／婚禮攝影／手作
+        // 副業排除喺 hobbyKind；工作坊收到堂費入賬照歸
+        // 娛樂。
+        if let hobbyCat = hobbyCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return hobbyCat
+        }
+        // Round42：興趣導師收入／興趣津貼係收入歸薪
+        // 金，唔俾商戶表「工作坊」娛樂字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       hobbySalaryKeywords) {
             return .salary
         }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
@@ -7204,11 +7632,19 @@ enum BankMessageParser {
             // 類）；用品購物排喺下面，瑜伽墊靠健身預檢先
             // 判購物，唔會俾呢度「瑜伽」搶做娛樂。
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]
-             + fitnessBrandKeywords + fitnessEntertainmentKeywords),
+             + fitnessBrandKeywords + fitnessEntertainmentKeywords
+             // Round42：興趣活動全文鏡像（未知商戶靠全文
+             // 分類）；用品購物排喺下面，鋼琴靠興趣預檢先
+             // 判購物，唔會俾呢度「鋼琴堂」搶做娛樂。
+             + hobbyEntertainmentKeywords),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
             (.clothing, babyClothingKeywords),
             (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"]
-             + babyShoppingKeywords + renovationShoppingKeywords)
+             + babyShoppingKeywords + renovationShoppingKeywords
+             // Round42：興趣用品全文鏡像（未知商戶靠全文
+             // 分類）；活動娛樂排喺上面，鋼琴堂靠興趣預檢
+             // 先判娛樂。
+             + hobbyBrandKeywords + hobbyShoppingKeywords)
         ]
         for (category, keywords) in rules where containsAny(haystack, keywords) {
             return category
@@ -8118,7 +8554,17 @@ enum BankMessageParser {
                                    "免費試堂", "免費體驗",
                                    "會費未繳", "續會通知",
                                    "會籍到期", "馬拉松抽籤",
-                                   "渣馬抽籤"])
+                                   "渣馬抽籤",
+                                   // Round42 sweep 入口：
+                                   // 會費待繳／續會報價冇健
+                                   // 身名詞，fitnessKind 認
+                                   // 唔到，要另外認。
+                                   "會費待繳", "待繳會費",
+                                   "續會報價", "會費逾期",
+                                   "場地租用報價",
+                                   "運動報價",
+                                   "待收會籍退款",
+                                   "待收健身退款"])
         else { return false }
         if containsAny(lower, ["健身預算", "健身開支預算",
                                "運動預算", "運動開支預算",
@@ -8130,6 +8576,27 @@ enum BankMessageParser {
                                "健身月費未繳", "健身月費未付",
                                "健身費未繳", "會費未繳",
                                "會籍費未繳", "健身月費待繳",
+                               // Round42 compile sweep 修
+                               // Round41：逾期／待繳／未
+                               // 清／續會報價／退款申請
+                               // 中／待收退款以前提早入
+                               // 帳雙重計算（跟 Round41
+                               // 保險逾期待繳修法一致）。
+                               "健身月費逾期", "逾期健身月費",
+                               "健身費逾期", "會費逾期",
+                               "逾期會費", "健身月費未清",
+                               "會費未清", "健身費未清",
+                               "健身費待繳", "會費待繳",
+                               "待繳健身月費", "待繳會費",
+                               "待繳健身費", "續會報價",
+                               "場地租用報價", "運動報價",
+                               "健身退款申請中",
+                               "會籍退款申請中",
+                               "馬拉松報名申請中",
+                               "待收健身退款",
+                               "待收會籍退款",
+                               "累計瑜伽開支",
+                               "預計瑜伽費",
                                "續會通知", "會籍到期",
                                "健身會籍到期", "續會提醒",
                                "場地租用申請審批",
@@ -8146,6 +8613,50 @@ enum BankMessageParser {
                                "renewal notice",
                                "cumulative gym",
                                "cumulative fitness"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round42：工作坊登記費／興趣堂報名／營地申請簡
+    /// 寫入面嘅「登記／報名／申請」係開支名本身，唔係
+    /// 推廣文案。只認呢啲字眼嘅興趣簡寫，興趣優惠唔入
+    /// 呢度；推廣訊號少過兩組先豁免。
+    private static func isHobbyShorthand(_ lower: String) -> Bool {
+        hobbyKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加", "報名"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round42：興趣預算／工作坊報價／預計堂費／工作
+    /// 坊未繳／營地抽籤／累計興趣開支／免費工作坊係未
+    /// 俾未收或者快照，唔係今次交易；以前「興趣預算
+    /// HKD 6,000」「工作坊報價 HKD 680」「免費工作坊
+    /// HKD 680」會當支出入帳，真俾錢嗰陣再入一次雙重
+    /// 計算。已有明確完成字眼（已扣賬／已付款…）嗰陣
+    /// caller 唔適用，明細同時寫預算同實付堂費照入實
+    /// 付嗰筆（金額計分預算標籤扣分）。
+    private static func isHobbyNotice(_ lower: String) -> Bool {
+        guard hobbyKind(in: lower) != nil
+            || containsAny(lower, ["興趣預算", "預計興趣",
+                                   "工作坊報價", "累計興趣",
+                                   "免費工作坊", "免費興趣堂",
+                                   "工作坊未繳", "營地抽籤",
+                                   "門票抽籤"])
+        else { return false }
+        if containsAny(lower, ["興趣預算", "興趣開支預算",
+                               "預計興趣費", "預計興趣開支",
+                               "預計堂費", "工作坊報價",
+                               "鋼琴堂報價", "興趣堂報價",
+                               "工作坊未繳", "工作坊費未繳",
+                               "興趣堂費未繳", "營地費未繳",
+                               "營地抽籤", "門票抽籤",
+                               "累計興趣開支", "興趣開支總額",
+                               "累計工作坊開支", "興趣總額",
+                               "免費工作坊", "免費興趣堂",
+                               "免費體驗工作坊",
+                               "hobby budget", "workshop quote",
+                               "cumulative hobby"]) {
             return true
         }
         return false
@@ -8358,6 +8869,9 @@ enum BankMessageParser {
         + insuranceExpenseKeywords
         // Round41：健身月費／瑜伽堂／場地租用都係交易字眼。
         + fitnessExpenseKeywords
+        // Round42：工作坊費／興趣堂／營地門票都係交易
+        // 字眼。
+        + hobbyExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -8411,6 +8925,9 @@ enum BankMessageParser {
         // Round41：健身會籍／堂費退款係收入字眼（月費唔
         // 入呢度，looksLikeIncome 健身守衛先判）。
         + fitnessIncomeKeywords
+        // Round42：工作坊／門票退款係收入字眼（堂費唔
+        // 入呢度，looksLikeIncome 興趣守衛先判）。
+        + hobbyIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -8467,6 +8984,9 @@ enum BankMessageParser {
         // Round41：健身用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／會籍總額字眼。
         + fitnessCategoryKeywords
+        // Round42：興趣用詞／品牌貼住金額嗰陣係交易金
+        // 額；實付標籤要贏預算／累計開支字眼。
+        + hobbyCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -8576,7 +9096,17 @@ enum BankMessageParser {
         "健身預算", "預計健身費", "健身報價",
         "會籍報價", "累計健身開支", "健身開支總額",
         "累計運動開支", "運動開支總額", "會籍總額",
-        "預繳會費總額", "健身總額", "運動總額"
+        "預繳會費總額", "健身總額", "運動總額",
+        // Round42 sweep：逾期／待繳／續會報價／待收退
+        // 款快照唔好揀做交易金額。
+        "健身月費逾期", "會費逾期", "續會報價",
+        "待收健身退款", "待收會籍退款",
+        "累計瑜伽開支", "預計瑜伽費",
+        // Round42：興趣預算／工作坊報價／累計興趣開支
+        // 係預算快照，唔好揀預算數當今期堂費入帳。
+        "興趣預算", "預計興趣費", "工作坊報價",
+        "鋼琴堂報價", "累計興趣開支", "興趣開支總額",
+        "興趣總額", "累計工作坊開支"
     ]
 
     private static let knownMerchants = [
@@ -9135,6 +9665,66 @@ enum BankMessageParser {
         "運動治療", "健身教練課程", "瑜伽導師課程",
         "健身保險", "游泳班",
         "健身用品", "運動用品", "瑜伽墊", "蛋白粉",
-        "運動鞋", "健身", "瑜伽", "普拉提", "運動開支"
+        "運動鞋", "健身", "瑜伽", "普拉提", "運動開支",
+        // Round42 compile sweep 修 Round41：健身退回複
+        // 合詞／存入到帳轉入供應商簡寫以前只抽到短詞或
+        // 者抽唔到商戶（健身月費退回抽做健身月費）。
+        "健身月費退回", "健身會籍退回", "會籍退回",
+        "會費退回", "瑜伽堂退回", "瑜伽退回",
+        "普拉提退回", "私人教練退回", "教練費退回",
+        "場地租用退回", "馬拉松報名退回",
+        // Round42 compile sweep 修 Round41：健身年費退
+        // 款／普拉提私人教練康文署退款、場地租用費／健
+        // 身堂費按金預繳／會籍費續會費／游泳池門票、健
+        // 身工資收入教練佣金、兒童瑜伽班以前只抽到短詞
+        // 或者抽唔到商戶（普拉提退款抽做普拉提、場地租
+        // 用費抽唔到）。
+        "健身年費退款", "健身年費退回",
+        "普拉提退款", "私人教練退款",
+        "康文署退款", "康文署退回",
+        "收到健身退款", "收健身退款",
+        "場地租用費", "健身堂費", "健身按金",
+        "健身預繳", "會籍費", "續會費",
+        "游泳池門票", "泳池入場費",
+        "瑜伽導師費", "健身顧問費",
+        "健身工資", "健身收入", "教練佣金",
+        "健身佣金", "健身室薪金",
+        "兒童瑜伽班", "兒童健身班",
+        "兒童攀石班",
+        // Round42：興趣品牌／工作坊堂費／營地門票／退
+        // 款簡寫，冇商戶標籤都抽到商戶，方向唔肯定嗰陣
+        // 開支當支出、退款當收入（預算／報價／免費工作
+        // 坊通知上面已先忽略）。長複合詞同位置揀較長嗰
+        // 個，唔會抽走「工作坊退款」剩「工作坊」、「鋼
+        // 琴堂費」剩「鋼琴」。唔加裸「興趣／音樂／咖
+        // 啡」：興趣班教育、咖啡餐飲唔可以抽做興趣商
+        // 戶。
+        "工作坊退款", "工作坊退回", "興趣堂退款",
+        "陶藝工作坊退款", "鋼琴堂退款", "鋼琴堂退回",
+        "營地費退款", "營地費退回", "門票退款",
+        "門票退回", "興趣導師收入", "鋼琴老師收入",
+        "教琴收入", "工作坊收入", "興趣津貼",
+        "通利琴行", "柏斯琴行", "Tom Lee Music",
+        "Parsons Music", "毅成戶外", "RC Outfitters",
+        "Protrek", "探險家戶外", "萬成攝影",
+        "陶藝工作坊", "花藝工作坊", "烹飪工作坊",
+        "烘焙工作坊", "畫畫工作坊", "手作工作坊",
+        "模型工作坊", "木工工作坊", "園藝工作坊",
+        "工作坊費", "工作坊", "興趣堂費", "興趣堂",
+        "興趣開支", "鋼琴堂費", "鋼琴堂", "結他堂",
+        "小提琴堂", "音樂堂", "舞蹈堂", "書法堂",
+        "咖啡拉花堂", "品酒會", "圍棋會費",
+        "露營營地費", "營地費", "行山團費",
+        "釣魚船費", "潛水體驗", "衝浪體驗",
+        "密室逃脫", "劇本殺", "桌遊cafe", "夾公仔",
+        "博物館門票", "展覽門票", "演奏會門票",
+        "音樂會門票", "演唱會門票",
+        "鋼琴導師課程", "品酒課程", "咖啡師課程",
+        "鋼琴班", "興趣班", "舞蹈班", "畫班",
+        "婚禮攝影費", "樂器保險", "興趣保險",
+        "興趣用品", "樂器", "鋼琴", "結他",
+        "小提琴", "相機", "鏡頭", "帳篷",
+        "露營用品", "行山鞋", "魚竿", "畫具",
+        "黑膠唱片", "耳機", "盆栽", "模型"
     ]
 }

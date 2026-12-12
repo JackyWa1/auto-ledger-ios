@@ -3405,11 +3405,35 @@ enum LocalAIAnswer {
         // 馬拉松）嗰陣只計嗰種，唔俾全部健身總額答非所
         // 問。主題按商戶／備註關鍵字配對，唔用裸「運動」
         // 做關鍵字（運動鞋購物唔計入健身開支）。
+        // Round42 compile sweep 修 Round41：健身月費退
+        // 款／普拉提退款／私人教練退款等複合問法以前唔
+        // 入退款主題，俾健身開支主題搶走答支出總額。
         let asksFitnessRefund = (query.contains("健身退款")
+            || query.contains("健身月費退款")
+            || query.contains("健身年費退款")
+            || query.contains("健身會籍退款")
             || query.contains("會籍退款")
+            || query.contains("會費退款")
             || query.contains("瑜伽退款")
+            || query.contains("瑜伽堂退款")
+            || query.contains("普拉提退款")
+            || query.contains("私人教練退款")
+            || query.contains("教練費退款")
             || query.contains("場地租用退款")
             || query.contains("馬拉松報名退款")
+            || query.contains("康文署退款")
+            || query.contains("健身退回")
+            || query.contains("健身月費退回")
+            || query.contains("健身年費退回")
+            || query.contains("會籍退回")
+            || query.contains("會費退回")
+            || query.contains("瑜伽退回")
+            || query.contains("瑜伽堂退回")
+            || query.contains("普拉提退回")
+            || query.contains("私人教練退回")
+            || query.contains("場地租用退回")
+            || query.contains("馬拉松報名退回")
+            || query.contains("康文署退回")
             || query.contains("gym refund")
             || query.contains("fitness refund"))
             && !query.contains("交稅") && !query.contains("稅款")
@@ -3429,7 +3453,35 @@ enum LocalAIAnswer {
                                                    "私人教練退款",
                                                    "場地租用退款",
                                                    "馬拉松報名退款",
-                                                   "康文署退款"],
+                                                   "康文署退款",
+                                                   // Round42 sweep
+                                                   // 修 Round41：
+                                                   // 退回寫法以前
+                                                   // 唔計入健身退
+                                                   // 款主題。
+                                                   "健身退回",
+                                                   "健身月費退回",
+                                                   "會籍退回",
+                                                   "會費退回",
+                                                   "瑜伽退回",
+                                                   "瑜伽堂退回",
+                                                   "普拉提退回",
+                                                   "私人教練退回",
+                                                   "場地租用退回",
+                                                   "馬拉松報名退回",
+                                                   "健身年費退回",
+                                                   "健身會籍退回",
+                                                   "入會費退款",
+                                                   "入會費退回",
+                                                   "教練費退款",
+                                                   "教練費退回",
+                                                   "羽毛球場退款",
+                                                   "羽毛球場退回",
+                                                   "網球場退款",
+                                                   "網球場退回",
+                                                   "康文署退回",
+                                                   "賽事報名退款",
+                                                   "賽事報名退回"],
                                  englishKeywords: ["gym refund",
                                                    "fitness refund",
                                                    "membership refund"])
@@ -3442,6 +3494,9 @@ enum LocalAIAnswer {
             || query.contains("普拉提") || query.contains("私人教練")
             || query.contains("康文署") || query.contains("羽毛球場")
             || query.contains("網球場") || query.contains("馬拉松")
+            || query.contains("場地租用") || query.contains("游泳池")
+            || query.contains("保齡") || query.contains("溜冰")
+            || query.contains("攀石") || query.contains("泰拳")
             || query.contains("運動開支") || query.contains("運動支出")
             || query.contains("gym expense")
             || query.contains("fitness expense")
@@ -3451,6 +3506,11 @@ enum LocalAIAnswer {
             || containsEnglish(query, "pilates"))
             && !query.contains("交稅") && !query.contains("稅款")
             && !query.contains("教練收入") && !query.contains("健身津貼")
+            // Round42 compile sweep：瑜伽導師收入／健身
+            // 工資係收入，唔好俾瑜伽／健身字眼搶做開支。
+            && !query.contains("導師收入")
+            && !query.contains("健身收入")
+            && !query.contains("健身工資")
         if asksFitnessExpense {
             // 明講種類就只計嗰種；冇明講先計全部健身。
             let narrowKeywords: [String]?
@@ -3466,11 +3526,14 @@ enum LocalAIAnswer {
                                   "personal trainer"]
             } else if query.contains("康文署")
                 || query.contains("羽毛球場")
-                || query.contains("網球場") {
+                || query.contains("網球場")
+                || query.contains("場地租用")
+                || query.contains("游泳池") {
                 narrowKeywords = ["康文署", "smartplay",
                                   "羽毛球場", "網球場",
                                   "壁球場", "體育館",
-                                  "游泳池", "泳池"]
+                                  "游泳池", "泳池",
+                                  "場地租用"]
             } else if query.contains("馬拉松") {
                 narrowKeywords = ["馬拉松", "渣馬",
                                   "越野跑", "marathon"]
@@ -3488,13 +3551,121 @@ enum LocalAIAnswer {
                                      "網球場", "壁球場",
                                      "游泳池", "泳池門票",
                                      "馬拉松", "攀石", "泰拳",
-                                     "舒適堡"],
+                                     "舒適堡",
+                                     // Round42 sweep：會籍
+                                     // 費／場地租用／保齡溜
+                                     // 冰／賽事報名商戶以前
+                                     // 唔計入健身開支總額。
+                                     "會籍", "會籍費",
+                                     "入會費", "續會費",
+                                     "場地租用", "保齡",
+                                     "溜冰", "桌球",
+                                     "劍擊", "跆拳道",
+                                     "抱石", "越野跑",
+                                     "渣馬", "賽事報名"],
                                  englishKeywords: ["gym",
                                                    "fitness",
                                                    "yoga",
                                                    "pilates",
                                                    "personal trainer",
-                                                   "marathon"])
+                                                   "marathon",
+                                                   "f45", "go24",
+                                                   "crossfit"])
+        }
+        // Round42：興趣主題——興趣開支跨娛樂／購物／教
+        // 育，分類總額答唔到；工作坊／門票退款同開支分
+        // 開計，導師收入唔計入開支。排喺健身之後、稅務
+        // 之前：「興趣交稅幾多」照答稅（守衛）。明講種
+        // 類（工作坊／鋼琴堂／露營／門票）嗰陣只計嗰
+        // 種，唔俾全部興趣總額答非所問。主題按商戶／備
+        // 註關鍵字配對，唔用裸「興趣班」做關鍵字（兒童
+        // 興趣班教育唔計入成人興趣開支）。
+        let asksHobbyRefund = (query.contains("工作坊退款")
+            || query.contains("工作坊退回")
+            || query.contains("興趣退款")
+            || query.contains("興趣堂退款")
+            || query.contains("營地費退款")
+            || query.contains("門票退款")
+            || query.contains("門票退回")
+            || query.contains("workshop refund")
+            || query.contains("hobby refund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksHobbyRefund {
+            return TopicQuestion(labelZh: "興趣退款",
+                                 labelEn: "hobby refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["工作坊退款",
+                                                   "工作坊退回",
+                                                   "興趣退款",
+                                                   "興趣堂退款",
+                                                   "陶藝工作坊退款",
+                                                   "鋼琴堂退款",
+                                                   "營地費退款",
+                                                   "營地費退回",
+                                                   "門票退款",
+                                                   "門票退回",
+                                                   "博物館門票退款",
+                                                   "展覽門票退款"],
+                                 englishKeywords: ["workshop refund",
+                                                   "hobby refund"])
+        }
+        let asksHobbyExpense = (query.contains("興趣開支")
+            || query.contains("興趣支出") || query.contains("興趣費")
+            || query.contains("興趣堂") || query.contains("興趣幾多")
+            || query.contains("工作坊") || query.contains("陶藝")
+            || query.contains("鋼琴堂") || query.contains("結他堂")
+            || query.contains("露營") || query.contains("營地費")
+            || query.contains("行山團") || query.contains("密室逃脫")
+            || query.contains("劇本殺") || query.contains("博物館門票")
+            || query.contains("hobby expense")
+            || query.contains("hobby cost")
+            || query.contains("workshop expense")
+            || containsEnglish(query, "hobby"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("導師收入") && !query.contains("興趣津貼")
+            && !query.contains("興趣班")
+        if asksHobbyExpense {
+            let narrowKeywords: [String]?
+            if query.contains("工作坊") || query.contains("陶藝") {
+                narrowKeywords = ["工作坊", "陶藝"]
+            } else if query.contains("鋼琴堂")
+                || query.contains("結他堂") {
+                narrowKeywords = ["鋼琴堂", "結他堂",
+                                  "piano lesson",
+                                  "guitar lesson"]
+            } else if query.contains("露營")
+                || query.contains("營地費") {
+                narrowKeywords = ["露營", "營地費",
+                                  "camping", "glamping"]
+            } else if query.contains("博物館門票")
+                || query.contains("門票") {
+                narrowKeywords = ["博物館門票", "展覽門票",
+                                  "演奏會門票", "音樂會門票",
+                                  "演唱會門票", "門票"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "興趣開支",
+                                 labelEn: "hobby expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "興趣開支", "興趣堂",
+                                     "工作坊", "陶藝",
+                                     "花藝", "烹飪工作坊",
+                                     "烘焙工作坊", "鋼琴堂",
+                                     "結他堂", "音樂堂",
+                                     "舞蹈堂", "書法堂",
+                                     "露營", "營地費",
+                                     "行山團", "釣魚船費",
+                                     "潛水體驗", "密室逃脫",
+                                     "劇本殺", "夾公仔",
+                                     "博物館門票", "展覽門票",
+                                     "演奏會門票"],
+                                 englishKeywords: ["hobby",
+                                                   "workshop",
+                                                   "piano lesson",
+                                                   "escape room",
+                                                   "camping"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
