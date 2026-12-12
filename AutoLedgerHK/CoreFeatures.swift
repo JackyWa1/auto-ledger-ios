@@ -3328,6 +3328,11 @@ enum LocalAIAnswer {
         let asksElderlyCareRefund = query.contains("院舍按金退回")
             || query.contains("院舍費退款") || query.contains("院舍退款")
             || query.contains("暫託費退款")
+            // Round36 compile sweep 修 Round35：院舍按金
+            // 退款／退回院舍按金問法以前入唔到退款主題，
+            // 跌去搬屋按金退回／總支出答非所問。
+            || query.contains("院舍按金退款")
+            || query.contains("退回院舍按金")
             || query.contains("care home refund")
         if asksElderlyCareRefund {
             return TopicQuestion(labelZh: "院舍按金退回",
@@ -3347,6 +3352,10 @@ enum LocalAIAnswer {
             || query.contains("長者照顧開支")
             || query.contains("院舍開支") || query.contains("院舍月費")
             || query.contains("社區照顧") || query.contains("暫託費")
+            // Round36 compile sweep 修 Round35：長者照顧
+            // 費／院舍費／長者暫託問法以前入唔到護老主題。
+            || query.contains("長者照顧費") || query.contains("院舍費")
+            || query.contains("長者暫託")
             || query.contains("elderly care expense")
             || query.contains("elderly care cost")
             || query.contains("care home fee")
@@ -3363,12 +3372,73 @@ enum LocalAIAnswer {
                                                    "平安鐘", "安老院",
                                                    "護老院", "長者中心",
                                                    "長期護理",
+                                                   // Round36 sweep：
+                                                   // 輔具／護理床／
+                                                   // 扶手安裝商戶
+                                                   // 以前唔計入護老
+                                                   // 主題總額。
+                                                   "輔具", "護理床",
+                                                   "氧氣機", "扶手安裝",
+                                                   "日間照顧", "安老服務",
                                                    "居家安老"],
                                  englishKeywords: ["elderly care",
                                                    "residential care",
                                                    "care home",
                                                    "respite care",
                                                    "community care"])
+        }
+        // Round36：外傭主題——外傭開支（月薪／膳食津貼／
+        // 中介費／保險／簽證費／機票）同中介費退款分開
+        // 計，唔好俾家居水電分類總額（包電費／寬頻／陪月）
+        // 答非所問。排喺稅務之後：「外傭交稅幾多」照答稅；
+        // 退款查詢排先，唔俾外傭開支主題搶走；排喺移民
+        // 主題之前，明講外傭嘅簽證費退款唔俾簽證費退款
+        // 主題搶走。
+        let asksDomesticHelperRefund = query.contains("外傭中介費退款")
+            || query.contains("外傭機票退款")
+            || query.contains("外傭保險退款")
+            || query.contains("外傭簽證費退款")
+            || query.contains("外傭費退款")
+            || query.contains("domestic helper refund")
+            || query.contains("helper agency refund")
+        if asksDomesticHelperRefund {
+            return TopicQuestion(labelZh: "外傭中介費退款",
+                                 labelEn: "domestic helper refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["外傭中介費退款",
+                                                   "家傭中介費退款",
+                                                   "僱傭中心退款",
+                                                   "外傭機票退款",
+                                                   "外傭保險退款",
+                                                   "外傭簽證費退款",
+                                                   "外傭費退款"],
+                                 englishKeywords: ["domestic helper refund",
+                                                   "helper agency refund"])
+        }
+        let asksDomesticHelperExpense = query.contains("外傭開支")
+            || query.contains("外傭支出") || query.contains("外傭費")
+            || query.contains("家傭開支")
+            || query.contains("工人姐姐開支")
+            || query.contains("外傭月薪") || query.contains("姐姐月薪")
+            || query.contains("外傭幾多") || query.contains("家傭幾多")
+            || query.contains("僱傭中心")
+            || query.contains("domestic helper expense")
+            || query.contains("domestic helper cost")
+            || query.contains("helper salary")
+        if asksDomesticHelperExpense {
+            return TopicQuestion(labelZh: "外傭開支",
+                                 labelEn: "domestic helper expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["外傭", "家傭",
+                                                   "工人姐姐", "菲傭",
+                                                   "印傭", "泰傭",
+                                                   "僱傭中心", "傭工",
+                                                   "鐘點工", "姐姐月薪",
+                                                   "姐姐人工", "姐姐機票",
+                                                   "姐姐花紅"],
+                                 englishKeywords: ["domestic helper",
+                                                   "helper salary",
+                                                   "maid agency"])
         }
         // Round33：搬屋主題——搬屋開支（搬運／迷你倉／租金
         // 按金／地產佣金／交吉清潔）同按金退回分開計，唔好

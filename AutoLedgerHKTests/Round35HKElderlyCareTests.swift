@@ -439,10 +439,58 @@ final class Round35HKElderlyCareTests: XCTestCase {
                       "實際：\(expense)")
         XCTAssertTrue(answer("今個月護老開支幾多？").contains("HKD 2,300.00"))
         XCTAssertTrue(answer("今年院舍按金退回幾多？").contains("HKD 20,000.00"))
+        // Round36 sweep：院舍按金退款問法入返退款主題。
+        XCTAssertTrue(answer("今年院舍按金退款幾多？").contains("HKD 20,000.00"))
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年護老開支幾多？"))
         FeatureStore.appLanguage = "en"
         XCTAssertTrue(
             answer("How much elderly care expenses this year?")
                 .contains("HKD 14,300.00"))
+    }
+
+    // MARK: - Round36 compile sweep 修 Round35
+
+    func testRound36SweepFixes() {
+        // 防褥瘡床褥含裸「床褥」裝修購物詞，分類要醫療
+        // 唔係購物（category() 以前俾裝修預檢搶走）。
+        XCTAssertEqual(
+            BankMessageParser.category(merchant: "防褥瘡床褥", message: ""),
+            .medical)
+        XCTAssertEqual(
+            BankMessageParser.category(merchant: "扶手安裝", message: ""),
+            .medical)
+        // 護老者津貼已付款係津貼薪金，唔俾裸「護老」＋
+        // 已付款搶做醫療支出。
+        XCTAssertEqual(
+            BankMessageParser.category(
+                merchant: "未知商戶",
+                message: "護老者津貼 HKD 3,000.00 已付款"),
+            .salary)
+        // 院舍按金退回明講已付款（銀行俾返退款）係收入，
+        // 唔係醫療支出。
+        switch BankMessageParser.parse(
+            "院舍按金退回 HKD 20,000.00 已付款") {
+        case .ignored(let reason):
+            XCTFail("預期成功解析但被忽略（\(reason)）")
+        case .transaction(let parsed):
+            XCTAssertEqual(parsed.amountMinor, 2000000)
+            XCTAssertEqual(parsed.direction, .income)
+            XCTAssertEqual(parsed.merchant, "院舍按金退回")
+            XCTAssertEqual(parsed.category, .medical)
+        }
+        // CSV exact-key：護老費建議醫療、照顧者津貼薪金。
+        let sample = """
+        Date,Type,Amount,Currency,Amount (HKD),Category,Account,To account,To amount,To currency,Note,Sub-category,Tags,Description
+        2026-12-01 12:00,expense,5000.00,HKD,5000.00,護老費,銀行,,,,,,,護老費
+        2026-12-02 12:00,income,3000.00,HKD,3000.00,照顧者津貼,銀行,,,,,,,照顧者津貼
+        """
+        let rows = ChingCSVImporter.parse(text: sample)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(
+            ChingCSVImporter.resolveCategory(row: rows[0], choices: [:]).category,
+            .medical)
+        XCTAssertEqual(
+            ChingCSVImporter.resolveCategory(row: rows[1], choices: [:]).category,
+            .salary)
     }
 }

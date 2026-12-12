@@ -153,6 +153,11 @@ enum BankMessageParser {
            // 係開支名本身，唔係推廣文案；推廣訊號少過兩組
            // 先豁免，長者優惠推廣（多組訊號）照忽略。
            !isElderlyCareShorthand(lower),
+           // Round36：外傭簽證申請／僱傭中心登記簡寫入面
+           // 嘅「申請／登記」係開支名本身，唔係推廣文案；
+           // 推廣訊號少過兩組先豁免，中介優惠推廣（多組
+           // 訊號）照忽略。
+           !isDomesticHelperShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -211,7 +216,8 @@ enum BankMessageParser {
             || isSideHustleNotice(lower)
             || isMovingNotice(lower)
             || isImmigrationNotice(lower)
-            || isElderlyCareNotice(lower)) {
+            || isElderlyCareNotice(lower)
+            || isDomesticHelperNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -654,6 +660,31 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round36：外傭方向覆寫——外傭月薪／膳食津貼／
+        // 長期服務金「轉賬成功」係俾姐姐嘅家居支出，唔係
+        // 自己份糧收入，亦唔係自己戶口轉賬；中介費／
+        // 機票退款係收入（跟返家居）。排喺移民之後：外傭
+        // 簽證費唔俾移民表搶做雜費。自己份糧／膳食津貼／
+        // 長期服務金（冇外傭字眼）、捐款、陪月、照顧者
+        // 津貼喺 domesticHelperKind 排除，照舊薪金／慈善
+        // 雜費／育兒家居。
+        let domesticHelper = domesticHelperKind(in: lower, merchantLower: merchantLower)
+        if let domesticHelper = domesticHelper {
+            switch domesticHelper {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, domesticHelperIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -794,6 +825,16 @@ enum BankMessageParser {
         // 外傭排除喺 elderlyCareKind。
         if elderlyCare != nil {
             category = .medical
+        }
+
+        // Round36：外傭分類固定「家居水電」（月薪／膳食
+        // 津貼／中介費／保險／簽證費／機票／驗身／長期
+        // 服務金一律家居，退款跟返開支分類），唔俾月薪
+        // 津貼薪金、簽證費移民雜費、驗身醫療、機票交通
+        // 搶走；零售商戶優先同捐款／陪月排除喺
+        // domesticHelperKind。
+        if domesticHelper != nil {
+            category = .home
         }
 
         // 7. 其他不確定因素。
@@ -1507,6 +1548,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round36：外傭月薪／膳食津貼／長期服務金唔係
+        // 收入——裸「外傭月薪」有「月薪」薪金字眼，捷徑
+        // fallback 唔可以當自己份糧；中介費／機票退款
+        // 先係收入。
+        if domesticHelperKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -1613,6 +1662,13 @@ enum BankMessageParser {
             in: merchantLower, merchantLower: merchantLower) {
             return elderlyCare == .expense
         }
+        // Round36：外傭月薪／中介費／保險商戶係支出商戶；
+        // 中介費／機票退款唔係消費商戶。排喺移民之前，
+        // 外傭簽證費商戶唔俾移民表判錯方向。
+        if let domesticHelper = domesticHelperKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return domesticHelper == .expense
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -1717,6 +1773,13 @@ enum BankMessageParser {
         // 嘅錢，院舍按金退回係外部收入，都唔算強轉賬
         // 字眼；信用卡還款／增值照舊係。
         if elderlyCareKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round36：外傭月薪「轉賬成功」係俾外人嘅錢，
+        // 中介費退款係外部收入，都唔算強轉賬字眼；信用
+        // 卡還款／增值照舊係。
+        if domesticHelperKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -1865,6 +1928,13 @@ enum BankMessageParser {
         // Round35：護老開支／院舍按金退回係外部收支，唔
         // 填轉賬目的地；信用卡還款／銀包增值照舊填。
         if elderlyCareKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round36：外傭開支／中介費退款係外部收支，唔填
+        // 轉賬目的地；信用卡還款／銀包增值照舊填。
+        if domesticHelperKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -2891,6 +2961,16 @@ enum BankMessageParser {
                                "裝修講座", "室內設計課程",
                                "裝修儲蓄", "裝修基金",
                                "汽車裝修", "車身裝修"]) {
+            return nil
+        }
+        // Round36 compile sweep 修 Round35：防褥瘡床褥含
+        // 裸「床褥」裝修購物詞、護理床／扶手安裝／樂齡
+        // 家居改裝係護老醫療，唔俾裝修預檢搶先分類做
+        // 購物／家居（classify 裝修預檢排喺護老預檢之前，
+        // category(merchant:) 以前答錯，parse 靠覆寫先啱）。
+        if containsAny(lower, ["防褥瘡", "護理床", "醫療床",
+                               "扶手安裝", "樂齡家居改裝",
+                               "長者家居改裝", "樂齡改裝"]) {
             return nil
         }
         if containsAny(lower, ["費收入", "服務收入", "工作收入",
@@ -3982,6 +4062,8 @@ enum BankMessageParser {
                                "card repayment",
                                "捐款", "月捐", "善款", "助養",
                                "外傭", "家傭", "工人姐姐",
+                               "菲傭", "印傭", "泰傭", "僱傭中心",
+                               "鐘點工",
                                "樂悠咭", "joyyou", "長者乘車",
                                "兩蚊乘車", "復康巴士",
                                "安老按揭", "寵物", "獸醫",
@@ -3997,9 +4079,20 @@ enum BankMessageParser {
            !containsAny(merchantLower, elderlyCareCategoryKeywords) {
             return nil
         }
-        if containsAny(lower, elderlyCareExpenseKeywords),
+        // Round36 compile sweep 修 Round35：實付先判只認
+        // 明確費用複合詞，唔認裸「護老／院舍」——以前
+        // 「護老者津貼已付款／院舍津貼已付款」俾裸詞＋
+        // 已付款搶做醫療支出，津貼排除排喺後面冇機會；
+        // 院舍按金退回／院舍費退款明講已付款（銀行俾返
+        // 退款）亦唔可以搶做支出，退款複合詞要贏。
+        if containsAny(lower, ["院舍月費", "院舍費用", "院舍費",
+                               "院舍按金", "社區照顧服務券",
+                               "社區照顧券", "暫託費",
+                               "護老開支", "長者照顧費",
+                               "長者照顧開支"]),
            containsAny(lower, ["實付", "自付額", "已付款",
                                "付款成功", "已扣賬", "已扣款"]),
+           !containsAny(lower, elderlyCareIncomeKeywords),
            !containsAny(lower, ["已入賬", "已入帳",
                                 "credited"]) {
             return .expense
@@ -4021,6 +4114,158 @@ enum BankMessageParser {
             return nil
         }
         if containsAny(lower, elderlyCareExpenseKeywords) {
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round36：香港外籍家庭傭工開支用詞（外傭／家傭／
+    /// 工人姐姐月薪人工、膳食伙食津貼、僱傭中心中介費、
+    /// 外傭保險、簽證費、回鄉來港機票、驗身醫療費、合約
+    /// 認證公證、長期服務金遣散費代通知金年假補償、利是
+    /// 花紅、僱員再培訓徵款、鐘點工），唔開新分類，一律
+    /// 歸「家居水電」（跟既有外傭／家傭／工人姐姐家居
+    /// 一致，係請姐姐嘅成套成本）。以前得裸「外傭／家傭／
+    /// 外傭中介費」：外傭月薪／膳食津貼／長期服務金俾
+    /// 薪金表搶做自己收入、外傭簽證費俾移民表搶做雜費、
+    /// 菲傭／印傭／僱傭中心／外傭保險機票驗身跌做其他
+    /// ＋未知商戶。裸「月薪／膳食津貼／長期服務金／簽證
+    /// 費／中介費／姐姐」唔入表——自己份糧、自己簽證費、
+    /// 地產中介、親姊妹都唔係外傭開支，只認外傭複合詞
+    /// 同明確傭工稱呼；捐款／陪月／照顧者津貼／外傭津貼
+    /// （收到嘅資助）喺 domesticHelperKind 排除。
+    private static let domesticHelperExpenseKeywords = [
+        "外傭開支", "外傭支出", "外傭費用", "外傭費",
+        "家傭開支", "家傭支出", "家傭費用", "家傭費",
+        "工人姐姐開支", "工人姐姐費用",
+        "外傭月薪", "外傭薪金", "外傭工資", "外傭人工",
+        "外傭糧", "家傭月薪", "家傭薪金", "家傭人工",
+        "工人姐姐月薪", "姐姐月薪", "姐姐薪金",
+        "姐姐人工", "傭工月薪", "傭工薪金", "傭工人工",
+        "外傭膳食津貼", "家傭膳食津貼",
+        "外傭伙食津貼", "家傭伙食津貼",
+        "工人姐姐膳食", "外傭膳食費", "家傭膳食費",
+        "外傭中介費", "家傭中介費", "傭工中介費",
+        "工人姐姐中介費", "外傭中介", "家傭中介",
+        "僱傭中心", "外傭續約費", "外傭續約",
+        "外傭保險", "家傭保險", "傭工保險",
+        "工人姐姐保險", "外傭保費", "家傭保費",
+        "外傭簽證費", "家傭簽證費", "傭工簽證費",
+        "外傭工作簽證", "外傭簽證", "家傭簽證",
+        "傭工簽證", "工人姐姐簽證",
+        "外傭機票", "家傭機票", "工人姐姐機票",
+        "姐姐機票", "外傭回鄉機票", "外傭來港機票",
+        "外傭返鄉機票", "傭工機票",
+        "外傭驗身費", "外傭驗身", "家傭驗身",
+        "姐姐驗身費", "外傭醫療費", "家傭醫療費",
+        "外傭身體檢查", "外傭醫療檢查", "外傭疫苗費",
+        "外傭合約認證", "外傭合約公證",
+        "家傭合約認證", "領事館合約認證",
+        "外傭長期服務金", "家傭長期服務金",
+        "姐姐長期服務金", "傭工長期服務金",
+        "外傭遣散費", "家傭遣散費",
+        "外傭代通知金", "家傭代通知金",
+        "外傭年假補償", "家傭年假補償",
+        "外傭假期補償", "姐姐假期補償",
+        "外傭休息日補償", "外傭法定假日補償",
+        "外傭利是", "家傭利是", "姐姐利是",
+        "外傭花紅", "姐姐花紅", "外傭獎金",
+        "僱員再培訓徵款", "外傭徵款", "僱傭徵款",
+        "外傭按金", "家傭按金",
+        "外傭住宿費", "外傭交通費", "外傭培訓費",
+        "鐘點工", "鐘點傭工", "鐘點家傭",
+        "domestic helper salary", "domestic helper wage",
+        "domestic helper insurance", "domestic helper agency",
+        "foreign domestic helper", "domestic helper",
+        "helper salary", "helper wage", "helper insurance",
+        "helper visa", "helper agency",
+        "maid salary", "maid agency", "maid insurance",
+        "外籍家庭傭工", "家庭傭工",
+        "工人姐姐", "菲傭", "印傭", "泰傭", "緬傭",
+        "傭工", "家傭", "外傭"
+    ]
+
+    /// Round36：外傭中介費／保險／機票／簽證費退款同
+    /// 保險賠償係收入，跟返開支分類「家居水電」（同按金
+    /// 退回跟家居慣例），唔當薪金。以前「外傭中介費退款
+    /// HKD 5,000 已入賬」靠「退款」判收入但分類俾裸
+    /// 「外傭」啱啱好歸家居，機票退款就跌去交通／其他。
+    private static let domesticHelperIncomeKeywords = [
+        "外傭中介費退款", "家傭中介費退款",
+        "僱傭中心退款", "外傭中介退款",
+        "外傭保險退款", "家傭保險退款",
+        "外傭保費退款", "外傭保險賠償",
+        "家傭保險賠償",
+        "外傭機票退款", "家傭機票退款",
+        "工人姐姐機票退款", "姐姐機票退款",
+        "外傭簽證費退款", "家傭簽證費退款",
+        "外傭費退款", "家傭費退款",
+        "domestic helper refund", "helper agency refund",
+        "maid agency refund"
+    ]
+
+    private static let domesticHelperCategoryKeywords =
+        domesticHelperExpenseKeywords + domesticHelperIncomeKeywords
+
+    /// Round36：外傭訊息方向種類。開支同退款都歸家居。
+    private enum DomesticHelperKind {
+        case income, expense
+    }
+
+    /// 判斷訊息係邊種外傭交易，唔係回 nil。企喺僱主
+    /// 角度：外傭月薪／膳食津貼／長期服務金係俾出去嘅
+    /// 錢（裸簡寫都係支出）；自己份糧／膳食津貼／長期
+    /// 服務金冇外傭字眼唔入，照舊薪金。捐款俾外傭
+    /// （慈善雜費）、陪月月子（育兒家居）、託嬰幼稚園
+    /// （教育）、照顧者／外傭津貼（收到嘅資助，薪金）、
+    /// 信用卡還款全部唔入。商戶名優先：惠康買外傭膳食
+    /// 照跟商戶表（跟 Round18–35 慣例）。次序重要：
+    /// 明細明講實付／已付款嘅外傭費贏順帶提嘅退款
+    /// （成筆係支出）；退款複合詞贏裸「外傭」支出詞。
+    private static func domesticHelperKind(
+        in lower: String, merchantLower: String = ""
+    ) -> DomesticHelperKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "陪月", "月子", "託嬰", "托兒",
+                               "幼稚園",
+                               "照顧者津貼", "護老者津貼",
+                               "長者照顧津貼", "carer allowance",
+                               "外傭津貼", "家傭津貼",
+                               "聘請外傭津貼", "helper allowance"]) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, domesticHelperCategoryKeywords) {
+            return nil
+        }
+        // 實付先判只認明確費用複合詞，唔認裸「外傭／
+        // 家傭」——退款複合詞要贏，唔俾裸詞＋已付款搶做
+        // 支出（跟 Round36 compile sweep 護老修法一致）。
+        if containsAny(lower, ["外傭月薪", "外傭薪金",
+                               "外傭膳食津貼", "外傭伙食津貼",
+                               "外傭中介費", "家傭中介費",
+                               "僱傭中心", "外傭保險",
+                               "外傭簽證費", "外傭機票",
+                               "工人姐姐機票", "外傭驗身費",
+                               "外傭長期服務金", "外傭開支",
+                               "家傭月薪", "家傭開支"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, domesticHelperIncomeKeywords),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, domesticHelperIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, domesticHelperExpenseKeywords) {
             return .expense
         }
         return nil
@@ -4092,6 +4337,9 @@ enum BankMessageParser {
         // Round35：院舍按金退回係收入方向（護老開支喺
         // 支出表，距離決勝後 parse 護老覆寫定方向）。
         + elderlyCareIncomeKeywords
+        // Round36：外傭中介費退款係收入方向（外傭月薪喺
+        // 支出表，距離決勝後 parse 外傭覆寫定方向）。
+        + domesticHelperIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -4120,6 +4368,9 @@ enum BankMessageParser {
         + immigrationExpenseKeywords
         // Round35：院舍月費／社區照顧券自付額係支出方向。
         + elderlyCareExpenseKeywords
+        // Round36：外傭月薪／膳食津貼係支出方向（唔俾
+        // 「月薪／津貼」薪金收入詞搶走）。
+        + domesticHelperExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -4583,7 +4834,10 @@ enum BankMessageParser {
             // Round26：陪月／月子中心歸家居水電（跟家傭一致）。
             + babyHomeKeywords
             // Round33：搬屋／迷你倉／按金商戶名預設家居。
-            + movingCategoryKeywords),
+            + movingCategoryKeywords
+            // Round36：外傭月薪／中介費／保險商戶名預設
+            // 家居（classify 外傭預檢行先，呢度係後備）。
+            + domesticHelperCategoryKeywords),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         // Round25：婚禮開支／禮金收入一律社交（預檢喺 classify
         // 行先，呢度係商戶名本身中婚禮字眼嗰陣嘅後備）。
@@ -4617,6 +4871,16 @@ enum BankMessageParser {
 
     private static func classify(merchant: String, messageLower: String) -> ExpenseCategory {
         let merchantLower = merchant.lowercased()
+        // Round36：外傭預檢——外傭膳食津貼（津貼薪金）、
+        // 外傭月薪長期服務金（薪金）、外傭簽證費（移民
+        // 雜費）、外傭驗身費（醫療）一律家居水電，中介費
+        // 退款入賬唔會變薪金，排喺津貼判斷之前。零售商戶
+        // 優先同捐款／陪月／照顧者津貼排除喺
+        // domesticHelperKind。
+        if domesticHelperKind(in: merchantLower + " " + messageLower,
+                              merchantLower: merchantLower) != nil {
+            return .home
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -4848,6 +5112,10 @@ enum BankMessageParser {
         let rules: [(ExpenseCategory, [String])] = [
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃",
                              "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱"]),
+            // Round36：外傭全文鏡像（未知商戶靠全文分類）；
+            // 排喺薪金之前，外傭月薪／膳食津貼唔會變自己
+            // 收入，裸膳食津貼冇外傭字眼照歸薪金。
+            (.home, domesticHelperCategoryKeywords),
             (.salary, salaryKeywords),
             // Round34：移民全文鏡像（未知商戶靠全文分類）；
             // 津貼排喺上面薪金，移民津貼唔會變雜費支出。
@@ -5490,6 +5758,48 @@ enum BankMessageParser {
         return false
     }
 
+
+    /// Round36：外傭簽證申請／僱傭中心登記簡寫入面嘅
+    /// 「申請／登記」係開支名本身，唔係推廣文案。推廣
+    /// 訊號少過兩組先豁免，中介優惠推廣（多組訊號）
+    /// 照忽略。
+    private static func isDomesticHelperShorthand(_ lower: String) -> Bool {
+        domesticHelperKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Round36：外傭預算／中介報價／預計外傭開支／簽證
+    /// 申請審批中／姐姐未到埗／外傭月薪未付／累計外傭
+    /// 開支係未俾或者已入過帳嘅錢，唔係今次交易；以前
+    /// 「外傭預算 HKD 80,000」「外傭中介報價 HKD 15,000」
+    /// 「累計外傭開支 HKD 60,000」會當支出入帳，真俾
+    /// 嗰陣再入一次雙重計算。已有明確完成字眼（已付款／
+    /// 已繳付…）嗰陣 caller 唔適用，明細同時寫預算同
+    /// 已付款照入付款嗰筆。
+    private static func isDomesticHelperNotice(_ lower: String) -> Bool {
+        guard domesticHelperKind(in: lower) != nil
+            || containsAny(lower, ["外傭預算", "家傭預算",
+                                   "預計外傭", "外傭中介報價",
+                                   "僱傭中心報價", "外傭未到埗"])
+        else { return false }
+        if containsAny(lower, ["外傭預算", "外傭開支預算",
+                               "家傭預算", "預計外傭開支",
+                               "預計外傭費", "外傭中介報價",
+                               "僱傭中心報價", "中介報價單",
+                               "外傭簽證申請審批", "申請審批中",
+                               "外傭簽證未批", "簽證未批出",
+                               "外傭未到埗", "姐姐未到埗",
+                               "外傭月薪未付", "外傭月薪未繳",
+                               "外傭費未繳", "中介費未繳",
+                               "累計外傭開支", "外傭開支總額",
+                               "累計家傭開支",
+                               "domestic helper budget",
+                               "maid agency quote",
+                               "helper visa pending"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -5685,6 +5995,8 @@ enum BankMessageParser {
         + immigrationExpenseKeywords
         // Round35：院舍月費／暫託費都係交易字眼。
         + elderlyCareExpenseKeywords
+        // Round36：外傭月薪／中介費都係交易字眼。
+        + domesticHelperExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -5716,6 +6028,9 @@ enum BankMessageParser {
         // Round35：院舍按金退回係收入字眼（護老開支唔
         // 入呢度，looksLikeIncome 護老守衛先判）。
         + elderlyCareIncomeKeywords
+        // Round36：外傭中介費退款係收入字眼（外傭月薪唔
+        // 入呢度，looksLikeIncome 外傭守衛先判）。
+        + domesticHelperIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -5754,6 +6069,9 @@ enum BankMessageParser {
         // Round35：護老用詞貼住金額嗰陣係交易金額；自付
         // 額標籤要贏預算／輪候字眼。
         + elderlyCareCategoryKeywords
+        // Round36：外傭用詞貼住金額嗰陣係交易金額；實付
+        // 標籤要贏預算／報價字眼。
+        + domesticHelperCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -5808,7 +6126,11 @@ enum BankMessageParser {
         // Round35：護老預算／院舍報價／累計護老開支係
         // 預算快照，唔好揀預算數當今期院舍月費入帳。
         "護老預算", "預計院舍費", "院舍報價",
-        "累計護老開支", "護老開支總額", "累計院舍開支"
+        "累計護老開支", "護老開支總額", "累計院舍開支",
+        // Round36：外傭預算／中介報價／累計外傭開支係
+        // 預算快照，唔好揀預算數當今期外傭月薪入帳。
+        "外傭預算", "預計外傭開支", "外傭中介報價",
+        "累計外傭開支", "外傭開支總額", "累計家傭開支"
     ]
 
     private static let knownMerchants = [
@@ -6058,6 +6380,41 @@ enum BankMessageParser {
         "護養院", "認知障礙症", "認知障礙", "腦退化",
         "護老者支援", "照顧者支援", "居家安老",
         "長期護理", "輔具租借", "護理床", "氧氣機",
-        "院舍", "社區照顧", "護老"
+        // Round36 compile sweep 修 Round35：護老費／院舍
+        // 費用／暫託費／扶手安裝／認知訓練簡寫以前冇商戶
+        // 抽取，裸訊息跌做未知商戶＋待確認。
+        "護老費", "院舍費用", "暫託費", "扶手安裝",
+        "認知訓練", "防褥瘡床褥",
+        "院舍", "社區照顧", "護老",
+        // Round36：外傭月薪／中介費／退款簡寫，冇商戶
+        // 標籤都抽到商戶，方向唔肯定嗰陣開支詞當支出、
+        // 中介費退款當收入（預算／報價／審批中通知上面
+        // 已先忽略）。長複合詞同位置揀較長嗰個，唔會抽走
+        // 「外傭中介費退款」剩「外傭」、「外傭膳食津貼」
+        // 剩「外傭」。
+        "外傭開支", "家傭開支", "工人姐姐開支",
+        "外傭中介費退款", "家傭中介費退款",
+        "外傭機票退款", "外傭保險退款",
+        "外傭簽證費退款", "外傭費退款",
+        "外傭月薪", "外傭薪金", "家傭月薪",
+        "工人姐姐月薪", "姐姐月薪", "姐姐人工",
+        "外傭膳食津貼", "家傭膳食津貼",
+        "外傭伙食津貼",
+        "外傭中介費", "家傭中介費", "僱傭中心",
+        "外傭保險", "家傭保險",
+        "外傭簽證費", "家傭簽證費", "外傭工作簽證",
+        "工人姐姐機票", "外傭回鄉機票",
+        "外傭來港機票", "外傭機票", "姐姐機票",
+        "外傭驗身費", "外傭醫療費",
+        "外傭合約認證", "外傭合約公證",
+        "外傭長期服務金", "家傭長期服務金",
+        "外傭遣散費", "外傭代通知金",
+        "外傭年假補償", "姐姐假期補償",
+        "外傭利是", "姐姐花紅",
+        "僱員再培訓徵款", "外傭徵款",
+        "鐘點工", "鐘點傭工",
+        "外籍家庭傭工", "家庭傭工",
+        "工人姐姐", "菲傭", "印傭", "泰傭",
+        "家傭", "外傭"
     ]
 }
