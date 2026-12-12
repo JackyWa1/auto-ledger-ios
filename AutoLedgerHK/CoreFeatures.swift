@@ -3935,10 +3935,26 @@ enum LocalAIAnswer {
         // 問。主題按商戶／備註關鍵字配對，唔用裸「車」
         // 做關鍵字（婚車社交、校巴教育、停車養車唔計入
         // 日常交通開支；養車問法照舊跟 Round22 主題）。
+        // Round46 compile sweep 修 Round45：月票退回／
+        // 港鐵巴士的士退款退回問法以前俾開支主題搶走
+        // （含月票／港鐵字眼），退款要先判收入主題。
         let asksTransportRefund = (query.contains("車費退款")
             || query.contains("車費退回")
             || query.contains("月票退款")
+            || query.contains("月票退回")
+            || query.contains("港鐵退款")
+            || query.contains("港鐵退回")
+            || query.contains("巴士退款")
+            || query.contains("的士退款")
+            || query.contains("全月通退款")
+            || query.contains("都會票退款")
+            || query.contains("車票退款")
+            || query.contains("船票退款")
+            || query.contains("渡輪退款")
             || query.contains("交通退款")
+            || query.contains("mtr refund")
+            || query.contains("bus refund")
+            || query.contains("taxi refund")
             || query.contains("fare refund")
             || query.contains("transport refund")
             || query.contains("monthly pass refund"))
@@ -3953,10 +3969,19 @@ enum LocalAIAnswer {
                                                    "月票退回",
                                                    "交通退款",
                                                    "港鐵退款",
+                                                   "港鐵退回",
                                                    "巴士退款",
-                                                   "的士退款"],
+                                                   "的士退款",
+                                                   "全月通退款",
+                                                   "都會票退款",
+                                                   "車票退款",
+                                                   "船票退款",
+                                                   "渡輪退款"],
                                  englishKeywords: ["fare refund",
                                                    "transport refund",
+                                                   "mtr refund",
+                                                   "bus refund",
+                                                   "taxi refund",
                                                    "monthly pass refund"])
         }
         let asksTransportExpense = (query.contains("交通開支")
@@ -4041,6 +4066,132 @@ enum LocalAIAnswer {
                                                    "taxi", "ferry",
                                                    "monthly pass",
                                                    "kmb", "uber"])
+        }
+        // Round46：水電煤寬頻電話主題——電費／水費／
+        // 煤氣費／寬頻／電話費問法以前認唔到分類（分
+        // 類名係「家居水電」，包管理費差餉家傭），跌
+        // 入今個月總支出答非所問；電費／寬頻退款同開
+        // 支分開計，電費補貼上網費津貼唔計入開支。排
+        // 喺交通之後、強積金稅務之前：「電費交稅幾
+        // 多」照答稅（守衛）。明講種類（電費／水費／
+        // 煤氣／寬頻／電話費）嗰陣只計嗰種，唔俾全部
+        // 水電總額答非所問。主題按商戶／備註關鍵字配
+        // 對，唔用裸「電」做關鍵字（電動車充電交通、
+        // 煤氣爐購物唔計入水電開支）。
+        let asksUtilitiesRefund = (query.contains("電費退款")
+            || query.contains("電費退回")
+            || query.contains("水費退款")
+            || query.contains("煤氣費退款")
+            || query.contains("寬頻退款")
+            || query.contains("電話費退款")
+            || query.contains("中電退款")
+            || query.contains("電費按金退回")
+            || query.contains("electricity refund")
+            || query.contains("broadband refund")
+            || query.contains("utility refund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksUtilitiesRefund {
+            return TopicQuestion(labelZh: "電費退款",
+                                 labelEn: "utility refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["電費退款",
+                                                   "電費退回",
+                                                   "水費退款",
+                                                   "煤氣費退款",
+                                                   "寬頻退款",
+                                                   "電話費退款",
+                                                   "中電退款",
+                                                   "港燈退款",
+                                                   "電費按金退回",
+                                                   "寬頻按金退回"],
+                                 englishKeywords: ["electricity refund",
+                                                   "broadband refund",
+                                                   "utility refund"])
+        }
+        let asksUtilitiesExpense = (query.contains("水電開支")
+            || query.contains("水電費")
+            || query.contains("水電煤")
+            || query.contains("電費")
+            || query.contains("水費")
+            || query.contains("煤氣費")
+            || query.contains("寬頻")
+            || query.contains("上網費")
+            || query.contains("電話費")
+            || query.contains("手機月費")
+            || query.contains("中電")
+            || query.contains("港燈")
+            || query.contains("水務署")
+            || query.contains("香港寬頻")
+            || query.contains("網上行")
+            || query.contains("數碼通")
+            || query.contains("中國移動")
+            || query.contains("utility expense")
+            || query.contains("utilities expense")
+            || query.contains("electricity bill")
+            || query.contains("water bill")
+            || query.contains("broadband")
+            || query.contains("phone bill"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("電費補貼")
+            && !query.contains("電費紓緩")
+            && !query.contains("上網費津貼")
+            && !query.contains("電動車充電")
+            && !query.contains("充電樁")
+            && !query.contains("煤氣爐")
+            && !query.contains("寬頻電視")
+        if asksUtilitiesExpense {
+            let narrowKeywords: [String]?
+            if query.contains("電費") || query.contains("中電")
+                || query.contains("港燈")
+                || query.contains("electricity") {
+                narrowKeywords = ["電費", "中電", "港燈",
+                                  "中華電力", "香港電燈",
+                                  "clp", "hk electric"]
+            } else if query.contains("水費")
+                || query.contains("水務署")
+                || query.contains("water bill") {
+                narrowKeywords = ["水費", "水務署", "水務",
+                                  "water supplies"]
+            } else if query.contains("煤氣") {
+                narrowKeywords = ["煤氣費", "煤氣", "towngas"]
+            } else if query.contains("寬頻")
+                || query.contains("上網費")
+                || query.contains("網上行")
+                || query.contains("broadband") {
+                narrowKeywords = ["寬頻", "上網費",
+                                  "香港寬頻", "網上行",
+                                  "hkbn", "netvigator",
+                                  "broadband"]
+            } else if query.contains("電話費")
+                || query.contains("手機月費")
+                || query.contains("數碼通")
+                || query.contains("中國移動")
+                || query.contains("phone bill") {
+                narrowKeywords = ["電話費", "手機月費",
+                                  "固網電話費", "數碼通",
+                                  "中國移動", "smartone",
+                                  "csl", "cmhk"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "水電開支",
+                                 labelEn: "utility expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "水電", "電費", "水費",
+                                     "煤氣費", "煤氣", "寬頻",
+                                     "上網費", "電話費",
+                                     "手機月費", "中電", "港燈",
+                                     "水務署", "香港寬頻",
+                                     "網上行", "數碼通",
+                                     "中國移動", "香港電訊"],
+                                 englishKeywords: ["utilities",
+                                                   "utility",
+                                                   "electricity",
+                                                   "broadband",
+                                                   "towngas",
+                                                   "hkbn",
+                                                   "smartone"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {

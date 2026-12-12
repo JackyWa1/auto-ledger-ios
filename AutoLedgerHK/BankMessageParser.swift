@@ -199,6 +199,10 @@ enum BankMessageParser {
            // 「登記／參加」係開支名本身，唔係推廣文案；推
            // 廣訊號少過兩組先豁免，車費優惠推廣照忽略。
            !isTransportShorthand(lower),
+           // Round46：寬頻登記／上台申請簡寫入面嘅「登
+           // 記／申請」係開支名本身，唔係推廣文案；推廣
+           // 訊號少過兩組先豁免，水電優惠推廣照忽略。
+           !isUtilitiesShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -267,7 +271,8 @@ enum BankMessageParser {
             || isHobbyNotice(lower)
             || isDiningNotice(lower)
             || isGroceryNotice(lower)
-            || isTransportNotice(lower)) {
+            || isTransportNotice(lower)
+            || isUtilitiesNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -996,6 +1001,36 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round46：水電煤寬頻電話方向覆寫——電費／寬
+        // 頻「轉賬成功」係俾中電港燈煤氣水務寬頻電訊
+        // 公司嘅錢，唔係自己戶口轉賬；電費／寬頻退款
+        // 同按金退回係收入（跟返家居水電）。排喺交通
+        // 之後嘅效果靠 utilitiesKind 排除：電動車充電
+        // （交通）、上網費津貼電費補貼（薪金）、外傭
+        // 電話費（家居）、水電工程裝修（家居）、寬頻
+        // 電視訂閱、煤氣爐電器購物、信用卡還款全部唔
+        // 入。供應商收到電費入賬（供應商收入）喺
+        // utilitiesKind 判做收入，分類照家居水電。
+        let utilities = utilitiesKind(in: lower, merchantLower: merchantLower)
+        if let utilities = utilities {
+            switch utilities {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, utilitiesIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, utilitiesSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1272,6 +1307,21 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = transportCat
         } else if containsAny(lower, transportSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round46：水電煤寬頻電話分類按性質分（中電港
+        // 燈煤氣水務寬頻電話一律家居水電、商舖水電電
+        // 訊公司租金人工雜費），唔俾餐飲／超市／購物
+        // 零售商戶名搶走；零售商戶優先同充電上網費津
+        // 貼外傭裝修排除喺 utilitiesKind。電費補貼員
+        // 工薪金唔入 utilitiesKind，照歸薪金。
+        if utilities != nil, !octopusTopUp,
+           let utilitiesCat = utilitiesCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = utilitiesCat
+        } else if containsAny(lower, utilitiesSalaryKeywords) {
             category = .salary
         }
 
@@ -2061,6 +2111,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round46：電費／寬頻／電話費開支唔係收入——
+        // 裸「中電／電費／寬頻」捷徑 fallback 唔可以當
+        // 收入；電費退款／電費補貼／按金退回先係收入。
+        if utilitiesKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2378,6 +2435,30 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round46：中電港燈煤氣水務寬頻電話商戶係支出
+        // 商戶；電費退款／電費補貼／員工薪金唔係消費
+        // 商戶。
+        if let utilities = utilitiesKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return utilities == .expense
+        }
+        if containsAny(merchantLower, utilitiesSalaryKeywords) {
+            return false
+        }
+        // Round46：供應商收到電費已入賬／存入／到帳／
+        // 轉入係供應商收入，utilitiesKind 判做收入之
+        // 後唔好跌落商戶表「中電／電費」字眼判做支出
+        // 商戶（跟交通供應商守衛一致；裸「入賬」都
+        // 算）。
+        if containsAny(merchantLower, utilitiesExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -2553,6 +2634,13 @@ enum BankMessageParser {
         // 士嘅錢，車費退款係外部收入，都唔算強轉賬字
         // 眼；信用卡還款／八達通增值照舊係。
         if transportKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round46：電費／寬頻「轉賬成功」係俾水電煤寬
+        // 頻電訊公司嘅錢，電費退款係外部收入，都唔算
+        // 強轉賬字眼；信用卡還款／八達通增值照舊係。
+        if utilitiesKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2773,6 +2861,13 @@ enum BankMessageParser {
         // Round45：車費／月票退款係外部收支，唔填轉賬目
         // 的地；信用卡還款／八達通增值照舊填。
         if transportKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round46：電費／寬頻退款係外部收支，唔填轉賬
+        // 目的地；信用卡還款／八達通增值照舊填。
+        if utilitiesKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -7579,6 +7674,13 @@ enum BankMessageParser {
         "的士退款", "渡輪退款", "天星小輪退款",
         "高鐵退款", "車票退款", "船票退款",
         "車費回贈", "乘車回贈",
+        // Round46 compile sweep 修 Round45：品牌／票證
+        // 「退回」複合詞同退款一樣係收入跟返交通（以前
+        // 得車費／月票退回，港鐵退回靠裸退回先判到）。
+        "港鐵退回", "九巴退回", "巴士退回", "小巴退回",
+        "電車退回", "的士退回", "渡輪退回",
+        "天星小輪退回", "高鐵退回", "車票退回",
+        "船票退回", "全月通退回", "都會票退回",
         "fare refund", "transport refund",
         "monthly pass refund", "mtr refund",
         "bus fare refund", "taxi refund"
@@ -7598,6 +7700,13 @@ enum BankMessageParser {
         "的士司機收入", "的士收入", "巴士司機收入",
         "巴士司機工資", "小巴司機收入", "小巴司機工資",
         "司機工資", "港鐵員工薪金", "巴士公司薪金",
+        // Round46 compile sweep 修 Round45：港鐵／巴士
+        // ／的士工資、司機佣金獎金、巴士小巴港鐵收入係
+        // 收入歸薪金（以前俾品牌字眼判做交通支出／供應
+        // 商收入，分類方向都錯）。
+        "港鐵工資", "巴士工資", "的士工資", "小巴工資",
+        "司機佣金", "司機獎金", "巴士收入", "小巴收入",
+        "港鐵收入",
         "運輸公司薪金",
         "transport allowance", "transport subsidy",
         "fare subsidy", "taxi driver income",
@@ -7740,6 +7849,246 @@ enum BankMessageParser {
         return .transport
     }
 
+
+    /// Round46：香港水電煤寬頻電話品牌／供應商（中電
+    /// 中華電力、港燈香港電燈、煤氣公司香港中華煤
+    /// 氣、水務署、香港寬頻、網上行、香港電訊、數
+    /// 碼通、CSL、3香港和記電訊、中國移動香港、有
+    /// 線寬頻）。以前香港電燈／中國移動／網上行／
+    /// CSL／固網全 repo 零命中，裸「中國移動香港
+    /// HKD 188」「網上行 HKD 298」未知商戶＋其他＋
+    /// 轉賬待確認。now TV／有線電視係影視訂閱、中
+    /// 電電動車充電跟 Round22 交通，喺 utilitiesKind
+    /// 排除。英文品牌用字界判斷，hkt 唔會子字串中
+    /// HKTVmall；品牌貼住中文月費（csl月費）字界唔
+    /// 成立，複合詞另外入表。
+    private static let utilitiesBrandKeywords = [
+        "中電", "中華電力", "港燈", "香港電燈",
+        "煤氣公司", "香港中華煤氣", "中華煤氣", "煤氣",
+        "水務署", "水務", "香港寬頻", "網上行",
+        "香港電訊", "數碼通", "中國移動香港", "中國移動",
+        "3香港", "和記電訊", "有線寬頻",
+        "csl月費", "smartone月費", "hkbn月費",
+        "hkt月費", "cmhk月費", "3hk月費",
+        "clp power", "clp", "hk electric",
+        "hongkong electric", "towngas",
+        "water supplies department", "water supplies",
+        "hkbn", "netvigator", "hkt", "smartone",
+        "csl", "cmhk", "3hk", "three hk",
+        "hutchison telecom", "i-cable broadband"
+    ]
+
+    /// Round46：水電煤寬頻電話開支泛稱（電費水費煤
+    /// 氣費水電費水電煤、寬頻費寬頻月費上網費、電
+    /// 話費固網手提流動電話費手機電話月費、漫遊數
+    /// 據上台轉台 SIM 卡費、電訊費公用事業費、按金
+    /// 轉名），唔開新分類，一律歸「家居水電」。以前
+    /// 水電費／上網費／固網電話費／手提電話費／漫
+    /// 遊費／數據費／上台費分類表冇，裸簡寫跌做其
+    /// 他。裸「電／水／電話／手機」唔入表——電影電
+    /// 視訂閱、手機購物分開判，只認複合詞；管理費
+    /// 差餉照舊跟 Round23，唔入呢度搶。
+    private static let utilitiesExpenseKeywords = [
+        "電費", "水費", "煤氣費", "水電費", "水電煤費",
+        "水電煤", "寬頻費", "寬頻月費", "寬頻",
+        "上網費", "電話費", "固網電話費", "固網費",
+        "手提電話費", "流動電話費", "手機月費",
+        "電話月費", "電訊費", "漫遊費", "數據費",
+        "上台費", "轉台費", "sim卡費", "儲值卡費",
+        "公用事業費", "電費按金", "水費按金",
+        "煤氣按金", "寬頻按金", "電話按金",
+        "寬頻安裝費", "電費轉名", "水費轉名",
+        "煤氣轉名", "水電煤轉名",
+        "electricity bill", "electric bill",
+        "water bill", "gas bill", "utility bill",
+        "utilities", "broadband fee", "broadband",
+        "internet fee", "phone bill", "mobile bill",
+        "roaming fee", "telecom fee"
+    ]
+
+    /// Round46：商用公用事業係雜費，唔係自己屋企水
+    /// 電——商舖／寫字樓／公司水電費、電訊舖租金、
+    /// 寬頻電訊公司租金人工跟營運開支慣例歸雜費。
+    private static let utilitiesBusinessKeywords = [
+        "商舖水電費", "商舖電費", "寫字樓水電費",
+        "公司水電費", "公司電費", "店舖水電費",
+        "電訊舖租金", "電話舖租金",
+        "寬頻公司租金", "寬頻公司人工",
+        "電訊公司租金", "電訊公司人工",
+        "shop utilities", "office utilities"
+    ]
+
+    /// Round46：電費水費煤氣費寬頻電話費退款退回、
+    /// 供應商回贈、按金退回同業主收租客水電費係收
+    /// 入，跟返「家居水電」，唔當薪金。裸「退款／按
+    /// 金退回」唔入呢度，只認水電複合詞；品牌退款
+    /// 靠 utilitiesKind 退款＋品牌規則認。以前「電
+    /// 費退款 HKD 200」裸簡寫變轉賬待確認，電費回
+    /// 贈全 repo 零命中。
+    private static let utilitiesIncomeKeywords = [
+        "電費退款", "電費退回", "水費退款", "水費退回",
+        "煤氣費退款", "煤氣費退回", "寬頻退款",
+        "寬頻退回", "電話費退款", "電話費退回",
+        "上網費退款", "中電退款", "港燈退款",
+        "煤氣退款", "水務署退款", "香港寬頻退款",
+        "電費回贈", "中電回贈", "港燈回贈",
+        "煤氣回贈", "寬頻回贈", "電話費回贈",
+        "電費按金退回", "水費按金退回",
+        "煤氣按金退回", "寬頻按金退回",
+        "電話按金退回", "租客水電費", "租客電費",
+        "租客水費", "收租客水電",
+        "electricity refund", "water bill refund",
+        "gas bill refund", "broadband refund",
+        "phone bill refund", "utility refund",
+        "electricity rebate"
+    ]
+
+    /// Round46：政府電費補貼／電費紓緩、水費寬頻電
+    /// 話費補貼同水電煤寬頻電訊員工薪金係收入，歸
+    /// 「薪金」；utilitiesKind 排除，classify 另外
+    /// 認返薪金。以前電費補貼／電費紓緩全 repo 零
+    /// 命中，入賬跌做其他；上網費津貼照舊跟
+    /// Round37 歸薪金，唔俾上網費支出詞搶走。
+    private static let utilitiesSalaryKeywords = [
+        "電費補貼", "政府電費補貼", "電費紓緩",
+        "電費紓緩計劃", "水費補貼", "寬頻補貼",
+        "電話費補貼", "電費津貼", "上網費津貼",
+        "中電員工薪金", "中電薪金", "港燈員工薪金",
+        "港燈薪金", "水務署薪金", "煤氣公司薪金",
+        "電訊公司薪金", "香港寬頻薪金", "數碼通薪金",
+        "electricity subsidy", "utility subsidy",
+        "electricity allowance"
+    ]
+
+    private static let utilitiesExpenseAllKeywords =
+        utilitiesBrandKeywords + utilitiesExpenseKeywords
+        + utilitiesBusinessKeywords
+
+    private static let utilitiesCategoryKeywords =
+        utilitiesExpenseAllKeywords + utilitiesIncomeKeywords
+
+    /// Round46：水電煤寬頻電話訊息方向種類。
+    private enum UtilitiesKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種水電煤寬頻電話交易，唔係回
+    /// nil。住戶角度：品牌名電費水費寬頻電話費裸簡
+    /// 寫係俾出去嘅錢；退款按金退回跟返家居水電。
+    /// 電動車充電（交通）、上網費津貼電費補貼員工
+    /// 薪金（薪金）、外傭電話費（家居）、水電工程
+    /// 裝修（家居）、寬頻電視 now TV（訂閱）、煤氣
+    /// 爐熱水爐（購物）、管理費差餉（業主）、保險
+    /// （預檢）、學校課程、捐款、信用卡還款全部唔
+    /// 入。商戶名優先：惠康買嘢順便交電費、豐澤買
+    /// 煤氣爐照跟商戶表；商戶名本身係水電品牌嗰陣
+    /// 唔俾零售排除搶走。實付複合詞贏退款收入詞；
+    /// 退款複合詞贏裸電費支出詞。供應商收到電費入
+    /// 賬係供應商收入，冇付款字眼判做收入，分類嗰
+    /// 陣 allowSupplierIncome 照跟性質。
+    private static func utilitiesKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> UtilitiesKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "donation", "donate",
+                               "保險", "保費",
+                               "婚禮", "婚宴", "學校", "校巴",
+                               "外傭", "家傭", "工人姐姐",
+                               "寵物", "機票", "航班", "酒店",
+                               "健身", "門票", "課程", "學費",
+                               "補習", "律師", "訴訟", "賠償",
+                               "交稅", "稅款", "強積金",
+                               "投資", "股票", "貸款", "債務",
+                               "結餘轉戶", "裝修", "水電工程",
+                               "電動車充電", "汽車充電",
+                               "充電樁", "充電站", "充電費",
+                               "寬頻電視", "有線電視",
+                               "now tv", "nowtv", "電視費",
+                               "netflix", "訂閱",
+                               "煤氣爐", "熱水爐", "煮食爐",
+                               "管理費", "差餉", "地租",
+                               "按揭", "供樓", "交租", "房租",
+                               "搬屋", "搬遷", "緊急基金",
+                               "院舍", "護老", "簽證", "移民",
+                               "uber eats", "外賣平台"]
+                       + utilitiesSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["誠品", "書店", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "屈臣氏", "萬寧", "莎莎", "ikea",
+                               "宜家", "淘寶", "amazon", "豐澤",
+                               "hktvmall", "實惠", "pricerite",
+                               "迪卡儂", "decathlon", "星巴克",
+                               "麥當勞", "茶餐廳", "餐廳",
+                               "酒樓", "藥房", "超市", "百佳",
+                               "惠康", "街市", "健身中心",
+                               "醫院", "診所", "學校", "幼稚園"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, utilitiesBrandKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "電費實付", "水電實付", "寬頻實付",
+               "電話費實付", "實付電費"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, utilitiesIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "refund"]),
+           containsInsuranceKeyword(
+               lower, utilitiesBrandKeywords
+                   + utilitiesExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, utilitiesExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round46：分類按性質分——商舖寫字樓公司水電、
+    /// 電訊舖租金、寬頻電訊公司租金人工雜費，其餘
+    /// 中電港燈煤氣水務寬頻電話一律家居水電。
+    private static func utilitiesCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard utilitiesKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, utilitiesBusinessKeywords) {
+            return .misc
+        }
+        return .home
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -7797,6 +8146,10 @@ enum BankMessageParser {
         // 一樣歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
         + transportSalaryKeywords
+        // Round46：電費補貼／電費紓緩／員工薪金同薪金
+        // 一樣歸薪金，分類／方向／收入判斷／金額計分
+        // 共用。
+        + utilitiesSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -7870,6 +8223,9 @@ enum BankMessageParser {
         // Round45：車費／月票退款係收入方向（車費喺支
         // 出表，距離決勝後 parse 交通覆寫定方向）。
         + transportIncomeKeywords
+        // Round46：電費／寬頻退款係收入方向（電費喺支
+        // 出表，距離決勝後 parse 水電覆寫定方向）。
+        + utilitiesIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -7928,6 +8284,9 @@ enum BankMessageParser {
         // Round45：車費／港鐵巴士月票係支出方向（唔俾
         // 「津貼／補貼」薪金收入詞搶走）。
         + transportExpenseAllKeywords
+        // Round46：電費／中電港燈寬頻電話係支出方向
+        // （唔俾補貼薪金收入詞搶走）。
+        + utilitiesExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -8204,7 +8563,11 @@ enum BankMessageParser {
             // Round45：的士車租／小巴租金／車隊租金人工
             // 商戶名預設雜費支出（classify 交通預檢行先按
             // 性質分，呢度係後備）。
-            + transportBusinessKeywords),
+            + transportBusinessKeywords
+            // Round46：商舖水電／電訊公司租金人工商戶名
+            // 預設雜費支出（classify 水電預檢行先按性質
+            // 分，呢度係後備）。
+            + utilitiesBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -8462,7 +8825,11 @@ enum BankMessageParser {
             // 嘅 insuranceKind 字界判斷認。
             + ["人壽保險", "壽險", "儲蓄保險", "意外保險",
                "旅遊保險", "責任保險", "勞工保險",
-               "僱員補償保險", "團體保險", "商舖保險"]),
+               "僱員補償保險", "團體保險", "商舖保險"]
+            // Round46：水電煤寬頻電話品牌／泛稱／退款商
+            // 戶名預設家居水電（classify 水電預檢行先，
+            // 呢度係後備；補貼薪金唔入呢排，歸薪金）。
+            + utilitiesCategoryKeywords),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         // Round25：婚禮開支／禮金收入一律社交（預檢喺 classify
         // 行先，呢度係商戶名本身中婚禮字眼嗰陣嘅後備）。
@@ -8668,6 +9035,23 @@ enum BankMessageParser {
         // 俾商戶表「港鐵／巴士」交通字眼搶走。
         if containsAny(merchantLower + " " + messageLower,
                        transportSalaryKeywords) {
+            return .salary
+        }
+        // Round46：水電煤寬頻電話預檢——商舖水電電訊
+        // 公司租金人工（雜費）按性質分，退款入賬唔會
+        // 變薪金，排喺津貼判斷同投資預檢之前。零售商
+        // 戶優先同充電上網費津貼外傭裝修排除喺
+        // utilitiesKind；供應商收到電費入賬照歸家居
+        // 水電。
+        if let utilitiesCat = utilitiesCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return utilitiesCat
+        }
+        // Round46：電費補貼／員工薪金係收入歸薪金，唔
+        // 俾商戶表「中電／電費」家居字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       utilitiesSalaryKeywords) {
             return .salary
         }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
@@ -9026,7 +9410,11 @@ enum BankMessageParser {
              // 油漆材料搶走。
              + renovationHomeTableKeywords
              // Round33：搬屋全文鏡像（未知商戶靠全文分類）。
-             + movingCategoryKeywords),
+             + movingCategoryKeywords
+             // Round46：水電煤寬頻電話全文鏡像（未知商戶
+             // 靠全文分類）；商舖水電靠水電預檢先判雜費，
+             // 充電上網費津貼靠預檢排除跟返交通薪金。
+             + utilitiesCategoryKeywords),
             // Round25：婚禮全文鏡像（未知商戶靠全文分類）。
             (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]
                 + weddingCategoryKeywords + babySocialKeywords
@@ -10309,7 +10697,13 @@ enum BankMessageParser {
                                    "交通補貼申請中",
                                    "待收車費退款",
                                    "車費退款申請中",
-                                   "月票退款申請中"])
+                                   "月票退款申請中",
+                                   // Round46 sweep：補貼待領
+                                   // 俾 salary 排除擋住
+                                   // transportKind，guard
+                                   // 要明列先入到通知判斷。
+                                   "交通補貼待領",
+                                   "待收交通補貼"])
         else { return false }
         if containsAny(lower, ["交通預算", "交通開支預算",
                                "車費預算", "乘車預算",
@@ -10335,12 +10729,101 @@ enum BankMessageParser {
                                "待收月票退款",
                                "車費退款申請中",
                                "月票退款申請中",
+                               // Round46 compile sweep 修
+                               // Round45：待繳／未清／月票
+                               // 未付逾期／申請中／補貼待領
+                               // ／退款待收都係錢未郁，唔好
+                               // 提早入帳雙重計算。
+                               "車費待繳", "月票待繳",
+                               "車費未清", "月票未清",
+                               "月票未付", "月票未繳",
+                               "月票逾期", "逾期月票",
+                               "全月通未付", "全月通待繳",
+                               "車費申請中", "月票申請中",
+                               "交通補貼待領",
+                               "待收交通補貼",
+                               "車費退款待收",
+                               "月票退款待收",
                                "transport budget",
                                "fare budget",
                                "monthly pass quote",
                                "free ride",
                                "cumulative transport",
                                "cumulative fare"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round46：寬頻登記費／上台申請簡寫入面嘅「登
+    /// 記／申請／參加」係開支名本身，唔係推廣文
+    /// 案。只認呢啲字眼嘅水電簡寫，電費優惠唔入呢
+    /// 度；推廣訊號少過兩組先豁免。
+    private static func isUtilitiesShorthand(_ lower: String) -> Bool {
+        utilitiesKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "寬頻登記", "上台申請"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round46：水電預算／預計電費／寬頻報價／電費
+    /// 未付未繳逾期／累計水電開支／免費寬頻／寬頻
+    /// 未用到期／電費積分／電費補貼未領取申請中／
+    /// 待收電費退款係未俾未收或者快照，唔係今次交
+    /// 易；以前「電費預算 HKD 1,000」「電費未付
+    /// HKD 456」「電費補貼未領取 HKD 1,000」會當支
+    /// 出／收入入帳，真俾錢真領取嗰陣再入一次雙重
+    /// 計算。已有明確完成字眼（已扣賬／已付款…）嗰
+    /// 陣 caller 唔適用，明細同時寫預算同實付電費
+    /// 照入實付嗰筆（金額計分預算標籤扣分）。
+    private static func isUtilitiesNotice(_ lower: String) -> Bool {
+        guard utilitiesKind(in: lower) != nil
+            || containsAny(lower, ["水電預算", "電費預算",
+                                   "寬頻預算", "預計電費",
+                                   "預計水電", "寬頻報價",
+                                   "電費報價", "水電報價",
+                                   "電費未付", "電費未繳",
+                                   "水費未付", "累計水電",
+                                   "累計電費", "水電開支總額",
+                                   "電費開支總額", "免費寬頻",
+                                   "免費上網", "寬頻未用",
+                                   "電費積分", "電費補貼未領取",
+                                   "待領電費補貼",
+                                   "電費補貼申請中",
+                                   "待收電費退款",
+                                   "電費退款申請中",
+                                   "寬頻退款申請中"])
+        else { return false }
+        if containsAny(lower, ["水電預算", "水電開支預算",
+                               "電費預算", "寬頻預算",
+                               "預計電費", "預計水電開支",
+                               "預計寬頻開支", "寬頻報價",
+                               "電費報價", "水電報價",
+                               "電話費報價", "電費未付",
+                               "電費未繳", "待繳電費",
+                               "電費逾期", "逾期電費",
+                               "水費未付", "水費未繳",
+                               "煤氣費未付", "寬頻未付",
+                               "電話費未付", "累計水電開支",
+                               "水電開支總額", "累計電費開支",
+                               "電費開支總額", "電費總額",
+                               "水電總額", "免費寬頻",
+                               "免費上網", "免費電費",
+                               "寬頻未用", "寬頻到期",
+                               "電費積分", "積分價值",
+                               "電費補貼未領取",
+                               "待領電費補貼",
+                               "電費補貼申請中",
+                               "待收電費退款",
+                               "待收寬頻退款",
+                               "電費退款申請中",
+                               "寬頻退款申請中",
+                               "utilities budget",
+                               "electricity budget",
+                               "broadband quote",
+                               "free broadband",
+                               "cumulative utilities",
+                               "cumulative electricity"]) {
             return true
         }
         return false
@@ -10565,6 +11048,9 @@ enum BankMessageParser {
         + groceryExpenseAllKeywords
         // Round45：車費／港鐵巴士月票都係交易字眼。
         + transportExpenseAllKeywords
+        // Round46：電費／中電港燈寬頻電話都係交易字
+        // 眼。
+        + utilitiesExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -10630,6 +11116,9 @@ enum BankMessageParser {
         // Round45：車費／月票退款係收入字眼（車費唔入
         // 呢度，looksLikeIncome 交通守衛先判）。
         + transportIncomeKeywords
+        // Round46：電費／寬頻退款係收入字眼（電費唔入
+        // 呢度，looksLikeIncome 水電守衛先判）。
+        + utilitiesIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -10698,6 +11187,10 @@ enum BankMessageParser {
         // Round45：交通用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
         + transportCategoryKeywords
+        // Round46：水電煤寬頻電話用詞／品牌貼住金額嗰
+        // 陣係交易金額；實付標籤要贏預算／累計開支字
+        // 眼。
+        + utilitiesCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -10835,7 +11328,13 @@ enum BankMessageParser {
         "交通預算", "車費預算", "預計車費",
         "月票報價", "累計交通開支", "交通開支總額",
         "車費開支總額", "車費總額", "交通總額",
-        "待收車費退款", "交通補貼未領取"
+        "待收車費退款", "交通補貼未領取",
+        // Round46：水電預算／報價／累計水電開支係預算
+        // 快照，唔好揀預算數當今期電費入帳。
+        "水電預算", "電費預算", "預計電費",
+        "寬頻報價", "累計水電開支", "水電開支總額",
+        "電費開支總額", "電費總額", "水電總額",
+        "待收電費退款", "電費補貼未領取"
     ]
 
     private static let knownMerchants = [
@@ -11538,7 +12037,41 @@ enum BankMessageParser {
         "高鐵", "機場巴士", "跨境巴士",
         "穿梭巴士", "接駁巴士", "共享單車",
         "飛的", "HKTaxi", "車費", "交通費",
+        // Round46 compile sweep 修 Round45：品牌退款／
+        // 退回、工資佣金、租金津貼複合詞簡寫要抽到成
+        // 個商戶（以前「港鐵退款」抽剩「港鐵」、「小巴
+        // 租金」抽剩「小巴」）。
+        "港鐵退款", "九巴退款", "巴士退款", "小巴退款",
+        "電車退款", "的士退款", "渡輪退款",
+        "天星小輪退款", "高鐵退款", "車票退款",
+        "船票退款", "全月通退款", "都會票退款",
+        "交通退款", "港鐵退回", "巴士退回", "的士退回",
+        "渡輪退回", "高鐵退回", "全月通退回",
+        "港鐵工資", "巴士工資", "的士工資", "司機佣金",
+        "的士租金", "小巴租金", "車隊租金",
+        "交通津貼", "乘車津貼",
         "乘車費", "通勤費", "交通開支",
-        "全月通", "都會票", "月票", "叮叮"
+        "全月通", "都會票", "月票", "叮叮",
+        // Round46：水電煤寬頻電話品牌／泛稱／退款簡
+        // 寫，冇商戶標籤都抽到商戶，方向唔肯定嗰陣開
+        // 支當支出、退款補貼當收入（預算／報價／未繳
+        // 通知上面已先忽略）。長複合詞同位置揀較長嗰
+        // 個，唔會抽走「電費退款」剩「電費」、「電費
+        // 補貼」剩「電費」。唔加裸「電／電話」：電影
+        // 電視訂閱、電話購物唔可以抽做水電商戶。
+        "電費退款", "電費退回", "寬頻退款",
+        "電話費退款", "電費補貼", "電費紓緩",
+        "電費按金退回", "寬頻按金退回",
+        "商舖水電費", "租客水電費",
+        "中華電力", "香港電燈", "香港中華煤氣",
+        "煤氣公司", "水務署", "網上行",
+        "中國移動香港", "中國移動", "香港電訊",
+        "有線寬頻", "和記電訊", "3香港",
+        "電費", "水費", "煤氣費", "水電費",
+        "水電煤", "寬頻費", "寬頻月費", "寬頻",
+        "上網費", "電話費", "固網電話費",
+        "手提電話費", "流動電話費", "手機月費",
+        "漫遊費", "數據費", "上台費", "電訊費",
+        "CSL", "CMHK", "Netvigator"
     ]
 }
