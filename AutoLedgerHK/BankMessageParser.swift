@@ -145,7 +145,8 @@ enum BankMessageParser {
             || containsAny(lower, amountDueNoticeKeywords)
             || isFutureDebitNotice(lower)
             || isPaymentDueNotice(lower)
-            || isUnpaidInvoiceNotice(lower) {
+            || isUnpaidInvoiceNotice(lower)
+            || isCarDueNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1182,18 +1183,21 @@ enum BankMessageParser {
         // 底薪只喺訊息同時寫明實收嗰陣先扣分：冇實收嗰陣基本薪金
         // 本身就係入帳金額，唔好扣。淨係得扣除額一個金額嗰陣
         // （自僱強積金扣賬）分數仍然 > 0，照入帳。
+        // Round22：油站／易通行月結一樣——原價／總額、折扣、實付
+        // 三個金額嗰陣，入帳係實付，唔係原價或者折扣額。
         // Round21：平台結算同糧單一樣——總收入／扣除平台抽佣／實收
         // 三個金額嗰陣，入帳係實收（結算金額），唔係總收入或者抽佣額。
-        let netPayKeywords = ["實收", "淨薪", "淨金額", "淨收入", "淨額",
+        let netPayKeywords = ["實收", "實付", "淨薪", "淨金額", "淨收入", "淨額",
                               "結算金額", "net pay", "net salary", "net amount",
                               "net earnings", "net payout", "payout amount"]
         let hasNetPayLabel = containsAny((nsMessage as String).lowercased(), netPayKeywords)
         let labelGroups: [(keywords: [String], delta: Int)] = [
             (netPayKeywords, 40),
-            (["扣除", "扣減", "平台抽佣", "抽佣", "deduction", "deducted"], -40),
+            (["扣除", "扣減", "平台抽佣", "抽佣", "折扣", "優惠金額",
+                   "deduction", "deducted", "discount"], -40),
             (hasNetPayLabel
                 ? ["基本薪金", "底薪", "基本工資", "總收入", "收入總額",
-                   "結算總額", "gross pay", "gross salary",
+                   "結算總額", "原價", "總額", "gross pay", "gross salary",
                    "gross income", "gross earnings"]
                 : [], -40)
         ]
@@ -1353,6 +1357,56 @@ enum BankMessageParser {
         "講座費", "製作費", "廣告費", "推廣費", "名片印刷", "印刷費", "包裝物料",
         "寄貨費", "外賣袋", "保溫袋", "車手裝備", "送遞裝備", "頭盔",
         "upwork", "fiverr", "hellotoby"
+    ]
+
+    /// Round22：香港車主養車開支用詞，全部歸「交通」（唔開新分類，
+    /// 同停車場／隧道／油站既有慣例一致）。以前牌費／車保／驗車／
+    /// 車房維修／電動車充電／違泊罰款／月租車位全部跌做「其他」，
+    /// 車保仲俾家居「保險」搶走、汽車美容俾「美容」搶走。
+    /// 唔用裸「汽車／充電／維修／罰款／保養」做關鍵字：汽車雜誌、
+    /// 手機充電器、家居維修、圖書館罰款、美容保養都唔係養車開支，
+    /// 只認明確複合詞／油站車行品牌（唔用裸 audi／diesel／avis，
+    /// audio／服裝品牌／人名／espresso 會誤中）。
+    private static let carExpenseKeywords = [
+        // 油費／電動車充電
+        "加油", "入油", "油費", "燃油費", "電油", "柴油", "油站",
+        "petrol", "shell", "caltex", "esso hk", "esso oil", "sinopec",
+        "中石化", "中國石化", "蜆殼油站",
+        "電動車充電", "私家車充電", "汽車充電", "充電樁", "充電站",
+        "ev charging", "supercharger", "tesla charging",
+        // 停車／車位
+        "停車場", "停車費", "泊車費", "時租停車", "停車", "泊車",
+        "月租車位", "車位租金", "車位管理費", "車位", "咪錶",
+        "car park", "carpark", "wilson parking", "威信停車場",
+        // 隧道／道路收費／跨境
+        "隧道費", "隧道", "易通行", "hketoll", "autotoll", "快易通",
+        "橋費", "道路收費", "高速費", "港珠澳大橋", "港車北上",
+        "澳車北上", "tunnel toll", "toll fee",
+        // 牌費／登記／運輸署
+        "牌費", "車牌費", "車輛牌照", "行車證", "車輛續牌",
+        "私家車牌費", "運輸署", "車輛登記", "汽車首次登記稅",
+        "首次登記稅", "車輛轉名", "vehicle licence", "vehicle license",
+        // 車保（排喺家居一般保險之前判，見 classify 預檢）
+        "車保", "汽車保險", "車輛保險", "私家車保險", "第三者保險",
+        "motor insurance", "car insurance",
+        // 維修保養／驗車／洗車
+        "車房", "汽車維修", "車輛維修", "整車費", "驗車",
+        "車輛年檢", "汽車年檢", "換機油", "更換機油", "機油",
+        "輪胎", "車胎", "換胎", "補胎", "四輪定位",
+        "汽車保養", "車輛保養", "洗車", "汽車美容", "汽車打蠟",
+        "汽車鍍膜", "車身維修", "車身噴油", "汽車零件", "車用配件",
+        "行車紀錄儀", "車cam", "dashcam", "汽車電池", "車用電池",
+        "拖車費", "拖車", "道路救援",
+        // 罰款（明確交通罰款先入，圖書館罰款唔中）
+        "罰單", "違例泊車", "違泊", "抄牌", "定額罰款",
+        "交通罰款", "交通違例", "超速罰款", "衝紅燈罰款",
+        // 租車／車貸／車行品牌
+        "租車", "汽車租賃", "car rental", "hertz",
+        "車貸", "汽車貸款", "供車", "汽車分期",
+        "tesla", "toyota", "豐田", "honda", "本田", "nissan", "日產",
+        "bmw", "寶馬", "mercedes", "平治", "audi hk", "奧迪",
+        "byd", "比亞迪", "現代汽車", "起亞汽車", "大眾汽車",
+        "皇冠車行", "大昌行汽車"
     ]
 
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
@@ -1667,7 +1721,7 @@ enum BankMessageParser {
             // 壽司／韓燒／火鍋
             "壽司郎", "sushiro", "板前", "千兩", "sen-ryo", "德美", "刺身", "鮨", "日本料理", "丼", "韓燒", "韓烤", "燒肉", "燒烤", "串燒", "炑八", "喜來稀肉", "牛角", "gyu-kaku", "gyukaku", "barbecue", "bbq", "火鍋", "邊爐", "牛大人", "海底撈", "haidilao", "湊湊", "一鍋堂", "牛站", "雞煲", "涮涮鍋", "shabu", "麻辣燙",
             // 咖啡／手搖
-            "咖啡", "coffee", "arabica", "blue bottle", "pret a manger", "cupping room", "elephant grounds", "手搖", "茶飲", "珍珠奶茶", "奶茶", "貢茶", "gong cha", "天仁茗茶", "茗茶", "吃茶三千", "老虎堂", "tiger sugar", "鹿角巷", "the alley", "喜茶", "heytea", "奈雪", "一芳", "春水堂", "幸福堂", "迷客夏", "珍煮丹", "丸作", "bubble tea", "milk tea"]),
+            "咖啡", "coffee", "espresso", "arabica", "blue bottle", "pret a manger", "cupping room", "elephant grounds", "手搖", "茶飲", "珍珠奶茶", "奶茶", "貢茶", "gong cha", "天仁茗茶", "茗茶", "吃茶三千", "老虎堂", "tiger sugar", "鹿角巷", "the alley", "喜茶", "heytea", "奈雪", "一芳", "春水堂", "幸福堂", "迷客夏", "珍煮丹", "丸作", "bubble tea", "milk tea"]),
         // Round18 寵物服務（明確字眼，排喺交通／美容／購物／醫療之前）：
         // 「寵物美容」唔係人類美容、「動物醫院／veterinary」唔係人類醫療、
         // 「寵物的士」唔係一般交通、「貓奶粉」唔係嬰兒奶粉（超市）、
@@ -1713,7 +1767,11 @@ enum BankMessageParser {
                     "hearing aid", "wheelchair"]),
         (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車", "易通行", "tunnel", "toll", "parking",
             // Round21：gig 送遞平台（俾錢叫車嗰陣）／電單車開支。
-            "lalamove", "gogox", "電單車"]),
+            "lalamove", "gogox", "電單車"]
+            // Round22：車主養車開支（油費／充電／車位／隧道／牌費／
+            // 車保／維修驗車／罰款／租車車貸）一律交通，排喺美容／
+            // 購物／家居保險之前，「汽車美容／車保」唔俾搶走。
+            + carExpenseKeywords),
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
         (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
             // Round17 家庭買餸／嬰兒用品
@@ -1874,6 +1932,19 @@ enum BankMessageParser {
            containsAny(haystackAll, gigBusinessExpenseKeywords) {
             return .misc
         }
+        // Round22：養車開支預檢——商戶係保險公司／中電／運輸署
+        // 嗰陣，商戶表會先中家居「保險／中電」，全文嘅車保／電動車
+        // 充電要拗返做交通。商戶名優先：已知零售商戶（惠康買嘢
+        // 順便提停車場）唔入呢度，照跟商戶表。
+        let merchantIsCarOrUnknown = merchant == unknownMerchant
+            || containsAny(merchantLower, carExpenseKeywords)
+            || containsAny(merchantLower, ["保險", "運輸署", "中電", "港燈",
+                                           "clp", "hk electric"])
+            || paymentMethodWords.contains { merchantLower.contains($0) }
+        if merchantIsCarOrUnknown,
+           containsAny(haystackAll, carExpenseKeywords) {
+            return .transport
+        }
         // (a) 先用商戶名對商戶表判斷，淨係睇商戶名。
         for (category, keywords) in merchantCategoryTable where containsAny(merchantLower, keywords) {
             return category
@@ -1928,8 +1999,11 @@ enum BankMessageParser {
                         "hearing aid", "wheelchair"]),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
             (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]),
-            (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking", "lalamove", "gogox", "電單車"]),
-            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂", "小食部"]),
+            (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking", "lalamove", "gogox", "電單車"]
+             // Round22：養車開支全文鏡像（未知商戶靠全文分類）；
+             // 排喺餐飲／家居保險之前，車保／汽車美容唔俾搶走。
+             + carExpenseKeywords),
+            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "espresso", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂", "小食部"]),
             // 寵物排醫療之前：寵物醫院／獸醫歸雜費（明確字眼已喺上面先判）。
             (.misc, ["寵物", "-pets", " pets", "pets ", "petsorder",
                      "pet store", "pet supplies", "pet care",
@@ -2051,6 +2125,22 @@ enum BankMessageParser {
                             "amount receivable"])
             && !containsAny(lower, ["已收款", "收款成功", "收到款",
                                     "已收到", "客戶已付款", "客戶付款成功"])
+    }
+
+    /// Round22：牌費／車保續保／違泊定額罰款通知書係未俾嘅錢，
+    /// 唔係支出；以前「定額罰款通知書 HKD 320」「車保續保通知，
+    /// 保費 HKD 8,000 請繳付」會提早入帳，真俾錢嗰陣再入一次，
+    /// 雙重計算。要有車主收費字眼＋到期／通知／未繳字眼先算，
+    /// 裸簡寫「定額罰款 HKD 320／牌費 HKD 5,794」照當支出；
+    /// 已有明確完成字眼（已繳付…）嗰陣 caller 唔適用，照常解析。
+    private static func isCarDueNotice(_ lower: String) -> Bool {
+        containsAny(lower, ["牌費", "車輛牌照", "行車證", "車保",
+                            "汽車保險", "車輛保險", "定額罰款",
+                            "交通罰款", "違例泊車", "違泊",
+                            "月租車位", "停車月租", "車位租金"])
+            && containsAny(lower, ["到期", "續保", "續牌", "請繳付",
+                                   "須繳付", "未繳", "逾期", "通知書",
+                                   "繳付期限", "請於"])
     }
 
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
@@ -2216,7 +2306,7 @@ enum BankMessageParser {
         "salaries tax", "tax payment", "income tax",
         "purchase", "spent", "debited", "paid", "charged", "credited",
         "received", "refund", "amount", "payment"
-    ] + salaryKeywords + gigBusinessExpenseKeywords
+    ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -2288,6 +2378,14 @@ enum BankMessageParser {
         "商業登記", "會計師", "共享工作空間", "利得稅",
         "自僱強積金", "Lalamove", "GoGoX", "Upwork", "Fiverr",
         "HelloToby", "Canva", "Figma", "廣告費", "推廣費",
-        "外判費", "包裝物料", "審計費", "工作室租金", "攝影器材"
+        "外判費", "包裝物料", "審計費", "工作室租金", "攝影器材",
+        // Round22：車主養車開支，冇商戶標籤都抽到商戶，方向
+        // 唔肯定嗰陣當支出（未繳通知上面已先忽略，唔會因為
+        // 呢度提早入帳）。
+        "Shell", "Caltex", "Esso", "Sinopec", "中石化", "Tesla",
+        "易通行", "快易通", "運輸署", "牌費", "車保", "汽車保險",
+        "驗車", "車房", "洗車", "汽車美容", "月租車位", "停車費",
+        "泊車費", "隧道費", "充電樁", "電動車充電", "定額罰款",
+        "違例泊車", "拖車", "租車", "車貸", "供車", "輪胎", "車胎"
     ]
 }

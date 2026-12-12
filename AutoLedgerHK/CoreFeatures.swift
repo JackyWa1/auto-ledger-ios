@@ -2484,7 +2484,9 @@ enum LocalAIAnswer {
     private static func englishKeywords(for category: ExpenseCategory) -> [String] {
         switch category {
         case .dining: return ["dining", "food", "eat", "eating", "restaurant", "meal"]
-        case .transport: return ["transport", "travel", "taxi", "mtr", "bus"]
+        // Round22：養車開支歸交通，英文問 car／parking／petrol 都認到。
+        case .transport: return ["transport", "travel", "taxi", "mtr", "bus",
+                                 "car", "parking", "petrol", "toll"]
         case .supermarket: return ["supermarket", "grocery", "groceries"]
         case .convenience: return ["convenience", "7-eleven", "circle k"]
         case .shopping: return ["shopping"]
@@ -2618,6 +2620,32 @@ enum LocalAIAnswer {
                                                    "設計費", "顧問費", "尾款"],
                                  englishKeywords: ["freelance", "gig", "royalty",
                                                    "upwork", "fiverr", "payout"])
+        }
+        // Round22：養車主題——唔好俾交通分類總額（包港鐵／巴士／
+        // 的士）答非所問。排喺稅務之後：「養車交稅幾多」照答稅。
+        // 主題按商戶／備註關鍵字配對，待確認／垃圾桶由分支篩走。
+        let asksCarExpense = query.contains("養車")
+            || query.contains("汽車開支") || query.contains("汽車支出")
+            || query.contains("車主開支") || query.contains("私家車開支")
+            || query.contains("car expense") || query.contains("car cost")
+        if asksCarExpense {
+            return TopicQuestion(labelZh: "養車開支", labelEn: "car expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["停車", "泊車", "車位",
+                                                   "隧道", "易通行", "油站",
+                                                   "加油", "入油", "油費",
+                                                   "充電樁", "電動車充電",
+                                                   "牌費", "車保", "汽車保險",
+                                                   "驗車", "車房", "洗車",
+                                                   "汽車美容", "輪胎", "車胎",
+                                                   "罰單", "違例泊車",
+                                                   "定額罰款", "拖車", "租車",
+                                                   "車貸", "供車", "運輸署",
+                                                   "中石化"],
+                                 englishKeywords: ["shell", "caltex", "esso",
+                                                   "sinopec", "tesla",
+                                                   "parking", "petrol",
+                                                   "toll", "supercharger"])
         }
         if asksYear && (query.contains("薪金") || query.contains("出糧")
             || query.contains("月薪") || query.contains("工資")

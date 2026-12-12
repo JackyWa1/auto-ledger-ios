@@ -755,6 +755,9 @@ enum GeminiReceiptParser {
             "宠物": .misc, "宠物美容": .misc,
             // Round19：長者照顧簡體分類歸醫療（跟 parser 慣例）。
             "长者医疗": .medical, "养老": .medical, "护老": .medical,
+            // Round22：養車簡體分類歸交通（跟 parser 慣例）。
+            "汽车": .transport, "养车": .transport, "车保": .transport,
+            "牌费": .transport, "停车": .transport, "油费": .transport,
             "服饰": .clothing, "服装": .clothing, "订阅": .subscription,
             "社交": .social, "美容": .beauty, "工资": .salary, "薪金": .salary,
             "其他": .other
@@ -766,7 +769,11 @@ enum GeminiReceiptParser {
             // 唔好俾下面 dining 嘅 "food"／medical 嘅 "clinic" 搶走。
             (.misc, ["pet care", "pet food", "pets", "veterinary", "grooming"]),
             (.dining, ["dining", "food", "restaurant", "meal", "cafe", "coffee"]),
-            (.transport, ["transport", "travel", "transit", "taxi", "bus", "train"]),
+            // Round22：car insurance／parking／petrol 歸交通，唔好俾
+            // 下面 home 嘅 "insurance" 搶走車保收據。
+            (.transport, ["transport", "travel", "transit", "taxi", "bus", "train",
+                          "car insurance", "car park", "parking", "petrol",
+                          "fuel", "toll", "vehicle"]),
             (.supermarket, ["supermarket", "grocery", "groceries"]),
             (.convenience, ["convenience"]),
             (.shopping, ["shopping", "retail", "store"]),
