@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.12"
-    CURRENT_PROJECT_VERSION: "17"
+    MARKETING_VERSION: "4.1.13"
+    CURRENT_PROJECT_VERSION: "18"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -53,7 +53,10 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: "Meowney"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_BackgroundColor: LaunchBackground
+        INFOPLIST_KEY_UIRequiresFullScreen: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSCameraUsageDescription: "影收據做本機 OCR 入帳，唔會上傳。"
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "揀收據相片做本機 OCR 入帳，唔會上傳。"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "語音入帳用，優先本機辨識。"

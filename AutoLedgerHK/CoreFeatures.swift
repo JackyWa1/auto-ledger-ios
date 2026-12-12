@@ -915,6 +915,10 @@ enum StatementImporter {
         }
         var inserted = 0
         var skipped = 0
+        var duplicates = 0
+        if startIndex >= lines.count {
+            return AppLanguage.text("檔案得表頭，冇交易行。", "The file only has a header, no transaction rows.")
+        }
         for line in lines[startIndex...] {
             let fields = splitCSVLine(line)
             if fields.count < 2 { skipped += 1; continue }
@@ -929,7 +933,7 @@ enum StatementImporter {
                 predicate: #Predicate { $0.fingerprint == fingerprint }
             )
             let existing = (try? context.fetch(descriptor)) ?? []
-            if !existing.isEmpty { skipped += 1; continue }
+            if !existing.isEmpty { skipped += 1; duplicates += 1; continue }
             let transaction = LedgerTransaction(
                 createdAt: parsed.date,
                 amountMinor: parsed.amountMinor,
@@ -949,6 +953,11 @@ enum StatementImporter {
             inserted += 1
         }
         try? context.save()
+        // v4.1.13：檔案選擇器放寬咗（冇副檔名都揀得），揀錯檔要講清楚，
+        // 唔好淨係報「新增 0 筆」令人以為匯入咗。全重複就唔當錯。
+        if inserted == 0 && duplicates == 0 {
+            return AppLanguage.text("認唔到交易行，呢個檔案可能唔係 Ching / 銀行 CSV，或者格式唔支援。冇匯入任何數據。", "No transaction rows recognised — this file may not be a Ching / bank CSV, or its format isn't supported. Nothing was imported.")
+        }
         if AppLanguage.isEnglish {
             return "Import done: added " + String(inserted) + " transactions to pending, skipped " + String(skipped) + " lines."
         }

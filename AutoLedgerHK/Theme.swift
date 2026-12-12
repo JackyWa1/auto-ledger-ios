@@ -3,12 +3,85 @@ import SwiftUI
 import UIKit
 #endif
 
-// v4.1.12：碌頁自動收鍵盤＋鍵盤工具列「完成」掣。
-// 絕對唔可以用全畫面 TapGesture 收鍵盤：v4.1.11 實測佢會食晒
-// TabBar、Picker、儲存等掣嘅撳（simultaneousGesture 都唔例外）。
+// v4.1.13：撳鍵盤外任何位收鍵盤（好似 Muse app），但唔擋掣。
+// 用 UIKit UITapGestureRecognizer 掛喺 key window：
+// cancelsTouchesInView=false + simultaneous recognition，
+// 撳同時照傳俾按鈕/Picker/TabBar，淨係順手 resign first responder。
+// 絕對唔可以用 SwiftUI 全畫面 TapGesture：v4.1.11 實測佢會食晒啲撳。
+#if canImport(UIKit)
+final class KeyboardDismissHandler: NSObject, UIGestureRecognizerDelegate {
+    static let shared = KeyboardDismissHandler()
+    private var keyboardVisible = false
+    private weak var installedWindow: UIWindow?
+
+    private override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow), name: UIResponder.keyboardWillShowNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide), name: UIResponder.keyboardWillHideNotification, object: nil)
+    }
+
+    @objc private func keyboardWillShow() { keyboardVisible = true }
+    @objc private func keyboardWillHide() { keyboardVisible = false }
+
+    func install(on window: UIWindow) {
+        guard installedWindow !== window else { return }
+        installedWindow = window
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        window.addGestureRecognizer(tap)
+    }
+
+    @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        guard keyboardVisible, let window = recognizer.view as? UIWindow else { return }
+        // 撳另一個輸入框就唔好 resign，等佢自己接手做 first responder。
+        let point = recognizer.location(in: window)
+        var hit = window.hitTest(point, with: nil)
+        while let view = hit {
+            if view is UITextField || view is UITextView { return }
+            hit = view.superview
+        }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    // 鍵盤冇出嗰陣完全唔參與，零干擾。
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        keyboardVisible
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
+private struct KeyboardDismissInstaller: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        DispatchQueue.main.async {
+            if let window = uiView.window {
+                KeyboardDismissHandler.shared.install(on: window)
+            }
+        }
+    }
+}
+#endif
+
 extension View {
     func keyboardDismissable() -> some View {
         self
+            .background {
+                #if canImport(UIKit)
+                KeyboardDismissInstaller()
+                #endif
+            }
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {

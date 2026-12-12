@@ -1354,7 +1354,11 @@ struct StatementImportView: View {
             }
             .listRowBackground(Theme.card)
         }
-        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.commaSeparatedText, .pdf, .plainText, .data]) { result in
+        // v4.1.13：Ching 匯出檔喺「檔案」入面可能冇 .csv 副檔名，UTI 唔中
+        // commaSeparatedText/plainText/data，成個檔灰咗撳唔到。加 .item 做
+        // 最後 fallback，任何檔案都揀得；揀完喺 handleImport 驗內容，
+        // 唔啱格式先出清楚錯誤，唔會亂入數據。
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.commaSeparatedText, .pdf, .plainText, .text, .spreadsheet, .data, .content, .item]) { result in
             handleImport(result)
         }
         .sheet(isPresented: $showingChingPreview) {
@@ -1394,9 +1398,14 @@ struct StatementImportView: View {
                     url.stopAccessingSecurityScopedResource()
                 }
             }
-            if url.pathExtension.lowercased() == "pdf" {
+            // v4.1.13：冇副檔名都認到 PDF（睇 %PDF 檔頭），唔靠 pathExtension。
+            let fileData = try? Data(contentsOf: url)
+            let isPDF = url.pathExtension.lowercased() == "pdf"
+                || (fileData?.starts(with: Array("%PDF".utf8)) ?? false)
+            if isPDF {
                 message = StatementImporter.importPDF(url: url, context: modelContext, ledgerName: FeatureStore.currentLedger)
-            } else if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
+            } else if let data = fileData,
+                      let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) {
                 if ChingCSVImporter.isChingCSV(text: text) {
                     // v4.1.11：Ching 格式行預覽流程，唔啱分類逐個問，確認先入。
                     let rows = ChingCSVImporter.parse(text: text)
@@ -1421,11 +1430,13 @@ struct StatementImportView: View {
                         knownCategoryNames: knownCategories
                     )
                     showingChingPreview = true
-                } else {
+                } else if text.contains(",") || text.contains("\t") {
                     message = StatementImporter.importCSV(text: text, context: modelContext, ledgerName: FeatureStore.currentLedger)
+                } else {
+                    message = AppLanguage.text("呢個檔案唔似 CSV 月結單（冇逗號分隔欄位）。請揀 Ching 匯出 CSV、銀行 CSV 或者文字型 PDF。", "This file doesn't look like a CSV statement (no comma-separated fields). Please choose a Ching CSV export, a bank CSV, or a text-based PDF.", code: appLanguage)
                 }
             } else {
-                message = AppLanguage.text("讀唔到檔案，或者唔係 UTF-8 文字。", "Couldn't read the file, or it isn't UTF-8 text.", code: appLanguage)
+                message = AppLanguage.text("讀唔到檔案內容，佢可能唔係 CSV / PDF。請揀 Ching 匯出 CSV、銀行 CSV 或者文字型 PDF。", "Couldn't read the file — it may not be a CSV / PDF. Please choose a Ching CSV export, a bank CSV, or a text-based PDF.", code: appLanguage)
             }
         case .failure(let error):
             message = AppLanguage.text("匯入失敗：", "Import failed: ", code: appLanguage) + error.localizedDescription
