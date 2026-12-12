@@ -125,6 +125,23 @@ final class AIChatStore: ObservableObject {
         }
     }
 
+    // Round8：重置／清空資料嗰陣清走對話歷史（入面有舊金額答案），
+    // 取消進行中請求，generation 推進令遲到嘅答案入唔到嚟。
+    func reset() {
+        askTask?.cancel()
+        watchdogTask?.cancel()
+        askTask = nil
+        watchdogTask = nil
+        generation += 1
+        isThinking = false
+        hasUnreadAnswer = false
+        lastAnswerSource = nil
+        pendingFallback = nil
+        messages = [
+            ChatMessage(isUser: false, text: AppLanguage.text("你好，我係 Meowneys AI 貓喵助理。你可以問我：今個月食飯使咗幾多？邊度使最多？預算用咗幾多？今日使咗幾多？", "Hello, I'm your Meowneys AI cat assistant. You can ask me: How much did I spend on dining this month? Where did I spend the most? How much of my budget have I used? How much did I spend today?"))
+        ]
+    }
+
     // 取消掣：即刻取消請求兼即刻入本機答案解鎖，唔使等網絡自己收尾。
     func cancelAsk() {
         guard isThinking, let fallback = pendingFallback else {
@@ -161,8 +178,14 @@ enum AIAnswerSource {
 struct AIChatView: View {
     var initialQuestion: String = ""
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("currentLedger") private var currentLedger = "個人"
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
-    private var transactions: [LedgerTransaction]
+    private var allTransactions: [LedgerTransaction]
+    // Round8：AI 對話只計目前帳本（同統計頁 AI 一致）；以前計晒所有
+    // 帳本，切咗帳本答案都係舊帳本加埋嘅數。
+    private var transactions: [LedgerTransaction] {
+        allTransactions.filter { $0.ledgerName == currentLedger }
+    }
     @State private var didAskInitial = false
     @ObservedObject private var store = AIChatStore.shared
     @State private var input = ""

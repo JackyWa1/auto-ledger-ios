@@ -643,7 +643,10 @@ enum NotificationHelper {
     /// Round7：擷取通知文字。以前標題一律「待確認／請確認」，
     /// 自動確認入帳咗都照講請確認，同內文「已入帳」自相矛盾。
     static func captureNotificationText(transaction: LedgerTransaction) -> (title: String, body: String) {
-        let amountText = LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        // Round8：通知會喺鎖屏顯示，隱藏結餘開咗就遮金額（同預算通知一致）。
+        let amountText = FeatureStore.hideBalances
+            ? "****"
+            : LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         let detail = transaction.direction.localizedLabel + " " + amountText + "・" + transaction.merchant
         if transaction.status == .confirmed {
             let title = transaction.direction == .transfer
@@ -759,7 +762,7 @@ enum NotificationHelper {
                                              currencyCode: newTransaction.currencyCode)
             notify(
                 title: AppLanguage.text("異常消費提醒", "Unusual spending alert"),
-                body: newTransaction.merchant + AppLanguage.text(" 支出 ", " spent ") + LedgerFormat.hkd(amountHKDMinor) + AppLanguage.text("，請核對。", " — please check."),
+                body: newTransaction.merchant + AppLanguage.text(" 支出 ", " spent ") + (FeatureStore.hideBalances ? "****" : LedgerFormat.hkd(amountHKDMinor)) + AppLanguage.text("，請核對。", " — please check."),
                 identifier: "anomaly-" + newTransaction.fingerprint
             )
         }
@@ -1019,6 +1022,9 @@ extension LedgerBackupFile {
     enum CodingKeys: String, CodingKey {
         case version, exportedAt, transactions, openingBalances
         case customCategories, recurringRules, cardRules, savingsGoals, ledgers
+        // Round8：customAccounts 以前唔喺 CodingKeys，encode/decode 都略過，
+        // 還原永遠攞唔返自訂戶口，overwrite 仲會將現有戶口清成空陣列。
+        case customAccounts
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -1031,6 +1037,8 @@ extension LedgerBackupFile {
         cardRules = try container.decodeIfPresent([CardRule].self, forKey: .cardRules) ?? []
         savingsGoals = try container.decodeIfPresent([SavingsGoal].self, forKey: .savingsGoals) ?? []
         ledgers = try container.decodeIfPresent([String].self, forKey: .ledgers) ?? []
+        // 舊備份冇 customAccounts 就保持 nil，overwrite 嗰陣唔好清走現有戶口。
+        customAccounts = try container.decodeIfPresent([String].self, forKey: .customAccounts)
     }
 }
 
@@ -1156,6 +1164,15 @@ enum BackupHelper {
             context.insert(transaction)
             inserted += 1
         }
+        // Round8：帳本名先正規化（trim、去空、去重）；備份交易所屬帳本
+        // 一定要入到帳本清單，唔係還原咗嘅交易會變孤兒、邊版都睇唔到。
+        var backupLedgers: [String] = []
+        for name in backup.ledgers + backup.transactions.map({ $0.ledgerName }) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !backupLedgers.contains(trimmed) {
+                backupLedgers.append(trimmed)
+            }
+        }
         switch mode {
         case .overwrite:
             FeatureStore.openingBalances = backup.openingBalances
@@ -1163,10 +1180,18 @@ enum BackupHelper {
             FeatureStore.recurringRules = backup.recurringRules
             FeatureStore.cardRules = backup.cardRules
             FeatureStore.savingsGoals = backup.savingsGoals
-            if !backup.ledgers.isEmpty {
-                FeatureStore.ledgers = backup.ledgers
+            if !backupLedgers.isEmpty {
+                FeatureStore.ledgers = backupLedgers
+                // 目前帳本唔喺新清單入面就切去第一個，唔好指向唔存在嘅帳本
+                // （帳目頁會空白、新交易入咗幽靈帳本）。
+                if !backupLedgers.contains(FeatureStore.currentLedger) {
+                    FeatureStore.currentLedger = backupLedgers[0]
+                }
             }
-            UserDefaults.standard.set(backup.customAccounts ?? [], forKey: "customAccounts")
+            // 舊備份冇 customAccounts（nil）就保留現有戶口，唔清走。
+            if let customAccounts = backup.customAccounts {
+                UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
+            }
         case .merge:
             // 設定唔覆寫，只合併：期初結餘按戶口逐個補，已有嘅戶口唔覆寫。
             var openingBalances = FeatureStore.openingBalances
@@ -1195,9 +1220,10 @@ enum BackupHelper {
                 savingsGoals.append(item)
             }
             FeatureStore.savingsGoals = savingsGoals
-            // 帳本取兩邊 union（保留原有次序，新帳本追加喺後面）。
+            // 帳本取兩邊 union（保留原有次序，新帳本追加喺後面；
+            // backupLedgers 已包埋交易所屬帳本）。
             var ledgers = FeatureStore.ledgers
-            for ledger in backup.ledgers where !ledgers.contains(ledger) {
+            for ledger in backupLedgers where !ledgers.contains(ledger) {
                 ledgers.append(ledger)
             }
             FeatureStore.ledgers = ledgers
@@ -2425,14 +2451,12 @@ enum LocalAIAnswer {
         for item in LedgerStats.categoryTotals(spending, direction: .expense) {
             categoryTotals.append(["category": item.category.rawValue, "totalMinor": item.total])
         }
-        var merchantMap: [String: Int] = [:]
-        for transaction in spending where transaction.direction == .expense {
-            // v4.1.6：唔同貨幣唔可以直接加原值，先換算做顯示貨幣先加總。
-            merchantMap[transaction.merchant, default: 0] += FeatureStore.convertedMinor(for: transaction)
-        }
+        // Round 8：用共用 MerchantRankingCalculator（換算顯示貨幣、trim＋
+        // 大小寫合併、同額定序），同統計頁／AI 排行一致。
         var merchantTotals: [[String: Any]] = []
-        for (merchant, total) in merchantMap.sorted(by: { $0.value > $1.value }) {
-            merchantTotals.append(["merchant": merchant, "totalMinor": total])
+        for entry in MerchantRankingCalculator.ranking(
+            transactions: spending, direction: .expense, limit: Int.max) {
+            merchantTotals.append(["merchant": entry.merchant, "totalMinor": entry.totalMinor])
         }
         return [
             "month": LedgerFormat.monthKey(month),
@@ -2461,9 +2485,13 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
 
     func pushSnapshot(todayExpenseMinor: Int, pendingCount: Int) {
         if WCSession.default.activationState != .activated { return }
+        // Round8：Watch 都要跟隱藏結餘同顯示貨幣，唔可以淨係推金額
+        // （以前 Watch 永遠顯示真金額，仲假設港幣兩位小數）。
         try? WCSession.default.updateApplicationContext([
             "widgetTodayExpenseMinor": todayExpenseMinor,
-            "widgetPendingCount": pendingCount
+            "widgetPendingCount": pendingCount,
+            "widgetHideBalances": FeatureStore.hideBalances,
+            "widgetDisplayCurrency": FeatureStore.displayCurrency
         ])
     }
 

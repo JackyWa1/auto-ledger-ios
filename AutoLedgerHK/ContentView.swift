@@ -2,9 +2,38 @@ import SwiftUI
 import SwiftData
 import LocalAuthentication
 
+/// Round8：app 鎖純邏輯（方便 unit test）。
+/// 以前解鎖一次之後成個 process 都唔再鎖，app 退到背景再返嚟
+/// 唔使驗證，同設定頁「每次開 app 都要驗證」講法唔符。
+enum AppLockPolicy {
+    static func initialUnlocked(faceIDEnabled: Bool) -> Bool {
+        !faceIDEnabled
+    }
+
+    /// 退到背景就重鎖；inactive（驗證彈窗／控制中心）唔鎖，
+    /// 唔係驗證緊嗰陣自己鎖返自己、無限彈窗。
+    static func shouldRelock(faceIDEnabled: Bool, isBackground: Bool) -> Bool {
+        faceIDEnabled && isBackground
+    }
+
+    /// inactive 嗰陣遮住畫面，app switcher 快照唔好影到帳目。
+    static func shouldCover(faceIDEnabled: Bool, isInactive: Bool) -> Bool {
+        faceIDEnabled && isInactive
+    }
+
+    /// 驗證唔到（例如部機冇設定密碼）要 fail-closed 保持鎖定，
+    /// 唔可以好似以前咁直接放行。
+    static func unlockedAfterUnavailablePolicy() -> Bool {
+        false
+    }
+}
+
 struct ContentView: View {
-    @State private var unlocked = !FeatureStore.faceIDEnabled
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var unlocked = AppLockPolicy.initialUnlocked(faceIDEnabled: FeatureStore.faceIDEnabled)
     @State private var authFailed = false
+    @State private var authUnavailable = false
+    @State private var authenticating = false
     @State private var selectedTab = 0
     @ObservedObject private var chatStore = AIChatStore.shared
     // v4.1.7：外觀設定（深色／淺色／跟隨系統）。
@@ -21,17 +50,34 @@ struct ContentView: View {
     }
 
     var body: some View {
-        Group {
-            if unlocked {
-                mainTabs
-            } else {
-                lockScreen
+        ZStack {
+            Group {
+                if unlocked {
+                    mainTabs
+                } else {
+                    lockScreen
+                }
+            }
+            // Round8：inactive（app switcher／驗證彈窗）嗰陣遮住，
+            // 快照唔會影到帳目金額。
+            if AppLockPolicy.shouldCover(faceIDEnabled: FeatureStore.faceIDEnabled,
+                                         isInactive: scenePhase == .inactive) {
+                Theme.background.ignoresSafeArea()
             }
         }
         .keyboardDismissable()
         .preferredColorScheme(preferredScheme)
         .onAppear {
             if !unlocked {
+                authenticate()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if AppLockPolicy.shouldRelock(faceIDEnabled: FeatureStore.faceIDEnabled,
+                                          isBackground: phase == .background) {
+                unlocked = false
+                authFailed = false
+            } else if phase == .active && !unlocked {
                 authenticate()
             }
         }
@@ -51,6 +97,12 @@ struct ContentView: View {
                     Text(AppLanguage.text("驗證失敗，請再試。", "Verification failed. Please try again.", code: appLanguage))
                         .foregroundStyle(Theme.expense)
                 }
+                if authUnavailable {
+                    Text(AppLanguage.text("部機未設定密碼，驗證唔到。請去 iOS 設定設定密碼，再返嚟解鎖。", "No device passcode is set, so verification is unavailable. Set a passcode in iOS Settings, then come back to unlock.", code: appLanguage))
+                        .foregroundStyle(Theme.expense)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
                 Button(AppLanguage.text("用 Face ID / 密碼解鎖", "Unlock with Face ID / Passcode")) {
                     authenticate()
                 }
@@ -65,17 +117,25 @@ struct ContentView: View {
     }
 
     private func authenticate() {
+        // Round8：防重入（onAppear + 撳掣 + scenePhase active 同時觸發
+        // 會彈幾個驗證框互相打架）。
+        guard !authenticating else { return }
         let context = LAContext()
         var error: NSError? = nil
         if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
+            authenticating = true
+            authUnavailable = false
             context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: AppLanguage.text("解鎖 Meowneys", "Unlock Meowneys")) { success, _ in
                 DispatchQueue.main.async {
+                    authenticating = false
                     unlocked = success
                     authFailed = !success
                 }
             }
         } else {
-            unlocked = true
+            // Fail-closed：驗證唔到保持鎖定，唔再直接放行。
+            unlocked = AppLockPolicy.unlockedAfterUnavailablePolicy()
+            authUnavailable = true
         }
     }
 
@@ -305,6 +365,8 @@ struct LedgerView: View {
             }
             .onChange(of: currentLedger) { _, newValue in
                 FeatureStore.currentLedger = newValue
+                // Round8：切帳本即刻更新 widget／Watch，唔好留舊帳本數字。
+                WidgetSnapshot.update(transactions: transactions)
             }
             .onChange(of: transactions.count) { _, _ in
                 WidgetSnapshot.update(transactions: transactions)

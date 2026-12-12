@@ -109,16 +109,10 @@ struct StatsView: View {
     }
 
     private var merchantRanking: [MerchantTotal] {
-        var totals: [String: Int] = [:]
-        for transaction in periodConfirmed where transaction.direction == .expense {
-            totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(for: transaction)
-        }
-        var result: [MerchantTotal] = []
-        for (merchant, total) in totals {
-            result.append(MerchantTotal(merchant: merchant, total: total))
-        }
-        result.sort { $0.total > $1.total }
-        return Array(result.prefix(10))
+        // Round 8：用共用 MerchantRankingCalculator（trim＋大小寫合併＋同額定序＋
+        // 空名顯示「未命名商戶」），同商戶排行榜卡／AI 排行一致。
+        MerchantRankingCalculator.ranking(transactions: periodConfirmed, direction: .expense, limit: 10)
+            .map { MerchantTotal(merchant: $0.merchant, total: $0.totalMinor) }
     }
 
     private var currentMonthExpenseTotal: Int {
@@ -128,7 +122,19 @@ struct StatsView: View {
     // v4.1.6：選中商戶今個月全部已確認支出交易。
     private var selectedMerchantTransactions: [LedgerTransaction] {
         guard let merchant = selectedMerchant else { return [] }
-        return periodConfirmed.filter { $0.direction == .expense && $0.merchant == merchant }
+        // Round 8：排名已按 trim＋小寫合併，詳情要包晒同一商戶嘅大小寫變體；
+        // 「未命名商戶」對應空名交易。
+        let selectedKey = MerchantRankingCalculator.merchantKey(merchant)
+        let unnamedKey = MerchantRankingCalculator.merchantKey(
+            AppLanguage.text("未命名商戶", "Unnamed merchant", code: appLanguage))
+        return periodConfirmed.filter { transaction in
+            guard transaction.direction == .expense else { return false }
+            let key = MerchantRankingCalculator.merchantKey(transaction.merchant)
+            if key.isEmpty {
+                return selectedKey == unnamedKey
+            }
+            return key == selectedKey
+        }
     }
 
     struct MonthBar: Identifiable {
@@ -162,8 +168,9 @@ struct StatsView: View {
         var ledger: String
         var language: String
         var currency: String
-        var transactionCount: Int
-        var transactionAmountSum: Int
+        // Round 8：全欄位簽名取代「筆數＋金額總和」——同額改分類／商戶／
+        // 日期／方向／狀態，或者匯率更新，都要令快取失效。
+        var transactionSignature: String
         var customCategorySignature: String
     }
 
@@ -173,10 +180,6 @@ struct StatsView: View {
     }
 
     private var snapshot: Snapshot {
-        var amountSum = 0
-        for transaction in transactions {
-            amountSum += transaction.amountMinor + transaction.hkdMinor
-        }
         let key = SnapshotKey(
             granularity: granularity,
             periodOffset: periodOffset,
@@ -185,9 +188,10 @@ struct StatsView: View {
             ledger: currentLedger,
             language: appLanguage,
             currency: displayCurrency,
-            transactionCount: transactions.count,
-            transactionAmountSum: amountSum,
-            customCategorySignature: FeatureStore.customCategories.map { $0.name + $0.colorHex }.joined(separator: "|")
+            transactionSignature: LedgerStats.signature(transactions: transactions),
+            customCategorySignature: FeatureStore.customCategories
+                .map { $0.name + $0.colorHex + $0.icon }
+                .joined(separator: "|")
         )
         if snapshotCache.key == key, let cached = snapshotCache.value {
             return cached
@@ -211,7 +215,11 @@ struct StatsView: View {
         let computed = Snapshot(
             bars: bars,
             maxBarTotal: max(1, bars.map { $0.total }.max() ?? 1),
-            legendCategories: legendTotals.sorted { $0.value > $1.value }.map { $0.key },
+            // Round 8：圖例同額按分類名排，次序穩定。
+            legendCategories: legendTotals.sorted {
+                if $0.value != $1.value { return $0.value > $1.value }
+                return $0.key.rawValue < $1.key.rawValue
+            }.map { $0.key },
             segmentColors: colors,
             categoryTotals: totals,
             grandTotal: LedgerStats.total(confirmed, direction: direction),
@@ -952,16 +960,9 @@ struct AIInsightsView: View {
     }
 
     private var topMerchants: [MerchantTotal] {
-        var totals: [String: Int] = [:]
-        for transaction in currentMonthConfirmed where transaction.direction == .expense {
-            totals[transaction.merchant, default: 0] += FeatureStore.convertedMinor(for: transaction)
-        }
-        var result: [MerchantTotal] = []
-        for (merchant, total) in totals {
-            result.append(MerchantTotal(merchant: merchant, total: total))
-        }
-        result.sort { $0.total > $1.total }
-        return Array(result.prefix(3))
+        // Round 8：用共用 MerchantRankingCalculator，同統計頁排名一致。
+        MerchantRankingCalculator.ranking(transactions: currentMonthConfirmed, direction: .expense, limit: 3)
+            .map { MerchantTotal(merchant: $0.merchant, total: $0.totalMinor) }
     }
 
     private var subscriptionMonthlyMinor: Int {

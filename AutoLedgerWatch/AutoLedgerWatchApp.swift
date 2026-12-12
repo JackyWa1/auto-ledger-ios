@@ -13,8 +13,19 @@ struct AutoLedgerWatchApp: App {
 struct WatchContentView: View {
     @State private var todayExpenseMinor = 0
     @State private var pendingCount = 0
+    // Round8：跟 iPhone 嘅隱藏結餘同顯示貨幣，唔再永遠顯示真金額。
+    @State private var hideBalances = false
+    @State private var displayCurrency = "HKD"
     @State private var amountText = ""
     @State private var message = ""
+
+    private var expenseText: String {
+        if hideBalances { return "****" }
+        if displayCurrency == "JPY" || displayCurrency == "KRW" {
+            return displayCurrency + " " + String(todayExpenseMinor)
+        }
+        return displayCurrency + " " + String(format: "%.2f", Double(todayExpenseMinor) / 100.0)
+    }
 
     var body: some View {
         ScrollView {
@@ -24,7 +35,7 @@ struct WatchContentView: View {
                 Text("今日支出")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(String(format: "$%.2f", Double(todayExpenseMinor) / 100.0))
+                Text(expenseText)
                     .font(.title3)
                     .fontWeight(.bold)
                 Text("待確認 " + String(pendingCount) + " 筆")
@@ -43,9 +54,11 @@ struct WatchContentView: View {
             .padding()
         }
         .onAppear {
-            WatchSessionHelper.shared.activate { expense, pending in
+            WatchSessionHelper.shared.activate { expense, pending, hide, currency in
                 todayExpenseMinor = expense
                 pendingCount = pending
+                hideBalances = hide
+                displayCurrency = currency
             }
         }
     }
@@ -63,9 +76,9 @@ struct WatchContentView: View {
 
 final class WatchSessionHelper: NSObject, WCSessionDelegate {
     static let shared = WatchSessionHelper()
-    private var onUpdate: ((Int, Int) -> Void)? = nil
+    private var onUpdate: ((Int, Int, Bool, String) -> Void)? = nil
 
-    func activate(onUpdate: @escaping (Int, Int) -> Void) {
+    func activate(onUpdate: @escaping (Int, Int, Bool, String) -> Void) {
         self.onUpdate = onUpdate
         if WCSession.isSupported() {
             WCSession.default.delegate = self
@@ -86,16 +99,20 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         let context = session.receivedApplicationContext
         let expense = context["widgetTodayExpenseMinor"] as? Int ?? 0
         let pending = context["widgetPendingCount"] as? Int ?? 0
+        let hide = context["widgetHideBalances"] as? Bool ?? false
+        let currency = context["widgetDisplayCurrency"] as? String ?? "HKD"
         DispatchQueue.main.async {
-            self.onUpdate?(expense, pending)
+            self.onUpdate?(expense, pending, hide, currency)
         }
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         let expense = applicationContext["widgetTodayExpenseMinor"] as? Int ?? 0
         let pending = applicationContext["widgetPendingCount"] as? Int ?? 0
+        let hide = applicationContext["widgetHideBalances"] as? Bool ?? false
+        let currency = applicationContext["widgetDisplayCurrency"] as? String ?? "HKD"
         DispatchQueue.main.async {
-            self.onUpdate?(expense, pending)
+            self.onUpdate?(expense, pending, hide, currency)
         }
     }
 }

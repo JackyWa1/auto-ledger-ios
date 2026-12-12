@@ -22,6 +22,9 @@ struct ChingCSVRow: Identifiable {
     var merchant: String
     var note: String
     var fingerprint: String
+    /// Round8 以前用成行原文計嘅舊指紋；已匯入交易存嘅係呢個，
+    /// 去重嗰陣新舊一齊查，升級後再入舊檔唔會重複。
+    var legacyFingerprint: String = ""
 }
 
 struct ChingCSVPreview {
@@ -124,8 +127,23 @@ enum ChingCSVImporter {
             }
             let accountName = field(accountCol).isEmpty ? "現金" : field(accountCol)
             let destination = field(toAccountCol)
-            // 指紋用成行原文：同一檔再入，逐行撞返，全部判重複。
-            let fingerprint = BankMessageParser.fingerprint(for: "ching-csv|" + line)
+            // Round8：指紋用正規化欄位（引號有無、128.0 vs 128.00、
+            // 欄位次序唔同、日期秒數有無都撞得返），唔再用成行原文；
+            // 舊原文指紋保留做 legacyFingerprint，去重一齊查。
+            let canonical = [
+                String(Int(date.timeIntervalSince1970)),
+                direction.rawValue,
+                String(amountMinor),
+                currencyCode,
+                String(hkdMinor),
+                categoryName,
+                accountName,
+                destination,
+                merchant,
+                note
+            ].joined(separator: "|")
+            let fingerprint = BankMessageParser.fingerprint(for: "ching-csv-v2|" + canonical)
+            let legacyFingerprint = BankMessageParser.fingerprint(for: "ching-csv|" + line)
             rows.append(ChingCSVRow(
                 id: offset,
                 date: date,
@@ -138,7 +156,8 @@ enum ChingCSVImporter {
                 destinationAccount: destination,
                 merchant: merchant,
                 note: note,
-                fingerprint: fingerprint
+                fingerprint: fingerprint,
+                legacyFingerprint: legacyFingerprint
             ))
         }
         return rows
@@ -155,10 +174,15 @@ enum ChingCSVImporter {
         var fresh: [ChingCSVRow] = []
         var duplicates = 0
         for row in rows {
-            if seen.contains(row.fingerprint) {
+            // 新舊指紋任何一個撞到都當重複（舊版匯入存嘅係原文指紋）。
+            if seen.contains(row.fingerprint)
+                || (!row.legacyFingerprint.isEmpty && seen.contains(row.legacyFingerprint)) {
                 duplicates += 1
             } else {
                 seen.insert(row.fingerprint)
+                if !row.legacyFingerprint.isEmpty {
+                    seen.insert(row.legacyFingerprint)
+                }
                 fresh.append(row)
             }
         }
@@ -227,8 +251,20 @@ enum ChingCSVImporter {
         }
         UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
 
+        // Round8：匯入當刻再查一次現有指紋。preview 係揀檔嗰陣計嘅，
+        // 之後先確認（或者唔小心確認兩次）唔可以重複入帳。
+        let existing = (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
+        var seen = Set(existing.map { $0.fingerprint })
         var inserted = 0
         for row in preview.freshRows {
+            if seen.contains(row.fingerprint)
+                || (!row.legacyFingerprint.isEmpty && seen.contains(row.legacyFingerprint)) {
+                continue
+            }
+            seen.insert(row.fingerprint)
+            if !row.legacyFingerprint.isEmpty {
+                seen.insert(row.legacyFingerprint)
+            }
             let resolved = resolveCategory(row: row, choices: choices)
             let transaction = LedgerTransaction(
                 createdAt: row.date,

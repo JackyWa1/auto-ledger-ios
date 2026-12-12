@@ -80,7 +80,7 @@ struct TrendSummary: Equatable {
     var totalMinor: Int
     /// 每個 bucket 平均（total / bucketCount，四捨五入）。
     var averageMinor: Int
-    /// 最大嗰個 bucket；全零時回傳最後一個 bucket。
+    /// 最大嗰個 bucket；同額（包括全零）取最早嗰個，結果穩定。
     var maxBucket: TrendBucket?
 }
 
@@ -234,7 +234,17 @@ enum TrendCalculator {
     static func summary(of buckets: [TrendBucket]) -> TrendSummary {
         let total = buckets.reduce(0) { $0 + $1.totalMinor }
         let average = buckets.isEmpty ? 0 : Int((Double(total) / Double(buckets.count)).rounded())
-        let maxBucket = buckets.max { $0.totalMinor < $1.totalMinor }
+        // Round 8：同額取最早嗰個 bucket（舊註解寫全零回最後一個，同實際行為不符）。
+        var maxBucket: TrendBucket? = nil
+        for bucket in buckets {
+            if let current = maxBucket {
+                if bucket.totalMinor > current.totalMinor {
+                    maxBucket = bucket
+                }
+            } else {
+                maxBucket = bucket
+            }
+        }
         return TrendSummary(totalMinor: total, averageMinor: average, maxBucket: maxBucket)
     }
 }
@@ -953,28 +963,55 @@ struct MerchantRankEntry: Identifiable {
 }
 
 /// 商戶排名計算：只計已確認、未入垃圾桶、指定方向嘅交易。
+/// Round 8：商戶名 trim 後再按小寫合併——銀行訊息「NETFLIX」、
+/// 手動「Netflix」、匯入「 netflix 」係同一商戶，唔可以拆成三名。
+/// 顯示名取最常見嘅寫法；同頻優先有小寫字母嘅寫法，再按字典序，結果穩定。
 enum MerchantRankingCalculator {
+    /// 合併 key：trim + 小寫。空名回空字串，顯示嗰陣先換做「未命名商戶」。
+    static func merchantKey(_ merchant: String) -> String {
+        merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     static func ranking(
         transactions: [LedgerTransaction],
         direction: TransactionDirection = .expense,
         limit: Int = 10
     ) -> [MerchantRankEntry] {
         var grouped: [String: [LedgerTransaction]] = [:]
+        var variants: [String: [String: Int]] = [:]
         for transaction in transactions {
             guard transaction.status == .confirmed,
                   !transaction.isTrashed,
                   transaction.direction == direction else { continue }
             let name = transaction.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = name.isEmpty ? AppLanguage.text("未命名商戶", "Unnamed merchant") : name
+            let key = name.lowercased()
             grouped[key, default: []].append(transaction)
+            if !name.isEmpty {
+                variants[key, default: [:]][name, default: 0] += 1
+            }
         }
         let grandTotal = grouped.values.flatMap { $0 }
             .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
-        var entries = grouped.map { merchant, merchantTransactions -> MerchantRankEntry in
+        var entries = grouped.map { key, merchantTransactions -> MerchantRankEntry in
             let sorted = merchantTransactions.sorted { $0.createdAt > $1.createdAt }
             let total = sorted.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+            let displayName: String
+            if key.isEmpty {
+                displayName = AppLanguage.text("未命名商戶", "Unnamed merchant")
+            } else {
+                let counts = variants[key] ?? [:]
+                displayName = counts.keys.sorted { lhs, rhs in
+                    let lhsCount = counts[lhs] ?? 0
+                    let rhsCount = counts[rhs] ?? 0
+                    if lhsCount != rhsCount { return lhsCount > rhsCount }
+                    let lhsHasLowercase = lhs.contains { $0.isLowercase }
+                    let rhsHasLowercase = rhs.contains { $0.isLowercase }
+                    if lhsHasLowercase != rhsHasLowercase { return lhsHasLowercase }
+                    return lhs < rhs
+                }.first ?? key
+            }
             return MerchantRankEntry(
-                merchant: merchant,
+                merchant: displayName,
                 totalMinor: total,
                 count: sorted.count,
                 share: grandTotal > 0 ? Double(total) / Double(grandTotal) : 0,
@@ -1371,7 +1408,11 @@ enum WeeklySavingsCalculator {
             }
         }
 
-        let top = categoryTotals.max { $0.value < $1.value }
+        // Round 8：同額按分類名排，唔受 Dictionary 次序影響（同分類排行一致）。
+        let top = categoryTotals.sorted {
+            if $0.value != $1.value { return $0.value > $1.value }
+            return $0.key < $1.key
+        }.first
         return WeeklySavingsSummary(
             thisWeekExpenseMinor: thisWeek,
             lastWeekExpenseMinor: lastWeek,

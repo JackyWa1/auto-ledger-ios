@@ -314,7 +314,12 @@ enum LedgerStats {
 
     static func total(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> Int {
         var sum = 0
-        for transaction in transactions where transaction.direction == direction && !transaction.isTrashed {
+        // Round 8：同 confirmed() 一致，待確認唔計——唔可以靠 caller 預先過濾，
+        // 有 caller 直接傳成個 fetch 結果入嚟嗰陣，pending 會被當已確認加總。
+        for transaction in transactions
+        where transaction.direction == direction
+            && transaction.status == .confirmed
+            && !transaction.isTrashed {
             sum += FeatureStore.convertedMinor(for: transaction)
         }
         return sum
@@ -328,7 +333,11 @@ enum LedgerStats {
 
     static func categoryTotals(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> [CategoryTotal] {
         var totals: [ExpenseCategory: Int] = [:]
-        for transaction in transactions where transaction.direction == direction && !transaction.isTrashed {
+        // Round 8：同 total() 一致，待確認唔入分類總額。
+        for transaction in transactions
+        where transaction.direction == direction
+            && transaction.status == .confirmed
+            && !transaction.isTrashed {
             totals[transaction.category, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [CategoryTotal] = []
@@ -341,6 +350,45 @@ enum LedgerStats {
             return $0.category.rawValue < $1.category.rawValue
         }
         return result
+    }
+
+    /// Round 8：統計快取簽名（FNV-1a，確定性，唔受 fetch 次序影響）。
+    /// 舊快取 key 只睇交易筆數＋金額總和：改分類／商戶／日期／方向／狀態
+    /// 但金額不變嗰陣，統計頁會繼續顯示舊快取。呢度涵蓋所有影響統計嘅欄位，
+    /// 連匯率表一齊計（匯率更新後外幣總額要重計）。
+    static func signature(
+        transactions: [LedgerTransaction],
+        exchangeRates: [String: Double] = FeatureStore.exchangeRates
+    ) -> String {
+        var lines: [String] = []
+        lines.reserveCapacity(transactions.count + exchangeRates.count)
+        for transaction in transactions {
+            lines.append([
+                "\(transaction.createdAt.timeIntervalSince1970)",
+                "\(transaction.amountMinor)",
+                "\(transaction.hkdMinor)",
+                transaction.currencyCode,
+                transaction.directionRaw,
+                transaction.statusRaw,
+                transaction.merchant,
+                transaction.categoryRaw,
+                transaction.customCategoryName,
+                transaction.ledgerName,
+                transaction.accountName,
+                transaction.destinationAccount,
+                transaction.isTrashed ? "1" : "0"
+            ].joined(separator: "|"))
+        }
+        for code in exchangeRates.keys.sorted() {
+            lines.append("rate|\(code)|\(exchangeRates[code] ?? 0)")
+        }
+        lines.sort()
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in lines.joined(separator: "\n").utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(hash, radix: 16)
     }
 }
 

@@ -26,10 +26,13 @@ enum RecordSuccessToast: Equatable {
     case custom(String)
 
     static func from(_ transaction: LedgerTransaction) -> RecordSuccessToast {
-        let amountText = LedgerTransaction.format(
-            amountMinor: transaction.amountMinor,
-            currencyCode: transaction.currencyCode
-        )
+        // Round8：toast 同佢彈嘅本機通知都唔可以繞過隱藏結餘。
+        let amountText = FeatureStore.hideBalances
+            ? "****"
+            : LedgerTransaction.format(
+                amountMinor: transaction.amountMinor,
+                currencyCode: transaction.currencyCode
+            )
         if transaction.status == .pending {
             return .pending(merchant: transaction.merchant, amountText: amountText)
         }

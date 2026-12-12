@@ -359,6 +359,16 @@ AccountsView()
 .onChange(of: transactions.count) { _, _ in
 exportURL = nil
 }
+// Round8：改匯出範圍／自訂日期都要失效舊檔，唔好分享咗舊範圍嘅 CSV。
+.onChange(of: exportRange) { _, _ in
+exportURL = nil
+}
+.onChange(of: customExportStart) { _, _ in
+exportURL = nil
+}
+.onChange(of: customExportEnd) { _, _ in
+exportURL = nil
+}
 }
 }
 

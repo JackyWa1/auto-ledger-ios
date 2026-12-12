@@ -11,11 +11,14 @@ import WidgetKit
 enum WidgetSnapshot {
     static func update(transactions: [LedgerTransaction]) {
         let today = Calendar.current.startOfDay(for: Date())
+        // Round8：只計目前帳本（同帳目／統計／戶口頁一致）；以前計晒
+        // 所有帳本，切帳本之後 widget／Watch 數字同 app 入面對唔上。
+        let ledgerTransactions = transactions.filter { $0.ledgerName == FeatureStore.currentLedger }
         // v4.1.4：唔再只計 HKD，全部貨幣換算做顯示貨幣先加總（同 AI「今日支出」一致）。
-        let todayExpense = transactions
+        let todayExpense = ledgerTransactions
             .filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
             .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
-        let pending = transactions.filter { $0.status == .pending }.count
+        let pending = ledgerTransactions.filter { $0.status == .pending }.count
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
             defaults.set(todayExpense, forKey: "widgetTodayExpenseMinor")
             defaults.set(pending, forKey: "widgetPendingCount")
@@ -1078,6 +1081,14 @@ struct BackupView: View {
         }
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json, .data]) { result in
             handleImport(result)
+        }
+        // Round8：切帳本／交易數變咗就失效已產生嘅備份檔，唔好分享舊帳本
+        // 或者舊內容嘅備份（以前產生一次之後永遠分享同一份）。
+        .onChange(of: currentLedger) { _, _ in
+            exportURL = nil
+        }
+        .onChange(of: transactions.count) { _, _ in
+            exportURL = nil
         }
         // v4.1.6：揀咗備份檔之後先問「合併定覆寫」，用戶揀咗先至還原，唔再無條件覆寫設定。
         .confirmationDialog(AppLanguage.text("合併定覆寫？", "Merge or overwrite?", code: appLanguage), isPresented: $showingRestoreChoice) {

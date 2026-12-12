@@ -1,6 +1,9 @@
 import SwiftUI
 import SwiftData
 import UserNotifications
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 /// 重置／清空全部本機資料。
 /// 清除：所有交易（已確認、待確認、垃圾桶、收據）、自訂戶口／分類／標籤／帳本、
@@ -65,7 +68,23 @@ enum DataResetter {
             groupDefaults.set("HKD", forKey: "widgetDisplayCurrency")
             groupDefaults.set(false, forKey: "widgetHideBalances")
         }
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        // Round8：已送達通知（入面有商戶／金額）都要清，唔係重置完
+        // 通知中心仲睇到舊交易。
+        center.removeAllDeliveredNotifications()
+        // Round8：widget 即刻刷新、Watch 推零快照，唔好留舊今日支出。
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+        PhoneWatchSession.shared.pushSnapshot(todayExpenseMinor: 0, pendingCount: 0)
+        // Round8：AI 對話歷史同暫存匯出檔（備份 JSON／CSV，入面係全部
+        // 交易）一齊清，唔好重置完仲喺機入面留一份。
+        AIChatStore.shared.reset()
+        for name in ["auto-ledger-backup.json", "auto-ledger-transactions.csv"] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
 
