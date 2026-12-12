@@ -149,6 +149,10 @@ enum BankMessageParser {
            // Round34：移民申請費簡寫入面嘅「申請」係開支名
            // 本身，唔係推廣文案；推廣訊號少過兩組先豁免。
            !isImmigrationShorthand(lower),
+           // Round35：社區照顧券／院舍申請簡寫入面嘅「申請」
+           // 係開支名本身，唔係推廣文案；推廣訊號少過兩組
+           // 先豁免，長者優惠推廣（多組訊號）照忽略。
+           !isElderlyCareShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -206,7 +210,8 @@ enum BankMessageParser {
             || isCharityNotice(lower)
             || isSideHustleNotice(lower)
             || isMovingNotice(lower)
-            || isImmigrationNotice(lower)) {
+            || isImmigrationNotice(lower)
+            || isElderlyCareNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -625,6 +630,30 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round35：護老方向覆寫——院舍月費／社區照顧券
+        // 自付額／暫託費「轉賬成功」係俾外人嘅醫療支出，
+        // 唔係自己戶口轉賬；院舍按金退回／院舍費退款係
+        // 收入（跟返醫療）。排喺搬屋之後：院舍按金唔俾
+        // 裸「按金」搬屋表搶做家居。津貼／捐款／外傭／
+        // 樂悠咭喺 elderlyCareKind 排除，照舊薪金／慈善
+        // 雜費／家居／交通轉賬。
+        let elderlyCare = elderlyCareKind(in: lower, merchantLower: merchantLower)
+        if let elderlyCare = elderlyCare {
+            switch elderlyCare {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, elderlyCareIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -756,6 +785,15 @@ enum BankMessageParser {
         // 商戶優先同津貼／雅思／強積金排除喺 immigrationKind。
         if immigration != nil {
             category = .misc
+        }
+
+        // Round35：護老分類固定「醫療」（院舍／社區照顧／
+        // 暫託／認知障礙／輔具一律醫療，按金退回跟返開支
+        // 分類），唔俾按金搬屋家居、機構名慈善雜費、扶手
+        // 安裝裝修家居搶走；零售商戶優先同津貼／捐款／
+        // 外傭排除喺 elderlyCareKind。
+        if elderlyCare != nil {
+            category = .medical
         }
 
         // 7. 其他不確定因素。
@@ -1461,6 +1499,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round35：院舍月費／社區照顧券自付額唔係收入——
+        // 裸「護老開支」捷徑 fallback 唔可以當收入；院舍
+        // 按金退回／院舍費退款先係收入。排喺搬屋守衛之前，
+        // 院舍按金唔俾裸「按金」判錯。
+        if elderlyCareKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -1560,6 +1606,13 @@ enum BankMessageParser {
             in: merchantLower, merchantLower: merchantLower) {
             return sideHustle == .expense
         }
+        // Round35：院舍／社區照顧／暫託商戶係支出商戶；
+        // 院舍按金退回／院舍費退款唔係消費商戶。排喺搬屋
+        // 之前，院舍按金商戶唔俾裸「按金」判錯方向。
+        if let elderlyCare = elderlyCareKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return elderlyCare == .expense
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -1657,6 +1710,13 @@ enum BankMessageParser {
         // Round32：副業收入／入貨「轉賬成功」係外部收支，
         // 唔算強轉賬字眼；信用卡還款／增值照舊係。
         if sideHustleKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round35：院舍月費／暫託費「轉賬成功」係俾外人
+        // 嘅錢，院舍按金退回係外部收入，都唔算強轉賬
+        // 字眼；信用卡還款／增值照舊係。
+        if elderlyCareKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -1798,6 +1858,13 @@ enum BankMessageParser {
         // Round32：副業收入／入貨檔租係外部收支，唔填
         // 轉賬目的地；信用卡還款／銀包增值照舊填。
         if sideHustleKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round35：護老開支／院舍按金退回係外部收支，唔
+        // 填轉賬目的地；信用卡還款／銀包增值照舊填。
+        if elderlyCareKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -3750,6 +3817,11 @@ enum BankMessageParser {
     private static let immigrationIncomeKeywords = [
         "簽證費退款", "簽證退款", "退回簽證費",
         "醫療附加費退款", "移民費退款", "移民退款",
+        // Round35 compile sweep 修 Round34：顧問／律師／
+        // 申請費退款以前唔喺收入表，裸標題俾「移民顧問
+        // 費」支出詞判做已知消費商戶。
+        "移民顧問費退款", "移民律師費退款",
+        "移民申請費退款",
         "護照費退款", "申請費退回",
         "visa fee refund", "visa refund",
         "immigration health surcharge refund", "ihs refund"
@@ -3821,6 +3893,139 @@ enum BankMessageParser {
         return nil
     }
 
+    /// Round35：香港護老／長期護理開支用詞（院舍月費／
+    /// 按金／宿位／院舍券、社區照顧服務券自付額、日間
+    /// 照顧／暫託／喘息、護老者支援、居家安老／長期
+    /// 護理、認知障礙／腦退化訓練、輔具租借／護理床／
+    /// 氧氣機、樂齡家居改裝／扶手安裝），唔開新分類，
+    /// 一律歸「醫療」（跟 Round19 護老院／陪診／平安鐘
+    /// 一致，係父母長期照顧開支）。以前全 repo 零命中：
+    /// 「院舍按金」俾裸「按金」搬屋表搶做家居、「東華
+    /// 三院院舍月費」俾機構名搶做慈善雜費、「社區照顧
+    /// 券自付額／長者暫託」跌做其他＋未知商戶。裸「照顧
+    /// ／暫託幼兒／日間照顧兒童」唔入／排除——育兒託管
+    /// 歸教育；照顧者／護老者津貼照舊薪金、捐款俾院舍
+    /// 照舊慈善雜費、外傭照顧長者照舊家居、樂悠咭照舊
+    /// 交通，全部喺 elderlyCareKind 排除。
+    private static let elderlyCareExpenseKeywords = [
+        "護老開支", "護老支出", "護老費用", "護老費",
+        "長者照顧開支", "長者照顧支出", "長者照顧費用",
+        "長者照顧費", "長者照顧服務", "長者照顧",
+        "院舍月費", "院舍費用", "院舍費", "院舍按金",
+        "院舍宿位費", "院舍宿位", "院舍券", "長者院舍",
+        "護養院", "安老宿位", "長者宿位", "宿位費",
+        "安老服務費", "安老服務", "長者服務費",
+        "社區照顧服務券", "社區照顧券", "社區照顧服務",
+        "社區照顧", "長者社區照顧", "改善家居及社區照顧",
+        "綜合家居照顧", "日間照顧中心", "長者日間照顧",
+        "日間照顧服務",
+        "長者地區中心", "長者鄰舍中心",
+        "暫託宿位", "長者暫託", "暫託服務費", "暫託服務",
+        "暫託費", "喘息服務",
+        "護老者支援", "照顧者支援服務", "照顧者支援",
+        "居家安老", "長期護理保險", "長期護理",
+        "認知障礙症", "認知障礙", "腦退化症", "腦退化",
+        "記憶門診", "認知訓練", "柏金遜症", "柏金遜",
+        "吞嚥治療", "護送服務",
+        "輔具租借", "輔具租賃", "輪椅租借", "護理床",
+        "醫療床", "氧氣機", "呼吸機", "抽痰機",
+        "浴椅", "便椅", "防褥瘡床褥", "防褥瘡",
+        "造口用品", "鼻胃管",
+        "樂齡家居改裝", "長者家居改裝", "樂齡改裝",
+        "扶手安裝", "長者扶手",
+        "residential care home", "residential care",
+        "elderly home", "care home fee", "care home",
+        "respite care", "day care centre for elderly",
+        "elderly day care", "community care voucher",
+        "community care service", "home care service",
+        "long-term care", "long term care",
+        "dementia care", "nursing bed",
+        "oxygen concentrator",
+        "院舍", "護老"
+    ]
+
+    /// Round35：院舍按金退回／院舍費退款係收入，跟返
+    /// 開支分類「醫療」（同按金退回跟家居慣例），唔當
+    /// 薪金。以前「院舍按金退回 HKD 20,000 已入賬」俾
+    /// 裸「按金退回」搬屋表搶做家居收入。
+    private static let elderlyCareIncomeKeywords = [
+        "院舍按金退回", "退回院舍按金", "院舍按金退款",
+        "院舍月費退款", "院舍費退款", "院舍退款",
+        "暫託費退款", "暫託服務退款", "社區照顧券退款",
+        "護老費退款", "長者照顧費退款",
+        "care home deposit refund", "residential care refund",
+        "respite care refund"
+    ]
+
+    private static let elderlyCareCategoryKeywords =
+        elderlyCareExpenseKeywords + elderlyCareIncomeKeywords
+
+    /// Round35：護老訊息方向種類。開支同退款都歸醫療。
+    private enum ElderlyCareKind {
+        case income, expense
+    }
+
+    /// 判斷訊息係邊種護老交易，唔係回 nil。照顧者／
+    /// 護老者津貼（薪金）、捐款俾院舍（慈善雜費）、
+    /// 外傭／家傭照顧長者（家居）、樂悠咭／復康巴士
+    /// （交通）、安老按揭（Round28 其他）、暫託幼兒
+    /// （教育）、寵物、信用卡還款全部唔入。商戶名
+    /// 優先：惠康買護理床、IKEA 買扶手照跟商戶表
+    /// （跟 Round18–34 慣例）。次序重要：明細明講實付
+    /// ／自付額嘅院舍費贏順帶提嘅津貼（成筆係支出）；
+    /// 退款複合詞贏裸「院舍」支出詞；院舍收到月費入賬
+    /// 係供應商收入，唔係自己俾護老費。
+    private static func elderlyCareKind(
+        in lower: String, merchantLower: String = ""
+    ) -> ElderlyCareKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "外傭", "家傭", "工人姐姐",
+                               "樂悠咭", "joyyou", "長者乘車",
+                               "兩蚊乘車", "復康巴士",
+                               "安老按揭", "寵物", "獸醫",
+                               "暫託幼兒", "幼兒暫託",
+                               "日間照顧兒童", "兒童日間照顧"]) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, elderlyCareCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, elderlyCareExpenseKeywords),
+           containsAny(lower, ["實付", "自付額", "已付款",
+                               "付款成功", "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, ["津貼", "allowance"]) {
+            return nil
+        }
+        if containsAny(lower, elderlyCareIncomeKeywords) {
+            return .income
+        }
+        // 院舍／護理機構收到月費入賬係供應商收入，唔係
+        // 自己俾護老費；有付款字眼先當護老開支。
+        if containsAny(lower, elderlyCareExpenseKeywords),
+           containsAny(lower, ["已入賬", "已入帳", "收到",
+                               "收款", "收入", "credited",
+                               "received"]),
+           !containsAny(lower, ["已付款", "付款成功", "已扣賬",
+                                "已扣款", "轉賬成功"]) {
+            return nil
+        }
+        if containsAny(lower, elderlyCareExpenseKeywords) {
+            return .expense
+        }
+        return nil
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -3884,6 +4089,9 @@ enum BankMessageParser {
         // Round34：簽證費退款係收入方向（移民開支喺支出
         // 表，距離決勝後 parse 移民覆寫定方向）。
         + immigrationIncomeKeywords
+        // Round35：院舍按金退回係收入方向（護老開支喺
+        // 支出表，距離決勝後 parse 護老覆寫定方向）。
+        + elderlyCareIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -3910,6 +4118,8 @@ enum BankMessageParser {
         + movingExpenseKeywords
         // Round34：簽證費／移民顧問費係支出方向。
         + immigrationExpenseKeywords
+        // Round35：院舍月費／社區照顧券自付額係支出方向。
+        + elderlyCareExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -4229,7 +4439,11 @@ enum BankMessageParser {
                     "視光中心", "住院保險", "危疾保險", "自願醫保",
                     "醫療保險", "長者醫療券", "醫療券",
                     "nursing home", "elderly care", "elderly health",
-                    "hearing aid", "wheelchair"]),
+                    "hearing aid", "wheelchair"]
+                    // Round35：院舍／社區照顧／暫託／認知障礙
+                    // 商戶名預設醫療，排喺家居搬屋按金之前，
+                    // 「院舍按金」唔俾裸「按金」搶做家居。
+                    + elderlyCareCategoryKeywords),
         (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車", "易通行", "tunnel", "toll", "parking",
             // Round21：gig 送遞平台（俾錢叫車嗰陣）／電單車開支。
             "lalamove", "gogox", "電單車"]
@@ -4493,6 +4707,20 @@ enum BankMessageParser {
             merchantLower: merchantLower) {
             return debtCat
         }
+        // Round35：護老預檢——院舍按金（按金搬屋家居）、
+        // 東華三院院舍月費（機構名慈善雜費）、扶手安裝
+        // （裝修家居）一律醫療，院舍按金退回入賬唔會變
+        // 薪金，排喺慈善／搬屋預檢之前。零售商戶優先同
+        // 津貼／捐款／外傭排除喺 elderlyCareKind。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["照顧者津貼", "護老者津貼",
+                        "長者照顧津貼", "carer allowance"]) {
+            return .salary
+        }
+        if elderlyCareKind(in: merchantLower + " " + messageLower,
+                           merchantLower: merchantLower) != nil {
+            return .medical
+        }
         // Round31：慈善預檢——機構名入面嘅醫院／學校／
         // 基金字眼唔可以搶分類，捐款一律雜費，排喺自由
         // 工作預檢之前，捐款退款入賬唔會變薪金。零售商戶
@@ -4624,6 +4852,10 @@ enum BankMessageParser {
             // Round34：移民全文鏡像（未知商戶靠全文分類）；
             // 津貼排喺上面薪金，移民津貼唔會變雜費支出。
             (.misc, immigrationCategoryKeywords),
+            // Round35：護老全文鏡像（未知商戶靠全文分類）；
+            // 津貼排喺上面薪金，照顧者津貼唔會變醫療支出，
+            // 院舍按金排喺下面搬屋家居之前。
+            (.medical, elderlyCareCategoryKeywords),
             // Round21：營運開支全文鏡像（未知商戶靠全文分類）；
             // 收入字眼預檢喺上面，平台結算入賬唔會變雜費支出。
             (.misc, gigBusinessExpenseKeywords),
@@ -5214,6 +5446,50 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round35：社區照顧券／院舍申請簡寫入面嘅「申請」
+    /// 係開支名本身，唔係推廣文案。推廣訊號少過兩組先
+    /// 豁免，長者優惠推廣（多組訊號）照忽略。
+    private static func isElderlyCareShorthand(_ lower: String) -> Bool {
+        elderlyCareKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Round35：護老預算／院舍報價／預計院舍費／輪候
+    /// 宿位／安老服務統一評估／暫託申請審批中／院舍
+    /// 月費未繳／累計護老開支係未俾或者已入過帳嘅錢，
+    /// 唔係今次交易；以前「院舍預算 HKD 200,000」
+    /// 「輪候宿位 HKD 12,000」「累計護老開支 HKD
+    /// 150,000」會當支出入帳，真俾嗰陣再入一次雙重
+    /// 計算。已有明確完成字眼（已付款／已繳付…）嗰陣
+    /// caller 唔適用，明細同時寫預算同已付款照入付款
+    /// 嗰筆。
+    private static func isElderlyCareNotice(_ lower: String) -> Bool {
+        guard elderlyCareKind(in: lower) != nil
+            || containsAny(lower, ["護老預算", "院舍預算",
+                                   "預計院舍", "輪候宿位",
+                                   "統一評估", "長者咭優惠",
+                                   "暫託申請", "社區照顧券申請"])
+        else { return false }
+        if containsAny(lower, ["護老預算", "護老開支預算",
+                               "長者照顧預算", "院舍預算",
+                               "院舍報價", "報價單",
+                               "預計院舍費", "預計院舍月費",
+                               "預計護老開支",
+                               "輪候宿位", "宿位輪候",
+                               "安老服務統一評估", "統一評估結果",
+                               "暫託申請審批", "申請審批中",
+                               "社區照顧券申請審批",
+                               "院舍月費未繳", "護老費未繳",
+                               "暫託費未繳",
+                               "累計護老開支", "護老開支總額",
+                               "累計院舍開支",
+                               "elderly care budget",
+                               "care home quote",
+                               "respite pending"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -5407,6 +5683,8 @@ enum BankMessageParser {
         + movingExpenseKeywords
         // Round34：簽證費／移民顧問費都係交易字眼。
         + immigrationExpenseKeywords
+        // Round35：院舍月費／暫託費都係交易字眼。
+        + elderlyCareExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -5435,6 +5713,9 @@ enum BankMessageParser {
         // Round34：簽證費退款係收入字眼（移民開支唔入
         // 呢度，looksLikeIncome 移民守衛先判）。
         + immigrationIncomeKeywords
+        // Round35：院舍按金退回係收入字眼（護老開支唔
+        // 入呢度，looksLikeIncome 護老守衛先判）。
+        + elderlyCareIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -5470,6 +5751,9 @@ enum BankMessageParser {
         // Round34：移民用詞貼住金額嗰陣係交易金額；實付
         // 標籤要贏預算／投資額要求字眼。
         + immigrationCategoryKeywords
+        // Round35：護老用詞貼住金額嗰陣係交易金額；自付
+        // 額標籤要贏預算／輪候字眼。
+        + elderlyCareCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -5520,7 +5804,11 @@ enum BankMessageParser {
         // 簽證費入帳。
         "移民預算", "預計移民費", "移民報價",
         "累計移民開支", "移民開支總額", "投資額要求",
-        "資金證明要求", "存款要求"
+        "資金證明要求", "存款要求",
+        // Round35：護老預算／院舍報價／累計護老開支係
+        // 預算快照，唔好揀預算數當今期院舍月費入帳。
+        "護老預算", "預計院舍費", "院舍報價",
+        "累計護老開支", "護老開支總額", "累計院舍開支"
     ]
 
     private static let knownMerchants = [
@@ -5752,6 +6040,24 @@ enum BankMessageParser {
         "身份證換領", "身份證補領", "補領身份證",
         "良民證", "無犯罪紀錄證明", "公證費", "文件公證",
         "學歷認證費", "移民費退款",
-        "移民", "簽證", "護照"
+        "移民顧問費退款", "移民律師費退款",
+        "移民申請費退款",
+        "移民", "簽證", "護照",
+        // Round35：護老／院舍／社區照顧簡寫，冇商戶標籤
+        // 都抽到商戶，方向唔肯定嗰陣開支詞當支出、院舍
+        // 按金退回當收入（預算／報價／輪候通知上面已先
+        // 忽略）。長複合詞同位置揀較長嗰個，唔會抽走
+        // 「院舍按金退回」剩「按金」、「社區照顧服務券」
+        // 剩「社區照顧」。
+        "護老開支", "長者照顧開支", "長者照顧費",
+        "院舍按金退回", "院舍按金退款", "院舍按金",
+        "院舍月費退款", "院舍月費", "院舍費退款",
+        "社區照顧服務券", "社區照顧券", "社區照顧服務",
+        "長者日間照顧", "日間照顧中心",
+        "暫託宿位", "長者暫託", "暫託服務", "喘息服務",
+        "護養院", "認知障礙症", "認知障礙", "腦退化",
+        "護老者支援", "照顧者支援", "居家安老",
+        "長期護理", "輔具租借", "護理床", "氧氣機",
+        "院舍", "社區照顧", "護老"
     ]
 }

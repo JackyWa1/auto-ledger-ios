@@ -72,7 +72,7 @@ final class Round34HKImmigrationTests: XCTestCase {
             ("無犯罪紀錄證明", .misc), ("公證費", .misc),
             ("文件公證", .misc), ("學歷認證費", .misc),
             ("簽證費退款", .misc), ("醫療附加費退款", .misc),
-            ("移民費退款", .misc),
+            ("移民費退款", .misc), ("移民顧問費退款", .misc),
         ])
     }
 
@@ -131,13 +131,15 @@ final class Round34HKImmigrationTests: XCTestCase {
             XCTAssertTrue(BankMessageParser.isKnownExpenseMerchant(
                 merchant: merchant, message: ""), merchant)
         }
-        for merchant in ["簽證費退款", "醫療附加費退款", "陳大文"] {
+        for merchant in ["簽證費退款", "醫療附加費退款",
+                         "移民顧問費退款", "陳大文"] {
             XCTAssertFalse(
                 BankMessageParser.isKnownExpenseMerchant(merchant: merchant, message: ""),
                 merchant)
         }
         XCTAssertTrue(BankMessageParser.looksLikeIncome("簽證費退款"))
         XCTAssertTrue(BankMessageParser.looksLikeIncome("醫療附加費退款"))
+        XCTAssertTrue(BankMessageParser.looksLikeIncome("移民顧問費退款"))
         // 裸簽證費／移民顧問費唔係收入，捷徑 fallback
         // 唔可以當收入（移民顧問費有「顧問費」字眼）。
         for title in ["簽證費", "移民顧問費", "護照續期", "移民費"] {
@@ -198,6 +200,10 @@ final class Round34HKImmigrationTests: XCTestCase {
              1500000, "簽證費退款", .misc, .income),
             ("醫療附加費退款 HKD 40,000.00 已入賬",
              4000000, "醫療附加費退款", .misc, .income),
+            // Round35 sweep：移民顧問費退款係收入雜費，
+            // 商戶抽全名，唔俾供應商收入守衛拗做薪金。
+            ("移民顧問費退款 HKD 30,000.00 已入賬",
+             3000000, "移民顧問費退款", .misc, .income),
             // 移民津貼照舊薪金收入，唔俾移民雜費搶走。
             ("移民津貼 HKD 50,000.00 已入賬",
              5000000, "移民", .salary, .income),
@@ -277,12 +283,21 @@ final class Round34HKImmigrationTests: XCTestCase {
         2026-12-04 12:00,income,15000.00,HKD,15000.00,簽證費退款,銀行,,,,,,,簽證費退款
         2026-12-05 12:00,expense,3000.00,HKD,3000.00,移民體檢,銀行,,,,,,,移民體檢
         2026-12-06 12:00,expense,230.00,HKD,230.00,高才通,銀行,,,,,,,高才通申請
+        2026-12-07 12:00,expense,370.00,HKD,370.00,身份證補領,銀行,,,,,,,補領身份證
+        2026-12-08 12:00,expense,1500.00,HKD,1500.00,公證費,銀行,,,,,,,文件公證
+        2026-12-09 12:00,income,50000.00,HKD,50000.00,移民津貼,銀行,,,,,,,移民津貼
         """
         let rows = ChingCSVImporter.parse(text: sample)
-        XCTAssertEqual(rows.count, 6)
-        for row in rows {
+        XCTAssertEqual(rows.count, 9)
+        // Round35 sweep：身份證補領／公證費 exact-key
+        // 補返雜費，移民津貼跟 parser 歸薪金唔係雜費。
+        let expected: [ExpenseCategory] = [
+            .misc, .misc, .misc, .misc, .misc, .misc,
+            .misc, .misc, .salary,
+        ]
+        for (row, category) in zip(rows, expected) {
             let resolved = ChingCSVImporter.resolveCategory(row: row, choices: [:])
-            XCTAssertEqual(resolved.category, .misc, row.categoryName)
+            XCTAssertEqual(resolved.category, category, row.categoryName)
             XCTAssertEqual(resolved.customName, "", row.categoryName)
         }
         // 用戶已有自訂「移民」分類：照用自訂，唔俾建議蓋過。
@@ -346,8 +361,9 @@ final class Round34HKImmigrationTests: XCTestCase {
 
     /// 合成帳本（「今日」2026-12-13）：今年移民開支
     /// 45,370（1 月簽證費 15,000＋12 月移民顧問費 30,000
-    /// ＋護照續期 370，待確認／未來日期唔計）；今年簽證
-    /// 費退款 15,000。寵物糧（雜費）唔計入移民主題。
+    /// ＋護照續期 370，待確認／未來日期唔計）；今年退
+    /// 款主題 15,370（簽證費退款 15,000＋護照費退款
+    /// 370）。寵物糧（雜費）唔計入移民主題。
     func testLocalAIImmigrationTopicTotals() {
         let savedLanguage = FeatureStore.appLanguage
         let savedCurrency = FeatureStore.displayCurrency
@@ -373,6 +389,9 @@ final class Round34HKImmigrationTests: XCTestCase {
             seedTxn(date(2026, 12, 7), merchant: "簽證費退款",
                     amountMinor: 1500000, direction: .income,
                     category: .misc),
+            seedTxn(date(2026, 12, 9), merchant: "護照費退款",
+                    amountMinor: 37000, direction: .income,
+                    category: .misc),
             seedTxn(date(2026, 12, 8), merchant: "簽證費",
                     amountMinor: 50000, direction: .expense,
                     category: .misc, status: .pending),
@@ -394,7 +413,14 @@ final class Round34HKImmigrationTests: XCTestCase {
         XCTAssertTrue(expense.contains("HKD 45,370.00") && expense.contains("3 筆"),
                       "實際：\(expense)")
         XCTAssertTrue(answer("今個月移民開支幾多？").contains("HKD 30,370.00"))
-        XCTAssertTrue(answer("今年簽證費退款幾多？").contains("HKD 15,000.00"))
+        // 退款主題合併計：簽證費退款 15,000＋護照費
+        // 退款 370＝15,370。
+        XCTAssertTrue(answer("今年簽證費退款幾多？").contains("HKD 15,370.00"))
+        // Round35 sweep：護照費退款入退款主題（唔係
+        // 移民開支），護照費／高才通問法入移民主題。
+        XCTAssertTrue(answer("今年護照費退款幾多？").contains("HKD 15,370.00"))
+        XCTAssertTrue(answer("今年護照費幾多？").contains("HKD 45,370.00"))
+        XCTAssertTrue(answer("今年高才通幾多？").contains("HKD 45,370.00"))
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年移民開支幾多？"))
         FeatureStore.appLanguage = "en"
         XCTAssertTrue(

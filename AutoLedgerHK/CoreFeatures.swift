@@ -3318,6 +3318,58 @@ enum LocalAIAnswer {
                                                    "resale income",
                                                    "ad revenue"])
         }
+        // Round35：護老主題——護老開支（院舍月費／社區
+        // 照顧券／暫託／陪診／平安鐘）同院舍按金退回
+        // 分開計，唔好俾醫療分類總額（包自己睇醫生／
+        // 藥費）答非所問。排喺稅務之後：「護老交稅幾多」
+        // 照答稅；院舍按金退回查詢排先，唔俾護老開支
+        // 主題搶走；排喺搬屋主題之前，明講院舍嘅按金
+        // 退回唔俾搬屋按金退回主題（查「按金退回」）搶走。
+        let asksElderlyCareRefund = query.contains("院舍按金退回")
+            || query.contains("院舍費退款") || query.contains("院舍退款")
+            || query.contains("暫託費退款")
+            || query.contains("care home refund")
+        if asksElderlyCareRefund {
+            return TopicQuestion(labelZh: "院舍按金退回",
+                                 labelEn: "care home deposit refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["院舍按金退回",
+                                                   "退回院舍按金",
+                                                   "院舍按金退款",
+                                                   "院舍費退款",
+                                                   "院舍退款",
+                                                   "暫託費退款"],
+                                 englishKeywords: ["care home deposit refund",
+                                                   "residential care refund"])
+        }
+        let asksElderlyCareExpense = query.contains("護老開支")
+            || query.contains("護老支出") || query.contains("護老費")
+            || query.contains("長者照顧開支")
+            || query.contains("院舍開支") || query.contains("院舍月費")
+            || query.contains("社區照顧") || query.contains("暫託費")
+            || query.contains("elderly care expense")
+            || query.contains("elderly care cost")
+            || query.contains("care home fee")
+        if asksElderlyCareExpense {
+            return TopicQuestion(labelZh: "護老開支",
+                                 labelEn: "elderly care expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["院舍", "護老",
+                                                   "長者照顧",
+                                                   "社區照顧",
+                                                   "暫託", "喘息服務",
+                                                   "護養院", "認知障礙",
+                                                   "腦退化", "陪診",
+                                                   "平安鐘", "安老院",
+                                                   "護老院", "長者中心",
+                                                   "長期護理",
+                                                   "居家安老"],
+                                 englishKeywords: ["elderly care",
+                                                   "residential care",
+                                                   "care home",
+                                                   "respite care",
+                                                   "community care"])
+        }
         // Round33：搬屋主題——搬屋開支（搬運／迷你倉／租金
         // 按金／地產佣金／交吉清潔）同按金退回分開計，唔好
         // 俾家居水電分類總額（包電費／寬頻／家用）答非所問。
@@ -3378,6 +3430,11 @@ enum LocalAIAnswer {
         let asksVisaRefund = query.contains("簽證費退款")
             || query.contains("簽證退款") || query.contains("醫療附加費退款")
             || query.contains("移民費退款")
+            // Round35 compile sweep 修 Round34：護照費／
+            // 移民顧問費退款以前跌入下面移民開支主題，
+            // 方向答反。
+            || query.contains("護照費退款")
+            || query.contains("移民顧問費退款")
             || query.contains("visa refund")
         if asksVisaRefund {
             return TopicQuestion(labelZh: "簽證費退款",
@@ -3387,6 +3444,8 @@ enum LocalAIAnswer {
                                                    "簽證退款",
                                                    "醫療附加費退款",
                                                    "移民費退款",
+                                                   "護照費退款",
+                                                   "移民顧問費退款",
                                                    "退回簽證費"],
                                  englishKeywords: ["visa refund",
                                                    "visa fee refund"])
@@ -3395,6 +3454,12 @@ enum LocalAIAnswer {
             || query.contains("移民支出") || query.contains("移民費")
             || query.contains("簽證費") || query.contains("移民顧問")
             || query.contains("護照續期") || query.contains("移民幾多")
+            // Round35 compile sweep 修 Round34：護照費／
+            // 公證費／移民體檢／良民證／高才通問法以前
+            // 入唔到移民主題，跌去總支出答非所問。
+            || query.contains("護照費") || query.contains("公證費")
+            || query.contains("移民體檢") || query.contains("良民證")
+            || query.contains("高才通")
             || query.contains("immigration expense")
             || query.contains("immigration cost")
             || query.contains("visa fee")
