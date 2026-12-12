@@ -1461,15 +1461,15 @@ extension FullFeatureLogicTests {
     func testRepaymentPaidCycleRollsToNextMonth() {
         let rule = cardRule(dueDay: 21)
         let due = calendar.startOfDay(for: date(2026, 12, 21))
-        XCTAssertFalse(CardRepaymentHelper.isPaid(rule: rule, dueDate: due))
-        CardRepaymentHelper.markPaid(rule: rule, dueDate: due)
-        XCTAssertTrue(CardRepaymentHelper.isPaid(rule: rule, dueDate: due))
+        XCTAssertFalse(CardRepaymentHelper.isPaid(rule: rule, dueDate: due, calendar: calendar))
+        CardRepaymentHelper.markPaid(rule: rule, dueDate: due, calendar: calendar)
+        XCTAssertTrue(CardRepaymentHelper.isPaid(rule: rule, dueDate: due, calendar: calendar))
         // 已還：就算喺逾期 14 日窗口內，都跳去下個月。
         XCTAssertEqual(CardRepaymentHelper.relevantDueDate(for: rule, reference: date(2026, 12, 26), calendar: calendar),
             calendar.startOfDay(for: date(2027, 1, 21)))
         // 唔同週期唔受影響。
         XCTAssertFalse(CardRepaymentHelper.isPaid(
-                rule: rule, dueDate: calendar.startOfDay(for: date(2027, 1, 21))))
+                rule: rule, dueDate: calendar.startOfDay(for: date(2027, 1, 21)), calendar: calendar))
     }
 
     func testRepaymentPaidCycleKeyFormat() {
