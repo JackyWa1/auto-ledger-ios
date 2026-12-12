@@ -3681,6 +3681,17 @@ enum LocalAIAnswer {
             || query.contains("喪禮費退款")
             || query.contains("龕位退款")
             || query.contains("墓地退款")
+            // Round39 compile sweep：退回寫法／骨灰龕退
+            // 款／收帛金／帛金退回問法以前跌去社交分類
+            // 總額答非所問。
+            || query.contains("喪禮費退回")
+            || query.contains("龕位退回")
+            || query.contains("墓地退回")
+            || query.contains("骨灰龕退款")
+            || query.contains("骨灰龕退回")
+            || query.contains("收帛金")
+            || query.contains("帛金退回")
+            || query.contains("帛金退款")
             || query.contains("funeral refund")
             || query.contains("condolence money")
         if asksFuneralIncome {
@@ -3697,7 +3708,16 @@ enum LocalAIAnswer {
                                                    "龕位退款",
                                                    "龕位退回",
                                                    "墓地退款",
-                                                   "骨灰龕退款"],
+                                                   "墓地退回",
+                                                   "骨灰龕退款",
+                                                   "骨灰龕退回",
+                                                   "靈位退款",
+                                                   "靈位退回",
+                                                   "花圈退款",
+                                                   "花圈退回",
+                                                   "收帛金",
+                                                   "帛金退回",
+                                                   "帛金退款"],
                                  englishKeywords: ["funeral refund",
                                                    "condolence money"])
         }
@@ -3706,6 +3726,12 @@ enum LocalAIAnswer {
             || query.contains("殮葬補助")
             || query.contains("恩恤金")
             || query.contains("撫恤金")
+            // Round39 compile sweep：殮葬津貼（冇費字）
+            // ／喪葬補助／綜援殮葬費問法以前跌去薪金總額。
+            || query.contains("殮葬津貼")
+            || query.contains("喪葬補助")
+            || query.contains("殮葬費補助")
+            || query.contains("綜援殮葬費")
             || query.contains("burial grant")
             || query.contains("funeral grant")
         if asksFuneralAllowance {
@@ -3717,6 +3743,8 @@ enum LocalAIAnswer {
                                                    "殮葬津貼",
                                                    "殮葬補助",
                                                    "喪葬補助",
+                                                   "殮葬費補助",
+                                                   "綜援殮葬費",
                                                    "恩恤金",
                                                    "撫恤金"],
                                  englishKeywords: ["burial grant",
@@ -3735,8 +3763,21 @@ enum LocalAIAnswer {
             || query.contains("墓地費")
             || query.contains("花圈費")
             || query.contains("喪禮幾多")
+            // Round39 compile sweep：花圈／龕位／墓地／
+            // 打齋／喪宴／帛金開支／殯儀／白事裸問法以
+            // 前跌去社交分類總額答非所問（退款／津貼查
+            // 詢排先，唔俾呢度搶走）。
+            || query.contains("花圈幾多")
+            || query.contains("龕位幾多")
+            || query.contains("墓地幾多")
+            || query.contains("打齋幾多")
+            || query.contains("喪宴幾多")
+            || query.contains("帛金開支")
+            || query.contains("殯儀幾多")
+            || query.contains("白事幾多")
             || query.contains("funeral expense")
             || query.contains("funeral cost")
+            || query.contains("funeral")
         if asksFuneralExpense {
             return TopicQuestion(labelZh: "喪禮開支",
                                  labelEn: "funeral expenses",
@@ -3764,11 +3805,123 @@ enum LocalAIAnswer {
                                                    "祭品",
                                                    "拜祭",
                                                    "掃墓",
-                                                   "死亡登記"],
+                                                   "死亡登記",
+                                                   // Round39：喪宴／
+                                                   // 吉儀／守夜出殯
+                                                   // 等商戶以前唔計
+                                                   // 入喪禮主題總額。
+                                                   "喪宴",
+                                                   "吉儀",
+                                                   "守夜",
+                                                   "出殯",
+                                                   "入殮",
+                                                   "棺材",
+                                                   "長生店",
+                                                   "死亡證",
+                                                   "花牌",
+                                                   "法事",
+                                                   "破地獄",
+                                                   "超度",
+                                                   "遺體",
+                                                   "告別式",
+                                                   "追思會"],
                                  englishKeywords: ["funeral expense",
                                                    "funeral",
                                                    "cremation",
                                                    "condolence"])
+        }
+
+        // Round39：法律主題——法律開支（律師費／訴訟費／
+        // 法庭罰款／調解仲裁）同賠償金／和解金／律師費
+        // 退款分開計，唔好俾其他分類總額（包稅務投資）
+        // 答非所問。排喺稅務之後：「法律交稅幾多」照答
+        // 稅；賠償金／退款查詢排先，唔俾法律開支主題搶
+        // 走。
+        let asksLegalIncome = query.contains("賠償金")
+            || query.contains("和解金")
+            || query.contains("訟費補償")
+            || query.contains("律師費退款")
+            || query.contains("律師費退回")
+            || query.contains("保釋金退回")
+            || query.contains("收到遺產")
+            || query.contains("compensation received")
+            || query.contains("settlement received")
+            || query.contains("legal fee refund")
+        if asksLegalIncome {
+            return TopicQuestion(labelZh: "賠償金",
+                                 labelEn: "compensation received",
+                                 direction: .income,
+                                 chineseKeywords: ["賠償金",
+                                                   "和解金",
+                                                   "訟費補償",
+                                                   "收回訟費",
+                                                   "律師費退款",
+                                                   "律師費退回",
+                                                   "法律費用退款",
+                                                   "法庭費退款",
+                                                   "保釋金退回",
+                                                   "保釋金退款",
+                                                   "收到遺產",
+                                                   "遺產收入",
+                                                   "法援資助"],
+                                 englishKeywords: ["compensation",
+                                                   "settlement received",
+                                                   "legal fee refund"])
+        }
+        let asksLegalExpense = query.contains("法律開支")
+            || query.contains("法律支出")
+            || query.contains("法律費用")
+            || query.contains("律師費")
+            || query.contains("訴訟費")
+            || query.contains("法庭費")
+            || query.contains("法庭罰款")
+            || query.contains("調解費")
+            || query.contains("仲裁費")
+            || query.contains("法援分擔費")
+            || query.contains("法律幾多")
+            || query.contains("律師幾多")
+            || query.contains("legal expense")
+            || query.contains("legal cost")
+            || query.contains("lawyer fee")
+            || query.contains("court fee")
+        if asksLegalExpense {
+            return TopicQuestion(labelZh: "法律開支",
+                                 labelEn: "legal expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["法律開支",
+                                                   "法律費用",
+                                                   "法律費",
+                                                   "法律諮詢",
+                                                   "法律顧問費",
+                                                   "律師費",
+                                                   "律師樓",
+                                                   "律師訂金",
+                                                   "律師尾款",
+                                                   "訴訟費",
+                                                   "訟費",
+                                                   "法庭費",
+                                                   "法庭罰款",
+                                                   "入稟費",
+                                                   "小額錢債",
+                                                   "勞資審裁",
+                                                   "調解費",
+                                                   "仲裁費",
+                                                   "法援分擔費",
+                                                   "法律援助費",
+                                                   "保釋金",
+                                                   "遺囑費",
+                                                   "平安紙",
+                                                   "持久授權書",
+                                                   "遺產承辦",
+                                                   "破產呈請",
+                                                   "宣誓費",
+                                                   "支付賠償金",
+                                                   "支付和解金"],
+                                 englishKeywords: ["legal expense",
+                                                   "legal fee",
+                                                   "lawyer fee",
+                                                   "court fee",
+                                                   "litigation"])
         }
         // Round33：搬屋主題——搬屋開支（搬運／迷你倉／租金
         // 按金／地產佣金／交吉清潔）同按金退回分開計，唔好

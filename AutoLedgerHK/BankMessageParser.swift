@@ -168,6 +168,10 @@ enum BankMessageParser {
            // 推廣訊號少過兩組先豁免，殯儀優惠推廣（多組
            // 訊號）照忽略。
            !isFuneralShorthand(lower),
+           // Round39：法律援助申請／法庭登記簡寫入面嘅
+           // 「申請／登記」係開支名本身，唔係推廣文案；
+           // 推廣訊號少過兩組先豁免，律師優惠推廣照忽略。
+           !isLegalShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -229,7 +233,8 @@ enum BankMessageParser {
             || isElderlyCareNotice(lower)
             || isDomesticHelperNotice(lower)
             || isSchoolNotice(lower)
-            || isFuneralNotice(lower)) {
+            || isFuneralNotice(lower)
+            || isLegalNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -754,6 +759,34 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round39：法律方向覆寫——律師費／訴訟費／法庭
+        // 罰款／調解仲裁費「轉賬成功」係俾律師樓／法庭
+        // 嘅其他支出，唔係自己戶口轉賬；賠償金／和解金／
+        // 訟費補償／律師費退款／保釋金退回係收入（跟返
+        // 其他）。排喺喪禮之後嘅效果靠 legalKind 排除：
+        // 買樓律師費（家居）、移民律師費（雜費）、證婚
+        // 律師費（社交）、公證費（雜費）、定額罰款（交
+        // 通）、保險賠償（家居／醫療）、律師薪金（薪
+        // 金）、捐款、信用卡還款全部唔入。律師樓收到律
+        // 師費入賬（供應商收入）喺 legalKind 排除，方
+        // 向交返通用判斷、分類照歸其他。
+        let legal = legalKind(in: lower, merchantLower: merchantLower)
+        if let legal = legal {
+            switch legal {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, legalIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -923,6 +956,17 @@ enum BankMessageParser {
         // 火化／人壽保險排除喺 funeralKind。
         if let funeral = funeral {
             category = funeral == .allowance ? .salary : .social
+        }
+
+        // Round39：法律分類固定「其他」（律師費／訴訟費／
+        // 法庭罰款／調解仲裁同賠償金／和解金／退款一律
+        // 其他，跟律師費／離婚律師費／遺囑律師費既有慣
+        // 例），唔俾顧問費薪金／雜費、年費訂閱、保險家
+        // 居搶走；零售商戶優先同買樓／移民／證婚／公證
+        // 排除喺 legalKind。律師薪金唔入 legalKind，照
+        // 歸薪金。
+        if legal != nil {
+            category = .other
         }
 
         // 7. 其他不確定因素。
@@ -1659,6 +1703,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round39：律師費／訴訟費／法庭罰款唔係收入——
+        // 裸「法律顧問費」有「顧問費」自由工作字眼，捷
+        // 徑 fallback 唔可以當收入；賠償金／和解金／律
+        // 師費退款／保釋金退回先係收入。
+        if legalKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -1799,7 +1851,8 @@ enum BankMessageParser {
         // 戶，捷徑 fallback 會當俾出去嘅支出（跟學校供
         // 應商守衛一致）。
         if containsAny(merchantLower, funeralExpenseKeywords),
-           containsAny(merchantLower, ["已入賬", "已入帳", "收到",
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "收到",
                                        "收款", "credited", "received"]),
            !containsAny(merchantLower, ["已付款", "付款成功",
                                         "已扣賬", "已扣款"]) {
@@ -1810,7 +1863,29 @@ enum BankMessageParser {
         // 之後以前跌落商戶表「學校」字眼判做支出商戶，
         // 捷徑 fallback 會當家長支出。
         if containsAny(merchantLower, schoolExpenseKeywords),
-           containsAny(merchantLower, ["已入賬", "已入帳", "收到",
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
+        // Round39：律師費／訴訟費／法庭費商戶係支出商
+        // 戶；賠償金／和解金／律師費退款／律師薪金（員
+        // 工收入）唔係消費商戶。
+        if let legal = legalKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return legal == .expense
+        }
+        if containsAny(merchantLower, legalSalaryKeywords) {
+            return false
+        }
+        // Round39：律師樓收到律師費已入賬係供應商收入，
+        // legalKind 回 nil 之後唔好跌落商戶表「律師費」
+        // 字眼判做支出商戶（跟學校／喪禮供應商守衛）。
+        if containsAny(merchantLower, legalExpenseKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "收到",
                                        "收款", "credited", "received"]),
            !containsAny(merchantLower, ["已付款", "付款成功",
                                         "已扣賬", "已扣款"]) {
@@ -1942,6 +2017,13 @@ enum BankMessageParser {
         // 錢，收到帛金／殮葬費津貼係外部收入，都唔算強
         // 轉賬字眼；信用卡還款／增值照舊係。
         if funeralKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round39：律師費／訴訟費「轉賬成功」係俾外人嘅
+        // 錢，賠償金／和解金係外部收入，都唔算強轉賬字
+        // 眼；信用卡還款／增值照舊係。
+        if legalKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2113,6 +2195,13 @@ enum BankMessageParser {
         // 外部收支，唔填轉賬目的地；信用卡還款／增值
         // 照舊填。
         if funeralKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round39：法律開支／賠償金和解金係外部收支，唔
+        // 填轉賬目的地；信用卡還款／增值照舊填。
+        if legalKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -4685,14 +4774,20 @@ enum BankMessageParser {
         if containsAny(lower, schoolExpenseKeywords) {
             // 學校收到雜費／債券入賬係供應商收入，唔係
             // 家長支出；有付款／轉賬成功字眼先當支出。
+            // Round39 compile sweep：裸「入賬／入帳／
+            // 到賬」都係供應商收入（以前學校雜費入賬判
+            // 做家長支出）；回 .refund（收入方向、跟返
+            // 教育）而唔係 nil——nil 嗰陣 parse 方向距離
+            // 打和會俾已知消費商戶拗返做支出。
             if !allowSupplierIncome,
-               containsAny(lower, ["已入賬", "已入帳", "收到",
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "收到",
                                    "收款", "收入", "credited",
                                    "received"]),
                !containsAny(lower, ["已付款", "付款成功",
                                     "已扣賬", "已扣款",
                                     "轉賬成功", "轉帳成功"]) {
-                return nil
+                return .refund
             }
             return .expense
         }
@@ -4769,12 +4864,13 @@ enum BankMessageParser {
         "喪禮訂金退款", "龕位退款", "墓地退款",
         "骨灰龕退款", "靈位退款", "火葬費退款",
         "喪禮退款", "殯葬費退款", "殮葬費退款",
-        "花圈退款", "殯儀退款",
+        "花圈退款", "殯儀退款", "帛金退款",
         // 「退回」寫法同退款一樣係收入（跟 Round38
         // compile sweep 修學校退回一致，唔好重蹈）。
         "殯儀費退回", "喪禮費退回", "龕位退回",
         "墓地退回", "骨灰龕退回", "殯儀訂金退回",
-        "靈位退回", "火葬費退回",
+        "靈位退回", "火葬費退回", "花圈退回",
+        "帛金退回",
         "funeral refund", "cremation refund",
         "condolence money received"
     ]
@@ -4874,15 +4970,218 @@ enum BankMessageParser {
         if containsAny(lower, funeralExpenseKeywords) {
             // 殯儀館收到殯儀費／家屬收到帛金入賬係收入，
             // 唔係俾出去嘅支出；有付款／轉賬成功字眼先
-            // 當支出。
+            // 當支出。Round39 compile sweep：裸「入賬／
+            // 入帳／到賬」都係供應商收入（以前殯儀費入
+            // 賬／帛金入賬判做俾出去嘅支出）；回 .income
+            // 而唔係 nil——nil 嗰陣 parse 方向距離打和
+            // 會俾已知消費商戶拗返做支出（帛金已入賬
+            // 以前就係咁錯判）。
             if !allowSupplierIncome,
-               containsAny(lower, ["已入賬", "已入帳", "收到",
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "收到",
                                    "收款", "收入", "credited",
                                    "received"]),
                !containsAny(lower, ["已付款", "付款成功",
                                     "已扣賬", "已扣款",
                                     "轉賬成功", "轉帳成功"]) {
-                return nil
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+
+    /// Round39：香港法律開支用詞（律師樓諮詢顧問、出庭
+    /// 聆訊、離婚家事訴訟、遺囑平安紙持久授權書遺產承
+    /// 辦、小額錢債勞資土地審裁處、法庭罰款、調解仲裁、
+    /// 法援分擔費、保釋金、破產清盤呈請、律師訂金尾
+    /// 款），唔開新分類，一律歸「其他」（跟律師費／離婚
+    /// 律師費／遺囑律師費既有慣例，同稅務投資一致）。
+    /// 以前呢啲用詞全 repo 零命中（得律師費跌做其他＋
+    /// 未知商戶）：訴訟費／法庭費／調解費／法援分擔費
+    /// 方向唔肯定變轉賬待確認、法律顧問費俾顧問費搶做
+    /// 薪金／雜費、律師費轉賬成功變自己戶口轉賬。裸
+    /// 「法」唔入表——法國餐廳、書法班都唔係法律開支，
+    /// 只認明確複合詞同裸「律師／法律／訴訟」簡寫；買
+    /// 樓／移民／證婚律師費、公證費、定額罰款、保險賠
+    /// 償、律師薪金喺 legalKind 排除。
+    private static let legalExpenseKeywords = [
+        "法律開支", "法律費用", "法律費", "律師費",
+        "律師樓費", "法律諮詢費", "法律咨詢費",
+        "法律諮詢", "法律顧問費", "事務律師費",
+        "大律師費", "出庭費", "聆訊費", "律師訂金",
+        "律師尾款", "法律訂金", "律師會費",
+        "離婚律師費", "離婚訴訟費", "家事訴訟費",
+        "撫養權訴訟費", "遺囑律師費", "遺囑費",
+        "立遺囑費", "平安紙費", "持久授權書費",
+        "授權書費", "遺產承辦費", "遺產管理費",
+        "遺產律師費", "訴訟費", "訟費", "法庭費",
+        "法庭收費", "入稟費", "申索費", "小額錢債費",
+        "小額錢債審裁處", "勞資審裁處費", "勞資審裁處",
+        "土地審裁處費", "家事法庭費", "區域法院費",
+        "高等法院費", "裁判法院費", "法庭罰款",
+        "法院罰款", "法庭傳票費", "傳票費",
+        "強制令申請費", "禁制令申請費", "扣押令費",
+        "調解費", "仲裁費", "調解員費", "仲裁員費",
+        "和解律師費", "支付和解金", "支付賠償金",
+        "賠償支出", "支付訟費", "訟費支出",
+        "法援分擔費", "法律援助分擔費", "法律援助費",
+        "法援費", "法律援助申請費", "保釋金",
+        "保釋擔保金", "法庭保釋金", "破產呈請費",
+        "破產申請費", "清盤呈請費", "合約審閱費",
+        "合約律師費", "宣誓費", "監誓費", "聲明書費",
+        "legal fee", "legal fees", "legal expense",
+        "legal expenses", "lawyer fee", "solicitor fee",
+        "barrister fee", "court fee", "court fees",
+        "litigation fee", "mediation fee",
+        "arbitration fee", "legal aid contribution",
+        "bail money", "will drafting fee",
+        "divorce lawyer",
+        "律師樓", "律師行", "法律顧問", "律師",
+        "法律", "訴訟", "調解", "仲裁", "罰款"
+    ]
+
+    /// Round39：賠償金／和解金／訟費補償同律師費／法庭
+    /// 費退款、保釋金退回係收入，跟返開支分類「其他」
+    /// （同投資收入慣例），唔當薪金。裸「賠償金／和解
+    /// 金」入呢度——收到嗰陣先係呢個寫法，俾出去寫
+    /// 「支付賠償金／支付和解金」（legalKind 先判支出
+    /// 複合詞）。以前「賠償金 HKD 50,000」冇方向詞變
+    /// 轉賬待確認。保險賠償喺 legalKind 排除，照跟保
+    /// 險分類（家居／醫療）。
+    private static let legalIncomeKeywords = [
+        "收到賠償金", "賠償金收入", "賠償金",
+        "收到和解金", "和解金收入", "和解金",
+        "訟費補償", "收回訟費", "訟費收入",
+        "律師費退款", "律師費退回", "法律費用退款",
+        "法律費退款", "法庭費退款", "訴訟費退款",
+        "調解費退款", "仲裁費退款", "保釋金退回",
+        "保釋金退款", "退回保釋金", "收到遺產",
+        "遺產收入", "收到遺贈", "遺贈收入",
+        "法援資助", "法律援助資助", "賠償收入",
+        "和解收入",
+        "compensation received", "settlement received",
+        "legal fee refund", "court fee refund",
+        "bail refund", "inheritance received"
+    ]
+
+    /// Round39：律師／法律顧問俾人請嘅糧同接案收入係收
+    /// 入，歸「薪金」，唔係自己俾嘅法律開支；legalKind
+    /// 排除，classify／isKnownExpenseMerchant 另外認返
+    /// 薪金。
+    private static let legalSalaryKeywords = [
+        "律師薪金", "律師工資", "律師人工", "律師津貼",
+        "法律顧問收入", "法律顧問費收入", "律師收入",
+        "律師費收入", "法律服務收入",
+        "solicitor salary", "lawyer salary"
+    ]
+
+    private static let legalCategoryKeywords =
+        legalExpenseKeywords + legalIncomeKeywords
+
+    /// Round39：法律訊息方向種類。開支同賠償金／和解
+    /// 金／退款一律歸其他。
+    private enum LegalKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種法律交易，唔係回 nil。企喺當事人
+    /// 角度：律師費／訴訟費／法庭罰款係俾出去嘅錢（裸
+    /// 簡寫都係支出）；賠償金／和解金／退款跟返其他。
+    /// 買樓律師費（家居）、移民律師費（雜費）、證婚律
+    /// 師費（社交）、公證費（雜費）、定額／交通／圖書
+    /// 館罰款（交通／教育）、保險賠償（家居／醫療）、
+    /// 贍養費（家居）、法律課程（教育）、工傷賠償、律
+    /// 師薪金（薪金）、捐款（慈善雜費）、信用卡還款全
+    /// 部唔入。商戶名優先：惠康買法律書照跟商戶表（跟
+    /// Round18–38 慣例）。次序重要：支付賠償金／和解
+    /// 金複合詞同實付律師費贏裸「賠償金」收入詞；賠償
+    /// 金／和解金退款複合詞贏裸「律師／法律」支出詞。
+    /// 律師樓收到律師費入賬係供應商收入，冇付款字眼嗰
+    /// 陣唔入呢度（方向交返通用判斷），但分類嗰陣
+    /// allowSupplierIncome 照歸其他。
+    private static func legalKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> LegalKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "donation", "donate",
+                               "買樓", "樓宇買賣", "物業買賣",
+                               "置業律師", "按揭律師",
+                               "移民", "證婚", "結婚註冊",
+                               "婚姻登記", "公證費", "文件公證",
+                               "外傭", "家傭", "僱傭中心",
+                               "定額罰款", "交通罰款",
+                               "圖書館罰款", "超速罰款",
+                               "衝紅燈", "違例泊車", "違泊",
+                               "抄牌", "罰單",
+                               "保險賠償", "人壽保險",
+                               "法律保險", "律師保險",
+                               "贍養費", "法律課程", "法律學位",
+                               "法律碩士", "法律文憑", "法學課程",
+                               "法律教科書", "工傷賠償",
+                               "僱員補償"]
+                       + legalSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, legalCategoryKeywords) {
+            return nil
+        }
+        // 支付賠償金／和解金／訟費係俾出去，贏裸「賠償
+        // 金／和解金」收入詞；賠償金已付款（冇收到／入
+        // 賬）同理係支出。
+        if containsAny(lower, ["支付和解金", "支付賠償金",
+                               "賠償支出", "支付訟費",
+                               "訟費支出"]) {
+            return .expense
+        }
+        if containsAny(lower, ["賠償金", "和解金"]),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳", "收到",
+                                "credited", "received"]) {
+            return .expense
+        }
+        // 實付先判只認明確費用複合詞，唔認裸「律師／法
+        // 律」——賠償金／退款複合詞要贏，唔俾裸詞＋已付
+        // 款搶做支出（跟 Round37–38 修法一致）。
+        if containsAny(lower, ["律師費", "法律費用",
+                               "法律開支", "訴訟費",
+                               "法庭費", "調解費",
+                               "仲裁費", "律師訂金"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, legalIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, legalExpenseKeywords) {
+            // 律師樓收到律師費入賬係供應商收入，唔係俾
+            // 出去嘅支出；有付款／轉賬成功字眼先當支出。
+            // 裸「入賬／入帳／到賬」都係供應商收入（跟
+            // Round39 funeral sweep 一致）；回 .income
+            // 而唔係 nil——nil 嗰陣 parse 方向距離打和會
+            // 俾已知消費商戶拗返做支出。
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
             }
             return .expense
         }
@@ -4922,6 +5221,9 @@ enum BankMessageParser {
         // Round38：殮葬費津貼／恩恤金撫恤金同津貼一樣
         // 歸薪金，分類／方向／收入判斷共用。
         + funeralAllowanceKeywords + funeralSalaryKeywords
+        // Round39：律師薪金／法律顧問收入同薪金一樣歸
+        // 薪金，分類／方向／收入判斷共用。
+        + legalSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -4972,6 +5274,10 @@ enum BankMessageParser {
         // 收入方向（殯儀費喺支出表，距離決勝後 parse
         // 喪禮覆寫定方向）。
         + funeralIncomeKeywords + funeralAllowanceKeywords
+        // Round39：賠償金／和解金／律師費退款係收入方
+        // 向（律師費喺支出表，距離決勝後 parse 法律覆
+        // 寫定方向）。
+        + legalIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -5009,6 +5315,9 @@ enum BankMessageParser {
         // Round38：殯儀費／龕位費／帛金係支出方向（唔
         // 俾「津貼」薪金收入詞搶走）。
         + funeralExpenseKeywords
+        // Round39：律師費／訴訟費／法庭罰款係支出方向
+        // （唔俾「顧問費」薪金收入詞搶走）。
+        + legalExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -5490,7 +5799,12 @@ enum BankMessageParser {
             // Round38：殯儀費／龕位／花圈同收到帛金／退款
             // 商戶名預設社交（classify 喪禮預檢行先，呢度
             // 係後備；殮葬費津貼唔入呢排，歸薪金）。
-            + funeralExpenseKeywords + funeralIncomeKeywords)
+            + funeralExpenseKeywords + funeralIncomeKeywords),
+        // Round39：律師費／訴訟費／賠償金商戶名預設其他
+        // （classify 法律預檢行先，呢度係後備，排最後唔
+        // 搶買樓律師費家居／移民律師費雜費／證婚律師費
+        // 社交／定額罰款交通／圖書館罰款教育）。
+        (.other, legalExpenseKeywords + legalIncomeKeywords)
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
@@ -5561,6 +5875,23 @@ enum BankMessageParser {
         // 俾商戶表「殯儀」社交字眼搶走。
         if containsAny(merchantLower + " " + messageLower,
                        funeralSalaryKeywords) {
+            return .salary
+        }
+        // Round39：法律預檢——法律顧問費（顧問費薪金／雜
+        // 費）、律師會年費（年費訂閱）、法庭罰款一律其
+        // 他，賠償金／和解金入賬唔會變薪金，排喺津貼判
+        // 斷同投資預檢之前。零售商戶優先同買樓／移民／
+        // 證婚／公證／定額罰款排除喺 legalKind；律師樓
+        // 收到律師費入賬照歸其他。
+        if legalKind(in: merchantLower + " " + messageLower,
+                     merchantLower: merchantLower,
+                     allowSupplierIncome: true) != nil {
+            return .other
+        }
+        // Round39：律師薪金／法律顧問收入係收入歸薪金，
+        // 唔俾商戶表「律師」其他字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       legalSalaryKeywords) {
             return .salary
         }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
@@ -5907,6 +6238,9 @@ enum BankMessageParser {
                 // 分類）；津貼排喺上面薪金，殮葬費津貼唔
                 // 會變社交支出。
                 + funeralExpenseKeywords + funeralIncomeKeywords),
+            // Round39：法律全文鏡像（未知商戶靠全文分
+            // 類）；教育排喺上面，法律課程唔會變其他。
+            (.other, legalCategoryKeywords),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
             (.clothing, babyClothingKeywords),
@@ -6576,9 +6910,11 @@ enum BankMessageParser {
     /// 細同時寫預算同已付款照入付款嗰筆。
     private static func isFuneralNotice(_ lower: String) -> Bool {
         guard funeralKind(in: lower) != nil
+            || containsAny(lower, funeralSalaryKeywords)
             || containsAny(lower, ["喪禮預算", "殯儀預算",
                                    "預計喪禮", "預計殯儀",
-                                   "殯儀報價", "殮葬費津貼申請"])
+                                   "殯儀報價", "殮葬費津貼申請",
+                                   "恩恤金申請", "撫恤金申請"])
         else { return false }
         if containsAny(lower, ["喪禮預算", "喪禮開支預算",
                                "殯儀預算", "預計喪禮開支",
@@ -6596,8 +6932,84 @@ enum BankMessageParser {
                                "殯儀費預算", "喪禮費報價",
                                "花圈費未繳", "殮葬費津貼申請中",
                                "喪葬津貼申請中", "累計殯儀費",
+                               // Round39 compile sweep：龕位／
+                               // 墓地／花圈／喪宴預算報價未繳
+                               // 待繳、殮葬補助／恩恤金申請中、
+                               // 累計帛金以前提早入帳雙重計算。
+                               "龕位費預算", "墓地費預算",
+                               "花圈費預算", "喪宴預算",
+                               "帛金預算", "預計龕位費",
+                               "預計帛金", "墓地報價",
+                               "花圈報價", "喪宴報價",
+                               "龕位費未付", "墓地費未付",
+                               "花圈費未付", "喪宴未繳",
+                               "殯儀費待繳", "喪禮費待繳",
+                               "龕位費待繳",
+                               "殮葬補助申請中",
+                               "殮葬補助申請審批",
+                               "恩恤金申請中",
+                               "恩恤金申請審批",
+                               "撫恤金申請中",
+                               "累計帛金", "累計龕位費",
+                               "累計花圈費",
                                "funeral budget",
                                "funeral quote"]) {
+            return true
+        }
+        return false
+    }
+
+
+    /// Round39：法律援助申請費／法庭登記簡寫入面嘅
+    /// 「申請／登記」係開支名本身，唔係推廣文案。只認
+    /// 呢啲字眼嘅法律簡寫，律師優惠唔入呢度；推廣訊
+    /// 號少過兩組先豁免。
+    private static func isLegalShorthand(_ lower: String) -> Bool {
+        legalKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round39：法律預算／律師報價／預計律師費／法援申
+    /// 請審批中／律師費未繳／索償金額／累計法律開支係
+    /// 未俾未收或者已入過帳嘅錢，唔係今次交易；以前
+    /// 「法律預算 HKD 100,000」「律師費未繳 HKD
+    /// 20,000」「索償金額 HKD 500,000」會當支出／收入
+    /// 入帳，真俾真收嗰陣再入一次雙重計算。已有明確
+    /// 完成字眼（已付款／已入賬…）嗰陣 caller 唔適
+    /// 用，明細同時寫預算同已付款照入付款嗰筆。
+    private static func isLegalNotice(_ lower: String) -> Bool {
+        guard legalKind(in: lower) != nil
+            || containsAny(lower, ["法律預算", "律師預算",
+                                   "預計律師", "預計法律",
+                                   "律師報價", "法律報價",
+                                   "法援申請", "索償金額",
+                                   "申索金額", "追討金額"])
+        else { return false }
+        if containsAny(lower, ["法律預算", "法律開支預算",
+                               "律師費預算", "訴訟預算",
+                               "預計律師費", "預計法律費用",
+                               "預計法律開支", "預計訴訟費",
+                               "律師報價", "律師費報價",
+                               "法律服務報價", "訴訟報價",
+                               "法律援助申請審批",
+                               "法援申請審批", "申請審批中",
+                               "法援申請中", "法律援助申請中",
+                               "律師費未繳", "律師費未付",
+                               "訴訟費未繳", "法庭費未繳",
+                               "法庭罰款未繳", "罰款未繳",
+                               "調解費未繳", "仲裁費未繳",
+                               "法律費用未繳", "法援分擔費未繳",
+                               "索償金額", "申索金額",
+                               "追討金額", "訴訟索償",
+                               "預計賠償金", "賠償金申請審批",
+                               "和解金未收", "賠償金未收",
+                               "待收賠償金",
+                               "累計法律開支", "法律開支總額",
+                               "累計律師費", "律師費總額",
+                               "累計訴訟費", "訴訟費總額",
+                               "legal budget", "legal quote",
+                               "lawyer quote"]) {
             return true
         }
         return false
@@ -6804,6 +7216,8 @@ enum BankMessageParser {
         + schoolExpenseKeywords
         // Round38：殯儀費／龕位費／帛金都係交易字眼。
         + funeralExpenseKeywords
+        // Round39：律師費／訴訟費／法庭罰款都係交易字眼。
+        + legalExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -6846,6 +7260,10 @@ enum BankMessageParser {
         // 儀費唔入呢度，looksLikeIncome 喪禮守衛先判；
         // 殮葬費津貼經 salaryKeywords 入）。
         + funeralIncomeKeywords
+        // Round39：賠償金／和解金／律師費退款係收入字眼
+        // （律師費唔入呢度，looksLikeIncome 法律守衛先
+        // 判）。
+        + legalIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -6893,6 +7311,9 @@ enum BankMessageParser {
         // Round38：喪禮用詞貼住金額嗰陣係交易金額；實
         // 付標籤要贏預算／總額字眼。
         + funeralCategoryKeywords
+        // Round39：法律用詞貼住金額嗰陣係交易金額；實付
+        // 標籤要贏預算／索償金額字眼。
+        + legalCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -6966,7 +7387,18 @@ enum BankMessageParser {
         "喪禮預算", "殯儀預算", "預計喪禮開支",
         "殯儀報價", "喪禮總額", "殯儀總額",
         "累計喪禮開支", "喪禮開支總額",
-        "殯儀費預算", "喪禮費報價", "累計殯儀費"
+        "殯儀費預算", "喪禮費報價", "累計殯儀費",
+        // Round39 compile sweep：龕位預算／墓地報價／
+        // 喪宴預算／累計帛金快照唔好揀做交易金額。
+        "龕位費預算", "墓地報價", "喪宴預算", "累計帛金",
+        // Round39：法律預算／律師報價／索償金額／累計法
+        // 律開支係預算快照，唔好揀預算數當今期律師費
+        // 入帳。
+        "法律預算", "預計律師費", "律師報價",
+        "索償金額", "申索金額", "追討金額",
+        "累計法律開支", "法律開支總額",
+        "律師費預算", "累計律師費", "訴訟預算",
+        "法律總額", "訴訟總額", "律師費總額"
     ]
 
     private static let knownMerchants = [
@@ -7353,6 +7785,49 @@ enum BankMessageParser {
         "解穢酒", "死亡登記費", "死亡證副本費",
         "龕位申請費", "墓地申請費",
         "生前殯儀契約", "預繳殯儀費", "殯儀計劃",
-        "恩恤金", "撫恤金", "殯儀館薪金"
+        "恩恤金", "撫恤金", "殯儀館薪金",
+        // Round39 compile sweep 修 Round38：靈位／花圈
+        // ／火葬費退款退回、收帛金帛金退回、守夜出殯
+        // 入殮遺體化妝、棺木長生店靈堂告別式、花牌香
+        // 燭紙紮祭品法事誦經、喪假薪酬、殮葬津貼補助
+        // 簡寫以前只抽到短詞或者抽唔到商戶。
+        "靈位退款", "靈位退回", "花圈退款", "花圈退回",
+        "火葬費退款", "火葬費退回", "殯儀退款",
+        "喪禮退款", "喪禮訂金退款", "喪禮訂金退回",
+        "收帛金", "帛金退款", "帛金退回",
+        "骨灰龕申請費", "火葬許可證費",
+        "守夜費", "出殯費", "入殮費", "遺體化妝費",
+        "棺木", "長生店", "靈堂費", "告別式場地費",
+        "花牌費", "香燭費", "紙紮費", "祭品費",
+        "法事費", "誦經費", "喪假薪酬",
+        "殮葬津貼", "喪葬補助", "殮葬費補助",
+        "綜援殮葬費", "龕位管理費", "墓園管理費",
+        // Round39：法律開支／賠償金和解金簡寫，冇商戶標
+        // 籤都抽到商戶，方向唔肯定嗰陣開支當支出、賠償
+        // 金當收入（預算／報價／未繳／索償通知上面已先
+        // 忽略）。長複合詞同位置揀較長嗰個，唔會抽走
+        // 「律師費退款」剩「律師費」、「支付賠償金」剩
+        // 「賠償金」、「法律顧問費」剩「法律」。唔加裸
+        // 「法律／法庭」：法律預算唔可以抽做商戶（通知
+        // 上面已忽略，雙重保險）。
+        "法律開支", "法律費用", "法律諮詢費",
+        "法律顧問費", "律師費退款", "律師費退回",
+        "法律費用退款", "法庭費退款", "訴訟費退款",
+        "保釋金退回", "保釋金退款",
+        "收到賠償金", "賠償金收入", "收到和解金",
+        "和解金收入", "訟費補償", "收回訟費",
+        "支付和解金", "支付賠償金", "賠償支出",
+        "收到遺產", "遺產收入",
+        "律師費", "法律費", "事務律師費", "大律師費",
+        "出庭費", "聆訊費", "律師訂金", "律師尾款",
+        "離婚律師費", "遺囑律師費", "遺囑費",
+        "平安紙費", "持久授權書費", "遺產承辦費",
+        "訴訟費", "訟費", "法庭費", "入稟費",
+        "小額錢債審裁處", "勞資審裁處", "法庭罰款",
+        "調解費", "仲裁費", "法援分擔費",
+        "法律援助分擔費", "法律援助費", "法援費",
+        "法律援助申請費", "保釋金", "破產呈請費",
+        "合約審閱費", "宣誓費", "律師樓", "律師行",
+        "賠償金", "和解金", "律師薪金", "法律顧問收入"
     ]
 }
