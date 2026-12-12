@@ -1630,8 +1630,6 @@ struct AccountsView: View {
         transactions.filter { $0.ledgerName == currentLedger }
     }
 
-    private let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
-
     private struct AccountBalance: Identifiable {
         var name: String
         var balance: Int
@@ -1639,53 +1637,24 @@ struct AccountsView: View {
     }
 
     private var balances: [AccountBalance] {
-        var names = presetAccounts
-        for name in customAccounts where !names.contains(name) {
-            names.append(name)
-        }
-        for transaction in ledgerTransactions {
-            if !names.contains(transaction.accountName) {
-                names.append(transaction.accountName)
+        // Round10：共用 AccountBalanceCalculator（同 LocalAI／AI 摘要一致）：
+        // 期初結餘有但未有交易嘅戶口都出現、別名合併、未指定目的地
+        // 轉賬照扣來源。preset＋自訂戶口就算零結餘都列出。
+        let calculated = AccountBalanceCalculator.balances(
+            transactions: ledgerTransactions,
+            knownAccounts: AccountBalanceCalculator.presetAccounts + customAccounts
+        ).map { AccountBalance(name: $0.name, balance: $0.balanceMinor) }
+        if hideBalances {
+            // Round10：隱藏結餘嗰陣唔可以按結餘排序——次序本身就洩露邊個戶口多錢。
+            let presetOrder = AccountBalanceCalculator.presetAccounts
+            return calculated.sorted {
+                let left = presetOrder.firstIndex(of: $0.name) ?? Int.max
+                let right = presetOrder.firstIndex(of: $1.name) ?? Int.max
+                if left != right { return left < right }
+                return $0.name < $1.name
             }
-            // v4.1.6：轉入戶口都要出現喺戶口列表，否則轉入嗰邊無戶口顯示結餘。
-            if !transaction.destinationAccount.isEmpty && !names.contains(transaction.destinationAccount) {
-                names.append(transaction.destinationAccount)
-            }
         }
-        var result: [AccountBalance] = []
-        let opening = FeatureStore.openingBalances
-        for name in names {
-            // 期初結餘以港幣儲存，顯示嗰陣換算做顯示貨幣；交易逐筆換算後加總。
-            var balance = FeatureStore.convertedMinor(amountMinor: opening[name] ?? 0, currencyCode: "HKD")
-            for transaction in ledgerTransactions {
-                if transaction.status == .confirmed {
-                    let converted = FeatureStore.convertedMinor(for: transaction)
-                    if transaction.direction == .income {
-                        if transaction.accountName == name {
-                            balance += converted
-                        }
-                    } else if transaction.direction == .expense {
-                        if transaction.accountName == name {
-                            balance -= converted
-                        }
-                    } else if transaction.direction == .transfer {
-                        // v4.1.6：轉賬雙邊結餘 — 來源戶口減、目的戶口加（金額已換算做顯示貨幣）。
-                        // destinationAccount 係空（舊數據）就跳過唔計，維持舊行為。
-                        if !transaction.destinationAccount.isEmpty {
-                            if transaction.accountName == name {
-                                balance -= converted
-                            }
-                            if transaction.destinationAccount == name {
-                                balance += converted
-                            }
-                        }
-                    }
-                }
-            }
-            result.append(AccountBalance(name: name, balance: balance))
-        }
-        result.sort { $0.balance > $1.balance }
-        return result
+        return calculated
     }
 
     private var netAssets: Int {
@@ -1747,7 +1716,7 @@ struct AccountsView: View {
                             Text(FeatureStore.maskedBalanceText(netAssets))
                                 .font(.largeTitle)
                                 .fontWeight(.bold)
-                                .foregroundStyle(netAssets >= 0 ? Theme.income : Theme.expense)
+                                .foregroundStyle(hideBalances ? Theme.text : (netAssets >= 0 ? Theme.income : Theme.expense))
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(AppLanguage.text("資產", "Assets", code: appLanguage))
@@ -1782,7 +1751,7 @@ struct AccountsView: View {
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
-                                if account.balance < 0 {
+                                if account.balance < 0 && !hideBalances {
                                     Text(AppLanguage.text("欠款", "Owed", code: appLanguage))
                                         .font(.caption2)
                                         .fontWeight(.bold)
@@ -1795,7 +1764,7 @@ struct AccountsView: View {
                                 Spacer()
                                 Text(FeatureStore.maskedBalanceText(account.balance))
                                     .font(.headline)
-                                    .foregroundStyle(account.balance >= 0 ? Theme.income : Theme.expense)
+                                    .foregroundStyle(hideBalances ? Theme.text : (account.balance >= 0 ? Theme.income : Theme.expense))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
                                 Image(systemName: "chevron.right")
@@ -1842,7 +1811,7 @@ struct AccountsView: View {
                     }
 
                     Section {
-                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減；轉賬會由來源戶口轉去目的戶口，來源減、目的加），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract; a transfer moves money from the source account to the destination account — source subtracts, destination adds). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed.", code: appLanguage))
+                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減；轉賬會由來源戶口轉去目的戶口，來源減、目的加；未指定目的地嘅轉賬當轉出至外部，來源照減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract; a transfer moves money from the source account to the destination account — source subtracts, destination adds; a transfer with no destination is treated as leaving your tracked accounts, so the source still subtracts). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed.", code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -1876,7 +1845,9 @@ struct AccountsView: View {
             .sheet(item: $selectedAccount) { account in
                 AccountDetailSheet(accountName: account.name, balance: account.balance,
                                    transactions: ledgerTransactions.filter {
-                                       $0.accountName == account.name || $0.destinationAccount == account.name
+                                       AccountBalanceCalculator.canonicalAccountName($0.accountName) == account.name
+                                           || (!$0.destinationAccount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                               && AccountBalanceCalculator.canonicalAccountName($0.destinationAccount) == account.name)
                                    })
                     .preferredColorScheme(.dark)
             }
@@ -1891,8 +1862,14 @@ struct AccountsView: View {
     }
 
     private func addAccount() {
-        let name = newAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty {
+        let rawName = newAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawName.isEmpty {
+            return
+        }
+        // Round10：「Cash」／「payme」等別名同 preset 係同一戶口，唔好加多行。
+        let name = AccountBalanceCalculator.canonicalAccountName(rawName)
+        if AccountBalanceCalculator.presetAccounts.contains(name) {
+            newAccountName = ""
             return
         }
         if !customAccounts.contains(name) {
@@ -1904,18 +1881,6 @@ struct AccountsView: View {
 }
 
 
-/// 期初結餘輸入 → minor units（港幣，可負數／零）。
-/// 經 parseAmountMinor 解絕對值再加返負號：貼上 inf／超長數字回 0，
-/// 唔好令 Int() 轉換 crash；空／唔合法同舊行為一樣當 0。
-private func signedOpeningBalanceMinor(_ text: String) -> Int {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty { return 0 }
-    let negative = trimmed.hasPrefix("-") || trimmed.hasPrefix("−")
-    let magnitudeText = negative ? String(trimmed.dropFirst()) : trimmed
-    guard let minor = SplitCalculator.parseAmountMinor(magnitudeText, currencyCode: "HKD") else { return 0 }
-    return negative ? -minor : minor
-}
-
 // 戶口詳情：自訂／匯入戶口撳入去睇交易＋改期初結餘。
 struct AccountDetailSheet: View {
     var accountName: String
@@ -1923,7 +1888,34 @@ struct AccountDetailSheet: View {
     var transactions: [LedgerTransaction]
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("hideBalances") private var hideBalances = false
     @State private var openingText = ""
+
+    /// Round10：呢個戶口角度嘅有號金額（轉入加、轉出／支出減、收入加），
+    /// 以前全部顯示正數，轉出同轉入分唔到。
+    private func signedMinor(for transaction: LedgerTransaction) -> Int {
+        let converted = FeatureStore.convertedMinor(for: transaction)
+        switch transaction.direction {
+        case .income:
+            return converted
+        case .expense:
+            return -converted
+        case .transfer:
+            let destination = transaction.destinationAccount
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !destination.isEmpty
+                && AccountBalanceCalculator.canonicalAccountName(destination) == accountName
+                && AccountBalanceCalculator.canonicalAccountName(transaction.accountName) != accountName {
+                return converted
+            }
+            if AccountBalanceCalculator.canonicalAccountName(transaction.accountName) == accountName
+                && (destination.isEmpty
+                    || AccountBalanceCalculator.canonicalAccountName(destination) != accountName) {
+                return -converted
+            }
+            return 0
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -1935,10 +1927,10 @@ struct AccountDetailSheet: View {
                         Spacer()
                         Text(FeatureStore.maskedBalanceText(balance))
                             .font(.headline)
-                            .foregroundStyle(balance >= 0 ? Theme.income : Theme.expense)
+                            .foregroundStyle(hideBalances ? Theme.text : (balance >= 0 ? Theme.income : Theme.expense))
                     }
                     HStack {
-                        Text(AppLanguage.text("期初結餘", "Opening balance", code: appLanguage))
+                        Text(AppLanguage.text("期初結餘（HKD）", "Opening balance (HKD)", code: appLanguage))
                             .foregroundStyle(Theme.text)
                         Spacer()
                         TextField("0.00", text: $openingText)
@@ -1947,9 +1939,12 @@ struct AccountDetailSheet: View {
                             .frame(width: 120)
                     }
                     Button(AppLanguage.text("儲存期初結餘", "Save opening balance", code: appLanguage)) {
-                        var balances = FeatureStore.openingBalances
-                        balances[accountName] = signedOpeningBalanceMinor(openingText)
-                        FeatureStore.openingBalances = balances
+                        // Round10：輸入唔合法就唔好當 0 清走舊期初結餘。
+                        if let minor = OpeningBalanceParser.parseMinor(openingText) {
+                            FeatureStore.openingBalances = AccountBalanceCalculator
+                                .updatedOpeningBalances(FeatureStore.openingBalances,
+                                                        account: accountName, minor: minor)
+                        }
                         dismiss()
                     }
                     .foregroundStyle(Theme.accent)
@@ -1972,8 +1967,8 @@ struct AccountDetailSheet: View {
                                     .foregroundStyle(Theme.secondaryText)
                             }
                             Spacer()
-                            Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(for: transaction)))
-                                .foregroundStyle(transaction.direction == .income ? Theme.income : Theme.text)
+                            Text(FeatureStore.maskedBalanceText(signedMinor(for: transaction)))
+                                .foregroundStyle(hideBalances ? Theme.text : (signedMinor(for: transaction) >= 0 ? Theme.income : Theme.expense))
                         }
                     }
                 }
@@ -1985,7 +1980,7 @@ struct AccountDetailSheet: View {
             .navigationTitle(accountName)
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                let opening = FeatureStore.openingBalances[accountName] ?? 0
+                let opening = AccountBalanceCalculator.openingMinor(forAccount: accountName)
                 openingText = String(format: "%.2f", Double(opening) / 100.0)
             }
         }
@@ -2015,7 +2010,7 @@ struct OpeningBalancesSheet: View {
                         }
                         .listRowBackground(Theme.card)
                     }
-                    Text(AppLanguage.text("入返每個戶口開始記帳嗰陣嘅真實結餘，淨資產先準。", "Enter each account's real balance when you started tracking, so net assets are accurate.", code: appLanguage))
+                    Text(AppLanguage.text("入返每個戶口開始記帳嗰陣嘅真實結餘（港幣 HKD，信用卡欠款入負數），淨資產先準。", "Enter each account's real balance when you started tracking (in HKD; enter credit-card money owed as a negative number), so net assets are accurate.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .listRowBackground(Color.clear)
@@ -2024,7 +2019,11 @@ struct OpeningBalancesSheet: View {
                     Button(AppLanguage.text("一次過儲存", "Save all", code: appLanguage)) {
                         var balances = FeatureStore.openingBalances
                         for name in accountNames {
-                            balances[name] = signedOpeningBalanceMinor(texts[name] ?? "")
+                            // 輸入唔合法嘅戶口保留舊值，唔好成批儲存時清零。
+                            if let minor = OpeningBalanceParser.parseMinor(texts[name] ?? "") {
+                                balances = AccountBalanceCalculator
+                                    .updatedOpeningBalances(balances, account: name, minor: minor)
+                            }
                         }
                         FeatureStore.openingBalances = balances
                         dismiss()
@@ -2040,9 +2039,9 @@ struct OpeningBalancesSheet: View {
             .navigationTitle(AppLanguage.text("期初結餘", "Opening balances", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                let opening = FeatureStore.openingBalances
                 for name in accountNames {
-                    texts[name] = String(format: "%.2f", Double(opening[name] ?? 0) / 100.0)
+                    let opening = AccountBalanceCalculator.openingMinor(forAccount: name)
+                    texts[name] = String(format: "%.2f", Double(opening) / 100.0)
                 }
             }
         }
@@ -2072,15 +2071,17 @@ struct OpeningBalanceRow: View {
                 .multilineTextAlignment(.trailing)
                 .frame(width: 110)
             Button(AppLanguage.text(saved ? "已存" : "儲存", saved ? "Saved" : "Save", code: appLanguage)) {
-                var balances = FeatureStore.openingBalances
-                balances[accountName] = signedOpeningBalanceMinor(text)
-                FeatureStore.openingBalances = balances
-                saved = true
+                if let minor = OpeningBalanceParser.parseMinor(text) {
+                    FeatureStore.openingBalances = AccountBalanceCalculator
+                        .updatedOpeningBalances(FeatureStore.openingBalances,
+                                                account: accountName, minor: minor)
+                    saved = true
+                }
             }
             .foregroundStyle(Theme.accent)
         }
         .onAppear {
-            let value = FeatureStore.openingBalances[accountName] ?? 0
+            let value = AccountBalanceCalculator.openingMinor(forAccount: accountName)
             text = String(format: "%.2f", Double(value) / 100.0)
         }
     }

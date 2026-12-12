@@ -623,7 +623,8 @@ struct SplitTransactionView: View {
                 fingerprint: "split-" + UUID().uuidString,
                 needsReview: false,
                 source: transaction.source,
-                status: .confirmed,
+                // Round10：保留原狀態——分拆待確認交易唔可以未確認就入結餘。
+                status: transaction.status,
                 accountName: transaction.accountName,
                 note: transaction.note,
                 tags: transaction.tags
@@ -816,8 +817,15 @@ enum CardRepaymentHelper {
         return statementDate(for: rule, reference: dayBeforeDue, calendar: calendar)
     }
 
-    /// 今期結欠：上次截數之後至今次截數日（含）嘅已確認卡支出。
-    /// 截數後新消費屬於下期，唔可以計入今期要還金額。
+    /// 今期結欠（仲要還幾多）：上次截數之後至今次截數日（含）嘅
+    /// 已確認卡支出＋由卡轉出嘅轉賬（例如信用卡增值八達通——戶口
+    /// 結餘嗰邊卡已經扣咗，結欠唔計就少還），減同期入卡嘅退款／收入，
+    /// 再減截數之後、參考時間之前已經入卡嘅還款轉賬（部分還款／
+    /// 手動還款唔經 banner 都要扣，唔係 banner 照顯示全額，
+    /// 撳「已還」會再入多一筆全額轉賬變還多咗）。
+    /// 截數後新消費屬於下期，唔計；截數前入卡嘅還款係還上期，
+    /// 唔扣今期。結果唔會負數（還多咗／退款多過支出當零結欠）。
+    /// 戶口名經正規化比較（"信用卡 "／"Credit Card" 同一張卡）。
     static func balanceMinor(rule: CardRule, transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current) -> Int {
         let dueDate = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         let statement = statementDateForDueDate(rule: rule, dueDate: dueDate, calendar: calendar)
@@ -825,18 +833,45 @@ enum CardRepaymentHelper {
         let previousStatement = date(day: rule.statementDay, inMonthOf: previousStatementMonth, calendar: calendar)
         let startInclusive = calendar.date(byAdding: .day, value: 1, to: previousStatement) ?? previousStatement
         let endExclusive = calendar.date(byAdding: .day, value: 1, to: statement) ?? statement
-        return transactions
-            .filter { transaction in
-                transaction.status == .confirmed
-                    && !transaction.isTrashed
-                    && transaction.direction == .expense
-                    && transaction.accountName == rule.name
-                    // 多帳本隔離：其他帳本同名卡嘅支出唔入今期結欠。
-                    && transaction.ledgerName == FeatureStore.currentLedger
-                    && transaction.createdAt >= startInclusive
-                    && transaction.createdAt < endExclusive
+        let cardName = AccountBalanceCalculator.canonicalAccountName(rule.name)
+        var owed = 0
+        for transaction in transactions
+        where transaction.status == .confirmed
+            && !transaction.isTrashed
+            // 多帳本隔離：其他帳本同名卡嘅交易唔入今期結欠。
+            && transaction.ledgerName == FeatureStore.currentLedger {
+            let converted = FeatureStore.convertedMinor(for: transaction)
+            let source = AccountBalanceCalculator.canonicalAccountName(transaction.accountName)
+            let destinationRaw = transaction.destinationAccount
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let destination = destinationRaw.isEmpty
+                ? "" : AccountBalanceCalculator.canonicalAccountName(destinationRaw)
+            let inStatementWindow = transaction.createdAt >= startInclusive
+                && transaction.createdAt < endExclusive
+            if inStatementWindow && source == cardName {
+                switch transaction.direction {
+                case .expense:
+                    owed += converted
+                case .income:
+                    // 退款／回贈入卡，扣減今期結欠。
+                    owed -= converted
+                case .transfer:
+                    // 由卡轉出（增值八達通／提現去銀行）都係要還嘅錢；
+                    // 目的地空嘅舊轉賬唔肯定係轉出定還款誤判，唔計。
+                    if !destination.isEmpty && destination != cardName {
+                        owed += converted
+                    }
+                }
+            } else if transaction.direction == .transfer
+                && destination == cardName
+                && source != cardName
+                && transaction.createdAt >= endExclusive
+                && transaction.createdAt <= reference {
+                // 截數後已還（部分／全額／手動記錄）扣減剩餘結欠。
+                owed -= converted
             }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+        }
+        return max(owed, 0)
     }
 
     struct DueItem: Identifiable {

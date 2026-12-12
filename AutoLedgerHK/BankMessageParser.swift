@@ -39,6 +39,9 @@ enum BankMessageIgnoreKind: Equatable {
     case phishing
     case noAmount
     case balanceOnly
+    /// Round10：超長貼上（成段聊天紀錄／成份結單貼入嚟）——唔解析，
+    /// 唔好喺幾萬字入面亂揀一個金額入帳，亦唔俾金額欄位 fallback 救返。
+    case tooLong
 
     var blocksAmountFallback: Bool { self != .noAmount }
 }
@@ -64,6 +67,14 @@ enum BankMessageParser {
     /// 同 parse() 一樣，但忽略嗰陣附帶分類，俾捷徑 fallback 判斷用。
     static func parseDetailed(_ rawMessage: String)
         -> (result: BankMessageParseResult, ignoreKind: BankMessageIgnoreKind?) {
+        // Round10：銀行訊息正常幾百字；超過 20,000 字多數係貼錯成段
+        // 聊天紀錄／結單，解析會慢（主線程逐組關鍵字掃）又易揀錯金額，
+        // 直接忽略並講明，俾用戶貼返單一條訊息。
+        guard rawMessage.count <= 20_000 else {
+            return (.ignored(reason: AppLanguage.text(
+                "訊息太長，請只貼一條銀行／付款訊息",
+                "Message too long — please paste a single bank / payment message")), .tooLong)
+        }
         // 全形英數字／標點（ＨＫＤ ６８．００）先正規化做半形，
         // 唔好因為輸入法全形就搵唔到金額。￥（U+FFE5）唔喺範圍內，保留。
         let trimmedMessage = normalizingFullWidth(rawMessage)
@@ -256,6 +267,10 @@ enum BankMessageParser {
             reviewReasons.append(AppLanguage.text("金額附近冇交易關鍵字", "No transaction keyword near the amount"))
         }
 
+        // Round10：已知轉賬（還款／銀包增值／八達通增值）填埋來源＋目的地，
+        // 結餘先會雙邊入賬；其餘方向唔填，唔好俾還款字眼污染支出戶口。
+        let transferPair = direction == .transfer
+            ? transferAccounts(merchant: merchant, message: message) : nil
         let parsed = ParsedTransaction(
             amountMinor: best.amountMinor,
             currencyCode: best.currencyCode,
@@ -266,8 +281,8 @@ enum BankMessageParser {
             needsReview: !reviewReasons.isEmpty,
             reviewReasons: reviewReasons,
             fingerprint: fingerprint(for: message),
-            accountName: octopusTopUp ? "信用卡" : "",
-            destinationAccount: octopusTopUp ? "八達通" : ""
+            accountName: transferPair?.source ?? "",
+            destinationAccount: transferPair?.destination ?? ""
         )
         return (.transaction(parsed), nil)
     }
@@ -366,10 +381,38 @@ enum BankMessageParser {
     /// CNY 只喺明確寫 CNY／RMB／人民幣嗰陣先判。
     static func parseAmountString(_ raw: String) -> (amountMinor: Int, currencyCode: String)? {
         let text = normalizingFullWidth(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
+        guard !text.isEmpty, text.count <= 200 else { return nil }
         let upper = text.uppercased()
         var currencyCode = "HKD"
-        if upper.contains("CNY") || upper.contains("RMB") || text.contains("人民幣") {
+        // Round10 外幣行先，唔好俾通用「$」將 NT$／S$／A$ 當港幣：
+        // 台灣／新加坡／澳門／澳洲旅行付款以前會入錯幣別。
+        if upper.contains("TWD") || upper.contains("NT$") || text.contains("台幣") || text.contains("新台幣") {
+            currencyCode = "TWD"
+        } else if upper.contains("SGD") || (upper.contains("S$") && !upper.contains("US$")) || text.contains("新加坡") || text.contains("坡幣") {
+            currencyCode = "SGD"
+        } else if upper.contains("MOP") || text.contains("澳門") {
+            currencyCode = "MOP"
+        } else if upper.contains("AUD") || upper.contains("A$") || text.contains("澳元") || text.contains("澳幣") {
+            currencyCode = "AUD"
+        } else if upper.contains("CAD") || upper.contains("C$") || text.contains("加元") || text.contains("加幣") {
+            currencyCode = "CAD"
+        } else if upper.contains("NZD") || upper.contains("NZ$") || text.contains("紐元") || text.contains("紐幣") {
+            currencyCode = "NZD"
+        } else if upper.contains("CHF") || text.contains("瑞士法郎") {
+            currencyCode = "CHF"
+        } else if upper.contains("MYR") || text.contains("馬幣") {
+            currencyCode = "MYR"
+        } else if upper.contains("PHP") || text.contains("₱") || text.contains("披索") {
+            currencyCode = "PHP"
+        } else if upper.contains("IDR") || text.contains("印尼盾") {
+            currencyCode = "IDR"
+        } else if upper.contains("VND") || text.contains("₫") || text.contains("越南盾") {
+            currencyCode = "VND"
+        } else if upper.contains("INR") || text.contains("₹") || text.contains("盧比") {
+            currencyCode = "INR"
+        } else if upper.contains("AED") || text.contains("迪拉姆") {
+            currencyCode = "AED"
+        } else if upper.contains("CNY") || upper.contains("RMB") || text.contains("人民幣") {
             currencyCode = "CNY"
         } else if upper.contains("USD") || upper.contains("US$") || text.contains("美元") {
             currencyCode = "USD"
@@ -400,6 +443,15 @@ enum BankMessageParser {
         guard let runRegex = try? NSRegularExpression(
             pattern: "[0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?", options: []),
             let runMatch = runRegex.firstMatch(in: text, range: fullRange) else { return nil }
+        // 科學記數「1e30」以前只拎到「1」變 HK$1.00：金額欄位唔應該
+        // 有科學記數，見到就成個拒絕，唔好截段誤讀。
+        let afterRun = runMatch.range.location + runMatch.range.length
+        if afterRun < nsText.length {
+            let suffix = nsText.substring(from: afterRun)
+            if suffix.range(of: #"^[eE][+-]?[0-9]"#, options: .regularExpression) != nil {
+                return nil
+            }
+        }
         let amountToken = nsText.substring(with: runMatch.range)
         let nsToken = amountToken as NSString
         guard let strictRegex = try? NSRegularExpression(
@@ -622,6 +674,61 @@ enum BankMessageParser {
             || isOctopusTopUp(merchant: "", message: text)
     }
 
+    /// Round10：已知轉賬嘅來源／目的地推斷。以前除八達通增值外
+    /// destination 一律空、來源靠 inferAccountName 猜「邊個名出現過」：
+    /// 「信用卡還款」來源變信用卡、目的地空，確認咗戶口結餘完全唔郁，
+    /// 信用卡欠款永遠唔減、銀行又冇扣。還款固定 銀行 → 信用卡；
+    /// 銀包增值（PayMe／WeChat Pay／AlipayHK）入返嗰個銀包；
+    /// 八達通增值來源睇訊息證據（銀行戶口自動增值唔好當信用卡扣，
+    /// 現金增值唔好當信用卡），冇證據先預設信用卡（Mox／Wallet 點卡）。
+    /// 回 nil = 唔係已知轉賬，呼叫方用返原本推斷。
+    static func transferAccounts(
+        merchant: String, message: String
+    ) -> (source: String, destination: String)? {
+        let lower = (merchant + " " + message).lowercased()
+        if isOctopusTopUp(merchant: merchant, message: message) {
+            let source: String
+            if lower.contains("現金") || lower.contains("cash") {
+                source = "現金"
+            } else if (lower.contains("銀行") || lower.contains("bank")
+                        || lower.contains("戶口") || lower.contains("帳戶")
+                        || lower.contains("賬戶") || lower.contains("自動增值")
+                        || lower.contains("auto-reload") || lower.contains("auto reload"))
+                        && !lower.contains("信用卡") && !lower.contains("credit card")
+                        && !lower.contains("mox") && !lower.contains("wallet")
+                        && !lower.contains("銀包") && !lower.contains("apple pay") {
+                source = "銀行"
+            } else {
+                source = "信用卡"
+            }
+            return (source, "八達通")
+        }
+        if lower.contains("還款") || lower.contains("repayment") {
+            // 還款入信用卡戶口；來源預設銀行（用戶可喺待確認改）。
+            return ("銀行", "信用卡")
+        }
+        let isTopUp = lower.contains("增值") || lower.contains("top-up")
+            || lower.contains("top up") || lower.contains("充值")
+        if isTopUp {
+            let destination: String?
+            if lower.contains("payme") {
+                destination = "PayMe"
+            } else if lower.contains("wechat") || lower.contains("微信") {
+                destination = "WeChat Pay"
+            } else if lower.contains("alipay") || lower.contains("支付寶") {
+                destination = "AlipayHK"
+            } else {
+                destination = nil
+            }
+            if let destination = destination {
+                let source = (lower.contains("信用卡") || lower.contains("credit card")
+                    || lower.contains("mox")) ? "信用卡" : "銀行"
+                return (source, destination)
+            }
+        }
+        return nil
+    }
+
     /// 係咪八達通增值（信用卡／Mox → 八達通嘅轉賬，唔係消費）：
     /// (a) 商戶描述係 OCL*OCTOPUS（八達通卡公司收費描述，容許
     ///     空格／符號變化，例如「OCL * OCTOPUS」）；
@@ -685,10 +792,10 @@ enum BankMessageParser {
         // 金額照取絕對值，方向由退款等字眼決定）；全形＄亦當港幣。
         // 貨幣同金額之間容許一兩個符號／emoji（「HKD💰68.00」「HKD: 68」）。
         // 金額尾隨畸形逗號（1,23）／三位小數（100.123）唔好截斷誤讀，拒絕成個候選。
-        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|KRW|THB|CNY|RMB|人民幣|韓元|韓圜|泰銖|泰幣|EUR|GBP|£|€|¥|円|₩|฿|\$)\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])"#
+        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|KRW|THB|CNY|RMB|人民幣|韓元|韓圜|泰銖|泰幣|EUR|GBP|£|€|¥|円|₩|฿|TWD|NT\$|新台幣|台幣|SGD|S\$|新加坡元|坡幣|AUD|A\$|澳門幣|澳門元|MOP|澳元|澳幣|CAD|C\$|加元|加幣|NZD|NZ\$|紐元|紐幣|CHF|瑞士法郎|MYR|馬幣|(?<![A-Za-z])RM|PHP|₱|披索|IDR|印尼盾|(?<![A-Za-z])Rp|VND|₫|越南盾|INR|₹|盧比|AED|迪拉姆|\$)\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])"#
         // 格式 B：金額在前，例如 342.50港元 / 1,200日圓 / 88元 / 123.45 港元
         // 前面唔可以係數字／逗號，避免畸形「1,23港元」由 23 開始誤讀。
-        let patternB = #"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|泰銖|泰幣|美元|歐元|英鎊|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|元)"#
+        let patternB = #"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|泰銖|泰幣|美元|歐元|英鎊|新台幣|台幣|新加坡元|坡幣|澳門幣|澳門元|澳元|澳幣|加元|加幣|紐元|紐幣|瑞士法郎|馬幣|披索|印尼盾|越南盾|盧比|迪拉姆|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|元)"#
 
         collect(pattern: patternA, currencyGroup: 1, amountGroup: 2, in: nsMessage, into: &candidates)
         collect(pattern: patternB, currencyGroup: 2, amountGroup: 1, in: nsMessage, into: &candidates)
@@ -809,6 +916,32 @@ enum BankMessageParser {
             return ("EUR", false)
         case "GBP", "£", "英鎊":
             return ("GBP", false)
+        case "TWD", "NT$", "新台幣", "台幣":
+            return ("TWD", false)
+        case "SGD", "S$", "新加坡元", "坡幣":
+            return ("SGD", false)
+        case "MOP", "澳門幣", "澳門元":
+            return ("MOP", false)
+        case "AUD", "A$", "澳元", "澳幣":
+            return ("AUD", false)
+        case "CAD", "C$", "加元", "加幣":
+            return ("CAD", false)
+        case "NZD", "NZ$", "紐元", "紐幣":
+            return ("NZD", false)
+        case "CHF", "瑞士法郎":
+            return ("CHF", false)
+        case "MYR", "馬幣", "RM":
+            return ("MYR", false)
+        case "PHP", "₱", "披索":
+            return ("PHP", false)
+        case "IDR", "印尼盾", "RP":
+            return ("IDR", false)
+        case "VND", "₫", "越南盾":
+            return ("VND", false)
+        case "INR", "₹", "盧比":
+            return ("INR", false)
+        case "AED", "迪拉姆":
+            return ("AED", false)
         case "¥":
             // ¥ 可以係日圓或者人民幣，預設日圓但標記待確認。
             return ("JPY", true)

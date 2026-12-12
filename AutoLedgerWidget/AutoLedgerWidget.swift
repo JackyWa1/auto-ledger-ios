@@ -44,15 +44,18 @@ struct LedgerWidgetView: View {
 
     private var expenseText: String {
         if entry.hideBalances { return "****" }
-        if entry.displayCurrency == "JPY" {
-            return "JPY " + String(entry.todayExpenseMinor)
-        }
+        // Round10：KRW 同 JPY 一樣零小數位（以前 KRW 除 100 顯示，
+        // 差 100 倍）；金額加千分位，同 app 入面格式一致。
+        let code = entry.displayCurrency.uppercased()
+        let zeroDecimal = code == "JPY" || code == "KRW"
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
-        let text = formatter.string(from: NSNumber(value: Double(entry.todayExpenseMinor) / 100.0)) ?? "0.00"
-        return entry.displayCurrency + " " + text
+        formatter.minimumFractionDigits = zeroDecimal ? 0 : 2
+        formatter.maximumFractionDigits = zeroDecimal ? 0 : 2
+        let divisor = zeroDecimal ? 1.0 : 100.0
+        let text = formatter.string(
+            from: NSNumber(value: Double(entry.todayExpenseMinor) / divisor)) ?? "0"
+        return code + " " + text
     }
 
     var body: some View {
@@ -64,7 +67,7 @@ struct LedgerWidgetView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             // v4.1.4：今日支出已經換算做顯示貨幣（見 WidgetSnapshot.update）；
-            // JPY 冇小數位，其他貨幣兩位小數；隱藏結餘開咗就顯示「****」。
+            // JPY／KRW 冇小數位，其他貨幣兩位小數；隱藏結餘開咗就顯示「****」。
             Text(expenseText)
                 .font(.title3)
                 .fontWeight(.bold)

@@ -296,7 +296,7 @@ struct TransactionEditorView: View {
                         }
                         if direction == .transfer {
                             Picker(AppLanguage.text("轉入戶口", "Transfer to", code: appLanguage), selection: $destinationAccount) {
-                                Text(AppLanguage.text("（未選擇）", "(Not selected)", code: appLanguage)).tag("")
+                                Text(AppLanguage.text("（轉出至外部／未指定）", "(Out to external / unspecified)", code: appLanguage)).tag("")
                                 ForEach(destinationAccountOptions, id: \.self) { account in
                                     Text(DisplayNames.localized(account)).tag(account)
                                 }
@@ -373,7 +373,7 @@ struct TransactionEditorView: View {
                         }
                         .listRowBackground(Theme.directionColor(direction))
                         .foregroundStyle(.white)
-                        .disabled(amountMinor == nil)
+                        .disabled(amountMinor == nil || (direction == .transfer && !destinationAccount.isEmpty && destinationAccount == accountName))
                     }
 
                     if transaction != nil {
@@ -524,11 +524,23 @@ struct TransactionEditorView: View {
         let trimmedMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalMerchant = trimmedMerchant.isEmpty ? category.rawValue : trimmedMerchant
         let savedNote = finalNote
+        // Round10：轉俾自己冇意思又會令結餘靜靜雞唔郁，儲存嗰陣擋走
+        // （改戶口之後目的地可能同來源撞名，picker 排除咗都擋唔到舊 state）。
+        if direction == .transfer && destinationAccount == accountName {
+            return
+        }
         let savedDestination = direction == .transfer ? destinationAccount : ""
         var savedTransaction: LedgerTransaction? = nil
         if let existing = transaction {
             savedTransaction = existing
             existing.createdAt = date
+            // Round10：改咗金額／貨幣就清走匯入原檔港幣金額——以前留住，
+            // convertedMinor 永遠用舊 hkdMinor，改完金額結餘／統計都唔變。
+            // 金額貨幣冇改就保留，總數先同原檔一仙不差。
+            if existing.amountMinor != minor
+                || existing.currencyCode.uppercased() != currencyCode.uppercased() {
+                existing.hkdMinor = 0
+            }
             existing.amountMinor = minor
             existing.currencyCode = currencyCode
             existing.directionRaw = direction.rawValue

@@ -1508,17 +1508,20 @@ extension FullFeatureLogicTests {
             txn(date(2026, 12, 10), amountMinor: 4000, accountName: "測試信用卡", fingerprint: "statement-day"),
             txn(date(2026, 12, 11), amountMinor: 8000, accountName: "測試信用卡", fingerprint: "next-cycle"),
             txn(date(2026, 12, 5), amountMinor: 16000, accountName: "其他戶口", fingerprint: "other"),
-            txn(date(2026, 12, 5), amountMinor: 32000, direction: .income,
+            // Round10：入卡退款扣減結欠；由卡轉出（增值八達通）加結欠。
+            txn(date(2026, 12, 5), amountMinor: 1000, direction: .income,
                 accountName: "測試信用卡", fingerprint: "income"),
-            txn(date(2026, 12, 5), amountMinor: 64000, direction: .transfer,
-                accountName: "測試信用卡", fingerprint: "transfer"),
+            txn(date(2026, 12, 5), amountMinor: 500, direction: .transfer,
+                accountName: "測試信用卡", fingerprint: "transfer",
+                destinationAccount: "八達通"),
             txn(date(2026, 12, 5), amountMinor: 128000, status: .pending,
                 accountName: "測試信用卡", fingerprint: "pending"),
             trashed
         ]
+        // 支出 2000+4000 − 退款 1000 + 轉出 500 = 5500。
         XCTAssertEqual(
             CardRepaymentHelper.balanceMinor(rule: rule, transactions: txns, reference: date(2026, 12, 12), calendar: calendar),
-            6000)
+            5500)
         XCTAssertEqual(
             CardRepaymentHelper.balanceMinor(rule: rule, transactions: [], reference: date(2026, 12, 12), calendar: calendar),
             0)

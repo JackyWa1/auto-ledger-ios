@@ -190,6 +190,7 @@ struct LedgerView: View {
     @State private var currentLedger = FeatureStore.currentLedger
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
     // v4.1.7：功能開關——關咗嘅分頁唔顯示（只係隱藏入口，資料同計算唔受影響）。
     @AppStorage("featureCalendarEnabled") private var featureCalendarEnabled = true
     @AppStorage("featureBudgetEnabled") private var featureBudgetEnabled = true
@@ -238,6 +239,14 @@ struct LedgerView: View {
         // Round7：隊列 FIFO（最舊行先），預覽頭 2 筆唔會俾新交易
         // 不斷擠走舊待確認。見 PendingQueue。
         PendingQueue.ordered(ledgerTransactions)
+    }
+
+    /// Round10：Widget／Watch 快照簽名。以前只喺 onAppear／切帳本／
+    /// 交易筆數變嗰陣更新——確認待確認、編輯金額、開隱藏結餘、
+    /// 轉顯示貨幣筆數都唔變，widget 繼續顯示舊數（甚至未遮罩金額）。
+    private var widgetSignature: String {
+        let figures = WidgetSnapshot.figures(transactions: transactions)
+        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(hideBalances)|\(displayCurrency)|\(currentLedger)"
     }
 
     private var monthConfirmed: [LedgerTransaction] {
@@ -369,6 +378,9 @@ struct LedgerView: View {
                 WidgetSnapshot.update(transactions: transactions)
             }
             .onChange(of: transactions.count) { _, _ in
+                WidgetSnapshot.update(transactions: transactions)
+            }
+            .onChange(of: widgetSignature) { _, _ in
                 WidgetSnapshot.update(transactions: transactions)
             }
             .sheet(isPresented: $showingAdd) {

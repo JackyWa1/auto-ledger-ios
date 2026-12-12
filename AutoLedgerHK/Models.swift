@@ -245,7 +245,8 @@ final class LedgerTransaction {
 
     /// 主單位金額（例如 342.50）。只用嚟顯示，唔好用嚟做精確運算。
     var amountMajor: Double {
-        let divisor = (currencyCode == "JPY" || currencyCode == "KRW") ? 1.0 : 100.0
+        let code = currencyCode.uppercased()
+        let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
         return Double(amountMinor) / divisor
     }
 
@@ -260,15 +261,17 @@ final class LedgerTransaction {
     }
 
     static func format(amountMinor: Int, currencyCode: String) -> String {
-        let fractionDigits = (currencyCode == "JPY" || currencyCode == "KRW") ? 0 : 2
+        // Round10：貨幣代碼正規化大寫（備份入面 "jpy" 唔可以當兩位小數）。
+        let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let fractionDigits = (code == "JPY" || code == "KRW") ? 0 : 2
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.minimumFractionDigits = fractionDigits
         formatter.maximumFractionDigits = fractionDigits
-        let divisor = (currencyCode == "JPY" || currencyCode == "KRW") ? 1.0 : 100.0
+        let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
         let number = NSNumber(value: Double(amountMinor) / divisor)
         let amountText = formatter.string(from: number) ?? "\(amountMinor)"
-        return "\(currencyCode) \(amountText)"
+        return "\(code) \(amountText)"
     }
 }
 
@@ -375,7 +378,8 @@ enum TransactionImporter {
                 ? BankMessageParser.inferAccountName(sender: sender, message: message)
                 : parsed.accountName
             // 寄件人補充八達通證據（例如八達通 app 內文淨係寫「增值」）：
-            // 一律信用卡 → 八達通轉賬，唔俾「消費」字眼變支出。
+            // 轉賬入八達通，唔俾「消費」字眼變支出；來源按證據推斷
+            // （銀行自動增值／現金增值唔好寫死信用卡，Round10）。
             if BankMessageParser.isOctopusTopUp(
                 merchant: finalMerchant,
                 message: (sender ?? "") + " " + message) {
@@ -385,7 +389,9 @@ enum TransactionImporter {
                     || finalMerchant.contains("八達通") {
                     finalMerchant = "八達通"
                 }
-                finalAccount = "信用卡"
+                finalAccount = BankMessageParser.transferAccounts(
+                    merchant: finalMerchant,
+                    message: (sender ?? "") + " " + message)?.source ?? "信用卡"
                 destinationAccount = "八達通"
                 finalCategory = .transport
             }
@@ -553,7 +559,8 @@ extension TransactionImporter {
                         finalMerchant = "八達通"
                     }
                     finalCategory = .transport
-                    finalAccount = "信用卡"
+                    finalAccount = BankMessageParser.transferAccounts(
+                        merchant: finalMerchant, message: evidenceText)?.source ?? "信用卡"
                     destinationAccount = "八達通"
                 }
                 return insertPending(
@@ -621,9 +628,25 @@ extension TransactionImporter {
                 || finalMerchant.contains("八達通")) {
             finalMerchant = "八達通"
         }
-        let direction: TransactionDirection = (isTransfer || isOctopusTopUp)
-            ? .transfer
-            : (BankMessageParser.looksLikeIncome(directionText) ? .income : .expense)
+        // Round10：「收到轉賬／轉入戶口」係收入，唔可以因為有「轉賬」字
+        // 就變轉出轉賬（目的地空嗰陣結餘會扣錯邊）。還款／增值例外，
+        // 嗰啲先係真轉賬。
+        let receivedTransfer = (lowerDirectionText.contains("收到")
+                || lowerDirectionText.contains("收款")
+                || lowerDirectionText.contains("轉入")
+                || lowerDirectionText.contains("向你付款"))
+            && !lowerDirectionText.contains("還款")
+            && !lowerDirectionText.contains("增值")
+        let direction: TransactionDirection = receivedTransfer
+            ? .income
+            : ((isTransfer || isOctopusTopUp)
+                ? .transfer
+                : (BankMessageParser.looksLikeIncome(directionText) ? .income : .expense))
+        // 已知轉賬（還款／銀包增值／八達通增值）填來源＋目的地，
+        // 結餘雙邊入賬；其餘用原本戶口推斷、目的地空（轉出外部）。
+        let transferPair = direction == .transfer
+            ? BankMessageParser.transferAccounts(merchant: finalMerchant, message: evidenceText)
+            : nil
         let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", finalMerchant].joined(separator: " ")
         let rawParts = [combined, cardText ?? ""].filter { !$0.isEmpty }
         return insertPending(
@@ -640,10 +663,9 @@ extension TransactionImporter {
             rawMessage: rawParts.isEmpty ? nil : rawParts.joined(separator: "\n"),
             fingerprint: fingerprint,
             needsReview: finalMerchant == BankMessageParser.unknownMerchant,
-            accountName: isOctopusTopUp
-                ? "信用卡"
-                : BankMessageParser.inferAccountName(sender: appText, message: accountSeed),
-            destinationAccount: isOctopusTopUp ? "八達通" : ""
+            accountName: transferPair?.source
+                ?? BankMessageParser.inferAccountName(sender: appText, message: accountSeed),
+            destinationAccount: transferPair?.destination ?? ""
         )
     }
 

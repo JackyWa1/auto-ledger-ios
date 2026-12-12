@@ -9,16 +9,35 @@ import WidgetKit
 // MARK: - Widget 快照
 
 enum WidgetSnapshot {
-    static func update(transactions: [LedgerTransaction]) {
-        let today = Calendar.current.startOfDay(for: Date())
-        // Round8：只計目前帳本（同帳目／統計／戶口頁一致）；以前計晒
-        // 所有帳本，切帳本之後 widget／Watch 數字同 app 入面對唔上。
-        let ledgerTransactions = transactions.filter { $0.ledgerName == FeatureStore.currentLedger }
-        // v4.1.4：唔再只計 HKD，全部貨幣換算做顯示貨幣先加總（同 AI「今日支出」一致）。
+    /// Round10：今日支出／待確認純計算（可測）。今日要有上界——
+    /// 以前只 check >= 今日零時，聽日（未來日期）嘅支出都計入今日，
+    /// 同 LocalAI「今日支出」對唔上；待確認要排除垃圾桶。
+    static func figures(
+        transactions: [LedgerTransaction],
+        reference: Date = Date(),
+        calendar: Calendar = .current
+    ) -> (todayExpenseMinor: Int, pendingCount: Int) {
+        let today = calendar.startOfDay(for: reference)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today
+        // Round8：只計目前帳本（同帳目／統計／戶口頁一致）。
+        let ledgerTransactions = transactions.filter {
+            $0.ledgerName == FeatureStore.currentLedger && !$0.isTrashed
+        }
+        // v4.1.4：全部貨幣換算做顯示貨幣先加總（同 AI「今日支出」一致）。
         let todayExpense = ledgerTransactions
-            .filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
+            .filter {
+                $0.status == .confirmed && $0.direction == .expense
+                    && $0.createdAt >= today && $0.createdAt < tomorrow
+            }
             .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
         let pending = ledgerTransactions.filter { $0.status == .pending }.count
+        return (todayExpense, pending)
+    }
+
+    static func update(transactions: [LedgerTransaction]) {
+        let figures = figures(transactions: transactions)
+        let todayExpense = figures.todayExpenseMinor
+        let pending = figures.pendingCount
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
             defaults.set(todayExpense, forKey: "widgetTodayExpenseMinor")
             defaults.set(pending, forKey: "widgetPendingCount")

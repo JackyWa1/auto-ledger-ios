@@ -322,12 +322,12 @@ final class HKOvernightLogicTests: XCTestCase {
         ]
         let summary = jsonObject(LocalAIAnswer.aiSummaryJSON(transactions: transactions))
         let balances = summary["accountBalances"] as? [String: Int] ?? [:]
-        XCTAssertEqual(balances["銀行"], 3077200)
+        XCTAssertEqual(balances["銀行"], 2999500) // Round10：未指定目的地轉賬 777 照扣來源
         XCTAssertEqual(balances["八達通"], 15000)
         XCTAssertEqual(balances["信用卡"], 2800)
         XCTAssertEqual(balances["現金"], -5000)
-        // 轉賬雙邊抵銷：總和 = 期初 + 收入 − 支出。
-        XCTAssertEqual(balances.values.reduce(0, +), 3090000)
+        // 總和 = 期初 + 收入 − 支出 − 轉出外部 777。
+        XCTAssertEqual(balances.values.reduce(0, +), 3012300)
     }
 
     func testLocalAINetAssetsIgnoresTransferPendingAndTrash() {
@@ -352,7 +352,7 @@ final class HKOvernightLogicTests: XCTestCase {
         XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 1000, currencyCode: "USD"), 7800)
         XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 10000, currencyCode: "JPY"), 52000)
         XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 5000, currencyCode: "CNY"), 5400)
-        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 1000, currencyCode: "AUD"), 1000)
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 1000, currencyCode: "AUD"), 5000) // Round10：AUD 有後備匯率，唔再當 1.0
         // 匯入原檔港幣金額優先，唔用匯率重算。
         let imported = txn(date(2026, 12, 1), amountMinor: 1000, currencyCode: "USD",
                            fingerprint: "imported", hkdMinor: 9999)

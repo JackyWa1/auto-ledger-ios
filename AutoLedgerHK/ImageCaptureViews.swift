@@ -82,7 +82,16 @@ enum DuplicateDetector {
         if canonicalMerchant(a) == canonicalMerchant(b) { return true }
         let shorter = a.count <= b.count ? a : b
         let longer = a.count <= b.count ? b : a
-        return shorter.count >= 2 && longer.contains(shorter)
+        guard shorter.count >= 2, longer.contains(shorter) else { return false }
+        // Round10：短 ASCII 名喺長名中間出現多數係巧合，唔係同一商戶
+        // （「OK」唔係「BOOKSTORE」、「MTR」唔係「SMTRADING」）。
+        // 包含關係要成立：短邊係長邊嘅開頭／結尾（百佳⊂百佳超市、
+        // NETFLIX⊂netflixcom、OK⊂ok便利店），或者短邊夠長（≥4，
+        // 例如茶餐廳⊂冰室茶餐廳有限公司），或者短邊有中文字
+        // （中文兩字商戶名資訊量夠，例如超市⊂百佳超市集團）。
+        if longer.hasPrefix(shorter) || longer.hasSuffix(shorter) { return true }
+        if shorter.count >= 4 { return true }
+        return shorter.contains { $0.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF } }
     }
 
     /// 疑似重複：商戶 alias 正規化後相同（麥當勞對 MCDONALD'S HK 都算）
@@ -100,20 +109,31 @@ enum DuplicateDetector {
         in transactions: [LedgerTransaction]
     ) -> [LedgerTransaction] {
         let normalized = normalizedMerchant(merchant)
-        guard !normalized.isEmpty, amountMinor > 0 else { return [] }
+        // Round10：「未知商戶」唔係商戶證據——兩筆未知同金額唔應該
+        // 互相出疑似重複 badge（同空商戶一致，乜都唔回）。
+        guard !normalized.isEmpty, amountMinor > 0,
+              merchant.trimmingCharacters(in: .whitespacesAndNewlines) != BankMessageParser.unknownMerchant
+        else { return [] }
         let key = canonicalMerchant(normalized)
+        var seenFingerprints: Set<String> = []
         return transactions.filter { candidate in
             if candidate.isTrashed { return false }
             if let excludingFingerprint = excludingFingerprint,
                candidate.fingerprint == excludingFingerprint { return false }
             guard candidate.amountMinor == amountMinor else { return false }
             if let currencyCode = currencyCode,
-               candidate.currencyCode != currencyCode { return false }
+               candidate.currencyCode.uppercased() != currencyCode.uppercased() { return false }
             if let direction = direction,
                candidate.direction != direction { return false }
-            guard canonicalMerchant(normalizedMerchant(candidate.merchant)) == key
+            guard candidate.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+                    != BankMessageParser.unknownMerchant,
+                  canonicalMerchant(normalizedMerchant(candidate.merchant)) == key
             else { return false }
-            return abs(candidate.createdAt.timeIntervalSince(date)) <= 86_400
+            guard abs(candidate.createdAt.timeIntervalSince(date)) <= 86_400 else { return false }
+            // 同 fingerprint 重複出現（匯入異常／query 重複）只計一次，
+            // 唔好 badge 數目同列表重複行。放最後：唔合格嗰筆唔會擋住
+            // 之後同 fingerprint 嘅合格嗰筆。
+            return seenFingerprints.insert(candidate.fingerprint).inserted
         }
     }
 
@@ -194,6 +214,7 @@ enum ReceiptMatcher {
         amountMinor: Int,
         currencyCode: String,
         date: Date,
+        ledgerName: String? = nil,
         in transactions: [LedgerTransaction]
     ) -> [LedgerTransaction] {
         guard amountMinor > 0 else { return [] }
@@ -205,8 +226,11 @@ enum ReceiptMatcher {
             // 收據係消費憑證：退款收入／轉賬唔列做可貼相嘅交易。
             guard candidate.direction == .expense else { return false }
             guard candidate.status == .confirmed else { return false }
+            // Round10：唔跨帳本配對——草稿入帳去當前帳本，貼相去另一個
+            // 帳本嘅交易用戶喺列表又睇唔到帳本名，好易貼錯。
+            if let ledgerName = ledgerName, candidate.ledgerName != ledgerName { return false }
             guard candidate.amountMinor == amountMinor,
-                  candidate.currencyCode == currencyCode else { return false }
+                  candidate.currencyCode.uppercased() == currencyCode.uppercased() else { return false }
             guard abs(candidate.createdAt.timeIntervalSince(date)) <= 3 * 86_400 else { return false }
             if merchantUnknown { return true }
             if candidate.merchant.trimmingCharacters(in: .whitespacesAndNewlines) == BankMessageParser.unknownMerchant {
@@ -214,16 +238,37 @@ enum ReceiptMatcher {
             }
             return DuplicateDetector.merchantsSimilar(merchant, candidate.merchant)
         }
-        let sorted = candidates.sorted { first, second in
-            let firstExact = !draftKey.isEmpty
-                && DuplicateDetector.normalizedMerchant(first.merchant) == draftKey
-            let secondExact = !draftKey.isEmpty
-                && DuplicateDetector.normalizedMerchant(second.merchant) == draftKey
-            if firstExact != secondExact { return firstExact }
-            return abs(first.createdAt.timeIntervalSince(date))
-                < abs(second.createdAt.timeIntervalSince(date))
+        // 排名：商戶完全相同 < 商戶相近 < 候選商戶未知（草稿已知嗰陣
+        // 未知候選證據最弱，唔好因為日期近就排喺相近商戶前面）；
+        // 同級入面未有收據相行先（貼新相優先過取代舊相），跟住日期
+        // 最接近，最後 fingerprint 做穩定 tie-break，排序唔受輸入次序影響。
+        func rank(_ candidate: LedgerTransaction) -> Int {
+            if merchantUnknown { return 1 }
+            if !draftKey.isEmpty,
+               DuplicateDetector.normalizedMerchant(candidate.merchant) == draftKey { return 0 }
+            if candidate.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+                == BankMessageParser.unknownMerchant { return 2 }
+            return 1
         }
-        return Array(sorted.prefix(5))
+        let sorted = candidates.sorted { first, second in
+            let firstRank = rank(first)
+            let secondRank = rank(second)
+            if firstRank != secondRank { return firstRank < secondRank }
+            let firstHasPhoto = first.receiptPhotoData != nil
+            let secondHasPhoto = second.receiptPhotoData != nil
+            if firstHasPhoto != secondHasPhoto { return !firstHasPhoto }
+            let firstDistance = abs(first.createdAt.timeIntervalSince(date))
+            let secondDistance = abs(second.createdAt.timeIntervalSince(date))
+            if firstDistance != secondDistance { return firstDistance < secondDistance }
+            if first.createdAt != second.createdAt { return first.createdAt < second.createdAt }
+            return first.fingerprint < second.fingerprint
+        }
+        // Round10：同 fingerprint 重複行只留排名最高嗰筆——列表用
+        // fingerprint 做 ForEach id，重複 id 會令 SwiftUI 行為唔確定，
+        // 用戶仲可能將同一張相貼兩次。
+        var seenFingerprints: Set<String> = []
+        let deduped = sorted.filter { seenFingerprints.insert($0.fingerprint).inserted }
+        return Array(deduped.prefix(5))
     }
 }
 
@@ -236,98 +281,353 @@ struct ReceiptDraftFields {
     var category: ExpenseCategory? = nil
     var date: Date? = nil
     var accountName: String? = nil
+    /// Round10：退款收據（負金額／direction=refund）唔再當支出草稿。
+    var direction: TransactionDirection? = nil
 }
 
 enum GeminiReceiptParser {
-    private static let knownCurrencies = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP"]
+    private static let knownCurrencies: Set<String> = [
+        "HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP",
+        "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
+        "PHP", "IDR", "VND", "INR", "AED"
+    ]
     private static let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
+    /// 金額上限同 BankMessageParser.minorUnits 一致：minor 超過一萬億
+    /// （港幣一百億以上）多數係誤讀，拒絕，唔好入一筆天文數字草稿。
+    private static let maxAmountMinor = 1_000_000_000_000
 
-    /// 容錯解析：剝 ```json 圍欄、拎第一個 { 到最後一個 }、
-    /// amount 可以係數字或者「HK$1,234.50」字串、currency 可以係符號、
-    /// category 可以係中文 raw value 或者英文、date 多種格式。
-    /// 解析唔到成個 JSON 回 nil；個別欄位唔啱就留空，唔好成筆失敗。
+    /// 容錯解析（Round10 加固）：```json 圍欄／前後解釋文字／多個
+    /// object 入面用平衡括號（識字串內嘅 {} 同跳脫引號）逐個試，
+    /// 第一個似收據嘅 object 為準；amount 可以係數字或者
+    /// 「HK$1,234.50」字串（嚴格驗證，唔再抽走字母將「1e30」
+    /// 讀做 130、「(59.00)」讀做正數）；currency 認多種外幣
+    /// （TWD／SGD／AUD…唔再靜靜雞當港幣）；欄位長度有上限，
+    /// 超大回覆只睇頭 256K。解析唔到成個 JSON 回 nil；個別欄位
+    /// 唔啱就留空，唔好成筆失敗。
     static func parse(_ text: String) -> ReceiptDraftFields? {
-        guard let jsonText = extractJSONObject(from: text),
-              let data = jsonText.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
+        // 超大回覆（relay 異常／Gemini 失控輸出）唔好成份餵 JSON parser。
+        let bounded = String(text.prefix(262_144))
+        for candidate in jsonObjectCandidates(from: bounded) {
+            guard let data = candidate.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  hasReceiptKey(object) else { continue }
+            var fields = ReceiptDraftFields()
+            if let merchant = stringValue(
+                value(forKeys: ["merchant", "merchant_name", "merchantName", "store", "shop", "payee"], in: object),
+                maxLength: 120) {
+                fields.merchant = merchant
+            }
+            fields.currencyCode = normalizeCurrency(stringValue(
+                value(forKeys: ["currency", "currency_code", "currencyCode"], in: object),
+                maxLength: 32))
+            let amount = amountMinor(
+                from: value(forKeys: ["amount", "total", "total_amount", "totalAmount", "price", "paid"], in: object),
+                currencyCode: fields.currencyCode)
+            fields.amountMinor = amount?.minor
+            fields.direction = directionValue(
+                stringValue(value(forKeys: ["direction", "type"], in: object), maxLength: 32))
+            if fields.direction == nil {
+                fields.direction = amount?.impliedDirection
+            }
+            if let categoryText = stringValue(object["category"], maxLength: 64) {
+                fields.category = category(from: categoryText, merchant: fields.merchant)
+            }
+            fields.date = dateValue(
+                value(forKeys: ["date", "transaction_date", "transactionDate", "datetime", "time"], in: object))
+            if let accountText = stringValue(
+                value(forKeys: ["account", "payment_method", "paymentMethod", "payment"], in: object),
+                maxLength: 60) {
+                fields.accountName = normalizeAccount(accountText)
+            }
+            return fields
         }
-        var fields = ReceiptDraftFields()
-        if let merchant = stringValue(object["merchant"]) {
-            fields.merchant = merchant
-        }
-        fields.currencyCode = normalizeCurrency(stringValue(object["currency"]))
-        fields.amountMinor = amountMinor(from: object["amount"], currencyCode: fields.currencyCode)
-        if let categoryText = stringValue(object["category"]) {
-            fields.category = category(from: categoryText, merchant: fields.merchant)
-        }
-        if let dateText = stringValue(object["date"]) {
-            fields.date = parseDate(dateText)
-        }
-        if let accountText = stringValue(object["account"]) {
-            fields.accountName = normalizeAccount(accountText)
-        }
-        return fields
+        return nil
     }
 
-    private static func extractJSONObject(from text: String) -> String? {
-        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.hasPrefix("```") {
-            cleaned = cleaned
-                .replacingOccurrences(of: "```json", with: "")
-                .replacingOccurrences(of: "```JSON", with: "")
-                .replacingOccurrences(of: "```", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func value(forKeys keys: [String], in object: [String: Any]) -> Any? {
+        for key in keys {
+            if let value = object[key], !(value is NSNull) { return value }
         }
-        guard let start = cleaned.firstIndex(of: "{"),
-              let end = cleaned.lastIndex(of: "}"),
-              start <= end else {
-            return nil
-        }
-        return String(cleaned[start...end])
+        return nil
     }
 
-    private static func stringValue(_ value: Any?) -> String? {
+    private static func hasReceiptKey(_ object: [String: Any]) -> Bool {
+        let keys = ["merchant", "merchant_name", "merchantName", "store", "shop", "payee",
+                    "amount", "total", "total_amount", "totalAmount", "price", "paid",
+                    "currency", "currency_code", "currencyCode", "category",
+                    "date", "transaction_date", "transactionDate", "datetime", "time",
+                    "account", "payment_method", "paymentMethod", "payment",
+                    "direction", "type"]
+        return keys.contains { object[$0] != nil }
+    }
+
+    /// 由每個「{」開始做平衡括號掃描（字串入面嘅括號唔計、跳脫
+    /// 引號唔會提早結束字串），回傳候選 object 文字。以前拎第一個
+    /// { 到最後一個 }，解釋文字入面有 {}、或者回兩個 object，
+    /// 成份 JSON 就爆，成筆辨識失敗。巢狀太深（>32）／object 太大
+    /// （>64K）嘅候選跳過，唔好俾畸形回覆拖冧 parser。
+    private static func jsonObjectCandidates(from text: String) -> [String] {
+        let chars = Array(text)
+        var candidates: [String] = []
+        var searchFrom = 0
+        while searchFrom < chars.count, candidates.count < 8 {
+            guard let start = chars[searchFrom...].firstIndex(of: "{") else { break }
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var end: Int? = nil
+            var index = start
+            while index < chars.count {
+                let char = chars[index]
+                if inString {
+                    if escaped {
+                        escaped = false
+                    } else if char == "\\" {
+                        escaped = true
+                    } else if char == "\"" {
+                        inString = false
+                    }
+                } else if char == "\"" {
+                    inString = true
+                } else if char == "{" {
+                    depth += 1
+                    if depth > 32 { break }
+                } else if char == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        end = index
+                        break
+                    }
+                }
+                if index - start > 65_536 { break }
+                index += 1
+            }
+            if let end = end {
+                candidates.append(String(chars[start...end]))
+            }
+            searchFrom = start + 1
+        }
+        return candidates
+    }
+
+    /// 字串欄位正規化：去控制字元／換行（商戶名唔應該有換行，
+    /// 亦防 prompt injection 式長文字塞入草稿）、壓縮空白、
+    /// 截長度；「null／unknown／未知」一律當冇值。
+    private static func stringValue(_ value: Any?, maxLength: Int) -> String? {
         guard let text = value as? String else { return nil }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed.lowercased() == "null" { return nil }
-        return trimmed
+        let separators = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        let collapsed = text.components(separatedBy: separators)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let lower = collapsed.lowercased()
+        if collapsed.isEmpty || ["null", "nil", "none", "n/a", "unknown", "未知", "未知商戶"].contains(lower) {
+            return nil
+        }
+        return String(collapsed.prefix(maxLength))
+    }
+
+    private static func directionValue(_ raw: String?) -> TransactionDirection? {
+        guard let raw = raw else { return nil }
+        let lower = raw.lowercased()
+        if lower.contains("refund") || lower.contains("income") || raw.contains("退款")
+            || raw.contains("收入") || raw.contains("入賬") {
+            return .income
+        }
+        if lower.contains("transfer") || raw.contains("轉賬") || raw.contains("轉帳") {
+            return .transfer
+        }
+        if lower.contains("expense") || lower.contains("spending") || lower.contains("purchase")
+            || raw.contains("支出") || raw.contains("消費") {
+            return .expense
+        }
+        return nil
     }
 
     private static func normalizeCurrency(_ raw: String?) -> String {
         guard let raw = raw else { return "HKD" }
         let upper = raw.uppercased()
-        for code in knownCurrencies where upper.contains(code) {
-            return code
-        }
-        if raw.contains("港") || upper.contains("HK$") || raw == "$" { return "HKD" }
-        if raw.contains("人民幣") || upper.contains("RMB") { return "CNY" }
-        if raw.contains("日圓") || raw.contains("日元") || raw.contains("円") || raw.contains("¥") { return "JPY" }
-        if raw.contains("韓元") || raw.contains("韓圜") || raw.contains("₩") { return "KRW" }
-        if raw.contains("泰銖") || raw.contains("泰幣") || raw.contains("฿") { return "THB" }
-        if raw.contains("美元") || upper.contains("US$") { return "USD" }
+        // 特定符號／名稱行先，唔好俾通用「$／¥／元」搶走：
+        // NT$ 係台幣唔係港幣、S$ 係坡幣、A$ 係澳元、澳門幣唔係澳元。
+        if upper.contains("NT$") || raw.contains("新台幣") || raw.contains("台幣") || raw.contains("臺幣") { return "TWD" }
+        // HK$／US$ 要喺 S$ 之前：US$ 入面有 S$，唔好當坡幣。
+        if upper.contains("HK$") || raw.contains("港幣") || raw.contains("港元") || raw.contains("香港元") { return "HKD" }
+        if upper.contains("US$") || raw.contains("美元") || raw.contains("美金") { return "USD" }
+        if upper.contains("S$") || raw.contains("新加坡") || raw.contains("坡幣") || raw.contains("星幣") { return "SGD" }
+        if raw.contains("澳門") { return "MOP" }
+        if upper.contains("A$") || raw.contains("澳元") || raw.contains("澳幣") { return "AUD" }
+        if upper.contains("C$") || raw.contains("加元") || raw.contains("加幣") { return "CAD" }
+        if upper.contains("NZ$") || raw.contains("紐元") || raw.contains("紐幣") { return "NZD" }
+        if raw.contains("人民幣") || raw.contains("人仔") { return "CNY" }
+        if raw.contains("日圓") || raw.contains("日元") || raw.contains("日幣") || raw.contains("円") { return "JPY" }
+        if raw.contains("韓元") || raw.contains("韓圜") || raw.contains("韓圓") || raw.contains("韓幣") { return "KRW" }
+        if raw.contains("泰銖") || raw.contains("泰幣") { return "THB" }
         if raw.contains("歐元") || raw.contains("€") { return "EUR" }
         if raw.contains("英鎊") || raw.contains("£") { return "GBP" }
+        if raw.contains("瑞士法郎") { return "CHF" }
+        if raw.contains("馬幣") || raw.contains("馬來西亞") { return "MYR" }
+        if raw.contains("披索") || raw.contains("₱") { return "PHP" }
+        if raw.contains("印尼盾") { return "IDR" }
+        if raw.contains("越南盾") || raw.contains("₫") { return "VND" }
+        if raw.contains("盧比") || raw.contains("₹") { return "INR" }
+        if raw.contains("迪拉姆") { return "AED" }
+        if raw.contains("₩") { return "KRW" }
+        if raw.contains("฿") { return "THB" }
+        // ISO 代碼用成個 token 對（唔用子字串，唔好俾「EUROPE」中 EUR、
+        // 「AUDI」中 AUD）；RMB／RM／Rp 係常用別名。
+        let tokens = upper.components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty }
+        for token in tokens {
+            if token == "RMB" { return "CNY" }
+            if token == "RM" { return "MYR" }
+            if token == "RP" { return "IDR" }
+            if knownCurrencies.contains(token) { return token }
+        }
+        let lower = raw.lowercased()
+        if lower.contains("euro") { return "EUR" }
+        if lower.contains("yen") { return "JPY" }
+        if lower.contains("won") { return "KRW" }
+        if lower.contains("baht") { return "THB" }
+        if lower.contains("pound") { return "GBP" }
+        if lower.contains("yuan") { return "CNY" }
+        if raw.contains("¥") || raw.contains("￥") { return "JPY" }
+        if raw == "$" || raw == "＄" { return "HKD" }
+        // 認唔出但係三個英文字母（例如 KWD）：保留原代碼俾用戶核對，
+        // 好過靜靜雞當港幣入錯數；幣別 picker 會照列出嚟。
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count == 3, trimmed.allSatisfy({ $0.isLetter && $0.isASCII }) {
+            return trimmed.uppercased()
+        }
         return "HKD"
     }
 
-    private static func amountMinor(from value: Any?, currencyCode: String) -> Int? {
-        // 統一經 parseAmountMinor：Gemini 回超大數字（1e30）唔好令 Int() crash，
-        // KRW／JPY 零小數位、THB 兩位同其他入帳路徑一致。
+    /// 金額解析。負數當退款（回絕對值＋impliedDirection=.income），
+    /// 唔再當冇金額；bool 唔係金額（JSON true 以前會變 HK$1.00）。
+    private static func amountMinor(
+        from value: Any?,
+        currencyCode: String
+    ) -> (minor: Int, impliedDirection: TransactionDirection?)? {
         if let number = value as? NSNumber {
-            return SplitCalculator.parseAmountMinor(number.stringValue, currencyCode: currencyCode)
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            let text = number.stringValue
+            let isNegative = text.hasPrefix("-")
+            // 統一經 parseAmountMinor：超大數字（1e30）唔 crash、
+            // KRW／JPY 零小數位同其他入帳路徑一致。
+            guard let minor = SplitCalculator.parseAmountMinor(
+                isNegative ? String(text.dropFirst()) : text, currencyCode: currencyCode),
+                minor <= maxAmountMinor else { return nil }
+            return (minor, isNegative ? .income : nil)
         }
         if let text = value as? String {
-            let cleaned = text.filter { $0.isNumber || $0 == "." || $0 == "-" }
-            return SplitCalculator.parseAmountMinor(cleaned, currencyCode: currencyCode)
+            return amountMinor(fromText: text, currencyCode: currencyCode)
         }
         return nil
+    }
+
+    private static func amountMinor(
+        fromText rawText: String,
+        currencyCode: String
+    ) -> (minor: Int, impliedDirection: TransactionDirection?)? {
+        var text = normalizingDigits(rawText)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 剝貨幣標記（長嘅行先），剩低必須係純數字寫法。
+        let markers = ["HK$", "US$", "NT$", "NZ$", "S$", "A$", "C$",
+                       "HKD", "USD", "CNY", "RMB", "JPY", "KRW", "THB", "EUR", "GBP",
+                       "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
+                       "PHP", "IDR", "VND", "INR", "AED",
+                       "港幣", "港元", "人民幣", "日圓", "日元", "韓元", "韓圜",
+                       "泰銖", "泰幣", "美元", "歐元", "英鎊", "新台幣", "台幣",
+                       "澳門幣", "澳元", "加元", "新加坡元", "馬幣", "披索",
+                       "$", "¥", "￥", "円", "₩", "฿", "€", "£", "₱", "₫", "₹", "元"]
+        for marker in markers {
+            text = text.replacingOccurrences(of: marker, with: "", options: .caseInsensitive)
+        }
+        text = text.replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\u{00A0}", with: "")
+        guard !text.isEmpty, text.count <= 40 else { return nil }
+        // 括號負數「(59.00)」係會計負數寫法，唔可以當正數支出；
+        // 成串唔符合下面任何合法格式就拒絕，唔抽走字母硬湊數字
+        // （「1e30」以前抽剩「130」、「12abc34」變 1234）。
+        var isNegative = false
+        if text.hasPrefix("-") || text.hasPrefix("−") {
+            isNegative = true
+            text = String(text.dropFirst())
+        } else if text.hasPrefix("("), text.hasSuffix(")") {
+            isNegative = true
+            text = String(text.dropFirst().dropLast())
+        }
+        // 歐洲格式：1.234,56（點千分位＋逗號小數）／12,34（逗號小數）。
+        if matches(text, pattern: #"^[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]{1,2}$"#) {
+            text = text.replacingOccurrences(of: ".", with: "")
+                .replacingOccurrences(of: ",", with: ".")
+        } else if matches(text, pattern: #"^[0-9]+,[0-9]{1,2}$"#) {
+            text = text.replacingOccurrences(of: ",", with: ".")
+        }
+        let isScientific = matches(text, pattern: #"^[0-9]+(?:\.[0-9]+)?[eE][+-]?[0-9]+$"#)
+        let isPlain = matches(
+            text, pattern: #"^(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?$"#)
+        guard isScientific || isPlain else { return nil }
+        // 零小數位貨幣（JPY／KRW）有小數部分只接受 .0／.00，
+        // 「¥1,200.50」唔好四捨五入做 1201 入帳。
+        let code = currencyCode.uppercased()
+        if (code == "JPY" || code == "KRW"), !isScientific,
+           let dotIndex = text.firstIndex(of: ".") {
+            let fraction = text[text.index(after: dotIndex)...]
+            guard fraction.allSatisfy({ $0 == "0" }) else { return nil }
+        }
+        guard let minor = SplitCalculator.parseAmountMinor(
+            text.replacingOccurrences(of: ",", with: ""), currencyCode: currencyCode),
+            minor <= maxAmountMinor else { return nil }
+        return (minor, isNegative ? .income : nil)
+    }
+
+    private static func matches(_ text: String, pattern: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: range) else { return false }
+        return match.range.location == 0 && match.range.length == range.length
+    }
+
+    /// 全形數字／標點同阿拉伯-印度數字轉半形 ASCII，唔好因為
+    /// 「１２３．４５」個小數點被抽走變 12345。
+    private static func normalizingDigits(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0xFF01...0xFF5E:
+                if let converted = UnicodeScalar(scalar.value - 0xFEE0) {
+                    result.unicodeScalars.append(converted)
+                }
+            case 0x0660...0x0669:
+                result.append(String(scalar.value - 0x0660))
+            case 0x06F0...0x06F9:
+                result.append(String(scalar.value - 0x06F0))
+            case 0x066B:
+                result.append(".")
+            case 0x066C, 0x00A0:
+                result.append(" ")
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 
     private static func category(from raw: String, merchant: String) -> ExpenseCategory? {
         if let exact = ExpenseCategory(rawValue: raw) {
             return exact
         }
+        // 簡體中文分類（Gemini 偶爾回簡體）：餐饮／购物／娱乐…
+        let simplifiedMap: [String: ExpenseCategory] = [
+            "餐饮": .dining, "饮食": .dining, "交通": .transport,
+            "超市": .supermarket, "便利店": .convenience, "购物": .shopping,
+            "娱乐": .entertainment, "医疗": .medical, "家居水电": .home,
+            "家居": .home, "教育": .education, "杂费": .misc, "杂项": .misc,
+            "服饰": .clothing, "服装": .clothing, "订阅": .subscription,
+            "社交": .social, "美容": .beauty, "工资": .salary, "薪金": .salary,
+            "其他": .other
+        ]
+        if let mapped = simplifiedMap[raw] { return mapped }
         let lower = raw.lowercased()
         let englishMap: [(ExpenseCategory, [String])] = [
             (.dining, ["dining", "food", "restaurant", "meal", "cafe", "coffee"]),
@@ -355,10 +655,40 @@ enum GeminiReceiptParser {
         return ruled == .other && merchant.isEmpty ? nil : ruled
     }
 
+    private static func dateValue(_ value: Any?) -> Date? {
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            // Epoch 秒／毫秒（Gemini 偶爾回 timestamp 數字）。
+            var seconds = number.doubleValue
+            if seconds > 100_000_000_000 { seconds /= 1000 }
+            guard seconds.isFinite else { return nil }
+            return saneDate(Date(timeIntervalSince1970: seconds))
+        }
+        guard let text = stringValue(value, maxLength: 64) else { return nil }
+        return parseDate(text)
+    }
+
+    /// 日期合理範圍：2000 年之前／未來超過 7 日嘅收據日期多數係
+    /// 誤讀（9999-12-31、1970-01-01），當冇日期，草稿用今日俾用戶改，
+    /// 唔好入一筆去到統計爆炸嘅年份。
+    private static func saneDate(_ date: Date) -> Date? {
+        let earliest = Date(timeIntervalSince1970: 946_684_800) // 2000-01-01 UTC
+        let latest = Date().addingTimeInterval(7 * 86_400)
+        guard date >= earliest, date <= latest else { return nil }
+        return date
+    }
+
     private static func parseDate(_ raw: String) -> Date? {
-        let isoFormatter = ISO8601DateFormatter()
-        if let date = isoFormatter.date(from: raw) {
-            return date
+        let isoFormats: [ISO8601DateFormatter.Options] = [
+            [.withInternetDateTime, .withFractionalSeconds],
+            [.withInternetDateTime]
+        ]
+        for options in isoFormats {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = options
+            if let date = formatter.date(from: raw) {
+                return saneDate(date)
+            }
         }
         let formats = [
             "yyyy-MM-dd HH:mm:ss",
@@ -368,17 +698,25 @@ enum GeminiReceiptParser {
             "yyyy/MM/dd HH:mm:ss",
             "yyyy/MM/dd HH:mm",
             "yyyy/MM/dd",
+            "yyyy.MM.dd HH:mm",
+            "yyyy.MM.dd",
             "yyyy年M月d日 HH:mm",
             "yyyy年M月d日",
-            "yyyy-MM-dd"
+            "yyyy-MM-dd",
+            "yyyyMMdd",
+            // 香港寫法日／月／年（外國收據 Gemini 偶爾照抄原格式）。
+            "dd/MM/yyyy HH:mm",
+            "dd/MM/yyyy",
+            "dd-MM-yyyy"
         ]
         for format in formats {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
             formatter.dateFormat = format
+            formatter.isLenient = false
             if let date = formatter.date(from: raw) {
-                return date
+                return saneDate(date)
             }
         }
         return nil
@@ -389,11 +727,81 @@ enum GeminiReceiptParser {
         guard !trimmed.isEmpty else { return nil }
         if presetAccounts.contains(trimmed) { return trimmed }
         let lower = trimmed.lowercased()
-        if lower == "cash" { return "現金" }
+        if lower.contains("cash") || trimmed.contains("現金") { return "現金" }
         let inferred = BankMessageParser.inferAccountName(sender: nil, message: trimmed)
-        // infer 唔出會回「現金」；原文唔係現金相關字眼就保留原文做自訂戶口名。
+        // infer 唔出會回「現金」；原文唔係現金相關字眼就保留原文做自訂戶口名
+        // （已喺 stringValue 截到 60 字，唔會塞爆戶口 picker）。
         if inferred != "現金" { return inferred }
         return trimmed
+    }
+}
+
+// MARK: - 貼上文字日期抽取（純函數）
+
+/// 貼上銀行訊息入面嘅完整日期（連年份）：以前貼上解析一律用今日做
+/// 交易日期，貼舊訊息會入錯日，收據配對（±3 日）同疑似重複（±1 日）
+/// 亦跟住錯。只認有年份嘅日期；到期日／還款日／有效期前面嘅日期
+/// 唔係交易日期，跳過；未來超過 2 日／2000 年之前唔用。
+enum PastedTextDateParser {
+    static func extractDate(from text: String, now: Date = Date()) -> Date? {
+        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})(?:[ T]([0-9]{1,2}):([0-9]{2}))?|([0-9]{1,2})/([0-9]{1,2})/(20[0-9]{2})(?:[ T]([0-9]{1,2}):([0-9]{2}))?|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})日(?:\s*([0-9]{1,2}):([0-9]{2}))?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsText = text as NSString
+        let skipKeywords = ["到期", "還款日", "繳費限期", "付款限期", "有效期", "生日",
+                            "due", "expiry", "expire", "valid until"]
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: nsText.length)) {
+            let contextStart = max(0, match.range.location - 24)
+            // 只睇同一個分句（上一個，。;；換行之後）嘅 context：
+            // 「還款到期日 12-20，於 12-10 簽賬」嘅到期唔應該
+            // 誤傷後面嗰個真交易日期。
+            let rawContext = nsText.substring(
+                with: NSRange(location: contextStart, length: match.range.location - contextStart))
+            let context = (rawContext.components(
+                separatedBy: CharacterSet(charactersIn: "，。;；\n")).last ?? "").lowercased()
+            if skipKeywords.contains(where: { context.contains($0) }) { continue }
+            func group(_ index: Int) -> Int? {
+                guard index < match.numberOfRanges else { return nil }
+                let range = match.range(at: index)
+                guard range.location != NSNotFound else { return nil }
+                return Int(nsText.substring(with: range))
+            }
+            let year: Int?
+            let month: Int?
+            let day: Int?
+            let hour: Int
+            let minute: Int
+            if let y = group(1) {
+                year = y; month = group(2); day = group(3)
+                hour = group(4) ?? 12; minute = group(5) ?? 0
+            } else if let y = group(8) {
+                day = group(6); month = group(7); year = y
+                hour = group(9) ?? 12; minute = group(10) ?? 0
+            } else if let y = group(11) {
+                year = y; month = group(12); day = group(13)
+                hour = group(14) ?? 12; minute = group(15) ?? 0
+            } else {
+                continue
+            }
+            guard let year = year, let month = month, let day = day,
+                  (1...12).contains(month), (1...31).contains(day),
+                  (0...23).contains(hour), (0...59).contains(minute) else { continue }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
+            var components = DateComponents()
+            components.year = year
+            components.month = month
+            components.day = day
+            components.hour = hour
+            components.minute = minute
+            guard let date = calendar.date(from: components) else { continue }
+            // Calendar 會將 2 月 30 日滾去 3 月：roundtrip 驗證拒絕。
+            let roundtrip = calendar.dateComponents([.year, .month, .day], from: date)
+            guard roundtrip.year == year, roundtrip.month == month, roundtrip.day == day else { continue }
+            guard date >= Date(timeIntervalSince1970: 946_684_800),
+                  date <= now.addingTimeInterval(2 * 86_400) else { continue }
+            return date
+        }
+        return nil
     }
 }
 
@@ -427,6 +835,10 @@ struct ImageCaptureView: View {
     @State private var draftDate = Date()
     @State private var note = ""
     @State private var rawMessageText: String? = nil
+    // Round10：貼上文字草稿保留原訊息指紋＋轉賬目的地——以前入帳用
+    // 隨機 UUID，同一條訊息貼兩次入兩筆；八達通增值目的地亦會唔見。
+    @State private var draftFingerprint: String? = nil
+    @State private var draftDestinationAccount = ""
 
     // 貼上文字後備（未解鎖／辨識失敗嗰陣用），預設收埋
     @State private var showPasteForm = false
@@ -443,23 +855,30 @@ struct ImageCaptureView: View {
     }
 
     private var receiptMatches: [LedgerTransaction] {
-        guard hasDraft, imageJPEGData != nil, let amountMinor = draftAmountMinor else { return [] }
+        // 退款／轉賬草稿唔好配對去支出交易貼相（配對只列已確認支出）。
+        guard hasDraft, imageJPEGData != nil, direction == .expense,
+              let amountMinor = draftAmountMinor else { return [] }
         return ReceiptMatcher.matches(
             merchant: merchant,
             amountMinor: amountMinor,
             currencyCode: currencyCode,
             date: draftDate,
+            ledgerName: FeatureStore.currentLedger,
             in: transactions
         )
     }
 
     private var suspectedDuplicateCount: Int {
         guard hasDraft, let amountMinor = draftAmountMinor else { return 0 }
+        // Round10：要埋幣別＋方向＋帳本——USD 100 草稿唔應該因為有
+        // HKD 100 支出／退款收入／另一個帳本嘅紀錄就出重複警告。
         return DuplicateDetector.suspectedDuplicates(
             merchant: merchant,
             amountMinor: amountMinor,
             date: draftDate,
-            in: transactions
+            currencyCode: currencyCode,
+            direction: direction,
+            in: transactions.filter { $0.ledgerName == FeatureStore.currentLedger }
         ).count
     }
 
@@ -475,7 +894,9 @@ struct ImageCaptureView: View {
     }
 
     private var currencyOptions: [String] {
-        var options = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP"]
+        var options = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP",
+                       "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
+                       "PHP", "IDR", "VND", "INR", "AED"]
         if !options.contains(currencyCode) {
             options.append(currencyCode)
         }
@@ -799,7 +1220,9 @@ struct ImageCaptureView: View {
 
     @MainActor
     private func loadPickedPhoto(_ item: PhotosPickerItem) async {
+        // 超大原檔（例如 ProRAW／超長截圖）唔好成份解碼塞爆記憶體。
         guard let data = try? await item.loadTransferable(type: Data.self),
+              data.count <= 64 * 1024 * 1024,
               let image = UIImage(data: data) else {
             errorMessage = t("讀唔到相片，請揀過另一張。", "Couldn't read that photo — please choose another one.")
             return
@@ -894,7 +1317,7 @@ struct ImageCaptureView: View {
         let categoryList = ExpenseCategory.allCases.map { $0.rawValue }.joined(separator: "、")
         let prompt = "你係香港記帳助手。睇呢張收據／付款截圖，抽取一筆交易資料，只回一個 JSON object，唔好加任何解釋或者 markdown 圍欄。格式："
             + "{\"merchant\":\"商戶名\",\"amount\":123.45,\"currency\":\"HKD\",\"category\":\"餐飲\",\"date\":\"2026-12-12 13:30\",\"account\":\"信用卡\"}。"
-            + "規則：amount 係實付總額（唔係小計，唔好加貨幣符號，純數字）；currency 用 ISO 代碼（HKD／CNY／JPY／USD／EUR／GBP），睇唔出用 HKD；"
+            + "規則：amount 係實付總額（唔係小計，唔好加貨幣符號，純數字，退款用負數）；currency 用 ISO 代碼（HKD／CNY／JPY／KRW／THB／USD／EUR／GBP／TWD／SGD／AUD／CAD／MOP／NZD／CHF／MYR／PHP／IDR／VND／INR／AED），睇唔出用 HKD；"
             + "category 只可以係以下其中一個：" + categoryList + "；"
             + "date 用 yyyy-MM-dd HH:mm，睇唔出時間就用 yyyy-MM-dd，完全睇唔出用 null；"
             + "account 係付款方式（現金／八達通／信用卡／銀行／WeChat Pay／AlipayHK／PayMe），睇唔出用 null；"
@@ -919,7 +1342,9 @@ struct ImageCaptureView: View {
         request.httpBody = bodyData
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else { return nil }
+            // 回覆只係一小段 JSON：超大 body 係異常，唔好成份 parse。
+            guard data.count <= 1_048_576,
+                  let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else { return nil }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let candidates = json["candidates"] as? [[String: Any]],
                   let firstCandidate = candidates.first,
@@ -945,6 +1370,8 @@ struct ImageCaptureView: View {
         draftDate = Date()
         note = noteText
         rawMessageText = nil
+        draftFingerprint = nil
+        draftDestinationAccount = ""
     }
 
     private func applyDraft(_ fields: ReceiptDraftFields) {
@@ -960,10 +1387,12 @@ struct ImageCaptureView: View {
                 ? .other
                 : BankMessageParser.category(merchant: fields.merchant, message: ""))
         accountName = fields.accountName ?? "現金"
-        direction = .expense
+        direction = fields.direction ?? .expense
         draftDate = fields.date ?? Date()
         note = t("見圖入帳", "From photo")
         rawMessageText = nil
+        draftFingerprint = nil
+        draftDestinationAccount = ""
         hasDraft = true
     }
 
@@ -985,15 +1414,24 @@ struct ImageCaptureView: View {
             currencyCode = parsed.currencyCode
             amountText = Self.amountText(amountMinor: parsed.amountMinor, currencyCode: parsed.currencyCode)
             category = parsed.category
-            accountName = BankMessageParser.inferAccountName(sender: nil, message: text)
+            // parser 已定嘅來源戶口（八達通增值＝信用卡）優先過全文推斷；
+            // 目的地（八達通）要保留，唔好入一筆冇目的地嘅轉賬。
+            accountName = parsed.accountName.isEmpty
+                ? BankMessageParser.inferAccountName(sender: nil, message: text)
+                : parsed.accountName
             direction = parsed.direction
-            draftDate = Date()
+            draftDate = PastedTextDateParser.extractDate(from: text) ?? Date()
             note = t("貼上文字入帳", "From pasted text")
             rawMessageText = text
+            draftFingerprint = parsed.fingerprint
+            draftDestinationAccount = parsed.destinationAccount
             hasDraft = true
-            statusMessage = parsed.needsReview
-                ? t("解析完成（有啲位唔肯定），請核對先入帳。", "Parsed (some fields are uncertain) — please check before saving.")
-                : t("解析完成，請核對先入帳。", "Parsed — please check before saving.")
+            if parsed.needsReview, !parsed.reviewReasons.isEmpty {
+                statusMessage = t("解析完成，請核對先入帳（", "Parsed — please check before saving (")
+                    + parsed.reviewReasons.joined(separator: "；") + "）"
+            } else {
+                statusMessage = t("解析完成，請核對先入帳。", "Parsed — please check before saving.")
+            }
         }
     }
 
@@ -1002,6 +1440,14 @@ struct ImageCaptureView: View {
     private func saveNewTransaction() {
         guard let amountMinor = draftAmountMinor else {
             errorMessage = t("金額唔啱，請填啱金額先入帳。", "Invalid amount — please enter a valid amount first.")
+            return
+        }
+        // 貼上文字草稿用原訊息指紋去重（同 TransactionImporter 一致，
+        // 垃圾桶入面嗰筆都擋）：同一條訊息貼兩次唔入兩筆。
+        if let draftFingerprint = draftFingerprint,
+           transactions.contains(where: { $0.fingerprint == draftFingerprint }) {
+            errorMessage = t("呢條訊息之前已經匯入過，冇重複入帳。",
+                             "This message was already imported — not saved again.")
             return
         }
         let finalMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1013,7 +1459,7 @@ struct ImageCaptureView: View {
             merchant: finalMerchant.isEmpty ? BankMessageParser.unknownMerchant : finalMerchant,
             category: category,
             rawMessage: rawMessageText,
-            fingerprint: UUID().uuidString,
+            fingerprint: draftFingerprint ?? UUID().uuidString,
             needsReview: true,
             source: .manual,
             status: .pending,
@@ -1022,10 +1468,14 @@ struct ImageCaptureView: View {
             receiptPhotoData: imageJPEGData
         )
         transaction.ledgerName = FeatureStore.currentLedger
+        transaction.destinationAccount = direction == .transfer ? draftDestinationAccount : ""
         modelContext.insert(transaction)
         do {
             try modelContext.save()
         } catch {
+            // 儲存失敗要 rollback：唔好留低已 insert 嘅交易喺 context，
+            // 用戶再撳入帳會變兩筆，之後任何一次 save 就一齊入晒。
+            modelContext.rollback()
             errorMessage = t("儲存失敗：", "Save failed: ") + error.localizedDescription
             return
         }
@@ -1041,6 +1491,14 @@ struct ImageCaptureView: View {
 
     private func attachPhoto(to match: LedgerTransaction) {
         guard let jpeg = imageJPEGData else { return }
+        // 草稿開住期間交易可能俾人刪咗／改咗狀態：貼之前再驗一次。
+        guard !match.isTrashed, match.status == .confirmed,
+              match.direction == .expense,
+              match.ledgerName == FeatureStore.currentLedger else {
+            errorMessage = t("呢筆交易已經唔可以配對，請重新揀過。",
+                             "That transaction can no longer be matched — please choose again.")
+            return
+        }
         let replacing = match.receiptPhotoData != nil
         match.receiptPhotoData = jpeg
         let label = t("收據相已配對", "Receipt photo attached")
@@ -1050,6 +1508,8 @@ struct ImageCaptureView: View {
         do {
             try modelContext.save()
         } catch {
+            // rollback 埋相片同備註改動，唔好口講失敗、之後 save 又生效。
+            modelContext.rollback()
             errorMessage = t("儲存失敗：", "Save failed: ") + error.localizedDescription
             return
         }

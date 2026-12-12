@@ -254,8 +254,19 @@ enum FeatureStore {
     }
 
     static var displayCurrency: String {
-        get { defaults.string(forKey: "displayCurrency") ?? "HKD" }
-        set { defaults.set(newValue, forKey: "displayCurrency") }
+        // Round10：正規化大小寫／空白——備份或舊設定寫咗 "jpy" 嗰陣，
+        // 換算用大寫認到零小數位，但格式化用原字串會當兩位小數，
+        // 同一筆錢喺唔同畫面差 100 倍。
+        get {
+            let stored = (defaults.string(forKey: "displayCurrency") ?? "HKD")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            return stored.isEmpty ? "HKD" : stored
+        }
+        set {
+            defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                         forKey: "displayCurrency")
+        }
     }
 
     static var appLanguage: String {
@@ -459,15 +470,20 @@ enum FeatureStore {
     // 匯率：1 單位外幣 = 幾多港幣（離線預設，可更新/手改）
     static var exchangeRates: [String: Double] {
         get {
-            let fallback: [String: Double] = ["HKD": 1.0, "USD": 7.8, "JPY": 0.052, "CNY": 1.08, "EUR": 8.5, "GBP": 10.0, "KRW": 0.0055, "THB": 0.23]
-            return load([String: Double].self, key: "exchangeRates") ?? fallback
+            return load([String: Double].self, key: "exchangeRates") ?? fallbackExchangeRates
         }
         set { save(newValue, key: "exchangeRates") }
     }
 
     // v4.1.6：靜態後備匯率（匯率表缺某貨幣嗰陣用，唔再當 1.0）。
-    // 1 單位外幣 = 幾多港幣。
-    static let fallbackExchangeRates: [String: Double] = ["HKD": 1.0, "USD": 7.8, "JPY": 0.052, "CNY": 1.08, "EUR": 8.5, "GBP": 10.0, "KRW": 0.0055, "THB": 0.23]
+    // 1 單位外幣 = 幾多港幣。Round10 補齊月結單 CSV 認得嘅貨幣
+    // （AUD／CAD／SGD／TWD／MOP／NZD／CHF）：以前呢啲貨幣冇匯率
+    // 就當 1.0，AUD 100 入帳變 HKD 100，淨資產差成倍。
+    static let fallbackExchangeRates: [String: Double] = [
+        "HKD": 1.0, "USD": 7.8, "JPY": 0.052, "CNY": 1.08, "EUR": 8.5,
+        "GBP": 10.0, "KRW": 0.0055, "THB": 0.23, "AUD": 5.0, "CAD": 5.6,
+        "SGD": 5.8, "TWD": 0.25, "MOP": 0.97, "NZD": 4.6, "CHF": 8.8
+    ]
 
     static func exchangeRate(for currencyCode: String) -> Double {
         let code = currencyCode.uppercased()
@@ -516,7 +532,7 @@ enum FeatureStore {
     }
 
     static func refreshExchangeRates() async -> Bool {
-        guard let url = URL(string: "https://api.frankfurter.app/latest?from=HKD&to=USD,JPY,CNY,EUR,GBP,KRW,THB") else {
+        guard let url = URL(string: "https://api.frankfurter.app/latest?from=HKD&to=USD,JPY,CNY,EUR,GBP,KRW,THB,AUD,CAD,SGD,NZD,CHF") else {
             return false
         }
         do {
@@ -535,6 +551,183 @@ enum FeatureStore {
         } catch {
             return false
         }
+    }
+}
+
+// MARK: - Round10 戶口結餘（唯一算法：戶口頁／LocalAI／AI 摘要共用）
+
+/// 以前三處各寫一套：戶口頁只列 preset＋自訂＋交易出現過嘅戶口，
+/// 期初結餘有、但未有交易又唔係自訂嘅戶口（例如還原備份入嚟嘅）
+/// 喺戶口頁消失、淨資產少計，LocalAI 卻計埋，兩邊對唔上。
+/// 呢度統一：期初戶口一定出現；戶口名 trim＋已知別名合併
+/// （" Cash "／"payme"／"Octopus" 同 preset 係同一戶口）；
+/// 空戶口名當現金（模型預設）；只計已確認、非垃圾桶交易；
+/// 轉賬來源減、目的加，目的未指定（空）= 轉出至外部，來源照減
+/// （以前成筆跳過，轉賬去俾人／還款確認咗結餘都唔郁，淨資產虛高）；
+/// 自己轉俾自己淨額零。金額係顯示貨幣 minor units，
+/// 期初結餘以港幣儲存、換算一次；交易逐筆換算（同統計一致）。
+/// 呼叫方負責先篩目前帳本（同戶口頁／AI 對話現有做法一致）。
+enum AccountBalanceCalculator {
+    struct Balance: Identifiable, Equatable {
+        var name: String
+        var balanceMinor: Int
+        var id: String { name }
+    }
+
+    static let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
+
+    private static let aliases: [String: String] = [
+        "cash": "現金", "octopus": "八達通", "credit card": "信用卡",
+        "creditcard": "信用卡", "bank": "銀行", "wechat": "WeChat Pay",
+        "wechatpay": "WeChat Pay", "alipay": "AlipayHK", "alipayhk": "AlipayHK",
+        "payme": "PayMe"
+    ]
+
+    /// 戶口名正規化：trim、空當現金、已知英文別名／大小寫合併做 preset 名。
+    /// 自訂戶口名原樣保留（只 trim），唔亂合併唔同嘅自訂戶口。
+    static func canonicalAccountName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "現金" }
+        if presetAccounts.contains(trimmed) { return trimmed }
+        let key = trimmed.lowercased()
+        if let alias = aliases[key] { return alias }
+        if let preset = presetAccounts.first(where: { $0.lowercased() == key }) {
+            return preset
+        }
+        return trimmed
+    }
+
+    static func balances(
+        transactions: [LedgerTransaction],
+        openingBalances: [String: Int] = FeatureStore.openingBalances,
+        knownAccounts: [String] = []
+    ) -> [Balance] {
+        var totals: [String: Int] = [:]
+        // 期初：同一戶口唔同寫法嘅 key 先以港幣加總、換算一次，
+        // 唔好逐個 key 換算再加（捨入會差一仙）。
+        var openingHKD: [String: Int] = [:]
+        for (account, opening) in openingBalances {
+            openingHKD[canonicalAccountName(account), default: 0] += opening
+        }
+        for (account, opening) in openingHKD {
+            totals[account] = FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
+        }
+        for account in knownAccounts {
+            let name = canonicalAccountName(account)
+            if totals[name] == nil { totals[name] = 0 }
+        }
+        for transaction in transactions
+        where transaction.status == .confirmed && !transaction.isTrashed {
+            let converted = FeatureStore.convertedMinor(for: transaction)
+            let source = canonicalAccountName(transaction.accountName)
+            switch transaction.direction {
+            case .income:
+                totals[source, default: 0] += converted
+            case .expense:
+                totals[source, default: 0] -= converted
+            case .transfer:
+                let destinationRaw = transaction.destinationAccount
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if destinationRaw.isEmpty {
+                    // 未指定目的地 = 錢離開咗已追蹤戶口（轉俾人／外部還款）。
+                    totals[source, default: 0] -= converted
+                } else {
+                    let destination = canonicalAccountName(destinationRaw)
+                    if destination != source {
+                        totals[source, default: 0] -= converted
+                        totals[destination, default: 0] += converted
+                    } else if totals[source] == nil {
+                        totals[source] = 0
+                    }
+                }
+            }
+        }
+        return totals
+            .map { Balance(name: $0.key, balanceMinor: $0.value) }
+            .sorted {
+                if $0.balanceMinor != $1.balanceMinor {
+                    return $0.balanceMinor > $1.balanceMinor
+                }
+                return $0.name < $1.name
+            }
+    }
+
+    /// 某戶口期初結餘（港幣 minor）：別名 key（"Cash"／"現金 "）一齊加總，
+    /// 同 balances() 嘅合併一致，編輯頁顯示嘅數先係實際用緊嗰個。
+    static func openingMinor(
+        forAccount account: String,
+        openingBalances: [String: Int] = FeatureStore.openingBalances
+    ) -> Int {
+        let name = canonicalAccountName(account)
+        return openingBalances.reduce(0) {
+            canonicalAccountName($1.key) == name ? $0 + $1.value : $0
+        }
+    }
+
+    /// 寫入期初結餘：清走同一戶口嘅別名 key 再寫正規名，
+    /// 唔係新舊 key 一齊俾 balances() 加總變雙計。
+    static func updatedOpeningBalances(
+        _ openingBalances: [String: Int], account: String, minor: Int
+    ) -> [String: Int] {
+        let name = canonicalAccountName(account)
+        var result = openingBalances.filter { canonicalAccountName($0.key) != name }
+        result[name] = minor
+        return result
+    }
+
+    static func balanceMap(
+        transactions: [LedgerTransaction],
+        openingBalances: [String: Int] = FeatureStore.openingBalances,
+        knownAccounts: [String] = []
+    ) -> [String: Int] {
+        Dictionary(uniqueKeysWithValues: balances(
+            transactions: transactions,
+            openingBalances: openingBalances,
+            knownAccounts: knownAccounts
+        ).map { ($0.name, $0.balanceMinor) })
+    }
+
+    static func netAssets(
+        transactions: [LedgerTransaction],
+        openingBalances: [String: Int] = FeatureStore.openingBalances
+    ) -> Int {
+        balances(transactions: transactions, openingBalances: openingBalances)
+            .reduce(0) { $0 + $1.balanceMinor }
+    }
+}
+
+/// Round10：期初結餘輸入解析（港幣 minor units，可負數）。
+/// 回 nil = 唔合法，呼叫方唔可以當 0 儲存——以前打錯字（"abc"／
+/// 貼上 "(5,000)" 會計負數格式）會靜靜雞將期初結餘清零。
+/// 空字串回 0（用戶主動清空）。支援 +／-／−／– 前綴、
+/// "(1,234.50)" 括號負數、HK$／$ 前綴、千分位逗號。
+enum OpeningBalanceParser {
+    static func parseMinor(_ text: String) -> Int? {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return 0 }
+        var negative = false
+        if trimmed.hasPrefix("(") && trimmed.hasSuffix(")") {
+            negative = true
+            trimmed = String(trimmed.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for prefix in ["HK$", "hk$", "$"] where trimmed.hasPrefix(prefix) {
+            trimmed = String(trimmed.dropFirst(prefix.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            break
+        }
+        if let first = trimmed.first, "-−–+".contains(first) {
+            if first != "+" { negative = true }
+            trimmed = String(trimmed.dropFirst())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if trimmed == "0" || trimmed == "0.0" || trimmed == "0.00" {
+            return 0
+        }
+        guard let minor = SplitCalculator.parseAmountMinor(trimmed, currencyCode: "HKD") else {
+            return nil
+        }
+        return negative ? -minor : minor
     }
 }
 
@@ -1317,9 +1510,17 @@ enum BackupHelper {
             }
         case .merge:
             // 設定唔覆寫，只合併：期初結餘按戶口逐個補，已有嘅戶口唔覆寫。
+            // Round10：按正規化戶口名判斷——現有「現金」同備份「Cash」
+            // 係同一戶口，唔可以兩個 key 一齊入變雙計。
             var openingBalances = FeatureStore.openingBalances
-            for (account, balance) in backup.openingBalances where openingBalances[account] == nil {
-                openingBalances[account] = balance
+            for (account, balance) in backup.openingBalances {
+                let name = AccountBalanceCalculator.canonicalAccountName(account)
+                let exists = openingBalances.keys.contains {
+                    AccountBalanceCalculator.canonicalAccountName($0) == name
+                }
+                if !exists {
+                    openingBalances[name] = balance
+                }
             }
             FeatureStore.openingBalances = openingBalances
             // 自訂分類／定期規則／卡規則／儲蓄目標按 id 去重合併，已有 id 唔覆寫。
@@ -2067,7 +2268,46 @@ enum LocalAIAnswer {
     }
 
     private static func isNetAssetsQuestion(_ query: String) -> Bool {
-        query.contains("淨資產") || query.contains("net worth") || query.contains("net assets")
+        query.contains("淨資產") || query.contains("資產淨值") || query.contains("總資產")
+            || query.contains("net worth") || query.contains("net assets")
+            || query.contains("total assets")
+    }
+
+    /// Round10：戶口結餘問題（「八達通仲有幾多」「信用卡欠幾多」
+    /// "octopus balance"）。以前呢啲問題跌入今個月支出分支，
+    /// 答非所問。回傳正規化戶口名；要同時提到戶口同結餘／欠款字眼，
+    /// 「八達通使咗幾多」唔入呢度（嗰個係支出問題）。
+    private static func matchedAccountBalanceQuestion(
+        _ query: String, transactions: [LedgerTransaction]
+    ) -> String? {
+        let balanceWords = ["結餘", "餘額", "仲有幾多", "仲剩幾多", "欠幾多",
+                            "欠款", "balance", "owed", "how much is in", "how much do i owe"]
+        guard balanceWords.contains(where: { query.contains($0) }) else { return nil }
+        var candidates: [String] = AccountBalanceCalculator.presetAccounts
+        for account in FeatureStore.openingBalances.keys
+        where !candidates.contains(AccountBalanceCalculator.canonicalAccountName(account)) {
+            candidates.append(AccountBalanceCalculator.canonicalAccountName(account))
+        }
+        for transaction in transactions {
+            for raw in [transaction.accountName, transaction.destinationAccount]
+            where !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let name = AccountBalanceCalculator.canonicalAccountName(raw)
+                if !candidates.contains(name) { candidates.append(name) }
+            }
+        }
+        // 英文別名對應 preset 戶口。
+        let englishAliases: [(String, String)] = [
+            ("octopus", "八達通"), ("credit card", "信用卡"), ("cash", "現金"),
+            ("bank", "銀行"), ("wechat", "WeChat Pay"), ("alipay", "AlipayHK"),
+            ("payme", "PayMe")
+        ]
+        for (alias, account) in englishAliases where query.contains(alias) {
+            return account
+        }
+        // 長名優先（「恒生信用卡」唔好俾「信用卡」搶先）。
+        return candidates
+            .sorted { $0.count > $1.count }
+            .first { query.contains($0.lowercased()) }
     }
 
     private static func isPendingQuestion(_ query: String) -> Bool {
@@ -2149,6 +2389,9 @@ enum LocalAIAnswer {
         let query = question.lowercased()
         if isComparisonQuestion(query) { return true }
         if isNetAssetsQuestion(query) { return true }
+        // Round10：戶口結餘／欠款問題係記帳問題（自訂戶口名呢度認唔到，
+        // 但 preset／英文別名＋結餘字眼已經覆蓋大部分）。
+        if matchedAccountBalanceQuestion(query, transactions: []) != nil { return true }
         if query.contains("邊日") || query.contains("which day") { return true }
         if isSubscriptionQuestion(query) { return true }
         if isPendingQuestion(query) { return true }
@@ -2255,24 +2498,47 @@ enum LocalAIAnswer {
             return answer
         }
 
-        // (b) 淨資產：期初結餘＋全部已確認交易（轉賬淨額零），同戶口頁同一套算法。
+        // (b) 淨資產／戶口結餘：Round10 改用 AccountBalanceCalculator，
+        // 同戶口頁／AI 摘要完全同一套（期初戶口、別名合併、未指定
+        // 目的地轉賬照扣來源）。以前呢度自己加總，轉賬一律當淨額零，
+        // 同戶口頁可以差一筆轉出外部嘅錢。
         if isNetAssetsQuestion(query) {
-            var netAssets = 0
-            for (_, opening) in FeatureStore.openingBalances {
-                netAssets += FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
-            }
-            for transaction in transactions where transaction.status == .confirmed && !transaction.isTrashed {
-                let converted = FeatureStore.convertedMinor(for: transaction)
-                if transaction.direction == .income {
-                    netAssets += converted
-                } else if transaction.direction == .expense {
-                    netAssets -= converted
+            let balances = AccountBalanceCalculator.balances(transactions: transactions)
+            let netAssets = balances.reduce(0) { $0 + $1.balanceMinor }
+            if query.contains("總資產") || query.contains("total assets") {
+                let assets = balances.filter { $0.balanceMinor > 0 }
+                    .reduce(0) { $0 + $1.balanceMinor }
+                let liabilities = balances.filter { $0.balanceMinor < 0 }
+                    .reduce(0) { $0 - $1.balanceMinor }
+                if en {
+                    return "Total assets " + FeatureStore.maskedBalanceText(assets)
+                        + ", liabilities " + FeatureStore.maskedBalanceText(liabilities)
+                        + ", net assets " + FeatureStore.maskedBalanceText(netAssets) + "."
                 }
+                return "總資產 " + FeatureStore.maskedBalanceText(assets)
+                    + "，負債 " + FeatureStore.maskedBalanceText(liabilities)
+                    + "，淨資產 " + FeatureStore.maskedBalanceText(netAssets) + "。"
             }
             if en {
                 return "Your net assets are " + FeatureStore.maskedBalanceText(netAssets) + " (opening balances plus confirmed transactions)."
             }
             return "你嘅淨資產係 " + FeatureStore.maskedBalanceText(netAssets) + "（期初結餘加已確認交易推算）。"
+        }
+        if let account = matchedAccountBalanceQuestion(query, transactions: transactions) {
+            let balance = AccountBalanceCalculator.balanceMap(transactions: transactions)[account] ?? 0
+            let displayName = en ? DisplayNames.localized(account) : account
+            if balance < 0 {
+                if en {
+                    return displayName + " balance is " + FeatureStore.maskedBalanceText(balance)
+                        + " — you owe " + FeatureStore.maskedBalanceText(-balance) + "."
+                }
+                return displayName + "結餘 " + FeatureStore.maskedBalanceText(balance)
+                    + "，即係欠款 " + FeatureStore.maskedBalanceText(-balance) + "。"
+            }
+            if en {
+                return displayName + " balance is " + FeatureStore.maskedBalanceText(balance) + "."
+            }
+            return displayName + "結餘 " + FeatureStore.maskedBalanceText(balance) + "。"
         }
 
         // (c) 待確認：Round 5 修正——垃圾桶入面嘅待確認唔計（以前會計埋）。
@@ -2531,22 +2797,8 @@ enum LocalAIAnswer {
                 ]
             }
 
-        var balances: [String: Int] = [:]
-        for (account, opening) in FeatureStore.openingBalances {
-            // v4.1.6：期初結餘係 HKD 原值，要換算做顯示貨幣先加落已換算嘅交易金額度。
-            balances[account] = FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
-        }
-        for transaction in transactions where transaction.status == .confirmed && !transaction.isTrashed && transaction.direction != .transfer {
-            let converted = FeatureStore.convertedMinor(for: transaction)
-            let signed = transaction.direction == .income ? converted : -converted
-            balances[transaction.accountName, default: 0] += signed
-        }
-        // v4.1.6：已確認轉賬雙邊入賬（同戶口頁一致），目的地為空嘅舊數據跳過。
-        for transaction in transactions where transaction.status == .confirmed && !transaction.isTrashed && transaction.direction == .transfer && !transaction.destinationAccount.isEmpty {
-            let converted = FeatureStore.convertedMinor(for: transaction)
-            balances[transaction.accountName, default: 0] -= converted
-            balances[transaction.destinationAccount, default: 0] += converted
-        }
+        // Round10：同戶口頁／LocalAI 共用 AccountBalanceCalculator。
+        let balances = AccountBalanceCalculator.balanceMap(transactions: transactions)
 
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         let budgetMinor = Int(budgetHKD * 100.0)

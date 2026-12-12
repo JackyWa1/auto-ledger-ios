@@ -49,6 +49,7 @@ final class Round8SettingsDataIntegrityTests: XCTestCase {
         super.tearDown()
     }
 
+    @MainActor
     private func makeContext() throws -> ModelContext {
         let container = try ModelContainer(
             for: LedgerTransaction.self,
