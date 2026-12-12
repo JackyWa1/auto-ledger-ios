@@ -229,8 +229,9 @@ final class ScreenshotTourTests: XCTestCase {
             addButton.tap()
             wait(0.5)
             snap("03-add-transaction-sheet")
-            typeIntoField("0.00", text: "12.34")
             typeIntoField("說明（商戶）", text: "UITestMerchant")
+            dismissKeyboard()
+            typeIntoField("0.00", text: "12.34")
             if tapIfExists("分類", maxSwipes: 0) {
                 snap("04-add-category-grid")
                 if !tapIfExists("餐飲", maxSwipes: 2) {
@@ -303,6 +304,7 @@ final class ScreenshotTourTests: XCTestCase {
                 dismissSheet() // 取消
             }
             if tapIfExists("香港常用訂閱目錄", containing: true, maxSwipes: 6) {
+                for _ in 0..<4 { app.swipeDown() }
                 scrollToText("搜尋服務…", maxSwipes: 4)
                 snap("19-subscription-catalog")
                 if typeIntoField("搜尋服務…", text: "Netflix") {

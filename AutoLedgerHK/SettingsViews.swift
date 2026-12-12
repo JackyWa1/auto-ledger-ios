@@ -140,7 +140,12 @@ ImageCaptureView()
 Label(t("見圖入帳", "Scan image to log"), systemImage: "camera.viewfinder")
 }
 NavigationLink {
+ScrollView {
 CardRepaymentReminderView()
+.padding(16)
+}
+.background(Theme.background)
+.navigationTitle(t("信用卡還款提醒", "Card repayment reminders"))
 } label: {
 Label(t("信用卡還款提醒", "Card repayment reminders"), systemImage: "creditcard.trianglebadge.exclamationmark")
 }

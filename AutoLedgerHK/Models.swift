@@ -344,26 +344,50 @@ enum TransactionImporter {
             }
 
             var finalCategory = parsed.category
-            var finalAccount = BankMessageParser.inferAccountName(sender: sender, message: message)
+            var finalDirection = parsed.direction
+            var finalMerchant = parsed.merchant
+            var destinationAccount = parsed.destinationAccount
+            var finalAccount = parsed.accountName.isEmpty
+                ? BankMessageParser.inferAccountName(sender: sender, message: message)
+                : parsed.accountName
+            // 寄件人補充八達通證據（例如八達通 app 內文淨係寫「增值」）：
+            // 一律信用卡 → 八達通轉賬，唔俾「消費」字眼變支出。
+            if BankMessageParser.isOctopusTopUp(
+                merchant: finalMerchant,
+                message: (sender ?? "") + " " + message) {
+                finalDirection = .transfer
+                if finalMerchant == BankMessageParser.unknownMerchant
+                    || finalMerchant.lowercased().contains("octopus")
+                    || finalMerchant.contains("八達通") {
+                    finalMerchant = "八達通"
+                }
+                finalAccount = "信用卡"
+                destinationAccount = "八達通"
+                finalCategory = .transport
+            }
             var customName = ""
-            if let learned = FeatureStore.learned(for: parsed.merchant) {
+            if let learned = FeatureStore.learned(for: finalMerchant) {
                 if let learnedCategory = ExpenseCategory(rawValue: learned.categoryRaw) {
                     finalCategory = learnedCategory
                 } else {
                     customName = learned.categoryRaw
                 }
-                finalAccount = learned.accountName
+                // 轉賬目的地已定（八達通增值）嗰陣，唔俾商戶規則
+                // 將來源戶口改返做八達通。
+                if destinationAccount.isEmpty {
+                    finalAccount = learned.accountName
+                }
             }
             let autoConfirm = FeatureStore.shouldAutoConfirm(
-                merchant: parsed.merchant,
+                merchant: finalMerchant,
                 amountMinor: parsed.amountMinor,
                 currencyCode: parsed.currencyCode
             )
             let transaction = LedgerTransaction(
                 amountMinor: parsed.amountMinor,
                 currencyCode: parsed.currencyCode,
-                direction: parsed.direction,
-                merchant: parsed.merchant,
+                direction: finalDirection,
+                merchant: finalMerchant,
                 category: finalCategory,
                 cardLast4: parsed.cardLast4,
                 sender: sender,
@@ -376,6 +400,7 @@ enum TransactionImporter {
             )
             transaction.ledgerName = FeatureStore.currentLedger
             transaction.customCategoryName = customName
+            transaction.destinationAccount = destinationAccount
             if let merged = TransactionImporter.mergeDuplicateIfNeeded(context: context, candidate: transaction) {
                 return merged
             }
@@ -395,7 +420,7 @@ enum TransactionImporter {
                 amountMinor: parsed.amountMinor,
                 currencyCode: parsed.currencyCode
             )
-            let summary = "\(parsed.direction.localizedLabel) \(amountText)・\(parsed.merchant)（\(parsed.category.rawValue)）"
+            let summary = "\(finalDirection.localizedLabel) \(amountText)・\(finalMerchant)（\(finalCategory.rawValue)）"
             return .inserted(summary: summary, needsReview: parsed.needsReview)
         }
     }
@@ -465,20 +490,43 @@ extension TransactionImporter {
                 if finalMerchant == BankMessageParser.unknownMerchant {
                     finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
                 }
+                var finalDirection = parsed.direction
+                var finalCategory = parsed.category
+                var destinationAccount = parsed.destinationAccount
                 let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", combined].joined(separator: " ")
+                var finalAccount = parsed.accountName.isEmpty
+                    ? BankMessageParser.inferAccountName(sender: appText, message: accountSeed)
+                    : parsed.accountName
+                // 八達通證據可能拆散喺捷徑欄位（商戶 OCL*OCTOPUS、
+                // 卡 Mox、app Wallet、內文淨係寫「消費 HKD 100」）：
+                // 齊埋欄位再判一次，增值一律轉賬，唔俾消費字眼贏。
+                let evidenceText = [appText ?? "", cardText ?? "", merchantText ?? "",
+                    nameText ?? "", combined].joined(separator: " ")
+                if BankMessageParser.isOctopusTopUp(merchant: finalMerchant, message: evidenceText) {
+                    finalDirection = .transfer
+                    if finalMerchant == BankMessageParser.unknownMerchant
+                        || finalMerchant.lowercased().contains("octopus")
+                        || finalMerchant.contains("八達通") {
+                        finalMerchant = "八達通"
+                    }
+                    finalCategory = .transport
+                    finalAccount = "信用卡"
+                    destinationAccount = "八達通"
+                }
                 return insertPending(
                     createdAt: createdAt,
                     amountMinor: parsed.amountMinor,
                     currencyCode: parsed.currencyCode,
-                    direction: parsed.direction,
+                    direction: finalDirection,
                     merchant: finalMerchant,
-                    category: parsed.category,
+                    category: finalCategory,
                     cardLast4: parsed.cardLast4 ?? cardText.flatMap { BankMessageParser.cardLast4(fromCardText: $0) },
                     sender: appText,
                     rawMessage: combined,
                     fingerprint: fingerprint,
                     needsReview: parsed.needsReview || finalMerchant == BankMessageParser.unknownMerchant,
-                    accountName: BankMessageParser.inferAccountName(sender: appText, message: accountSeed)
+                    accountName: finalAccount,
+                    destinationAccount: destinationAccount
                 )
             case .ignored(let reason):
                 // 驗證碼類通知唔好再用金額欄位兜底入帳。
@@ -494,19 +542,39 @@ extension TransactionImporter {
             return .ignored(reason: AppLanguage.text("搵唔到金額，請檢查捷徑有冇接駁金額或者通知內文", "No amount found — check whether the Shortcut passes the amount or the notification text"))
         }
 
-        let finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
+        var finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
         let directionText = [nameText ?? "", titleText ?? "", subtitleText ?? "", bodyText ?? ""].joined(separator: " ")
         // v4.1.6：先檢查轉賬字眼（增值／還款／轉賬／轉帳／top-up／transfer），
         // 有就方向 .transfer，避免八達通增值／信用卡還款被當成支出；冇先至用收入判斷。
+        // 已知消費商戶（Foodpanda／Deliveroo／KeeTa 等）例外：淨係強轉賬
+        // 字眼（轉賬成功／轉帳成功／轉入／還款／增值去戶口）先當轉賬，
+        // 淨係寫「轉賬」或者「增值」就當支出，同 BankMessageParser 一致。
         let lowerDirectionText = directionText.lowercased()
-        let isTransfer = lowerDirectionText.contains("增值")
-            || lowerDirectionText.contains("還款")
-            || lowerDirectionText.contains("轉賬")
-            || lowerDirectionText.contains("轉帳")
-            || lowerDirectionText.contains("top-up")
-            || lowerDirectionText.contains("top up")
-            || lowerDirectionText.contains("transfer")
-        let direction: TransactionDirection = isTransfer ? .transfer : (BankMessageParser.looksLikeIncome(directionText) ? .income : .expense)
+        let knownExpenseMerchant = BankMessageParser.isKnownExpenseMerchant(
+            merchant: finalMerchant, message: directionText)
+        let isTransfer = knownExpenseMerchant
+            ? (BankMessageParser.hasStrongTransferWording(directionText)
+                || lowerDirectionText.contains("轉入"))
+            : (lowerDirectionText.contains("增值")
+                || lowerDirectionText.contains("還款")
+                || lowerDirectionText.contains("轉賬")
+                || lowerDirectionText.contains("轉帳")
+                || lowerDirectionText.contains("top-up")
+                || lowerDirectionText.contains("top up")
+                || lowerDirectionText.contains("transfer"))
+        // 錢包點卡增值：商戶 Octopus／OCL*OCTOPUS + 卡 Mox／Wallet，
+        // 就算冇方向詞都係信用卡 → 八達通轉賬，唔係支出。
+        let evidenceText = [appText ?? "", cardText ?? "", directionText].joined(separator: " ")
+        let isOctopusTopUp = BankMessageParser.isOctopusTopUp(
+            merchant: finalMerchant, message: evidenceText)
+        if isOctopusTopUp
+            && (finalMerchant.lowercased().contains("octopus")
+                || finalMerchant.contains("八達通")) {
+            finalMerchant = "八達通"
+        }
+        let direction: TransactionDirection = (isTransfer || isOctopusTopUp)
+            ? .transfer
+            : (BankMessageParser.looksLikeIncome(directionText) ? .income : .expense)
         let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", finalMerchant].joined(separator: " ")
         let rawParts = [combined, cardText ?? ""].filter { !$0.isEmpty }
         return insertPending(
@@ -515,13 +583,18 @@ extension TransactionImporter {
             currencyCode: parsedAmount.currencyCode,
             direction: direction,
             merchant: finalMerchant,
-            category: BankMessageParser.category(merchant: finalMerchant, message: directionText),
+            category: isOctopusTopUp
+                ? .transport
+                : BankMessageParser.category(merchant: finalMerchant, message: directionText),
             cardLast4: cardText.flatMap { BankMessageParser.cardLast4(fromCardText: $0) },
             sender: appText,
             rawMessage: rawParts.isEmpty ? nil : rawParts.joined(separator: "\n"),
             fingerprint: fingerprint,
             needsReview: finalMerchant == BankMessageParser.unknownMerchant,
-            accountName: BankMessageParser.inferAccountName(sender: appText, message: accountSeed)
+            accountName: isOctopusTopUp
+                ? "信用卡"
+                : BankMessageParser.inferAccountName(sender: appText, message: accountSeed),
+            destinationAccount: isOctopusTopUp ? "八達通" : ""
         )
     }
 
@@ -570,7 +643,8 @@ extension TransactionImporter {
         rawMessage: String?,
         fingerprint: String,
         needsReview: Bool,
-        accountName: String
+        accountName: String,
+        destinationAccount: String = ""
     ) -> ImportOutcome {
         let context = SharedModelContainer.shared.mainContext
         // v4.1.6：去重唔再排除垃圾桶——垃圾桶入面嘅紀錄都擋住重入。
@@ -589,7 +663,11 @@ extension TransactionImporter {
             } else {
                 customName = learned.categoryRaw
             }
-            finalAccount = learned.accountName
+            // 轉賬目的地已定（八達通增值）嗰陣，唔俾商戶規則
+            // 將來源戶口改返做八達通。
+            if destinationAccount.isEmpty {
+                finalAccount = learned.accountName
+            }
         }
         let autoConfirm = FeatureStore.shouldAutoConfirm(
             merchant: merchant,
@@ -614,6 +692,7 @@ extension TransactionImporter {
         )
         transaction.ledgerName = FeatureStore.currentLedger
         transaction.customCategoryName = customName
+        transaction.destinationAccount = destinationAccount
         if let merged = mergeDuplicateIfNeeded(context: context, candidate: transaction) {
             return merged
         }
@@ -637,20 +716,79 @@ extension TransactionImporter {
 // MARK: - 重複合併 + 退款配對
 
 extension TransactionImporter {
-    /// 同一筆消費同時有點卡同通知：金額/貨幣/方向相同、商戶相近、10 分鐘內，合併唔重複入。
+    /// 同一筆消費同時有點卡同通知，合併唔重複入。兩條路徑：
+    /// (1) 舊路徑：金額／貨幣／方向相同、10 分鐘內，有強證據
+    ///     （同已知商戶／同一 sender／同一卡尾號／原文同一金額字串／
+    ///     跨 app 八達通或未知商戶）。
+    /// (2) 跨來源路徑（Apple Pay 點卡＋銀行通知）：金額／貨幣相同、
+    ///     30 分鐘內、來源唔同（sender 唔同，或者得一邊有錢包／
+    ///     Apple Pay／銀包證據）、商戶相近或者一邊未知／卡名商戶；
+    ///     方向可以係支出對唔肯定轉賬（銀行通知方向判唔準嗰種），
+    ///     合併後保留已知商戶＋支出方向。
+    /// (3) 八達通增值路徑：Wallet（Mox 卡）＋Mox（OCL*OCTOPUS 消費）
+    ///     ＋八達通 app（增值 +HK$100）三個通知同一筆增值。兩邊都有
+    ///     八達通增值證據、30 分鐘內、跨來源或者方向唔同（舊紀錄
+    ///     可能係支出），合併成一筆信用卡 → 八達通轉賬；方向以
+    ///     轉賬為準，唔俾支出嗰邊搶走。
+    /// 防重複消費被食：30 分鐘路徑一定要跨來源——同一 sender 隔
+    /// 10 分鐘以上再買同一商戶同一金額，唔合併（係真重複消費）。
     @MainActor
     static func mergeDuplicateIfNeeded(context: ModelContext, candidate: LedgerTransaction) -> ImportOutcome? {
         let descriptor = FetchDescriptor<LedgerTransaction>(
             sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
         )
         guard let recent = try? context.fetch(descriptor) else { return nil }
+        // 錢包證據：sender／商戶／戶口／原文任何一處提到錢包點卡。
+        func hasWalletEvidence(_ transaction: LedgerTransaction) -> Bool {
+            let haystack = [
+                transaction.sender ?? "",
+                transaction.merchant,
+                transaction.accountName,
+                transaction.rawMessage ?? ""
+            ].joined(separator: " ").lowercased()
+            return haystack.contains("wallet")
+                || haystack.contains("apple pay")
+                || haystack.contains("銀包")
+                || haystack.contains("錢包")
+        }
+        // 唔肯定轉賬：方向係轉賬，但原文冇強轉賬字眼（轉賬成功／
+        // 轉帳成功／轉入／還款／增值）。有強字眼嘅係真轉賬，唔可以
+        // 同一筆同金額支出合併。
+        // 八達通增值證據：商戶／sender／戶口／目的地／原文齊埋判斷，
+        // 舊紀錄（方向誤判支出、目的地未填）都認得出。
+        func isOctopusTopUpRecord(_ transaction: LedgerTransaction) -> Bool {
+            if transaction.direction == .transfer
+                && transaction.destinationAccount == "八達通" {
+                return true
+            }
+            let evidenceText = [
+                transaction.sender ?? "",
+                transaction.accountName,
+                transaction.destinationAccount,
+                transaction.rawMessage ?? ""
+            ].joined(separator: " ")
+            return BankMessageParser.isOctopusTopUp(
+                merchant: transaction.merchant, message: evidenceText)
+        }
+        func isAmbiguousTransfer(_ transaction: LedgerTransaction) -> Bool {
+            if transaction.direction != .transfer { return false }
+            // 八達通增值係肯定轉賬，唔係唔肯定轉賬：唔可以俾
+            // 跨來源路徑將佢同同金額支出（例如 Foodpanda）合併。
+            if isOctopusTopUpRecord(transaction) { return false }
+            let raw = transaction.rawMessage ?? ""
+            let strongWording = ["轉賬成功", "轉帳成功", "轉入", "還款", "增值"]
+            return !strongWording.contains { raw.contains($0) }
+        }
         for existing in recent.filter({ !$0.isTrashed }).prefix(50) {
             if existing.fingerprint == candidate.fingerprint { continue }
             if existing.amountMinor != candidate.amountMinor { continue }
             if existing.currencyCode != candidate.currencyCode { continue }
-            if existing.directionRaw != candidate.directionRaw { continue }
+            let sameDirection = existing.directionRaw == candidate.directionRaw
+            let expenseTransferPair = (existing.direction == .expense && candidate.direction == .transfer)
+                || (existing.direction == .transfer && candidate.direction == .expense)
+            if !sameDirection && !expenseTransferPair { continue }
             let interval = abs(existing.createdAt.timeIntervalSince(candidate.createdAt))
-            if interval > 600 { continue }
+            if interval > 1800 { continue }
             let sameMerchant = existing.merchant.lowercased() == candidate.merchant.lowercased()
             let unknownMerchant = existing.merchant == BankMessageParser.unknownMerchant
                 || candidate.merchant == BankMessageParser.unknownMerchant
@@ -659,8 +797,17 @@ extension TransactionImporter {
             // (a) 同商戶而且唔係未知商戶；(b) 同一 sender；(c) 同一卡尾號；
             // (d) 兩邊 rawMessage 都包含同一金額字串。
             let sameKnownMerchant = sameMerchant && !unknownMerchant
+            let similarKnownMerchant = !unknownMerchant
+                && DuplicateDetector.merchantsSimilar(existing.merchant, candidate.merchant)
+            // 一邊商戶係未知／卡名／付款方式名（例如「未知商戶」「信用卡」
+            // 「OCTOPUS」）：商戶證據唔完整，跨來源嗰陣可以靠其他證據合併。
+            let unknownOrCardMerchant = unknownMerchant
+                || !BankMessageParser.isRealMerchantName(existing.merchant)
+                || !BankMessageParser.isRealMerchantName(candidate.merchant)
             let sameSender = existing.sender != nil && candidate.sender != nil
                 && existing.sender?.lowercased() == candidate.sender?.lowercased()
+            let bothSendersDiffer = existing.sender != nil && candidate.sender != nil
+                && existing.sender?.lowercased() != candidate.sender?.lowercased()
             let sameCardLast4 = existing.cardLast4 != nil && candidate.cardLast4 != nil
                 && existing.cardLast4 == candidate.cardLast4
             let mergeAmountText = String(format: "%.2f", candidate.amountMajor)
@@ -669,47 +816,95 @@ extension TransactionImporter {
                 guard let raw = raw else { return false }
                 return raw.contains(mergeAmountText) || raw.contains(mergeFormattedAmountText)
             }
-            if sameKnownMerchant || sameSender || sameCardLast4 || sameAmountStringForMerge {
-                if existing.merchant == BankMessageParser.unknownMerchant
-                    && candidate.merchant != BankMessageParser.unknownMerchant {
+            // 舊路徑（10 分鐘、同方向）：強證據先合併。跨 app 八達通／
+            // 未知商戶（例如 Mox 通知商戶係 "OCTOPUS"，八達通通知商戶
+            // 係 "八達通"）都喺呢度。
+            let legacySendersDiffer = existing.sender?.lowercased() != candidate.sender?.lowercased()
+                && (existing.sender != nil || candidate.sender != nil)
+            let merchantsDiffer = existing.merchant.lowercased() != candidate.merchant.lowercased()
+            let octopusInvolved = [existing.merchant, candidate.merchant].contains { name in
+                let lowerName = name.lowercased()
+                return lowerName.contains("octopus") || name.contains("八達通")
+                    || name == BankMessageParser.unknownMerchant
+            }
+            let legacyMerge = interval <= 600 && sameDirection
+                && (sameKnownMerchant || sameSender || sameCardLast4 || sameAmountStringForMerge
+                    || (legacySendersDiffer && merchantsDiffer && octopusInvolved))
+            // 跨來源路徑（30 分鐘）：一定要跨來源——sender 唔同，或者
+            // 得一邊有錢包／Apple Pay／銀包證據（另一邊係銀行通知）；
+            // 同一 sender 唔合併，防真重複消費被食。商戶要相近，
+            // 或者一邊未知／卡名商戶。方向同方向，或者支出對唔肯定
+            // 轉賬（有強轉賬字眼嘅真轉賬唔合併）。
+            let exactlyOneWalletSide = hasWalletEvidence(existing) != hasWalletEvidence(candidate)
+            let crossSource = !sameSender && (bothSendersDiffer || exactlyOneWalletSide)
+            let merchantEvidence = similarKnownMerchant || unknownOrCardMerchant
+            let ambiguousTransferPair = expenseTransferPair
+                && (isAmbiguousTransfer(existing) || isAmbiguousTransfer(candidate))
+            let crossSourceMerge = crossSource && merchantEvidence
+                && (sameDirection || ambiguousTransferPair)
+            // 八達通增值路徑：兩邊都有增值證據就合併，方向支出對
+            // 轉賬都合併（Mox 寫「消費」嗰邊可能係舊嘅支出紀錄）。
+            // 一定要跨來源或者方向唔同，同一 sender 隔耐再增值
+            // 同一金額係真第二次增值，唔合併。
+            let octopusTopUpPair = isOctopusTopUpRecord(existing)
+                && isOctopusTopUpRecord(candidate)
+            let octopusTopUpMerge = octopusTopUpPair
+                && (crossSource || expenseTransferPair || interval <= 600)
+            if legacyMerge || crossSourceMerge || octopusTopUpMerge {
+                // 保留一筆：優先已知商戶＋支出方向；八達通增值例外，
+                // 方向以轉賬為準（信用卡 → 八達通），支出嗰邊唔搶。
+                var merchantUpgraded = false
+                var directionUpgraded = false
+                if octopusTopUpPair {
+                    existing.merchant = "八達通"
+                    existing.categoryRaw = ExpenseCategory.transport.rawValue
+                    existing.directionRaw = TransactionDirection.transfer.rawValue
+                    existing.destinationAccount = "八達通"
+                    let fundingAccount = [existing.accountName, candidate.accountName]
+                        .first { $0 != "八達通" && $0 != "現金" && !$0.isEmpty }
+                    existing.accountName = fundingAccount ?? "信用卡"
+                    merchantUpgraded = true
+                    directionUpgraded = true
+                } else if !BankMessageParser.isRealMerchantName(existing.merchant)
+                    && BankMessageParser.isRealMerchantName(candidate.merchant) {
                     existing.merchant = candidate.merchant
+                    existing.categoryRaw = candidate.categoryRaw
+                    if !candidate.customCategoryName.isEmpty {
+                        existing.customCategoryName = candidate.customCategoryName
+                    }
+                    merchantUpgraded = true
+                } else if !BankMessageParser.isRealMerchantName(existing.merchant)
+                    && candidate.merchant != BankMessageParser.unknownMerchant
+                    && candidate.merchant.count > existing.merchant.count {
+                    // 兩邊都唔係真商戶名（例如 OCTOPUS 對八達通）：留較長嗰個。
+                    existing.merchant = candidate.merchant
+                    merchantUpgraded = true
+                } else if existing.category == .other && candidate.category != .other
+                    && similarKnownMerchant {
+                    existing.categoryRaw = candidate.categoryRaw
+                }
+                if !octopusTopUpPair
+                    && existing.direction == .transfer
+                    && candidate.direction == .expense {
+                    existing.directionRaw = TransactionDirection.expense.rawValue
+                    directionUpgraded = true
+                }
+                if existing.cardLast4 == nil && candidate.cardLast4 != nil {
+                    existing.cardLast4 = candidate.cardLast4
+                }
+                if existing.sender == nil && candidate.sender != nil {
+                    existing.sender = candidate.sender
+                }
+                // 合併後商戶／方向已經肯定，candidate 又冇待確認原因，
+                // 就唔使再標待確認（狀態仍然係待確認隊列，唔受影響）。
+                if (merchantUpgraded || directionUpgraded) && !candidate.needsReview {
+                    existing.needsReview = false
                 }
                 if !existing.note.contains("已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
                 }
                 try? context.save()
                 return .duplicate
-            }
-            // 跨 app 重複通知：金額 + 貨幣 + 方向相同、10 分鐘內、來源 app 唔同、
-            // 商戶唔同（例如 Mox 通知商戶係 "OCTOPUS"，八達通通知商戶係 "八達通"）。
-            // 條件：其中一方商戶係八達通 / OCTOPUS / 未知商戶，
-            // 或者兩邊 rawMessage 都包含同一金額字串。
-            let sendersDiffer = existing.sender?.lowercased() != candidate.sender?.lowercased()
-                && (existing.sender != nil || candidate.sender != nil)
-            let merchantsDiffer = existing.merchant.lowercased() != candidate.merchant.lowercased()
-            if sendersDiffer && merchantsDiffer {
-                let octopusInvolved = [existing.merchant, candidate.merchant].contains { name in
-                    let lowerName = name.lowercased()
-                    return lowerName.contains("octopus") || name.contains("八達通")
-                        || name == BankMessageParser.unknownMerchant
-                }
-                let amountText = String(format: "%.2f", candidate.amountMajor)
-                let formattedAmountText = LedgerTransaction.format(amountMinor: candidate.amountMinor, currencyCode: candidate.currencyCode)
-                let sameAmountString = [existing.rawMessage, candidate.rawMessage].allSatisfy { raw in
-                    guard let raw = raw else { return false }
-                    return raw.contains(amountText) || raw.contains(formattedAmountText)
-                }
-                if octopusInvolved || sameAmountString {
-                    if candidate.merchant != BankMessageParser.unknownMerchant
-                        && candidate.merchant.count > existing.merchant.count {
-                        existing.merchant = candidate.merchant
-                    }
-                    if !existing.note.contains("已合併重複通知") {
-                        existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
-                    }
-                    try? context.save()
-                    return .duplicate
-                }
             }
         }
         return nil

@@ -46,9 +46,10 @@ final class FullFeatureLogicTests: XCTestCase {
         fingerprint: String = UUID().uuidString,
         sender: String? = nil,
         cardLast4: String? = nil,
-        rawMessage: String? = nil
+        rawMessage: String? = nil,
+        destinationAccount: String = ""
     ) -> LedgerTransaction {
-        LedgerTransaction(
+        let transaction = LedgerTransaction(
             createdAt: createdAt,
             amountMinor: amountMinor,
             currencyCode: currencyCode,
@@ -63,6 +64,8 @@ final class FullFeatureLogicTests: XCTestCase {
             status: status,
             accountName: accountName
         )
+        transaction.destinationAccount = destinationAccount
+        return transaction
     }
 
     // UserDefaults 保存／還原
@@ -1641,5 +1644,471 @@ extension FullFeatureLogicTests {
         XCTAssertEqual(Set(icons).count, icons.count, "內置分類 SF Symbol 唔應該重複")
         let rawValues = ExpenseCategory.allCases.map { $0.rawValue }
         XCTAssertEqual(Set(rawValues).count, rawValues.count)
+    }
+}
+
+// MARK: - Foodpanda 等外賣商戶方向 + Apple Pay 跨來源合併
+//
+// Bug 1：Foodpanda 通知冇方向詞／淨係寫「轉賬」嗰陣，以前跌入
+// 「方向唔肯定 → 轉賬」，外賣變轉賬。已知消費商戶方向唔肯定
+// 要當支出（外賣固定餐飲），淨係強轉賬字眼先當轉賬。
+// Bug 2：Apple Pay 點卡同銀行通知同一筆入兩次待確認。跨來源
+// （sender 唔同／一邊錢包證據）30 分鐘內同金額、商戶相近或
+// 一邊未知、支出對唔肯定轉賬都要合併；同一來源隔耐再買
+// 同一商戶同一金額係真重複消費，唔合併。
+
+extension FullFeatureLogicTests {
+
+    func testFoodDeliveryMerchantsAmbiguousDirectionIsExpenseDining() {
+        // 冇方向詞／淨係寫「轉賬」／方向打和：全部支出＋餐飲，唔係轉賬。
+        let cases: [(String, Int, String)] = [
+            ("Foodpanda HKD 128.00", 12800, "Foodpanda"),
+            ("FOODPANDA*HK HKD 88.50", 8850, "Foodpanda"),
+            ("food panda HKD 77.00", 7700, "Food Panda"),
+            ("閣下戶口轉賬 HKD 120.00，商戶：Foodpanda", 12000, "Foodpanda"),
+            ("Deliveroo HKD 99.00", 9900, "Deliveroo"),
+            ("KeeTa HKD 66.00", 6600, "Keeta"),
+            ("消費退款 Foodpanda HKD 100.00", 10000, "Foodpanda")
+        ]
+        for (message, expectedMinor, expectedMerchant) in cases {
+            let parsed = assertParsed(message)
+            XCTAssertEqual(parsed?.amountMinor, expectedMinor, message)
+            XCTAssertEqual(parsed?.direction, .expense, message)
+            XCTAssertEqual(parsed?.category, .dining, message)
+            XCTAssertEqual(parsed?.merchant, expectedMerchant, message)
+        }
+    }
+
+    func testKnownExpenseMerchantAmbiguousDirectionIsExpense() {
+        // 外賣以外嘅已知消費商戶一樣：冇方向詞當支出，分類照商戶表。
+        let supermarket = assertParsed("百佳 HKD 342.50")
+        XCTAssertEqual(supermarket?.direction, .expense)
+        XCTAssertEqual(supermarket?.category, .supermarket)
+
+        let coffee = assertParsed("Starbucks HKD 42.00")
+        XCTAssertEqual(coffee?.direction, .expense)
+        XCTAssertEqual(coffee?.category, .dining)
+    }
+
+    func testFoodDeliveryStrongTransferWordingStaysTransfer() {
+        // 強轉賬字眼贏已知商戶：轉賬成功／轉帳成功／轉入／還款／
+        // 增值去戶口，先至當轉賬。
+        let transfers = [
+            "轉賬成功 HKD 120.00，商戶：Foodpanda",
+            "轉帳成功 HKD 120.00 Foodpanda",
+            "轉入 HKD 120.00 Foodpanda",
+            "還款 HKD 120.00 Foodpanda",
+            "增值至戶口 HKD 500.00 Foodpanda",
+            "八達通增值 HKD 500.00"
+        ]
+        for message in transfers {
+            XCTAssertEqual(assertParsed(message)?.direction, .transfer, message)
+        }
+        // 淨係寫「增值」、冇講增值去邊個戶口：已知商戶當支出。
+        let topUpOnly = assertParsed("Foodpanda 增值 HKD 100.00")
+        XCTAssertEqual(topUpOnly?.direction, .expense)
+        XCTAssertEqual(topUpOnly?.category, .dining)
+    }
+
+    func testFoodDeliveryRefundStaysIncomeAndUnknownAmbiguousStaysTransfer() {
+        // 方向肯定係退款：唔好俾已知商戶規則搶走，照舊收入。
+        let refund = assertParsed("Foodpanda 退款 HKD 88.00")
+        XCTAssertEqual(refund?.direction, .income)
+        XCTAssertEqual(refund?.category, .dining)
+
+        // 未知商戶＋冇方向詞：維持舊行為，轉賬＋待確認。
+        let unknown = assertParsed("HKD 100.00")
+        XCTAssertEqual(unknown?.direction, .transfer)
+        XCTAssertEqual(unknown?.merchant, BankMessageParser.unknownMerchant)
+        XCTAssertTrue(unknown?.needsReview ?? false)
+
+        // 未知商戶「轉入」維持收入判斷（例如薪金轉入），唔變轉賬。
+        let salaryIn = assertParsed("薪金轉入 HKD 20,000.00")
+        XCTAssertEqual(salaryIn?.direction, .income)
+    }
+
+    @MainActor
+    func testMergeWalletExpenseWithBankAmbiguousTransferWithinThirtyMinutes() throws {
+        let (container, context) = try inMemoryContext()
+        defer { _ = container }
+        let base = date(2026, 12, 12)
+        // Apple Pay 點卡先入：支出、已知商戶。
+        let existing = txn(base, merchant: "Foodpanda", amountMinor: 12800,
+            direction: .expense, category: .dining, status: .pending,
+            fingerprint: "wallet-1", sender: "Apple Pay",
+            rawMessage: "Apple Pay Foodpanda HKD 128.00")
+        context.insert(existing)
+        try context.save()
+        // 銀行通知 25 分鐘後先到：方向唔肯定判咗轉賬、商戶寫法唔同。
+        let candidate = txn(base.addingTimeInterval(25 * 60), merchant: "FOODPANDA*HK",
+            amountMinor: 12800, direction: .transfer, status: .pending,
+            fingerprint: "bank-1", sender: "HSBC",
+            rawMessage: "轉賬 HKD 128.00 FOODPANDA*HK")
+        XCTAssertEqual(
+            TransactionImporter.mergeDuplicateIfNeeded(context: context, candidate: candidate),
+            .duplicate)
+        // 保留一筆：已知商戶＋支出方向唔變。
+        XCTAssertEqual(existing.merchant, "Foodpanda")
+        XCTAssertEqual(existing.direction, .expense)
+        XCTAssertEqual(existing.category, .dining)
+        XCTAssertTrue(existing.note.contains("已合併重複通知"))
+    }
+
+    @MainActor
+    func testMergeBankAmbiguousTransferUpgradedByWalletExpense() throws {
+        let (container, context) = try inMemoryContext()
+        defer { _ = container }
+        let base = date(2026, 12, 12)
+        // 銀行通知先入：轉賬＋未知商戶＋待確認。
+        let existing = txn(base, merchant: BankMessageParser.unknownMerchant,
+            amountMinor: 12800, direction: .transfer, status: .pending,
+            fingerprint: "bank-2", sender: "HSBC",
+            rawMessage: "HKD 128.00")
+        existing.needsReview = true
+        context.insert(existing)
+        try context.save()
+        // 錢包點卡 20 分鐘後入：支出＋已知商戶，合併並升級保留嗰筆。
+        let candidate = txn(base.addingTimeInterval(20 * 60), merchant: "Foodpanda",
+            amountMinor: 12800, direction: .expense, category: .dining,
+            status: .pending, fingerprint: "wallet-2", sender: "銀包",
+            rawMessage: "銀包 Foodpanda HKD 128.00")
+        XCTAssertEqual(
+            TransactionImporter.mergeDuplicateIfNeeded(context: context, candidate: candidate),
+            .duplicate)
+        XCTAssertEqual(existing.merchant, "Foodpanda")
+        XCTAssertEqual(existing.direction, .expense)
+        XCTAssertEqual(existing.category, .dining)
+        XCTAssertFalse(existing.needsReview)
+    }
+
+    @MainActor
+    func testMergeCrossSourceUnknownMerchantWithinThirtyMinutes() throws {
+        let (container, context) = try inMemoryContext()
+        defer { _ = container }
+        let base = date(2026, 12, 12)
+        let existing = txn(base, merchant: BankMessageParser.unknownMerchant,
+            amountMinor: 5000, direction: .expense, status: .pending,
+            fingerprint: "bank-3", sender: "HSBC", rawMessage: "消費 HKD 50.00")
+        context.insert(existing)
+        try context.save()
+        // 跨來源、一邊未知商戶、29 分鐘內：合併，商戶升級做已知嗰個。
+        let candidate = txn(base.addingTimeInterval(29 * 60), merchant: "百佳",
+            amountMinor: 5000, direction: .expense, category: .supermarket,
+            status: .pending, fingerprint: "wallet-3", sender: "Wallet",
+            rawMessage: "Wallet 百佳 HKD 50.00")
+        XCTAssertEqual(
+            TransactionImporter.mergeDuplicateIfNeeded(context: context, candidate: candidate),
+            .duplicate)
+        XCTAssertEqual(existing.merchant, "百佳")
+        XCTAssertEqual(existing.category, .supermarket)
+    }
+
+    @MainActor
+    func testMergeDoesNotMergeRepeatPurchaseSameSource() throws {
+        let (container, context) = try inMemoryContext()
+        defer { _ = container }
+        let base = date(2026, 12, 12)
+        let existing = txn(base, merchant: "Foodpanda", amountMinor: 12800,
+            direction: .expense, category: .dining, status: .pending,
+            fingerprint: "bank-4", sender: "HSBC", cardLast4: "1234",
+            rawMessage: "Foodpanda HKD 128.00")
+        context.insert(existing)
+        try context.save()
+        // 同一 sender、同一卡、同一商戶同一金額，20 分鐘後再買：
+        // 係真重複消費，唔可以俾 30 分鐘跨來源路徑食咗。
+        let repeatPurchase = txn(base.addingTimeInterval(20 * 60), merchant: "Foodpanda",
+            amountMinor: 12800, direction: .expense, category: .dining,
+            status: .pending, fingerprint: "bank-5", sender: "HSBC",
+            cardLast4: "1234", rawMessage: "Foodpanda HKD 128.00")
+        XCTAssertNil(TransactionImporter.mergeDuplicateIfNeeded(
+            context: context, candidate: repeatPurchase))
+    }
+
+    @MainActor
+    func testMergeCrossSourceRejectsDissimilarLateStrongTransferAndIncome() throws {
+        let (container, context) = try inMemoryContext()
+        defer { _ = container }
+        let base = date(2026, 12, 12)
+        let existing = txn(base, merchant: "Foodpanda", amountMinor: 12800,
+            direction: .expense, category: .dining, status: .pending,
+            fingerprint: "wallet-6", sender: "Apple Pay",
+            rawMessage: "Apple Pay Foodpanda HKD 128.00")
+        context.insert(existing)
+        try context.save()
+
+        // 跨來源但商戶唔相近、兩邊都已知：唔合併。
+        XCTAssertNil(TransactionImporter.mergeDuplicateIfNeeded(
+            context: context,
+            candidate: txn(base.addingTimeInterval(15 * 60), merchant: "惠康",
+                amountMinor: 12800, direction: .expense, status: .pending,
+                fingerprint: "bank-6", sender: "HSBC",
+                rawMessage: "惠康 HKD 128.00")))
+        // 跨來源商戶相近但超過 30 分鐘：唔合併。
+        XCTAssertNil(TransactionImporter.mergeDuplicateIfNeeded(
+            context: context,
+            candidate: txn(base.addingTimeInterval(31 * 60), merchant: "FOODPANDA*HK",
+                amountMinor: 12800, direction: .transfer, status: .pending,
+                fingerprint: "bank-7", sender: "HSBC",
+                rawMessage: "轉賬 HKD 128.00 FOODPANDA*HK")))
+        // 有強轉賬字眼嘅真轉賬：唔可以同支出合併。
+        XCTAssertNil(TransactionImporter.mergeDuplicateIfNeeded(
+            context: context,
+            candidate: txn(base.addingTimeInterval(15 * 60), merchant: "Foodpanda",
+                amountMinor: 12800, direction: .transfer, status: .pending,
+                fingerprint: "bank-8", sender: "HSBC",
+                rawMessage: "轉賬成功 HKD 128.00 Foodpanda")))
+        // 收入（退款）對支出：唔合併。
+        XCTAssertNil(TransactionImporter.mergeDuplicateIfNeeded(
+            context: context,
+            candidate: txn(base.addingTimeInterval(15 * 60), merchant: "Foodpanda",
+                amountMinor: 12800, direction: .income, status: .pending,
+                fingerprint: "bank-9", sender: "HSBC",
+                rawMessage: "Foodpanda 退款 HKD 128.00")))
+    }
+}
+
+// MARK: - 八達通增值（Apple Pay Mox）三通知去重
+//
+// 真實個案（id 已遮）：八達通增值 HK$100，經 Apple Pay 用 Mox 俾錢，
+// 同一時間收到三個通知——Mox「OCL*OCTOPUS 消費 HKD100」、
+// Wallet「Mox Octopus HK$100」、八達通 app「增值 +HK$100 新餘額」。
+// 以前結果係一筆已確認轉賬 + 一筆多餘待確認支出 Octopus -100。
+// 修正：OCL*OCTOPUS／Octopus 增值一律信用卡 → 八達通轉賬，
+// 「消費」字眼唔可以變支出；三個通知任何次序到達都合併成一筆。
+
+extension FullFeatureLogicTests {
+
+    // 三個通知嘅原文（卡尾號／餘額係合成遮罩值）。
+    private var octopusMoxMessage: String {
+        "Mox\nOCL*OCTOPUS 消費 HKD 100.00\n信用卡 •••• 1234"
+    }
+
+    private var octopusWalletMessage: String {
+        "Wallet\nOctopus\nHK$100.00\nMox •••• 1234"
+    }
+
+    private var octopusAppMessage: String {
+        "八達通\n增值 +HK$100.00\n新餘額 HKD 250.50"
+    }
+
+    func testOctopusTopUpNotificationsParseAsTransfer() {
+        for message in [octopusMoxMessage, octopusWalletMessage, octopusAppMessage] {
+            let parsed = assertParsed(message)
+            XCTAssertEqual(parsed?.amountMinor, 10000, message)
+            XCTAssertEqual(parsed?.currencyCode, "HKD", message)
+            XCTAssertEqual(parsed?.direction, .transfer, message)
+            XCTAssertEqual(parsed?.merchant, "八達通", message)
+            XCTAssertEqual(parsed?.category, .transport, message)
+            XCTAssertEqual(parsed?.accountName, "信用卡", message)
+            XCTAssertEqual(parsed?.destinationAccount, "八達通", message)
+        }
+        // Mox／Wallet 兩邊方向肯定，唔使待確認；八達通 app 寫住
+        // 「增值」維持舊行為標待確認（合併嗰陣會俾肯定嗰邊清走）。
+        XCTAssertFalse(assertParsed(octopusMoxMessage)?.needsReview ?? true)
+        XCTAssertFalse(assertParsed(octopusWalletMessage)?.needsReview ?? true)
+    }
+
+    func testOctopusTopUpDescriptorVariantsAndFareStaysExpense() {
+        // OCL 描述符號／空格／大小楷變化都係增值轉賬。
+        for message in [
+            "OCL * OCTOPUS 消費 HKD 100.00",
+            "ocl*octopus 簽賬 HKD 50.00",
+            "商戶：OCL*OCTOPUS 消費 HKD 100.00",
+            "Mox Octopus 消費 HKD 100.00"
+        ] {
+            let parsed = assertParsed(message)
+            XCTAssertEqual(parsed?.direction, .transfer, message)
+            XCTAssertEqual(parsed?.destinationAccount, "八達通", message)
+        }
+        // 用八達通俾錢唔係增值：照舊支出，目的地唔填。
+        for message in [
+            "八達通扣賬 HK$12.50",
+            "八達通於港鐵站扣賬 HK$12.50",
+            "閣下以八達通於麥當勞付款 HKD 68.00"
+        ] {
+            let parsed = assertParsed(message)
+            XCTAssertEqual(parsed?.direction, .expense, message)
+            XCTAssertEqual(parsed?.destinationAccount, "", message)
+        }
+        // 捷徑金額欄位路徑嘅判斷（商戶 + app／卡證據）：
+        // Wallet 商戶 Octopus、卡 Mox → 增值；八達通 app 車費 → 唔係。
+        XCTAssertTrue(BankMessageParser.isOctopusTopUp(
+            merchant: "Octopus", message: "Wallet Mox •••• 1234"))
+        XCTAssertTrue(BankMessageParser.isOctopusTopUp(
+            merchant: "OCL*OCTOPUS", message: "消費"))
+        XCTAssertFalse(BankMessageParser.isOctopusTopUp(
+            merchant: "八達通", message: "Octopus 八達通 •••• 1234"))
+        XCTAssertFalse(BankMessageParser.isOctopusTopUp(
+            merchant: "麥當勞", message: "八達通付款"))
+    }
+
+    /// 按匯入路徑嘅形狀，由 parse 結果砌一筆紀錄（sender／原文／狀態）。
+    private func octopusTopUpRecord(
+        _ message: String,
+        sender: String,
+        createdAt: Date,
+        status: TransactionStatus,
+        fingerprintSuffix: String = ""
+    ) -> LedgerTransaction {
+        let parsed = assertParsed(message)
+        let parsedAccount = parsed?.accountName ?? ""
+        return txn(
+            createdAt,
+            merchant: parsed?.merchant ?? "八達通",
+            amountMinor: parsed?.amountMinor ?? 10000,
+            direction: parsed?.direction ?? .transfer,
+            category: parsed?.category ?? .transport,
+            status: status,
+            accountName: parsedAccount.isEmpty ? "信用卡" : parsedAccount,
+            fingerprint: "octopus-\(sender)\(fingerprintSuffix)",
+            sender: sender,
+            rawMessage: message,
+            destinationAccount: parsed?.destinationAccount ?? ""
+        )
+    }
+
+    @MainActor
+    func testOctopusTopUpThreeNotificationsMergeToOneInAnyOrder() throws {
+        let base = date(2026, 12, 12)
+        // 三個來源固定時間（相差 1 分鐘），到達次序逐個排列試晒。
+        let sources: [(message: String, sender: String, offset: TimeInterval)] = [
+            (octopusWalletMessage, "Wallet", 0),
+            (octopusMoxMessage, "Mox", 60),
+            (octopusAppMessage, "八達通", 120)
+        ]
+        let orders = [
+            [0, 1, 2], [0, 2, 1], [1, 0, 2],
+            [1, 2, 0], [2, 0, 1], [2, 1, 0]
+        ]
+        for order in orders {
+            let (container, context) = try inMemoryContext()
+            defer { _ = container }
+            var kept: LedgerTransaction? = nil
+            for (position, sourceIndex) in order.enumerated() {
+                let source = sources[sourceIndex]
+                // 八達通 app 嗰筆可能俾自動確認規則確認咗，其餘待確認。
+                let status: TransactionStatus = source.sender == "八達通" ? .confirmed : .pending
+                let record = octopusTopUpRecord(
+                    source.message,
+                    sender: source.sender,
+                    createdAt: base.addingTimeInterval(source.offset),
+                    status: status)
+                if position == 0 {
+                    context.insert(record)
+                    try context.save()
+                    kept = record
+                } else {
+                    XCTAssertEqual(
+                        TransactionImporter.mergeDuplicateIfNeeded(
+                            context: context, candidate: record),
+                        .duplicate,
+                        "次序 \(order) 第 \(position) 筆應該合併")
+                }
+            }
+            let all = try context.fetch(FetchDescriptor<LedgerTransaction>())
+            XCTAssertEqual(all.count, 1, "次序 \(order) 應該剩一筆")
+            XCTAssertEqual(kept?.direction, .transfer, "次序 \(order)")
+            XCTAssertEqual(kept?.merchant, "八達通", "次序 \(order)")
+            XCTAssertEqual(kept?.accountName, "信用卡", "次序 \(order)")
+            XCTAssertEqual(kept?.destinationAccount, "八達通", "次序 \(order)")
+            XCTAssertEqual(kept?.amountMinor, 10000, "次序 \(order)")
+            XCTAssertTrue(kept?.note.contains("已合併重複通知") ?? false, "次序 \(order)")
+        }
+    }
+
+    @MainActor
+    func testOctopusTopUpMergeKeepsTransferOverLegacyExpense() throws {
+        let base = date(2026, 12, 12)
+
+        // 舊紀錄先入：Mox「消費」誤判支出 Octopus -100（待確認），
+        // 之後八達通 app 增值轉賬到達 → 合併，保留嗰筆改返轉賬。
+        let (containerA, contextA) = try inMemoryContext()
+        defer { _ = containerA }
+        let legacyExpense = txn(
+            base, merchant: "Octopus", amountMinor: 10000,
+            direction: .expense, category: .transport, status: .pending,
+            accountName: "八達通", fingerprint: "legacy-expense",
+            sender: "Mox", rawMessage: octopusMoxMessage)
+        contextA.insert(legacyExpense)
+        try contextA.save()
+        let appTransfer = octopusTopUpRecord(
+            octopusAppMessage, sender: "八達通",
+            createdAt: base.addingTimeInterval(60), status: .confirmed)
+        XCTAssertEqual(
+            TransactionImporter.mergeDuplicateIfNeeded(
+                context: contextA, candidate: appTransfer),
+            .duplicate)
+        XCTAssertEqual(legacyExpense.direction, .transfer)
+        XCTAssertEqual(legacyExpense.merchant, "八達通")
+        XCTAssertEqual(legacyExpense.accountName, "信用卡")
+        XCTAssertEqual(legacyExpense.destinationAccount, "八達通")
+
+        // 轉賬先入（已確認），舊式支出通知後到 → 合併，方向唔俾搶走。
+        let (containerB, contextB) = try inMemoryContext()
+        defer { _ = containerB }
+        let confirmedTransfer = octopusTopUpRecord(
+            octopusAppMessage, sender: "八達通",
+            createdAt: base, status: .confirmed)
+        contextB.insert(confirmedTransfer)
+        try contextB.save()
+        let lateExpense = txn(
+            base.addingTimeInterval(60), merchant: "Octopus", amountMinor: 10000,
+            direction: .expense, category: .transport, status: .pending,
+            accountName: "八達通", fingerprint: "late-expense",
+            sender: "Mox", rawMessage: octopusMoxMessage)
+        XCTAssertEqual(
+            TransactionImporter.mergeDuplicateIfNeeded(
+                context: contextB, candidate: lateExpense),
+            .duplicate)
+        XCTAssertEqual(confirmedTransfer.direction, .transfer)
+        XCTAssertEqual(confirmedTransfer.status, .confirmed)
+        XCTAssertEqual(confirmedTransfer.destinationAccount, "八達通")
+    }
+
+    @MainActor
+    func testOctopusTopUpMergeRejectsRepeatLateAndUnrelated() throws {
+        let base = date(2026, 12, 12)
+        let (container, context) = try inMemoryContext()
+        defer { _ = container }
+        let existing = octopusTopUpRecord(
+            octopusMoxMessage, sender: "Mox", createdAt: base, status: .pending)
+        context.insert(existing)
+        try context.save()
+
+        // 同一 sender 20 分鐘後再增值同一金額：真第二次增值，唔合併。
+        XCTAssertNil(TransactionImporter.mergeDuplicateIfNeeded(
+            context: context,
+            candidate: octopusTopUpRecord(
+                octopusMoxMessage, sender: "Mox",
+                createdAt: base.addingTimeInterval(20 * 60), status: .pending,
+                fingerprintSuffix: "-repeat")))
+        // 跨來源但超過 30 分鐘：唔合併。
+        XCTAssertNil(TransactionImporter.mergeDuplicateIfNeeded(
+            context: context,
+            candidate: octopusTopUpRecord(
+                octopusAppMessage, sender: "八達通",
+                createdAt: base.addingTimeInterval(31 * 60), status: .pending)))
+    }
+
+    @MainActor
+    func testOctopusTopUpDoesNotMergeUnrelatedExpense() throws {
+        let base = date(2026, 12, 12)
+        let (container, context) = try inMemoryContext()
+        defer { _ = container }
+        // 同金額 Foodpanda 支出（Apple Pay）唔可以俾八達通增值食咗。
+        let foodpanda = txn(
+            base, merchant: "Foodpanda", amountMinor: 10000,
+            direction: .expense, category: .dining, status: .pending,
+            fingerprint: "foodpanda-100", sender: "Apple Pay",
+            rawMessage: "Apple Pay Foodpanda HKD 100.00")
+        context.insert(foodpanda)
+        try context.save()
+        XCTAssertNil(TransactionImporter.mergeDuplicateIfNeeded(
+            context: context,
+            candidate: octopusTopUpRecord(
+                octopusMoxMessage, sender: "Mox",
+                createdAt: base.addingTimeInterval(60), status: .pending)))
+        XCTAssertEqual(foodpanda.direction, .expense)
+        XCTAssertEqual(foodpanda.merchant, "Foodpanda")
     }
 }

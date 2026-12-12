@@ -14,6 +14,11 @@ struct ParsedTransaction: Equatable {
     var needsReview: Bool
     var reviewReasons: [String]
     var fingerprint: String
+    /// 轉賬來源戶口（空 = 匯入嗰陣先推斷）。八達通增值固定「信用卡」，
+    /// 唔好俾 inferAccountName 因為訊息有「八達通」而推斷錯來源。
+    var accountName: String = ""
+    /// 轉賬目的地戶口（空 = 未指定）。八達通增值固定「八達通」。
+    var destinationAccount: String = ""
 }
 
 enum BankMessageParseResult: Equatable {
@@ -94,32 +99,83 @@ enum BankMessageParser {
 
         var reviewReasons: [String] = []
 
-        // 4. 方向：支出 vs 收入／退款。用離最佳金額最近嘅方向詞決定。
+        // 4. 商戶先抽出嚟：方向判斷要知係咪已知消費商戶（見下）。
+        var merchant = extractMerchant(from: message) ?? unknownMerchant
+        let merchantLower = merchant.lowercased()
+        // 已知外賣平台／已知消費商戶：Foodpanda、Deliveroo、KeeTa 等。
+        // 呢啲商戶嘅通知好多時冇方向詞（例如「Foodpanda HKD 128.00」
+        // 或者銀行寫「轉賬 HKD 128，商戶：Foodpanda」），以前會跌入
+        // 「方向唔肯定 → 轉賬＋待確認」，變咗外賣當轉賬。
+        let isFoodDeliveryMerchant = containsAny(lower, foodDeliveryMerchantKeywords)
+            || containsAny(merchantLower, foodDeliveryMerchantKeywords)
+        let knownExpenseMerchant = isKnownExpenseMerchant(merchant: merchant, message: message)
+
+        // 5. 方向：支出 vs 收入／退款。用離最佳金額最近嘅方向詞決定。
         var (direction, directionAmbiguous) = detectDirection(lower: lower, amountRange: best.range)
-        // 還款／增值：係轉賬（例如信用卡還款、八達通增值），唔再當支出。
-        // 呢個情況方向係肯定嘅，唔再標「唔肯定係支出定收入」。
+        // 強轉賬字眼先至可以將已知消費商戶判做轉賬：轉賬成功／轉帳成功／
+        // 還款／增值去戶口（八達通／信用卡／銀包等）。淨係「轉賬」兩個字、
+        // 或者冇方向詞，唔算強證據。
         let isRepaymentOrTopUp = lower.contains("還款") || lower.contains("增值")
-        let isOctopusTopUp = (lower.contains("增值") || lower.contains("top-up") || lower.contains("top up"))
-            && (lower.contains("八達通") || lower.contains("octopus"))
-        if isRepaymentOrTopUp || isOctopusTopUp {
+        // 八達通增值：OCL*OCTOPUS 商戶描述／Octopus 增值／Mox 卡扣
+        // Octopus 商戶都係增值轉賬，唔係消費——就算訊息寫住「消費」
+        // （Mox 通知寫法）都唔可以變支出，否則會同八達通 app 嘅
+        // 增值轉賬重複入一筆 Octopus -100 待確認支出。
+        let octopusTopUp = isOctopusTopUp(merchant: merchant, message: message)
+        if octopusTopUp
+            && (merchant == unknownMerchant
+                || merchant.lowercased().contains("octopus")
+                || merchant.contains("八達通")) {
+            merchant = "八達通"
+        }
+        let strongTransfer = hasStrongTransferWording(message)
+        if octopusTopUp {
+            direction = .transfer
+            directionAmbiguous = false
+        } else if strongTransfer {
+            // 還款／增值：係轉賬（例如信用卡還款、八達通增值），唔再當支出。
+            // 呢個情況方向係肯定嘅，唔再標「唔肯定係支出定收入」。
+            direction = .transfer
+            directionAmbiguous = false
+            if knownExpenseMerchant && !isRepaymentOrTopUp {
+                reviewReasons.append(AppLanguage.text("已知消費商戶但有強轉賬字眼，當轉帳，請核對", "Known spending merchant but strong transfer wording — treated as a transfer, please check"))
+            }
+        } else if knownExpenseMerchant && lower.contains("轉入") {
+            // 「轉入」對已知消費商戶係強轉賬字眼；對未知商戶就維持原本
+            // 收入判斷（例如薪金轉入戶口唔應該變轉賬）。
+            direction = .transfer
+            directionAmbiguous = false
+            reviewReasons.append(AppLanguage.text("已知消費商戶但有強轉賬字眼，當轉帳，請核對", "Known spending merchant but strong transfer wording — treated as a transfer, please check"))
+        } else if knownExpenseMerchant && (directionAmbiguous || direction == .transfer) {
+            // 已知消費商戶＋方向唔肯定（冇方向詞／打和／淨係寫「轉賬」／
+            // 增值但冇講增值去邊個戶口）：當支出，唔再當轉賬。
+            // 方向肯定係收入嗰陣（例如退款）唔入呢度，照舊係收入。
+            direction = .expense
+            directionAmbiguous = false
+        } else if isRepaymentOrTopUp || octopusTopUp {
+            // 未知商戶嘅還款／增值維持舊行為：轉賬＋待確認。
             direction = .transfer
             directionAmbiguous = false
         }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
-        if isRepaymentOrTopUp {
+        if isRepaymentOrTopUp && direction == .transfer {
             reviewReasons.append(AppLanguage.text("還款／增值可能係轉帳，唔係真支出", "Repayment / top-up may be a transfer, not real spending"))
         }
 
-        // 5. 商戶 + 分類。
-        let merchant = extractMerchant(from: message) ?? unknownMerchant
+        // 6. 分類。外賣平台支出固定餐飲，唔俾訊息入面其他字眼搶分類。
         if merchant == unknownMerchant {
             reviewReasons.append(AppLanguage.text("搵唔到商戶名稱", "Merchant name not found"))
         }
-        let category = classify(merchant: merchant, messageLower: lower)
+        var category = classify(merchant: merchant, messageLower: lower)
+        if isFoodDeliveryMerchant && direction == .expense {
+            category = .dining
+        }
+        if octopusTopUp {
+            category = .transport
+        }
 
-        // 6. 其他不確定因素。
+        // 7. 其他不確定因素。
         if best.currencyAmbiguous {
             reviewReasons.append(AppLanguage.text("貨幣符號有歧義（例如 ¥ / 元）", "Currency symbol is ambiguous (e.g. ¥ / 元)"))
         }
@@ -140,7 +196,9 @@ enum BankMessageParser {
             cardLast4: extractCardLast4(from: message),
             needsReview: !reviewReasons.isEmpty,
             reviewReasons: reviewReasons,
-            fingerprint: fingerprint(for: message)
+            fingerprint: fingerprint(for: message),
+            accountName: octopusTopUp ? "信用卡" : "",
+            destinationAccount: octopusTopUp ? "八達通" : ""
         )
         return .transaction(parsed)
     }
@@ -148,6 +206,10 @@ enum BankMessageParser {
     /// 由寄件人／訊息內容推斷戶口名稱，俾待確認卡顯示戶口 chip。
     static func inferAccountName(sender: String?, message: String) -> String {
         let haystack = ((sender ?? "") + " " + message).lowercased()
+        // 八達通增值嘅來源係信用卡／Mox，八達通係目的地，唔係來源戶口。
+        if isOctopusTopUp(merchant: "", message: haystack) {
+            return "信用卡"
+        }
         if haystack.contains("八達通") || haystack.contains("octopus") {
             return "八達通"
         }
@@ -407,6 +469,63 @@ enum BankMessageParser {
     static func looksLikeIncome(_ text: String) -> Bool {
         let lower = text.lowercased()
         return containsAny(lower, incomeKeywords)
+    }
+
+    /// 商戶／訊息係咪已知消費商戶（外賣平台或者商戶分類表入面嘅商戶）。
+    /// 俾 parse() 同捷徑金額直接入帳共用：已知消費商戶方向唔肯定嗰陣
+    /// 當支出，唔當轉賬。
+    static func isKnownExpenseMerchant(merchant: String, message: String) -> Bool {
+        let lower = message.lowercased()
+        let merchantLower = merchant.lowercased()
+        return containsAny(lower, foodDeliveryMerchantKeywords)
+            || containsAny(merchantLower, foodDeliveryMerchantKeywords)
+            || containsAny(merchantLower, knownExpenseMerchantKeywords)
+    }
+
+    /// 文字有冇強轉賬字眼：轉賬成功／轉帳成功／還款／增值去戶口
+    /// （包括八達通增值）。淨係「轉賬」／「轉帳」／「增值」唔算。
+    /// 「轉入」唔喺度——佢只對已知消費商戶先算強轉賬字眼，
+    /// 對未知商戶係收入字眼，呼叫方要另外處理。
+    static func hasStrongTransferWording(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let isTopUpToAccount = lower.contains("增值") && containsAny(lower, topUpAccountKeywords)
+        return containsAny(lower, strongTransferKeywords)
+            || isTopUpToAccount
+            || isOctopusTopUp(merchant: "", message: text)
+    }
+
+    /// 係咪八達通增值（信用卡／Mox → 八達通嘅轉賬，唔係消費）：
+    /// (a) 商戶描述係 OCL*OCTOPUS（八達通卡公司收費描述，容許
+    ///     空格／符號變化，例如「OCL * OCTOPUS」）；
+    /// (b) 增值／top-up／auto-reload 字眼 + 八達通／Octopus；
+    /// (c) 商戶本身係 Octopus／八達通，而資金來源係 Mox／信用卡
+    ///     （銀行卡扣 Octopus 商戶只會係增值，車費係扣八達通餘額）；
+    /// (d) 商戶係 Octopus／八達通 + Wallet／Apple Pay 證據，而且
+    ///     冇消費／付款字眼（錢包增值通知通常冇方向詞）。
+    /// 用八達通俾錢（例如「八達通扣賬」「以八達通於麥當勞付款」）
+    /// 商戶唔係八達通本身或者冇資金來源證據，唔會中呢度，照舊支出。
+    static func isOctopusTopUp(merchant: String, message: String) -> Bool {
+        let merchantLower = merchant.lowercased()
+        let lower = message.lowercased()
+        let combined = merchantLower + " " + lower
+        let compact = String(combined.filter { $0.isLetter || $0.isNumber })
+        if compact.contains("ocloctopus") {
+            return true
+        }
+        let mentionsOctopus = combined.contains("octopus") || combined.contains("八達通")
+        guard mentionsOctopus else { return false }
+        let topUpWording = ["增值", "top-up", "top up", "topup", "auto-reload", "auto reload"]
+        if containsAny(combined, topUpWording) {
+            return true
+        }
+        let merchantIsOctopus = merchantLower.contains("octopus") || merchant.contains("八達通")
+        guard merchantIsOctopus else { return false }
+        if lower.contains("mox") || lower.contains("信用卡") {
+            return true
+        }
+        let walletEvidence = ["wallet", "apple pay", "銀包", "錢包"]
+        let expenseWording = ["消費", "付款", "簽賬", "扣賬", "扣款"]
+        return containsAny(lower, walletEvidence) && !containsAny(lower, expenseWording)
     }
 
     /// 由卡或票證字串抽尾四位數字（例如 "八達通 •••• 1234"）。
@@ -739,7 +858,7 @@ enum BankMessageParser {
     ///（醫院／診所／藥房 → 醫療；中電／港燈／煤氣／水務 → 家居水電；
     /// Netflix／Spotify → 訂閱；戲院 → 娛樂）。
     private static let merchantCategoryTable: [(ExpenseCategory, [String])] = [
-        (.dining, ["麥當勞", "mcdonald", "kfc", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "deliveroo", "keeta"]),
+        (.dining, ["麥當勞", "mcdonald", "kfc", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta"]),
         (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站"]),
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
         (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny"]),
@@ -793,7 +912,7 @@ enum BankMessageParser {
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
             (.supermarket, ["百佳", "惠康", "超市", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper"]),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星"]),
-            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food"]),
+            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food"]),
             (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "clinic", "hospital", "pharmacy", "醫療", "中醫"]),
             (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "ikea", "傢俬"]),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲"]),
@@ -832,6 +951,31 @@ enum BankMessageParser {
     /// 短連結域名（廣告訊息常用）；同推廣訊號一樣，要冇強交易字眼先忽略。
     private static let promoLinkKeywords = [
         "bit.ly", "tinyurl", "t.co/", "shorturl", "reurl.cc"
+    ]
+
+    /// 已知外賣平台：方向唔肯定嗰陣當支出＋餐飲，唔當轉賬。
+    private static let foodDeliveryMerchantKeywords = [
+        "foodpanda", "food panda", "deliveroo", "keeta", "美團外賣"
+    ]
+
+    /// 已知消費商戶關鍵字：商戶分類表全部關鍵字（餐飲／交通／超市／
+    /// 便利店／購物／醫療／家居水電／訂閱／娛樂都係消費），再加表外
+    /// 常見網購商戶。商戶名中任何一個，方向唔肯定就當支出。
+    private static let knownExpenseMerchantKeywords: [String] =
+        merchantCategoryTable.flatMap { $0.1 } + ["amazon", "ikea", "taobao"]
+
+    /// 強轉賬字眼：出現先至可以將已知消費商戶判做轉賬。
+    /// 淨係「轉賬」／「轉帳」兩個字唔喺度——銀行通知寫「轉賬 HKD …，
+    /// 商戶：Foodpanda」係付款，唔係真轉賬。「轉入」喺 parse() 入面
+    /// 只對已知消費商戶生效，唔入呢個表。
+    private static let strongTransferKeywords = [
+        "轉賬成功", "轉帳成功", "還款"
+    ]
+
+    /// 「增值」要增值去呢啲戶口／工具先算強轉賬字眼；
+    /// 淨係寫「增值」而商戶係已知消費商戶，當支出。
+    private static let topUpAccountKeywords = [
+        "戶口", "帳戶", "賬戶", "八達通", "octopus", "信用卡", "銀包", "wallet", "apple pay"
     ]
 
     /// 強交易字眼：出現就贏推廣字眼，真收據／真交易照常入帳。
@@ -879,7 +1023,7 @@ enum BankMessageParser {
         "百佳", "惠康", "MTR", "港鐵", "八達通", "Octopus",
         "麥當勞", "Starbucks", "星巴克", "7-Eleven", "Circle K",
         "莎莎", "萬寧", "屈臣氏", "Amazon", "Netflix", "Spotify",
-        "Foodpanda", "Deliveroo", "Keeta", "Uber", "HKTVmall",
+        "Foodpanda", "Food Panda", "Deliveroo", "Keeta", "Uber", "HKTVmall",
         "大家樂", "大快活", "美心", "IKEA", "Uniqlo", "淘寶",
         "KFC", "吉野家", "譚仔", "一蘭", "元氣壽司", "爭鮮",
         "Pacific Coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣",
