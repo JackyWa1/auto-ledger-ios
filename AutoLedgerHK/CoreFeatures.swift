@@ -3816,6 +3816,115 @@ enum LocalAIAnswer {
                                                    "lunch",
                                                    "dinner"])
         }
+        // Round44：買餸主題——買餸／街市／雜貨問法以
+        // 前認唔到分類（分類名係「超市」），跌入今個月
+        // 總支出答非所問；超市／買餸退款同開支分開計，
+        // 超市收入買餸津貼唔計入開支。排喺餐飲之後、強
+        // 積金稅務之前：「買餸交稅幾多」照答稅（守
+        // 衛）。明講渠道種類（街市／百佳惠康／蔬菜生果
+        // 肉類海鮮）嗰陣只計嗰種，唔俾全部買餸總額答非
+        // 所問。主題按商戶／備註關鍵字配對，唔用裸
+        // 「蛋／米／油」做關鍵字（蛋撻餐飲、米線餐飲、
+        // 油站交通唔計入買餸開支）。
+        let asksGroceryRefund = (query.contains("超市退款")
+            || query.contains("超市退回")
+            || query.contains("買餸退款")
+            || query.contains("買餸退回")
+            || query.contains("街市退款")
+            || query.contains("grocery refund")
+            || query.contains("supermarket refund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksGroceryRefund {
+            return TopicQuestion(labelZh: "超市退款",
+                                 labelEn: "grocery refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["超市退款",
+                                                   "超市退回",
+                                                   "買餸退款",
+                                                   "買餸退回",
+                                                   "百佳退款",
+                                                   "惠康退款",
+                                                   "街市退款",
+                                                   "菜檔退款"],
+                                 englishKeywords: ["grocery refund",
+                                                   "supermarket refund",
+                                                   "wet market refund"])
+        }
+        let asksGroceryExpense = (query.contains("買餸")
+            || query.contains("超市開支")
+            || query.contains("超市支出")
+            || query.contains("超市購物")
+            || query.contains("街市")
+            || query.contains("菜檔")
+            || query.contains("雜貨")
+            || query.contains("日用品")
+            || query.contains("蔬菜")
+            || query.contains("生果")
+            || query.contains("水果")
+            || query.contains("肉類")
+            || query.contains("海鮮")
+            || query.contains("百佳")
+            || query.contains("惠康")
+            || query.contains("grocery expense")
+            || query.contains("groceries expense")
+            || query.contains("supermarket expense")
+            || query.contains("wet market")
+            || containsEnglish(query, "grocery")
+            || containsEnglish(query, "groceries")
+            || containsEnglish(query, "supermarket"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("超市收入")
+            && !query.contains("菜檔收入")
+            && !query.contains("買餸津貼")
+            && !query.contains("超市津貼")
+            && !query.contains("生果金")
+        if asksGroceryExpense {
+            let narrowKeywords: [String]?
+            if query.contains("街市") || query.contains("菜檔")
+                || query.contains("wet market") {
+                narrowKeywords = ["街市", "菜檔", "肉檔",
+                                  "魚檔", "海鮮檔",
+                                  "生果檔", "wet market"]
+            } else if query.contains("百佳") {
+                narrowKeywords = ["百佳", "parknshop"]
+            } else if query.contains("惠康") {
+                narrowKeywords = ["惠康", "wellcome"]
+            } else if query.contains("蔬菜")
+                || query.contains("生果")
+                || query.contains("水果") {
+                narrowKeywords = ["蔬菜", "青菜", "生果",
+                                  "水果", "菜檔", "生果檔"]
+            } else if query.contains("肉類")
+                || query.contains("海鮮") {
+                narrowKeywords = ["肉類", "豬肉", "牛肉",
+                                  "雞肉", "肉檔", "海鮮",
+                                  "鮮魚", "魚檔", "海鮮檔"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "買餸開支",
+                                 labelEn: "grocery expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "買餸", "餸菜", "食材",
+                                     "超市", "街市", "菜檔",
+                                     "肉檔", "魚檔", "雜貨",
+                                     "日用品", "蔬菜", "生果",
+                                     "水果", "肉類", "海鮮",
+                                     "百佳", "惠康", "一田",
+                                     "佳寶", "大生", "家興",
+                                     "優品360", "阿信屋",
+                                     "驚安之殿堂", "士多"],
+                                 englishKeywords: ["grocery",
+                                                   "groceries",
+                                                   "supermarket",
+                                                   "wet market",
+                                                   "parknshop",
+                                                   "wellcome",
+                                                   "fusion",
+                                                   "pandamart",
+                                                   "ztore"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",
