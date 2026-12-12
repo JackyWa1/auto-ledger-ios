@@ -410,7 +410,7 @@ struct LedgerView: View {
                 }
             }
             HStack(alignment: .center, spacing: 8) {
-                Text(AppLanguage.text("帳目", "Ledger", code: appLanguage) + "・" + currentLedger)
+                Text(AppLanguage.text("帳目", "Ledger", code: appLanguage) + AppLanguage.text("・", " · ", code: appLanguage) + DisplayNames.localized(currentLedger))
                     .font(.title3)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.text)
@@ -935,7 +935,7 @@ struct PendingRowView: View {
                         .lineLimit(1)
                     DuplicateBadgeView(transaction: transaction, in: allForDuplicateCheck)
                     if !transaction.aiSuggestedCategoryRaw.isEmpty {
-                        Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(transaction.aiSuggestedCategoryRaw)", code: appLanguage))
+                        Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(DisplayNames.localized(transaction.aiSuggestedCategoryRaw))", code: appLanguage))
                             .font(.caption2)
                             .foregroundStyle(Theme.accent)
                             .lineLimit(1)

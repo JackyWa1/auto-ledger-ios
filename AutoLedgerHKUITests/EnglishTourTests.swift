@@ -1,5 +1,12 @@
 import XCTest
 final class EnglishTourTests: XCTestCase {
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testEnglishTour() {
         continueAfterFailure = true
         let app = XCUIApplication()
@@ -11,20 +18,38 @@ final class EnglishTourTests: XCTestCase {
             let button = app.tabBars.firstMatch.buttons.element(boundBy: index)
             XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing tab \(label)")
             button.tap(); Thread.sleep(forTimeInterval: 0.8)
-            let shot = XCTAttachment(screenshot: app.screenshot())
-            shot.name = "en-0\(index + 1)-\(label.lowercased())"; shot.lifetime = .keepAlways; add(shot)
+            shot(app, "en-0\(index + 1)-\(label.lowercased())")
             app.swipeUp(); Thread.sleep(forTimeInterval: 0.5)
-            let shot2 = XCTAttachment(screenshot: app.screenshot())
-            shot2.name = "en-0\(index + 1)-\(label.lowercased())-scrolled"; shot2.lifetime = .keepAlways; add(shot2)
+            shot(app, "en-0\(index + 1)-\(label.lowercased())-scrolled")
         }
-        // Settings subpages by English labels when present.
-        for label in ["General", "Tags", "Categories", "Accounts", "Subscriptions"] {
-            let el = app.buttons[label].firstMatch
-            if el.exists && el.isHittable {
-                el.tap(); Thread.sleep(forTimeInterval: 0.6)
-                let shot = XCTAttachment(screenshot: app.screenshot())
-                shot.name = "en-settings-\(label.lowercased())"; shot.lifetime = .keepAlways; add(shot)
-                app.navigationBars.buttons.firstMatch.tap(); Thread.sleep(forTimeInterval: 0.4)
+        // Ledger > Subscriptions segment (top of Ledger tab).
+        app.tabBars.firstMatch.buttons.element(boundBy: 0).tap()
+        Thread.sleep(forTimeInterval: 0.6)
+        let subscriptions = app.buttons["Subscriptions"].firstMatch
+        if subscriptions.waitForExistence(timeout: 5) && subscriptions.isHittable {
+            subscriptions.tap(); Thread.sleep(forTimeInterval: 0.8)
+            shot(app, "en-ledger-subscriptions")
+            app.swipeUp(); Thread.sleep(forTimeInterval: 0.5)
+            shot(app, "en-ledger-subscriptions-scrolled")
+        }
+        // Settings subpages by English labels. NOTE: never query "Accounts"
+        // here — that label also matches the tab bar button, which leaves
+        // Settings and has no back button (run 248 failure).
+        app.tabBars.firstMatch.buttons.element(boundBy: 4).tap()
+        Thread.sleep(forTimeInterval: 0.6)
+        app.swipeDown(); Thread.sleep(forTimeInterval: 0.4)
+        for label in ["Card repayment reminders", "General", "Tags", "Categories", "Currency"] {
+            var el = app.buttons[label].firstMatch
+            if !(el.exists && el.isHittable) {
+                app.swipeUp(); Thread.sleep(forTimeInterval: 0.5)
+                el = app.buttons[label].firstMatch
+            }
+            guard el.exists && el.isHittable else { continue }
+            el.tap(); Thread.sleep(forTimeInterval: 0.6)
+            shot(app, "en-settings-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
+            let back = app.navigationBars.buttons.firstMatch
+            if back.waitForExistence(timeout: 3) && back.isHittable {
+                back.tap(); Thread.sleep(forTimeInterval: 0.4)
             }
         }
     }

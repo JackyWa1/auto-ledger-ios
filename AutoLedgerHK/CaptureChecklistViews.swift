@@ -858,7 +858,7 @@ struct CardRepaymentBannerView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .confirmationDialog(
             pendingRule.map { rule in
-                AppLanguage.text("標記 \(rule.name) 已還款？", "Mark \(rule.name) as paid?")
+                AppLanguage.text("標記 \(rule.name) 已還款？", "Mark \(DisplayNames.localized(rule.name)) as paid?")
             } ?? "",
             isPresented: Binding(
                 get: { pendingRule != nil },
@@ -927,7 +927,7 @@ struct CardRepaymentBannerView: View {
         } else {
             when = AppLanguage.text("仲有 \(item.daysUntil) 日", "in \(item.daysUntil)d")
         }
-        return item.rule.name + "・"
+        return DisplayNames.localized(item.rule.name) + AppLanguage.text("・", " · ")
             + AppLanguage.text("結欠 ", "Balance ")
             + FeatureStore.maskedBalanceText(item.balanceMinor)
             + "・" + formatter.string(from: item.dueDate)
@@ -945,7 +945,7 @@ struct CardRepaymentBannerView: View {
             amountMinor: balance,
             currencyCode: FeatureStore.displayCurrency,
             direction: .transfer,
-            merchant: rule.name + AppLanguage.text(" 還款", " repayment"),
+            merchant: DisplayNames.localized(rule.name) + AppLanguage.text(" 還款", " repayment"),
             category: .other,
             fingerprint: "card-repayment-" + UUID().uuidString,
             needsReview: false,
@@ -1042,7 +1042,7 @@ struct CardRepaymentReminderView: View {
         )
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(rule.name)
+                Text(DisplayNames.localized(rule.name))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)

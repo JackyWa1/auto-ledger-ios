@@ -1493,7 +1493,7 @@ struct WeeklySavingsCardView: View {
         guard let name = summary.topCategoryName else {
             return AppLanguage.text("今週未有支出", "No spending this week")
         }
-        return name + " · " + FeatureStore.maskedBalanceText(summary.topCategoryMinor)
+        return DisplayNames.localized(name) + " · " + FeatureStore.maskedBalanceText(summary.topCategoryMinor)
     }
 
     private var subscriptionText: String {
@@ -1518,7 +1518,7 @@ struct WeeklySavingsCardView: View {
             let over = thisWeek - lastWeek
             return AppLanguage.text(
                 "今週比上週多使咗 \(FeatureStore.maskedBalanceText(over))，主要係「\(topName)」。下週試下將「\(topName)」壓返去上週水平，已經慳到呢筆。",
-                "You spent \(FeatureStore.maskedBalanceText(over)) more than last week, mostly on \(topName). Bringing \(topName) back to last week's level next week saves that amount."
+                "You spent \(FeatureStore.maskedBalanceText(over)) more than last week, mostly on \(DisplayNames.localized(topName)). Bringing \(DisplayNames.localized(topName)) back to last week's level next week saves that amount."
             )
         }
         if summary.monthExpenseMinor > 0,
@@ -1534,7 +1534,7 @@ struct WeeklySavingsCardView: View {
            Double(summary.topCategoryMinor) / Double(thisWeek) > 0.4 {
             return AppLanguage.text(
                 "今週「\(topName)」佔咗支出四成以上，係最值得落手嘅一環；定個上限俾佢，慳錢效果最明顯。",
-                "\(topName) is over 40% of this week's spending — capping that one category will help most."
+                "\(DisplayNames.localized(topName)) is over 40% of this week's spending — capping that one category will help most."
             )
         }
         if let ratio = summary.weekChangeRatio, ratio < -0.05 {

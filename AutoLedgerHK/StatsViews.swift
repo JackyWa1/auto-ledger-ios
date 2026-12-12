@@ -500,7 +500,10 @@ struct StatsView: View {
         } else {
             periodText = AppLanguage.text("最近 6 個月", "Last 6 months", code: appLanguage)
         }
-        return periodText + directionLabel(direction) + "（" + displayCurrency + "・" + AppLanguage.text("已確認", "Confirmed", code: appLanguage) + "）"
+        if AppLanguage.isEnglish(code: appLanguage) {
+            return periodText + " " + directionLabel(direction) + " (" + displayCurrency + " · Confirmed)"
+        }
+        return periodText + directionLabel(direction) + "（" + displayCurrency + "・已確認）"
     }
 
     private func breakdownCard(_ snapshot: Snapshot) -> some View {
@@ -763,7 +766,7 @@ private struct StatsChartCardView: View {
     }
 
     private var legendView: some View {
-        let columns = [GridItem(.adaptive(minimum: 92), alignment: .leading)]
+        let columns = [GridItem(.adaptive(minimum: AppLanguage.isEnglish ? 150 : 92), alignment: .leading)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
             ForEach(legendCategories, id: \.self) { category in
                 HStack(spacing: 5) {
