@@ -485,9 +485,15 @@ final class ScreenshotTourTests: XCTestCase {
             goBack(customHeader: true)
         }
 
+        // 重置／清空資料：只影確認頁，唔真係清空種子資料。
+        if tapIdentifier("resetDataEntry") {
+            snap("57-settings-reset-data")
+            goBack()
+        }
+
         // 返帳目作結，確認巡遊冇卡死喺子頁。
         XCTAssertTrue(tapTab(index: 0, label: "帳目"), "巡遊完切唔返帳目 tab")
         _ = tapIfExists("每日", maxSwipes: 0)
-        snap("57-ledger-final")
+        snap("58-ledger-final")
     }
 }

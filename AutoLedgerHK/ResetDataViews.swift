@@ -1,0 +1,191 @@
+import SwiftUI
+import SwiftData
+import UserNotifications
+
+/// 重置／清空全部本機資料。
+/// 清除：所有交易（已確認、待確認、垃圾桶、收據）、自訂戶口／分類／標籤／帳本、
+/// 訂閱／定期交易／信用卡規則、商戶學習、預算／目標、備註、提醒狀態及一般設定。
+/// 保留：介面語言（避免重置後睇唔明）、Gemini 解鎖狀態及 PIN 鎖定狀態、
+/// 許願區裝置 ID／已讚好紀錄（公開許願本身存喺伺服器，唔會刪除）。
+enum DataResetter {
+    static let preservedKeys: Set<String> = [
+        "appLanguage",
+        "aiPinFailedAttempts",
+        "aiPinLockedUntil",
+        "wishlistDeviceID",
+        "wishlistLikedIDs"
+    ]
+
+    static let resetKeys: [String] = [
+        "learnedMerchantMap", "allTags", "transactionTags", "cardAccountMap",
+        "hideBalances", "displayCurrency", "overBudgetAlertsEnabled", "dateFormat",
+        "showTransactionTime", "appearance", "notificationsEnabled",
+        "captureNotificationsEnabled", "featureTagsEnabled", "featureNotesEnabled",
+        "featureDailyNotesEnabled", "featureCalendarEnabled", "featureBudgetEnabled",
+        "featureSubscriptionsEnabled", "aiAutoClassifyEnabled", "openingBalances",
+        "customCategories", "customAccounts", "recurringRules", "recurringRuleFrequency",
+        "cardRules", "savingsGoals", "ledgerNames", "currentLedger", "faceIDEnabled",
+        "autoConfirmThresholdHKD", "trustedMerchants", "anomalyThresholdHKD",
+        "exchangeRates", "monthlyBudgetHKD", "captureChecklistManualChecks",
+        "cardRepaymentRemindDays", "cardRepaymentPaidCycles",
+        "subscriptionRadarIgnoredKeys", "subscriptionReminderHiddenKeys",
+        "subscriptionReminderEnabled", "subscriptionRuleExpiryDates",
+        "wishlistNickname", "widgetTodayExpenseMinor", "widgetPendingCount",
+        "widgetDisplayCurrency", "widgetHideBalances"
+    ]
+
+    static let resetPrefixes = ["monthlyNote-", "receiptPhoto-", "budgetAlerted-"]
+
+    static func isConfirmationValid(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value == "清空" || value.uppercased() == "RESET"
+    }
+
+    static func clearDefaults(_ defaults: UserDefaults = .standard) {
+        for key in resetKeys where !preservedKeys.contains(key) {
+            defaults.removeObject(forKey: key)
+        }
+        for key in defaults.dictionaryRepresentation().keys
+        where resetPrefixes.contains(where: { key.hasPrefix($0) }) {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    @MainActor
+    static func resetAll(context: ModelContext, defaults: UserDefaults = .standard) throws {
+        let transactions = try context.fetch(FetchDescriptor<LedgerTransaction>())
+        for transaction in transactions {
+            context.delete(transaction)
+        }
+        try context.save()
+        clearDefaults(defaults)
+        if let groupDefaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
+            groupDefaults.set(0, forKey: "widgetTodayExpenseMinor")
+            groupDefaults.set(0, forKey: "widgetPendingCount")
+            groupDefaults.set("HKD", forKey: "widgetDisplayCurrency")
+            groupDefaults.set(false, forKey: "widgetHideBalances")
+        }
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+    }
+}
+
+struct ResetDataView: View {
+    @Environment(\.modelContext) private var modelContext
+    @AppStorage("appLanguage") private var appLanguage = "system"
+    @State private var confirmationText = ""
+    @State private var acknowledgedBackup = false
+    @State private var showingFinalConfirmation = false
+    @State private var didReset = false
+    @State private var errorText: String? = nil
+
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
+
+    private var canReset: Bool {
+        acknowledgedBackup && DataResetter.isConfirmationValid(confirmationText)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Label(t("建議先備份", "Back up first"), systemImage: "externaldrive.fill.badge.exclamationmark")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+                Text(t("重置會永久刪除呢部機嘅 Meowneys 資料，冇得復原。請先去「備份與還原」匯出備份，確認備份檔開得到先繼續。",
+                       "Reset permanently deletes Meowneys data on this device and cannot be undone. Export a backup from Backup & restore first and make sure the file opens."))
+                    .fixedSize(horizontal: false, vertical: true)
+                NavigationLink {
+                    BackupView()
+                } label: {
+                    Label(t("去備份與還原", "Go to Backup & restore"), systemImage: "externaldrive.fill")
+                }
+            }
+            .listRowBackground(Theme.card)
+
+            Section(t("會清除", "Will be cleared")) {
+                Text(t("• 所有交易：已確認、待確認、垃圾桶、收據相片\n• 自訂戶口、分類、標籤、帳本及期初結餘\n• 訂閱、定期交易、信用卡／還款提醒規則\n• 商戶學習規則、卡尾號對應、信任商戶\n• 預算、儲蓄目標、備註及捷徑核對狀態\n• 一般設定會還原預設值",
+                       "• All transactions: confirmed, pending, trash and receipt photos\n• Custom accounts, categories, tags, ledgers and opening balances\n• Subscriptions, recurring transactions and card/repayment rules\n• Merchant learning, card mappings and trusted merchants\n• Budgets, savings goals, notes and Shortcut checklist state\n• General settings return to defaults"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .listRowBackground(Theme.card)
+
+            Section(t("會保留", "Will be kept")) {
+                Text(t("介面語言、Gemini 解鎖狀態、許願區裝置 ID 同已讚好紀錄會保留；已公開送出嘅許願唔會刪除。",
+                       "Interface language, Gemini unlock status, wishlist device ID and likes are kept. Wishes already submitted publicly are not deleted."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .listRowBackground(Theme.card)
+
+            Section(t("雙重確認", "Double confirmation")) {
+                Toggle(t("我已備份，或者確認唔需要備份", "I have backed up, or I confirm I do not need a backup"),
+                       isOn: $acknowledgedBackup)
+                    .accessibilityIdentifier("resetBackupAcknowledgement")
+                Text(t("輸入「清空」或 RESET 先可以繼續。",
+                       "Type RESET or 清空 to continue."))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                TextField("RESET", text: $confirmationText)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("resetConfirmationField")
+                Button(role: .destructive) {
+                    showingFinalConfirmation = true
+                } label: {
+                    Label(t("重置並清空全部資料", "Reset and clear all data"), systemImage: "trash.fill")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .disabled(!canReset)
+                .accessibilityIdentifier("resetAllDataButton")
+            }
+            .listRowBackground(Theme.card)
+
+            if didReset {
+                Section {
+                    Label(t("已重置，資料已清空，設定已還原預設。",
+                            "Reset complete. Data cleared and settings restored to defaults."),
+                          systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .accessibilityIdentifier("resetCompleteMessage")
+                }
+                .listRowBackground(Theme.card)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle(t("重置／清空資料", "Reset / clear data"))
+        .confirmationDialog(
+            t("最後確認：真係永久清空全部資料？", "Final confirmation: permanently clear all data?"),
+            isPresented: $showingFinalConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(t("永久清空", "Permanently clear"), role: .destructive) {
+                performReset()
+            }
+            Button(t("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(t("呢個動作冇得復原。", "This cannot be undone."))
+        }
+        .alert(t("重置失敗", "Reset failed"), isPresented: Binding(
+            get: { errorText != nil },
+            set: { if !$0 { errorText = nil } }
+        )) {
+            Button(t("好", "OK"), role: .cancel) {}
+        } message: {
+            Text(errorText ?? "")
+        }
+    }
+
+    @MainActor
+    private func performReset() {
+        do {
+            try DataResetter.resetAll(context: modelContext)
+            confirmationText = ""
+            acknowledgedBackup = false
+            didReset = true
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}

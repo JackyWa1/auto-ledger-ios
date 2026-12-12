@@ -52,6 +52,25 @@ final class EnglishTourTests: XCTestCase {
                 back.tap(); Thread.sleep(forTimeInterval: 0.4)
             }
         }
+        // Reset / clear data: screenshot only, do not clear seed data.
+        var resetEntry = app.buttons["resetDataEntry"].firstMatch
+        for _ in 0..<8 {
+            if resetEntry.exists && resetEntry.isHittable { break }
+            app.swipeUp(); Thread.sleep(forTimeInterval: 0.4)
+            resetEntry = app.buttons["resetDataEntry"].firstMatch
+        }
+        XCTAssertTrue(resetEntry.waitForExistence(timeout: 3), "Reset entry missing in Settings")
+        if resetEntry.exists && resetEntry.isHittable {
+            resetEntry.tap(); Thread.sleep(forTimeInterval: 0.8)
+            XCTAssertTrue(app.staticTexts["Back up first"].firstMatch.waitForExistence(timeout: 3),
+                          "Reset page missing")
+            shot(app, "en-settings-reset-data")
+            let back = app.navigationBars.buttons.firstMatch
+            if back.waitForExistence(timeout: 3) && back.isHittable {
+                back.tap(); Thread.sleep(forTimeInterval: 0.4)
+            }
+        }
+
         // Wishlist & Feedback: built-in wishlist (seed wishes, no network).
         var entry = app.buttons["wishlistEntry"].firstMatch
         for _ in 0..<8 {

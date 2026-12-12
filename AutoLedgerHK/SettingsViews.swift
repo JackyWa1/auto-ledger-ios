@@ -239,6 +239,13 @@ TrashView()
 } label: {
 Label(t("垃圾桶", "Trash"), systemImage: "trash")
 }
+NavigationLink {
+ResetDataView()
+} label: {
+Label(t("重置／清空資料", "Reset / clear data"), systemImage: "arrow.counterclockwise.circle.fill")
+.foregroundStyle(.red)
+}
+.accessibilityIdentifier("resetDataEntry")
 Text(t("刪咗嘅待確認交易會喺垃圾桶只保留 3 日，3 日內可以還原，過期自動永久刪除。", "Deleted pending transactions stay in Trash for 3 days and can be restored within that time."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
