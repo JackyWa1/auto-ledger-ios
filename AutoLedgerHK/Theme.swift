@@ -101,6 +101,8 @@ extension View {
 // secondary #748695 / accent #0099FF。
 
 enum Theme {
+    /// v4.1.16：全 app 統一頁邊距 16pt（Duo 全屏右邊直 tab bar 由系統 safe area 處理，內容唔好再自行加右邊距）。
+    static let pageMargin: CGFloat = 16
     static let background = Color(red: 20.0 / 255.0, green: 14.0 / 255.0, blue: 12.0 / 255.0)
     static let card = Color(red: 32.0 / 255.0, green: 23.0 / 255.0, blue: 20.0 / 255.0)
     static let cardLight = Color(red: 44.0 / 255.0, green: 33.0 / 255.0, blue: 24.0 / 255.0)

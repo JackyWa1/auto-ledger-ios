@@ -130,6 +130,21 @@ Image(systemName: "chevron.right")
 }
 .buttonStyle(.plain)
 NavigationLink {
+CaptureChecklistView()
+} label: {
+Label(t("捷徑設定核對", "Shortcut setup checklist"), systemImage: "checklist")
+}
+NavigationLink {
+ImageCaptureView()
+} label: {
+Label(t("見圖入帳", "Scan image to log"), systemImage: "camera.viewfinder")
+}
+NavigationLink {
+CardRepaymentReminderView()
+} label: {
+Label(t("信用卡還款提醒", "Card repayment reminders"), systemImage: "creditcard.trianglebadge.exclamationmark")
+}
+NavigationLink {
 PaymentCaptureView()
 } label: {
 Label(t("付款擷取", "Payment Capture"), systemImage: "creditcard.fill")

@@ -1,0 +1,1485 @@
+import Foundation
+import SwiftData
+import SwiftUI
+import UserNotifications
+
+// MARK: - v4.1.16 擷取核對／記錄成功提示／信用卡還款／分拆交易／每日總數
+//
+// 本檔只係新增元件，唔改現有流程：
+// - CaptureChecklistView：捷徑設定核對頁（4 項自動檢查 + 6 項手動勾選 = 10 項）
+// - RecordSuccessToast + RecordSuccessToastView + .recordSuccessToast(_:) modifier
+// - CardRepaymentReminderView（slim banner + 收埋嘅提醒設定）/ CardRepaymentBannerView
+// - SplitCalculator（純邏輯）+ SplitTransactionView
+// - DailyTotals（純邏輯）+ DailyTotalRowView
+// 版面一律流體寬度、設定收埋喺掣後面先展開（跟 Wong 嘅 UI 偏好）。
+
+// MARK: - 記錄成功通知 helper + toast
+
+/// 記錄成功提示嘅值型別：可以俾 toast overlay 顯示，亦可以經
+/// NotificationHelper.notify 彈本機通知（跟返通知總開關＋擷取通知開關）。
+enum RecordSuccessToast: Equatable {
+    /// 已確認入帳。
+    case recorded(merchant: String, amountText: String)
+    /// 入咗待確認隊列。
+    case pending(merchant: String, amountText: String)
+    /// 自訂訊息。
+    case custom(String)
+
+    static func from(_ transaction: LedgerTransaction) -> RecordSuccessToast {
+        let amountText = LedgerTransaction.format(
+            amountMinor: transaction.amountMinor,
+            currencyCode: transaction.currencyCode
+        )
+        if transaction.status == .pending {
+            return .pending(merchant: transaction.merchant, amountText: amountText)
+        }
+        return .recorded(merchant: transaction.merchant, amountText: amountText)
+    }
+
+    var title: String {
+        switch self {
+        case .recorded:
+            return AppLanguage.text("記錄成功", "Recorded")
+        case .pending:
+            return AppLanguage.text("已加入待確認", "Added to pending")
+        case .custom:
+            return AppLanguage.text("記錄成功", "Recorded")
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .recorded(let merchant, let amountText):
+            return AppLanguage.text("已入帳 ", "Recorded ") + amountText + "・" + merchant
+        case .pending(let merchant, let amountText):
+            return amountText + "・" + merchant
+        case .custom(let text):
+            return text
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .recorded, .custom:
+            return "checkmark.circle.fill"
+        case .pending:
+            return "clock.badge.checkmark.fill"
+        }
+    }
+
+    /// 彈本機通知（app 喺背景／捷徑擷取嗰陣用）。通知開關關咗就唔彈。
+    func notify(identifier: String = "record-success-" + UUID().uuidString) {
+        guard FeatureStore.notificationsEnabled && FeatureStore.captureNotificationsEnabled else { return }
+        NotificationHelper.notify(title: title, body: message, identifier: identifier)
+    }
+
+    /// 由一筆交易直接彈「記錄成功」通知，identifier 用 fingerprint 去重。
+    static func notify(transaction: LedgerTransaction) {
+        from(transaction).notify(identifier: "record-success-" + transaction.fingerprint)
+    }
+}
+
+/// 細細粒 toast 本體（overlay 用，唔阻撳：allowsHitTesting(false)）。
+struct RecordSuccessToastView: View {
+    var toast: RecordSuccessToast
+
+    init(toast: RecordSuccessToast) {
+        self.toast = toast
+    }
+
+    init(message: String) {
+        self.toast = .custom(message)
+    }
+
+    init(transaction: LedgerTransaction) {
+        self.toast = .from(transaction)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: toast.systemImage)
+                .foregroundStyle(Theme.income)
+            Text(toast.message)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cardLight, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Toast overlay：綁一個 optional toast，出現後自動消失（預設 2.5 秒）。
+struct RecordSuccessToastOverlay<Content: View>: View {
+    @Binding var toast: RecordSuccessToast?
+    var duration: TimeInterval
+    var content: Content
+
+    init(toast: Binding<RecordSuccessToast?>, duration: TimeInterval = 2.5, @ViewBuilder content: () -> Content) {
+        self._toast = toast
+        self.duration = duration
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let toast {
+                    RecordSuccessToastView(toast: toast)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: toast)
+            .task(id: toast) {
+                guard toast != nil else { return }
+                try? await Task.sleep(nanoseconds: UInt64(max(duration, 0.5) * 1_000_000_000))
+                if !Task.isCancelled {
+                    toast = nil
+                }
+            }
+    }
+}
+
+extension View {
+    /// 用法：@State private var toast: RecordSuccessToast? = nil
+    ///       content.recordSuccessToast($toast)；成功嗰陣 toast = .from(transaction)
+    func recordSuccessToast(_ toast: Binding<RecordSuccessToast?>, duration: TimeInterval = 2.5) -> some View {
+        RecordSuccessToastOverlay(toast: toast, duration: duration) { self }
+    }
+}
+
+// MARK: - 每日總數 helper + row
+
+/// 每日總數（純邏輯）：只計已確認、未入垃圾桶嘅交易，
+/// 金額一律經 FeatureStore.convertedMinor(for:) 換算做顯示貨幣先加總。
+enum DailyTotals {
+    struct DayTotal: Identifiable, Equatable {
+        /// 當日 00:00（Calendar.startOfDay）。
+        var date: Date
+        var expenseMinor: Int
+        var incomeMinor: Int
+        var transferMinor: Int
+        var count: Int
+
+        var id: Date { date }
+        /// 收入 − 支出（轉帳唔計）。
+        var netMinor: Int { incomeMinor - expenseMinor }
+    }
+
+    /// 按日分組，最新嗰日排先。
+    static func totals(for transactions: [LedgerTransaction], calendar: Calendar = .current) -> [DayTotal] {
+        var grouped: [Date: DayTotal] = [:]
+        for transaction in transactions where transaction.status == .confirmed && !transaction.isTrashed {
+            let day = calendar.startOfDay(for: transaction.createdAt)
+            var total = grouped[day] ?? DayTotal(date: day, expenseMinor: 0, incomeMinor: 0, transferMinor: 0, count: 0)
+            let amount = FeatureStore.convertedMinor(for: transaction)
+            switch transaction.direction {
+            case .expense: total.expenseMinor += amount
+            case .income: total.incomeMinor += amount
+            case .transfer: total.transferMinor += amount
+            }
+            total.count += 1
+            grouped[day] = total
+        }
+        return grouped.values.sorted { $0.date > $1.date }
+    }
+
+    /// 單日總數（冇交易嗰日回全 0）。
+    static func total(for day: Date, transactions: [LedgerTransaction], calendar: Calendar = .current) -> DayTotal {
+        let start = calendar.startOfDay(for: day)
+        return totals(for: transactions, calendar: calendar).first { $0.date == start }
+            ?? DayTotal(date: start, expenseMinor: 0, incomeMinor: 0, transferMinor: 0, count: 0)
+    }
+}
+
+/// 每日總數細 row：日期 + 筆數，右邊支出／收入（跟隱藏結餘遮罩）。
+struct DailyTotalRowView: View {
+    var total: DailyTotals.DayTotal
+
+    init(total: DailyTotals.DayTotal) {
+        self.total = total
+    }
+
+    init(date: Date, transactions: [LedgerTransaction]) {
+        self.total = DailyTotals.total(for: date, transactions: transactions)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(dayText)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Text(AppLanguage.text("共 \(total.count) 筆", "\(total.count) transactions"))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("-" + FeatureStore.maskedBalanceText(total.expenseMinor))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.expense)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text("+" + FeatureStore.maskedBalanceText(total.incomeMinor))
+                    .font(.caption)
+                    .foregroundStyle(Theme.income)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var dayText: String {
+        let formatter = DateFormatter()
+        if AppLanguage.isEnglish {
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MMM d (EEE)"
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+            formatter.dateFormat = "M月d日（EEE）"
+        }
+        return formatter.string(from: total.date)
+    }
+}
+
+// MARK: - 分拆交易（純邏輯）
+
+/// 分拆交易純邏輯：驗證各部分金額加埋等於原總額（minor units，精確整數運算）。
+enum SplitCalculator {
+    struct Part: Identifiable, Equatable {
+        var id: UUID
+        var merchant: String
+        var category: ExpenseCategory
+        var amountMinor: Int
+
+        init(id: UUID = UUID(), merchant: String, category: ExpenseCategory, amountMinor: Int) {
+            self.id = id
+            self.merchant = merchant
+            self.category = category
+            self.amountMinor = amountMinor
+        }
+    }
+
+    static func totalMinor(parts: [Part]) -> Int {
+        parts.reduce(0) { $0 + $1.amountMinor }
+    }
+
+    /// 仲差幾多先啱總額：正數 = 未填夠，負數 = 超出。
+    static func remainingMinor(totalMinor: Int, parts: [Part]) -> Int {
+        totalMinor - self.totalMinor(parts: parts)
+    }
+
+    static func isValid(totalMinor: Int, parts: [Part], currencyCode: String = FeatureStore.displayCurrency) -> Bool {
+        validationError(totalMinor: totalMinor, parts: parts, currencyCode: currencyCode) == nil
+    }
+
+    /// 回 nil = 合格；否則回俾用戶睇嘅錯誤訊息。
+    static func validationError(totalMinor: Int, parts: [Part], currencyCode: String = FeatureStore.displayCurrency) -> String? {
+        if parts.count < 2 {
+            return AppLanguage.text("至少要分拆做 2 項。", "Split into at least 2 parts.")
+        }
+        if parts.contains(where: { $0.amountMinor <= 0 }) {
+            return AppLanguage.text("每一項金額都要大過 0。", "Every part must be more than 0.")
+        }
+        if parts.contains(where: { $0.merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return AppLanguage.text("每一項都要填商戶名稱。", "Every part needs a merchant name.")
+        }
+        let remaining = remainingMinor(totalMinor: totalMinor, parts: parts)
+        if remaining > 0 {
+            return AppLanguage.text(
+                "各項加埋仲差 \(LedgerTransaction.format(amountMinor: remaining, currencyCode: currencyCode)) 先等於原總額。",
+                "Parts are still \(LedgerTransaction.format(amountMinor: remaining, currencyCode: currencyCode)) short of the total."
+            )
+        }
+        if remaining < 0 {
+            return AppLanguage.text(
+                "各項加埋超出原總額 \(LedgerTransaction.format(amountMinor: -remaining, currencyCode: currencyCode))。",
+                "Parts exceed the total by \(LedgerTransaction.format(amountMinor: -remaining, currencyCode: currencyCode))."
+            )
+        }
+        return nil
+    }
+
+    /// 平均分拆：除唔盡嘅餘數逐 1 minor unit 派俾頭幾項，總和必等於 totalMinor。
+    static func equalSplit(totalMinor: Int, count: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        let base = totalMinor / count
+        let remainder = totalMinor - base * count
+        return (0..<count).map { index in base + (index < remainder ? 1 : 0) }
+    }
+
+    /// 用戶輸入文字 → minor units（JPY 無小數，其餘 2 位小數）。唔合法回 nil。
+    static func parseAmountMinor(_ text: String, currencyCode: String) -> Int? {
+        let cleaned = text
+            .replacingOccurrences(of: ",", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let value = Double(cleaned), value > 0 else { return nil }
+        let multiplier = currencyCode == "JPY" ? 1.0 : 100.0
+        let minor = Int((value * multiplier).rounded())
+        return minor > 0 ? minor : nil
+    }
+
+    /// minor units → 輸入框文字。
+    static func amountText(amountMinor: Int, currencyCode: String) -> String {
+        if currencyCode == "JPY" {
+            return String(amountMinor)
+        }
+        return String(format: "%.2f", Double(amountMinor) / 100.0)
+    }
+}
+
+// MARK: - 分拆交易頁
+
+/// 分拆一筆交易做 2 項或以上（商戶／分類／金額逐項填），
+/// 儲存嗰陣用各部分（已確認）取代原交易。總和唔等於原總額就唔俾儲存。
+struct SplitTransactionView: View {
+    var transaction: LedgerTransaction
+    var onDone: (() -> Void)?
+
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [EditableRow]
+    @State private var errorText: String? = nil
+
+    private struct EditableRow: Identifiable {
+        var id: UUID = UUID()
+        var merchant: String
+        var category: ExpenseCategory
+        var amountText: String
+    }
+
+    init(transaction: LedgerTransaction, onDone: (() -> Void)? = nil) {
+        self.transaction = transaction
+        self.onDone = onDone
+        let halves = SplitCalculator.equalSplit(totalMinor: transaction.amountMinor, count: 2)
+        _rows = State(initialValue: halves.map { amount in
+            EditableRow(
+                merchant: transaction.merchant,
+                category: transaction.category,
+                amountText: SplitCalculator.amountText(amountMinor: amount, currencyCode: transaction.currencyCode)
+            )
+        })
+    }
+
+    private var parts: [SplitCalculator.Part] {
+        rows.map { row in
+            SplitCalculator.Part(
+                id: row.id,
+                merchant: row.merchant.trimmingCharacters(in: .whitespacesAndNewlines),
+                category: row.category,
+                amountMinor: SplitCalculator.parseAmountMinor(row.amountText, currencyCode: transaction.currencyCode) ?? 0
+            )
+        }
+    }
+
+    private var validationError: String? {
+        SplitCalculator.validationError(totalMinor: transaction.amountMinor, parts: parts, currencyCode: transaction.currencyCode)
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    ForEach($rows) { $row in
+                        rowCard(row: $row)
+                    }
+                    HStack(spacing: 10) {
+                        Button {
+                            addRow()
+                        } label: {
+                            Label(AppLanguage.text("加一項", "Add part"), systemImage: "plus.circle.fill")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Theme.accent)
+
+                        Button {
+                            fillRemainingIntoLastRow()
+                        } label: {
+                            Label(AppLanguage.text("餘額填入最後一項", "Fill remainder"), systemImage: "wand.and.stars")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Theme.accent)
+                    }
+
+                    if let validationError {
+                        Label(validationError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.expense)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let errorText {
+                        Text(errorText)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.expense)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Button {
+                        save()
+                    } label: {
+                        Text(AppLanguage.text("確認分拆", "Confirm split"))
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .disabled(validationError != nil)
+
+                    Button(AppLanguage.text("取消", "Cancel")) {
+                        dismiss()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(Theme.secondaryText)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .keyboardDismissable()
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(AppLanguage.text("分拆交易", "Split transaction"))
+                .font(.title3.weight(.bold))
+                .foregroundStyle(Theme.text)
+            Text(
+                transaction.merchant + "・"
+                    + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+                    + AppLanguage.text("（各項加埋要等於呢個總額）", " (parts must add up to this total)")
+            )
+            .font(.subheadline)
+            .foregroundStyle(Theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func rowCard(row: Binding<EditableRow>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                TextField(AppLanguage.text("商戶", "Merchant"), text: row.merchant)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                if rows.count > 2 {
+                    Button(role: .destructive) {
+                        rows.removeAll { $0.id == row.wrappedValue.id }
+                    } label: {
+                        Image(systemName: "trash")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(AppLanguage.text("刪除呢一項", "Delete this part"))
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    categoryPicker(row: row)
+                    amountField(row: row)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    categoryPicker(row: row)
+                    amountField(row: row)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        }
+    }
+
+    private func categoryPicker(row: Binding<EditableRow>) -> some View {
+        Picker(AppLanguage.text("分類", "Category"), selection: row.category) {
+            ForEach(ExpenseCategory.allCases) { category in
+                Text(category.rawValue).tag(category)
+            }
+        }
+        .pickerStyle(.menu)
+        .tint(Theme.accent)
+        .frame(minHeight: 44)
+    }
+
+    private func amountField(row: Binding<EditableRow>) -> some View {
+        HStack(spacing: 6) {
+            Text(transaction.currencyCode)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.secondaryText)
+            TextField("0.00", text: row.amountText)
+                .keyboardType(.decimalPad)
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .frame(minWidth: 90, minHeight: 44)
+        }
+    }
+
+    private func addRow() {
+        rows.append(EditableRow(merchant: transaction.merchant, category: transaction.category, amountText: ""))
+    }
+
+    private func fillRemainingIntoLastRow() {
+        guard !rows.isEmpty else { return }
+        let others = Array(parts.dropLast())
+        let remaining = SplitCalculator.remainingMinor(totalMinor: transaction.amountMinor, parts: others)
+        guard remaining > 0 else { return }
+        rows[rows.count - 1].amountText = SplitCalculator.amountText(
+            amountMinor: remaining,
+            currencyCode: transaction.currencyCode
+        )
+    }
+
+    private func save() {
+        let finalParts = parts
+        guard SplitCalculator.isValid(totalMinor: transaction.amountMinor, parts: finalParts, currencyCode: transaction.currencyCode) else {
+            errorText = validationError
+            return
+        }
+        // 原交易有原檔港幣金額（hkdMinor）就按比例分俾各項，最後一項補齊餘數，
+        // 各項 hkdMinor 加埋必等於原值，總數唔會走樣。
+        var hkdShares: [Int] = []
+        if transaction.hkdMinor > 0 && transaction.amountMinor > 0 {
+            var assigned = 0
+            for (index, part) in finalParts.enumerated() {
+                if index == finalParts.count - 1 {
+                    hkdShares.append(transaction.hkdMinor - assigned)
+                } else {
+                    let share = Int((Double(transaction.hkdMinor) * Double(part.amountMinor) / Double(transaction.amountMinor)).rounded())
+                    hkdShares.append(share)
+                    assigned += share
+                }
+            }
+        }
+
+        let splitNote = AppLanguage.text("分拆自 ", "Split from ")
+            + transaction.merchant + " "
+            + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        for (index, part) in finalParts.enumerated() {
+            let piece = LedgerTransaction(
+                createdAt: transaction.createdAt,
+                amountMinor: part.amountMinor,
+                currencyCode: transaction.currencyCode,
+                direction: transaction.direction,
+                merchant: part.merchant,
+                category: part.category,
+                cardLast4: transaction.cardLast4,
+                sender: transaction.sender,
+                rawMessage: nil,
+                fingerprint: "split-" + UUID().uuidString,
+                needsReview: false,
+                source: transaction.source,
+                status: .confirmed,
+                accountName: transaction.accountName,
+                note: transaction.note,
+                tags: transaction.tags
+            )
+            piece.destinationAccount = transaction.destinationAccount
+            piece.ledgerName = transaction.ledgerName
+            piece.customCategoryName = part.category == transaction.category ? transaction.customCategoryName : ""
+            piece.splitInfo = splitNote
+            if index < hkdShares.count {
+                piece.hkdMinor = hkdShares[index]
+            }
+            modelContext.insert(piece)
+        }
+        modelContext.delete(transaction)
+        do {
+            try modelContext.save()
+        } catch {
+            errorText = AppLanguage.text("儲存失敗，請再試一次。", "Save failed — please try again.")
+            return
+        }
+        onDone?()
+        dismiss()
+    }
+}
+
+// MARK: - 信用卡還款提醒（邏輯）
+
+/// 信用卡還款提醒邏輯：結欠、截數日／還款日推算、提前提醒日數（UserDefaults dict）、
+/// 已還週期記錄（UserDefaults），全部唔掂現有 CardRule 結構。
+enum CardRepaymentHelper {
+    static let defaultRemindDays = 3
+    private static let remindDaysKey = "cardRepaymentRemindDays"
+    private static let paidCyclesKey = "cardRepaymentPaidCycles"
+
+    // MARK: 提前提醒日數（rule.id -> 日數）
+
+    static var remindDaysByRuleID: [String: Int] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: remindDaysKey),
+                  let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else {
+                return [:]
+            }
+            return decoded
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: remindDaysKey)
+            }
+        }
+    }
+
+    static func remindDays(for rule: CardRule) -> Int {
+        min(max(remindDaysByRuleID[rule.id] ?? defaultRemindDays, 0), 14)
+    }
+
+    static func setRemindDays(_ days: Int, for rule: CardRule) {
+        var map = remindDaysByRuleID
+        map[rule.id] = min(max(days, 0), 14)
+        remindDaysByRuleID = map
+    }
+
+    // MARK: 已還週期（rule.id|還款日 yyyy-MM-dd）
+
+    static var paidCycleKeys: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: paidCyclesKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: paidCyclesKey) }
+    }
+
+    static func paidCycleKey(rule: CardRule, dueDate: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return rule.id + "|" + formatter.string(from: dueDate)
+    }
+
+    static func isPaid(rule: CardRule, dueDate: Date) -> Bool {
+        paidCycleKeys.contains(paidCycleKey(rule: rule, dueDate: dueDate))
+    }
+
+    static func markPaid(rule: CardRule, dueDate: Date) {
+        var keys = paidCycleKeys
+        keys.insert(paidCycleKey(rule: rule, dueDate: dueDate))
+        paidCycleKeys = keys
+    }
+
+    // MARK: 日期推算
+
+    /// 某個月入面指定日子（超出當月日數就夾到月尾，例如 31 號遇上 2 月）。
+    static func date(day: Int, inMonthOf reference: Date, calendar: Calendar = .current) -> Date {
+        let components = calendar.dateComponents([.year, .month], from: reference)
+        var first = DateComponents()
+        first.year = components.year
+        first.month = components.month
+        first.day = 1
+        let monthStart = calendar.date(from: first) ?? reference
+        let daysInMonth = calendar.range(of: .day, in: .month, for: monthStart)?.count ?? 28
+        var target = DateComponents()
+        target.year = components.year
+        target.month = components.month
+        target.day = min(max(day, 1), daysInMonth)
+        return calendar.date(from: target) ?? monthStart
+    }
+
+    /// 最近一次截數日（今日或之前）。
+    static func statementDate(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Date {
+        let today = calendar.startOfDay(for: reference)
+        let candidate = date(day: rule.statementDay, inMonthOf: today, calendar: calendar)
+        if candidate <= today { return candidate }
+        let previousMonth = calendar.date(byAdding: .month, value: -1, to: today) ?? today
+        return date(day: rule.statementDay, inMonthOf: previousMonth, calendar: calendar)
+    }
+
+    /// 今期要跟進嘅還款日：未到就係今個月還款日；啱啱過咗（14 日內）又未還，
+    /// 就繼續顯示嗰個已逾期還款日；再舊就跳去下個月。
+    static func relevantDueDate(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Date {
+        let today = calendar.startOfDay(for: reference)
+        let candidate = date(day: rule.dueDay, inMonthOf: today, calendar: calendar)
+        if candidate >= today { return candidate }
+        let overdueDays = calendar.dateComponents([.day], from: candidate, to: today).day ?? 0
+        if overdueDays <= 14 && !isPaid(rule: rule, dueDate: candidate) {
+            return candidate
+        }
+        let nextMonth = calendar.date(byAdding: .month, value: 1, to: today) ?? today
+        return date(day: rule.dueDay, inMonthOf: nextMonth, calendar: calendar)
+    }
+
+    /// 距離還款日幾多日：正數 = 仲有，0 = 今日，負數 = 已逾期。
+    static func daysUntilDue(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Int {
+        let today = calendar.startOfDay(for: reference)
+        let due = relevantDueDate(for: rule, reference: reference, calendar: calendar)
+        return calendar.dateComponents([.day], from: today, to: due).day ?? 0
+    }
+
+    // MARK: 結欠
+
+    /// 結欠（顯示貨幣 minor units）：截數日或之後、已確認、戶口名等於卡名嘅支出總和。
+    static func balanceMinor(rule: CardRule, transactions: [LedgerTransaction], reference: Date = Date()) -> Int {
+        let since = statementDate(for: rule, reference: reference)
+        return transactions
+            .filter { transaction in
+                transaction.status == .confirmed
+                    && !transaction.isTrashed
+                    && transaction.direction == .expense
+                    && transaction.accountName == rule.name
+                    && transaction.createdAt >= since
+            }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+    }
+}
+
+// MARK: - 信用卡還款提醒（banner + 收埋設定）
+
+/// Slim 一行還款 banner（每張到期卡一行）：卡名・結欠・到期日，右邊「已還」掣。
+/// 冇到期卡嗰陣乜都唔顯示（EmptyView），啱放喺帳目頁頂。
+struct CardRepaymentBannerView: View {
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
+    private var transactions: [LedgerTransaction]
+    @Environment(\.modelContext) private var modelContext
+    @State private var pendingRule: CardRule? = nil
+    @State private var refreshToken = 0
+
+    init() {}
+
+    private struct DueItem: Identifiable {
+        var rule: CardRule
+        var balanceMinor: Int
+        var dueDate: Date
+        var daysUntil: Int
+        var id: String { rule.id }
+    }
+
+    private var dueItems: [DueItem] {
+        _ = refreshToken
+        return FeatureStore.cardRules.compactMap { rule in
+            let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
+            guard balance > 0 else { return nil }
+            let dueDate = CardRepaymentHelper.relevantDueDate(for: rule)
+            guard !CardRepaymentHelper.isPaid(rule: rule, dueDate: dueDate) else { return nil }
+            let days = CardRepaymentHelper.daysUntilDue(for: rule)
+            guard days <= CardRepaymentHelper.remindDays(for: rule) else { return nil }
+            return DueItem(rule: rule, balanceMinor: balance, dueDate: dueDate, daysUntil: days)
+        }
+        .sorted { $0.daysUntil < $1.daysUntil }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(dueItems) { item in
+                bannerRow(item: item)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .confirmationDialog(
+            pendingRule.map { rule in
+                AppLanguage.text("標記 \(rule.name) 已還款？", "Mark \(rule.name) as paid?")
+            } ?? "",
+            isPresented: Binding(
+                get: { pendingRule != nil },
+                set: { if !$0 { pendingRule = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let rule = pendingRule {
+                Button(AppLanguage.text("已還，記錄轉帳", "Paid — record transfer")) {
+                    markPaid(rule: rule)
+                    pendingRule = nil
+                }
+            }
+            Button(AppLanguage.text("取消", "Cancel"), role: .cancel) {
+                pendingRule = nil
+            }
+        } message: {
+            Text(AppLanguage.text(
+                "會記錄一筆由「現金」轉去呢張卡戶口嘅轉帳，金額等於今期結欠。",
+                "Records a transfer from Cash to this card account for the current balance."
+            ))
+        }
+    }
+
+    private func bannerRow(item: DueItem) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "creditcard.fill")
+                .foregroundStyle(item.daysUntil < 0 ? Theme.expense : Theme.accent)
+            Text(bannerText(item: item))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            Spacer(minLength: 4)
+            Button(AppLanguage.text("已還", "Paid")) {
+                pendingRule = item.rule
+            }
+            .font(.subheadline.weight(.bold))
+            .frame(minWidth: 52, minHeight: 44)
+            .buttonStyle(.bordered)
+            .tint(Theme.accent)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(item.daysUntil < 0 ? Theme.expense.opacity(0.6) : Theme.border, lineWidth: 1)
+        }
+    }
+
+    private func bannerText(item: DueItem) -> String {
+        let formatter = DateFormatter()
+        if AppLanguage.isEnglish {
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MMM d"
+        } else {
+            formatter.locale = Locale(identifier: "zh_HK")
+            formatter.dateFormat = "M月d日"
+        }
+        let when: String
+        if item.daysUntil < 0 {
+            when = AppLanguage.text("已逾期 \(-item.daysUntil) 日", "\(-item.daysUntil)d overdue")
+        } else if item.daysUntil == 0 {
+            when = AppLanguage.text("今日到期", "due today")
+        } else {
+            when = AppLanguage.text("仲有 \(item.daysUntil) 日", "in \(item.daysUntil)d")
+        }
+        return item.rule.name + "・"
+            + AppLanguage.text("結欠 ", "Balance ")
+            + FeatureStore.maskedBalanceText(item.balanceMinor)
+            + "・" + formatter.string(from: item.dueDate)
+            + AppLanguage.text("到期（", " due (") + when + ")"
+    }
+
+    /// 標記已還：記錄一筆「現金 → 卡戶口」轉帳（金額 = 今期結欠，顯示貨幣），
+    /// 並記低今期已還，banner 即刻收起。
+    private func markPaid(rule: CardRule) {
+        let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
+        guard balance > 0 else { return }
+        let dueDate = CardRepaymentHelper.relevantDueDate(for: rule)
+        let transfer = LedgerTransaction(
+            createdAt: Date(),
+            amountMinor: balance,
+            currencyCode: FeatureStore.displayCurrency,
+            direction: .transfer,
+            merchant: rule.name + AppLanguage.text(" 還款", " repayment"),
+            category: .other,
+            fingerprint: "card-repayment-" + UUID().uuidString,
+            needsReview: false,
+            source: .manual,
+            status: .confirmed,
+            accountName: "現金",
+            note: AppLanguage.text("信用卡還款", "Credit card repayment")
+        )
+        transfer.destinationAccount = rule.name
+        modelContext.insert(transfer)
+        try? modelContext.save()
+        CardRepaymentHelper.markPaid(rule: rule, dueDate: dueDate)
+        refreshToken += 1
+    }
+}
+
+/// 還款提醒完整元件：上面 slim banner，下面一個掣收埋／展開提醒設定
+/// （逐張卡列出截數日、還款日、結欠同提前提醒日數）。
+struct CardRepaymentReminderView: View {
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
+    private var transactions: [LedgerTransaction]
+    @State private var settingsExpanded = false
+    @State private var remindDaysMap: [String: Int] = CardRepaymentHelper.remindDaysByRuleID
+
+    init() {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CardRepaymentBannerView()
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    settingsExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell.badge.fill")
+                        .foregroundStyle(Theme.accent)
+                    Text(AppLanguage.text("信用卡還款提醒設定", "Card repayment reminder settings"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Spacer(minLength: 4)
+                    Image(systemName: settingsExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if settingsExpanded {
+                settingsList
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            remindDaysMap = CardRepaymentHelper.remindDaysByRuleID
+        }
+    }
+
+    @ViewBuilder
+    private var settingsList: some View {
+        if FeatureStore.cardRules.isEmpty {
+            Text(AppLanguage.text(
+                "未設定信用卡規則。喺設定加入卡名、截數日同還款日之後，呢度就會顯示結欠同提醒。",
+                "No card rules yet. Add a card name, statement day and due day in Settings to see balances and reminders here."
+            ))
+            .font(.footnote)
+            .foregroundStyle(Theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(spacing: 8) {
+                ForEach(FeatureStore.cardRules) { rule in
+                    ruleRow(rule: rule)
+                }
+            }
+        }
+    }
+
+    private func ruleRow(rule: CardRule) -> some View {
+        let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
+        let daysBinding = Binding<Int>(
+            get: { remindDaysMap[rule.id] ?? CardRepaymentHelper.defaultRemindDays },
+            set: { newValue in
+                remindDaysMap[rule.id] = newValue
+                CardRepaymentHelper.setRemindDays(newValue, for: rule)
+            }
+        )
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(rule.name)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(AppLanguage.text("結欠 ", "Balance ") + FeatureStore.maskedBalanceText(balance))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            Text(AppLanguage.text(
+                "截數日：每月 \(rule.statementDay) 號・還款日：每月 \(rule.dueDay) 號",
+                "Statement day: \(rule.statementDay) · Due day: \(rule.dueDay)"
+            ))
+            .font(.caption)
+            .foregroundStyle(Theme.secondaryText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            Stepper(value: daysBinding, in: 0...14) {
+                Text(AppLanguage.text(
+                    "提前 \(daysBinding.wrappedValue) 日提醒",
+                    "Remind \(daysBinding.wrappedValue) day(s) before"
+                ))
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+            }
+            .frame(minHeight: 44)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        }
+    }
+}
+
+// MARK: - 捷徑設定核對頁
+
+/// 捷徑設定核對頁：進度環 x/10。
+/// 自動檢查 4 項（捷徑交易／通知授權／Gemini 解鎖／戶口或規則），
+/// 手動勾選 6 項（UserDefaults 持久化），另有測試交易掣同收埋嘅教學步驟。
+struct CaptureChecklistView: View {
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
+    private var transactions: [LedgerTransaction]
+    @Environment(\.modelContext) private var modelContext
+    @ObservedObject private var pinGate = AIPinGate.shared
+    @State private var notificationAuthorized: Bool? = nil
+    @State private var manualChecks: [String: Bool] = CaptureChecklistView.loadManualChecks()
+    @State private var tutorialExpanded = false
+    @State private var toast: RecordSuccessToast? = nil
+
+    init() {}
+
+    private static let manualChecksKey = "captureChecklistManualChecks"
+
+    private struct ManualItem: Identifiable {
+        var id: String
+        var title: String
+        var detail: String
+    }
+
+    private var manualItems: [ManualItem] {
+        [
+            ManualItem(
+                id: "shortcutInstalled",
+                title: AppLanguage.text("已安裝自動記帳捷徑", "Auto-logging Shortcut installed"),
+                detail: AppLanguage.text("喺「捷徑」app 入面見到 Meowney 記帳捷徑", "The Meowney logging Shortcut is in the Shortcuts app")
+            ),
+            ManualItem(
+                id: "automationTriggerApps",
+                title: AppLanguage.text("自動化觸發 app 已揀好", "Automation trigger apps chosen"),
+                detail: AppLanguage.text("只揀銀行／支付 app，唔好揀「任何 app」", "Only bank/payment apps — not “any app”")
+            ),
+            ManualItem(
+                id: "runImmediately",
+                title: AppLanguage.text("已開「立即執行」", "“Run Immediately” is on"),
+                detail: AppLanguage.text("自動化唔使每次撳確認先行", "The automation runs without asking each time")
+            ),
+            ManualItem(
+                id: "notifyWhenRunOff",
+                title: AppLanguage.text("已關「執行時通知」", "“Notify When Run” is off"),
+                detail: AppLanguage.text("唔會每次擷取都彈捷徑通知", "No Shortcut banner on every capture")
+            ),
+            ManualItem(
+                id: "realTransactionTested",
+                title: AppLanguage.text("已用真交易試過一次", "Tested with a real transaction"),
+                detail: AppLanguage.text("碌卡／轉帳之後，待確認隊列出現嗰筆", "After a real payment, it appears in the pending queue")
+            ),
+            ManualItem(
+                id: "backupDone",
+                title: AppLanguage.text("已做一次備份", "Backup done once"),
+                detail: AppLanguage.text("設定入面匯出備份檔，換機唔怕唔見數", "Exported a backup from Settings")
+            ),
+        ]
+    }
+
+    // MARK: 自動檢查
+
+    private var hasShortcutTransaction: Bool {
+        transactions.contains { $0.source == .shortcut }
+    }
+
+    private var hasAccountsOrRules: Bool {
+        !FeatureStore.openingBalances.isEmpty
+            || !FeatureStore.cardRules.isEmpty
+            || !FeatureStore.learnedMap.isEmpty
+    }
+
+    private var autoDoneCount: Int {
+        var count = 0
+        if hasShortcutTransaction { count += 1 }
+        if notificationAuthorized == true && FeatureStore.notificationsEnabled { count += 1 }
+        if pinGate.unlocked { count += 1 }
+        if hasAccountsOrRules { count += 1 }
+        return count
+    }
+
+    private var manualDoneCount: Int {
+        manualItems.filter { manualChecks[$0.id] == true }.count
+    }
+
+    private var doneCount: Int { autoDoneCount + manualDoneCount }
+    private var totalCount: Int { 10 }
+
+    private var testTransactions: [LedgerTransaction] {
+        transactions.filter { $0.fingerprint.hasPrefix("checklist-test-") }
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    header
+                    autoSection
+                    manualSection
+                    testSection
+                    tutorialSection
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .recordSuccessToast($toast)
+        .task {
+            pinGate.refresh()
+            await refreshNotificationStatus()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 16) {
+            progressRing
+            VStack(alignment: .leading, spacing: 4) {
+                Text(AppLanguage.text("捷徑設定核對", "Shortcut setup checklist"))
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(doneCount == totalCount
+                    ? AppLanguage.text("全部搞掂，自動記帳可以放心用。", "All set — auto-logging is ready.")
+                    : AppLanguage.text("跟住逐項核對，自動記帳先唔會漏單。", "Check each item so auto-logging never misses a transaction."))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var progressRing: some View {
+        ZStack {
+            Circle()
+                .stroke(Theme.border, lineWidth: 8)
+            Circle()
+                .trim(from: 0, to: totalCount > 0 ? Double(doneCount) / Double(totalCount) : 0)
+                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeInOut(duration: 0.35), value: doneCount)
+            Text("\(doneCount)/\(totalCount)")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .frame(width: 84, height: 84)
+        .accessibilityLabel(AppLanguage.text("完成 \(doneCount) / \(totalCount) 項", "\(doneCount) of \(totalCount) done"))
+    }
+
+    // MARK: 自動檢查區
+
+    private var autoSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle(AppLanguage.text("自動檢查", "Automatic checks"))
+            checkRow(
+                done: hasShortcutTransaction,
+                title: AppLanguage.text("捷徑已成功擷取過交易", "Shortcut has captured a transaction"),
+                detail: hasShortcutTransaction
+                    ? AppLanguage.text("已有捷徑來源嘅待確認／已確認交易", "A pending/confirmed Shortcut transaction exists")
+                    : AppLanguage.text("未見過捷徑來源交易，試下碌卡或用下面測試掣", "No Shortcut transaction yet — pay once or use the test button below")
+            )
+            checkRow(
+                done: notificationAuthorized == true && FeatureStore.notificationsEnabled,
+                title: AppLanguage.text("通知已開啟", "Notifications enabled"),
+                detail: notificationDetail,
+                actionTitle: notificationAuthorized == true ? nil : AppLanguage.text("開啟", "Enable"),
+                action: {
+                    NotificationHelper.requestAuthorization()
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        await refreshNotificationStatus()
+                    }
+                }
+            )
+            checkRow(
+                done: pinGate.unlocked,
+                title: AppLanguage.text("Gemini 已解鎖", "Gemini unlocked"),
+                detail: pinGate.unlocked
+                    ? AppLanguage.text("AI 分類同 Gemini 回答可以用", "AI classification and Gemini answers are available")
+                    : AppLanguage.text("去「設定 → AI 及私隱」輸入 PIN 解鎖", "Unlock with the PIN in Settings → AI & Privacy")
+            )
+            checkRow(
+                done: hasAccountsOrRules,
+                title: AppLanguage.text("已設定戶口／規則", "Accounts / rules set up"),
+                detail: AppLanguage.text(
+                    "戶口期初結餘 \(FeatureStore.openingBalances.count) 個・信用卡規則 \(FeatureStore.cardRules.count) 張・商戶規則 \(FeatureStore.learnedMap.count) 條",
+                    "\(FeatureStore.openingBalances.count) opening balances · \(FeatureStore.cardRules.count) card rules · \(FeatureStore.learnedMap.count) merchant rules"
+                )
+            )
+        }
+    }
+
+    private var notificationDetail: String {
+        if !FeatureStore.notificationsEnabled {
+            return AppLanguage.text("app 入面嘅通知總開關關咗", "The in-app notification switch is off")
+        }
+        switch notificationAuthorized {
+        case .some(true):
+            return AppLanguage.text("系統已授權，擷取成功會彈通知", "System permission granted — captures will notify")
+        case .some(false):
+            return AppLanguage.text("系統未授權，去 iOS 設定開返通知", "Not authorised — enable notifications in iOS Settings")
+        case .none:
+            return AppLanguage.text("檢查緊通知狀態…", "Checking notification status…")
+        }
+    }
+
+    private func refreshNotificationStatus() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            notificationAuthorized = true
+        default:
+            notificationAuthorized = false
+        }
+    }
+
+    // MARK: 手動勾選區
+
+    private var manualSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle(AppLanguage.text("手動核對（撳一下勾選）", "Manual checks (tap to tick)"))
+            ForEach(manualItems) { item in
+                let done = manualChecks[item.id] == true
+                Button {
+                    manualChecks[item.id] = !done
+                    Self.saveManualChecks(manualChecks)
+                } label: {
+                    checkRowContent(done: done, title: item.title, detail: item.detail)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private static func loadManualChecks() -> [String: Bool] {
+        guard let data = UserDefaults.standard.data(forKey: manualChecksKey),
+              let decoded = try? JSONDecoder().decode([String: Bool].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func saveManualChecks(_ checks: [String: Bool]) {
+        if let data = try? JSONEncoder().encode(checks) {
+            UserDefaults.standard.set(data, forKey: manualChecksKey)
+        }
+    }
+
+    // MARK: 測試交易
+
+    private var testSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle(AppLanguage.text("測試交易", "Test transaction"))
+            Text(AppLanguage.text(
+                "撳掣會加一筆 HK$1「測試交易」入待確認隊列，驗證隊列同通知係咪正常；試完可以喺度或者喺待確認入面刪走。",
+                "Adds a HK$1 “Test transaction” to the pending queue to verify the queue and notifications. Delete it here or from Pending afterwards."
+            ))
+            .font(.footnote)
+            .foregroundStyle(Theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                insertTestTransaction()
+            } label: {
+                Label(AppLanguage.text("加入 HK$1 測試交易（待確認）", "Add HK$1 test transaction (pending)"), systemImage: "flask.fill")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
+
+            if !testTransactions.isEmpty {
+                Button(role: .destructive) {
+                    deleteTestTransactions()
+                } label: {
+                    Label(
+                        AppLanguage.text("刪除測試交易（\(testTransactions.count) 筆）", "Delete test transactions (\(testTransactions.count))"),
+                        systemImage: "trash"
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func insertTestTransaction() {
+        let transaction = LedgerTransaction(
+            createdAt: Date(),
+            amountMinor: 100,
+            currencyCode: "HKD",
+            direction: .expense,
+            merchant: AppLanguage.text("測試交易", "Test transaction"),
+            category: .misc,
+            fingerprint: "checklist-test-" + UUID().uuidString,
+            needsReview: true,
+            source: .manual,
+            status: .pending,
+            accountName: "現金",
+            note: AppLanguage.text("捷徑核對頁測試交易，可刪除", "Checklist test transaction — safe to delete")
+        )
+        modelContext.insert(transaction)
+        try? modelContext.save()
+        toast = .from(transaction)
+        RecordSuccessToast.notify(transaction: transaction)
+    }
+
+    private func deleteTestTransactions() {
+        for transaction in testTransactions {
+            modelContext.delete(transaction)
+        }
+        try? modelContext.save()
+        toast = .custom(AppLanguage.text("測試交易已刪除", "Test transactions deleted"))
+    }
+
+    // MARK: 教學（收埋）
+
+    private var tutorialSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    tutorialExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "list.number")
+                        .foregroundStyle(Theme.accent)
+                    Text(AppLanguage.text("設定教學步驟", "Setup tutorial steps"))
+                        .font(.headline)
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 4)
+                    Image(systemName: tutorialExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if tutorialExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(tutorialSteps.enumerated()), id: \.offset) { index, step in
+                        HStack(alignment: .top, spacing: 10) {
+                            Text("\(index + 1)")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Theme.text)
+                                .frame(width: 24, height: 24)
+                                .background(Theme.accent.opacity(0.25), in: Circle())
+                            Text(step)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Theme.border, lineWidth: 1)
+                }
+            }
+        }
+    }
+
+    private var tutorialSteps: [String] {
+        [
+            AppLanguage.text(
+                "喺 Meowney 設定撳「一鍵設定自動記帳捷徑」，跟住加入捷徑。",
+                "In Meowney Settings, tap the one-tap Shortcut setup and add the Shortcut."
+            ),
+            AppLanguage.text(
+                "開「捷徑」app →「自動化」→「＋」→「App」，只揀你嘅銀行／支付 app。",
+                "Open Shortcuts → Automation → + → App, and pick only your bank/payment apps."
+            ),
+            AppLanguage.text(
+                "揀「已開啟」做觸發，動作揀 Meowney 記帳捷徑。",
+                "Choose “Is Opened” as the trigger and the Meowney logging Shortcut as the action."
+            ),
+            AppLanguage.text(
+                "開「立即執行」，關「執行時通知」，儲存自動化。",
+                "Turn on “Run Immediately”, turn off “Notify When Run”, then save."
+            ),
+            AppLanguage.text(
+                "真金白銀碌一次卡／轉一次帳，返 Meowney 睇待確認隊列有冇嗰筆。",
+                "Make one real payment, then check Meowney's pending queue for it."
+            ),
+            AppLanguage.text(
+                "確認無誤之後，返嚟呢頁逐項勾選，進度環去到 10/10 就完成。",
+                "Once it works, tick every item here until the ring reaches 10/10."
+            ),
+        ]
+    }
+
+    // MARK: 共用 row
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.headline)
+            .foregroundStyle(Theme.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func checkRow(
+        done: Bool,
+        title: String,
+        detail: String,
+        actionTitle: String? = nil,
+        action: (() -> Void)? = nil
+    ) -> some View {
+        HStack(spacing: 10) {
+            checkRowContent(done: done, title: title, detail: detail, boxed: false)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .font(.subheadline.weight(.bold))
+                    .frame(minWidth: 52, minHeight: 44)
+                    .buttonStyle(.bordered)
+                    .tint(Theme.accent)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        }
+    }
+
+    private func checkRowContent(done: Bool, title: String, detail: String, boxed: Bool = true) -> some View {
+        let content = HStack(alignment: .top, spacing: 10) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(done ? Theme.income : Theme.secondaryText)
+                .frame(width: 28, height: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+
+        if boxed {
+            return AnyView(
+                content
+                    .padding(12)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Theme.border, lineWidth: 1)
+                    }
+            )
+        }
+        return AnyView(content)
+    }
+}

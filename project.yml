@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.15"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "4.1.16"
+    CURRENT_PROJECT_VERSION: "21"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -57,8 +57,8 @@ targets:
         INFOPLIST_KEY_UIRequiresFullScreen: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        INFOPLIST_KEY_NSCameraUsageDescription: "影收據做本機 OCR 入帳，唔會上傳。"
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "揀收據相片做本機 OCR 入帳，唔會上傳。"
+        INFOPLIST_KEY_NSCameraUsageDescription: "影收據入帳；解鎖 Gemini 後相片會傳去辨識，未解鎖只存喺部機。"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "揀收據相片入帳；解鎖 Gemini 後相片會傳去辨識，未解鎖只存喺部機。"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "語音入帳用，優先本機辨識。"
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "語音入帳用，優先本機辨識。"
         INFOPLIST_KEY_NSFaceIDUsageDescription: "解鎖 Meowney，保障帳目私隱。"

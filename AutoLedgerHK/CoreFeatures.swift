@@ -621,6 +621,17 @@ enum RecurringGenerator {
                     nextDue = Calendar.current.date(byAdding: .day, value: 7, to: now)
                 }
                 fingerprintSuffix = dayKey(now)
+            } else if frequency == "yearly" {
+                // v4.1.16：年費訂閱——跟 nextDate 到期先產生，下次加一年。
+                if let nextDate = rule.nextDate {
+                    isDue = now >= nextDate
+                    nextDue = Calendar.current.date(byAdding: .year, value: 1, to: nextDate)
+                } else if today >= rule.dayOfMonth {
+                    isDue = true
+                    nextDue = Calendar.current.date(byAdding: .year, value: 1, to: now)
+                }
+                fingerprintSuffix = String(Calendar.current.component(.year, from: now))
+                if rule.lastGeneratedMonth == fingerprintSuffix { continue }
             } else {
                 if rule.lastGeneratedMonth == monthKey { continue }
                 if today < rule.dayOfMonth { continue }
@@ -650,7 +661,7 @@ enum RecurringGenerator {
                 )
                 context.insert(transaction)
             }
-            rules[index].lastGeneratedMonth = monthKey
+            rules[index].lastGeneratedMonth = frequency == "yearly" ? fingerprintSuffix : monthKey
             rules[index].nextDate = nextDue
             changed = true
         }

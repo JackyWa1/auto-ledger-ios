@@ -97,6 +97,7 @@ struct TransactionEditorView: View {
     @State private var showingCategoryGrid = false
     @State private var customCategoryName = ""
     @State private var showingDeleteConfirm = false
+    @State private var showingSplit = false
     @State private var tags: [String]
     @State private var tagInput = ""
     @State private var destinationAccount: String
@@ -378,6 +379,9 @@ struct TransactionEditorView: View {
                                     dismiss()
                                 }
                             }
+                            Button(AppLanguage.text("分拆交易", "Split transaction", code: appLanguage)) {
+                                showingSplit = true
+                            }
                             Button(AppLanguage.text("移去垃圾桶", "Move to Trash", code: appLanguage), role: .destructive) {
                                 showingDeleteConfirm = true
                             }
@@ -393,6 +397,11 @@ struct TransactionEditorView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showingSplit) {
+                if let existing = transaction {
+                    SplitTransactionView(transaction: existing, onDone: { dismiss() })
                 }
             }
             .sheet(isPresented: $showingCategoryGrid) {

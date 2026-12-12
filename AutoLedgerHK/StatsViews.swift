@@ -21,8 +21,9 @@ struct StatsView: View {
     @State private var showingMerchantSheet = false
     // v4.1.10：日粒度撳柱揀日（窗口尾日偏移，箭嘴照舊逐段移）。
     @State private var dayShift = 0
-    // v4.1.15：圖表左右拉跟手位移（放手吸附一段）。
-    @State private var chartDragX: CGFloat = 0
+    // v4.1.16：拖拉位移搬去圖表子 view，拖嗰陣唔再重畫成頁；
+    // 統計數據快取，同一期間／方向只計一次（動畫逐幀唔重計）。
+    @State private var snapshotCache = SnapshotCache()
 
     private var displayedMonth: Date {
         LedgerFormat.month(byAdding: monthOffset, to: Date())
@@ -130,13 +131,98 @@ struct StatsView: View {
         return periodConfirmed.filter { $0.direction == .expense && $0.merchant == merchant }
     }
 
-    private struct MonthBar: Identifiable {
+    struct MonthBar: Identifiable {
         var month: Date
         var label: String
         var isCurrent: Bool
         var segments: [LedgerStats.CategoryTotal]
         var total: Int
         var id: Date { month }
+    }
+
+    // v4.1.16：一次計齊圖表＋分類＋商戶排名，之後拖拉／吸附動畫直接用快取。
+    private struct Snapshot {
+        var bars: [MonthBar]
+        var maxBarTotal: Int
+        var legendCategories: [ExpenseCategory]
+        var segmentColors: [ExpenseCategory: Color]
+        var categoryTotals: [LedgerStats.CategoryTotal]
+        var grandTotal: Int
+        var merchantRanking: [MerchantTotal]
+        var expenseTotal: Int
+        var transfers: [LedgerTransaction]
+        var transferTotal: Int
+    }
+
+    private struct SnapshotKey: Hashable {
+        var granularity: String
+        var periodOffset: Int
+        var dayShift: Int
+        var directionRaw: String
+        var ledger: String
+        var language: String
+        var currency: String
+        var transactionCount: Int
+        var transactionAmountSum: Int
+        var customCategorySignature: String
+    }
+
+    private final class SnapshotCache {
+        var key: SnapshotKey? = nil
+        var value: Snapshot? = nil
+    }
+
+    private var snapshot: Snapshot {
+        var amountSum = 0
+        for transaction in transactions {
+            amountSum += transaction.amountMinor + transaction.hkdMinor
+        }
+        let key = SnapshotKey(
+            granularity: granularity,
+            periodOffset: periodOffset,
+            dayShift: dayShift,
+            directionRaw: direction.rawValue,
+            ledger: currentLedger,
+            language: appLanguage,
+            currency: displayCurrency,
+            transactionCount: transactions.count,
+            transactionAmountSum: amountSum,
+            customCategorySignature: FeatureStore.customCategories.map { $0.name + $0.colorHex }.joined(separator: "|")
+        )
+        if snapshotCache.key == key, let cached = snapshotCache.value {
+            return cached
+        }
+        let bars = periodBars
+        let confirmed = periodConfirmed
+        var legendTotals: [ExpenseCategory: Int] = [:]
+        var colors: [ExpenseCategory: Color] = [:]
+        for bar in bars {
+            for segment in bar.segments where segment.total > 0 {
+                legendTotals[segment.category, default: 0] += segment.total
+                if colors[segment.category] == nil {
+                    colors[segment.category] = segmentColor(segment.category)
+                }
+            }
+        }
+        let totals = LedgerStats.categoryTotals(confirmed, direction: direction)
+        for item in totals where colors[item.category] == nil {
+            colors[item.category] = segmentColor(item.category)
+        }
+        let computed = Snapshot(
+            bars: bars,
+            maxBarTotal: max(1, bars.map { $0.total }.max() ?? 1),
+            legendCategories: legendTotals.sorted { $0.value > $1.value }.map { $0.key },
+            segmentColors: colors,
+            categoryTotals: totals,
+            grandTotal: LedgerStats.total(confirmed, direction: direction),
+            merchantRanking: merchantRanking,
+            expenseTotal: LedgerStats.total(confirmed, direction: .expense),
+            transfers: confirmed.filter { $0.direction == .transfer },
+            transferTotal: LedgerStats.total(confirmed, direction: .transfer)
+        )
+        snapshotCache.key = key
+        snapshotCache.value = computed
+        return computed
     }
 
     // v4.1.9：日=最近7日、周=最近6周（星期一開始）、月=最近6個月。
@@ -182,21 +268,12 @@ struct StatsView: View {
         return "\(calendar.component(.day, from: date))/\(calendar.component(.month, from: date))"
     }
 
-    private var maxBarTotal: Int {
-        var maximum = 1
-        for bar in periodBars {
-            if bar.total > maximum {
-                maximum = bar.total
-            }
-        }
-        return maximum
-    }
-
     var body: some View {
         NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
                 ScrollView {
+                    let snap = snapshot
                     VStack(spacing: 14) {
                         HStack {
                             MeowneyWordmark()
@@ -212,9 +289,11 @@ struct StatsView: View {
                         }
                         directionToggle
                         granularityToggle
-                        chartCard
-                        breakdownCard
-                        merchantRankingCard
+                        chartCard(snap)
+                        SpendingTrendCardView(transactions: ledgerTransactions)
+                        WeeklySavingsCardView(transactions: ledgerTransactions)
+                        breakdownCard(snap)
+                        MerchantRankingCardView(transactions: monthConfirmed)
                     }
                     .padding(16)
                 }
@@ -351,47 +430,19 @@ struct StatsView: View {
 
     // v4.1.10：疊色 Bar（照 Ching 款，Wong 22:41 批准）——每段一條柱按分類顏色疊，
     // 金額喺柱頂，揀緊嗰段白框，撳柱揀段，下面圖例色塊＋logo＋名。圓環圖刪走。
-    private var chartCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(chartTitle)
-                .font(.headline)
-                .foregroundStyle(Theme.text)
-            HStack(alignment: .bottom, spacing: 10) {
-                ForEach(Array(periodBars.enumerated()), id: \.element.id) { index, bar in
-                    Button {
-                        selectBar(at: index)
-                    } label: {
-                        VStack(spacing: 4) {
-                            Text(hideBalances ? "****" : compactBarAmount(bar.total))
-                                .font(.system(size: 10))
-                                .fontWeight(.semibold)
-                                .foregroundStyle(Theme.text)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.6)
-                            stackedBar(bar, isSelected: index == periodBars.count - 1)
-                            Text(bar.label)
-                                .font(.caption)
-                                .fontWeight(bar.isCurrent || index == periodBars.count - 1 ? .bold : .regular)
-                                .foregroundStyle(bar.isCurrent ? Theme.accent : Theme.secondaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .frame(height: 210)
-            .offset(x: chartDragX)
-            .simultaneousGesture(chartSwipeGesture)
-            if !legendCategories.isEmpty {
-                legendView
-            }
-        }
-        .padding(16)
-        .background(Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+    private func chartCard(_ snapshot: Snapshot) -> some View {
+        StatsChartCardView(
+            title: chartTitle,
+            bars: snapshot.bars,
+            maxBarTotal: snapshot.maxBarTotal,
+            legendCategories: snapshot.legendCategories,
+            segmentColors: snapshot.segmentColors,
+            hideBalances: hideBalances,
+            displayCurrency: displayCurrency,
+            canMoveForward: canMoveForward,
+            onMove: { steps in movePeriod(by: steps) },
+            onSelectBar: { index in selectBar(at: index, barCount: snapshot.bars.count) }
+        )
     }
 
     // v4.1.15：期間移動統一封頂，唔去未來。
@@ -414,34 +465,9 @@ struct StatsView: View {
         }
     }
 
-    // 左右拉切期（Apple 健康式）：跟手位移，放手吸附一段；
-    // 向右拉睇之前、向左拉返嚟；已到而家嗰段向左拉有橡筋阻力，唔去未來。
-    private var chartSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onChanged { value in
-                let dx = value.translation.width
-                if dx < 0 && !canMoveForward {
-                    chartDragX = dx * 0.3
-                } else {
-                    chartDragX = dx
-                }
-            }
-            .onEnded { value in
-                let dx = value.predictedEndTranslation.width
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    chartDragX = 0
-                    if dx > 60 {
-                        movePeriod(by: -1)
-                    } else if dx < -60 {
-                        movePeriod(by: 1)
-                    }
-                }
-            }
-    }
-
     // 撳柱揀段：周／月直接移 periodOffset；日就將窗口尾日移去嗰日。
-    private func selectBar(at index: Int) {
-        let lastIndex = periodBars.count - 1
+    private func selectBar(at index: Int, barCount: Int) {
+        let lastIndex = barCount - 1
         if index == lastIndex {
             return
         }
@@ -451,35 +477,6 @@ struct StatsView: View {
             dayShift = combined - periodOffset * 7
         } else {
             periodOffset = min(0, periodOffset + index - lastIndex)
-        }
-    }
-
-    // 圖例：只列可見期間出現過嘅分類，按總額大至細。
-    private var legendCategories: [ExpenseCategory] {
-        var totals: [ExpenseCategory: Int] = [:]
-        for bar in periodBars {
-            for segment in bar.segments where segment.total > 0 {
-                totals[segment.category, default: 0] += segment.total
-            }
-        }
-        return totals.sorted { $0.value > $1.value }.map { $0.key }
-    }
-
-    private var legendView: some View {
-        let columns = [GridItem(.adaptive(minimum: 92), alignment: .leading)]
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-            ForEach(legendCategories, id: \.self) { category in
-                HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(segmentColor(category))
-                        .frame(width: 11, height: 11)
-                    CategoryIconView(category: category, size: 18, showBackground: false)
-                    Text(category.rawValue)
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1)
-                }
-            }
         }
     }
 
@@ -503,81 +500,19 @@ struct StatsView: View {
         return periodText + directionLabel(direction) + "（" + displayCurrency + "・" + AppLanguage.text("已確認", "Confirmed", code: appLanguage) + "）"
     }
 
-    // 柱頂金額：0 顯示 0；大數用 $x.xxK；細數顯示準確值。
-    private func compactBarAmount(_ totalMinor: Int) -> String {
-        if totalMinor == 0 {
-            return "0"
-        }
-        let dollars = Double(totalMinor) / 100.0
-        if dollars >= 1000 {
-            var text = String(format: "$%.2fK", dollars / 1000.0)
-            if text.hasSuffix("0K") {
-                text = String(text.dropLast(2)) + "K"
-            }
-            if text.hasSuffix(".0K") {
-                text = String(text.dropLast(3)) + "K"
-            }
-            return text
-        }
-        let full = LedgerFormat.display(totalMinor)
-        let prefix = displayCurrency + " "
-        var text = full
-        if text.hasPrefix(prefix) {
-            text = String(text.dropFirst(prefix.count))
-        }
-        if text.hasSuffix(".00") {
-            text = String(text.dropLast(3))
-        }
-        return text
-    }
-
-    private func stackedBar(_ bar: MonthBar, isSelected: Bool) -> some View {
-        let chartHeight: CGFloat = 150
-        let barHeight = chartHeight * CGFloat(bar.total) / CGFloat(maxBarTotal)
-        return VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            if bar.total > 0 {
-                VStack(spacing: 0) {
-                    ForEach(bar.segments.reversed()) { segment in
-                        Rectangle()
-                            .fill(segmentColor(segment.category))
-                            .frame(
-                                width: 34,
-                                height: max(barHeight * CGFloat(segment.total) / CGFloat(bar.total), 2)
-                            )
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 5))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
-                )
-            } else {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Theme.cardLight)
-                    .frame(width: 34, height: 4)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
-                    )
-            }
-        }
-        .frame(height: chartHeight)
-    }
-
-    private var breakdownCard: some View {
+    private func breakdownCard(_ snapshot: Snapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if direction == .transfer {
                 Text(AppLanguage.text("\(periodSelectorLabel)轉帳", "\(periodSelectorLabel) Transfers", code: appLanguage))
                     .font(.headline)
                     .foregroundStyle(Theme.text)
-                Text(AppLanguage.text("轉賬總額（唔計入支出／收入）", "Total transfers (not counted as expenses / income)", code: appLanguage) + " " + FeatureStore.maskedBalanceText(transferTotal))
+                Text(AppLanguage.text("轉賬總額（唔計入支出／收入）", "Total transfers (not counted as expenses / income)", code: appLanguage) + " " + FeatureStore.maskedBalanceText(snapshot.transferTotal))
                     .foregroundStyle(Theme.secondaryText)
-                if monthTransfers.isEmpty {
+                if snapshot.transfers.isEmpty {
                     Text(AppLanguage.text("呢個月未有轉賬紀錄。", "No transfers this month.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 } else {
-                    ForEach(monthTransfers) { transaction in
+                    ForEach(snapshot.transfers) { transaction in
                         transferRow(transaction)
                     }
                 }
@@ -587,16 +522,16 @@ struct StatsView: View {
                         .font(.headline)
                         .foregroundStyle(Theme.text)
                     Spacer()
-                    Text(FeatureStore.maskedBalanceText(grandTotal))
+                    Text(FeatureStore.maskedBalanceText(snapshot.grandTotal))
                         .font(.headline)
                         .foregroundStyle(direction == .expense ? Theme.expense : Theme.income)
                 }
-                if categoryTotals.isEmpty {
+                if snapshot.categoryTotals.isEmpty {
                     Text(AppLanguage.text("呢個月未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records this month.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 } else {
-                    ForEach(categoryTotals) { item in
-                        breakdownRow(item)
+                    ForEach(snapshot.categoryTotals) { item in
+                        breakdownRow(item, snapshot: snapshot)
                     }
                 }
             }
@@ -642,14 +577,14 @@ struct StatsView: View {
 
     // v4.1.6：商戶排名 — 只喺支出方向顯示；撳商戶開 sheet 睇該商戶今個月全部支出交易。
     @ViewBuilder
-    private var merchantRankingCard: some View {
-        if direction == .expense && !merchantRanking.isEmpty {
+    private func merchantRankingCard(_ snapshot: Snapshot) -> some View {
+        if direction == .expense && !snapshot.merchantRanking.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Text(AppLanguage.text("商戶排名", "Top Merchants", code: appLanguage))
                     .font(.headline)
                     .foregroundStyle(Theme.text)
-                ForEach(merchantRanking) { item in
-                    let percent = currentMonthExpenseTotal > 0 ? Double(item.total) / Double(currentMonthExpenseTotal) : 0
+                ForEach(snapshot.merchantRanking) { item in
+                    let percent = snapshot.expenseTotal > 0 ? Double(item.total) / Double(snapshot.expenseTotal) : 0
                     Button {
                         selectedMerchant = item.merchant
                         showingMerchantSheet = true
@@ -705,12 +640,13 @@ struct StatsView: View {
     }
 
     // v4.1.10：分類行照 Ching 款——色點＋logo＋名＋金額＋%＋›，下面幼進度條用分類色。
-    private func breakdownRow(_ item: LedgerStats.CategoryTotal) -> some View {
-        let percent = grandTotal > 0 ? Double(item.total) / Double(grandTotal) : 0
+    private func breakdownRow(_ item: LedgerStats.CategoryTotal, snapshot: Snapshot) -> some View {
+        let percent = snapshot.grandTotal > 0 ? Double(item.total) / Double(snapshot.grandTotal) : 0
+        let rowColor = snapshot.segmentColors[item.category] ?? segmentColor(item.category)
         return VStack(spacing: 8) {
             HStack(spacing: 9) {
                 RoundedRectangle(cornerRadius: 3)
-                    .fill(segmentColor(item.category))
+                    .fill(rowColor)
                     .frame(width: 11, height: 11)
                 CategoryIconView(category: item.category, size: 28)
                 Text(item.category.rawValue)
@@ -732,13 +668,175 @@ struct StatsView: View {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(Theme.cardLight)
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(segmentColor(item.category))
+                        .fill(rowColor)
                         .frame(width: hideBalances ? 0 : geometry.size.width * CGFloat(percent))
                 }
             }
             .frame(height: 5)
         }
         .padding(.vertical, 2)
+    }
+}
+
+
+// MARK: - 統計圖表卡（v4.1.16：拖拉狀態獨立，逐幀只移位，唔重計數據）
+
+private struct StatsChartCardView: View {
+    var title: String
+    var bars: [StatsView.MonthBar]
+    var maxBarTotal: Int
+    var legendCategories: [ExpenseCategory]
+    var segmentColors: [ExpenseCategory: Color]
+    var hideBalances: Bool
+    var displayCurrency: String
+    var canMoveForward: Bool
+    var onMove: (Int) -> Void
+    var onSelectBar: (Int) -> Void
+
+    @State private var dragX: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+            HStack(alignment: .bottom, spacing: 10) {
+                ForEach(Array(bars.enumerated()), id: \.element.id) { index, bar in
+                    Button {
+                        onSelectBar(index)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Text(hideBalances ? "****" : compactBarAmount(bar.total))
+                                .font(.system(size: 10))
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            stackedBar(bar, isSelected: index == bars.count - 1)
+                            Text(bar.label)
+                                .font(.caption)
+                                .fontWeight(bar.isCurrent || index == bars.count - 1 ? .bold : .regular)
+                                .foregroundStyle(bar.isCurrent ? Theme.accent : Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(height: 210)
+            .offset(x: dragX)
+            .simultaneousGesture(swipeGesture)
+            if !legendCategories.isEmpty {
+                legendView
+            }
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    // 左右拉切期：拖嗰陣只改 dragX（本 view 重畫，數據唔重計）；
+    // 放手先吸附一段並通知上層換期；已到而家嗰段向左拉橡筋，唔去未來。
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                let dx = value.translation.width
+                dragX = (dx < 0 && !canMoveForward) ? dx * 0.3 : dx
+            }
+            .onEnded { value in
+                let dx = value.predictedEndTranslation.width
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    dragX = 0
+                    if dx > 60 {
+                        onMove(-1)
+                    } else if dx < -60 {
+                        onMove(1)
+                    }
+                }
+            }
+    }
+
+    private var legendView: some View {
+        let columns = [GridItem(.adaptive(minimum: 92), alignment: .leading)]
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+            ForEach(legendCategories, id: \.self) { category in
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(segmentColors[category] ?? Theme.categoryColor(category))
+                        .frame(width: 11, height: 11)
+                    CategoryIconView(category: category, size: 18, showBackground: false)
+                    Text(category.rawValue)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func compactBarAmount(_ totalMinor: Int) -> String {
+        if totalMinor == 0 {
+            return "0"
+        }
+        let dollars = Double(totalMinor) / 100.0
+        if dollars >= 1000 {
+            var text = String(format: "$%.2fK", dollars / 1000.0)
+            if text.hasSuffix("0K") {
+                text = String(text.dropLast(2)) + "K"
+            }
+            if text.hasSuffix(".0K") {
+                text = String(text.dropLast(3)) + "K"
+            }
+            return text
+        }
+        let full = LedgerFormat.display(totalMinor)
+        let prefix = displayCurrency + " "
+        var text = full
+        if text.hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count))
+        }
+        if text.hasSuffix(".00") {
+            text = String(text.dropLast(3))
+        }
+        return text
+    }
+
+    private func stackedBar(_ bar: StatsView.MonthBar, isSelected: Bool) -> some View {
+        let chartHeight: CGFloat = 150
+        let barHeight = chartHeight * CGFloat(bar.total) / CGFloat(maxBarTotal)
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            if bar.total > 0 {
+                VStack(spacing: 0) {
+                    ForEach(bar.segments.reversed()) { segment in
+                        Rectangle()
+                            .fill(segmentColors[segment.category] ?? Theme.categoryColor(segment.category))
+                            .frame(
+                                width: 34,
+                                height: max(barHeight * CGFloat(segment.total) / CGFloat(bar.total), 2)
+                            )
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
+                )
+                .drawingGroup()
+            } else {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Theme.cardLight)
+                    .frame(width: 34, height: 4)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
+                    )
+            }
+        }
+        .frame(height: chartHeight)
     }
 }
 

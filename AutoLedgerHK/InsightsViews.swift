@@ -1,0 +1,1691 @@
+import SwiftUI
+
+// MARK: - Meowney v4.1.16 洞察元件
+//
+// 內容：支出／收入趨勢圖（股票圖式折線＋面積）、商戶排行榜（金銀銅頒獎台）、
+// AI 每週慳錢卡（全本機計算，唔上網）、預算日／週／月。
+//
+// 共通規則：
+// - 只計已確認（status == .confirmed）、未入垃圾桶（!isTrashed）、
+//   方向係支出或收入嘅交易；轉帳唔計。
+// - 金額一律經 FeatureStore.convertedMinor(for:) 換算做顯示貨幣先加總，
+//   顯示經 FeatureStore.maskedBalanceText，隱藏結餘時自動變「****」。
+// - 版面全流動闊度（maxWidth: .infinity），冇固定闊度，
+//   Duo 摺合（466pt）／展開（669pt）／細屏（375pt）都唔橫向溢出。
+
+// MARK: - 趨勢純邏輯
+
+/// 趨勢圖粒度：日 = 最近 30 日逐日、週 = 最近 12 週逐週（週一至週日）、
+/// 月 = 最近 12 個月逐月。
+enum TrendGranularity: String, CaseIterable, Identifiable {
+    case day
+    case week
+    case month
+
+    var id: String { rawValue }
+
+    /// 一個窗口有幾多個 bucket。
+    var bucketCount: Int {
+        switch self {
+        case .day: return 30
+        case .week: return 12
+        case .month: return 12
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .day: return AppLanguage.text("日", "Day")
+        case .week: return AppLanguage.text("週", "Week")
+        case .month: return AppLanguage.text("月", "Month")
+        }
+    }
+
+    /// 平均數嘅單位講法，例如「每日平均」。
+    var averageLabel: String {
+        switch self {
+        case .day: return AppLanguage.text("每日平均", "Daily avg")
+        case .week: return AppLanguage.text("每週平均", "Weekly avg")
+        case .month: return AppLanguage.text("每月平均", "Monthly avg")
+        }
+    }
+
+    var windowDescription: String {
+        switch self {
+        case .day: return AppLanguage.text("30 日", "30 days")
+        case .week: return AppLanguage.text("12 週", "12 weeks")
+        case .month: return AppLanguage.text("12 個月", "12 months")
+        }
+    }
+}
+
+/// 趨勢圖一個 bucket（一段期間嘅總額）。
+struct TrendBucket: Identifiable, Equatable {
+    /// 窗口內位置，0 = 最舊，bucketCount - 1 = 最新。
+    var index: Int
+    /// 期間起點（含）。
+    var start: Date
+    /// 期間終點（不含）。
+    var end: Date
+    /// 期間總額（顯示貨幣 minor units，正數）。
+    var totalMinor: Int
+    /// 期間交易筆數。
+    var count: Int
+
+    var id: Int { index }
+}
+
+/// 趨勢窗口嘅彙總數字。
+struct TrendSummary: Equatable {
+    var totalMinor: Int
+    /// 每個 bucket 平均（total / bucketCount，四捨五入）。
+    var averageMinor: Int
+    /// 最大嗰個 bucket；全零時回傳最後一個 bucket。
+    var maxBucket: TrendBucket?
+}
+
+/// 趨勢分桶純邏輯：唔掂 UI、唔上網，輸入輸出都係值型別，方便單元測試。
+/// 交易版本只係將 LedgerTransaction 映射做 Entry 再交俾純邏輯核心。
+enum TrendCalculator {
+
+    /// 純邏輯核心嘅輸入：一筆已換算金額＋日期。
+    struct Entry: Equatable {
+        var date: Date
+        var minor: Int
+    }
+
+    /// 週一做一週起點。
+    static func mondayOfWeek(containing date: Date, calendar: Calendar = .current) -> Date {
+        let day = calendar.startOfDay(for: date)
+        let weekday = calendar.component(.weekday, from: day) // 1 = 星期日
+        let daysFromMonday = (weekday + 5) % 7
+        return calendar.date(byAdding: .day, value: -daysFromMonday, to: day) ?? day
+    }
+
+    /// 窗口第一個 bucket 嘅起點。
+    /// - windowOffset: 0 = 而家嗰個窗口，-1 = 上一個窗口，依此類推。
+    ///   正數一律夾到 0，窗口永遠唔會去到未來。
+    static func windowStart(
+        granularity: TrendGranularity,
+        windowOffset: Int,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Date {
+        let offset = min(0, windowOffset)
+        switch granularity {
+        case .day:
+            let today = calendar.startOfDay(for: referenceDate)
+            let windowEndDay = calendar.date(byAdding: .day, value: offset * granularity.bucketCount, to: today) ?? today
+            return calendar.date(byAdding: .day, value: -(granularity.bucketCount - 1), to: windowEndDay) ?? windowEndDay
+        case .week:
+            let monday = mondayOfWeek(containing: referenceDate, calendar: calendar)
+            let windowEndMonday = calendar.date(byAdding: .day, value: offset * granularity.bucketCount * 7, to: monday) ?? monday
+            return calendar.date(byAdding: .day, value: -(granularity.bucketCount - 1) * 7, to: windowEndMonday) ?? windowEndMonday
+        case .month:
+            let components = calendar.dateComponents([.year, .month], from: referenceDate)
+            let firstOfMonth = calendar.date(from: components) ?? calendar.startOfDay(for: referenceDate)
+            let windowEndMonth = calendar.date(byAdding: .month, value: offset * granularity.bucketCount, to: firstOfMonth) ?? firstOfMonth
+            return calendar.date(byAdding: .month, value: -(granularity.bucketCount - 1), to: windowEndMonth) ?? windowEndMonth
+        }
+    }
+
+    /// 第 index 個 bucket 嘅 [start, end)。
+    static func bucketRange(
+        granularity: TrendGranularity,
+        windowStart: Date,
+        index: Int,
+        calendar: Calendar = .current
+    ) -> (start: Date, end: Date) {
+        switch granularity {
+        case .day:
+            let start = calendar.date(byAdding: .day, value: index, to: windowStart) ?? windowStart
+            let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start
+            return (start, end)
+        case .week:
+            let start = calendar.date(byAdding: .day, value: index * 7, to: windowStart) ?? windowStart
+            let end = calendar.date(byAdding: .day, value: 7, to: start) ?? start
+            return (start, end)
+        case .month:
+            let start = calendar.date(byAdding: .month, value: index, to: windowStart) ?? windowStart
+            let end = calendar.date(byAdding: .month, value: 1, to: start) ?? start
+            return (start, end)
+        }
+    }
+
+    /// 純邏輯核心：將 entries 分入窗口嘅 buckets。
+    /// 窗口以外（太舊或未來）嘅 entry 一律唔計。
+    static func buckets(
+        entries: [Entry],
+        granularity: TrendGranularity,
+        windowOffset: Int = 0,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [TrendBucket] {
+        let count = granularity.bucketCount
+        let start = windowStart(
+            granularity: granularity,
+            windowOffset: windowOffset,
+            referenceDate: referenceDate,
+            calendar: calendar
+        )
+        var totals = [Int](repeating: 0, count: count)
+        var counts = [Int](repeating: 0, count: count)
+
+        for entry in entries {
+            let index: Int
+            switch granularity {
+            case .day:
+                let days = calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: entry.date)).day ?? -1
+                index = days
+            case .week:
+                let days = calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: entry.date)).day ?? -1
+                guard days >= 0 else { continue }
+                index = days / 7
+            case .month:
+                let from = calendar.dateComponents([.year, .month], from: start)
+                let to = calendar.dateComponents([.year, .month], from: entry.date)
+                index = ((to.year ?? 0) - (from.year ?? 0)) * 12 + ((to.month ?? 0) - (from.month ?? 0))
+            }
+            guard index >= 0, index < count else { continue }
+            // 再核對一次真實邊界，防日光節約等令日數差走樣。
+            let range = bucketRange(granularity: granularity, windowStart: start, index: index, calendar: calendar)
+            guard entry.date >= range.start, entry.date < range.end else { continue }
+            totals[index] += entry.minor
+            counts[index] += 1
+        }
+
+        return (0..<count).map { index in
+            let range = bucketRange(granularity: granularity, windowStart: start, index: index, calendar: calendar)
+            return TrendBucket(
+                index: index,
+                start: range.start,
+                end: range.end,
+                totalMinor: totals[index],
+                count: counts[index]
+            )
+        }
+    }
+
+    /// 交易版本：只計已確認、未入垃圾桶、指定方向（支出／收入）嘅交易，
+    /// 金額經 FeatureStore.convertedMinor(for:) 換算做顯示貨幣。
+    static func buckets(
+        transactions: [LedgerTransaction],
+        granularity: TrendGranularity,
+        direction: TransactionDirection,
+        windowOffset: Int = 0,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [TrendBucket] {
+        let entries = transactions.compactMap { transaction -> Entry? in
+            guard transaction.status == .confirmed,
+                  !transaction.isTrashed,
+                  transaction.direction == direction else { return nil }
+            return Entry(date: transaction.createdAt, minor: FeatureStore.convertedMinor(for: transaction))
+        }
+        return buckets(
+            entries: entries,
+            granularity: granularity,
+            windowOffset: windowOffset,
+            referenceDate: referenceDate,
+            calendar: calendar
+        )
+    }
+
+    static func summary(of buckets: [TrendBucket]) -> TrendSummary {
+        let total = buckets.reduce(0) { $0 + $1.totalMinor }
+        let average = buckets.isEmpty ? 0 : Int((Double(total) / Double(buckets.count)).rounded())
+        let maxBucket = buckets.max { $0.totalMinor < $1.totalMinor }
+        return TrendSummary(totalMinor: total, averageMinor: average, maxBucket: maxBucket)
+    }
+}
+
+// MARK: - 預算純邏輯
+
+/// 預算日／週／月純邏輯。
+///
+/// 公式（同畫面顯示一致）：
+/// - 月預算 = UserDefaults「monthlyBudgetHKD」（港幣），換算做顯示貨幣。
+/// - 週預算 = 月預算 × 7 ÷ 本月日數。
+/// - 日預算 = (月預算 − 本月已花) ÷ 剩餘日數（連今日在內）。
+///   超支時剩餘係負數，日預算跟住係負數，畫面會標示已超支。
+enum BudgetCalculator {
+
+    struct Result: Equatable {
+        /// 月預算（顯示貨幣 minor units）。
+        var monthlyBudgetMinor: Int
+        /// 週預算 = 月預算 × 7 ÷ 本月日數（四捨五入）。
+        var weeklyBudgetMinor: Int
+        /// 日預算 = 剩餘 ÷ 剩餘日數連今日（四捨五入，可為負數）。
+        var dailyBudgetMinor: Int
+        /// 本月已花（支出）。
+        var monthSpentMinor: Int
+        /// 本週（週一至今日）已花。
+        var weekSpentMinor: Int
+        /// 今日已花。
+        var todaySpentMinor: Int
+        /// 月預算剩餘 = 月預算 − 本月已花（可為負數）。
+        var remainingMinor: Int
+        /// 本月總日數。
+        var daysInMonth: Int
+        /// 剩餘日數，連今日在內（最少 1）。
+        var remainingDaysIncludingToday: Int
+
+        var isOverBudget: Bool { remainingMinor < 0 }
+        var hasBudget: Bool { monthlyBudgetMinor > 0 }
+    }
+
+    /// 純邏輯核心：俾齊數字就計，唔掂 UserDefaults／交易。
+    static func calculate(
+        monthlyBudgetMinor: Int,
+        monthSpentMinor: Int,
+        weekSpentMinor: Int,
+        todaySpentMinor: Int,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Result {
+        let daysInMonth = calendar.range(of: .day, in: .month, for: referenceDate)?.count ?? 30
+        let dayOfMonth = calendar.component(.day, from: referenceDate)
+        let remainingDays = max(1, daysInMonth - dayOfMonth + 1)
+        let remaining = monthlyBudgetMinor - monthSpentMinor
+        let weekly = daysInMonth > 0
+            ? Int((Double(monthlyBudgetMinor) * 7.0 / Double(daysInMonth)).rounded())
+            : 0
+        let daily = Int((Double(remaining) / Double(remainingDays)).rounded())
+        return Result(
+            monthlyBudgetMinor: monthlyBudgetMinor,
+            weeklyBudgetMinor: weekly,
+            dailyBudgetMinor: daily,
+            monthSpentMinor: monthSpentMinor,
+            weekSpentMinor: weekSpentMinor,
+            todaySpentMinor: todaySpentMinor,
+            remainingMinor: remaining,
+            daysInMonth: daysInMonth,
+            remainingDaysIncludingToday: remainingDays
+        )
+    }
+
+    /// 交易版本：月預算讀 UserDefaults「monthlyBudgetHKD」再換算顯示貨幣；
+    /// 已花只計已確認、未入垃圾桶嘅支出。
+    static func calculate(
+        transactions: [LedgerTransaction],
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Result {
+        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+        let monthlyBudgetMinor = budgetHKD > 0
+            ? FeatureStore.convertedMinor(amountMinor: Int((budgetHKD * 100.0).rounded()), currencyCode: "HKD")
+            : 0
+
+        let todayStart = calendar.startOfDay(for: referenceDate)
+        let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
+        let weekStart = TrendCalculator.mondayOfWeek(containing: referenceDate, calendar: calendar)
+        let monthComponents = calendar.dateComponents([.year, .month], from: referenceDate)
+        let monthStart = calendar.date(from: monthComponents) ?? todayStart
+        let nextMonthStart = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
+
+        var monthSpent = 0
+        var weekSpent = 0
+        var todaySpent = 0
+        for transaction in transactions {
+            guard transaction.status == .confirmed,
+                  !transaction.isTrashed,
+                  transaction.direction == .expense else { continue }
+            let minor = FeatureStore.convertedMinor(for: transaction)
+            if transaction.createdAt >= monthStart, transaction.createdAt < nextMonthStart {
+                monthSpent += minor
+            }
+            if transaction.createdAt >= weekStart, transaction.createdAt < tomorrowStart {
+                weekSpent += minor
+            }
+            if transaction.createdAt >= todayStart, transaction.createdAt < tomorrowStart {
+                todaySpent += minor
+            }
+        }
+
+        return calculate(
+            monthlyBudgetMinor: monthlyBudgetMinor,
+            monthSpentMinor: monthSpent,
+            weekSpentMinor: weekSpent,
+            todaySpentMinor: todaySpent,
+            referenceDate: referenceDate,
+            calendar: calendar
+        )
+    }
+
+    /// 進度比例（0...1 夾好俾進度條用；預算 ≤ 0 時回 0）。
+    static func progressFraction(spentMinor: Int, budgetMinor: Int) -> Double {
+        guard budgetMinor > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(spentMinor) / Double(budgetMinor)))
+    }
+}
+
+// MARK: - 共用小元件（本檔專用）
+
+private struct InsightsCard<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            content()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18)
+                .stroke(Theme.border, lineWidth: 1)
+        }
+    }
+}
+
+private struct InsightsCardTitle: View {
+    var title: String
+    var subtitle: String? = nil
+    var systemImage: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/// 流動闊度嘅膠囊選擇器（粒度／方向共用）。
+private struct InsightsPillSelector<Option: Hashable>: View {
+    var options: [(value: Option, label: String)]
+    @Binding var selection: Option
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(options, id: \.value) { option in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        selection = option.value
+                    }
+                } label: {
+                    Text(option.label)
+                        .font(.subheadline.weight(selection == option.value ? .semibold : .regular))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background(selection == option.value ? Theme.accent.opacity(0.22) : Color.clear)
+                        .foregroundStyle(selection == option.value ? Theme.text : Theme.secondaryText)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == option.value ? [.isSelected] : [])
+            }
+        }
+        .padding(4)
+        .background(Theme.cardLight)
+        .clipShape(Capsule())
+    }
+}
+
+// MARK: - 支出／收入趨勢圖
+
+/// 股票圖式趨勢卡：折線＋漸變面積、平均虛線、總數／平均／最高、
+/// 撳點睇詳情、左右掃切換窗口（唔會去到未來）。
+/// 隱藏結餘開咗嗰陣條線壓平做水平線，金額全部遮罩。
+struct SpendingTrendCardView: View {
+    var transactions: [LedgerTransaction]
+    /// 撳中某個 bucket 嗰陣通知上層（可選）。
+    var onSelectBucket: ((TrendBucket) -> Void)? = nil
+
+    @State private var granularity: TrendGranularity = .day
+    @State private var direction: TransactionDirection = .expense
+    /// 0 = 而家窗口，負數 = 之前窗口；永遠 ≤ 0。
+    @State private var windowOffset = 0
+    @State private var selectedIndex: Int? = nil
+    /// 掃嗰陣嘅視覺位移（只郁畫面，唔改數據），放手彈返 0。
+    @State private var dragOffset: CGFloat = 0
+
+    @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
+    @AppStorage("appLanguage") private var appLanguage = "system"
+
+    private var buckets: [TrendBucket] {
+        TrendCalculator.buckets(
+            transactions: transactions,
+            granularity: granularity,
+            direction: direction,
+            windowOffset: windowOffset
+        )
+    }
+
+    private var summary: TrendSummary {
+        TrendCalculator.summary(of: buckets)
+    }
+
+    private var lineColor: Color {
+        direction == .income ? Theme.income : Theme.expense
+    }
+
+    private var selectedBucket: TrendBucket? {
+        guard let selectedIndex, buckets.indices.contains(selectedIndex) else { return nil }
+        return buckets[selectedIndex]
+    }
+
+    var body: some View {
+        InsightsCard {
+            InsightsCardTitle(
+                title: direction == .income
+                    ? AppLanguage.text("收入趨勢", "Income trend")
+                    : AppLanguage.text("支出趨勢", "Spending trend"),
+                subtitle: windowRangeText,
+                systemImage: "chart.line.uptrend.xyaxis"
+            )
+
+            HStack(spacing: 10) {
+                InsightsPillSelector(
+                    options: TrendGranularity.allCases.map { (value: $0, label: $0.label) },
+                    selection: $granularity
+                )
+                InsightsPillSelector(
+                    options: [
+                        (value: TransactionDirection.expense, label: AppLanguage.text("支出", "Expense")),
+                        (value: TransactionDirection.income, label: AppLanguage.text("收入", "Income"))
+                    ],
+                    selection: $direction
+                )
+            }
+
+            windowControls
+
+            chart
+                .offset(x: dragOffset)
+                .clipped()
+
+            if let bucket = selectedBucket {
+                selectedDetail(bucket)
+            }
+
+            statsRow
+        }
+        .onChange(of: granularity) { _, _ in
+            // 換粒度即返去而家窗口，唔好留住舊偏移令人困惑。
+            windowOffset = 0
+            selectedIndex = nil
+        }
+        .onChange(of: direction) { _, _ in
+            selectedIndex = nil
+        }
+    }
+
+    // MARK: 窗口控制
+
+    private var windowControls: some View {
+        HStack(spacing: 8) {
+            Button {
+                moveWindow(by: -1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.text)
+            .accessibilityLabel(AppLanguage.text("上一個窗口", "Previous window"))
+
+            VStack(spacing: 1) {
+                Text(windowOffset == 0
+                    ? AppLanguage.text("最近 \(granularity.windowDescription)", "Last \(granularity.windowDescription)")
+                    : AppLanguage.text("之前 \(abs(windowOffset)) 個窗口", "\(abs(windowOffset)) window(s) ago"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(AppLanguage.text("左右掃圖表都可以切換", "Swipe the chart to switch"))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+
+            Button {
+                moveWindow(by: 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.text)
+            .disabled(windowOffset >= 0)
+            .opacity(windowOffset >= 0 ? 0.3 : 1)
+            .accessibilityLabel(AppLanguage.text("下一個窗口", "Next window"))
+        }
+    }
+
+    private func moveWindow(by delta: Int) {
+        // 夾住上限 0：唔俾去未來窗口。
+        let next = min(0, windowOffset + delta)
+        guard next != windowOffset else { return }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            windowOffset = next
+            selectedIndex = nil
+        }
+    }
+
+    private var windowRangeText: String {
+        guard let first = buckets.first, let last = buckets.last else { return "" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: AppLanguage.isEnglish ? "en_US" : "zh_HK")
+        formatter.dateFormat = granularity == .month ? "yyyy/M" : "yyyy/M/d"
+        // last.end 係不含，顯示用最後一日。
+        let lastDay = Calendar.current.date(byAdding: .day, value: -1, to: last.end) ?? last.start
+        return formatter.string(from: first.start) + " – " + formatter.string(from: lastDay)
+    }
+
+    // MARK: 圖表
+
+    private var chart: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let points = chartPoints(in: size)
+            ZStack(alignment: .topLeading) {
+                gridlines(in: size)
+                areaPath(points: points, in: size)
+                    .fill(
+                        LinearGradient(
+                            colors: [lineColor.opacity(0.38), lineColor.opacity(0.04)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                averageLine(in: size)
+                linePath(points: points)
+                    .stroke(lineColor, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                pointDots(points: points)
+                if summary.totalMinor == 0 {
+                    Text(AppLanguage.text("呢段期間未有記錄", "No records in this window"))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(coordinateSpace: .local) { location in
+                selectNearestPoint(atX: location.x, width: size.width)
+            }
+            .simultaneousGesture(swipeGesture)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityChartLabel)
+        }
+        .frame(height: 190)
+        .overlay(alignment: .topLeading) {
+            // Y 軸最高值標籤。
+            Text(FeatureStore.maskedBalanceText(summary.maxBucket?.totalMinor ?? 0))
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryText)
+                .padding(.top, 2)
+        }
+        .overlay(alignment: .bottom) {
+            xAxisLabels
+                .offset(y: 18)
+        }
+        .padding(.bottom, 20)
+    }
+
+    private var accessibilityChartLabel: String {
+        let directionText = direction == .income
+            ? AppLanguage.text("收入", "income")
+            : AppLanguage.text("支出", "spending")
+        return AppLanguage.text(
+            "\(directionText)趨勢圖，總數 \(FeatureStore.maskedBalanceText(summary.totalMinor))，\(granularity.averageLabel) \(FeatureStore.maskedBalanceText(summary.averageMinor))",
+            "\(directionText) trend chart, total \(FeatureStore.maskedBalanceText(summary.totalMinor)), average \(FeatureStore.maskedBalanceText(summary.averageMinor))"
+        )
+    }
+
+    /// 左右掃：拖嗰陣只郁視覺位移，放手先 snap 去相鄰窗口。
+    /// 向右掃 = 睇舊啲（offset -1），向左掃 = 睇新啲（offset +1，夾住 0）。
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                dragOffset = min(80, max(-80, value.translation.width * 0.45))
+            }
+            .onEnded { value in
+                let width = value.translation.width
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                    dragOffset = 0
+                }
+                guard abs(width) > 56, abs(width) > abs(value.translation.height) else { return }
+                moveWindow(by: width > 0 ? -1 : 1)
+            }
+    }
+
+    private func selectNearestPoint(atX x: CGFloat, width: CGFloat) {
+        guard buckets.count > 1, width > 0 else { return }
+        let inset = chartInset
+        let plotWidth = max(1, width - inset * 2)
+        let ratio = min(1, max(0, (x - inset) / plotWidth))
+        let index = Int((ratio * CGFloat(buckets.count - 1)).rounded())
+        withAnimation(.easeInOut(duration: 0.15)) {
+            selectedIndex = index
+        }
+        if buckets.indices.contains(index) {
+            onSelectBucket?(buckets[index])
+        }
+    }
+
+    private var chartInset: CGFloat { 8 }
+    private var chartTopPadding: CGFloat { 18 }
+    private var chartBottomPadding: CGFloat { 10 }
+
+    /// 數據點座標。隱藏結餘時全部壓平去中線，唔洩露走勢形狀。
+    private func chartPoints(in size: CGSize) -> [CGPoint] {
+        guard !buckets.isEmpty else { return [] }
+        let inset = chartInset
+        let plotWidth = max(1, size.width - inset * 2)
+        let plotHeight = max(1, size.height - chartTopPadding - chartBottomPadding)
+        let maxValue = max(1, summary.maxBucket?.totalMinor ?? 0)
+        return buckets.enumerated().map { index, bucket in
+            let x = buckets.count == 1
+                ? size.width / 2
+                : inset + plotWidth * CGFloat(index) / CGFloat(buckets.count - 1)
+            let y: CGFloat
+            if hideBalances {
+                y = chartTopPadding + plotHeight / 2
+            } else {
+                let ratio = CGFloat(bucket.totalMinor) / CGFloat(maxValue)
+                y = chartTopPadding + plotHeight * (1 - ratio)
+            }
+            return CGPoint(x: x, y: y)
+        }
+    }
+
+    private func averageY(in size: CGSize) -> CGFloat {
+        let plotHeight = max(1, size.height - chartTopPadding - chartBottomPadding)
+        if hideBalances {
+            return chartTopPadding + plotHeight / 2
+        }
+        let maxValue = max(1, summary.maxBucket?.totalMinor ?? 0)
+        let ratio = min(1, CGFloat(summary.averageMinor) / CGFloat(maxValue))
+        return chartTopPadding + plotHeight * (1 - ratio)
+    }
+
+    private func gridlines(in size: CGSize) -> some View {
+        Path { path in
+            let plotHeight = max(1, size.height - chartTopPadding - chartBottomPadding)
+            for step in 0...3 {
+                let y = chartTopPadding + plotHeight * CGFloat(step) / 3
+                path.move(to: CGPoint(x: chartInset, y: y))
+                path.addLine(to: CGPoint(x: size.width - chartInset, y: y))
+            }
+        }
+        .stroke(Theme.border.opacity(0.55), lineWidth: 0.7)
+    }
+
+    private func averageLine(in size: CGSize) -> some View {
+        let y = averageY(in: size)
+        return Path { path in
+            path.move(to: CGPoint(x: chartInset, y: y))
+            path.addLine(to: CGPoint(x: size.width - chartInset, y: y))
+        }
+        .stroke(
+            Theme.secondaryText.opacity(0.85),
+            style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+        )
+        .overlay(alignment: .topTrailing) {
+            Text(AppLanguage.text("平均", "Avg"))
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryText)
+                .offset(y: y - 14)
+        }
+    }
+
+    /// Catmull-Rom 平滑折線，控制點 Y 夾喺圖內，唔會 overshoot 落基線下。
+    private func linePath(points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        guard points.count > 1 else { return path }
+        for index in 1..<points.count {
+            let previous = points[index - 1]
+            let current = points[index]
+            let beforePrevious = points[max(0, index - 2)]
+            let afterCurrent = points[min(points.count - 1, index + 1)]
+            let control1 = CGPoint(
+                x: previous.x + (current.x - beforePrevious.x) / 6,
+                y: previous.y + (current.y - beforePrevious.y) / 6
+            )
+            let control2 = CGPoint(
+                x: current.x - (afterCurrent.x - previous.x) / 6,
+                y: current.y - (afterCurrent.y - previous.y) / 6
+            )
+            path.addCurve(to: current, control1: control1, control2: control2)
+        }
+        return path
+    }
+
+    private func areaPath(points: [CGPoint], in size: CGSize) -> Path {
+        var path = linePath(points: points)
+        guard let first = points.first, let last = points.last else { return path }
+        let baseline = size.height - chartBottomPadding
+        path.addLine(to: CGPoint(x: last.x, y: baseline))
+        path.addLine(to: CGPoint(x: first.x, y: baseline))
+        path.closeSubpath()
+        return path
+    }
+
+    @ViewBuilder
+    private func pointDots(points: [CGPoint]) -> some View {
+        ForEach(Array(points.enumerated()), id: \.offset) { index, point in
+            let isSelected = selectedIndex == index
+            // 點太多嗰陣只畫揀中同最高嗰點，避免成條線變珠鏈。
+            if isSelected || index == summary.maxBucket?.index {
+                Circle()
+                    .fill(isSelected ? Theme.text : lineColor)
+                    .overlay {
+                        Circle().stroke(lineColor, lineWidth: isSelected ? 2.5 : 1.5)
+                    }
+                    .frame(width: isSelected ? 11 : 7, height: isSelected ? 11 : 7)
+                    .position(point)
+            }
+        }
+        if let selectedIndex, points.indices.contains(selectedIndex) {
+            Path { path in
+                let x = points[selectedIndex].x
+                path.move(to: CGPoint(x: x, y: chartTopPadding))
+                path.addLine(to: CGPoint(x: x, y: points[selectedIndex].y))
+            }
+            .stroke(Theme.secondaryText.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        }
+    }
+
+    private var xAxisLabels: some View {
+        HStack {
+            Text(bucketShortLabel(buckets.first))
+            Spacer()
+            Text(bucketShortLabel(buckets.indices.contains(buckets.count / 2) ? buckets[buckets.count / 2] : nil))
+            Spacer()
+            Text(bucketShortLabel(buckets.last))
+        }
+        .font(.caption2)
+        .foregroundStyle(Theme.secondaryText)
+        .padding(.horizontal, chartInset)
+    }
+
+    private func bucketShortLabel(_ bucket: TrendBucket?) -> String {
+        guard let bucket else { return "" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: AppLanguage.isEnglish ? "en_US" : "zh_HK")
+        switch granularity {
+        case .day:
+            formatter.dateFormat = "M/d"
+        case .week:
+            formatter.dateFormat = "M/d"
+        case .month:
+            formatter.dateFormat = AppLanguage.isEnglish ? "MMM" : "M月"
+        }
+        return formatter.string(from: bucket.start)
+    }
+
+    private func bucketFullLabel(_ bucket: TrendBucket) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: AppLanguage.isEnglish ? "en_US" : "zh_HK")
+        switch granularity {
+        case .day:
+            formatter.dateFormat = AppLanguage.isEnglish ? "MMM d, yyyy" : "yyyy年M月d日"
+            return formatter.string(from: bucket.start)
+        case .week:
+            formatter.dateFormat = "M/d"
+            let lastDay = Calendar.current.date(byAdding: .day, value: -1, to: bucket.end) ?? bucket.start
+            return formatter.string(from: bucket.start) + " – " + formatter.string(from: lastDay)
+        case .month:
+            formatter.dateFormat = AppLanguage.isEnglish ? "MMMM yyyy" : "yyyy年M月"
+            return formatter.string(from: bucket.start)
+        }
+    }
+
+    // MARK: 詳情＋彙總
+
+    private func selectedDetail(_ bucket: TrendBucket) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(bucketFullLabel(bucket))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                Text(AppLanguage.text("\(bucket.count) 筆", "\(bucket.count) txn(s)"))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            Spacer(minLength: 8)
+            Text(FeatureStore.maskedBalanceText(bucket.totalMinor))
+                .font(.headline)
+                .foregroundStyle(lineColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    selectedIndex = nil
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(minWidth: 36, minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AppLanguage.text("關閉詳情", "Close detail"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.cardLight)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var statsRow: some View {
+        HStack(alignment: .top, spacing: 12) {
+            statCell(
+                title: AppLanguage.text("總數", "Total"),
+                value: FeatureStore.maskedBalanceText(summary.totalMinor)
+            )
+            statCell(
+                title: granularity.averageLabel,
+                value: FeatureStore.maskedBalanceText(summary.averageMinor)
+            )
+            statCell(
+                title: AppLanguage.text("最高", "Peak"),
+                value: FeatureStore.maskedBalanceText(summary.maxBucket?.totalMinor ?? 0),
+                caption: summary.maxBucket.map { bucketShortLabel($0) }
+            )
+        }
+    }
+
+    private func statCell(title: String, value: String, caption: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            if let caption {
+                Text(caption)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - 商戶排行榜
+
+/// 一個商戶嘅排名資料。
+struct MerchantRankEntry: Identifiable {
+    var merchant: String
+    /// 總額（顯示貨幣 minor units）。
+    var totalMinor: Int
+    /// 交易筆數。
+    var count: Int
+    /// 佔全部商戶總額比例 0...1。
+    var share: Double
+    /// 呢個商戶嘅交易（新至舊），俾詳情 sheet 用。
+    var transactions: [LedgerTransaction]
+
+    var id: String { merchant }
+}
+
+/// 商戶排名計算：只計已確認、未入垃圾桶、指定方向嘅交易。
+enum MerchantRankingCalculator {
+    static func ranking(
+        transactions: [LedgerTransaction],
+        direction: TransactionDirection = .expense,
+        limit: Int = 10
+    ) -> [MerchantRankEntry] {
+        var grouped: [String: [LedgerTransaction]] = [:]
+        for transaction in transactions {
+            guard transaction.status == .confirmed,
+                  !transaction.isTrashed,
+                  transaction.direction == direction else { continue }
+            let name = transaction.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = name.isEmpty ? AppLanguage.text("未命名商戶", "Unnamed merchant") : name
+            grouped[key, default: []].append(transaction)
+        }
+        let grandTotal = grouped.values.flatMap { $0 }
+            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+        var entries = grouped.map { merchant, merchantTransactions -> MerchantRankEntry in
+            let sorted = merchantTransactions.sorted { $0.createdAt > $1.createdAt }
+            let total = sorted.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+            return MerchantRankEntry(
+                merchant: merchant,
+                totalMinor: total,
+                count: sorted.count,
+                share: grandTotal > 0 ? Double(total) / Double(grandTotal) : 0,
+                transactions: sorted
+            )
+        }
+        entries.sort {
+            if $0.totalMinor != $1.totalMinor { return $0.totalMinor > $1.totalMinor }
+            return $0.merchant < $1.merchant
+        }
+        return Array(entries.prefix(max(0, limit)))
+    }
+}
+
+/// 商戶排行榜卡：頭三名金銀銅頒獎台，其餘排名列
+/// （頭像首字＋佔比＋進度條＋筆數）。撳商戶：有 callback 就交上層，
+/// 冇就自己彈 sheet 列出嗰個商戶嘅交易。
+/// 傳入嘅 transactions 決定統計範圍（例如今個月），本卡唔再篩期間。
+struct MerchantRankingCardView: View {
+    var transactions: [LedgerTransaction]
+    var direction: TransactionDirection = .expense
+    var limit: Int = 10
+    var onSelectMerchant: ((MerchantRankEntry) -> Void)? = nil
+
+    @State private var sheetEntry: MerchantRankEntry? = nil
+
+    @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
+    @AppStorage("appLanguage") private var appLanguage = "system"
+
+    private var ranking: [MerchantRankEntry] {
+        MerchantRankingCalculator.ranking(
+            transactions: transactions,
+            direction: direction,
+            limit: limit
+        )
+    }
+
+    var body: some View {
+        InsightsCard {
+            InsightsCardTitle(
+                title: AppLanguage.text("商戶排行榜", "Top merchants"),
+                subtitle: direction == .income
+                    ? AppLanguage.text("收入最多嘅商戶", "Merchants by income")
+                    : AppLanguage.text("使錢最多嘅商戶", "Merchants by spending"),
+                systemImage: "trophy.fill"
+            )
+
+            if ranking.isEmpty {
+                Text(AppLanguage.text("未有已確認交易，暫時排唔到名。", "No confirmed transactions yet."))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                podium
+                if ranking.count > 3 {
+                    VStack(spacing: 6) {
+                        ForEach(Array(ranking.dropFirst(3).enumerated()), id: \.element.id) { offset, entry in
+                            rankRow(rank: offset + 4, entry: entry)
+                        }
+                    }
+                }
+            }
+        }
+        .sheet(item: $sheetEntry) { entry in
+            MerchantTransactionsSheet(entry: entry)
+        }
+    }
+
+    private func select(_ entry: MerchantRankEntry) {
+        if let onSelectMerchant {
+            onSelectMerchant(entry)
+        } else {
+            sheetEntry = entry
+        }
+    }
+
+    // MARK: 頒獎台（視覺次序：銀、金、銅）
+
+    private var podium: some View {
+        let top = Array(ranking.prefix(3))
+        // 唔夠三個就順序排，夠三個就第二、一、三名咁企。
+        let visualOrder: [(rank: Int, entry: MerchantRankEntry)] = top.count == 3
+            ? [(2, top[1]), (1, top[0]), (3, top[2])]
+            : top.enumerated().map { (rank: $0.offset + 1, entry: $0.element) }
+        return HStack(alignment: .bottom, spacing: 10) {
+            ForEach(visualOrder, id: \.entry.id) { item in
+                podiumColumn(rank: item.rank, entry: item.entry)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private func podiumColumn(rank: Int, entry: MerchantRankEntry) -> some View {
+        let medal = medalStyle(rank: rank)
+        return Button {
+            select(entry)
+        } label: {
+            VStack(spacing: 6) {
+                ZStack(alignment: .bottomTrailing) {
+                    merchantAvatar(entry.merchant, size: rank == 1 ? 52 : 44)
+                    Image(systemName: "medal.fill")
+                        .font(.caption)
+                        .foregroundStyle(medal.color)
+                        .background(Circle().fill(Theme.card).padding(-2))
+                }
+                Text(entry.merchant)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(FeatureStore.maskedBalanceText(entry.totalMinor))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(medal.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(shareText(entry) + " · " + AppLanguage.text("\(entry.count) 筆", "\(entry.count) txn(s)"))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                // 頒獎台座：第一名最高，高度固定、闊度流動。
+                VStack(spacing: 2) {
+                    Text(medal.label)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.background)
+                    Text("#\(rank)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.background.opacity(0.75))
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: rank == 1 ? 56 : (rank == 2 ? 42 : 34))
+                .background(
+                    LinearGradient(
+                        colors: [medal.color, medal.color.opacity(0.55)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(AppLanguage.text(
+            "第 \(rank) 名 \(entry.merchant)，\(FeatureStore.maskedBalanceText(entry.totalMinor))",
+            "Rank \(rank), \(entry.merchant), \(FeatureStore.maskedBalanceText(entry.totalMinor))"
+        ))
+    }
+
+    private func medalStyle(rank: Int) -> (color: Color, label: String) {
+        switch rank {
+        case 1:
+            return (Color(red: 0.98, green: 0.78, blue: 0.25), AppLanguage.text("金", "Gold"))
+        case 2:
+            return (Color(red: 0.78, green: 0.82, blue: 0.88), AppLanguage.text("銀", "Silver"))
+        default:
+            return (Color(red: 0.85, green: 0.55, blue: 0.35), AppLanguage.text("銅", "Bronze"))
+        }
+    }
+
+    // MARK: 排名列
+
+    private func rankRow(rank: Int, entry: MerchantRankEntry) -> some View {
+        let topTotal = ranking.first?.totalMinor ?? 0
+        let progress = topTotal > 0 ? Double(entry.totalMinor) / Double(topTotal) : 0
+        return Button {
+            select(entry)
+        } label: {
+            HStack(spacing: 12) {
+                Text("\(rank)")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(minWidth: 24)
+                merchantAvatar(entry.merchant, size: 40)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(entry.merchant)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(FeatureStore.maskedBalanceText(entry.totalMinor))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    // 進度條：同第一名比較；隱藏結餘時條照顯示比例，金額已遮罩。
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Theme.cardLight)
+                            Capsule()
+                                .fill(Theme.accent)
+                                .frame(width: geometry.size.width * CGFloat(min(1, max(0, progress))))
+                        }
+                    }
+                    .frame(height: 6)
+                    Text(shareText(entry) + " · " + AppLanguage.text("\(entry.count) 筆", "\(entry.count) txn(s)"))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Theme.cardLight.opacity(0.55))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(AppLanguage.text(
+            "第 \(rank) 名 \(entry.merchant)，\(FeatureStore.maskedBalanceText(entry.totalMinor))，佔 \(shareText(entry))",
+            "Rank \(rank), \(entry.merchant), \(FeatureStore.maskedBalanceText(entry.totalMinor)), \(shareText(entry)) share"
+        ))
+    }
+
+    private func shareText(_ entry: MerchantRankEntry) -> String {
+        String(format: "%.1f%%", entry.share * 100)
+    }
+
+    /// 頭像：商戶名首字（grapheme），底色由名稱穩定 hash 出嚟，同一商戶永遠同色。
+    private func merchantAvatar(_ merchant: String, size: CGFloat) -> some View {
+        let initial = merchant.first.map { String($0).uppercased() } ?? "?"
+        return Text(initial)
+            .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
+            .foregroundStyle(Theme.text)
+            .frame(width: size, height: size)
+            .background(avatarColor(for: merchant))
+            .clipShape(Circle())
+            .accessibilityHidden(true)
+    }
+
+    private func avatarColor(for merchant: String) -> Color {
+        let palette: [Color] = [
+            Theme.accent,
+            Color(red: 0.98, green: 0.60, blue: 0.25),
+            Color(red: 0.45, green: 0.85, blue: 0.35),
+            Color(red: 0.95, green: 0.45, blue: 0.70),
+            Color(red: 0.65, green: 0.45, blue: 0.98),
+            Color(red: 0.35, green: 0.80, blue: 0.85),
+            Color(red: 0.90, green: 0.55, blue: 0.85),
+            Color(red: 0.85, green: 0.70, blue: 0.30)
+        ]
+        let hash = merchant.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        return palette[abs(hash) % palette.count].opacity(0.75)
+    }
+}
+
+/// 商戶交易詳情 sheet：列出嗰個商戶全部（傳入範圍內）交易。
+struct MerchantTransactionsSheet: View {
+    var entry: MerchantRankEntry
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
+    @AppStorage("appLanguage") private var appLanguage = "system"
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        Text(AppLanguage.text("總數（\(entry.count) 筆）", "Total (\(entry.count) txn(s))"))
+                            .foregroundStyle(Theme.secondaryText)
+                        Spacer()
+                        Text(FeatureStore.maskedBalanceText(entry.totalMinor))
+                            .font(.headline)
+                            .foregroundStyle(Theme.text)
+                    }
+                    .listRowBackground(Theme.card)
+                }
+                Section {
+                    ForEach(Array(entry.transactions.enumerated()), id: \.offset) { _, transaction in
+                        HStack(spacing: 12) {
+                            Image(systemName: transaction.category.systemImageName)
+                                .foregroundStyle(Theme.categoryColor(transaction.category))
+                                .frame(minWidth: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(categoryDisplayName(transaction))
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                Text(LedgerFormat.dateTimeText(transaction.createdAt))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+                            Spacer(minLength: 8)
+                            Text(signedAmountText(transaction))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.directionColor(transaction.direction))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        .listRowBackground(Theme.card)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle(entry.merchant)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("完成", "Done")) {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func categoryDisplayName(_ transaction: LedgerTransaction) -> String {
+        let custom = transaction.customCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? transaction.categoryRaw : custom
+    }
+
+    private func signedAmountText(_ transaction: LedgerTransaction) -> String {
+        let converted = FeatureStore.convertedMinor(for: transaction)
+        let signed = transaction.direction == .expense ? -converted : converted
+        return FeatureStore.maskedBalanceText(signed)
+    }
+}
+
+// MARK: - AI 每週慳錢卡（本機計算）
+
+/// 每週慳錢彙總（純本機計，唔上網、唔叫 Gemini）。
+struct WeeklySavingsSummary: Equatable {
+    /// 今週（週一至今日）支出。
+    var thisWeekExpenseMinor: Int
+    /// 上週（週一至週日全週）支出。
+    var lastWeekExpenseMinor: Int
+    /// 今週使最多嘅分類名（自訂分類名優先）；冇支出時 nil。
+    var topCategoryName: String?
+    var topCategoryMinor: Int
+    /// 今個月訂閱分類支出總額同筆數。
+    var subscriptionMonthMinor: Int
+    var subscriptionMonthCount: Int
+    /// 今個月總支出（計訂閱佔比用）。
+    var monthExpenseMinor: Int
+
+    /// 今週比上週變化比例；上週零支出時 nil。
+    var weekChangeRatio: Double? {
+        guard lastWeekExpenseMinor > 0 else { return nil }
+        return Double(thisWeekExpenseMinor - lastWeekExpenseMinor) / Double(lastWeekExpenseMinor)
+    }
+}
+
+enum WeeklySavingsCalculator {
+    static func summary(
+        transactions: [LedgerTransaction],
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> WeeklySavingsSummary {
+        let todayStart = calendar.startOfDay(for: referenceDate)
+        let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
+        let thisWeekStart = TrendCalculator.mondayOfWeek(containing: referenceDate, calendar: calendar)
+        let lastWeekStart = calendar.date(byAdding: .day, value: -7, to: thisWeekStart) ?? thisWeekStart
+        let monthComponents = calendar.dateComponents([.year, .month], from: referenceDate)
+        let monthStart = calendar.date(from: monthComponents) ?? todayStart
+        let nextMonthStart = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
+
+        var thisWeek = 0
+        var lastWeek = 0
+        var categoryTotals: [String: Int] = [:]
+        var subscriptionMonth = 0
+        var subscriptionCount = 0
+        var monthExpense = 0
+
+        for transaction in transactions {
+            guard transaction.status == .confirmed,
+                  !transaction.isTrashed,
+                  transaction.direction == .expense else { continue }
+            let minor = FeatureStore.convertedMinor(for: transaction)
+            let date = transaction.createdAt
+            if date >= thisWeekStart, date < tomorrowStart {
+                thisWeek += minor
+                let custom = transaction.customCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = custom.isEmpty ? transaction.categoryRaw : custom
+                categoryTotals[name, default: 0] += minor
+            }
+            if date >= lastWeekStart, date < thisWeekStart {
+                lastWeek += minor
+            }
+            if date >= monthStart, date < nextMonthStart {
+                monthExpense += minor
+                if transaction.categoryRaw == ExpenseCategory.subscription.rawValue {
+                    subscriptionMonth += minor
+                    subscriptionCount += 1
+                }
+            }
+        }
+
+        let top = categoryTotals.max { $0.value < $1.value }
+        return WeeklySavingsSummary(
+            thisWeekExpenseMinor: thisWeek,
+            lastWeekExpenseMinor: lastWeek,
+            topCategoryName: top?.key,
+            topCategoryMinor: top?.value ?? 0,
+            subscriptionMonthMinor: subscriptionMonth,
+            subscriptionMonthCount: subscriptionCount,
+            monthExpenseMinor: monthExpense
+        )
+    }
+}
+
+/// AI 每週慳錢卡：今週 vs 上週、最高分類、訂閱總額、一句建議。
+/// 全部喺部機用已確認交易即時計，唔上網、唔用 Gemini 配額。
+struct WeeklySavingsCardView: View {
+    var transactions: [LedgerTransaction]
+
+    @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
+    @AppStorage("appLanguage") private var appLanguage = "system"
+
+    private var summary: WeeklySavingsSummary {
+        WeeklySavingsCalculator.summary(transactions: transactions)
+    }
+
+    var body: some View {
+        InsightsCard {
+            InsightsCardTitle(
+                title: AppLanguage.text("AI 每週慳錢", "AI weekly savings"),
+                subtitle: AppLanguage.text("本機即時計算，唔上網", "Computed on-device, no network"),
+                systemImage: "sparkles"
+            )
+
+            HStack(alignment: .top, spacing: 12) {
+                weekCell(
+                    title: AppLanguage.text("今週支出", "This week"),
+                    minor: summary.thisWeekExpenseMinor
+                )
+                weekCell(
+                    title: AppLanguage.text("上週支出", "Last week"),
+                    minor: summary.lastWeekExpenseMinor
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AppLanguage.text("變化", "Change"))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                    Text(changeText)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(changeColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Divider().overlay(Theme.border)
+
+            infoRow(
+                systemImage: "chart.pie.fill",
+                label: AppLanguage.text("今週使最多", "Top category this week"),
+                value: topCategoryText
+            )
+            infoRow(
+                systemImage: "repeat.circle.fill",
+                label: AppLanguage.text("今個月訂閱", "Subscriptions this month"),
+                value: subscriptionText
+            )
+
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "lightbulb.fill")
+                    .foregroundStyle(Color(red: 0.98, green: 0.78, blue: 0.25))
+                Text(suggestionText)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.heroGradient)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private func weekCell(title: String, minor: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(FeatureStore.maskedBalanceText(minor))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var changeText: String {
+        guard let ratio = summary.weekChangeRatio else {
+            return summary.thisWeekExpenseMinor > 0
+                ? AppLanguage.text("上週冇支出", "No spend last week")
+                : "—"
+        }
+        let arrow = ratio > 0.005 ? "▲" : (ratio < -0.005 ? "▼" : "＝")
+        return arrow + " " + String(format: "%.0f%%", abs(ratio) * 100)
+    }
+
+    private var changeColor: Color {
+        guard let ratio = summary.weekChangeRatio else { return Theme.secondaryText }
+        if ratio > 0.005 { return Theme.expense }
+        if ratio < -0.005 { return Theme.income }
+        return Theme.secondaryText
+    }
+
+    private var topCategoryText: String {
+        guard let name = summary.topCategoryName else {
+            return AppLanguage.text("今週未有支出", "No spending this week")
+        }
+        return name + " · " + FeatureStore.maskedBalanceText(summary.topCategoryMinor)
+    }
+
+    private var subscriptionText: String {
+        if summary.subscriptionMonthCount == 0 {
+            return AppLanguage.text("今個月未有訂閱支出", "None this month")
+        }
+        return FeatureStore.maskedBalanceText(summary.subscriptionMonthMinor)
+            + " · " + AppLanguage.text("\(summary.subscriptionMonthCount) 筆", "\(summary.subscriptionMonthCount) txn(s)")
+    }
+
+    /// 一句建議，規則順序：超上週好多 → 訂閱佔比高 → 單一分類佔比高 → 保持。
+    private var suggestionText: String {
+        let thisWeek = summary.thisWeekExpenseMinor
+        let lastWeek = summary.lastWeekExpenseMinor
+        if thisWeek == 0 {
+            return AppLanguage.text(
+                "今週未有支出記錄，繼續保持，記得入帳先睇到準確建議。",
+                "No spending recorded this week yet — keep logging for sharper tips."
+            )
+        }
+        if let ratio = summary.weekChangeRatio, ratio > 0.2, let topName = summary.topCategoryName {
+            let over = thisWeek - lastWeek
+            return AppLanguage.text(
+                "今週比上週多使咗 \(FeatureStore.maskedBalanceText(over))，主要係「\(topName)」。下週試下將「\(topName)」壓返去上週水平，已經慳到呢筆。",
+                "You spent \(FeatureStore.maskedBalanceText(over)) more than last week, mostly on \(topName). Bringing \(topName) back to last week's level next week saves that amount."
+            )
+        }
+        if summary.monthExpenseMinor > 0,
+           summary.subscriptionMonthMinor > 0,
+           Double(summary.subscriptionMonthMinor) / Double(summary.monthExpenseMinor) > 0.1 {
+            return AppLanguage.text(
+                "今個月訂閱已經佔支出一成以上（\(FeatureStore.maskedBalanceText(summary.subscriptionMonthMinor))），抽時間睇下有冇唔再用嘅訂閱可以取消。",
+                "Subscriptions are over 10% of this month's spending (\(FeatureStore.maskedBalanceText(summary.subscriptionMonthMinor))). Worth checking for ones you no longer use."
+            )
+        }
+        if let topName = summary.topCategoryName,
+           thisWeek > 0,
+           Double(summary.topCategoryMinor) / Double(thisWeek) > 0.4 {
+            return AppLanguage.text(
+                "今週「\(topName)」佔咗支出四成以上，係最值得落手嘅一環；定個上限俾佢，慳錢效果最明顯。",
+                "\(topName) is over 40% of this week's spending — capping that one category will help most."
+            )
+        }
+        if let ratio = summary.weekChangeRatio, ratio < -0.05 {
+            return AppLanguage.text(
+                "今週比上週慳咗，方向正確。將慳到嘅錢撥去儲蓄目標，唔好俾佢慢慢使返出去。",
+                "Spending is down versus last week — move the difference into savings before it drifts away."
+            )
+        }
+        return AppLanguage.text(
+            "今週支出同上週差唔多，幾穩定。想再慳，優先睇今週最大分類同訂閱有冇得減。",
+            "Spending is steady versus last week. For extra savings, look at the top category and subscriptions first."
+        )
+    }
+
+    private func infoRow(systemImage: String, label: String, value: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .foregroundStyle(Theme.accent)
+                .frame(minWidth: 24)
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(Theme.secondaryText)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.text)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - 預算日／週／月
+
+/// 預算卡：日／週／月三條進度（已花 vs 預算），公式寫明喺每行下面。
+/// 月預算讀 UserDefaults「monthlyBudgetHKD」，未設定時顯示提示（唔喺度改設定）。
+struct BudgetDayWeekMonthCardView: View {
+    var transactions: [LedgerTransaction]
+
+    @AppStorage("monthlyBudgetHKD") private var monthlyBudgetHKD: Double = 0
+    @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
+    @AppStorage("appLanguage") private var appLanguage = "system"
+
+    private var result: BudgetCalculator.Result {
+        BudgetCalculator.calculate(transactions: transactions)
+    }
+
+    var body: some View {
+        InsightsCard {
+            InsightsCardTitle(
+                title: AppLanguage.text("預算日／週／月", "Budget: day / week / month"),
+                subtitle: result.hasBudget
+                    ? AppLanguage.text(
+                        "月預算 \(FeatureStore.maskedBalanceText(result.monthlyBudgetMinor))，剩餘 \(FeatureStore.maskedBalanceText(result.remainingMinor))",
+                        "Monthly budget \(FeatureStore.maskedBalanceText(result.monthlyBudgetMinor)), \(FeatureStore.maskedBalanceText(result.remainingMinor)) left"
+                    )
+                    : nil,
+                systemImage: "chart.bar.fill"
+            )
+
+            if !result.hasBudget {
+                Text(AppLanguage.text(
+                    "未設定每月預算。可以喺「帳目 → 預算」設定，之後呢度會自動計埋每日同每週可用幾多。",
+                    "No monthly budget set yet. Set one in Ledger → Budget and daily/weekly allowances will appear here."
+                ))
+                .font(.subheadline)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                budgetRow(
+                    title: AppLanguage.text("今日", "Today"),
+                    spentMinor: result.todaySpentMinor,
+                    budgetMinor: result.dailyBudgetMinor,
+                    formula: AppLanguage.text(
+                        "日預算 =（月預算 − 本月已花）÷ 剩餘 \(result.remainingDaysIncludingToday) 日（連今日）",
+                        "Daily = (monthly − spent this month) ÷ \(result.remainingDaysIncludingToday) remaining day(s) incl. today"
+                    )
+                )
+                budgetRow(
+                    title: AppLanguage.text("本週", "This week"),
+                    spentMinor: result.weekSpentMinor,
+                    budgetMinor: result.weeklyBudgetMinor,
+                    formula: AppLanguage.text(
+                        "週預算 = 月預算 × 7 ÷ 本月 \(result.daysInMonth) 日；已花計週一至今日",
+                        "Weekly = monthly × 7 ÷ \(result.daysInMonth) days; spent counts Mon–today"
+                    )
+                )
+                budgetRow(
+                    title: AppLanguage.text("本月", "This month"),
+                    spentMinor: result.monthSpentMinor,
+                    budgetMinor: result.monthlyBudgetMinor,
+                    formula: AppLanguage.text(
+                        "月預算 = 設定嘅每月預算（港幣換算做顯示貨幣）",
+                        "Monthly = your set budget (HKD converted to display currency)"
+                    )
+                )
+                if result.isOverBudget {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.expense)
+                        Text(AppLanguage.text(
+                            "本月已經超支 \(FeatureStore.maskedBalanceText(-result.remainingMinor))，日預算變負數，之後每日要慳返先追得返。",
+                            "Over budget by \(FeatureStore.maskedBalanceText(-result.remainingMinor)) this month; the daily allowance is negative until you catch up."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+    }
+
+    private func budgetRow(title: String, spentMinor: Int, budgetMinor: Int, formula: String) -> some View {
+        let fraction = BudgetCalculator.progressFraction(spentMinor: spentMinor, budgetMinor: budgetMinor)
+        let percentText = budgetMinor > 0
+            ? String(format: "%.0f%%", Double(spentMinor) / Double(budgetMinor) * 100)
+            : "—"
+        let barColor: Color = budgetMinor <= 0 || spentMinor >= budgetMinor
+            ? Theme.expense
+            : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 8)
+                Text(FeatureStore.maskedBalanceText(spentMinor)
+                    + " / " + FeatureStore.maskedBalanceText(budgetMinor)
+                    + " · " + percentText)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.cardLight)
+                    Capsule()
+                        .fill(barColor)
+                        .frame(width: geometry.size.width * CGFloat(fraction))
+                }
+            }
+            .frame(height: 10)
+            Text(formula)
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

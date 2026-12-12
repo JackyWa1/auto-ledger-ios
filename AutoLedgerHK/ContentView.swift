@@ -117,6 +117,8 @@ struct LedgerView: View {
     @State private var searchExpanded = false
     @FocusState private var searchFocused: Bool
     @State private var showingAdd = false
+    @State private var showingImageCapture = false
+    @State private var successToast: RecordSuccessToast? = nil
     @State private var showingPending = false
     @State private var showingTrashAllConfirm = false
     @State private var editingTransaction: LedgerTransaction? = nil
@@ -308,6 +310,10 @@ struct LedgerView: View {
             .sheet(isPresented: $showingAdd) {
                 TransactionEditorView(transaction: nil)
             }
+            .sheet(isPresented: $showingImageCapture) {
+                ImageCaptureView(onSaved: { successToast = .custom(AppLanguage.text("已入待確認", "Added to pending", code: appLanguage)) })
+            }
+            .recordSuccessToast($successToast)
             .sheet(isPresented: $showingPending) {
                 PendingTransactionsView(transactions: pendingTransactions)
             }
@@ -345,6 +351,21 @@ struct LedgerView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                Button {
+                    showingImageCapture = true
+                } label: {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 36, height: 36)
+                        .background(Theme.card)
+                        .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                        .clipShape(Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLanguage.text("見圖入帳", "Scan image to log", code: appLanguage))
                 filterMenu
             }
             if searchExpanded {
@@ -515,7 +536,7 @@ struct LedgerView: View {
                 }
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Theme.pageMargin)
         .padding(.top, 2)
     }
 
@@ -530,7 +551,7 @@ struct LedgerView: View {
         .padding(.vertical, 8)
         .background(Theme.heroGradient)
         .clipShape(RoundedRectangle(cornerRadius: 14))
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Theme.pageMargin)
         .padding(.vertical, 6)
     }
 
@@ -570,11 +591,17 @@ struct LedgerView: View {
                 jumpToDay = Calendar.current.startOfDay(for: date)
             })
         } else if effectiveSubTab == "預算" {
-            BudgetView(month: displayedMonth, monthExpense: monthExpense, transactions: monthConfirmed)
+            ScrollView {
+                VStack(spacing: 14) {
+                    BudgetDayWeekMonthCardView(transactions: ledgerTransactions)
+                    BudgetView(month: displayedMonth, monthExpense: monthExpense, transactions: monthConfirmed)
+                }
+                .padding(.horizontal, Theme.pageMargin)
+            }
         } else if effectiveSubTab == "備註" {
             MonthlyNoteView(month: displayedMonth)
         } else if effectiveSubTab == "訂閱" {
-            SubscriptionListView(transactions: ledgerTransactions)
+            SubscriptionRadarView(transactions: ledgerTransactions)
         } else {
             dailyList
         }
@@ -583,12 +610,20 @@ struct LedgerView: View {
     private var dailyList: some View {
         ScrollViewReader { proxy in
             List {
+                Section {
+                    VStack(spacing: 6) {
+                        CardRepaymentBannerView()
+                        SubscriptionReminderBannerView()
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: Theme.pageMargin, bottom: 0, trailing: Theme.pageMargin))
                 if !pendingTransactions.isEmpty {
                     Section {
                         pendingCard
                     }
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    .listRowInsets(EdgeInsets(top: 8, leading: Theme.pageMargin, bottom: 8, trailing: Theme.pageMargin))
                 }
                 if visibleDayGroups.isEmpty {
                     Section {
@@ -611,6 +646,7 @@ struct LedgerView: View {
                                     editingTransaction = transaction
                                 }
                                 .listRowBackground(Theme.card)
+                                .listRowInsets(EdgeInsets(top: 4, leading: Theme.pageMargin, bottom: 4, trailing: Theme.pageMargin))
                         }
                         .onDelete { offsets in
                             deleteItems(group.items, at: offsets)
@@ -751,8 +787,8 @@ struct LedgerView: View {
                         .stroke(Color.white.opacity(0.35), lineWidth: 1)
                 )
         }
-        .padding(.trailing, 20)
-        .padding(.bottom, 20)
+        .padding(.trailing, Theme.pageMargin)
+        .padding(.bottom, 16)
     }
 
     private func confirmTransaction(_ transaction: LedgerTransaction) {
@@ -762,6 +798,7 @@ struct LedgerView: View {
         FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
         transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
         try? modelContext.save()
+        successToast = .custom(AppLanguage.text("記錄成功", "Recorded", code: appLanguage))
     }
 
     /// 刪除唔係真刪：移去垃圾桶，設定 → 已刪除待確認可以喺 3 日內還原。
@@ -844,6 +881,7 @@ struct PendingRowView: View {
     var onConfirm: () -> Void
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }) private var allForDuplicateCheck: [LedgerTransaction]
 
     /// v4.1.4：同 TransactionRowView 一樣，主金額經 maskedBalanceText 顯示。
     private var maskedAmountText: String {
@@ -886,6 +924,7 @@ struct PendingRowView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(1)
+                    DuplicateBadgeView(transaction: transaction, in: allForDuplicateCheck)
                     if !transaction.aiSuggestedCategoryRaw.isEmpty {
                         Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(transaction.aiSuggestedCategoryRaw)", code: appLanguage))
                             .font(.caption2)
