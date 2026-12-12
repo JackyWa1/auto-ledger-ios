@@ -18,7 +18,9 @@ enum TagStore {
     // 列表每行、搜尋／標籤篩選每筆都中一次，5000 筆 × 成個 map
     // 係 O(N × tags) 嘅隱形 O(N²)。
     private static let mapCacheLock = NSLock()
-    private static var mapCache: (data: Data, value: [String: [String]])? = nil
+    // Round15：mapCacheLock 守住，標 nonisolated(unsafe) 俾 Swift 6
+    // concurrency checking 唔好當佢係唔安全嘅 static mutable state。
+    private nonisolated(unsafe) static var mapCache: (data: Data, value: [String: [String]])? = nil
 
     private static var map: [String: [String]] {
         get {

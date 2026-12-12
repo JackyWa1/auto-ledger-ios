@@ -164,7 +164,9 @@ enum FeatureStore {
     // Data 冇變先用快取（memcmp 平過 decode 好多），所以經
     // UserDefaults 直接寫入（備份還原、測試 tearDown）都唔會讀到舊值。
     private static let loadCacheLock = NSLock()
-    private static var loadCache: [String: (data: Data, value: Any)] = [:]
+    // Round15：loadCacheLock 守住，標 nonisolated(unsafe) 俾 Swift 6
+    // concurrency checking 唔好當佢係唔安全嘅 static mutable state。
+    private nonisolated(unsafe) static var loadCache: [String: (data: Data, value: Any)] = [:]
 
     static func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
         guard let data = defaults.data(forKey: key) else {
@@ -2275,6 +2277,14 @@ enum LocalAIAnswer {
 
     /// v4.1.6：問題入面提到嘅內置分類（中文名或英文關鍵字），冇就回 nil。
     private static func matchedCategory(in query: String) -> ExpenseCategory? {
+        // Round15：月薪／工資／花紅／payroll 問法同「薪金」一樣係薪金分類，
+        // 以前跌入今個月支出／收入總額答非所問。「出糧」唔入呢度：
+        // 「今個月出糧幾多」既有行為係答總收入，唔改。
+        if query.contains("月薪") || query.contains("工資") || query.contains("工资")
+            || query.contains("薪酬") || query.contains("花紅") || query.contains("雙糧")
+            || containsAnyEnglish(query, ["payroll", "bonus", "wages"]) {
+            return .salary
+        }
         for category in ExpenseCategory.allCases {
             let matchesChinese = query.contains(category.rawValue)
             let matchesEnglish = englishKeywords(for: category).contains { containsEnglish(query, $0) }
@@ -2286,6 +2296,72 @@ enum LocalAIAnswer {
     /// v4.1.6：問題入面提到嘅自訂分類，冇就回 nil。
     private static func matchedCustomCategory(in query: String) -> CustomCategory? {
         FeatureStore.customCategories.first { query.contains($0.name.lowercased()) }
+    }
+
+    // MARK: - Round15 稅務／強積金／差餉主題問題
+
+    /// 稅／MPF 冇專屬分類（入「其他」＋商戶名），分類分支答唔到
+    /// 「今年交咗幾多稅」「強積金供款幾多」，以前跌入今個月總支出。
+    /// 主題按商戶／備註／自訂分類關鍵字配對；薪金主題只喺問「今年」
+    /// 嗰陣先入（月薪金問題交返分類分支）。
+    private struct TopicQuestion {
+        var labelZh: String
+        var labelEn: String
+        var direction: TransactionDirection
+        var chineseKeywords: [String]
+        var englishKeywords: [String]
+        var salaryCategoryOnly: Bool = false
+    }
+
+    private static func matchedTopicQuestion(in query: String) -> TopicQuestion? {
+        // 「強積金結餘幾多」問戶口結餘，唔係供款總額，交返結餘分支。
+        if query.contains("結餘") || query.contains("餘額") || query.contains("balance") {
+            return nil
+        }
+        let asksYear = query.contains("今年") || query.contains("this year")
+        if query.contains("強積金") || query.contains("積金易")
+            || containsEnglish(query, "mpf") {
+            return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",
+                                 direction: .expense,
+                                 chineseKeywords: ["強積金", "積金易"],
+                                 englishKeywords: ["mpf"])
+        }
+        if query.contains("差餉") || query.contains("地租")
+            || containsEnglish(query, "rates") {
+            return TopicQuestion(labelZh: "差餉／地租", labelEn: "rates / government rent",
+                                 direction: .expense,
+                                 chineseKeywords: ["差餉", "地租"],
+                                 englishKeywords: ["rates"])
+        }
+        if query.contains("稅") || containsEnglish(query, "tax") {
+            // 英文 tax 要成個字對上，唔好俾 taxi 商戶／備註污染稅務總額。
+            return TopicQuestion(labelZh: "交稅", labelEn: "tax paid",
+                                 direction: .expense,
+                                 chineseKeywords: ["稅"],
+                                 englishKeywords: ["tax", "ird"])
+        }
+        if asksYear && (query.contains("薪金") || query.contains("出糧")
+            || query.contains("月薪") || query.contains("工資")
+            || containsAnyEnglish(query, ["salary", "payroll"])) {
+            return TopicQuestion(labelZh: "薪金", labelEn: "salary",
+                                 direction: .income,
+                                 chineseKeywords: [], englishKeywords: [],
+                                 salaryCategoryOnly: true)
+        }
+        return nil
+    }
+
+    private static func topicMatches(_ transaction: LedgerTransaction,
+                                     topic: TopicQuestion) -> Bool {
+        if topic.salaryCategoryOnly {
+            return transaction.category == .salary
+        }
+        let haystack = (transaction.merchant + " " + transaction.note + " "
+            + transaction.customCategoryName).lowercased()
+        if topic.chineseKeywords.contains(where: { haystack.contains($0) }) {
+            return true
+        }
+        return topic.englishKeywords.contains { containsEnglish(haystack, $0) }
     }
 
     // MARK: - Round 5 意圖判斷（isLedgerQuestion 同 answer 共用，唔好兩邊唔一致）
@@ -2402,8 +2478,12 @@ enum LocalAIAnswer {
     }
 
     private static func isIncomeQuestion(_ query: String) -> Bool {
-        if query.contains("收入") || query.contains("賺") || query.contains("出糧") { return true }
-        return containsAnyEnglish(query, ["income", "salary", "earn"])
+        if query.contains("收入") || query.contains("賺") || query.contains("出糧")
+            || query.contains("薪金") || query.contains("月薪") || query.contains("工資")
+            || query.contains("薪酬") || query.contains("花紅") || query.contains("雙糧") {
+            return true
+        }
+        return containsAnyEnglish(query, ["income", "salary", "earn", "payroll", "bonus"])
     }
 
     private static func isSavingsQuestion(_ query: String) -> Bool {
@@ -2435,6 +2515,7 @@ enum LocalAIAnswer {
         if isIncomeQuestion(query) { return true }
         if isSavingsQuestion(query) { return true }
         if isMerchantQuestion(query) { return true }
+        if matchedTopicQuestion(in: query) != nil { return true }
         if matchedCategory(in: query) != nil { return true }
         if matchedCustomCategory(in: query) != nil { return true }
         // 通用記帳意圖：問支出／消費／使錢（例如「今個月使咗幾多」）。
@@ -2635,9 +2716,15 @@ enum LocalAIAnswer {
         // 提到收入／薪金就睇收入方向，提到今日就只睇今日。
         if isBiggestQuestion(query) {
             let category = matchedCategory(in: query)
-            let direction: TransactionDirection = (asksIncome || category == .salary) ? .income : .expense
+            // Round15：「強積金最大一筆／交稅最大一筆」只睇嗰個主題，
+            // 唔好答成個月最大一筆支出。
+            let topic = matchedTopicQuestion(in: query)
+                .flatMap { $0.salaryCategoryOnly ? nil : $0 }
+            let direction: TransactionDirection = topic?.direction
+                ?? ((asksIncome || category == .salary) ? .income : .expense)
             let candidates = scoped.filter {
                 $0.direction == direction && (category == nil || $0.category == category)
+                    && (topic == nil || topicMatches($0, topic: topic!))
             }
             // 同額取最早嗰筆，結果穩定，唔受 fetch 次序影響。
             let biggest = candidates.sorted {
@@ -2711,6 +2798,45 @@ enum LocalAIAnswer {
                 return monthLabel + " has no spending records yet, highest day " + FeatureStore.maskedBalanceText(0) + "."
             }
             return monthLabel + "未有支出紀錄，使最多嗰日支出 " + FeatureStore.maskedBalanceText(0) + "。"
+        }
+
+        // (h2) Round15 稅務／強積金／差餉主題總額：問「今年」就計今年
+        // （唔計未來日期），問今個月／上個月跟返月份範圍，冇講時間就
+        // 跟今個月（同其他分支一致）。待確認／垃圾桶／轉賬唔計；
+        // 退稅係收入方向，唔扣交稅總額。
+        if let topic = matchedTopicQuestion(in: query) {
+            let asksYear = query.contains("今年") || query.contains("this year")
+            let pool: [LedgerTransaction]
+            let topicScopeZh: String
+            let topicScopeEn: String
+            if asksYear {
+                let year = Calendar.current.component(.year, from: now)
+                pool = transactions.filter {
+                    $0.status == .confirmed && !$0.isTrashed
+                        && $0.direction != .transfer
+                        && Calendar.current.component(.year, from: $0.createdAt) == year
+                        && $0.createdAt < tomorrowStart
+                }
+                topicScopeZh = "今年"
+                topicScopeEn = "this year"
+            } else {
+                pool = spending
+                topicScopeZh = monthLabel
+                topicScopeEn = monthLabelLower
+            }
+            let matches = pool.filter {
+                $0.direction == topic.direction && topicMatches($0, topic: topic)
+            }
+            let total = matches.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+            if en {
+                return topicScopeEn.prefix(1).uppercased() + String(topicScopeEn.dropFirst())
+                    + " " + topic.labelEn + " is "
+                    + FeatureStore.maskedBalanceText(total) + ", "
+                    + String(matches.count) + " transactions."
+            }
+            return topicScopeZh + topic.labelZh + " "
+                + FeatureStore.maskedBalanceText(total) + "，共 "
+                + String(matches.count) + " 筆。"
         }
 
         // (i) 今個月／上個月總支出同義詞（冇提到分類先入呢度，提到分類由下面答；

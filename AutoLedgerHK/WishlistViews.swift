@@ -628,7 +628,9 @@ final class WishlistViewModel: ObservableObject {
     @Published private(set) var likingIDs: Set<String> = []
 
     /// UI 截圖測試模式：本機示範資料，唔出網絡、唔寫 UserDefaults。
-    let isSeedMode: Bool
+    // Round15：immutable Bool，nonisolated 俾 View onAppear 等
+    // 非 MainActor context 讀都唔使跳 actor（同 mergedWishes 一樣）。
+    nonisolated let isSeedMode: Bool
     private let deviceID: String
     private var hasLoaded = false
     private var loadGeneration = 0
@@ -641,7 +643,7 @@ final class WishlistViewModel: ObservableObject {
 
     private static let deviceIDKey = "wishlistDeviceID"
     private static let likedIDsKey = "wishlistLikedIDs"
-    static let nicknameKey = "wishlistNickname"
+    nonisolated static let nicknameKey = "wishlistNickname"
 
     init() {
         #if DEBUG

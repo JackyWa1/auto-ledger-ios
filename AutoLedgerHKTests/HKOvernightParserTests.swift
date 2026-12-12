@@ -115,7 +115,7 @@ final class HKOvernightParserTests: XCTestCase {
             Case(message: "陳大文俾咗你 HK$200.00", amountMinor: 20000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
             Case(message: "收到租金 HKD 8,500.00，付款人：租客陳大文", amountMinor: 850000, direction: .income, merchant: "租客陳大文", category: .home, needsReview: false),
             Case(message: "轉賬成功 HKD 8,500.00，收款人：陳大文，備註：租金", amountMinor: 850000, direction: .transfer, merchant: "陳大文", category: .home, needsReview: false),
-            Case(message: "花紅 HKD 10,000.00 已入賬", amountMinor: 1000000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+            Case(message: "花紅 HKD 10,000.00 已入賬", amountMinor: 1000000, direction: .income, merchant: "未知商戶", category: .salary, needsReview: true), // Round15：花紅係薪金分類，唔再跌「其他」
             Case(message: "利息入賬 HKD 12.34", amountMinor: 1234, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
             Case(message: "現金回贈 HKD 20.00 已入賬至信用卡", amountMinor: 2000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
         ])

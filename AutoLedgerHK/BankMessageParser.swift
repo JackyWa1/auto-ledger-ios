@@ -135,7 +135,8 @@ enum BankMessageParser {
         if !containsAny(lower, explicitCompletedTransactionKeywords),
            containsAny(lower, failedTransactionKeywords)
             || containsAny(lower, amountDueNoticeKeywords)
-            || isFutureDebitNotice(lower) {
+            || isFutureDebitNotice(lower)
+            || isPaymentDueNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1094,6 +1095,18 @@ enum BankMessageParser {
         } else if afterBalance != nil {
             score -= 20
         }
+        // Round15 糧單／出糧通知：同一訊息有底薪、扣除強積金／薪俸稅、
+        // 實收三個金額嗰陣，入帳金額係實收（淨額），唔係底薪或者扣除額。
+        // 實收／淨額字眼貼住金額加分，扣除字眼貼住金額扣分；淨係得
+        // 扣除額一個金額嗰陣（自僱強積金扣賬）分數仍然 > 0，照入帳。
+        let beforeTail = String(before.suffix(24))
+        if containsAny(beforeTail, ["實收", "淨薪", "淨金額", "淨收入",
+                                    "net pay", "net salary", "net amount"]) {
+            score += 40
+        }
+        if containsAny(beforeTail, ["扣除", "扣減", "deduction", "deducted"]) {
+            score -= 40
+        }
         // 越早出現越似交易金額（結餘通常喺後面），輕微加分做 tie-break。
         score += max(0, 10 - range.location / 20)
         return score
@@ -1193,14 +1206,29 @@ enum BankMessageParser {
 
     // MARK: - 方向
 
+    /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
+    /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
+    /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
+    /// fallback 嗰陣 title 係「月薪／花紅」更會當支出。分類／方向／
+    /// 收入判斷／金額計分共用同一張表，唔好四邊唔一致。
+    /// 英文 commission 唔入表：銀行月結單 COMMISSION CHARGE 係手續費支出。
+    private static let salaryKeywords = [
+        "薪金", "出糧", "月薪", "工資", "工资", "薪酬", "底薪", "基本薪金",
+        "花紅", "雙糧", "年終獎金", "獎金", "佣金", "津貼", "加班費",
+        "遣散費", "長期服務金", "代通知金",
+        "payroll", "salary", "bonus", "allowance", "wages",
+        "net pay", "gross pay"
+    ]
+
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
-        "存入", "入賬", "入帳", "收到", "退款", "退回", "收款", "轉入",
+        "存入", "入賬", "入帳", "收到", "退款", "退回", "退稅", "收款", "轉入",
+        "到賬", "到帳", "到账", "tax refund",
         // PayMe／轉數快收款寫法：「陳大文已向你付款」「俾咗你」係收入，
         // 唔係支出（「付款」嗰個出現位置會喺 nearestDirectionDistance 跳過）。
         "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
-        "credited", "received", "refund", "deposited", "salary"
-    ]
+        "credited", "received", "refund", "deposited"
+    ] + salaryKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -1483,7 +1511,7 @@ enum BankMessageParser {
         (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten",
             // 書店
             "書店", "書局", "誠品", "eslite", "印書館", "bookstore", "page one", "文具"]),
-        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "insurance", "management fee"])
+        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee"])
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
@@ -1508,8 +1536,13 @@ enum BankMessageParser {
     }
 
     private static func classify(merchant: String, messageLower: String) -> ExpenseCategory {
-        // (a) 先用商戶名對商戶表判斷，淨係睇商戶名。
         let merchantLower = merchant.lowercased()
+        // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
+        // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
+        if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
+            return .salary
+        }
+        // (a) 先用商戶名對商戶表判斷，淨係睇商戶名。
         for (category, keywords) in merchantCategoryTable where containsAny(merchantLower, keywords) {
             return category
         }
@@ -1529,7 +1562,7 @@ enum BankMessageParser {
         // 次序重要：超市／交通要喺購物之前判斷。
         let rules: [(ExpenseCategory, [String])] = [
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃"]),
-            (.salary, ["薪金", "出糧", "salary"]),
+            (.salary, salaryKeywords),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
             (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨"]),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking"]),
@@ -1539,7 +1572,7 @@ enum BankMessageParser {
             (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental", "物理治療", "physio", "physical therapy", "針灸", "中藥", "余仁生", "位元堂", "華潤堂"]),
             (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書店", "書局", "誠品", "eslite", "bookstore", "文具"]),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
-            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "insurance", "management fee"]),
+            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee"]),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
             (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego"])
@@ -1577,15 +1610,28 @@ enum BankMessageParser {
         "statement is ready", "statement ready", "e-statement is ready",
         "your statement",
         "即將扣賬", "預定扣賬", "scheduled debit",
-        "will be debited", "will be charged"
+        "will be debited", "will be charged", "will be credited", "will be paid"
     ]
 
-    /// 未來扣賬通知：「將於 2027-01-01 扣賬 HKD 500」日期夾喺中間，
+    /// 未來扣賬／入賬通知：「將於 2027-01-01 扣賬 HKD 500」日期夾喺中間，
     /// 要「將於」＋扣賬類字眼一齊出現先算；淨係「信用卡將於…到期」
-    /// 唔可以誤殺同一訊息入面嘅真簽賬。
+    /// 唔可以誤殺同一訊息入面嘅真簽賬。Round15 補未來入賬：
+    /// 「薪金將於月底存入 HKD 30,000」「花紅將於下月發放」錢未到，
+    /// 唔可以提早當收入入帳（有已存入／已入賬等明確完成字眼就照入）。
     private static func isFutureDebitNotice(_ lower: String) -> Bool {
-        lower.contains("將於")
-            && containsAny(lower, ["扣賬", "扣款", "繳付", "自動轉賬"])
+        (lower.contains("將於") || lower.contains("將會"))
+            && containsAny(lower, ["扣賬", "扣款", "繳付", "自動轉賬", "扣除",
+                                   "存入", "入賬", "入帳", "發放", "出糧", "供款"])
+    }
+
+    /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
+    /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
+    /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
+    /// ＋繳付類字眼先算，有明確完成字眼（已繳付…）嗰陣唔適用。
+    private static func isPaymentDueNotice(_ lower: String) -> Bool {
+        containsAny(lower, ["請於", "須於", "繳付期限", "最後繳付日期",
+                            "please pay by", "payment is due"])
+            && containsAny(lower, ["繳付", "繳稅", "繳費", "付款", "pay"])
     }
 
     /// 釣魚／詐騙判斷：點擊連結類字眼，或者凍結／驗證戶口＋連結／登入。
@@ -1689,7 +1735,7 @@ enum BankMessageParser {
         "付款成功", "已付款", "已扣賬", "已扣款", "交易成功", "消費成功",
         "簽賬成功", "已簽賬", "轉賬成功", "轉帳成功", "已入賬", "已入帳",
         "已繳付", "繳付成功", "繳費成功", "已繳費", "已繳稅", "繳稅成功", "扣賬成功",
-        "還款成功", "已還款", "已退款", "退款成功", "已存入", "增值成功", "已增值",
+        "還款成功", "已還款", "已退款", "退款成功", "已存入", "增值成功", "已增值", "已出糧",
         "已收款", "payment successful", "paid successfully",
         "transaction successful", "txn approved", "was approved"
     ]
@@ -1698,7 +1744,13 @@ enum BankMessageParser {
     private static let failedTransactionKeywords = [
         "付款失敗", "扣賬失敗", "扣款失敗", "轉賬失敗", "轉帳失敗", "交易失敗",
         "未能扣賬", "未能付款", "未能成功扣賬", "退票",
-        "payment failed", "autopay failed", "declined"
+        // Round15：繳稅／供款／薪金入賬失敗以前唔喺表入面，
+        // 「自動轉賬繳稅失敗」會當支出、「薪金入賬失敗」會當收入入帳。
+        "繳稅失敗", "繳費失敗", "繳付失敗", "扣稅失敗", "供款失敗",
+        "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
+        "退稅失敗", "退款失敗",
+        "payment failed", "autopay failed", "declined",
+        "contribution failed", "credit failed"
     ]
 
     /// 係咪推廣訊息：推廣關鍵字／短連結／「查詢：…取消：」opt-out footer。
@@ -1716,19 +1768,21 @@ enum BankMessageParser {
     ]
 
     private static let incomeKeywords = [
-        "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "轉入",
-        "薪金", "出糧", "利息",
-        "credited", "received", "refund", "deposited", "salary"
-    ]
+        "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
+        "到賬", "到帳", "到账", "利息", "tax refund",
+        "credited", "received", "refund", "deposited"
+    ] + salaryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
         "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "交易金額", "金額",
         "存入", "入賬", "入帳", "收到", "退款", "繳費", "繳付", "繳稅", "轉賬", "轉帳",
-        "供款", "保費", "學費", "差餉", "管理費", "autopay", "還款", "增值",
+        "供款", "保費", "學費", "差餉", "地租", "管理費", "autopay", "還款", "增值",
+        "退稅", "扣除", "扣減", "mpf", "contribution",
+        "salaries tax", "tax payment", "income tax",
         "purchase", "spent", "debited", "paid", "charged", "credited",
         "received", "refund", "amount", "payment"
-    ]
+    ] + salaryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -1764,6 +1818,12 @@ enum BankMessageParser {
         "優品360", "蘇寧", "電器", "宜家家居", "實惠家居", "傢俬", "迪卡儂",
         "誠品書店", "書店", "玩具反斗城", "玩具", "寵物店", "寵物", "MCL戲院",
         "KTV", "Neway", "健身中心", "舒適堡", "美容院", "髮型屋", "理髮店",
-        "中醫", "物理治療", "余仁生", "華潤堂", "位元堂"
+        "中醫", "物理治療", "余仁生", "華潤堂", "位元堂",
+        // Round15：強積金受託人／積金易／地政總署，冇商戶標籤都抽到商戶，
+        // 唔使筆筆強積金供款都待確認。淨係「強積金供款入賬」冇受託人名
+        // 就維持未知商戶＋待確認（入 MPF 戶口唔係銀行現金收入，要用戶核對）。
+        "宏利強積金", "友邦強積金", "永明強積金", "滙豐強積金", "恒生強積金",
+        "中銀保誠強積金", "信安強積金", "富達強積金", "景順強積金",
+        "東亞強積金", "積金易", "地政總署", "差餉物業估價署"
     ]
 }
