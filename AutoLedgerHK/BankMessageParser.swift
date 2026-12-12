@@ -146,6 +146,9 @@ enum BankMessageParser {
            // Round33：租約登記費簡寫入面嘅「登記」係開支名
            // 本身，唔係推廣文案；推廣訊號少過兩組先豁免。
            !isMovingShorthand(lower),
+           // Round34：移民申請費簡寫入面嘅「申請」係開支名
+           // 本身，唔係推廣文案；推廣訊號少過兩組先豁免。
+           !isImmigrationShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -182,8 +185,11 @@ enum BankMessageParser {
         // 同「將於…扣賬」一樣，係未俾／未扣嘅錢，唔可以當支出或者轉賬。
         // 有明確完成字眼（已扣賬／繳費成功／還款成功…）就照常解析，
         // 唔俾呢度吞咗（例如還款成功訊息順帶提最低還款額）。
+        // Round34 修括號：以前 && 優先過 ||，通知判斷完全
+        // 唔受明確完成字眼豁免，明細同時寫預算／目標同
+        // 已付款／已扣賬（Round31–33 測試）會俾成條吞咗。
         if !containsAny(lower, explicitCompletedTransactionKeywords),
-           containsAny(lower, failedTransactionKeywords)
+           (containsAny(lower, failedTransactionKeywords)
             || containsAny(lower, amountDueNoticeKeywords)
             || isFutureDebitNotice(lower)
             || isPaymentDueNotice(lower)
@@ -199,7 +205,8 @@ enum BankMessageParser {
             || isDebtNotice(lower)
             || isCharityNotice(lower)
             || isSideHustleNotice(lower)
-            || isMovingNotice(lower) {
+            || isMovingNotice(lower)
+            || isImmigrationNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -596,6 +603,28 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round34：移民方向覆寫——簽證費／移民顧問／護照
+        // 續期「轉賬成功」係俾外人嘅雜費支出，唔係自己戶口
+        // 轉賬；簽證費／醫療附加費退款係收入（跟返雜費）。
+        // 信用卡還款／移民津貼／強積金永久離港提取喺
+        // immigrationKind 排除，照舊轉賬／薪金／資產轉賬。
+        let immigration = immigrationKind(in: lower, merchantLower: merchantLower)
+        if let immigration = immigration {
+            switch immigration {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, immigrationIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -719,6 +748,14 @@ enum BankMessageParser {
         // 零售商戶優先同津貼／酒店按金排除喺 movingKind。
         if moving != nil {
             category = .home
+        }
+
+        // Round34：移民分類固定「雜費」（簽證／護照／公證／
+        // 移民體檢／良民證一律雜費，退款跟返開支分類），
+        // 唔俾體檢醫療／顧問費薪金／保險家居搶走；零售
+        // 商戶優先同津貼／雅思／強積金排除喺 immigrationKind。
+        if immigration != nil {
+            category = .misc
         }
 
         // 7. 其他不確定因素。
@@ -1431,6 +1468,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round34：簽證費／移民顧問費唔係收入——裸「移民
+        // 顧問費」有「顧問費」自由工作字眼，捷徑 fallback
+        // 唔可以當收入；簽證費退款先係收入。
+        if immigrationKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1521,6 +1565,12 @@ enum BankMessageParser {
         if let moving = movingKind(
             in: merchantLower, merchantLower: merchantLower) {
             return moving == .expense
+        }
+        // Round34：簽證／護照／移民顧問商戶係支出商戶；
+        // 簽證費退款唔係消費商戶。
+        if let immigration = immigrationKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return immigration == .expense
         }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
@@ -1614,6 +1664,13 @@ enum BankMessageParser {
         // 按金退回係外部收入，都唔算強轉賬字眼；信用卡
         // 還款／增值照舊係。
         if movingKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round34：簽證費／移民顧問「轉賬成功」係俾外人
+        // 嘅錢，退款係外部收入，都唔算強轉賬字眼；信用卡
+        // 還款／增值照舊係。
+        if immigrationKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -1748,6 +1805,13 @@ enum BankMessageParser {
         // Round33：搬屋開支／按金退回係外部收支，唔填
         // 轉賬目的地；信用卡還款／銀包增值照舊填。
         if movingKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round34：移民開支／簽證費退款係外部收支，唔填
+        // 轉賬目的地；信用卡還款／銀包增值照舊填。
+        if immigrationKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -3630,6 +3694,133 @@ enum BankMessageParser {
         return nil
     }
 
+
+    /// Round34：香港移民開支用詞（移民外國：BN(O)／加拿大
+    /// Stream／澳洲簽證費、醫療附加費 IHS、移民顧問律師、
+    /// 移民體檢、良民證、公證翻譯；來港：高才通／優才／
+    /// 專才／受養人簽證、永居居留權申請；證件：特區護照
+    /// 續期換領、身份證補領換領、入境處收費），唔開新
+    /// 分類，一律歸「雜費」（同捐款／入貨一致，係一次性
+    /// 行政開支）。以前全 repo 零命中：「簽證費 HKD 15,000
+    /// 轉賬成功」變轉賬待確認、「移民顧問費」俾「顧問費」
+    /// 自由工作字眼搶做薪金、「移民體檢」跌做醫療、裸
+    /// 「簽證費」冇商戶抽取。裸「體檢／翻譯／律師費」唔入
+    /// 表——一般體檢係醫療、一般翻譯律師跟返各自分類，
+    /// 只認移民複合詞；雅思／IELTS 照舊教育（Round20），
+    /// 唔俾移民搶走；強積金永久離港提取照舊資產轉賬
+    /// （Round28），唔入呢度。
+    private static let immigrationExpenseKeywords = [
+        "移民開支", "移民支出", "移民費用", "移民費",
+        "移民顧問費", "移民顧問", "移民律師費", "移民律師",
+        "移民申請費", "移民申請", "移民公司", "移民中介",
+        "移民體檢費", "移民體檢", "移民保險",
+        "英國移民", "加拿大移民", "澳洲移民", "澳大利亞移民",
+        "美國移民", "投資移民申請", "投資移民",
+        "簽證申請費", "簽證費", "簽證費用", "簽證申請",
+        "工作簽證", "學生簽證", "配偶簽證", "受養人簽證",
+        "探親簽證", "旅遊簽證", "電子簽證", "落地簽證",
+        "簽證續期費", "簽證續期", "續簽費", "續簽",
+        "bn(o)簽證", "bno簽證", "bn(o) visa", "bno visa",
+        "醫療附加費", "immigration health surcharge",
+        "高才通申請", "高才通", "優才計劃", "專才計劃",
+        "受養人申請", "永居申請", "居留權申請",
+        "入境處收費", "入境處費用", "入境事務處收費",
+        "護照續期費", "護照續期", "護照換領", "護照申請費",
+        "特區護照費", "特區護照", "護照費", "護照",
+        "身份證換領", "身份證補領", "補領身份證",
+        "換領身份證", "身份證費",
+        "良民證", "無犯罪紀錄證明", "無犯罪證明",
+        "公證費", "文件公證", "公證翻譯", "翻譯公證",
+        "移民文件翻譯", "學歷認證費", "學歷認證",
+        "visa fee", "visa application", "work visa",
+        "student visa", "spouse visa", "dependant visa",
+        "dependent visa", "tourist visa", "evisa", "e-visa",
+        "immigration consultant", "immigration lawyer",
+        "immigration fee", "immigration application",
+        "passport renewal", "passport fee",
+        "police clearance", "notary fee", "notarisation",
+        "notarization",
+        "移民", "簽證"
+    ]
+
+    /// Round34：簽證費／醫療附加費退款係收入，跟返開支
+    /// 分類「雜費」（同按金退回跟家居慣例），唔當薪金。
+    /// 以前「簽證費退款 HKD 15,000 已入賬」靠「退款」判
+    /// 收入但分類跌做其他，仲可能俾「簽證費」支出表搶。
+    private static let immigrationIncomeKeywords = [
+        "簽證費退款", "簽證退款", "退回簽證費",
+        "醫療附加費退款", "移民費退款", "移民退款",
+        "護照費退款", "申請費退回",
+        "visa fee refund", "visa refund",
+        "immigration health surcharge refund", "ihs refund"
+    ]
+
+    private static let immigrationCategoryKeywords =
+        immigrationExpenseKeywords + immigrationIncomeKeywords
+
+    /// Round34：移民訊息方向種類。開支同退款都歸雜費。
+    private enum ImmigrationKind {
+        case income, expense
+    }
+
+    /// 判斷訊息係邊種移民交易，唔係回 nil。移民／簽證
+    /// 津貼（薪金）、雅思語言試（教育）、強積金提取
+    /// （資產轉賬）、移民顧問自己收費收入（供應商收入）、
+    /// 信用卡還款全部唔入。商戶名優先：惠康買護照套、
+    /// 誠品買移民書照跟商戶表（跟 Round18–33 慣例）。
+    /// 次序重要：退款複合詞贏裸「簽證費」支出詞；但明細
+    /// 明講實付／已付款嘅簽證費贏順帶提嘅退款（成筆係
+    /// 支出）。
+    private static func immigrationKind(
+        in lower: String, merchantLower: String = ""
+    ) -> ImmigrationKind? {
+        if containsAny(lower, ["移民津貼", "簽證津貼",
+                               "relocation allowance",
+                               "強積金", "公積金",
+                               "雅思", "ielts", "托福", "toefl"]) {
+            return nil
+        }
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment"]) {
+            return nil
+        }
+        // 移民顧問／律師收到客戶錢入賬係供應商收入，唔係
+        // 自己俾移民費；有付款字眼先當移民開支。
+        if containsAny(lower, ["移民顧問費", "移民律師費",
+                               "移民顧問", "移民律師"]),
+           containsAny(lower, ["已入賬", "已入帳", "收到",
+                               "收款", "收入", "credited",
+                               "received"]),
+           !containsAny(lower, ["已付款", "付款成功", "已扣賬",
+                                "已扣款", "轉賬成功"]) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, immigrationCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, ["移民開支", "移民支出",
+                               "移民費用", "移民費", "簽證費",
+                               "移民顧問費", "護照續期"]),
+           containsAny(lower, ["實付", "已付款", "已扣賬",
+                               "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, immigrationIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, immigrationExpenseKeywords) {
+            return .expense
+        }
+        return nil
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -3690,6 +3881,9 @@ enum BankMessageParser {
         // Round33：按金退回係收入方向（搬屋開支喺支出表，
         // 距離決勝後 parse 搬屋覆寫定方向）。
         + movingIncomeKeywords
+        // Round34：簽證費退款係收入方向（移民開支喺支出
+        // 表，距離決勝後 parse 移民覆寫定方向）。
+        + immigrationIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -3714,6 +3908,8 @@ enum BankMessageParser {
         + sideHustleExpenseKeywords
         // Round33：搬屋費／倉租／租金按金係支出方向。
         + movingExpenseKeywords
+        // Round34：簽證費／移民顧問費係支出方向。
+        + immigrationExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -3976,7 +4172,9 @@ enum BankMessageParser {
         // classify 收入預檢／parse 方向覆寫會拗返做薪金收入。
         (.misc, gigBusinessExpenseKeywords
             // Round32：副業入貨／檔租商戶名預設雜費支出。
-            + sideHustleExpenseKeywords),
+            + sideHustleExpenseKeywords
+            // Round34：移民／簽證／護照商戶名預設雜費。
+            + immigrationCategoryKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -4326,6 +4524,19 @@ enum BankMessageParser {
                       merchantLower: merchantLower) != nil {
             return .home
         }
+        // Round34：移民預檢——移民體檢（體檢醫療）、移民
+        // 顧問費（顧問費薪金）、移民保險（保險家居）一律
+        // 雜費，簽證費退款入賬唔會變薪金，排喺自由工作
+        // 預檢之前。零售商戶優先同津貼／雅思排除喺
+        // immigrationKind。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["移民津貼", "簽證津貼"]) {
+            return .salary
+        }
+        if immigrationKind(in: merchantLower + " " + messageLower,
+                           merchantLower: merchantLower) != nil {
+            return .misc
+        }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
         // 唔預檢就會俾商戶表搶走。要有收入字眼先拗，付款請人
@@ -4410,6 +4621,9 @@ enum BankMessageParser {
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃",
                              "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱"]),
             (.salary, salaryKeywords),
+            // Round34：移民全文鏡像（未知商戶靠全文分類）；
+            // 津貼排喺上面薪金，移民津貼唔會變雜費支出。
+            (.misc, immigrationCategoryKeywords),
             // Round21：營運開支全文鏡像（未知商戶靠全文分類）；
             // 收入字眼預檢喺上面，平台結算入賬唔會變雜費支出。
             (.misc, gigBusinessExpenseKeywords),
@@ -4961,6 +5175,45 @@ enum BankMessageParser {
         return false
     }
 
+
+    /// Round34：移民申請費簡寫入面嘅「申請」係開支名
+    /// 本身，唔係推廣文案。推廣訊號少過兩組先豁免，移民
+    /// 優惠推廣（多組訊號）照忽略。
+    private static func isImmigrationShorthand(_ lower: String) -> Bool {
+        immigrationKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Round34：移民預算／報價／預計移民費／簽證申請審批
+    /// 中／投資移民投資額要求／資金證明存款要求／累計
+    /// 移民開支係未俾或者已入過帳嘅錢，唔係今次交易；
+    /// 以前「移民預算 HKD 500,000」「投資移民投資額要求
+    /// HKD 30,000,000」「簽證申請審批中 HKD 15,000」會當
+    /// 支出入帳，真俾嗰陣再入一次雙重計算。已有明確
+    /// 完成字眼（已付款／已繳付…）嗰陣 caller 唔適用，
+    /// 明細同時寫預算同已付款照入付款嗰筆。
+    private static func isImmigrationNotice(_ lower: String) -> Bool {
+        guard immigrationKind(in: lower) != nil
+            || containsAny(lower, ["移民預算", "移民報價",
+                                   "預計移民", "投資額要求",
+                                   "資金證明", "存款要求"])
+        else { return false }
+        if containsAny(lower, ["移民預算", "移民開支預算",
+                               "移民報價", "報價單",
+                               "預計移民費", "預計移民開支",
+                               "簽證申請審批", "申請審批中",
+                               "簽證未批", "尚未批出簽證",
+                               "簽證費未繳", "移民費未繳",
+                               "投資額要求", "資金證明要求",
+                               "存款要求", "移民存款要求",
+                               "累計移民開支", "移民開支總額",
+                               "immigration quote",
+                               "immigration budget",
+                               "visa pending"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -5152,6 +5405,8 @@ enum BankMessageParser {
         + sideHustleExpenseKeywords
         // Round33：搬屋費／倉租／按金都係交易字眼。
         + movingExpenseKeywords
+        // Round34：簽證費／移民顧問費都係交易字眼。
+        + immigrationExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -5177,6 +5432,9 @@ enum BankMessageParser {
         // Round33：按金退回係收入字眼（搬屋開支唔入呢度，
         // looksLikeIncome 搬屋守衛先判）。
         + movingIncomeKeywords
+        // Round34：簽證費退款係收入字眼（移民開支唔入
+        // 呢度，looksLikeIncome 移民守衛先判）。
+        + immigrationIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -5209,6 +5467,9 @@ enum BankMessageParser {
         // Round33：搬屋用詞貼住金額嗰陣係交易金額；實退
         // 標籤要贏按金總額／預算字眼。
         + movingCategoryKeywords
+        // Round34：移民用詞貼住金額嗰陣係交易金額；實付
+        // 標籤要贏預算／投資額要求字眼。
+        + immigrationCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -5253,7 +5514,13 @@ enum BankMessageParser {
         // Round33：搬屋預算／報價／累計搬屋開支／按金
         // 總額係預算快照，唔好揀預算數當今期搬屋費入帳。
         "搬屋預算", "預計搬屋費", "搬屋報價",
-        "累計搬屋開支", "搬屋開支總額", "按金總額"
+        "累計搬屋開支", "搬屋開支總額", "按金總額",
+        // Round34：移民預算／報價／投資額要求／資金證明／
+        // 累計移民開支係預算快照，唔好揀預算數當今期
+        // 簽證費入帳。
+        "移民預算", "預計移民費", "移民報價",
+        "累計移民開支", "移民開支總額", "投資額要求",
+        "資金證明要求", "存款要求"
     ]
 
     private static let knownMerchants = [
@@ -5468,6 +5735,23 @@ enum BankMessageParser {
         "搬屋紙箱", "搬屋保險",
         "退租按金退回", "按金退回", "退回按金",
         "退租按金", "押金退回", "收到租客按金",
-        "搬屋", "搬運", "租倉", "按金", "押金"
+        "搬屋", "搬運", "租倉", "按金", "押金",
+        // Round34：移民／簽證／護照簡寫，冇商戶標籤都抽
+        // 到商戶，方向唔肯定嗰陣開支詞當支出、簽證費退款
+        // 當收入（預算／報價／審批中通知上面已先忽略）。
+        // 長複合詞同位置揀較長嗰個，唔會抽走「簽證費退款」
+        // 剩「簽證費」、「移民顧問費」剩「移民」。
+        "移民開支", "移民費用", "移民顧問費", "移民律師費",
+        "移民申請費", "移民體檢費", "移民體檢",
+        "簽證申請費", "簽證費退款", "簽證費", "簽證續期",
+        "工作簽證", "學生簽證", "配偶簽證", "受養人簽證",
+        "醫療附加費退款", "醫療附加費",
+        "高才通申請", "優才計劃", "專才計劃",
+        "永居申請", "居留權申請", "入境處收費",
+        "護照續期費", "護照續期", "護照換領", "特區護照",
+        "身份證換領", "身份證補領", "補領身份證",
+        "良民證", "無犯罪紀錄證明", "公證費", "文件公證",
+        "學歷認證費", "移民費退款",
+        "移民", "簽證", "護照"
     ]
 }

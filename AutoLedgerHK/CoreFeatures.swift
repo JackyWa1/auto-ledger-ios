@@ -3370,6 +3370,50 @@ enum LocalAIAnswer {
                                                    "mini storage",
                                                    "rental deposit"])
         }
+        // Round34：移民主題——移民開支（簽證費／移民顧問／
+        // 護照續期／公證／移民體檢）同簽證費退款分開計，
+        // 唔好俾雜費分類總額（包寵物／捐款／入貨）答非
+        // 所問。排喺稅務之後：「移民交稅幾多」照答稅；
+        // 簽證費退款查詢排先，唔俾移民開支主題搶走。
+        let asksVisaRefund = query.contains("簽證費退款")
+            || query.contains("簽證退款") || query.contains("醫療附加費退款")
+            || query.contains("移民費退款")
+            || query.contains("visa refund")
+        if asksVisaRefund {
+            return TopicQuestion(labelZh: "簽證費退款",
+                                 labelEn: "visa fee refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["簽證費退款",
+                                                   "簽證退款",
+                                                   "醫療附加費退款",
+                                                   "移民費退款",
+                                                   "退回簽證費"],
+                                 englishKeywords: ["visa refund",
+                                                   "visa fee refund"])
+        }
+        let asksImmigrationExpense = query.contains("移民開支")
+            || query.contains("移民支出") || query.contains("移民費")
+            || query.contains("簽證費") || query.contains("移民顧問")
+            || query.contains("護照續期") || query.contains("移民幾多")
+            || query.contains("immigration expense")
+            || query.contains("immigration cost")
+            || query.contains("visa fee")
+        if asksImmigrationExpense {
+            return TopicQuestion(labelZh: "移民開支",
+                                 labelEn: "immigration expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["移民", "簽證",
+                                                   "護照", "身份證",
+                                                   "良民證", "公證",
+                                                   "高才通", "優才計劃",
+                                                   "專才計劃",
+                                                   "醫療附加費",
+                                                   "入境處收費",
+                                                   "學歷認證"],
+                                 englishKeywords: ["immigration",
+                                                   "visa fee",
+                                                   "passport renewal"])
+        }
         let asksBusinessExpense = query.contains("生意開支")
             || query.contains("營運開支") || query.contains("自由工作開支")
             || query.contains("自由工作支出") || query.contains("兼職開支")
