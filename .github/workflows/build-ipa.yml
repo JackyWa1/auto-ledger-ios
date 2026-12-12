@@ -1,7 +1,8 @@
 name: Build unsigned IPA
 
 # 觸發：手動撳掣，或者 push 去 main。
-# Runner 用 macos-15（GitHub 託管嘅 Mac，預載 Xcode）。
+# Runner 用 xcode-27（GitHub Xcode 27 image，預設 Xcode 27.1，另有 27.2）。
+# Duo 全屏需要 iOS 27.1 SDK / Xcode 27.1+，macos-15/26 image 冇 Xcode 27。
 # 兩個 job 分開行：test 失敗唔會阻住 IPA artifact 產出，
 # 但 test 紅咗即係 parser 有問題，唔好當冇事，要睇返 log。
 "on":
@@ -13,10 +14,20 @@ name: Build unsigned IPA
 jobs:
   test:
     name: Unit tests (simulator)
-    runs-on: macos-15
+    runs-on: xcode-27
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Select newest Xcode 27
+        run: |
+          set -euo pipefail
+          # 揀 image 入面最新 Xcode 27.x（>=27.1 先支援 Duo 全屏）
+          APP=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$APP" ]; then sudo xcode-select -s "$APP/Contents/Developer"; fi
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK: $SDK"
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -53,10 +64,20 @@ jobs:
 
   build-ipa:
     name: Build unsigned IPA
-    runs-on: macos-15
+    runs-on: xcode-27
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Select newest Xcode 27
+        run: |
+          set -euo pipefail
+          # 揀 image 入面最新 Xcode 27.x（>=27.1 先支援 Duo 全屏）
+          APP=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$APP" ]; then sudo xcode-select -s "$APP/Contents/Developer"; fi
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK: $SDK"
 
       - name: Install XcodeGen
         run: brew install xcodegen

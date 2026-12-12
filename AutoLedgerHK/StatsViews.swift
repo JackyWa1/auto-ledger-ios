@@ -21,6 +21,8 @@ struct StatsView: View {
     @State private var showingMerchantSheet = false
     // v4.1.10：日粒度撳柱揀日（窗口尾日偏移，箭嘴照舊逐段移）。
     @State private var dayShift = 0
+    // v4.1.15：圖表左右拉跟手位移（放手吸附一段）。
+    @State private var chartDragX: CGFloat = 0
 
     private var displayedMonth: Date {
         LedgerFormat.month(byAdding: monthOffset, to: Date())
@@ -288,7 +290,7 @@ struct StatsView: View {
     private var periodSelector: some View {
         HStack(spacing: 2) {
             Button {
-                periodOffset -= 1
+                movePeriod(by: -1)
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.subheadline)
@@ -303,7 +305,7 @@ struct StatsView: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
             Button {
-                periodOffset += 1
+                movePeriod(by: 1)
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.subheadline)
@@ -312,8 +314,8 @@ struct StatsView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(periodOffset >= 0 && dayShift >= 0)
-            .opacity(periodOffset >= 0 && dayShift >= 0 ? 0.3 : 1.0)
+            .disabled(!canMoveForward)
+            .opacity(canMoveForward ? 1.0 : 0.3)
         }
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 4)
@@ -381,6 +383,8 @@ struct StatsView: View {
                 }
             }
             .frame(height: 210)
+            .offset(x: chartDragX)
+            .simultaneousGesture(chartSwipeGesture)
             if !legendCategories.isEmpty {
                 legendView
             }
@@ -390,6 +394,51 @@ struct StatsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
+    // v4.1.15：期間移動統一封頂，唔去未來。
+    // 日粒度 combined = periodOffset*7+dayShift 必須 <= 0（舊 bug：dayShift 負數時
+    // 右箭嘴照加 periodOffset，一跳就去到未來 12月24-30日）。
+    private var canMoveForward: Bool {
+        if granularity == "日" {
+            return periodOffset * 7 + dayShift < 0
+        }
+        return periodOffset < 0
+    }
+
+    private func movePeriod(by steps: Int) {
+        if granularity == "日" {
+            let combined = min(0, periodOffset * 7 + dayShift + steps * 7)
+            periodOffset = combined / 7
+            dayShift = combined - periodOffset * 7
+        } else {
+            periodOffset = min(0, periodOffset + steps)
+        }
+    }
+
+    // 左右拉切期（Apple 健康式）：跟手位移，放手吸附一段；
+    // 向右拉睇之前、向左拉返嚟；已到而家嗰段向左拉有橡筋阻力，唔去未來。
+    private var chartSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                let dx = value.translation.width
+                if dx < 0 && !canMoveForward {
+                    chartDragX = dx * 0.3
+                } else {
+                    chartDragX = dx
+                }
+            }
+            .onEnded { value in
+                let dx = value.predictedEndTranslation.width
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    chartDragX = 0
+                    if dx > 60 {
+                        movePeriod(by: -1)
+                    } else if dx < -60 {
+                        movePeriod(by: 1)
+                    }
+                }
+            }
+    }
+
     // 撳柱揀段：周／月直接移 periodOffset；日就將窗口尾日移去嗰日。
     private func selectBar(at index: Int) {
         let lastIndex = periodBars.count - 1
@@ -397,9 +446,11 @@ struct StatsView: View {
             return
         }
         if granularity == "日" {
-            dayShift += index - lastIndex
+            let combined = min(0, periodOffset * 7 + dayShift + index - lastIndex)
+            periodOffset = combined / 7
+            dayShift = combined - periodOffset * 7
         } else {
-            periodOffset += index - lastIndex
+            periodOffset = min(0, periodOffset + index - lastIndex)
         }
     }
 
