@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import UIKit
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
@@ -1354,12 +1355,16 @@ struct StatementImportView: View {
             }
             .listRowBackground(Theme.card)
         }
-        // v4.1.13：Ching 匯出檔喺「檔案」入面可能冇 .csv 副檔名，UTI 唔中
-        // commaSeparatedText/plainText/data，成個檔灰咗撳唔到。加 .item 做
-        // 最後 fallback，任何檔案都揀得；揀完喺 handleImport 驗內容，
-        // 唔啱格式先出清楚錯誤，唔會亂入數據。
-        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.commaSeparatedText, .pdf, .plainText, .text, .spreadsheet, .data, .content, .item]) { result in
-            handleImport(result)
+        // v4.1.14：SwiftUI fileImporter 就算加 .item，冇副檔名嘅 Ching 檔
+        // 喺 Duo 真機仍然灰咗撳唔到。改用 UIKit UIDocumentPicker
+        // （asCopy，forOpeningContentTypes [.item]），任何檔案都揀得，
+        // 揀完喺 handleImport 驗內容，唔啱格式先出清楚錯誤。
+        .sheet(isPresented: $showingImporter) {
+            StatementDocumentPicker { result in
+                showingImporter = false
+                handleImport(result)
+            }
+            .ignoresSafeArea()
         }
         .sheet(isPresented: $showingChingPreview) {
             if let preview = chingPreview {
@@ -1440,6 +1445,39 @@ struct StatementImportView: View {
             }
         case .failure(let error):
             message = AppLanguage.text("匯入失敗：", "Import failed: ", code: appLanguage) + error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 文件揀選器（UIKit，任何檔案都揀得）
+
+struct StatementDocumentPicker: UIViewControllerRepresentable {
+    let onPick: (Result<URL, Error>) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (Result<URL, Error>) -> Void
+        init(onPick: @escaping (Result<URL, Error>) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first {
+                onPick(.success(url))
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            // 用戶取消，唔當錯誤，唔出訊息。
         }
     }
 }
