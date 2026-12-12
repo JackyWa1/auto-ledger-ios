@@ -1183,14 +1183,26 @@ enum BackupHelper {
 enum StatementImporter {
     @MainActor
     static func importCSV(text: String, context: ModelContext, ledgerName: String) -> String {
-        let lines = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        var cleanText = text
+        if cleanText.hasPrefix("\u{FEFF}") { cleanText = String(cleanText.dropFirst()) }
+        let lines = splitCSVRecords(cleanText).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if lines.isEmpty { return AppLanguage.text("檔案係空嘅。", "The file is empty.") }
-        // v4.1.6：第一行如果係 header（欄名），按欄名對應，唔再靠啟發式估。
+        // Round6：銀行 CSV（匯豐／恒生／中銀）成日喺 header 前有戶口資料行
+        // （Account Number／Statement Period…），header 唔一定係第一行；
+        // 喺頭 10 行入面搵真正 header，之前嘅行當 preamble 跳過。
+        // header 必須有日期欄，兼日期欄個值唔係真日期（唔好將
+        // 「Statement Date,2026-12-31」呢啲資料行誤認做 header）。
         var header: CSVHeader? = nil
         var startIndex = 0
-        if let detected = CSVHeader(from: splitCSVLine(lines[0])), detected.matchedCount >= 2 {
-            header = detected
-            startIndex = 1
+        for index in 0..<min(lines.count, 10) {
+            let fields = splitCSVLine(lines[index])
+            if let detected = CSVHeader(from: fields), detected.matchedCount >= 2,
+               let dateIndex = detected.date, dateIndex < fields.count,
+               dateValue(from: fields[dateIndex]) == nil {
+                header = detected
+                startIndex = index + 1
+                break
+            }
         }
         var inserted = 0
         var skipped = 0
@@ -1201,15 +1213,23 @@ enum StatementImporter {
         for line in lines[startIndex...] {
             let fields = splitCSVLine(line)
             if fields.count < 2 { skipped += 1; continue }
-            // PDF 內文可能每頁重複 header 行，見到就略過。
-            if let repeated = CSVHeader(from: fields), repeated.matchedCount >= 2 { continue }
+            // PDF 內文可能每頁重複 header 行，見到就略過。日期欄係真日期
+            // 嘅係資料行，唔可以因為商戶名有「amount/type」字眼就跳過。
+            if let repeated = CSVHeader(from: fields), repeated.matchedCount >= 2,
+               let repeatedDate = repeated.date, repeatedDate < fields.count,
+               dateValue(from: fields[repeatedDate]) == nil { continue }
             guard let parsed = parseStatementLine(fields: fields, header: header) else {
                 skipped += 1
                 continue
             }
-            let fingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
+            // Round6：指紋用正規化欄位（引號有無、128.0 vs 128.00、
+            // 日期格式唔同都撞得返），但保留結餘欄數值去分同一日
+            // 同金額嘅兩筆真交易。舊版原文指紋一併查，升級後再入
+            // 舊檔唔會重複。
+            let fingerprint = statementFingerprint(fields: fields)
+            let legacyFingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
             let descriptor = FetchDescriptor<LedgerTransaction>(
-                predicate: #Predicate { $0.fingerprint == fingerprint }
+                predicate: #Predicate { $0.fingerprint == fingerprint || $0.fingerprint == legacyFingerprint }
             )
             let existing = (try? context.fetch(descriptor)) ?? []
             if !existing.isEmpty { skipped += 1; duplicates += 1; continue }
@@ -1228,6 +1248,7 @@ enum StatementImporter {
                 note: "月結單匯入"
             )
             transaction.ledgerName = ledgerName
+            transaction.hkdMinor = parsed.hkdMinor
             context.insert(transaction)
             inserted += 1
         }
@@ -1264,8 +1285,95 @@ enum StatementImporter {
         #endif
     }
 
+    /// Round6：按 CSV record 切行，引號入面嘅換行（商戶／備註多行）
+    /// 唔切開。引號唔成對（例如商戶名有吋號）就退返逐行切，
+    /// 唔好將之後嘅行全部黏埋一齊。
+    private static func splitCSVRecords(_ text: String) -> [String] {
+        var records: [String] = []
+        var current = ""
+        var inQuotes = false
+        var index = text.startIndex
+        while index < text.endIndex {
+            let char = text[index]
+            if char == "\"" {
+                let next = text.index(after: index)
+                if inQuotes && next < text.endIndex && text[next] == "\"" {
+                    current.append(char)
+                    current.append(text[next])
+                    index = text.index(after: next)
+                    continue
+                }
+                inQuotes.toggle()
+                current.append(char)
+                index = next
+                continue
+            }
+            if (char == "\n" || char == "\r") && !inQuotes {
+                records.append(current)
+                current = ""
+                index = text.index(after: index)
+                continue
+            }
+            current.append(char)
+            index = text.index(after: index)
+        }
+        if inQuotes {
+            return text.components(separatedBy: .newlines)
+        }
+        records.append(current)
+        return records
+    }
+
+    /// Round6：重複匯入指紋。欄位正規化：日期統一 yyyy-MM-dd、
+    /// 金額統一兩位小數（連 DR/CR）、文字細楷兼壓縮空白、尾隨空欄剔走。
+    /// 結餘等其他欄照保留數值，同一日同金額買兩次（結餘唔同）
+    /// 唔會俾誤判重複。
+    private static func statementFingerprint(fields: [String]) -> String {
+        var parts = fields.map { field -> String in
+            let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let date = dateValue(from: trimmed) {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
+                formatter.dateFormat = "yyyy-MM-dd"
+                return "d:" + formatter.string(from: date)
+            }
+            if isAmountLikeField(trimmed), let amount = amountValue(from: trimmed) {
+                var part = "a:" + String(format: "%.2f", amount.value)
+                if let hint = amount.directionHint {
+                    part += hint == .expense ? "dr" : "cr"
+                }
+                return part
+            }
+            return trimmed.lowercased()
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        }
+        while parts.last == "" { parts.removeLast() }
+        return BankMessageParser.fingerprint(for: "statement|" + parts.joined(separator: "|"))
+    }
+
+    /// 成個欄位係咪純金額寫法（貨幣標記／DR/CR／千分位以外冇其他文字），
+    /// 先可以喺指紋入面正規化，唔好將「Shop 123」變成金額。
+    private static func isAmountLikeField(_ field: String) -> Bool {
+        var text = field.uppercased()
+        for token in ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP", "KRW",
+                      "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "HK$", "US$",
+                      "$", "¥", "DR", "CR", ",", " ", "(", ")"] {
+            text = text.replacingOccurrences(of: token, with: "")
+        }
+        return !text.isEmpty && text.allSatisfy { "0123456789.-+".contains($0) }
+            && text.contains(where: { $0.isNumber })
+    }
+
     /// v4.1.6：真正 CSV 解析：支援引號內逗號（"百佳, 超市" 唔切開）同引號轉義（"" 代表一個引號）。
     private static func splitCSVLine(_ line: String) -> [String] {
+        // Round6：中銀等有啲匯出係 tab 分隔，唔好用空白切到商戶名散晒。
+        if !line.contains(",") && line.contains("\t") {
+            return line.components(separatedBy: "\t")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+        }
         if line.contains(",") {
             var fields: [String] = []
             var current = ""
@@ -1300,31 +1408,105 @@ enum StatementImporter {
     }
 
     /// CSV header 欄位對應（日期／商戶／金額／貨幣／方向）。
+    /// Round6 香港銀行月結單變體：
+    /// - 匯豐 Debit/Credit/Balance、恒生 Withdrawal/Deposit（提款／存款）、
+    ///   中銀 支出／存入：金額分兩欄，邊欄有數就係邊個方向。
+    /// - Balance／結餘／餘額欄永遠唔係交易金額（「結餘金額」都唔係），
+    ///   唔好俾佢搶 Amount 位。
+    /// - 外幣行 Original Amount + Amount (HKD)：原幣做主金額，
+    ///   港幣欄入 hkdMinor；得 Amount (JPY) 呢種欄名就由欄名認貨幣。
+    /// - Posting/Value Date 同 Transaction Date 並存時用交易日。
     private struct CSVHeader {
         var date: Int? = nil
         var merchant: Int? = nil
         var amount: Int? = nil
+        var hkdAmount: Int? = nil
+        var debit: Int? = nil
+        var credit: Int? = nil
+        var balance: Int? = nil
         var currency: Int? = nil
         var direction: Int? = nil
+        /// 主金額欄名帶嘅貨幣（例如「Amount (JPY)」），冇貨幣欄嗰陣用。
+        var amountCurrencyCode: String? = nil
+        /// Debit/Credit 欄名帶嘅貨幣（例如「Debit (USD)」）。
+        var debitCreditCurrencyCode: String? = nil
+        private var dateIsPosting = false
 
         var matchedCount: Int {
-            [date, merchant, amount, currency, direction].compactMap { $0 }.count
+            [date, merchant, amount, debit, credit, balance, currency, direction]
+                .compactMap { $0 }.count
         }
 
         init?(from fields: [String]) {
+            var amountCandidates: [(index: Int, currency: String?)] = []
             for (index, field) in fields.enumerated() {
-                let lower = field.lowercased().trimmingCharacters(in: .whitespaces)
-                if date == nil && (lower.contains("date") || lower.contains("日期") || lower.contains("交易日")) {
-                    date = index
-                } else if merchant == nil && (lower.contains("merchant") || lower.contains("商戶") || lower.contains("商店") || lower.contains("名稱") || lower.contains("description") || lower.contains("描述") || lower.contains("摘要")) {
-                    merchant = index
-                } else if amount == nil && (lower.contains("amount") || lower.contains("金額")) {
-                    amount = index
-                } else if currency == nil && (lower.contains("currency") || lower.contains("貨幣") || lower.contains("幣別") || lower.contains("幣種")) {
-                    currency = index
-                } else if direction == nil && (lower.contains("direction") || lower.contains("方向") || lower.contains("dr/cr") || lower.contains("借貸") || lower.contains("收支") || lower.contains("type") || lower.contains("類型")) {
-                    direction = index
+                let lower = field.lowercased()
+                    .replacingOccurrences(of: "\u{FEFF}", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                if lower.isEmpty { continue }
+                if lower.contains("balance") || lower.contains("結餘") || lower.contains("餘額") {
+                    if balance == nil { balance = index }
+                } else if lower.contains("dr/cr") || lower.contains("debit/credit")
+                            || lower.contains("借貸") {
+                    if direction == nil { direction = index }
+                } else if lower.contains("debit") || lower.contains("withdrawal")
+                            || lower.contains("提款") || lower.contains("支取")
+                            || lower.contains("借方") || lower.hasPrefix("支出") {
+                    if debit == nil {
+                        debit = index
+                        debitCreditCurrencyCode = StatementImporter.currencyCode(from: field)
+                    }
+                } else if lower.contains("deposit") || lower.contains("存款")
+                            || lower.contains("存入") || lower.contains("貸方")
+                            || lower.hasPrefix("收入")
+                            || (lower.contains("credit") && !lower.contains("card")) {
+                    if credit == nil {
+                        credit = index
+                        if debitCreditCurrencyCode == nil {
+                            debitCreditCurrencyCode = StatementImporter.currencyCode(from: field)
+                        }
+                    }
+                } else if lower.contains("date") || lower.contains("日期")
+                            || lower.contains("交易日") {
+                    let isPosting = lower.contains("posting") || lower.contains("value")
+                        || lower.contains("記賬") || lower.contains("入賬")
+                        || lower.contains("結算")
+                    if date == nil {
+                        date = index
+                        dateIsPosting = isPosting
+                    } else if dateIsPosting && !isPosting {
+                        date = index
+                        dateIsPosting = false
+                    }
+                } else if lower.contains("merchant") || lower.contains("description")
+                            || lower.contains("details") || lower.contains("particulars")
+                            || lower.contains("narrative") || lower.contains("商戶")
+                            || lower.contains("商店") || lower.contains("名稱")
+                            || lower.contains("描述") || lower.contains("摘要")
+                            || lower.contains("詳情") || lower.contains("明細")
+                            || lower.contains("備註") {
+                    if merchant == nil { merchant = index }
+                } else if lower.contains("amount") || lower.contains("金額") {
+                    amountCandidates.append(
+                        (index: index, currency: StatementImporter.currencyCode(from: field)))
+                } else if lower.contains("currency") || lower.contains("貨幣")
+                            || lower.contains("幣別") || lower.contains("幣種") {
+                    if currency == nil { currency = index }
+                } else if lower.contains("direction") || lower.contains("方向")
+                            || lower.contains("收支") || lower.contains("type")
+                            || lower.contains("類型") {
+                    if direction == nil { direction = index }
                 }
+            }
+            // 主金額：優先非港幣標籤嗰欄（外幣原額），港幣標籤欄做 hkdAmount；
+            // 得一欄 Amount (HKD) 就佢係主金額。
+            if let primary = amountCandidates.first(where: { $0.currency != "HKD" })
+                ?? amountCandidates.first {
+                amount = primary.index
+                amountCurrencyCode = primary.currency
+                hkdAmount = amountCandidates.first {
+                    $0.index != primary.index && $0.currency == "HKD"
+                }?.index
             }
             if matchedCount == 0 { return nil }
         }
@@ -1336,18 +1518,42 @@ enum StatementImporter {
         var amountMinor: Int
         var currencyCode: String
         var direction: TransactionDirection
+        /// 原檔港幣金額（外幣行嘅 Amount (HKD) 欄；港幣行等於 amountMinor）。
+        var hkdMinor: Int = 0
     }
 
     /// 由欄位文字認貨幣；認唔到回 nil（呼叫方預設 HKD）。
     /// ¥ → JPY、元 → HKD（要先認其他貨幣，唔好俾「元」搶走美元／日圓）。
     private static func currencyCode(from text: String) -> String? {
         let lower = text.lowercased()
-        if lower.contains("hkd") || lower.contains("hk$") || lower.contains("港幣") || lower.contains("港元") { return "HKD" }
-        if lower.contains("usd") || lower.contains("us$") || lower.contains("美元") || lower.contains("美金") { return "USD" }
-        if lower.contains("jpy") || lower.contains("日圓") || lower.contains("日元") || lower.contains("日幣") { return "JPY" }
-        if lower.contains("cny") || lower.contains("rmb") || lower.contains("人民幣") { return "CNY" }
-        if lower.contains("eur") || lower.contains("歐元") { return "EUR" }
-        if lower.contains("gbp") || lower.contains("英鎊") { return "GBP" }
+        if lower.contains("hk$") || lower.contains("港幣") || lower.contains("港元") { return "HKD" }
+        if lower.contains("us$") || lower.contains("美元") || lower.contains("美金") { return "USD" }
+        if lower.contains("日圓") || lower.contains("日元") || lower.contains("日幣") { return "JPY" }
+        if lower.contains("人民幣") || lower.contains("人仔") { return "CNY" }
+        if lower.contains("歐元") { return "EUR" }
+        if lower.contains("英鎊") { return "GBP" }
+        if lower.contains("韓元") || lower.contains("韓圓") || lower.contains("韓幣") { return "KRW" }
+        if lower.contains("泰銖") || lower.contains("泰幣") { return "THB" }
+        if lower.contains("澳門幣") || lower.contains("澳門元") { return "MOP" }
+        if lower.contains("澳元") || lower.contains("澳幣") { return "AUD" }
+        if lower.contains("加元") || lower.contains("加幣") { return "CAD" }
+        if lower.contains("新加坡元") || lower.contains("坡幣") || lower.contains("星幣") { return "SGD" }
+        if lower.contains("新台幣") || lower.contains("台幣") { return "TWD" }
+        if lower.contains("紐元") || lower.contains("紐幣") { return "NZD" }
+        if lower.contains("瑞士法郎") { return "CHF" }
+        // Round6：貨幣欄就咁寫「KRW/THB/AUD…」都要認到（之前得
+        // HKD/USD/JPY/CNY/EUR/GBP 子字串，KRW 行會當咗港幣）。
+        // 用成個 token 對，唔好俾商戶名入面嘅 AUDI 之類誤中。
+        let knownCodes: Set<String> = ["HKD", "USD", "JPY", "CNY", "EUR", "GBP",
+                                       "KRW", "THB", "AUD", "CAD", "SGD", "TWD",
+                                       "MOP", "NZD", "CHF"]
+        let tokens = text.uppercased()
+            .components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty }
+        for token in tokens {
+            if token == "RMB" { return "CNY" }
+            if knownCodes.contains(token) { return token }
+        }
         if lower.contains("¥") { return "JPY" }
         if lower.contains("元") { return "HKD" }
         return nil
@@ -1356,13 +1562,32 @@ enum StatementImporter {
     /// 解析一個金額欄位：支援括號負數「(1,234.50)」、千分位逗號、貨幣標記。
     /// 連續 8 位以上純數字（戶口號／參考編號）唔當金額，回 nil。
     /// 回傳已帶正負號嘅數值、有冇貨幣標記、有冇小數兩位。
-    private static func amountValue(from field: String) -> (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool)? {
+    private static func amountValue(from field: String) -> (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool, directionHint: TransactionDirection?)? {
         var text = field.trimmingCharacters(in: .whitespaces)
         if text.isEmpty { return nil }
+        // Round6：匯豐等金額欄寫「128.00 DR／30,000.00 CR」，DR/CR
+        // 係方向，唔剝走會當正數收入。尾隨負號「128.00-」同樣係支出。
+        var hint: TransactionDirection? = nil
+        let upper = text.uppercased()
+        if upper.hasSuffix("DR") || upper.hasSuffix("CR") {
+            let before = upper.dropLast(2).last
+            if before == nil || before == " " || before == "." || before == ")"
+                || (before?.isNumber ?? false) {
+                hint = upper.hasSuffix("DR") ? .expense : .income
+                text = String(text.dropLast(2)).trimmingCharacters(in: .whitespaces)
+            }
+        } else if upper.hasPrefix("DR ") || upper.hasPrefix("CR ") {
+            hint = upper.hasPrefix("DR") ? .expense : .income
+            text = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
         var negative = false
         if text.hasPrefix("(") && text.hasSuffix(")") {
             negative = true
             text = String(text.dropFirst().dropLast())
+        }
+        if text.hasSuffix("-") && text.count > 1 {
+            negative = true
+            text = String(text.dropLast()).trimmingCharacters(in: .whitespaces)
         }
         let hasCurrencyMarker = currencyCode(from: text) != nil || text.contains("$") || text.contains("¥")
         let digitsOnly = text.filter { $0.isNumber }
@@ -1382,32 +1607,53 @@ enum StatementImporter {
             guard let dot = numeric.lastIndex(of: ".") else { return false }
             return numeric.distance(from: dot, to: numeric.endIndex) == 3
         }()
-        return (value: negative ? -value : value, hasCurrencyMarker: hasCurrencyMarker, hasTwoDecimals: hasTwoDecimals)
+        return (value: negative ? -value : value, hasCurrencyMarker: hasCurrencyMarker, hasTwoDecimals: hasTwoDecimals, directionHint: hint)
     }
 
     /// 方向欄位文字：DR → 支出、CR → 收入；其餘回 nil（再按正負號判斷）。
+    /// Round6 補銀行 Type 欄常見寫法：Purchase/Withdrawal/提取、
+    /// Refund/Deposit/存入、Dr./Cr.。「Payment」唔估（還卡定繳費兩睇）。
     private static func directionHint(from field: String) -> TransactionDirection? {
         let lower = field.lowercased().trimmingCharacters(in: .whitespaces)
-        if lower == "dr" || lower == "debit" || lower == "借方" || lower == "支出" { return .expense }
-        if lower == "cr" || lower == "credit" || lower == "貸方" || lower == "收入" { return .income }
+        let expenseWords: Set<String> = ["dr", "dr.", "debit", "withdrawal", "purchase",
+                                         "expense", "money out", "借方", "借", "支出",
+                                         "提款", "提取", "支取"]
+        let incomeWords: Set<String> = ["cr", "cr.", "credit", "deposit", "refund",
+                                        "income", "money in", "貸方", "貸", "收入",
+                                        "存款", "存入"]
+        if expenseWords.contains(lower) { return .expense }
+        if incomeWords.contains(lower) { return .income }
         return nil
     }
 
-    private static let statementDateFormats = ["yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy年M月d日", "dd-MM-yyyy", "yyyy.MM.dd", "d/M/yyyy", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "dd-MMM-yyyy", "d MMM yyyy"]
+    /// 結餘結轉行（承上結餘／BALANCE BROUGHT FORWARD）唔係交易，
+    /// 就算金額欄有數都唔入，唔好將期初結餘當收入。
+    private static func isBalanceForwardRow(_ merchant: String) -> Bool {
+        let lower = merchant.lowercased()
+        let markers = ["brought forward", "carried forward", "opening balance",
+                       "closing balance", "承上結餘", "承前結餘", "上期結餘",
+                       "期初結餘", "期末結餘", "結轉結餘"]
+        return markers.contains { lower.contains($0) }
+    }
+
+    private static let statementDateFormats = ["yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy年M月d日", "dd-MM-yyyy", "yyyy.MM.dd", "d/M/yyyy", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "dd-MMM-yyyy", "d MMM yyyy", "dd-MMM-yy", "d MMM yy", "dd MMM yy", "dd/MM/yy", "d/M/yy", "yyyyMMdd", "MMM d, yyyy"]
 
     private static func dateValue(from field: String) -> Date? {
+        let trimmed = field.trimmingCharacters(in: .whitespaces)
         for format in statementDateFormats {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
+            // 月結單日期以香港時間解讀，唔好跟裝置時區走樣一日。
+            formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
             formatter.dateFormat = format
-            if let value = formatter.date(from: field) { return value }
+            if let value = formatter.date(from: trimmed) { return value }
         }
         return nil
     }
 
     private static func amountMinor(for value: Double, currencyCode: String) -> Int {
-        // JPY 冇小數位，minor 就係日圓本身；其餘貨幣用分。
-        if currencyCode == "JPY" { return Int(abs(value).rounded()) }
+        // JPY／KRW 冇小數位，minor 就係原幣本身；其餘貨幣用分。
+        if currencyCode == "JPY" || currencyCode == "KRW" { return Int(abs(value).rounded()) }
         return Int((abs(value) * 100.0).rounded())
     }
 
@@ -1423,42 +1669,88 @@ enum StatementImporter {
               let date = dateValue(from: fields[dateIndex]) else {
             return nil
         }
-        guard let amountIndex = header.amount, amountIndex < fields.count,
-              let amount = amountValue(from: fields[amountIndex]), amount.value != 0 else {
-            return nil
-        }
-        var detectedCurrency = "HKD"
-        if let currencyIndex = header.currency, currencyIndex < fields.count,
-           let found = currencyCode(from: fields[currencyIndex]) {
-            detectedCurrency = found
-        } else if let found = currencyCode(from: fields[amountIndex]) {
-            detectedCurrency = found
-        }
-        var direction: TransactionDirection? = nil
-        if let directionIndex = header.direction, directionIndex < fields.count {
-            direction = directionHint(from: fields[directionIndex])
-        }
-        let finalDirection = direction ?? (amount.value < 0 ? .expense : .income)
         var merchant = ""
         if let merchantIndex = header.merchant, merchantIndex < fields.count {
             merchant = fields[merchantIndex]
         } else {
-            let skip = Set([header.date, header.amount, header.currency, header.direction].compactMap { $0 })
-            merchant = fields.enumerated().filter { !skip.contains($0.offset) }.map { $0.element }.joined(separator: " ")
+            let skip = Set([header.date, header.amount, header.hkdAmount, header.debit,
+                            header.credit, header.balance, header.currency,
+                            header.direction].compactMap { $0 })
+            merchant = fields.enumerated()
+                .filter { !skip.contains($0.offset) && amountValue(from: $0.element) == nil }
+                .map { $0.element }
+                .joined(separator: " ")
+        }
+        let trimmedMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isBalanceForwardRow(trimmedMerchant) { return nil }
+
+        func fieldValue(_ index: Int?) -> (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool, directionHint: TransactionDirection?)? {
+            guard let index = index, index < fields.count,
+                  let parsed = amountValue(from: fields[index]), parsed.value != 0 else {
+                return nil
+            }
+            return parsed
+        }
+
+        // 金額來源優先序：Debit/Credit 分欄 > 單一 Amount 欄。
+        // 結餘欄永遠唔用；兩欄都空（例如結轉行得結餘有數）就跳過。
+        var amount: (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool, directionHint: TransactionDirection?)?
+        var columnDirection: TransactionDirection? = nil
+        var amountFieldIndex: Int? = nil
+        let debitValue = fieldValue(header.debit)
+        let creditValue = fieldValue(header.credit)
+        if debitValue != nil || creditValue != nil {
+            let net = abs(creditValue?.value ?? 0) - abs(debitValue?.value ?? 0)
+            if net == 0 { return nil }
+            amount = (value: net, hasCurrencyMarker: false, hasTwoDecimals: true, directionHint: nil)
+            columnDirection = net < 0 ? .expense : .income
+            amountFieldIndex = debitValue != nil ? header.debit : header.credit
+        } else if let single = fieldValue(header.amount) {
+            amount = single
+            amountFieldIndex = header.amount
+        }
+        guard let finalAmount = amount else { return nil }
+
+        var detectedCurrency = "HKD"
+        if let currencyIndex = header.currency, currencyIndex < fields.count,
+           let found = currencyCode(from: fields[currencyIndex]) {
+            detectedCurrency = found
+        } else if let amountFieldIndex = amountFieldIndex,
+                  let found = currencyCode(from: fields[amountFieldIndex]) {
+            detectedCurrency = found
+        } else if debitValue != nil || creditValue != nil,
+                  let found = header.debitCreditCurrencyCode {
+            detectedCurrency = found
+        } else if let found = header.amountCurrencyCode {
+            detectedCurrency = found
+        }
+
+        var direction: TransactionDirection? = columnDirection
+        if direction == nil, let directionIndex = header.direction,
+           directionIndex < fields.count {
+            direction = directionHint(from: fields[directionIndex])
+        }
+        if direction == nil { direction = finalAmount.directionHint }
+        let finalDirection = direction ?? (finalAmount.value < 0 ? .expense : .income)
+        let minor = amountMinor(for: finalAmount.value, currencyCode: detectedCurrency)
+        var hkdMinor = detectedCurrency == "HKD" ? minor : 0
+        if let hkdValue = fieldValue(header.hkdAmount) {
+            hkdMinor = amountMinor(for: hkdValue.value, currencyCode: "HKD")
         }
         return ParsedLine(
             date: date,
-            merchant: merchant.trimmingCharacters(in: .whitespaces).isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant.trimmingCharacters(in: .whitespaces),
-            amountMinor: amountMinor(for: amount.value, currencyCode: detectedCurrency),
+            merchant: trimmedMerchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : trimmedMerchant,
+            amountMinor: minor,
             currencyCode: detectedCurrency,
-            direction: finalDirection
+            direction: finalDirection,
+            hkdMinor: hkdMinor
         )
     }
 
     private static func parseHeuristicLine(fields: [String]) -> ParsedLine? {
         var date: Date? = nil
         var dateIndex: Int? = nil
-        var bestAmount: (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool)? = nil
+        var bestAmount: (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool, directionHint: TransactionDirection?)? = nil
         var bestScore = -1
         var amountIndex: Int? = nil
         var direction: TransactionDirection? = nil
@@ -1493,7 +1785,8 @@ enum StatementImporter {
         } else if let found = currencyCode(from: fields.joined(separator: " ")) {
             detectedCurrency = found
         }
-        let finalDirection = direction ?? (finalAmount.value < 0 ? .expense : .income)
+        let finalDirection = direction ?? finalAmount.directionHint
+            ?? (finalAmount.value < 0 ? .expense : .income)
         var merchantParts: [String] = []
         for (index, field) in fields.enumerated() {
             if index == dateIndex || index == amountIndex || index == directionIndex { continue }
@@ -1505,12 +1798,15 @@ enum StatementImporter {
             }
         }
         let merchant = merchantParts.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        if isBalanceForwardRow(merchant) { return nil }
+        let minor = amountMinor(for: finalAmount.value, currencyCode: detectedCurrency)
         return ParsedLine(
             date: finalDate,
             merchant: merchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant,
-            amountMinor: amountMinor(for: finalAmount.value, currencyCode: detectedCurrency),
+            amountMinor: minor,
             currencyCode: detectedCurrency,
-            direction: finalDirection
+            direction: finalDirection,
+            hkdMinor: detectedCurrency == "HKD" ? minor : 0
         )
     }
 }

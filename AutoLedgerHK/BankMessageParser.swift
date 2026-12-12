@@ -367,6 +367,10 @@ enum BankMessageParser {
         }
         // 抽出第一個數字（容許千分位逗號同小數點），負號當支出金額嘅絕對值。
         // 畸形逗號（1,23）／三位小數（100.123）唔好截斷誤讀，成個拒絕。
+        // 畸形千分位（1,23）成個拒絕，唔好俾 regex 截段誤讀。
+        if text.range(of: "[0-9],[0-9]{1,2}(?![0-9])", options: .regularExpression) != nil {
+            return nil
+        }
         let nsText = text as NSString
         let pattern = "(?<![0-9,])(?:[0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\\.[0-9])"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
@@ -1076,6 +1080,10 @@ enum BankMessageParser {
         if name == "收據消費" || name == "銀行轉賬" { return false }
         let lower = name.lowercased()
         if paymentMethodWords.contains(where: { lower.contains($0) }) { return false }
+        // 卡名／戶口名商戶（「信用卡」「銀行」「現金」）都唔係真商戶名，
+        // 合併嗰陣要俾真名嗰邊升級，AI 分類都唔使問。
+        let accountNameWords = ["信用卡", "銀行", "現金", "credit card", "debit card"]
+        if accountNameWords.contains(where: { lower.contains($0) }) { return false }
         return true
     }
 

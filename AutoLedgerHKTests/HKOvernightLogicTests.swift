@@ -1662,9 +1662,9 @@ final class HKOvernightLogicTests: XCTestCase {
             XCTAssertTrue(answer.contains("2 筆待確認"), "問題「\(question)」實際：\(answer)")
             XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
         }
-        // 淨資產：期初 10,050＋全部收入 60,228−全部支出 1,058＝69,020（轉賬中性）
+        // 淨資產：期初 10,050＋全部收入 60,228−全部支出 1,058＝69,220（轉賬中性）
         FeatureStore.openingBalances = ["銀行": 1000000, "八達通": 5000]
-        XCTAssertTrue(round5Answer("淨資產幾多？").contains("HKD 69,020.00"))
+        XCTAssertTrue(round5Answer("淨資產幾多？").contains("HKD 69,220.00"))
         // 收入：30,228，支出 708，結餘 29,520
         let income = round5Answer("今個月收入幾多？")
         XCTAssertTrue(income.contains("HKD 30,228.00") && income.contains("HKD 29,520.00"),
@@ -1753,8 +1753,8 @@ final class HKOvernightLogicTests: XCTestCase {
             ("How much can I still spend?", ["HKD 292.00"]),
             ("How many subscriptions do I have?", ["2 subscriptions", "HKD 136.00"]),
             ("How many pending transactions?", ["2 pending"]),
-            ("What are my net assets?", ["HKD 69,020.00"]),
-            ("What is my net worth?", ["HKD 69,020.00"]),
+            ("What are my net assets?", ["HKD 69,220.00"]),
+            ("What is my net worth?", ["HKD 69,220.00"]),
             ("What was my largest expense this month?", ["百佳", "HKD 150.00"]),
             ("Which merchant did I spend most on?", ["惠康", "HKD 200.00"]),
             ("Top merchants this month", ["惠康", "百佳", "麥當勞"]),

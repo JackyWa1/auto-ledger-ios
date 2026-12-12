@@ -718,10 +718,12 @@ extension TransactionImporter {
 // MARK: - 重複合併 + 退款配對
 
 extension TransactionImporter {
-    /// 同一筆消費同時有點卡同通知，合併唔重複入。兩條路徑：
-    /// (1) 舊路徑：金額／貨幣／方向相同、10 分鐘內，有強證據
-    ///     （同已知商戶／同一 sender／同一卡尾號／原文同一金額字串／
-    ///     跨 app 八達通或未知商戶）。
+    /// 同一筆消費同時有點卡同通知，合併唔重複入。三條路徑：
+    /// (1) 舊路徑：金額／貨幣／方向相同、10 分鐘內，要有商戶證據
+    ///     （商戶相近／一邊未知或卡名商戶）加至少一項強證據
+    ///     （商戶相近／同一 sender／同一卡尾號／跨 app 八達通）。
+    ///     「原文同一金額字串」唔再係證據：金額本身已保證相同，
+    ///     唔同商戶同金額（百佳對惠康）會俾佢食咗一筆。
     /// (2) 跨來源路徑（Apple Pay 點卡＋銀行通知）：金額／貨幣相同、
     ///     30 分鐘內、來源唔同（sender 唔同，或者得一邊有錢包／
     ///     Apple Pay／銀包證據）、商戶相近或者一邊未知／卡名商戶；
@@ -736,7 +738,19 @@ extension TransactionImporter {
     /// 10 分鐘以上再買同一商戶同一金額，唔合併（係真重複消費）。
     @MainActor
     static func mergeDuplicateIfNeeded(context: ModelContext, candidate: LedgerTransaction) -> ImportOutcome? {
+        // 用金額＋貨幣＋±30 分鐘做 predicate 搜尋，唔好拎最新 50 筆再逐筆
+        // 篩——忙嗰陣配對嗰筆會俾 50 筆更新嘅紀錄擠走，合併唔到變重複入帳。
+        let amountMinor = candidate.amountMinor
+        let currencyCode = candidate.currencyCode
+        let windowStart = candidate.createdAt.addingTimeInterval(-1800)
+        let windowEnd = candidate.createdAt.addingTimeInterval(1800)
         let descriptor = FetchDescriptor<LedgerTransaction>(
+            predicate: #Predicate {
+                $0.amountMinor == amountMinor
+                    && $0.currencyCode == currencyCode
+                    && $0.createdAt >= windowStart
+                    && $0.createdAt <= windowEnd
+            },
             sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
         )
         guard let recent = try? context.fetch(descriptor) else { return nil }
@@ -781,8 +795,10 @@ extension TransactionImporter {
             let strongWording = ["轉賬成功", "轉帳成功", "轉入", "還款", "增值"]
             return !strongWording.contains { raw.contains($0) }
         }
-        for existing in recent.filter({ !$0.isTrashed }).prefix(50) {
+        for existing in recent.filter({ !$0.isTrashed }) {
             if existing.fingerprint == candidate.fingerprint { continue }
+            // 唔跨帳本合併：公司帳本嘅消費唔可以俾個人帳本同金額嗰筆食咗。
+            if existing.ledgerName != candidate.ledgerName { continue }
             if existing.amountMinor != candidate.amountMinor { continue }
             if existing.currencyCode != candidate.currencyCode { continue }
             let sameDirection = existing.directionRaw == candidate.directionRaw
@@ -791,36 +807,30 @@ extension TransactionImporter {
             if !sameDirection && !expenseTransferPair { continue }
             let interval = abs(existing.createdAt.timeIntervalSince(candidate.createdAt))
             if interval > 1800 { continue }
-            let sameMerchant = existing.merchant.lowercased() == candidate.merchant.lowercased()
             let unknownMerchant = existing.merchant == BankMessageParser.unknownMerchant
                 || candidate.merchant == BankMessageParser.unknownMerchant
-            // v4.1.6：純粹「其中一方係未知商戶」唔再係合併條件，否則兩筆唔同嘅
-            // $50 未知商戶消費會被食一筆。第一條路徑要同時有至少一項強證據：
-            // (a) 同商戶而且唔係未知商戶；(b) 同一 sender；(c) 同一卡尾號；
-            // (d) 兩邊 rawMessage 都包含同一金額字串。
-            let sameKnownMerchant = sameMerchant && !unknownMerchant
+            // 商戶證據：商戶相近（包括中英 alias，例如麥當勞對
+            // MCDONALD'S HK），或者一邊係未知／卡名／付款方式名
+            // （例如「未知商戶」「信用卡」「OCTOPUS」）商戶證據唔完整。
+            // 兩邊都係已知但唔相近嘅商戶（百佳對惠康）就冇商戶證據，
+            // 同一 sender／同一張卡／原文寫住同一金額都唔可以合併——
+            // 嗰啲係兩筆真消費。純粹「其中一方係未知商戶」亦唔夠，
+            // 仲要下面至少一項強證據，防兩筆未知商戶消費被食一筆。
             let similarKnownMerchant = !unknownMerchant
                 && DuplicateDetector.merchantsSimilar(existing.merchant, candidate.merchant)
-            // 一邊商戶係未知／卡名／付款方式名（例如「未知商戶」「信用卡」
-            // 「OCTOPUS」）：商戶證據唔完整，跨來源嗰陣可以靠其他證據合併。
             let unknownOrCardMerchant = unknownMerchant
                 || !BankMessageParser.isRealMerchantName(existing.merchant)
                 || !BankMessageParser.isRealMerchantName(candidate.merchant)
+            let merchantEvidence = similarKnownMerchant || unknownOrCardMerchant
             let sameSender = existing.sender != nil && candidate.sender != nil
                 && existing.sender?.lowercased() == candidate.sender?.lowercased()
             let bothSendersDiffer = existing.sender != nil && candidate.sender != nil
                 && existing.sender?.lowercased() != candidate.sender?.lowercased()
             let sameCardLast4 = existing.cardLast4 != nil && candidate.cardLast4 != nil
                 && existing.cardLast4 == candidate.cardLast4
-            let mergeAmountText = String(format: "%.2f", candidate.amountMajor)
-            let mergeFormattedAmountText = LedgerTransaction.format(amountMinor: candidate.amountMinor, currencyCode: candidate.currencyCode)
-            let sameAmountStringForMerge = [existing.rawMessage, candidate.rawMessage].allSatisfy { raw in
-                guard let raw = raw else { return false }
-                return raw.contains(mergeAmountText) || raw.contains(mergeFormattedAmountText)
-            }
-            // 舊路徑（10 分鐘、同方向）：強證據先合併。跨 app 八達通／
-            // 未知商戶（例如 Mox 通知商戶係 "OCTOPUS"，八達通通知商戶
-            // 係 "八達通"）都喺呢度。
+            // 舊路徑（10 分鐘、同方向）：要有商戶證據，再加至少一項
+            // 強證據（商戶相近／同一 sender／同一卡尾號／跨 app 八達通，
+            // 例如 Mox 通知商戶係 "OCTOPUS"，八達通通知商戶係 "八達通"）。
             let legacySendersDiffer = existing.sender?.lowercased() != candidate.sender?.lowercased()
                 && (existing.sender != nil || candidate.sender != nil)
             let merchantsDiffer = existing.merchant.lowercased() != candidate.merchant.lowercased()
@@ -829,8 +839,8 @@ extension TransactionImporter {
                 return lowerName.contains("octopus") || name.contains("八達通")
                     || name == BankMessageParser.unknownMerchant
             }
-            let legacyMerge = interval <= 600 && sameDirection
-                && (sameKnownMerchant || sameSender || sameCardLast4 || sameAmountStringForMerge
+            let legacyMerge = interval <= 600 && sameDirection && merchantEvidence
+                && (similarKnownMerchant || sameSender || sameCardLast4
                     || (legacySendersDiffer && merchantsDiffer && octopusInvolved))
             // 跨來源路徑（30 分鐘）：一定要跨來源——sender 唔同，或者
             // 得一邊有錢包／Apple Pay／銀包證據（另一邊係銀行通知）；
@@ -839,7 +849,6 @@ extension TransactionImporter {
             // 轉賬（有強轉賬字眼嘅真轉賬唔合併）。
             let exactlyOneWalletSide = hasWalletEvidence(existing) != hasWalletEvidence(candidate)
             let crossSource = !sameSender && (bothSendersDiffer || exactlyOneWalletSide)
-            let merchantEvidence = similarKnownMerchant || unknownOrCardMerchant
             let ambiguousTransferPair = expenseTransferPair
                 && (isAmbiguousTransfer(existing) || isAmbiguousTransfer(candidate))
             let crossSourceMerge = crossSource && merchantEvidence
@@ -902,6 +911,15 @@ extension TransactionImporter {
                 if (merchantUpgraded || directionUpgraded) && !candidate.needsReview {
                     existing.needsReview = false
                 }
+                // 狀態繼承：任何一邊已確認（例如第二個通知俾信任商戶／
+                // 金額門檻自動確認），保留嗰筆就已確認，唔使用戶再撳
+                // 一次；待確認嗰邊唔可以將已確認嗰筆拉返去待確認。
+                if candidate.status == .confirmed {
+                    existing.status = .confirmed
+                    existing.needsReview = false
+                } else if existing.status == .confirmed && !candidate.needsReview {
+                    existing.needsReview = false
+                }
                 if !existing.note.contains("已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
                 }
@@ -912,21 +930,62 @@ extension TransactionImporter {
         return nil
     }
 
-    /// 退款配對：收入交易同之前同商戶同金額支出配對，備註標記。
+    /// 退款配對：收入（退款）同之前同商戶同金額支出配對，備註標記。
+    /// 商戶用 alias 相近判斷（莎莎對 SASA、麥當勞對 MCDONALD'S HK 都配到），
+    /// 唔配垃圾桶、唔配未來嘅消費、未知商戶唔配，同一筆消費唔俾兩個
+    /// 退款重複配對（配咗嘅消費備註標「已退款配對」）。
+    /// 退款通知早過消費通知入帳嗰陣，消費入帳嗰陣補配對返。
     @MainActor
     static func applyRefundMatching(context: ModelContext, transaction: LedgerTransaction) {
-        if transaction.direction != .income { return }
+        guard transaction.direction == .income || transaction.direction == .expense else { return }
+        guard BankMessageParser.isRealMerchantName(transaction.merchant) else { return }
+        // 用金額＋貨幣做 predicate，唔好拎最新 200 筆再篩——配對嗰筆
+        // 會俾更新嘅紀錄擠走。
+        let amountMinor = transaction.amountMinor
+        let currencyCode = transaction.currencyCode
         let descriptor = FetchDescriptor<LedgerTransaction>(
+            predicate: #Predicate {
+                $0.amountMinor == amountMinor && $0.currencyCode == currencyCode
+            },
             sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
         )
         guard let all = try? context.fetch(descriptor) else { return }
-        for existing in all.prefix(200) {
-            if existing.direction == .expense
-                && existing.amountMinor == transaction.amountMinor
-                && existing.currencyCode == transaction.currencyCode
-                && existing.merchant.lowercased() == transaction.merchant.lowercased() {
+        func merchantsMatch(_ first: String, _ second: String) -> Bool {
+            BankMessageParser.isRealMerchantName(first)
+                && BankMessageParser.isRealMerchantName(second)
+                && DuplicateDetector.merchantsSimilar(first, second)
+        }
+        if transaction.direction == .income {
+            for existing in all {
+                if existing === transaction || existing.isTrashed { continue }
+                if existing.ledgerName != transaction.ledgerName { continue }
+                guard existing.direction == .expense else { continue }
+                if existing.note.contains("已退款配對") { continue }
+                // 退款唔可以配未來嘅消費（容許通知時間差 30 分鐘）。
+                guard existing.createdAt <= transaction.createdAt.addingTimeInterval(1800)
+                else { continue }
+                guard merchantsMatch(existing.merchant, transaction.merchant) else { continue }
                 let label = "退款配對：" + existing.merchant
                 transaction.note = transaction.note.isEmpty ? label : transaction.note + "・" + label
+                existing.note = existing.note.isEmpty
+                    ? "已退款配對" : existing.note + "・已退款配對"
+                return
+            }
+        } else {
+            // 消費後到：搵已入帳、未配對嘅退款補配對。
+            if transaction.note.contains("已退款配對") { return }
+            for existing in all {
+                if existing === transaction || existing.isTrashed { continue }
+                if existing.ledgerName != transaction.ledgerName { continue }
+                guard existing.direction == .income else { continue }
+                if existing.note.contains("退款配對") { continue }
+                guard existing.createdAt >= transaction.createdAt.addingTimeInterval(-1800)
+                else { continue }
+                guard merchantsMatch(existing.merchant, transaction.merchant) else { continue }
+                let label = "退款配對：" + transaction.merchant
+                existing.note = existing.note.isEmpty ? label : existing.note + "・" + label
+                transaction.note = transaction.note.isEmpty
+                    ? "已退款配對" : transaction.note + "・已退款配對"
                 return
             }
         }

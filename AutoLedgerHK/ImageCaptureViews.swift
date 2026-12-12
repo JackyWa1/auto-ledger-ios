@@ -33,15 +33,17 @@ enum DuplicateDetector {
     static func canonicalMerchant(_ normalized: String) -> String {
         let aliases: [String: String] = [
             "mcdonalds": "麥當勞", "mcdonaldshk": "麥當勞",
-            "parknshop": "百佳", "wellcome": "惠康",
-            "starbucks": "星巴克", "mtr": "港鐵", "octopus": "八達通",
+            "parknshop": "百佳", "parknshopsuperstore": "百佳",
+            "wellcome": "惠康", "wellcomesupermarket": "惠康",
+            "starbucks": "星巴克", "starbuckscoffee": "星巴克",
+            "mtr": "港鐵", "mtrcorporation": "港鐵", "octopus": "八達通",
             "watsons": "屈臣氏", "mannings": "萬寧", "sasa": "莎莎",
             "fortress": "豐澤", "broadway": "百老匯",
             "cafedecoral": "大家樂", "fairwood": "大快活",
             "maxims": "美心", "yoshinoya": "吉野家",
             "tamjaisamgor": "譚仔", "tamjai": "譚仔",
-            "yata": "一田", "taobao": "淘寶", "uniqlo": "優衣庫",
-            "ikea": "宜家家居", "circlek": "ok便利店",
+            "yata": "一田", "taobao": "淘寶", "taobaocom": "淘寶", "uniqlo": "優衣庫",
+            "ikea": "宜家家居", "ikeahongkong": "宜家家居", "circlek": "ok便利店",
             "seveneleven": "7eleven", "7eleven": "7eleven",
             "foodpanda": "foodpanda", "hktvmall": "hktvmall",
             "kfc": "肯德基", "pizzahut": "必勝客",
@@ -83,28 +85,40 @@ enum DuplicateDetector {
         return shorter.count >= 2 && longer.contains(shorter)
     }
 
-    /// 疑似重複：商戶正規化後相同 + amountMinor 相同 + 日期相差唔過 1 日（24 小時）。
+    /// 疑似重複：商戶 alias 正規化後相同（麥當勞對 MCDONALD'S HK 都算）
+    /// + amountMinor 相同 + 日期相差唔過 1 日（24 小時）。
+    /// 傳咗 currencyCode／direction 嗰陣要埋相同——退款收入、轉賬、
+    /// 異幣同金額唔係重複消費，唔好出 badge。
     /// 排除垃圾桶、排除 excludingFingerprint 嗰筆（自己）。純函數，只睇傳入陣列。
     static func suspectedDuplicates(
         merchant: String,
         amountMinor: Int,
         date: Date,
         excludingFingerprint: String? = nil,
+        currencyCode: String? = nil,
+        direction: TransactionDirection? = nil,
         in transactions: [LedgerTransaction]
     ) -> [LedgerTransaction] {
-        let key = normalizedMerchant(merchant)
-        guard !key.isEmpty, amountMinor > 0 else { return [] }
+        let normalized = normalizedMerchant(merchant)
+        guard !normalized.isEmpty, amountMinor > 0 else { return [] }
+        let key = canonicalMerchant(normalized)
         return transactions.filter { candidate in
             if candidate.isTrashed { return false }
             if let excludingFingerprint = excludingFingerprint,
                candidate.fingerprint == excludingFingerprint { return false }
             guard candidate.amountMinor == amountMinor else { return false }
-            guard normalizedMerchant(candidate.merchant) == key else { return false }
+            if let currencyCode = currencyCode,
+               candidate.currencyCode != currencyCode { return false }
+            if let direction = direction,
+               candidate.direction != direction { return false }
+            guard canonicalMerchant(normalizedMerchant(candidate.merchant)) == key
+            else { return false }
             return abs(candidate.createdAt.timeIntervalSince(date)) <= 86_400
         }
     }
 
-    /// 用一筆現有交易做基準搵疑似重複：排除自己（同一 object / 同 fingerprint）。
+    /// 用一筆現有交易做基準搵疑似重複：排除自己（同一 object / 同 fingerprint），
+    /// 貨幣同方向都要相同。
     static func suspectedDuplicates(
         of transaction: LedgerTransaction,
         in transactions: [LedgerTransaction]
@@ -114,6 +128,8 @@ enum DuplicateDetector {
             amountMinor: transaction.amountMinor,
             date: transaction.createdAt,
             excludingFingerprint: transaction.fingerprint,
+            currencyCode: transaction.currencyCode,
+            direction: transaction.direction,
             in: transactions
         ).filter { $0 !== transaction }
     }
@@ -186,6 +202,8 @@ enum ReceiptMatcher {
             || merchant.trimmingCharacters(in: .whitespacesAndNewlines) == BankMessageParser.unknownMerchant
         let candidates = transactions.filter { candidate in
             if candidate.isTrashed { return false }
+            // 收據係消費憑證：退款收入／轉賬唔列做可貼相嘅交易。
+            guard candidate.direction == .expense else { return false }
             guard candidate.status == .confirmed else { return false }
             guard candidate.amountMinor == amountMinor,
                   candidate.currencyCode == currencyCode else { return false }
