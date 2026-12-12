@@ -5203,7 +5203,12 @@ enum LocalAIAnswer {
             "培訓退款", "培訓退回", "教育退款",
             "教育退回", "進修退款", "網課退款",
             "網課退回", "教材退款", "講座退款",
-            "研討會退款", "education refund",
+            "研討會退款",
+            // Round54 sweep：網課教材講座進修回贈問
+            // 法以前俾教育開支主題搶走。
+            "網課回贈", "教材回贈", "講座回贈",
+            "研討會回贈", "進修回贈", "學費回贈",
+            "education refund",
             "course refund", "training refund"
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
@@ -5223,7 +5228,13 @@ enum LocalAIAnswer {
                                                    "網課退回",
                                                    "教材退款",
                                                    "講座退款",
-                                                   "研討會退款"],
+                                                   "研討會退款",
+                                                   "網課回贈",
+                                                   "教材回贈",
+                                                   "講座回贈",
+                                                   "研討會回贈",
+                                                   "進修回贈",
+                                                   "學費回贈"],
                                  englishKeywords: ["education refund",
                                                    "course refund",
                                                    "training refund"])
@@ -5271,6 +5282,12 @@ enum LocalAIAnswer {
                 "教育津貼", "培訓津貼", "進修津貼",
                 "教育補貼", "培訓資助", "講師收入",
                 "講師工資", "教師收入", "課程收入",
+                // Round54 sweep：教育培訓講師工資佣金
+                // 獎金問法唔俾教育開支主題搶走。
+                "教育工資", "教育佣金", "教育獎金",
+                "培訓工資", "培訓佣金", "培訓獎金",
+                "講師佣金", "講師獎金", "教師工資",
+                "教師佣金", "教師獎金",
                 "學校開支", "學校支出", "學校雜費",
                 "學費幾多", "學校幾多", "家教會",
                 "校友會", "工作坊", "興趣堂",
@@ -5355,6 +5372,162 @@ enum LocalAIAnswer {
                                                    "udemy",
                                                    "coursera",
                                                    "duolingo"])
+        }
+        // Round54：旅行主題——旅行開支／機票／酒
+        // 店／旅行團／景點問法以前認唔到主題（分類
+        // 按性質分交通娛樂，分類總額答唔到成個旅
+        // 行）；機票酒店旅行團退款、旅遊出差津貼同
+        // 開支分開計，旅遊津貼導遊收入唔計入開支。
+        // 排喺教育之後、強積金稅務之前：「旅行交稅
+        // 幾多」照答稅（守衛）；旅遊保險（保險主
+        // 題排先）、學校旅行遊學（教育）、蜜月婚宴
+        // （社交）、外傭機票（家居）、寵物酒店（寵
+        // 物主題排先）、簽證護照（移民）、漫遊費
+        // （水電）唔俾呢度搶走。明講種類（機票／酒
+        // 店／旅行團／景點）嗰陣只計嗰種，唔俾全部
+        // 旅行總額答非所問。主題按商戶／備註關鍵字
+        // 配對。
+        let asksTravelIncome = [
+            "機票退款", "機票退回", "機票回贈",
+            "航班退款", "酒店退款", "酒店退回",
+            "酒店回贈", "旅行團退款", "旅行團退回",
+            "旅行退款", "旅遊退款", "住宿退款",
+            "訂房退款", "郵輪退款", "延誤賠償",
+            "flight refund", "hotel refund",
+            "travel refund"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksTravelIncome {
+            return TopicQuestion(labelZh: "旅行退款",
+                                 labelEn: "travel refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["機票退款",
+                                                   "機票退回",
+                                                   "機票回贈",
+                                                   "航班退款",
+                                                   "酒店退款",
+                                                   "酒店退回",
+                                                   "酒店回贈",
+                                                   "旅行團退款",
+                                                   "旅行團退回",
+                                                   "旅行退款",
+                                                   "旅遊退款",
+                                                   "住宿退款",
+                                                   "訂房退款",
+                                                   "郵輪退款",
+                                                   "延誤賠償"],
+                                 englishKeywords: ["flight refund",
+                                                   "hotel refund",
+                                                   "travel refund"])
+        }
+        let asksTravelAllowance = [
+            "旅遊津貼", "旅行津貼", "出差津貼",
+            "差旅津貼", "旅費津貼", "旅遊補貼",
+            "旅行補貼", "出差補貼",
+            "travel allowance"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksTravelAllowance {
+            return TopicQuestion(labelZh: "旅遊津貼",
+                                 labelEn: "travel allowances",
+                                 direction: .income,
+                                 chineseKeywords: ["旅遊津貼",
+                                                   "旅行津貼",
+                                                   "出差津貼",
+                                                   "差旅津貼",
+                                                   "旅費津貼",
+                                                   "旅遊補貼",
+                                                   "旅行補貼",
+                                                   "出差補貼"],
+                                 englishKeywords: ["travel allowance"])
+        }
+        let asksTravelExpense = ([
+            "旅行", "旅遊", "旅費", "機票",
+            "酒店費", "酒店住宿", "酒店", "住宿費",
+            "旅行團", "自由行", "民宿",
+            "景點門票", "郵輪", "導遊費",
+            "國泰航空", "香港快運", "klook",
+            "kkday", "agoda", "airbnb",
+            "expedia", "trip.com",
+            "travel expense", "flight ticket",
+            "hotel fee", "tour fee"
+        ].contains { query.contains($0) }
+            || containsEnglish(query, "travel")
+            || containsEnglish(query, "flight")
+            || containsEnglish(query, "hotel"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && ![
+                "旅遊津貼", "旅行津貼", "出差津貼",
+                "差旅津貼", "導遊收入", "導遊工資",
+                "領隊工資", "旅行社工資",
+                "旅遊保險", "學校旅行", "遊學",
+                "交流團", "蜜月", "婚宴", "婚禮",
+                "外傭", "家傭", "寵物酒店",
+                "簽證", "護照", "移民", "漫遊",
+                "訂閱", "社交", "課程", "培訓"
+            ].contains { query.contains($0) }
+        if asksTravelExpense {
+            let narrowKeywords: [String]?
+            if query.contains("機票")
+                || query.contains("航班")
+                || query.contains("國泰")
+                || query.contains("香港快運")
+                || query.contains("flight") {
+                narrowKeywords = ["機票", "航班費",
+                                  "航空公司", "國泰航空",
+                                  "國泰", "香港快運",
+                                  "hk express", "行李費",
+                                  "選座費", "機場稅"]
+            } else if query.contains("酒店")
+                || query.contains("住宿")
+                || query.contains("民宿")
+                || query.contains("訂房")
+                || query.contains("hotel")
+                || query.contains("airbnb")
+                || query.contains("agoda") {
+                narrowKeywords = ["酒店費", "酒店住宿",
+                                  "酒店", "住宿費",
+                                  "住宿", "訂房",
+                                  "民宿", "airbnb",
+                                  "agoda", "booking.com"]
+            } else if query.contains("旅行團")
+                || query.contains("自由行")
+                || query.contains("機加酒") {
+                narrowKeywords = ["旅行團費", "旅行團",
+                                  "自由行", "機加酒",
+                                  "旅遊套票", "旅行社"]
+            } else if query.contains("景點")
+                || query.contains("郵輪")
+                || query.contains("klook")
+                || query.contains("kkday") {
+                narrowKeywords = ["景點門票", "旅遊景點",
+                                  "郵輪費", "郵輪",
+                                  "klook", "kkday",
+                                  "主題樂園門票"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "旅行開支",
+                                 labelEn: "travel expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "旅行", "旅遊", "旅費",
+                                     "機票", "酒店", "住宿",
+                                     "民宿", "旅行團",
+                                     "自由行", "景點",
+                                     "郵輪", "導遊費",
+                                     "國泰", "香港快運",
+                                     "klook", "kkday",
+                                     "agoda", "airbnb",
+                                     "expedia", "trip.com",
+                                     "旅行社", "航空公司"],
+                                 englishKeywords: ["travel",
+                                                   "flight",
+                                                   "hotel",
+                                                   "airbnb",
+                                                   "agoda",
+                                                   "klook",
+                                                   "expedia"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {

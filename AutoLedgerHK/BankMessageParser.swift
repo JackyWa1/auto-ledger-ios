@@ -237,6 +237,11 @@ enum BankMessageParser {
            // 文案；推廣訊號少過兩組先豁免，課程優惠推廣照
            // 忽略。
            !isEducationShorthand(lower),
+           // Round54：旅行團報名／酒店預訂／機票預訂簡寫入面
+           // 嘅「報名／預訂／登記」係開支名本身，唔係推廣
+           // 文案；推廣訊號少過兩組先豁免，旅行優惠推廣照
+           // 忽略。
+           !isTravelShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -313,7 +318,8 @@ enum BankMessageParser {
             || isMedicalNotice(lower)
             || isPetNotice(lower)
             || isSocialNotice(lower)
-            || isEducationNotice(lower)) {
+            || isEducationNotice(lower)
+            || isTravelNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1295,6 +1301,41 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round54：旅行方向覆寫——旅行開支／機票／
+        // 酒店／旅行團「轉賬成功」係俾航空公司／酒
+        // 店／旅行社嘅錢，唔係自己戶口轉賬；機票酒
+        // 店旅行團退款係收入（跟返性質分類）。排喺
+        // 教育之後嘅效果靠 travelKind 排除：旅遊保
+        // 險（保險家居）、簽證護照（移民雜費）、外
+        // 傭機票（家居）、學校旅行遊學（教育）、蜜
+        // 月旅行婚宴酒店（社交）、寵物酒店（雜
+        // 費）、酒店按金預授權（凍結額度）、兌換外
+        // 幣積分兌換（轉賬）、漫遊費（水電家居）、
+        // 旅遊津貼出差津貼導遊收入（薪金）、信用卡
+        // 還款全部唔入。酒店旅行社收到訂房旅行團費
+        // 入賬（供應商收入）喺 travelKind 判做收
+        // 入，分類照跟性質。
+        let travel = travelKind(
+            in: lower, merchantLower: merchantLower)
+        if let travel = travel {
+            switch travel {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, travelIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, travelSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1696,6 +1737,23 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = educationCat
         } else if containsAny(lower, educationSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round54：旅行分類按性質分（機票航班航空
+        // 公司高鐵船票交通、旅行開支酒店民宿旅行團
+        // 景點郵輪娛樂、旅行社酒店航空公司租金人工
+        // 同企業出差雜費），唔俾餐飲酒樓／超市／購
+        // 物零售商戶名搶走；零售商戶優先同旅遊保險
+        // 學校旅行蜜月寵物酒店排除喺 travelKind。
+        // 旅遊津貼出差津貼導遊收入唔入
+        // travelKind，照歸薪金。
+        if travel != nil, !octopusTopUp,
+           let travelCat = travelCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = travelCat
+        } else if containsAny(lower, travelSalaryKeywords) {
             category = .salary
         }
 
@@ -2547,6 +2605,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round54：旅行開支／機票／酒店／旅行團唔
+        // 係收入——裸「旅行開支／機票／酒店費」捷
+        // 徑 fallback 唔可以當收入；機票酒店退款／
+        // 旅遊津貼先係收入。
+        if travelKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -3055,6 +3121,30 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round54：旅行開支／機票／酒店／旅行團商
+        // 戶係支出商戶；機票酒店退款／旅遊津貼唔係
+        // 消費商戶。
+        if let travel = travelKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return travel == .expense
+        }
+        if containsAny(merchantLower, travelSalaryKeywords) {
+            return false
+        }
+        // Round54：酒店旅行社收到訂房旅行團費已入
+        // 賬／存入／到帳／轉入係供應商收入，
+        // travelKind 判做收入之後唔好跌落商戶表
+        // 「酒店／旅行」字眼判做支出商戶（跟教育供
+        // 應商守衛一致；裸「入賬」都算）。
+        if containsAny(merchantLower, travelExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3291,6 +3381,14 @@ enum BankMessageParser {
         // 外部收入，都唔算強轉賬字眼；信用卡還款／
         // 八達通增值照舊係。
         if educationKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round54：旅行開支／機票／酒店「轉賬成
+        // 功」係俾航空公司酒店旅行社嘅錢，機票酒店
+        // 退款係外部收入，都唔算強轉賬字眼；信用卡
+        // 還款／八達通增值照舊係。
+        if travelKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3573,6 +3671,14 @@ enum BankMessageParser {
         // 填轉賬目的地；信用卡還款／八達通增值照舊
         // 填。
         if educationKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round54：旅行開支／機票酒店退款係外部收
+        // 支，唔填轉賬目的地；信用卡還款／八達通增
+        // 值照舊填。
+        if travelKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -11333,6 +11439,14 @@ enum BankMessageParser {
         "學習平台退款", "udemy退款",
         "coursera退款", "duolingo退款",
         "學費退款", "學費退回",
+        // Round54 sweep 修 Round53：網課／教材／講
+        // 座／進修回贈複合詞以前唔喺收入表，
+        // looksLikeIncome 認唔到、裸標題俾支出詞
+        // 判做已知消費商戶。
+        "網課回贈", "教材回贈", "講座回贈",
+        "研討會回贈", "進修回贈", "語言課程回贈",
+        "專業考試回贈", "考牌費回贈", "導師費回贈",
+        "學習平台回贈", "udemy回贈", "學費回贈",
         "education refund", "course refund",
         "training refund", "online course refund",
         "seminar refund", "textbook refund"
@@ -11354,6 +11468,20 @@ enum BankMessageParser {
         "培訓機構收入", "教育機構工資",
         "教育機構收入", "補習中心工資",
         "課程收入", "講座收入", "研討會收入",
+        // Round54 sweep 修 Round53：教育／培訓／講
+        // 師教師工資佣金獎金、培訓教育機構佣金獎
+        // 金以前俾教育字眼判做教育支出。
+        "教育工資", "教育佣金", "教育獎金",
+        "培訓工資", "培訓佣金", "培訓獎金",
+        "進修獎金", "講師佣金", "講師獎金",
+        "教師工資", "教師佣金", "教師獎金",
+        "培訓導師佣金", "培訓導師獎金",
+        "培訓機構佣金", "培訓機構獎金",
+        "教育機構佣金", "教育機構獎金",
+        "補習中心收入", "補習中心佣金",
+        "補習中心獎金", "課程佣金", "課程獎金",
+        "講座佣金", "講座獎金",
+        "研討會佣金", "研討會獎金",
         "education allowance", "training allowance",
         "training subsidy", "lecturer income",
         "teacher income"
@@ -11531,6 +11659,343 @@ enum BankMessageParser {
         return .education
     }
 
+    /// Round54：香港日常旅行交通用詞（機票航班航
+    /// 空公司、高鐵船票、機場接送租車），全部歸
+    /// 「交通」（唔開新分類，跟車費機場快綫既有慣
+    /// 例）：機票來回單程、機場稅燃油附加費行李
+    /// 選座、國泰港快大灣區長榮華航全日空日航韓
+    /// 亞大韓新航酷航亞航樂桃捷星等航空公司、高
+    /// 鐵票船票港澳船、機場巴士接送、自駕租車。
+    /// 以前旅行開支／酒店費／Trip.com／Agoda／
+    /// Airbnb／郵輪／旅行社全 repo 零命中，裸
+    /// 「機票 HKD 3,800」「酒店費 HKD 2,400」未
+    /// 知商戶＋其他＋轉賬待確認，東京酒店簽賬分
+    /// 類跌做其他。唔用裸「旅行／旅遊／飛」做
+    /// Kind 關鍵字——學校旅行教育、蜜月旅行社
+    /// 交、旅遊保險家居、旅遊簽證雜費、外傭機票
+    /// 家居都唔係呢度，只認明確複合詞同品牌名。
+    private static let travelTransportKeywords = [
+        "機票費", "機票預訂", "來回機票", "單程機票",
+        "機票", "航班費", "機場稅", "燃油附加費",
+        "行李費", "託運行李", "額外行李", "選座費",
+        "航空公司", "國泰航空", "國泰",
+        "cathay pacific", "cathay",
+        "香港快運", "hk express", "hkexpress",
+        "大灣區航空", "greater bay airlines",
+        "長榮航空", "中華航空", "全日空",
+        "日本航空", "韓亞航空", "大韓航空",
+        "新加坡航空", "酷航", "亞洲航空",
+        "airasia", "air asia", "樂桃航空",
+        "peach aviation", "捷星", "jetstar",
+        "宿霧太平洋", "cebu pacific",
+        "泰國航空", "越南航空", "馬來西亞航空",
+        "中國國際航空", "中國東方航空",
+        "中國南方航空", "海南航空", "吉祥航空",
+        "春秋航空", "airline", "airlines",
+        "flight ticket", "air ticket", "airfare",
+        "高鐵票", "高鐵車票", "港澳船票", "船票",
+        "噴射飛航", "turbojet", "金光飛航",
+        "cotai water jet", "機場巴士", "機場接送",
+        "租車費", "自駕租車", "rental car",
+        "car rental"
+    ]
+
+    /// Round54：香港日常旅行住宿玩樂用詞（旅行旅
+    /// 遊旅費泛稱、旅行團自由行機加酒、酒店民宿
+    /// 住宿訂房同訂房平台、旅行社、導遊領隊、景
+    /// 點門票郵輪），全部歸「娛樂」（唔開新分
+    /// 類，跟 Klook／主題公園既有慣例；機票嗰邊
+    /// 歸交通，見 travelTransportKeywords）。
+    private static let travelLeisureKeywords = [
+        "旅行開支", "旅行支出", "旅行費用", "旅行費",
+        "旅遊開支", "旅遊支出", "旅遊費用", "旅遊費",
+        "旅費", "去旅行", "旅行登記",
+        "旅行團報名", "旅行團費", "旅行團",
+        "旅遊報名", "自由行套票", "自由行",
+        "機加酒", "旅遊套票", "旅行套票",
+        "度假開支", "度假費",
+        "酒店費", "酒店住宿", "酒店訂房",
+        "酒店預訂", "酒店", "住宿費", "住宿",
+        "訂房費", "訂房", "民宿費", "民宿",
+        "青年旅舍", "度假村", "resort",
+        "airbnb", "agoda", "booking.com",
+        "expedia", "trip.com", "hotels.com",
+        "traveloka", "klook", "kkday",
+        "旅行社", "永安旅遊", "康泰旅行社",
+        "美麗華旅遊", "縱橫遊", "東瀛遊",
+        "新華旅遊", "中國旅行社", "中旅社",
+        "導遊費", "領隊費", "景點門票",
+        "旅遊景點", "景點費", "郵輪費", "郵輪",
+        "主題樂園門票", "樂園門票",
+        "travel expense", "travel expenses",
+        "tour fee", "hotel fee", "hotel booking",
+        "accommodation", "sightseeing", "cruise",
+        "travel agency", "tour guide fee"
+    ]
+
+    /// Round54：旅行社／旅遊公司／酒店／航空公司
+    /// 營運開支同企業出差係雜費，唔係自己去玩——
+    /// 場地租金人工跟營運開支慣例歸雜費，出差差
+    /// 旅係公司開支唔係個人娛樂。
+    private static let travelBusinessKeywords = [
+        "旅行社租金", "旅行社人工",
+        "旅遊公司租金", "旅遊公司人工",
+        "酒店租金", "酒店人工",
+        "航空公司租金", "航空公司人工",
+        "企業旅遊費", "公司旅遊費", "員工旅遊費",
+        "出差開支", "出差費", "差旅費", "差旅開支",
+        "商務旅行費",
+        "travel agency rent", "hotel rent"
+    ]
+
+    /// Round54：機票航班高鐵船票租車退款退回回贈
+    /// 同延誤行李賠償係收入，跟返開支分類「交
+    /// 通」，唔當薪金。以前「機票退款」靠外傭輪
+    /// 次先認到，裸機票退款分類跌做其他／轉賬。
+    private static let travelTransportIncomeKeywords = [
+        "機票退款", "機票退回", "機票回贈",
+        "航班退款", "航班取消退款",
+        "航空公司退款", "國泰退款",
+        "香港快運退款", "行李費退款",
+        "選座費退款", "高鐵票退款", "船票退款",
+        "租車退款", "航班延誤賠償", "延誤賠償",
+        "行李賠償",
+        "flight refund", "airfare refund",
+        "airline refund"
+    ]
+
+    /// Round54：旅行旅遊旅行團酒店住宿訂房民宿郵
+    /// 輪景點退款退回回贈係收入，跟返開支分類
+    /// 「娛樂」，唔當薪金。裸「旅行／酒店」唔入
+    /// 呢度——俾酒店費嗰陣係支出，方向由退款／
+    /// 入賬字眼決定（見 travelKind）。
+    private static let travelLeisureIncomeKeywords = [
+        "旅行退款", "旅行退回", "旅行回贈",
+        "旅遊退款", "旅遊退回", "旅遊回贈",
+        "旅行團退款", "旅行團退回", "旅行團回贈",
+        "酒店退款", "酒店退回", "酒店回贈",
+        "住宿退款", "住宿退回",
+        "訂房退款", "訂房退回", "民宿退款",
+        "郵輪退款", "景點門票退款", "導遊費退款",
+        "自由行退款",
+        "klook退款", "kkday退款", "agoda退款",
+        "expedia退款", "airbnb退款",
+        "trip.com退款",
+        "hotel refund", "tour refund",
+        "travel refund", "accommodation refund"
+    ]
+
+    private static let travelIncomeKeywords =
+        travelTransportIncomeKeywords
+        + travelLeisureIncomeKeywords
+
+    /// Round54：旅遊旅行出差差旅津貼補貼、導遊領
+    /// 隊旅行社航空公司機師空服酒店工資收入佣金
+    /// 獎金係收入，歸「薪金」；travelKind 排除，
+    /// classify 另外認返薪金。以前旅遊津貼／出
+    /// 差津貼全 repo 零命中。酒店收入唔入呢度
+    /// ——嗰個係供應商收入，跟返娛樂性質。
+    private static let travelSalaryKeywords = [
+        "旅遊津貼", "旅行津貼", "出差津貼",
+        "差旅津貼", "旅費津貼",
+        "旅遊補貼", "旅行補貼", "出差補貼",
+        "導遊收入", "導遊工資", "導遊佣金",
+        "導遊獎金", "領隊收入", "領隊工資",
+        "領隊佣金", "旅行社工資", "旅行社收入",
+        "旅行社佣金", "旅遊公司工資",
+        "航空公司工資", "航空公司收入",
+        "機師收入", "機師工資",
+        "空中服務員工資", "空中服務員收入",
+        "酒店工資", "酒店獎金",
+        "travel allowance", "tour guide income",
+        "flight attendant salary", "pilot salary"
+    ]
+
+    private static let travelExpenseKeywords =
+        travelTransportKeywords + travelLeisureKeywords
+
+    private static let travelExpenseAllKeywords =
+        travelExpenseKeywords + travelBusinessKeywords
+
+    private static let travelCategoryKeywords =
+        travelExpenseAllKeywords + travelIncomeKeywords
+
+    /// Round54：旅行訊息方向種類。機票歸交通、酒
+    /// 店旅行團歸娛樂、營運出差歸雜費，津貼導遊
+    /// 收入歸薪金（唔入呢度）。
+    private enum TravelKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種旅行交易，唔係回 nil。企喺
+    /// 旅客角度：旅行開支機票酒店旅行團裸簡寫係
+    /// 俾出去嘅錢；機票酒店退款跟返性質。旅遊保
+    /// 險（保險家居）、簽證護照移民（雜費）、外
+    /// 傭機票住宿（家居）、學校旅行遊學交流團
+    /// （教育）、蜜月婚宴謝師宴（社交）、寵物酒
+    /// 店（雜費）、酒店租車按金預授權（凍結額
+    /// 度）、兌換外幣積分兌換（轉賬）、漫遊電話
+    /// 卡（水電家居）、酒店自助餐下午茶宴會（餐
+    /// 飲社交）、手信行李箱旅行用品（購物）、聚
+    /// 餐聚會派對（社交）、訂閱、捐款慈善、課程
+    /// 培訓補習學生（教育）、醫院診所（醫療）、
+    /// 基金強積金、旅遊出差津貼導遊收入（薪
+    /// 金）、信用卡還款全部唔入。商戶名優先：惠
+    /// 康買旅行用品、崇光買行李箱照跟商戶表。實
+    /// 付複合詞贏退款收入詞；退款複合詞贏裸旅行
+    /// 支出詞。酒店旅行社收到訂房旅行團費入賬係
+    /// 供應商收入，冇付款字眼判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟性質。
+    private static func travelKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> TravelKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "慈善",
+                               "donation", "donate",
+                               "旅遊保險", "保險賠償", "理賠",
+                               "保費", "簽證", "護照",
+                               "移民", "學歷認證",
+                               "外傭", "家傭", "工人姐姐",
+                               "姐姐機票",
+                               "學校旅行", "學校", "遊學",
+                               "交流團", "考察團",
+                               "蜜月", "婚宴", "婚禮",
+                               "謝師宴", "寵物", "動物",
+                               "酒店按金", "租車按金",
+                               "按金授權", "預授權",
+                               "預先授權", "授權凍結",
+                               "訂閱", "漫遊", "兌換",
+                               "八達通增值", "增值",
+                               "社交媒體", "社交平台",
+                               "工作坊", "興趣堂",
+                               "託嬰", "托兒", "陪月", "嬰兒",
+                               "喪禮", "殯儀", "帛金",
+                               "滿月", "百日宴",
+                               "基金", "強積金", "股息",
+                               "交稅", "稅款", "律師", "訴訟",
+                               "管理費", "差餉", "按揭",
+                               "供樓", "交租", "租金按金",
+                               "搬屋", "迷你倉", "裝修",
+                               "退休", "年金", "緊急基金",
+                               "院舍", "護老", "入貨", "檔租",
+                               "副業", "二手賣出", "代購收入",
+                               "健身月費", "健身年費",
+                               "瑜伽", "美容院", "剪髮",
+                               "facial", "超市禮券", "花束",
+                               "生日蛋糕", "ktv", "戲院",
+                               "演唱會", "中獎", "派彩",
+                               "國泰君安", "自助餐", "下午茶",
+                               "酒店餐廳", "酒店酒樓", "宴會",
+                               "手信", "行李箱", "旅行用品",
+                               "旅行喼", "旅遊sim", "sim卡",
+                               "電話卡", "補習",
+                               "課程", "培訓", "醫院",
+                               "診所", "藥房", "睇醫生",
+                               "診金", "聚餐", "聚會",
+                               "派對", "團年飯"]
+                       + travelSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "星巴克", "麥當勞", "大家樂",
+                               "茶餐廳", "咖啡", "港鐵",
+                               "九巴", "中電", "港燈",
+                               "水務署", "香港寬頻", "數碼通",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "淘寶", "京東", "崇光",
+                               "hktvmall"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, travelExpenseKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "旅行實付", "機票實付", "酒店實付",
+               "實付旅行"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        // Round54：明講已付款賺回贈係俾錢支出，唔
+        // 係收入（跟教育修法一致）。
+        if lower.contains("回贈"),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款",
+                               "扣賬", "扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "退款", "退回",
+                                "credited"]),
+           containsInsuranceKeyword(
+               lower, travelExpenseKeywords
+                   + travelIncomeKeywords) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, travelIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "回贈", "refund"]),
+           containsInsuranceKeyword(
+               lower, travelExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, travelExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round54：分類按性質分——旅行社酒店航空公
+    /// 司租金人工企業出差雜費、機加酒旅行團自由
+    /// 行套票娛樂、機票航班高鐵船票交通、旅行開
+    /// 支酒店民宿景點郵輪娛樂。退款跟返性質：機
+    /// 票退款交通、酒店退款娛樂。
+    private static func travelCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard travelKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, travelBusinessKeywords) {
+            return .misc
+        }
+        if containsInsuranceKeyword(lower, [
+               "機加酒", "旅行團", "自由行",
+               "旅遊套票", "旅行套票"]) {
+            return .entertainment
+        }
+        if containsInsuranceKeyword(
+            lower, travelTransportKeywords
+                + travelTransportIncomeKeywords) {
+            return .transport
+        }
+        return .entertainment
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -11619,6 +12084,10 @@ enum BankMessageParser {
         // 樣歸薪金，分類／方向／收入判斷／金額計分
         // 共用。
         + educationSalaryKeywords
+        // Round54：旅遊出差津貼／導遊領隊收入同薪
+        // 金一樣歸薪金，分類／方向／收入判斷／金
+        // 額計分共用。
+        + travelSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -11722,6 +12191,10 @@ enum BankMessageParser {
         // 喺支出表，距離決勝後 parse 教育覆寫定方
         // 向）。
         + educationIncomeKeywords
+        // Round54：機票酒店旅行團退款係收入方向
+        // （機票酒店喺支出表，距離決勝後 parse 旅
+        // 行覆寫定方向）。
+        + travelIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -11804,6 +12277,9 @@ enum BankMessageParser {
         // Round53：教育開支／網課／培訓費係支出方
         // 向（唔俾津貼薪金收入詞搶走）。
         + educationExpenseAllKeywords
+        // Round54：旅行開支／機票／酒店係支出方向
+        // （唔俾津貼薪金收入詞搶走）。
+        + travelExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -12112,7 +12588,11 @@ enum BankMessageParser {
             // Round53：培訓教育中心租金人工企業培訓商
             // 戶名預設雜費支出（classify 教育預檢行先
             // 按性質分，呢度係後備）。
-            + educationBusinessKeywords),
+            + educationBusinessKeywords
+            // Round54：旅行社酒店航空公司租金人工企
+            // 業出差商戶名預設雜費支出（classify 旅
+            // 行預檢行先按性質分，呢度係後備）。
+            + travelBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -12195,7 +12675,13 @@ enum BankMessageParser {
             // 通（classify 交通預檢行先按性質分，呢度係後
             // 備；車費月票泛稱唔入商戶表，靠預檢同全文鏡
             // 像認，唔好俾英文 fare 子字串誤中商戶名）。
-            + transportBrandKeywords),
+            + transportBrandKeywords
+            // Round54：機票航班航空公司高鐵船票／退
+            // 款商戶名預設交通（classify 旅行預檢行
+            // 先按性質分，呢度係後備；津貼薪金唔入呢
+            // 排，歸薪金）。
+            + travelTransportKeywords
+            + travelTransportIncomeKeywords),
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
         (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
             // Round17 家庭買餸／嬰兒用品
@@ -12226,7 +12712,14 @@ enum BankMessageParser {
             // 邊購物唔入呢排）。
             + entertainmentBrandKeywords
             + entertainmentExpenseKeywords
-            + entertainmentIncomeKeywords),
+            + entertainmentIncomeKeywords
+            // Round54：旅行開支酒店民宿旅行團景點郵
+            // 輪／退款商戶名預設娛樂（classify 旅行
+            // 預檢行先按性質分，呢度係後備；津貼薪金
+            // 唔入呢排，歸薪金。寵物酒店排喺上面雜
+            // 費、婚宴酒店靠婚禮預檢社交）。
+            + travelLeisureKeywords
+            + travelLeisureIncomeKeywords),
         (.subscription, ["nowtv", "microsoft365", "netflix", "spotify", "disneyplus", "youtube", "apple.com/bill", "now tv", "viu premium", "openai", "microsoft 365", "adobe", "icloud",
             // Round48：串流影視音樂商戶名預設訂閱
             // （classify 娛樂預檢行先按性質分，呢度係
@@ -12835,6 +13328,24 @@ enum BankMessageParser {
                        educationSalaryKeywords) {
             return .salary
         }
+        // Round54：旅行預檢——機票酒店旅行團（未
+        // 知商戶其他）、旅行社租金出差（雜費）按性
+        // 質分，機票酒店退款入賬唔會變薪金，排喺津
+        // 貼判斷同投資預檢之前。零售商戶優先同旅遊
+        // 保險學校旅行蜜月寵物酒店排除喺
+        // travelKind；酒店旅行社收到訂房費入賬照
+        // 跟性質。
+        if let travelCat = travelCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return travelCat
+        }
+        // Round54：旅遊出差津貼／導遊收入係收入歸
+        // 薪金，唔俾商戶表「旅行／酒店」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       travelSalaryKeywords) {
+            return .salary
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -13102,7 +13613,10 @@ enum BankMessageParser {
              + socialBusinessKeywords
              // Round53：培訓教育中心租金人工企業培訓
              // 全文鏡像（未知商戶靠全文分類）。
-             + educationBusinessKeywords),
+             + educationBusinessKeywords
+             // Round54：旅行社酒店租金人工企業出差
+             // 全文鏡像（未知商戶靠全文分類）。
+             + travelBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -13148,7 +13662,12 @@ enum BankMessageParser {
              // （未知商戶靠全文分類）；的士車租靠交通預檢
              // 先判雜費，婚車校巴靠預檢排除跟返社交教育。
              + transportBrandKeywords
-             + transportExpenseKeywords),
+             + transportExpenseKeywords
+             // Round54：機票航班航空公司／退款全文
+             // 鏡像（未知商戶靠全文分類）；津貼排喺上
+             // 面薪金，旅遊津貼唔會變交通支出。
+             + travelTransportKeywords
+             + travelTransportIncomeKeywords),
             (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "espresso", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂", "小食部"]
              // Round43：餐飲品牌／泛稱菜式餐種全文鏡像
              // （未知商戶靠全文分類）；買餸超市排喺上面，
@@ -13268,7 +13787,13 @@ enum BankMessageParser {
              // 娛樂，周邊購物靠娛樂預檢先判。
              + entertainmentBrandKeywords
              + entertainmentExpenseKeywords
-             + entertainmentIncomeKeywords),
+             + entertainmentIncomeKeywords
+             // Round54：旅行開支酒店旅行團景點郵輪
+             // ／退款全文鏡像（未知商戶靠全文分
+             // 類）；津貼排喺上面薪金，旅遊津貼唔會
+             // 變娛樂支出。
+             + travelLeisureKeywords
+             + travelLeisureIncomeKeywords),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]
              // Round47：化妝品護膚品香水全文鏡像（未知商
              // 戶靠全文分類）。
@@ -15345,14 +15870,39 @@ enum BankMessageParser {
                                    "預計教育", "累計教育",
                                    "教育開支總額", "教育總額",
                                    "免費課程", "免費講座",
-                                   "免費培訓", "課程未付款",
+                                   "免費培訓", "免費網課",
+                                   "教育積分",
+                                   "課程未付款",
                                    "未付款課程", "網課未付款",
+                                   "課程待付款",
                                    "待收教育津貼",
                                    "教育津貼待領",
                                    "培訓津貼待領",
+                                   "進修津貼待領",
                                    "課程退款申請中",
+                                   "培訓退款申請中",
                                    "教育待繳", "課程待繳",
-                                   "教育未清", "課程逾期"])
+                                   "培訓待繳", "教育未清",
+                                   "課程未清", "教育逾期",
+                                   "課程逾期",
+                                   "教育退款待收",
+                                   "課程退款待收",
+                                   // Round54 sweep：網課
+                                   // 待繳／教材預算／津貼
+                                   // 申請中 educationKind
+                                   // 排除（薪金）或者冇教
+                                   // 育複合詞，guard 要明
+                                   // 列先入到通知判斷。
+                                   "網課預算",
+                                   "教材預算", "講座預算",
+                                   "累計網課", "累計教材",
+                                   "網課待繳", "教材待繳",
+                                   "講座待繳", "培訓未清",
+                                   "教育津貼申請中",
+                                   "培訓津貼申請中",
+                                   "待收培訓津貼",
+                                   "教育補貼待領",
+                                   "進修津貼待領"])
         else { return false }
         if containsAny(lower, ["教育預算", "教育開支預算",
                                "培訓預算", "進修預算",
@@ -15377,7 +15927,95 @@ enum BankMessageParser {
                                "課程退款待收",
                                "education budget",
                                "free course",
-                               "cumulative education"]) {
+                               "cumulative education",
+                               // Round54 sweep：網課教
+                               // 材講座待繳未清逾期／
+                               // 預算累計／津貼申請中
+                               // 以前提早入帳雙重計算。
+                               "網課待繳", "網課未清",
+                               "網課逾期", "教材待繳",
+                               "教材未清", "講座待繳",
+                               "培訓未清", "培訓逾期",
+                               "網課預算", "教材預算",
+                               "講座預算", "累計網課開支",
+                               "累計教材開支", "網課總額",
+                               "教材總額", "網課退款待收",
+                               "教材退款待收",
+                               "教育津貼申請中",
+                               "培訓津貼申請中",
+                               "待收培訓津貼",
+                               "教育補貼待領",
+                               "進修津貼待領"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round54：旅行團報名／酒店預訂／機票預訂簡
+    /// 寫入面嘅「報名／預訂／登記／申請」係開支名
+    /// 本身，唔係推廣文案。只認呢啲字眼嘅旅行簡
+    /// 寫，旅行優惠唔入呢度；推廣訊號少過兩組先
+    /// 豁免。
+    private static func isTravelShorthand(_ lower: String) -> Bool {
+        travelKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "預約", "預訂",
+                                   "旅行登記", "旅行團報名",
+                                   "旅遊報名", "酒店預訂",
+                                   "機票預訂"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round54：旅行預算／預計旅行開支／累計旅行
+    /// 開支／免費旅行／酒店未付款／旅遊津貼待領係
+    /// 未俾未收或者快照，唔係今次交易；以前「旅
+    /// 行預算 HKD 20,000」「免費旅行 HKD
+    /// 3,800」會當支出入帳，真俾錢嗰陣再入一次
+    /// 雙重計算。已有明確完成字眼（已扣賬／已付
+    /// 款…）嗰陣 caller 唔適用，明細同時寫預算
+    /// 同實付機票照入實付嗰筆（金額計分預算標籤
+    /// 扣分）。
+    private static func isTravelNotice(_ lower: String) -> Bool {
+        guard travelKind(in: lower) != nil
+            || containsAny(lower, ["旅行預算", "旅遊預算",
+                                   "機票預算", "酒店預算",
+                                   "預計旅行", "累計旅行",
+                                   "旅行開支總額", "旅行總額",
+                                   "免費旅行", "免費機票",
+                                   "免費酒店", "旅行積分",
+                                   "酒店未付款",
+                                   "未付款酒店", "機票未付款",
+                                   "待收旅遊津貼",
+                                   "旅遊津貼待領",
+                                   "出差津貼待領",
+                                   "機票退款申請中",
+                                   "旅行待繳", "酒店待繳",
+                                   "旅行未清", "酒店逾期"])
+        else { return false }
+        if containsAny(lower, ["旅行預算", "旅行開支預算",
+                               "旅遊預算", "機票預算",
+                               "酒店預算", "預計旅行",
+                               "預計旅行開支", "預計旅遊開支",
+                               "累計旅行開支", "旅行開支總額",
+                               "累計旅遊開支", "旅行總額",
+                               "旅遊總額", "機票總額",
+                               "免費旅行", "免費機票",
+                               "免費酒店", "免費旅行團",
+                               "旅行積分", "積分價值",
+                               "酒店未付款", "未付款酒店",
+                               "機票未付款", "酒店待付款",
+                               "待收旅遊津貼", "旅遊津貼待領",
+                               "出差津貼待領", "旅行津貼待領",
+                               "機票退款申請中",
+                               "酒店退款申請中",
+                               "旅行待繳", "酒店待繳",
+                               "機票待繳", "旅行未清",
+                               "酒店未清", "旅行逾期",
+                               "酒店逾期", "旅行退款待收",
+                               "機票退款待收", "酒店退款待收",
+                               "travel budget",
+                               "free trip",
+                               "cumulative travel"]) {
             return true
         }
         return false
@@ -15626,6 +16264,9 @@ enum BankMessageParser {
         // Round53：教育開支／網課／培訓費都係交易
         // 字眼。
         + educationExpenseAllKeywords
+        // Round54：旅行開支／機票／酒店都係交易字
+        // 眼（方向之後覆寫做支出）。
+        + travelExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -15721,6 +16362,10 @@ enum BankMessageParser {
         // 喺支出表，距離決勝後 parse 教育守衛先
         // 判）。
         + educationIncomeKeywords
+        // Round54：機票酒店旅行團退款係收入字眼
+        // （機票酒店唔入呢度，looksLikeIncome 旅
+        // 行守衛先判）。
+        + travelIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -15814,6 +16459,10 @@ enum BankMessageParser {
         // Round53：教育用詞貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
         + educationCategoryKeywords
+        // Round54：旅行用詞貼住金額嗰陣係交易金
+        // 額；預算累計快照喺 balanceKeywords 扣
+        // 分。
+        + travelCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -16066,7 +16715,28 @@ enum BankMessageParser {
         "培訓總額", "待收教育退款",
         "教育退款待收", "課程退款待收",
         "教育津貼待領", "免費課程",
-        "累計課程開支", "課程總額"
+        "累計課程開支", "課程總額",
+        // Round54 sweep：網課教材講座預算／累計開
+        // 支／津貼待領申請中快照唔好揀做交易金
+        // 額。
+        "網課預算", "教材預算", "講座預算",
+        "累計網課開支", "累計教材開支",
+        "網課總額", "教材總額", "免費網課",
+        "教育津貼申請中", "培訓津貼申請中",
+        "待收培訓津貼", "教育補貼待領",
+        "進修津貼待領", "網課退款待收",
+        "教材退款待收",
+        // Round54：旅行預算／累計旅行開支係預算快
+        // 照，唔好揀預算數當今期機票酒店入帳。
+        "旅行預算", "旅遊預算", "機票預算",
+        "酒店預算", "預計旅行開支",
+        "累計旅行開支", "旅行開支總額",
+        "旅行總額", "累計旅遊開支", "旅遊總額",
+        "待收旅行退款", "旅行退款待收",
+        "機票退款待收", "酒店退款待收",
+        "旅遊津貼待領", "免費旅行",
+        "累計機票開支", "機票總額",
+        "累計酒店開支", "酒店總額"
     ]
 
     private static let knownMerchants = [
@@ -17154,6 +17824,16 @@ enum BankMessageParser {
         "同學會", "社團會費", "工會會費",
         "宗親會費", "賀禮", "紅包", "利是",
         "社交",
+        // Round54 sweep：教育回贈／工資佣金獎金複
+        // 合詞簡寫抽成個商戶，唔抽剩裸網課教材。
+        "網課回贈", "教材回贈", "講座回贈",
+        "研討會回贈", "進修回贈", "學費回贈",
+        "教育工資", "教育佣金", "教育獎金",
+        "培訓工資", "培訓佣金", "培訓獎金",
+        "講師佣金", "講師獎金", "教師工資",
+        "教師佣金", "教師獎金",
+        "培訓機構佣金", "培訓機構獎金",
+        "補習中心收入", "課程佣金", "課程獎金",
         // Round53：教育開支／網課培訓進修教材講座
         // 退款簡寫，冇商戶標籤都抽到商戶，方向唔肯
         // 定嗰陣開支當支出、退款津貼當收入（預算／
@@ -17212,6 +17892,52 @@ enum BankMessageParser {
         "再培訓課程", "港大", "中大", "科大",
         "理大", "城大", "浸大", "嶺大", "教大",
         "都會大學", "樹仁大學", "恒生大學",
-        "珠海學院", "明愛專上學院"
+        "珠海學院", "明愛專上學院",
+        // Round54：旅行開支／機票酒店旅行團退款簡
+        // 寫，冇商戶標籤都抽到商戶，方向唔肯定嗰陣
+        // 開支當支出、退款津貼當收入（預算／免費旅
+        // 行／未付款酒店通知上面已先忽略）。長複合
+        // 詞同位置揀較長嗰個，唔會抽走「機票退款」
+        // 剩「機票」、「旅遊津貼」剩「旅遊費」。唔
+        // 加裸「旅行／旅遊／飛」：學校旅行教育、蜜
+        // 月社交、旅遊保險家居既有規格。
+        "機票退款", "機票退回", "機票回贈",
+        "酒店退款", "酒店退回", "酒店回贈",
+        "旅行團退款", "旅遊退款", "旅行退款",
+        "住宿退款", "訂房退款", "郵輪退款",
+        "旅遊津貼", "旅行津貼", "出差津貼",
+        "差旅津貼", "導遊收入", "導遊工資",
+        "領隊工資", "旅行社工資",
+        "旅行社租金", "酒店租金", "出差費",
+        "差旅費", "旅行團報名", "酒店預訂",
+        "機票預訂", "旅行開支", "旅行支出",
+        "旅行費用", "旅行費", "旅遊開支",
+        "旅遊支出", "旅遊費用", "旅遊費",
+        "旅費", "去旅行", "旅行團費", "旅行團",
+        "自由行", "機加酒", "旅遊套票",
+        "酒店費", "酒店住宿", "酒店訂房", "酒店",
+        "住宿費", "住宿", "訂房費", "訂房",
+        "民宿費", "民宿", "青年旅舍", "度假村",
+        "Airbnb", "Agoda", "Booking.com",
+        "Expedia", "Trip.com", "Hotels.com",
+        "Traveloka", "Klook", "KKday",
+        "旅行社", "永安旅遊", "康泰旅行社",
+        "美麗華旅遊", "縱橫遊", "東瀛遊",
+        "新華旅遊", "中國旅行社", "中旅社",
+        "導遊費", "領隊費", "景點門票",
+        "旅遊景點", "郵輪費", "郵輪",
+        "機票費", "來回機票", "單程機票", "機票",
+        "航班費", "機場稅", "燃油附加費",
+        "行李費", "託運行李", "選座費",
+        "航空公司", "國泰航空", "國泰",
+        "Cathay Pacific", "香港快運", "HK Express",
+        "大灣區航空", "長榮航空", "中華航空",
+        "全日空", "日本航空", "韓亞航空",
+        "大韓航空", "新加坡航空", "酷航",
+        "亞洲航空", "AirAsia", "樂桃航空",
+        "捷星", "Jetstar", "高鐵票", "高鐵車票",
+        "港澳船票", "船票", "噴射飛航",
+        "金光飛航", "機場巴士", "機場接送",
+        "租車費", "自駕租車"
     ]
 }

@@ -395,18 +395,18 @@ final class HKOvernightParserTests: XCTestCase {
         ])
     }
 
-    // MARK: - Round3：旅行外幣 JPY／KRW／THB（KRW 零小數位、雙幣約額）
+    // MARK: - Round3：旅行外幣 JPY／KRW／THB（KRW 零小數位、雙幣約額；Round54 酒店分類由其他改娛樂）
 
     func testTravelForeignCurrencyRound3() {
         check([
-            Case(message: "於東京酒店簽賬 JPY 28,500", amountMinor: 28500, currencyCode: "JPY", direction: .expense, merchant: "東京酒店", category: .other, needsReview: false),
+            Case(message: "於東京酒店簽賬 JPY 28,500", amountMinor: 28500, currencyCode: "JPY", direction: .expense, merchant: "東京酒店", category: .entertainment, needsReview: false),
             Case(message: "於首爾餐廳簽賬 KRW 45,000", amountMinor: 45000, currencyCode: "KRW", direction: .expense, merchant: "首爾餐廳", category: .dining, needsReview: false),
             Case(message: "韓元 15,000 付款，商戶：首爾便利店", amountMinor: 15000, currencyCode: "KRW", direction: .expense, merchant: "首爾便利店", category: .convenience, needsReview: false),
             Case(message: "簽賬 ₩32,000，商戶：明洞商店", amountMinor: 32000, currencyCode: "KRW", direction: .expense, merchant: "明洞商店", category: .other, needsReview: false),
             Case(message: "於曼谷餐廳簽賬 THB 850.00", amountMinor: 85000, currencyCode: "THB", direction: .expense, merchant: "曼谷餐廳", category: .dining, needsReview: false),
-            Case(message: "泰銖 1,200.00 付款，商戶：曼谷酒店", amountMinor: 120000, currencyCode: "THB", direction: .expense, merchant: "曼谷酒店", category: .other, needsReview: false),
+            Case(message: "泰銖 1,200.00 付款，商戶：曼谷酒店", amountMinor: 120000, currencyCode: "THB", direction: .expense, merchant: "曼谷酒店", category: .entertainment, needsReview: false),
             Case(message: "簽賬 ฿450.00，商戶：曼谷按摩", amountMinor: 45000, currencyCode: "THB", direction: .expense, merchant: "曼谷按摩", category: .other, needsReview: false),
-            Case(message: "酒店退款 JPY 5,000，商戶：東京酒店", amountMinor: 5000, currencyCode: "JPY", direction: .income, merchant: "東京酒店", category: .other, needsReview: false),
+            Case(message: "酒店退款 JPY 5,000，商戶：東京酒店", amountMinor: 5000, currencyCode: "JPY", direction: .income, merchant: "東京酒店", category: .entertainment, needsReview: false),
             // 雙幣 SMS：「（約 HKD …）」係換算額，唔好搶原幣金額。
             Case(message: "簽賬 KRW 45,000（約 HKD 250.00），商戶：首爾餐廳", amountMinor: 45000, currencyCode: "KRW", direction: .expense, merchant: "首爾餐廳", category: .dining, needsReview: false),
             Case(message: "簽賬 JPY 10,000（約 HKD 520.00），商戶：東京商店", amountMinor: 10000, currencyCode: "JPY", direction: .expense, merchant: "東京商店", category: .other, needsReview: false),
@@ -427,7 +427,7 @@ final class HKOvernightParserTests: XCTestCase {
             Case(message: "信用卡現金回贈 HKD 88.00 已入賬", amountMinor: 8800, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
             Case(message: "積分兌換現金回贈 HKD 50.00 已入賬", amountMinor: 5000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
             // 淨係兌換、冇入賬字眼：方向唔肯定，轉賬＋待確認俾用戶揀。
-            Case(message: "以積分兌換 HKD 100.00 機票", amountMinor: 10000, direction: .transfer, merchant: "未知商戶", category: .other, needsReview: true),
+            Case(message: "以積分兌換 HKD 100.00 機票", amountMinor: 10000, direction: .transfer, merchant: "機票", category: .other, needsReview: true),
         ])
     }
 
