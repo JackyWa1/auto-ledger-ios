@@ -374,7 +374,9 @@ final class HKOvernightParserTests: XCTestCase {
             // Round23 起「家居保險」入咗已知商戶表（同幼稚園／牙醫
             // 泛稱一樣）：抽到商戶＋分類家居＋付款成功，唔使待確認。
             Case(message: "家居保險年費付款成功 HKD 3,600.00", amountMinor: 360000, direction: .expense, merchant: "家居保險", category: .home, needsReview: false),
-            Case(message: "MANULIFE INSURANCE premium HKD 1,250.00 was charged", amountMinor: 125000, direction: .expense, merchant: "未知商戶", category: .home, needsReview: true),
+            // Round40 起保險品牌入咗已知商戶表：MANULIFE
+            // 抽到商戶＋分類家居＋charged，唔使待確認。
+            Case(message: "MANULIFE INSURANCE premium HKD 1,250.00 was charged", amountMinor: 125000, direction: .expense, merchant: "Manulife", category: .home, needsReview: false),
             Case(message: "學費自動扣賬 HKD 4,500.00，商戶：聖保羅學校", amountMinor: 450000, direction: .expense, merchant: "聖保羅學校", category: .education, needsReview: false),
             Case(message: "補習社付款 HKD 1,800.00，商戶：英皇教育", amountMinor: 180000, direction: .expense, merchant: "英皇教育", category: .education, needsReview: false),
             Case(message: "幼稚園學費付款成功 HKD 3,200.00", amountMinor: 320000, direction: .expense, merchant: "幼稚園", category: .education, needsReview: false),

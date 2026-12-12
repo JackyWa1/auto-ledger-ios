@@ -3232,6 +3232,129 @@ enum LocalAIAnswer {
                                                    "red cross",
                                                    "community chest"])
         }
+        // Round40：保險主題——保費開支跨家居／醫療／交
+        // 通／雜費／教育／其他，分類總額答唔到；保險賠
+        // 償／理賠／保費退款／退保滿期紅利同開支分開
+        // 計。排喺稅務之前：「自願醫保扣稅幾多／QDAP
+        // 扣稅幾多」係問保費總額做扣稅，唔好俾稅務主題
+        // 搶走；「保險交稅幾多」照答稅（守衛）。排喺退
+        // 休／慈善之後：年金保費照答退休主題、捐款照答
+        // 慈善主題。明講保險種類（醫療／人壽／家居／旅
+        // 遊／車保／寵物／學生／外傭／意外／儲蓄）嗰陣
+        // 只計嗰種，唔俾全部保險總額答非所問。主題按商
+        // 戶／備註關鍵字配對，唔用品牌名做關鍵字（宏利
+        // 強積金供款唔計入保險開支）。
+        let asksInsuranceIncome = (query.contains("保險賠償")
+            || query.contains("理賠") || query.contains("保費退款")
+            || query.contains("保費退回") || query.contains("退保")
+            || query.contains("滿期金") || query.contains("保單紅利")
+            || query.contains("insurance claim")
+            || query.contains("insurance payout")
+            || query.contains("premium refund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksInsuranceIncome {
+            return TopicQuestion(labelZh: "保險賠償",
+                                 labelEn: "insurance payouts",
+                                 direction: .income,
+                                 chineseKeywords: ["保險賠償",
+                                                   "保險賠付",
+                                                   "理賠",
+                                                   "索償賠付",
+                                                   "危疾賠償",
+                                                   "住院賠償",
+                                                   "醫療賠償",
+                                                   "意外賠償",
+                                                   "車保賠償",
+                                                   "車保退款",
+                                                   "保費退款",
+                                                   "保費退回",
+                                                   "保險費退款",
+                                                   "退保金",
+                                                   "退保退款",
+                                                   "滿期金",
+                                                   "期滿金",
+                                                   "生存金",
+                                                   "保單紅利",
+                                                   "保險紅利"],
+                                 englishKeywords: ["insurance claim",
+                                                   "insurance payout",
+                                                   "premium refund",
+                                                   "maturity benefit",
+                                                   "policy dividend"])
+        }
+        let asksInsuranceExpense = (query.contains("保險開支")
+            || query.contains("保險支出") || query.contains("保險費")
+            || query.contains("保險幾多") || query.contains("保費")
+            || query.contains("壽險") || query.contains("醫保")
+            || query.contains("自願醫保") || query.contains("危疾")
+            || query.contains("醫療保險") || query.contains("人壽保險")
+            || query.contains("家居保險") || query.contains("旅遊保險")
+            || query.contains("意外保險") || query.contains("車保")
+            || query.contains("寵物保險") || query.contains("學生保險")
+            || query.contains("學校保險") || query.contains("外傭保險")
+            || query.contains("家傭保險") || query.contains("火險")
+            || query.contains("責任保險") || query.contains("勞工保險")
+            || query.contains("儲蓄保險") || query.contains("投連險")
+            || query.contains("扣稅年金")
+            || query.contains("insurance expense")
+            || query.contains("insurance cost")
+            || containsEnglish(query, "premium")
+            || containsEnglish(query, "vhis")
+            || containsEnglish(query, "qdap"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksInsuranceExpense {
+            // 明講種類就只計嗰種；冇明講先計全部保險。
+            let narrowKeywords: [String]?
+            if query.contains("醫療保險") || query.contains("住院保險")
+                || query.contains("危疾") || query.contains("自願醫保")
+                || containsEnglish(query, "vhis") {
+                narrowKeywords = ["醫療保險", "住院保險",
+                                  "危疾保險", "自願醫保",
+                                  "癌症保險", "長期護理保險",
+                                  "團體醫療保險", "醫保", "危疾"]
+            } else if query.contains("人壽") || query.contains("壽險") {
+                narrowKeywords = ["人壽保險", "壽險",
+                                  "終身壽險", "定期壽險"]
+            } else if query.contains("家居保險") || query.contains("火險") {
+                narrowKeywords = ["家居保險", "住宅保險", "火險"]
+            } else if query.contains("旅遊保險") {
+                narrowKeywords = ["旅遊保險"]
+            } else if query.contains("車保")
+                || query.contains("汽車保險") {
+                narrowKeywords = ["車保", "汽車保險",
+                                  "車輛保險", "私家車保險"]
+            } else if query.contains("寵物保險") {
+                narrowKeywords = ["寵物保險"]
+            } else if query.contains("學生保險")
+                || query.contains("學校保險") {
+                narrowKeywords = ["學生保險", "學校保險",
+                                  "學童保險"]
+            } else if query.contains("外傭保險")
+                || query.contains("家傭保險") {
+                narrowKeywords = ["外傭保險", "家傭保險",
+                                  "傭工保險"]
+            } else if query.contains("意外保險") {
+                narrowKeywords = ["意外保險"]
+            } else if query.contains("儲蓄保險") {
+                narrowKeywords = ["儲蓄保險", "儲蓄壽險"]
+            } else if query.contains("投連險")
+                || query.contains("投資相連") {
+                narrowKeywords = ["投資相連保險", "投連險"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "保險開支",
+                                 labelEn: "insurance expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "保險", "保費", "壽險",
+                                     "醫保", "危疾", "車保",
+                                     "火險", "人壽", "續保"],
+                                 englishKeywords: ["insurance",
+                                                   "premium",
+                                                   "vhis", "qdap",
+                                                   "ilas"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",
@@ -3844,6 +3967,24 @@ enum LocalAIAnswer {
             || query.contains("律師費退回")
             || query.contains("保釋金退回")
             || query.contains("收到遺產")
+            // Round40 compile sweep：退回／退款複合問法
+            // 以前跌去法律開支主題答錯方向總額，保釋金退
+            // 款／法援資助／遺產收入問法跌去其他分類總額。
+            || query.contains("法庭費退回")
+            || query.contains("訴訟費退回")
+            || query.contains("調解費退回")
+            || query.contains("仲裁費退回")
+            || query.contains("法律費用退回")
+            || query.contains("法律顧問費退款")
+            || query.contains("法律顧問費退回")
+            || query.contains("律師訂金退款")
+            || query.contains("律師訂金退回")
+            || query.contains("保釋金退款")
+            || query.contains("法援資助")
+            || query.contains("法律援助資助")
+            || query.contains("遺產收入")
+            || query.contains("收到遺贈")
+            || query.contains("遺贈收入")
             || query.contains("compensation received")
             || query.contains("settlement received")
             || query.contains("legal fee refund")
@@ -3863,7 +4004,23 @@ enum LocalAIAnswer {
                                                    "保釋金退款",
                                                    "收到遺產",
                                                    "遺產收入",
-                                                   "法援資助"],
+                                                   "法援資助",
+                                                   // Round40：
+                                                   // 退回複合
+                                                   // 商戶計入
+                                                   // 賠償金主題。
+                                                   "法庭費退回",
+                                                   "訴訟費退回",
+                                                   "調解費退回",
+                                                   "仲裁費退回",
+                                                   "法律費用退回",
+                                                   "法律顧問費退款",
+                                                   "法律顧問費退回",
+                                                   "律師訂金退款",
+                                                   "律師訂金退回",
+                                                   "法律援助資助",
+                                                   "收到遺贈",
+                                                   "遺贈收入"],
                                  englishKeywords: ["compensation",
                                                    "settlement received",
                                                    "legal fee refund"])
@@ -3880,6 +4037,32 @@ enum LocalAIAnswer {
             || query.contains("法援分擔費")
             || query.contains("法律幾多")
             || query.contains("律師幾多")
+            // Round40 compile sweep：法律諮詢顧問／出庭
+            // 聆訊／遺囑平安紙／保釋金／律師訂金尾款等問
+            // 法以前跌去其他分類總額答非所問（賠償金／退
+            // 回查詢排先，唔俾呢度搶走）。
+            || query.contains("法律諮詢")
+            || query.contains("法律顧問費")
+            || query.contains("出庭費")
+            || query.contains("聆訊費")
+            || query.contains("律師訂金")
+            || query.contains("律師尾款")
+            || query.contains("遺囑費")
+            || query.contains("平安紙")
+            || query.contains("保釋金")
+            || query.contains("入稟費")
+            || query.contains("小額錢債")
+            || query.contains("勞資審裁")
+            || query.contains("宣誓費")
+            || query.contains("破產呈請")
+            || query.contains("清盤呈請")
+            || query.contains("合約審閱費")
+            || query.contains("法援費")
+            || query.contains("法律援助")
+            || query.contains("律師會年費")
+            || query.contains("調解員費")
+            || query.contains("仲裁員費")
+            || query.contains("傳票費")
             || query.contains("legal expense")
             || query.contains("legal cost")
             || query.contains("lawyer fee")
@@ -3916,7 +4099,33 @@ enum LocalAIAnswer {
                                                    "破產呈請",
                                                    "宣誓費",
                                                    "支付賠償金",
-                                                   "支付和解金"],
+                                                   "支付和解金",
+                                                   // Round40：
+                                                   // 出庭聆訊／
+                                                   // 審裁處／調
+                                                   // 解仲裁員等
+                                                   // 商戶計入法
+                                                   // 律主題。
+                                                   "出庭費",
+                                                   "聆訊費",
+                                                   "律師會年費",
+                                                   "律師會費",
+                                                   "授權書費",
+                                                   "遺產管理費",
+                                                   "土地審裁處",
+                                                   "家事法庭",
+                                                   "法院費",
+                                                   "傳票費",
+                                                   "調解員費",
+                                                   "仲裁員費",
+                                                   "法援費",
+                                                   "法律援助申請費",
+                                                   "保釋擔保金",
+                                                   "清盤呈請",
+                                                   "合約審閱費",
+                                                   "監誓費",
+                                                   "聲明書費",
+                                                   "法律顧問"],
                                  englishKeywords: ["legal expense",
                                                    "legal fee",
                                                    "lawyer fee",

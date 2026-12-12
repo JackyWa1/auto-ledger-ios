@@ -172,6 +172,10 @@ enum BankMessageParser {
            // 「申請／登記」係開支名本身，唔係推廣文案；
            // 推廣訊號少過兩組先豁免，律師優惠推廣照忽略。
            !isLegalShorthand(lower),
+           // Round40：投保申請費／保險登記費簡寫入面嘅
+           // 「申請／登記」係開支名本身，唔係推廣文案；
+           // 推廣訊號少過兩組先豁免，保險優惠推廣照忽略。
+           !isInsuranceShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -234,7 +238,8 @@ enum BankMessageParser {
             || isDomesticHelperNotice(lower)
             || isSchoolNotice(lower)
             || isFuneralNotice(lower)
-            || isLegalNotice(lower)) {
+            || isLegalNotice(lower)
+            || isInsuranceNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -787,6 +792,36 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round40：保險方向覆寫——保費／續保「轉賬成功」
+        // 係俾保險公司嘅錢，唔係自己戶口轉賬；保險賠償／
+        // 理賠／保費退款／退保金／滿期金／保單紅利係收入
+        // （跟返保險性質分類）。排喺法律之後嘅效果靠
+        // insuranceKind 排除：強積金（宏利強積金）、年金
+        // 派發、投資買賣（宏利基金）、保險課程、保險津
+        // 貼、工傷賠償、捐款、信用卡還款全部唔入；保險
+        // 代理佣金係薪金收入，唔俾「經紀佣金」投資費用
+        // 判做支出。保險公司收到保費入賬（供應商收入）
+        // 喺 insuranceKind 判做收入，分類照跟性質。
+        let insurance = insuranceKind(in: lower, merchantLower: merchantLower)
+        if let insurance = insurance {
+            switch insurance {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, insuranceIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, insuranceSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -967,6 +1002,20 @@ enum BankMessageParser {
         // 歸薪金。
         if legal != nil {
             category = .other
+        }
+
+        // Round40：保險分類按性質分（一般／人壽／儲蓄／
+        // 旅遊／意外／責任／家居火險家居水電、醫療危疾
+        // 自願醫保醫療、車保交通、寵物雜費、學生教育、
+        // 移民雜費、婚禮社交、年金 QDAP 其他），唔俾保
+        // 險公司商戶名家居、派息投資其他、訂金雜費搶
+        // 走；零售商戶優先同強積金／投資／課程排除喺
+        // insuranceKind。保險代理佣金唔入 insuranceKind，
+        // 照歸薪金。
+        if insurance != nil,
+           let insuranceCat = insuranceCategory(
+               in: merchantLower + " " + lower) {
+            category = insuranceCat
         }
 
         // 7. 其他不確定因素。
@@ -1711,6 +1760,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round40：保費／續保／保險公司名唔係收入——裸
+        // 「友邦／保費」捷徑 fallback 唔可以當收入；保險
+        // 賠償／理賠／保費退款／退保金／保險代理佣金先
+        // 係收入。
+        if insuranceKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -1852,7 +1909,8 @@ enum BankMessageParser {
         // 應商守衛一致）。
         if containsAny(merchantLower, funeralExpenseKeywords),
            containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
-                                       "入帳", "到賬", "收到",
+                                       "入帳", "到賬", "到帳", "到账",
+                                       "存入", "轉入", "收到",
                                        "收款", "credited", "received"]),
            !containsAny(merchantLower, ["已付款", "付款成功",
                                         "已扣賬", "已扣款"]) {
@@ -1864,7 +1922,8 @@ enum BankMessageParser {
         // 捷徑 fallback 會當家長支出。
         if containsAny(merchantLower, schoolExpenseKeywords),
            containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
-                                       "入帳", "到賬", "收到",
+                                       "入帳", "到賬", "到帳", "到账",
+                                       "存入", "轉入", "收到",
                                        "收款", "credited", "received"]),
            !containsAny(merchantLower, ["已付款", "付款成功",
                                         "已扣賬", "已扣款"]) {
@@ -1884,6 +1943,29 @@ enum BankMessageParser {
         // legalKind 回 nil 之後唔好跌落商戶表「律師費」
         // 字眼判做支出商戶（跟學校／喪禮供應商守衛）。
         if containsAny(merchantLower, legalExpenseKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳", "到账",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
+        // Round40：保費／保險公司商戶係支出商戶；保險
+        // 賠償／理賠／保費退款／退保金／保險代理佣金
+        // （員工／代理收入）唔係消費商戶。
+        if let insurance = insuranceKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return insurance == .expense
+        }
+        if containsAny(merchantLower, insuranceSalaryKeywords) {
+            return false
+        }
+        // Round40：保險公司收到保費已入賬係供應商收入，
+        // insuranceKind 判做收入之後唔好跌落商戶表「保
+        // 險／保費」字眼判做支出商戶（跟法律供應商守衛
+        // 一致；裸「入賬」都算）。
+        if containsAny(merchantLower, insuranceExpenseKeywords),
            containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
                                        "入帳", "到賬", "收到",
                                        "收款", "credited", "received"]),
@@ -2024,6 +2106,13 @@ enum BankMessageParser {
         // 錢，賠償金／和解金係外部收入，都唔算強轉賬字
         // 眼；信用卡還款／增值照舊係。
         if legalKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round40：保費／續保「轉賬成功」係俾保險公司
+        // 嘅錢，保險賠償／理賠係外部收入，都唔算強轉賬
+        // 字眼；信用卡還款／增值照舊係。
+        if insuranceKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2202,6 +2291,13 @@ enum BankMessageParser {
         // Round39：法律開支／賠償金和解金係外部收支，唔
         // 填轉賬目的地；信用卡還款／增值照舊填。
         if legalKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round40：保費／保險賠償係外部收支，唔填轉賬
+        // 目的地；信用卡還款／增值照舊填。
+        if insuranceKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -4779,9 +4875,13 @@ enum BankMessageParser {
             // 做家長支出）；回 .refund（收入方向、跟返
             // 教育）而唔係 nil——nil 嗰陣 parse 方向距離
             // 打和會俾已知消費商戶拗返做支出。
+            // Round40 compile sweep：存入／到帳／轉入同
+            // 入賬一樣係供應商收入（以前學校雜費存入判做
+            // 家長支出）。
             if !allowSupplierIncome,
                containsAny(lower, ["已入賬", "已入帳", "入賬",
-                                   "入帳", "到賬", "收到",
+                                   "入帳", "到賬", "到帳", "到账",
+                                   "存入", "轉入", "收到",
                                    "收款", "收入", "credited",
                                    "received"]),
                !containsAny(lower, ["已付款", "付款成功",
@@ -4976,9 +5076,13 @@ enum BankMessageParser {
             // 而唔係 nil——nil 嗰陣 parse 方向距離打和
             // 會俾已知消費商戶拗返做支出（帛金已入賬
             // 以前就係咁錯判）。
+            // Round40 compile sweep：存入／到帳／轉入同
+            // 入賬一樣係供應商收入（以前殯儀費存入／律師
+            // 費到帳判做俾出去嘅支出）。
             if !allowSupplierIncome,
                containsAny(lower, ["已入賬", "已入帳", "入賬",
-                                   "入帳", "到賬", "收到",
+                                   "入帳", "到賬", "到帳", "到账",
+                                   "存入", "轉入", "收到",
                                    "收款", "收入", "credited",
                                    "received"]),
                !containsAny(lower, ["已付款", "付款成功",
@@ -5014,7 +5118,9 @@ enum BankMessageParser {
         "律師尾款", "法律訂金", "律師會費",
         "離婚律師費", "離婚訴訟費", "家事訴訟費",
         "撫養權訴訟費", "遺囑律師費", "遺囑費",
-        "立遺囑費", "平安紙費", "持久授權書費",
+        "立遺囑費", "平安紙費", "平安紙", "遺囑認證費",
+        "離婚呈請費", "法庭登記費", "律師信費",
+        "持久授權書費",
         "授權書費", "遺產承辦費", "遺產管理費",
         "遺產律師費", "訴訟費", "訟費", "法庭費",
         "法庭收費", "入稟費", "申索費", "小額錢債費",
@@ -5058,6 +5164,19 @@ enum BankMessageParser {
         "法律費退款", "法庭費退款", "訴訟費退款",
         "調解費退款", "仲裁費退款", "保釋金退回",
         "保釋金退款", "退回保釋金", "收到遺產",
+        // Round40 compile sweep 修 Round39：「退回」寫
+        // 法同退款一樣係收入（跟學校／喪禮退回一致）——
+        // 以前法庭費退回／調解費退回／律師訂金退款判做
+        // 支出商戶，捷徑 fallback 當俾出去嘅支出、商戶
+        // 抽短詞；收賠償金／收和解金同收帛金一致。
+        "法庭費退回", "訴訟費退回", "調解費退回",
+        "仲裁費退回", "法律費用退回", "法律費退回",
+        "法律顧問費退款", "法律顧問費退回",
+        "律師訂金退款", "律師訂金退回",
+        "律師尾款退款", "律師尾款退回",
+        "遺囑費退款", "遺囑費退回", "平安紙費退款",
+        "法援分擔費退款", "法援分擔費退回",
+        "收賠償金", "收和解金",
         "遺產收入", "收到遺贈", "遺贈收入",
         "法援資助", "法律援助資助", "賠償收入",
         "和解收入",
@@ -5173,9 +5292,13 @@ enum BankMessageParser {
             // Round39 funeral sweep 一致）；回 .income
             // 而唔係 nil——nil 嗰陣 parse 方向距離打和會
             // 俾已知消費商戶拗返做支出。
+            // Round40 compile sweep：存入／到帳／轉入同
+            // 入賬一樣係供應商收入（以前殯儀費存入／律師
+            // 費到帳判做俾出去嘅支出）。
             if !allowSupplierIncome,
                containsAny(lower, ["已入賬", "已入帳", "入賬",
-                                   "入帳", "到賬", "收到",
+                                   "入帳", "到賬", "到帳", "到账",
+                                   "存入", "轉入", "收到",
                                    "收款", "收入", "credited",
                                    "received"]),
                !containsAny(lower, ["已付款", "付款成功",
@@ -5186,6 +5309,359 @@ enum BankMessageParser {
             return .expense
         }
         return nil
+    }
+
+    /// Round40：香港保險公司／品牌（友邦／宏利／保誠／
+    /// 永明／富衛／安盛／蘇黎世／保柏／信諾／滙豐人壽／
+    /// 恒生保險／藍十字／中國人壽／平安保險／保泰／
+    /// OneDegree／眾安保險等）。以前品牌名全 repo 零命
+    /// 中（得宏利保險靠商戶標籤、宏利強積金）：裸「友邦
+    /// HKD 1,200」未知商戶＋其他＋轉賬待確認，英文
+    /// MANULIFE 保費都抽唔到商戶。唔用裸銀行名（滙豐／
+    /// 恒生／中銀／眾安／平安）：嗰啲係銀行／平安鐘／
+    /// 平安紙，只認保險複合名；強積金喺 insuranceKind
+    /// 排除，宏利強積金唔會變保險開支。
+    private static let insuranceBrandKeywords = [
+        "友邦保險", "友邦", "宏利保險", "宏利",
+        "保誠保險", "保誠", "永明金融", "永明",
+        "富衛保險", "富衛", "安盛保險", "安盛",
+        "蘇黎世保險", "蘇黎世", "保柏", "信諾",
+        "滙豐人壽", "恒生保險", "藍十字",
+        "中國人壽", "國壽", "平安保險", "中國平安",
+        "保泰", "眾安保險", "萬通保險", "萬通",
+        "富通保險", "富通", "忠意保險", "忠意",
+        "大都會人壽", "安達保險", "安達",
+        "安聯保險", "安聯", "三井住友",
+        "昆士蘭保險", "利寶保險", "東京海上",
+        "日本財產", "美國國際集團", "中銀人壽",
+        "中銀保險", "大新保險", "東亞人壽",
+        "永隆保險", "泰康人壽", "泰康",
+        "中國太平", "太平人壽", "周大福人壽",
+        "立橋保險", "標準人壽",
+        "aia", "manulife", "prudential", "sun life",
+        "fwd", "axa", "zurich", "bupa", "cigna",
+        "hsbc life", "hang seng insurance",
+        "blue cross", "china life", "ping an insurance",
+        "bowtie", "onedegree", "za insurance",
+        "yf life", "ft life", "generali", "metlife",
+        "chubb", "allianz", "msig", "qbe",
+        "liberty insurance", "tokio marine", "sompo",
+        "aig", "boc life", "boc insurance",
+        "dah sing insurance", "bea life",
+        "wing lung insurance", "taikang",
+        "china taiping", "ctf life", "well link",
+        "standard life"
+    ]
+
+    /// Round40：香港保險開支用詞（人壽／儲蓄／投連／
+    /// 醫療住院危疾自願醫保／意外旅遊／家居火險按揭／
+    /// 車保寵物學生外傭／責任勞工僱員補償／團體商舖／
+    /// 保費續保投保徵費），唔開新分類，按性質分（見
+    /// insuranceCategory）。以前得一般「保險／保費」跌
+    /// 家居、醫療類保險靠 Round19 表、車保寵物學生外傭
+    /// 靠各自輪次：壽險／醫保／危疾裸簡寫、旅遊意外責
+    /// 任勞工保險、退保滿期紅利、品牌名全部冇方向覆
+    /// 寫，保費轉賬成功變自己戶口轉賬、保額快照當支
+    /// 出爆數。裸「保」唔入表——保溫杯、保護貼都唔係
+    /// 保險，只認明確複合詞同裸「保險／保費／保單／壽
+    /// 險／醫保／危疾／續保」簡寫；裸英文 premium 唔入
+    /// 表（Netflix premium 係訂閱），只認 insurance
+    /// premium 等複合詞。
+    private static let insuranceExpenseKeywords = [
+        "保險費", "保費", "首期保費", "續期保費",
+        "續保費", "保單保費", "附加保費", "保費徵費",
+        "保險徵費", "投保費", "投保申請費",
+        "保險申請費", "保單費", "保單行政費",
+        "保單復效費", "復效保費", "核保費",
+        "人壽保險", "壽險", "終身壽險", "定期壽險",
+        "儲蓄保險", "儲蓄壽險", "投資相連保險",
+        "投連險", "萬用壽險", "教育保險",
+        "婚禮保險", "結婚保險",
+        "意外保險", "旅遊保險", "家居保險",
+        "住宅保險", "火險", "大廈保險", "按揭保險",
+        "醫療保險", "住院保險", "危疾保險",
+        "自願醫保", "癌症保險", "心臟病保險",
+        "中風保險", "傷殘保險", "收入保障保險",
+        "入息保障保險", "長期護理保險",
+        "生育保險", "孕婦保險", "嬰兒醫療保險",
+        "兒童醫療保險", "團體保險", "團體醫療保險",
+        "公司保險", "商舖保險", "生意保險",
+        "公眾責任保險", "第三者責任保險",
+        "責任保險", "勞工保險", "僱員補償保險",
+        "僱員補償保費", "專業責任保險",
+        "董事責任保險", "貨運保險", "水險",
+        "手機保險", "電子產品保險", "寵物保險",
+        "汽車保險", "車輛保險", "私家車保險",
+        "第三者保險", "車保", "學生保險",
+        "學校保險", "學童保險", "外傭保險",
+        "家傭保險", "傭工保險", "搬屋保險",
+        "移民保險", "法律保險", "律師保險",
+        "年金保費", "退休保險", "延期年金保費",
+        "合資格延期年金", "扣稅年金",
+        "保險", "保單", "醫保", "危疾", "續保",
+        "insurance premium", "life insurance",
+        "medical insurance", "health insurance",
+        "hospital insurance",
+        "critical illness insurance",
+        "critical illness", "travel insurance",
+        "home insurance", "household insurance",
+        "fire insurance", "mortgage insurance",
+        "pet insurance", "motor insurance",
+        "car insurance", "student insurance",
+        "school insurance", "accident insurance",
+        "personal accident", "liability insurance",
+        "employees compensation insurance",
+        "group insurance", "savings insurance",
+        "investment-linked insurance", "ilas",
+        "whole life insurance", "term life insurance",
+        "insurance policy", "policy premium",
+        "premium payment", "insurance fee",
+        "insurance charge", "vhis", "qdap",
+        "insurance"
+    ]
+
+    /// Round40：保險賠償／理賠／保費退款／退保金／滿
+    /// 期金／生存金／保單紅利係收入，跟返保險性質分
+    /// 類（醫療賠償醫療、車保退款交通、寵物賠償雜
+    /// 費、人壽賠償家居），唔當薪金。裸「賠償金／和解
+    /// 金」唔入呢度——嗰啲係法律賠償（其他），只認保
+    /// 險複合詞；裸「紅利」都唔入，只認保單／保險紅
+    /// 利。以前「保險賠償 HKD 50,000」靠入賬字眼先判
+    /// 收入，裸簡寫變轉賬待確認。
+    private static let insuranceIncomeKeywords = [
+        "保險賠償", "保險賠付", "理賠金", "理賠款",
+        "索償賠付", "危疾賠償", "住院賠償",
+        "醫療賠償", "意外賠償", "車保賠償",
+        "家居保險賠償", "寵物保險賠償",
+        "人壽保險賠償", "醫療保險賠償",
+        "住院現金賠償", "醫院現金賠償",
+        "理賠成功", "索償成功",
+        "保費退款", "保費退回", "保險費退款",
+        "保險費退回", "車保退款", "退保金",
+        "退保退款", "退保款", "滿期金", "期滿金",
+        "滿期保險金", "生存金", "保單紅利",
+        "保險紅利", "保單派息",
+        "insurance claim", "insurance payout",
+        "claim payout", "premium refund",
+        "insurance refund", "surrender payout",
+        "maturity benefit", "policy dividend"
+    ]
+
+    /// Round40：保險代理／經紀佣金同保險公司薪金係收
+    /// 入，歸「薪金」，唔係自己俾嘅保費；insuranceKind
+    /// 排除，classify／isKnownExpenseMerchant 另外認
+    /// 返薪金。保險經紀費（俾經紀嘅費）唔入呢度，照
+    /// 保險開支。
+    private static let insuranceSalaryKeywords = [
+        "保險佣金", "保險代理佣金", "保險經紀佣金",
+        "保險代理收入", "保險經紀收入",
+        "保險公司薪金", "保險公司工資",
+        "理財顧問佣金", "理財顧問收入",
+        "insurance commission",
+        "insurance agent income", "insurance salary"
+    ]
+
+    private static let insuranceCategoryKeywords =
+        insuranceExpenseKeywords + insuranceIncomeKeywords
+        + insuranceBrandKeywords
+
+    /// 英文保險關鍵字要成個字對上，唔可以子字串亂中：
+    /// 「campaign」唔係 AIG、「available」唔係 AIA。中文
+    /// 關鍵字冇字界概念，照舊用 contains。
+    private static func containsInsuranceKeyword(
+        _ text: String, _ keywords: [String]
+    ) -> Bool {
+        keywords.contains { keyword in
+            guard keyword.allSatisfy({ $0.isASCII }) else {
+                return text.contains(keyword)
+            }
+            var searchRange = text.startIndex ..< text.endIndex
+            while let range = text.range(
+                of: keyword, range: searchRange) {
+                let beforeOK = range.lowerBound == text.startIndex
+                    || !text[text.index(
+                        before: range.lowerBound)].isLetter
+                let afterOK = range.upperBound == text.endIndex
+                    || !text[range.upperBound].isLetter
+                if beforeOK && afterOK { return true }
+                if range.upperBound >= text.endIndex { break }
+                searchRange = range.upperBound ..< text.endIndex
+            }
+            return false
+        }
+    }
+
+    /// Round40：保險訊息方向種類。開支同賠償／退款一
+    /// 律按性質分類（見 insuranceCategory）。
+    private enum InsuranceKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種保險交易，唔係回 nil。企喺投保
+    /// 人角度：保費／續保／品牌名裸簡寫係俾出去嘅錢；
+    /// 賠償／理賠／退款／退保滿期紅利跟返性質分類。
+    /// 強積金（宏利強積金）、年金派發／退休金（退休收
+    /// 入）、投資買賣（宏利基金認購，冇保險名詞嗰陣）、
+    /// 保險課程／保險津貼（教育／薪金）、工傷賠償（冇
+    /// 保險字眼嗰陣）、保單貸款、平安紙／平安鐘、捐
+    /// 款、信用卡還款、保險代理佣金（薪金）全部唔入。
+    /// 商戶名優先：惠康買保險書照跟商戶表（跟
+    /// Round18–39 慣例）。次序重要：實付保費複合詞贏
+    /// 賠償收入詞；賠償／退款複合詞贏裸「保險／保費」
+    /// 支出詞。保險公司收到保費入賬係供應商收入，冇
+    /// 付款字眼嗰陣判做收入，分類嗰陣 allowSupplierIncome
+    /// 照跟性質。
+    private static func insuranceKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> InsuranceKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "donation", "donate",
+                               "保險課程", "保險學位",
+                               "保險文憑", "保險教科書",
+                               "保險雜誌", "保險書",
+                               "保險津貼", "醫療保險津貼",
+                               "強積金", "積金易",
+                               "年金派發", "每月年金",
+                               "退休金", "長俸",
+                               "平安紙", "平安鐘",
+                               "保單貸款", "policy loan"]
+                       + insuranceSalaryKeywords)
+            || containsInsuranceKeyword(lower, ["mpf"]) {
+            return nil
+        }
+        if (lower.contains("工傷賠償")
+            || lower.contains("僱員補償賠償")),
+           !containsAny(lower, ["保險", "理賠", "保險公司"]) {
+            return nil
+        }
+        // 品牌名＋投資買賣（宏利基金認購／友邦股息）係
+        // 投資，唔係保險；有保險名詞（保單派息／投連險）
+        // 先照保險判。
+        if investmentKind(in: lower) != nil,
+           !containsInsuranceKeyword(lower, [
+               "保險", "保費", "保單", "壽險", "醫保",
+               "危疾", "退保", "理賠", "索償", "投連險",
+               "vhis", "qdap", "insurance", "ilas"]) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, insuranceCategoryKeywords) {
+            return nil
+        }
+        // 實付先判只認明確保費複合詞，唔認裸「保險／品
+        // 牌」——賠償／退款複合詞要贏，唔俾裸詞＋已付款
+        // 搶做支出（跟 Round37–39 修法一致）。
+        if containsInsuranceKeyword(lower, [
+               "保費", "保險費", "續保費", "人壽保險",
+               "醫療保險", "家居保險", "旅遊保險",
+               "意外保險", "車保", "寵物保險",
+               "insurance premium"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, insuranceIncomeKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, insuranceExpenseKeywords
+                + insuranceBrandKeywords) {
+            // 保險公司收到保費入賬係供應商收入，唔係投
+            // 保人俾出去嘅支出；有付款／自動轉賬字眼先
+            // 當支出。裸「入賬／入帳／到賬」都係供應商
+            // 收入（跟 Round38–39 一致）；回 .income 而
+            // 唔係 nil——nil 嗰陣 parse 方向距離打和會俾
+            // 已知消費商戶拗返做支出。
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round40：保險分類按性質分——年金 QDAP／退休保
+    /// 險其他（跟 Round28）、車保交通、寵物雜費、移民
+    /// 雜費、學生教育、婚禮社交、醫療危疾自願醫保醫
+    /// 療，其餘一般／人壽／儲蓄／投連／旅遊／意外／責
+    /// 任／勞工／家居火險按揭一律家居水電（跟一般保險
+    /// 既有慣例）。第三者責任保險係責任保險（家居），
+    /// 唔係車保第三者保險（交通），要排喺車保之前判。
+    private static func insuranceCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard insuranceKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+            "qdap", "延期年金", "年金保費", "退休保險",
+            "扣稅年金", "合資格延期年金"]) {
+            return .other
+        }
+        if containsAny(lower, ["第三者責任", "公眾責任",
+                               "專業責任", "董事責任"]) {
+            return .home
+        }
+        if containsInsuranceKeyword(lower, [
+            "車保", "汽車保險", "車輛保險", "私家車保險",
+            "第三者保險", "motor insurance",
+            "car insurance"]) {
+            return .transport
+        }
+        if containsInsuranceKeyword(lower, [
+            "寵物保險", "pet insurance", "移民保險"]) {
+            return .misc
+        }
+        if containsInsuranceKeyword(lower, [
+            "學校保險", "學生保險", "學童保險",
+            "教育保險", "school insurance",
+            "student insurance"]) {
+            return .education
+        }
+        if containsInsuranceKeyword(lower, [
+            "婚禮保險", "結婚保險", "wedding insurance"]) {
+            return .social
+        }
+        if containsInsuranceKeyword(lower, [
+            "醫療保險", "住院保險", "危疾保險",
+            "自願醫保", "癌症保險", "心臟病保險",
+            "中風保險", "傷殘保險", "收入保障保險",
+            "入息保障保險", "長期護理保險",
+            "生育保險", "孕婦保險", "嬰兒醫療保險",
+            "兒童醫療保險", "團體醫療保險",
+            "醫療賠償", "住院賠償", "危疾賠償",
+            "醫保", "危疾", "vhis",
+            // 保柏／藍十字／信諾係醫療保險品牌，裸品牌
+            // 名都歸醫療，唔歸一般家居保險。
+            "保柏", "藍十字", "信諾",
+            "bupa", "blue cross", "cigna",
+            "medical insurance", "health insurance",
+            "hospital insurance",
+            "critical illness"]) {
+            return .medical
+        }
+        return .home
     }
 
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
@@ -5224,6 +5700,9 @@ enum BankMessageParser {
         // Round39：律師薪金／法律顧問收入同薪金一樣歸
         // 薪金，分類／方向／收入判斷共用。
         + legalSalaryKeywords
+        // Round40：保險代理佣金／保險公司薪金同薪金一
+        // 樣歸薪金，分類／方向／收入判斷共用。
+        + insuranceSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -5278,6 +5757,10 @@ enum BankMessageParser {
         // 向（律師費喺支出表，距離決勝後 parse 法律覆
         // 寫定方向）。
         + legalIncomeKeywords
+        // Round40：保險賠償／理賠／保費退款係收入方向
+        // （保費喺支出表，距離決勝後 parse 保險覆寫定
+        // 方向）。
+        + insuranceIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -5318,6 +5801,9 @@ enum BankMessageParser {
         // Round39：律師費／訴訟費／法庭罰款係支出方向
         // （唔俾「顧問費」薪金收入詞搶走）。
         + legalExpenseKeywords
+        // Round40：保費／續保／壽險醫保係支出方向（唔
+        // 俾「津貼／佣金」薪金收入詞搶走）。
+        + insuranceExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -5634,8 +6120,14 @@ enum BankMessageParser {
                     "成人尿片", "成人紙尿", "營養奶粉", "營養補充",
                     "安素", "加營素", "ensure",
                     "助聽器", "輪椅", "配眼鏡", "老花眼鏡", "驗眼",
-                    "視光中心", "住院保險", "危疾保險", "自願醫保",
-                    "醫療保險", "長者醫療券", "醫療券",
+                    "視光中心", "住院保險", "危疾保險", "自願醫保", "vhis",
+                    "醫療保險", "癌症保險", "心臟病保險",
+                    "中風保險", "傷殘保險", "收入保障保險",
+                    "長期護理保險", "生育保險", "孕婦保險",
+                    "團體醫療保險", "health insurance",
+                    "medical insurance", "hospital insurance",
+                    "critical illness",
+                    "長者醫療券", "醫療券",
                     "nursing home", "elderly care", "elderly health",
                     "hearing aid", "wheelchair"]
                     // Round35：院舍／社區照顧／暫託／認知障礙
@@ -5788,7 +6280,17 @@ enum BankMessageParser {
             + movingCategoryKeywords
             // Round36：外傭月薪／中介費／保險商戶名預設
             // 家居（classify 外傭預檢行先，呢度係後備）。
-            + domesticHelperCategoryKeywords),
+            + domesticHelperCategoryKeywords
+            // Round40：一般／人壽／儲蓄／旅遊／意外／責
+            // 任／勞工保險同保險品牌商戶名預設家居水電
+            // （classify 保險預檢行先按性質分，呢度係後
+            // 備。品牌名唔入表：宏利強積金／宏利基金認購
+            // 唔可以因為商戶表「宏利」變家居保險，品牌
+            // 商戶靠 classify 保險預檢同 isKnownExpenseMerchant
+            // 嘅 insuranceKind 字界判斷認。
+            + ["人壽保險", "壽險", "儲蓄保險", "意外保險",
+               "旅遊保險", "責任保險", "勞工保險",
+               "僱員補償保險", "團體保險", "商舖保險"]),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         // Round25：婚禮開支／禮金收入一律社交（預檢喺 classify
         // 行先，呢度係商戶名本身中婚禮字眼嗰陣嘅後備）。
@@ -5892,6 +6394,23 @@ enum BankMessageParser {
         // 唔俾商戶表「律師」其他字眼搶走。
         if containsAny(merchantLower + " " + messageLower,
                        legalSalaryKeywords) {
+            return .salary
+        }
+        // Round40：保險預檢——醫療危疾自願醫保（保險公
+        // 司商戶名家居）、保單派息（派息投資其他）、車
+        // 保寵物學生按性質分，賠償／退款入賬唔會變薪
+        // 金，排喺津貼判斷同投資預檢之前。零售商戶優先
+        // 同強積金／投資／課程／津貼排除喺
+        // insuranceKind；保險公司收到保費入賬照跟性質。
+        if let insuranceCat = insuranceCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return insuranceCat
+        }
+        // Round40：保險代理佣金／保險公司薪金係收入歸
+        // 薪金，唔俾商戶表「保險」家居字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       insuranceSalaryKeywords) {
             return .salary
         }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
@@ -7008,8 +7527,97 @@ enum BankMessageParser {
                                "累計法律開支", "法律開支總額",
                                "累計律師費", "律師費總額",
                                "累計訴訟費", "訴訟費總額",
+                               // Round40 compile sweep：待繳／
+                               // 未付／預算報價／申請中／累計
+                               // 通知以前提早入帳雙重計算（跟
+                               // 喪禮待繳 sweep 一致）。
+                               "律師費待繳", "訴訟費待繳",
+                               "法庭費待繳", "調解費待繳",
+                               "仲裁費待繳", "法援分擔費待繳",
+                               "訴訟費未付", "法庭費未付",
+                               "調解費未付", "仲裁費未付",
+                               "訴訟費預算", "調解費預算",
+                               "仲裁費預算", "法庭費預算",
+                               "法律諮詢預算", "遺囑費預算",
+                               "調解費報價", "仲裁費報價",
+                               "法庭費報價", "遺囑費報價",
+                               "法律諮詢報價",
+                               "賠償金申請中", "和解金申請中",
+                               "保釋金申請中", "遺產承辦申請中",
+                               "法援分擔費申請中",
+                               "累計賠償金", "累計和解金",
+                               "累計調解費", "累計仲裁費",
+                               "累計法庭費", "累計法律費用",
+                               "預計調解費", "預計仲裁費",
+                               "預計法庭費", "待收和解金",
                                "legal budget", "legal quote",
                                "lawyer quote"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round40：投保申請費／保險登記費簡寫入面嘅
+    /// 「申請／登記」係開支名本身，唔係推廣文案。只認
+    /// 呢啲字眼嘅保險簡寫，保險優惠唔入呢度；推廣訊
+    /// 號少過兩組先豁免。
+    private static func isInsuranceShorthand(_ lower: String) -> Bool {
+        insuranceKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round40：保險預算／保費報價／預計保費／投保核
+    /// 保審批中／索償理賠審批中／保費未繳／續保通知／
+    /// 保額保障額／現金退保價值／索償理賠金額／累計保
+    /// 費／預計紅利係未俾未收或者資產快照，唔係今次
+    /// 交易；以前「保額 HKD 1,000,000」「保費報價
+    /// HKD 12,000」「索償金額 HKD 50,000」會當支出／
+    /// 收入入帳爆數，真俾真收嗰陣再入一次雙重計算。
+    /// 已有明確完成字眼（已扣賬／已入賬…）嗰陣 caller
+    /// 唔適用，明細同時寫保額同已扣賬保費照入保費嗰
+    /// 筆（金額計分保額標籤扣分）。
+    private static func isInsuranceNotice(_ lower: String) -> Bool {
+        guard insuranceKind(in: lower) != nil
+            || containsAny(lower, ["保險預算", "保費預算",
+                                   "預計保費", "保險報價",
+                                   "保費報價", "保額",
+                                   "保障額", "現金價值",
+                                   "退保價值", "保單價值",
+                                   "索償金額", "理賠金額",
+                                   "累計保費", "預計紅利"])
+        else { return false }
+        if containsAny(lower, ["保險預算", "保險開支預算",
+                               "保費預算", "預計保費",
+                               "預計保險費", "預計續保費",
+                               "保險報價", "保費報價",
+                               "投保申請審批", "投保申請中",
+                               "核保審批", "核保中",
+                               "索償申請審批", "索償申請中",
+                               "理賠申請審批", "理賠審批中",
+                               "申請審批中",
+                               "保費未繳", "保費未付",
+                               "保險費未繳", "保險費未付",
+                               "保費待繳", "續保通知",
+                               "保費到期", "保險到期",
+                               "續保提醒", "保費到期通知",
+                               "索償金額", "理賠金額",
+                               "保額", "投保額", "保障額",
+                               "受保額", "保障金額",
+                               "現金價值", "退保價值",
+                               "保單價值", "累計保費",
+                               "累計保險費", "預計紅利",
+                               "紅利預計", "預計滿期金",
+                               "滿期預計", "預計退保金",
+                               "insurance quote",
+                               "premium quote", "premium due",
+                               "renewal notice", "sum insured",
+                               "cash value", "surrender value",
+                               "claim amount",
+                               "cumulative premium",
+                               "insurance budget",
+                               "premium budget",
+                               "expected dividend"]) {
             return true
         }
         return false
@@ -7218,6 +7826,8 @@ enum BankMessageParser {
         + funeralExpenseKeywords
         // Round39：律師費／訴訟費／法庭罰款都係交易字眼。
         + legalExpenseKeywords
+        // Round40：保費／續保／壽險醫保都係交易字眼。
+        + insuranceExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -7264,6 +7874,10 @@ enum BankMessageParser {
         // （律師費唔入呢度，looksLikeIncome 法律守衛先
         // 判）。
         + legalIncomeKeywords
+        // Round40：保險賠償／理賠／保費退款係收入字眼
+        // （保費唔入呢度，looksLikeIncome 保險守衛先
+        // 判）。
+        + insuranceIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -7314,6 +7928,9 @@ enum BankMessageParser {
         // Round39：法律用詞貼住金額嗰陣係交易金額；實付
         // 標籤要贏預算／索償金額字眼。
         + legalCategoryKeywords
+        // Round40：保險用詞／品牌貼住金額嗰陣係交易金
+        // 額；實付標籤要贏保額／預算字眼。
+        + insuranceCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -7398,7 +8015,21 @@ enum BankMessageParser {
         "索償金額", "申索金額", "追討金額",
         "累計法律開支", "法律開支總額",
         "律師費預算", "累計律師費", "訴訟預算",
-        "法律總額", "訴訟總額", "律師費總額"
+        "法律總額", "訴訟總額", "律師費總額",
+        // Round40 compile sweep：累計賠償金／調解仲裁
+        // 預算快照唔好揀做交易金額。
+        "累計賠償金", "累計調解費", "調解費預算",
+        "仲裁費預算", "訴訟費預算",
+        // Round40：保額／保障額／現金退保價值／保費總
+        // 額／累計保費／保險預算報價／理賠金額係快照，
+        // 唔好揀保額幾百萬當保費入帳。
+        "保險預算", "預計保費", "保費報價",
+        "保險報價", "保額", "投保額", "保障額",
+        "受保額", "保障金額", "現金價值",
+        "退保價值", "保單價值", "理賠金額",
+        "累計保費", "保費總額", "保險總額",
+        "預計紅利", "sum insured", "cash value",
+        "surrender value", "claim amount"
     ]
 
     private static let knownMerchants = [
@@ -7822,12 +8453,91 @@ enum BankMessageParser {
         "出庭費", "聆訊費", "律師訂金", "律師尾款",
         "離婚律師費", "遺囑律師費", "遺囑費",
         "平安紙費", "持久授權書費", "遺產承辦費",
-        "訴訟費", "訟費", "法庭費", "入稟費",
+        "訴訟費", "訟費", "法庭費", "法庭登記費", "入稟費",
+        "遺囑認證費", "離婚呈請費", "律師信費", "平安紙",
         "小額錢債審裁處", "勞資審裁處", "法庭罰款",
         "調解費", "仲裁費", "法援分擔費",
         "法律援助分擔費", "法律援助費", "法援費",
         "法律援助申請費", "保釋金", "破產呈請費",
         "合約審閱費", "宣誓費", "律師樓", "律師行",
-        "賠償金", "和解金", "律師薪金", "法律顧問收入"
+        "賠償金", "和解金", "律師薪金", "法律顧問收入",
+        // Round40 compile sweep 修 Round39：退回／退款
+        // 複合詞、法律諮詢顧問、律師會年費、離婚家事訴
+        // 訟、審裁處法院費、調解仲裁員費、保釋擔保金、
+        // 清盤呈請、律師薪金複合詞、法援資助遺贈簡寫以
+        // 前只抽到短詞或者抽唔到商戶（律師費收入抽做律
+        // 師費、離婚訴訟費抽做訴訟費）。
+        "法庭費退回", "訴訟費退回", "調解費退款",
+        "調解費退回", "仲裁費退款", "仲裁費退回",
+        "法律費用退回", "法律費退款", "法律費退回",
+        "法律顧問費退款", "法律顧問費退回",
+        "律師訂金退款", "律師訂金退回",
+        "律師尾款退款", "律師尾款退回",
+        "遺囑費退款", "遺囑費退回", "平安紙費退款",
+        "法援分擔費退款", "法援分擔費退回",
+        "收賠償金", "收和解金",
+        "法律諮詢", "法律顧問", "法律訂金",
+        "律師會年費", "律師會費",
+        "離婚訴訟費", "家事訴訟費", "撫養權訴訟費",
+        "立遺囑費", "授權書費", "遺產管理費",
+        "遺產律師費", "小額錢債費", "勞資審裁處費",
+        "土地審裁處費", "家事法庭費", "區域法院費",
+        "高等法院費", "裁判法院費", "法庭收費",
+        "申索費", "法庭傳票費", "傳票費",
+        "強制令申請費", "禁制令申請費",
+        "調解員費", "仲裁員費", "和解律師費",
+        "支付訟費", "訟費支出", "訟費收入",
+        "保釋擔保金", "法庭保釋金", "破產申請費",
+        "清盤呈請費", "合約律師費", "監誓費",
+        "聲明書費", "律師工資", "律師人工",
+        "律師津貼", "律師收入", "律師費收入",
+        "法律服務收入", "法律顧問費收入",
+        "法援資助", "法律援助資助", "收到遺贈",
+        "遺贈收入", "賠償收入", "和解收入",
+        // Round40：保險開支／賠償退款／品牌簡寫，冇商
+        // 戶標籤都抽到商戶，方向唔肯定嗰陣開支當支出、
+        // 賠償退款當收入（預算／報價／保額／未繳通知上
+        // 面已先忽略）。長複合詞同位置揀較長嗰個，唔會
+        // 抽走「醫療保險賠償」剩「醫療保險」、「友邦保
+        // 險」剩「友邦」、「保費退款」剩「保費」。唔加
+        // 裸「平安／眾安／滙豐」：平安紙／眾安銀行／滙
+        // 豐銀行唔可以抽做保險商戶；唔加 AIG／QBE／
+        // MSIG：campaign 等英文子字串會誤抽。
+        "醫療保險賠償", "人壽保險賠償",
+        "家居保險賠償", "寵物保險賠償",
+        "保險賠償", "危疾賠償", "理賠金",
+        "索償賠付", "保費退款", "保費退回",
+        "保險費退款", "車保退款", "退保金",
+        "滿期金", "期滿金", "生存金", "保單紅利",
+        "保險佣金", "保險代理佣金", "保險經紀佣金",
+        "醫療保險", "住院保險", "危疾保險",
+        "自願醫保", "旅遊保險", "意外保險",
+        "儲蓄保險", "投資相連保險", "投連險",
+        "終身壽險", "定期壽險", "人壽保險",
+        "責任保險", "勞工保險", "僱員補償保險",
+        "團體保險", "商舖保險", "寵物保險",
+        "學生保險", "癌症保險", "長期護理保險",
+        "生育保險", "孕婦保險", "合資格延期年金",
+        "扣稅年金", "延期年金保費",
+        "首期保費", "續保費", "投保申請費",
+        "保費", "保險費", "壽險", "醫保", "危疾",
+        "保單", "續保", "投保費", "保險",
+        "友邦保險", "友邦", "宏利保險", "宏利",
+        "保誠保險", "保誠", "永明金融", "永明",
+        "富衛保險", "富衛", "安盛保險", "安盛",
+        "蘇黎世保險", "蘇黎世", "保柏", "信諾",
+        "滙豐人壽", "恒生保險", "藍十字",
+        "中國人壽", "國壽", "平安保險", "中國平安",
+        "保泰", "眾安保險", "萬通保險", "富通保險",
+        "忠意保險", "大都會人壽", "安達保險",
+        "安聯保險", "東京海上", "中銀人壽",
+        "中銀保險", "大新保險", "東亞人壽",
+        "永隆保險", "泰康人壽",
+        "AIA", "Manulife", "Prudential", "Sun Life",
+        "FWD", "AXA", "Zurich", "Bupa", "Cigna",
+        "HSBC Life", "Blue Cross", "China Life",
+        "Bowtie", "OneDegree", "MetLife", "Chubb",
+        "Allianz", "Tokio Marine", "BOC Life",
+        "VHIS", "QDAP", "Insurance"
     ]
 }
