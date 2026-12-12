@@ -4545,6 +4545,15 @@ enum LocalAIAnswer {
             "美容退款", "美容退回", "剪髮退款",
             "facial退款", "美容療程退款", "脫毛退款",
             "美甲退款", "美容回贈", "剪髮退回",
+            // Round50 compile sweep 修 Round49：剪髮
+            // facial 美甲脫毛香水回贈、品牌回贈退回、
+            // 美容院髮廊醫美退款問法以前俾開支主題搶
+            // 走。
+            "剪髮回贈", "facial回贈", "美甲回贈",
+            "脫毛回贈", "香水回贈", "sephora回贈",
+            "sephora退回", "資生堂回贈",
+            "美容院退款", "髮廊退款", "醫美退款",
+            "化妝品回贈",
             "beauty refund", "haircut refund",
             "facial refund"
         ].contains { query.contains($0) }
@@ -4562,6 +4571,18 @@ enum LocalAIAnswer {
                                                    "美甲退款",
                                                    "美容回贈",
                                                    "剪髮退回",
+                                                   "剪髮回贈",
+                                                   "facial回贈",
+                                                   "美甲回贈",
+                                                   "脫毛回贈",
+                                                   "香水回贈",
+                                                   "sephora回贈",
+                                                   "sephora退回",
+                                                   "資生堂回贈",
+                                                   "美容院退款",
+                                                   "髮廊退款",
+                                                   "醫美退款",
+                                                   "化妝品回贈",
                                                    "化妝品退款"],
                                  englishKeywords: ["beauty refund",
                                                    "haircut refund",
@@ -4583,6 +4604,14 @@ enum LocalAIAnswer {
                 "美容津貼", "美容補貼", "美容師薪金",
                 "髮型師薪金", "化妝師薪金",
                 "美容師工資", "美容師收入",
+                // Round50 sweep：品牌／場所／美甲師理
+                // 髮師工資收入問法唔俾美容開支主題搶
+                // 走。
+                "資生堂工資", "資生堂收入",
+                "雅詩蘭黛工資", "sephora工資",
+                "sephora收入", "美甲師工資",
+                "理髮師工資", "美容院工資",
+                "美容院收入", "髮廊工資",
                 "寵物美容", "汽車美容", "新娘化妝",
                 "婚禮", "課程", "化妝班"
             ].contains { query.contains($0) }
@@ -4613,6 +4642,15 @@ enum LocalAIAnswer {
             } else if query.contains("脫毛") {
                 narrowKeywords = ["脫毛", "激光脫毛",
                                   "冰點脫毛"]
+            } else if query.contains("sephora")
+                || query.contains("資生堂")
+                || query.contains("雅詩蘭黛") {
+                // Round50 sweep：明講品牌只計品牌商
+                // 戶，唔俾全部美容總額答非所問（跟英
+                // 皇戲院問法一樣）。
+                narrowKeywords = ["sephora", "資生堂",
+                                  "雅詩蘭黛", "蘭蔻",
+                                  "植村秀", "歐萊雅"]
             } else {
                 narrowKeywords = nil
             }
@@ -4635,6 +4673,132 @@ enum LocalAIAnswer {
                                                    "manicure",
                                                    "salon",
                                                    "sephora"])
+        }
+        // Round50：醫療主題——睇醫生／診金／藥費／
+        // 牙醫／中醫／體檢問法以前認唔到主題（分類
+        // 名係「醫療」，但睇醫生藥費問法跌入今個月
+        // 總支出答非所問）；醫療診金退款回贈同開支
+        // 分開計，醫療津貼醫生護士薪金唔計入開支。
+        // 排喺美容之後、強積金稅務之前：「醫療交稅
+        // 幾多」照答稅（守衛）；醫療保險問法俾保險
+        // 主題先判，寵物醫療／醫美／護老院舍／外傭
+        // 醫療／移民體檢／學童牙科唔俾呢度搶走。明
+        // 講種類（牙醫／中醫／體檢／藥費／睇醫生）
+        // 嗰陣只計嗰種，唔俾全部醫療總額答非所問。
+        // 主題按商戶／備註關鍵字配對。
+        let asksMedicalRefund = [
+            "醫療退款", "醫療退回", "診金退款",
+            "藥費退款", "住院退款", "手術退款",
+            "牙科退款", "中醫退款", "體檢退款",
+            "醫療回贈", "診金退回",
+            "medical refund", "clinic refund",
+            "dental refund"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksMedicalRefund {
+            return TopicQuestion(labelZh: "醫療退款",
+                                 labelEn: "medical refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["醫療退款",
+                                                   "醫療退回",
+                                                   "診金退款",
+                                                   "藥費退款",
+                                                   "住院退款",
+                                                   "手術退款",
+                                                   "牙科退款",
+                                                   "中醫退款",
+                                                   "體檢退款",
+                                                   "醫療回贈",
+                                                   "診金退回"],
+                                 englishKeywords: ["medical refund",
+                                                   "clinic refund",
+                                                   "dental refund"])
+        }
+        let asksMedicalExpense = ([
+            "醫療", "睇醫生", "看醫生", "診金", "藥費",
+            "門診", "覆診", "急症室", "住院", "手術費",
+            "牙醫", "牙科", "補牙", "洗牙", "中醫",
+            "針灸", "推拿", "脊醫", "物理治療",
+            "驗身", "體檢", "身體檢查", "抽血",
+            "疫苗", "流感針", "配眼鏡", "診所",
+            "醫院", "藥房", "養和", "卓健",
+            "medical expense"
+        ].contains { query.contains($0) }
+            || containsEnglish(query, "medical")
+            || containsEnglish(query, "doctor")
+            || containsEnglish(query, "clinic")
+            || containsEnglish(query, "dental")
+            || containsEnglish(query, "pharmacy"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && ![
+                "醫療津貼", "醫療補貼", "醫生薪金",
+                "護士薪金", "醫療保險", "寵物醫療",
+                "動物醫院", "醫美", "美容", "護老",
+                "院舍", "外傭醫療", "移民體檢",
+                "學童牙科", "課程", "捐款"
+            ].contains { query.contains($0) }
+        if asksMedicalExpense {
+            let narrowKeywords: [String]?
+            if query.contains("牙醫")
+                || query.contains("牙科")
+                || query.contains("補牙")
+                || query.contains("洗牙")
+                || containsEnglish(query, "dental") {
+                narrowKeywords = ["牙醫", "牙科",
+                                  "補牙", "洗牙",
+                                  "剝牙", "箍牙",
+                                  "植牙", "杜牙根"]
+            } else if query.contains("中醫")
+                || query.contains("針灸")
+                || query.contains("推拿")
+                || query.contains("脊醫") {
+                narrowKeywords = ["中醫", "針灸",
+                                  "推拿", "脊醫",
+                                  "正骨", "拔罐",
+                                  "刮痧", "跌打"]
+            } else if query.contains("體檢")
+                || query.contains("驗身")
+                || query.contains("身體檢查")
+                || query.contains("抽血") {
+                narrowKeywords = ["體檢", "驗身",
+                                  "身體檢查", "抽血",
+                                  "驗血", "化驗",
+                                  "健康檢查"]
+            } else if query.contains("藥費")
+                || query.contains("藥房")
+                || containsEnglish(query, "pharmacy") {
+                narrowKeywords = ["藥費", "藥房",
+                                  "感冒藥", "配藥",
+                                  "處方藥", "藥物"]
+            } else if query.contains("睇醫生")
+                || query.contains("診金")
+                || query.contains("門診")
+                || query.contains("覆診") {
+                narrowKeywords = ["睇醫生", "診金",
+                                  "門診", "覆診",
+                                  "診症", "普通科",
+                                  "專科醫生"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "醫療開支",
+                                 labelEn: "medical expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "醫療", "睇醫生", "診金",
+                                     "藥費", "門診", "覆診",
+                                     "急症室", "住院", "牙醫",
+                                     "牙科", "中醫", "針灸",
+                                     "推拿", "物理治療",
+                                     "體檢", "驗身", "疫苗",
+                                     "診所", "醫院", "藥房",
+                                     "養和", "卓健", "配眼鏡"],
+                                 englishKeywords: ["medical",
+                                                   "doctor",
+                                                   "clinic",
+                                                   "dental",
+                                                   "pharmacy",
+                                                   "hospital"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {

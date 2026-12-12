@@ -217,6 +217,11 @@ enum BankMessageParser {
            // 係推廣文案；推廣訊號少過兩組先豁免，美
            // 容優惠推廣照忽略。
            !isBeautyShorthand(lower),
+           // Round50：診所登記／疫苗預約登記簡寫入面
+           // 嘅「登記／預約」係開支名本身，唔係推廣
+           // 文案；推廣訊號少過兩組先豁免，醫療優惠
+           // 推廣照忽略。
+           !isMedicalShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -289,7 +294,8 @@ enum BankMessageParser {
             || isUtilitiesNotice(lower)
             || isShoppingNotice(lower)
             || isEntertainmentNotice(lower)
-            || isBeautyNotice(lower)) {
+            || isBeautyNotice(lower)
+            || isMedicalNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1141,6 +1147,37 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round50：醫療方向覆寫——睇醫生／診金／藥
+        // 費／牙醫「轉賬成功」係俾診所醫院藥房嘅
+        // 錢，唔係自己戶口轉賬；醫療診金藥費退款回
+        // 贈係收入（跟返開支分類）。排喺美容之後嘅
+        // 效果靠 medicalKind 排除：餐飲買餸交通水電
+        // 健身美容育兒學校外傭寵物保險捐款訂閱入貨
+        // 副業、醫療津貼醫生護士薪金（薪金）、信用
+        // 卡還款全部唔入。診所收到診金入賬（供應商
+        // 收入）喺 medicalKind 判做收入，分類照跟
+        // 性質。
+        let medical = medicalKind(
+            in: lower, merchantLower: merchantLower)
+        if let medical = medical {
+            switch medical {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, medicalIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, medicalSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1480,6 +1517,22 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = beautyCat
         } else if containsAny(lower, beautySalaryKeywords) {
+            category = .salary
+        }
+
+        // Round50：醫療分類按性質分（醫院診所藥房
+        // 睇醫生診金藥費牙醫中醫體檢疫苗一律醫療、
+        // 診所醫院藥房租金人工雜費），唔俾餐飲／超
+        // 市／購物零售商戶名搶走；零售商戶優先同寵
+        // 物保險學校外傭育兒美容排除喺
+        // medicalKind。醫療津貼醫生護士薪金唔入
+        // medicalKind，照歸薪金。
+        if medical != nil, !octopusTopUp,
+           let medicalCat = medicalCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = medicalCat
+        } else if containsAny(lower, medicalSalaryKeywords) {
             category = .salary
         }
 
@@ -2299,6 +2352,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round50：睇醫生／診金／藥費／牙醫開支唔
+        // 係收入——裸「睇醫生／診金／藥費」捷徑
+        // fallback 唔可以當收入；醫療退款／醫療津
+        // 貼先係收入。
+        if medicalKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2711,6 +2772,30 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round50：醫院／診所／睇醫生／診金商戶係
+        // 支出商戶；醫療退款／醫療津貼／醫生薪金唔
+        // 係消費商戶。
+        if let medical = medicalKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return medical == .expense
+        }
+        if containsAny(merchantLower, medicalSalaryKeywords) {
+            return false
+        }
+        // Round50：診所收到診金已入賬／存入／到帳
+        // ／轉入係供應商收入，medicalKind 判做收入
+        // 之後唔好跌落商戶表「診所／診金」字眼判做
+        // 支出商戶（跟美容供應商守衛一致；裸「入
+        // 賬」都算）。
+        if containsAny(merchantLower, medicalExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -2916,6 +3001,13 @@ enum BankMessageParser {
         // 強轉賬字眼；信用卡還款／八達通增值照舊
         // 係。
         if beautyKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round50：睇醫生／診金「轉賬成功」係俾診
+        // 所醫院嘅錢，醫療退款係外部收入，都唔算強
+        // 轉賬字眼；信用卡還款／八達通增值照舊係。
+        if medicalKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3166,6 +3258,14 @@ enum BankMessageParser {
         // 唔填轉賬目的地；信用卡還款／八達通增值照
         // 舊填。
         if beautyKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round50：醫療開支／醫療退款係外部收支，
+        // 唔填轉賬目的地；信用卡還款／八達通增值照
+        // 舊填。
+        if medicalKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -8648,6 +8748,15 @@ enum BankMessageParser {
         "京東退回", "天貓退回", "拼多多退回",
         "宜家退回", "屈臣氏退回", "萬寧退回",
         "訂單退回", "商戶退回",
+        // Round50 compile sweep：美容品牌／美容院
+        // 香水回贈退回係美容收入，唔俾購物預檢入面
+        // 嘅品牌美容院字眼判做購物支出（shoppingKind
+        // 排喺 beautyKind 之前；分類靠 shoppingBeauty
+        // 字眼照歸美容，唔入裸美容退款免跌做購物）。
+        "香水回贈", "護膚品回贈", "精華回贈",
+        "面膜回贈", "sephora回贈", "sephora退回",
+        "資生堂回贈", "資生堂退回", "雅詩蘭黛回贈",
+        "美容院回贈", "美容院退回", "髮型屋退款",
         "shopping refund", "online shopping refund",
         "return refund", "department store refund",
         "clothing refund", "cosmetics refund",
@@ -9370,6 +9479,32 @@ enum BankMessageParser {
         "護膚品退款", "護膚品退回", "香水退款",
         "香水退回", "sephora退款", "資生堂退款",
         "美容套票退款", "療程退款", "療程退回",
+        // Round50 compile sweep 修 Round49：剪髮／
+        // facial／美甲／脫毛／香水回贈同品牌回贈退
+        // 回以前冇入表，裸簡寫俾美容支出字眼判做支
+        // 出（跟 Round49 修娛樂回贈退回一樣）；美容
+        // 院髮廊醫美退款、紋眉種睫毛化妝美妝護膚精
+        // 華面膜退款同理補齊。
+        "剪髮回贈", "facial回贈", "美甲回贈",
+        "脫毛回贈", "染髮回贈", "染髮退回",
+        "護膚品回贈", "香水回贈", "sephora回贈",
+        "sephora退回", "資生堂回贈", "資生堂退回",
+        "雅詩蘭黛退款", "雅詩蘭黛回贈",
+        "雅詩蘭黛退回", "蘭蔻退款", "蘭蔻回贈",
+        "植村秀退款", "歐萊雅退款",
+        "美容套票退回", "美容套票回贈",
+        "療程回贈", "醫美退款", "醫美回贈",
+        "醫美退回", "美容院退款", "美容院回贈",
+        "美容院退回", "髮廊退款", "髮廊回贈",
+        "髮廊退回", "髮型屋退款", "紋眉退款",
+        "紋眉回贈", "種睫毛退款", "gel甲退款",
+        "化妝退款", "化妝回贈", "美妝退款",
+        "美妝回贈", "護膚退款", "護膚回贈",
+        "精華退款", "精華回贈", "面膜退款",
+        "面膜回贈", "口紅退款", "粉底退款",
+        "纖體退款", "瘦身退款", "水療退款",
+        "足浴退款", "紋身退款", "洗剪吹退款",
+        "電髮退款", "焗油退款", "焗油回贈",
         "beauty refund", "haircut refund",
         "facial refund", "salon refund"
     ]
@@ -9389,6 +9524,23 @@ enum BankMessageParser {
         "美甲師收入", "美容院收入", "髮廊收入",
         "美容師佣金", "髮型師佣金", "化妝師佣金",
         "美容師獎金", "髮型師獎金", "美容補貼",
+        // Round50 compile sweep 修 Round49：品牌工
+        // 資／收入／佣金／獎金同美甲師理髮師工資以
+        // 前冇入表，俾品牌美容字眼判做美容支出（跟
+        // Round49 修英皇戲院工資一樣）。人工係僱主
+        // 營運開支，照舊雜費。
+        "資生堂工資", "資生堂收入", "資生堂薪金",
+        "雅詩蘭黛工資", "雅詩蘭黛收入",
+        "蘭蔻工資", "植村秀工資", "歐萊雅工資",
+        "sephora收入", "sephora薪金",
+        "sephora佣金", "sephora獎金",
+        "美甲師工資", "美甲師佣金", "美甲師獎金",
+        "理髮師薪金", "理髮師工資", "理髮師收入",
+        "美容院佣金", "美容院獎金", "髮廊佣金",
+        "髮廊獎金", "化妝師獎金",
+        "美容中心工資", "美容中心收入",
+        "美容中心薪金", "美甲店工資", "美甲店收入",
+        "髮型屋工資", "髮型屋收入",
         "beauty allowance", "hairdresser salary",
         "beautician salary", "makeup artist salary"
     ]
@@ -9530,6 +9682,19 @@ enum BankMessageParser {
                    + beautyExpenseKeywords) {
             return .income
         }
+        // Round50 compile sweep：回贈同退款退回一
+        // 樣係收入——冇入表嘅複合詞（例如品牌名加
+        // 回贈）唔好俾美容支出字眼判做支出；明講已
+        // 付款／已扣賬嗰陣係買嘢賺回贈，照舊支出。
+        if lower.contains("回贈"),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款",
+                                "扣賬", "扣款"]),
+           containsInsuranceKeyword(
+               lower, beautyBrandKeywords
+                   + beautyExpenseKeywords) {
+            return .income
+        }
         if containsInsuranceKeyword(
             lower, beautyExpenseAllKeywords) {
             if !allowSupplierIncome,
@@ -9565,6 +9730,396 @@ enum BankMessageParser {
             return .misc
         }
         return .beauty
+    }
+
+    /// Round50：香港醫療機構（養和仁安浸會聖保祿
+    /// 聖德肋撒明德港怡中大醫院等私家醫院、威爾斯
+    /// 瑪麗伊利沙伯屯門將軍澳廣華東區律敦治博愛仁
+    /// 濟明愛東華等公立醫院、卓健醫思康健盈健尚至
+    /// 仁健柏立基等診所集團、余仁生位元堂華潤堂龍
+    /// 豐同仁堂等中藥保健鏈、希瑪眼科眼鏡 88 溥儀
+    /// 眼鏡）。以前養和／仁安／聖保祿／卓健全名／
+    /// 康健醫療全 repo 零命中，裸「養和醫院 HKD
+    /// 8,800」靠「醫院」先入到醫療、「卓健 HKD
+    /// 450」商戶抽唔到。萬寧屈臣氏莎莎裸名照舊跟
+    /// Round47 慣例歸購物（萬寧買成人尿片既有規
+    /// 格），明講藥房複合詞先按性質歸醫療；東華三
+    /// 院保良局明愛裸名係慈善機構，唔入表，只認醫
+    /// 院全名。英文品牌用字界判斷。
+    private static let medicalBrandKeywords = [
+        "養和醫院", "養和", "仁安醫院", "仁安",
+        "香港浸信會醫院", "浸會醫院",
+        "聖保祿醫院", "聖保祿",
+        "聖德肋撒醫院", "聖德肋撒", "法國醫院",
+        "明德國際醫院", "明德醫院",
+        "港怡醫院", "港怡", "香港中文大學醫院",
+        "中大醫院", "威爾斯親王醫院", "威爾斯",
+        "瑪麗醫院", "伊利沙伯醫院", "屯門醫院",
+        "將軍澳醫院", "廣華醫院", "廣華",
+        "東區尤德夫人那打素醫院", "東區醫院",
+        "律敦治醫院", "律敦治", "博愛醫院",
+        "仁濟醫院", "明愛醫院", "東華醫院",
+        "葛量洪醫院", "瑪嘉烈醫院",
+        "基督教聯合醫院", "聯合醫院", "北區醫院",
+        "大埔那打素醫院", "那打素醫院",
+        "沙田醫院", "北大嶼山醫院", "天水圍醫院",
+        "香港兒童醫院", "兒童醫院", "播道醫院",
+        "嘉諾撒醫院", "寶血醫院", "荃灣港安醫院",
+        "港安醫院", "靈實醫院", "雅麗氏何妙齡那打素醫院",
+        "卓健醫療", "卓健", "醫思醫療", "醫思",
+        "康健醫療", "盈健醫療", "盈健",
+        "尚至醫療", "尚至", "仁健醫學", "仁健",
+        "柏立基普通科門診", "柏立基",
+        "聯合醫務", "時代醫療", "康橋醫療",
+        "希愈醫療", "全仁醫務", "健滙專科",
+        "香港專科", "毅力醫護", "盈柏醫學",
+        "致康醫學", "農本方", "德善健",
+        "北京同仁堂", "同仁堂", "余仁生",
+        "位元堂", "華潤堂", "龍豐藥房", "龍豐",
+        "維特健靈", "馬百良", "濟生堂",
+        "希瑪眼科", "亮視點", "眼鏡88",
+        "溥儀眼鏡", "雅柏牙科", "康齒牙科",
+        "拜爾牙科", "仁愛牙科",
+        "gleneagles", "hong kong sanatorium",
+        "union hospital", "canossa hospital",
+        "st paul's hospital", "st teresa's hospital",
+        "matilda international", "hong kong adventist",
+        "quality health care", "human health",
+        "ump healthcare", "town health",
+        "eu yan sang", "wai yuen tong",
+        "vita green", "ha go"
+    ]
+
+    /// Round50：醫療開支泛稱（睇醫生診金藥費門診
+    /// 覆診急症住院手術、牙醫補牙剝牙洗牙箍牙植牙
+    /// 杜牙根智慧齒、中醫針灸推拿正骨脊醫拔罐刮痧
+    /// 艾灸跌打、物理職業言語心理治療、專科眼科皮
+    /// 膚科婦科兒科耳鼻喉骨科心臟科、驗身體檢驗血
+    /// 抽血化驗 X 光磁力共振超聲波心電圖大腸鏡胃
+    /// 鏡、疫苗流感針打針注射、配眼鏡隱形眼鏡激光
+    /// 矯視助聽器輪椅、感冒藥退燒藥止痛藥抗生素眼
+    /// 藥水藥膏活絡油、救護車醫療券），唔開新分
+    /// 類，一律歸「醫療」。以前睇醫生／診金／藥費
+    /// ／補牙／推拿／脊醫／驗身裸簡寫全 repo 零命
+    /// 中（藥費淨 CSV 建議），裸「睇醫生 HKD
+    /// 450」「診金 HKD 380」未知商戶＋其他＋轉賬
+    /// 待確認。裸「眼鏡」唔入表——太陽眼鏡既有規
+    /// 格歸其他；裸「按摩」唔入表——曼谷按摩既有
+    /// 規格歸其他，穴位／足底按摩先係醫療；醫美微
+    /// 整形美容、寵物醫療雜費、學童牙科教育、外傭
+    /// 醫療家居、移民體檢雜費、醫療保險醫療但跟保
+    /// 險輪次，喺 medicalKind 排除。
+    private static let medicalExpenseKeywords = [
+        "醫療開支", "醫療支出", "醫療費", "醫療",
+        "醫務", "睇醫生", "看醫生", "診症", "診金",
+        "門診費", "門診", "覆診", "急症室", "急症",
+        "住院費", "住院", "手術費", "手術",
+        "麻醉費", "麻醉科", "藥費", "藥物", "配藥",
+        "處方藥", "西藥", "中藥", "診所", "醫院",
+        "藥房", "藥行", "普通科", "專科醫生",
+        "專科", "家庭醫生", "醫生", "牙醫", "牙科",
+        "補牙", "剝牙", "洗牙", "箍牙", "植牙",
+        "杜牙根", "根管治療", "智慧齒", "牙周病",
+        "矯齒", "隱形牙套", "牙套", "假牙", "牙橋",
+        "中醫", "針灸", "推拿", "正骨", "脊醫",
+        "拔罐", "刮痧", "艾灸", "跌打", "骨傷",
+        "穴位按摩", "足底按摩", "物理治療",
+        "職業治療", "言語治療", "心理治療",
+        "心理輔導", "心理諮詢", "臨床心理學家",
+        "精神科", "眼科", "皮膚科", "婦科", "兒科",
+        "耳鼻喉科", "耳鼻喉", "骨科", "心臟科",
+        "腸胃科", "泌尿科", "腦神經科", "神經科",
+        "腫瘤科", "血液科", "風濕科", "內分泌科",
+        "呼吸科", "腎科", "肝臟科", "傳染病科",
+        "放射科", "病理科", "老人科", "老年科",
+        "婦產科", "驗身", "身體檢查", "健康檢查",
+        "全身檢查", "體檢", "驗血", "抽血", "化驗",
+        "驗尿", "驗大便", "x光", "磁力共振",
+        "超聲波", "心電圖", "大腸鏡", "胃鏡",
+        "乳房造影", "子宮頸抹片", "柏氏抹片",
+        "前列腺檢查", "骨質密度", "驗骨",
+        "聽力測試", "驗眼", "驗光", "配眼鏡",
+        "老花眼鏡", "隱形眼鏡", "激光矯視",
+        "lasik", "助聽器", "輪椅", "拐杖",
+        "助行器", "助行架", "血壓計", "血糖機",
+        "血糖試紙", "氧氣機", "呼吸機", "cpap",
+        "睡眠窒息", "霧化器", "疫苗", "流感針",
+        "新冠疫苗", "hpv疫苗", "肺炎疫苗",
+        "帶狀疱疹疫苗", "打針", "注射",
+        "感冒藥", "退燒藥", "止痛藥", "消炎藥",
+        "抗生素", "胃藥", "止咳藥", "化痰藥",
+        "鼻敏感藥", "眼藥水", "耳藥水", "藥膏",
+        "藥油", "活絡油", "跌打酒", "維他命",
+        "保健品", "魚油丸", "魚油", "葡萄糖胺",
+        "益生菌", "葉黃素", "鈣片", "鐵丸", "葉酸",
+        "營養師", "傷口護理", "換藥", "洗傷口",
+        "拆線", "縫針", "打石膏", "夾板", "繃帶",
+        "急救用品", "導尿管", "造口袋",
+        "救護車費", "救護車", "醫療券",
+        "長者醫療券", "衞生署", "衛生署", "醫管局",
+        "復康", "護理中心", "護理員", "化療",
+        "電療", "洗腎", "透析", "白內障", "青光眼",
+        "黃斑", "血壓藥", "糖尿",
+        "medical", "doctor", "clinic", "hospital",
+        "pharmacy", "dental", "dentist",
+        "physiotherapy", "physio", "chiropractor",
+        "acupuncture", "vaccination", "vaccine",
+        "health check", "blood test", "x-ray",
+        "mri scan", "ct scan", "ultrasound",
+        "endoscopy", "colonoscopy", "cataract",
+        "optometrist", "contact lens",
+        "hearing aid", "wheelchair", "ambulance",
+        "prescription", "medicine",
+        "consultation fee", "specialist",
+        "psychiatrist", "psychologist",
+        "counselling", "counseling", "healthcare"
+    ]
+
+    /// Round50：醫療場所營運開支係雜費，唔係自己
+    /// 睇醫生——診所醫院藥房租金人工牌照跟營運開
+    /// 支慣例歸雜費。入貨檔租照舊跟 Round32 副
+    /// 業，唔入呢度。
+    private static let medicalBusinessKeywords = [
+        "診所租金", "醫院租金", "藥房租金",
+        "牙科診所租金", "中醫診所租金",
+        "診所人工", "醫院人工", "藥房人工",
+        "診所牌照", "醫療牌照", "藥房牌照",
+        "clinic rent", "pharmacy rent"
+    ]
+
+    /// Round50：醫療診金藥費住院手術牙科中醫體檢
+    /// 疫苗退款、退回、回贈係收入，跟返開支分類
+    /// （醫療），唔當薪金。以前「醫療退款 HKD
+    /// 450」「診金退款 HKD 380」裸簡寫未知商戶，
+    /// 醫療退款全 repo 零命中。醫療保險賠償跟保
+    /// 險輪次，唔入呢度。
+    private static let medicalIncomeKeywords = [
+        "醫療退款", "醫療退回", "醫療回贈",
+        "診金退款", "診金退回", "藥費退款",
+        "藥費退回", "住院退款", "住院退回",
+        "手術退款", "手術退回", "牙科退款",
+        "牙醫退款", "中醫退款", "體檢退款",
+        "驗身退款", "疫苗退款", "醫院退款",
+        "診所退款", "藥房退款", "配眼鏡退款",
+        "治療退款", "治療退回", "門診退款",
+        "覆診退款", "急症退款", "睇醫生退款",
+        "medical refund", "clinic refund",
+        "dental refund", "pharmacy refund"
+    ]
+
+    /// Round50：醫療津貼同醫生護士牙醫中醫師物理
+    /// 治療師藥劑師薪金工資收入、醫療補貼係收入，
+    /// 歸「薪金」；medicalKind 排除，classify 另
+    /// 外認返薪金。以前醫療津貼淨靠「津貼」通用
+    /// 詞、醫生薪金／護士薪金全 repo 零命中，入賬
+    /// 跌做醫療／其他。
+    private static let medicalSalaryKeywords = [
+        "醫療津貼", "醫療補貼", "醫生薪金",
+        "護士薪金", "牙醫薪金", "中醫師薪金",
+        "物理治療師薪金", "藥劑師薪金",
+        "註冊護士薪金", "醫療人員薪金",
+        "醫院工資", "診所工資", "醫生工資",
+        "護士工資", "醫生收入", "護士收入",
+        "牙醫收入", "中醫師收入", "醫院收入",
+        "診所收入", "藥房收入", "醫生獎金",
+        "護士獎金", "營養師薪金",
+        "營養師收入", "治療師薪金",
+        "護理員薪金", "視光師薪金",
+        "medical allowance",
+        "doctor salary", "nurse salary",
+        "dentist salary"
+    ]
+
+    private static let medicalExpenseAllKeywords =
+        medicalBrandKeywords + medicalExpenseKeywords
+        + medicalBusinessKeywords
+
+    private static let medicalCategoryKeywords =
+        medicalExpenseAllKeywords + medicalIncomeKeywords
+
+    /// Round50：醫療訊息方向種類。
+    private enum MedicalKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種醫療交易，唔係回 nil。病人
+    /// 角度：醫院診所藥房睇醫生診金藥費牙醫中醫體
+    /// 檢疫苗裸簡寫係俾出去嘅錢；退款回贈跟返開支
+    /// 分類。餐飲買餸交通水電健身興趣美容育兒裝修
+    /// 學校外傭寵物機票酒店保險捐款入貨副業投資訂
+    /// 閱交稅貸款律師簽證院舍護老管理費差餉按揭、
+    /// 醫療津貼醫生護士薪金（薪金）、醫療保險賠償
+    /// （保險輪次）、學童牙科學生健康（教育）、外
+    /// 傭醫療驗身（家居）、移民體檢醫療附加費（雜
+    /// 費）、產檢分娩嬰兒疫苗（育兒）、醫美皮膚護
+    /// 理（美容）、寵物動物醫院（雜費）、無國界醫
+    /// 生捐款（雜費）、醫療課程（教育）、信用卡還
+    /// 款全部唔入。商戶名優先：惠康買維他命、萬寧
+    /// 買感冒藥照跟商戶表（跟萬寧買成人尿片既有規
+    /// 格）；商戶名本身係醫療機構嗰陣唔俾零售排除
+    /// 搶走。實付複合詞贏退款收入詞；退款複合詞贏
+    /// 裸醫療支出詞。診所收到診金入賬係供應商收
+    /// 入，冇付款字眼判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟性質。
+    private static func medicalKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> MedicalKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "無國界醫生", "紅十字會",
+                               "doctors without borders",
+                               "donation", "donate",
+                               "保險", "保費", "人壽", "醫保",
+                               "自願醫保", "工傷", "賠償",
+                               "和解", "婚禮", "婚宴", "婚戒",
+                               "結婚", "新娘", "禮金", "人情",
+                               "帛金", "喪禮", "殯儀", "遺體",
+                               "入殮", "學校", "校服", "校鞋",
+                               "學費", "課程", "補習", "書店",
+                               "誠品", "文具", "教科書",
+                               "培訓", "文憑", "學童", "學生",
+                               "外傭", "家傭", "工人姐姐",
+                               "姐姐", "傭工", "菲傭", "印傭",
+                               "寵物", "貓糧", "狗糧", "獸醫",
+                               "動物醫院", "動物診所",
+                               "貓醫院", "狗醫院", "剪毛",
+                               "機票", "航班", "酒店", "旅行團",
+                               "健身", "瑜伽", "普拉提",
+                               "健身月費", "健身中心", "瑜伽堂",
+                               "普拉提堂", "私人教練", "康文署",
+                               "運動治療", "運動復康",
+                               "美容", "facial", "醫美",
+                               "醫學美容", "微整形", "脫毛",
+                               "剪髮", "美甲", "奶粉", "尿片",
+                               "嬰兒", "童裝", "陪月", "託嬰",
+                               "兒童疫苗", "兒童用品",
+                               "兒童班", "兒童課程",
+                               "兒童玩具", "幼稚園",
+                               "產檢", "分娩",
+                               "母嬰", "裝修", "泥水",
+                               "油漆工程", "水電工程",
+                               "冷氣安裝", "訂造", "搬屋",
+                               "搬遷", "迷你倉", "租金按金",
+                               "按金退回", "入貨", "檔租",
+                               "代購收入", "團購", "寄賣",
+                               "二手賣出", "副業", "股票",
+                               "基金", "投資", "股息",
+                               "強積金", "退休", "訂閱",
+                               "netflix", "spotify",
+                               "apple.com/bill", "交稅",
+                               "稅款", "貸款", "分期付款",
+                               "信用卡分期", "律師", "訴訟",
+                               "簽證", "移民", "護照",
+                               "醫療附加費", "院舍", "護老",
+                               "安老", "老人院", "陪診",
+                               "平安鐘", "管理費", "差餉",
+                               "按揭", "供樓", "交租",
+                               "緊急基金", "汽車", "車輛",
+                               "洗車", "車保", "餐費", "外賣",
+                               "餐廳", "茶餐廳", "酒樓",
+                               "咖啡", "奶茶", "麵包", "蛋糕",
+                               "超市", "街市", "菜檔", "買餸",
+                               "百佳", "惠康", "一田",
+                               "便利店", "7-eleven", "車費",
+                               "月票", "港鐵", "巴士", "小巴",
+                               "電車", "渡輪", "的士",
+                               "停車場", "泊車", "隧道費",
+                               "油站", "電費", "水費", "煤氣費",
+                               "寬頻費", "電話費", "手機月費",
+                               "上網費", "漫遊費", "中電",
+                               "港燈", "水務署", "門票",
+                               "演唱會", "戲院", "工作坊",
+                               "興趣堂", "太陽眼鏡",
+                               "veterinary", "animal hospital",
+                               "animal clinic", "vet clinic",
+                               "vet centre", "vet center",
+                               "pet hospital", "pet clinic",
+                               "beauty clinic",
+                               "aesthetic clinic", "cosmetic",
+                               "medical spa", "tuition",
+                               "school", "course",
+                               "school shoes"]
+                       + medicalSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "菜檔", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "誠品", "書店", "星巴克",
+                               "麥當勞", "大家樂", "大快活",
+                               "茶餐廳", "餐廳", "酒樓",
+                               "咖啡", "學校", "幼稚園",
+                               "健身中心", "港鐵", "九巴",
+                               "城巴", "中電", "港燈",
+                               "水務署", "香港寬頻", "數碼通",
+                               "中國移動", "香港電訊",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "卓悅", "卡萊美", "淘寶",
+                               "京東", "崇光"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, medicalBrandKeywords
+                   + medicalExpenseKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "醫療實付", "診金實付", "藥費實付",
+               "住院實付", "實付醫療"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, medicalIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "回贈", "refund"]),
+           containsInsuranceKeyword(
+               lower, medicalBrandKeywords
+                   + medicalExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, medicalExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round50：分類按性質分——診所醫院藥房租金
+    /// 人工雜費，其餘醫院診所藥房睇醫生診金藥費牙
+    /// 醫中醫體檢疫苗一律醫療。
+    private static func medicalCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard medicalKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, medicalBusinessKeywords) {
+            return .misc
+        }
+        return .medical
     }
 
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
@@ -9639,6 +10194,10 @@ enum BankMessageParser {
         // 歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
         + beautySalaryKeywords
+        // Round50：醫療津貼／醫生護士薪金同薪金一
+        // 樣歸薪金，分類／方向／收入判斷／金額計分
+        // 共用。
+        + medicalSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -9726,6 +10285,10 @@ enum BankMessageParser {
         // （剪髮喺支出表，距離決勝後 parse 美容覆
         // 寫定方向）。
         + beautyIncomeKeywords
+        // Round50：醫療／診金退款回贈係收入方向
+        // （診金喺支出表，距離決勝後 parse 醫療覆
+        // 寫定方向）。
+        + medicalIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -9796,6 +10359,9 @@ enum BankMessageParser {
         // Round49：剪髮／facial／美甲脫毛係支出方
         // 向（唔俾津貼薪金收入詞搶走）。
         + beautyExpenseAllKeywords
+        // Round50：睇醫生／診金／藥費／牙醫係支出
+        // 方向（唔俾津貼薪金收入詞搶走）。
+        + medicalExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -10088,7 +10654,11 @@ enum BankMessageParser {
             // Round49：美容院髮廊租金人工商戶名預設
             // 雜費支出（classify 美容預檢行先按性質
             // 分，呢度係後備）。
-            + beautyBusinessKeywords),
+            + beautyBusinessKeywords
+            // Round50：診所醫院藥房租金人工商戶名預
+            // 設雜費支出（classify 醫療預檢行先按性
+            // 質分，呢度係後備）。
+            + medicalBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -10302,7 +10872,14 @@ enum BankMessageParser {
             "ultrasound", "endoscopy", "colonoscopy", "cataract",
             "vaccination"]
             // Round26：產檢／分娩／母嬰健康院歸醫療。
-            + babyMedicalKeywords),
+            + babyMedicalKeywords
+            // Round50：醫療機構／睇醫生診金藥費牙醫
+            // 中醫體檢疫苗／退款商戶名預設醫療
+            // （classify 醫療預檢行先按性質分，呢度
+            // 係後備；津貼薪金唔入呢排，歸薪金）。
+            + medicalBrandKeywords
+            + medicalExpenseKeywords
+            + medicalIncomeKeywords),
         // Round20 學生開支：學校收嘅錢（學費／校服／書簿／校巴／
         // 午膳費／考試費／交流團／宿舍費）同補習興趣班一齊歸教育。
         // 以前小學／中學／校服／教科書／功課輔導／考試費／考評局／
@@ -10675,6 +11252,36 @@ enum BankMessageParser {
                         "髮型班"]) {
             return .education
         }
+        // Round50：醫療預檢——診所醫院藥房租金人
+        // 工（雜費）按性質分，退款回贈入賬唔會變薪
+        // 金，排喺津貼判斷同投資預檢之前。零售商戶
+        // 優先同寵物保險學校外傭育兒美容排除喺
+        // medicalKind；診所收到診金入賬照跟性質。
+        if let medicalCat = medicalCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return medicalCat
+        }
+        // Round50：醫療津貼／醫生護士薪金係收入歸
+        // 薪金，唔俾商戶表「醫院／診所」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       medicalSalaryKeywords) {
+            return .salary
+        }
+        // Round50：醫療／護理／急救課程培訓班係教
+        // 育，唔俾商戶表「醫療／護理」字眼搶做醫療
+        // 支出（medicalKind 已排除課程／班，呢度
+        // 拗返教育）。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["醫療課程", "護理課程", "醫學課程",
+                        "急救課程", "急救班", "牙科課程",
+                        "中醫課程", "物理治療課程",
+                        "護士課程", "醫生課程",
+                        "醫療培訓", "護理培訓",
+                        "醫療學校", "護理學校",
+                        "護士學校", "醫學院"]) {
+            return .education
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -10929,7 +11536,10 @@ enum BankMessageParser {
              + entertainmentBusinessKeywords
              // Round49：美容院髮廊租金人工全文鏡像
              // （未知商戶靠全文分類）。
-             + beautyBusinessKeywords),
+             + beautyBusinessKeywords
+             // Round50：診所醫院藥房租金人工全文鏡
+             // 像（未知商戶靠全文分類）。
+             + medicalBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -10996,7 +11606,13 @@ enum BankMessageParser {
                         "老人科", "老年科", "假牙", "白內障", "助行器",
                         "血壓計", "血糖試紙", "保健品", "疫苗",
                         "衞生署", "衛生署", "醫管局",
-                        "health check", "blood test", "rehabilitation"]),
+                        "health check", "blood test", "rehabilitation"]
+             // Round50：醫療機構／睇醫生診金藥費牙
+             // 醫中醫體檢疫苗全文鏡像（未知商戶靠全
+             // 文分類）。
+             + medicalBrandKeywords
+             + medicalExpenseKeywords
+             + medicalIncomeKeywords),
             // Round20：學生開支全文鏡像（未知商戶靠全文分類）；
             // 津貼／獎學金排喺上面薪金，書簿津貼唔會變教育支出，
             // 學校飯堂／小食部排喺上面餐飲，學生保險排喺家居
@@ -12731,7 +13347,14 @@ enum BankMessageParser {
                                    "美容退款申請中",
                                    "美容津貼待領",
                                    "美容補貼待領",
-                                   "待收美容津貼"])
+                                   "待收美容津貼",
+                                   // Round50 sweep：津貼待
+                                   // 領／申請中 beautyKind
+                                   // 排除薪金詞，guard 要
+                                   // 自己認。
+                                   "理髮津貼待領",
+                                   "美容津貼申請中",
+                                   "待收美容補貼"])
         else { return false }
         if containsAny(lower, ["美容預算", "美容開支預算",
                                "剪髮預算", "facial預算",
@@ -12759,9 +13382,100 @@ enum BankMessageParser {
                                "待收美容津貼",
                                "累計facial開支",
                                "facial開支總額",
+                               // Round50 compile sweep
+                               // 修 Round49：美甲脫毛待
+                               // 繳未清逾期、facial 未清
+                               // 逾期、退款待收、津貼待
+                               // 領申請中、美甲脫毛預算
+                               // 累計以前提早入帳。
+                               "美甲待繳", "美甲未清",
+                               "美甲逾期", "脫毛待繳",
+                               "脫毛未清", "脫毛逾期",
+                               "facial未清", "facial逾期",
+                               "美容套票待繳", "套票待繳",
+                               "facial退款待收",
+                               "美甲退款待收",
+                               "脫毛退款待收",
+                               "理髮津貼待領",
+                               "美容津貼申請中",
+                               "待收美容補貼",
+                               "美甲預算", "脫毛預算",
+                               "累計美甲開支",
+                               "累計脫毛開支",
+                               "美甲總額", "脫毛總額",
+                               "免費美甲", "免費脫毛",
                                "beauty budget",
                                "free facial",
                                "cumulative beauty"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round50：診所登記／疫苗預約登記簡寫入面
+    /// 嘅「登記／預約／申請」係開支名本身，唔係
+    /// 推廣文案。只認呢啲字眼嘅醫療簡寫，醫療優
+    /// 惠唔入呢度；推廣訊號少過兩組先豁免。
+    private static func isMedicalShorthand(_ lower: String) -> Bool {
+        medicalKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "預約", "會員登記",
+                                   "診所登記", "疫苗登記"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round50：醫療預算／預計醫療開支／累計醫
+    /// 療開支／免費體檢／醫療積分／待收醫療退款
+    /// ／診金未付款係未俾未收或者快照，唔係今次
+    /// 交易；以前「醫療預算 HKD 5,000」「免費體
+    /// 檢 HKD 1,200」會當支出入帳，真俾錢嗰陣再
+    /// 入一次雙重計算。已有明確完成字眼（已扣賬
+    /// ／已付款…）嗰陣 caller 唔適用，明細同時
+    /// 寫預算同實付診金照入實付嗰筆（金額計分預
+    /// 算標籤扣分）。
+    private static func isMedicalNotice(_ lower: String) -> Bool {
+        guard medicalKind(in: lower) != nil
+            || containsAny(lower, ["醫療預算", "診金預算",
+                                   "藥費預算", "預計醫療",
+                                   "累計醫療", "醫療開支總額",
+                                   "醫療總額", "免費體檢",
+                                   "免費驗身", "醫療積分",
+                                   "診金未付款", "未付款診金",
+                                   "待收醫療退款",
+                                   "醫療退款申請中",
+                                   "醫療津貼待領",
+                                   "醫療補貼待領",
+                                   "待收醫療津貼"])
+        else { return false }
+        if containsAny(lower, ["醫療預算", "醫療開支預算",
+                               "診金預算", "藥費預算",
+                               "預計醫療", "預計醫療開支",
+                               "預計診金開支",
+                               "累計醫療開支", "醫療開支總額",
+                               "累計診金開支", "醫療總額",
+                               "診金總額", "藥費總額",
+                               "免費體檢", "免費驗身",
+                               "免費醫療", "醫療積分",
+                               "積分價值", "診金未付款",
+                               "未付款診金", "診金待付款",
+                               "待收醫療退款",
+                               "待收診金退款",
+                               "醫療退款申請中",
+                               "診金退款申請中",
+                               "藥費退款申請中",
+                               "醫療待繳", "診金待繳",
+                               "藥費待繳", "醫療未清",
+                               "診金未清", "醫療逾期",
+                               "診金逾期", "醫療退款待收",
+                               "診金退款待收",
+                               "醫療津貼待領",
+                               "醫療補貼待領",
+                               "待收醫療津貼",
+                               "累計藥費開支",
+                               "藥費開支總額",
+                               "medical budget",
+                               "free health check",
+                               "cumulative medical"]) {
             return true
         }
         return false
@@ -12998,6 +13712,9 @@ enum BankMessageParser {
         // Round49：剪髮／facial／美甲脫毛都係交易
         // 字眼。
         + beautyExpenseAllKeywords
+        // Round50：睇醫生／診金／藥費／牙醫都係交
+        // 易字眼。
+        + medicalExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -13077,6 +13794,10 @@ enum BankMessageParser {
         // （剪髮唔入呢度，looksLikeIncome 美容守衛
         // 先判）。
         + beautyIncomeKeywords
+        // Round50：醫療／診金退款回贈係收入字眼
+        // （診金唔入呢度，looksLikeIncome 醫療守
+        // 衛先判）。
+        + medicalIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -13158,6 +13879,9 @@ enum BankMessageParser {
         // Round49：美容用詞／品牌貼住金額嗰陣係交
         // 易金額；實付標籤要贏預算／累計開支字眼。
         + beautyCategoryKeywords
+        // Round50：醫療用詞／機構貼住金額嗰陣係交
+        // 易金額；實付標籤要贏預算／累計開支字眼。
+        + medicalCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -13344,7 +14068,24 @@ enum BankMessageParser {
         "免費facial", "累計剪髮開支",
         "美容退款待收", "美容津貼待領",
         "美容補貼待領", "累計facial開支",
-        "facial開支總額", "facial預算"
+        "facial開支總額", "facial預算",
+        // Round50 sweep：退款待收／津貼待領申請中
+        // ／累計美甲脫毛開支快照唔好揀做交易金額。
+        "facial退款待收", "美甲退款待收",
+        "脫毛退款待收", "理髮津貼待領",
+        "美容津貼申請中", "待收美容補貼",
+        "美甲預算", "脫毛預算",
+        "累計美甲開支", "累計脫毛開支",
+        "美甲總額", "脫毛總額",
+        // Round50：醫療預算／累計醫療開支係預算快
+        // 照，唔好揀預算數當今期診金入帳。
+        "醫療預算", "診金預算", "預計醫療",
+        "累計醫療開支", "醫療開支總額",
+        "醫療總額", "診金總額", "待收醫療退款",
+        "免費體檢", "累計診金開支",
+        "醫療退款待收", "醫療津貼待領",
+        "醫療補貼待領", "累計藥費開支",
+        "藥費開支總額", "藥費預算"
     ]
 
     private static let knownMerchants = [
@@ -14233,6 +14974,15 @@ enum BankMessageParser {
         "美容退款", "剪髮退款", "facial退款",
         "美容療程退款", "脫毛退款", "美甲退款",
         "美容回贈", "美容退回", "剪髮退回",
+        // Round50 sweep：回贈／退回／補貼／工資複
+        // 合詞簡寫要抽到成個商戶（以前「剪髮回贈」
+        // 抽剩「剪髮」）。品牌工資唔入：跟 Round49
+        // 預期，資生堂工資商戶抽品牌名。
+        "剪髮回贈", "facial回贈", "美甲回贈",
+        "脫毛回贈", "香水回贈", "Sephora回贈",
+        "Sephora退回", "資生堂回贈", "資生堂退回",
+        "美容院退款", "髮廊退款", "醫美退款",
+        "美容補貼", "美甲師工資", "理髮師工資",
         "美容津貼", "美容師薪金", "髮型師薪金",
         "化妝師薪金", "美容院租金", "髮廊租金",
         "美容院人工", "Sephora", "資生堂",
@@ -14252,6 +15002,52 @@ enum BankMessageParser {
         "醫學美容", "微整形", "肉毒桿菌",
         "皮秒激光", "水光針", "植髮", "紋身",
         "穿耳", "精華液", "精華", "卸妝水",
-        "潔面乳", "美容"
+        "潔面乳", "美容",
+        // Round50：醫療機構／睇醫生診金藥費牙醫中
+        // 醫體檢疫苗／退款簡寫，冇商戶標籤都抽到商
+        // 戶，方向唔肯定嗰陣開支當支出、退款津貼當
+        // 收入（預算／免費體檢／未付款診金通知上面
+        // 已先忽略）。長複合詞同位置揀較長嗰個，唔
+        // 會抽走「醫療退款」剩「醫療」、「醫療津
+        // 貼」剩「醫療」。唔加裸「眼鏡／按摩」：太
+        // 陽眼鏡其他、曼谷按摩其他既有規格。
+        "醫療退款", "診金退款", "藥費退款",
+        "住院退款", "手術退款", "牙科退款",
+        "中醫退款", "體檢退款", "醫療回贈",
+        "醫療退回", "診金退回", "醫療津貼",
+        "醫生薪金", "護士薪金", "診所租金",
+        "藥房租金", "診所人工", "養和醫院",
+        "仁安醫院", "浸會醫院", "聖保祿醫院",
+        "聖德肋撒醫院", "港怡醫院", "中大醫院",
+        "威爾斯親王醫院", "瑪麗醫院",
+        "伊利沙伯醫院", "屯門醫院", "將軍澳醫院",
+        "廣華醫院", "東區醫院", "律敦治醫院",
+        "博愛醫院", "仁濟醫院", "明愛醫院",
+        "東華醫院", "卓健醫療", "醫思醫療",
+        "康健醫療", "盈健醫療", "尚至醫療",
+        "仁健醫學", "柏立基", "希瑪眼科",
+        "眼鏡88", "醫療開支", "醫療費",
+        "睇醫生", "看醫生", "診症", "診金",
+        "門診費", "門診", "覆診", "急症室",
+        "住院費", "住院", "手術費", "手術",
+        "藥費", "配藥", "處方藥", "診所",
+        "醫院", "藥房", "普通科", "專科醫生",
+        "家庭醫生", "牙醫", "牙科", "補牙",
+        "剝牙", "洗牙", "箍牙", "植牙",
+        "杜牙根", "智慧齒", "中醫", "針灸",
+        "推拿", "正骨", "脊醫", "拔罐", "刮痧",
+        "艾灸", "跌打", "物理治療", "職業治療",
+        "言語治療", "心理治療", "心理輔導",
+        "精神科", "眼科", "皮膚科", "婦科",
+        "兒科", "耳鼻喉科", "骨科", "心臟科",
+        "驗身", "身體檢查", "健康檢查", "體檢",
+        "驗血", "抽血", "化驗", "x光",
+        "磁力共振", "超聲波", "心電圖", "大腸鏡",
+        "胃鏡", "驗眼", "配眼鏡", "隱形眼鏡",
+        "激光矯視", "助聽器", "輪椅", "疫苗",
+        "流感針", "打針", "感冒藥", "退燒藥",
+        "止痛藥", "抗生素", "眼藥水", "藥膏",
+        "活絡油", "維他命", "保健品", "營養師",
+        "救護車費", "救護車", "醫療券", "醫療"
     ]
 }
