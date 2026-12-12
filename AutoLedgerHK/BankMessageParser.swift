@@ -176,7 +176,8 @@ enum BankMessageParser {
             || isWeddingNotice(lower)
             || isBabyNotice(lower)
             || isRenovationNotice(lower)
-            || isRetirementNotice(lower) {
+            || isRetirementNotice(lower)
+            || isEmergencyFundNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -434,6 +435,37 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round29：緊急基金方向覆寫——存入／提取緊急基金
+        // 係自己戶口之間搬移（同強積金提取／買入投資先例），
+        // 「已扣賬／已入賬」都唔係支出／收入，唔好存錢當使錢、
+        // 攞應急錢當收入爆數；緊急基金利息／緊急援助金係
+        // 收入，捐款俾緊急基金係俾外人嘅雜費支出（退款先係
+        // 收入）。信用卡還款／增值照舊轉賬，唔俾援助／利息
+        // 拗走。
+        let emergencyFund = emergencyFundKind(in: lower, merchantLower: merchantLower)
+        if let emergencyFund = emergencyFund {
+            switch emergencyFund {
+            case .transferIn, .transferOut:
+                direction = .transfer
+                directionAmbiguous = false
+                reviewReasons.append(AppLanguage.text("緊急基金存入／提取當轉賬（唔係支出／收入），請核對戶口", "Emergency-fund deposit / withdrawal treated as a transfer (not spending / income) — please check the accounts"))
+            case .aidIncome, .interestIncome:
+                if !containsAny(lower, ["還款", "增值", "repayment"])
+                    || containsAny(lower, ["已入賬", "已入帳", "已存入",
+                                            "credited", "deposited"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                }
+            case .donation:
+                if containsAny(lower, ["退款", "退回", "refund"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -512,6 +544,17 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = retirementCat
+        }
+
+        // Round29：緊急基金分類按性質分（存入提取利息其他、
+        // 緊急援助金薪金、捐款雜費），唔俾「基金」投資預檢／
+        // 保費家居搶走。零售商戶優先同緊急維修／醫療排除
+        // 喺 emergencyFundKind 入面處理。
+        if emergencyFund != nil,
+           let emergencyCat = emergencyFundCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = emergencyCat
         }
 
         // 7. 其他不確定因素。
@@ -1186,6 +1229,15 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round29：緊急基金存入／提取／捐款唔係收入——裸
+        // 「存入緊急基金／緊急基金提取」捷徑 fallback 唔可以
+        // 當收入（存入字眼會中收入表）；緊急援助金／基金
+        // 利息／退款先係收入。
+        if let emergency = emergencyFundKind(in: lower),
+           emergency != .aidIncome, emergency != .interestIncome,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1195,9 +1247,11 @@ enum BankMessageParser {
     static func isKnownExpenseMerchant(merchant: String, message: String) -> Bool {
         let lower = message.lowercased()
         let merchantLower = merchant.lowercased()
-        // Round23：收租／租金收入係業主收入，唔係消費商戶——
-        // 唔排除嘅話捷徑金額 fallback 會將收租當支出。
-        if containsAny(merchantLower, rentalIncomeKeywords) {
+        // Round23：收租／租金收入／按揭回贈係業主收入，唔係
+        // 消費商戶——唔排除嘅話捷徑金額 fallback 會將收租當
+        // 支出，按揭回贈亦會俾「按揭」判做支出商戶。
+        if containsAny(merchantLower,
+                       rentalIncomeKeywords + mortgageCashbackKeywords) {
             return false
         }
         // Round24：投資收入／買賣本金商戶唔係消費商戶；投資
@@ -1243,6 +1297,13 @@ enum BankMessageParser {
         if let retirement = retirementKind(
             in: merchantLower, merchantLower: merchantLower) {
             return retirement == .expense || retirement == .social
+        }
+        // Round29：緊急基金存入／提取／援助／利息商戶唔係
+        // 消費商戶；捐款俾緊急基金商戶先係支出商戶，方向
+        // 唔肯定嗰陣當支出唔當轉賬。
+        if let emergency = emergencyFundKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return emergency == .donation
         }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
@@ -1298,6 +1359,16 @@ enum BankMessageParser {
             return true
         }
         if retirementKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round29：緊急基金存入／提取係自己戶口之間搬移，
+        // 係強轉賬字眼；援助金入賬／利息／捐款「轉賬成功」
+        // 係外部收支，都唔算；信用卡還款／增值照舊係。
+        if emergencyFundTransferPair(in: lower) != nil {
+            return true
+        }
+        if emergencyFundKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -1385,6 +1456,18 @@ enum BankMessageParser {
             return pair
         }
         if retirementKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round29：存入緊急基金填銀行 → 緊急基金、提取填
+        // 緊急基金 → 銀行，結餘雙邊入賬；援助金／利息／
+        // 捐款係外部收支唔填轉賬目的地，信用卡還款／銀包
+        // 增值照舊填（下面判斷）。
+        if let pair = emergencyFundTransferPair(in: lower) {
+            return pair
+        }
+        if emergencyFundKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -1605,7 +1688,13 @@ enum BankMessageParser {
                               // 結餘；年金明細入帳係每月年金，
                               // 唔係保費總額。
                               "提取金額", "提取總額", "每月年金",
-                              "年金派發金額"]
+                              "年金派發金額",
+                              // Round29：緊急基金明細入帳係
+                              // 存入／提取嗰筆，唔係目標金額／
+                              // 結餘快照。
+                              "存入緊急基金", "撥入緊急基金",
+                              "緊急基金存入金額", "存入應急基金",
+                              "緊急基金提取金額"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         let hasMortgageTotalLabel = containsAny(fullLower, [
@@ -1909,6 +1998,17 @@ enum BankMessageParser {
     private static let rentalIncomeKeywords = [
         "收租", "租金收入", "租客租金", "收到租金",
         "rental income", "rent received"
+    ]
+
+    /// Round23 補漏：按揭／轉按回贈係銀行俾業主嘅收入（分類跟
+    /// 家居，見 homeownerExpenseKeywords），同收租一樣係收入
+    /// 方向詞、唔係消費商戶。以前分類表有佢但已知商戶表冇，
+    /// 「按揭回贈 HKD 20,000 已入賬」抽唔到商戶跌做未知商戶；
+    /// 淨加商戶表又會俾商戶名入面嘅「按揭」判做已知消費商戶，
+    /// 捷徑 fallback 拎裸標題「按揭回贈」嗰陣會變支出，所以
+    /// 收入詞同消費商戶排除要一齊加（跟收租先例）。
+    private static let mortgageCashbackKeywords = [
+        "按揭回贈", "轉按回贈"
     ]
 
     /// Round24：香港投資收入用詞（股息／派息／債券票息／基金
@@ -2554,6 +2654,170 @@ enum BankMessageParser {
         return (source, "銀行")
     }
 
+    /// Round29：香港緊急基金存入用詞——存入／撥入緊急
+    /// 基金、應急儲備、備用金係自己戶口之間搬移（同買入
+    /// 投資／退休儲蓄裸轉賬先例），歸「其他」轉賬，唔係
+    /// 支出。以前「緊急／應急」全 repo 零命中：「存入緊急
+    /// 基金 HKD 5,000 已扣賬」當支出、「緊急基金 HKD 5,000」
+    /// 變轉賬＋待確認兼未知商戶。裸基金名預設存入（儲錢
+    /// 簡寫），提取複合詞喺 emergencyFundKind 先判。
+    private static let emergencyFundDepositKeywords = [
+        "存入緊急基金", "撥入緊急基金", "緊急基金存入",
+        "存入應急基金", "撥入應急基金", "應急基金存入",
+        "存入緊急儲備", "撥入緊急儲備", "緊急儲備存入",
+        "存入應急儲備", "應急儲備存入",
+        "存入應急錢", "撥入應急錢", "應急錢存入",
+        "存入備用金", "撥入備用金", "備用金存入",
+        "緊急基金儲蓄", "應急基金儲蓄", "緊急基金存款",
+        "緊急基金供款", "每月緊急基金",
+        "emergency fund deposit", "emergency fund contribution",
+        "emergency savings deposit", "rainy day fund deposit",
+        "deposit to emergency fund", "save to emergency fund"
+    ]
+
+    /// Round29：緊急基金提取／動用係資產搬移唔係收入
+    /// （同強積金提取先例）：攞應急錢入銀行當轉賬，之後
+    /// 真使錢（醫療／維修）嗰筆先係支出，唔好雙重計算。
+    private static let emergencyFundWithdrawalKeywords = [
+        "提取緊急基金", "緊急基金提取", "動用緊急基金",
+        "緊急基金動用", "提取應急基金", "應急基金提取",
+        "動用應急基金", "提取緊急儲備", "緊急儲備提取",
+        "動用緊急儲備", "提取應急儲備", "應急儲備提取",
+        "提取應急錢", "動用應急錢", "攞應急錢", "拎應急錢",
+        "提取備用金", "備用金提取", "動用備用金",
+        "emergency fund withdrawal", "withdraw emergency fund",
+        "rainy day fund withdrawal", "emergency savings withdrawal"
+    ]
+
+    /// Round29：緊急基金裸名（儲蓄目標種子名「緊急儲備」
+    /// 同義）。裸名冇方向詞預設存入轉賬；利息／援助／
+    /// 捐款／提取複合詞喺 emergencyFundKind 先判，唔俾
+    /// 裸名搶走。裸「緊急」唔入表：緊急維修／醫療／機票
+    /// 係按性質分嘅真支出。
+    private static let emergencyFundNameKeywords = [
+        "緊急基金", "應急基金", "緊急儲備", "應急儲備",
+        "緊急備用金", "應急錢", "備用金",
+        "emergency fund", "emergency savings", "rainy day fund"
+    ]
+
+    /// Round29：緊急援助金／救濟金係政府／關愛基金俾嘅
+    /// 收入，同津貼一樣歸「薪金」。以前「緊急援助金已
+    /// 入賬」跌做其他、簡寫變轉賬待確認。
+    private static let emergencyAidKeywords = [
+        "緊急援助金", "緊急救濟金", "緊急生活援助金",
+        "緊急援助", "災後援助金", "關愛基金援助金",
+        "emergency relief payment", "emergency assistance payment",
+        "emergency aid payment"
+    ]
+
+    /// Round29：緊急基金利息同存款利息一樣歸「其他」
+    /// 收入（Round24 慣例），唔俾裸基金名判做存入轉賬。
+    private static let emergencyFundInterestKeywords = [
+        "緊急基金利息", "應急基金利息", "緊急儲備利息",
+        "應急儲備利息", "備用金利息", "應急錢利息",
+        "emergency fund interest", "rainy day fund interest"
+    ]
+
+    /// Round29：捐款俾緊急／援助基金係俾外人嘅錢，歸
+    /// 「雜費」（同慈善捐款種子慣例），唔係自己存錢轉賬。
+    private static let emergencyDonationKeywords = [
+        "緊急基金捐款", "應急基金捐款", "緊急援助捐款",
+        "捐款緊急基金", "捐俾緊急基金", "捐款應急基金",
+        "捐俾緊急援助", "緊急基金月捐",
+        "emergency fund donation", "donate to emergency fund"
+    ]
+
+    private static let emergencyFundCategoryKeywords =
+        emergencyFundDepositKeywords + emergencyFundWithdrawalKeywords
+        + emergencyFundNameKeywords + emergencyAidKeywords
+        + emergencyFundInterestKeywords + emergencyDonationKeywords
+
+    /// Round29：緊急基金訊息方向種類。存入／提取係轉賬
+    /// 其他、援助金係薪金收入、利息係其他收入、捐款係
+    /// 雜費支出。
+    private enum EmergencyFundKind {
+        case transferIn, transferOut, aidIncome, interestIncome, donation
+    }
+
+    /// 判斷訊息係邊種緊急基金交易，唔係回 nil。緊急
+    /// 維修／醫療／手術／機票／開鎖等真支出、緊急基金
+    /// 課程／書／講座、顧問服務收入全部唔入呢度。商戶名
+    /// 優先：惠康買應急錢包、誠品買緊急基金書照跟商戶表
+    /// （跟 Round18–28 慣例）。次序重要：捐款／利息／
+    /// 援助／提取贏裸基金名（存入）。
+    private static func emergencyFundKind(
+        in lower: String, merchantLower: String = ""
+    ) -> EmergencyFundKind? {
+        if containsAny(lower, ["緊急基金課程", "緊急基金講座",
+                               "緊急基金雜誌", "緊急基金書",
+                               "應急基金課程", "理財課程",
+                               "應急錢包", "緊急錢包",
+                               "emergency fund course"]) {
+            return nil
+        }
+        if containsAny(lower, ["費收入", "服務收入", "工作收入"]),
+           !containsAny(lower, emergencyAidKeywords
+                        + emergencyFundInterestKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, emergencyFundCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, emergencyDonationKeywords)
+            || (containsAny(lower, ["捐款", "捐俾", "月捐", "donation", "donate"])
+                && containsAny(lower, emergencyFundNameKeywords
+                               + emergencyAidKeywords)) {
+            return .donation
+        }
+        if containsAny(lower, emergencyFundInterestKeywords) {
+            return .interestIncome
+        }
+        if containsAny(lower, emergencyAidKeywords) {
+            return .aidIncome
+        }
+        if containsAny(lower, emergencyFundWithdrawalKeywords) {
+            return .transferOut
+        }
+        if containsAny(lower, emergencyFundDepositKeywords
+                       + emergencyFundNameKeywords) {
+            return .transferIn
+        }
+        return nil
+    }
+
+    /// Round29：緊急基金分類按性質分。次序跟
+    /// emergencyFundKind：捐款雜費、援助金薪金、其餘其他。
+    private static func emergencyFundCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard let kind = emergencyFundKind(
+            in: lower, merchantLower: merchantLower) else { return nil }
+        switch kind {
+        case .aidIncome: return .salary
+        case .donation: return .misc
+        case .transferIn, .transferOut, .interestIncome: return .other
+        }
+    }
+
+    /// Round29：緊急基金存入／提取嘅來源／目的地。存入：
+    /// 銀行 → 緊急基金；提取：緊急基金 → 銀行（應急錢／
+    /// 備用金一律正規化做「緊急基金」戶口）。唔係存入
+    /// 提取回 nil，呼叫方用返原本推斷。
+    private static func emergencyFundTransferPair(
+        in lower: String
+    ) -> (source: String, destination: String)? {
+        switch emergencyFundKind(in: lower) {
+        case .transferIn: return ("銀行", "緊急基金")
+        case .transferOut: return ("緊急基金", "銀行")
+        default: return nil
+        }
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -2587,13 +2851,17 @@ enum BankMessageParser {
         // 唔係支出（「付款」嗰個出現位置會喺 nearestDirectionDistance 跳過）。
         "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
         "credited", "received", "refund", "deposited"
-    ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
+    ] + salaryKeywords + rentalIncomeKeywords + mortgageCashbackKeywords
+        + investmentIncomeKeywords
         + weddingIncomeKeywords + babyIncomeKeywords
         + renovationIncomeKeywords
         // Round28：退休金／長俸／年金派發／安老按揭月入係
         // 收入方向（供款保費複合詞喺支出表，距離決勝後
         // parse 退休覆寫定方向）。
         + retirementIncomeKeywords + retirementOtherIncomeKeywords
+        // Round29：緊急援助金／基金利息係收入方向（存入
+        // 提取唔入呢度，parse 緊急基金覆寫定做轉賬）。
+        + emergencyAidKeywords + emergencyFundInterestKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -2605,6 +2873,9 @@ enum BankMessageParser {
         // Round28：退休供款保費／歡送宴係支出方向（提取
         // 整合唔入呢度，parse 退休覆寫定做轉賬）。
         + retirementExpenseKeywords + retirementSocialKeywords
+        // Round29：捐款俾緊急基金係支出方向（存入提取
+        // 唔入呢度，parse 緊急基金覆寫定做轉賬）。
+        + emergencyDonationKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -3145,6 +3416,16 @@ enum BankMessageParser {
             merchantLower: merchantLower) {
             return retirementCat
         }
+        // Round29：緊急基金預檢——「基金」投資預檢上面行先
+        // 只認投資複合詞，緊急基金唔中；援助金（薪金）／
+        // 捐款（雜費）排喺自由工作預檢之前，唔俾搶走。
+        // 零售商戶優先同緊急維修／醫療排除喺
+        // emergencyFundKind 入面處理。
+        if let emergencyCat = emergencyFundCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return emergencyCat
+        }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
         // 唔預檢就會俾商戶表搶走。要有收入字眼先拗，付款請人
@@ -3589,6 +3870,32 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round29：緊急基金目標／預算／建議儲備係未存嘅錢，
+    /// 緊急援助申請審批／預計發放係未到嘅錢，唔係轉賬／
+    /// 收入；以前「緊急基金目標 HKD 180,000」會當轉賬＋
+    /// 待確認入帳，真存入嗰陣再入一次，雙重計算。已有
+    /// 明確完成字眼嗰陣 caller 唔適用，照常解析（明細
+    /// 同時寫目標同已存入嗰筆，入帳存入嗰筆）。
+    private static func isEmergencyFundNotice(_ lower: String) -> Bool {
+        if containsAny(lower, ["緊急基金目標", "應急基金目標",
+                               "緊急儲備目標", "應急儲備目標",
+                               "緊急基金預算", "應急預算",
+                               "建議緊急基金", "建議應急儲備",
+                               "緊急基金建議金額", "應急錢目標",
+                               "備用金目標", "emergency fund goal",
+                               "emergency fund target"]) {
+            return true
+        }
+        guard emergencyFundKind(in: lower) != nil else { return false }
+        if containsAny(lower, ["預算", "目標金額", "儲蓄目標",
+                               "申請中", "審批中", "援助申請",
+                               "預計發放", "將會發放", "待發放",
+                               "預計存入", "將會存入"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -3747,15 +4054,24 @@ enum BankMessageParser {
         // 字眼（方向之後覆寫，呢度只係唔好俾純結餘判斷吞咗）。
         + retirementExpenseKeywords + retirementSocialKeywords
         + retirementTransferKeywords
+        // Round29：緊急基金存入／提取／捐款都係交易字眼
+        // （方向之後覆寫，呢度只係唔好俾純結餘判斷吞咗）。
+        + emergencyFundDepositKeywords
+        + emergencyFundWithdrawalKeywords
+        + emergencyFundNameKeywords + emergencyDonationKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
         "到賬", "到帳", "到账", "利息", "tax refund",
         "credited", "received", "refund", "deposited"
-    ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
+    ] + salaryKeywords + rentalIncomeKeywords + mortgageCashbackKeywords
+        + investmentIncomeKeywords
         + weddingIncomeKeywords + babyIncomeKeywords
         + renovationIncomeKeywords
         + retirementIncomeKeywords + retirementOtherIncomeKeywords
+        // Round29：緊急援助金／基金利息係收入字眼（存入
+        // 提取唔入呢度，looksLikeIncome 緊急基金守衛先判）。
+        + emergencyAidKeywords + emergencyFundInterestKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -3773,6 +4089,9 @@ enum BankMessageParser {
         // Round28：退休用詞貼住金額嗰陣係交易金額；提取
         // 金額標籤要贏累算權益結餘字眼。
         + retirementCategoryKeywords + ["提取金額", "提取總額"]
+        // Round29：緊急基金用詞貼住金額嗰陣係交易金額；
+        // 存入／提取金額標籤要贏目標／結餘字眼。
+        + emergencyFundCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -3797,7 +4116,10 @@ enum BankMessageParser {
         "buying power",
         // Round28：強積金累算權益係資產快照，唔係提取金額，
         // 唔好揀成個戶口權益當提取入帳。
-        "累算權益", "accrued benefits"
+        "累算權益", "accrued benefits",
+        // Round29：緊急基金目標金額／儲蓄目標係未存嘅錢，
+        // 唔好揀目標當存入入帳（結餘本身已喺上面）。
+        "目標金額", "儲蓄目標", "emergency fund goal"
     ]
 
     private static let knownMerchants = [
@@ -3867,12 +4189,13 @@ enum BankMessageParser {
         "違例泊車", "拖車", "租車", "車貸", "供車", "輪胎", "車胎",
         // Round23：業主／按揭開支，冇商戶標籤都抽到商戶，方向
         // 唔肯定嗰陣當支出（未繳通知／批核放款上面已先忽略，
-        // 收租係收入方向詞，唔會因為呢度變支出）。
+        // 收租／按揭回贈係收入方向詞，唔會因為呢度變支出）。
         "供樓", "按揭供款", "按揭還款", "按揭保險", "按揭利息",
         "樓按", "物業管理費", "物業管理公司", "業主立案法團",
         "維修基金", "強制驗樓", "大廈維修", "家居保險", "火險",
         "裝修費", "裝修工程", "家居維修", "地產佣金", "印花稅",
-        "買樓律師費", "收租", "租金收入", "HKMC", "香港按揭證券",
+        "買樓律師費", "收租", "租金收入", "按揭回贈", "轉按回贈",
+        "HKMC", "香港按揭證券",
         // Round24：投資收入／費用／買賣簡寫同證券行，冇商戶
         // 標籤都抽到商戶（股價提示／未成交委託上面已先忽略，
         // 唔會因為呢度入帳）。
@@ -3929,6 +4252,19 @@ enum BankMessageParser {
         "可扣稅自願性供款", "自願性供款", "退休儲蓄供款",
         "強積金分期提取", "強積金提取", "強積金整合",
         "公積金提取", "安老按揭月入", "退休歡送宴",
-        "退休禮物", "高齡津貼", "長者生活津貼"
+        "退休禮物", "高齡津貼", "長者生活津貼",
+        // Round29：緊急基金存入／提取／援助／利息／捐款
+        // 簡寫，冇商戶標籤都抽到商戶，存入提取當轉賬、
+        // 援助利息當收入、捐款當支出（目標／預算／申請
+        // 審批上面已先忽略）。長複合詞同位置揀較長嗰個，
+        // 唔會抽走「存入緊急基金」剩「緊急基金」。
+        "存入緊急基金", "撥入緊急基金", "緊急基金存入",
+        "提取緊急基金", "緊急基金提取", "動用緊急基金",
+        "存入應急基金", "提取應急基金", "存入緊急儲備",
+        "提取緊急儲備", "存入備用金", "提取備用金",
+        "緊急基金利息", "緊急基金捐款", "緊急援助金",
+        "緊急救濟金", "緊急基金", "應急基金", "緊急儲備",
+        "應急儲備", "緊急備用金", "應急錢", "備用金",
+        "Emergency Fund"
     ]
 }

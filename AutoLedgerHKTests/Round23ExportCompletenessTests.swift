@@ -221,7 +221,9 @@ final class Round23ExportCompletenessTests: XCTestCase {
                        9000)
         XCTAssertEqual(UserDefaults.standard.string(forKey: "monthlyNote-2026-12"),
                        "自己備註")
-        XCTAssertEqual(FeatureStore.trustedMerchants.sorted(), ["百佳", "惠康"])
+        // union 次序：自己已有嘅排先，備份補入嘅排後（唔用
+        // sorted()——中文排序「惠」<「百」，會同 union 次序倒轉）。
+        XCTAssertEqual(FeatureStore.trustedMerchants, ["百佳", "惠康"])
         XCTAssertEqual(FeatureStore.displayCurrency, "HKD")
         // 交易標籤 union 入嚟。
         let restored = try context.fetch(FetchDescriptor<LedgerTransaction>())

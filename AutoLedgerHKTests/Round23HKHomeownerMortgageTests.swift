@@ -151,14 +151,16 @@ final class Round23HKHomeownerMortgageTests: XCTestCase {
                 BankMessageParser.isKnownExpenseMerchant(merchant: merchant, message: ""),
                 merchant)
         }
-        // 收租係收入，唔係消費商戶；人名照舊唔係。
-        for merchant in ["收租", "租金收入", "陳大文"] {
+        // 收租／按揭回贈係收入，唔係消費商戶；人名照舊唔係。
+        for merchant in ["收租", "租金收入", "按揭回贈", "轉按回贈", "陳大文"] {
             XCTAssertFalse(
                 BankMessageParser.isKnownExpenseMerchant(merchant: merchant, message: ""),
                 merchant)
         }
         XCTAssertTrue(BankMessageParser.looksLikeIncome("收租"))
         XCTAssertTrue(BankMessageParser.looksLikeIncome("租金收入"))
+        XCTAssertTrue(BankMessageParser.looksLikeIncome("按揭回贈"))
+        XCTAssertTrue(BankMessageParser.looksLikeIncome("轉按回贈"))
         for title in ["供樓", "按揭還款", "管理費"] {
             XCTAssertFalse(BankMessageParser.looksLikeIncome(title), title)
         }
@@ -222,6 +224,8 @@ final class Round23HKHomeownerMortgageTests: XCTestCase {
              1200000, "租金收入", .home, .income),
             ("按揭回贈 HKD 20,000.00 已入賬",
              2000000, "按揭回贈", .home, .income),
+            ("轉按回贈 HKD 20,000.00 已入賬",
+             2000000, "轉按回贈", .home, .income),
             // 房屋津貼係收入，歸薪金唔歸家居。
             ("房屋津貼 HKD 5,000.00 已入賬",
              500000, "未知商戶", .salary, .income),

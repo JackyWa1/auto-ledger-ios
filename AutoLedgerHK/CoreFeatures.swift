@@ -3017,6 +3017,91 @@ enum LocalAIAnswer {
                                                    "生果金"],
                                  englishKeywords: ["pension", "annuity"])
         }
+        // Round29：緊急基金主題——存入同提取都係轉賬但
+        // 要分開計，唔好俾「其他」分類總額（包稅／強積金）
+        // 答非所問；緊急援助金係薪金收入、基金利息係其他
+        // 收入，一樣分開。排喺強積金／稅務之前：明講緊急
+        // 基金先入呢度，「緊急基金交稅幾多」照答稅（守衛
+        // 喺援助／存入查詢度加稅字排除）。
+        let asksEmergencyWithdrawal = query.contains("緊急基金提取")
+            || query.contains("提取緊急基金") || query.contains("動用緊急基金")
+            || query.contains("應急基金提取") || query.contains("提取應急錢")
+            || query.contains("動用應急錢") || query.contains("備用金提取")
+            || query.contains("emergency fund withdrawal")
+        if asksEmergencyWithdrawal {
+            return TopicQuestion(labelZh: "緊急基金提取",
+                                 labelEn: "emergency fund withdrawals",
+                                 direction: .transfer,
+                                 chineseKeywords: ["緊急基金提取",
+                                                   "提取緊急基金",
+                                                   "動用緊急基金",
+                                                   "應急基金提取",
+                                                   "提取應急基金",
+                                                   "緊急儲備提取",
+                                                   "提取應急錢",
+                                                   "動用應急錢",
+                                                   "備用金提取",
+                                                   "提取備用金"],
+                                 englishKeywords: ["emergency fund withdrawal"])
+        }
+        let asksEmergencyAid = query.contains("緊急援助")
+            || query.contains("緊急救濟") || query.contains("災後援助")
+            || query.contains("emergency relief")
+            || query.contains("emergency assistance")
+        if asksEmergencyAid {
+            return TopicQuestion(labelZh: "緊急援助金",
+                                 labelEn: "emergency relief payments",
+                                 direction: .income,
+                                 chineseKeywords: ["緊急援助金",
+                                                   "緊急救濟金",
+                                                   "緊急生活援助金",
+                                                   "災後援助金",
+                                                   "關愛基金援助金"],
+                                 englishKeywords: ["emergency relief",
+                                                   "emergency assistance"])
+        }
+        let asksEmergencyInterest = query.contains("緊急基金利息")
+            || query.contains("應急基金利息")
+            || query.contains("emergency fund interest")
+        if asksEmergencyInterest {
+            return TopicQuestion(labelZh: "緊急基金利息",
+                                 labelEn: "emergency fund interest",
+                                 direction: .income,
+                                 chineseKeywords: ["緊急基金利息",
+                                                   "應急基金利息",
+                                                   "緊急儲備利息",
+                                                   "備用金利息"],
+                                 englishKeywords: ["emergency fund interest"])
+        }
+        let asksEmergencyDeposit = (query.contains("緊急基金")
+            || query.contains("應急基金") || query.contains("緊急儲備")
+            || query.contains("應急儲備") || query.contains("應急錢")
+            || query.contains("備用金")
+            || query.contains("emergency fund")
+            || query.contains("rainy day fund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksEmergencyDeposit {
+            return TopicQuestion(labelZh: "緊急基金存入",
+                                 labelEn: "emergency fund deposits",
+                                 direction: .transfer,
+                                 chineseKeywords: ["存入緊急基金",
+                                                   "撥入緊急基金",
+                                                   "緊急基金存入",
+                                                   "存入應急基金",
+                                                   "應急基金存入",
+                                                   "存入緊急儲備",
+                                                   "緊急儲備存入",
+                                                   "存入應急儲備",
+                                                   "存入應急錢",
+                                                   "存入備用金",
+                                                   "備用金存入",
+                                                   "緊急基金儲蓄",
+                                                   "緊急基金供款",
+                                                   "每月緊急基金"],
+                                 englishKeywords: ["emergency fund deposit",
+                                                   "emergency fund contribution",
+                                                   "rainy day fund deposit"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",
