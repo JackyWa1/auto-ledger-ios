@@ -1101,7 +1101,7 @@ struct WishlistView: View {
             }
             .foregroundStyle(isSelected ? Color.white : Theme.secondaryText)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(isSelected ? Theme.accent : Color.clear)
+            .background(isSelected ? Theme.accentFill : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 11))
             .contentShape(RoundedRectangle(cornerRadius: 11))
         }
@@ -1134,7 +1134,7 @@ struct WishlistView: View {
                 .foregroundStyle(isSelected ? Color.white : Theme.secondaryText)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
-                .background(isSelected ? Theme.accent : Theme.cardLight)
+                .background(isSelected ? Theme.accentFill : Theme.cardLight)
                 .overlay(
                     Capsule().stroke(isSelected ? Color.clear : Theme.border, lineWidth: 1)
                 )
@@ -1216,7 +1216,7 @@ struct WishlistView: View {
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 22)
                     .frame(minHeight: 44)
-                    .background(Theme.accent)
+                    .background(Theme.accentFill)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
             }
@@ -1365,7 +1365,7 @@ private struct WishCardView: View {
             .foregroundStyle(isLiked ? Color.white : Theme.accent)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(isLiked ? Theme.accent : Color.clear)
+            .background(isLiked ? Theme.accentFill : Color.clear)
             .overlay(
                 Capsule().stroke(Theme.accent, lineWidth: 1)
             )
@@ -1498,7 +1498,7 @@ private struct WishDetailView: View {
             }
             .foregroundStyle(isLiked ? Color.white : Theme.accent)
             .frame(maxWidth: .infinity, minHeight: 52)
-            .background(isLiked ? Theme.accent : Color.clear)
+            .background(isLiked ? Theme.accentFill : Color.clear)
             .overlay(
                 RoundedRectangle(cornerRadius: 14).stroke(Theme.accent, lineWidth: 1)
             )
@@ -1735,7 +1735,7 @@ private struct WishFormView: View {
             }
             .foregroundStyle(Color.white)
             .frame(maxWidth: .infinity, minHeight: 52)
-            .background(Theme.accent)
+            .background(Theme.accentFill)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .contentShape(RoundedRectangle(cornerRadius: 14))
         }

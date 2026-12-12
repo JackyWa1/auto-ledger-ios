@@ -15,10 +15,26 @@ final class Round6HKBankStatementCSVTests: XCTestCase {
     /// （CI v33）。由 test case 持有到 tearDown 先安全。
     private var retainedContainers: [ModelContainer] = []
     private var retainedContexts: [ModelContext] = []
+    private var savedLanguage: String?
+
+    override func setUp() {
+        super.setUp()
+        // v37 CI：模擬器係英文 locale，appLanguage 跟系統嗰陣匯入
+        // 訊息係英文「added 0 … skipped 2」，唔釘死語言下面
+        // 「新增 0」斷言必紅。去重本身冇事（added 0／skipped 2
+        // 正確），係測試冇跟其他 test class 咁釘 zh-Hant。
+        savedLanguage = UserDefaults.standard.string(forKey: "appLanguage")
+        FeatureStore.appLanguage = "zh-Hant"
+    }
 
     override func tearDown() {
         retainedContexts.removeAll()
         retainedContainers.removeAll()
+        if let savedLanguage = savedLanguage {
+            FeatureStore.appLanguage = savedLanguage
+        } else {
+            UserDefaults.standard.removeObject(forKey: "appLanguage")
+        }
         super.tearDown()
     }
 
@@ -44,6 +60,16 @@ final class Round6HKBankStatementCSVTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
         return calendar.component(.day, from: transaction.createdAt)
+    }
+
+    /// [年, 月, 日]（香港時間），日期格式測試要連年月一齊驗，
+    /// 淨驗日會漏咗年份俾寬鬆解析食錯（02-Dec-26 → 公元 2 年）。
+    private func ymd(_ transaction: LedgerTransaction) -> [Int] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
+        let parts = calendar.dateComponents([.year, .month, .day],
+                                            from: transaction.createdAt)
+        return [parts.year ?? -1, parts.month ?? -1, parts.day ?? -1]
     }
 
     // MARK: - 匯豐：Debit / Credit / Balance 分欄
@@ -338,6 +364,16 @@ final class Round6HKBankStatementCSVTests: XCTestCase {
         rows = try context.fetch(FetchDescriptor<LedgerTransaction>())
         XCTAssertEqual(rows.count, 2)
         XCTAssertEqual(rows.filter { $0.merchant == "港鐵" }.count, 1)
+
+        // 兩位年份變體 03/12/26（香港 dd/MM/yy）都係同一筆：
+        // 寬鬆解析唔可以將 26 當 yyyy 變公元 26 年，否則指紋
+        // 日期對唔返 2026-12-03，會重複入。
+        let shortYearVariant = "Date,Description,Debit,Credit,Balance\r\n"
+            + "03/12/26,港鐵,12.50,,9859.50\r\n"
+        _ = StatementImporter.importCSV(text: shortYearVariant, context: context, ledgerName: "個人")
+        rows = try context.fetch(FetchDescriptor<LedgerTransaction>())
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.filter { $0.merchant == "港鐵" }.count, 1)
     }
 
     @MainActor
@@ -373,16 +409,41 @@ final class Round6HKBankStatementCSVTests: XCTestCase {
 
     @MainActor
     func testStatementDateFormatVariants() throws {
+        // v37 CI 紅嘅兩行：02-Dec-26／04 Dec 26 俾寬鬆解析嘅
+        // yyyy-MM-dd 食做 yyyy=02／04、MM=Dec、dd=26，日變 26。
+        // 香港斜線日期係 dd/MM：03/12/2026 係 12 月 3 號唔係
+        // 3 月 12 號；美式 MM/dd 只喺日／月解唔通（12/31）先用。
         let text = """
         Date,Description,Amount
         02-Dec-26,惠康,-128.00
         20261203,港鐵,-12.50
         04 Dec 26,百佳,-86.50
+        03/12/2026,斜線香港,-10.00
+        12/31/2026,斜線美式,-11.00
+        05/12/26,斜線兩位年,-12.00
+        06-12-26,橫線兩位年,-13.00
+        08 Dec 2026,月份名四位年,-14.00
+        "Dec 7, 2026",月份名行先,-15.00
         """
         let rows = try importRows(text)
-        XCTAssertEqual(rows.count, 3)
-        XCTAssertEqual(rows.first { $0.merchant == "惠康" }.map { day($0) }, 2)
-        XCTAssertEqual(rows.first { $0.merchant == "港鐵" }.map { day($0) }, 3)
-        XCTAssertEqual(rows.first { $0.merchant == "百佳" }.map { day($0) }, 4)
+        XCTAssertEqual(rows.count, 9)
+        XCTAssertEqual(rows.first { $0.merchant == "惠康" }.map { ymd($0) },
+                       [2026, 12, 2])
+        XCTAssertEqual(rows.first { $0.merchant == "港鐵" }.map { ymd($0) },
+                       [2026, 12, 3])
+        XCTAssertEqual(rows.first { $0.merchant == "百佳" }.map { ymd($0) },
+                       [2026, 12, 4])
+        XCTAssertEqual(rows.first { $0.merchant == "斜線香港" }.map { ymd($0) },
+                       [2026, 12, 3])
+        XCTAssertEqual(rows.first { $0.merchant == "斜線美式" }.map { ymd($0) },
+                       [2026, 12, 31])
+        XCTAssertEqual(rows.first { $0.merchant == "斜線兩位年" }.map { ymd($0) },
+                       [2026, 12, 5])
+        XCTAssertEqual(rows.first { $0.merchant == "橫線兩位年" }.map { ymd($0) },
+                       [2026, 12, 6])
+        XCTAssertEqual(rows.first { $0.merchant == "月份名四位年" }.map { ymd($0) },
+                       [2026, 12, 8])
+        XCTAssertEqual(rows.first { $0.merchant == "月份名行先" }.map { ymd($0) },
+                       [2026, 12, 7])
     }
 }

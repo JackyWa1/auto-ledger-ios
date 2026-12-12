@@ -127,7 +127,7 @@ Image(systemName: "chevron.right")
 .frame(maxWidth: .infinity, alignment: .leading)
 .padding(.vertical, 10)
 .padding(.horizontal, 12)
-.background(Theme.accent)
+.background(Theme.accentFill)
 .clipShape(RoundedRectangle(cornerRadius: 12))
 }
 .buttonStyle(.plain)
@@ -419,7 +419,9 @@ return counts.sorted { $0.value > $1.value }.prefix(3).map { ExportTopItem(name:
 }
 
 private func makeCSVFile(transactions: [LedgerTransaction]) -> URL? {
-var lines = ["日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源"]
+// Round17：尾加帳本＋分帳欄——以前全部帳本撈埋匯出又冇帳本欄，
+家庭同個人交易分唔開，AA 欠款亦唔見咗。加喺尾唔郁原有欄序。
+var lines = ["日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源,帳本,分帳"]
 let formatter = ISO8601DateFormatter()
 for transaction in transactions {
 let fields = [
@@ -433,7 +435,9 @@ transaction.categoryRaw,
 transaction.accountName,
 transaction.note,
 transaction.cardLast4 ?? "",
-transaction.source.label
+transaction.source.label,
+transaction.ledgerName,
+transaction.splitInfo
 ]
 lines.append(fields.map(csvEscape).joined(separator: ","))
 }
@@ -825,7 +829,7 @@ Text("\(number)")
 .font(.headline)
 .foregroundStyle(.white)
 .frame(width: 26, height: 26)
-.background(Theme.accent)
+.background(Theme.accentFill)
 .clipShape(Circle())
 Text(text)
 .foregroundStyle(Theme.text)
@@ -956,7 +960,7 @@ struct ShortcutSetupView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 14)
                                 .padding(.horizontal, 12)
-                                .background(Theme.accent)
+                                .background(Theme.accentFill)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
                             .buttonStyle(.plain)
@@ -979,7 +983,7 @@ struct ShortcutSetupView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 14)
                                 .padding(.horizontal, 12)
-                                .background(Theme.accent)
+                                .background(Theme.accentFill)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
                             .buttonStyle(.plain)
@@ -1009,7 +1013,7 @@ struct ShortcutSetupView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 12)
                             .padding(.horizontal, 12)
-                            .background(Theme.accent)
+                            .background(Theme.accentFill)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
@@ -1086,7 +1090,7 @@ struct ShortcutSetupView: View {
                 .font(.headline)
                 .foregroundStyle(.white)
                 .frame(width: 26, height: 26)
-                .background(Theme.accent)
+                .background(Theme.accentFill)
                 .clipShape(Circle())
             Text(text)
                 .foregroundStyle(Theme.text)

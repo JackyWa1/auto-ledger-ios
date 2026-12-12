@@ -1244,7 +1244,7 @@ struct ImageCaptureView: View {
                     .font(.headline)
                     .foregroundStyle(Theme.text)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(draftAmountMinor == nil || isRecognizing ? Theme.cardLight : Theme.accent)
+                    .background(draftAmountMinor == nil || isRecognizing ? Theme.cardLight : Theme.accentFill)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .contentShape(RoundedRectangle(cornerRadius: 12))
             }

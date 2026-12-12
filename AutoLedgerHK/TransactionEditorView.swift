@@ -416,7 +416,10 @@ struct TransactionEditorView: View {
                                 .padding(.vertical, 6)
                         }
                         .listRowBackground(Theme.directionColor(direction))
-                        .foregroundStyle(.white)
+                        // Round17：白字 on 收入綠得 1.74:1、on 支出紅
+                        // 3.30:1、on 轉賬藍 2.85:1；黑字分別 12.05／
+                        // 6.37／7.36:1，同上面方向揀選器一致用黑字。
+                        .foregroundStyle(.black)
                         .disabled(amountMinor == nil || (direction == .transfer && !destinationAccount.isEmpty && destinationAccount == accountName))
                     }
 

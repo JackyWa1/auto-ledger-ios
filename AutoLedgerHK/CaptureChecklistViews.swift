@@ -376,15 +376,29 @@ enum SplitCalculator {
         var owedMinor: Int
     }
 
+    /// AA 人數上限：酒席一圍 12 人、公司聚餐都唔會過 200；
+    /// 以前人數欄打 999999999 會整到 equalSplit 開億級陣列卡死／OOM。
+    static let maxAAPeople = 200
+
     /// AA 分帳：除唔盡嘅餘數由自己嗰份包底（同 equalSplit 一致），
     /// 唔會出現自己俾少一仙、朋友夾多一仙嘅情況。
-    /// 總額 <= 0 或者人數 < 2 回 nil。
+    /// 總額 <= 0、人數 < 2 或者超過上限回 nil。
     static func aaSplit(totalMinor: Int, people: Int) -> AASplit? {
-        guard totalMinor > 0, people >= 2 else { return nil }
+        guard totalMinor > 0, people >= 2, people <= maxAAPeople else { return nil }
         let shares = equalSplit(totalMinor: totalMinor, count: people)
         guard let ownShare = shares.first else { return nil }
         return AASplit(sharesMinor: shares, ownShareMinor: ownShare,
                        owedMinor: totalMinor - ownShare)
+    }
+
+    /// Round17：AA 名單解析。香港人打名慣用頓號／全形逗號
+    /// （「阿媽、阿爸」「阿媽，阿爸」），以前只當成一個名，
+    /// splitInfo 寫「阿媽、阿爸 欠你 $X」分唔清邊個欠幾多。
+    /// 分隔符：, ，、; ；/ ／換行。唔用空格分（英文名有空格）。
+    static func parseSplitNames(_ text: String) -> [String] {
+        text.components(separatedBy: CharacterSet(charactersIn: ",，、;；/／\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 }
 

@@ -455,8 +455,8 @@ struct VoiceEntryView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
                 }
-                .foregroundStyle(transcript.isEmpty ? Theme.secondaryText : .black)
-                .background(transcript.isEmpty ? Theme.cardLight : Theme.accent)
+                .foregroundStyle(transcript.isEmpty ? Theme.secondaryText : .white)
+                .background(transcript.isEmpty ? Theme.cardLight : Theme.accentFill)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .disabled(transcript.isEmpty)
                 .padding(16)

@@ -247,7 +247,7 @@ struct AIChatView: View {
                                     Text(message.text)
                                         .foregroundStyle(message.isUser ? .white : Theme.text)
                                         .padding(12)
-                                        .background(message.isUser ? Theme.accent : Theme.card)
+                                        .background(message.isUser ? Theme.accentFill : Theme.card)
                                         .clipShape(RoundedRectangle(cornerRadius: 14))
                                     if !message.isUser, let source = message.source {
                                         Text(source.label(languageCode: appLanguage))

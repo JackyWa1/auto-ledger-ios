@@ -182,7 +182,7 @@ struct GeminiUnlockPadView: View {
                     .font(.headline)
                     .foregroundStyle(Theme.text)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(pin.isEmpty || AIPinStore.isLocked ? Theme.cardLight : Theme.accent)
+                    .background(pin.isEmpty || AIPinStore.isLocked ? Theme.cardLight : Theme.accentFill)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)

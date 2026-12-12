@@ -417,7 +417,7 @@ struct MerchantRuleEditSheet: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
-                    .background(Theme.accent)
+                    .background(Theme.accentFill)
                     .foregroundStyle(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -756,6 +756,10 @@ struct SplitBillView: View {
     @State private var peopleText = "2"
     @State private var namesText = ""
     @State private var message = ""
+    // Round17：以前 AA 一律入餐飲＋現金——家庭 AA 交租／水電／買餸
+    // 全部變餐飲，PayMe／信用卡俾嘅又扣錯現金結餘。俾用戶揀。
+    @State private var categoryRaw = ExpenseCategory.dining.rawValue
+    @State private var accountName = "現金"
 
     // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
@@ -774,9 +778,20 @@ struct SplitBillView: View {
                     .keyboardType(.decimalPad)
                 TextField(AppLanguage.text("人數（包括你）", "Number of people (including you)", code: appLanguage), text: $peopleText)
                     .keyboardType(.numberPad)
-                TextField(AppLanguage.text("朋友名（逗號分隔，可選）", "Friends' names (comma-separated, optional)", code: appLanguage), text: $namesText)
+                TextField(AppLanguage.text("朋友名（逗號／頓號分隔，可選）", "Friends' names (comma-separated, optional)", code: appLanguage), text: $namesText)
+                Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $categoryRaw) {
+                    ForEach(ExpenseCategory.allCases.filter { $0 != .salary }) { category in
+                        Text(category.localizedLabel).tag(category.rawValue)
+                    }
+                }
+                Picker(AppLanguage.text("付款戶口", "Paid from", code: appLanguage), selection: $accountName) {
+                    ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
+                        Text(DisplayNames.localized(name)).tag(name)
+                    }
+                }
                 Button(AppLanguage.text("入帳（你嗰份入支出，其餘記應收）", "Record (your share as expense, the rest as owed to you)", code: appLanguage)) { addSplit() }
-                    .disabled(merchant.isEmpty || SplitCalculator.parseAmountMinor(totalText, currencyCode: "HKD") == nil)
+                    .disabled(merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || SplitCalculator.parseAmountMinor(totalText, currencyCode: "HKD") == nil)
                 if !message.isEmpty {
                     Text(message)
                         .font(.caption)
@@ -806,37 +821,61 @@ struct SplitBillView: View {
     private func addSplit() {
         // 經 parseAmountMinor 擋 inf／超長數字；餘數由自己嗰份包底。
         guard let totalMinor = SplitCalculator.parseAmountMinor(totalText, currencyCode: "HKD") else { return }
-        let people = max(Int(peopleText) ?? 2, 2)
-        guard let split = SplitCalculator.aaSplit(totalMinor: totalMinor, people: people) else { return }
+        // Round17：人數唔再靜靜雞 max(…,2)——打錯「0」「abc」「9999」
+        // 以前會當 2 人或者開超大陣列入錯帳，而家講明俾用戶改。
+        guard let people = Int(peopleText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (2...SplitCalculator.maxAAPeople).contains(people),
+              let split = SplitCalculator.aaSplit(totalMinor: totalMinor, people: people) else {
+            message = AppLanguage.text(
+                "人數要係 2 至 \(SplitCalculator.maxAAPeople) 之間（包括你）。",
+                "Number of people must be between 2 and \(SplitCalculator.maxAAPeople) (including you).",
+                code: appLanguage)
+            return
+        }
+        let parsedNames = SplitCalculator.parseSplitNames(namesText)
+        if parsedNames.count > people - 1 {
+            message = AppLanguage.text(
+                "填咗 \(parsedNames.count) 個名，但除你之外得 \(people - 1) 人——改返人數或者名單先入帳。",
+                "You listed \(parsedNames.count) names but there are only \(people - 1) other people — fix the count or the names first.",
+                code: appLanguage)
+            return
+        }
         let shareMinor = split.ownShareMinor
         let owedMinor = split.owedMinor
-        let trimmedNames = namesText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let names = trimmedNames.isEmpty ? AppLanguage.text("朋友", "Friends", code: appLanguage) : trimmedNames
+        // 逐人欠款：名唔夠就用「朋友」補位，每份金額逐個寫明，
+        // 家庭 AA（阿媽欠幾多、阿爸欠幾多）唔使再心算。
+        let friendLabel = AppLanguage.text("朋友", "Friend", code: appLanguage)
+        let names = parsedNames + Array(repeating: friendLabel,
+                                        count: people - 1 - parsedNames.count)
         let transaction = LedgerTransaction(
             amountMinor: shareMinor,
             currencyCode: "HKD",
             direction: .expense,
-            merchant: merchant,
-            category: .dining,
+            merchant: merchant.trimmingCharacters(in: .whitespacesAndNewlines),
+            category: ExpenseCategory(rawValue: categoryRaw) ?? .dining,
             fingerprint: "split-" + UUID().uuidString,
             source: .manual,
             status: .confirmed,
-            accountName: "現金",
+            accountName: accountName,
             note: "AA 分帳"
         )
         transaction.ledgerName = FeatureStore.currentLedger
         // v4.1.4：分帳總額以港幣輸入，換算做顯示貨幣先儲存；
         // 注意：splitInfo 存唔遮嘅金額（顯示嗰陣先經 maskedText 遮），唔好將「****」寫入資料。
         let displayTotal = LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: totalMinor, currencyCode: "HKD"))
-        let displayOwed = LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: owedMinor, currencyCode: "HKD"))
         let displayShare = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: shareMinor, currencyCode: "HKD"))
         let displayOwedMasked = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: owedMinor, currencyCode: "HKD"))
-        transaction.splitInfo = AppLanguage.text("總額 ", "Total ", code: appLanguage) + displayTotal + "・" + String(people) + AppLanguage.text(" 人・", " people・", code: appLanguage) + names + AppLanguage.text(" 欠你 ", " owes you ", code: appLanguage) + displayOwed
+        let perPerson = zip(names, split.sharesMinor.dropFirst()).map { name, share in
+            name + AppLanguage.text(" 欠你 ", " owes you ", code: appLanguage)
+                + LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: share, currencyCode: "HKD"))
+        }.joined(separator: AppLanguage.text("、", ", ", code: appLanguage))
+        transaction.splitInfo = AppLanguage.text("總額 ", "Total ", code: appLanguage) + displayTotal + "・" + String(people) + AppLanguage.text(" 人・", " people・", code: appLanguage) + perPerson
         modelContext.insert(transaction)
         try? modelContext.save()
-        message = AppLanguage.text("已入帳，你嗰份 ", "Recorded. Your share ", code: appLanguage) + displayShare + AppLanguage.text("，", ", ", code: appLanguage) + names + AppLanguage.text(" 欠你 ", " owe you ", code: appLanguage) + displayOwedMasked + AppLanguage.text("。", ".", code: appLanguage)
+        message = AppLanguage.text("已入帳，你嗰份 ", "Recorded. Your share ", code: appLanguage) + displayShare + AppLanguage.text("，其他人合共欠你 ", ", others owe you ", code: appLanguage) + displayOwedMasked + AppLanguage.text("。", ".", code: appLanguage)
         merchant = ""
         totalText = ""
+        namesText = ""
     }
 }
 
@@ -1058,7 +1097,9 @@ struct BackupView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("currentLedger") private var currentLedger = "個人"
     @Environment(\.modelContext) private var modelContext
-    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
+    // Round17：匯出要包垃圾桶交易——以前排除咗，屋企人刪咗嘅重複
+    // 交易傳唔到對方部機，合併幾多次都仲喺度（刪除唔同步）。
+    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var exportURL: URL? = nil
     @State private var showingImporter = false
@@ -1083,7 +1124,7 @@ struct BackupView: View {
                         exportURL = makeBackupFile()
                     }
                 }
-                Text(AppLanguage.text("備份包含目前帳本嘅全部交易、期初結餘、自訂分類、定期規則、卡同目標（原始銀行訊息同收據相片唔會入備份）。備份檔係明文 JSON，任何人開到就睇到全部帳目，唔好亂傳。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger, opening balances, custom categories, recurring rules, cards and goals (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — anyone who opens it can read the whole ledger, so do not share it carelessly. Save it to Files or iCloud Drive.", code: appLanguage))
+                Text(AppLanguage.text("備份包含目前帳本嘅全部交易（包括垃圾桶入面嘅，等屋企人合併嗰陣刪除都會同步）、期初結餘、自訂分類、定期規則、卡同目標（原始銀行訊息同收據相片唔會入備份）。備份檔係明文 JSON，任何人開到就睇到全部帳目，唔好亂傳。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger (including trashed ones, so deletions sync when family merge it), opening balances, custom categories, recurring rules, cards and goals (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — anyone who opens it can read the whole ledger, so do not share it carelessly. Save it to Files or iCloud Drive.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -1137,7 +1178,9 @@ struct BackupView: View {
     }
 
     private func makeBackupFile() -> URL? {
-        guard let data = BackupHelper.makeBackupData(transactions: ledgerTransactions) else { return nil }
+        // Round17：只寫目前帳本名入備份檔，唔好將其他帳本名一齊傳俾屋企人。
+        guard let data = BackupHelper.makeBackupData(
+            transactions: ledgerTransactions, ledgerNames: [currentLedger]) else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("auto-ledger-backup.json")
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtection])
@@ -1173,9 +1216,17 @@ struct BackupView: View {
 
 struct LedgersView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @Query private var allTransactions: [LedgerTransaction]
     @State private var ledgers: [String] = []
     @State private var current = "個人"
     @State private var newName = ""
+    @State private var message = ""
+
+    private func transactionCount(in ledger: String) -> Int {
+        allTransactions.filter {
+            FeatureStore.normalizedLedgerName($0.ledgerName) == ledger
+        }.count
+    }
 
     var body: some View {
         featureForm(title: AppLanguage.text("多帳本", "Multiple Ledgers", code: appLanguage)) {
@@ -1198,33 +1249,72 @@ struct LedgersView: View {
                     }
                 }
                 .onDelete { offsets in
+                    // Round17：以前刪帳本只刪名，交易變孤兒——帳目頁
+                    // 睇唔到、備份匯唔出，但 CSV／垃圾桶仲有，重新加返
+                    // 同名帳本又全部「復活」。有交易嘅帳本唔俾刪，
+                    // 講明有幾多筆；「個人」唔俾刪亦唔再靜靜雞成批取消。
                     let removed = offsets.map { ledgers[$0] }
-                    if removed.contains("個人") {
-                        return
+                    var blocked: [String] = []
+                    var deletable: [String] = []
+                    for name in removed {
+                        if name == "個人" {
+                            blocked.append(AppLanguage.text(
+                                "「個人」係預設帳本，唔可以刪。",
+                                "\"Personal\" is the default ledger and cannot be deleted.",
+                                code: appLanguage))
+                        } else if transactionCount(in: name) > 0 {
+                            blocked.append(AppLanguage.text(
+                                "「\(name)」仲有 \(transactionCount(in: name)) 筆交易，唔可以刪——刪咗啲交易會變孤兒。要清走請先逐筆刪交易，或者保留帳本。",
+                                "\"\(name)\" still has \(transactionCount(in: name)) transactions and cannot be deleted — they would become orphans. Delete the transactions first, or keep the ledger.",
+                                code: appLanguage))
+                        } else {
+                            deletable.append(name)
+                        }
                     }
-                    ledgers.remove(atOffsets: offsets)
-                    if ledgers.isEmpty {
-                        ledgers = ["個人"]
+                    if !deletable.isEmpty {
+                        ledgers.removeAll { deletable.contains($0) }
+                        if ledgers.isEmpty {
+                            ledgers = ["個人"]
+                        }
+                        FeatureStore.ledgers = ledgers
+                        if !ledgers.contains(current) {
+                            current = ledgers[0]
+                            FeatureStore.currentLedger = current
+                        }
                     }
-                    FeatureStore.ledgers = ledgers
-                    if !ledgers.contains(current) {
-                        current = ledgers[0]
-                        FeatureStore.currentLedger = current
-                    }
+                    message = blocked.joined(separator: "\n")
                 }
-                Text(AppLanguage.text("新交易會入目前帳本；帳目頁只顯示目前帳本。", "New transactions go into the current ledger; the Ledger tab only shows the current ledger.", code: appLanguage))
+                Text(AppLanguage.text("新交易會入目前帳本；帳目頁只顯示目前帳本。有交易嘅帳本唔可以刪。", "New transactions go into the current ledger; the Ledger tab only shows the current ledger. A ledger with transactions cannot be deleted.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
             .listRowBackground(Theme.card)
             Section(AppLanguage.text("新增帳本", "New Ledger", code: appLanguage)) {
                 HStack {
                     TextField(AppLanguage.text("名稱，例如 旅行 / 生意", "Name, e.g. Travel / Business", code: appLanguage), text: $newName)
                     Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
-                        let name = newName.trimmingCharacters(in: .whitespaces)
-                        if !name.isEmpty && !ledgers.contains(name) {
+                        // Round17：正規化（全形空格／換行都 trim）＋
+                        // 大小寫唔敏感去重——「Family」同「family」
+                        // 以前係兩個帳本，屋企人一人入一個永遠對唔上。
+                        let name = FeatureStore.normalizedLedgerName(newName)
+                        if name.isEmpty {
+                            message = AppLanguage.text("帳本名唔可以係空白。", "Ledger name cannot be blank.", code: appLanguage)
+                        } else if ledgers.contains(where: {
+                            $0.lowercased() == name.lowercased()
+                        }) {
+                            message = AppLanguage.text(
+                                "已經有「\(name)」帳本，唔使重複加。",
+                                "A \"\(name)\" ledger already exists.",
+                                code: appLanguage)
+                        } else {
                             ledgers.append(name)
                             FeatureStore.ledgers = ledgers
+                            message = ""
                         }
                         newName = ""
                     }

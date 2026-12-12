@@ -438,7 +438,7 @@ struct StatsView: View {
                 .fontWeight(.semibold)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.vertical, 8)
-                .background(granularity == value ? Theme.accent : Color.clear)
+                .background(granularity == value ? Theme.accentFill : Color.clear)
                 .foregroundStyle(granularity == value ? Color.white : Theme.secondaryText)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
         }

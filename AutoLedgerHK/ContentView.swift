@@ -68,6 +68,15 @@ struct ContentView: View {
             }
         }
         .keyboardDismissable()
+        // Round17：主題本身係深啡底，內容永遠用深色 scheme。
+        // 以前淺色／跟隨系統（系統淺色）會令所有用系統預設前景色
+        // 嘅標籤（設定頁 Picker／Toggle／Label、表單欄位、section
+        // header 等）變黑字 on 深啡卡，得 1.19:1，近乎睇唔到；
+        // nav bar 標題同 tab bar 揀中色（accent on 淺底 2.69:1）
+        // 一樣跌。內容固定深色之後，外觀設定照設定頁講法只影響
+        // 系統介面（鍵盤、彈窗、選單跟 preferredColorScheme）。
+        .environment(\.colorScheme, .dark)
+        .toolbarColorScheme(.dark, for: .navigationBar, .tabBar)
         .preferredColorScheme(preferredScheme)
         .uiTestAXLarge()
         .onAppear {
@@ -120,7 +129,7 @@ struct ContentView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
-                .background(Theme.accent)
+                .background(Theme.accentFill)
                 .clipShape(Capsule())
                 .frame(minHeight: 44)
                         Spacer(minLength: 24)

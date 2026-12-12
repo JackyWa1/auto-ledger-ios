@@ -39,7 +39,10 @@ enum UITestSupport {
         let currentYearKey = String(calendar.component(.year, from: now))
 
         defaults.set(ProcessInfo.processInfo.arguments.contains("-UITestEnglish") ? "en" : "zh-Hant", forKey: "appLanguage")
-        defaults.set("dark", forKey: "appearance")
+        // Round17：-UITestLightAppearance 用淺色外觀開 app，
+        // 驗深啡主題內容喺淺色外觀下標籤冇變黑字 on 深底。
+        defaults.set(ProcessInfo.processInfo.arguments.contains("-UITestLightAppearance") ? "light" : "dark",
+                     forKey: "appearance")
         defaults.set("HKD", forKey: "displayCurrency")
         defaults.set(false, forKey: "faceIDEnabled")
         defaults.set(false, forKey: "hideBalances")

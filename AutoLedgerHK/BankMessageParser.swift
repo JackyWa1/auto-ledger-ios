@@ -1538,7 +1538,9 @@ enum BankMessageParser {
             "咖啡", "coffee", "arabica", "blue bottle", "pret a manger", "cupping room", "elephant grounds", "手搖", "茶飲", "珍珠奶茶", "奶茶", "貢茶", "gong cha", "天仁茗茶", "茗茶", "吃茶三千", "老虎堂", "tiger sugar", "鹿角巷", "the alley", "喜茶", "heytea", "奈雪", "一芳", "春水堂", "幸福堂", "迷客夏", "珍煮丹", "丸作", "bubble tea", "milk tea"]),
         (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車", "易通行", "tunnel", "toll", "parking"]),
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
-        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries"]),
+        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
+            // Round17 家庭買餸／嬰兒用品
+            "買餸", "奶粉", "尿片", "尿布"]),
         (.entertainment, ["戲院", "cinema", "cinemas", "百老匯院線", "嘉禾院線", "英皇戲院", "golden harvest", "海洋公園", "ocean park", "迪士尼", "disneyland", "klook", "kkday", "steam", "playstation", "neway",
             // 戲院／KTV／健身（健身用品店唔中呢度，歸購物）
             "影院", "電影院", "broadway circuit", "mcl", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "red mr", "唱k", "健身中心", "健身室", "健身會所", "健身月費", "健身年費", "fitness", "gym", "舒適堡", "go24", "體育館"]),
@@ -1553,10 +1555,15 @@ enum BankMessageParser {
         (.medical, ["醫院", "診所", "藥房", "牙科", "牙醫", "hospital", "clinic", "pharmacy", "healthcare", "dental",
             // 診所／牙醫／中醫／物理治療／藥房鏈
             "中醫", "物理治療", "physio", "physical therapy", "針灸", "跌打", "骨傷", "中藥", "藥行", "龍豐", "華潤堂", "余仁生", "位元堂", "維特健靈", "馬百良", "濟生堂", "gleneagles", "eu yan sang", "wai yuen tong", "vita green", "醫療", "醫務", "卓健", "醫思", "專科", "眼科", "皮膚科", "婦科", "兒科", "耳鼻喉", "箍牙", "植牙", "洗牙", "心理治療"]),
-        (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten",
+        (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書簿", "校車", "托兒", "興趣班",
             // 書店
             "書店", "書局", "誠品", "eslite", "印書館", "bookstore", "page one", "文具"]),
-        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee"])
+        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
+            // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
+            // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
+            "家用", "交租", "房租", "租屋", "供樓", "按揭", "水電煤", "家傭", "外傭", "工人姐姐"]),
+        // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
+        (.social, ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"])
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
@@ -1609,15 +1616,16 @@ enum BankMessageParser {
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃"]),
             (.salary, salaryKeywords),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
-            (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨"]),
+            (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking"]),
             (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶"]),
             // 寵物排醫療之前：寵物醫院／獸醫歸雜費。
             (.misc, ["寵物", "獸醫", "q-pets", "pet shop", "-pets", " pets", "pets "]),
             (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental", "物理治療", "physio", "physical therapy", "針灸", "中藥", "余仁生", "位元堂", "華潤堂"]),
-            (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書店", "書局", "誠品", "eslite", "bookstore", "文具"]),
+            (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書店", "書局", "誠品", "eslite", "bookstore", "文具", "書簿", "校車", "托兒", "興趣班"]),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
-            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee"]),
+            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭"]),
+            (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
             (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego"])

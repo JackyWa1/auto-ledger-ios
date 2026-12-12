@@ -1423,7 +1423,7 @@ struct SubscriptionCatalogView: View {
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
                 .background(isSelected ? Theme.accent.opacity(0.22) : Theme.cardLight)
-                .foregroundStyle(isSelected ? Theme.accent : Theme.text)
+                .foregroundStyle(isSelected ? Theme.accentLight : Theme.text)
                 .clipShape(Capsule())
                 .overlay(Capsule().stroke(isSelected ? Theme.accent : Theme.border, lineWidth: 1))
         }

@@ -116,19 +116,74 @@ enum Theme {
     /// （直向 820pt 起、橫向 1024pt 起）先至收窄置中，
     /// 唔好成行文字／卡片拉到成千 pt 闊。
     static let readableMaxWidth: CGFloat = 760
-    static let background = Color(red: 20.0 / 255.0, green: 14.0 / 255.0, blue: 12.0 / 255.0)
-    static let card = Color(red: 32.0 / 255.0, green: 23.0 / 255.0, blue: 20.0 / 255.0)
-    static let cardLight = Color(red: 44.0 / 255.0, green: 33.0 / 255.0, blue: 24.0 / 255.0)
+    // Round17 對比審計：色值以 RGB tuple 保存，unit test 可以直接
+    // 計 WCAG 對比守衛（見 Round17ContrastTests），唔使靠人眼估。
+    // 實測（改前）：白字 on accent #0099FF 得 3.00:1、secondary
+    // #748695 on cardLight 得 4.18:1、on hero 得 3.86:1，全部細過
+    // WCAG AA 細字 4.5:1。改後：實心掣底用 accentFill（白字
+    // 5.23:1、奶油字 4.58:1），accent 本身保留俾深底上面嘅
+    // 文字／圖示（on card 5.86:1）同半透明 FAB；secondary 調光
+    // 一級（on cardLight 5.13:1、on hero 4.74:1），色相不變。
+    typealias RGB = (red: Double, green: Double, blue: Double)
+
+    static let backgroundRGB: RGB = (20.0 / 255.0, 14.0 / 255.0, 12.0 / 255.0)
+    static let cardRGB: RGB = (32.0 / 255.0, 23.0 / 255.0, 20.0 / 255.0)
+    static let cardLightRGB: RGB = (44.0 / 255.0, 33.0 / 255.0, 24.0 / 255.0)
+    static let textRGB: RGB = (245.0 / 255.0, 239.0 / 255.0, 232.0 / 255.0)
+    static let accentRGB: RGB = (0.0, 153.0 / 255.0, 1.0)
+    /// 實心 accent 底（主掣／揀中 chip／用戶訊息泡）：上面放白字
+    /// 或者奶油字都要過 4.5:1，所以比 accent 深一級。
+    static let accentFillRGB: RGB = (0.0, 111.0 / 255.0, 190.0 / 255.0)
+    /// accent 半透明底上面嘅藍字（accent 本身喺 0.22 tint 上得
+    /// 3.88:1）；同 Gemini badge 字色一致。
+    static let accentLightRGB: RGB = (102.0 / 255.0, 194.0 / 255.0, 1.0)
+    static let secondaryTextRGB: RGB = (130.0 / 255.0, 150.0 / 255.0, 166.0 / 255.0)
+    static let expenseRGB: RGB = (0.95, 0.35, 0.35)
+    static let incomeRGB: RGB = (74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0)
+    static let transferRGB: RGB = (0.35, 0.60, 0.98)
+    static let heroBrownRGB: RGB = (58.0 / 255.0, 36.0 / 255.0, 23.0 / 255.0)
+    static let heroBlueRGB: RGB = (13.0 / 255.0, 43.0 / 255.0, 69.0 / 255.0)
+    static let heroCaptionRGB: RGB = (201.0 / 255.0, 184.0 / 255.0, 150.0 / 255.0)
+
+    private static func color(_ rgb: RGB) -> Color {
+        Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
+    }
+
+    static var background: Color { color(backgroundRGB) }
+    static var card: Color { color(cardRGB) }
+    static var cardLight: Color { color(cardLightRGB) }
     static let border = Color(red: 51.0 / 255.0, green: 38.0 / 255.0, blue: 29.0 / 255.0)
-    static let text = Color(red: 245.0 / 255.0, green: 239.0 / 255.0, blue: 232.0 / 255.0)
-    static let accent = Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0)
-    static let expense = Color(red: 0.95, green: 0.35, blue: 0.35)
-    static let income = Color(red: 74.0 / 255.0, green: 222.0 / 255.0, blue: 128.0 / 255.0)
-    static let transfer = Color(red: 0.35, green: 0.60, blue: 0.98)
-    static let secondaryText = Color(red: 116.0 / 255.0, green: 134.0 / 255.0, blue: 149.0 / 255.0)
-    static let heroBrown = Color(red: 58.0 / 255.0, green: 36.0 / 255.0, blue: 23.0 / 255.0)
-    static let heroBlue = Color(red: 13.0 / 255.0, green: 43.0 / 255.0, blue: 69.0 / 255.0)
-    static let heroCaption = Color(red: 201.0 / 255.0, green: 184.0 / 255.0, blue: 150.0 / 255.0)
+    static var text: Color { color(textRGB) }
+    static var accent: Color { color(accentRGB) }
+    static var accentFill: Color { color(accentFillRGB) }
+    static var accentLight: Color { color(accentLightRGB) }
+    /// Gemini badge 邊框：舊 #005C99 on card 得 2.50:1，撳得嘅
+    /// 元件邊界最少 3:1，調光到 on card 4.06:1。
+    static let badgeStroke = Color(red: 46.0 / 255.0, green: 127.0 / 255.0, blue: 184.0 / 255.0)
+    static var expense: Color { color(expenseRGB) }
+    static var income: Color { color(incomeRGB) }
+    static var transfer: Color { color(transferRGB) }
+    static var secondaryText: Color { color(secondaryTextRGB) }
+    static var heroBrown: Color { color(heroBrownRGB) }
+    static var heroBlue: Color { color(heroBlueRGB) }
+    static var heroCaption: Color { color(heroCaptionRGB) }
+
+    /// WCAG 2.x 對比比值（1...21）。俾 unit test 守衛色板用。
+    static func contrastRatio(_ foreground: RGB, on background: RGB) -> Double {
+        func luminance(_ rgb: RGB) -> Double {
+            func linear(_ component: Double) -> Double {
+                component <= 0.03928
+                    ? component / 12.92
+                    : pow((component + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(rgb.red)
+                + 0.7152 * linear(rgb.green)
+                + 0.0722 * linear(rgb.blue)
+        }
+        let first = luminance(foreground)
+        let second = luminance(background)
+        return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+    }
 
     /// 主卡啡藍漸變（左上深啡 → 中間卡色 → 右下深藍）。
     static var heroGradient: LinearGradient {
@@ -577,13 +632,13 @@ struct GeminiLockedBadge: View {
                 .fontWeight(.bold)
                 .accessibilityHidden(true)
         }
-        .foregroundStyle(Color(red: 102.0 / 255.0, green: 194.0 / 255.0, blue: 1.0))
+        .foregroundStyle(Theme.accentLight)
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
         .background(Theme.accent.opacity(0.08))
         .overlay(
             Capsule()
-                .stroke(Color(red: 0.0, green: 92.0 / 255.0, blue: 153.0 / 255.0), lineWidth: 1)
+                .stroke(Theme.badgeStroke, lineWidth: 1)
         )
         .clipShape(Capsule())
         .frame(minHeight: 44)

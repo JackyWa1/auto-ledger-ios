@@ -41,6 +41,23 @@ struct LedgerProvider: TimelineProvider {
 
 struct LedgerWidgetView: View {
     var entry: LedgerEntry
+    @Environment(\.colorScheme) private var colorScheme
+
+    // Round17：widget 底跟系統深淺，唔係 app 嘅深啡底。淺色底
+    // （約 #F2F2F7）上面 accent #0099FF 得 2.69:1、系統橙
+    // #FF9500 得 1.97:1，caption 細字唔合格；淺色模式改用深
+    // 一級（#0066CC 4.99:1、#A85B00 4.52:1），深色模式不變。
+    private var accentColor: Color {
+        colorScheme == .light
+            ? Color(red: 0.0, green: 102.0 / 255.0, blue: 204.0 / 255.0)
+            : Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0)
+    }
+
+    private var pendingColor: Color {
+        colorScheme == .light
+            ? Color(red: 168.0 / 255.0, green: 91.0 / 255.0, blue: 0.0)
+            : .orange
+    }
 
     private var expenseText: String {
         if entry.hideBalances { return "****" }
@@ -62,7 +79,7 @@ struct LedgerWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Meowneys", systemImage: "wallet.pass.fill")
                 .font(.caption)
-                .foregroundStyle(Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0))
+                .foregroundStyle(accentColor)
             Text("今日支出")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -73,7 +90,7 @@ struct LedgerWidgetView: View {
                 .fontWeight(.bold)
             Text("待確認 " + String(entry.pendingCount) + " 筆")
                 .font(.caption)
-                .foregroundStyle(entry.pendingCount > 0 ? .orange : .secondary)
+                .foregroundStyle(entry.pendingCount > 0 ? pendingColor : .secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(4)

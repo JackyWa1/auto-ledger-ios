@@ -253,7 +253,7 @@ struct BudgetView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 24)
                         .padding(.vertical, 12)
-                        .background(Theme.accent)
+                        .background(Theme.accentFill)
                         .clipShape(Capsule())
                     }
                     .padding(.top, 60)
@@ -1015,7 +1015,7 @@ struct TrashView: View {
                                         .foregroundStyle(.white)
                                         .frame(minWidth: 88, minHeight: 44)
                                         .padding(.horizontal, 16)
-                                        .background(Theme.accent)
+                                        .background(Theme.accentFill)
                                         .clipShape(RoundedRectangle(cornerRadius: 10))
                                 }
                                 .buttonStyle(.plain)

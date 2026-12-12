@@ -194,13 +194,13 @@ struct AIPrivacyView: View {
                     Text(t("未解鎖", "Locked"))
                         .font(.caption2)
                         .fontWeight(.semibold)
-                        .foregroundStyle(Color(red: 102.0 / 255.0, green: 194.0 / 255.0, blue: 1.0))
+                        .foregroundStyle(Theme.accentLight)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .background(Theme.accent.opacity(0.08))
                         .overlay(
                             Capsule()
-                                .stroke(Color(red: 0.0, green: 92.0 / 255.0, blue: 153.0 / 255.0), lineWidth: 1)
+                                .stroke(Theme.badgeStroke, lineWidth: 1)
                         )
                         .clipShape(Capsule())
                 }

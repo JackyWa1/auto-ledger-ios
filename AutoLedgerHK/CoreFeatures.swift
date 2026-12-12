@@ -444,17 +444,67 @@ enum FeatureStore {
         set { save(newValue, key: "savingsGoals") }
     }
 
+    /// Round17：帳本名正規化。以前原樣儲存：備份／貼上帶嚟嘅
+    /// 「 家庭 」「家庭　」（全形空格）同「家庭」係三個唔同帳本，
+    /// 交易入咗其中一個、帳目頁睇緊另一個，成個家庭帳本「唔見咗」；
+    /// 重複名仲令 Picker／ForEach 嘅 id 撞名。
+    static func normalizedLedgerName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// trim、去空、去重（保留原次序）；全部空就返預設「個人」。
+    static func normalizedLedgers(_ names: [String]) -> [String] {
+        var result: [String] = []
+        for name in names {
+            let trimmed = normalizedLedgerName(name)
+            if !trimmed.isEmpty && !result.contains(trimmed) {
+                result.append(trimmed)
+            }
+        }
+        return result.isEmpty ? ["個人"] : result
+    }
+
     static var ledgers: [String] {
         get {
             let stored = defaults.stringArray(forKey: "ledgerNames") ?? []
-            return stored.isEmpty ? ["個人"] : stored
+            let normalized = normalizedLedgers(stored)
+            // 舊資料有空白／重複名就寫返正規化版本，@AppStorage
+            // 直接讀 defaults 嘅版面都唔會再見到舊值。
+            if normalized != stored {
+                defaults.set(normalized, forKey: "ledgerNames")
+            }
+            return normalized
         }
-        set { defaults.set(newValue, forKey: "ledgerNames") }
+        set { defaults.set(normalizedLedgers(newValue), forKey: "ledgerNames") }
     }
 
     static var currentLedger: String {
-        get { defaults.string(forKey: "currentLedger") ?? "個人" }
-        set { defaults.set(newValue, forKey: "currentLedger") }
+        get {
+            let stored = normalizedLedgerName(defaults.string(forKey: "currentLedger") ?? "")
+            let available = ledgers
+            if available.contains(stored) {
+                // 儲存值帶空白就寫返 trim 版，@AppStorage 版面先對得上交易。
+                if defaults.string(forKey: "currentLedger") != stored {
+                    defaults.set(stored, forKey: "currentLedger")
+                }
+                return stored
+            }
+            // Round17：幽靈帳本修復——目前帳本唔喺清單入面（刪咗帳本、
+            // 還原舊備份、defaults 損壞）嗰陣，以前所有版面空白、
+            // 新交易入咗睇唔到嘅帳本。切去第一個帳本並寫返 defaults。
+            let fallback = available[0]
+            defaults.set(fallback, forKey: "currentLedger")
+            return fallback
+        }
+        set {
+            let name = normalizedLedgerName(newValue)
+            guard !name.isEmpty else { return }
+            // 切去未入清單嘅帳本就自動補入清單，唔好製造幽靈帳本。
+            if !ledgers.contains(name) {
+                ledgers = ledgers + [name]
+            }
+            defaults.set(name, forKey: "currentLedger")
+        }
     }
 
     static var faceIDEnabled: Bool {
@@ -1418,7 +1468,11 @@ enum BackupRestoreMode {
 enum BackupHelper {
     /// 而家支援嘅最高備份檔版本；版本大過呢個就唔還原。
     static let supportedBackupVersion = 4
-    static func makeBackupData(transactions: [LedgerTransaction]) -> Data? {
+    /// ledgerNames 非 nil 嗰陣只寫嗰啲帳本名入備份檔。Round17：
+    /// BackupView 匯出嘅係目前帳本交易，以前卻寫晒全部帳本名，
+    /// 將家庭帳本傳俾屋企人嗰陣連「生意」「個人」等帳本名都洩漏埋。
+    static func makeBackupData(transactions: [LedgerTransaction],
+                               ledgerNames: [String]? = nil) -> Data? {
         let items = transactions.map { transaction in
             TransactionBackup(
                 createdAt: transaction.createdAt,
@@ -1439,7 +1493,12 @@ enum BackupHelper {
                 statusRaw: transaction.statusRaw,
                 accountName: transaction.accountName,
                 note: transaction.note,
-                ledgerName: transaction.ledgerName,
+                // Round17：匯出正規化帳本名，舊交易嘅「 家庭 」唔好
+                // 傳去屋企人部機變另一個帳本。
+                ledgerName: {
+                    let name = FeatureStore.normalizedLedgerName(transaction.ledgerName)
+                    return name.isEmpty ? "個人" : name
+                }(),
                 customCategoryName: transaction.customCategoryName,
                 splitInfo: transaction.splitInfo,
                 cashbackMinor: transaction.cashbackMinor,
@@ -1459,7 +1518,8 @@ enum BackupHelper {
             recurringRules: FeatureStore.recurringRules,
             cardRules: FeatureStore.cardRules,
             savingsGoals: FeatureStore.savingsGoals,
-            ledgers: FeatureStore.ledgers,
+            ledgers: ledgerNames.map { FeatureStore.normalizedLedgers($0) }
+                ?? FeatureStore.ledgers,
             customAccounts: UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
         )
         let encoder = JSONEncoder()
@@ -1484,11 +1544,39 @@ enum BackupHelper {
         }
         let descriptor = FetchDescriptor<LedgerTransaction>()
         let existing = (try? context.fetch(descriptor)) ?? []
-        var known = Set(existing.map { $0.fingerprint })
+        var byFingerprint: [String: LedgerTransaction] = [:]
+        for transaction in existing where byFingerprint[transaction.fingerprint] == nil {
+            byFingerprint[transaction.fingerprint] = transaction
+        }
         var inserted = 0
+        var updated = 0
         for item in backup.transactions {
-            if known.contains(item.fingerprint) { continue }
-            known.insert(item.fingerprint)
+            if let current = byFingerprint[item.fingerprint] {
+                // Round17 家庭共享單調同步：以前指紋撞就成筆跳過，
+                // 屋企人喺另一部機確認咗待確認、刪咗重複買餸、補咗
+                // AA 分帳資料，合併返嚟全部唔生效，共享帳本永遠係舊版。
+                // 冇 updatedAt 唔可以 last-write-wins（舊備份會還原
+                // 走新修改），只套用唔會遺失資訊嘅單向更新：
+                // 待確認→已確認、未刪→已刪、AA 資料空→有。
+                var changed = false
+                if current.status == .pending,
+                   TransactionStatus(rawValue: item.statusRaw) == .confirmed {
+                    current.status = .confirmed
+                    current.needsReview = false
+                    changed = true
+                }
+                if item.isTrashed && !current.isTrashed {
+                    current.isTrashed = true
+                    current.trashedAt = item.trashedAt ?? Date()
+                    changed = true
+                }
+                if current.splitInfo.isEmpty && !item.splitInfo.isEmpty {
+                    current.splitInfo = item.splitInfo
+                    changed = true
+                }
+                if changed { updated += 1 }
+                continue
+            }
             let transaction = LedgerTransaction(
                 createdAt: item.createdAt,
                 amountMinor: item.amountMinor,
@@ -1506,7 +1594,10 @@ enum BackupHelper {
                 accountName: item.accountName,
                 note: item.note
             )
-            transaction.ledgerName = item.ledgerName
+            // Round17：交易所屬帳本名要 trim（以前原樣入庫，
+            // 「 家庭 」嘅交易入咗清單冇嘅帳本變孤兒）；空名當「個人」。
+            let itemLedger = FeatureStore.normalizedLedgerName(item.ledgerName)
+            transaction.ledgerName = itemLedger.isEmpty ? "個人" : itemLedger
             transaction.customCategoryName = item.customCategoryName
             transaction.splitInfo = item.splitInfo
             transaction.cashbackMinor = item.cashbackMinor
@@ -1518,6 +1609,7 @@ enum BackupHelper {
             transaction.aiSuggestedCategoryRaw = item.aiSuggestedCategoryRaw
             transaction.receiptPhotoData = item.receiptPhotoData
             context.insert(transaction)
+            byFingerprint[item.fingerprint] = transaction
             inserted += 1
         }
         // Round8：帳本名先正規化（trim、去空、去重）；備份交易所屬帳本
@@ -1603,9 +1695,14 @@ enum BackupHelper {
         // 要等下次入帳目頁先修正。還原完即刻按新卡清單重排（順便清已送達 stale）。
         NotificationHelper.refreshCardReminders()
         if AppLanguage.isEnglish {
-            return "Restore done: added " + String(inserted) + " transactions (duplicates skipped)."
+            return "Restore done: added " + String(inserted)
+                + " transactions (duplicates skipped)"
+                + (updated > 0 ? ", synced " + String(updated) + " updates (confirmed/deleted/split)" : "")
+                + "."
         }
-        return "還原完成：新增 " + String(inserted) + " 筆交易（重複嘅已略過）。"
+        return "還原完成：新增 " + String(inserted) + " 筆交易（重複嘅已略過）"
+            + (updated > 0 ? "，同步咗 " + String(updated) + " 筆更新（確認／刪除／分帳）" : "")
+            + "。"
     }
 }
 
@@ -2067,17 +2164,53 @@ enum StatementImporter {
         return markers.contains { lower.contains($0) }
     }
 
-    private static let statementDateFormats = ["yyyy-MM-dd", "yyyy/MM/dd", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy年M月d日", "dd-MM-yyyy", "yyyy.MM.dd", "d/M/yyyy", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "dd-MMM-yyyy", "d MMM yyyy", "dd-MMM-yy", "d MMM yy", "dd MMM yy", "dd/MM/yy", "d/M/yy", "yyyyMMdd", "MMM d, yyyy"]
+    /// 月結單日期格式，次序即優先序（v37 CI 三紅根源）：
+    /// 1. 月份名（MMM）行先。DateFormatter 解析好寬鬆：舊次序
+    ///    yyyy-MM-dd 會將「02-Dec-26」食做 yyyy=02、MM=Dec、dd=26，
+    ///    日變 26 號；「04 Dec 26」同理。唔係 dd/MM vs MM/dd 歧義。
+    /// 2. 年行先嘅 ISO 寫法。
+    /// 3. 香港日／月／年（dd/MM、dd-MM、dd.MM）：03/12/2026 係
+    ///    12 月 3 號，唔可以俾美式 MM/dd 搶。
+    /// 4. 美式 MM/dd、MM-dd 只做 fallback：12/31/2026 日／月解唔通
+    ///    （31 做唔到月份）先輪到佢，兩邊都 ≤12 嗰陣永遠用香港解法。
+    private static let statementDateFormats = [
+        "dd-MMM-yyyy", "d MMM yyyy", "dd MMM yyyy", "MMM d, yyyy",
+        "dd-MMM-yy", "d MMM yy", "dd MMM yy",
+        "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
+        "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm",
+        "yyyy-MM-dd", "yyyy/MM/dd", "yyyy.MM.dd", "yyyy年M月d日", "yyyyMMdd",
+        "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "dd.MM.yyyy",
+        "dd/MM/yy", "d/M/yy", "dd-MM-yy", "dd.MM.yy",
+        "MM/dd/yyyy", "MM-dd-yyyy", "MM/dd/yy", "MM-dd-yy"
+    ]
 
     private static func dateValue(from field: String) -> Date? {
         let trimmed = field.trimmingCharacters(in: .whitespaces)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
         for format in statementDateFormats {
+            // yyyy 格式要真係有四位年份先試：寬鬆解析會將兩位年份
+            // （03/12/26 嘅 26、02-Dec-26 嘅 02）當 yyyy 食咗，
+            // 年份變公元 26／2 年或者日月倒轉，之後 yy 格式永遠
+            // 輪唔到。呢度啲格式年份一係喺開頭一係喺結尾。
+            if format.contains("yyyy") {
+                let yearToken = format.hasPrefix("yyyy")
+                    ? trimmed.prefix(4) : trimmed.suffix(4)
+                if yearToken.count < 4 || !yearToken.allSatisfy({ $0.isNumber }) {
+                    continue
+                }
+            }
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             // 月結單日期以香港時間解讀，唔好跟裝置時區走樣一日。
             formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
             formatter.dateFormat = format
-            if let value = formatter.date(from: trimmed) { return value }
+            if let value = formatter.date(from: trimmed) {
+                // 兜底：寬鬆解析出嚟嘅年份唔合理（例如兩位數當咗
+                // 四位年）就唔收，繼續試下一個格式，唔好入錯日期。
+                let year = calendar.component(.year, from: value)
+                if (1900...2100).contains(year) { return value }
+            }
         }
         return nil
     }
