@@ -195,6 +195,10 @@ enum BankMessageParser {
            // 「登記／參加」係開支名本身，唔係推廣文案；
            // 推廣訊號少過兩組先豁免，超市優惠推廣照忽略。
            !isGroceryShorthand(lower),
+           // Round45：港鐵月票登記／全月通參加簡寫入面嘅
+           // 「登記／參加」係開支名本身，唔係推廣文案；推
+           // 廣訊號少過兩組先豁免，車費優惠推廣照忽略。
+           !isTransportShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -262,7 +266,8 @@ enum BankMessageParser {
             || isFitnessNotice(lower)
             || isHobbyNotice(lower)
             || isDiningNotice(lower)
-            || isGroceryNotice(lower)) {
+            || isGroceryNotice(lower)
+            || isTransportNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -961,6 +966,36 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round45：交通方向覆寫——車費／月票「轉賬成功」
+        // 係俾港鐵巴士的士嘅錢，唔係自己戶口轉賬；車費
+        // ／月票退款係收入（跟返交通）。排喺買餸之後嘅
+        // 效果靠 transportKind 排除：婚車（社交）、校巴
+        // （教育）、外傭交通費（家居）、寵物的士（雜
+        // 費）、機票旅行（旅遊）、車保（保險預檢）、交
+        // 通補貼司機收入（薪金）、捐款、信用卡還款全部
+        // 唔入；八達通增值有「增值」字眼唔拗，照舊轉
+        // 賬。營運商收到車費入賬（供應商收入）喺
+        // transportKind 判做收入，分類照交通。
+        let transport = transportKind(in: lower, merchantLower: merchantLower)
+        if let transport = transport {
+            switch transport {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, transportIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, transportSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1221,6 +1256,22 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = groceryCat
         } else if containsAny(lower, grocerySalaryKeywords) {
+            category = .salary
+        }
+
+        // Round45：交通分類按性質分（港鐵巴士小巴電車
+        // 渡輪的士車費月票一律交通、的士車租車隊租金人
+        // 工雜費），唔俾餐飲／超市／購物零售商戶名搶
+        // 走；零售商戶優先同婚車校巴外傭寵物機票排除喺
+        // transportKind。交通補貼司機收入唔入
+        // transportKind，照歸薪金；八達通增值照舊交通
+        // 轉賬，唔俾呢度改方向分類。
+        if transport != nil, !octopusTopUp,
+           let transportCat = transportCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = transportCat
+        } else if containsAny(lower, transportSalaryKeywords) {
             category = .salary
         }
 
@@ -2003,6 +2054,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round45：車費／月票／港鐵巴士開支唔係收入——
+        // 裸「港鐵／車費／月票」捷徑 fallback 唔可以當收
+        // 入；車費退款／交通補貼／司機收入先係收入。
+        if transportKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2298,6 +2356,28 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round45：港鐵巴士的士車費月票商戶係支出商戶；
+        // 車費退款／交通補貼／司機收入唔係消費商戶。
+        if let transport = transportKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return transport == .expense
+        }
+        if containsAny(merchantLower, transportSalaryKeywords) {
+            return false
+        }
+        // Round45：營運商收到車費已入賬／存入／到帳／轉
+        // 入係供應商收入，transportKind 判做收入之後唔
+        // 好跌落商戶表「港鐵／車費」字眼判做支出商戶
+        // （跟買餸供應商守衛一致；裸「入賬」都算）。
+        if containsAny(merchantLower, transportExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -2466,6 +2546,13 @@ enum BankMessageParser {
         // 街市嘅錢，超市退款係外部收入，都唔算強轉賬字
         // 眼；信用卡還款／八達通增值照舊係。
         if groceryKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round45：車費／月票「轉賬成功」係俾港鐵巴士的
+        // 士嘅錢，車費退款係外部收入，都唔算強轉賬字
+        // 眼；信用卡還款／八達通增值照舊係。
+        if transportKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2679,6 +2766,13 @@ enum BankMessageParser {
         // Round44：買餸錢／超市退款係外部收支，唔填轉
         // 賬目的地；信用卡還款／增值照舊填。
         if groceryKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round45：車費／月票退款係外部收支，唔填轉賬目
+        // 的地；信用卡還款／八達通增值照舊填。
+        if transportKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -7398,6 +7492,254 @@ enum BankMessageParser {
         return .supermarket
     }
 
+    /// Round45：香港日常交通品牌／營運商（港鐵輕鐵機
+    /// 場快綫、九巴龍運城巴嶼巴、專線紅色綠色小巴、
+    /// 香港電車叮叮、天星小輪新渡輪珀麗灣客運街渡、
+    /// 的士飛的 HKTaxi Uber Taxi、機場巴士跨境直通巴
+    /// 士港珠澳金巴、高鐵、穿梭接駁巴士、共享單車）。
+    /// 以前輕鐵／嶼巴／專線小巴／新渡輪／街渡／金巴
+    /// ／高鐵／飛的／穿梭巴士全 repo 零命中，裸「輕
+    /// 鐵 HKD 7」「專線小巴 HKD 12」未知商戶＋其他
+    /// ＋轉賬待確認。八達通／樂悠咭唔入呢度：增值係
+    /// 轉賬（isOctopusTopUp 先判）、用卡俾車費靠車費
+    /// 字眼同商戶表；Uber Eats 唔入：外賣跟餐飲慣例，
+    /// 喺 transportKind 排除。
+    private static let transportBrandKeywords = [
+        "港鐵", "香港鐵路", "輕鐵", "機場快綫", "機場快線",
+        "九巴", "龍運巴士", "龍運", "城巴", "嶼巴",
+        "新大嶼山巴士", "專線小巴", "紅色小巴", "綠色小巴",
+        "紅小巴", "綠小巴", "小巴", "巴士公司", "巴士",
+        "香港電車", "電車", "叮叮車", "叮叮",
+        "天星小輪", "新渡輪", "珀麗灣客運", "愉景灣渡輪",
+        "街渡", "渡輪", "小輪",
+        "的士", "飛的", "機場巴士", "跨境巴士", "直通巴士",
+        "港珠澳穿梭巴士", "港珠澳金巴", "金巴",
+        "高鐵", "穿梭巴士", "接駁巴士", "屋苑巴士",
+        "共享單車", "單車租賃", "租單車",
+        "mtr", "light rail", "airport express",
+        "kmb", "long win bus", "citybus", "nlb bus",
+        "green minibus", "red minibus", "minibus",
+        "hk tramways", "tramways", "star ferry",
+        "sun ferry", "discovery bay ferry",
+        "hktaxi", "uber taxi", "uber", "taxi",
+        "airport bus", "cross-boundary bus",
+        "shuttle bus", "helloride", "bike rental"
+    ]
+
+    /// Round45：香港交通開支泛稱／票證（車費交通費乘
+    /// 車費通勤費、交通開支公共交通、港鐵全月通都會
+    /// 票日票、九巴電車天星月票、車票船票、八達通車
+    /// 費扣賬），唔開新分類，一律歸「交通」。以前車
+    /// 費／交通費淨係方向詞，分類表冇，裸「車費 HKD
+    /// 12」「交通費 HKD 800」跌做其他；月票淨係訂閱
+    /// 目錄有，parser 認唔到。裸「車／票／船」唔入
+    /// 表——婚車社交、校巴教育、寵物的士雜費、門票
+    /// 娛樂、釣魚船費興趣分開判，只認交通複合詞；停
+    /// 車油站隧道車保照舊跟 Round22 車主慣例，唔入
+    /// 呢度搶。
+    private static let transportExpenseKeywords = [
+        "車費", "交通費", "乘車費", "通勤費", "交通開支",
+        "交通支出", "公共交通", "乘車", "通勤",
+        "港鐵全月通", "全月通", "港鐵都會票", "都會票",
+        "港鐵日票", "遊客全日通", "九巴月票", "巴士月票",
+        "電車月票", "天星小輪月票", "渡輪月票", "月票",
+        "車票", "船票", "高鐵車票", "高鐵票",
+        "八達通車費", "八達通扣賬", "學生乘車", "學生車費",
+        "長者乘車", "兩蚊乘車", "復康巴士",
+        "transport expense", "transport fare",
+        "bus fare", "mtr fare", "taxi fare",
+        "ferry fare", "monthly pass", "mtr monthly pass",
+        "city saver", "commute cost", "commuting cost"
+    ]
+
+    /// Round45：交通營運開支係雜費，唔係自己搭車——
+    /// 的士車租租金、小巴租金牌照、車隊租金、巴士公
+    /// 司運輸公司租金人工跟副業營運慣例歸雜費。車位
+    /// 租金照舊跟 Round22 歸交通，唔入呢度。
+    private static let transportBusinessKeywords = [
+        "的士車租", "的士租金", "的士車行租金",
+        "小巴租金", "小巴牌照費", "的士牌照費",
+        "車隊租金", "巴士公司租金", "巴士公司人工",
+        "運輸公司租金", "運輸公司人工", "運輸公司牌照",
+        "taxi rental fee", "minibus licence fee"
+    ]
+
+    /// Round45：車費／月票／營運商退款同退回係收入，
+    /// 跟返開支分類「交通」，唔當薪金。裸「退款」唔
+    /// 入呢度，只認交通複合詞；品牌退款（港鐵退款）
+    /// 靠 transportKind 嘅退款＋品牌泛稱規則認。以前
+    /// 「車費退款 HKD 12」靠入賬字眼先判收入，裸簡寫
+    /// 變轉賬待確認。車費回贈係營運商回贈，跟返交通
+    /// （公共交通補貼係政府補貼，歸薪金，見下面）。
+    private static let transportIncomeKeywords = [
+        "車費退款", "車費退回", "交通退款", "交通退回",
+        "月票退款", "月票退回", "全月通退款",
+        "都會票退款", "港鐵退款", "九巴退款",
+        "巴士退款", "小巴退款", "電車退款",
+        "的士退款", "渡輪退款", "天星小輪退款",
+        "高鐵退款", "車票退款", "船票退款",
+        "車費回贈", "乘車回贈",
+        "fare refund", "transport refund",
+        "monthly pass refund", "mtr refund",
+        "bus fare refund", "taxi refund"
+    ]
+
+    /// Round45：交通補貼／車船津貼同司機營運收入係收
+    /// 入，歸「薪金」，唔係自己俾嘅車費；transportKind
+    /// 排除，classify／isKnownExpenseMerchant 另外認
+    /// 返薪金。以前交通補貼全 repo 零命中，入賬跌做
+    /// 其他；的士司機收入靠「司機收入」啱啱好歸薪
+    /// 金，巴士小巴司機工資冇表。車船津貼照舊跟學生
+    /// 資助慣例歸薪金，喺呢度一齊認。
+    private static let transportSalaryKeywords = [
+        "交通補貼", "車費補貼", "公共交通補貼",
+        "公共交通費用補貼", "交通津貼", "車費津貼",
+        "車船津貼", "乘車津貼",
+        "的士司機收入", "的士收入", "巴士司機收入",
+        "巴士司機工資", "小巴司機收入", "小巴司機工資",
+        "司機工資", "港鐵員工薪金", "巴士公司薪金",
+        "運輸公司薪金",
+        "transport allowance", "transport subsidy",
+        "fare subsidy", "taxi driver income",
+        "bus driver wages"
+    ]
+
+    private static let transportExpenseAllKeywords =
+        transportBrandKeywords + transportExpenseKeywords
+        + transportBusinessKeywords
+
+    private static let transportCategoryKeywords =
+        transportExpenseAllKeywords + transportIncomeKeywords
+
+    /// Round45：交通訊息方向種類。開支同退款一律按性
+    /// 質分類（見 transportCategory）。
+    private enum TransportKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種交通交易，唔係回 nil。企喺乘客
+    /// 角度：港鐵巴士小巴電車渡輪的士品牌名車費月票
+    /// 裸簡寫係俾出去嘅錢；退款跟返交通。婚車婚禮
+    /// （社交）、校巴學校（教育）、外傭交通費（家
+    /// 居）、寵物的士（雜費）、機票航班旅行團酒店
+    /// （旅遊）、救護車（醫療）、車保保險（保險預
+    /// 檢）、健身月票門票（娛樂）、學車駕駛課程（教
+    /// 育）、交通意外賠償訴訟（法律）、搬運搬屋（家
+    /// 居）、交通補貼司機收入（薪金）、捐款、信用卡
+    /// 還款全部唔入。商戶名優先：惠康買嘢順便提港鐵
+    /// 站、餐廳酒樓超市便利店健身中心醫院商戶照跟商
+    /// 戶表，唔俾交通預檢搶走（跟 Round18–44 慣
+    /// 例）；商戶名本身係交通品牌嗰陣唔俾零售排除搶
+    /// 走。次序重要：實付複合詞贏退款收入詞；退款複
+    /// 合詞贏裸車費支出詞。營運商收到車費入賬係供應
+    /// 商收入，冇付款字眼嗰陣判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟性質。八達通增值唔入
+    /// 呢度判方向：增值字眼喺 parse 覆寫嗰陣擋住，
+    /// 照舊轉賬。
+    private static func transportKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> TransportKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "donation", "donate",
+                               "保險", "保費", "車保",
+                               "婚車", "婚禮", "婚宴", "婚紗",
+                               "校巴", "校車", "學校", "學生接送",
+                               "保姆車", "外傭", "家傭",
+                               "工人姐姐", "寵物", "pet taxi",
+                               "機票", "航班", "航空", "旅行團",
+                               "酒店", "民宿", "救護車",
+                               "健身", "瑜伽", "普拉提",
+                               "迪士尼", "海洋公園", "門票",
+                               "玩具", "學車", "駕駛課程",
+                               "駕駛考試", "律師", "訴訟",
+                               "法庭", "賠償", "和解",
+                               "交稅", "稅款", "利得稅",
+                               "強積金", "積金易", "投資",
+                               "股票", "貸款", "債務",
+                               "結餘轉戶", "搬屋", "搬運",
+                               "搬遷", "裝修", "緊急基金",
+                               "院舍", "護老", "簽證", "移民",
+                               "uber eats", "外賣平台",
+                               "課程", "學費", "補習"]
+                       + transportSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["誠品", "書店", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "屈臣氏", "萬寧", "莎莎", "ikea",
+                               "宜家", "淘寶", "amazon", "豐澤",
+                               "hktvmall", "實惠", "pricerite",
+                               "迪卡儂", "decathlon", "星巴克",
+                               "麥當勞", "茶餐廳", "餐廳",
+                               "酒樓", "藥房", "超市", "百佳",
+                               "惠康", "街市", "健身中心",
+                               "醫院", "診所", "學校", "幼稚園"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, transportBrandKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "車費實付", "交通實付", "月票實付",
+               "實付車費"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, transportIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "refund"]),
+           containsInsuranceKeyword(
+               lower, transportBrandKeywords
+                   + transportExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, transportExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round45：交通分類按性質分——的士車租小巴租金
+    /// 車隊租金人工牌照雜費，其餘港鐵巴士小巴電車渡
+    /// 輪的士車費月票一律交通。零售商戶優先喺
+    /// transportKind 排除，唔入呢度。
+    private static func transportCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard transportKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, transportBusinessKeywords) {
+            return .misc
+        }
+        return .transport
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -7451,6 +7793,10 @@ enum BankMessageParser {
         // 樣歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
         + grocerySalaryKeywords
+        // Round45：交通補貼／車船津貼／司機收入同薪金
+        // 一樣歸薪金，分類／方向／收入判斷／金額計分共
+        // 用。
+        + transportSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -7521,6 +7867,9 @@ enum BankMessageParser {
         // Round44：超市／買餸退款係收入方向（買餸喺支
         // 出表，距離決勝後 parse 買餸覆寫定方向）。
         + groceryIncomeKeywords
+        // Round45：車費／月票退款係收入方向（車費喺支
+        // 出表，距離決勝後 parse 交通覆寫定方向）。
+        + transportIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -7576,6 +7925,9 @@ enum BankMessageParser {
         // Round44：買餸／超市街市係支出方向（唔俾
         // 「津貼」薪金收入詞搶走）。
         + groceryExpenseAllKeywords
+        // Round45：車費／港鐵巴士月票係支出方向（唔俾
+        // 「津貼／補貼」薪金收入詞搶走）。
+        + transportExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -7848,8 +8200,12 @@ enum BankMessageParser {
             // Round44：超市入貨／街市檔租／租金人工牌照
             // 商戶名預設雜費支出（classify 買餸預檢行先按
             // 性質分，呢度係後備）。
-            + groceryBusinessKeywords),
-        (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
+            + groceryBusinessKeywords
+            // Round45：的士車租／小巴租金／車隊租金人工
+            // 商戶名預設雜費支出（classify 交通預檢行先按
+            // 性質分，呢度係後備）。
+            + transportBusinessKeywords),
+        (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
             // Round20：學校小食部係校園即食，歸餐飲（學校收嘅
@@ -7925,7 +8281,13 @@ enum BankMessageParser {
             // Round22：車主養車開支（油費／充電／車位／隧道／牌費／
             // 車保／維修驗車／罰款／租車車貸）一律交通，排喺美容／
             // 購物／家居保險之前，「汽車美容／車保」唔俾搶走。
-            + carExpenseKeywords),
+            + carExpenseKeywords
+            // Round45：日常交通品牌（輕鐵嶼巴專線小巴新
+            // 渡輪街渡金巴高鐵飛的穿梭巴士）商戶名預設交
+            // 通（classify 交通預檢行先按性質分，呢度係後
+            // 備；車費月票泛稱唔入商戶表，靠預檢同全文鏡
+            // 像認，唔好俾英文 fare 子字串誤中商戶名）。
+            + transportBrandKeywords),
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
         (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
             // Round17 家庭買餸／嬰兒用品
@@ -7997,7 +8359,7 @@ enum BankMessageParser {
                  "royal canin", "orijen", "acana", "ziwi", "whiskas",
                  "pedigree", "purina", "愛肯拿", "偉嘉", "希爾思", "希爾斯",
                  "動物領養", "寵物善終", "寵物火化"]),
-        (.medical, ["醫院", "診所", "藥房", "牙科", "牙醫", "hospital", "clinic", "pharmacy", "healthcare", "dental",
+        (.medical, ["救護車", "醫院", "診所", "藥房", "牙科", "牙醫", "hospital", "clinic", "pharmacy", "healthcare", "dental",
             // 診所／牙醫／中醫／物理治療／藥房鏈
             "中醫", "物理治療", "physio", "physical therapy", "針灸", "跌打", "骨傷", "中藥", "藥行", "龍豐", "華潤堂", "余仁生", "位元堂", "維特健靈", "馬百良", "濟生堂", "gleneagles", "eu yan sang", "wai yuen tong", "vita green", "醫療", "醫務", "卓健", "醫思", "專科", "眼科", "皮膚科", "婦科", "兒科", "耳鼻喉", "箍牙", "植牙", "洗牙", "心理治療",
             // Round19 長者／父母醫療：公立門診覆診、檢查、復康、
@@ -8292,6 +8654,22 @@ enum BankMessageParser {
                        grocerySalaryKeywords) {
             return .salary
         }
+        // Round45：交通預檢——的士車租小巴租金（雜費）
+        // 按性質分，退款入賬唔會變薪金，排喺津貼判斷同
+        // 投資預檢之前。零售商戶優先同婚車校巴外傭寵物
+        // 機票排除喺 transportKind；營運商收到車費入賬
+        // 照歸交通。
+        if let transportCat = transportCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return transportCat
+        }
+        // Round45：交通補貼／司機收入係收入歸薪金，唔
+        // 俾商戶表「港鐵／巴士」交通字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       transportSalaryKeywords) {
+            return .salary
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -8578,7 +8956,12 @@ enum BankMessageParser {
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking", "lalamove", "gogox", "電單車"]
              // Round22：養車開支全文鏡像（未知商戶靠全文分類）；
              // 排喺餐飲／家居保險之前，車保／汽車美容唔俾搶走。
-             + carExpenseKeywords),
+             + carExpenseKeywords
+             // Round45：日常交通品牌／車費月票全文鏡像
+             // （未知商戶靠全文分類）；的士車租靠交通預檢
+             // 先判雜費，婚車校巴靠預檢排除跟返社交教育。
+             + transportBrandKeywords
+             + transportExpenseKeywords),
             (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "espresso", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂", "小食部"]
              // Round43：餐飲品牌／泛稱菜式餐種全文鏡像
              // （未知商戶靠全文分類）；買餸超市排喺上面，
@@ -9889,6 +10272,80 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round45：港鐵月票登記費／全月通參加簡寫入面嘅
+    /// 「登記／參加／申請」係開支名本身，唔係推廣文
+    /// 案。只認呢啲字眼嘅交通簡寫，車費優惠唔入呢
+    /// 度；推廣訊號少過兩組先豁免。
+    private static func isTransportShorthand(_ lower: String) -> Bool {
+        transportKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "月票登記"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round45：交通車費預算／預計車費／月票報價／車
+    /// 費未付未繳逾期／累計交通車費開支／免費乘車／
+    /// 月票未用到期／乘車積分／交通補貼未領取申請中
+    /// ／待收車費退款係未俾未收或者快照，唔係今次交
+    /// 易；以前「車費預算 HKD 1,000」「免費乘車 HKD
+    /// 12」「交通補貼未領取 HKD 400」會當支出／收入
+    /// 入帳，真俾錢真領取嗰陣再入一次雙重計算。已有
+    /// 明確完成字眼（已扣賬／已付款…）嗰陣 caller 唔
+    /// 適用，明細同時寫預算同實付車費照入實付嗰筆
+    /// （金額計分預算標籤扣分）。
+    private static func isTransportNotice(_ lower: String) -> Bool {
+        guard transportKind(in: lower) != nil
+            || containsAny(lower, ["交通預算", "車費預算",
+                                   "乘車預算", "預計車費",
+                                   "預計交通", "月票報價",
+                                   "車費報價", "交通報價",
+                                   "車費未付", "車費未繳",
+                                   "交通費未付", "累計交通",
+                                   "累計車費", "交通開支總額",
+                                   "車費開支總額", "免費乘車",
+                                   "免費車費", "月票未用",
+                                   "乘車積分", "交通補貼未領取",
+                                   "待領交通補貼",
+                                   "交通補貼申請中",
+                                   "待收車費退款",
+                                   "車費退款申請中",
+                                   "月票退款申請中"])
+        else { return false }
+        if containsAny(lower, ["交通預算", "交通開支預算",
+                               "車費預算", "乘車預算",
+                               "預計車費", "預計交通開支",
+                               "預計乘車開支", "月票報價",
+                               "車費報價", "交通報價",
+                               "全月通報價", "車費未付",
+                               "車費未繳", "待繳車費",
+                               "車費逾期", "逾期車費",
+                               "交通費未付", "交通費未繳",
+                               "累計交通開支", "交通開支總額",
+                               "累計車費開支", "車費開支總額",
+                               "累計乘車開支", "車費總額",
+                               "交通總額", "免費乘車",
+                               "免費車費", "免費巴士",
+                               "免費港鐵", "月票未用",
+                               "月票到期", "全月通未用",
+                               "乘車積分", "積分價值",
+                               "交通補貼未領取",
+                               "待領交通補貼",
+                               "交通補貼申請中",
+                               "待收車費退款",
+                               "待收月票退款",
+                               "車費退款申請中",
+                               "月票退款申請中",
+                               "transport budget",
+                               "fare budget",
+                               "monthly pass quote",
+                               "free ride",
+                               "cumulative transport",
+                               "cumulative fare"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -9962,7 +10419,10 @@ enum BankMessageParser {
 
     /// 已知外賣平台：方向唔肯定嗰陣當支出＋餐飲，唔當轉賬。
     private static let foodDeliveryMerchantKeywords = [
-        "foodpanda", "food panda", "deliveroo", "keeta", "美團外賣"
+        "foodpanda", "food panda", "deliveroo", "keeta", "美團外賣",
+        // Round45：Uber Eats 係外賣平台唔係的士，唔好俾
+        // 商戶表「uber」交通字眼搶做交通。
+        "uber eats"
     ]
 
     /// 已知消費商戶關鍵字：商戶分類表全部關鍵字（餐飲／交通／超市／
@@ -10103,6 +10563,8 @@ enum BankMessageParser {
         + diningExpenseAllKeywords
         // Round44：買餸／超市街市都係交易字眼。
         + groceryExpenseAllKeywords
+        // Round45：車費／港鐵巴士月票都係交易字眼。
+        + transportExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -10165,6 +10627,9 @@ enum BankMessageParser {
         // Round44：超市／買餸退款係收入字眼（買餸唔入
         // 呢度，looksLikeIncome 買餸守衛先判）。
         + groceryIncomeKeywords
+        // Round45：車費／月票退款係收入字眼（車費唔入
+        // 呢度，looksLikeIncome 交通守衛先判）。
+        + transportIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -10230,6 +10695,9 @@ enum BankMessageParser {
         // Round44：買餸用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
         + groceryCategoryKeywords
+        // Round45：交通用詞／品牌貼住金額嗰陣係交易金
+        // 額；實付標籤要贏預算／累計開支字眼。
+        + transportCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -10361,7 +10829,13 @@ enum BankMessageParser {
         "超市預算", "買餸預算", "預計買餸",
         "超市報價", "累計買餸開支", "買餸開支總額",
         "超市開支總額", "買餸總額", "超市總額",
-        "待收超市退款", "免費送貨門檻"
+        "待收超市退款", "免費送貨門檻",
+        // Round45：交通車費預算／報價／累計交通開支係
+        // 預算快照，唔好揀預算數當今期車費入帳。
+        "交通預算", "車費預算", "預計車費",
+        "月票報價", "累計交通開支", "交通開支總額",
+        "車費開支總額", "車費總額", "交通總額",
+        "待收車費退款", "交通補貼未領取"
     ]
 
     private static let knownMerchants = [
@@ -11044,6 +11518,27 @@ enum BankMessageParser {
         "食米", "調味料", "醬油", "罐頭食品",
         "急凍食品", "餅乾", "零食", "日用品",
         "廁紙", "紙巾", "洗潔精", "洗衣液",
-        "牙膏", "洗頭水", "沐浴露", "清潔用品"
+        "牙膏", "洗頭水", "沐浴露", "清潔用品",
+        // Round45：日常交通品牌／車費月票／退款簡寫，
+        // 冇商戶標籤都抽到商戶，方向唔肯定嗰陣開支當支
+        // 出、退款補貼當收入（預算／報價／免費乘車通知
+        // 上面已先忽略）。長複合詞同位置揀較長嗰個，唔
+        // 會抽走「車費退款」剩「車費」、「交通補貼」剩
+        // 「交通費」。唔加裸「車／票」：婚車社交、門票
+        // 娛樂唔可以抽做交通商戶。
+        "救護車費", "救護車",
+        "車費退款", "車費退回", "月票退款",
+        "月票退回", "交通補貼", "車船津貼",
+        "的士司機收入", "巴士司機收入",
+        "港鐵全月通", "港鐵都會票", "九巴月票",
+        "電車月票", "天星小輪月票", "的士車租",
+        "輕鐵", "龍運巴士", "嶼巴", "專線小巴",
+        "紅色小巴", "綠色小巴", "天星小輪",
+        "新渡輪", "珀麗灣客運", "街渡", "金巴",
+        "高鐵", "機場巴士", "跨境巴士",
+        "穿梭巴士", "接駁巴士", "共享單車",
+        "飛的", "HKTaxi", "車費", "交通費",
+        "乘車費", "通勤費", "交通開支",
+        "全月通", "都會票", "月票", "叮叮"
     ]
 }

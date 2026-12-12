@@ -3925,6 +3925,123 @@ enum LocalAIAnswer {
                                                    "pandamart",
                                                    "ztore"])
         }
+        // Round45：交通主題——車費／港鐵／巴士／的士／
+        // 月票問法以前認唔到分類（分類名係「交通」），
+        // 跌入今個月總支出答非所問；車費／月票退款同開
+        // 支分開計，交通補貼司機收入唔計入開支。排喺買
+        // 餸之後、強積金稅務之前：「交通交稅幾多」照答
+        // 稅（守衛）。明講種類（港鐵／巴士／的士／月票
+        // ／渡輪）嗰陣只計嗰種，唔俾全部交通總額答非所
+        // 問。主題按商戶／備註關鍵字配對，唔用裸「車」
+        // 做關鍵字（婚車社交、校巴教育、停車養車唔計入
+        // 日常交通開支；養車問法照舊跟 Round22 主題）。
+        let asksTransportRefund = (query.contains("車費退款")
+            || query.contains("車費退回")
+            || query.contains("月票退款")
+            || query.contains("交通退款")
+            || query.contains("fare refund")
+            || query.contains("transport refund")
+            || query.contains("monthly pass refund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksTransportRefund {
+            return TopicQuestion(labelZh: "車費退款",
+                                 labelEn: "fare refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["車費退款",
+                                                   "車費退回",
+                                                   "月票退款",
+                                                   "月票退回",
+                                                   "交通退款",
+                                                   "港鐵退款",
+                                                   "巴士退款",
+                                                   "的士退款"],
+                                 englishKeywords: ["fare refund",
+                                                   "transport refund",
+                                                   "monthly pass refund"])
+        }
+        let asksTransportExpense = (query.contains("交通開支")
+            || query.contains("交通支出")
+            || query.contains("交通費")
+            || query.contains("車費")
+            || query.contains("港鐵")
+            || query.contains("輕鐵")
+            || query.contains("巴士")
+            || query.contains("小巴")
+            || query.contains("電車")
+            || query.contains("渡輪")
+            || query.contains("天星小輪")
+            || query.contains("的士")
+            || query.contains("月票")
+            || query.contains("全月通")
+            || query.contains("都會票")
+            || query.contains("乘車")
+            || query.contains("通勤")
+            || query.contains("高鐵")
+            || query.contains("transport expense")
+            || query.contains("fare expense")
+            || query.contains("monthly pass")
+            || containsEnglish(query, "mtr")
+            || containsEnglish(query, "bus")
+            || containsEnglish(query, "taxi")
+            || containsEnglish(query, "ferry")
+            || containsEnglish(query, "fare"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("交通補貼")
+            && !query.contains("車船津貼")
+            && !query.contains("交通津貼")
+            && !query.contains("司機收入")
+            && !query.contains("校巴")
+            && !query.contains("婚車")
+        if asksTransportExpense {
+            let narrowKeywords: [String]?
+            if query.contains("港鐵") || query.contains("輕鐵")
+                || containsEnglish(query, "mtr") {
+                narrowKeywords = ["港鐵", "輕鐵", "mtr",
+                                  "全月通", "都會票"]
+            } else if query.contains("巴士")
+                || query.contains("小巴")
+                || containsEnglish(query, "bus") {
+                narrowKeywords = ["巴士", "小巴", "九巴",
+                                  "城巴", "龍運", "嶼巴",
+                                  "kmb", "citybus"]
+            } else if query.contains("的士")
+                || containsEnglish(query, "taxi") {
+                narrowKeywords = ["的士", "飛的", "hktaxi",
+                                  "uber", "taxi"]
+            } else if query.contains("月票")
+                || query.contains("全月通")
+                || query.contains("都會票")
+                || query.contains("monthly pass") {
+                narrowKeywords = ["月票", "全月通",
+                                  "都會票", "monthly pass"]
+            } else if query.contains("渡輪")
+                || query.contains("天星小輪")
+                || containsEnglish(query, "ferry") {
+                narrowKeywords = ["渡輪", "天星小輪",
+                                  "新渡輪", "街渡",
+                                  "star ferry", "ferry"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "交通開支",
+                                 labelEn: "transport expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "交通", "車費", "交通費",
+                                     "乘車", "通勤", "港鐵",
+                                     "輕鐵", "巴士", "小巴",
+                                     "電車", "渡輪", "的士",
+                                     "月票", "全月通", "都會票",
+                                     "九巴", "城巴", "龍運",
+                                     "天星小輪", "高鐵", "金巴",
+                                     "穿梭巴士", "接駁巴士"],
+                                 englishKeywords: ["transport",
+                                                   "fare",
+                                                   "mtr", "bus",
+                                                   "taxi", "ferry",
+                                                   "monthly pass",
+                                                   "kmb", "uber"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",
