@@ -3,18 +3,23 @@ import SwiftUI
 import UIKit
 #endif
 
-// v4.1.11：撳鍵盤以外地方收埋鍵盤＋碌頁自動收，全 app 輸入頁共用。
+// v4.1.12：碌頁自動收鍵盤＋鍵盤工具列「完成」掣。
+// 絕對唔可以用全畫面 TapGesture 收鍵盤：v4.1.11 實測佢會食晒
+// TabBar、Picker、儲存等掣嘅撳（simultaneousGesture 都唔例外）。
 extension View {
     func keyboardDismissable() -> some View {
         self
             .scrollDismissesKeyboard(.interactively)
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    #if canImport(UIKit)
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    #endif
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(AppLanguage.text("完成", "Done")) {
+                        #if canImport(UIKit)
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        #endif
+                    }
                 }
-            )
+            }
     }
 }
 

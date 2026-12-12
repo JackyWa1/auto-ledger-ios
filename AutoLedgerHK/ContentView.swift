@@ -276,8 +276,7 @@ struct LedgerView: View {
                     summaryRow
                     content
                 }
-                // v4.1.7：底部留白，等卡內容唔好俾浮動 + 掣遮住。
-                .padding(.bottom, 72)
+                // FAB 半透明浮喺內容上面，內容用盡至 TabBar，唔留空白帶。
                 addButton
             }
             .navigationTitle("")
