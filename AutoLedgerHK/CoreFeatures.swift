@@ -2390,7 +2390,8 @@ enum LocalAIAnswer {
         // Round19：長者照顧歸醫療，英文問 elderly／nursing 都認到。
         case .medical: return ["medical", "doctor", "health", "clinic", "hospital", "pharmacy", "elderly", "nursing"]
         case .home: return ["home", "utilities", "rent", "electricity"]
-        case .education: return ["education", "school", "course"]
+        // Round20：學生開支歸教育，英文問 tuition／tutorial 都認到。
+        case .education: return ["education", "school", "course", "tuition", "tutorial", "student"]
         case .misc: return ["misc"]
         case .clothing: return ["clothing", "clothes"]
         case .subscription: return ["subscription"]
@@ -3274,7 +3275,10 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
         handle(payload: message, reply: replyHandler)
     }
 
-    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+    // Round20：唔好俾 delegate method 預設參數——ObjC protocol
+    // witness 簽名要同 WCSessionDelegate 完全一致，預設值冇用
+    // （系統呼叫嗰陣一定傳 userInfo）又增加簽名唔對風險。
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         handle(payload: userInfo, reply: nil)
     }
 

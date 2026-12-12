@@ -773,7 +773,7 @@ enum GeminiReceiptParser {
             (.entertainment, ["entertainment", "movie", "game"]),
             (.medical, ["medical", "health", "clinic", "pharmacy"]),
             (.home, ["home", "utilities", "utility", "rent"]),
-            (.education, ["education", "school", "course"]),
+            (.education, ["education", "school", "course", "tuition", "tutorial"]),
             (.clothing, ["clothing", "fashion", "apparel"]),
             (.subscription, ["subscription"]),
             (.social, ["social", "gift"]),
