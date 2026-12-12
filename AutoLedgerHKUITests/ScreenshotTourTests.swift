@@ -68,14 +68,10 @@ final class ScreenshotTourTests: XCTestCase {
 
     // MARK: - Tests
 
-    func testTabsExist() {
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 15), "Tab bar 冇出現，app 可能開唔到")
-        XCTAssertEqual(tabBar.buttons.count, 5, "應該有 5 個 tab：帳目/統計/AI/戶口/設定")
-    }
-
     func testScreenshotTour() {
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        // 單一 launch 完成全部檢查，避免第二次 launch 喺 CI 模擬器 flaky。
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15), "Tab bar 冇出現，app 可能開唔到")
+        XCTAssertEqual(app.tabBars.firstMatch.buttons.count, 5, "應該有 5 個 tab：帳目/統計/AI/戶口/設定")
 
         // 帳目（每日）
         tapTab(index: 0, label: "帳目")

@@ -129,9 +129,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ui-screenshots
-          path: |
-            screenshots
-            TestResults/UITests.xcresult
+          path: screenshots
           if-no-files-found: warn
 
       - name: Fail if UI tests failed
