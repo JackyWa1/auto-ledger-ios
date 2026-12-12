@@ -143,6 +143,9 @@ enum BankMessageParser {
            // Round32：廣告收益簡寫入面嘅「廣告」係收入名
            // 本身，唔係推廣文案；推廣訊號少過兩組先豁免。
            !isSideHustleShorthand(lower),
+           // Round33：租約登記費簡寫入面嘅「登記」係開支名
+           // 本身，唔係推廣文案；推廣訊號少過兩組先豁免。
+           !isMovingShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -195,7 +198,8 @@ enum BankMessageParser {
             || isEmergencyFundNotice(lower)
             || isDebtNotice(lower)
             || isCharityNotice(lower)
-            || isSideHustleNotice(lower) {
+            || isSideHustleNotice(lower)
+            || isMovingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -558,6 +562,40 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round33 compile sweep 修 Round32：副業課程／副業書
+        // 係教育支出，sideHustleKind 排除咗佢哋，但裸「副業」
+        // 喺收入方向詞表入面貼住金額，同「付款」距離打和，
+        // 方向跌做轉賬待確認。明講收入／已入賬（教課程收錢）
+        // 唔入呢度；課程退款係收入。
+        if containsAny(lower, ["副業課程", "副業書"]),
+           !containsAny(lower, ["收入", "收益", "已入賬", "已入帳",
+                                "credited"]) {
+            direction = containsAny(lower, ["退款", "退回", "refund"])
+                ? .income : .expense
+            directionAmbiguous = false
+        }
+        // Round33：搬屋方向覆寫——搬屋公司／迷你倉／租金
+        // 按金／交吉清潔「轉賬成功」係俾外人嘅家居支出，
+        // 唔係自己戶口轉賬；退租按金退回／收到租客按金係
+        // 收入（跟返家居分類，唔當薪金）。信用卡還款／
+        // 搬屋津貼喺 movingKind 排除，照舊轉賬／薪金。
+        let moving = movingKind(in: lower, merchantLower: merchantLower)
+        if let moving = moving {
+            switch moving {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, movingIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -673,6 +711,14 @@ enum BankMessageParser {
         // 優先同慈善義賣／投資賣出排除喺 sideHustleKind。
         if let sideHustle = sideHustle {
             category = sideHustle == .income ? .salary : .misc
+        }
+
+        // Round33：搬屋分類固定「家居水電」（搬運／迷你倉／
+        // 按金／交吉清潔／棄置傢俬一律家居，按金退回跟返
+        // 開支分類），唔俾傢俬購物／寬頻訂閱／佣金薪金搶走；
+        // 零售商戶優先同津貼／酒店按金排除喺 movingKind。
+        if moving != nil {
+            category = .home
         }
 
         // 7. 其他不確定因素。
@@ -1378,6 +1424,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round33：搬屋費／倉租／租金按金唔係收入——裸
+        // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
+        // 唔可以當收入；按金退回／收到租客按金先係收入。
+        if movingKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1462,6 +1515,12 @@ enum BankMessageParser {
         if let sideHustle = sideHustleKind(
             in: merchantLower, merchantLower: merchantLower) {
             return sideHustle == .expense
+        }
+        // Round33：搬屋公司／迷你倉／租金按金商戶係支出
+        // 商戶；按金退回／收到租客按金唔係消費商戶。
+        if let moving = movingKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return moving == .expense
         }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
@@ -1548,6 +1607,13 @@ enum BankMessageParser {
         // Round32：副業收入／入貨「轉賬成功」係外部收支，
         // 唔算強轉賬字眼；信用卡還款／增值照舊係。
         if sideHustleKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round33：搬屋費／按金「轉賬成功」係俾外人嘅錢，
+        // 按金退回係外部收入，都唔算強轉賬字眼；信用卡
+        // 還款／增值照舊係。
+        if movingKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -1675,6 +1741,13 @@ enum BankMessageParser {
         // Round32：副業收入／入貨檔租係外部收支，唔填
         // 轉賬目的地；信用卡還款／銀包增值照舊填。
         if sideHustleKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round33：搬屋開支／按金退回係外部收支，唔填
+        // 轉賬目的地；信用卡還款／銀包增值照舊填。
+        if movingKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -1911,7 +1984,10 @@ enum BankMessageParser {
                               // Round31：捐款明細入帳係本月／
                               // 今期捐款，唔係累計捐款總額。
                               "捐款金額", "本月捐款", "今期月捐",
-                              "月捐金額", "donation amount"]
+                              "月捐金額", "donation amount",
+                              // Round33：退租按金明細入帳係實退
+                              // 嗰筆，唔係按金總額／扣除清潔費。
+                              "實退", "退回金額", "按金退回金額"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         // Round30：貸款還款總額標籤同按揭供款總額一樣，
@@ -3436,6 +3512,124 @@ enum BankMessageParser {
         return nil
     }
 
+    /// Round33：香港搬屋開支用詞（搬屋公司／搬運／迷你倉
+    /// 倉租／租金按金兩按一上／地產佣金打釐印／水電煤轉名
+    /// 開戶按金／寬頻搬遷／交吉退租清潔／棄置吊運傢俬／
+    /// 搬屋紙箱包裝／搬屋保險），唔開新分類，一律歸「家居
+    /// 水電」（同租金／管理費／地產佣金 Round23 一致）。
+    /// 以前全 repo 零命中：「搬屋費 HKD 8,000 轉賬成功」
+    /// 變轉賬待確認、「迷你倉租金」跌做其他、「租金按金」
+    /// 冇商戶抽取。裸「清潔／安裝／紙箱」唔入表——家居
+    /// 清潔已有表、冷氣安裝係裝修、買紙箱係購物，只認搬屋
+    /// 複合詞；裸「按金／押金」入表（租屋簡寫多數係俾
+    /// 按金，酒店／租車／託嬰按金喺 movingKind 排除）。
+    /// 裸「存倉費」唔入表：嗰個係證券存倉費（Round24）。
+    private static let movingExpenseKeywords = [
+        "搬屋開支", "搬屋支出", "搬屋費用", "搬屋費",
+        "搬屋公司", "搬屋服務", "搬屋",
+        "搬遷開支", "搬遷費用", "搬遷費",
+        "搬運費", "搬運公司", "搬運服務", "傢俬搬運", "搬傢俬",
+        "迷你倉租金", "迷你倉租", "迷你倉",
+        "租倉費", "租倉", "倉租", "臨時倉租金", "臨時倉",
+        "租金按金", "租屋按金", "租約按金", "上期按金",
+        "兩按一上", "兩按", "按金", "租屋押金", "押金",
+        "地產佣金", "租約印花稅", "租約登記費", "租約費",
+        "打釐印費", "打釐印",
+        "水電煤轉名費", "水電煤轉名", "轉名費",
+        "煤氣轉名", "電費轉名", "水費轉名",
+        "開戶按金", "煤氣按金", "電費按金", "水費按金",
+        "寬頻搬遷費", "寬頻搬遷", "搬遷安裝費", "寬頻安裝費",
+        "交吉清潔", "退租清潔", "搬屋清潔", "清潔交吉",
+        "交吉費", "棄置傢俬費", "棄置傢俬", "傢俬棄置",
+        "清走傢俬", "棄置費", "吊運費", "吊運", "吊傢俬",
+        "搬屋紙箱", "搬屋包裝", "搬屋保險", "搬運保險",
+        "搬屋臨時住宿",
+        "moving company", "moving service", "moving fee",
+        "moving expense", "removal company", "removals",
+        "mini storage", "storage rental", "rental deposit",
+        "security deposit", "lease deposit",
+        "estate agent commission"
+    ]
+
+    /// Round33：按金退回／收到租客按金係收入，跟返開支
+    /// 分類「家居水電」（同入貨退款跟雜費慣例），唔當薪金。
+    /// 以前「退租按金退回 HKD 28,000 已入賬」靠「退回」
+    /// 判收入但分類跌做其他，仲可能俾「按金」支出表搶。
+    private static let movingIncomeKeywords = [
+        "退租按金退回", "按金退回", "退回按金", "按金退款",
+        "退租按金", "業主退按金", "押金退回", "退回押金",
+        "押金退款", "退租押金", "煤氣按金退回",
+        "電費按金退回", "水費按金退回", "迷你倉按金退回",
+        "倉租退款", "搬屋退款", "搬運退款",
+        "收到租客按金", "租客按金", "收到按金", "收到押金",
+        "deposit refund", "rental deposit refund",
+        "security deposit refund", "deposit returned"
+    ]
+
+    private static let movingCategoryKeywords =
+        movingExpenseKeywords + movingIncomeKeywords
+
+    /// Round33：搬屋訊息方向種類。開支同按金退回都歸家居。
+    private enum MovingKind {
+        case income, expense
+    }
+
+    /// 判斷訊息係邊種搬屋交易，唔係回 nil。搬屋／搬遷津貼
+    /// （薪金）、酒店／租車／託嬰／婚宴按金、信用卡還款
+    /// 全部唔入。商戶名優先：惠康買搬屋紙箱、IKEA 買
+    /// 紙箱照跟商戶表（跟 Round18–32 慣例）。次序重要：
+    /// 按金退回複合詞贏裸「按金」支出詞；但明細明講實付／
+    /// 已付款嘅搬屋費贏順帶提嘅按金退回（成筆係支出）。
+    private static func movingKind(
+        in lower: String, merchantLower: String = ""
+    ) -> MovingKind? {
+        if containsAny(lower, ["搬屋津貼", "搬遷津貼",
+                               "酒店按金", "租車按金",
+                               "託嬰按金", "婚宴按金",
+                               "訂枱按金", "按金授權",
+                               "relocation allowance"]) {
+            return nil
+        }
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment"]) {
+            return nil
+        }
+        // 地產代理收到佣金入賬係代理收入，唔係租客俾佣金
+        // （Round23 慣例）；有付款字眼先當搬屋開支。
+        if containsAny(lower, ["地產佣金", "estate agent commission"]),
+           containsAny(lower, ["已入賬", "已入帳", "收到",
+                               "收款", "credited", "received"]),
+           !containsAny(lower, ["已付款", "付款成功", "已扣賬",
+                                "已扣款", "轉賬成功"]) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, movingCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, ["搬屋開支", "搬屋支出",
+                               "搬屋費用", "搬屋費", "搬運費",
+                               "迷你倉租金", "倉租",
+                               "交吉清潔", "退租清潔"]),
+           containsAny(lower, ["實付", "已付款", "已扣賬",
+                               "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, movingIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, movingExpenseKeywords) {
+            return .expense
+        }
+        return nil
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -3493,6 +3687,9 @@ enum BankMessageParser {
         // Round32：副業收入係收入方向（入貨檔租喺支出表，
         // 距離決勝後 parse 副業覆寫定方向）。
         + sideHustleIncomeKeywords
+        // Round33：按金退回係收入方向（搬屋開支喺支出表，
+        // 距離決勝後 parse 搬屋覆寫定方向）。
+        + movingIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -3515,6 +3712,8 @@ enum BankMessageParser {
         + charityExpenseKeywords
         // Round32：入貨／檔租係支出方向。
         + sideHustleExpenseKeywords
+        // Round33：搬屋費／倉租／租金按金係支出方向。
+        + movingExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -3970,7 +4169,9 @@ enum BankMessageParser {
             // 傢俬／家居用品照歸購物，唔俾呢度搶走。
             + homeownerExpenseKeywords
             // Round26：陪月／月子中心歸家居水電（跟家傭一致）。
-            + babyHomeKeywords),
+            + babyHomeKeywords
+            // Round33：搬屋／迷你倉／按金商戶名預設家居。
+            + movingCategoryKeywords),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         // Round25：婚禮開支／禮金收入一律社交（預檢喺 classify
         // 行先，呢度係商戶名本身中婚禮字眼嗰陣嘅後備）。
@@ -4112,6 +4313,19 @@ enum BankMessageParser {
             merchantLower: merchantLower) {
             return sideHustle == .income ? .salary : .misc
         }
+        // Round33：搬屋預檢——棄置傢俬（傢俬購物）、寬頻
+        // 搬遷（寬頻家居／訂閱）、地產佣金（佣金薪金）一律
+        // 家居水電，按金退回入賬唔會變薪金，排喺自由工作
+        // 預檢之前。零售商戶優先同津貼排除喺 movingKind。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["搬屋津貼", "搬遷津貼",
+                        "relocation allowance"]) {
+            return .salary
+        }
+        if movingKind(in: merchantLower + " " + messageLower,
+                      merchantLower: merchantLower) != nil {
+            return .home
+        }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
         // 唔預檢就會俾商戶表搶走。要有收入字眼先拗，付款請人
@@ -4177,6 +4391,14 @@ enum BankMessageParser {
         if merchantIsUnknownOrPayment && (messageLower.contains("八達通") || messageLower.contains("octopus")
             || messageLower.contains("樂悠咭") || messageLower.contains("joyyou")) {
             return .transport
+        }
+        // Round33 compile sweep 修 Round32：副業課程／副業書
+        // 歸教育。商戶表行先（誠品教育／惠康超市照舊），
+        // 呢度擋住全文薪金規則入面嘅裸「副業」搶走分類；
+        // 明講收入（教課程收錢）唔入呢度。
+        if containsAny(messageLower, ["副業課程", "副業書"]),
+           !containsAny(messageLower, ["收入", "收益"]) {
+            return .education
         }
         // (b) 商戶表搵唔到，先用返原本全文規則，但 haystack 要剔走付款方式字。
         var haystack = (merchant + " " + messageLower).lowercased()
@@ -4276,7 +4498,9 @@ enum BankMessageParser {
              // Round27：裝修工程全文鏡像（未知商戶靠全文
              // 分類）；家居排喺購物之前，油漆工程唔俾
              // 油漆材料搶走。
-             + renovationHomeTableKeywords),
+             + renovationHomeTableKeywords
+             // Round33：搬屋全文鏡像（未知商戶靠全文分類）。
+             + movingCategoryKeywords),
             // Round25：婚禮全文鏡像（未知商戶靠全文分類）。
             (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]
                 + weddingCategoryKeywords + babySocialKeywords),
@@ -4703,6 +4927,40 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round33：租約登記費簡寫入面嘅「登記」係開支名
+    /// 本身，唔係推廣文案。推廣訊號少過兩組先豁免，搬屋
+    /// 優惠推廣（多組訊號）照忽略。
+    private static func isMovingShorthand(_ lower: String) -> Bool {
+        movingKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Round33：搬屋預算／報價／預計搬屋費／按金未退／
+    /// 倉租未繳／累計搬屋開支係未俾未退或者已入過帳嘅
+    /// 錢，唔係今次交易；以前「搬屋預算 HKD 50,000」
+    /// 「搬屋報價 HKD 8,000」「按金未退 HKD 30,000」會當
+    /// 支出／收入入帳，真俾真退嗰陣再入一次雙重計算。
+    /// 已有明確完成字眼（已付款／已退按金…）嗰陣 caller
+    /// 唔適用，明細同時寫預算同已付款照入付款嗰筆。
+    private static func isMovingNotice(_ lower: String) -> Bool {
+        guard movingKind(in: lower) != nil
+            || containsAny(lower, ["搬屋預算", "搬屋報價",
+                                   "預計搬屋", "待退按金"])
+        else { return false }
+        if containsAny(lower, ["搬屋預算", "搬屋開支預算",
+                               "搬屋報價", "報價單",
+                               "預計搬屋費", "預計搬屋開支",
+                               "按金未退", "待退按金",
+                               "尚未退回按金", "按金待退",
+                               "倉租未繳", "倉租到期",
+                               "請繳付倉租", "搬屋費未繳",
+                               "累計搬屋開支", "搬屋開支總額",
+                               "moving quote", "moving budget",
+                               "deposit pending"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -4821,6 +5079,9 @@ enum BankMessageParser {
         // Round32：已賣出／已售出係明確完成，售價通知／
         // 推廣判斷唔可以吞咗真賣出收款確認。
         "已賣出", "賣出成功", "已售出",
+        // Round33：已退按金／搬屋完成係明確完成，預算／
+        // 報價通知唔可以吞咗真退回／真付款確認。
+        "已退按金", "按金已退回", "退按金成功", "搬屋完成",
         "已退款", "退款成功", "已存入", "增值成功", "已增值", "已出糧",
         "正式簽賬", "正式扣賬",
         "已收款", "payment successful", "paid successfully",
@@ -4838,6 +5099,8 @@ enum BankMessageParser {
         "捐款失敗", "月捐失敗",
         // Round32：入貨／檔租扣款失敗錢未郁，唔入帳。
         "入貨失敗", "檔租失敗",
+        // Round33：搬屋／倉租／退按金失敗錢未郁，唔入帳。
+        "搬屋失敗", "倉租失敗", "退按金失敗",
         "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
         "退稅失敗", "退款失敗",
         // Round24：認購／買賣／派息失敗錢未郁，唔入帳。
@@ -4887,6 +5150,8 @@ enum BankMessageParser {
         + charityExpenseKeywords
         // Round32：入貨／檔租都係交易字眼（方向之後覆寫）。
         + sideHustleExpenseKeywords
+        // Round33：搬屋費／倉租／按金都係交易字眼。
+        + movingExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -4909,6 +5174,9 @@ enum BankMessageParser {
         // Round32：副業收入係收入字眼（入貨檔租唔入呢度，
         // looksLikeIncome 副業守衛先判）。
         + sideHustleIncomeKeywords
+        // Round33：按金退回係收入字眼（搬屋開支唔入呢度，
+        // looksLikeIncome 搬屋守衛先判）。
+        + movingIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -4938,6 +5206,9 @@ enum BankMessageParser {
         // Round32：副業用詞貼住金額嗰陣係交易金額；本月
         // 副業收入標籤要贏累計／目標字眼。
         + sideHustleCategoryKeywords
+        // Round33：搬屋用詞貼住金額嗰陣係交易金額；實退
+        // 標籤要贏按金總額／預算字眼。
+        + movingCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -4978,7 +5249,11 @@ enum BankMessageParser {
         // Round32：副業收入目標／預計收益／累計副業收入
         // 係目標快照，唔好揀目標數當今期收入入帳。
         "副業收入目標", "預計副業收入", "預計收益",
-        "累計副業收入", "副業收入總額", "上架售價"
+        "累計副業收入", "副業收入總額", "上架售價",
+        // Round33：搬屋預算／報價／累計搬屋開支／按金
+        // 總額係預算快照，唔好揀預算數當今期搬屋費入帳。
+        "搬屋預算", "預計搬屋費", "搬屋報價",
+        "累計搬屋開支", "搬屋開支總額", "按金總額"
     ]
 
     private static let knownMerchants = [
@@ -5176,6 +5451,23 @@ enum BankMessageParser {
         "市集檔租", "攤位租金", "攤位費", "擺檔費",
         "寄賣佣金", "平台手續費", "順豐寄貨", "順豐速運",
         "寄貨運費", "代購成本", "團購成本", "手作材料",
-        "副業", "入貨", "檔租", "Carousell", "旋轉拍賣"
+        "副業", "入貨", "檔租", "Carousell", "旋轉拍賣",
+        // Round33：搬屋／迷你倉／按金簡寫，冇商戶標籤都
+        // 抽到商戶，方向唔肯定嗰陣開支詞當支出、按金退回
+        // 當收入（預算／報價／未退通知上面已先忽略）。長
+        // 複合詞同位置揀較長嗰個，唔會抽走「租金按金」
+        // 剩「按金」、「退租按金退回」剩「退租按金」。
+        "搬屋開支", "搬屋費用", "搬屋公司", "搬屋費",
+        "搬遷費", "搬運費", "傢俬搬運",
+        "迷你倉租金", "迷你倉", "租倉費", "倉租",
+        "租金按金", "租屋按金", "上期按金", "兩按一上",
+        "地產佣金", "租約登記費", "打釐印費",
+        "水電煤轉名費", "轉名費", "開戶按金",
+        "寬頻搬遷費", "寬頻搬遷", "交吉清潔", "退租清潔",
+        "棄置傢俬", "傢俬棄置", "吊運費",
+        "搬屋紙箱", "搬屋保險",
+        "退租按金退回", "按金退回", "退回按金",
+        "退租按金", "押金退回", "收到租客按金",
+        "搬屋", "搬運", "租倉", "按金", "押金"
     ]
 }

@@ -3318,6 +3318,58 @@ enum LocalAIAnswer {
                                                    "resale income",
                                                    "ad revenue"])
         }
+        // Round33：搬屋主題——搬屋開支（搬運／迷你倉／租金
+        // 按金／地產佣金／交吉清潔）同按金退回分開計，唔好
+        // 俾家居水電分類總額（包電費／寬頻／家用）答非所問。
+        // 排喺稅務之後：「搬屋交稅幾多」照答稅；按金退回
+        // 查詢排先，唔俾搬屋開支主題搶走。
+        let asksDepositRefund = query.contains("按金退回")
+            || query.contains("退回按金") || query.contains("退租按金")
+            || query.contains("押金退回") || query.contains("退回押金")
+            || query.contains("deposit refund")
+        if asksDepositRefund {
+            return TopicQuestion(labelZh: "按金退回",
+                                 labelEn: "deposit refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["按金退回",
+                                                   "退回按金",
+                                                   "退租按金",
+                                                   "押金退回",
+                                                   "退回押金",
+                                                   "收到租客按金"],
+                                 englishKeywords: ["deposit refund",
+                                                   "deposit returned"])
+        }
+        let asksMovingExpense = query.contains("搬屋開支")
+            || query.contains("搬屋支出") || query.contains("搬屋費")
+            || query.contains("搬運費") || query.contains("迷你倉")
+            || query.contains("倉租") || query.contains("搬屋幾多")
+            || query.contains("moving expense")
+            || query.contains("moving cost")
+            || query.contains("storage rent")
+        if asksMovingExpense {
+            return TopicQuestion(labelZh: "搬屋開支",
+                                 labelEn: "moving expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["搬屋", "搬運",
+                                                   "迷你倉", "倉租",
+                                                   "租倉", "租金按金",
+                                                   "上期按金",
+                                                   "兩按一上",
+                                                   "地產佣金",
+                                                   "交吉清潔",
+                                                   "退租清潔",
+                                                   "棄置傢俬",
+                                                   "吊運", "搬屋紙箱",
+                                                   "寬頻搬遷",
+                                                   "轉名費",
+                                                   "開戶按金",
+                                                   "打釐印"],
+                                 englishKeywords: ["moving expense",
+                                                   "moving company",
+                                                   "mini storage",
+                                                   "rental deposit"])
+        }
         let asksBusinessExpense = query.contains("生意開支")
             || query.contains("營運開支") || query.contains("自由工作開支")
             || query.contains("自由工作支出") || query.contains("兼職開支")
