@@ -132,6 +132,10 @@ enum BankMessageParser {
            // 係開支名本身，唔係推廣文案；推廣訊號少過兩組先
            // 豁免，婚展優惠（多組訊號）照忽略。
            !isWeddingShorthand(lower),
+           // Round26：出生登記費／出世紙簡寫入面嘅「登記」
+           // 係開支名本身，唔係推廣文案；推廣訊號少過兩組先
+           // 豁免，嬰兒用品優惠（多組訊號）照忽略。
+           !isBabyShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -162,7 +166,8 @@ enum BankMessageParser {
             || isCarDueNotice(lower)
             || isHomeownerDueNotice(lower)
             || isInvestmentNotice(lower)
-            || isWeddingNotice(lower) {
+            || isWeddingNotice(lower)
+            || isBabyNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -350,6 +355,24 @@ enum BankMessageParser {
                 directionAmbiguous = false
             }
         }
+        // Round26：育兒方向覆寫——陪月／託嬰／產檢「轉賬成功」
+        // 係俾外人嘅錢，唔係自己戶口轉賬；奶粉／尿片簡寫冇
+        // 方向詞都係支出；生育津貼／新生嬰兒獎勵金冇方向詞
+        // 都係收入。退款係收入，信用卡還款／增值照舊轉賬，
+        // 唔俾呢度拗走（簽賬嗰筆已經入咗支出）。
+        let baby = babyKind(in: lower, merchantLower: merchantLower)
+        if let baby = baby {
+            let babyIncomeWording = containsAny(lower, [
+                "已入賬", "已入帳", "退款", "退回", "refund", "credited"
+            ])
+            if baby == .income || babyIncomeWording {
+                direction = .income
+                directionAmbiguous = false
+            } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                direction = .expense
+                directionAmbiguous = false
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -394,6 +417,17 @@ enum BankMessageParser {
         // 排除喺 weddingKind 入面處理。
         if wedding != nil {
             category = .social
+        }
+        // Round26：育兒分類按性質分（消耗品超市、產檢兒科
+        // 醫療、託嬰教育、陪月家居、滿月社交、用品購物），
+        // 唔俾酒樓商戶名（百日宴）、保險商戶名（嬰兒醫療
+        // 保險）、訂金自由工作字眼搶走。零售商戶優先同
+        // 供應商收入排除喺 babyKind 入面處理。
+        if baby != nil,
+           let babyCat = babyCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = babyCat
         }
 
         // 7. 其他不確定因素。
@@ -1045,6 +1079,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round26：育兒開支唔係收入——裸「陪月費／託嬰費／
+        // 奶粉」捷徑 fallback 唔可以當收入；生育津貼／新生
+        // 嬰兒獎勵金／退款先係收入。
+        if babyKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1078,6 +1119,15 @@ enum BankMessageParser {
         if containsAny(merchantLower, weddingExpenseKeywords) {
             return true
         }
+        // Round26：生育津貼商戶唔係消費商戶；陪月／託嬰／
+        // 產檢／奶粉等育兒開支商戶係支出商戶，方向唔肯定
+        // 嗰陣當支出唔當轉賬。
+        if containsAny(merchantLower, babyIncomeKeywords) {
+            return false
+        }
+        if babyKind(in: merchantLower, merchantLower: merchantLower) == .expense {
+            return true
+        }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, knownExpenseMerchantKeywords)
@@ -1105,6 +1155,13 @@ enum BankMessageParser {
         // 外人嘅錢，唔係自己戶口之間轉賬，唔算強轉賬字眼；
         // 信用卡還款／增值照舊係。
         if weddingKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round26：陪月／託嬰／產檢「轉賬成功」係俾外人嘅
+        // 錢，唔係自己戶口之間轉賬，唔算強轉賬字眼；
+        // 信用卡還款／增值照舊係。
+        if babyKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -1164,6 +1221,13 @@ enum BankMessageParser {
         // Round25：婚禮開支／禮金係外部收支，唔填轉賬目的地；
         // 信用卡還款／銀包增值照舊填（下面判斷）。
         if weddingKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round26：育兒開支／生育津貼係外部收支，唔填轉賬
+        // 目的地；信用卡還款／銀包增值照舊填（下面判斷）。
+        if babyKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -1375,7 +1439,10 @@ enum BankMessageParser {
                               // 尚欠尾款三四個金額嗰陣，入帳係實際
                               // 俾咗嘅訂金或者尾款，唔係每圍價、
                               // 總額或者尚欠嗰截。
-                              "訂金", "尾款", "已付訂金", "已付金額"]
+                              "訂金", "尾款", "已付訂金", "已付金額",
+                              // Round26：託嬰／月子中心明細
+                              // 按金同訂金一樣係實際俾咗嗰筆。
+                              "按金", "已付按金"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         let hasMortgageTotalLabel = containsAny(fullLower, [
@@ -1399,7 +1466,7 @@ enum BankMessageParser {
             && containsAny(fullLower, ["已付款", "付款成功",
                                        "已扣賬", "已扣款"])
         let labelGroups: [(keywords: [String], delta: Int)] = [
-            (hasPaidTailLabel ? ["已付訂金", "已付金額"] : [], -40),
+            (hasPaidTailLabel ? ["已付訂金", "已付金額", "已付按金"] : [], -40),
             (netPayKeywords, 40),
             (["扣除", "扣減", "平台抽佣", "抽佣", "折扣", "優惠金額",
                    "deduction", "deducted", "discount"], -40),
@@ -1889,6 +1956,149 @@ enum BankMessageParser {
         return nil
     }
 
+
+    /// Round26：香港育兒開支用詞，唔開新分類，按性質分：
+    /// 消耗品（奶粉／尿片／嬰兒用品）歸超市（跟 Round17／18／19
+    /// 既有慣例）、產檢分娩兒科歸醫療、託嬰育嬰歸教育（跟
+    /// 托兒／幼稚園一致）、陪月月子歸家居水電（跟家傭一致）、
+    /// 滿月百日宴歸社交（跟滿月酒一致）、嬰兒車安全座椅等
+    /// 用品歸購物、童裝歸服飾。以前嬰兒用品／產檢／託嬰／
+    /// 陪月／百日宴全部跌做其他，陪月託嬰轉賬成功仲俾判做
+    /// 自己戶口轉賬。唔用裸「BB／嬰兒／兒童／懷孕」：BBQ、
+    /// 嬰兒書、兒童樂園都唔係育兒開支，只認明確複合詞。
+    private static let babyMedicalKeywords = [
+        "產檢", "產前檢查", "產前診斷", "婦產科", "母嬰健康院",
+        "嬰兒疫苗", "兒童疫苗", "新生嬰兒檢查", "初生嬰兒檢查",
+        "嬰兒檢查", "黃疸檢查", "分娩費", "分娩", "接生費",
+        "剖腹產", "產後檢查", "哺乳顧問", "母乳顧問", "催乳",
+        "通乳", "嬰兒醫療保險", "兒童醫療保險", "嬰兒保險",
+        "兒童保險", "prenatal", "paediatric", "pediatric",
+        "obstetric", "maternity ward"
+    ]
+    private static let babyEducationKeywords = [
+        "託嬰", "托嬰", "育嬰園", "嬰兒園", "幼兒中心",
+        "幼兒班", "幼兒教育", "學前班", "親子班", "早教班",
+        "嬰兒游泳", "兒童託管", "蒙特梭利", "playgroup",
+        "montessori", "nursery fee", "nursery school"
+    ]
+    private static let babyHomeKeywords = [
+        "陪月", "月子中心", "月子餐", "產後護理中心",
+        "產後護理", "坐月", "嬰兒保姆", "保姆費", "育嬰員",
+        "confinement nanny", "postnatal care", "postpartum care"
+    ]
+    private static let babySocialKeywords = [
+        "滿月酒", "滿月宴", "百日宴", "彌月酒", "滿月禮",
+        "百日禮", "新生兒禮物", "嬰兒禮物"
+    ]
+    private static let babyShoppingKeywords = [
+        "嬰兒車", "bb車", "兒童安全座椅", "安全座椅",
+        "嬰兒床", "嬰兒揹帶", "吸奶器", "泵奶器",
+        "嬰兒用品店", "嬰幼兒用品店", "母嬰店", "母嬰用品店",
+        "荷花親子", "mothercare", "eugene baby",
+        "bumps to babes", "baby stroller", "child car seat"
+    ]
+    private static let babyClothingKeywords = [
+        "童裝", "嬰兒衫", "嬰兒服裝", "兒童服裝"
+    ]
+    private static let babySupermarketKeywords = [
+        "奶粉", "尿片", "尿褲", "拉拉褲", "紙尿褲",
+        "嬰兒濕巾", "嬰兒濕紙巾", "bb濕巾", "嬰兒食品",
+        "副食品", "米糊", "果蓉", "嬰兒用品", "嬰幼兒用品",
+        "母嬰用品", "bb用品", "奶樽", "奶嘴", "牙膠",
+        "baby formula", "diaper", "diapers", "nappies"
+    ]
+    private static let babyOtherKeywords = [
+        "出生登記", "出世紙"
+    ]
+    private static let babyExpenseKeywords =
+        babyMedicalKeywords + babyEducationKeywords
+        + babyHomeKeywords + babySocialKeywords
+        + babyShoppingKeywords + babyClothingKeywords
+        + babySupermarketKeywords + babyOtherKeywords
+
+    /// Round26：生育津貼／育兒津貼／新生嬰兒獎勵金／產假
+    /// 薪酬係收入，同津貼一樣歸薪金。裸「津貼」已喺薪金表，
+    /// 呢度補冇津貼字眼嘅獎勵金同產假薪酬。
+    private static let babyIncomeKeywords = [
+        "生育津貼", "育兒津貼", "兒童津貼", "新生嬰兒獎勵金",
+        "嬰兒獎勵金", "產假薪酬", "產假工資",
+        "maternity allowance", "child allowance",
+        "newborn baby bonus"
+    ]
+
+    private static let babyCategoryKeywords =
+        babyExpenseKeywords + babyIncomeKeywords
+
+    /// Round26：育兒訊息方向種類。開支係支出、生育津貼係
+    /// 收入，分類按性質分（見 babyCategory）。
+    private enum BabyKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種育兒交易，唔係育兒訊息回 nil。
+    /// 貓狗奶粉係寵物（雜費）、成人尿片營養奶粉係長者醫療、
+    /// 育兒書／雜誌係教育、嬰兒攝影係攝影服務、育兒儲蓄係
+    /// 自己戶口搬移、陪月員／託嬰供應商嘅「服務收入」係
+    /// 自由工作收入、淨產假／育嬰假冇薪酬字眼唔係交易，
+    /// 全部唔入呢度。商戶名優先：惠康買嬰兒車照歸超市、
+    /// 萬寧買尿片照歸購物、誠品買育兒書照歸教育（跟
+    /// Round18–25 慣例）；酒樓收百日宴、保險公司收嬰兒
+    /// 醫療保險唔喺零售名單，照按育兒性質分類。
+    private static func babyKind(
+        in lower: String, merchantLower: String = ""
+    ) -> BabyKind? {
+        if containsAny(lower, ["貓奶粉", "狗奶粉", "寵物奶粉",
+                               "寵物", "成人尿片", "成人紙尿",
+                               "營養奶粉", "安素",
+                               "育兒書", "嬰兒書", "育兒雜誌",
+                               "親子雜誌", "嬰兒攝影",
+                               "新生兒攝影", "育兒儲蓄",
+                               "兒童儲蓄", "教育基金"]) {
+            return nil
+        }
+        if containsAny(lower, ["產假", "育嬰假"]),
+           !containsAny(lower, babyIncomeKeywords) {
+            return nil
+        }
+        if containsAny(lower, ["費收入", "服務收入", "工作收入"]),
+           !containsAny(lower, babyIncomeKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, babyCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, babyIncomeKeywords) { return .income }
+        if containsAny(lower, babyExpenseKeywords) { return .expense }
+        return nil
+    }
+
+    /// Round26：育兒分類按性質分。次序重要：嬰兒用品店
+    /// （購物）贏嬰兒用品（超市）、嬰兒醫療保險（醫療）贏
+    /// 一般保險（家居）、託嬰（教育）贏用品消耗品。
+    private static func babyCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard babyKind(in: lower, merchantLower: merchantLower) != nil
+        else { return nil }
+        if containsAny(lower, babyIncomeKeywords) { return .salary }
+        if containsAny(lower, babyMedicalKeywords) { return .medical }
+        if containsAny(lower, babyEducationKeywords) { return .education }
+        if containsAny(lower, babyHomeKeywords) { return .home }
+        if containsAny(lower, babySocialKeywords) { return .social }
+        if containsAny(lower, babyShoppingKeywords) { return .shopping }
+        if containsAny(lower, babyClothingKeywords) { return .clothing }
+        if containsAny(lower, babySupermarketKeywords) {
+            return .supermarket
+        }
+        if containsAny(lower, babyOtherKeywords) { return .other }
+        return nil
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -1923,7 +2133,7 @@ enum BankMessageParser {
         "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
         "credited", "received", "refund", "deposited"
     ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
-        + weddingIncomeKeywords
+        + weddingIncomeKeywords + babyIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -2258,7 +2468,9 @@ enum BankMessageParser {
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
         (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
             // Round17 家庭買餸／嬰兒用品
-            "買餸", "奶粉", "尿片", "尿布"]),
+            "買餸", "奶粉", "尿片", "尿布"]
+            // Round26：育兒消耗品歸超市（嬰兒用品店先歸購物）。
+            + babySupermarketKeywords),
         (.entertainment, ["戲院", "cinema", "cinemas", "百老匯院線", "嘉禾院線", "英皇戲院", "golden harvest", "海洋公園", "ocean park", "迪士尼", "disneyland", "klook", "kkday", "steam", "playstation", "neway",
             // 戲院／KTV／健身（健身用品店唔中呢度，歸購物）
             "影院", "電影院", "broadway circuit", "mcl", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "red mr", "唱k", "健身中心", "健身室", "健身會所", "健身月費", "健身年費", "fitness", "gym", "舒適堡", "go24", "體育館"]),
@@ -2267,11 +2479,15 @@ enum BankMessageParser {
             "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱", "軟件月費"]),
         // 美容／理髮：排喺購物之前，明確寫美容／髮型嘅商戶贏個人護理鏈名。
         (.beauty, ["美容", "美甲", "修甲", "salon", "理髮", "髮型", "髮廊", "美髮", "剪髮", "barber", "化妝品", "護膚", "facial", "脫毛", "瘦身", "水療", "足浴"]),
+        // Round26：童裝／嬰兒衫歸服飾，唔跌去購物／其他。
+        (.clothing, babyClothingKeywords),
         (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall", "watsons", "mannings", "sasa", "matsukiyo", "松本清", "japan home", "日本城", "miniso", "名創優品", "優之良品", "優衣庫", "無印良品", "applestore", "fortress", "broadway", "apple store", "amazon", "ikea", "muji", "decathlon", "taobao", "拼多多", "pinduoduo", "zalora", "zara",
             // 電器／傢俬／運動／玩具
             "電器", "蘇寧", "suning", "衛訊", "小米之家", "mi store", "xiaomi", "傢俬", "家具", "furniture", "宜家", "實惠", "pricerite", "家居用品", "家品", "迪卡儂", "健身用品", "運動用品", "體育用品", "運動店", "體育店", "gigasports", "sportshouse", "運動家", "馬拉松體育", "nike", "adidas", "玩具", "toys r us", "樂高", "lego", "模型店", "扭蛋", "百貨",
             // Round21：工作器材購買歸購物（同電器一致）。
-            "攝影器材", "器材費", "相機", "鏡頭"]),
+            "攝影器材", "器材費", "相機", "鏡頭"]
+            // Round26：嬰兒車／安全座椅／母嬰用品店歸購物。
+            + babyShoppingKeywords),
         // 寵物：排喺醫療之前，寵物醫院／獸醫診所歸雜費唔歸醫療。
         // Round18 擴充：香港寵物連鎖／網店、糧食罐頭零食、貓砂尿墊、
         // 智能用品（小佩 Petkit）、常見糧食品品牌、領養／善終。
@@ -2311,7 +2527,9 @@ enum BankMessageParser {
             "occupational therapy", "speech therapy", "rehabilitation",
             "health check", "blood test", "mri scan", "ct scan",
             "ultrasound", "endoscopy", "colonoscopy", "cataract",
-            "vaccination"]),
+            "vaccination"]
+            // Round26：產檢／分娩／母嬰健康院歸醫療。
+            + babyMedicalKeywords),
         // Round20 學生開支：學校收嘅錢（學費／校服／書簿／校巴／
         // 午膳費／考試費／交流團／宿舍費）同補習興趣班一齊歸教育。
         // 以前小學／中學／校服／教科書／功課輔導／考試費／考評局／
@@ -2347,7 +2565,9 @@ enum BankMessageParser {
             "學生宿舍", "宿舍費", "宿費", "student hall", "hall fee",
             "影印費", "列印費", "打印費", "圖書館罰款",
             // 書店
-            "書店", "書局", "誠品", "eslite", "印書館", "bookstore", "page one", "文具"]),
+            "書店", "書局", "誠品", "eslite", "印書館", "bookstore", "page one", "文具"]
+            // Round26：託嬰／育嬰園／playgroup 歸教育。
+            + babyEducationKeywords),
         (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
             // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
             // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
@@ -2360,12 +2580,16 @@ enum BankMessageParser {
             // Round23：業主／按揭開支一律家居水電（供樓／按揭保險／
             // 火險／大廈維修／裝修／地產佣金／收租），排喺購物之後：
             // 傢俬／家居用品照歸購物，唔俾呢度搶走。
-            + homeownerExpenseKeywords),
+            + homeownerExpenseKeywords
+            // Round26：陪月／月子中心歸家居水電（跟家傭一致）。
+            + babyHomeKeywords),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         // Round25：婚禮開支／禮金收入一律社交（預檢喺 classify
         // 行先，呢度係商戶名本身中婚禮字眼嗰陣嘅後備）。
         (.social, ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"]
-            + weddingCategoryKeywords)
+            + weddingCategoryKeywords
+            // Round26：滿月／百日宴歸社交（跟滿月酒一致）。
+            + babySocialKeywords)
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
@@ -2419,6 +2643,16 @@ enum BankMessageParser {
         if weddingKind(in: merchantLower + " " + messageLower,
                        merchantLower: merchantLower) != nil {
             return .social
+        }
+        // Round26：育兒預檢——百日宴（酒樓商戶名餐飲）、
+        // 嬰兒醫療保險（保險商戶名家居）、月子中心訂金
+        // （訂金雜費）按性質分類，排喺自由工作預檢之前，
+        // 訂金退款入賬唔會變薪金。零售商戶優先同供應商
+        // 收入排除喺 babyKind 入面處理。
+        if let babyCat = babyCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return babyCat
         }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
@@ -2526,7 +2760,8 @@ enum BankMessageParser {
                         "醫療券", "nursing home", "elderly care",
                         "hearing aid", "wheelchair"]),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
-            (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]),
+            (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]
+             + babySupermarketKeywords),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking", "lalamove", "gogox", "電單車"]
              // Round22：養車開支全文鏡像（未知商戶靠全文分類）；
              // 排喺餐飲／家居保險之前，車保／汽車美容唔俾搶走。
@@ -2579,13 +2814,15 @@ enum BankMessageParser {
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
             // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
             (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
-             + homeownerExpenseKeywords),
+             + homeownerExpenseKeywords + babyHomeKeywords),
             // Round25：婚禮全文鏡像（未知商戶靠全文分類）。
             (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]
-                + weddingCategoryKeywords),
+                + weddingCategoryKeywords + babySocialKeywords),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
-            (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"])
+            (.clothing, babyClothingKeywords),
+            (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"]
+             + babyShoppingKeywords)
         ]
         for (category, keywords) in rules where containsAny(haystack, keywords) {
             return category
@@ -2651,6 +2888,14 @@ enum BankMessageParser {
     /// 先豁免，婚展優惠（多組訊號）照忽略。
     private static func isWeddingShorthand(_ lower: String) -> Bool {
         weddingKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Round26：出生登記費／出世紙簡寫入面嘅「登記」係
+    /// 開支名本身，唔係推廣文案。只認登記類開支，嬰兒
+    /// 用品優惠唔入呢度；推廣訊號少過兩組先豁免。
+    private static func isBabyShorthand(_ lower: String) -> Bool {
+        containsAny(lower, babyOtherKeywords)
+            && promoSignalCount(lower) < 2
     }
 
     /// Round21：發出發票／報價／應收款係未收到嘅錢，唔係收入；
@@ -2768,6 +3013,28 @@ enum BankMessageParser {
            containsAny(lower, ["未付", "尚欠", "請繳付", "須繳付",
                                "到期未付"]),
            !containsAny(lower, ["訂金"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round26：育兒預算／報價／未付託嬰陪月費係未俾嘅
+    /// 錢，唔係支出；生育津貼申請／審批／預計發放係未到
+    /// 嘅錢，唔係收入。以前「月子中心報價 HKD 80,000」
+    /// 「生育津貼預計發放 HKD 20,000」會提早入帳，真俾錢／
+    /// 真入賬嗰陣再入一次，雙重計算。明細同時寫明訂金／
+    /// 按金嗰陣唔入呢度（入帳訂金嗰筆）；已有明確完成
+    /// 字眼嗰陣 caller 唔適用。
+    private static func isBabyNotice(_ lower: String) -> Bool {
+        guard babyKind(in: lower) != nil else { return false }
+        if containsAny(lower, ["預算", "報價", "套餐價", "價目",
+                               "申請中", "審批中", "預計發放",
+                               "將會發放", "待發放"]) {
+            return true
+        }
+        if containsAny(lower, ["未付", "尚欠", "請繳付", "須繳付",
+                               "到期未付"]),
+           !containsAny(lower, ["訂金", "按金"]) {
             return true
         }
         return false
@@ -2925,14 +3192,14 @@ enum BankMessageParser {
         // 覆寫做轉賬，呢度只係唔好俾純結餘判斷吞咗）。
         // Round25：婚禮開支都係交易字眼（方向之後覆寫做支出）。
     ] + investmentBuyKeywords + investmentSellKeywords + investmentFeeKeywords
-        + weddingExpenseKeywords
+        + weddingExpenseKeywords + babyExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
         "到賬", "到帳", "到账", "利息", "tax refund",
         "credited", "received", "refund", "deposited"
     ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
-        + weddingIncomeKeywords
+        + weddingIncomeKeywords + babyIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -2945,7 +3212,7 @@ enum BankMessageParser {
         "received", "refund", "amount", "payment"
     ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
         + homeownerExpenseKeywords + investmentCategoryKeywords
-        + weddingCategoryKeywords
+        + weddingCategoryKeywords + babyCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -3061,6 +3328,18 @@ enum BankMessageParser {
         "回禮", "新娘化妝", "姊妹裙", "婚車租賃", "婚車",
         "證婚律師費", "結婚註冊費", "婚姻登記費", "婚姻登記",
         "婚禮統籌", "婚禮佈置", "蜜月旅行", "蜜月",
-        "禮金收入", "收到人情", "人情", "禮金", "賀禮"
+        "禮金收入", "收到人情", "人情", "禮金", "賀禮",
+        // Round26：育兒開支／生育津貼簡寫，冇商戶標籤都抽
+        // 到商戶，方向唔肯定嗰陣開支當支出、津貼當收入
+        // （預算／報價／未付通知上面已先忽略）。
+        // 貓／狗奶粉要排喺奶粉之前抽，唔好抽走「貓」字
+        // 變超市奶粉（分類跟 Round18 歸雜費）。
+        "貓奶粉", "狗奶粉",
+        "奶粉", "尿片", "嬰兒用品", "母嬰用品", "嬰兒車",
+        "安全座椅", "童裝", "產檢", "母嬰健康院", "分娩費",
+        "託嬰費", "託嬰", "育嬰園", "playgroup", "陪月費",
+        "陪月", "月子中心", "百日宴", "滿月酒", "出生登記費",
+        "生育津貼", "育兒津貼", "新生嬰兒獎勵金",
+        "Mothercare", "荷花親子"
     ]
 }

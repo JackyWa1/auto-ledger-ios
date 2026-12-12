@@ -2977,12 +2977,18 @@ enum LocalAIAnswer {
         // 唔好俾薪金分類總額（包正職）或者雜費總額（包寵物等）
         // 答非所問。排喺稅務之後：「自由工作交稅幾多」照答稅。
         // 主題按商戶／備註關鍵字配對，待確認／垃圾桶由分支篩走。
+        // v44：英文 "business expenses" 單獨出現唔入呢個主題——
+        // Round5 字界陷阱規格係 business≠bus，泛問今個月支出
+        // 要答全月總額，唔可以俾主題分支搶走答生意開支 HKD 0。
+        // 英文要明講 freelance／gig 先算營運開支主題；中文
+        // 「生意開支」等明確講法照舊入主題（Round21 測試）。
         let asksBusinessExpense = query.contains("生意開支")
             || query.contains("營運開支") || query.contains("自由工作開支")
             || query.contains("自由工作支出") || query.contains("兼職開支")
             || query.contains("兼職人工")
-            || query.contains("business expense")
             || query.contains("freelance expense")
+            || (query.contains("business expense")
+                && containsAnyEnglish(query, ["freelance", "gig"]))
         if asksBusinessExpense {
             return TopicQuestion(labelZh: "生意開支", labelEn: "business expenses",
                                  direction: .expense,
@@ -3129,6 +3135,49 @@ enum LocalAIAnswer {
                                  direction: .income,
                                  chineseKeywords: ["禮金", "人情", "賀禮"],
                                  englishKeywords: ["wedding gift"])
+        }
+        // Round26：育兒主題——育兒開支跨超市／醫療／教育／
+        // 家居／社交／購物，分類總額答唔到；生育津貼同
+        // 育兒開支分開計。排喺稅務之後：「育兒交稅幾多」
+        // 照答稅。主題按商戶／備註關鍵字配對，方向篩走
+        // 另一邊（津貼唔計入開支）。
+        let asksBabyExpense = query.contains("育兒開支")
+            || query.contains("育兒支出") || query.contains("寶寶開支")
+            || query.contains("嬰兒開支") || query.contains("bb開支")
+            || query.contains("養bb") || query.contains("養寶寶")
+            || query.contains("baby expense")
+            || query.contains("baby cost")
+        if asksBabyExpense {
+            return TopicQuestion(labelZh: "育兒開支", labelEn: "baby expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["奶粉", "尿片", "尿褲",
+                                                   "嬰兒用品", "母嬰用品",
+                                                   "嬰兒車", "安全座椅",
+                                                   "童裝", "產檢", "分娩",
+                                                   "母嬰健康院", "嬰兒疫苗",
+                                                   "託嬰", "育嬰園",
+                                                   "幼兒中心", "陪月",
+                                                   "月子中心", "百日宴",
+                                                   "滿月酒", "出生登記"],
+                                 englishKeywords: ["baby", "diaper",
+                                                   "playgroup",
+                                                   "mothercare"])
+        }
+        let asksBabyIncome = query.contains("生育津貼")
+            || query.contains("育兒津貼") || query.contains("兒童津貼")
+            || query.contains("新生嬰兒獎勵金")
+            || query.contains("maternity allowance")
+            || query.contains("child allowance")
+        if asksBabyIncome {
+            return TopicQuestion(labelZh: "生育津貼",
+                                 labelEn: "maternity / child allowance",
+                                 direction: .income,
+                                 chineseKeywords: ["生育津貼", "育兒津貼",
+                                                   "兒童津貼",
+                                                   "新生嬰兒獎勵金",
+                                                   "產假薪酬"],
+                                 englishKeywords: ["maternity allowance",
+                                                   "child allowance"])
         }
         if asksYear && (query.contains("薪金") || query.contains("出糧")
             || query.contains("月薪") || query.contains("工資")
