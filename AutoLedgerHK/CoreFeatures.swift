@@ -26,9 +26,9 @@ struct RecurringRule: Codable, Identifiable, Equatable {
     var dayOfMonth: Int = 1
     var lastGeneratedMonth: String = ""
     var enabled: Bool = true
-    /// 頻率：daily / weekly / monthly。
+    /// 頻率：daily / weekly / monthly / bimonthly（每兩個月）/ yearly。
     var frequencyRaw: String = "monthly"
-    /// 下次到期日（daily / weekly 用；monthly 沿用 dayOfMonth，呢個可留空）。
+    /// 下次到期日（有就跟佢判斷到期同推下一個週期；monthly 冇就沿用 dayOfMonth）。
     var nextDate: Date? = nil
 }
 
@@ -434,7 +434,11 @@ enum FeatureStore {
         let trusted = trustedMerchants
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
-        if !merchantKey.isEmpty && trusted.contains(merchantKey) { return true }
+        // Round7：「未知商戶」唔可以做信任商戶——唔係所有認唔出商戶嘅
+        // 交易都會無條件自動確認，待確認隊列形同虛設。
+        if !merchantKey.isEmpty,
+           merchantKey != BankMessageParser.unknownMerchant.lowercased(),
+           trusted.contains(merchantKey) { return true }
         let threshold = autoConfirmThresholdHKD
         guard threshold > 0, threshold.isFinite, amountMinor > 0 else { return false }
         // 門檻以港幣計：外幣先折合港幣先比較（同異常提醒一致），
@@ -614,7 +618,7 @@ enum DisplayNames {
         let map = [
             "現金":"Cash","八達通":"Octopus","信用卡":"Credit Card","銀行":"Bank","儲蓄戶口":"Savings Account","恒生信用卡":"Hang Seng Credit Card",
             "日常":"Daily","工作":"Work","朋友":"Friends","健康":"Health","固定支出":"Fixed Expenses","旅行":"Travel","貓咪":"Cats","出差":"Business Trip","公司":"Company",
-            "個人":"Personal","學生":"Student","雙人":"Duo","基本":"Basic","標準":"Standard","高級":"Premium","個人／家庭共享":"Individual / Family Sharing","個人（年費平均）":"Individual (yearly avg.)","家庭（年費平均）":"Family (yearly avg.)","升級":"Upgrade","每月賬單":"Monthly bill","全月通":"Monthly Pass","40日40程":"40 Days / 40 Trips","30日月票":"30-Day Pass","月票":"Monthly Pass","約":"approx.","中電":"CLP","港燈":"HK Electric","煤氣公司":"Towngas","水務署":"Water Supplies Dept","HKT 網上行":"HKT Netvigator","港鐵全月通":"MTR Monthly Pass","港鐵都會票":"MTR City Saver","九巴月票":"KMB Monthly Pass","香港電車月票":"Tram Monthly Pass","天星小輪月票":"Star Ferry Monthly Pass","健身":"Fitness","電訊":"Telecom","起":"from","家庭":"Family","未知商戶":"Unknown Merchant","餐飲":"Dining","交通":"Transport","超市":"Supermarket","便利店":"Convenience","購物":"Shopping","娛樂":"Entertainment","醫療":"Medical","家居水電":"Home & Utilities","教育":"Education","雜費":"Miscellaneous","服飾":"Clothing","訂閱":"Subscriptions","社交":"Social","美容":"Beauty","薪金":"Salary","其他":"Other"
+            "個人":"Personal","學生":"Student","雙人":"Duo","基本":"Basic","標準":"Standard","高級":"Premium","個人／家庭共享":"Individual / Family Sharing","個人（年費平均）":"Individual (yearly avg.)","家庭（年費平均）":"Family (yearly avg.)","升級":"Upgrade","每月賬單":"Monthly bill","每兩個月賬單":"Bimonthly bill","每兩個月":"Every 2 months","全月通":"Monthly Pass","40日40程":"40 Days / 40 Trips","30日月票":"30-Day Pass","月票":"Monthly Pass","約":"approx.","中電":"CLP","港燈":"HK Electric","煤氣公司":"Towngas","水務署":"Water Supplies Dept","HKT 網上行":"HKT Netvigator","港鐵全月通":"MTR Monthly Pass","港鐵都會票":"MTR City Saver","九巴月票":"KMB Monthly Pass","香港電車月票":"Tram Monthly Pass","天星小輪月票":"Star Ferry Monthly Pass","健身":"Fitness","電訊":"Telecom","起":"from","家庭":"Family","未知商戶":"Unknown Merchant","餐飲":"Dining","交通":"Transport","超市":"Supermarket","便利店":"Convenience","購物":"Shopping","娛樂":"Entertainment","醫療":"Medical","家居水電":"Home & Utilities","教育":"Education","雜費":"Miscellaneous","服飾":"Clothing","訂閱":"Subscriptions","社交":"Social","美容":"Beauty","薪金":"Salary","其他":"Other"
         ]
         return map[value] ?? value
     }
@@ -636,17 +640,29 @@ enum NotificationHelper {
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
+    /// Round7：擷取通知文字。以前標題一律「待確認／請確認」，
+    /// 自動確認入帳咗都照講請確認，同內文「已入帳」自相矛盾。
+    static func captureNotificationText(transaction: LedgerTransaction) -> (title: String, body: String) {
+        let amountText = LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + transaction.merchant
+        if transaction.status == .confirmed {
+            let title = transaction.direction == .transfer
+                ? AppLanguage.text("轉賬已入帳", "Transfer recorded")
+                : AppLanguage.text("已自動確認入帳", "Auto-confirmed and recorded")
+            return (title, AppLanguage.text("已入帳 ", "Recorded ") + detail)
+        }
+        let title = transaction.direction == .transfer
+            ? AppLanguage.text("轉賬，請確認", "Transfer — please confirm")
+            : AppLanguage.text("已記帳待確認", "Recorded — pending confirmation")
+        return (title, detail)
+    }
+
     /// 交易寫入待確認隊列（或自動確認入帳）後即時彈通知。
-    /// 標題：轉賬時「轉賬，請確認」，其餘「已記帳待確認」；已自動確認入帳嗰陣內文講「已入帳」。
-    /// 內文：「{方向} {金額}・{商戶}」。
     /// 只喺授權狀態未決定嗰陣先 requestAuthorization，唔會重複彈授權。
     static func notifyCapture(transaction: LedgerTransaction) {
         // v4.1.7：啟用通知／擷取時通知關咗就唔彈。
         guard FeatureStore.notificationsEnabled && FeatureStore.captureNotificationsEnabled else { return }
-        let amountText = LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
-        let title = transaction.direction == .transfer ? AppLanguage.text("轉賬，請確認", "Transfer — please confirm") : AppLanguage.text("已記帳待確認", "Recorded — pending confirmation")
-        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + transaction.merchant
-        let body = transaction.status == .confirmed ? AppLanguage.text("已入帳 ", "Recorded ") + detail : detail
+        let (title, body) = captureNotificationText(transaction: transaction)
         let request = makeCaptureRequest(transaction: transaction, title: title, body: body)
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             if settings.authorizationStatus == .notDetermined {
@@ -813,25 +829,46 @@ enum RecurringGenerator {
                 }
                 fingerprintSuffix = dayKey(now)
             } else if frequency == "yearly" {
-                // v4.1.16：年費訂閱——跟 nextDate 到期先產生，下次加一年。
+                // v4.1.16：年費訂閱——跟 nextDate 到期先產生，下次加一年
+                // （保留 anchor 日子：2 月 29 號年費唔好漂移做 28 號）。
                 if let nextDate = rule.nextDate {
-                    isDue = now >= nextDate
-                    nextDue = Calendar.current.date(byAdding: .year, value: 1, to: nextDate)
+                    isDue = now >= Calendar.current.startOfDay(for: nextDate)
+                    nextDue = SubscriptionDueDate.advancedDate(from: nextDate, frequencyRaw: "yearly")
                 } else if today >= rule.dayOfMonth {
                     isDue = true
                     nextDue = Calendar.current.date(byAdding: .year, value: 1, to: now)
                 }
                 fingerprintSuffix = String(Calendar.current.component(.year, from: now))
                 if rule.lastGeneratedMonth == fingerprintSuffix { continue }
+            } else if frequency == "bimonthly" {
+                // Round 7：雙月賬單（中電）——跟 nextDate 到期先產生，
+                // 下次推兩個月（保留 anchor 日子）。指紋用到期月份，
+                // 遲開 app 補產生都唔會同下個週期撞。
+                if let nextDate = rule.nextDate {
+                    if now < Calendar.current.startOfDay(for: nextDate) { continue }
+                    isDue = true
+                    nextDue = SubscriptionDueDate.advancedDate(from: nextDate, frequencyRaw: "bimonthly")
+                    fingerprintSuffix = LedgerFormat.monthKey(nextDate)
+                } else {
+                    if today < rule.dayOfMonth { continue }
+                    if rule.lastGeneratedMonth == monthKey { continue }
+                    isDue = true
+                    var anchorComponents = Calendar.current.dateComponents([.year, .month], from: now)
+                    anchorComponents.day = min(max(rule.dayOfMonth, 1), 28)
+                    let anchorDate = Calendar.current.date(from: anchorComponents) ?? now
+                    nextDue = SubscriptionDueDate.advancedDate(from: anchorDate, frequencyRaw: "bimonthly")
+                    fingerprintSuffix = monthKey
+                }
             } else {
                 if rule.lastGeneratedMonth == monthKey { continue }
                 if let nextDate = rule.nextDate {
                     // 訂閱規則有明確下次到期日：未到期唔產生。
                     // 否則新訂閱（下月先到期、dayOfMonth 已過）會即刻
                     // 誤產生一筆入待確認，到期嗰月又再產生多筆。
+                    // 下次日期保留 anchor 日子（31 號月費唔好漂移做 28 號）。
                     if now < Calendar.current.startOfDay(for: nextDate) { continue }
                     isDue = true
-                    nextDue = Calendar.current.date(byAdding: .month, value: 1, to: nextDate)
+                    nextDue = SubscriptionDueDate.advancedDate(from: nextDate, frequencyRaw: "monthly")
                 } else {
                     if today < rule.dayOfMonth { continue }
                     isDue = true

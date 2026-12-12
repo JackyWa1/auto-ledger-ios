@@ -27,6 +27,22 @@ enum BankMessageParseResult: Equatable {
     case ignored(reason: String)
 }
 
+/// Round7：忽略原因分類。捷徑「記錄交易」同時收到通知文字＋金額欄位嗰陣，
+/// 只有 noAmount（內文冇金額、要用金額欄位兜底）先可以 fallback；
+/// OTP／推廣／失敗／釣魚／結餘／空訊息係 hard ignore，金額欄位唔可以
+/// 將佢哋救返入帳（以前 amount 有值就照 fallback，OTP 都入到帳）。
+enum BankMessageIgnoreKind: Equatable {
+    case empty
+    case otp
+    case promo
+    case failedOrDue
+    case phishing
+    case noAmount
+    case balanceOnly
+
+    var blocksAmountFallback: Bool { self != .noAmount }
+}
+
 // MARK: - Parser
 
 /// 純 Swift / Foundation 嘅銀行訊息 parser，方便單元測試同日後按銀行格式微調。
@@ -42,21 +58,27 @@ enum BankMessageParser {
     // MARK: 主入口
 
     static func parse(_ rawMessage: String) -> BankMessageParseResult {
+        parseDetailed(rawMessage).result
+    }
+
+    /// 同 parse() 一樣，但忽略嗰陣附帶分類，俾捷徑 fallback 判斷用。
+    static func parseDetailed(_ rawMessage: String)
+        -> (result: BankMessageParseResult, ignoreKind: BankMessageIgnoreKind?) {
         // 全形英數字／標點（ＨＫＤ ６８．００）先正規化做半形，
         // 唔好因為輸入法全形就搵唔到金額。￥（U+FFE5）唔喺範圍內，保留。
         let trimmedMessage = normalizingFullWidth(rawMessage)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedMessage.isEmpty else {
-            return .ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty"))
+            return (.ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty")), .empty)
         }
         // 先刪走 footer 行／footer 部分（例如「切勿向任何人透露」），
         // 等真交易唔會因為 footer 字眼成條被忽略；刪剩嘅先再判斷係咪 OTP。
         let message = strippingFooter(trimmedMessage)
         if message.isEmpty {
             if containsAny(trimmedMessage.lowercased(), otpKeywords) {
-                return .ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored"))
+                return (.ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored")), .otp)
             }
-            return .ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty"))
+            return (.ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty")), .empty)
         }
         let lower = message.lowercased()
 
@@ -65,7 +87,7 @@ enum BankMessageParser {
         // 有交易關鍵字＋金額嘅一律當交易解析，唔會因為 footer 殘留字眼而消失。
         let hasTransactionKeywordForOTP = containsAny(lower, expenseKeywords + incomeKeywords)
         if containsAny(lower, otpKeywords), containsStandaloneCode(message), !hasTransactionKeywordForOTP {
-            return .ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored"))
+            return (.ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored")), .otp)
         }
         // OTP 授權訊息：「驗證碼 123456，你正在付款 HKD 500」／
         // "OTP 654321 to authorize payment of HKD 1,200" 係叫你確認一筆
@@ -73,7 +95,7 @@ enum BankMessageParser {
         if containsAny(lower, otpKeywords), containsStandaloneCode(message),
            containsAny(lower, otpAuthorizationKeywords),
            !containsAny(lower, explicitCompletedTransactionKeywords) {
-            return .ignored(reason: AppLanguage.text("似係驗證碼授權訊息，未有實際交易，已忽略", "Looks like an OTP authorization message — ignored"))
+            return (.ignored(reason: AppLanguage.text("似係驗證碼授權訊息，未有實際交易，已忽略", "Looks like an OTP authorization message — ignored")), .otp)
         }
 
         let hasTransactionKeyword = hasTransactionKeywordForOTP
@@ -88,7 +110,7 @@ enum BankMessageParser {
         if isPromoMessage(lower),
            !containsAny(lower, explicitCompletedTransactionKeywords),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
-            return .ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored"))
+            return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
@@ -103,7 +125,7 @@ enum BankMessageParser {
            containsAny(lower, failedTransactionKeywords)
             || containsAny(lower, amountDueNoticeKeywords)
             || isFutureDebitNotice(lower) {
-            return .ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored"))
+            return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
         // 2c. 釣魚／詐騙訊息：叫你點擊連結驗證／領取退款，或者戶口
@@ -112,7 +134,7 @@ enum BankMessageParser {
         // 「如非本人操作請致電」呢類真銀行提示冇點擊連結字眼，唔受影響。
         if !containsAny(lower, explicitCompletedTransactionKeywords),
            isPhishingMessage(lower) {
-            return .ignored(reason: AppLanguage.text("似係釣魚／詐騙訊息，已忽略", "Looks like a phishing / scam message — ignored"))
+            return (.ignored(reason: AppLanguage.text("似係釣魚／詐騙訊息，已忽略", "Looks like a phishing / scam message — ignored")), .phishing)
         }
 
         // 3. 搵金額候選，揀最似交易金額嗰個。
@@ -129,7 +151,7 @@ enum BankMessageParser {
             }
         }
         guard let best = bestCandidate else {
-            return .ignored(reason: AppLanguage.text("搵唔到有貨幣標記嘅金額", "No amount with a currency marker found"))
+            return (.ignored(reason: AppLanguage.text("搵唔到有貨幣標記嘅金額", "No amount with a currency marker found")), .noAmount)
         }
 
         // 純結餘通知：只有結餘金額、冇交易關鍵字。
@@ -137,7 +159,7 @@ enum BankMessageParser {
         // 字眼贏到）嗰陣，就算訊息有交易字眼都忽略：例如交易金額係
         // 零／超大／畸形逗號被拒，剩低結餘金額，唔可以拎結餘當交易入帳。
         if (!hasTransactionKeyword && best.score < 0) || best.score < -40 {
-            return .ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored"))
+            return (.ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored")), .balanceOnly)
         }
 
         var reviewReasons: [String] = []
@@ -247,7 +269,7 @@ enum BankMessageParser {
             accountName: octopusTopUp ? "信用卡" : "",
             destinationAccount: octopusTopUp ? "八達通" : ""
         )
-        return .transaction(parsed)
+        return (.transaction(parsed), nil)
     }
 
     static func isWalletNotification(_ message: String) -> Bool {

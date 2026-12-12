@@ -1117,6 +1117,21 @@ struct CardRepaymentReminderView: View {
 
 /// 捷徑設定核對頁：進度環 x/10。
 /// 自動檢查 4 項（捷徑交易／通知授權／Gemini 解鎖／戶口或規則），
+/// Round7：核對頁純邏輯。HK$1 測試交易係手動來源、指紋 checklist-test-，
+/// 只驗證待確認隊列＋通知，唔可以當捷徑真係擷取過（以前提示文字叫用家
+/// 用測試掣，但撳完自動檢查嗰項永遠唔會剔到）。
+enum CaptureChecklistLogic {
+    static func isChecklistTest(_ transaction: LedgerTransaction) -> Bool {
+        transaction.fingerprint.hasPrefix("checklist-test-")
+    }
+
+    static func hasShortcutCapture(_ transactions: [LedgerTransaction]) -> Bool {
+        transactions.contains {
+            $0.source == .shortcut && !$0.isTrashed && !isChecklistTest($0)
+        }
+    }
+}
+
 /// 手動勾選 6 項（UserDefaults 持久化），另有測試交易掣同收埋嘅教學步驟。
 struct CaptureChecklistView: View {
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
@@ -1176,7 +1191,7 @@ struct CaptureChecklistView: View {
     // MARK: 自動檢查
 
     private var hasShortcutTransaction: Bool {
-        transactions.contains { $0.source == .shortcut }
+        CaptureChecklistLogic.hasShortcutCapture(transactions)
     }
 
     private var hasAccountsOrRules: Bool {
@@ -1276,7 +1291,7 @@ struct CaptureChecklistView: View {
                 title: AppLanguage.text("捷徑已成功擷取過交易", "Shortcut has captured a transaction"),
                 detail: hasShortcutTransaction
                     ? AppLanguage.text("已有捷徑來源嘅待確認／已確認交易", "A pending/confirmed Shortcut transaction exists")
-                    : AppLanguage.text("未見過捷徑來源交易，試下碌卡或用下面測試掣", "No Shortcut transaction yet — pay once or use the test button below")
+                    : AppLanguage.text("未見過捷徑來源交易，碌卡／轉帳一次先會剔到呢項（下面測試掣只驗證隊列，唔計捷徑擷取）", "No Shortcut transaction yet — a real payment ticks this; the test button below only verifies the queue")
             )
             checkRow(
                 done: notificationAuthorized == true && FeatureStore.notificationsEnabled,

@@ -302,13 +302,19 @@ enum SharedModelContainer {
 // MARK: - 匯入邏輯（去重 + 入帳）
 
 enum ImportOutcome: Equatable {
-    case inserted(summary: String, needsReview: Bool)
+    /// autoConfirmed = 信任商戶／細額門檻直接入帳，唔入待確認隊列。
+    /// Round7：以前 dialog 一律講「已加入待確認」，自動確認咗都照講，
+    /// 用家喺捷徑彈窗會以為仲要去隊列確認。
+    case inserted(summary: String, needsReview: Bool, autoConfirmed: Bool)
     case duplicate
     case ignored(reason: String)
 
     var dialogText: String {
         switch self {
-        case .inserted(let summary, let needsReview):
+        case .inserted(let summary, let needsReview, let autoConfirmed):
+            if autoConfirmed {
+                return AppLanguage.text("已自動確認入帳：", "Auto-confirmed and recorded: ") + summary
+            }
             if AppLanguage.isEnglish {
                 return needsReview ? "Added to pending (please check): \(summary)" : "Added to pending: \(summary)"
             }
@@ -318,6 +324,22 @@ enum ImportOutcome: Equatable {
         case .ignored(let reason):
             return AppLanguage.text("冇入帳：", "Not added: ") + reason + AppLanguage.text("。", ".")
         }
+    }
+}
+
+/// Round7：待確認隊列排序。以前跟 @Query 嘅 createdAt 倒序（最新行先），
+/// 主頁只顯示頭 2 筆，新交易不斷入嚟嗰陣舊待確認永遠唔會浮上預覽，
+/// 補登舊日期嘅捷徑交易一入嚟就沉底。隊列改 FIFO：最舊行先，
+/// 同一時間用 fingerprint 做 deterministic tie-break；
+/// 順手擋走已確認／垃圾桶，唔靠呼叫方篩得啱。
+enum PendingQueue {
+    static func ordered(_ transactions: [LedgerTransaction]) -> [LedgerTransaction] {
+        transactions
+            .filter { $0.status == .pending && !$0.isTrashed }
+            .sorted {
+                if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+                return $0.fingerprint < $1.fingerprint
+            }
     }
 }
 
@@ -423,7 +445,7 @@ enum TransactionImporter {
                 currencyCode: parsed.currencyCode
             )
             let summary = "\(finalDirection.localizedLabel) \(amountText)・\(finalMerchant)（\(finalCategory.rawValue)）"
-            return .inserted(summary: summary, needsReview: parsed.needsReview)
+            return .inserted(summary: summary, needsReview: parsed.needsReview && !autoConfirm, autoConfirmed: autoConfirm)
         }
     }
 }
@@ -486,11 +508,30 @@ extension TransactionImporter {
 
         // 1. 通知文字解析到交易：用 parser 結果，商戶／戶口可以用捷徑欄位補強。
         if !combined.isEmpty {
-            switch BankMessageParser.parse(combined) {
+            let detailed = BankMessageParser.parseDetailed(combined)
+            switch detailed.result {
             case .transaction(let parsed):
                 var finalMerchant = parsed.merchant
                 if finalMerchant == BankMessageParser.unknownMerchant {
-                    finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
+                    finalMerchant = shortcutMerchant(
+                        merchant: merchantText, name: nameText,
+                        title: titleText, subtitle: subtitleText, app: appText)
+                }
+                // 金額／商戶欄位同內文唔一致（接錯變數／內文係結餘等）：
+                // 以內文為準，但標待確認俾用家核對，唔好靜靜雞揀一邊。
+                // 商戶 alias（麥當勞對 MCDONALD'S HK）唔算不一致。
+                var fieldMismatch = false
+                if let amountText = amountText,
+                   let fieldAmount = BankMessageParser.parseAmountString(amountText),
+                   fieldAmount.amountMinor != parsed.amountMinor
+                    || fieldAmount.currencyCode != parsed.currencyCode {
+                    fieldMismatch = true
+                }
+                if let merchantText = merchantText,
+                   BankMessageParser.isRealMerchantName(parsed.merchant),
+                   BankMessageParser.isRealMerchantName(merchantText),
+                   !DuplicateDetector.merchantsSimilar(merchantText, parsed.merchant) {
+                    fieldMismatch = true
                 }
                 var finalDirection = parsed.direction
                 var finalCategory = parsed.category
@@ -526,13 +567,17 @@ extension TransactionImporter {
                     sender: appText,
                     rawMessage: combined,
                     fingerprint: fingerprint,
-                    needsReview: parsed.needsReview || finalMerchant == BankMessageParser.unknownMerchant,
+                    needsReview: parsed.needsReview || fieldMismatch
+                        || finalMerchant == BankMessageParser.unknownMerchant,
                     accountName: finalAccount,
                     destinationAccount: destinationAccount
                 )
             case .ignored(let reason):
-                // 驗證碼類通知唔好再用金額欄位兜底入帳。
-                if amountText == nil {
+                // Round7：OTP／推廣／失敗／釣魚／結餘係 hard ignore，
+                // 就算捷徑同時接駁咗金額欄位都唔可以兜底入帳；
+                // 只有內文搵唔到金額（noAmount，例如內文淨係商戶名）
+                // 先俾金額欄位 fallback。
+                if amountText == nil || (detailed.ignoreKind?.blocksAmountFallback ?? true) {
                     return .ignored(reason: reason)
                 }
             }
@@ -544,7 +589,9 @@ extension TransactionImporter {
             return .ignored(reason: AppLanguage.text("搵唔到金額，請檢查捷徑有冇接駁金額或者通知內文", "No amount found — check whether the Shortcut passes the amount or the notification text"))
         }
 
-        var finalMerchant = merchantText ?? nameText ?? titleText ?? BankMessageParser.unknownMerchant
+        var finalMerchant = shortcutMerchant(
+            merchant: merchantText, name: nameText,
+            title: titleText, subtitle: subtitleText, app: appText)
         let directionText = [nameText ?? "", titleText ?? "", subtitleText ?? "", bodyText ?? ""].joined(separator: " ")
         // v4.1.6：先檢查轉賬字眼（增值／還款／轉賬／轉帳／top-up／transfer），
         // 有就方向 .transfer，避免八達通增值／信用卡還款被當成支出；冇先至用收入判斷。
@@ -600,25 +647,76 @@ extension TransactionImporter {
         )
     }
 
+    /// Round7：捷徑欄位補商戶。次序：商戶 > 名稱 > Title > Subtitle，
+    /// 但要擋走唔係商戶嘅候選——以前 Title=銀包／Wallet／HSBC 嗰陣
+    /// 會直接變商戶名（needsReview 都唔標，信任「Wallet」仲會全部
+    /// 自動確認），Subtitle 係商戶嗰陣反而唔用。金額樣嘅候選
+    /// （Subtitle=HK$68）同 App 名相同嘅 Title 都唔算商戶。
+    static func shortcutMerchant(
+        merchant: String?, name: String?,
+        title: String?, subtitle: String?, app: String?
+    ) -> String {
+        let appKey = app?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // 明確商戶／名稱欄位信任用家接駁（759、7-11 呢類數字商戶名都收）；
+        // Title／Subtitle 先要擋金額樣候選。
+        let candidates: [(value: String?, explicit: Bool)] = [
+            (merchant, true), (name, true), (title, false), (subtitle, false)
+        ]
+        for candidate in candidates {
+            guard let raw = candidate.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { continue }
+            let key = raw.lowercased()
+            if let appKey = appKey, !appKey.isEmpty, key == appKey { continue }
+            if nonMerchantShortcutNames.contains(key) { continue }
+            if !candidate.explicit,
+               BankMessageParser.parseAmountString(raw) != nil,
+               raw.rangeOfCharacter(from: .letters) == nil
+                || key.contains("hk$") || key.contains("hkd") || key.hasPrefix("$") {
+                continue
+            }
+            return raw
+        }
+        return BankMessageParser.unknownMerchant
+    }
+
+    private static let nonMerchantShortcutNames: Set<String> = [
+        "銀包", "wallet", "apple pay", "apple 銀包", "apple wallet",
+        "八達通", "octopus", "mox", "hsbc", "匯豐", "匯豐銀行",
+        "hang seng", "恒生", "恒生銀行", "bochk", "中銀", "中銀香港",
+        "standard chartered", "渣打", "渣打銀行", "dbs", "星展", "星展銀行",
+        "za bank", "眾安", "眾安銀行", "wechat", "微信", "alipay", "支付寶",
+        "payme", "信用卡", "credit card", "debit card", "銀行", "bank"
+    ]
+
     private static func cleaned(_ value: String?) -> String? {
         guard let value = value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func parseShortcutDate(_ text: String?) -> Date? {
+    static func parseShortcutDate(_ text: String?) -> Date? {
         guard let text = text else { return nil }
         let isoFormatter = ISO8601DateFormatter()
         if let parsed = isoFormatter.date(from: text) {
             return parsed
         }
+        // Round7：捷徑日期變數轉文字常見冇時區嘅 ISO（2026-12-13T01:00:00）
+        // 同香港 dd/MM/yyyy，以前 parse 唔到就用而家時間，補登交易
+        // 日期同待確認排序都錯晒。
         let formats = [
+            "yyyy-MM-dd'T'HH:mm:ss.SSS",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm",
             "yyyy-MM-dd HH:mm:ss",
             "yyyy-MM-dd HH:mm",
             "yyyy/MM/dd HH:mm:ss",
             "yyyy/MM/dd HH:mm",
+            "dd/MM/yyyy HH:mm:ss",
+            "dd/MM/yyyy HH:mm",
             "yyyy年M月d日 HH:mm",
-            "yyyy-MM-dd"
+            "yyyy-MM-dd",
+            "yyyy/MM/dd",
+            "dd/MM/yyyy"
         ]
         for format in formats {
             let formatter = DateFormatter()
@@ -711,7 +809,7 @@ extension TransactionImporter {
         AICategorySuggester.classifyIfNeeded(transaction: transaction)
         let amountText = LedgerTransaction.format(amountMinor: amountMinor, currencyCode: currencyCode)
         let summary = "\(direction.localizedLabel) \(amountText)・\(merchant)（\(finalCategory.rawValue)）"
-        return .inserted(summary: summary, needsReview: needsReview)
+        return .inserted(summary: summary, needsReview: needsReview && !autoConfirm, autoConfirmed: autoConfirm)
     }
 }
 

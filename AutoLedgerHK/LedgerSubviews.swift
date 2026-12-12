@@ -470,7 +470,7 @@ struct MonthlyNoteView: View {
 // 用 UserDefaults sidecar 存頻率，下次日期由 dayOfMonth 計出，唔改 model）
 
 enum RecurringFrequencyStore {
-    static let frequencies = ["每日", "每週", "每月"]
+    static let frequencies = ["每日", "每週", "每月", "每兩個月", "每年"]
 
     private static var map: [String: String] {
         get {
@@ -489,6 +489,8 @@ enum RecurringFrequencyStore {
         case "daily": return "每日"
         case "weekly": return "每週"
         case "monthly": return "每月"
+        case "bimonthly": return "每兩個月"
+        case "yearly": return "每年"
         default: break
         }
         return map[rule.id] ?? "每月"
@@ -506,23 +508,10 @@ enum RecurringFrequencyStore {
         map = current
     }
 
-    // 下次日期：每月 = 下一個指定號數；每週 = 7 日後；每日 = 聽日。
+    // 下次日期：統一經 SubscriptionDueDate（識月／雙月／年同 anchor 日子），
+    // 唔好喺呢度再計一套同訂閱頁唔同嘅日子。
     static func nextDate(for rule: RecurringRule) -> Date {
-        let frequency = frequency(for: rule)
-        let today = Date()
-        if frequency == "每日" {
-            return Calendar.current.date(byAdding: .day, value: 1, to: today) ?? today
-        }
-        if frequency == "每週" {
-            return Calendar.current.date(byAdding: .day, value: 7, to: today) ?? today
-        }
-        let day = min(max(rule.dayOfMonth, 1), 28)
-        let todayDay = Calendar.current.component(.day, from: today)
-        if todayDay < day {
-            return Calendar.current.date(bySetting: .day, value: day, of: today) ?? today
-        }
-        let nextMonth = Calendar.current.date(byAdding: .month, value: 1, to: LedgerFormat.startOfMonth(today)) ?? today
-        return Calendar.current.date(bySetting: .day, value: day, of: nextMonth) ?? nextMonth
+        SubscriptionDueDate.nextDueDate(for: rule)
     }
 }
 
@@ -557,11 +546,14 @@ struct SubscriptionListView: View {
         return options
     }
 
-    /// 頻率係儲存用嘅中文 key（"每日" / "每週" / "每月"），顯示嗰陣先翻譯，唔改儲存值。
+    /// 頻率係儲存用嘅中文 key（"每日" / "每週" / "每月" / "每兩個月" / "每年"），
+    /// 顯示嗰陣先翻譯，唔改儲存值。
     private func frequencyLabel(_ zh: String) -> String {
         switch zh {
         case "每日": return AppLanguage.text("每日", "Daily", code: appLanguage)
         case "每週": return AppLanguage.text("每週", "Weekly", code: appLanguage)
+        case "每兩個月": return AppLanguage.text("每兩個月", "Every 2 months", code: appLanguage)
+        case "每年": return AppLanguage.text("每年", "Yearly", code: appLanguage)
         default: return AppLanguage.text("每月", "Monthly", code: appLanguage)
         }
     }
@@ -690,7 +682,7 @@ struct SubscriptionListView: View {
                             Text(category.localizedLabel).tag(category.rawValue)
                         }
                     }
-                    Text(AppLanguage.text("每日 / 每週 / 每月頻率都會按設定自動產生入待確認。", "Daily / Weekly / Monthly rules auto-generate into the pending queue as set.", code: appLanguage))
+                    Text(AppLanguage.text("每日 / 每週 / 每月 / 每兩個月 / 每年頻率都會按設定自動產生入待確認。", "Daily / Weekly / Monthly / Bimonthly / Yearly rules auto-generate into the pending queue as set.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                 }
@@ -725,7 +717,7 @@ struct SubscriptionListView: View {
             accountName: newAccountName,
             dayOfMonth: day
         )
-        rule.frequencyRaw = newFrequency == "每日" ? "daily" : newFrequency == "每週" ? "weekly" : "monthly"
+        rule.frequencyRaw = newFrequency == "每日" ? "daily" : newFrequency == "每週" ? "weekly" : newFrequency == "每兩個月" ? "bimonthly" : newFrequency == "每年" ? "yearly" : "monthly"
         rule.nextDate = newNextDate
         rules.append(rule)
         RecurringFrequencyStore.setFrequency(newFrequency, for: rule)
@@ -747,7 +739,8 @@ struct PendingTransactionsView: View {
     @State private var editingTransaction: LedgerTransaction? = nil
 
     private var pending: [LedgerTransaction] {
-        transactions
+        // Round7：同主頁一致 FIFO 排序（最舊行先）。
+        PendingQueue.ordered(transactions)
     }
 
     var body: some View {

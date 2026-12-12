@@ -441,7 +441,7 @@ struct RecurringRulesView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(rule.merchant)
-                            Text(AppLanguage.text("每月 ", "Monthly, day ", code: appLanguage) + String(rule.dayOfMonth) + AppLanguage.text(" 號・", " ・ ", code: appLanguage) + rule.categoryRaw + "・" + rule.accountName)
+                            Text(cycleLabel(rule) + " " + String(rule.dayOfMonth) + AppLanguage.text(" 號・", " ・ ", code: appLanguage) + rule.categoryRaw + "・" + rule.accountName)
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
@@ -478,6 +478,16 @@ struct RecurringRulesView: View {
             .listRowBackground(Theme.card)
         }
         .onAppear { rules = FeatureStore.recurringRules }
+    }
+
+    private func cycleLabel(_ rule: RecurringRule) -> String {
+        switch rule.frequencyRaw.lowercased() {
+        case "bimonthly": return AppLanguage.text("每兩個月", "Every 2 months, day", code: appLanguage)
+        case "yearly": return AppLanguage.text("每年", "Yearly, day", code: appLanguage)
+        case "weekly": return AppLanguage.text("每週", "Weekly, day", code: appLanguage)
+        case "daily": return AppLanguage.text("每日", "Daily, day", code: appLanguage)
+        default: return AppLanguage.text("每月", "Monthly, day", code: appLanguage)
+        }
     }
 
     private func addRule() {

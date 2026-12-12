@@ -175,7 +175,9 @@ struct LedgerView: View {
     }
 
     private var pendingTransactions: [LedgerTransaction] {
-        ledgerTransactions.filter { $0.status == .pending }
+        // Round7：隊列 FIFO（最舊行先），預覽頭 2 筆唔會俾新交易
+        // 不斷擠走舊待確認。見 PendingQueue。
+        PendingQueue.ordered(ledgerTransactions)
     }
 
     private var monthConfirmed: [LedgerTransaction] {

@@ -7,9 +7,10 @@ import Foundation
 //   SubscriptionRadarView(transactions: transactions)   // 全頁：雷達／我的訂閱／目錄（摺疊）
 //   SubscriptionReminderBannerView()                    // 細行提醒，嵌喺任何頁頂部
 // 數據層沿用 FeatureStore.recurringRules（RecurringRule）；
-// 週期存 frequencyRaw = "monthly" / "yearly"（舊 daily / weekly 規則照顯示照計）。
-// 注意：RecurringGenerator 目前未識 yearly（會跌入 monthly 分支），
-// 接駁時要喺 CoreFeatures 補 yearly 到期判斷，唔好喺呢度改數據層。
+// 週期存 frequencyRaw = "monthly" / "bimonthly"（每兩個月，中電式賬單）/
+// "yearly"（舊 daily / weekly 規則照顯示照計）。
+// Round 7：雷達識加價鏈（88→98）、雙月可變金額賬單、年費、試用轉付費、
+// 取消後恢復、同商戶多個訂閱；確認加價候選會更新舊規則唔會加多條。
 // 到期日（expiry）RecurringRule 冇欄位，用 UserDefaults sidecar 存（跟 rule id）。
 
 // MARK: - 訂閱雷達計分（純邏輯，冇 UI、冇副作用）
@@ -24,11 +25,15 @@ enum SubscriptionRadar {
     /// 計分理由（顯示文字由 View 按語言翻譯，邏輯層唔綁語言）。
     enum Reason: String, Equatable {
         case monthlyGap          // 相隔約一個月 +40
+        case bimonthlyGap        // 相隔約兩個月 +40
+        case yearlyGap           // 相隔約一年 +40
         case similarDay          // 每月差唔多日子（≤2 日）+25
         case closeDay            // 日子接近（≤4 日）+15
         case sameAmount          // 金額一樣 +25
         case similarAmount       // 金額接近（≤5%）+15
         case subscriptionCategory // 訂閱／電訊分類 +20
+        case billCategory         // 家居水電分類 +20
+        case trialConverted       // 試用／優惠價轉正價
         case knownMerchant       // 已知訂閱商戶 +20
         case dailyCategory       // 日常分類 -25
         case threePlusRegular    // 3 筆或以上規律 +15
@@ -57,6 +62,8 @@ enum SubscriptionRadar {
         var lastDate: Date
         var nextExpectedDate: Date
         var priceUp: Bool
+        /// 偵測到嘅週期："monthly" / "bimonthly" / "yearly"。
+        var frequencyRaw: String = "monthly"
         var reasons: [Reason]
         var evidence: [Evidence]
         var id: String { normalizedMerchant + "|" + String(amountMinor) + "|" + currencyCode }
@@ -93,8 +100,10 @@ enum SubscriptionRadar {
         "google one", "google ai", "microsoft", "adobe", "nintendo",
         "playstation", "xbox", "hutchison", "csl", "smartone", "smt",
         "3hk", "3supreme", "hkbn", "now tv", "now e", "hkt", "pccw",
-        "netvigator", "i cable", "clp", "towngas",
-        "中電", "港燈", "煤氣", "水務", "數碼通", "和記", "香港寬頻", "網上行", "有線"
+        "netvigator", "i cable", "clp", "towngas", "hk electric",
+        "hong kong electric", "pure fitness", "anytime fitness",
+        "中電", "中華電力", "港燈", "電燈", "煤氣", "水務", "數碼通", "和記",
+        "香港寬頻", "網上行", "有線", "健身", "管理費", "物業管理", "租金"
     ]
 
     static func isKnownMerchant(_ merchant: String) -> Bool {
@@ -131,6 +140,17 @@ enum SubscriptionRadar {
         return false
     }
 
+    /// 可變金額賬單（電費／煤氣／水費）：金額跟用量走，串鏈容忍要放寬，
+    /// 而且唔好將用量波動當「加價」。只認公用事業商戶，唔認分類——
+    /// 租金／管理費同屬家居水電分類，但金額固定，加租要照出 priceUp。
+    static func isVariableBillMerchant(_ merchant: String) -> Bool {
+        let normalized = normalizedMerchant(merchant)
+        if normalized.isEmpty { return false }
+        let utilityKeywords = ["中電", "中華電力", "港燈", "電燈", "煤氣", "水務",
+                               "clp", "towngas", "hk electric", "hong kong electric"]
+        return utilityKeywords.contains { normalized.contains(normalizedMerchant($0)) }
+    }
+
     private static func effectiveCategoryName(_ transaction: LedgerTransaction) -> String {
         let custom = transaction.customCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
         return custom.isEmpty ? transaction.categoryRaw : custom
@@ -144,11 +164,45 @@ enum SubscriptionRadar {
 
     // MARK: 偵測
     //
-    // 計分：間隔 25–35 日 +40；每月日子差 ≤2 +25（≤4 +15）；
-    // 金額一樣 +25（≤5% +15）；分類 訂閱／電訊 +20；已知商戶 +20；
+    // 計分：間隔貼近週期（月 25–35 日／雙月 55–70 日／年 355–375 日）+40；
+    // 每月日子差 ≤2 +25（≤4 +15，年費改睇同 365 日差幾遠）；
+    // 金額一樣 +25（≤5% +15）；分類 訂閱／電訊／家居水電 +20；已知商戶 +20；
     // 日常分類（餐飲／超市／交通／便利店）-25；≥3 筆規律 +15。
     // ≥85 肯定；55–84 疑似；≥3 筆規律且 ≥70 亦肯定。低過 55 唔提示。
-    // 規律鏈：相鄰兩筆相隔 20–40 日、金額差 ≤10% 先串埋一齊計。
+    // 試用轉付費得一筆正價證據嗰陣封頂「疑似」，唔會扮肯定。
+    //
+    // 串鏈（Round 7 重寫）：每個商戶按月／雙月／年三種週期分別串鏈；
+    // 每一步喺間隔窗入面揀「金額偏差 + 間隔偏差」成本最低嗰筆，
+    // 唔係貪心攞最早嗰筆——咁同商戶兩個訂閱（68@1 號 + 78@26 號）
+    // 唔會交叉串埋，而加價（88→98，+11%）又串得返（容忍放寬到 15%）。
+    // 金額跳幅 >5% 嗰步要再驗：目標嗰筆如果自己有上一週期嘅同額系列
+    // （即係另一個訂閱嘅扣款），唔准串入嚟扮加價。
+    // 可變金額賬單（中電雙月、港燈月費）金額容忍放寬到 150%。
+    // 試用／優惠價（≤正價 1/4，含 $0）轉正價可以串鏈，限已知商戶／訂閱分類。
+    // 過期鏈唔出：鏈尾同該商戶最新一筆交易相隔超過一個週期窗，
+    // 即係已經取消／俾新價取代（取消後只恢復咗一筆嗰陣唔好出舊鏈）。
+
+    private struct PeriodSpec {
+        var frequencyRaw: String
+        var minGap: Int
+        var maxGap: Int
+        var idealGap: Int
+        var idealMin: Int
+        var idealMax: Int
+    }
+
+    private static let periodSpecs: [PeriodSpec] = [
+        PeriodSpec(frequencyRaw: "monthly", minGap: 20, maxGap: 40, idealGap: 30, idealMin: 25, idealMax: 35),
+        PeriodSpec(frequencyRaw: "bimonthly", minGap: 50, maxGap: 75, idealGap: 61, idealMin: 55, idealMax: 70),
+        PeriodSpec(frequencyRaw: "yearly", minGap: 335, maxGap: 395, idealGap: 365, idealMin: 355, idealMax: 375)
+    ]
+
+    private struct Chain {
+        var transactions: [LedgerTransaction]
+        var spec: PeriodSpec
+        var trialConverted: Bool
+    }
+
     static func detect(
         transactions: [LedgerTransaction],
         existingRules: [RecurringRule] = [],
@@ -172,84 +226,193 @@ enum SubscriptionRadar {
         for (normalized, list) in groups {
             if list.count < 2 { continue }
             let sorted = list.sorted { $0.createdAt < $1.createdAt }
+            let amounts = sorted.map { hkdMinor(for: $0) }
+            let variableBill = sorted.contains { isVariableBillMerchant($0.merchant) }
+            guard let latest = sorted.last, let earliest = sorted.first else { continue }
+            // 日數預先計一次（相對第一筆嘅曆日差），串鏈入面唔好逐對
+            // 叫 dateComponents——商戶交易多嗰陣雷達頁會窒。
+            let referenceDay = calendar.startOfDay(for: earliest.createdAt)
+            let dayNumbers = sorted.map { transaction in
+                calendar.dateComponents(
+                    [.day],
+                    from: referenceDay,
+                    to: calendar.startOfDay(for: transaction.createdAt)
+                ).day ?? 0
+            }
+            let indexByIdentity: [ObjectIdentifier: Int] = Dictionary(
+                sorted.indices.map { (ObjectIdentifier(sorted[$0]), $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            func gapDays(from earlier: LedgerTransaction, to later: LedgerTransaction) -> Int {
+                guard let earlierIndex = indexByIdentity[ObjectIdentifier(earlier)],
+                      let laterIndex = indexByIdentity[ObjectIdentifier(later)] else { return 0 }
+                return dayNumbers[laterIndex] - dayNumbers[earlierIndex]
+            }
 
-            // 串規律鏈（每筆做起點，貪心向後串），再去重疊／同金額鏈。
-            var chains: [[LedgerTransaction]] = []
-            for start in sorted.indices {
-                var chain: [LedgerTransaction] = [sorted[start]]
-                for index in (start + 1)..<sorted.count {
-                    guard let previous = chain.last else { break }
-                    let gap = calendar.dateComponents(
-                        [.day],
-                        from: calendar.startOfDay(for: previous.createdAt),
-                        to: calendar.startOfDay(for: sorted[index].createdAt)
-                    ).day ?? 0
-                    let previousAmount = hkdMinor(for: previous)
-                    let amount = hkdMinor(for: sorted[index])
-                    if gap >= 20 && gap <= 40 && previousAmount > 0
-                        && abs(Double(amount - previousAmount)) / Double(previousAmount) <= 0.10 {
-                        chain.append(sorted[index])
+            // 串鏈：每種週期、每筆做起點。
+            var chains: [Chain] = []
+            for spec in periodSpecs {
+                for startIndex in sorted.indices {
+                    var chain: [LedgerTransaction] = [sorted[startIndex]]
+                    var chainIndices: [Int] = [startIndex]
+                    var trialConverted = false
+                    while let last = chain.last, let lastIndex = chainIndices.last {
+                        let previousAmount = amounts[lastIndex]
+                        var best: (cost: Double, index: Int, isTrial: Bool)? = nil
+                        var index = lastIndex + 1
+                        while index < sorted.count {
+                            let gap = gapDays(from: last, to: sorted[index])
+                            if gap > spec.maxGap { break }
+                            let amount = amounts[index]
+                            if amount > 0 {
+                                var deviation: Double? = nil
+                                var isTrial = false
+                                let trialEligible = spec.frequencyRaw == "monthly"
+                                    && gap >= 5 && gap <= 40
+                                    && previousAmount <= amount / 4
+                                    && chainIndices.allSatisfy { amounts[$0] <= amount / 4 }
+                                    && (isKnownMerchant(sorted[index].merchant)
+                                        || isKnownMerchant(last.merchant)
+                                        || effectiveCategoryName(sorted[index]) == "訂閱"
+                                        || effectiveCategoryName(last) == "訂閱")
+                                if trialEligible {
+                                    // 試用轉正價：揀最早嗰筆正價（成本跟間隔走），
+                                    // 唔好跳過首筆付費直接串第二筆。
+                                    isTrial = true
+                                    deviation = Double(gap) / 100.0
+                                } else if gap >= spec.minGap && previousAmount > 0 {
+                                    let ratio = abs(Double(amount - previousAmount)) / Double(previousAmount)
+                                    if ratio <= (variableBill ? 1.5 : 0.15) {
+                                        deviation = ratio
+                                    }
+                                }
+                                if let deviation = deviation {
+                                    var blocked = false
+                                    if !isTrial && !variableBill && deviation > 0.05 {
+                                        // 目標嗰筆自己有上一週期同額系列 → 係另一個
+                                        // 訂閱嘅扣款，唔係呢條鏈加價。
+                                        var earlier = index - 1
+                                        while earlier >= 0 {
+                                            let earlierGap = gapDays(from: sorted[earlier], to: sorted[index])
+                                            if earlierGap > spec.maxGap { break }
+                                            if earlierGap >= spec.minGap
+                                                && !chainIndices.contains(earlier)
+                                                && amounts[earlier] > 0
+                                                && abs(Double(amount - amounts[earlier])) / Double(amounts[earlier]) <= 0.05 {
+                                                blocked = true
+                                                break
+                                            }
+                                            earlier -= 1
+                                        }
+                                    }
+                                    if !blocked {
+                                        let cost = deviation
+                                            + 0.5 * abs(Double(gap - spec.idealGap)) / Double(spec.idealGap)
+                                        if best == nil || cost < (best?.cost ?? .infinity) - 0.0000001 {
+                                            best = (cost: cost, index: index, isTrial: isTrial)
+                                        }
+                                    }
+                                }
+                            }
+                            index += 1
+                        }
+                        guard let chosen = best else { break }
+                        chain.append(sorted[chosen.index])
+                        chainIndices.append(chosen.index)
+                        trialConverted = trialConverted || chosen.isTrial
+                    }
+                    if chain.count >= 2 {
+                        chains.append(Chain(transactions: chain, spec: spec, trialConverted: trialConverted))
                     }
                 }
-                if chain.count >= 2 { chains.append(chain) }
             }
             if chains.isEmpty { continue }
-            chains.sort { ($0.last?.createdAt ?? .distantPast) > ($1.last?.createdAt ?? .distantPast) }
 
-            var accepted: [[LedgerTransaction]] = []
+            // 最新、最多筆嘅鏈優先；重疊鏈（子鏈／雙月子集／年費子集）同
+            // 過期鏈（取消咗、俾新價取代）唔出。
+            chains.sort { lhs, rhs in
+                let lhsLast = lhs.transactions.last?.createdAt ?? .distantPast
+                let rhsLast = rhs.transactions.last?.createdAt ?? .distantPast
+                if lhsLast != rhsLast { return lhsLast > rhsLast }
+                return lhs.transactions.count > rhs.transactions.count
+            }
+            var accepted: [Chain] = []
             for chain in chains {
-                guard let last = chain.last else { continue }
-                let lastAmount = hkdMinor(for: last)
+                guard let chainLast = chain.transactions.last else { continue }
+                if gapDays(from: chainLast, to: latest) > chain.spec.maxGap { continue }
                 let overlaps = accepted.contains { existing in
-                    existing.contains { item in chain.contains { $0 === item } }
+                    existing.transactions.contains { item in
+                        chain.transactions.contains { $0 === item }
+                    }
                 }
-                let sameAmount = accepted.contains { existing in
-                    guard let existingLast = existing.last else { return false }
-                    let existingAmount = hkdMinor(for: existingLast)
-                    return existingAmount > 0
-                        && abs(Double(lastAmount - existingAmount)) / Double(existingAmount) <= 0.10
-                }
-                if !overlaps && !sameAmount { accepted.append(chain) }
+                if !overlaps { accepted.append(chain) }
             }
 
             for chain in accepted {
-                guard let last = chain.last, chain.count >= 2 else { continue }
-                let previous = chain[chain.count - 2]
+                let txns = chain.transactions
+                guard let last = txns.last, txns.count >= 2 else { continue }
+                let previous = txns[txns.count - 2]
+                let spec = chain.spec
+                let lastAmount = hkdMinor(for: last)
+                let previousAmount = hkdMinor(for: previous)
+                let lastStepTrial = chain.trialConverted && previousAmount <= lastAmount / 4
 
                 var gaps: [Int] = []
-                for index in 1..<chain.count {
-                    let gap = calendar.dateComponents(
-                        [.day],
-                        from: calendar.startOfDay(for: chain[index - 1].createdAt),
-                        to: calendar.startOfDay(for: chain[index].createdAt)
-                    ).day ?? 0
-                    gaps.append(gap)
+                for index in 1..<txns.count {
+                    gaps.append(gapDays(from: txns[index - 1], to: txns[index]))
                 }
-                let averageGap = gaps.isEmpty ? 30 : Int((Double(gaps.reduce(0, +)) / Double(gaps.count)).rounded())
+                // 試用鏈嘅平均間隔只計正價對正價嗰啲；未有就用週期理想值。
+                let effectiveGaps: [Int]
+                if chain.trialConverted {
+                    effectiveGaps = gaps.indices.filter { index in
+                        hkdMinor(for: txns[index]) > lastAmount / 4
+                            && hkdMinor(for: txns[index + 1]) > lastAmount / 4
+                    }.map { gaps[$0] }
+                } else {
+                    effectiveGaps = gaps
+                }
+                let averageGap = effectiveGaps.isEmpty
+                    ? spec.idealGap
+                    : Int((Double(effectiveGaps.reduce(0, +)) / Double(effectiveGaps.count)).rounded())
 
                 var score = 0
                 var reasons: [Reason] = []
 
-                if averageGap >= 25 && averageGap <= 35 {
+                if averageGap >= spec.idealMin && averageGap <= spec.idealMax {
                     score += 40
-                    reasons.append(.monthlyGap)
+                    switch spec.frequencyRaw {
+                    case "bimonthly": reasons.append(.bimonthlyGap)
+                    case "yearly": reasons.append(.yearlyGap)
+                    default: reasons.append(.monthlyGap)
+                    }
                 }
 
-                let lastDay = calendar.component(.day, from: last.createdAt)
-                let previousDay = calendar.component(.day, from: previous.createdAt)
-                let rawDayDiff = abs(lastDay - previousDay)
-                let dayDiff = min(rawDayDiff, 31 - rawDayDiff)
-                if dayDiff <= 2 {
-                    score += 25
-                    reasons.append(.similarDay)
-                } else if dayDiff <= 4 {
-                    score += 15
-                    reasons.append(.closeDay)
+                if spec.frequencyRaw == "yearly" {
+                    let deviation = abs((gaps.last ?? 365) - 365)
+                    if deviation <= 7 {
+                        score += 25
+                        reasons.append(.similarDay)
+                    } else if deviation <= 14 {
+                        score += 15
+                        reasons.append(.closeDay)
+                    }
+                } else {
+                    let lastDay = calendar.component(.day, from: last.createdAt)
+                    let previousDay = calendar.component(.day, from: previous.createdAt)
+                    let rawDayDiff = abs(lastDay - previousDay)
+                    let dayDiff = min(rawDayDiff, 31 - rawDayDiff)
+                    if dayDiff <= 2 {
+                        score += 25
+                        reasons.append(.similarDay)
+                    } else if dayDiff <= 4 {
+                        score += 15
+                        reasons.append(.closeDay)
+                    }
                 }
 
-                let lastAmount = hkdMinor(for: last)
-                let previousAmount = hkdMinor(for: previous)
-                if lastAmount == previousAmount && lastAmount > 0 {
+                if lastStepTrial {
+                    reasons.append(.trialConverted)
+                } else if lastAmount == previousAmount && lastAmount > 0 {
                     score += 25
                     reasons.append(.sameAmount)
                 } else if previousAmount > 0
@@ -258,10 +421,13 @@ enum SubscriptionRadar {
                     reasons.append(.similarAmount)
                 }
 
-                let categoryNames = chain.map { effectiveCategoryName($0) }
+                let categoryNames = txns.map { effectiveCategoryName($0) }
                 if categoryNames.contains(where: { $0 == "訂閱" || $0 == "電訊" || $0 == "通訊" }) {
                     score += 20
                     reasons.append(.subscriptionCategory)
+                } else if categoryNames.contains("家居水電") {
+                    score += 20
+                    reasons.append(.billCategory)
                 }
                 if isKnownMerchant(last.merchant) {
                     score += 20
@@ -272,19 +438,31 @@ enum SubscriptionRadar {
                     score -= 25
                     reasons.append(.dailyCategory)
                 }
-                if chain.count >= 3 {
+                if txns.count >= 3 {
                     score += 15
                     reasons.append(.threePlusRegular)
                 }
 
                 score = max(0, min(100, score))
-                let confidence: Confidence
-                if score >= 85 || (chain.count >= 3 && score >= 70) {
+                var confidence: Confidence
+                if score >= 85 || (txns.count >= 3 && score >= 70) {
                     confidence = .certain
                 } else if score >= 55 {
                     confidence = .suspected
                 } else {
                     continue
+                }
+                // 試用轉付費、得一筆正價：證據未夠，封頂疑似。
+                if lastStepTrial { confidence = .suspected }
+
+                let nextExpectedDate: Date
+                switch spec.frequencyRaw {
+                case "bimonthly":
+                    nextExpectedDate = calendar.date(byAdding: .month, value: 2, to: last.createdAt) ?? last.createdAt
+                case "yearly":
+                    nextExpectedDate = calendar.date(byAdding: .year, value: 1, to: last.createdAt) ?? last.createdAt
+                default:
+                    nextExpectedDate = calendar.date(byAdding: .day, value: averageGap, to: last.createdAt) ?? last.createdAt
                 }
 
                 let candidate = Candidate(
@@ -292,17 +470,19 @@ enum SubscriptionRadar {
                     normalizedMerchant: normalized,
                     score: score,
                     confidence: confidence,
-                    count: chain.count,
+                    count: txns.count,
                     amountMinor: last.amountMinor,
                     currencyCode: last.currencyCode,
                     accountName: last.accountName,
                     categoryName: effectiveCategoryName(last),
                     averageGapDays: averageGap,
                     lastDate: last.createdAt,
-                    nextExpectedDate: calendar.date(byAdding: .day, value: averageGap, to: last.createdAt) ?? last.createdAt,
-                    priceUp: previousAmount > 0 && Double(lastAmount) > Double(previousAmount) * 1.02,
+                    nextExpectedDate: nextExpectedDate,
+                    priceUp: !lastStepTrial && !variableBill
+                        && previousAmount > 0 && Double(lastAmount) > Double(previousAmount) * 1.02,
+                    frequencyRaw: spec.frequencyRaw,
                     reasons: reasons,
-                    evidence: chain.map { transaction in
+                    evidence: txns.map { transaction in
                         Evidence(
                             date: transaction.createdAt,
                             amountMinor: transaction.amountMinor,
@@ -313,16 +493,17 @@ enum SubscriptionRadar {
                 )
 
                 if ignoredKeys.contains(candidate.ignoreKey) { continue }
-                // 已有差唔多金額嘅同商戶規則就唔再提示（加價超過 15% 先再出）。
+                // 已有同商戶、同週期、金額接近（≤5%）嘅啟用規則就唔再提示；
+                // 加價超過 5%（88→98）或者同商戶第二個訂閱要再出嚟俾用戶處理。
+                // 可變金額賬單金額本身浮動，同週期規則存在就當已追蹤。
+                // 停用咗嘅規則唔抑制——取消後恢復扣款要提示返。
                 let alreadyTracked = existingRules.contains { rule in
-                    let ruleNormalized = normalizedMerchant(rule.merchant)
-                    let sameMerchant = ruleNormalized == normalized
-                        || ruleNormalized.hasPrefix(normalized + " ")
-                        || normalized.hasPrefix(ruleNormalized + " ")
-                    if !sameMerchant { return false }
-                    let ruleAmount = FeatureStore.hkdEquivalent(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
-                    if ruleAmount <= 0 || lastAmount <= 0 { return true }
-                    return abs(Double(lastAmount - ruleAmount)) / Double(ruleAmount) <= 0.15
+                    guard rule.enabled else { return false }
+                    guard rule.frequencyRaw.lowercased() == candidate.frequencyRaw else { return false }
+                    guard sameMerchant(ruleMerchant: rule.merchant, normalizedMerchant: normalized) else { return false }
+                    if variableBill { return true }
+                    return amountClose(rule: rule, amountMinor: candidate.amountMinor,
+                                       currencyCode: candidate.currencyCode, tolerance: 0.05)
                 }
                 if alreadyTracked { continue }
 
@@ -337,7 +518,30 @@ enum SubscriptionRadar {
         }
     }
 
-    /// 確認候選 → RecurringRule（monthly；日子 clamp 1–28 跟現有規則慣例）。
+    /// 商戶名對唔對得上（正規化後相等，或者一邊係另一邊嘅前綴詞組，
+    /// 例如規則「Netflix 標準」對交易「Netflix」）。
+    static func sameMerchant(ruleMerchant: String, normalizedMerchant normalized: String) -> Bool {
+        let ruleNormalized = normalizedMerchant(ruleMerchant)
+        if ruleNormalized.isEmpty || normalized.isEmpty { return false }
+        return ruleNormalized == normalized
+            || ruleNormalized.hasPrefix(normalized + " ")
+            || normalized.hasPrefix(ruleNormalized + " ")
+    }
+
+    /// 規則金額同指定金額係咪接近：同貨幣直接比原額（匯率波動唔當加價），
+    /// 異貨幣先用港幣等值比。
+    static func amountClose(rule: RecurringRule, amountMinor: Int, currencyCode: String, tolerance: Double) -> Bool {
+        if rule.currencyCode.uppercased() == currencyCode.uppercased() {
+            guard rule.amountMinor > 0 else { return amountMinor == rule.amountMinor }
+            return abs(Double(amountMinor - rule.amountMinor)) / Double(rule.amountMinor) <= tolerance
+        }
+        let ruleAmount = FeatureStore.hkdEquivalent(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
+        let amount = FeatureStore.hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
+        guard ruleAmount > 0 else { return false }
+        return abs(Double(amount - ruleAmount)) / Double(ruleAmount) <= tolerance
+    }
+
+    /// 確認候選 → RecurringRule（週期跟偵測結果；日子 clamp 1–28 跟現有規則慣例）。
     static func makeRule(from candidate: Candidate, calendar: Calendar = .current) -> RecurringRule {
         let day = min(max(calendar.component(.day, from: candidate.lastDate), 1), 28)
         var rule = RecurringRule(
@@ -349,10 +553,60 @@ enum SubscriptionRadar {
             accountName: candidate.accountName.isEmpty ? "信用卡" : candidate.accountName,
             dayOfMonth: day
         )
-        rule.frequencyRaw = "monthly"
+        rule.frequencyRaw = candidate.frequencyRaw
         rule.nextDate = candidate.nextExpectedDate
         rule.enabled = true
         return rule
+    }
+
+    /// 確認候選入規則清單：加價／恢復扣款嗰陣更新返現有同商戶同週期規則
+    /// （金額、下次日期、重新啟用），唔好加多一條重複規則兩邊一齊產生；
+    /// 同商戶第二個訂閱（金額唔同、唔係加價證據）就照加新規則。
+    /// 回傳新清單同有冇更新咗現有規則。
+    static func applying(
+        candidate: Candidate,
+        to rules: [RecurringRule],
+        calendar: Calendar = .current
+    ) -> (rules: [RecurringRule], updatedExisting: Bool) {
+        let previousEvidenceAmount = candidate.priceUp
+            ? candidate.evidence.dropLast().last?.amountMinor
+            : nil
+        let matches = rules.indices.filter { index in
+            let rule = rules[index]
+            guard rule.frequencyRaw.lowercased() == candidate.frequencyRaw else { return false }
+            guard sameMerchant(ruleMerchant: rule.merchant, normalizedMerchant: candidate.normalizedMerchant) else { return false }
+            if amountClose(rule: rule, amountMinor: candidate.amountMinor,
+                           currencyCode: candidate.currencyCode, tolerance: 0.05) {
+                return true
+            }
+            if let previousEvidenceAmount = previousEvidenceAmount {
+                return amountClose(rule: rule, amountMinor: previousEvidenceAmount,
+                                   currencyCode: candidate.currencyCode, tolerance: 0.05)
+            }
+            return false
+        }
+        let candidateDay = calendar.component(.day, from: candidate.lastDate)
+        let chosenIndex: Int?
+        if matches.count == 1 {
+            chosenIndex = matches.first
+        } else {
+            // 多條同商戶規則：揀扣款日最接近嗰條；揀唔到就當新訂閱加。
+            chosenIndex = matches.first { index in
+                let rawDiff = abs(rules[index].dayOfMonth - candidateDay)
+                return min(rawDiff, 31 - rawDiff) <= 4
+            }
+        }
+        var updated = rules
+        if let index = chosenIndex {
+            updated[index].amountMinor = candidate.amountMinor
+            updated[index].currencyCode = candidate.currencyCode
+            updated[index].dayOfMonth = min(max(candidateDay, 1), 28)
+            updated[index].nextDate = candidate.nextExpectedDate
+            updated[index].enabled = true
+            return (rules: updated, updatedExisting: true)
+        }
+        updated.append(makeRule(from: candidate, calendar: calendar))
+        return (rules: updated, updatedExisting: false)
     }
 }
 
@@ -427,8 +681,8 @@ enum SubscriptionRadarStore {
 
 enum SubscriptionDueDate {
 
-    /// 下次到期日：monthly / yearly 跟 nextDate 向前滾（冇 nextDate 就用 dayOfMonth 計）；
-    /// daily / weekly 跟 nextDate 以 1 / 7 日向前滾。
+    /// 下次到期日：monthly / bimonthly / yearly 跟 nextDate 向前滾
+    /// （冇 nextDate 就用 dayOfMonth 計）；daily / weekly 跟 nextDate 以 1 / 7 日向前滾。
     static func nextDueDate(for rule: RecurringRule, from reference: Date = Date(), calendar: Calendar = .current) -> Date {
         let today = calendar.startOfDay(for: reference)
         let frequency = rule.frequencyRaw.lowercased()
@@ -446,12 +700,11 @@ enum SubscriptionDueDate {
             if let nextDate = rule.nextDate {
                 // 保留原定月／日向前滾：2 月 29 號年費喺非閏年係 2 月 28，
                 // 到閏年要返去 29，唔好逐年加一年漂移走。
-                let anchor = calendar.dateComponents([.month, .day], from: nextDate)
+                let anchorDay = calendar.component(.day, from: nextDate)
                 var date = calendar.startOfDay(for: nextDate)
                 while date < today {
-                    let nextYear = calendar.component(.year, from: date) + 1
-                    date = clampedDate(year: nextYear, month: anchor.month ?? 1,
-                                       day: anchor.day ?? 1, calendar: calendar) ?? today
+                    date = advancedDate(from: date, frequencyRaw: frequency,
+                                        anchorDay: anchorDay, calendar: calendar)
                 }
                 return date
             }
@@ -463,19 +716,16 @@ enum SubscriptionDueDate {
                 date = calendar.date(byAdding: .year, value: 1, to: date) ?? today
             }
             return date
-        default: // monthly（同未知頻率當 monthly）
+        default: // monthly / bimonthly（未知頻率當 monthly）
+            let stepMonths = frequency == "bimonthly" ? 2 : 1
             if let nextDate = rule.nextDate {
                 // 保留原定日子向前滾：1 月 31 號到期，2 月夾到月尾，
                 // 3 月要返去 31，唔好逐月加一個月漂移做 28／29 號。
                 let anchorDay = calendar.component(.day, from: nextDate)
                 var date = calendar.startOfDay(for: nextDate)
                 while date < today {
-                    let components = calendar.dateComponents([.year, .month], from: date)
-                    var year = components.year ?? 2000
-                    var month = (components.month ?? 1) + 1
-                    if month > 12 { month = 1; year += 1 }
-                    date = clampedDate(year: year, month: month, day: anchorDay,
-                                       calendar: calendar) ?? today
+                    date = advancedDate(from: date, frequencyRaw: frequency,
+                                        anchorDay: anchorDay, calendar: calendar)
                 }
                 return date
             }
@@ -484,7 +734,7 @@ enum SubscriptionDueDate {
             components.day = day
             var date = calendar.date(from: components) ?? today
             if date < today {
-                date = calendar.date(byAdding: .month, value: 1, to: date) ?? today
+                date = calendar.date(byAdding: .month, value: stepMonths, to: date) ?? today
             }
             return date
         }
@@ -505,6 +755,41 @@ enum SubscriptionDueDate {
         return calendar.date(from: target)
     }
 
+    /// 由一個到期日推去下一個週期，保留 anchor 日子（1 月 31 號月費
+    /// 下次係 2 月 28，再下次返 3 月 31；2 月 29 號年費非閏年 2 月 28、
+    /// 閏年返 29）。RecurringGenerator 同 nextDueDate 共用，唔好用
+    /// date(byAdding: .month) 逐次加，日子會漂移走。
+    static func advancedDate(
+        from date: Date,
+        frequencyRaw: String,
+        anchorDay: Int? = nil,
+        calendar: Calendar = .current
+    ) -> Date {
+        let start = calendar.startOfDay(for: date)
+        let anchor = anchorDay ?? calendar.component(.day, from: start)
+        let components = calendar.dateComponents([.year, .month], from: start)
+        let year = components.year ?? 2000
+        let month = components.month ?? 1
+        switch frequencyRaw.lowercased() {
+        case "daily":
+            return calendar.date(byAdding: .day, value: 1, to: start) ?? start
+        case "weekly":
+            return calendar.date(byAdding: .day, value: 7, to: start) ?? start
+        case "yearly":
+            return clampedDate(year: year + 1, month: month, day: anchor, calendar: calendar) ?? start
+        case "bimonthly":
+            var nextYear = year
+            var nextMonth = month + 2
+            if nextMonth > 12 { nextMonth -= 12; nextYear += 1 }
+            return clampedDate(year: nextYear, month: nextMonth, day: anchor, calendar: calendar) ?? start
+        default: // monthly
+            var nextYear = year
+            var nextMonth = month + 1
+            if nextMonth > 12 { nextMonth = 1; nextYear += 1 }
+            return clampedDate(year: nextYear, month: nextMonth, day: anchor, calendar: calendar) ?? start
+        }
+    }
+
     static func daysUntil(_ date: Date, from reference: Date = Date(), calendar: Calendar = .current) -> Int {
         calendar.dateComponents(
             [.day],
@@ -513,10 +798,13 @@ enum SubscriptionDueDate {
         ).day ?? 0
     }
 
-    /// 每月等值（顯示貨幣 minor units）：yearly ÷12、weekly ×52÷12、daily ×30。
+    /// 每月等值（顯示貨幣 minor units）：yearly ÷12、bimonthly ÷2、
+    /// weekly ×52÷12、daily ×30。
     static func monthlyEquivalentMinor(for rule: RecurringRule) -> Int {
         let converted = FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
         switch rule.frequencyRaw.lowercased() {
+        case "bimonthly":
+            return Int((Double(converted) / 2.0).rounded())
         case "yearly":
             return Int((Double(converted) / 12.0).rounded())
         case "weekly":
@@ -575,6 +863,8 @@ enum HKSubscriptionCatalog {
         var name: String
         /// 港幣月費；nil = 金額自己填（家居賬單）。
         var priceHKD: Double?
+        /// 週期："monthly" / "bimonthly"（中電住宅電費每兩個月一張單）/ "yearly"。
+        var cycleRaw: String = "monthly"
         var people: Int = 1
         /// 價錢後綴，例如「起」「約」。
         var priceSuffix: String = ""
@@ -660,7 +950,7 @@ enum HKSubscriptionCatalog {
         ]),
         // 家居賬單（金額自填，分類 家居水電）
         Entry(name: "中電", systemImage: "bolt.fill", category: .utilities, aliases: "clp 電力", plans: [
-            Plan(name: "每月賬單", priceHKD: nil)
+            Plan(name: "每兩個月賬單", priceHKD: nil, cycleRaw: "bimonthly")
         ]),
         Entry(name: "港燈", systemImage: "lightbulb.fill", category: .utilities, aliases: "hk electric 電力", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
@@ -725,8 +1015,8 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
     var name: String
     var amountText: String
     var currencyCode: String
-    /// "monthly" / "yearly"（編輯舊 daily / weekly 規則時保留原值，表格只俾揀月／年，
-    /// 用戶唔改週期就唔會被改走——見 SubscriptionRuleEditorView 週期 Picker）。
+    /// "monthly" / "bimonthly" / "yearly"（編輯舊 daily / weekly 規則時保留原值，
+    /// 表格俾揀月／雙月／年，用戶唔改週期就唔會被改走——見編輯頁週期 Picker）。
     var cycleRaw: String
     var nextDate: Date
     var accountName: String
@@ -805,7 +1095,7 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
             name: useServiceNameOnly ? catalogEntry.name : catalogEntry.name + " " + plan.name,
             amountText: amountText,
             currencyCode: "HKD",
-            cycleRaw: "monthly",
+            cycleRaw: plan.cycleRaw,
             accountName: account,
             categoryName: catalogEntry.category.ledgerCategoryName
         )
@@ -911,6 +1201,7 @@ struct SubscriptionRuleEditorView: View {
                     }
                     Picker(t("週期", "Cycle"), selection: $draft.cycleRaw) {
                         Text(t("每月", "Monthly")).tag("monthly")
+                        Text(t("每兩個月", "Bimonthly")).tag("bimonthly")
                         Text(t("每年", "Yearly")).tag("yearly")
                         if draft.cycleRaw == "daily" {
                             Text(t("每日（舊規則）", "Daily (existing)")).tag("daily")
@@ -921,10 +1212,10 @@ struct SubscriptionRuleEditorView: View {
                     }
                     .pickerStyle(.segmented)
                     DatePicker(t("下次扣款日", "Next charge date"), selection: $draft.nextDate, displayedComponents: .date)
-                    if draft.cycleRaw == "yearly", let amountMinor = draft.amountMinor {
+                    if draft.cycleRaw == "yearly" || draft.cycleRaw == "bimonthly", let amountMinor = draft.amountMinor {
                         Text(t("每月等值約 ", "Monthly equivalent ≈ ")
                             + FeatureStore.maskedBalanceText(
-                                Int((Double(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: draft.currencyCode)) / 12.0).rounded())
+                                Int((Double(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: draft.currencyCode)) / (draft.cycleRaw == "yearly" ? 12.0 : 2.0)).rounded())
                             ))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
@@ -1402,8 +1693,8 @@ struct SubscriptionRadarView: View {
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text(t("\(enabledCount) 個啟用中・年費已除 12 計入每月等值",
-                   "\(enabledCount) active · yearly plans counted as ÷12 monthly"))
+            Text(t("\(enabledCount) 個啟用中・年費除 12、雙月賬單除 2 計入每月等值",
+                   "\(enabledCount) active · yearly ÷12, bimonthly bills ÷2 in monthly equivalent"))
                 .font(.caption)
                 .foregroundStyle(Theme.heroCaption)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1424,8 +1715,8 @@ struct SubscriptionRadarView: View {
                 systemImage: "dot.radiowaves.left.and.right"
             )
             if detected.isEmpty {
-                Text(t("未偵測到定期扣款（計分制：相隔約一個月、日子同金額接近先提示）。",
-                       "No recurring charges detected (scoring: ~monthly gap, similar day and amount)."))
+                Text(t("未偵測到定期扣款（計分制：相隔約一個月／兩個月／一年、日子同金額接近先提示）。",
+                       "No recurring charges detected (scoring: ~monthly / bimonthly / yearly gap, similar day and amount)."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1472,6 +1763,7 @@ struct SubscriptionRadarView: View {
             }
 
             Text(t("下次預計 ", "Next expected ") + dateText(candidate.nextExpectedDate)
+                + "・" + cycleLabel(candidate.frequencyRaw)
                 + t("・約每 \(candidate.averageGapDays) 日", " · every ~\(candidate.averageGapDays) days")
                 + (candidate.priceUp ? t("・已加價", " · price up") : ""))
                 .font(.caption)
@@ -1549,23 +1841,41 @@ struct SubscriptionRadarView: View {
     }
 
     private func confirmCandidate(_ candidate: SubscriptionRadar.Candidate) {
-        var updated = FeatureStore.recurringRules
-        let rule = SubscriptionRadar.makeRule(from: candidate)
-        updated.append(rule)
-        FeatureStore.recurringRules = updated
-        rules = updated
-        message = t("已加入訂閱：\(candidate.merchant)（每月 \(rule.dayOfMonth) 號）",
-                    "Added subscription: \(candidate.merchant) (monthly, day \(rule.dayOfMonth))")
+        // 加價／恢復扣款：更新返現有規則，唔好加多一條重複產生。
+        let result = SubscriptionRadar.applying(candidate: candidate, to: FeatureStore.recurringRules)
+        FeatureStore.recurringRules = result.rules
+        rules = result.rules
+        if result.updatedExisting {
+            message = t("已更新訂閱：\(candidate.merchant)（\(cycleLabel(candidate.frequencyRaw))）",
+                        "Updated subscription: \(candidate.merchant) (\(cycleLabel(candidate.frequencyRaw)))")
+        } else {
+            message = t("已加入訂閱：\(candidate.merchant)（\(cycleLabel(candidate.frequencyRaw))）",
+                        "Added subscription: \(candidate.merchant) (\(cycleLabel(candidate.frequencyRaw)))")
+        }
+    }
+
+    private func cycleLabel(_ frequencyRaw: String) -> String {
+        switch frequencyRaw.lowercased() {
+        case "bimonthly": return t("每兩個月", "Every 2 months")
+        case "yearly": return t("每年", "Yearly")
+        case "weekly": return t("每週", "Weekly")
+        case "daily": return t("每日", "Daily")
+        default: return t("每月", "Monthly")
+        }
     }
 
     private func reasonText(_ reason: SubscriptionRadar.Reason) -> String {
         switch reason {
         case .monthlyGap: return t("相隔約一個月", "~monthly gap")
+        case .bimonthlyGap: return t("相隔約兩個月", "~bimonthly gap")
+        case .yearlyGap: return t("相隔約一年", "~yearly gap")
         case .similarDay: return t("每月差唔多日子", "similar day monthly")
         case .closeDay: return t("日子接近", "close day")
         case .sameAmount: return t("金額一樣", "same amount")
         case .similarAmount: return t("金額接近", "similar amount")
         case .subscriptionCategory: return t("訂閱／電訊分類", "subscription/telecom category")
+        case .billCategory: return t("家居賬單分類", "utility bill category")
+        case .trialConverted: return t("試用轉付費", "trial converted to paid")
         case .knownMerchant: return t("已知訂閱商戶", "known subscription merchant")
         case .dailyCategory: return t("日常分類扣分", "daily category penalty")
         case .threePlusRegular: return t("3 筆或以上規律", "3+ regular charges")
@@ -1649,7 +1959,7 @@ struct SubscriptionRadarView: View {
                     .foregroundStyle(Theme.expense)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                    if rule.frequencyRaw.lowercased() == "yearly" {
+                    if rule.frequencyRaw.lowercased() == "yearly" || rule.frequencyRaw.lowercased() == "bimonthly" {
                         Text(t("每月約 ", "≈") + FeatureStore.maskedBalanceText(SubscriptionDueDate.monthlyEquivalentMinor(for: rule)) + t("／月", "/mo"))
                             .font(.caption2)
                             .foregroundStyle(Theme.secondaryText)
@@ -1674,6 +1984,7 @@ struct SubscriptionRadarView: View {
 
     private func cycleText(_ rule: RecurringRule) -> String {
         switch rule.frequencyRaw.lowercased() {
+        case "bimonthly": return t("每兩個月", "Every 2 months")
         case "yearly": return t("每年", "Yearly")
         case "weekly": return t("每週", "Weekly")
         case "daily": return t("每日", "Daily")

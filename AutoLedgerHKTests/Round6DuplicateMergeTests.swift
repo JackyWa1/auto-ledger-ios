@@ -641,14 +641,14 @@ final class Round6DuplicateMergeTests: XCTestCase {
         // 門檻之後先開：第一個通知入咗待確認，第二個通知俾門檻自動確認，
         // 合併後保留嗰筆變已確認，唔使用戶再撳一次。
         FeatureStore.autoConfirmThresholdHKD = 100
-        let existing = txn(base, merchant: "百佳", status: .pending,
-            category: .supermarket, sender: "Wallet",
+        let existing = txn(base, merchant: "百佳",
+            category: .supermarket, status: .pending, sender: "Wallet",
             rawMessage: "Wallet 百佳 HKD 68.00", needsReview: true)
         let autoConfirm = FeatureStore.shouldAutoConfirm(
             merchant: "PARKNSHOP", amountMinor: 6800, currencyCode: "HKD")
         XCTAssertTrue(autoConfirm)
         let candidate = txn(base.addingTimeInterval(20 * 60), merchant: "PARKNSHOP",
-            status: autoConfirm ? .confirmed : .pending, category: .supermarket,
+            category: .supermarket, status: autoConfirm ? .confirmed : .pending,
             sender: "HSBC", rawMessage: "HSBC PARKNSHOP 簽賬 HKD 68.00",
             needsReview: !autoConfirm)
         XCTAssertEqual(try mergeOutcome(existing: existing, candidate: candidate), .duplicate)
