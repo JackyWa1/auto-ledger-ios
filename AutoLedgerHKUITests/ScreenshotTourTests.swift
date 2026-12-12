@@ -145,7 +145,7 @@ final class ScreenshotTourTests: XCTestCase {
                 return
             }
         }
-        drag(fromX: 0.5, fromY: 0.06, toX: 0.5, toY: 0.9)
+        drag(fromX: 0.5, fromY: 0.12, toX: 0.5, toY: 0.95)
         wait(0.5)
     }
 
@@ -218,7 +218,7 @@ final class ScreenshotTourTests: XCTestCase {
         // 撳咗種子待確認就會消失，後面設定 → 待確認交易冇嘢影。
         let pendingIcons = ["xmark", "pencil", "checkmark"].filter { app.buttons[$0].exists }
         print("ScreenshotTour pending icon buttons present: \(pendingIcons)")
-        if tapIfExists("查看全部", maxSwipes: 0) {
+        if tapIfExists("查看全部", containing: true, maxSwipes: 0) {
             snap("02-pending-sheet")
             dismissSheet() // 關閉
         }
@@ -249,7 +249,7 @@ final class ScreenshotTourTests: XCTestCase {
         }
 
         // MARK: 編輯自己新增嗰筆 + 分拆入口
-        if tapIfExists("UITestMerchant", maxSwipes: 4) {
+        if tapIfExists("UITestMerchant", maxSwipes: 8) {
             snap("07-edit-transaction")
             // 分拆／移去垃圾桶喺編輯器最底 section。
             if scrollToText("分拆交易", maxSwipes: 6) {
@@ -287,7 +287,8 @@ final class ScreenshotTourTests: XCTestCase {
             snap("13-ledger-budget")
             if tapIfExists("修改", maxSwipes: 5) || tapIfExists("設定預算", maxSwipes: 2) {
                 snap("14-budget-editor")
-                dismissSheet() // 預算編輯 sheet 冇取消掣，拖落閂
+                // 預算編輯 sheet 冇取消掣，拖落閂唔到；撳儲存預算（同額）閂返。
+                if !tapIfExists("儲存預算", maxSwipes: 0) { dismissSheet() }
             }
         }
         if tapIfExists("備註", maxSwipes: 0) { snap("15-ledger-notes") }

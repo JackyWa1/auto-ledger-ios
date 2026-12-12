@@ -710,6 +710,15 @@ enum CardRepaymentHelper {
     static func relevantDueDate(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Date {
         let today = calendar.startOfDay(for: reference)
         let candidate = date(day: rule.dueDay, inMonthOf: today, calendar: calendar)
+        // 跨月逾期：上個月還款日過咗 14 日內又未還，唔好因為今個月還款日未到就唔見咗。
+        let previousMonth = calendar.date(byAdding: .month, value: -1, to: today) ?? today
+        let previousCandidate = date(day: rule.dueDay, inMonthOf: previousMonth, calendar: calendar)
+        if previousCandidate < today {
+            let previousOverdueDays = calendar.dateComponents([.day], from: previousCandidate, to: today).day ?? 0
+            if previousOverdueDays <= 14 && !isPaid(rule: rule, dueDate: previousCandidate) {
+                return previousCandidate
+            }
+        }
         if candidate >= today { return candidate }
         let overdueDays = calendar.dateComponents([.day], from: candidate, to: today).day ?? 0
         if overdueDays <= 14 && !isPaid(rule: rule, dueDate: candidate) {
