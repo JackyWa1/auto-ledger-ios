@@ -3952,6 +3952,10 @@ enum LocalAIAnswer {
             "小巴退款", "小巴退回", "電車退款", "電車退回",
             "九巴退款", "九巴退回", "高鐵退款", "高鐵退回",
             "天星小輪退款", "車費回贈", "乘車回贈",
+            // Round55 sweep：高鐵票船票退款回贈問法
+            // 以前俾交通開支主題搶走（含高鐵字眼）。
+            "高鐵票退款", "高鐵票退回", "高鐵票回贈",
+            "船票回贈", "港澳船票退款",
             "mtr refund", "bus refund", "taxi refund",
             "fare refund", "transport refund",
             "monthly pass refund"
@@ -3993,7 +3997,10 @@ enum LocalAIAnswer {
                                                    "高鐵退回",
                                                    "天星小輪退款",
                                                    "車費回贈",
-                                                   "乘車回贈"],
+                                                   "乘車回贈",
+                                                   "高鐵票退款",
+                                                   "高鐵票回贈",
+                                                   "船票回贈"],
                                  englishKeywords: ["fare refund",
                                                    "transport refund",
                                                    "mtr refund",
@@ -4416,6 +4423,10 @@ enum LocalAIAnswer {
             "門票回贈", "戲院回贈", "課金回贈",
             "戲飛退回", "戲院退回", "演唱會退回",
             "門票退回", "課金退回", "中獎", "派彩",
+            // Round55 sweep：Klook／KKday 回贈問法
+            // 以前俾旅行開支主題搶走。
+            "klook回贈", "kkday回贈",
+            "klook退款", "kkday退款",
             "entertainment refund", "concert refund"
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
@@ -4444,7 +4455,11 @@ enum LocalAIAnswer {
                                                    "門票退回",
                                                    "課金退回",
                                                    "中獎獎金",
-                                                   "派彩"],
+                                                   "派彩",
+                                                   "klook回贈",
+                                                   "kkday回贈",
+                                                   "klook退款",
+                                                   "kkday退款"],
                                  englishKeywords: ["entertainment refund",
                                                    "concert refund",
                                                    "movie ticket refund"])
@@ -5393,6 +5408,14 @@ enum LocalAIAnswer {
             "酒店回贈", "旅行團退款", "旅行團退回",
             "旅行退款", "旅遊退款", "住宿退款",
             "訂房退款", "郵輪退款", "延誤賠償",
+            // Round55 sweep：旅行團住宿訂房郵輪景點
+            // 自由行回贈問法以前俾旅行開支主題搶走。
+            "旅行團回贈", "住宿回贈", "住宿退回",
+            "訂房回贈", "訂房退回", "民宿回贈",
+            "郵輪回贈", "郵輪退回", "景點回贈",
+            "景點門票回贈", "導遊費回贈",
+            "自由行回贈", "機加酒回贈",
+            "航班回贈", "租車回贈",
             "flight refund", "hotel refund",
             "travel refund"
         ].contains { query.contains($0) }
@@ -5415,7 +5438,19 @@ enum LocalAIAnswer {
                                                    "住宿退款",
                                                    "訂房退款",
                                                    "郵輪退款",
-                                                   "延誤賠償"],
+                                                   "延誤賠償",
+                                                   "旅行團回贈",
+                                                   "住宿回贈",
+                                                   "訂房回贈",
+                                                   "民宿回贈",
+                                                   "郵輪回贈",
+                                                   "景點回贈",
+                                                   "景點門票回贈",
+                                                   "導遊費回贈",
+                                                   "自由行回贈",
+                                                   "機加酒回贈",
+                                                   "航班回贈",
+                                                   "租車回贈"],
                                  englishKeywords: ["flight refund",
                                                    "hotel refund",
                                                    "travel refund"])
@@ -5460,6 +5495,18 @@ enum LocalAIAnswer {
                 "旅遊津貼", "旅行津貼", "出差津貼",
                 "差旅津貼", "導遊收入", "導遊工資",
                 "領隊工資", "旅行社工資",
+                // Round55 sweep：旅行旅遊酒店旅行社
+                // 工資佣金獎金問法唔俾旅行開支主題搶
+                // 走。
+                "旅行工資", "旅行佣金", "旅行獎金",
+                "旅遊工資", "旅遊佣金", "旅遊獎金",
+                "酒店工資", "酒店佣金", "酒店獎金",
+                "旅行社佣金", "旅行社獎金",
+                "旅行社收入", "旅遊公司佣金",
+                "國泰工資", "klook工資",
+                "klook佣金", "導遊佣金",
+                "導遊獎金", "領隊佣金",
+                "領隊獎金",
                 "旅遊保險", "學校旅行", "遊學",
                 "交流團", "蜜月", "婚宴", "婚禮",
                 "外傭", "家傭", "寵物酒店",
@@ -5528,6 +5575,180 @@ enum LocalAIAnswer {
                                                    "agoda",
                                                    "klook",
                                                    "expedia"])
+        }
+        // Round55：訂閱主題——訂閱開支／Netflix／
+        // Spotify／iCloud／串流／軟件訂閱問法以前
+        // 認唔到主題（分類名係「訂閱」，但品牌問法
+        // 跌入今個月總支出、今年訂閱開支俾定期規則
+        // 分支答每月等值答非所問）；訂閱退款、訂閱
+        // 津貼同開支分開計，訂閱津貼平台工資唔計入
+        // 開支。排喺旅行之後、強積金稅務之前：「訂
+        // 閱交稅幾多」照答稅（守衛）；健身會籍（健
+        // 身主題排先）、寬頻電話（水電主題排先）、
+        // 超市會員（買餸主題排先）、月捐認購廣告收
+        // 益唔俾呢度搶走。明講種類（Netflix／影視
+        // ／音樂／雲端軟件／遊戲）嗰陣只計嗰種，唔
+        // 俾全部訂閱總額答非所問。主題按商戶／備註
+        // 關鍵字配對。「訂閱每月幾多／訂閱總數」照
+        // 舊俾定期規則分支答（isSubscriptionQuestion
+        // 守衛），唔入呢度。
+        let asksSubscriptionIncome = [
+            "訂閱退款", "訂閱退回", "訂閱回贈",
+            "訂閱費退款", "自動續訂退款", "續訂退款",
+            "取消訂閱退款", "串流訂閱退款",
+            "netflix退款", "netflix回贈",
+            "spotify退款", "icloud退款",
+            "subscription refund"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksSubscriptionIncome {
+            return TopicQuestion(labelZh: "訂閱退款",
+                                 labelEn: "subscription refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["訂閱退款",
+                                                   "訂閱退回",
+                                                   "訂閱回贈",
+                                                   "訂閱費退款",
+                                                   "自動續訂退款",
+                                                   "續訂退款",
+                                                   "取消訂閱退款",
+                                                   "串流訂閱退款",
+                                                   "netflix退款",
+                                                   "netflix回贈",
+                                                   "spotify退款",
+                                                   "icloud退款"],
+                                 englishKeywords: ["subscription refund"])
+        }
+        let asksSubscriptionAllowance = [
+            "訂閱津貼", "訂閱補貼", "串流津貼",
+            "subscription allowance"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksSubscriptionAllowance {
+            return TopicQuestion(labelZh: "訂閱津貼",
+                                 labelEn: "subscription allowances",
+                                 direction: .income,
+                                 chineseKeywords: ["訂閱津貼",
+                                                   "訂閱補貼",
+                                                   "串流津貼"],
+                                 englishKeywords: ["subscription allowance"])
+        }
+        let asksSubscriptionExpense = ([
+            "訂閱開支", "訂閱支出", "訂閱費",
+            "自動續訂", "續訂費", "會員月費",
+            "會員年費", "串流訂閱", "影視訂閱",
+            "音樂訂閱", "軟件訂閱", "雲端訂閱",
+            "遊戲訂閱", "報紙訂閱", "雜誌訂閱",
+            "netflix", "spotify", "disney+",
+            "icloud", "youtube premium",
+            "apple music", "now tv", "mytvsuper",
+            "hbo max", "prime video", "kkbox",
+            "joox", "google one", "microsoft 365",
+            "chatgpt", "notion", "canva",
+            "dropbox", "adobe", "patreon",
+            "ps plus", "game pass",
+            "subscription expense",
+            "streaming subscription"
+        ].contains { query.contains($0) }
+            || (query.contains("訂閱")
+                && (query.contains("今年")
+                    || query.contains("去年")
+                    || query.contains("使咗")
+                    || query.contains("用咗"))))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && ![
+                "訂閱津貼", "訂閱補貼", "訂閱收入",
+                "訂閱工資", "訂閱佣金", "netflix工資",
+                "netflix收入", "廣告收益", "健身",
+                "寬頻", "電話費", "超市會員",
+                "月捐", "認購", "股票", "基金",
+                "學校", "外傭", "寵物", "課程",
+                "訂閱每月", "訂閱總數", "幾多個訂閱"
+            ].contains { query.contains($0) }
+        if asksSubscriptionExpense {
+            let narrowKeywords: [String]?
+            if query.contains("netflix") {
+                narrowKeywords = ["netflix"]
+            } else if query.contains("spotify")
+                || query.contains("apple music")
+                || query.contains("kkbox")
+                || query.contains("joox")
+                || query.contains("音樂訂閱") {
+                narrowKeywords = ["spotify",
+                                  "apple music",
+                                  "kkbox", "joox",
+                                  "音樂訂閱", "音樂串流",
+                                  "youtube music"]
+            } else if query.contains("icloud")
+                || query.contains("google one")
+                || query.contains("dropbox")
+                || query.contains("雲端") {
+                narrowKeywords = ["icloud",
+                                  "google one",
+                                  "dropbox", "onedrive",
+                                  "雲端訂閱", "雲端儲存"]
+            } else if query.contains("影視")
+                || query.contains("串流")
+                || query.contains("disney")
+                || query.contains("now tv")
+                || query.contains("mytvsuper")
+                || query.contains("hbo")
+                || query.contains("prime video")
+                || query.contains("youtube premium") {
+                narrowKeywords = ["netflix", "disney+",
+                                  "now tv", "mytvsuper",
+                                  "hbo max",
+                                  "prime video",
+                                  "youtube premium",
+                                  "影視訂閱", "串流訂閱",
+                                  "電視訂閱", "有線電視"]
+            } else if query.contains("軟件")
+                || query.contains("chatgpt")
+                || query.contains("notion")
+                || query.contains("canva")
+                || query.contains("microsoft")
+                || query.contains("adobe") {
+                narrowKeywords = ["軟件訂閱", "軟件月費",
+                                  "chatgpt", "notion",
+                                  "canva", "figma",
+                                  "microsoft 365",
+                                  "adobe", "openai"]
+            } else if query.contains("遊戲")
+                || query.contains("ps plus")
+                || query.contains("game pass") {
+                narrowKeywords = ["遊戲訂閱", "遊戲會員",
+                                  "ps plus",
+                                  "playstation plus",
+                                  "game pass",
+                                  "switch online"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "訂閱開支",
+                                 labelEn: "subscription expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "訂閱", "自動續訂",
+                                     "續訂費", "會員月費",
+                                     "會員年費", "netflix",
+                                     "spotify", "disney+",
+                                     "icloud",
+                                     "youtube premium",
+                                     "apple music",
+                                     "now tv", "mytvsuper",
+                                     "串流", "軟件訂閱",
+                                     "雲端", "chatgpt",
+                                     "notion", "canva",
+                                     "microsoft 365",
+                                     "google one",
+                                     "patreon", "ps plus",
+                                     "game pass",
+                                     "報紙訂閱", "雜誌訂閱"],
+                                 englishKeywords: ["subscription",
+                                                   "netflix",
+                                                   "spotify",
+                                                   "icloud",
+                                                   "streaming"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
@@ -6756,7 +6977,19 @@ enum LocalAIAnswer {
     }
 
     private static func isSubscriptionQuestion(_ query: String) -> Bool {
-        query.contains("訂閱") || containsEnglish(query, "subscription")
+        // Round55：今年／訂閱開支總額問法交返訂閱主
+        // 題計實際交易，唔俾定期規則每月等值答非所
+        // 問；訂閱每月／總數／幾多個照舊入呢度。
+        if (query.contains("今年") || query.contains("去年")
+            || query.contains("訂閱開支") || query.contains("訂閱支出")
+            || query.contains("訂閱退款") || query.contains("訂閱津貼")
+            || query.contains("subscription expense")
+            || query.contains("subscription refund")),
+           !query.contains("每月"), !query.contains("總數"),
+           !query.contains("幾多個") {
+            return false
+        }
+        return query.contains("訂閱") || containsEnglish(query, "subscription")
     }
 
     private static func isBiggestQuestion(_ query: String) -> Bool {

@@ -242,6 +242,10 @@ enum BankMessageParser {
            // 文案；推廣訊號少過兩組先豁免，旅行優惠推廣照
            // 忽略。
            !isTravelShorthand(lower),
+           // Round55：訂閱登記／會員登記／訂閱申請簡寫入面嘅
+           // 「登記／申請」係開支名本身，唔係推廣文案；推廣
+           // 訊號少過兩組先豁免，訂閱優惠推廣照忽略。
+           !isSubscriptionShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -319,7 +323,8 @@ enum BankMessageParser {
             || isPetNotice(lower)
             || isSocialNotice(lower)
             || isEducationNotice(lower)
-            || isTravelNotice(lower)) {
+            || isTravelNotice(lower)
+            || isSubscriptionNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1336,6 +1341,63 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round55：訂閱方向覆寫——訂閱費／Netflix／
+        // iCloud／自動續訂「轉賬成功」係俾平台嘅錢，
+        // 唔係自己戶口轉賬；訂閱退款回贈係收入（跟
+        // 返訂閱）。排喺旅行之後嘅效果靠
+        // subscriptionKind 排除：健身會籍娛樂、寬頻
+        // 電話家居、超市會員超市、龕位年費社交、律
+        // 師會年費其他、校友會費教育、月捐慈善雜
+        // 費、認購新股基金投資其他、YouTube 廣告收
+        // 益副業薪金、訂閱津貼薪金、信用卡還款全部
+        // 唔入。平台收到訂閱費入賬（供應商收入）喺
+        // subscriptionKind 判做收入，分類照跟訂閱。
+        let subscription = subscriptionKind(
+            in: lower, merchantLower: merchantLower)
+        if let subscription = subscription {
+            switch subscription {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, subscriptionIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, subscriptionSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        // Round54：積分／里數／優惠券兌換機票酒店唔
+        // 係現金支出——機票入咗支出方向詞表之後，
+        // 「以積分兌換 HKD 100 機票」會俾最近方向
+        // 詞判支出，同之後真金白銀買機票雙重計算；
+        // 冇明確付款字眼嗰陣拗返轉賬＋待確認（跟
+        // Round3 既有規格）。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, travelExpenseKeywords),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款"]) {
+            direction = .transfer
+            directionAmbiguous = true
+        }
+        // Round55：積分兌換訂閱同機票一樣唔係現金支
+        // 出，冇明確付款字眼拗返轉賬＋待確認，唔同
+        // 之後真金白銀續訂雙重計算。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, subscriptionExpenseKeywords),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款"]) {
+            direction = .transfer
+            directionAmbiguous = true
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1755,6 +1817,40 @@ enum BankMessageParser {
             category = travelCat
         } else if containsAny(lower, travelSalaryKeywords) {
             category = .salary
+        }
+        // Round55：訂閱分類按性質分（訂閱費串流影視
+        // 音樂雲端軟件 AI 遊戲報紙雜誌一律訂閱、訂閱
+        // 平台租金人工雜費），唔俾餐飲酒樓／超市／
+        // 購物零售商戶名搶走；零售商戶優先同健身會
+        // 籍寬頻電話超市會員月捐認購排除喺
+        // subscriptionKind。訂閱津貼平台工資唔入
+        // subscriptionKind，照歸薪金。
+        if subscription != nil, !octopusTopUp,
+           let subscriptionCat = subscriptionCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = subscriptionCat
+        } else if containsAny(lower, subscriptionSalaryKeywords) {
+            category = .salary
+        }
+        // Round54：積分兌換機票分類照舊其他，唔俾商
+        // 戶表「機票」搶做交通支出（方向上面已拗返
+        // 轉賬）。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, travelExpenseKeywords),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款"]) {
+            category = .other
+        }
+        // Round55：積分兌換訂閱分類照舊其他（方向上
+        // 面已拗返轉賬）。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, subscriptionExpenseKeywords),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款"]) {
+            category = .other
         }
 
         // 7. 其他不確定因素。
@@ -2613,6 +2709,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round55：訂閱費／Netflix／iCloud／自動續
+        // 訂唔係收入——裸「訂閱費／Netflix」捷徑
+        // fallback 唔可以當收入；訂閱退款／訂閱津貼
+        // 先係收入。
+        if subscriptionKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -3145,6 +3249,29 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round55：訂閱費／Netflix／iCloud 商戶係支
+        // 出商戶；訂閱退款／訂閱津貼唔係消費商戶。
+        if let subscription = subscriptionKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return subscription == .expense
+        }
+        if containsAny(merchantLower, subscriptionSalaryKeywords) {
+            return false
+        }
+        // Round55：平台收到訂閱費已入賬／存入／到帳
+        // ／轉入係供應商收入，subscriptionKind 判做
+        // 收入之後唔好跌落商戶表「訂閱／Netflix」字
+        // 眼判做支出商戶（跟旅行供應商守衛一致；裸
+        // 「入賬」都算）。
+        if containsAny(merchantLower, subscriptionExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3389,6 +3516,13 @@ enum BankMessageParser {
         // 退款係外部收入，都唔算強轉賬字眼；信用卡
         // 還款／八達通增值照舊係。
         if travelKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round55：訂閱費／Netflix「轉賬成功」係俾
+        // 平台嘅錢，訂閱退款係外部收入，都唔算強轉
+        // 賬字眼；信用卡還款／八達通增值照舊係。
+        if subscriptionKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3679,6 +3813,14 @@ enum BankMessageParser {
         // 支，唔填轉賬目的地；信用卡還款／八達通增
         // 值照舊填。
         if travelKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round55：訂閱開支／訂閱退款係外部收支，唔
+        // 填轉賬目的地；信用卡還款／八達通增值照舊
+        // 填。
+        if subscriptionKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -8503,7 +8645,14 @@ enum BankMessageParser {
         "船票退回", "全月通退回", "都會票退回",
         "fare refund", "transport refund",
         "monthly pass refund", "mtr refund",
-        "bus fare refund", "taxi refund"
+        "bus fare refund", "taxi refund",
+        // Round55 sweep 修 Round54：高鐵票／船票
+        // 回贈以前俾 transportKind 支出詞搶走，
+        // looksLikeIncome 認唔到、裸標題當已知消
+        // 費商戶（跟機票回贈一樣係收入跟返交通）。
+        "高鐵票回贈", "高鐵車票回贈",
+        "船票回贈", "港澳船票回贈",
+        "港澳船票退款", "港澳船票退回"
     ]
 
     /// Round45：交通補貼／車船津貼同司機營運收入係收
@@ -9276,6 +9425,20 @@ enum BankMessageParser {
                                "基金", "投資", "股息",
                                "強積金", "訂閱", "netflix",
                                "spotify", "apple.com/bill",
+                               // Round55：Amazon Prime／
+                               // PS Plus／Game Pass／雲端
+                               // 軟件訂閱唔俾購物品牌字眼
+                               // （amazon／nintendo）搶做
+                               // 購物，歸訂閱。
+                               "amazon prime", "prime video",
+                               "ps plus", "playstation plus",
+                               "game pass", "switch online",
+                               "icloud", "google one",
+                               "microsoft 365", "chatgpt",
+                               "notion", "canva", "adobe",
+                               "dropbox", "patreon",
+                               "apple music", "youtube premium",
+                               "disney+", "hbo max", "mytvsuper",
                                "now tv", "戲院", "院線",
                                "精華片段", "精華遊", "磨砂玻璃",
                                "磨砂紙", "遺體化妝", "新娘化妝",
@@ -9502,7 +9665,15 @@ enum BankMessageParser {
         "youtube premium", "kkbox", "joox",
         "apple.com/bill", "串流訂閱", "影視訂閱",
         "音樂串流", "電視訂閱", "寬頻電視",
-        "netflix月費", "串流月費", "影視月費"
+        "netflix月費", "串流月費", "影視月費",
+        // Round55：遊戲會員／Apple Music／創作者
+        // 訂閱按性質歸訂閱，唔俾 PlayStation 品牌
+        // 字眼搶做娛樂。
+        "ps plus", "playstation plus",
+        "xbox game pass", "game pass",
+        "nintendo switch online", "switch online",
+        "apple music", "youtube music",
+        "amazon prime", "patreon", "twitch訂閱"
     ]
 
     /// Round48：周邊紀念品實體遊戲按性質歸「購
@@ -9569,7 +9740,13 @@ enum BankMessageParser {
         "投注派彩", "派彩",
         "entertainment refund", "movie ticket refund",
         "concert refund", "theme park refund",
-        "karaoke refund", "機舖退回"
+        "karaoke refund", "機舖退回",
+        // Round55 sweep 修 Round54：Klook／KKday
+        // 回贈退回以前俾 entertainmentKind 品牌
+        // 字眼判做支出（跟門票回贈一樣係收入）。
+        "klook回贈", "klook退回",
+        "kkday回贈", "kkday退回",
+        "klook退款", "kkday退款"
     ]
 
     /// Round48：娛樂津貼同售票員戲院主題公園員工
@@ -9600,7 +9777,15 @@ enum BankMessageParser {
         "ktv工資", "neway工資", "英皇戲院收入",
         "演唱會收入", "主播收入", "歌手佣金",
         "主播佣金", "戲院佣金", "歌手獎金",
-        "戲飛補貼", "演唱會補貼"
+        "戲飛補貼", "演唱會補貼",
+        // Round55 sweep 修 Round54：Klook／KKday
+        // 工資佣金獎金收入以前俾品牌字眼判做娛
+        // 樂支出（travelSalaryKeywords 同步入
+        // 表，唔俾 travelKind 再搶返）。
+        "klook工資", "klook佣金",
+        "klook獎金", "klook收入",
+        "kkday工資", "kkday佣金",
+        "kkday獎金", "kkday收入"
     ]
 
     private static let entertainmentExpenseAllKeywords =
@@ -11761,7 +11946,16 @@ enum BankMessageParser {
         "租車退款", "航班延誤賠償", "延誤賠償",
         "行李賠償",
         "flight refund", "airfare refund",
-        "airline refund"
+        "airline refund",
+        // Round55 sweep 修 Round54：航班／高鐵票／
+        // 船票／租車／行李費回贈退回以前冇入表，裸
+        // 簡寫俾機票交通支出詞判做支出。
+        "航班回贈", "航班退回", "航空公司回贈",
+        "國泰回贈", "國泰退回", "香港快運回贈",
+        "行李費回贈", "行李費退回", "選座費回贈",
+        "高鐵票回贈", "高鐵票退回", "高鐵回贈",
+        "船票回贈", "船票退回", "租車回贈",
+        "租車退回", "機場接送退款", "機場接送回贈"
     ]
 
     /// Round54：旅行旅遊旅行團酒店住宿訂房民宿郵
@@ -11782,7 +11976,28 @@ enum BankMessageParser {
         "expedia退款", "airbnb退款",
         "trip.com退款",
         "hotel refund", "tour refund",
-        "travel refund", "accommodation refund"
+        "travel refund", "accommodation refund",
+        // Round55 sweep 修 Round54：旅行團／住宿／
+        // 訂房／民宿／郵輪／景點／導遊費／自由行回
+        // 贈退回以前冇入表，裸簡寫俾酒店旅行支出詞
+        // 判做支出。
+        "旅行團回贈", "住宿回贈", "住宿退回",
+        "訂房回贈", "訂房退回", "民宿回贈",
+        "民宿退回", "郵輪回贈", "郵輪退回",
+        "景點門票回贈", "景點回贈", "景點退款",
+        "導遊費回贈", "導遊費退回", "自由行回贈",
+        "自由行退回",
+        "klook回贈", "kkday回贈", "agoda回贈",
+        "expedia回贈", "airbnb回贈", "trip.com回贈",
+        "klook退回", "agoda退回", "airbnb退回",
+        // Round55 sweep 補：領隊費／機加酒／訂房
+        // 平台回贈退回以前冇入表。
+        "領隊費退款", "領隊費回贈",
+        "機加酒退款", "機加酒回贈",
+        "kkday退回", "expedia退回",
+        "trip.com退回", "booking.com退款",
+        "booking.com回贈", "traveloka退款",
+        "traveloka回贈", "景點門票退回"
     ]
 
     private static let travelIncomeKeywords =
@@ -11808,7 +12023,52 @@ enum BankMessageParser {
         "空中服務員工資", "空中服務員收入",
         "酒店工資", "酒店獎金",
         "travel allowance", "tour guide income",
-        "flight attendant salary", "pilot salary"
+        "flight attendant salary", "pilot salary",
+        // Round55 sweep 修 Round54：旅行／旅遊／機
+        // 票／酒店／旅行團工資佣金獎金以前俾旅行字
+        // 眼判做旅行支出，唔係薪金收入。
+        "旅行工資", "旅行佣金", "旅行獎金",
+        "旅遊工資", "旅遊佣金", "旅遊獎金",
+        "機票佣金", "機票獎金", "酒店佣金",
+        "旅行團佣金", "旅行團獎金", "導遊獎金",
+        "領隊獎金", "領隊收入", "旅行社獎金",
+        "旅遊公司佣金", "旅遊公司獎金",
+        "航空公司佣金", "航空公司獎金",
+        "機師佣金", "機師獎金",
+        "空中服務員佣金", "空中服務員獎金",
+        "空服工資", "空服收入", "酒店收入佣金",
+        // Round55 sweep 補：國泰／訂房平台／旅行
+        // 社旅遊公司收入薪金以前俾品牌字眼判做旅
+        // 行支出（Klook／KKday 同步入
+        // entertainmentSalaryKeywords；酒店收入
+        // 照舊供應商收入，唔入呢度）。
+        "旅行收入", "旅遊收入",
+        "旅行薪金", "旅遊薪金",
+        "酒店薪金", "國泰工資",
+        "國泰佣金", "國泰獎金",
+        "國泰薪金", "國泰收入",
+        "國泰航空工資", "國泰航空佣金",
+        "香港快運工資", "香港快運佣金",
+        "旅行社薪金", "旅遊公司收入",
+        "旅遊公司薪金", "永安旅遊工資",
+        "永安旅遊佣金", "永安旅遊收入",
+        "新華旅遊工資", "中旅社工資",
+        "中旅社收入", "導遊薪金",
+        "領隊薪金", "機師薪金",
+        "空中服務員薪金", "出差獎金",
+        "差旅獎金", "郵輪工資",
+        "郵輪佣金", "郵輪獎金",
+        "民宿工資", "度假村工資",
+        "klook工資", "klook佣金",
+        "klook獎金", "klook收入",
+        "kkday工資", "kkday佣金",
+        "kkday獎金", "kkday收入",
+        "agoda工資", "agoda佣金",
+        "agoda收入", "expedia工資",
+        "expedia收入", "airbnb工資",
+        "airbnb收入", "trip.com工資",
+        "trip.com收入", "booking.com工資",
+        "booking.com收入"
     ]
 
     private static let travelExpenseKeywords =
@@ -11996,6 +12256,303 @@ enum BankMessageParser {
         return .entertainment
     }
 
+    /// Round55：香港日常訂閱開支用詞（訂閱費／自
+    /// 動續訂／會員月費年費泛稱、串流影視音樂、
+    /// 雲端軟件 AI、遊戲會員、報紙雜誌電子書、
+    /// 創作者會員），唔開新分類，一律歸「訂閱」
+    /// （跟 Netflix／Spotify／iCloud 既有慣例）。
+    /// 以前訂閱費／訂閱開支／自動續訂／Apple
+    /// Music／Google One／PS Plus／Game Pass／
+    /// 報紙訂閱全 repo 零命中，裸「訂閱費 HKD
+    /// 88」「自動續訂 HKD 98」未知商戶＋其他＋
+    /// 轉賬待確認。唔用裸「月費／年費／會員費」
+    /// 做關鍵字——健身月費娛樂、寬頻月費家居、超
+    /// 市會員費超市、龕位年費社交、律師會年費其
+    /// 他各跟原本慣例，只認訂閱複合詞同品牌名。
+    /// 英文品牌用字界判斷，max／viu／apple 裸名
+    /// 唔入表太易誤中。
+    private static let subscriptionExpenseKeywords = [
+        "訂閱開支", "訂閱支出", "訂閱費用", "訂閱費",
+        "訂閱服務費", "訂閱服務", "訂閱計劃",
+        "訂閱方案", "訂閱月費", "訂閱年費",
+        "月費訂閱", "年費訂閱", "會員訂閱",
+        "會員月費", "會員年費", "自動續訂",
+        "續訂費", "續訂費用", "訂閱續期",
+        "訂閱登記", "訂閱申請", "會員登記費",
+        "月費計劃", "訂閱制",
+        "影視訂閱", "串流訂閱", "音樂訂閱",
+        "電視訂閱", "電視月費", "有線電視",
+        "寬頻電視", "軟件訂閱", "軟體訂閱",
+        "軟件月費", "雲端訂閱", "雲端儲存",
+        "雲端空間", "網盤會員", "遊戲訂閱",
+        "遊戲會員", "報紙訂閱", "雜誌訂閱",
+        "電子報訂閱", "新聞訂閱", "電子書訂閱",
+        "有聲書訂閱", "學習平台訂閱", "網課訂閱",
+        "課程訂閱", "社交媒體訂閱", "社交平台訂閱",
+        "ai訂閱", "應用訂閱", "app訂閱",
+        "頻道會員", "健身app訂閱", "訂閱",
+        "netflix", "disney+", "disneyplus",
+        "hbo max", "now tv", "nowtv",
+        "mytvsuper", "viu premium", "apple tv+",
+        "appletv+", "prime video", "amazon prime",
+        "youtube premium", "youtube music",
+        "愛奇藝", "騰訊視頻", "優酷", "芒果tv",
+        "哔哩哔哩會員", "bilibili會員", "hoy tv",
+        "spotify", "apple music", "kkbox",
+        "joox", "tidal", "deezer", "amazon music",
+        "音樂串流", "串流月費", "影視月費",
+        "netflix月費",
+        "icloud+", "icloud", "google one",
+        "dropbox", "onedrive", "microsoft 365",
+        "microsoft365", "office 365", "adobe",
+        "creative cloud", "canva", "figma",
+        "notion", "chatgpt", "openai",
+        "claude pro", "claude訂閱",
+        "google ai pro", "gemini advanced",
+        "perplexity", "github copilot",
+        "copilot訂閱", "nordvpn", "expressvpn",
+        "surfshark", "vpn訂閱", "1password",
+        "lastpass", "bitwarden", "evernote",
+        "todoist", "百度網盤", "apple.com/bill",
+        "playstation plus", "ps plus", "psn會員",
+        "xbox game pass", "game pass",
+        "nintendo switch online", "switch online",
+        "ea play", "ubisoft+",
+        "明報訂閱", "經濟日報訂閱", "信報訂閱",
+        "南華早報訂閱", "scmp訂閱",
+        "kindle unlimited", "audible", "kobo plus",
+        "patreon", "twitch訂閱", "onlyfans",
+        "headspace", "strava",
+        "subscription fee", "subscription expense",
+        "subscription plan", "monthly subscription",
+        "annual subscription", "auto-renew",
+        "auto renew", "streaming subscription"
+    ]
+
+    /// Round55：訂閱平台／串流公司營運開支係雜
+    /// 費，唔係自己訂閱——場地租金人工跟營運開支
+    /// 慣例歸雜費。
+    private static let subscriptionBusinessKeywords = [
+        "訂閱平台租金", "訂閱平台人工",
+        "串流平台租金", "串流平台人工",
+        "軟件公司租金", "軟件公司人工",
+        "訂閱服務租金", "訂閱服務人工",
+        "streaming platform rent"
+    ]
+
+    /// Round55：訂閱／串流／品牌退款退回回贈同取
+    /// 消訂閱退款係收入，跟返開支分類「訂閱」，
+    /// 唔當薪金。裸「月費退款／年費退款」唔入呢
+    /// 度——健身月費／龕位年費退款各跟原本分類，
+    /// 方向由退款字眼決定（見 subscriptionKind）。
+    private static let subscriptionIncomeKeywords = [
+        "訂閱退款", "訂閱退回", "訂閱回贈",
+        "訂閱費退款", "訂閱費退回", "訂閱費回贈",
+        "自動續訂退款", "續訂退款", "續訂退回",
+        "取消訂閱退款", "會員月費退款",
+        "會員年費退款", "串流訂閱退款",
+        "串流訂閱退回", "串流回贈", "影視訂閱退款",
+        "音樂訂閱退款", "軟件訂閱退款",
+        "雲端訂閱退款", "遊戲訂閱退款",
+        "報紙訂閱退款", "雜誌訂閱退款",
+        "netflix退款", "netflix退回", "netflix回贈",
+        "spotify退款", "spotify退回", "spotify回贈",
+        "disney+退款", "icloud退款", "icloud退回",
+        "youtube premium退款", "now tv退款",
+        "mytvsuper退款", "apple music退款",
+        "google one退款", "microsoft 365退款",
+        "chatgpt退款", "canva退款", "notion退款",
+        "adobe退款", "dropbox退款", "patreon退款",
+        "subscription refund", "auto-renew refund"
+    ]
+
+    /// Round55：訂閱津貼補貼、平台品牌工資收入佣
+    /// 金獎金、頻道訂閱收入係收入，歸「薪金」；
+    /// subscriptionKind 排除，classify 另外認返
+    /// 薪金。以前訂閱津貼／Netflix 工資全 repo
+    /// 零命中。平台收到訂閱費入賬唔入呢度——嗰個
+    /// 係供應商收入，跟返訂閱性質。
+    private static let subscriptionSalaryKeywords = [
+        "訂閱津貼", "訂閱補貼", "串流津貼",
+        "訂閱收入", "頻道訂閱收入",
+        "訂閱工資", "訂閱佣金", "訂閱獎金",
+        "netflix工資", "netflix收入", "netflix佣金",
+        "netflix獎金", "spotify工資", "spotify收入",
+        "串流平台工資", "串流平台收入",
+        "串流平台佣金", "軟件公司工資",
+        "軟件公司收入", "軟件公司佣金",
+        "平台工資",
+        "subscription allowance",
+        "streaming allowance"
+    ]
+
+    private static let subscriptionExpenseAllKeywords =
+        subscriptionExpenseKeywords
+        + subscriptionBusinessKeywords
+
+    private static let subscriptionCategoryKeywords =
+        subscriptionExpenseAllKeywords
+        + subscriptionIncomeKeywords
+
+    /// Round55：訂閱訊息方向種類。訂閱費歸訂閱、
+    /// 平台租金人工歸雜費，津貼平台工資歸薪金
+    /// （唔入呢度）。
+    private enum SubscriptionKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種訂閱交易，唔係回 nil。企喺
+    /// 訂戶角度：訂閱費品牌名裸簡寫係俾出去嘅
+    /// 錢；訂閱退款跟返訂閱。健身會籍（娛樂）、
+    /// 寬頻電話水電（家居）、超市會員（超市）、
+    /// 龕位靈位（社交）、律師會（其他）、校友會
+    /// 學會（教育）、同學會工會（社交）、月捐助
+    /// 養（慈善雜費）、認購新股基金股票（投資其
+    /// 他）、廣告收益直播打賞（副業薪金）、寵物
+    /// 貓糧（雜費）、咖啡餐飲、美容化妝品、醫療
+    /// 保險、學校學費、外傭、訂閱津貼平台工資
+    /// （薪金）、信用卡還款全部唔入。商戶名優
+    /// 先：惠康買訂閱卡、崇光買會員禮品照跟商戶
+    /// 表。實付複合詞贏退款收入詞；退款複合詞贏
+    /// 裸訂閱支出詞。平台收到訂閱費入賬係供應商
+    /// 收入，冇付款字眼判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟訂閱。
+    private static func subscriptionKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> SubscriptionKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "慈善",
+                               "donation", "donate",
+                               "股票", "基金", "新股", "認購",
+                               "債券", "ipo", "證券", "股息",
+                               "廣告收益", "youtube收益",
+                               "頻道收益", "直播打賞",
+                               "打賞收入", "副業",
+                               "健身月費", "健身年費",
+                               "健身會籍", "健身會員",
+                               "會籍月費", "會籍年費",
+                               "瑜伽", "普拉提",
+                               "寬頻費", "寬頻月費",
+                               "電話費", "手機月費",
+                               "漫遊", "上網費", "電費",
+                               "水費", "煤氣費", "管理費",
+                               "差餉", "按揭", "供樓",
+                               "超市會員", "超市", "街市",
+                               "龕位", "靈位", "牌位",
+                               "律師會", "校友會", "學會費",
+                               "同學會", "工會會費",
+                               "社團會費", "宗親會費",
+                               "學校", "學費", "補習",
+                               "外傭", "家傭", "工人姐姐",
+                               "寵物", "貓糧", "狗糧", "獸醫",
+                               "咖啡豆", "咖啡訂閱", "餐廳",
+                               "外賣", "美容訂閱",
+                               "化妝品訂閱", "醫療訂閱",
+                               "診所訂閱", "保險", "保費",
+                               "護照", "簽證", "移民",
+                               "機票", "酒店", "旅行團",
+                               "兌換", "八達通增值", "增值",
+                               "婚禮", "婚宴", "喪禮",
+                               "殯儀", "帛金", "醫院",
+                               "診所", "藥房", "課程費",
+                               "培訓費", "教材", "講座",
+                               "聚會", "派對", "利是",
+                               "交稅", "稅款", "強積金",
+                               "貸款", "律師", "訴訟",
+                               "搬屋", "迷你倉", "裝修",
+                               "院舍", "護老", "入貨",
+                               "檔租", "二手賣出",
+                               "國泰君安", "自助餐"]
+                       + subscriptionSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "星巴克", "麥當勞", "大家樂",
+                               "茶餐廳", "咖啡", "港鐵",
+                               "九巴", "中電", "港燈",
+                               "水務署", "香港寬頻", "數碼通",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "淘寶", "京東", "崇光",
+                               "hktvmall"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, subscriptionExpenseKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "訂閱實付", "續訂實付", "實付訂閱"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        // Round55：明講已付款賺回贈係俾錢支出，唔
+        // 係收入（跟旅行修法一致）。
+        if lower.contains("回贈"),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款",
+                               "扣賬", "扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "退款", "退回",
+                                "credited"]),
+           containsInsuranceKeyword(
+               lower, subscriptionExpenseKeywords
+                   + subscriptionIncomeKeywords) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, subscriptionIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "回贈", "refund"]),
+           containsInsuranceKeyword(
+               lower, subscriptionExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, subscriptionExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round55：分類按性質分——訂閱平台串流公司
+    /// 租金人工雜費、其餘訂閱費品牌退款一律訂
+    /// 閱。
+    private static func subscriptionCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard subscriptionKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, subscriptionBusinessKeywords) {
+            return .misc
+        }
+        return .subscription
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -12088,6 +12645,11 @@ enum BankMessageParser {
         // 金一樣歸薪金，分類／方向／收入判斷／金
         // 額計分共用。
         + travelSalaryKeywords
+        // Round55：訂閱津貼／平台工資同薪金一樣歸
+        // 薪金，分類／方向／收入判斷／金額計分共
+        // 用。Round55 sweep：旅行工資佣金獎金經
+        // travelSalaryKeywords 入。
+        + subscriptionSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -12195,6 +12757,9 @@ enum BankMessageParser {
         // （機票酒店喺支出表，距離決勝後 parse 旅
         // 行覆寫定方向）。
         + travelIncomeKeywords
+        // Round55：訂閱退款係收入方向（訂閱費喺支
+        // 出表，距離決勝後 parse 訂閱覆寫定方向）。
+        + subscriptionIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -12280,6 +12845,9 @@ enum BankMessageParser {
         // Round54：旅行開支／機票／酒店係支出方向
         // （唔俾津貼薪金收入詞搶走）。
         + travelExpenseAllKeywords
+        // Round55：訂閱費／Netflix／iCloud 係支出
+        // 方向（唔俾津貼薪金收入詞搶走）。
+        + subscriptionExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -12592,7 +13160,11 @@ enum BankMessageParser {
             // Round54：旅行社酒店航空公司租金人工企
             // 業出差商戶名預設雜費支出（classify 旅
             // 行預檢行先按性質分，呢度係後備）。
-            + travelBusinessKeywords),
+            + travelBusinessKeywords
+            // Round55：訂閱平台串流公司租金人工商戶
+            // 名預設雜費支出（classify 訂閱預檢行先按
+            // 性質分，呢度係後備）。
+            + subscriptionBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -12728,7 +13300,13 @@ enum BankMessageParser {
             "prime video", "apple tv+", "kkbox",
             "joox", "串流訂閱", "影視訂閱",
             // Round21：自由工作軟件訂閱。
-            "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱", "軟件月費"]),
+            "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱", "軟件月費"]
+            // Round55：訂閱費自動續訂影視音樂雲端軟
+            // 件 AI 遊戲報紙雜誌／退款商戶名預設訂閱
+            // （classify 訂閱預檢行先按性質分，呢度係
+            // 後備；津貼薪金唔入呢排，歸薪金）。
+            + subscriptionExpenseKeywords
+            + subscriptionIncomeKeywords),
         // Round27：裝修工程服務歸家居水電，排喺購物之前：
         // 「油漆工程／磁磚工程」唔俾下面油漆／磁磚材料
         // 購物搶走。室內設計費含「設計費」會先中上面雜費
@@ -13346,6 +13924,29 @@ enum BankMessageParser {
                        travelSalaryKeywords) {
             return .salary
         }
+        // Round55：訂閱預檢——訂閱費 Netflix
+        // iCloud（未知商戶其他）、訂閱平台租金（雜
+        // 費）按性質分，訂閱退款入賬唔會變薪金，排
+        // 喺津貼判斷同投資預檢之前。零售商戶優先同
+        // 健身會籍寬頻電話超市會員月捐認購排除喺
+        // subscriptionKind；平台收到訂閱費入賬照歸
+        // 訂閱。
+        if let subscriptionCat = subscriptionCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return subscriptionCat
+        }
+        // Round55：訂閱津貼／平台工資係收入歸薪
+        // 金，唔俾商戶表「訂閱／Netflix」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       subscriptionSalaryKeywords) {
+            return .salary
+        }
+        // Round54：國泰君安係證券商唔係國泰航空，唔
+        // 俾商戶表「國泰」搶做交通。
+        if merchantLower.contains("國泰君安") {
+            return .other
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -13576,7 +14177,13 @@ enum BankMessageParser {
         // 次序重要：超市／交通要喺購物之前判斷。
         let rules: [(ExpenseCategory, [String])] = [
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃",
-                             "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱"]),
+                             "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱"]
+             // Round55：訂閱費自動續訂影視音樂雲端軟
+             // 件 AI 遊戲報紙雜誌／退款全文鏡像（未知
+             // 商戶靠全文分類）；津貼排喺下面薪金，訂
+             // 閱津貼靠訂閱預檢先判薪金。
+             + subscriptionExpenseKeywords
+             + subscriptionIncomeKeywords),
             // Round36：外傭全文鏡像（未知商戶靠全文分類）；
             // 排喺薪金之前，外傭月薪／膳食津貼唔會變自己
             // 收入，裸膳食津貼冇外傭字眼照歸薪金。
@@ -13616,7 +14223,10 @@ enum BankMessageParser {
              + educationBusinessKeywords
              // Round54：旅行社酒店租金人工企業出差
              // 全文鏡像（未知商戶靠全文分類）。
-             + travelBusinessKeywords),
+             + travelBusinessKeywords
+             // Round55：訂閱平台串流公司租金人工全文
+             // 鏡像（未知商戶靠全文分類）。
+             + subscriptionBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -15990,7 +16600,28 @@ enum BankMessageParser {
                                    "出差津貼待領",
                                    "機票退款申請中",
                                    "旅行待繳", "酒店待繳",
-                                   "旅行未清", "酒店逾期"])
+                                   "旅行未清", "酒店逾期",
+                                   // Round55 sweep：旅行
+                                   // 團住宿訂房郵輪待繳預
+                                   // 算／津貼申請中
+                                   // travelKind 排除（薪
+                                   // 金）或者冇旅行複合
+                                   // 詞，guard 要明列。
+                                   "旅行團預算", "住宿預算",
+                                   "訂房預算", "郵輪預算",
+                                   "累計酒店開支",
+                                   "累計機票開支",
+                                   "累計旅行團開支",
+                                   "酒店總額", "旅行團總額",
+                                   "旅遊津貼申請中",
+                                   "旅行津貼申請中",
+                                   "出差津貼申請中",
+                                   "待收出差津貼",
+                                   "旅遊補貼待領",
+                                   "旅行補貼待領",
+                                   "出差補貼待領",
+                                   "旅行團退款申請中",
+                                   "住宿退款待收"])
         else { return false }
         if containsAny(lower, ["旅行預算", "旅行開支預算",
                                "旅遊預算", "機票預算",
@@ -16015,7 +16646,107 @@ enum BankMessageParser {
                                "機票退款待收", "酒店退款待收",
                                "travel budget",
                                "free trip",
-                               "cumulative travel"]) {
+                               "cumulative travel",
+                               // Round55 sweep：旅行團
+                               // 住宿訂房民宿郵輪景點
+                               // 待繳未清逾期／預算累
+                               // 計總額／津貼申請中以
+                               // 前提早入帳雙重計算。
+                               "旅行團待繳", "旅行團未清",
+                               "旅行團逾期", "住宿待繳",
+                               "住宿未清", "訂房待繳",
+                               "訂房未清", "民宿待繳",
+                               "郵輪待繳", "郵輪未清",
+                               "景點門票待繳", "導遊費待繳",
+                               "自由行待繳", "旅行團預算",
+                               "住宿預算", "訂房預算",
+                               "民宿預算", "郵輪預算",
+                               "自由行預算", "機加酒預算",
+                               "累計酒店開支", "累計機票開支",
+                               "累計旅行團開支", "酒店總額",
+                               "旅行團總額", "住宿總額",
+                               "免費住宿", "免費郵輪",
+                               "旅遊津貼申請中",
+                               "旅行津貼申請中",
+                               "出差津貼申請中",
+                               "待收出差津貼",
+                               "旅遊補貼待領", "旅行補貼待領",
+                               "出差補貼待領",
+                               "旅遊補貼申請中",
+                               "旅行團退款申請中",
+                               "旅行團退款待收",
+                               "住宿退款待收", "住宿退款申請中",
+                               "訂房退款待收", "郵輪退款待收"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round55：訂閱登記／會員登記／訂閱申請簡寫
+    /// 入面嘅「登記／申請」係開支名本身，唔係推
+    /// 廣文案。只認呢啲字眼嘅訂閱簡寫，訂閱優惠
+    /// 唔入呢度；推廣訊號少過兩組先豁免。
+    private static func isSubscriptionShorthand(_ lower: String) -> Bool {
+        subscriptionKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "預約",
+                                   "訂閱登記", "訂閱申請",
+                                   "會員登記"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round55：訂閱預算／預計訂閱開支／累計訂閱
+    /// 開支／免費試用／即將續訂／訂閱到期／訂閱
+    /// 未付款／訂閱津貼待領係未俾未收或者快照，
+    /// 唔係今次交易；以前「訂閱預算 HKD 500」
+    /// 「免費試用訂閱 HKD 88」「Netflix 即將續
+    /// 訂 HKD 98」會當支出入帳，真扣賬嗰陣再入
+    /// 一次雙重計算。已有明確完成字眼（已扣賬／
+    /// 已付款…）嗰陣 caller 唔適用，明細同時寫
+    /// 預算同實付訂閱費照入實付嗰筆（金額計分預
+    /// 算標籤扣分）。取消訂閱冇退款字眼係停用通
+    /// 知唔入帳；取消訂閱退款係收入照入。
+    private static func isSubscriptionNotice(_ lower: String) -> Bool {
+        guard subscriptionKind(in: lower) != nil
+            || containsAny(lower, ["訂閱預算", "串流預算",
+                                   "預計訂閱", "累計訂閱",
+                                   "訂閱開支總額", "訂閱總額",
+                                   "免費試用", "免費訂閱",
+                                   "試用期", "即將續訂",
+                                   "續訂提醒", "訂閱到期",
+                                   "訂閱未付款", "未付款訂閱",
+                                   "待收訂閱津貼",
+                                   "訂閱津貼待領",
+                                   "訂閱退款申請中",
+                                   "訂閱待繳", "訂閱未清",
+                                   "訂閱逾期", "取消訂閱"])
+        else { return false }
+        if lower.contains("取消訂閱"),
+           !containsAny(lower, ["退款", "退回", "回贈",
+                                "已入賬", "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["訂閱預算", "訂閱開支預算",
+                               "串流預算", "預計訂閱",
+                               "預計訂閱開支", "累計訂閱開支",
+                               "訂閱開支總額", "訂閱總額",
+                               "免費試用", "免費訂閱",
+                               "試用期訂閱", "訂閱試用",
+                               "即將續訂", "續訂提醒",
+                               "訂閱即將到期", "訂閱到期",
+                               "訂閱未付款", "未付款訂閱",
+                               "netflix未付款",
+                               "訂閱待付款", "待收訂閱津貼",
+                               "訂閱津貼待領", "訂閱補貼待領",
+                               "訂閱津貼申請中",
+                               "訂閱退款申請中",
+                               "訂閱待繳", "訂閱未清",
+                               "訂閱逾期", "訂閱退款待收",
+                               "待收訂閱退款",
+                               "subscription budget",
+                               "free trial", "trial period",
+                               "will renew", "renewal reminder",
+                               "cumulative subscription"]) {
             return true
         }
         return false
@@ -16267,6 +16998,9 @@ enum BankMessageParser {
         // Round54：旅行開支／機票／酒店都係交易字
         // 眼（方向之後覆寫做支出）。
         + travelExpenseAllKeywords
+        // Round55：訂閱費／Netflix／iCloud 都係交
+        // 易字眼（方向之後覆寫做支出）。
+        + subscriptionExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -16366,6 +17100,9 @@ enum BankMessageParser {
         // （機票酒店唔入呢度，looksLikeIncome 旅
         // 行守衛先判）。
         + travelIncomeKeywords
+        // Round55：訂閱退款係收入字眼（訂閱費唔入
+        // 呢度，looksLikeIncome 訂閱守衛先判）。
+        + subscriptionIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -16463,6 +17200,10 @@ enum BankMessageParser {
         // 額；預算累計快照喺 balanceKeywords 扣
         // 分。
         + travelCategoryKeywords
+        // Round55：訂閱用詞貼住金額嗰陣係交易金
+        // 額；預算累計快照喺 balanceKeywords 扣
+        // 分。
+        + subscriptionCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -16736,7 +17477,24 @@ enum BankMessageParser {
         "機票退款待收", "酒店退款待收",
         "旅遊津貼待領", "免費旅行",
         "累計機票開支", "機票總額",
-        "累計酒店開支", "酒店總額"
+        "累計酒店開支", "酒店總額",
+        // Round55 sweep：旅行團住宿訂房郵輪預算
+        // 累計／津貼申請中快照唔好揀做交易金額。
+        "旅行團預算", "住宿預算", "訂房預算",
+        "郵輪預算", "累計旅行團開支",
+        "旅行團總額", "住宿總額",
+        "旅遊津貼申請中", "旅行津貼申請中",
+        "出差津貼申請中", "待收出差津貼",
+        "旅遊補貼待領", "旅行團退款待收",
+        "住宿退款待收",
+        // Round55：訂閱預算／累計訂閱開支／免費試
+        // 用／即將續訂快照唔好揀做交易金額。
+        "訂閱預算", "串流預算", "預計訂閱開支",
+        "累計訂閱開支", "訂閱開支總額", "訂閱總額",
+        "待收訂閱退款", "訂閱退款待收",
+        "訂閱津貼待領", "免費試用", "免費訂閱",
+        "即將續訂", "續訂提醒", "累計串流開支",
+        "串流總額"
     ]
 
     private static let knownMerchants = [
@@ -17938,6 +18696,74 @@ enum BankMessageParser {
         "捷星", "Jetstar", "高鐵票", "高鐵車票",
         "港澳船票", "船票", "噴射飛航",
         "金光飛航", "機場巴士", "機場接送",
-        "租車費", "自駕租車"
+        "租車費", "自駕租車",
+        // Round55 sweep：旅行回贈退回／工資佣金
+        // 獎金複合詞簡寫抽成個商戶，唔抽剩裸機票
+        // 酒店旅行團。
+        "航班回贈", "航空公司回贈",
+        "國泰回贈", "高鐵票回贈",
+        "船票回贈", "租車回贈",
+        "旅行團回贈", "住宿回贈",
+        "訂房回贈", "民宿回贈",
+        "郵輪回贈", "景點門票回贈",
+        "導遊費回贈", "自由行回贈",
+        "機加酒回贈", "Klook回贈",
+        "KKday回贈", "Agoda回贈",
+        "旅行工資", "旅行佣金",
+        "旅行獎金", "旅遊工資",
+        "旅遊佣金", "旅遊獎金",
+        "酒店佣金", "航空公司佣金",
+        "航空公司獎金", "國泰工資",
+        "國泰佣金", "旅行社獎金",
+        "旅遊公司佣金", "領隊獎金",
+        "機師佣金", "郵輪工資",
+        "Klook工資", "Klook佣金",
+        "Agoda工資", "旅行收入",
+        "旅遊收入",
+        // Round55：訂閱費／自動續訂／影視音樂雲端
+        // 軟件 AI 遊戲報紙雜誌退款簡寫，冇商戶標籤
+        // 都抽到商戶，方向唔肯定嗰陣開支當支出、退
+        // 款津貼當收入（預算／免費試用／即將續訂通
+        // 知上面已先忽略）。長複合詞同位置揀較長嗰
+        // 個，唔會抽走「訂閱退款」剩「訂閱」、「訂
+        // 閱津貼」剩「訂閱費」。唔加裸「月費／年費
+        // ／會員費」：健身寬頻超市龕位既有規格。
+        "訂閱退款", "訂閱退回", "訂閱回贈",
+        "訂閱費退款", "自動續訂退款", "續訂退款",
+        "取消訂閱退款", "串流訂閱退款",
+        "Netflix退款", "Spotify退款",
+        "Disney+退款", "iCloud退款",
+        "訂閱津貼", "訂閱補貼", "訂閱收入",
+        "頻道訂閱收入", "Netflix工資",
+        "訂閱平台租金", "串流平台租金",
+        "訂閱登記", "訂閱申請",
+        "訂閱開支", "訂閱支出", "訂閱費用",
+        "訂閱費", "訂閱服務", "訂閱計劃",
+        "月費訂閱", "年費訂閱", "會員訂閱",
+        "會員月費", "會員年費", "自動續訂",
+        "續訂費", "月費計劃",
+        "影視訂閱", "串流訂閱", "音樂訂閱",
+        "電視訂閱", "有線電視", "寬頻電視",
+        "軟件訂閱", "雲端訂閱", "雲端儲存",
+        "遊戲訂閱", "遊戲會員", "報紙訂閱",
+        "雜誌訂閱", "電子書訂閱",
+        "Netflix", "Disney+", "HBO Max",
+        "Now TV", "myTVSUPER", "Viu Premium",
+        "Apple TV+", "Prime Video",
+        "Amazon Prime", "YouTube Premium",
+        "YouTube Music", "愛奇藝", "騰訊視頻",
+        "Spotify", "Apple Music", "KKBOX",
+        "JOOX", "iCloud+", "iCloud",
+        "Google One", "Dropbox", "OneDrive",
+        "Microsoft 365", "Adobe", "Canva",
+        "Figma", "Notion", "ChatGPT", "OpenAI",
+        "Claude Pro", "Google AI Pro",
+        "NordVPN", "1Password",
+        "PS Plus", "PlayStation Plus",
+        "Xbox Game Pass", "Game Pass",
+        "Nintendo Switch Online",
+        "明報訂閱", "經濟日報訂閱",
+        "Kindle Unlimited", "Audible",
+        "Patreon", "Twitch訂閱", "訂閱"
     ]
 }
