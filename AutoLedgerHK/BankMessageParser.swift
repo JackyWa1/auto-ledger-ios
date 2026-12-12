@@ -136,6 +136,10 @@ enum BankMessageParser {
            // 係開支名本身，唔係推廣文案；推廣訊號少過兩組先
            // 豁免，嬰兒用品優惠（多組訊號）照忽略。
            !isBabyShorthand(lower),
+           // Round31：慈善捐款簡寫入面嘅「立即／參加」可能係
+           // 月捐登記確認，推廣訊號少過兩組先豁免，勸捐推廣
+           // （多組訊號）照忽略。
+           !isCharityShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -186,7 +190,8 @@ enum BankMessageParser {
             || isRenovationNotice(lower)
             || isRetirementNotice(lower)
             || isEmergencyFundNotice(lower)
-            || isDebtNotice(lower) {
+            || isDebtNotice(lower)
+            || isCharityNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -507,6 +512,27 @@ enum BankMessageParser {
                 directionAmbiguous = false
             }
         }
+        // Round31：慈善方向覆寫——捐款／月捐／助養／賣旗
+        // 「轉賬成功」係俾慈善機構嘅雜費支出，唔係自己戶口
+        // 轉賬；機構多謝／收妥確認一樣係已俾嘅錢。收到捐款／
+        // 籌款收入／捐款退款係收入。信用卡還款喺 charityKind
+        // 排除，照舊轉賬唔雙重計算。
+        let charity = charityKind(in: lower, merchantLower: merchantLower)
+        if let charity = charity {
+            switch charity {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -607,6 +633,13 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = debtCat
+        }
+
+        // Round31：慈善分類固定「雜費」（跟種子／CSV 慣例），
+        // 唔俾機構名入面嘅醫院／學校／基金字眼搶走；機構
+        // 醫療／學費排除喺 charityKind 入面處理。
+        if charity != nil {
+            category = .misc
         }
 
         // 7. 其他不確定因素。
@@ -1298,6 +1331,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round31：捐款／月捐／助養唔係收入——裸「公益金
+        // 月捐」捷徑 fallback 唔可以當收入；收到捐款／
+        // 籌款收入／捐款退款先係收入。
+        if charityKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1370,6 +1410,12 @@ enum BankMessageParser {
         if let debt = debtKind(
             in: merchantLower, merchantLower: merchantLower) {
             return debt == .loanExpense || debt == .feeExpense
+        }
+        // Round31：捐款／月捐／機構商戶係支出商戶；收到
+        // 捐款／籌款收入唔係消費商戶。
+        if let charity = charityKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return charity == .expense
         }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
@@ -1446,6 +1492,12 @@ enum BankMessageParser {
             return debt == .cardTransfer || debt == .balanceTransfer
                 || isTopUpToAccount
                 || isOctopusTopUp(merchant: "", message: text)
+        }
+        // Round31：捐款／月捐「轉賬成功」係俾外人嘅錢，
+        // 唔算強轉賬字眼；信用卡還款／增值照舊係。
+        if charityKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
         }
         return containsAny(lower, strongTransferKeywords)
             || isTopUpToAccount
@@ -1560,6 +1612,13 @@ enum BankMessageParser {
                     return nil
                 }
             }
+        }
+        // Round31：慈善捐款／收到捐款係外部收支，唔填
+        // 轉賬目的地；信用卡還款／銀包增值照舊填。
+        if charityKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
         }
         if lower.contains("還款") || lower.contains("repayment") {
             // 還款入信用卡戶口；來源預設銀行（用戶可喺待確認改）。
@@ -1789,7 +1848,11 @@ enum BankMessageParser {
                               // 分拆或者尚欠結餘。
                               "本期還款", "還款金額", "供款金額",
                               "分期金額", "貸款還款金額",
-                              "repayment amount"]
+                              "repayment amount",
+                              // Round31：捐款明細入帳係本月／
+                              // 今期捐款，唔係累計捐款總額。
+                              "捐款金額", "本月捐款", "今期月捐",
+                              "月捐金額", "donation amount"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         // Round30：貸款還款總額標籤同按揭供款總額一樣，
@@ -2204,6 +2267,33 @@ enum BankMessageParser {
         + ["股票", "港股", "美股", "etf", "債券", "新股", "孖展",
            "定期存款", "單位信託", "股票基金", "債券基金",
            "基金單位", "ibond", "綠色債券"]
+
+    /// 投資分類關鍵字比對：裸「etf」只認獨立出現（前後唔係
+    /// 英文字母），唔可以子串誤中「netflix」入面嘅 etf，將
+    /// Netflix 訂閱搶做「其他」。「盈富ETF／ETF基金／買入 ETF」
+    /// 前後係中文或者空白，照認；其餘關鍵字照舊子串比對。
+    private static func containsInvestmentCategoryKeyword(
+        in text: String
+    ) -> Bool {
+        investmentCategoryKeywords.contains { keyword in
+            guard keyword == "etf" else { return text.contains(keyword) }
+            var searchRange = text.startIndex..<text.endIndex
+            while let range = text.range(of: keyword, range: searchRange) {
+                let beforeIsASCIILetter = range.lowerBound > text.startIndex
+                    && text[text.index(before: range.lowerBound)].isASCII
+                    && text[text.index(before: range.lowerBound)].isLetter
+                let afterIsASCIILetter = range.upperBound < text.endIndex
+                    && text[range.upperBound].isASCII
+                    && text[range.upperBound].isLetter
+                if !beforeIsASCIILetter && !afterIsASCIILetter {
+                    return true
+                }
+                if range.upperBound >= text.endIndex { break }
+                searchRange = range.upperBound..<text.endIndex
+            }
+            return false
+        }
+    }
 
     /// Round24：投資訊息方向種類。買賣本金係轉賬、股息利息
     /// 係收入、費用係支出，分類一律「其他」。
@@ -3071,6 +3161,126 @@ enum BankMessageParser {
         return .other
     }
 
+    /// Round31：香港慈善機構名——公益金／紅十字會／樂施會／
+    /// 宣明會／無國界醫生／救世軍／保良局／東華三院等月捐
+    /// 商戶，歸「雜費」（跟種子慈善捐款／CSV 慣例，唔開新
+    /// 分類）。以前全 repo 零命中：「公益金月捐 HKD 200
+    /// 已扣賬」跌做其他＋未知商戶、「樂施會 HKD 300」變
+    /// 轉賬待確認。醫院／學校同名機構（明愛醫院／保良局
+    /// 幼稚園）喺 charityKind 按性質排除，照歸醫療／教育。
+    private static let charityOrgKeywords = [
+        "公益金", "香港紅十字會", "紅十字會", "樂施會",
+        "世界宣明會", "宣明會", "無國界醫生", "救世軍",
+        "保良局", "東華三院", "仁愛堂", "明愛", "奧比斯",
+        "綠色和平", "世界自然基金會", "惜食堂", "食物銀行",
+        "保護遺棄動物協會", "兒童癌病基金", "香港癌症基金會",
+        "匡智會", "協康會", "香港盲人輔導會",
+        "community chest", "red cross", "oxfam", "world vision",
+        "doctors without borders", "salvation army",
+        "po leung kuk", "tung wah", "yan oi tong", "caritas",
+        "orbis", "greenpeace", "wwf", "food angel"
+    ]
+
+    /// Round31：捐款用詞——月捐／助養兒童／賣旗／賑災／
+    /// 步行籌款／慈善晚宴義賣／可扣稅捐款係俾外人嘅雜費
+    /// 支出。以前「慈善捐款 HKD 500 轉賬成功」俾判自己
+    /// 戶口轉賬、「助養兒童」跌做其他。裸「籌款」唔入表：
+    /// 籌到定捐出唔肯定，只認明確複合詞；捐血／器官捐贈／
+    /// 物資捐贈唔係錢，喺 charityKind 排除。
+    private static let charityDonationWordingKeywords = [
+        "慈善捐款", "可扣稅捐款", "一次性捐款", "定期捐款",
+        "自動轉賬捐款", "信用卡捐款", "賑災捐款", "賣旗捐款",
+        "義賣捐款", "慈善基金捐款", "月捐", "捐款", "捐俾",
+        "捐贈", "善款", "賑災", "助養兒童", "助養", "賣旗",
+        "慈善籌款", "步行籌款", "慈善步行", "慈善跑",
+        "慈善晚宴", "慈善義賣", "義賣", "慈善",
+        "charity donation", "monthly donation", "donation",
+        "donate", "child sponsorship", "sponsor a child",
+        "flag day", "charity walk", "charity gala",
+        "charity sale", "fundraising donation",
+        "tax-deductible donation"
+    ]
+
+    private static let charityExpenseKeywords =
+        charityDonationWordingKeywords + charityOrgKeywords
+
+    /// Round31：收到捐款／籌款收入／遺贈係收入，歸「雜費」
+    /// （跟捐款支出同分類，退款一樣）。以前「收到捐款已
+    /// 入賬」跌做其他。
+    private static let charityIncomeKeywords = [
+        "收到捐款", "捐款收入", "善款收入", "籌款收入",
+        "收到善款", "慈善收入", "遺贈收入", "收到遺贈",
+        "donation income", "donations received",
+        "fundraising income"
+    ]
+
+    private static let charityCategoryKeywords =
+        charityExpenseKeywords + charityIncomeKeywords
+
+    /// Round31：慈善訊息方向種類。捐款支出／收到捐款收入
+    /// 一律歸「雜費」。
+    private enum CharityKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種慈善交易，唔係回 nil。機構醫院／
+    /// 學校／安老院／二手店按性質分（醫療／教育／購物），
+    /// 有明確捐款字眼先入呢度；捐血／器官／物資、帛金
+    /// （社交）、緊急基金捐款（Round29）、信用卡還款、
+    /// 慈善課程／顧問服務收入全部唔入。商戶名優先：惠康
+    /// 買嘢順便提捐款、誠品買慈善書照跟商戶表（跟
+    /// Round18–30 慣例）。次序重要：收入贏支出（收到
+    /// 捐款含「捐款」）。
+    private static func charityKind(
+        in lower: String, merchantLower: String = ""
+    ) -> CharityKind? {
+        if containsAny(lower, ["慈善課程", "捐款課程", "籌款課程",
+                               "慈善講座", "籌款講座", "慈善書",
+                               "捐款書", "charity course",
+                               "fundraising course"]) {
+            return nil
+        }
+        if containsAny(lower, ["捐血", "捐髓", "器官捐贈",
+                               "捐贈器官", "捐贈物資", "物資捐贈",
+                               "舊衣回收", "捐贈舊衣", "帛金"]),
+           !containsAny(lower, ["捐款", "月捐", "善款"]) {
+            return nil
+        }
+        if containsAny(lower, emergencyFundNameKeywords
+                       + emergencyDonationKeywords) {
+            return nil
+        }
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment"]) {
+            return nil
+        }
+        if containsAny(lower, ["費收入", "服務收入", "工作收入"]),
+           !containsAny(lower, charityIncomeKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, charityCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, ["醫院", "診所", "醫療費", "學費",
+                               "幼稚園", "學校", "安老院", "護老院",
+                               "長者中心", "二手店", "商店", "獸醫"]),
+           !containsAny(lower, charityDonationWordingKeywords) {
+            return nil
+        }
+        if containsAny(lower, charityIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, charityExpenseKeywords) {
+            return .expense
+        }
+        return nil
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -3119,6 +3329,9 @@ enum BankMessageParser {
         // 轉賬、貸款供款支出唔入呢度，parse 債務覆寫
         // 定方向）。
         + debtIncomeKeywords
+        // Round31：收到捐款／籌款收入係收入方向（捐款支出
+        // 唔入呢度，parse 慈善覆寫定方向）。
+        + charityIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -3136,6 +3349,9 @@ enum BankMessageParser {
         // Round30：貸款供款／財務費用係支出方向（還卡數
         // 唔入呢度，parse 債務覆寫定做轉賬）。
         + debtLoanRepaymentKeywords + debtFeeKeywords
+        // Round31：捐款／月捐／助養係支出方向（收到捐款
+        // 複合詞喺收入表，距離決勝後 parse 慈善覆寫定方向）。
+        + charityExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -3483,6 +3699,8 @@ enum BankMessageParser {
         (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall", "watsons", "mannings", "sasa", "matsukiyo", "松本清", "japan home", "日本城", "miniso", "名創優品", "優之良品", "優衣庫", "無印良品", "applestore", "fortress", "broadway", "apple store", "amazon", "ikea", "muji", "decathlon", "taobao", "拼多多", "pinduoduo", "zalora", "zara",
             // 電器／傢俬／運動／玩具
             "電器", "蘇寧", "suning", "衛訊", "小米之家", "mi store", "xiaomi", "傢俬", "家具", "furniture", "宜家", "實惠", "pricerite", "家居用品", "家品", "迪卡儂", "健身用品", "運動用品", "體育用品", "運動店", "體育店", "gigasports", "sportshouse", "運動家", "馬拉松體育", "nike", "adidas", "玩具", "toys r us", "樂高", "lego", "模型店", "扭蛋", "百貨",
+            // Round31：慈善機構二手店買嘢係購物，唔係捐款。
+            "二手店", "二手商店",
             // Round21：工作器材購買歸購物（同電器一致）。
             "攝影器材", "器材費", "相機", "鏡頭"]
             // Round26：嬰兒車／安全座椅／母嬰用品店歸購物。
@@ -3629,12 +3847,24 @@ enum BankMessageParser {
         // 雜費搶走。商戶名優先：已知零售商戶（惠康訊息順便提
         // 股票）唔入呢度，照跟商戶表；按揭證券／維修基金冇
         // 投資複合詞，唔會中呢度。
+        // 訂閱商戶優先過投資預檢：Netflix／Spotify 等已知訂閱
+        // 商戶唔俾全文投資字眼搶走（netflix 本身含 etf 子串，
+        // 以前 Wallet Netflix US$19.99 跌做「其他」）；但明確
+        // 投資交易（買入股票／股息／證券佣金等 investmentKind
+        // 中到）照歸「其他」，買 Netflix 股票唔係訂閱。
+        let subscriptionMerchantKeywords = merchantCategoryTable
+            .first { $0.0 == .subscription }?.1 ?? []
+        let isSubscriptionMerchant = containsAny(
+            merchantLower, subscriptionMerchantKeywords)
+        let hasExplicitInvestmentKind = investmentKind(
+            in: merchantLower + " " + messageLower) != nil
         let merchantIsInvestmentOrUnknown = merchant == unknownMerchant
-            || containsAny(merchantLower, investmentCategoryKeywords)
+            || containsInvestmentCategoryKeyword(in: merchantLower)
             || paymentMethodWords.contains { merchantLower.contains($0) }
         if merchantIsInvestmentOrUnknown,
-           containsAny(merchantLower + " " + messageLower,
-                       investmentCategoryKeywords) {
+           hasExplicitInvestmentKind || !isSubscriptionMerchant,
+           containsInvestmentCategoryKeyword(
+               in: merchantLower + " " + messageLower) {
             return .other
         }
         // Round25：婚禮預檢——婚宴訂金（酒樓商戶名餐飲、訂金
@@ -3695,6 +3925,14 @@ enum BankMessageParser {
             in: merchantLower + " " + messageLower,
             merchantLower: merchantLower) {
             return debtCat
+        }
+        // Round31：慈善預檢——機構名入面嘅醫院／學校／
+        // 基金字眼唔可以搶分類，捐款一律雜費，排喺自由
+        // 工作預檢之前，捐款退款入賬唔會變薪金。零售商戶
+        // 優先同機構醫療／學費排除喺 charityKind 處理。
+        if charityKind(in: merchantLower + " " + messageLower,
+                       merchantLower: merchantLower) != nil {
+            return .misc
         }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
@@ -4215,6 +4453,45 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round31：慈善捐款簡寫入面嘅「立即／參加」可能係
+    /// 月捐登記確認，唔係推廣文案。推廣訊號少過兩組先
+    /// 豁免，勸捐推廣（多組訊號）照忽略。
+    private static func isCharityShorthand(_ lower: String) -> Bool {
+        charityKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Round31：籌款目標／勸捐呼籲／累計捐款快照／捐款
+    /// 收據／配對捐款／月捐設立登記係未俾或者已入過帳嘅
+    /// 錢，唔係今次交易；以前「籌款目標 HKD 1,000,000」
+    /// 「請捐款 HKD 500 賑災」「累計捐款 HKD 5,000」會當
+    /// 支出／轉賬入帳，真捐嗰陣再入一次雙重計算。已有
+    /// 明確完成字眼（已扣賬／已捐款…）嗰陣 caller 唔
+    /// 適用，明細同時寫目標同已扣賬照入扣賬嗰筆。
+    private static func isCharityNotice(_ lower: String) -> Bool {
+        if containsAny(lower, ["捐贈物資", "物資捐贈"]),
+           containsAny(lower, ["價值", "估值"]) {
+            return true
+        }
+        guard charityKind(in: lower) != nil
+            || containsAny(lower, ["籌款目標", "捐款目標",
+                                   "勸捐", "配對捐款"])
+        else { return false }
+        if containsAny(lower, ["籌款目標", "捐款目標", "目標金額",
+                               "勸捐", "呼籲捐款", "捐款呼籲",
+                               "請捐款", "誠邀捐款", "誠邀參加",
+                               "累計捐款", "捐款總額", "年度捐款總額",
+                               "累計善款", "捐款收據", "收據編號",
+                               "配對捐款", "捐款配對", "設立月捐",
+                               "月捐登記", "登記月捐", "捐款申請",
+                               "助養申請", "捐款扣稅上限",
+                               "fundraising target",
+                               "donation target", "please donate",
+                               "donation receipt"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -4327,6 +4604,9 @@ enum BankMessageParser {
         "簽賬成功", "已簽賬", "轉賬成功", "轉帳成功", "已入賬", "已入帳",
         "已繳付", "繳付成功", "繳費成功", "已繳費", "已繳稅", "繳稅成功", "扣賬成功",
         "還款成功", "已還款", "已還卡數", "還卡數成功", "已清還", "清還成功",
+        // Round31：已捐款／捐款成功係明確完成，勸捐通知／
+        // 推廣判斷唔可以吞咗真捐款確認。
+        "已捐款", "捐款成功", "月捐成功", "已月捐",
         "已退款", "退款成功", "已存入", "增值成功", "已增值", "已出糧",
         "正式簽賬", "正式扣賬",
         "已收款", "payment successful", "paid successfully",
@@ -4340,6 +4620,8 @@ enum BankMessageParser {
         // Round15：繳稅／供款／薪金入賬失敗以前唔喺表入面，
         // 「自動轉賬繳稅失敗」會當支出、「薪金入賬失敗」會當收入入帳。
         "繳稅失敗", "繳費失敗", "繳付失敗", "扣稅失敗", "供款失敗", "還款失敗",
+        // Round31：捐款／月捐扣款失敗錢未郁，唔入帳。
+        "捐款失敗", "月捐失敗",
         "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
         "退稅失敗", "退款失敗",
         // Round24：認購／買賣／派息失敗錢未郁，唔入帳。
@@ -4384,6 +4666,9 @@ enum BankMessageParser {
         // 純結餘判斷吞咗）。
         + debtCardRepaymentKeywords + debtLoanRepaymentKeywords
         + debtFeeKeywords + debtBalanceTransferKeywords
+        // Round31：捐款／月捐／助養都係交易字眼（方向之後
+        // 覆寫，呢度只係唔好俾純結餘判斷吞咗）。
+        + charityExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -4400,6 +4685,9 @@ enum BankMessageParser {
         // Round30：朋友還錢／還款回贈係收入字眼（還卡數
         // 供款費用唔入呢度，looksLikeIncome 債務守衛先判）。
         + debtIncomeKeywords
+        // Round31：收到捐款／籌款收入係收入字眼（捐款支出
+        // 唔入呢度，looksLikeIncome 慈善守衛先判）。
+        + charityIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -4423,6 +4711,9 @@ enum BankMessageParser {
         // Round30：債務用詞貼住金額嗰陣係交易金額；還款
         // 總額標籤要贏尚欠結餘字眼。
         + debtCategoryKeywords
+        // Round31：慈善用詞貼住金額嗰陣係交易金額；本月
+        // 捐款標籤要贏累計捐款字眼。
+        + charityCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -4455,7 +4746,11 @@ enum BankMessageParser {
         // 快照，唔係今期還款金額，唔好揀成筆結欠當
         // 供款入帳（結欠／尚欠本身已喺上面）。
         "尚欠結餘", "貸款結欠", "卡數結欠", "未償還結餘",
-        "債務結餘", "結欠金額", "尚欠金額"
+        "債務結餘", "結欠金額", "尚欠金額",
+        // Round31：累計捐款／捐款總額／籌款目標係快照／
+        // 目標，唔係今期捐款金額，唔好揀累計數當月捐入帳。
+        "累計捐款", "捐款總額", "年度捐款", "累計善款",
+        "籌款目標", "捐款目標"
     ]
 
     private static let knownMerchants = [
@@ -4615,6 +4910,28 @@ enum BankMessageParser {
         "逾期還款費", "貸款利息", "分期手續費",
         "還卡數", "找卡數", "繳付卡數", "清還卡數",
         "卡數還款", "結餘轉戶", "債務重組",
-        "朋友還錢", "還款回贈", "卡數"
+        "朋友還錢", "還款回贈", "卡數",
+        // Round31：慈善機構／捐款簡寫，冇商戶標籤都抽到
+        // 商戶，方向唔肯定嗰陣捐款當支出、收到捐款當收入
+        // （籌款目標／勸捐／收據通知上面已先忽略）。長複合
+        // 詞同位置揀較長嗰個，唔會抽走「慈善捐款」剩「捐款」。
+        "慈善捐款", "可扣稅捐款", "賑災捐款", "賣旗捐款",
+        "助養兒童", "步行籌款", "慈善晚宴", "慈善義賣",
+        "收到捐款", "捐款收入", "捐款退款", "籌款收入",
+        "善款收入", "收到善款",
+        // 機構醫院／學校全名要贏機構短名，醫療／學費按
+        // 性質分，唔好抽走「明愛」變慈善捐款。
+        "明愛醫院", "東華醫院", "仁濟醫院", "博愛醫院",
+        "保良局幼稚園", "東華三院安老院",
+        "公益金", "香港紅十字會", "紅十字會", "樂施會",
+        "世界宣明會", "宣明會", "無國界醫生", "救世軍",
+        "保良局", "東華三院", "仁愛堂", "奧比斯",
+        "綠色和平", "世界自然基金會", "惜食堂", "食物銀行",
+        "保護遺棄動物協會", "兒童癌病基金", "香港癌症基金會",
+        "匡智會", "協康會", "香港盲人輔導會", "明愛",
+        "月捐", "捐款", "助養", "賣旗", "善款",
+        "Oxfam", "World Vision", "Red Cross",
+        "Community Chest", "Salvation Army", "Greenpeace",
+        "Caritas", "Orbis", "WWF"
     ]
 }

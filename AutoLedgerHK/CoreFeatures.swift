@@ -3176,6 +3176,62 @@ enum LocalAIAnswer {
                                                    "debt repayment",
                                                    "installment payment"])
         }
+        // Round31：慈善主題——捐款支出跨雜費（包寵物等），
+        // 收到捐款收入分開計，唔好俾雜費分類總額答非所問；
+        // 「可扣稅捐款幾多」係問捐款總額做扣稅，唔好俾稅務
+        // 主題（關鍵字「稅」包可扣稅捐款商戶）搶走。排喺
+        // 強積金／稅務之前：「捐款交稅幾多」照答稅（守衛）。
+        let asksCharityIncome = query.contains("收到捐款")
+            || query.contains("捐款收入") || query.contains("籌款收入")
+            || query.contains("善款收入")
+            || query.contains("donation income")
+            || query.contains("donations received")
+        if asksCharityIncome {
+            return TopicQuestion(labelZh: "收到捐款",
+                                 labelEn: "donations received",
+                                 direction: .income,
+                                 chineseKeywords: ["收到捐款",
+                                                   "捐款收入",
+                                                   "籌款收入",
+                                                   "善款收入",
+                                                   "收到善款"],
+                                 englishKeywords: ["donation income",
+                                                   "donations received"])
+        }
+        let asksCharityExpense = (query.contains("捐款")
+            || query.contains("月捐") || query.contains("助養")
+            || query.contains("慈善") || query.contains("善款")
+            || query.contains("賣旗") || query.contains("賑災")
+            || query.contains("公益金") || query.contains("樂施會")
+            || query.contains("宣明會") || query.contains("紅十字會")
+            || query.contains("無國界醫生")
+            || query.contains("charity donation")
+            || query.contains("monthly donation")
+            || containsEnglish(query, "donation")
+            || containsEnglish(query, "donations"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksCharityExpense {
+            return TopicQuestion(labelZh: "慈善捐款",
+                                 labelEn: "charity donations",
+                                 direction: .expense,
+                                 chineseKeywords: ["捐款", "月捐",
+                                                   "助養", "慈善",
+                                                   "善款", "賣旗",
+                                                   "賑災", "公益金",
+                                                   "樂施會", "宣明會",
+                                                   "紅十字會",
+                                                   "無國界醫生",
+                                                   "救世軍", "保良局",
+                                                   "東華三院", "仁愛堂",
+                                                   "奧比斯", "綠色和平",
+                                                   "惜食堂"],
+                                 englishKeywords: ["donation",
+                                                   "donations",
+                                                   "oxfam",
+                                                   "world vision",
+                                                   "red cross",
+                                                   "community chest"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",

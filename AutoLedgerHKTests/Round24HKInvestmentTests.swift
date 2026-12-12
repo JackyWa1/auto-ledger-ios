@@ -101,6 +101,60 @@ final class Round24HKInvestmentTests: XCTestCase {
             .education)
     }
 
+    // MARK: - 訂閱商戶優先過投資預檢（etf 子串誤中 regression）
+
+    func testSubscriptionMerchantBeatsInvestmentPrecheck() {
+        // netflix 本身含 etf 子串：以前投資預檢將 Wallet／
+        // 簽賬 Netflix US$19.99 搶做「其他」，要還原訂閱。
+        XCTAssertEqual(
+            BankMessageParser.category(
+                merchant: "NETFLIX.COM",
+                message: "Wallet\nNETFLIX.COM\nUS$19.99\nMox •••• 9876"),
+            .subscription)
+        XCTAssertEqual(
+            BankMessageParser.category(
+                merchant: "Netflix", message: "簽賬 US$19.99，商戶：Netflix"),
+            .subscription)
+        // 未知商戶靠全文：netflix 入面嘅 etf 唔算投資關鍵字，
+        // 全文訂閱規則照中。
+        XCTAssertEqual(
+            BankMessageParser.category(
+                merchant: "未知商戶",
+                message: "Wallet NETFLIX.COM US$19.99"),
+            .subscription)
+        // 訂閱商戶優先只壓過投資預檢嘅泛投資字眼；明確投資
+        // 交易（買入股票）照歸「其他」。
+        XCTAssertEqual(
+            BankMessageParser.category(
+                merchant: "Netflix 股票", message: "Netflix 股票 US$19.99"),
+            .subscription)
+        XCTAssertEqual(
+            BankMessageParser.category(
+                merchant: "Netflix 股票",
+                message: "買入股票 Netflix HKD 10,000.00 已扣賬"),
+            .other)
+        // 獨立出現嘅 ETF 照歸「其他」，唔俾邊界判斷誤殺。
+        assertCategories([
+            ("ETF", .other), ("盈富ETF", .other),
+        ])
+        XCTAssertEqual(
+            BankMessageParser.category(
+                merchant: "未知商戶", message: "ETF基金 HKD 1,000.00 已扣賬"),
+            .other)
+        // 端到端：Wallet Netflix US$19.99 係訂閱支出。
+        switch BankMessageParser.parse(
+            "Wallet\nNETFLIX.COM\nUS$19.99\nMox •••• 9876") {
+        case .ignored(let reason):
+            XCTFail("預期成功解析但被忽略（\(reason)）")
+        case .transaction(let parsed):
+            XCTAssertEqual(parsed.amountMinor, 1999)
+            XCTAssertEqual(parsed.currencyCode, "USD")
+            XCTAssertEqual(parsed.direction, .expense)
+            XCTAssertEqual(parsed.merchant, "NETFLIX.COM")
+            XCTAssertEqual(parsed.category, .subscription)
+        }
+    }
+
     // MARK: - 未知商戶靠全文分類
 
     func testUnknownMerchantFullTextFallback() {

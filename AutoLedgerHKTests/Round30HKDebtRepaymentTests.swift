@@ -296,16 +296,26 @@ final class Round30HKDebtRepaymentTests: XCTestCase {
         2026-12-04 12:00,expense,450.00,HKD,450.00,財務費用,銀行,,,,,,,財務費用
         2026-12-05 12:00,transfer,30000.00,HKD,30000.00,結餘轉戶,銀行,信用卡,30000.00,HKD,,,,結餘轉戶
         2026-12-06 12:00,expense,1500.00,HKD,1500.00,學生貸款還款,銀行,,,,,,,學生貸款還款
+        2026-12-07 12:00,expense,8000.00,HKD,8000.00,卡數,銀行,,,,,,,還卡數
+        2026-12-08 12:00,expense,30000.00,HKD,30000.00,結餘轉戶,銀行,,,,,,,結餘轉戶
         """
         let rows = ChingCSVImporter.parse(text: sample)
-        XCTAssertEqual(rows.count, 6)
+        XCTAssertEqual(rows.count, 8)
         let expected: [ExpenseCategory] = [
-            .other, .other, .other, .other, .other, .education
+            .other, .other, .other, .other, .other, .education,
+            .other, .other
         ]
-        for (row, category) in zip(rows, expected) {
+        // Round31 compile sweep 修正：transfer 行 resolveCategory
+        // 跟既有慣例固定回 (.other, "轉賬")（ChingCSVImportTests
+        // 同 Round29 sweep 已鎖定），唔會行到 suggestedMap；
+        // suggestedMap 嘅「卡數／結餘轉戶 → 其他」要靠上面
+        // expense 行先測到。
+        let expectedCustomNames = ["", "轉賬", "", "", "轉賬", "", "", ""]
+        for ((row, category), customName) in zip(zip(rows, expected),
+                                                 expectedCustomNames) {
             let resolved = ChingCSVImporter.resolveCategory(row: row, choices: [:])
             XCTAssertEqual(resolved.category, category, row.categoryName)
-            XCTAssertEqual(resolved.customName, "", row.categoryName)
+            XCTAssertEqual(resolved.customName, customName, row.categoryName)
         }
         // 用戶已有自訂「私人貸款」分類：照用自訂，唔俾建議蓋過。
         FeatureStore.customCategories = [
