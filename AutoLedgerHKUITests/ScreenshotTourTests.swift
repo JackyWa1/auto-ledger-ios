@@ -89,6 +89,32 @@ final class ScreenshotTourTests: XCTestCase {
         return false
     }
 
+    /// 用 accessibility identifier 搵掣撳（同 tapIfExists 一樣上下碌搵）。
+    @discardableResult
+    private func tapIdentifier(_ identifier: String, maxSwipes: Int = 8) -> Bool {
+        for _ in 0...maxSwipes {
+            let element = app.buttons[identifier].firstMatch
+            if element.exists && element.isHittable {
+                element.tap()
+                wait(0.5)
+                return true
+            }
+            if maxSwipes > 0 { app.swipeUp() }
+        }
+        if maxSwipes > 0 {
+            for _ in 0...maxSwipes {
+                app.swipeDown()
+                let element = app.buttons[identifier].firstMatch
+                if element.exists && element.isHittable {
+                    element.tap()
+                    wait(0.5)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     /// 碌到文字出現喺畫面（唔撳），俾截圖影到嗰個位。
     @discardableResult
     private func scrollToText(_ text: String, containing: Bool = false, maxSwipes: Int = 8) -> Bool {
@@ -445,9 +471,23 @@ final class ScreenshotTourTests: XCTestCase {
             goBack()
         }
 
+        // MARK: 許願意見區（-UITestSeedData 本機示範許願，唔出網絡）
+        if tapIdentifier("wishlistEntry") {
+            snap("54-wishlist-list")
+            if tapIfExists("希望加雙貓育成小屋", maxSwipes: 0) {
+                snap("55-wishlist-detail")
+                goBack(customHeader: true)
+            }
+            if tapIdentifier("wishlistAdd", maxSwipes: 0) {
+                snap("56-wishlist-form")
+                dismissSheet() // 取消，唔提交
+            }
+            goBack(customHeader: true)
+        }
+
         // 返帳目作結，確認巡遊冇卡死喺子頁。
         XCTAssertTrue(tapTab(index: 0, label: "帳目"), "巡遊完切唔返帳目 tab")
         _ = tapIfExists("每日", maxSwipes: 0)
-        snap("54-ledger-final")
+        snap("57-ledger-final")
     }
 }

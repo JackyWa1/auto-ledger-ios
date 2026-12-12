@@ -52,15 +52,31 @@ final class EnglishTourTests: XCTestCase {
                 back.tap(); Thread.sleep(forTimeInterval: 0.4)
             }
         }
-        // Wishlist & Feedback section at Settings bottom.
+        // Wishlist & Feedback: built-in wishlist (seed wishes, no network).
+        var entry = app.buttons["wishlistEntry"].firstMatch
         for _ in 0..<8 {
-            if app.staticTexts["Wishlist & Feedback"].exists { break }
+            if entry.exists && entry.isHittable { break }
             app.swipeUp(); Thread.sleep(forTimeInterval: 0.4)
+            entry = app.buttons["wishlistEntry"].firstMatch
         }
-        XCTAssertTrue(app.staticTexts["Wishlist & Feedback"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["Make a wish"].exists || app.links["Make a wish"].exists)
-        XCTAssertTrue(app.buttons["View feedback"].exists || app.links["View feedback"].exists)
-        XCTAssertTrue(app.buttons["Report a bug"].exists || app.links["Report a bug"].exists)
+        XCTAssertTrue(entry.waitForExistence(timeout: 3), "Wishlist entry missing in Settings")
         shot(app, "en-settings-feedback")
+        if entry.exists && entry.isHittable {
+            entry.tap(); Thread.sleep(forTimeInterval: 0.8)
+            XCTAssertTrue(app.staticTexts["What does everyone want?"].firstMatch.waitForExistence(timeout: 3),
+                          "Wishlist list missing")
+            shot(app, "en-wishlist-list")
+            let add = app.buttons["wishlistAdd"].firstMatch
+            if add.exists && add.isHittable {
+                add.tap(); Thread.sleep(forTimeInterval: 0.8)
+                XCTAssertTrue(app.buttons["wishlistSubmit"].firstMatch.waitForExistence(timeout: 3),
+                              "Wishlist submit button missing")
+                shot(app, "en-wishlist-form")
+                let cancel = app.buttons["Cancel"].firstMatch
+                if cancel.exists && cancel.isHittable {
+                    cancel.tap(); Thread.sleep(forTimeInterval: 0.5)
+                }
+            }
+        }
     }
 }

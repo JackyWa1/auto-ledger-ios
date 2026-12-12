@@ -308,15 +308,12 @@ Text(t("公開收集：所有人睇到。唔好填個人資料、卡號、結餘
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .fixedSize(horizontal: false, vertical: true)
-Link(destination: URL(string: "https://github.com/JackyWa1/auto-ledger-ios/issues/new?template=feature_request.yml")!) {
-Label(t("提許願", "Make a wish"), systemImage: "sparkles")
+NavigationLink {
+WishlistView()
+} label: {
+Label(t("提許願／睇意見", "Make a wish / view feedback"), systemImage: "sparkles")
 }
-Link(destination: URL(string: "https://github.com/JackyWa1/auto-ledger-ios/issues")!) {
-Label(t("睇意見", "View feedback"), systemImage: "text.bubble.fill")
-}
-Link(destination: URL(string: "https://github.com/JackyWa1/auto-ledger-ios/issues/new?template=bug_report.yml")!) {
-Label(t("報 bug", "Report a bug"), systemImage: "ladybug.fill")
-}
+.accessibilityIdentifier("wishlistEntry")
 }
 .listRowBackground(Theme.card)
 
