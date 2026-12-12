@@ -134,15 +134,15 @@ final class Merchant100Tests: XCTestCase {
             let (text, expectedMerchant) = message(index: index, merchant: pair.0, descriptor: pair.1, amount: amount)
             switch BankMessageParser.parse(text) {
             case .ignored(let reason):
-                failures.append("#\(index + 1) \(pair.0) ignored: \(reason) | \(text)")
+                failures.append("#\(index + 1) \(pair.0) ignored: \(reason) | \(text.replacingOccurrences(of: "\n", with: "/"))")
             case .transaction(let parsed):
                 if parsed.amountMinor != amountMinor || parsed.direction != .expense
                     || parsed.merchant != expectedMerchant {
-                    failures.append("#\(index + 1) \(pair.0) got \(parsed.amountMinor) \(parsed.direction) \(parsed.merchant) want \(amountMinor) expense \(expectedMerchant) | \(text)")
+                    failures.append("#\(index + 1) \(pair.0) got \(parsed.amountMinor) \(parsed.direction) \(parsed.merchant) want \(amountMinor) expense \(expectedMerchant) | \(text.replacingOccurrences(of: "\n", with: "/"))")
                 }
             }
         }
-        XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
+        XCTAssertTrue(failures.isEmpty, failures.joined(separator: " ;; "))
     }
 
     // MARK: - Double handling：同一筆兩個通知只入一筆
