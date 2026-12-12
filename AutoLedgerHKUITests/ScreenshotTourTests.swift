@@ -1,8 +1,16 @@
 import XCTest
 
-/// 模擬器截圖巡遊：逐頁開、逐頁截圖，附件入 xcresult，
+/// 模擬器截圖巡遊：單一 launch 逐頁開、逐頁截圖，附件入 xcresult，
 /// CI 再 export 做 artifact，唔使真機逐版影相。
 /// 用 -UITestSeedData launch argument 入 in-memory 示範資料。
+///
+/// 設計原則：
+/// - 全程只 launch 一次，避免第二次 launch 喺 CI 模擬器 flaky。
+/// - 除核心 tab（5 個 tab 存在 + 切換到）之外，任何可選元素搵唔到
+///   都唔 fail 成個巡遊：helper 搵到就撳／碌，搵唔到回 false 繼續行，
+///   截圖本身就係證據，邊步冇入到由截圖睇得出。
+/// - 會改資料嘅動作只做喺巡遊自己新增嗰筆（UITestMerchant）身上，
+///   種子待確認交易只睇唔撳確認／垃圾桶掣，留返俾後面設定頁再影。
 final class ScreenshotTourTests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -24,33 +32,68 @@ final class ScreenshotTourTests: XCTestCase {
         add(attachment)
     }
 
-    @discardableResult
-    private func tapTab(index: Int, label: String) -> Bool {
-        let tabBar = app.tabBars.firstMatch
-        guard tabBar.waitForExistence(timeout: 10) else { return false }
-        let byLabel = tabBar.buttons[label]
-        if byLabel.exists {
-            byLabel.tap()
-            return true
-        }
-        let buttons = tabBar.buttons
-        guard buttons.count > index else { return false }
-        buttons.element(boundBy: index).tap()
-        return true
+    private func wait(_ seconds: TimeInterval) {
+        Thread.sleep(forTimeInterval: seconds)
     }
 
-    /// 搵到就撳（要碌就碌），搵唔到回 false，唔好成個巡遊停低。
+    /// query 入面而家撳得到嘅元素，依畫面由上到下排。
+    private func hittableElements(_ query: XCUIElementQuery) -> [XCUIElement] {
+        query.allElementsBoundByIndex
+            .filter { $0.exists && $0.isHittable }
+            .sorted { $0.frame.minY < $1.frame.minY }
+    }
+
+    /// 搵一個撳得到嘅 button／staticText（exact label 或 containing）。
+    /// 同名多個嗰陣預設揀最頂嗰個（例如統計粒度「日」 vs 趨勢粒度「日」，
+    /// 統計嗰排喺上面）；bottommost 用喺 confirmationDialog 嘅確認掣。
+    private func findTappable(_ text: String, containing: Bool, bottommost: Bool) -> XCUIElement? {
+        let format = containing ? "label CONTAINS %@" : "label == %@"
+        let predicate = NSPredicate(format: format, text)
+        for query in [app.buttons.matching(predicate), app.staticTexts.matching(predicate), app.textFields.matching(predicate)] {
+            let candidates = hittableElements(query)
+            if let element = bottommost ? candidates.last : candidates.first {
+                return element
+            }
+        }
+        return nil
+    }
+
+    /// 搵到就撳；唔喺畫面就碌上搵，碌到底都冇就碌返落搵一次。
+    /// 搵唔到回 false，唔好成個巡遊停低。
     @discardableResult
-    private func tapText(_ text: String, maxSwipes: Int = 6) -> Bool {
+    private func tapIfExists(
+        _ text: String,
+        containing: Bool = false,
+        maxSwipes: Int = 6,
+        bottommost: Bool = false
+    ) -> Bool {
         for _ in 0...maxSwipes {
-            let button = app.buttons[text]
-            if button.exists && button.isHittable {
-                button.tap()
+            if let element = findTappable(text, containing: containing, bottommost: bottommost) {
+                element.tap()
+                wait(0.4)
                 return true
             }
-            let staticText = app.staticTexts[text]
-            if staticText.exists && staticText.isHittable {
-                staticText.tap()
+            if maxSwipes > 0 { app.swipeUp() }
+        }
+        // 可能一早碌過頭／元素喺上面：碌返落再搵。
+        if maxSwipes > 0 {
+            for _ in 0...maxSwipes {
+                app.swipeDown()
+                if let element = findTappable(text, containing: containing, bottommost: bottommost) {
+                    element.tap()
+                    wait(0.4)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// 碌到文字出現喺畫面（唔撳），俾截圖影到嗰個位。
+    @discardableResult
+    private func scrollToText(_ text: String, containing: Bool = false, maxSwipes: Int = 8) -> Bool {
+        for _ in 0...maxSwipes {
+            if findTappable(text, containing: containing, bottommost: false) != nil {
                 return true
             }
             app.swipeUp()
@@ -58,12 +101,107 @@ final class ScreenshotTourTests: XCTestCase {
         return false
     }
 
-    private func goBack() {
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        if back.exists && back.isHittable {
-            back.tap()
-            Thread.sleep(forTimeInterval: 0.4)
+    @discardableResult
+    private func tapTab(index: Int, label: String) -> Bool {
+        // 有 sheet／子頁卡住就先試吓閂，唔好因為上一步收唔到尾而 fail 核心 tab。
+        dismissKeyboard()
+        if !app.tabBars.firstMatch.isHittable {
+            dismissSheet()
+            if !app.tabBars.firstMatch.isHittable {
+                goBack()
+            }
         }
+        let tabBar = app.tabBars.firstMatch
+        guard tabBar.waitForExistence(timeout: 10) else { return false }
+        let byLabel = tabBar.buttons[label]
+        if byLabel.exists && byLabel.isHittable {
+            byLabel.tap()
+            wait(0.4)
+            return true
+        }
+        let buttons = tabBar.buttons
+        guard buttons.count > index else { return false }
+        buttons.element(boundBy: index).tap()
+        wait(0.4)
+        return true
+    }
+
+    /// 收鍵盤：鍵盤 toolbar 有「完成」掣，唔好俾佢遮住 tab bar／下面啲掣。
+    private func dismissKeyboard() {
+        guard app.keyboards.firstMatch.exists else { return }
+        if let done = findTappable("完成", containing: false, bottommost: false) {
+            done.tap()
+            wait(0.4)
+        }
+    }
+
+    /// 閂 sheet：先收鍵盤，再試取消／關閉／完成掣，冇就由頂拖落嚟。
+    private func dismissSheet() {
+        dismissKeyboard()
+        for label in ["取消", "關閉", "完成"] {
+            if let button = findTappable(label, containing: false, bottommost: false) {
+                button.tap()
+                wait(0.5)
+                return
+            }
+        }
+        drag(fromX: 0.5, fromY: 0.06, toX: 0.5, toY: 0.9)
+        wait(0.5)
+    }
+
+    /// 返上一頁：nav bar 返回掣優先；AI 及私隱頁 nav bar 收埋咗，
+    /// 用自訂 header 左上角 chevron 嘅座標（customHeader）。
+    private func goBack(customHeader: Bool = false) {
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        if back.exists && back.isHittable && back.frame.minX < 90 {
+            back.tap()
+            wait(0.5)
+            return
+        }
+        if customHeader {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.097, dy: 0.11)).tap()
+            wait(0.5)
+            return
+        }
+        // 左邊緣掃入：interactive pop。
+        drag(fromX: 0.01, fromY: 0.5, toX: 0.65, toY: 0.5)
+        wait(0.5)
+    }
+
+    private func drag(fromX: CGFloat, fromY: CGFloat, toX: CGFloat, toY: CGFloat) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: fromX, dy: fromY))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: toX, dy: toY))
+        start.press(forDuration: 0.05, thenDragTo: end)
+    }
+
+    /// 填 text field（label／placeholder 其中一樣啱就得），搵唔到回 false。
+    @discardableResult
+    private func typeIntoField(_ label: String, text: String) -> Bool {
+        let field = app.textFields[label].firstMatch
+        guard field.waitForExistence(timeout: 3), field.isHittable else { return false }
+        field.tap()
+        wait(0.3)
+        field.typeText(text)
+        wait(0.3)
+        return true
+    }
+
+    /// 撳 Toggle 開關（switch 元素，label containing）。
+    @discardableResult
+    private func tapSwitch(_ label: String) -> Bool {
+        let predicate = NSPredicate(format: "label CONTAINS %@", label)
+        guard let toggle = hittableElements(app.switches.matching(predicate)).first else {
+            return false
+        }
+        let before = toggle.value as? String
+        toggle.tap()
+        wait(0.4)
+        if (toggle.value as? String) == before {
+            // 撳正中間有時撳唔中 switch 本體，補撳右邊掣位。
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+            wait(0.4)
+        }
+        return true
     }
 
     // MARK: - Tests
@@ -73,77 +211,234 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15), "Tab bar 冇出現，app 可能開唔到")
         XCTAssertEqual(app.tabBars.firstMatch.buttons.count, 5, "應該有 5 個 tab：帳目/統計/AI/戶口/設定")
 
-        // 帳目（每日）
-        tapTab(index: 0, label: "帳目")
-        snap("01-ledger-daily")
+        // MARK: 帳目（每日）+ 待確認卡
+        XCTAssertTrue(tapTab(index: 0, label: "帳目"), "切唔到帳目 tab")
+        snap("01-ledger-daily-pending")
+        // 待確認行三個 icon 掣（✕／鉛筆／✓）只驗存在，唔撳：
+        // 撳咗種子待確認就會消失，後面設定 → 待確認交易冇嘢影。
+        let pendingIcons = ["xmark", "pencil", "checkmark"].filter { app.buttons[$0].exists }
+        print("ScreenshotTour pending icon buttons present: \(pendingIcons)")
+        if tapIfExists("查看全部", maxSwipes: 0) {
+            snap("02-pending-sheet")
+            dismissSheet() // 關閉
+        }
 
-        // 新增交易 sheet（FAB）
+        // MARK: 新增交易（FAB）填金額＋商戶＋分類再儲存
         let addButton = app.buttons["addTransactionButton"]
-        if addButton.waitForExistence(timeout: 5) {
+        if addButton.waitForExistence(timeout: 5) && addButton.isHittable {
             addButton.tap()
-            snap("02-add-transaction")
-            if app.buttons["取消"].exists {
-                app.buttons["取消"].tap()
-            } else {
-                app.swipeDown()
+            wait(0.5)
+            snap("03-add-transaction-sheet")
+            typeIntoField("0.00", text: "12.34")
+            typeIntoField("說明（商戶）", text: "UITestMerchant")
+            if tapIfExists("分類", maxSwipes: 0) {
+                snap("04-add-category-grid")
+                if !tapIfExists("餐飲", maxSwipes: 2) {
+                    dismissSheet()
+                }
             }
-            Thread.sleep(forTimeInterval: 0.4)
+            snap("05-add-transaction-filled")
+            // 儲存掣喺 form 下半部，鍵盤開住都要碌到先撳到。
+            tapIfExists("儲存", maxSwipes: 6)
+            wait(0.6)
+            if !addButton.isHittable {
+                // 儲存唔成功就取消收尾，唔好卡死喺 sheet。
+                dismissSheet()
+            }
+            snap("06-ledger-after-add")
         }
 
-        // 帳目子分頁：日曆 / 預算 / 訂閱
-        if tapText("日曆", maxSwipes: 0) { snap("03-ledger-calendar") }
-        if tapText("預算", maxSwipes: 0) { snap("04-ledger-budget") }
-        if tapText("訂閱", maxSwipes: 0) {
-            snap("05-subscriptions")
+        // MARK: 編輯自己新增嗰筆 + 分拆入口
+        if tapIfExists("UITestMerchant", maxSwipes: 4) {
+            snap("07-edit-transaction")
+            // 分拆／移去垃圾桶喺編輯器最底 section。
+            if scrollToText("分拆交易", maxSwipes: 6) {
+                snap("08-edit-transaction-actions")
+                if tapIfExists("分拆交易", maxSwipes: 0) {
+                    snap("09-split-transaction")
+                    dismissSheet() // 分拆頁取消掣／拖落閂
+                    wait(0.4)
+                }
+            }
+            dismissSheet() // 編輯器取消
+        }
+
+        // MARK: 左掃刪除自己新增嗰筆
+        let addedRow = app.staticTexts["UITestMerchant"].firstMatch
+        if addedRow.exists && addedRow.isHittable {
+            addedRow.swipeLeft()
+            wait(0.5)
+            snap("10-ledger-swipe-delete")
+            let deleted = tapIfExists("Delete", maxSwipes: 0) || tapIfExists("刪除", maxSwipes: 0)
+            if !deleted {
+                // 掃唔出刪除掣就經編輯器移去垃圾桶（dialog 確認掣喺最底）。
+                if tapIfExists("UITestMerchant", maxSwipes: 0),
+                   tapIfExists("移去垃圾桶", maxSwipes: 6) {
+                    tapIfExists("移去垃圾桶", maxSwipes: 0, bottommost: true)
+                }
+            }
+            wait(0.5)
+            snap("11-ledger-after-delete")
+        }
+
+        // MARK: 帳目子分頁：日曆／預算／備註
+        if tapIfExists("日曆", maxSwipes: 0) { snap("12-ledger-calendar") }
+        if tapIfExists("預算", maxSwipes: 0) {
+            snap("13-ledger-budget")
+            if tapIfExists("修改", maxSwipes: 5) || tapIfExists("設定預算", maxSwipes: 2) {
+                snap("14-budget-editor")
+                dismissSheet() // 預算編輯 sheet 冇取消掣，拖落閂
+            }
+        }
+        if tapIfExists("備註", maxSwipes: 0) { snap("15-ledger-notes") }
+
+        // MARK: 訂閱雷達／目錄搜尋／編輯入口
+        if tapIfExists("訂閱", maxSwipes: 0) {
+            snap("16-subscriptions-radar")
             app.swipeUp()
-            snap("06-subscriptions-scrolled")
-            app.swipeDown()
+            snap("17-subscriptions-scrolled")
+            if tapIfExists("新增", maxSwipes: 6) {
+                snap("18-subscription-add-editor")
+                dismissSheet() // 取消
+            }
+            if tapIfExists("香港常用訂閱目錄", containing: true, maxSwipes: 6) {
+                scrollToText("搜尋服務…", maxSwipes: 4)
+                snap("19-subscription-catalog")
+                if typeIntoField("搜尋服務…", text: "Netflix") {
+                    snap("20-subscription-catalog-search")
+                    // 撳搜尋結果嘅計劃行（價錢含「／月」）入編輯器，唔儲存。
+                    if tapIfExists("／月", containing: true, maxSwipes: 4) {
+                        snap("21-subscription-catalog-plan-editor")
+                        dismissSheet() // 取消
+                    }
+                }
+            }
         }
-        _ = tapText("每日", maxSwipes: 0)
+        dismissKeyboard() // 目錄搜尋鍵盤唔好遮住 tab bar
+        if tapIfExists("每日", maxSwipes: 0) { snap("22-ledger-daily-return") }
 
-        // 統計
-        tapTab(index: 1, label: "統計")
-        snap("07-stats")
-        app.swipeUp()
-        snap("08-stats-scrolled")
-        app.swipeUp()
-        snap("09-stats-scrolled-2")
+        // MARK: 統計 日／周／月 + 圖表掃動 + 趨勢／商戶
+        XCTAssertTrue(tapTab(index: 1, label: "統計"), "切唔到統計 tab")
+        snap("23-stats-month")
+        // 粒度掣同趨勢卡同名（日／月），揀最頂嗰個即係統計粒度排。
+        if tapIfExists("日", maxSwipes: 0) { snap("24-stats-day") }
+        if tapIfExists("周", maxSwipes: 0) { snap("25-stats-week") }
+        if tapIfExists("月", maxSwipes: 0) { snap("26-stats-month-return") }
+        drag(fromX: 0.25, fromY: 0.5, toX: 0.78, toY: 0.5) // 向右掃圖表睇上一期
+        wait(0.5)
+        snap("27-stats-chart-swiped")
+        if scrollToText("支出趨勢", maxSwipes: 8) {
+            app.swipeUp() // 俾趨勢圖成張入畫面
+            snap("28-stats-trend")
+            if tapIfExists("週", maxSwipes: 0) { snap("29-stats-trend-week") }
+            drag(fromX: 0.25, fromY: 0.55, toX: 0.78, toY: 0.55) // 掃趨勢圖換窗口
+            wait(0.5)
+            snap("30-stats-trend-swiped")
+        }
+        if scrollToText("商戶排行榜", maxSwipes: 8) {
+            app.swipeUp()
+            snap("31-stats-merchant-ranking")
+            if tapIfExists("第 1 名", containing: true, maxSwipes: 2) {
+                snap("32-stats-merchant-detail")
+                dismissSheet() // 完成
+            }
+        }
 
-        // AI
-        tapTab(index: 2, label: "AI")
-        snap("10-ai")
+        // MARK: AI chips
+        XCTAssertTrue(tapTab(index: 2, label: "AI"), "切唔到 AI tab")
+        snap("33-ai-home")
+        if scrollToText("照現在這樣用", containing: true, maxSwipes: 8) {
+            snap("34-ai-chips")
+            if tapIfExists("照現在這樣用", containing: true, maxSwipes: 0) {
+                wait(1.2) // 本機 AI 即答，唔使等網絡
+                snap("35-ai-chip-answer")
+            }
+        }
 
-        // 戶口
-        tapTab(index: 3, label: "戶口")
-        snap("11-accounts")
+        // MARK: 戶口 + 戶口詳情
+        XCTAssertTrue(tapTab(index: 3, label: "戶口"), "切唔到戶口 tab")
+        snap("36-accounts")
+        if tapIfExists("銀行", maxSwipes: 4) {
+            snap("37-account-detail")
+            dismissSheet() // 詳情 sheet 冇關閉掣，拖落閂
+        }
 
-        // 設定 + 子頁
-        tapTab(index: 4, label: "設定")
-        snap("12-settings")
+        // MARK: 設定 + 全部子頁（依列表由上到下順序入，少碌啲）
+        XCTAssertTrue(tapTab(index: 4, label: "設定"), "切唔到設定 tab")
+        snap("38-settings")
 
-        if tapText("一般") {
-            snap("13-settings-general")
+        if tapIfExists("捷徑設定核對", containing: true, maxSwipes: 6) {
+            snap("39-settings-shortcut-checklist")
+            app.swipeUp()
+            snap("40-settings-shortcut-checklist-scrolled")
             goBack()
         }
-        if tapText("AI 及私隱") {
-            snap("14-settings-ai-privacy")
+        if tapIfExists("見圖入帳", containing: true, maxSwipes: 6) {
+            // 未解鎖 Gemini 嗰陣頂部有「Gemini 未解鎖」提示（locked 狀態）。
+            snap("41-settings-image-capture-locked")
             goBack()
         }
-        if tapText("分類") {
-            snap("15-settings-categories")
+        if tapIfExists("信用卡還款提醒", containing: true, maxSwipes: 6) {
+            snap("42-settings-repayment")
+            if tapIfExists("信用卡還款提醒設定", containing: true, maxSwipes: 2) {
+                snap("43-settings-repayment-expanded")
+            }
             goBack()
         }
-        if tapText("捷徑設定核對") {
-            snap("16-settings-shortcut-checklist")
+        if tapIfExists("付款擷取", containing: true, maxSwipes: 6) {
+            snap("44-settings-payment-capture")
             goBack()
         }
-        if tapText("待確認交易") {
-            snap("17-pending-queue")
+        if tapIfExists("待確認交易", containing: true, maxSwipes: 6) {
+            snap("45-settings-pending")
+            goBack()
+        }
+        if tapIfExists("分類", containing: true, maxSwipes: 6) {
+            snap("46-settings-categories")
+            if tapIfExists("新增自訂分類", containing: true, maxSwipes: 8) {
+                snap("47-settings-category-editor")
+                dismissSheet() // 分類編輯 sheet 冇取消掣，拖落閂，唔儲存
+            }
+            goBack()
+        }
+        if tapIfExists("一般", containing: true, maxSwipes: 6) {
+            snap("48-settings-general")
+            // 語言 picker：只開嚟影，唔揀 English（揀咗之後啲 label 變晒）。
+            if tapIfExists("語言", containing: true, maxSwipes: 2) {
+                snap("49-settings-language-picker")
+                let back = app.navigationBars.buttons.element(boundBy: 0)
+                if back.exists && back.isHittable && back.frame.minX < 90 {
+                    back.tap() // picker 推入式列表：返回一般頁
+                } else {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.07)).tap() // menu 式：撳出面閂
+                }
+                wait(0.5)
+            }
+            // 隱藏結餘：開嚟影再閂返，唔好影響之後截圖。
+            if scrollToText("隱藏結餘", containing: true, maxSwipes: 6), tapSwitch("隱藏結餘") {
+                snap("50-settings-hide-balances-on")
+                tapSwitch("隱藏結餘")
+                wait(0.4)
+            }
+            goBack()
+        }
+        if tapIfExists("功能開關", containing: true, maxSwipes: 6) {
+            snap("51-settings-feature-switches")
+            goBack()
+        }
+        if tapIfExists("AI 及私隱", containing: true, maxSwipes: 6) {
+            snap("52-settings-ai-privacy")
+            goBack(customHeader: true)
+        }
+        if tapIfExists("垃圾桶", containing: true, maxSwipes: 8) {
+            // 左掃刪咗嗰筆 UITestMerchant 應該喺呢度（3 日內可還原）。
+            snap("53-settings-trash")
             goBack()
         }
 
         // 返帳目作結，確認巡遊冇卡死喺子頁。
-        tapTab(index: 0, label: "帳目")
-        snap("18-ledger-final")
+        XCTAssertTrue(tapTab(index: 0, label: "帳目"), "巡遊完切唔返帳目 tab")
+        _ = tapIfExists("每日", maxSwipes: 0)
+        snap("54-ledger-final")
     }
 }
