@@ -147,7 +147,7 @@ struct AutoConfirmView: View {
             .listRowBackground(Theme.card)
             Section(AppLanguage.text("信任商戶（永遠自動確認）", "Trusted Merchants (Always Auto-Confirm)", code: appLanguage)) {
                 ForEach(trusted, id: \.self) { name in
-                    Text(name)
+                    Text(DisplayNames.localized(name))
                 }
                 .onDelete { offsets in
                     trusted.remove(atOffsets: offsets)
@@ -238,12 +238,12 @@ struct LearnedMerchantsView: View {
                 TextField(AppLanguage.text("商戶名，例如 麥當勞", "Merchant name, e.g. McDonald's", code: appLanguage), text: $newMerchant)
                 Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $newCategoryRaw) {
                     ForEach(categoryOptions, id: \.self) { name in
-                        Text(name).tag(name)
+                        Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
                 Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $newAccount) {
                     ForEach(accountOptions, id: \.self) { name in
-                        Text(name).tag(name)
+                        Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
                 Button(AppLanguage.text("新增規則", "Add Rule", code: appLanguage)) {
@@ -462,12 +462,12 @@ struct RecurringRulesView: View {
                     .keyboardType(.numberPad)
                 Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $categoryRaw) {
                     ForEach(ExpenseCategory.allCases) { category in
-                        Text(category.rawValue).tag(category.rawValue)
+                        Text(category.localizedLabel).tag(category.rawValue)
                     }
                 }
                 Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $accountName) {
                     ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
-                        Text(name).tag(name)
+                        Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
                 Button(AppLanguage.text("新增", "Add", code: appLanguage)) { addRule() }
@@ -594,7 +594,7 @@ struct CardRulesView: View {
             Section(AppLanguage.text("我嘅卡", "My Cards", code: appLanguage)) {
                 ForEach(cards) { card in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(card.name)
+                        Text(DisplayNames.localized(card.name))
                         Text(AppLanguage.text("截數每月 ", "Statement day ", code: appLanguage) + String(card.statementDay) + AppLanguage.text(" 號・還款每月 ", " ・ Payment due day ", code: appLanguage) + String(card.dueDay) + AppLanguage.text(" 號・回贈 ", " ・ Cashback ", code: appLanguage) + String(format: "%.2f%%", card.cashbackPercent))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
@@ -649,7 +649,7 @@ struct CardRulesView: View {
                     .keyboardType(.numberPad)
                 Picker(AppLanguage.text("對應戶口", "Linked Account", code: appLanguage), selection: $newCardAccount) {
                     ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
-                        Text(name).tag(name)
+                        Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
                 Button(cardAccountMap[newLast4] == nil ? AppLanguage.text("新增對應", "Add Mapping", code: appLanguage) : AppLanguage.text("更新對應", "Update Mapping", code: appLanguage)) {
@@ -1151,7 +1151,7 @@ struct LedgersView: View {
                         FeatureStore.currentLedger = name
                     } label: {
                         HStack {
-                            Text(name)
+                            Text(DisplayNames.localized(name))
                                 .foregroundStyle(Theme.text)
                             Spacer()
                             if name == current {
@@ -1232,7 +1232,7 @@ struct CustomCategoriesView: View {
                                 .frame(width: 34, height: 34)
                                 .background(Color(hex: category.colorHex).opacity(0.16))
                                 .clipShape(Circle())
-                            Text(category.name)
+                            Text(DisplayNames.localized(category.name))
                                 .foregroundStyle(Theme.text)
                             Spacer()
                             Image(systemName: "chevron.right")

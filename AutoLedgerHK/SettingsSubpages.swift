@@ -353,7 +353,7 @@ struct TagsManagementView: View {
                 }
                 ForEach(tags, id: \.self) { tag in
                     HStack {
-                        Text("#" + tag)
+                        Text("#" + DisplayNames.localized(tag))
                             .foregroundStyle(Theme.text)
                         Spacer()
                         Text(AppLanguage.text("\(tagCount(tag)) 筆", "\(tagCount(tag)) transactions", code: appLanguage))

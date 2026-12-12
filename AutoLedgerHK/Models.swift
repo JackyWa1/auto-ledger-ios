@@ -91,6 +91,8 @@ enum ExpenseCategory: String, Codable, CaseIterable, Identifiable {
         case .other: return "ellipsis.circle.fill"
         }
     }
+
+    var localizedLabel: String { DisplayNames.localized(rawValue) }
 }
 
 enum TransactionSource: String, Codable {

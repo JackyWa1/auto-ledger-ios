@@ -465,16 +465,16 @@ struct LedgerView: View {
             Menu {
                 Picker(AppLanguage.text("帳本", "Ledger", code: appLanguage), selection: $currentLedger) {
                     ForEach(FeatureStore.ledgers, id: \.self) { name in
-                        Text(name).tag(name)
+                        Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
                 Picker(AppLanguage.text("分類篩選", "Category Filter", code: appLanguage), selection: $filterCategory) {
                     Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
                     ForEach(ExpenseCategory.allCases) { category in
-                        Text(category.rawValue).tag(category.rawValue)
+                        Text(category.localizedLabel).tag(category.rawValue)
                     }
                     ForEach(FeatureStore.customCategories) { category in
-                        Text(category.name).tag(category.name)
+                        Text(DisplayNames.localized(category.name)).tag(category.name)
                     }
                 }
                 // v4.1.7：標籤功能關咗就唔顯示標籤篩選。
@@ -482,7 +482,7 @@ struct LedgerView: View {
                     Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
                         Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
                         ForEach(TagStore.allTags, id: \.self) { tag in
-                            Text(tag).tag(tag)
+                            Text(DisplayNames.localized(tag)).tag(tag)
                         }
                     }
                 }
@@ -869,10 +869,10 @@ struct TransactionRowView: View {
     }
 
     private var detailText: String {
-        var parts = [transaction.categoryRaw, transaction.accountName, LedgerFormat.timeText(transaction.createdAt)]
+        var parts = [DisplayNames.localized(transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName), DisplayNames.localized(transaction.accountName), LedgerFormat.timeText(transaction.createdAt)]
         let tags = TagStore.tags(for: transaction)
         if !tags.isEmpty {
-            parts.append(tags.map { "#" + $0 }.joined(separator: " "))
+            parts.append(tags.map { "#" + DisplayNames.localized($0) }.joined(separator: " "))
         }
         if !transaction.note.isEmpty {
             parts.append(transaction.note)
@@ -929,7 +929,7 @@ struct PendingRowView: View {
             }
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
+                    Text("\(DisplayNames.localized(transaction.accountName))・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(1)

@@ -279,20 +279,20 @@ struct TransactionEditorView: View {
                             Picker(AppLanguage.text("自訂分類", "Custom Category", code: appLanguage), selection: $customCategoryName) {
                                 Text(AppLanguage.text("（用內置分類）", "(Use built-in category)", code: appLanguage)).tag("")
                                 ForEach(FeatureStore.customCategories) { custom in
-                                    Text(custom.name).tag(custom.name)
+                                    Text(DisplayNames.localized(custom.name)).tag(custom.name)
                                 }
                             }
                         }
                         Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $accountName) {
                             ForEach(accountOptions, id: \.self) { account in
-                                Text(account).tag(account)
+                                Text(DisplayNames.localized(account)).tag(account)
                             }
                         }
                         if direction == .transfer {
                             Picker(AppLanguage.text("轉入戶口", "Transfer to", code: appLanguage), selection: $destinationAccount) {
                                 Text(AppLanguage.text("（未選擇）", "(Not selected)", code: appLanguage)).tag("")
                                 ForEach(destinationAccountOptions, id: \.self) { account in
-                                    Text(account).tag(account)
+                                    Text(DisplayNames.localized(account)).tag(account)
                                 }
                             }
                         }
@@ -439,7 +439,7 @@ struct TransactionEditorView: View {
                     tags.removeAll { $0 == tag }
                 } label: {
                     HStack(spacing: 4) {
-                        Text("#" + tag)
+                        Text("#" + DisplayNames.localized(tag))
                         Image(systemName: "xmark")
                             .font(.caption2)
                     }
@@ -461,7 +461,7 @@ struct TransactionEditorView: View {
                 Button {
                     tags.append(tag)
                 } label: {
-                    Text("#" + tag)
+                    Text("#" + DisplayNames.localized(tag))
                         .font(.caption)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -611,7 +611,7 @@ struct CategoryGridView: View {
                                                         lineWidth: 2
                                                     )
                                             )
-                                        Text(category.rawValue)
+                                        Text(category.localizedLabel)
                                             .font(.caption)
                                             .foregroundStyle(Theme.text)
                                     }
@@ -652,7 +652,7 @@ struct CategoryGridView: View {
                                                     )
                                                     .clipShape(Circle())
                                             }
-                                            Text(custom.name)
+                                            Text(DisplayNames.localized(custom.name))
                                                 .font(.caption)
                                                 .foregroundStyle(Theme.text)
                                         }

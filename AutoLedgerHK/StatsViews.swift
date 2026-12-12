@@ -573,9 +573,9 @@ struct StatsView: View {
 
     private func transferRouteText(_ transaction: LedgerTransaction) -> String {
         if transaction.destinationAccount.isEmpty {
-            return transaction.accountName
+            return DisplayNames.localized(transaction.accountName)
         }
-        return transaction.accountName + " → " + transaction.destinationAccount
+        return DisplayNames.localized(transaction.accountName) + " → " + DisplayNames.localized(transaction.destinationAccount)
     }
 
     // v4.1.6：商戶排名 — 只喺支出方向顯示；撳商戶開 sheet 睇該商戶今個月全部支出交易。
@@ -652,7 +652,7 @@ struct StatsView: View {
                     .fill(rowColor)
                     .frame(width: 11, height: 11)
                 CategoryIconView(category: item.category, size: 28)
-                Text(item.category.rawValue)
+                Text(item.category.localizedLabel)
                     .foregroundStyle(Theme.text)
                 Spacer()
                 Text(hideBalances ? "****" : LedgerFormat.display(item.total))
@@ -771,7 +771,7 @@ private struct StatsChartCardView: View {
                         .fill(segmentColors[category] ?? Theme.categoryColor(category))
                         .frame(width: 11, height: 11)
                     CategoryIconView(category: category, size: 18, showBackground: false)
-                    Text(category.rawValue)
+                    Text(category.localizedLabel)
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(1)
@@ -1016,7 +1016,7 @@ struct AIInsightsView: View {
 
     private var observationText: String {
         if let increase = biggestCategoryIncrease, previousMonthExpenseMinor > 0 {
-            return t("主子提示：今個月「", "Heads up: \"") + increase.category.rawValue + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), increase.percent)
+            return t("主子提示：今個月「", "Heads up: \"") + increase.category.localizedLabel + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), increase.percent)
         }
         if currentMonthExpenseMinor == 0 {
             return t("今個月仲未有已確認支出，確認待確認交易之後，呢度會自動分析你嘅消費喵。", "No confirmed spending yet this month. Confirm pending transactions and this page will analyse your spending.")
@@ -1466,7 +1466,7 @@ struct AIInsightsView: View {
     private func categoryBarRow(_ item: LedgerStats.CategoryTotal) -> some View {
         let share = currentMonthExpenseMinor > 0 ? Double(item.total) / Double(currentMonthExpenseMinor) : 0
         return HStack(spacing: 8) {
-            Text(item.category.rawValue)
+            Text(item.category.localizedLabel)
                 .font(.caption)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
@@ -1779,7 +1779,7 @@ struct AccountsView: View {
                                     .frame(width: 32, height: 32)
                                     .background(Theme.accent.opacity(0.16))
                                     .clipShape(Circle())
-                                Text(account.name)
+                                Text(DisplayNames.localized(account.name))
                                     .foregroundStyle(Theme.text)
                                 if account.balance < 0 {
                                     Text(AppLanguage.text("欠款", "Owed", code: appLanguage))
@@ -1990,7 +1990,7 @@ struct OpeningBalancesSheet: View {
                 Section(AppLanguage.text("戶口期初結餘", "Opening balances", code: appLanguage)) {
                     ForEach(accountNames, id: \.self) { name in
                         HStack {
-                            Text(name)
+                            Text(DisplayNames.localized(name))
                                 .foregroundStyle(Theme.text)
                             Spacer()
                             TextField("0.00", text: binding(for: name))

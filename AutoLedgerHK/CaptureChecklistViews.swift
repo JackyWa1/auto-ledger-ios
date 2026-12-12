@@ -517,7 +517,7 @@ struct SplitTransactionView: View {
     private func categoryPicker(row: Binding<EditableRow>) -> some View {
         Picker(AppLanguage.text("分類", "Category"), selection: row.category) {
             ForEach(ExpenseCategory.allCases) { category in
-                Text(category.rawValue).tag(category)
+                Text(category.localizedLabel).tag(category)
             }
         }
         .pickerStyle(.menu)

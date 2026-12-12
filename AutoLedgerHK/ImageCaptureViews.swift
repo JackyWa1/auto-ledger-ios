@@ -654,7 +654,7 @@ struct ImageCaptureView: View {
             }
             Picker(t("戶口", "Account"), selection: $accountName) {
                 ForEach(accountOptions, id: \.self) { name in
-                    Text(name).tag(name)
+                    Text(DisplayNames.localized(name)).tag(name)
                 }
             }
             DatePicker(

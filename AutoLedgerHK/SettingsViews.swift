@@ -631,7 +631,7 @@ struct CategoryListView: View {
                                         .background(Theme.categoryColor(category).opacity(0.16))
                                         .clipShape(Circle())
                                 }
-                                Text(category.rawValue)
+                                Text(category.localizedLabel)
                                     .foregroundStyle(Theme.text)
                                 Spacer()
                                 Image(systemName: "chevron.right")
@@ -658,7 +658,7 @@ struct CategoryListView: View {
                                     .frame(width: 34, height: 34)
                                     .background(Color(hex: category.colorHex).opacity(0.16))
                                     .clipShape(Circle())
-                                Text(category.name)
+                                Text(DisplayNames.localized(category.name))
                                     .foregroundStyle(Theme.text)
                                 Spacer()
                                 Image(systemName: "chevron.right")

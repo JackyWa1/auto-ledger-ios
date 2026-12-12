@@ -680,12 +680,12 @@ struct SubscriptionListView: View {
                     DatePicker(AppLanguage.text("下次日期", "Next date", code: appLanguage), selection: $newNextDate, displayedComponents: .date)
                     Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $newAccountName) {
                         ForEach(accountOptions, id: \.self) { name in
-                            Text(name).tag(name)
+                            Text(DisplayNames.localized(name)).tag(name)
                         }
                     }
                     Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $newCategoryRaw) {
                         ForEach(ExpenseCategory.allCases) { category in
-                            Text(category.rawValue).tag(category.rawValue)
+                            Text(category.localizedLabel).tag(category.rawValue)
                         }
                     }
                     Text(AppLanguage.text("每日 / 每週 / 每月頻率都會按設定自動產生入待確認。", "Daily / Weekly / Monthly rules auto-generate into the pending queue as set.", code: appLanguage))
@@ -816,7 +816,7 @@ struct PendingTransactionsView: View {
                     .foregroundStyle(Theme.directionColor(transaction.direction))
             }
             HStack(spacing: 8) {
-                ChipView(text: transaction.accountName, systemImage: "wallet.pass.fill", color: Theme.accent)
+                ChipView(text: DisplayNames.localized(transaction.accountName), systemImage: "wallet.pass.fill", color: Theme.accent)
                 ChipView(
                     text: transaction.categoryRaw,
                     systemImage: transaction.category.systemImageName,
@@ -929,7 +929,7 @@ struct TrashView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(transaction.merchant)
                                         .foregroundStyle(Theme.text)
-                                    Text("\(transaction.accountName)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
+                                    Text("\(DisplayNames.localized(transaction.accountName))・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                                         .font(.caption)
                                         .foregroundStyle(Theme.secondaryText)
                                 }

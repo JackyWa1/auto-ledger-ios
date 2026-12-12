@@ -462,6 +462,19 @@ enum AppLanguage {
     }
 }
 
+/// Preset values are stored in Chinese for compatibility; translate only for display.
+enum DisplayNames {
+    static func localized(_ value: String) -> String {
+        guard AppLanguage.isEnglish else { return value }
+        let map = [
+            "現金":"Cash","八達通":"Octopus","信用卡":"Credit Card","銀行":"Bank","儲蓄戶口":"Savings Account","恒生信用卡":"Hang Seng Credit Card",
+            "日常":"Daily","工作":"Work","朋友":"Friends","健康":"Health","固定支出":"Fixed Expenses","旅行":"Travel","貓咪":"Cats","出差":"Business Trip","公司":"Company",
+            "個人":"Personal","學生":"Student","雙人":"Duo","基本":"Basic","標準":"Standard","高級":"Premium","個人／家庭共享":"Individual / Family Sharing","個人（年費平均）":"Individual (yearly avg.)","家庭（年費平均）":"Family (yearly avg.)","升級":"Upgrade","每月賬單":"Monthly bill","全月通":"Monthly Pass","40日40程":"40 Days / 40 Trips","30日月票":"30-Day Pass","月票":"Monthly Pass","約":"approx.","中電":"CLP","港燈":"HK Electric","煤氣公司":"Towngas","水務署":"Water Supplies Dept","HKT 網上行":"HKT Netvigator","港鐵全月通":"MTR Monthly Pass","港鐵都會票":"MTR City Saver","九巴月票":"KMB Monthly Pass","香港電車月票":"Tram Monthly Pass","天星小輪月票":"Star Ferry Monthly Pass","健身":"Fitness","電訊":"Telecom","起":"from","家庭":"Family","未知商戶":"Unknown Merchant","餐飲":"Dining","交通":"Transport","超市":"Supermarket","便利店":"Convenience","購物":"Shopping","娛樂":"Entertainment","醫療":"Medical","家居水電":"Home & Utilities","教育":"Education","雜費":"Miscellaneous","服飾":"Clothing","訂閱":"Subscriptions","社交":"Social","美容":"Beauty","薪金":"Salary","其他":"Other"
+        ]
+        return map[value] ?? value
+    }
+}
+
 // MARK: - 本機通知
 
 enum NotificationHelper {
@@ -1355,7 +1368,7 @@ enum LocalAIAnswer {
                     .filter { $0.category == category }
                     .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
                 if en {
-                    return "Today's spending on \"" + category.rawValue + "\" is " + FeatureStore.maskedBalanceText(total) + "."
+                    return "Today's spending on \"" + category.localizedLabel + "\" is " + FeatureStore.maskedBalanceText(total) + "."
                 }
                 return "今日「" + category.rawValue + "」支出 " + FeatureStore.maskedBalanceText(total) + "。"
             }
@@ -1417,7 +1430,7 @@ enum LocalAIAnswer {
             }
             if let top = topIncrease {
                 if en {
-                    answer += " The category up most is \"" + top.category.rawValue + "\", up " + FeatureStore.maskedBalanceText(top.increase) + " vs last month."
+                    answer += " The category up most is \"" + top.category.localizedLabel + "\", up " + FeatureStore.maskedBalanceText(top.increase) + " vs last month."
                 } else {
                     answer += "升得最多嘅分類係「" + top.category.rawValue + "」，比上個月多咗 " + FeatureStore.maskedBalanceText(top.increase) + "。"
                 }
@@ -1542,7 +1555,7 @@ enum LocalAIAnswer {
                     .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
                 let count = spending.filter { $0.category == category && $0.direction == .expense }.count
                 if en {
-                    return monthLabel + " spending on \"" + category.rawValue + "\" is " + FeatureStore.maskedBalanceText(total) + ", " + String(count) + " transactions."
+                    return monthLabel + " spending on \"" + category.localizedLabel + "\" is " + FeatureStore.maskedBalanceText(total) + ", " + String(count) + " transactions."
                 }
                 return monthLabel + "「" + category.rawValue + "」支出 " + FeatureStore.maskedBalanceText(total) + "，共 " + String(count) + " 筆。"
             }

@@ -32,7 +32,7 @@ enum UITestSupport {
         let currentMonthKey = monthFormatter.string(from: now)
         let currentYearKey = String(calendar.component(.year, from: now))
 
-        defaults.set("zh-Hant", forKey: "appLanguage")
+        defaults.set(ProcessInfo.processInfo.arguments.contains("-UITestEnglish") ? "en" : "zh-Hant", forKey: "appLanguage")
         defaults.set("dark", forKey: "appearance")
         defaults.set("HKD", forKey: "displayCurrency")
         defaults.set(false, forKey: "faceIDEnabled")

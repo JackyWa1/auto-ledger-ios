@@ -876,12 +876,12 @@ struct SubscriptionRuleEditorView: View {
                 Section(t("戶口與分類", "Account & category")) {
                     Picker(t("戶口", "Account"), selection: $draft.accountName) {
                         ForEach(accounts, id: \.self) { name in
-                            Text(name).tag(name)
+                            Text(DisplayNames.localized(name)).tag(name)
                         }
                     }
                     Picker(t("分類", "Category"), selection: $draft.categoryName) {
                         ForEach(categories, id: \.self) { name in
-                            Text(name).tag(name)
+                            Text(DisplayNames.localized(name)).tag(name)
                         }
                     }
                 }
@@ -1048,7 +1048,7 @@ struct SubscriptionCatalogView: View {
                     .background(Theme.accent.opacity(0.14))
                     .clipShape(Circle())
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.name)
+                    Text(DisplayNames.localized(entry.name))
                         .font(.subheadline)
                         .fontWeight(.semibold)
                         .foregroundStyle(Theme.text)
@@ -1065,7 +1065,7 @@ struct SubscriptionCatalogView: View {
                     onPick(entry, plan)
                 } label: {
                     HStack(spacing: 8) {
-                        Text(plan.name)
+                        Text(DisplayNames.localized(plan.name))
                             .font(.caption)
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)

@@ -438,7 +438,7 @@ struct ChingCSVImportPreviewView: View {
             if case .mapTo = choices[item.name] {
                 Picker(t("對應去", "Map to"), selection: mapTargetBinding(for: item.name)) {
                     ForEach(existingCategoryNames, id: \.self) { name in
-                        Text(name).tag(name)
+                        Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
             }
