@@ -212,6 +212,11 @@ enum BankMessageParser {
            // 身，唔係推廣文案；推廣訊號少過兩組先豁
            // 免，娛樂優惠推廣照忽略。
            !isEntertainmentShorthand(lower),
+           // Round49：美容院會員登記／剪髮預約登記簡
+           // 寫入面嘅「登記／預約」係開支名本身，唔
+           // 係推廣文案；推廣訊號少過兩組先豁免，美
+           // 容優惠推廣照忽略。
+           !isBeautyShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -283,7 +288,8 @@ enum BankMessageParser {
             || isTransportNotice(lower)
             || isUtilitiesNotice(lower)
             || isShoppingNotice(lower)
-            || isEntertainmentNotice(lower)) {
+            || isEntertainmentNotice(lower)
+            || isBeautyNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1104,6 +1110,37 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round49：美容方向覆寫——剪髮／facial／美
+        // 甲／脫毛「轉賬成功」係俾美容院髮廊嘅錢，
+        // 唔係自己戶口轉賬；美容剪髮療程退款回贈係
+        // 收入（跟返開支分類）。排喺娛樂之後嘅效果
+        // 靠 beautyKind 排除：餐飲買餸交通水電健身
+        // 醫療育兒學校外傭寵物汽車婚禮喪禮保險訂閱
+        // 入貨副業、美容津貼美容師薪金（薪金）、信
+        // 用卡還款全部唔入。美容院收到療程入賬（供
+        // 應商收入）喺 beautyKind 判做收入，分類照
+        // 跟性質。
+        let beauty = beautyKind(
+            in: lower, merchantLower: merchantLower)
+        if let beauty = beauty {
+            switch beauty {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, beautyIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, beautySalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1428,6 +1465,21 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = entertainmentCat
         } else if containsAny(lower, entertainmentSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round49：美容分類按性質分（美容院髮廊美甲
+        // facial 脫毛醫美化妝品一律美容、美容院髮廊
+        // 租金人工雜費），唔俾餐飲／超市／購物零售
+        // 商戶名搶走；零售商戶優先同寵物汽車婚禮喪
+        // 禮醫療學校排除喺 beautyKind。美容津貼美
+        // 容師薪金唔入 beautyKind，照歸薪金。
+        if beauty != nil, !octopusTopUp,
+           let beautyCat = beautyCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = beautyCat
+        } else if containsAny(lower, beautySalaryKeywords) {
             category = .salary
         }
 
@@ -2239,6 +2291,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round49：剪髮／facial／美甲／脫毛開支唔
+        // 係收入——裸「剪髮／美容療程／Sephora」捷
+        // 徑 fallback 唔可以當收入；美容退款／美容
+        // 津貼先係收入。
+        if beautyKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2627,6 +2687,30 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round49：美容院／剪髮／facial／美甲商戶
+        // 係支出商戶；美容退款／美容津貼／美容師薪
+        // 金唔係消費商戶。
+        if let beauty = beautyKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return beauty == .expense
+        }
+        if containsAny(merchantLower, beautySalaryKeywords) {
+            return false
+        }
+        // Round49：美容院收到療程已入賬／存入／到
+        // 帳／轉入係供應商收入，beautyKind 判做收
+        // 入之後唔好跌落商戶表「美容／剪髮」字眼判
+        // 做支出商戶（跟娛樂供應商守衛一致；裸「入
+        // 賬」都算）。
+        if containsAny(merchantLower, beautyExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -2824,6 +2908,14 @@ enum BankMessageParser {
         // 算強轉賬字眼；信用卡還款／投注戶口增值照
         // 舊係。
         if entertainmentKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round49：剪髮／facial「轉賬成功」係俾美
+        // 容院髮廊嘅錢，美容退款係外部收入，都唔算
+        // 強轉賬字眼；信用卡還款／八達通增值照舊
+        // 係。
+        if beautyKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3066,6 +3158,14 @@ enum BankMessageParser {
         // 唔填轉賬目的地；信用卡還款／投注戶口增值
         // 照舊填。
         if entertainmentKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round49：美容開支／美容退款係外部收支，
+        // 唔填轉賬目的地；信用卡還款／八達通增值照
+        // 舊填。
+        if beautyKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -8474,8 +8574,32 @@ enum BankMessageParser {
         "髮膜", "美容院", "理髮店", "髮型屋",
         "美甲店", "cosmetics", "skincare",
         "perfume", "lipstick", "sunscreen", "makeup",
-        "nail polish"
+        "nail polish",
+        // Round49：美妝護膚產品補齊（精華卸妝潔面
+        // 磨砂眼霜乳液化妝水、眉筆眼線腮紅遮瑕蜜
+        // 粉粉餅唇釉潤唇膏、髮油定型噴霧染髮劑美
+        // 甲用品），莎莎屈臣氏明講買呢啲按性質歸
+        // 美容，唔跌去購物。裸「精華」靠 shoppingKind
+        // 排除精華片段／精華遊；洗頭水沐浴露照舊
+        // 超市日用品，唔入呢度。
+        "精華液", "精華素", "精華", "卸妝水",
+        "卸妝油", "卸妝", "潔面乳", "潔面",
+        "磨砂膏", "磨砂", "眼霜", "乳液",
+        "化妝水", "眉筆", "眼線筆", "眼線",
+        "睫毛液", "腮紅", "胭脂", "遮瑕",
+        "蜜粉", "散粉", "氣墊粉底", "粉餅",
+        "唇釉", "唇彩", "護唇膏", "潤唇膏",
+        "髮油", "造型噴霧", "定型噴霧", "染髮劑",
+        "美甲用品", "美妝蛋", "化妝掃", "化妝刷",
+        "serum", "cleanser", "toner", "moisturizer",
+        "eyeliner", "mascara", "blush", "concealer"
     ]
+        // Round49：美容品牌（Sephora 資生堂 Dior
+        // Beauty 專櫃）明講品牌按性質歸美容，唔俾
+        // 購物預檢入面嘅 Chanel／Dior 裸名搶做購
+        // 物；買衫手袋照舊服飾（shoppingCategory
+        // 服飾行先）。
+        + beautyBrandKeywords
 
     /// Round47：零售營運開支係雜費，唔係自己買嘢
     /// ——零售店／店舖／商舖／專櫃／商場租金、零售
@@ -8489,6 +8613,10 @@ enum BankMessageParser {
         "商舖牌照", "retail rent", "store rent",
         "shop rent"
     ]
+        // Round49：美容院髮廊租金人工係雜費，唔俾
+        // 購物預檢入面嘅美容院／美甲店字眼搶做美
+        // 容支出（shoppingCategory 營運雜費行先）。
+        + beautyBusinessKeywords
 
     /// Round47：購物網購退貨退款、品牌退款、訂單商
     /// 戶退款係收入，跟返開支分類（購物／服飾／美
@@ -8618,6 +8746,8 @@ enum BankMessageParser {
                                "強積金", "訂閱", "netflix",
                                "spotify", "apple.com/bill",
                                "now tv", "戲院", "院線",
+                               "精華片段", "精華遊", "磨砂玻璃",
+                               "磨砂紙", "遺體化妝", "新娘化妝",
                                "broadway circuit", "電影",
                                "門票", "演唱會", "海洋公園",
                                "迪士尼", "交稅", "稅款",
@@ -8640,7 +8770,11 @@ enum BankMessageParser {
                                "寬頻", "電話費", "手機月費",
                                "上網費", "漫遊費", "中電",
                                "港燈", "水務署", "school shoes"]
-                       + shoppingSalaryKeywords) {
+                       + shoppingSalaryKeywords
+                       // Round49：美容津貼／美容師工資係
+                       // 薪金，唔俾購物預檢入面嘅美容院／
+                       // Sephora 字眼搶做美容支出。
+                       + beautySalaryKeywords) {
             return nil
         }
         let retailMerchants = ["惠康", "百佳", "一田", "超市",
@@ -8845,7 +8979,12 @@ enum BankMessageParser {
     /// 士尼紀念品／演唱會周邊以前俾品牌字眼判娛
     /// 樂，買嘢同入場分唔開。
     private static let entertainmentShoppingKeywords = [
+        // Round49 compile sweep 修 Round48：裸「周
+        // 邊」入表——以前「周邊退款」冇中任何購物
+        // 字眼，entertainmentCategory 跌返娛樂，
+        // 同 Round48 測試預期購物唔符。
         "演唱會周邊", "電影周邊", "周邊商品",
+        "周邊",
         "迪士尼紀念品", "主題公園紀念品",
         "海洋公園紀念品", "紀念品", "遊戲機",
         "遊戲光碟", "遊戲卡帶", "實體遊戲",
@@ -8880,11 +9019,26 @@ enum BankMessageParser {
         "課金退款", "遊戲退款", "展覽退款",
         "博物館退款", "投注退款", "netflix退款",
         "串流訂閱退款", "周邊退款", "紀念品退款",
+        // Round49 compile sweep 修 Round48：娛樂／
+        // 戲飛／演唱會回贈同戲飛戲院主題公園課金
+        // 退回以前冇入表，裸簡寫俾娛樂支出字眼判
+        // 做支出（跟 Round48 修購物回贈退回一樣）。
+        "娛樂回贈", "戲飛回贈", "演唱會回贈",
+        "門票回贈", "戲院回贈", "主題公園回贈",
+        "迪士尼回贈", "課金回贈", "netflix回贈",
+        "串流回贈", "周邊回贈", "紀念品回贈",
+        "戲飛退回", "電影票退回", "戲院退回",
+        "音樂會退回", "話劇退回", "主題公園退回",
+        "迪士尼退回", "海洋公園退回", "ktv退回",
+        "唱k退回", "課金退回", "遊戲退回",
+        "展覽退回", "博物館退回", "投注退回",
+        "netflix退回", "串流訂閱退回",
+        "周邊退回", "紀念品退回",
         "六合彩中獎", "中獎獎金", "賽馬派彩",
         "投注派彩", "派彩",
         "entertainment refund", "movie ticket refund",
         "concert refund", "theme park refund",
-        "karaoke refund"
+        "karaoke refund", "機舖退回"
     ]
 
     /// Round48：娛樂津貼同售票員戲院主題公園員工
@@ -8898,8 +9052,24 @@ enum BankMessageParser {
         "戲院薪金", "主題公園員工薪金",
         "迪士尼員工薪金", "海洋公園員工薪金",
         "演員薪金", "歌手薪金", "表演者薪金",
+        // Round49 compile sweep 修 Round48：品牌工
+        // 資／收入／佣金／獎金同娛樂補貼以前冇入
+        // 表，俾品牌字眼判做娛樂支出（跟 Round48
+        // 修崇光工資一樣）。人工係僱主營運開支，照
+        // 舊雜費。
+        "英皇戲院工資", "嘉禾工資", "迪士尼工資",
+        "海洋公園工資", "主題公園工資", "戲院工資",
+        "演唱會工資", "售票員收入", "戲院收入",
+        "迪士尼收入", "海洋公園收入", "演員收入",
+        "歌手收入", "表演者收入", "售票員佣金",
+        "演員佣金", "售票員獎金", "演員獎金",
+        "娛樂補貼",
         "主播薪金", "entertainment allowance",
-        "cinema salary", "box office salary"
+        "cinema salary", "box office salary",
+        "ktv工資", "neway工資", "英皇戲院收入",
+        "演唱會收入", "主播收入", "歌手佣金",
+        "主播佣金", "戲院佣金", "歌手獎金",
+        "戲飛補貼", "演唱會補貼"
     ]
 
     private static let entertainmentExpenseAllKeywords =
@@ -9084,6 +9254,319 @@ enum BankMessageParser {
         return .entertainment
     }
 
+
+    /// Round49：香港美容品牌（Sephora、資生堂
+    /// Shiseido SK-II、雅詩蘭黛 Estée Lauder、蘭
+    /// 蔻 Lancôme、植村秀、歐萊雅、妮維雅、玉蘭
+    /// 油 Olay、曼秀雷敦、Innisfree Laneige 雪花
+    /// 秀、契爾氏 Kiehl's、嬌韻詩 Clarins、倩碧
+    /// Clinique、碧歐泉、悅木之源、NARS、Bobbi
+    /// Brown、Make Up For Ever、3CE Canmake
+    /// Cezanne、Dior/Chanel/YSL Beauty 專櫃複合
+    /// 詞）。以前 Sephora／資生堂／雅詩蘭黛全
+    /// repo 零命中，裸「Sephora HKD 680」未知商
+    /// 戶＋其他＋轉賬待確認。莎莎卓悅卡萊美屈臣
+    /// 氏萬寧裸名照舊跟 Round47 慣例歸購物，明講
+    /// 買香水精華先按性質歸美容；Chanel／Dior 裸
+    /// 名照舊購物（手袋時裝），只認 Beauty 複合
+    /// 詞。英文品牌用字界判斷，mac／benefit／
+    /// origins 裸名唔入表，太易誤中其他意思。
+    private static let beautyBrandKeywords = [
+        "sephora", "資生堂", "shiseido", "sk-ii",
+        "雅詩蘭黛", "estee lauder", "estée lauder",
+        "蘭蔻", "lancome", "lancôme", "植村秀",
+        "shu uemura", "歐萊雅", "l'oreal",
+        "l'oréal", "妮維雅", "nivea", "玉蘭油",
+        "olay", "曼秀雷敦", "mentholatum",
+        "innisfree", "悅詩風吟", "laneige", "蘭芝",
+        "sulwhasoo", "雪花秀", "契爾氏", "kiehl's",
+        "科顏氏", "嬌韻詩", "clarins", "倩碧",
+        "clinique", "碧歐泉", "biotherm",
+        "悅木之源", "品木宣言", "nars",
+        "bobbi brown", "芭比波朗",
+        "make up for ever", "玫珂菲",
+        "benefit cosmetics", "貝玲妃",
+        "urban decay", "衰敗城市", "3ce",
+        "romand", "rom&nd", "peripera",
+        "canmake", "cezanne", "etude", "愛麗小屋",
+        "dior beauty", "chanel beauty",
+        "ysl beauty", "armani beauty",
+        "tom ford beauty", "mac cosmetics",
+        "la mer", "海藍之謎", "la prairie",
+        "萊珀妮", "馥蕾詩", "loccitane",
+        "l'occitane", "歐舒丹", "the body shop",
+        "美體小舖", "露舒詩"
+    ]
+
+    /// Round49：美容開支泛稱（美容美容院美容療程
+    /// facial 做 facial、剪髮洗剪吹染髮電髮焗油
+    /// 護髮髮型屋髮廊理髮、美甲修甲 gel 甲種睫毛
+    /// 美睫紋眉霧眉、脫毛激光脫毛、化妝美妝護膚
+    /// 化妝品香水精華面膜、纖體瘦身水療足浴、醫
+    /// 美微整形肉毒桿菌玻尿酸皮秒激光水光針、紋
+    /// 身穿耳、美容套票預付套票），唔開新分類，
+    /// 一律歸「美容」。以前剪髮／染髮／美容療程
+    /// ／種睫毛／紋眉／激光脫毛全 repo 零命中，
+    /// 裸「剪髮 HKD 220」「facial HKD 680」未知
+    /// 商戶＋轉賬待確認。裸「按摩」唔入表——曼谷
+    /// 按摩既有規格歸其他；洗頭水沐浴露牙膏照舊
+    /// 超市日用品；針灸刮痧拔罐係醫療，唔入呢
+    /// 度；新娘化妝婚禮社交、遺體化妝喪禮社交、
+    /// 寵物美容雜費、汽車美容交通，喺 beautyKind
+    /// 排除。裸「spa」用字界判斷，space 唔會誤
+    /// 中。
+    private static let beautyExpenseKeywords = [
+        "美容開支", "美容支出", "美容", "美容院",
+        "美容中心", "美容療程", "美容套票",
+        "預付套票", "療程套票", "facial",
+        "做facial", "面部護理", "皮膚護理",
+        "剪髮", "洗剪吹", "洗吹", "染髮", "電髮",
+        "燙髮", "焗油", "護髮療程", "髮型屋",
+        "髮廊", "理髮店", "理髮", "髮型設計",
+        "美髮", "barber", "hair salon",
+        "haircut", "美甲店", "美甲", "修甲",
+        "gel甲", "光療甲", "種睫毛", "植睫毛",
+        "美睫", "紋眉", "霧眉", "飄眉", "修眉",
+        "脫毛", "激光脫毛", "冰點脫毛",
+        "hair removal", "化妝", "美妝", "護膚",
+        "化妝品", "護膚品", "香水", "精華液",
+        "精華", "面膜", "口紅", "唇膏", "粉底",
+        "防曬", "卸妝", "潔面", "纖體",
+        "瘦身療程", "瘦身", "水療", "足浴",
+        "spa treatment", "spa", "醫美",
+        "醫學美容", "微整形", "肉毒桿菌", "botox",
+        "玻尿酸", "皮秒激光", "激光療程",
+        "光子嫩膚", "熱瑪吉", "超聲刀", "水光針",
+        "美白針", "植髮", "紋身", "穿耳",
+        "耳洞", "beauty", "beauty salon",
+        "nail salon", "manicure", "pedicure",
+        "skincare", "cosmetics", "makeup",
+        "perfume", "salon"
+    ]
+
+    /// Round49：美容場所營運開支係雜費，唔係自己
+    /// 做療程——美容院髮廊美甲店租金人工牌照跟營
+    /// 運開支慣例歸雜費。入貨檔租照舊跟 Round32
+    /// 副業，唔入呢度。
+    private static let beautyBusinessKeywords = [
+        "美容院租金", "髮廊租金", "美甲店租金",
+        "美容中心租金", "美容院人工", "髮廊人工",
+        "美甲店人工", "美容牌照", "髮廊牌照",
+        "beauty salon rent", "hair salon rent"
+    ]
+
+    /// Round49：美容剪髮 facial 美甲脫毛化妝品退
+    /// 款、退回、回贈係收入，跟返開支分類（美
+    /// 容），唔當薪金。以前「美容退款 HKD 680」
+    /// 「剪髮退款 HKD 220」裸簡寫未知商戶，美容
+    /// 退款全 repo 零命中。
+    private static let beautyIncomeKeywords = [
+        "美容退款", "美容退回", "美容回贈",
+        "剪髮退款", "剪髮退回", "facial退款",
+        "facial退回", "美容療程退款",
+        "美容療程退回", "脫毛退款", "脫毛退回",
+        "美甲退款", "美甲退回", "染髮退款",
+        "化妝品退款", "化妝品退回", "化妝品回贈",
+        "護膚品退款", "護膚品退回", "香水退款",
+        "香水退回", "sephora退款", "資生堂退款",
+        "美容套票退款", "療程退款", "療程退回",
+        "beauty refund", "haircut refund",
+        "facial refund", "salon refund"
+    ]
+
+    /// Round49：美容津貼同美容師髮型師化妝師美甲
+    /// 師薪金工資收入佣金獎金、美容補貼係收入，
+    /// 歸「薪金」；beautyKind 排除，classify 另
+    /// 外認返薪金。以前美容津貼／美容師薪金全
+    /// repo 零命中，入賬跌做其他／美容。
+    private static let beautySalaryKeywords = [
+        "美容津貼", "理髮津貼", "美容師薪金",
+        "髮型師薪金", "化妝師薪金", "美甲師薪金",
+        "美容院薪金", "髮廊薪金",
+        "美容師工資", "髮型師工資", "化妝師工資",
+        "美容院工資", "髮廊工資", "sephora工資",
+        "美容師收入", "髮型師收入", "化妝師收入",
+        "美甲師收入", "美容院收入", "髮廊收入",
+        "美容師佣金", "髮型師佣金", "化妝師佣金",
+        "美容師獎金", "髮型師獎金", "美容補貼",
+        "beauty allowance", "hairdresser salary",
+        "beautician salary", "makeup artist salary"
+    ]
+
+    private static let beautyExpenseAllKeywords =
+        beautyBrandKeywords + beautyExpenseKeywords
+        + beautyBusinessKeywords
+
+    private static let beautyCategoryKeywords =
+        beautyExpenseAllKeywords + beautyIncomeKeywords
+
+    /// Round49：美容訊息方向種類。
+    private enum BeautyKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種美容交易，唔係回 nil。客人
+    /// 角度：品牌美容院髮廊剪髮 facial 美甲脫毛
+    /// 裸簡寫係俾出去嘅錢；退款回贈跟返開支分
+    /// 類。餐飲買餸交通水電健身醫療育兒裝修學校
+    /// 外傭寵物機票酒店保險捐款入貨副業投資訂閱
+    /// 交稅貸款律師簽證院舍管理費差餉按揭、美容
+    /// 津貼美容師薪金（薪金）、新娘化妝婚禮（社
+    /// 交）、遺體化妝喪禮（社交）、寵物美容（雜
+    /// 費）、汽車美容（交通）、美容課程（教育）、
+    /// 信用卡還款全部唔入。商戶名優先：惠康買面
+    /// 膜、星巴克買香水照跟商戶表；商戶名本身係
+    /// 美容品牌嗰陣唔俾零售排除搶走。實付複合詞
+    /// 贏退款收入詞；退款複合詞贏裸美容支出詞。
+    /// 美容院收到療程入賬係供應商收入，冇付款字
+    /// 眼判做收入，分類嗰陣 allowSupplierIncome
+    /// 照跟性質。
+    private static func beautyKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> BeautyKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "donation", "donate",
+                               "保險", "保費", "人壽",
+                               "婚禮", "婚宴", "婚戒", "結婚",
+                               "新娘", "姊妹裙", "禮金",
+                               "人情", "帛金", "喪禮",
+                               "殯儀", "遺體", "入殮",
+                               "學校", "校服", "校鞋",
+                               "學費", "課程", "補習", "書店",
+                               "誠品", "文具", "教科書",
+                               "培訓", "文憑", "證書課程",
+                               "化妝班", "美容班", "美甲班",
+                               "髮型班",
+                               "外傭", "家傭", "工人姐姐",
+                               "寵物", "貓糧", "狗糧", "獸醫",
+                               "動物醫院", "剪毛",
+                               "機票", "航班", "酒店", "旅行團",
+                               "健身月費", "健身中心", "瑜伽堂",
+                               "普拉提堂", "私人教練", "康文署",
+                               "醫院", "藥房", "牙醫",
+                               "中醫", "物理治療", "藥物",
+                               "疫苗", "體檢", "皮膚科",
+                               "醫生", "手術", "針灸",
+                               "刮痧", "拔罐", "奶粉", "尿片",
+                               "嬰兒", "童裝", "陪月", "託嬰",
+                               "兒童", "幼稚園",
+                               "裝修", "泥水", "油漆工程",
+                               "水電工程", "冷氣安裝", "訂造",
+                               "搬屋", "迷你倉", "租金按金",
+                               "按金退回", "入貨", "檔租",
+                               "代購收入", "團購", "寄賣",
+                               "二手賣出", "副業", "股票",
+                               "基金", "投資", "股息",
+                               "強積金", "訂閱", "netflix",
+                               "spotify", "apple.com/bill",
+                               "交稅", "稅款",
+                               "貸款", "分期付款", "信用卡分期",
+                               "律師", "訴訟", "簽證", "移民",
+                               "護照", "院舍", "護老",
+                               "管理費", "差餉", "按揭",
+                               "供樓", "交租", "緊急基金",
+                               "汽車", "車輛", "洗車", "車保",
+                               "餐費", "外賣", "餐廳",
+                               "茶餐廳", "酒樓", "咖啡",
+                               "奶茶", "麵包", "蛋糕",
+                               "超市", "街市", "菜檔", "買餸",
+                               "百佳", "惠康", "一田",
+                               "便利店", "7-eleven", "車費",
+                               "月票", "港鐵", "巴士", "小巴",
+                               "電車", "渡輪", "的士",
+                               "停車場", "泊車", "隧道費",
+                               "油站", "電費", "水費", "煤氣費",
+                               "寬頻費", "電話費", "手機月費",
+                               "上網費", "漫遊費", "中電",
+                               "港燈", "水務署",
+                               "精華片段", "精華遊",
+                               "磨砂玻璃", "磨砂紙",
+                               "洗頭水", "沐浴露", "牙膏",
+                               "school shoes"]
+                       + beautySalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "菜檔", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "誠品", "書店", "星巴克",
+                               "麥當勞", "大家樂", "大快活",
+                               "茶餐廳", "餐廳", "酒樓",
+                               "咖啡", "藥房", "醫院", "診所",
+                               "學校", "幼稚園", "健身中心",
+                               "港鐵", "九巴", "城巴", "中電",
+                               "港燈", "水務署", "香港寬頻",
+                               "數碼通", "中國移動", "香港電訊",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "卓悅", "卡萊美", "淘寶",
+                               "京東", "崇光"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, beautyBrandKeywords
+                   + beautyExpenseKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "美容實付", "剪髮實付", "facial實付",
+               "療程實付", "實付美容"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, beautyIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "refund"]),
+           containsInsuranceKeyword(
+               lower, beautyBrandKeywords
+                   + beautyExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, beautyExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round49：分類按性質分——美容院髮廊租金人
+    /// 工雜費，其餘美容院髮廊美甲 facial 脫毛醫
+    /// 美化妝品一律美容。
+    private static func beautyCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard beautyKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, beautyBusinessKeywords) {
+            return .misc
+        }
+        return .beauty
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -9152,6 +9635,10 @@ enum BankMessageParser {
         // 歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
         + entertainmentSalaryKeywords
+        // Round49：美容津貼／美容師薪金同薪金一樣
+        // 歸薪金，分類／方向／收入判斷／金額計分共
+        // 用。
+        + beautySalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -9235,6 +9722,10 @@ enum BankMessageParser {
         // 方向（門票喺支出表，距離決勝後 parse 娛
         // 樂覆寫定方向）。
         + entertainmentIncomeKeywords
+        // Round49：美容／剪髮退款回贈係收入方向
+        // （剪髮喺支出表，距離決勝後 parse 美容覆
+        // 寫定方向）。
+        + beautyIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -9302,6 +9793,9 @@ enum BankMessageParser {
         // Round48：戲飛／演唱會門票主題公園課金係
         // 支出方向（唔俾津貼薪金收入詞搶走）。
         + entertainmentExpenseAllKeywords
+        // Round49：剪髮／facial／美甲脫毛係支出方
+        // 向（唔俾津貼薪金收入詞搶走）。
+        + beautyExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -9590,7 +10084,11 @@ enum BankMessageParser {
             // Round48：娛樂場所租金人工商戶名預設雜
             // 費支出（classify 娛樂預檢行先按性質
             // 分，呢度係後備）。
-            + entertainmentBusinessKeywords),
+            + entertainmentBusinessKeywords
+            // Round49：美容院髮廊租金人工商戶名預設
+            // 雜費支出（classify 美容預檢行先按性質
+            // 分，呢度係後備）。
+            + beautyBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -9724,7 +10222,14 @@ enum BankMessageParser {
             // Round47：化妝品護膚品香水美容院商戶名預設
             // 美容（classify 購物預檢行先按性質分，呢度
             // 係後備）。
-            + shoppingBeautyKeywords),
+            + shoppingBeautyKeywords
+            // Round49：美容品牌／剪髮染髮美甲脫毛醫
+            // 美／退款商戶名預設美容（classify 美容預
+            // 檢行先按性質分，呢度係後備；津貼薪金唔
+            // 入呢排，歸薪金）。
+            + beautyBrandKeywords
+            + beautyExpenseKeywords
+            + beautyIncomeKeywords),
         // Round26：童裝／嬰兒衫歸服飾，唔跌去購物／其他。
         (.clothing, babyClothingKeywords
             // Round47：買衫衫褲鞋襪手袋商戶名預設服飾
@@ -10140,6 +10645,36 @@ enum BankMessageParser {
                        entertainmentSalaryKeywords) {
             return .salary
         }
+        // Round49：美容預檢——美容院髮廊租金人工
+        // （雜費）按性質分，退款回贈入賬唔會變薪
+        // 金，排喺津貼判斷同投資預檢之前。零售商
+        // 戶優先同寵物汽車婚禮喪禮醫療學校排除喺
+        // beautyKind；美容院收到療程入賬照跟性質。
+        if let beautyCat = beautyCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return beautyCat
+        }
+        // Round49：美容津貼／美容師薪金係收入歸薪
+        // 金，唔俾商戶表「美容／剪髮」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       beautySalaryKeywords) {
+            return .salary
+        }
+        // Round49：美容／化妝課程培訓班係教育，唔
+        // 俾商戶表「美容／化妝」字眼搶做美容支出
+        // （beautyKind 已排除課程／班，呢度拗返教
+        // 育）。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["美容課程", "化妝課程", "美甲課程",
+                        "髮型課程", "剪髮課程", "醫美課程",
+                        "美容師課程", "髮型師課程",
+                        "化妝師課程", "美容培訓",
+                        "化妝培訓", "美容學校", "化妝學校",
+                        "化妝班", "美容班", "美甲班",
+                        "髮型班"]) {
+            return .education
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -10391,7 +10926,10 @@ enum BankMessageParser {
              + shoppingBusinessKeywords
              // Round48：娛樂場所租金人工全文鏡像（未
              // 知商戶靠全文分類）。
-             + entertainmentBusinessKeywords),
+             + entertainmentBusinessKeywords
+             // Round49：美容院髮廊租金人工全文鏡像
+             // （未知商戶靠全文分類）。
+             + beautyBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -10539,7 +11077,12 @@ enum BankMessageParser {
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]
              // Round47：化妝品護膚品香水全文鏡像（未知商
              // 戶靠全文分類）。
-             + shoppingBeautyKeywords),
+             + shoppingBeautyKeywords
+             // Round49：美容品牌／剪髮染髮美甲脫毛醫
+             // 美全文鏡像（未知商戶靠全文分類）。
+             + beautyBrandKeywords
+             + beautyExpenseKeywords
+             + beautyIncomeKeywords),
             (.clothing, babyClothingKeywords
              // Round47：買衫衫褲鞋襪手袋全文鏡像（未知商
              // 戶靠全文分類）。
@@ -12100,7 +12643,15 @@ enum BankMessageParser {
                                    "門票未付款", "未付款門票",
                                    "待收戲院退款",
                                    "戲院退款申請中",
-                                   "演唱會退款申請中"])
+                                   "演唱會退款申請中",
+                                   // Round49 sweep：津貼
+                                   // 待領俾 salary 排除擋
+                                   // 住 entertainmentKind，
+                                   // guard 要明列先入到通
+                                   // 知判斷。
+                                   "娛樂津貼待領",
+                                   "娛樂補貼待領",
+                                   "待收娛樂津貼"])
         else { return false }
         if containsAny(lower, ["娛樂預算", "娛樂開支預算",
                                "戲飛預算", "演唱會預算",
@@ -12118,9 +12669,99 @@ enum BankMessageParser {
                                "戲院退款申請中",
                                "演唱會退款申請中",
                                "門票退款申請中",
+                               // Round49 compile sweep
+                               // 修 Round48：門票待繳
+                               // 未清逾期、退款待收、
+                               // 津貼補貼待領、課金主
+                               // 題公園預算累計都係錢
+                               // 未郁／快照，唔好提早
+                               // 入帳雙重計算。
+                               "門票待繳", "演唱會待繳",
+                               "戲飛待繳", "門票未清",
+                               "演唱會未清", "門票逾期",
+                               "演唱會逾期",
+                               "戲院退款待收",
+                               "演唱會退款待收",
+                               "門票退款待收",
+                               "娛樂津貼待領",
+                               "娛樂補貼待領",
+                               "待收娛樂津貼",
+                               "課金預算", "主題公園預算",
+                               "累計演唱會開支",
+                               "演唱會開支總額",
+                               "累計課金開支", "課金總額",
                                "entertainment budget",
                                "free ticket",
                                "cumulative entertainment"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round49：美容院會員登記／剪髮預約登記簡寫
+    /// 入面嘅「登記／預約／參加」係開支名本身，唔
+    /// 係推廣文案。只認呢啲字眼嘅美容簡寫，美容優
+    /// 惠唔入呢度；推廣訊號少過兩組先豁免。
+    private static func isBeautyShorthand(_ lower: String) -> Bool {
+        beautyKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "預約", "會員登記",
+                                   "剪髮登記"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round49：美容預算／預計美容開支／累計美容
+    /// 開支／免費 facial／美容積分／待收美容退款
+    /// ／美容套票未付款係未俾未收或者快照，唔係今
+    /// 次交易；以前「美容預算 HKD 2,000」「免費
+    /// facial HKD 680」會當支出入帳，真俾錢嗰陣
+    /// 再入一次雙重計算。已有明確完成字眼（已扣
+    /// 賬／已付款…）嗰陣 caller 唔適用，明細同時
+    /// 寫預算同實付剪髮照入實付嗰筆（金額計分預
+    /// 算標籤扣分）。
+    private static func isBeautyNotice(_ lower: String) -> Bool {
+        guard beautyKind(in: lower) != nil
+            || containsAny(lower, ["美容預算", "剪髮預算",
+                                   "facial預算", "預計美容",
+                                   "累計美容", "美容開支總額",
+                                   "美容總額", "免費facial",
+                                   "免費剪髮", "美容積分",
+                                   "套票未付款", "未付款套票",
+                                   "待收美容退款",
+                                   "美容退款申請中",
+                                   "美容津貼待領",
+                                   "美容補貼待領",
+                                   "待收美容津貼"])
+        else { return false }
+        if containsAny(lower, ["美容預算", "美容開支預算",
+                               "剪髮預算", "facial預算",
+                               "預計美容", "預計美容開支",
+                               "預計剪髮開支",
+                               "累計美容開支", "美容開支總額",
+                               "累計剪髮開支", "美容總額",
+                               "剪髮總額", "facial總額",
+                               "免費facial", "免費剪髮",
+                               "免費美容", "美容積分",
+                               "積分價值", "套票未付款",
+                               "未付款套票", "套票待付款",
+                               "待收美容退款",
+                               "待收剪髮退款",
+                               "美容退款申請中",
+                               "剪髮退款申請中",
+                               "facial退款申請中",
+                               "美容待繳", "剪髮待繳",
+                               "facial待繳", "美容未清",
+                               "剪髮未清", "美容逾期",
+                               "剪髮逾期", "美容退款待收",
+                               "剪髮退款待收",
+                               "美容津貼待領",
+                               "美容補貼待領",
+                               "待收美容津貼",
+                               "累計facial開支",
+                               "facial開支總額",
+                               "beauty budget",
+                               "free facial",
+                               "cumulative beauty"]) {
             return true
         }
         return false
@@ -12354,6 +12995,9 @@ enum BankMessageParser {
         // Round48：戲飛／演唱會門票主題公園課金都
         // 係交易字眼。
         + entertainmentExpenseAllKeywords
+        // Round49：剪髮／facial／美甲脫毛都係交易
+        // 字眼。
+        + beautyExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -12429,6 +13073,10 @@ enum BankMessageParser {
         // 字眼（門票唔入呢度，looksLikeIncome 娛樂
         // 守衛先判）。
         + entertainmentIncomeKeywords
+        // Round49：美容／剪髮退款回贈係收入字眼
+        // （剪髮唔入呢度，looksLikeIncome 美容守衛
+        // 先判）。
+        + beautyIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -12507,6 +13155,9 @@ enum BankMessageParser {
         // Round48：娛樂用詞／品牌貼住金額嗰陣係交
         // 易金額；實付標籤要贏預算／累計開支字眼。
         + entertainmentCategoryKeywords
+        // Round49：美容用詞／品牌貼住金額嗰陣係交
+        // 易金額；實付標籤要贏預算／累計開支字眼。
+        + beautyCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -12677,7 +13328,23 @@ enum BankMessageParser {
         "娛樂預算", "戲飛預算", "預計娛樂",
         "累計娛樂開支", "娛樂開支總額",
         "娛樂總額", "演唱會總額", "待收戲院退款",
-        "免費門票", "累計戲飛開支"
+        "免費門票", "累計戲飛開支",
+        // Round49 sweep：退款待收／津貼待領／累計
+        // 演唱會課金開支快照唔好揀做交易金額。
+        "戲院退款待收", "演唱會退款待收",
+        "門票退款待收", "娛樂津貼待領",
+        "娛樂補貼待領", "累計演唱會開支",
+        "演唱會開支總額", "累計課金開支",
+        "課金總額", "主題公園預算", "課金預算",
+        // Round49：美容預算／累計美容開支係預算快
+        // 照，唔好揀預算數當今期剪髮入帳。
+        "美容預算", "剪髮預算", "預計美容",
+        "累計美容開支", "美容開支總額",
+        "美容總額", "剪髮總額", "待收美容退款",
+        "免費facial", "累計剪髮開支",
+        "美容退款待收", "美容津貼待領",
+        "美容補貼待領", "累計facial開支",
+        "facial開支總額", "facial預算"
     ]
 
     private static let knownMerchants = [
@@ -13522,6 +14189,15 @@ enum BankMessageParser {
         "主題公園退款", "迪士尼退款",
         "海洋公園退款", "課金退款", "娛樂退款",
         "娛樂津貼", "售票員薪金", "戲院租金",
+        // Round49 sweep：回贈／退回／補貼／收入複
+        // 合詞簡寫要抽到成個商戶（以前「娛樂回贈」
+        // 抽剩「娛樂」）。品牌工資唔入：跟 Round48
+        // 預期，英皇戲院工資商戶抽品牌名。
+        "娛樂回贈", "戲飛回贈", "演唱會回贈",
+        "門票退回", "戲飛退回", "戲院退回",
+        "演唱會退回", "課金退回", "周邊退款",
+        "周邊退回", "紀念品退款", "娛樂補貼",
+        "售票員收入", "演員收入",
         "戲院人工", "六合彩中獎", "中獎獎金",
         "百老匯院線", "嘉禾院線", "英皇戲院",
         "MCL戲院", "影藝戲院", "高先電影院",
@@ -13545,6 +14221,37 @@ enum BankMessageParser {
         "投注", "賽馬", "足球博彩",
         "Netflix", "Disney+", "Now TV",
         "myTVSUPER", "串流訂閱",
-        "演唱會周邊", "紀念品", "娛樂"
+        "演唱會周邊", "紀念品", "娛樂",
+        // Round49：美容品牌／剪髮染髮美甲脫毛醫美
+        // ／退款簡寫，冇商戶標籤都抽到商戶，方向唔
+        // 肯定嗰陣開支當支出、退款津貼當收入（預算
+        // ／免費 facial／未付款套票通知上面已先忽
+        // 略）。長複合詞同位置揀較長嗰個，唔會抽走
+        // 「美容退款」剩「美容」、「美容津貼」剩
+        // 「美容」。唔加裸「按摩」：曼谷按摩既有規
+        // 格歸其他。
+        "美容退款", "剪髮退款", "facial退款",
+        "美容療程退款", "脫毛退款", "美甲退款",
+        "美容回贈", "美容退回", "剪髮退回",
+        "美容津貼", "美容師薪金", "髮型師薪金",
+        "化妝師薪金", "美容院租金", "髮廊租金",
+        "美容院人工", "Sephora", "資生堂",
+        "Shiseido", "SK-II", "雅詩蘭黛",
+        "Estee Lauder", "蘭蔻", "Lancome",
+        "植村秀", "歐萊雅", "妮維雅", "Nivea",
+        "玉蘭油", "Olay", "曼秀雷敦", "Innisfree",
+        "Laneige", "雪花秀", "契爾氏", "Kiehl's",
+        "嬌韻詩", "Clarins", "倩碧", "Clinique",
+        "悅木之源", "NARS", "Bobbi Brown",
+        "3CE", "Canmake", "美容開支", "美容療程",
+        "美容套票", "預付套票", "facial",
+        "面部護理", "剪髮", "洗剪吹", "染髮",
+        "電髮", "焗油", "美甲", "修甲", "gel甲",
+        "種睫毛", "美睫", "紋眉", "霧眉",
+        "脫毛", "激光脫毛", "纖體", "醫美",
+        "醫學美容", "微整形", "肉毒桿菌",
+        "皮秒激光", "水光針", "植髮", "紋身",
+        "穿耳", "精華液", "精華", "卸妝水",
+        "潔面乳", "美容"
     ]
 }

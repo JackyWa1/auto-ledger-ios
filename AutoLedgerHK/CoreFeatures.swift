@@ -4403,18 +4403,21 @@ enum LocalAIAnswer {
         // 娛樂總額答非所問。主題按商戶／備註關鍵字
         // 配對，唔用裸「票」做關鍵字（車票交通唔計
         // 入娛樂開支）。
-        let asksEntertainmentRefund = (query.contains("娛樂退款")
-            || query.contains("戲院退款")
-            || query.contains("戲飛退款")
-            || query.contains("演唱會退款")
-            || query.contains("門票退款")
-            || query.contains("主題公園退款")
-            || query.contains("迪士尼退款")
-            || query.contains("課金退款")
-            || query.contains("中獎")
-            || query.contains("派彩")
-            || query.contains("entertainment refund")
-            || query.contains("concert refund"))
+        // Round49 compile sweep 修 Round48：娛樂回
+        // 贈／戲飛退回／品牌退款問法以前俾娛樂開
+        // 支主題搶走（含娛樂／戲飛字眼），退款要先
+        // 判收入主題。改用陣列 contains，唔好再拉
+        // 長 || 鏈加重 type-check。
+        let asksEntertainmentRefund = [
+            "娛樂退款", "娛樂退回", "戲院退款",
+            "戲飛退款", "演唱會退款", "門票退款",
+            "主題公園退款", "迪士尼退款", "課金退款",
+            "娛樂回贈", "戲飛回贈", "演唱會回贈",
+            "門票回贈", "戲院回贈", "課金回贈",
+            "戲飛退回", "戲院退回", "演唱會退回",
+            "門票退回", "課金退回", "中獎", "派彩",
+            "entertainment refund", "concert refund"
+        ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
         if asksEntertainmentRefund {
             return TopicQuestion(labelZh: "娛樂退款",
@@ -4429,37 +4432,45 @@ enum LocalAIAnswer {
                                                    "迪士尼退款",
                                                    "海洋公園退款",
                                                    "課金退款",
+                                                   "娛樂回贈",
+                                                   "戲飛回贈",
+                                                   "演唱會回贈",
+                                                   "門票回贈",
+                                                   "戲院回贈",
+                                                   "課金回贈",
+                                                   "戲飛退回",
+                                                   "戲院退回",
+                                                   "演唱會退回",
+                                                   "門票退回",
+                                                   "課金退回",
                                                    "中獎獎金",
                                                    "派彩"],
                                  englishKeywords: ["entertainment refund",
                                                    "concert refund",
                                                    "movie ticket refund"])
         }
-        let asksEntertainmentExpense = (query.contains("娛樂")
-            || query.contains("戲飛")
-            || query.contains("電影票")
-            || query.contains("睇戲")
-            || query.contains("演唱會")
-            || query.contains("音樂會")
-            || query.contains("音樂劇")
-            || query.contains("話劇")
-            || query.contains("主題公園")
-            || query.contains("迪士尼")
-            || query.contains("海洋公園")
-            || query.contains("唱k")
-            || query.contains("卡拉ok")
-            || query.contains("機舖")
-            || query.contains("課金")
-            || query.contains("打麻雀")
-            || query.contains("entertainment expense")
+        // Round49 sweep：英皇戲院／嘉禾／城市售票
+        // 網／紅館問法以前認唔到主題（觸發表冇裸
+        // 「戲院」）；娛樂補貼／品牌工資收入／售票
+        // 員收入問法唔好俾開支主題搶走。改用陣列
+        // contains。
+        let asksEntertainmentExpense = ([
+            "娛樂", "戲飛", "電影票", "睇戲", "戲院",
+            "演唱會", "音樂會", "音樂劇", "話劇",
+            "主題公園", "迪士尼", "海洋公園", "唱k",
+            "卡拉ok", "機舖", "課金", "打麻雀",
+            "英皇戲院", "嘉禾", "城市售票網", "紅館",
+            "entertainment expense"
+        ].contains { query.contains($0) }
             || containsEnglish(query, "entertainment")
             || containsEnglish(query, "concert")
             || containsEnglish(query, "karaoke"))
             && !query.contains("交稅") && !query.contains("稅款")
-            && !query.contains("娛樂津貼")
-            && !query.contains("售票員薪金")
-            && !query.contains("健身")
-            && !query.contains("興趣")
+            && ![
+                "娛樂津貼", "售票員薪金", "娛樂補貼",
+                "英皇戲院工資", "迪士尼工資",
+                "售票員收入", "演員收入", "健身", "興趣"
+            ].contains { query.contains($0) }
         if asksEntertainmentExpense {
             let narrowKeywords: [String]?
             if query.contains("戲飛")
@@ -4518,6 +4529,112 @@ enum LocalAIAnswer {
                                                    "cinema",
                                                    "theme park",
                                                    "steam"])
+        }
+        // Round49：美容主題——美容／剪髮／facial／
+        // 美甲／脫毛問法以前認唔到主題（分類名係
+        // 「美容」，但莎莎裸名歸購物、化妝品問法俾
+        // 購物主題先判），跌入今個月總支出答非所
+        // 問；美容剪髮退款回贈同開支分開計，美容津
+        // 貼美容師薪金唔計入開支。排喺娛樂之後、強
+        // 積金稅務之前：「美容交稅幾多」照答稅（守
+        // 衛）；寵物美容／汽車美容／新娘化妝唔俾呢
+        // 度搶走。明講種類（剪髮／facial／美甲／脫
+        // 毛）嗰陣只計嗰種，唔俾全部美容總額答非所
+        // 問。主題按商戶／備註關鍵字配對。
+        let asksBeautyRefund = [
+            "美容退款", "美容退回", "剪髮退款",
+            "facial退款", "美容療程退款", "脫毛退款",
+            "美甲退款", "美容回贈", "剪髮退回",
+            "beauty refund", "haircut refund",
+            "facial refund"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksBeautyRefund {
+            return TopicQuestion(labelZh: "美容退款",
+                                 labelEn: "beauty refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["美容退款",
+                                                   "美容退回",
+                                                   "剪髮退款",
+                                                   "facial退款",
+                                                   "美容療程退款",
+                                                   "脫毛退款",
+                                                   "美甲退款",
+                                                   "美容回贈",
+                                                   "剪髮退回",
+                                                   "化妝品退款"],
+                                 englishKeywords: ["beauty refund",
+                                                   "haircut refund",
+                                                   "facial refund"])
+        }
+        let asksBeautyExpense = ([
+            "美容", "剪髮", "洗剪吹", "染髮", "電髮",
+            "facial", "美甲", "脫毛", "種睫毛",
+            "紋眉", "美容院", "髮型屋", "髮廊",
+            "理髮", "醫美", "sephora", "資生堂",
+            "beauty expense"
+        ].contains { query.contains($0) }
+            || containsEnglish(query, "beauty")
+            || containsEnglish(query, "haircut")
+            || containsEnglish(query, "facial")
+            || containsEnglish(query, "manicure"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && ![
+                "美容津貼", "美容補貼", "美容師薪金",
+                "髮型師薪金", "化妝師薪金",
+                "美容師工資", "美容師收入",
+                "寵物美容", "汽車美容", "新娘化妝",
+                "婚禮", "課程", "化妝班"
+            ].contains { query.contains($0) }
+        if asksBeautyExpense {
+            let narrowKeywords: [String]?
+            if query.contains("剪髮")
+                || query.contains("洗剪吹")
+                || query.contains("染髮")
+                || query.contains("電髮")
+                || query.contains("髮型")
+                || containsEnglish(query, "haircut") {
+                narrowKeywords = ["剪髮", "洗剪吹",
+                                  "染髮", "電髮",
+                                  "髮型屋", "髮廊",
+                                  "理髮"]
+            } else if query.contains("facial")
+                || query.contains("美容療程")
+                || containsEnglish(query, "facial") {
+                narrowKeywords = ["facial", "美容療程",
+                                  "美容院", "面部護理"]
+            } else if query.contains("美甲")
+                || query.contains("種睫毛")
+                || query.contains("紋眉")
+                || containsEnglish(query, "manicure") {
+                narrowKeywords = ["美甲", "修甲",
+                                  "種睫毛", "美睫",
+                                  "紋眉", "霧眉"]
+            } else if query.contains("脫毛") {
+                narrowKeywords = ["脫毛", "激光脫毛",
+                                  "冰點脫毛"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "美容開支",
+                                 labelEn: "beauty expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "美容", "剪髮", "染髮",
+                                     "facial", "美甲",
+                                     "脫毛", "美容院",
+                                     "髮型屋", "髮廊",
+                                     "化妝品", "護膚品",
+                                     "香水", "精華",
+                                     "sephora", "資生堂",
+                                     "醫美", "種睫毛",
+                                     "紋眉"],
+                                 englishKeywords: ["beauty",
+                                                   "haircut",
+                                                   "facial",
+                                                   "manicure",
+                                                   "salon",
+                                                   "sephora"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
