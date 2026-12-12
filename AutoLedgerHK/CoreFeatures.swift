@@ -3999,6 +3999,7 @@ enum LocalAIAnswer {
                                                    "車費回贈",
                                                    "乘車回贈",
                                                    "高鐵票退款",
+                                                   "高鐵票退回",
                                                    "高鐵票回贈",
                                                    "船票回贈"],
                                  englishKeywords: ["fare refund",
@@ -5441,9 +5442,12 @@ enum LocalAIAnswer {
                                                    "延誤賠償",
                                                    "旅行團回贈",
                                                    "住宿回贈",
+                                                   "住宿退回",
                                                    "訂房回贈",
+                                                   "訂房退回",
                                                    "民宿回贈",
                                                    "郵輪回贈",
+                                                   "郵輪退回",
                                                    "景點回贈",
                                                    "景點門票回贈",
                                                    "導遊費回贈",
@@ -5749,6 +5753,139 @@ enum LocalAIAnswer {
                                                    "spotify",
                                                    "icloud",
                                                    "streaming"])
+        }
+        // Round56：租金主題——租金開支／交租／公屋
+        // 租金／劏房租金問法以前認唔到主題（分類名係
+        // 「家居水電」，租金問法跌入今個月總支出答非
+        // 所問）；租金退款收租、租金津貼同開支分開
+        // 計，租金津貼唔計入開支。排喺訂閱之後、強積
+        // 金差餉稅務之前：「租金交稅幾多」照答稅（守
+        // 衛）；供樓按揭（業主主題）、按金迷你倉（搬
+        // 屋主題）、車位租車（交通）、學生宿舍（教
+        // 育）、場地租用（健身）、商舖租金（雜費）唔
+        // 俾呢度搶走。明講種類（公屋／劏房／合租）嗰
+        // 陣只計嗰種，唔俾全部租金總額答非所問。主題
+        // 按商戶／備註關鍵字配對。
+        let asksRentIncome = [
+            "租金退款", "租金退回", "租金回贈",
+            "房租退款", "收租", "租金收入",
+            "租客租金", "出租收入", "物業出租收入",
+            "rent refund", "rental income"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksRentIncome {
+            return TopicQuestion(labelZh: "租金退款／收租",
+                                 labelEn: "rent refunds / rental income",
+                                 direction: .income,
+                                 chineseKeywords: ["租金退款",
+                                                   "租金退回",
+                                                   "租金回贈",
+                                                   "房租退款",
+                                                   "收租",
+                                                   "租金收入",
+                                                   "租客租金",
+                                                   "出租收入",
+                                                   "物業出租收入"],
+                                 englishKeywords: ["rent refund",
+                                                   "rental income"])
+        }
+        let asksRentAllowance = [
+            "租金津貼", "租金補貼", "租屋津貼",
+            "房屋津貼", "住屋津貼", "租金援助",
+            "rent allowance", "housing allowance"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksRentAllowance {
+            return TopicQuestion(labelZh: "租金津貼",
+                                 labelEn: "rent allowances",
+                                 direction: .income,
+                                 chineseKeywords: ["租金津貼",
+                                                   "租金補貼",
+                                                   "租屋津貼",
+                                                   "房屋津貼",
+                                                   "住屋津貼",
+                                                   "租金援助"],
+                                 englishKeywords: ["rent allowance",
+                                                   "housing allowance"])
+        }
+        let asksRentExpense = ([
+            "租金開支", "租金支出", "租金費用",
+            "交租", "房租", "月租", "租屋",
+            "租樓", "住宅租金", "公屋租金",
+            "劏房租金", "套房租金", "唐樓租金",
+            "村屋租金", "合租租金", "分租租金",
+            "每月租金", "預繳租金", "續租費",
+            "rent expense", "monthly rent",
+            "house rent"
+        ].contains { query.contains($0) }
+            || (query.contains("租金")
+                && (query.contains("今年")
+                    || query.contains("去年")
+                    || query.contains("今個月")
+                    || query.contains("使咗")
+                    || query.contains("用咗"))))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && ![
+                "租金津貼", "租金補貼", "租金收入",
+                "租金退款", "收租", "供樓", "按揭",
+                "按金", "迷你倉", "倉租", "車位",
+                "租車", "學生宿舍", "宿舍", "場地租用",
+                "商舖租金", "寫字樓租金", "辦公室租金",
+                "酒店租金", "餐廳租金", "檔租",
+                "工作室租金", "訂閱", "差餉", "地租",
+                "管理費", "地產佣金", "股票",
+                "基金", "認購", "保險", "捐款"
+            ].contains { query.contains($0) }
+        if asksRentExpense {
+            let narrowKeywords: [String]?
+            if query.contains("公屋")
+                || query.contains("房委會")
+                || query.contains("房協") {
+                narrowKeywords = ["公屋租金",
+                                  "公屋月租",
+                                  "房委會租金",
+                                  "房協租金",
+                                  "簡約公屋租金"]
+            } else if query.contains("劏房")
+                || query.contains("套房")
+                || query.contains("板間房")
+                || query.contains("床位") {
+                narrowKeywords = ["劏房租金",
+                                  "劏房租",
+                                  "套房租金",
+                                  "板間房租金",
+                                  "床位租金"]
+            } else if query.contains("合租")
+                || query.contains("分租")
+                || query.contains("夾租") {
+                narrowKeywords = ["合租租金",
+                                  "分租租金",
+                                  "夾租租金"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "租金開支",
+                                 labelEn: "rent expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "租金", "交租",
+                                     "房租", "月租",
+                                     "租屋", "租樓",
+                                     "住宅租金",
+                                     "公屋租金",
+                                     "劏房租金",
+                                     "套房租金",
+                                     "唐樓租金",
+                                     "村屋租金",
+                                     "合租租金",
+                                     "分租租金",
+                                     "每月租金",
+                                     "預繳租金",
+                                     "續租費",
+                                     "房委會租金"],
+                                 englishKeywords: ["rent expense",
+                                                   "monthly rent",
+                                                   "house rent"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {

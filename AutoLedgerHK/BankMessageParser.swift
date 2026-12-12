@@ -246,6 +246,10 @@ enum BankMessageParser {
            // 「登記／申請」係開支名本身，唔係推廣文案；推廣
            // 訊號少過兩組先豁免，訂閱優惠推廣照忽略。
            !isSubscriptionShorthand(lower),
+           // Round56：租屋登記／租金登記簡寫入面嘅「登記」
+           // 係開支名本身，唔係推廣文案；推廣訊號少過兩
+           // 組先豁免，租屋優惠推廣照忽略。
+           !isRentShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -324,7 +328,8 @@ enum BankMessageParser {
             || isSocialNotice(lower)
             || isEducationNotice(lower)
             || isTravelNotice(lower)
-            || isSubscriptionNotice(lower)) {
+            || isSubscriptionNotice(lower)
+            || isRentNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1373,6 +1378,36 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round56：租金方向覆寫——租金／交租／公屋
+        // 租金「轉賬成功」係俾業主／房委會嘅錢，唔係
+        // 自己戶口轉賬；租金退款／收租係收入（跟返家
+        // 居）。排喺訂閱之後嘅效果靠 rentKind 排除：供
+        // 樓按揭（業主）、按金迷你倉（搬屋）、車位租
+        // 車（交通）、學生宿舍（教育）、場地租用（娛
+        // 樂）、商舖餐廳酒店等商用租金（雜費）、租金
+        // 津貼（薪金）、信用卡還款全部唔入。業主收到
+        // 租金入賬（供應商收入）喺 rentKind 判做收
+        // 入，分類照跟家居。
+        let rent = rentKind(in: lower, merchantLower: merchantLower)
+        if let rent = rent {
+            switch rent {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, rentIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, rentSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         // Round54：積分／里數／優惠券兌換機票酒店唔
         // 係現金支出——機票入咗支出方向詞表之後，
         // 「以積分兌換 HKD 100 機票」會俾最近方向
@@ -1393,6 +1428,17 @@ enum BankMessageParser {
         if containsAny(lower, ["積分兌換", "里數兌換",
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, subscriptionExpenseKeywords),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款"]) {
+            direction = .transfer
+            directionAmbiguous = true
+        }
+        // Round56：積分兌換租金同訂閱一樣唔係現金支
+        // 出，冇明確付款字眼拗返轉賬＋待確認，唔同之
+        // 後真金白銀交租雙重計算。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, rentExpenseKeywords),
            !containsAny(lower, ["已付款", "付款成功",
                                 "已扣賬", "已扣款"]) {
             direction = .transfer
@@ -1833,6 +1879,20 @@ enum BankMessageParser {
         } else if containsAny(lower, subscriptionSalaryKeywords) {
             category = .salary
         }
+        // Round56：租金分類按性質分（住宅租金交租公
+        // 屋劏房一律家居水電、寫字樓商用租金雜費、租
+        // 金退款收租跟返家居），唔俾餐飲酒樓／超市／
+        // 購物零售商戶名搶走；零售商戶優先同供樓按金
+        // 車位宿舍場地商用租金排除喺 rentKind。租金
+        // 津貼唔入 rentKind，照歸薪金。
+        if rent != nil, !octopusTopUp,
+           let rentCat = rentCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = rentCat
+        } else if containsAny(lower, rentSalaryKeywords) {
+            category = .salary
+        }
         // Round54：積分兌換機票分類照舊其他，唔俾商
         // 戶表「機票」搶做交通支出（方向上面已拗返
         // 轉賬）。
@@ -1848,6 +1908,16 @@ enum BankMessageParser {
         if containsAny(lower, ["積分兌換", "里數兌換",
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, subscriptionExpenseKeywords),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款"]) {
+            category = .other
+        }
+
+        // Round56：積分兌換租金分類照舊其他（方向上
+        // 面已拗返轉賬）。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, rentExpenseKeywords),
            !containsAny(lower, ["已付款", "付款成功",
                                 "已扣賬", "已扣款"]) {
             category = .other
@@ -2717,6 +2787,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round56：租金／交租／公屋租金唔係收入——裸
+        // 「租金／交租」捷徑 fallback 唔可以當收入；租
+        // 金退款／收租／租金津貼先係收入。
+        if rentKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -3272,6 +3349,28 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round56：租金／交租／公屋租金商戶係支出商
+        // 戶；租金退款／收租／租金津貼唔係消費商戶。
+        if let rent = rentKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return rent == .expense
+        }
+        if containsAny(merchantLower, rentSalaryKeywords) {
+            return false
+        }
+        // Round56：業主收到租金已入賬／存入／到帳／轉
+        // 入係供應商收入，rentKind 判做收入之後唔好跌
+        // 落商戶表「租金」字眼判做支出商戶（跟訂閱供
+        // 應商守衛一致；裸「入賬」都算）。
+        if containsAny(merchantLower, rentExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3523,6 +3622,13 @@ enum BankMessageParser {
         // 平台嘅錢，訂閱退款係外部收入，都唔算強轉
         // 賬字眼；信用卡還款／八達通增值照舊係。
         if subscriptionKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round56：租金／交租「轉賬成功」係俾業主嘅
+        // 錢，租金退款／收租係外部收入，都唔算強轉賬
+        // 字眼；信用卡還款／八達通增值照舊係。
+        if rentKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3821,6 +3927,14 @@ enum BankMessageParser {
         // 填轉賬目的地；信用卡還款／八達通增值照舊
         // 填。
         if subscriptionKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round56：租金開支／租金退款係外部收支，唔
+        // 填轉賬目的地；信用卡還款／八達通增值照舊
+        // 填。
+        if rentKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -11981,8 +12095,7 @@ enum BankMessageParser {
         // 訂房／民宿／郵輪／景點／導遊費／自由行回
         // 贈退回以前冇入表，裸簡寫俾酒店旅行支出詞
         // 判做支出。
-        "旅行團回贈", "住宿回贈", "住宿退回",
-        "訂房回贈", "訂房退回", "民宿回贈",
+        "住宿回贈", "訂房回贈", "民宿回贈",
         "民宿退回", "郵輪回贈", "郵輪退回",
         "景點門票回贈", "景點回贈", "景點退款",
         "導遊費回贈", "導遊費退回", "自由行回贈",
@@ -12030,8 +12143,8 @@ enum BankMessageParser {
         "旅行工資", "旅行佣金", "旅行獎金",
         "旅遊工資", "旅遊佣金", "旅遊獎金",
         "機票佣金", "機票獎金", "酒店佣金",
-        "旅行團佣金", "旅行團獎金", "導遊獎金",
-        "領隊獎金", "領隊收入", "旅行社獎金",
+        "旅行團佣金", "旅行團獎金",
+        "領隊獎金", "旅行社獎金",
         "旅遊公司佣金", "旅遊公司獎金",
         "航空公司佣金", "航空公司獎金",
         "機師佣金", "機師獎金",
@@ -12553,6 +12666,269 @@ enum BankMessageParser {
         return .subscription
     }
 
+    /// Round56：香港租屋交租開支用詞（租金／交租／
+    /// 房租／月租泛稱、公屋劏房套房唐樓村屋等住宅類
+    /// 型、合租分租、租金連管理費包差餉、預繳續租），
+    /// 唔開新分類，一律歸「家居水電」（同管理費／差
+    /// 餉／供樓既有慣例一致）。以前裸「租金 HKD
+    /// 15,000」「交租 HKD 15,000」「公屋租金」冇商
+    /// 戶抽取、未知商戶＋轉賬待確認，租金退款／租金
+    /// 津貼／寫字樓租金全 repo 零命中。唔用裸「租」
+    /// 做關鍵字——租車交通、場地租用娛樂、學生宿舍
+    /// 教育、迷你倉搬屋、檔租副業各跟原本慣例，只認
+    /// 住宅租金複合詞同泛稱；英文 rent 用字界判斷，
+    /// parent／current／rental 唔會誤中。
+    private static let rentExpenseKeywords = [
+        "租金開支", "租金支出", "租金費用", "租金費",
+        "交租開支", "交租", "房租", "月租", "租金",
+        "租屋開支", "租屋費用", "租屋", "租樓開支",
+        "租樓", "住宅租金", "住屋租金", "房屋租金",
+        "單位租金", "每月租金", "首月租金", "上期租金",
+        "尾期租金", "預繳租金", "續租租金", "續租費",
+        "租金差額", "加租差額", "租金連管理費",
+        "租金包管理費", "租金包差餉", "合租租金",
+        "分租租金", "夾租租金", "租約租金",
+        "租屋登記", "租金登記",
+        "公屋租金", "公屋月租", "簡約公屋租金",
+        "過渡性房屋租金", "中轉屋租金", "臨屋租金",
+        "房委會租金", "房協租金", "居屋租金",
+        "私樓租金", "唐樓租金", "村屋租金",
+        "洋樓租金", "劏房租金", "劏房租", "套房租金",
+        "板間房租金", "床位租金", "籠屋租金",
+        "天台屋租金",
+        "rent expense", "monthly rent", "house rent",
+        "apartment rent", "residential rent",
+        "rent payment", "rental expense", "rent"
+    ]
+
+    /// Round56：寫字樓／商用物業租金係營運開支雜
+    /// 費，唔係自己住屋租金——場地租金跟營運開支慣
+    /// 例歸雜費（同商舖餐廳酒店租金一致，嗰啲喺
+    /// rentKind 排除跟返各自主題）。
+    private static let rentBusinessKeywords = [
+        "寫字樓租金", "辦公室租金", "商用租金",
+        "舖位租金", "地舖租金", "工廈租金",
+        "廠房租金", "倉庫租金", "商業租金",
+        "出租平台租金", "租務平台租金",
+        "地產公司租金", "物業管理公司租金",
+        "寫字樓月租", "辦公室月租",
+        "office rent", "commercial rent"
+    ]
+
+    /// Round56：租金退款退回回贈、業主收租／出租收
+    /// 入、室友夾租係收入，跟返開支分類「家居水
+    /// 電」，唔當薪金（收租／租金收入跟 Round23 慣
+    /// 例，呢度補退款同出租收入複合詞）。
+    private static let rentIncomeKeywords = [
+        "租金退款", "租金退回", "租金回贈",
+        "租金費退款", "退租租金退款", "預繳租金退款",
+        "多付租金退款", "業主退租金", "房租退款",
+        "房租退回", "月租退款", "交租退款",
+        "收租", "租金收入", "租客租金", "收到租金",
+        "出租收入", "物業出租收入", "租務收入",
+        "分租收入", "合租收入", "室友租金",
+        "夾租收入",
+        "rental income", "rent received",
+        "rent refund", "rental refund"
+    ]
+
+    /// Round56：租金津貼補貼援助、房屋住屋津貼、地
+    /// 產代理物業管理工資係收入，歸「薪金」；
+    /// rentKind 排除，classify 另外認返薪金。以前租
+    /// 金津貼／租金援助全 repo 零命中。業主收租唔入
+    /// 呢度——嗰個係物業收入，跟返家居性質。
+    private static let rentSalaryKeywords = [
+        "租金津貼", "租金補貼", "租屋津貼",
+        "房屋津貼", "住屋津貼", "租金援助",
+        "租務津貼", "地產代理工資", "地產代理收入",
+        "物業管理工資", "租務主任工資", "租務工資",
+        "rent allowance", "housing allowance",
+        "rental allowance", "rental subsidy"
+    ]
+
+    private static let rentExpenseAllKeywords =
+        rentExpenseKeywords + rentBusinessKeywords
+
+    private static let rentCategoryKeywords =
+        rentExpenseAllKeywords + rentIncomeKeywords
+
+    /// Round56：租金訊息方向種類。住宅租金歸家居、
+    /// 商用租金歸雜費，津貼歸薪金（唔入呢度）。
+    private enum RentKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種租金交易，唔係回 nil。企喺租
+    /// 客角度：租金交租裸簡寫係俾出去嘅錢；租金退
+    /// 款收租跟返家居。供樓按揭（業主家居）、按金
+    /// 迷你倉地產佣金打釐印（搬屋家居）、車位租車
+    /// 的士車租（交通雜費）、學生宿舍（教育）、場
+    /// 地租用（娛樂）、商舖餐廳酒店診所等商用租金
+    /// （各主題雜費）、檔租工作室（副業雜費）、保
+    /// 險、捐款、股票基金認購、廣告收益、院舍、婚
+    /// 宴靈堂、輔具租借、租金津貼（薪金）、信用卡
+    /// 還款全部唔入。商戶名優先：惠康買租屋用品照
+    /// 跟商戶表。實付複合詞贏退款收入詞；退款複合
+    /// 詞贏裸租金支出詞。業主收到租金入賬係供應商
+    /// 收入，冇付款字眼判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟家居。
+    private static func rentKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> RentKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "供樓", "按揭", "mortgage",
+                               "租金按金", "租屋按金", "按金",
+                               "押金", "迷你倉", "倉租", "租倉",
+                               "地產佣金", "打釐印", "租約印花稅",
+                               "搬屋", "交吉", "退租清潔",
+                               "車位", "停車", "泊車", "租車",
+                               "汽車租賃", "car rental",
+                               "的士車租", "的士租金", "小巴租金",
+                               "車隊租金",
+                               "學生宿舍", "宿舍費", "宿費",
+                               "場地租用", "羽毛球場", "網球場",
+                               "壁球場", "乒乓球", "籃球場租",
+                               "足球場租",
+                               "酒店租金", "旅行社租金",
+                               "航空公司租金", "餐廳租金",
+                               "超市租金", "街市檔租",
+                               "零售店租金", "店舖租金",
+                               "商舖租金", "專櫃租金", "商場租金",
+                               "百貨公司租金", "戲院租金",
+                               "劇院租金", "ktv租金", "機舖租金",
+                               "美容院租金", "髮廊租金",
+                               "美甲店租金", "美容中心租金",
+                               "診所租金", "醫院租金", "藥房租金",
+                               "牙科診所租金", "中醫診所租金",
+                               "寵物店租金", "獸醫診所租金",
+                               "寵物美容店租金", "寵物酒店租金",
+                               "派對場地租金", "聚會場地租金",
+                               "培訓中心租金", "教育中心租金",
+                               "補習中心租金", "語言中心租金",
+                               "訂閱平台租金", "串流平台租金",
+                               "軟件公司租金", "電訊舖租金",
+                               "電話舖租金", "寬頻公司租金",
+                               "電訊公司租金",
+                               "檔租", "攤位租金", "攤位費",
+                               "工作室租金", "共享工作空間",
+                               "保險", "保費", "捐款", "月捐",
+                               "慈善", "股票", "基金", "新股",
+                               "認購", "證券", "房地產信託",
+                               "廣告收益", "院舍", "婚宴",
+                               "婚禮", "喪禮", "殯儀", "靈堂租用",
+                               "輔具租借", "輪椅租借", "護理床",
+                               "出租相機", "出租器材",
+                               "兌換", "八達通增值", "增值",
+                               "交稅", "稅款", "強積金", "貸款",
+                               "律師", "訴訟"]
+                       + rentSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "星巴克", "麥當勞", "大家樂",
+                               "茶餐廳", "咖啡", "港鐵",
+                               "九巴", "中電", "港燈",
+                               "水務署", "香港寬頻", "數碼通",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "淘寶", "京東", "崇光",
+                               "hktvmall", "ikea", "宜家"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, rentExpenseKeywords) {
+            return nil
+        }
+        // Round56：轉賬俾業主個人、備註只寫裸「租
+        // 金」照舊係轉賬＋家居（HKOvernight／Round12
+        // 既有規格，唔可以俾租金覆寫做支出）；明講交
+        // 租／公屋租金等複合詞先係租金支出。
+        if containsAny(lower, ["收款人", "轉賬予", "轉帳予",
+                               "付款予"]),
+           containsAny(lower, ["轉賬成功", "轉帳成功"]),
+           !containsAny(lower, ["交租", "租金開支",
+                                "租金支出", "租金費用",
+                                "公屋租金", "劏房租金",
+                                "套房租金", "唐樓租金",
+                                "村屋租金", "合租租金",
+                                "分租租金", "住宅租金",
+                                "每月租金", "預繳租金",
+                                "續租費", "租金連管理費",
+                                "寫字樓租金", "辦公室租金",
+                                "商用租金", "租金退款",
+                                "收租", "租金收入"]) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "租金實付", "交租實付", "實付租金"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        // Round56：明講已付款賺回贈係俾錢支出，唔係
+        // 收入（跟訂閱修法一致）。
+        if lower.contains("回贈"),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款",
+                               "扣賬", "扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "退款", "退回",
+                                "credited"]),
+           containsInsuranceKeyword(
+               lower, rentExpenseKeywords
+                   + rentIncomeKeywords) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, rentIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "回贈", "refund"]),
+           containsInsuranceKeyword(
+               lower, rentExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, rentExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round56：分類按性質分——寫字樓商用租金雜
+    /// 費、其餘住宅租金交租退款收租一律家居水電。
+    private static func rentCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard rentKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, rentBusinessKeywords) {
+            return .misc
+        }
+        return .home
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -12650,6 +13026,10 @@ enum BankMessageParser {
         // 用。Round55 sweep：旅行工資佣金獎金經
         // travelSalaryKeywords 入。
         + subscriptionSalaryKeywords
+        // Round56：租金津貼／地產代理工資同薪金一樣
+        // 歸薪金，分類／方向／收入判斷／金額計分共
+        // 用。
+        + rentSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -12760,6 +13140,9 @@ enum BankMessageParser {
         // Round55：訂閱退款係收入方向（訂閱費喺支
         // 出表，距離決勝後 parse 訂閱覆寫定方向）。
         + subscriptionIncomeKeywords
+        // Round56：租金退款／收租係收入方向（租金喺
+        // 支出表，距離決勝後 parse 租金覆寫定方向）。
+        + rentIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -12848,6 +13231,9 @@ enum BankMessageParser {
         // Round55：訂閱費／Netflix／iCloud 係支出
         // 方向（唔俾津貼薪金收入詞搶走）。
         + subscriptionExpenseAllKeywords
+        // Round56：租金／交租／公屋租金係支出方向
+        // （唔俾津貼薪金收入詞搶走）。
+        + rentExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -13164,7 +13550,11 @@ enum BankMessageParser {
             // Round55：訂閱平台串流公司租金人工商戶
             // 名預設雜費支出（classify 訂閱預檢行先按
             // 性質分，呢度係後備）。
-            + subscriptionBusinessKeywords),
+            + subscriptionBusinessKeywords
+            // Round56：寫字樓商用租金商戶名預設雜費支
+            // 出（classify 租金預檢行先按性質分，呢度
+            // 係後備）。
+            + rentBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -13501,7 +13891,13 @@ enum BankMessageParser {
             // Round46：水電煤寬頻電話品牌／泛稱／退款商
             // 戶名預設家居水電（classify 水電預檢行先，
             // 呢度係後備；補貼薪金唔入呢排，歸薪金）。
-            + utilitiesCategoryKeywords),
+            + utilitiesCategoryKeywords
+            // Round56：住宅租金交租公屋劏房／租金退款
+            // 收租商戶名預設家居水電（classify 租金預
+            // 檢行先按性質分，呢度係後備；津貼薪金唔
+            // 入呢排，歸薪金）。
+            + rentExpenseKeywords
+            + rentIncomeKeywords),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         // Round25：婚禮開支／禮金收入一律社交（預檢喺 classify
         // 行先，呢度係商戶名本身中婚禮字眼嗰陣嘅後備）。
@@ -13942,6 +14338,23 @@ enum BankMessageParser {
                        subscriptionSalaryKeywords) {
             return .salary
         }
+        // Round56：租金預檢——租金交租公屋劏房（未
+        // 知商戶其他）、寫字樓租金（雜費）按性質分，
+        // 租金退款收租入賬唔會變薪金，排喺津貼判斷同
+        // 投資預檢之前。零售商戶優先同供樓按金車位宿
+        // 舍場地商用租金排除喺 rentKind；業主收到租
+        // 金入賬照歸家居。
+        if let rentCat = rentCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return rentCat
+        }
+        // Round56：租金津貼／地產代理工資係收入歸薪
+        // 金，唔俾商戶表「租金」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       rentSalaryKeywords) {
+            return .salary
+        }
         // Round54：國泰君安係證券商唔係國泰航空，唔
         // 俾商戶表「國泰」搶做交通。
         if merchantLower.contains("國泰君安") {
@@ -14226,7 +14639,10 @@ enum BankMessageParser {
              + travelBusinessKeywords
              // Round55：訂閱平台串流公司租金人工全文
              // 鏡像（未知商戶靠全文分類）。
-             + subscriptionBusinessKeywords),
+             + subscriptionBusinessKeywords
+             // Round56：寫字樓商用租金全文鏡像（未知
+             // 商戶靠全文分類）。
+             + rentBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -14363,7 +14779,12 @@ enum BankMessageParser {
              // Round46：水電煤寬頻電話全文鏡像（未知商戶
              // 靠全文分類）；商舖水電靠水電預檢先判雜費，
              // 充電上網費津貼靠預檢排除跟返交通薪金。
-             + utilitiesCategoryKeywords),
+             + utilitiesCategoryKeywords
+             // Round56：住宅租金交租／租金退款收租全
+             // 文鏡像（未知商戶靠全文分類）；津貼排喺
+             // 上面薪金，租金津貼唔會變家居支出。
+             + rentExpenseKeywords
+             + rentIncomeKeywords),
             // Round25：婚禮全文鏡像（未知商戶靠全文分類）。
             (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]
                 + weddingCategoryKeywords + babySocialKeywords
@@ -16752,6 +17173,73 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round56：租屋登記／租金登記簡寫入面嘅「登
+    /// 記」係開支名本身，唔係推廣文案。只認呢啲字
+    /// 眼嘅租金簡寫，租屋優惠唔入呢度；推廣訊號少
+    /// 過兩組先豁免。
+    private static func isRentShorthand(_ lower: String) -> Bool {
+        rentKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "預約",
+                                   "租屋登記", "租金登記"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round56：租金預算／預計租金／累計租金開支／
+    /// 租金待繳未付欠租／加租續租通知／租約到期／
+    /// 免租期／租金津貼待領係未俾未收或者快照，唔
+    /// 係今次交易；以前「租金預算 HKD 15,000」「租
+    /// 金未付 HKD 15,000」「加租通知 HKD 1,000」
+    /// 會當支出入帳，真交租嗰陣再入一次雙重計算。
+    /// 已有明確完成字眼（已扣賬／已付款…）嗰陣
+    /// caller 唔適用，明細同時寫預算同實付租金照入
+    /// 實付嗰筆（金額計分預算標籤扣分）。
+    private static func isRentNotice(_ lower: String) -> Bool {
+        guard rentKind(in: lower) != nil
+            || containsAny(lower, ["租金預算", "租屋預算",
+                                   "房租預算", "預計租金",
+                                   "預計交租", "累計租金",
+                                   "租金開支總額", "租金總額",
+                                   "交租總額", "租金待繳",
+                                   "租金未付", "未付租金",
+                                   "租金未清", "租金逾期",
+                                   "欠租", "拖欠租金",
+                                   "交租提醒", "租金到期",
+                                   "租約到期", "續租通知",
+                                   "加租通知", "免租期",
+                                   "租金津貼待領",
+                                   "租金補貼待領",
+                                   "待收租金津貼",
+                                   "租金退款申請中",
+                                   "租金退款待收",
+                                   "待收租金退款",
+                                   "租金待付款"])
+        else { return false }
+        if containsAny(lower, ["租金預算", "租屋預算",
+                               "房租預算", "預計租金",
+                               "預計交租", "累計租金開支",
+                               "累計交租", "租金開支總額",
+                               "租金總額", "交租總額",
+                               "租金待繳", "租金未付",
+                               "未付租金", "租金未清",
+                               "租金逾期", "欠租",
+                               "拖欠租金", "交租提醒",
+                               "租金到期", "租約到期",
+                               "續租通知", "加租通知",
+                               "免租期", "租金津貼待領",
+                               "租金補貼待領",
+                               "待收租金津貼",
+                               "租金退款申請中",
+                               "租金退款待收",
+                               "待收租金退款",
+                               "租金待付款",
+                               "rent budget", "rent due",
+                               "cumulative rent"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -17001,6 +17489,9 @@ enum BankMessageParser {
         // Round55：訂閱費／Netflix／iCloud 都係交
         // 易字眼（方向之後覆寫做支出）。
         + subscriptionExpenseAllKeywords
+        // Round56：租金／交租／公屋租金都係交易字眼
+        // （方向之後覆寫做支出）。
+        + rentExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -17103,6 +17594,9 @@ enum BankMessageParser {
         // Round55：訂閱退款係收入字眼（訂閱費唔入
         // 呢度，looksLikeIncome 訂閱守衛先判）。
         + subscriptionIncomeKeywords
+        // Round56：租金退款／收租係收入字眼（租金唔
+        // 入呢度，looksLikeIncome 租金守衛先判）。
+        + rentIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -17204,6 +17698,9 @@ enum BankMessageParser {
         // 額；預算累計快照喺 balanceKeywords 扣
         // 分。
         + subscriptionCategoryKeywords
+        // Round56：租金用詞貼住金額嗰陣係交易金額；
+        // 預算累計快照喺 balanceKeywords 扣分。
+        + rentCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -17494,7 +17991,15 @@ enum BankMessageParser {
         "待收訂閱退款", "訂閱退款待收",
         "訂閱津貼待領", "免費試用", "免費訂閱",
         "即將續訂", "續訂提醒", "累計串流開支",
-        "串流總額"
+        "串流總額",
+        // Round56：租金預算／累計租金開支／欠租快照
+        // 唔好揀做交易金額。
+        "租金預算", "租屋預算", "房租預算",
+        "預計租金", "累計租金開支", "累計交租",
+        "租金開支總額", "租金總額", "交租總額",
+        "待收租金退款", "租金退款待收",
+        "租金津貼待領", "欠租", "拖欠租金",
+        "免租期", "加租通知", "續租通知"
     ]
 
     private static let knownMerchants = [
@@ -18764,6 +19269,27 @@ enum BankMessageParser {
         "Nintendo Switch Online",
         "明報訂閱", "經濟日報訂閱",
         "Kindle Unlimited", "Audible",
-        "Patreon", "Twitch訂閱", "訂閱"
+        "Patreon", "Twitch訂閱", "訂閱",
+        // Round56：租金交租公屋劏房／租金退款收租津
+        // 貼簡寫，冇商戶標籤都抽到商戶，方向唔肯定嗰
+        // 陣開支當支出、退款收租津貼當收入（預算／欠
+        // 租／加租通知上面已先忽略）。長複合詞同位置
+        // 揀較長嗰個，唔會抽走「租金退款」剩「租
+        // 金」、「租金津貼」剩「租金」、「租金按金」
+        // 剩「租金」。唔加裸「租」：租車場地租用學生
+        // 宿舍各跟原本規格。
+        "租金退款", "租金退回", "租金回贈",
+        "房租退款", "收租", "租金收入",
+        "租客租金", "出租收入", "物業出租收入",
+        "租金津貼", "租金補貼", "房屋津貼",
+        "寫字樓租金", "辦公室租金", "商用租金",
+        "舖位租金", "工廈租金", "公屋租金",
+        "劏房租金", "套房租金", "唐樓租金",
+        "村屋租金", "合租租金", "分租租金",
+        "租金連管理費", "租屋登記",
+        "租金開支", "租金支出", "租金費用",
+        "住宅租金", "每月租金", "預繳租金",
+        "續租費", "交租", "房租", "月租",
+        "租屋", "租樓", "租金"
     ]
 }
