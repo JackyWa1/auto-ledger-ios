@@ -2875,7 +2875,7 @@ enum LocalAIAnswer {
         case .supermarket: return ["supermarket", "grocery", "groceries"]
         case .convenience: return ["convenience", "7-eleven", "circle k"]
         case .shopping: return ["shopping"]
-        case .entertainment: return ["entertainment", "movie", "cinema"]
+        case .entertainment: return ["entertainment", "movie", "cinema", "gym", "fitness", "yoga", "pilates"]
         // Round19：長者照顧歸醫療，英文問 elderly／nursing 都認到。
         case .medical: return ["medical", "doctor", "health", "clinic", "hospital", "pharmacy", "elderly", "nursing"]
         // Round23：業主開支歸家居水電，英文問 mortgage 都認到。
@@ -3248,6 +3248,19 @@ enum LocalAIAnswer {
             || query.contains("理賠") || query.contains("保費退款")
             || query.contains("保費退回") || query.contains("退保")
             || query.contains("滿期金") || query.contains("保單紅利")
+            // Round41 compile sweep 修 Round40：車保／醫
+            // 療保險退回、期滿生存金、保單派息、住院醫療
+            // 意外賠償、索償問法以前唔入保險賠償主題。
+            || query.contains("車保退回")
+            || query.contains("醫療保險退回")
+            || query.contains("醫療保險退款")
+            || query.contains("寵物保險賠償")
+            || query.contains("期滿金") || query.contains("生存金")
+            || query.contains("保單派息")
+            || query.contains("住院賠償")
+            || query.contains("醫療賠償")
+            || query.contains("意外賠償")
+            || query.contains("索償")
             || query.contains("insurance claim")
             || query.contains("insurance payout")
             || query.contains("premium refund"))
@@ -3275,7 +3288,24 @@ enum LocalAIAnswer {
                                                    "期滿金",
                                                    "生存金",
                                                    "保單紅利",
-                                                   "保險紅利"],
+                                                   "保險紅利",
+                                                   // Round41：退回
+                                                   // 複合詞同保單派
+                                                   // 息商戶以前唔計
+                                                   // 入賠償總額。
+                                                   "車保退回",
+                                                   "醫療保險退款",
+                                                   "醫療保險退回",
+                                                   "寵物保險賠償",
+                                                   "寵物保險退款",
+                                                   "寵物保險退回",
+                                                   "家居保險退款",
+                                                   "旅遊保險退款",
+                                                   "人壽保險退款",
+                                                   "意外保險退款",
+                                                   "學生保險退款",
+                                                   "保單派息",
+                                                   "理賠款"],
                                  englishKeywords: ["insurance claim",
                                                    "insurance payout",
                                                    "premium refund",
@@ -3296,6 +3326,18 @@ enum LocalAIAnswer {
             || query.contains("責任保險") || query.contains("勞工保險")
             || query.contains("儲蓄保險") || query.contains("投連險")
             || query.contains("扣稅年金")
+            // Round41 compile sweep 修 Round40：保險顧問
+            // 經紀代理費、法律手機移民婚禮保險問法以前唔
+            // 入保險開支主題。
+            || query.contains("保險顧問費")
+            || query.contains("保險經紀費")
+            || query.contains("保險代理費")
+            || query.contains("法律保險")
+            || query.contains("手機保險")
+            || query.contains("移民保險")
+            || query.contains("婚禮保險")
+            || query.contains("團體保險")
+            || query.contains("商舖保險")
             || query.contains("insurance expense")
             || query.contains("insurance cost")
             || containsEnglish(query, "premium")
@@ -3354,6 +3396,105 @@ enum LocalAIAnswer {
                                                    "premium",
                                                    "vhis", "qdap",
                                                    "ilas"])
+        }
+        // Round41：健身主題——健身開支跨娛樂／購物／教
+        // 育／醫療，分類總額答唔到；會籍／堂費退款同開
+        // 支分開計，教練收入唔計入開支。排喺保險之後、
+        // 稅務之前：「健身交稅幾多」照答稅（守衛）。明
+        // 講種類（瑜伽／普拉提／私人教練／康文署場地／
+        // 馬拉松）嗰陣只計嗰種，唔俾全部健身總額答非所
+        // 問。主題按商戶／備註關鍵字配對，唔用裸「運動」
+        // 做關鍵字（運動鞋購物唔計入健身開支）。
+        let asksFitnessRefund = (query.contains("健身退款")
+            || query.contains("會籍退款")
+            || query.contains("瑜伽退款")
+            || query.contains("場地租用退款")
+            || query.contains("馬拉松報名退款")
+            || query.contains("gym refund")
+            || query.contains("fitness refund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksFitnessRefund {
+            return TopicQuestion(labelZh: "健身退款",
+                                 labelEn: "gym refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["健身退款",
+                                                   "健身月費退款",
+                                                   "健身年費退款",
+                                                   "健身會籍退款",
+                                                   "會籍退款",
+                                                   "會費退款",
+                                                   "瑜伽退款",
+                                                   "瑜伽堂退款",
+                                                   "普拉提退款",
+                                                   "私人教練退款",
+                                                   "場地租用退款",
+                                                   "馬拉松報名退款",
+                                                   "康文署退款"],
+                                 englishKeywords: ["gym refund",
+                                                   "fitness refund",
+                                                   "membership refund"])
+        }
+        let asksFitnessExpense = (query.contains("健身開支")
+            || query.contains("健身支出") || query.contains("健身費")
+            || query.contains("健身月費") || query.contains("健身年費")
+            || query.contains("健身幾多") || query.contains("健身")
+            || query.contains("瑜伽") || query.contains("瑜珈")
+            || query.contains("普拉提") || query.contains("私人教練")
+            || query.contains("康文署") || query.contains("羽毛球場")
+            || query.contains("網球場") || query.contains("馬拉松")
+            || query.contains("運動開支") || query.contains("運動支出")
+            || query.contains("gym expense")
+            || query.contains("fitness expense")
+            || query.contains("fitness cost")
+            || containsEnglish(query, "gym")
+            || containsEnglish(query, "yoga")
+            || containsEnglish(query, "pilates"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("教練收入") && !query.contains("健身津貼")
+        if asksFitnessExpense {
+            // 明講種類就只計嗰種；冇明講先計全部健身。
+            let narrowKeywords: [String]?
+            if query.contains("瑜伽") || query.contains("瑜珈")
+                || containsEnglish(query, "yoga") {
+                narrowKeywords = ["瑜伽", "瑜珈", "yoga"]
+            } else if query.contains("普拉提")
+                || containsEnglish(query, "pilates") {
+                narrowKeywords = ["普拉提", "pilates"]
+            } else if query.contains("私人教練")
+                || query.contains("健身教練") {
+                narrowKeywords = ["私人教練", "健身教練",
+                                  "personal trainer"]
+            } else if query.contains("康文署")
+                || query.contains("羽毛球場")
+                || query.contains("網球場") {
+                narrowKeywords = ["康文署", "smartplay",
+                                  "羽毛球場", "網球場",
+                                  "壁球場", "體育館",
+                                  "游泳池", "泳池"]
+            } else if query.contains("馬拉松") {
+                narrowKeywords = ["馬拉松", "渣馬",
+                                  "越野跑", "marathon"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "健身開支",
+                                 labelEn: "fitness expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "健身", "瑜伽", "瑜珈",
+                                     "普拉提", "私人教練",
+                                     "康文署", "smartplay",
+                                     "體育館", "羽毛球場",
+                                     "網球場", "壁球場",
+                                     "游泳池", "泳池門票",
+                                     "馬拉松", "攀石", "泰拳",
+                                     "舒適堡"],
+                                 englishKeywords: ["gym",
+                                                   "fitness",
+                                                   "yoga",
+                                                   "pilates",
+                                                   "personal trainer",
+                                                   "marathon"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {

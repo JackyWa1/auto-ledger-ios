@@ -176,6 +176,11 @@ enum BankMessageParser {
            // 「申請／登記」係開支名本身，唔係推廣文案；
            // 推廣訊號少過兩組先豁免，保險優惠推廣照忽略。
            !isInsuranceShorthand(lower),
+           // Round41：健身登記費／馬拉松報名參加簡寫入面
+           // 嘅「登記／參加／報名」係開支名本身，唔係推廣
+           // 文案；推廣訊號少過兩組先豁免，健身優惠推廣照
+           // 忽略。
+           !isFitnessShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -239,7 +244,8 @@ enum BankMessageParser {
             || isSchoolNotice(lower)
             || isFuneralNotice(lower)
             || isLegalNotice(lower)
-            || isInsuranceNotice(lower)) {
+            || isInsuranceNotice(lower)
+            || isFitnessNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -822,6 +828,34 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round41：健身方向覆寫——健身月費／瑜伽堂／場地
+        // 租用「轉賬成功」係俾健身中心／康文署嘅錢，唔係
+        // 自己戶口轉賬；會籍／堂費退款係收入（跟返娛樂）。
+        // 排喺保險之後嘅效果靠 fitnessKind 排除：健身保
+        // 險（家居）、兒童游泳班／足球班（教育）、物理治
+        // 療（醫療）、健身津貼同教練收入（薪金）、捐款、
+        // 信用卡還款全部唔入。健身中心收到月費入賬（供應
+        // 商收入）喺 fitnessKind 判做收入，分類照娛樂。
+        let fitness = fitnessKind(in: lower, merchantLower: merchantLower)
+        if let fitness = fitness {
+            switch fitness {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, fitnessIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, fitnessSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1016,6 +1050,26 @@ enum BankMessageParser {
            let insuranceCat = insuranceCategory(
                in: merchantLower + " " + lower) {
             category = insuranceCat
+        } else if containsAny(lower, insuranceSalaryKeywords) {
+            // 保險經紀佣金含「經紀佣金」投資費用字眼，
+            // 上面投資覆寫會判其他；代理佣金係薪金收入，
+            // 喺度拗返轉頭。
+            category = .salary
+        }
+
+        // Round41：健身分類按性質分（健身／瑜伽／普拉提／
+        // 私人教練／康文署場地／賽事報名娛樂、用品購物、
+        // 教練課程教育、運動治療醫療），唔俾美容瘦身／
+        // 課程教育／用品購物商戶名搶走；零售商戶優先同兒
+        // 童班／保險／津貼排除喺 fitnessKind。教練收入唔
+        // 入 fitnessKind，照歸薪金。
+        if fitness != nil, !octopusTopUp,
+           let fitnessCat = fitnessCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = fitnessCat
+        } else if containsAny(lower, fitnessSalaryKeywords) {
+            category = .salary
         }
 
         // 7. 其他不確定因素。
@@ -1768,6 +1822,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round41：健身月費／瑜伽堂／私人教練費唔係收入
+        // ——裸「Pure Yoga／健身月費」捷徑 fallback 唔可
+        // 以當收入；會籍退款／教練收入／健身津貼先係收入。
+        if fitnessKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -1967,6 +2028,28 @@ enum BankMessageParser {
         // 一致；裸「入賬」都算）。
         if containsAny(merchantLower, insuranceExpenseKeywords),
            containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳", "到账",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
+        // Round41：健身／瑜伽／康文署場地商戶係支出商戶；
+        // 會籍退款／教練收入／健身津貼唔係消費商戶。
+        if let fitness = fitnessKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return fitness == .expense
+        }
+        if containsAny(merchantLower, fitnessSalaryKeywords) {
+            return false
+        }
+        // Round41：健身中心收到月費已入賬係供應商收入，
+        // fitnessKind 判做收入之後唔好跌落商戶表「健身
+        // 中心」字眼判做支出商戶（跟保險供應商守衛一致；
+        // 裸「入賬」都算）。
+        if containsAny(merchantLower, fitnessExpenseKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
                                        "入帳", "到賬", "收到",
                                        "收款", "credited", "received"]),
            !containsAny(merchantLower, ["已付款", "付款成功",
@@ -2113,6 +2196,13 @@ enum BankMessageParser {
         // 嘅錢，保險賠償／理賠係外部收入，都唔算強轉賬
         // 字眼；信用卡還款／增值照舊係。
         if insuranceKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round41：健身月費／場地租用「轉賬成功」係俾健
+        // 身中心／康文署嘅錢，會籍退款係外部收入，都唔算
+        // 強轉賬字眼；信用卡還款／增值照舊係。
+        if fitnessKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2298,6 +2388,13 @@ enum BankMessageParser {
         // Round40：保費／保險賠償係外部收支，唔填轉賬
         // 目的地；信用卡還款／增值照舊填。
         if insuranceKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round41：健身月費／會籍退款係外部收支，唔填轉
+        // 賬目的地；信用卡還款／增值照舊填。
+        if fitnessKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -4639,7 +4736,9 @@ enum BankMessageParser {
         // 字眼先當外傭開支。退款複合詞上面已判收入，
         // 唔俾呢度吞咗。
         if containsAny(lower, domesticHelperExpenseKeywords),
-           containsAny(lower, ["已入賬", "已入帳", "收到",
+           containsAny(lower, ["已入賬", "已入帳", "入賬",
+                               "入帳", "到賬", "到帳", "到账",
+                               "存入", "轉入", "收到",
                                "收款", "收入", "credited",
                                "received"]),
            !containsAny(lower, ["已付款", "付款成功", "已扣賬",
@@ -4751,6 +4850,10 @@ enum BankMessageParser {
         // 以前只有債券／提名權／按金認到，學費退回／
         // 學校雜費退回俾 schoolKind 判做支出商戶。
         "學校雜費退回", "學校費退回", "學費退回",
+        // Round41 compile sweep 修 Round40：學校保險退
+        // 款／退回以前俾 schoolKind 判做支出商戶。
+        "學校保險退款", "學校保險退回",
+        "校園保險退款", "校園保險退回",
         "留位費退回", "校巴費退回", "校車費退回",
         "午膳費退回", "訂飯費退回", "家教會費退回",
         "暑期班退回", "補習費退回", "考試費退回",
@@ -5373,6 +5476,10 @@ enum BankMessageParser {
         "保險徵費", "投保費", "投保申請費",
         "保險申請費", "保單費", "保單行政費",
         "保單復效費", "復效保費", "核保費",
+        // Round41 compile sweep 修 Round40：保險顧問費／
+        // 經紀費／代理費係俾顧問經紀嘅開支（唔係佣金收
+        // 入），以前只靠裸「保險」認到、商戶抽唔到全名。
+        "保險顧問費", "保險經紀費", "保險代理費",
         "人壽保險", "壽險", "終身壽險", "定期壽險",
         "儲蓄保險", "儲蓄壽險", "投資相連保險",
         "投連險", "萬用壽險", "教育保險",
@@ -5438,6 +5545,16 @@ enum BankMessageParser {
         "理賠成功", "索償成功",
         "保費退款", "保費退回", "保險費退款",
         "保險費退回", "車保退款", "退保金",
+        // Round41 compile sweep 修 Round40：「退回」同
+        // 各類保險退款複合詞以前俾 insuranceKind 判做
+        // 支出商戶（跟 Round40 法律退回修法一致）。
+        "車保退回", "醫療保險退款", "醫療保險退回",
+        "寵物保險退款", "寵物保險退回",
+        "家居保險退款", "家居保險退回",
+        "旅遊保險退款", "旅遊保險退回",
+        "人壽保險退款", "人壽保險退回",
+        "意外保險退款", "意外保險退回",
+        "學生保險退款", "學生保險退回",
         "退保退款", "退保款", "滿期金", "期滿金",
         "滿期保險金", "生存金", "保單紅利",
         "保險紅利", "保單派息",
@@ -5456,6 +5573,10 @@ enum BankMessageParser {
         "保險佣金", "保險代理佣金", "保險經紀佣金",
         "保險代理收入", "保險經紀收入",
         "保險公司薪金", "保險公司工資",
+        // Round41 compile sweep 修 Round40：保險工資／
+        // 保險收入／保險員工薪金以前俾裸「保險」判做家
+        // 居開支，唔係員工收入。
+        "保險工資", "保險收入", "保險員工薪金",
         "理財顧問佣金", "理財顧問收入",
         "insurance commission",
         "insurance agent income", "insurance salary"
@@ -5585,7 +5706,8 @@ enum BankMessageParser {
             // 已知消費商戶拗返做支出。
             if !allowSupplierIncome,
                containsAny(lower, ["已入賬", "已入帳", "入賬",
-                                   "入帳", "到賬", "收到",
+                                   "入帳", "到賬", "到帳", "到账",
+                                   "存入", "轉入", "收到",
                                    "收款", "收入", "credited",
                                    "received"]),
                !containsAny(lower, ["已付款", "付款成功",
@@ -5664,6 +5786,289 @@ enum BankMessageParser {
         return .home
     }
 
+
+    /// Round41：香港健身品牌（Pure Fitness／Pure Yoga／
+    /// 舒適堡 Physical Fitness／Anytime Fitness／24/7
+    /// Fitness／GO24／Fitness First／F45／CrossFit／Snap
+    /// Fitness）。以前得舒適堡／go24／fitness／gym 泛稱：
+    /// 裸「Pure Yoga HKD 800」未知商戶＋其他＋轉賬待確
+    /// 認，英文品牌都抽唔到商戶。唔用裸 pure／physical：
+    /// pure 係英文形容詞、physical therapy 係物理治療
+    /// （醫療），只認品牌複合名；英文關鍵字用字界判斷
+    /// （containsInsuranceKeyword），f45 唔會子字串亂中。
+    private static let fitnessBrandKeywords = [
+        "舒適堡", "pure fitness", "pure yoga",
+        "physical fitness", "anytime fitness",
+        "24/7 fitness", "go24 fitness", "go24",
+        "fitness first", "f45 training", "f45",
+        "crossfit", "snap fitness", "efx24",
+        "myfitness", "fitness centre", "fitness center",
+        "yoga studio", "pilates studio"
+    ]
+
+    /// Round41：健身／運動開支用詞（健身中心月費年費會
+    /// 籍入會費、瑜伽普拉提堂費、私人教練、康文署
+    /// SmartPLAY 場地租用游泳池羽毛球網球壁球、馬拉松
+    /// 越野跑賽事報名、攀石泰拳跆拳道劍擊高爾夫保齡
+    /// 桌球溜冰），唔開新分類，一律歸「娛樂」（跟既有
+    /// 健身中心／體育館慣例）。以前瑜伽／普拉提／康文
+    /// 署／場地租用／馬拉松報名全 repo 零命中，跌做其
+    /// 他＋轉賬待確認。裸「健身／瑜伽」入表但用品複合
+    /// 詞排先判購物（見 fitnessCategory），唔會搶走健
+    /// 身用品店；裸「運動／體育／場地／比賽」唔入表——
+    /// 運動鞋係購物、體育服係校服、場地租用要配運動複
+    /// 合詞、比賽獎金係收入，只認明確複合詞。
+    private static let fitnessEntertainmentKeywords = [
+        "健身開支", "健身支出", "健身費用", "健身費",
+        "健身中心", "健身室", "健身會所", "健身房",
+        "健身月費", "健身年費", "健身會籍", "健身入會費",
+        "健身堂費", "健身堂", "健身試堂", "健身登記費",
+        "健身按金", "健身預繳", "健身計劃", "健身套票",
+        "會籍月費", "會籍年費", "會籍費", "入會費",
+        "瑜伽堂費", "瑜伽堂", "瑜伽月費", "瑜伽年費",
+        "瑜伽課程費", "瑜伽試堂", "瑜珈堂", "瑜伽",
+        "瑜珈", "普拉提堂費", "普拉提堂", "普拉提月費",
+        "普拉提課程費", "普拉提", "私人教練費",
+        "私人教練堂", "私人教練", "健身教練費",
+        "健身教練堂", "瑜伽導師費", "教練堂費",
+        "教練費", "pt堂費", "pt堂", "康文署",
+        "smartplay", "康體通", "體育館", "運動場租用",
+        "運動場地租用", "場地租用費", "羽毛球場租用",
+        "羽毛球場", "網球場租用", "網球場", "壁球場",
+        "乒乓球枱", "乒乓球場", "籃球場租用", "籃球場租",
+        "足球場租用", "足球場租", "游泳池入場費",
+        "游泳池門票", "泳池入場費", "泳池門票",
+        "游泳入場費", "公眾游泳池", "馬拉松報名費",
+        "馬拉松報名", "渣打馬拉松", "渣馬報名",
+        "越野跑報名", "三項鐵人報名", "跑步比賽報名",
+        "賽事報名費", "比賽報名費", "攀石場", "攀石堂",
+        "抱石場", "泰拳堂", "泰拳館", "拳擊館",
+        "拳擊堂", "跆拳道堂", "空手道堂", "柔道堂",
+        "劍擊堂", "劍擊館", "高爾夫球場", "高爾夫球費",
+        "哥爾夫球場", "保齡球場", "保齡球費", "桌球室",
+        "桌球費", "溜冰場", "溜冰費", "滑雪票",
+        "運動開支", "運動支出", "運動費用", "運動費",
+        "健身", "yoga", "pilates", "personal trainer",
+        "personal training", "gym membership",
+        "gym fee", "fitness membership", "fitness fee",
+        "fitness class", "yoga class", "pilates class",
+        "lcsd", "smartplay booking", "court booking",
+        "badminton court", "tennis court",
+        "squash court", "swimming pool entry",
+        "marathon entry", "race entry fee",
+        "bouldering", "muay thai", "taekwondo",
+        "karate", "judo", "fencing", "golf fee",
+        "bowling", "snooker", "ice skating",
+        "fitness", "gym"
+    ]
+
+    /// Round41：健身／運動用品係購物，唔係娛樂——瑜伽
+    /// 墊／啞鈴／蛋白粉／運動鞋以前靠迪卡儂／Nike 商戶
+    /// 名先歸購物，裸簡寫「瑜伽墊 HKD 199」俾「瑜伽」
+    /// 判做娛樂。fitnessCategory 排喺娛樂之前判。
+    private static let fitnessShoppingKeywords = [
+        "健身用品", "運動用品", "體育用品", "瑜伽用品",
+        "瑜伽墊", "瑜珈墊", "啞鈴", "槓鈴", "壺鈴",
+        "蛋白粉", "乳清蛋白", "健身器材", "運動器材",
+        "跑步機", "運動鞋", "跑鞋", "健身手套",
+        "彈力帶", "阻力帶", "健身服", "運動服",
+        "瑜伽服", "泳衣", "泳鏡", "羽毛球拍", "網球拍",
+        "乒乓球拍", "壁球拍", "單車頭盔", "運動手錶",
+        "yoga mat", "dumbbell", "kettlebell",
+        "whey protein", "protein powder",
+        "running shoes", "gym equipment",
+        "fitness equipment", "sportswear"
+    ]
+
+    /// Round41：健身教練／瑜伽導師認證課程係教育開支，
+    /// 唔係自己做運動嘅娛樂；兒童游泳班／足球班等興趣
+    /// 班喺 fitnessKind 排除，照跟學校／教育慣例。
+    private static let fitnessEducationKeywords = [
+        "健身教練課程", "私人教練課程", "瑜伽導師課程",
+        "瑜伽教練課程", "普拉提導師課程", "教練認證課程",
+        "健身證書課程", "運動教練課程", "運動課程費",
+        "fitness instructor course",
+        "yoga teacher training",
+        "personal trainer course"
+    ]
+
+    /// Round41：運動治療／運動復康係醫療，唔係娛樂；
+    /// 物理治療本身已歸醫療，呢度補運動複合詞，唔俾
+    /// 「運動」字眼判做健身娛樂。
+    private static let fitnessMedicalKeywords = [
+        "運動治療", "運動復康", "運動康復",
+        "運動醫學", "sports therapy",
+        "sports rehabilitation", "sports medicine"
+    ]
+
+    /// Round41：健身會籍／堂費／場地／賽事報名退款係收
+    /// 入，跟返開支分類「娛樂」，唔當薪金。裸「退款」
+    /// 唔入呢度，只認健身複合詞；以前「健身月費退款
+    /// HKD 480」靠入賬字眼先判收入，裸簡寫變轉賬待確認。
+    private static let fitnessIncomeKeywords = [
+        "健身退款", "健身費退款", "健身月費退款",
+        "健身年費退款", "健身會籍退款", "會籍退款",
+        "會費退款", "入會費退款", "健身按金退回",
+        "健身按金退款", "瑜伽退款", "瑜伽堂退款",
+        "瑜伽月費退款", "普拉提退款", "私人教練退款",
+        "教練費退款", "場地租用退款", "羽毛球場退款",
+        "網球場退款", "馬拉松報名退款", "賽事報名退款",
+        "比賽報名退款", "康文署退款",
+        "gym refund", "fitness refund",
+        "yoga refund", "membership refund",
+        "court booking refund", "marathon entry refund"
+    ]
+
+    /// Round41：健身教練／瑜伽導師收入同健身津貼係收
+    /// 入，歸「薪金」，唔係自己俾嘅教練費；fitnessKind
+    /// 排除，classify／isKnownExpenseMerchant 另外認返
+    /// 薪金。教練費（俾教練嘅費）唔入呢度，照娛樂開支。
+    private static let fitnessSalaryKeywords = [
+        "健身教練收入", "私人教練收入", "瑜伽導師收入",
+        "瑜伽教練收入", "普拉提導師收入", "教練收入",
+        "教練佣金", "健身佣金", "健身室薪金",
+        "健身中心薪金", "健身津貼", "運動津貼",
+        "體育津貼", "fitness instructor income",
+        "personal trainer income", "yoga instructor income",
+        "gym salary", "fitness allowance"
+    ]
+
+    private static let fitnessExpenseKeywords =
+        fitnessBrandKeywords + fitnessEntertainmentKeywords
+        + fitnessShoppingKeywords + fitnessEducationKeywords
+        + fitnessMedicalKeywords
+
+    private static let fitnessCategoryKeywords =
+        fitnessExpenseKeywords + fitnessIncomeKeywords
+
+    /// Round41：健身訊息方向種類。開支同退款一律按性
+    /// 質分類（見 fitnessCategory）。
+    private enum FitnessKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種健身交易，唔係回 nil。企喺消費者
+    /// 角度：月費／堂費／場地租用／品牌名裸簡寫係俾出
+    /// 去嘅錢；退款跟返娛樂。健身保險（保險家居）、兒
+    /// 童興趣班同學校體育（教育）、物理治療（醫療，運
+    /// 動治療除外照醫療分類）、健身津貼同教練收入（薪
+    /// 金）、健身書、捐款、信用卡還款全部唔入。商戶名
+    /// 優先：惠康／迪卡儂買瑜伽墊照跟商戶表（跟
+    /// Round18–40 慣例）。次序重要：實付複合詞贏退款
+    /// 收入詞；退款複合詞贏裸「健身／瑜伽」支出詞。健
+    /// 身中心收到月費入賬係供應商收入，冇付款字眼嗰陣
+    /// 判做收入，分類嗰陣 allowSupplierIncome 照跟性質。
+    private static func fitnessKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> FitnessKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "donation", "donate",
+                               "健身保險", "運動保險", "保險",
+                               "保費", "健身書", "瑜伽書",
+                               "健身雜誌", "運動雜誌",
+                               "游泳班", "足球班", "籃球班",
+                               "羽毛球班", "網球班", "跆拳道班",
+                               "空手道班", "體操班", "溜冰班",
+                               "舞蹈班", "芭蕾舞班", "學校體育",
+                               "校隊", "陸運會", "水運會",
+                               "持續進修基金", "物理治療",
+                               "physical therapy"]
+                       + fitnessSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite",
+                               "迪卡儂", "decathlon", "nike", "adidas",
+                               "gigasports", "sportshouse", "運動家",
+                               "馬拉松體育"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, fitnessCategoryKeywords) {
+            return nil
+        }
+        // 實付先判只認明確月費／堂費複合詞，唔認裸「健
+        // 身／品牌」——退款複合詞要贏，唔俾裸詞＋已付款
+        // 搶做支出（跟 Round37–40 修法一致）。
+        if containsInsuranceKeyword(lower, [
+               "健身月費", "健身年費", "瑜伽堂費",
+               "普拉提堂費", "私人教練費", "場地租用費",
+               "馬拉松報名費", "gym membership"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, fitnessIncomeKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, fitnessExpenseKeywords) {
+            // 健身中心收到月費入賬係供應商收入，唔係消
+            // 費者俾出去嘅支出；有付款／自動轉賬字眼先
+            // 當支出。裸「入賬／入帳／到賬」都係供應商
+            // 收入（跟 Round38–40 一致）；回 .income 而
+            // 唔係 nil——nil 嗰陣 parse 方向距離打和會俾
+            // 已知消費商戶拗返做支出。
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round41：健身分類按性質分——運動治療醫療、教練
+    /// 認證課程教育、用品購物，其餘健身／瑜伽／普拉
+    /// 提／私人教練／康文署場地／賽事報名一律娛樂（跟
+    /// 健身中心／體育館既有慣例）。商戶名本身係健身品
+    /// 牌／中心嗰陣，訊息順帶提瑜伽墊都照娛樂，唔俾用
+    /// 品字眼搶走；商戶名係用品先歸購物。
+    private static func fitnessCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard fitnessKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, fitnessMedicalKeywords) {
+            return .medical
+        }
+        if containsInsuranceKeyword(
+            lower, fitnessEducationKeywords) {
+            return .education
+        }
+        if containsInsuranceKeyword(
+               merchantLower,
+               fitnessBrandKeywords
+                   + fitnessEntertainmentKeywords),
+           !containsInsuranceKeyword(
+               merchantLower, fitnessShoppingKeywords) {
+            return .entertainment
+        }
+        if containsInsuranceKeyword(
+            lower, fitnessShoppingKeywords) {
+            return .shopping
+        }
+        return .entertainment
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -5703,6 +6108,9 @@ enum BankMessageParser {
         // Round40：保險代理佣金／保險公司薪金同薪金一
         // 樣歸薪金，分類／方向／收入判斷共用。
         + insuranceSalaryKeywords
+        // Round41：健身教練收入／健身津貼同薪金一樣歸
+        // 薪金，分類／方向／收入判斷共用。
+        + fitnessSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -5761,6 +6169,9 @@ enum BankMessageParser {
         // （保費喺支出表，距離決勝後 parse 保險覆寫定
         // 方向）。
         + insuranceIncomeKeywords
+        // Round41：健身會籍／堂費退款係收入方向（月費喺
+        // 支出表，距離決勝後 parse 健身覆寫定方向）。
+        + fitnessIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -5804,6 +6215,9 @@ enum BankMessageParser {
         // Round40：保費／續保／壽險醫保係支出方向（唔
         // 俾「津貼／佣金」薪金收入詞搶走）。
         + insuranceExpenseKeywords
+        // Round41：健身月費／瑜伽堂／場地租用係支出方向
+        // （唔俾「津貼／佣金」薪金收入詞搶走）。
+        + fitnessExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -6149,7 +6563,17 @@ enum BankMessageParser {
             + babySupermarketKeywords),
         (.entertainment, ["戲院", "cinema", "cinemas", "百老匯院線", "嘉禾院線", "英皇戲院", "golden harvest", "海洋公園", "ocean park", "迪士尼", "disneyland", "klook", "kkday", "steam", "playstation", "neway",
             // 戲院／KTV／健身（健身用品店唔中呢度，歸購物）
-            "影院", "電影院", "broadway circuit", "mcl", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "red mr", "唱k", "健身中心", "健身室", "健身會所", "健身月費", "健身年費", "fitness", "gym", "舒適堡", "go24", "體育館"]),
+            "影院", "電影院", "broadway circuit", "mcl", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "red mr", "唱k", "健身中心", "健身室", "健身會所", "健身月費", "健身年費", "fitness", "gym", "舒適堡", "go24", "體育館",
+            // Round41：健身品牌／康文署場地／賽事報名商戶
+            // 名預設娛樂（classify 健身預檢行先按性質分，
+            // 呢度係後備。裸「健身／瑜伽」唔入表：健身用
+            // 品店／瑜伽墊要歸購物，靠預檢用品先判）。
+            "pure fitness", "pure yoga", "physical fitness",
+            "anytime fitness", "24/7 fitness", "fitness first",
+            "snap fitness", "crossfit", "康文署", "smartplay",
+            "羽毛球場", "網球場", "壁球場", "游泳池",
+            "私人教練", "健身教練", "馬拉松報名", "攀石場",
+            "泰拳館", "保齡球場", "溜冰場"]),
         (.subscription, ["nowtv", "microsoft365", "netflix", "spotify", "disneyplus", "youtube", "apple.com/bill", "now tv", "viu premium", "openai", "microsoft 365", "adobe", "icloud",
             // Round21：自由工作軟件訂閱。
             "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱", "軟件月費"]),
@@ -6411,6 +6835,22 @@ enum BankMessageParser {
         // 薪金，唔俾商戶表「保險」家居字眼搶走。
         if containsAny(merchantLower + " " + messageLower,
                        insuranceSalaryKeywords) {
+            return .salary
+        }
+        // Round41：健身預檢——瑜伽墊（瑜伽娛樂）、教練課
+        // 程（課程教育）、運動治療（醫療）按性質分，退
+        // 款入賬唔會變薪金，排喺津貼判斷同投資預檢之
+        // 前。零售商戶優先同兒童班／保險／津貼排除喺
+        // fitnessKind；健身中心收到月費入賬照歸娛樂。
+        if let fitnessCat = fitnessCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return fitnessCat
+        }
+        // Round41：健身教練收入／健身津貼係收入歸薪金，
+        // 唔俾商戶表「健身中心」娛樂字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       fitnessSalaryKeywords) {
             return .salary
         }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
@@ -6760,7 +7200,11 @@ enum BankMessageParser {
             // Round39：法律全文鏡像（未知商戶靠全文分
             // 類）；教育排喺上面，法律課程唔會變其他。
             (.other, legalCategoryKeywords),
-            (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
+            // Round41：健身全文鏡像（未知商戶靠全文分
+            // 類）；用品購物排喺下面，瑜伽墊靠健身預檢先
+            // 判購物，唔會俾呢度「瑜伽」搶做娛樂。
+            (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]
+             + fitnessBrandKeywords + fitnessEntertainmentKeywords),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
             (.clothing, babyClothingKeywords),
             (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"]
@@ -7585,7 +8029,15 @@ enum BankMessageParser {
                                    "保障額", "現金價值",
                                    "退保價值", "保單價值",
                                    "索償金額", "理賠金額",
-                                   "累計保費", "預計紅利"])
+                                   "累計保費", "預計紅利",
+                                   // Round41：累計／預計／待收
+                                   // 賠償同理賠核保申請中冇保
+                                   // 險名詞，insuranceKind 認唔
+                                   // 到，要喺入口另外認。
+                                   "累計賠償", "累計理賠",
+                                   "預計賠償", "預計理賠",
+                                   "待收賠償", "待收理賠",
+                                   "理賠申請中", "核保申請中"])
         else { return false }
         if containsAny(lower, ["保險預算", "保險開支預算",
                                "保費預算", "預計保費",
@@ -7599,6 +8051,21 @@ enum BankMessageParser {
                                "保費未繳", "保費未付",
                                "保險費未繳", "保險費未付",
                                "保費待繳", "續保通知",
+                               // Round41 compile sweep 修
+                               // Round40：逾期／待繳複合／
+                               // 續保車保報價／理賠申請中／
+                               // 累計預計待收賠償以前提早入帳。
+                               "保費逾期", "逾期保費",
+                               "保險費待繳", "待繳保費",
+                               "待繳保險費", "保費未清",
+                               "續保報價", "車保報價",
+                               "外傭保險報價", "家傭保險報價",
+                               "理賠申請中", "核保申請中",
+                               "累計賠償", "累計理賠",
+                               "預計賠償", "預計理賠",
+                               "待收賠償", "待收理賠",
+                               "待收保費退款", "續保預算",
+                               "保險費預算",
                                "保費到期", "保險到期",
                                "續保提醒", "保費到期通知",
                                "索償金額", "理賠金額",
@@ -7618,6 +8085,67 @@ enum BankMessageParser {
                                "insurance budget",
                                "premium budget",
                                "expected dividend"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round41：健身登記費／馬拉松報名參加簡寫入面嘅
+    /// 「登記／參加／報名」係開支名本身，唔係推廣文
+    /// 案。只認呢啲字眼嘅健身簡寫，健身優惠唔入呢度；
+    /// 推廣訊號少過兩組先豁免。
+    private static func isFitnessShorthand(_ lower: String) -> Bool {
+        fitnessKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加", "報名"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round41：健身預算／會籍報價／預計月費／月費未
+    /// 繳／續會通知／會籍到期／累計健身開支／馬拉松抽
+    /// 籤／免費試玩試堂係未俾未收或者快照，唔係今次交
+    /// 易；以前「健身預算 HKD 6,000」「會籍報價
+    /// HKD 12,000」「免費試玩 HKD 480」會當支出入帳，
+    /// 真俾錢嗰陣再入一次雙重計算。已有明確完成字眼
+    /// （已扣賬／已付款…）嗰陣 caller 唔適用，明細同時
+    /// 寫預算同實付月費照入實付嗰筆（金額計分預算標籤
+    /// 扣分）。試堂費（俾錢試堂）唔入呢度，照支出。
+    private static func isFitnessNotice(_ lower: String) -> Bool {
+        guard fitnessKind(in: lower) != nil
+            || containsAny(lower, ["健身預算", "運動預算",
+                                   "瑜伽預算", "預計健身",
+                                   "健身報價", "會籍報價",
+                                   "累計健身", "免費試玩",
+                                   "免費試堂", "免費體驗",
+                                   "會費未繳", "續會通知",
+                                   "會籍到期", "馬拉松抽籤",
+                                   "渣馬抽籤"])
+        else { return false }
+        if containsAny(lower, ["健身預算", "健身開支預算",
+                               "運動預算", "運動開支預算",
+                               "瑜伽預算", "預計健身費",
+                               "預計健身開支", "預計月費",
+                               "預計會籍費", "健身報價",
+                               "會籍報價", "健身月費報價",
+                               "瑜伽報價", "私人教練報價",
+                               "健身月費未繳", "健身月費未付",
+                               "健身費未繳", "會費未繳",
+                               "會籍費未繳", "健身月費待繳",
+                               "續會通知", "會籍到期",
+                               "健身會籍到期", "續會提醒",
+                               "場地租用申請審批",
+                               "馬拉松報名審批", "馬拉松抽籤",
+                               "渣馬抽籤", "賽事抽籤",
+                               "累計健身開支", "健身開支總額",
+                               "累計運動開支", "運動開支總額",
+                               "會籍總額", "預繳會費總額",
+                               "免費試玩", "免費試堂",
+                               "免費體驗", "free trial",
+                               "gym budget", "fitness budget",
+                               "membership quote",
+                               "membership due",
+                               "renewal notice",
+                               "cumulative gym",
+                               "cumulative fitness"]) {
             return true
         }
         return false
@@ -7828,6 +8356,8 @@ enum BankMessageParser {
         + legalExpenseKeywords
         // Round40：保費／續保／壽險醫保都係交易字眼。
         + insuranceExpenseKeywords
+        // Round41：健身月費／瑜伽堂／場地租用都係交易字眼。
+        + fitnessExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -7878,6 +8408,9 @@ enum BankMessageParser {
         // （保費唔入呢度，looksLikeIncome 保險守衛先
         // 判）。
         + insuranceIncomeKeywords
+        // Round41：健身會籍／堂費退款係收入字眼（月費唔
+        // 入呢度，looksLikeIncome 健身守衛先判）。
+        + fitnessIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -7931,6 +8464,9 @@ enum BankMessageParser {
         // Round40：保險用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏保額／預算字眼。
         + insuranceCategoryKeywords
+        // Round41：健身用詞／品牌貼住金額嗰陣係交易金
+        // 額；實付標籤要贏預算／會籍總額字眼。
+        + fitnessCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -8029,7 +8565,18 @@ enum BankMessageParser {
         "退保價值", "保單價值", "理賠金額",
         "累計保費", "保費總額", "保險總額",
         "預計紅利", "sum insured", "cash value",
-        "surrender value", "claim amount"
+        "surrender value", "claim amount",
+        // Round41 compile sweep 修 Round40：累計／預計／
+        // 待收賠償同續保車保報價快照唔好揀做交易金額。
+        "累計賠償", "累計理賠", "預計賠償",
+        "預計理賠", "待收賠償", "待收理賠",
+        "續保報價", "車保報價", "保費逾期",
+        // Round41：健身預算／會籍總額／累計健身開支係
+        // 快照，唔好揀預算數當今期月費入帳。
+        "健身預算", "預計健身費", "健身報價",
+        "會籍報價", "累計健身開支", "健身開支總額",
+        "累計運動開支", "運動開支總額", "會籍總額",
+        "預繳會費總額", "健身總額", "運動總額"
     ]
 
     private static let knownMerchants = [
@@ -8538,6 +9085,56 @@ enum BankMessageParser {
         "HSBC Life", "Blue Cross", "China Life",
         "Bowtie", "OneDegree", "MetLife", "Chubb",
         "Allianz", "Tokio Marine", "BOC Life",
-        "VHIS", "QDAP", "Insurance"
+        "VHIS", "QDAP", "Insurance",
+        // Round41 compile sweep 修 Round40：退回／退款
+        // 複合詞、保險顧問經紀代理費、保險薪金複合詞、
+        // 團體醫療保險、續期附加保費、退保退款理賠款保
+        // 單派息、住院醫療意外賠償、收保險賠償以前只抽
+        // 到短詞或者抽唔到商戶（車保退回抽做車保、保險
+        // 顧問費抽做保險、退保退款抽唔到）。
+        "車保退回", "醫療保險退款", "醫療保險退回",
+        "寵物保險退款", "寵物保險退回",
+        "家居保險退款", "家居保險退回",
+        "旅遊保險退款", "旅遊保險退回",
+        "人壽保險退款", "人壽保險退回",
+        "意外保險退款", "意外保險退回",
+        "學生保險退款", "學生保險退回",
+        "學校保險退款", "學校保險退回",
+        "保險顧問費", "保險經紀費", "保險代理費",
+        "保險工資", "保險收入", "保險員工薪金",
+        "理財顧問佣金", "團體醫療保險",
+        "續期保費", "附加保費", "保費徵費",
+        "保單行政費", "復效保費", "退保退款",
+        "理賠款", "保單派息", "住院賠償",
+        "醫療賠償", "意外賠償", "收到保險賠償",
+        "收保險賠償",
+        // Round41：健身品牌／月費堂費／康文署場地／賽事
+        // 報名／退款簡寫，冇商戶標籤都抽到商戶，方向唔
+        // 肯定嗰陣開支當支出、退款當收入（預算／報價／
+        // 未繳／免費試玩通知上面已先忽略）。長複合詞同位
+        // 置揀較長嗰個，唔會抽走「健身月費退款」剩「健
+        // 身月費」、「私人教練費」剩「私人教練」。唔加裸
+        // 「Pure／Physical」：英文形容詞／物理治療唔可以
+        // 抽做健身商戶。
+        "健身月費退款", "健身會籍退款", "會籍退款",
+        "瑜伽堂退款", "場地租用退款", "馬拉松報名退款",
+        "健身教練收入", "私人教練收入", "瑜伽導師收入",
+        "健身津貼", "運動津貼",
+        "Pure Fitness", "Pure Yoga", "Physical Fitness",
+        "Anytime Fitness", "24/7 Fitness", "GO24 Fitness",
+        "Fitness First", "Snap Fitness", "CrossFit", "F45",
+        "健身中心", "健身室", "健身月費", "健身年費",
+        "健身會籍", "健身入會費", "健身登記費", "健身試堂",
+        "瑜伽堂費", "瑜伽堂", "瑜伽月費", "普拉提堂費",
+        "普拉提堂", "私人教練費", "私人教練",
+        "健身教練費", "健身教練", "康文署", "SmartPLAY",
+        "體育館", "羽毛球場", "網球場", "壁球場",
+        "游泳池入場費", "泳池門票", "馬拉松報名費",
+        "馬拉松報名", "渣打馬拉松", "越野跑報名",
+        "攀石場", "泰拳館", "保齡球場", "溜冰場",
+        "運動治療", "健身教練課程", "瑜伽導師課程",
+        "健身保險", "游泳班",
+        "健身用品", "運動用品", "瑜伽墊", "蛋白粉",
+        "運動鞋", "健身", "瑜伽", "普拉提", "運動開支"
     ]
 }
