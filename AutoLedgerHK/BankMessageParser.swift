@@ -186,6 +186,11 @@ enum BankMessageParser {
            // 唔係推廣文案；推廣訊號少過兩組先豁免，興趣
            // 優惠推廣照忽略。
            !isHobbyShorthand(lower),
+           // Round43：餐廳登記／訂枱參加簡寫入面嘅「登
+           // 記／參加／訂枱」係開支名本身，唔係推廣文
+           // 案；推廣訊號少過兩組先豁免，餐飲優惠推廣照
+           // 忽略。
+           !isDiningShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -251,7 +256,8 @@ enum BankMessageParser {
             || isLegalNotice(lower)
             || isInsuranceNotice(lower)
             || isFitnessNotice(lower)
-            || isHobbyNotice(lower)) {
+            || isHobbyNotice(lower)
+            || isDiningNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -890,6 +896,36 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round43：餐飲方向覆寫——餐費／訂枱訂金／到會
+        // 「轉賬成功」係俾餐廳嘅錢，唔係自己戶口轉賬；
+        // 餐飲／外賣退款係收入（跟返餐飲）。排喺興趣之
+        // 後嘅效果靠 diningKind 排除：婚宴百日宴喪宴謝
+        // 師宴（社交／教育）、學校午膳（教育）、外傭膳
+        // 食津貼（家居）、烹飪工作坊咖啡拉花（娛樂）、
+        // 寵物食品（雜費）、外賣車手收入同平台抽佣（薪
+        // 金／雜費）、餐飲津貼廚師收入（薪金）、捐款、
+        // 信用卡還款全部唔入。餐廳收到餐費入賬（供應商
+        // 收入）喺 diningKind 判做收入，分類照餐飲。
+        let dining = diningKind(in: lower, merchantLower: merchantLower)
+        if let dining = dining {
+            switch dining {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, diningIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, diningSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1118,6 +1154,23 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = hobbyCat
         } else if containsAny(lower, hobbySalaryKeywords) {
+            category = .salary
+        }
+
+        // Round43：餐飲分類按性質分（茶餐廳大排檔點心
+        // 糖水火鍋壽司咖啡手搖外賣到會餐券一律餐飲、買
+        // 餸食材超市、廚具餐具咖啡豆茶葉酒舖購物、烹飪
+        // 班廚藝課程教育、壽宴生日宴社交、餐廳入貨租金
+        // 人工牌照雜費），唔俾超市便利店零售商戶名／課
+        // 程教育／用品購物字眼搶走；零售商戶優先同婚宴
+        // 學校外傭寵物工作坊排除喺 diningKind。廚師收
+        // 入餐飲津貼唔入 diningKind，照歸薪金。
+        if dining != nil, !octopusTopUp,
+           let diningCat = diningCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = diningCat
+        } else if containsAny(lower, diningSalaryKeywords) {
             category = .salary
         }
 
@@ -1886,6 +1939,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round43：餐費／外賣／茶餐廳開支唔係收入——裸
+        // 「太興／餐費／外賣」捷徑 fallback 唔可以當收
+        // 入；餐飲退款／廚師收入／餐飲津貼先係收入。
+        if diningKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2137,6 +2197,28 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round43：茶餐廳／大排檔／餐費商戶係支出商戶；
+        // 餐飲退款／廚師收入／餐飲津貼唔係消費商戶。
+        if let dining = diningKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return dining == .expense
+        }
+        if containsAny(merchantLower, diningSalaryKeywords) {
+            return false
+        }
+        // Round43：餐廳收到餐費已入賬／存入／到帳／轉
+        // 入係供應商收入，diningKind 判做收入之後唔好
+        // 跌落商戶表「餐廳／餐費」字眼判做支出商戶（跟
+        // 興趣供應商守衛一致；裸「入賬」都算）。
+        if containsAny(merchantLower, diningExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -2291,6 +2373,13 @@ enum BankMessageParser {
         // 作坊／營地嘅錢，工作坊退款係外部收入，都唔算
         // 強轉賬字眼；信用卡還款／增值照舊係。
         if hobbyKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round43：餐費／訂枱訂金「轉賬成功」係俾餐廳
+        // 嘅錢，餐飲退款係外部收入，都唔算強轉賬字眼；
+        // 信用卡還款／八達通增值照舊係。
+        if diningKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2490,6 +2579,13 @@ enum BankMessageParser {
         // Round42：工作坊費／工作坊退款係外部收支，唔
         // 填轉賬目的地；信用卡還款／增值照舊填。
         if hobbyKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round43：餐費／餐飲退款係外部收支，唔填轉賬
+        // 目的地；信用卡還款／增值照舊填。
+        if diningKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -6467,6 +6563,417 @@ enum BankMessageParser {
         return .entertainment
     }
 
+    /// Round43：香港餐飲品牌／連鎖（太興敏華茶餐廳、
+    /// 利苑富臨稻香潮庭鴻星酒家、蓮香樓陸羽茶室、添
+    /// 好運一點心點點心鼎泰豐莆田小南國上海姥姥、十
+    /// 二味傷心酸辣粉星林居、榮少喇沙亞參雞飯蘇媽蘇
+    /// 媽錦麗、韓珍新麻蒲濟州燒肉食堂、安平燒肉上村
+    /// 牧場敘敘苑牛繁牛陣牛氣牛太溫野菜、大滾友滾得
+    /// 棧小龍坎方叔叔呷哺呷哺快樂小羊撈王巴奴、四季
+    /// 椰林一品雞煲、麥文記劉森記永華坤記好旺角權記
+    /// 英記麵家、甘牌一樂棋子榕哥燒鵝榮華燒臘、龍門
+    /// 紅茶雪山金華旺記牛奶龍城華星冰室、澳洲義順牛
+    /// 奶公司、許留山鮮芋仙佳佳地茂館松記甜姨姨聰嫂
+    /// 杏甜品、霸王茶姬蜜雪冰城茶百道古茗茉莉奶白、
+    /// 食其家松屋胡椒廚房摩斯漢堡快樂蜂必勝客達美樂
+    /// 棒約翰芝樂坊）。以前太興／敏華／添好運／鼎泰
+    /// 豐／利苑／稻香全 repo 零命中，裸「太興 HKD
+    /// 68」未知商戶＋其他＋轉賬待確認。外賣平台品牌
+    /// （Foodpanda／Deliveroo／KeeTa）唔入呢度：平台
+    /// 抽佣／車手收入要跟自由工作慣例，唔俾餐飲預檢
+    /// 搶走，平台消費靠商戶表餐飲行認。
+    private static let diningBrandKeywords = [
+        // 既有核心品牌一齊入表：商戶名係品牌嗰陣買用品
+        // （星巴克買咖啡豆）照歸餐飲，唔俾用品字眼搶走。
+        "麥當勞", "大家樂", "大快活", "吉野家", "美心",
+        "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克",
+        "肯德基", "翠華", "蘭芳園", "華嫂", "薩莉亞",
+        "鏞記", "再興", "壽司郎", "千兩", "炑八",
+        "牛角", "牛大人", "海底撈", "貢茶", "喜茶",
+        "天仁茗茶", "吃茶三千",
+        "mcdonald", "kfc", "starbucks",
+        "pacific coffee", "cafe de coral", "fairwood",
+        "maxims", "tamjai", "yoshinoya", "tsui wah",
+        "sushiro", "sen-ryo", "gyu-kaku", "haidilao",
+        "gong cha", "heytea", "arabica", "blue bottle",
+        "太興", "敏華", "龍皇酒家", "利苑", "富臨",
+        "稻香", "潮庭", "鴻星", "迎囍", "倫敦大酒樓",
+        "蓮香樓", "陸羽茶室", "添好運", "一點心",
+        "點點心", "鼎泰豐", "莆田", "小南國",
+        "上海姥姥", "南翔饅頭店", "十二味",
+        "傷心酸辣粉", "星林居", "榮少喇沙",
+        "亞參雞飯", "蘇媽蘇媽", "錦麗", "韓珍",
+        "新麻蒲", "濟州燒肉食堂", "安平燒肉",
+        "上村牧場", "敘敘苑", "叙叙苑", "牛繁",
+        "牛陣", "牛氣", "牛太", "溫野菜", "大滾友",
+        "滾得棧", "小龍坎", "方叔叔", "呷哺呷哺",
+        "快樂小羊", "撈王", "巴奴", "四季椰林",
+        "一品雞煲", "麥文記", "劉森記", "永華麵家",
+        "坤記竹昇麵", "好旺角麵家", "權記雲吞麵",
+        "英記麵家", "甘牌燒鵝", "一樂燒鵝",
+        "棋子燒鵝", "榕哥陳皮燒鵝", "榮華燒臘",
+        "龍門冰室", "紅茶冰室", "雪山冰廳",
+        "金華冰廳", "旺記冰室", "牛奶冰室",
+        "龍城冰室", "華星冰室", "澳洲牛奶公司",
+        "義順牛奶公司", "許留山", "鮮芋仙",
+        "佳佳甜品", "地茂館", "松記糖水", "甜姨姨",
+        "聰嫂", "杏甜品", "霸王茶姬", "蜜雪冰城",
+        "茶百道", "古茗", "茉莉奶白", "食其家",
+        "松屋", "胡椒廚房", "摩斯漢堡", "快樂蜂",
+        "必勝客", "達美樂", "棒約翰", "芝樂坊",
+        "翡翠拉麵小籠包", "樂天皇朝", "珍寶海鮮舫",
+        "tai hing", "men wah", "lei garden",
+        "tao heung", "tim ho wan", "din tai fung",
+        "putien", "crystal jade", "paradise dynasty",
+        "sukiya", "matsuya", "pepper lunch",
+        "mos burger", "five guys", "shake shack",
+        "jollibee", "popeyes", "pizza hut", "domino",
+        "outback", "cheesecake factory", "luckin",
+        "mixue", "chagee", "burger king",
+        "krispy kreme", "baskin robbins",
+        "haagen dazs", "godiva", "paul lafayet"
+    ]
+
+    /// Round43：香港餐飲開支泛稱／菜式／餐種（餐飲飲
+    /// 食外食開支、餐費伙食費飯錢、早午晚餐下午茶宵
+    /// 夜、早茶飲茶點心、大排檔茶樓酒家菜館小炒私房
+    /// 菜廚師發辦、自助餐放題、粵潮客順德川湘上海北
+    /// 京泰越韓日西法意印度菜素食齋菜、鐵板燒壽喜燒
+    /// 天婦羅烏冬刀削麵餃子小籠包生煎包湯包雲吞麵牛
+    /// 腩麵魚蛋燒賣腸粉蘿蔔糕菠蘿包蛋撻老婆餅、糖水
+    /// 甜品豆腐花芝麻糊楊枝甘露涼茶檸檬茶凍檸茶鴛鴦
+    /// 咸檸七紅豆冰雪糕刨冰、蛋糕店麵包店西餅餅店曲
+    /// 奇、茶室酒吧酒館清吧啤酒紅酒白酒威士忌雞尾
+    /// 酒、煲仔飯碟頭飯叉燒飯燒鵝飯切雞飯海南雞飯咖
+    /// 喱飯乾炒牛河揚州炒飯星洲炒米、粥品及第粥皮蛋
+    /// 瘦肉粥艇仔粥油炸鬼糯米雞荷葉飯盆菜、酸菜魚水
+    /// 煮魚烤魚麻辣香鍋乾鍋滷水滷味鹵水臘味、散水餅
+    /// 唐餅、到會宴會到會、餐券食券餐飲券美食券、訂
+    /// 枱訂金訂座訂金餐廳訂金、茶芥加一服務費餐廳服
+    /// 務費送餐費外賣運費外賣小費餐廳小費、打邊爐雞
+    /// 煲椰子雞酸辣粉喇沙肉骨茶海南雞），唔開新分
+    /// 類，一律歸「餐飲」。以前大排檔／點心／糖水／
+    /// 宵夜／下午茶／盆菜／到會／餐券全 repo 零命
+    /// 中，跌做其他＋轉賬待確認。裸「酒／茶／飯」唔
+    /// 入表——酒牌雜費、茶葉購物、學校飯堂分開判，只
+    /// 認餐飲複合詞；膳食費／午膳費照舊教育，唔入呢
+    /// 度。
+    private static let diningExpenseKeywords = [
+        "餐飲開支", "餐飲支出", "餐飲費", "餐飲",
+        "飲食開支", "飲食支出", "飲食費", "飲食",
+        "外食開支", "外食", "食飯錢", "飯錢",
+        "餐費", "伙食費", "伙食",
+        "早餐", "午餐", "晚餐", "下午茶", "宵夜",
+        "早茶", "飲茶", "點心", "大排檔", "茶樓",
+        "酒家", "菜館", "小炒", "私房菜",
+        "廚師發辦", "omakase", "自助餐", "放題",
+        "粵菜", "潮州菜", "客家菜", "順德菜",
+        "川菜", "湘菜", "上海菜", "北京菜",
+        "泰國菜", "越南菜", "韓國菜", "日本菜",
+        "西餐", "法國菜", "意大利菜", "印度菜",
+        "素食", "齋菜", "鐵板燒", "壽喜燒",
+        "天婦羅", "烏冬", "刀削麵", "餃子",
+        "小籠包", "生煎包", "湯包", "雲吞麵",
+        "牛腩麵", "魚蛋", "燒賣", "腸粉",
+        "蘿蔔糕", "芋頭糕", "馬拉糕", "叉燒包",
+        "菠蘿包", "蛋撻", "老婆餅", "糖水",
+        "甜品", "豆腐花", "芝麻糊", "楊枝甘露",
+        "涼茶", "竹蔗水", "五花茶", "檸檬茶",
+        "凍檸茶", "鴛鴦", "咸檸七", "紅豆冰",
+        "菠蘿冰", "雪糕", "雪條", "刨冰", "綿綿冰",
+        "蛋糕店", "麵包店", "西餅", "餅店", "曲奇",
+        "茶室", "酒吧", "酒館", "清吧", "啤酒",
+        "紅酒", "白酒", "威士忌", "雞尾酒",
+        "煲仔飯", "碟頭飯", "叉燒飯", "燒鵝飯",
+        "切雞飯", "海南雞飯", "咖喱飯", "乾炒牛河",
+        "揚州炒飯", "星洲炒米", "福建炒飯",
+        "生炒糯米飯", "粥品", "及第粥",
+        "皮蛋瘦肉粥", "艇仔粥", "魚片粥", "油炸鬼",
+        "牛脷酥", "鹹煎餅", "糯米雞", "珍珠雞",
+        "荷葉飯", "盆菜", "酸菜魚", "水煮魚",
+        "烤魚", "麻辣香鍋", "乾鍋", "滷水", "滷味",
+        "鹵水", "臘味", "散水餅", "唐餅", "到會",
+        "宴會到會", "餐券", "食券", "餐飲券",
+        "飲食券", "美食券", "訂枱訂金", "訂座訂金",
+        "餐廳訂金", "茶芥", "加一服務費",
+        "餐廳服務費", "送餐費", "外賣運費",
+        "外賣小費", "餐廳小費", "打邊爐", "雞煲",
+        "椰子雞", "酸辣粉", "喇沙", "肉骨茶",
+        "海南雞", "餐廳", "茶餐廳", "酒樓", "冰室",
+        "冰廳", "食肆", "飯店", "燒味", "燒臘",
+        "粉麵", "米線", "火鍋", "邊爐", "韓燒",
+        "韓烤", "燒肉", "燒烤", "串燒", "壽司",
+        "拉麵", "快餐", "外賣", "咖啡", "咖啡店",
+        "手搖", "茶飲", "珍珠奶茶", "奶茶",
+        "麵包", "蛋糕", "飯堂", "小食部",
+        "dining expense", "food expense",
+        "eating out", "takeaway", "takeout",
+        "breakfast", "lunch", "dinner", "supper",
+        "brunch", "dim sum", "yum cha",
+        "cha chaan teng", "dai pai dong", "hotpot",
+        "hot pot", "buffet", "izakaya", "udon",
+        "soba", "tempura", "sukiyaki", "teppanyaki",
+        "dessert", "ice cream", "restaurant",
+        "dining", "cafe", "coffee", "bakery",
+        "wine bar", "cocktail bar"
+    ]
+
+    /// Round43：買餸／食材係超市，唔係餐飲——屋企煮
+    /// 飯嘅餸菜食材跟買餸慣例歸超市，餐廳入貨先歸雜
+    /// 費（見 diningBusinessKeywords，排喺呢度之前
+    /// 判）。
+    private static let diningSupermarketKeywords = [
+        "買餸", "街市買餸", "餸菜", "食材購物",
+        "糧油食品", "食材", "午餐肉", "早餐麥片",
+        "早餐穀物", "急凍餃子", "冷凍食品",
+        "groceries"
+    ]
+
+    /// Round43：廚具／餐具／咖啡豆茶葉／酒舖零售係購
+    /// 物，唔係餐飲——星巴克買咖啡豆商戶名係餐飲品牌
+    /// 先歸餐飲（見 diningCategory），裸咖啡豆／廚具
+    /// 先歸購物。
+    private static let diningShoppingKeywords = [
+        "廚具", "餐具", "廚房用品", "咖啡機",
+        "咖啡豆", "茶葉", "茶具", "酒舖", "酒行",
+        "買酒", "紅酒禮盒", "餐桌", "餐椅",
+        "焗爐", "微波爐", "電飯煲", "氣炸鍋",
+        "榨汁機", "攪拌機", "刀具", "砧板", "砂煲",
+        "蛋糕模具", "烘焙用品", "kitchenware",
+        "coffee beans", "tea leaves", "wine shop"
+    ]
+
+    /// Round43：烹飪班／廚藝課程係教育開支，唔係食
+    /// 飯餐飲；烹飪工作坊／咖啡拉花堂照舊興趣娛樂，
+    /// 喺 diningKind 排除。
+    private static let diningEducationKeywords = [
+        "烹飪班", "烹飪課程", "廚藝班", "廚藝課程",
+        "烘焙班", "烘焙課程", "咖啡班", "拉花班",
+        "品酒班", "調酒課程", "侍酒師課程",
+        "廚師課程", "餐飲課程", "食品安全課程",
+        "食物衞生課程", "食物衛生課程",
+        "cooking class", "cooking course",
+        "baking class", "culinary course"
+    ]
+
+    /// Round43：壽宴／生日宴／入伙宴係社交，唔係一般
+    /// 食飯餐飲；婚宴百日宴喪宴謝師宴照舊跟婚禮育兒
+    /// 喪禮學校慣例，喺 diningKind 排除。
+    private static let diningSocialKeywords = [
+        "壽宴", "彌月宴", "生日宴", "入伙宴", "喜宴",
+        "晚宴",
+        "birthday banquet", "birthday dinner party"
+    ]
+
+    /// Round43：餐廳營運開支係雜費，唔係自己食飯餐
+    /// 飲——餐廳入貨食材入貨租金人工同食肆餐飲牌照酒
+    /// 牌跟副業營運慣例歸雜費。
+    private static let diningBusinessKeywords = [
+        "餐廳入貨", "食材入貨", "餐廳租金",
+        "餐廳人工", "食肆牌照", "餐飲牌照",
+        "酒牌費", "酒牌", "restaurant rent",
+        "liquor licence", "liquor license"
+    ]
+
+    /// Round43：餐飲／外賣／餐廳退款同退回係收入，跟
+    /// 返開支分類「餐飲」，唔當薪金。裸「退款」唔入
+    /// 呢度，只認餐飲複合詞；品牌退款（太興退款）靠
+    /// diningKind 嘅退款＋品牌泛稱規則認。以前「餐飲
+    /// 退款 HKD 68」靠入賬字眼先判收入，裸簡寫變轉賬
+    /// 待確認。
+    private static let diningIncomeKeywords = [
+        "餐飲退款", "餐飲退回", "餐費退款",
+        "餐費退回", "外賣退款", "外賣退回",
+        "餐廳退款", "餐廳退回", "訂枱訂金退款",
+        "訂座訂金退款", "餐券退款", "食券退款",
+        "到會退款", "盆菜退款", "點心退款",
+        "糖水退款", "甜品退款", "咖啡退款",
+        "奶茶退款", "火鍋退款", "燒肉退款",
+        "壽司退款", "茶餐廳退款", "大排檔退款",
+        "dining refund", "restaurant refund",
+        "takeaway refund", "food delivery refund",
+        "meal refund"
+    ]
+
+    /// Round43：餐廳廚師侍應收入同餐飲膳食津貼係收
+    /// 入，歸「薪金」，唔係自己俾嘅餐費；diningKind
+    /// 排除，classify／isKnownExpenseMerchant 另外認
+    /// 返薪金。外傭膳食津貼照舊家居，喺 diningKind
+    /// 排除，唔入呢度搶。
+    private static let diningSalaryKeywords = [
+        "餐廳收入", "餐飲收入", "外賣收入",
+        "廚師收入", "侍應收入", "餐廳工資",
+        "廚師工資", "侍應工資", "餐飲津貼",
+        "膳食津貼", "伙食津貼", "餐費津貼",
+        "meal allowance", "dining allowance",
+        "restaurant income", "chef income",
+        "waiter income"
+    ]
+
+    private static let diningExpenseAllKeywords =
+        diningBrandKeywords + diningExpenseKeywords
+        + diningSupermarketKeywords
+        + diningShoppingKeywords
+        + diningEducationKeywords + diningSocialKeywords
+        + diningBusinessKeywords
+
+    private static let diningCategoryKeywords =
+        diningExpenseAllKeywords + diningIncomeKeywords
+
+    /// Round43：餐飲訊息方向種類。開支同退款一律按性
+    /// 質分類（見 diningCategory）。
+    private enum DiningKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種餐飲交易，唔係回 nil。企喺食客
+    /// 角度：茶餐廳大排檔點心糖水餐費外賣品牌名裸簡
+    /// 寫係俾出去嘅錢；退款跟返餐飲。婚宴百日宴喪宴
+    /// 謝師宴（社交教育）、學校午膳膳食費（教育）、
+    /// 外傭膳食津貼（家居）、烹飪工作坊咖啡拉花品酒
+    /// 會桌遊 cafe（娛樂）、寵物食品（雜費）、外賣車
+    /// 手收入平台抽佣（薪金雜費）、餐廳裝修（家居購
+    /// 物）、餐飲保險（家居醫療）、食物銀行捐款、餐
+    /// 飲回贈積分、信用卡還款全部唔入。商戶名優先：
+    /// 惠康百佳超市便利店買啤酒咖啡豆照跟商戶表（跟
+    /// Round18–42 慣例）。次序重要：實付複合詞贏退款
+    /// 收入詞；退款複合詞贏裸餐飲支出詞。餐廳收到餐
+    /// 費入賬係供應商收入，冇付款字眼嗰陣判做收入，
+    /// 分類嗰陣 allowSupplierIncome 照跟性質。
+    private static func diningKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> DiningKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "donation", "donate",
+                               "食物銀行", "惜食堂",
+                               "餐飲保險", "保險", "保費",
+                               "婚宴", "婚禮", "婚紗", "百日宴",
+                               "滿月酒", "滿月宴", "喪宴",
+                               "謝師宴", "歡送宴", "退休",
+                               "學校", "午膳",
+                               "膳食費", "外傭", "家傭",
+                               "工人姐姐", "寵物", "貓糧",
+                               "狗糧", "貓罐頭", "狗罐頭",
+                               "工作坊", "興趣堂", "興趣班",
+                               "咖啡拉花", "品酒會", "品酒課程",
+                               "咖啡師課程", "桌遊", "健身",
+                               "瑜伽", "普拉提", "醫院", "診所",
+                               "營養奶粉", "營養補充",
+                               "持續進修", "回贈", "積分兌換",
+                               "里數兌換", "餐飲優惠", "飲食優惠",
+                               "投資", "股票", "搬屋", "搬遷",
+                               "車手收入", "送遞員", "平台抽佣",
+                               "平台結算", "裝修", "緊急基金",
+                               "貸款", "債務", "結餘轉戶",
+                               "院舍", "護老", "簽證", "移民",
+                               "設計費", "顧問費", "停車",
+                               "泊車", "管理費", "電費",
+                               "水費", "煤氣費", "寬頻"]
+                       + diningSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "circle k",
+                               "屈臣氏", "萬寧", "莎莎", "ikea",
+                               "宜家", "淘寶", "amazon", "豐澤",
+                               "hktvmall", "實惠", "pricerite",
+                               "迪卡儂", "decathlon", "街市"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, diningCategoryKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "餐費", "餐飲費", "飲食費", "訂枱訂金",
+               "到會費", "盆菜費"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, diningIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "refund"]),
+           containsInsuranceKeyword(
+               lower, diningBrandKeywords
+                   + diningExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, diningExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round43：餐飲分類按性質分——壽宴生日宴社交、
+    /// 烹飪班廚藝課程教育、餐廳入貨租金人工牌照雜
+    /// 費、買餸食材超市、廚具餐具咖啡豆茶葉酒舖購
+    /// 物，其餘茶餐廳大排檔點心糖水火鍋壽司咖啡手搖
+    /// 外賣到會餐券一律餐飲。商戶名本身係餐飲品牌
+    /// （星巴克買咖啡豆）嗰陣照餐飲，唔俾用品字眼搶
+    /// 走；商戶名係用品（咖啡豆／廚具）先歸購物。
+    private static func diningCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard diningKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, diningSocialKeywords) {
+            return .social
+        }
+        if containsInsuranceKeyword(
+            lower, diningEducationKeywords) {
+            return .education
+        }
+        if containsInsuranceKeyword(
+            lower, diningBusinessKeywords) {
+            return .misc
+        }
+        if containsInsuranceKeyword(
+            lower, diningSupermarketKeywords) {
+            return .supermarket
+        }
+        if containsInsuranceKeyword(
+               merchantLower, diningShoppingKeywords),
+           !containsInsuranceKeyword(
+               merchantLower, diningBrandKeywords) {
+            return .shopping
+        }
+        if containsInsuranceKeyword(
+            merchantLower,
+            diningBrandKeywords + diningExpenseKeywords) {
+            return .dining
+        }
+        if containsInsuranceKeyword(
+            lower, diningShoppingKeywords) {
+            return .shopping
+        }
+        return .dining
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -6512,6 +7019,10 @@ enum BankMessageParser {
         // Round42：興趣導師收入／興趣津貼同薪金一樣歸
         // 薪金，分類／方向／收入判斷共用。
         + hobbySalaryKeywords
+        // Round43：廚師侍應收入／餐飲膳食津貼同薪金一
+        // 樣歸薪金，分類／方向／收入判斷／金額計分共
+        // 用。
+        + diningSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -6576,6 +7087,9 @@ enum BankMessageParser {
         // Round42：工作坊／門票退款係收入方向（堂費喺
         // 支出表，距離決勝後 parse 興趣覆寫定方向）。
         + hobbyIncomeKeywords
+        // Round43：餐飲／外賣退款係收入方向（餐費喺支
+        // 出表，距離決勝後 parse 餐飲覆寫定方向）。
+        + diningIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -6625,6 +7139,9 @@ enum BankMessageParser {
         // Round42：工作坊費／興趣堂／營地門票係支出方
         // 向（唔俾「津貼／佣金」薪金收入詞搶走）。
         + hobbyExpenseKeywords
+        // Round43：餐費／茶餐廳／外賣係支出方向（唔俾
+        // 「津貼」薪金收入詞搶走）。
+        + diningExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -6889,7 +7406,11 @@ enum BankMessageParser {
             // Round32：副業入貨／檔租商戶名預設雜費支出。
             + sideHustleExpenseKeywords
             // Round34：移民／簽證／護照商戶名預設雜費。
-            + immigrationCategoryKeywords),
+            + immigrationCategoryKeywords
+            // Round43：餐廳入貨／租金／人工／牌照商戶名
+            // 預設雜費支出（classify 餐飲預檢行先按性質
+            // 分，呢度係後備）。
+            + diningBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -6901,7 +7422,12 @@ enum BankMessageParser {
             // 壽司／韓燒／火鍋
             "壽司郎", "sushiro", "板前", "千兩", "sen-ryo", "德美", "刺身", "鮨", "日本料理", "丼", "韓燒", "韓烤", "燒肉", "燒烤", "串燒", "炑八", "喜來稀肉", "牛角", "gyu-kaku", "gyukaku", "barbecue", "bbq", "火鍋", "邊爐", "牛大人", "海底撈", "haidilao", "湊湊", "一鍋堂", "牛站", "雞煲", "涮涮鍋", "shabu", "麻辣燙",
             // 咖啡／手搖
-            "咖啡", "coffee", "espresso", "arabica", "blue bottle", "pret a manger", "cupping room", "elephant grounds", "手搖", "茶飲", "珍珠奶茶", "奶茶", "貢茶", "gong cha", "天仁茗茶", "茗茶", "吃茶三千", "老虎堂", "tiger sugar", "鹿角巷", "the alley", "喜茶", "heytea", "奈雪", "一芳", "春水堂", "幸福堂", "迷客夏", "珍煮丹", "丸作", "bubble tea", "milk tea"]),
+            "咖啡", "coffee", "espresso", "arabica", "blue bottle", "pret a manger", "cupping room", "elephant grounds", "手搖", "茶飲", "珍珠奶茶", "奶茶", "貢茶", "gong cha", "天仁茗茶", "茗茶", "吃茶三千", "老虎堂", "tiger sugar", "鹿角巷", "the alley", "喜茶", "heytea", "奈雪", "一芳", "春水堂", "幸福堂", "迷客夏", "珍煮丹", "丸作", "bubble tea", "milk tea"]
+            // Round43：餐飲品牌／泛稱菜式餐種商戶名預設
+            // 餐飲（classify 餐飲預檢行先按性質分，呢度
+            // 係後備；買餸超市／廚具購物／烹飪班教育／
+            // 壽宴社交唔入呢排）。
+            + diningBrandKeywords + diningExpenseKeywords),
         // Round18 寵物服務（明確字眼，排喺交通／美容／購物／醫療之前）：
         // 「寵物美容」唔係人類美容、「動物醫院／veterinary」唔係人類醫療、
         // 「寵物的士」唔係一般交通、「貓奶粉」唔係嬰兒奶粉（超市）、
@@ -7007,7 +7533,10 @@ enum BankMessageParser {
             + babyShoppingKeywords
             // Round27：窗簾燈飾／建材五金／磁磚地板潔具
             // 材料歸購物（工程服務喺上面家居排先判）。
-            + renovationShoppingKeywords),
+            + renovationShoppingKeywords
+            // Round43：廚具餐具咖啡豆茶葉酒舖商戶名預設
+            // 購物（classify 餐飲預檢行先，呢度係後備）。
+            + diningShoppingKeywords),
         // 寵物：排喺醫療之前，寵物醫院／獸醫診所歸雜費唔歸醫療。
         // Round18 擴充：香港寵物連鎖／網店、糧食罐頭零食、貓砂尿墊、
         // 智能用品（小佩 Petkit）、常見糧食品品牌、領養／善終。
@@ -7095,7 +7624,10 @@ enum BankMessageParser {
             // Round37：學校雜費／債券／家教會／暑期班同
             // 退款商戶名預設教育（classify 學校預檢行先，
             // 呢度係後備；津貼唔入呢排，歸薪金）。
-            + schoolExpenseKeywords + schoolRefundKeywords),
+            + schoolExpenseKeywords + schoolRefundKeywords
+            // Round43：烹飪班廚藝課程商戶名預設教育
+            // （classify 餐飲預檢行先，呢度係後備）。
+            + diningEducationKeywords),
         (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
             // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
             // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
@@ -7136,7 +7668,10 @@ enum BankMessageParser {
             // Round38：殯儀費／龕位／花圈同收到帛金／退款
             // 商戶名預設社交（classify 喪禮預檢行先，呢度
             // 係後備；殮葬費津貼唔入呢排，歸薪金）。
-            + funeralExpenseKeywords + funeralIncomeKeywords),
+            + funeralExpenseKeywords + funeralIncomeKeywords
+            // Round43：壽宴生日宴入伙宴商戶名預設社交
+            // （classify 餐飲預檢行先，呢度係後備）。
+            + diningSocialKeywords),
         // Round39：律師費／訴訟費／賠償金商戶名預設其他
         // （classify 法律預檢行先，呢度係後備，排最後唔
         // 搶買樓律師費家居／移民律師費雜費／證婚律師費
@@ -7279,6 +7814,23 @@ enum BankMessageParser {
         // 金，唔俾商戶表「工作坊」娛樂字眼搶走。
         if containsAny(merchantLower + " " + messageLower,
                        hobbySalaryKeywords) {
+            return .salary
+        }
+        // Round43：餐飲預檢——買餸食材（超市）、廚具咖
+        // 啡豆（購物）、烹飪班（教育）、壽宴（社交）、
+        // 餐廳入貨（雜費）按性質分，退款入賬唔會變薪
+        // 金，排喺津貼判斷同投資預檢之前。零售商戶優先
+        // 同婚宴學校外傭寵物工作坊排除喺 diningKind；
+        // 餐廳收到餐費入賬照歸餐飲。
+        if let diningCat = diningCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return diningCat
+        }
+        // Round43：廚師收入／餐飲津貼係收入歸薪金，唔
+        // 俾商戶表「餐廳／餐飲」餐飲字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       diningSalaryKeywords) {
             return .salary
         }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
@@ -7555,12 +8107,19 @@ enum BankMessageParser {
                         "hearing aid", "wheelchair"]),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
             (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]
-             + babySupermarketKeywords),
+             + babySupermarketKeywords
+             // Round43：買餸餸菜食材全文鏡像（未知商戶靠
+             // 全文分類）；餐廳入貨靠餐飲預檢先判雜費。
+             + diningSupermarketKeywords),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking", "lalamove", "gogox", "電單車"]
              // Round22：養車開支全文鏡像（未知商戶靠全文分類）；
              // 排喺餐飲／家居保險之前，車保／汽車美容唔俾搶走。
              + carExpenseKeywords),
-            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "espresso", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂", "小食部"]),
+            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "espresso", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂", "小食部"]
+             // Round43：餐飲品牌／泛稱菜式餐種全文鏡像
+             // （未知商戶靠全文分類）；買餸超市排喺上面，
+             // 廚具購物靠餐飲預檢先判。
+             + diningBrandKeywords + diningExpenseKeywords),
             // 寵物排醫療之前：寵物醫院／獸醫歸雜費（明確字眼已喺上面先判）。
             (.misc, ["寵物", "-pets", " pets", "pets ", "petsorder",
                      "pet store", "pet supplies", "pet care",
@@ -7607,7 +8166,10 @@ enum BankMessageParser {
                           "影印費", "列印費", "打印費", "圖書館罰款"]
              // Round37：學校全文鏡像（未知商戶靠全文分類）；
              // 津貼排喺上面薪金，學生津貼唔會變教育支出。
-             + schoolExpenseKeywords + schoolRefundKeywords),
+             + schoolExpenseKeywords + schoolRefundKeywords
+             // Round43：烹飪班廚藝課程全文鏡像（未知商戶
+             // 靠全文分類）。
+             + diningEducationKeywords),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
             // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
             (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
@@ -7624,7 +8186,10 @@ enum BankMessageParser {
                 // Round38：喪禮全文鏡像（未知商戶靠全文
                 // 分類）；津貼排喺上面薪金，殮葬費津貼唔
                 // 會變社交支出。
-                + funeralExpenseKeywords + funeralIncomeKeywords),
+                + funeralExpenseKeywords + funeralIncomeKeywords
+                // Round43：壽宴生日宴全文鏡像（未知商戶靠
+                // 全文分類）。
+                + diningSocialKeywords),
             // Round39：法律全文鏡像（未知商戶靠全文分
             // 類）；教育排喺上面，法律課程唔會變其他。
             (.other, legalCategoryKeywords),
@@ -7644,7 +8209,11 @@ enum BankMessageParser {
              // Round42：興趣用品全文鏡像（未知商戶靠全文
              // 分類）；活動娛樂排喺上面，鋼琴堂靠興趣預檢
              // 先判娛樂。
-             + hobbyBrandKeywords + hobbyShoppingKeywords)
+             + hobbyBrandKeywords + hobbyShoppingKeywords
+             // Round43：廚具餐具咖啡豆全文鏡像（未知商戶
+             // 靠全文分類）；餐飲排喺上面，星巴克買咖啡
+             // 豆靠餐飲預檢先判餐飲。
+             + diningShoppingKeywords)
         ]
         for (category, keywords) in rules where containsAny(haystack, keywords) {
             return category
@@ -8564,7 +9133,22 @@ enum BankMessageParser {
                                    "場地租用報價",
                                    "運動報價",
                                    "待收會籍退款",
-                                   "待收健身退款"])
+                                   "待收健身退款",
+                                   // Round43 compile sweep
+                                   // 修 Round42：會費未清／
+                                   // 逾期會費／續會提醒／賽
+                                   // 事抽籤／會籍總額等複合
+                                   // 詞冇健身名詞，
+                                   // fitnessKind 認唔到，入
+                                   // 口漏咗會提早入帳。
+                                   "會費未清", "逾期會費",
+                                   "續會提醒", "賽事抽籤",
+                                   "場地租用申請審批",
+                                   "會籍總額",
+                                   "預繳會費總額",
+                                   "membership quote",
+                                   "membership due",
+                                   "renewal notice"])
         else { return false }
         if containsAny(lower, ["健身預算", "健身開支預算",
                                "運動預算", "運動開支預算",
@@ -8642,7 +9226,17 @@ enum BankMessageParser {
                                    "工作坊報價", "累計興趣",
                                    "免費工作坊", "免費興趣堂",
                                    "工作坊未繳", "營地抽籤",
-                                   "門票抽籤"])
+                                   "門票抽籤",
+                                   // Round43 compile sweep
+                                   // 修 Round42：預計堂費／
+                                   // 興趣總額／英文預算報價
+                                   // 冇興趣名詞，
+                                   // hobbyKind 認唔到，入口
+                                   // 漏咗會提早入帳。
+                                   "預計堂費", "興趣總額",
+                                   "hobby budget",
+                                   "workshop quote",
+                                   "cumulative hobby"])
         else { return false }
         if containsAny(lower, ["興趣預算", "興趣開支預算",
                                "預計興趣費", "預計興趣開支",
@@ -8657,6 +9251,88 @@ enum BankMessageParser {
                                "免費體驗工作坊",
                                "hobby budget", "workshop quote",
                                "cumulative hobby"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round43：餐廳登記費／訂枱參加簡寫入面嘅「登
+    /// 記／參加／訂枱／訂座」係開支名本身，唔係推廣
+    /// 文案。只認呢啲字眼嘅餐飲簡寫，餐飲優惠唔入呢
+    /// 度；推廣訊號少過兩組先豁免。
+    private static func isDiningShorthand(_ lower: String) -> Bool {
+        diningKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "訂枱", "訂座"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round43：餐飲預算／餐廳到會報價／預計餐費／餐
+    /// 費未繳待繳逾期／訂枱未確認排隊等位／累計餐飲
+    /// 開支／免費試食試飲／餐券食券未用到期／待收餐
+    /// 飲退款係未俾未收或者快照，唔係今次交易；以前
+    /// 「餐飲預算 HKD 6,000」「到會報價 HKD 8,800」
+    /// 「免費試食 HKD 680」會當支出入帳，真俾錢嗰陣
+    /// 再入一次雙重計算。已有明確完成字眼（已扣賬／
+    /// 已付款…）嗰陣 caller 唔適用，明細同時寫預算同
+    /// 實付餐費照入實付嗰筆（金額計分預算標籤扣分）。
+    private static func isDiningNotice(_ lower: String) -> Bool {
+        guard diningKind(in: lower) != nil
+            || containsAny(lower, ["餐飲預算", "飲食預算",
+                                   "外食預算", "餐費預算",
+                                   "伙食預算", "預計餐費",
+                                   "預計餐飲", "預計飲食",
+                                   "餐廳報價", "到會報價",
+                                   "盆菜報價", "宴會報價",
+                                   "餐費未繳", "餐費未付",
+                                   "餐費待繳", "餐費逾期",
+                                   "訂枱未確認", "訂座未確認",
+                                   "排隊等位", "等位通知",
+                                   "累計餐飲", "累計飲食",
+                                   "餐飲開支總額",
+                                   "飲食開支總額", "免費試食",
+                                   "免費餐飲", "免費外賣",
+                                   "免費咖啡", "餐券未用",
+                                   "食券未用", "餐飲券未用",
+                                   "待收餐飲退款",
+                                   "餐飲退款申請中",
+                                   "外賣退款申請中"])
+        else { return false }
+        if containsAny(lower, ["餐飲預算", "餐飲開支預算",
+                               "飲食預算", "外食預算",
+                               "餐費預算", "伙食預算",
+                               "預計餐費", "預計餐飲開支",
+                               "預計飲食開支", "預計伙食費",
+                               "預計外食開支", "餐廳報價",
+                               "到會報價", "盆菜報價",
+                               "宴會報價", "火鍋報價",
+                               "餐飲報價", "飲食報價",
+                               "餐費報價", "訂枱報價",
+                               "餐費未繳", "餐費未付",
+                               "餐費待繳", "待繳餐費",
+                               "餐費逾期", "逾期餐費",
+                               "餐費未清", "訂枱未確認",
+                               "訂座未確認", "排隊等位",
+                               "等位通知", "累計餐飲開支",
+                               "餐飲開支總額", "累計飲食開支",
+                               "飲食開支總額", "累計外賣開支",
+                               "累計餐費", "餐費總額",
+                               "伙食總額", "免費試食",
+                               "免費試飲", "免費餐飲",
+                               "免費外賣", "免費咖啡",
+                               "免費甜品", "免費點心",
+                               "餐券未用", "食券未用",
+                               "餐飲券未用", "餐券到期",
+                               "食券到期", "待收餐飲退款",
+                               "待收外賣退款",
+                               "餐飲退款申請中",
+                               "外賣退款申請中",
+                               "退款申請中", "待收退款",
+                               "dining budget", "food budget",
+                               "restaurant quote",
+                               "catering quote",
+                               "free tasting",
+                               "cumulative dining"]) {
             return true
         }
         return false
@@ -8872,6 +9548,8 @@ enum BankMessageParser {
         // Round42：工作坊費／興趣堂／營地門票都係交易
         // 字眼。
         + hobbyExpenseKeywords
+        // Round43：餐費／茶餐廳／外賣都係交易字眼。
+        + diningExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -8928,6 +9606,9 @@ enum BankMessageParser {
         // Round42：工作坊／門票退款係收入字眼（堂費唔
         // 入呢度，looksLikeIncome 興趣守衛先判）。
         + hobbyIncomeKeywords
+        // Round43：餐飲／外賣退款係收入字眼（餐費唔入
+        // 呢度，looksLikeIncome 餐飲守衛先判）。
+        + diningIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -8987,6 +9668,9 @@ enum BankMessageParser {
         // Round42：興趣用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
         + hobbyCategoryKeywords
+        // Round43：餐飲用詞／品牌貼住金額嗰陣係交易金
+        // 額；實付標籤要贏預算／累計開支字眼。
+        + diningCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -9106,7 +9790,13 @@ enum BankMessageParser {
         // 係預算快照，唔好揀預算數當今期堂費入帳。
         "興趣預算", "預計興趣費", "工作坊報價",
         "鋼琴堂報價", "累計興趣開支", "興趣開支總額",
-        "興趣總額", "累計工作坊開支"
+        "興趣總額", "累計工作坊開支",
+        // Round43：餐飲預算／到會報價／累計餐飲開支係
+        // 預算快照，唔好揀預算數當今期餐費入帳。
+        "餐飲預算", "預計餐費", "餐廳報價",
+        "到會報價", "累計餐飲開支", "餐飲開支總額",
+        "餐飲總額", "累計飲食開支", "餐費總額",
+        "伙食總額", "待收餐飲退款"
     ]
 
     private static let knownMerchants = [
@@ -9725,6 +10415,44 @@ enum BankMessageParser {
         "興趣用品", "樂器", "鋼琴", "結他",
         "小提琴", "相機", "鏡頭", "帳篷",
         "露營用品", "行山鞋", "魚竿", "畫具",
-        "黑膠唱片", "耳機", "盆栽", "模型"
+        "黑膠唱片", "耳機", "盆栽", "模型",
+        // Round43：餐飲品牌／菜式餐種／退款簡寫，冇商
+        // 戶標籤都抽到商戶，方向唔肯定嗰陣開支當支
+        // 出、退款當收入（預算／報價／免費試食通知上
+        // 面已先忽略）。長複合詞同位置揀較長嗰個，唔
+        // 會抽走「外賣退款」剩「外賣」、「太興退款」
+        // 剩「太興」。唔加裸「酒／茶／飯」：酒牌雜
+        // 費、茶葉購物、學校飯堂唔可以抽做餐飲商戶。
+        "餐飲退款", "餐飲退回", "外賣退款",
+        "外賣退回", "餐費退款", "太興退款",
+        "訂枱訂金退款", "訂枱訂金", "餐廳訂金",
+        "餐廳收入", "廚師收入", "侍應收入",
+        "餐飲津貼", "膳食津貼", "餐廳入貨",
+        "食材入貨", "餐廳租金", "餐廳人工",
+        "食肆牌照", "餐飲牌照", "酒牌",
+        "太興", "敏華", "添好運", "一點心",
+        "點點心", "鼎泰豐", "利苑", "稻香",
+        "蓮香樓", "陸羽茶室", "富臨", "潮庭",
+        "鴻星", "十二味", "傷心酸辣粉", "星林居",
+        "蘇媽蘇媽", "錦麗", "韓珍", "新麻蒲",
+        "安平燒肉", "敘敘苑", "牛繁", "牛陣",
+        "溫野菜", "大滾友", "小龍坎", "呷哺呷哺",
+        "麥文記", "劉森記", "甘牌燒鵝", "一樂燒鵝",
+        "龍門冰室", "紅茶冰室", "金華冰室",
+        "澳洲牛奶公司", "義順牛奶公司", "許留山",
+        "鮮芋仙", "佳佳甜品", "松記糖水",
+        "霸王茶姬", "蜜雪冰城", "食其家", "松屋",
+        "摩斯漢堡", "快樂蜂", "必勝客", "達美樂",
+        "大排檔", "茶樓", "酒家", "菜館",
+        "私房菜", "廚師發辦", "點心", "飲茶",
+        "糖水", "甜品", "燒肉", "奶茶", "麵包店",
+        "蛋糕店", "餅店", "酒吧", "盆菜", "到會",
+        "餐券", "食券", "餐飲券", "餐費",
+        "伙食費", "餐飲開支", "飲食開支", "外食",
+        "早餐", "午餐", "晚餐", "下午茶", "宵夜",
+        "茶芥", "加一服務費", "餐廳服務費",
+        "餐廳", "酒樓", "食肆", "買餸", "餸菜",
+        "廚具", "餐具", "咖啡豆", "茶葉", "酒舖",
+        "烹飪班", "廚藝課程", "壽宴", "生日宴"
     ]
 }

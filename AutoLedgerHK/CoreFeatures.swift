@@ -3667,6 +3667,155 @@ enum LocalAIAnswer {
                                                    "escape room",
                                                    "camping"])
         }
+        // Round43：餐飲主題——飲食／外食／食飯／餐費問
+        // 法以前認唔到分類（分類名係「餐飲」），跌入今
+        // 個月總支出答非所問；餐飲／外賣退款同開支分開
+        // 計，廚師收入餐飲津貼唔計入開支。排喺興趣之
+        // 後、強積金稅務之前：「餐飲交稅幾多」照答稅
+        // （守衛）。明講種類（外賣／午餐／咖啡／火鍋／
+        // 點心／糖水／手搖）嗰陣只計嗰種，唔俾全部餐飲
+        // 總額答非所問。主題按商戶／備註關鍵字配對，唔
+        // 用裸「酒／茶／飯」做關鍵字（酒牌雜費、茶葉購
+        // 物唔計入餐飲開支）。
+        let asksDiningRefund = (query.contains("餐飲退款")
+            || query.contains("餐飲退回")
+            || query.contains("餐費退款")
+            || query.contains("外賣退款")
+            || query.contains("外賣退回")
+            || query.contains("餐廳退款")
+            || query.contains("dining refund")
+            || query.contains("restaurant refund")
+            || query.contains("takeaway refund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksDiningRefund {
+            return TopicQuestion(labelZh: "餐飲退款",
+                                 labelEn: "dining refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["餐飲退款",
+                                                   "餐飲退回",
+                                                   "餐費退款",
+                                                   "餐費退回",
+                                                   "外賣退款",
+                                                   "外賣退回",
+                                                   "餐廳退款",
+                                                   "餐廳退回",
+                                                   "訂枱訂金退款",
+                                                   "餐券退款",
+                                                   "到會退款"],
+                                 englishKeywords: ["dining refund",
+                                                   "restaurant refund",
+                                                   "takeaway refund",
+                                                   "meal refund"])
+        }
+        let asksDiningExpense = (query.contains("餐飲開支")
+            || query.contains("餐飲支出")
+            || query.contains("飲食開支")
+            || query.contains("飲食支出")
+            || query.contains("外食") || query.contains("食飯")
+            || query.contains("餐費") || query.contains("伙食")
+            || query.contains("外賣") || query.contains("午餐")
+            || query.contains("晚餐") || query.contains("早餐")
+            || query.contains("宵夜") || query.contains("下午茶")
+            || query.contains("茶餐廳") || query.contains("大排檔")
+            || query.contains("點心") || query.contains("飲茶")
+            || query.contains("火鍋") || query.contains("打邊爐")
+            || query.contains("咖啡") || query.contains("手搖")
+            || query.contains("奶茶") || query.contains("糖水")
+            || query.contains("甜品") || query.contains("盆菜")
+            || query.contains("dining expense")
+            || query.contains("food expense")
+            || query.contains("eating out")
+            || containsEnglish(query, "takeaway")
+            || containsEnglish(query, "lunch")
+            || containsEnglish(query, "dinner")
+            || containsEnglish(query, "breakfast")
+            || containsEnglish(query, "coffee")
+            || containsEnglish(query, "hotpot"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("廚師收入")
+            && !query.contains("餐廳收入")
+            && !query.contains("餐飲津貼")
+            && !query.contains("膳食津貼")
+            && !query.contains("烹飪班")
+            && !query.contains("咖啡拉花")
+            && !query.contains("咖啡師課程")
+        if asksDiningExpense {
+            let narrowKeywords: [String]?
+            if query.contains("外賣")
+                || containsEnglish(query, "takeaway") {
+                narrowKeywords = ["外賣", "foodpanda",
+                                  "deliveroo", "keeta"]
+            } else if query.contains("午餐")
+                || containsEnglish(query, "lunch") {
+                narrowKeywords = ["午餐", "lunch"]
+            } else if query.contains("晚餐")
+                || containsEnglish(query, "dinner") {
+                narrowKeywords = ["晚餐", "dinner"]
+            } else if query.contains("早餐")
+                || containsEnglish(query, "breakfast") {
+                narrowKeywords = ["早餐", "breakfast"]
+            } else if query.contains("咖啡")
+                || containsEnglish(query, "coffee") {
+                narrowKeywords = ["咖啡", "星巴克",
+                                  "starbucks", "coffee",
+                                  "pacific coffee"]
+            } else if query.contains("火鍋")
+                || query.contains("打邊爐")
+                || containsEnglish(query, "hotpot") {
+                narrowKeywords = ["火鍋", "打邊爐",
+                                  "邊爐", "海底撈",
+                                  "牛大人", "hotpot"]
+            } else if query.contains("點心")
+                || query.contains("飲茶") {
+                narrowKeywords = ["點心", "飲茶",
+                                  "添好運", "一點心",
+                                  "茶樓", "酒樓"]
+            } else if query.contains("糖水")
+                || query.contains("甜品") {
+                narrowKeywords = ["糖水", "甜品",
+                                  "許留山", "鮮芋仙",
+                                  "佳佳甜品"]
+            } else if query.contains("手搖")
+                || query.contains("奶茶") {
+                narrowKeywords = ["手搖", "奶茶",
+                                  "珍珠奶茶", "貢茶",
+                                  "喜茶", "天仁茗茶"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "餐飲開支",
+                                 labelEn: "dining expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "餐飲", "飲食", "外食",
+                                     "餐費", "伙食", "茶餐廳",
+                                     "大排檔", "點心", "飲茶",
+                                     "糖水", "甜品", "外賣",
+                                     "火鍋", "燒肉", "壽司",
+                                     "拉麵", "咖啡", "手搖",
+                                     "奶茶", "麵包", "蛋糕",
+                                     "盆菜", "到會", "餐券",
+                                     "太興", "敏華", "添好運",
+                                     "鼎泰豐", "利苑", "稻香",
+                                     "麥當勞", "大家樂",
+                                     "大快活", "譚仔", "星巴克",
+                                     "翠華", "蘭芳園", "冰室",
+                                     "酒樓", "餐廳", "燒味",
+                                     "粉麵", "米線", "快餐",
+                                     "飯堂", "早餐", "午餐",
+                                     "晚餐", "宵夜", "下午茶"],
+                                 englishKeywords: ["dining",
+                                                   "food",
+                                                   "restaurant",
+                                                   "cafe",
+                                                   "coffee",
+                                                   "foodpanda",
+                                                   "deliveroo",
+                                                   "keeta",
+                                                   "takeaway",
+                                                   "lunch",
+                                                   "dinner"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",

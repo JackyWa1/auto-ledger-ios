@@ -307,6 +307,9 @@ final class Round42HKHobbyTests: XCTestCase {
             "興趣付款失敗：工作坊費 HKD 680.00 未能扣賬",
             // 真推廣照忽略，興趣字眼唔可以做免死金牌。
             "興趣優惠 HKD 5,000.00，立即參加，條款及細則適用",
+            // Round43 sweep：冇興趣名詞嘅通知複合詞入口。
+            "預計堂費 HKD 450.00",
+            "興趣總額 HKD 6,000.00",
         ]
         for message in ignored {
             guard case .ignored = BankMessageParser.parse(message) else {

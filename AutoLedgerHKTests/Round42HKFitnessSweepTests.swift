@@ -184,6 +184,13 @@ final class Round42HKFitnessSweepTests: XCTestCase {
             "待收會籍退款 HKD 1,000.00",
             "累計瑜伽開支 HKD 6,000.00",
             "預計瑜伽費 HKD 6,000.00",
+            // Round43 sweep：冇健身名詞嘅通知複合詞入口。
+            "逾期會費 HKD 480.00",
+            "續會提醒 HKD 480.00",
+            "賽事抽籤 HKD 500.00",
+            "場地租用申請審批 HKD 59.00",
+            "會籍總額 HKD 12,000.00",
+            "預繳會費總額 HKD 12,000.00",
         ]
         for message in ignored {
             guard case .ignored = BankMessageParser.parse(message) else {
