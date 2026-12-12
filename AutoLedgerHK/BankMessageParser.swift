@@ -71,7 +71,12 @@ enum BankMessageParser {
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
         // 而且冇強交易字眼（付款成功／已扣賬／簽賬／交易成功／入賬…），成條忽略，
         // 唔入待確認。強交易字眼贏推廣字眼：真收據寫住「優惠」照常入帳。
-        if isPromoMessage(lower), !containsAny(lower, strongTransactionKeywords) {
+        // 推廣訊號夠多（>=2 組）嗰陣，泛稱「簽賬／扣賬／入賬」唔算數：
+        // Mox 推廣寫「用 Mox Card 簽賬」係叫你去簽，唔係已經簽咗。
+        // 要有明確完成字眼（付款成功／已扣賬／交易成功…）先贏到推廣。
+        if isPromoMessage(lower),
+           !containsAny(lower, explicitCompletedTransactionKeywords),
+           promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return .ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored"))
         }
 
@@ -977,8 +982,31 @@ enum BankMessageParser {
         "推廣", "廣告", "優惠", "優惠期", "優惠碼", "禮遇", "折扣", "特價",
         "價值高達", "售價", "原價", "低至", "只需", "數量有限", "送完即止",
         "售完即止", "條款及細則", "親臨門市", "立即選購", "立即申請",
-        "迎新獎賞", "現金回贈高達", "抽獎", "promotion", "offer"
+        "迎新獎賞", "現金回贈高達", "抽獎", "promotion", "offer",
+        // v4.1.19 Mox「四維賺」推廣：消費滿門檻＋賺回贈＋登記參加。
+        "消費滿", "賺", "回贈", "立即", "登記", "參加", "條款",
+        "借定唔借", "還得到先好借", "現金回贈"
     ]
+
+    /// 推廣訊號分組計數：每組中一個就算一組，避免「優惠／優惠期／
+    /// 參加優惠」同一概念重複計。>=2 組先至壓得過泛稱簽賬字眼。
+    private static let promoSignalGroups: [[String]] = [
+        ["消費滿", "滿額"],
+        ["賺", "回贈", "獎賞", "禮遇"],
+        ["立即", "登記", "參加", "申請"],
+        ["優惠", "折扣", "特價", "推廣", "廣告"],
+        ["條款", "借定唔借", "還得到先好借"],
+        ["數量有限", "送完即止", "售完即止", "親臨門市"],
+        ["價值高達", "原價", "低至", "只需"],
+        ["抽獎"]
+    ]
+
+    private static func promoSignalCount(_ lower: String) -> Int {
+        var count = promoSignalGroups.filter { containsAny(lower, $0) }.count
+        if containsAny(lower, promoLinkKeywords) { count += 1 }
+        if lower.contains("查詢") && lower.contains("取消") { count += 1 }
+        return count
+    }
 
     /// 短連結域名（廣告訊息常用）；同推廣訊號一樣，要冇強交易字眼先忽略。
     private static let promoLinkKeywords = [
@@ -1015,6 +1043,16 @@ enum BankMessageParser {
         "付款成功", "已付款", "已扣賬", "扣賬", "簽賬", "交易成功",
         "轉賬成功", "轉帳成功", "入賬", "入帳", "收款", "消費成功",
         "payment successful", "paid successfully", "transaction successful"
+    ]
+
+    /// 明確已完成交易字眼：推廣訊號再多都贏，照常入帳。
+    /// 泛稱「簽賬／扣賬／入賬／收款」唔喺度——推廣文案成日寫
+    /// 「用卡簽賬」叫人去消費，唔代表已經發生咗交易。
+    private static let explicitCompletedTransactionKeywords = [
+        "付款成功", "已付款", "已扣賬", "已扣款", "交易成功", "消費成功",
+        "簽賬成功", "已簽賬", "轉賬成功", "轉帳成功", "已入賬", "已入帳",
+        "已收款", "payment successful", "paid successfully",
+        "transaction successful", "txn approved", "was approved"
     ]
 
     /// 係咪推廣訊息：推廣關鍵字／短連結／「查詢：…取消：」opt-out footer。

@@ -443,6 +443,45 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(result.merchant, "百佳")
     }
 
+    // MARK: - v4.1.19 Mox 推廣誤判（Wong 2026-12-12 截圖）
+
+    func testMoxKeetaPromoIgnored() {
+        // 原始訊息照錄：「用 Mox Card 簽賬」係推廣叫人去簽，
+        // 唔係真交易；消費滿門檻 HKD100 唔可以入做 Keeta 支出。
+        let message = "[Mox四維賺] 做聖誕 party 搞手都可以好輕鬆！ Keeta 消費滿 HKD100 賺 HKD20 現金回贈 歡聚聖誕，美食直送！立即開 Mox app 登記 Mox 四維賺，「參加」優惠後用 Mox Card 簽賬，邊食邊賺！受條款及細則約束。借定唔借？還得到先好借！"
+        guard case .ignored = BankMessageParser.parse(message) else {
+            return XCTFail("Mox Keeta 推廣訊息應該被忽略，唔入待確認")
+        }
+    }
+
+    func testPromoVariantsWithGenericChargeWordingIgnored() {
+        let promos = [
+            "消費滿 HKD500 賺 HKD50 現金回贈，立即登記參加優惠，用信用卡簽賬即享！受條款約束。",
+            "立即登記：於指定商戶消費滿 $200 回贈 $20，參加優惠後簽賬，借定唔借？還得到先好借！",
+            "[銀行推廣] Foodpanda 消費滿 HKD150 賺 HKD30 回贈，立即參加，優惠受條款及細則約束。"
+        ]
+        for promo in promos {
+            guard case .ignored = BankMessageParser.parse(promo) else {
+                return XCTFail("推廣變體應該被忽略：\(promo)")
+            }
+        }
+    }
+
+    func testRealKeetaPaymentStillImports() {
+        // 真 Keeta 付款：明確完成字眼贏推廣字眼。
+        let paid = parsed("Keeta 付款成功 HKD 128.50，已享優惠，商戶：Keeta")
+        XCTAssertEqual(paid.amountMinor, 12850)
+        XCTAssertEqual(paid.direction, .expense)
+        // Mox 真消費通知（冇推廣訊號）。
+        let mox = parsed("你喺 Keeta 消費咗 HKD 96.00")
+        XCTAssertEqual(mox.amountMinor, 9600)
+        XCTAssertEqual(mox.direction, .expense)
+        // 真簽賬提一句回贈（得一組推廣訊號）唔好誤殺。
+        let charge = parsed("閣下信用卡(尾1234)於 Keeta 簽賬 HKD 110.00，可享現金回贈")
+        XCTAssertEqual(charge.amountMinor, 11000)
+        XCTAssertEqual(charge.direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
