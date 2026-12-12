@@ -57,7 +57,7 @@ final class Merchant100Tests: XCTestCase {
             ("豐澤", "FORTRESS"),
             ("百老匯", "BROADWAY"),
             ("AppleStore", "APPLE STORE HK"),
-            ("Amazon", "AMAZON.COM"),
+            ("Amazon", "AMAZON"),
             ("仁安醫院", "UNION HOSPITAL"),
             ("港怡醫院", "GLENEAGLES HK"),
             ("卓健醫療", "QUALITY HEALTHCARE"),
