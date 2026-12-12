@@ -291,7 +291,10 @@ struct AIChatView: View {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title2)
                             .foregroundStyle(Theme.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel(AppLanguage.text("傳送問題", "Send question", code: appLanguage))
                     .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty || isThinking)
                 }
                 .padding(16)

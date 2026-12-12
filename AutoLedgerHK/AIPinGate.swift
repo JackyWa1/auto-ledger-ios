@@ -227,6 +227,7 @@ struct GeminiUnlockPadView: View {
                         .contentShape(RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(t("刪除一位", "Delete digit"))
                 .disabled(AIPinStore.isLocked)
             }
         }

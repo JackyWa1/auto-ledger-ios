@@ -221,7 +221,7 @@ struct ReceiptDraftFields {
 }
 
 enum GeminiReceiptParser {
-    private static let knownCurrencies = ["HKD", "CNY", "JPY", "USD", "EUR", "GBP"]
+    private static let knownCurrencies = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP"]
     private static let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
 
     /// 容錯解析：剝 ```json 圍欄、拎第一個 { 到最後一個 }、
@@ -285,6 +285,8 @@ enum GeminiReceiptParser {
         if raw.contains("港") || upper.contains("HK$") || raw == "$" { return "HKD" }
         if raw.contains("人民幣") || upper.contains("RMB") { return "CNY" }
         if raw.contains("日圓") || raw.contains("日元") || raw.contains("円") || raw.contains("¥") { return "JPY" }
+        if raw.contains("韓元") || raw.contains("韓圜") || raw.contains("₩") { return "KRW" }
+        if raw.contains("泰銖") || raw.contains("泰幣") || raw.contains("฿") { return "THB" }
         if raw.contains("美元") || upper.contains("US$") { return "USD" }
         if raw.contains("歐元") || raw.contains("€") { return "EUR" }
         if raw.contains("英鎊") || raw.contains("£") { return "GBP" }
@@ -292,19 +294,16 @@ enum GeminiReceiptParser {
     }
 
     private static func amountMinor(from value: Any?, currencyCode: String) -> Int? {
-        let major: Double?
+        // 統一經 parseAmountMinor：Gemini 回超大數字（1e30）唔好令 Int() crash，
+        // KRW／JPY 零小數位、THB 兩位同其他入帳路徑一致。
         if let number = value as? NSNumber {
-            major = number.doubleValue
-        } else if let text = value as? String {
-            let cleaned = text.filter { $0.isNumber || $0 == "." || $0 == "-" }
-            major = Double(cleaned)
-        } else {
-            major = nil
+            return SplitCalculator.parseAmountMinor(number.stringValue, currencyCode: currencyCode)
         }
-        guard let major = major, major > 0 else { return nil }
-        let multiplier = currencyCode == "JPY" ? 1.0 : 100.0
-        let minor = Int((major * multiplier).rounded())
-        return minor > 0 ? minor : nil
+        if let text = value as? String {
+            let cleaned = text.filter { $0.isNumber || $0 == "." || $0 == "-" }
+            return SplitCalculator.parseAmountMinor(cleaned, currencyCode: currencyCode)
+        }
+        return nil
     }
 
     private static func category(from raw: String, merchant: String) -> ExpenseCategory? {
@@ -421,13 +420,8 @@ struct ImageCaptureView: View {
     }
 
     private var draftAmountMinor: Int? {
-        let cleaned = amountText
-            .replacingOccurrences(of: ",", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let major = Double(cleaned), major > 0 else { return nil }
-        let multiplier = currencyCode == "JPY" ? 1.0 : 100.0
-        let minor = Int((major * multiplier).rounded())
-        return minor > 0 ? minor : nil
+        // 經 parseAmountMinor 擋 inf／超長數字貼上；KRW 零小數位。
+        SplitCalculator.parseAmountMinor(amountText, currencyCode: currencyCode)
     }
 
     private var receiptMatches: [LedgerTransaction] {
@@ -463,7 +457,7 @@ struct ImageCaptureView: View {
     }
 
     private var currencyOptions: [String] {
-        var options = ["HKD", "CNY", "JPY", "USD", "EUR", "GBP"]
+        var options = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP"]
         if !options.contains(currencyCode) {
             options.append(currencyCode)
         }
@@ -956,10 +950,7 @@ struct ImageCaptureView: View {
     }
 
     private static func amountText(amountMinor: Int, currencyCode: String) -> String {
-        if currencyCode == "JPY" {
-            return String(amountMinor)
-        }
-        return String(format: "%.2f", Double(amountMinor) / 100.0)
+        SplitCalculator.amountText(amountMinor: amountMinor, currencyCode: currencyCode)
     }
 
     private func parsePastedText() {

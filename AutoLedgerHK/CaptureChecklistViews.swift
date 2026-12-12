@@ -327,14 +327,15 @@ enum SplitCalculator {
         return (0..<count).map { index in base + (index < abs(remainder) ? step : 0) }
     }
 
-    /// 用戶輸入文字 → minor units（JPY 無小數，其餘 2 位小數）。唔合法回 nil。
+    /// 用戶輸入文字 → minor units（JPY／KRW 無小數，THB 同其餘 2 位小數）。唔合法回 nil。
     static func parseAmountMinor(_ text: String, currencyCode: String) -> Int? {
         let cleaned = text
             .replacingOccurrences(of: ",", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         // "inf"／超長數字 Double 會變 inf 或超出 Int，Int() 轉換會 crash，擋喺呢度。
         guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite, value > 0 else { return nil }
-        let multiplier = currencyCode == "JPY" ? 1.0 : 100.0
+        let code = currencyCode.uppercased()
+        let multiplier = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
         let scaled = (value * multiplier).rounded()
         guard scaled.isFinite, scaled < 9_000_000_000_000_000_000.0 else { return nil }
         let minor = Int(scaled)
@@ -343,10 +344,32 @@ enum SplitCalculator {
 
     /// minor units → 輸入框文字。
     static func amountText(amountMinor: Int, currencyCode: String) -> String {
-        if currencyCode == "JPY" {
+        let code = currencyCode.uppercased()
+        if code == "JPY" || code == "KRW" {
             return String(amountMinor)
         }
         return String(format: "%.2f", Double(amountMinor) / 100.0)
+    }
+
+    // MARK: AA 分帳
+
+    struct AASplit: Equatable {
+        /// 每人嗰份（第一份係自己），加埋等於總額。
+        var sharesMinor: [Int]
+        var ownShareMinor: Int
+        /// 朋友合共欠你嘅金額（總額 − 自己嗰份）。
+        var owedMinor: Int
+    }
+
+    /// AA 分帳：除唔盡嘅餘數由自己嗰份包底（同 equalSplit 一致），
+    /// 唔會出現自己俾少一仙、朋友夾多一仙嘅情況。
+    /// 總額 <= 0 或者人數 < 2 回 nil。
+    static func aaSplit(totalMinor: Int, people: Int) -> AASplit? {
+        guard totalMinor > 0, people >= 2 else { return nil }
+        let shares = equalSplit(totalMinor: totalMinor, count: people)
+        guard let ownShare = shares.first else { return nil }
+        return AASplit(sharesMinor: shares, ownShareMinor: ownShare,
+                       owedMinor: totalMinor - ownShare)
     }
 }
 
@@ -764,6 +787,8 @@ enum CardRepaymentHelper {
                     && !transaction.isTrashed
                     && transaction.direction == .expense
                     && transaction.accountName == rule.name
+                    // 多帳本隔離：其他帳本同名卡嘅支出唔入今期結欠。
+                    && transaction.ledgerName == FeatureStore.currentLedger
                     && transaction.createdAt >= startInclusive
                     && transaction.createdAt < endExclusive
             }
@@ -960,6 +985,7 @@ struct CardRepaymentBannerView: View {
             note: AppLanguage.text("信用卡還款", "Credit card repayment")
         )
         transfer.destinationAccount = rule.name
+        transfer.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transfer)
         try? modelContext.save()
         CardRepaymentHelper.markPaid(rule: rule, dueDate: dueDate)
@@ -1395,6 +1421,7 @@ struct CaptureChecklistView: View {
             accountName: "現金",
             note: AppLanguage.text("捷徑核對頁測試交易，可刪除", "Checklist test transaction — safe to delete")
         )
+        transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
         try? modelContext.save()
         toast = .from(transaction)

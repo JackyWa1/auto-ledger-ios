@@ -20,7 +20,7 @@ extension FeatureStore {
     /// 數字金額先用 maskedBalanceText 處理，呢度只係補返已經拼成字串嘅情況。
     static func maskedText(_ text: String) -> String {
         if !hideBalances { return text }
-        let pattern = "(HKD|USD|JPY|CNY|EUR|GBP) [0-9,]+(\\.[0-9]{2})?"
+        let pattern = "(HKD|USD|JPY|KRW|THB|CNY|EUR|GBP) [0-9,]+(\\.[0-9]{2})?"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "****")

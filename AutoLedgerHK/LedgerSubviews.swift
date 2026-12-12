@@ -406,8 +406,9 @@ struct BudgetView: View {
                 }
                 Section {
                     Button(AppLanguage.text("儲存預算", "Save budget", code: appLanguage)) {
-                        if let value = Double(budgetText), value > 0 {
-                            budgetHKD = value
+                        // 經 parseAmountMinor 擋 inf／超長數字貼上（預算唔可以變無限大）。
+                        if let minor = SplitCalculator.parseAmountMinor(budgetText, currencyCode: "HKD") {
+                            budgetHKD = Double(minor) / 100.0
                         }
                         showingEditor = false
                     }
@@ -613,6 +614,7 @@ struct SubscriptionListView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .accessibilityLabel(AppLanguage.text("新增定期交易", "Add recurring transaction", code: appLanguage))
             }
         }
         .onAppear {
@@ -696,7 +698,7 @@ struct SubscriptionListView: View {
                     Button(AppLanguage.text("儲存定期交易", "Save recurring transaction", code: appLanguage)) {
                         saveNewRule()
                     }
-                    .disabled(newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || Double(newAmountText) == nil)
+                    .disabled(newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || SplitCalculator.parseAmountMinor(newAmountText, currencyCode: "HKD") == nil)
                 }
             }
             .navigationTitle(AppLanguage.text("新增定期交易", "Add recurring transaction", code: appLanguage))
@@ -711,13 +713,14 @@ struct SubscriptionListView: View {
     }
 
     private func saveNewRule() {
-        guard let amount = Double(newAmountText), amount > 0 else { return }
+        // 經 parseAmountMinor 擋 inf／超長數字貼上令 Int() crash。
+        guard let amountMinor = SplitCalculator.parseAmountMinor(newAmountText, currencyCode: "HKD") else { return }
         let merchant = newMerchant.trimmingCharacters(in: .whitespacesAndNewlines)
         if merchant.isEmpty { return }
         let day = min(max(Calendar.current.component(.day, from: newNextDate), 1), 28)
         var rule = RecurringRule(
             merchant: merchant,
-            amountMinor: Int((amount * 100.0).rounded()),
+            amountMinor: amountMinor,
             categoryRaw: newCategoryRaw,
             accountName: newAccountName,
             dayOfMonth: day

@@ -571,8 +571,10 @@ struct WishlistView: View {
                 }
                 .padding(.horizontal, Theme.pageMargin)
                 .padding(.top, 8)
-                .padding(.bottom, 88)
             }
+            // FAB（46pt＋底距 16）浮喺列表上面：透明 scroll 底 inset，
+            // 捲到尾嗰陣最後一張卡唔會俾 FAB 遮住（取代舊 .padding(.bottom, 88)）。
+            .contentMargins(.bottom, 88, for: .scrollContent)
             .accessibilityIdentifier("wishlistList")
             .refreshable {
                 await viewModel.load()

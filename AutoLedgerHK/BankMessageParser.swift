@@ -42,7 +42,10 @@ enum BankMessageParser {
     // MARK: 主入口
 
     static func parse(_ rawMessage: String) -> BankMessageParseResult {
-        let trimmedMessage = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 全形英數字／標點（ＨＫＤ ６８．００）先正規化做半形，
+        // 唔好因為輸入法全形就搵唔到金額。￥（U+FFE5）唔喺範圍內，保留。
+        let trimmedMessage = normalizingFullWidth(rawMessage)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedMessage.isEmpty else {
             return .ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty"))
         }
@@ -64,6 +67,14 @@ enum BankMessageParser {
         if containsAny(lower, otpKeywords), containsStandaloneCode(message), !hasTransactionKeywordForOTP {
             return .ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored"))
         }
+        // OTP 授權訊息：「驗證碼 123456，你正在付款 HKD 500」／
+        // "OTP 654321 to authorize payment of HKD 1,200" 係叫你確認一筆
+        // 未完成嘅付款，唔係已入帳交易；有明確完成字眼先照常解析。
+        if containsAny(lower, otpKeywords), containsStandaloneCode(message),
+           containsAny(lower, otpAuthorizationKeywords),
+           !containsAny(lower, explicitCompletedTransactionKeywords) {
+            return .ignored(reason: AppLanguage.text("似係驗證碼授權訊息，未有實際交易，已忽略", "Looks like an OTP authorization message — ignored"))
+        }
 
         let hasTransactionKeyword = hasTransactionKeywordForOTP
 
@@ -78,6 +89,30 @@ enum BankMessageParser {
            !containsAny(lower, explicitCompletedTransactionKeywords),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return .ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored"))
+        }
+
+        // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
+        // 錢未郁過，唔入帳。
+        // 「自動轉賬失敗：中電 HKD 456.78 未能扣賬」以前會當支出入帳；
+        // 賬單到期「應繳 HKD …」、信用卡「最低還款額 HKD …」／
+        // "Minimum payment due …"、「結單已備妥」／"statement is ready"
+        // 同「將於…扣賬」一樣，係未俾／未扣嘅錢，唔可以當支出或者轉賬。
+        // 有明確完成字眼（已扣賬／繳費成功／還款成功…）就照常解析，
+        // 唔俾呢度吞咗（例如還款成功訊息順帶提最低還款額）。
+        if !containsAny(lower, explicitCompletedTransactionKeywords),
+           containsAny(lower, failedTransactionKeywords)
+            || containsAny(lower, amountDueNoticeKeywords)
+            || isFutureDebitNotice(lower) {
+            return .ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored"))
+        }
+
+        // 2c. 釣魚／詐騙訊息：叫你點擊連結驗證／領取退款，或者戶口
+        // 「已被凍結」要你登入連結，唔係真交易，成條忽略。
+        // 真收據有明確完成字眼（付款成功…）就照常解析，唔誤殺；
+        // 「如非本人操作請致電」呢類真銀行提示冇點擊連結字眼，唔受影響。
+        if !containsAny(lower, explicitCompletedTransactionKeywords),
+           isPhishingMessage(lower) {
+            return .ignored(reason: AppLanguage.text("似係釣魚／詐騙訊息，已忽略", "Looks like a phishing / scam message — ignored"))
         }
 
         // 3. 搵金額候選，揀最似交易金額嗰個。
@@ -98,7 +133,10 @@ enum BankMessageParser {
         }
 
         // 純結餘通知：只有結餘金額、冇交易關鍵字。
-        if !hasTransactionKeyword, best.score < 0 {
+        // 最佳候選都係強結餘分數（< -40，即結餘字眼貼住金額、冇交易
+        // 字眼贏到）嗰陣，就算訊息有交易字眼都忽略：例如交易金額係
+        // 零／超大／畸形逗號被拒，剩低結餘金額，唔可以拎結餘當交易入帳。
+        if (!hasTransactionKeyword && best.score < 0) || best.score < -40 {
             return .ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored"))
         }
 
@@ -214,9 +252,32 @@ enum BankMessageParser {
 
     static func isWalletNotification(_ message: String) -> Bool {
         let first = message.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .map { normalizedWalletHead($0) }
             .first { !$0.isEmpty } ?? ""
         return first == "銀包" || first == "wallet" || first == "apple pay" || first == "apple 銀包"
+    }
+
+    /// 錢包標題正規化：刪走 emoji／符號（例如「📱銀包」），只留文字同空格。
+    private static func normalizedWalletHead(_ line: String) -> String {
+        let kept = line.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " }
+        return kept.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 全形 ASCII（！至～）轉半形；全形空格轉普通空格。
+    private static func normalizingFullWidth(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            if scalar.value >= 0xFF01 && scalar.value <= 0xFF5E,
+               let converted = UnicodeScalar(scalar.value - 0xFEE0) {
+                result.unicodeScalars.append(converted)
+            } else if scalar.value == 0x3000 {
+                result.append(" ")
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 
     /// 由寄件人／訊息內容推斷戶口名稱，俾待確認卡顯示戶口 chip。
@@ -282,7 +343,7 @@ enum BankMessageParser {
     /// ¥ / ￥ 喺呢度當日圓（同 parse() 嘅 normalizeCurrency 一致）；
     /// CNY 只喺明確寫 CNY／RMB／人民幣嗰陣先判。
     static func parseAmountString(_ raw: String) -> (amountMinor: Int, currencyCode: String)? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = normalizingFullWidth(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let upper = text.uppercased()
         var currencyCode = "HKD"
@@ -292,6 +353,10 @@ enum BankMessageParser {
             currencyCode = "USD"
         } else if upper.contains("JPY") || text.contains("日圓") || text.contains("日元") || text.contains("円") || text.contains("¥") || text.contains("￥") {
             currencyCode = "JPY"
+        } else if upper.contains("KRW") || text.contains("韓元") || text.contains("韓圜") || text.contains("₩") {
+            currencyCode = "KRW"
+        } else if upper.contains("THB") || text.contains("泰銖") || text.contains("泰幣") || text.contains("฿") {
+            currencyCode = "THB"
         } else if upper.contains("EUR") || text.contains("€") || text.contains("歐元") {
             currencyCode = "EUR"
         } else if upper.contains("GBP") || text.contains("£") || text.contains("英鎊") {
@@ -301,8 +366,9 @@ enum BankMessageParser {
             currencyCode = "HKD"
         }
         // 抽出第一個數字（容許千分位逗號同小數點），負號當支出金額嘅絕對值。
+        // 畸形逗號（1,23）／三位小數（100.123）唔好截斷誤讀，成個拒絕。
         let nsText = text as NSString
-        let pattern = "[0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?"
+        let pattern = "(?<![0-9,])(?:[0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\\.[0-9])"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
         let fullRange = NSRange(location: 0, length: nsText.length)
         guard let match = regex.firstMatch(in: text, range: fullRange) else { return nil }
@@ -581,9 +647,12 @@ enum BankMessageParser {
         // 格式 A：貨幣在前，例如 HKD 342.50 / HK$12.5 / $88 / ¥1,200 / 港幣 123.45。
         // 容許負號喺貨幣同金額之間（退款通知常見「HKD -59.00」／「HK$-59.00」，
         // 金額照取絕對值，方向由退款等字眼決定）；全形＄亦當港幣。
-        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|CNY|RMB|人民幣|EUR|GBP|£|€|¥|円|\$)\s*[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"#
+        // 貨幣同金額之間容許一兩個符號／emoji（「HKD💰68.00」「HKD: 68」）。
+        // 金額尾隨畸形逗號（1,23）／三位小數（100.123）唔好截斷誤讀，拒絕成個候選。
+        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|KRW|THB|CNY|RMB|人民幣|韓元|韓圜|泰銖|泰幣|EUR|GBP|£|€|¥|円|₩|฿|\$)\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])"#
         // 格式 B：金額在前，例如 342.50港元 / 1,200日圓 / 88元 / 123.45 港元
-        let patternB = #"([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(港元|港幣|人民幣|日圓|日元|円|美元|歐元|英鎊|HKD|USD|JPY|CNY|RMB|EUR|GBP|元)"#
+        // 前面唔可以係數字／逗號，避免畸形「1,23港元」由 23 開始誤讀。
+        let patternB = #"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|泰銖|泰幣|美元|歐元|英鎊|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|元)"#
 
         collect(pattern: patternA, currencyGroup: 1, amountGroup: 2, in: nsMessage, into: &candidates)
         collect(pattern: patternB, currencyGroup: 2, amountGroup: 1, in: nsMessage, into: &candidates)
@@ -626,6 +695,11 @@ enum BankMessageParser {
     }
 
     /// 計分：交易關鍵字附近加分，結餘關鍵字附近扣分。
+    /// 同一邊（金額之前／之後）兩類字眼都出現嗰陣，離金額最近嗰類贏：
+    /// 「結餘 HKD 12,345，於百佳簽賬 HKD 342」入面，交易金額之前嘅
+    /// 「簽賬」貼過遠處嘅「結餘」，唔應該俾結餘字眼扣分；調轉
+    /// 「簽賬 HKD 0，結餘 HKD 100」嘅結餘金額之前「結餘」貼過「簽賬」，
+    /// 唔應該拎到交易加分變成入帳金額。
     private static func scoreCandidate(range: NSRange, in nsMessage: NSString) -> Int {
         let beforeStart = max(0, range.location - 40)
         let before = nsMessage.substring(with: NSRange(location: beforeStart, length: range.location - beforeStart)).lowercased()
@@ -636,13 +710,48 @@ enum BankMessageParser {
             : ""
 
         var score = 0
-        if containsAny(before, transactionAmountKeywords) { score += 50 }
-        if containsAny(after, transactionAmountKeywords) { score += 15 }
-        if containsAny(before, balanceKeywords) { score -= 80 }
-        if containsAny(after, balanceKeywords) { score -= 20 }
+        let beforeTxn = nearestKeywordDistance(in: before, keywords: transactionAmountKeywords, fromEnd: true)
+        let beforeBalance = nearestKeywordDistance(in: before, keywords: balanceKeywords, fromEnd: true)
+        if let txn = beforeTxn, let balance = beforeBalance {
+            score += txn < balance ? 50 : -80
+        } else if beforeTxn != nil {
+            score += 50
+        } else if beforeBalance != nil {
+            score -= 80
+        }
+        let afterTxn = nearestKeywordDistance(in: after, keywords: transactionAmountKeywords, fromEnd: false)
+        let afterBalance = nearestKeywordDistance(in: after, keywords: balanceKeywords, fromEnd: false)
+        if let txn = afterTxn, let balance = afterBalance {
+            score += txn < balance ? 15 : -20
+        } else if afterTxn != nil {
+            score += 15
+        } else if afterBalance != nil {
+            score -= 20
+        }
         // 越早出現越似交易金額（結餘通常喺後面），輕微加分做 tie-break。
         score += max(0, 10 - range.location / 20)
         return score
+    }
+
+    /// 一組關鍵字入面離金額最近嗰個嘅距離（字符數）：
+    /// fromEnd = true 嗰陣 window 係金額之前嘅文字，距離由關鍵字尾計到 window 尾；
+    /// 否則 window 係金額之後嘅文字，距離由 window 頭計到關鍵字頭。
+    private static func nearestKeywordDistance(in window: String, keywords: [String], fromEnd: Bool) -> Int? {
+        let nsWindow = window as NSString
+        var nearest: Int? = nil
+        for keyword in keywords {
+            let found = fromEnd
+                ? nsWindow.range(of: keyword, options: .backwards)
+                : nsWindow.range(of: keyword)
+            guard found.location != NSNotFound else { continue }
+            let distance = fromEnd
+                ? nsWindow.length - (found.location + found.length)
+                : found.location
+            if nearest == nil || distance < nearest! {
+                nearest = distance
+            }
+        }
+        return nearest
     }
 
     private static func normalizeCurrency(_ token: String) -> (code: String, ambiguous: Bool) {
@@ -656,6 +765,10 @@ enum BankMessageParser {
             return ("JPY", false)
         case "CNY", "RMB", "人民幣":
             return ("CNY", false)
+        case "KRW", "韓元", "韓圜", "₩":
+            return ("KRW", false)
+        case "THB", "泰銖", "泰幣", "฿":
+            return ("THB", false)
         case "EUR", "€", "歐元":
             return ("EUR", false)
         case "GBP", "£", "英鎊":
@@ -674,10 +787,13 @@ enum BankMessageParser {
     private static func minorUnits(amountToken: String, currencyCode: String) -> Int? {
         let cleaned = amountToken.replacingOccurrences(of: ",", with: "")
         guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
-        // 日圓冇小數位，其他貨幣以 100 為進制。
-        let exponent = currencyCode == "JPY" ? 0 : 2
+        // 日圓／韓元冇小數位，其他貨幣以 100 為進制。
+        let exponent = (currencyCode == "JPY" || currencyCode == "KRW") ? 0 : 2
         var scaled = value
         for _ in 0..<exponent { scaled *= 10 }
+        // 超大金額（minor units 超過一萬億，即港幣一百億以上）多數係
+        // 誤讀／詐騙數字，拒絕成個候選，避免 NSDecimalNumber 溢出誤讀。
+        guard scaled <= Decimal(1_000_000_000_000) else { return nil }
         var rounded = Decimal()
         NSDecimalRound(&rounded, &scaled, 0, .plain)
         return NSDecimalNumber(decimal: rounded).intValue
@@ -695,7 +811,7 @@ enum BankMessageParser {
     ]
 
     private static let expenseDirectionKeywords = [
-        "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付",
+        "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
         "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal",
         "approved", "authorised", "authorized", "車費", "支付成功", "txn of", "transaction of"
     ]
@@ -830,7 +946,7 @@ enum BankMessageParser {
             #"(?:\bat\b|@)\s*([A-Za-z0-9][A-Za-z0-9 .&'*\-]{1,40}?)(?:\s+on\s|\s+for\s|[.,;]|$)"#,
             #"(?:paid|payment)\s+(?:HKD|HK\$|\$)\s*[0-9,.]+\s+to\s+([^\n,，。;；]{2,40}?)(?:[，。;；\n]|$)"#,
             #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
-            #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|USD)|[，。;；]|$)"#,
+            #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|KRW|THB|USD|韓元|泰銖)|[，。;；]|$)"#,
             #"(?:付款予|轉賬予|轉帳予|付款俾|轉賬俾|收款人|向)\s*[:：]?\s*([^\s,，。;；]{2,30}?)\s*(?:付款|支付|轉賬|轉帳|HKD|HK\$|\$|,|，|。|$)"#,
             #"(?:交易|車費)\s*[:：]\s*([^\s,，。;；]{2,30}?)(?:\s|車費|扣賬|HK\$|HKD|$)"#
         ]
@@ -851,7 +967,7 @@ enum BankMessageParser {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         if lines.count >= 3 {
-            let head = lines[0].lowercased()
+            let head = normalizedWalletHead(lines[0])
             if head == "銀包" || head == "wallet" || head == "apple pay" || head == "apple 銀包" {
                 if let cleaned = cleanMerchant(lines[1]) {
                     return cleaned
@@ -875,7 +991,9 @@ enum BankMessageParser {
     }
 
     private static func cleanMerchant(_ raw: String) -> String? {
-        var text = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r,，。;；:：-"))
+        // 尾頭 emoji／符號（例如「🍔麥當勞」）唔係商戶名一部分，剝走。
+        var text = raw.trimmingCharacters(
+            in: CharacterSet(charactersIn: " \t\n\r,，。;；:：-").union(.symbols))
         // 去走尾隨嘅日期／時間字眼。
         for suffix in ["於", "在"] where text.hasSuffix(suffix) {
             text = String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
@@ -902,10 +1020,14 @@ enum BankMessageParser {
         let patterns = [
             // 尾號後面接中文（「尾號9876於惠康…」）嗰陣 \b 唔成立，
             // 用 (?![0-9]) 確保唔係更長數字串嘅頭四位就夠。
-            #"(?:尾號|尾号|尾)\s*[:：]?\s*([0-9]{4})(?![0-9])"#,
-            #"(?:card|信用卡|卡號|卡号)\D{0,12}([0-9]{4})(?![0-9])"#,
-            #"(?:ending(?:\s+in)?)\s*([0-9]{4})(?![0-9])"#,
-            #"[*＊xX•·●]{2,}\s*([0-9]{4})(?![0-9])"#
+            #"(?:尾四位|末四位|最後四位|尾號|尾号|尾)\s*[:：]?\s*([0-9]{4})(?![0-9])"#,
+            #"(?:last\s*(?:4|four)\s*digits?|ending(?:\s+in)?)\s*[:：]?\s*([0-9]{4})(?![0-9])"#,
+            // 遮罩格式容許連字號分隔：「xxxx-xxxx-xxxx-4321」「**** 4321」。
+            #"[*＊xX•·●]{2,}[\s\-]*([0-9]{4})(?![0-9])"#,
+            // 「信用卡4321」「卡號：4321」「card no. 4321」：卡字後面要
+            // 直接跟尾號，唔可以隔住貨幣金額（「Card HKD 1234」嘅 1234
+            // 係金額，唔係卡尾號，舊 \D{0,12} 寫法會誤捉）。
+            #"(?:card|信用卡|卡號|卡号)\s*(?:no\.?|number)?\s*[:：#]?\s*([0-9]{4})(?![0-9])"#
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
@@ -929,14 +1051,15 @@ enum BankMessageParser {
     // 「百老匯院線」係戲院唔係電器舖，「APPLE.COM/BILL」係訂閱唔係購物。
     private static let merchantCategoryTable: [(ExpenseCategory, [String])] = [
         (.dining, ["麥當勞", "mcdonald", "kfc", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe"]),
-        (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車"]),
+        (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車", "易通行", "tunnel", "toll", "parking"]),
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
-        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "ds groceries", "tesco"]),
+        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "ds groceries", "tesco", "街市"]),
         (.entertainment, ["戲院", "cinema", "cinemas", "百老匯院線", "嘉禾院線", "英皇戲院", "golden harvest", "海洋公園", "ocean park", "迪士尼", "disneyland", "klook", "kkday", "steam", "playstation", "neway"]),
         (.subscription, ["netflix", "spotify", "disneyplus", "youtube", "apple.com/bill", "now tv", "viu premium", "openai", "microsoft 365", "adobe", "icloud"]),
         (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall", "watsons", "mannings", "sasa", "matsukiyo", "japan home", "miniso", "fortress", "broadway", "apple store", "amazon", "ikea", "muji", "decathlon", "taobao", "拼多多", "pinduoduo", "zalora", "zara"]),
-        (.medical, ["醫院", "診所", "藥房", "牙科", "hospital", "clinic", "pharmacy", "healthcare"]),
-        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻"])
+        (.medical, ["醫院", "診所", "藥房", "牙科", "牙醫", "hospital", "clinic", "pharmacy", "healthcare", "dental"]),
+        (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten"]),
+        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "insurance", "management fee"])
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
@@ -980,11 +1103,12 @@ enum BankMessageParser {
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃"]),
             (.salary, ["薪金", "出糧", "salary"]),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
-            (.supermarket, ["百佳", "惠康", "超市", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco"]),
-            (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell"]),
+            (.supermarket, ["百佳", "惠康", "超市", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市"]),
+            (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking"]),
             (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food"]),
-            (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "clinic", "hospital", "pharmacy", "醫療", "中醫"]),
-            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "ikea", "傢俬", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone"]),
+            (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental"]),
+            (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten"]),
+            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "ikea", "傢俬", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "insurance", "management fee"]),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲"]),
             (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress"])
         ]
@@ -1004,6 +1128,52 @@ enum BankMessageParser {
         "驗證碼", "一次性密碼", "保安編碼", "動態密碼", "otp",
         "one-time password", "one time password", "verification code"
     ]
+
+    /// OTP 授權字眼：同驗證碼＋數字碼一齊出現，代表付款未完成、等緊確認。
+    private static let otpAuthorizationKeywords = [
+        "正在付款", "正在進行", "即將付款", "授權付款", "授權交易", "確認付款",
+        "authorize", "authorise", "to confirm your payment", "confirm the payment"
+    ]
+
+    /// 應繳／最低還款／結單備妥／未來扣賬通知字眼：錢未郁過，唔入帳。
+    /// 有明確完成字眼嗰陣唔適用（見 parse() 2b）。
+    private static let amountDueNoticeKeywords = [
+        "應繳", "最低還款", "最低付款", "最低應付",
+        "minimum payment", "minimum amount due", "min. payment",
+        "amount due", "total due", "payment due", "balance due",
+        "結單已備妥", "結單已發出", "月結單已", "電子結單已",
+        "statement is ready", "statement ready", "e-statement is ready",
+        "your statement",
+        "即將扣賬", "預定扣賬", "scheduled debit",
+        "will be debited", "will be charged"
+    ]
+
+    /// 未來扣賬通知：「將於 2027-01-01 扣賬 HKD 500」日期夾喺中間，
+    /// 要「將於」＋扣賬類字眼一齊出現先算；淨係「信用卡將於…到期」
+    /// 唔可以誤殺同一訊息入面嘅真簽賬。
+    private static func isFutureDebitNotice(_ lower: String) -> Bool {
+        lower.contains("將於")
+            && containsAny(lower, ["扣賬", "扣款", "繳付", "自動轉賬"])
+    }
+
+    /// 釣魚／詐騙判斷：點擊連結類字眼，或者凍結／驗證戶口＋連結／登入。
+    /// 淨係提「連結」或者「如非本人致電」唔算，唔誤殺真銀行提示。
+    private static func isPhishingMessage(_ lower: String) -> Bool {
+        if containsAny(lower, [
+            "點擊連結", "按此連結", "點擊以下連結", "點撃連結",
+            "click here", "click the link", "click link",
+            "連結領取", "link to claim"
+        ]) {
+            return true
+        }
+        let hasLink = lower.contains("連結") || lower.contains("link")
+            || lower.contains("http://") || lower.contains("https://")
+        guard hasLink else { return false }
+        return containsAny(lower, [
+            "凍結", "停用", "suspended", "locked",
+            "驗證你的", "驗證閣下", "verify your", "重新登入", "login to verify"
+        ])
+    }
 
     /// footer 字眼：parse() 入口先刪走呢啲字眼開始嘅部分，唔係當 OTP 關鍵字。
     private static let footerPhrases = [
@@ -1076,6 +1246,7 @@ enum BankMessageParser {
     private static let strongTransactionKeywords = [
         "付款成功", "已付款", "已扣賬", "扣賬", "簽賬", "交易成功",
         "轉賬成功", "轉帳成功", "入賬", "入帳", "收款", "消費成功",
+        "已繳付", "繳付成功", "繳費成功", "已繳稅", "繳稅成功",
         "payment successful", "paid successfully", "transaction successful"
     ]
 
@@ -1085,8 +1256,17 @@ enum BankMessageParser {
     private static let explicitCompletedTransactionKeywords = [
         "付款成功", "已付款", "已扣賬", "已扣款", "交易成功", "消費成功",
         "簽賬成功", "已簽賬", "轉賬成功", "轉帳成功", "已入賬", "已入帳",
+        "已繳付", "繳付成功", "繳費成功", "已繳費", "已繳稅", "繳稅成功", "扣賬成功",
+        "還款成功", "已還款", "已退款", "退款成功", "已存入", "增值成功", "已增值",
         "已收款", "payment successful", "paid successfully",
         "transaction successful", "txn approved", "was approved"
+    ]
+
+    /// 失敗交易字眼：出現＋冇明確完成字眼就忽略（錢未郁過）。
+    private static let failedTransactionKeywords = [
+        "付款失敗", "扣賬失敗", "扣款失敗", "轉賬失敗", "轉帳失敗", "交易失敗",
+        "未能扣賬", "未能付款", "未能成功扣賬", "退票",
+        "payment failed", "autopay failed", "declined"
     ]
 
     /// 係咪推廣訊息：推廣關鍵字／短連結／「查詢：…取消：」opt-out footer。
@@ -1098,7 +1278,7 @@ enum BankMessageParser {
     }
 
     private static let expenseKeywords = [
-        "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "購物", "繳費",
+        "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "購物", "繳費", "繳稅",
         "轉出", "提款", "還款", "增值", "交易",
         "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment", "approved"
     ]
@@ -1112,15 +1292,21 @@ enum BankMessageParser {
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
         "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "交易金額", "金額",
-        "存入", "入賬", "入帳", "收到", "退款", "繳費", "轉賬", "轉帳",
+        "存入", "入賬", "入帳", "收到", "退款", "繳費", "繳付", "繳稅", "轉賬", "轉帳",
+        "供款", "保費", "學費", "差餉", "管理費", "autopay", "還款", "增值",
         "purchase", "spent", "debited", "paid", "charged", "credited",
         "received", "refund", "amount", "payment"
     ]
 
-    /// 金額附近出現呢啲字，代表嗰個金額係結餘，唔好揀。
+    /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
         "結餘", "餘額", "可用額度", "可用結餘", "可用餘額", "信用額度",
-        "balance", "available"
+        "可用信用額", "信用額", "可用限額", "結欠", "尚欠",
+        "最低還款", "最低付款", "應繳",
+        "balance", "available", "credit limit", "available credit",
+        "outstanding", "minimum payment", "amount due", "total due",
+        "payment due", "statement balance",
+        "（約", "(約", "約等值", "approx", "原交易", "original amount"
     ]
 
     private static let knownMerchants = [
@@ -1138,6 +1324,6 @@ enum BankMessageParser {
         "煤氣", "水務", "戲院", "拼多多", "便利店", "香港寬頻", "數碼通",
         "CLP POWER", "TOWNGAS", "HK ELECTRIC", "HKBN",
         "WELLCOME", "PARKNSHOP", "WATSONS", "MANNINGS", "SASA", "FORTRESS",
-        "KMB", "CITYBUS"
+        "KMB", "CITYBUS", "街市", "稅務局", "差餉", "幼稚園", "牙醫"
     ]
 }

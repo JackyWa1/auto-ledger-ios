@@ -47,7 +47,8 @@ final class HKOvernightLogicTests: XCTestCase {
         hkdMinor: Int = 0,
         customCategoryName: String = "",
         cardLast4: String? = nil,
-        trashed: Bool = false
+        trashed: Bool = false,
+        ledgerName: String = "個人"
     ) -> LedgerTransaction {
         let transaction = LedgerTransaction(
             createdAt: createdAt,
@@ -65,6 +66,7 @@ final class HKOvernightLogicTests: XCTestCase {
         transaction.destinationAccount = destinationAccount
         transaction.hkdMinor = hkdMinor
         transaction.customCategoryName = customCategoryName
+        transaction.ledgerName = ledgerName
         if trashed { transaction.isTrashed = true }
         return transaction
     }
@@ -75,7 +77,8 @@ final class HKOvernightLogicTests: XCTestCase {
         "recurringRules", "cardRules", "openingBalances", "savingsGoals",
         "ledgerNames", "currentLedger", "monthlyBudgetHKD", "exchangeRates",
         "customAccounts", "cardAccountMap", "cardRepaymentPaidCycles",
-        "cardRepaymentRemindDays"
+        "cardRepaymentRemindDays", "learnedMerchantMap", "trustedMerchants",
+        "autoConfirmThresholdHKD", "anomalyThresholdHKD"
     ]
 
     override func setUp() {
@@ -95,6 +98,12 @@ final class HKOvernightLogicTests: XCTestCase {
         FeatureStore.openingBalances = [:]
         FeatureStore.savingsGoals = []
         FeatureStore.exchangeRates = FeatureStore.fallbackExchangeRates
+        FeatureStore.learnedMap = [:]
+        FeatureStore.trustedMerchants = []
+        FeatureStore.ledgers = ["個人"]
+        FeatureStore.currentLedger = "個人"
+        UserDefaults.standard.removeObject(forKey: "autoConfirmThresholdHKD")
+        UserDefaults.standard.removeObject(forKey: "anomalyThresholdHKD")
         UserDefaults.standard.removeObject(forKey: "monthlyBudgetHKD")
         UserDefaults.standard.removeObject(forKey: "cardRepaymentPaidCycles")
         UserDefaults.standard.removeObject(forKey: "cardRepaymentRemindDays")
@@ -421,6 +430,12 @@ final class HKOvernightLogicTests: XCTestCase {
 
     func testRepaymentDueDay31FebruaryAndCrossMonthOverdue() {
         let rule = CardRule(name: "月尾卡", statementDay: 10, dueDay: 31)
+        // 1 月 31 號未還，2 月 10 號要繼續顯示逾期嗰期，唔好跳走。
+        XCTAssertEqual(
+            CardRepaymentHelper.relevantDueDate(
+                for: rule, reference: date(2027, 2, 10), calendar: calendar),
+            calendar.startOfDay(for: date(2027, 1, 31)))
+        CardRepaymentHelper.markPaid(rule: rule, dueDate: date(2027, 1, 31), calendar: calendar)
         // 2 月冇 31 號，還款日夾到 2 月 28 號（2027 非閏年）。
         XCTAssertEqual(
             CardRepaymentHelper.relevantDueDate(
@@ -1076,5 +1091,723 @@ final class HKOvernightLogicTests: XCTestCase {
         // epoch 0 兜底日期唔可以 crash。
         XCTAssertTrue(WishTimeText.text(
             for: Date(timeIntervalSince1970: 0), now: now).contains("年"))
+    }
+
+    // MARK: - Round 3：AA 分帳
+
+    func testRound3AASplitRemainderOwnShare() {
+        // $100 三人 AA：自己 $33.34、朋友合共欠 $66.66，總和一仙不差。
+        let split = SplitCalculator.aaSplit(totalMinor: 10000, people: 3)
+        XCTAssertEqual(split?.sharesMinor, [3334, 3333, 3333])
+        XCTAssertEqual(split?.ownShareMinor, 3334)
+        XCTAssertEqual(split?.owedMinor, 6666)
+        XCTAssertEqual(split?.sharesMinor.reduce(0, +), 10000)
+        // $9.99 四人：餘數逐仙派頭三份。
+        let four = SplitCalculator.aaSplit(totalMinor: 999, people: 4)
+        XCTAssertEqual(four?.sharesMinor, [250, 250, 250, 249])
+        XCTAssertEqual(four?.owedMinor, 749)
+        // 一仙兩人：自己包底，朋友欠 0。
+        let cent = SplitCalculator.aaSplit(totalMinor: 1, people: 2)
+        XCTAssertEqual(cent?.ownShareMinor, 1)
+        XCTAssertEqual(cent?.owedMinor, 0)
+        // 無效輸入回 nil，唔入帳。
+        XCTAssertNil(SplitCalculator.aaSplit(totalMinor: 10000, people: 1))
+        XCTAssertNil(SplitCalculator.aaSplit(totalMinor: 0, people: 2))
+        XCTAssertNil(SplitCalculator.aaSplit(totalMinor: -100, people: 2))
+        // 總額輸入經 parseAmountMinor：千分位可以，inf 唔可以。
+        XCTAssertEqual(SplitCalculator.parseAmountMinor("1,000.50", currencyCode: "HKD"), 100050)
+        XCTAssertNil(SplitCalculator.parseAmountMinor("inf", currencyCode: "HKD"))
+    }
+
+    // MARK: - Round 3：儲蓄目標進度
+
+    func testRound3SavingsGoalProgress() {
+        var goal = SavingsGoal(name: "旅行基金", targetMinor: 1000000, savedMinor: 250000)
+        XCTAssertEqual(goal.progressFraction, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(goal.remainingMinor, 750000)
+        XCTAssertFalse(goal.isCompleted)
+        // 存入啱啱達標。
+        goal.savedMinor += 750000
+        XCTAssertEqual(goal.progressFraction, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(goal.remainingMinor, 0)
+        XCTAssertTrue(goal.isCompleted)
+        // 存過頭：進度停喺 1，剩餘唔負數。
+        goal.savedMinor = 1200000
+        XCTAssertEqual(goal.progressFraction, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(goal.remainingMinor, 0)
+        // 目標 0／已存負數（舊資料）：進度 0，唔 crash、唔當完成。
+        let zeroTarget = SavingsGoal(name: "舊目標", targetMinor: 0, savedMinor: 5000)
+        XCTAssertEqual(zeroTarget.progressFraction, 0, accuracy: 0.0001)
+        XCTAssertFalse(zeroTarget.isCompleted)
+        let negative = SavingsGoal(name: "舊目標", targetMinor: 100000, savedMinor: -5000)
+        XCTAssertEqual(negative.progressFraction, 0, accuracy: 0.0001)
+        XCTAssertEqual(negative.remainingMinor, 105000)
+        // 存入 FeatureStore 再讀返，進度一致。
+        FeatureStore.savingsGoals = [goal]
+        XCTAssertEqual(FeatureStore.savingsGoals.first?.progressFraction ?? 0, 1.0, accuracy: 0.0001)
+    }
+
+    // MARK: - Round 3：現金流預測
+
+    func testRound3ForecastAveragesRecurringAndLedgerIsolation() {
+        var transactions: [LedgerTransaction] = []
+        // 過去 3 個月（9／10／11 月）每月出糧 $30,000、支出 $10,000。
+        for month in [9, 10, 11] {
+            transactions.append(txn(date(2026, month, 15), merchant: "公司",
+                                    amountMinor: 3000000, direction: .income,
+                                    category: .salary, accountName: "銀行",
+                                    fingerprint: "fc-salary-\(month)"))
+            transactions.append(txn(date(2026, month, 16),
+                                    amountMinor: 1000000,
+                                    fingerprint: "fc-expense-\(month)"))
+        }
+        // 今個月已支出 $2,000。
+        transactions.append(txn(date(2026, 12, 10), amountMinor: 200000,
+                                fingerprint: "fc-current"))
+        // 其他帳本／待確認／垃圾桶唔可以入預測。
+        transactions.append(txn(date(2026, 11, 16), amountMinor: 9999900,
+                                fingerprint: "fc-other-ledger", ledgerName: "屋企"))
+        transactions.append(txn(date(2026, 12, 10), amountMinor: 8888800,
+                                status: .pending, fingerprint: "fc-pending"))
+        transactions.append(txn(date(2026, 11, 16), amountMinor: 7777700,
+                                fingerprint: "fc-trashed", trashed: true))
+        // 定期：年費 $1,200 攤分每月 $100 + Netflix $78。
+        var yearly = RecurringRule(merchant: "年費保險", amountMinor: 120000)
+        yearly.frequencyRaw = "yearly"
+        let rules = [yearly, RecurringRule(merchant: "Netflix", amountMinor: 7800)]
+
+        let summary = ForecastCalculator.summary(
+            transactions: transactions, recurringRules: rules,
+            ledgerName: "個人", referenceDate: date(2026, 12, 15))
+        XCTAssertEqual(summary.averageIncomeMinor, 3000000)
+        XCTAssertEqual(summary.averageExpenseMinor, 1000000)
+        XCTAssertEqual(summary.recurringMonthlyMinor, 17800)
+        XCTAssertEqual(summary.currentExpenseMinor, 200000)
+        // 預測支出 = max（過去平均， 今月已支 + 定期）= $10,000。
+        XCTAssertEqual(summary.predictedExpenseMinor, 1000000)
+        XCTAssertEqual(summary.predictedBalanceMinor, 2000000)
+
+        // 今個月使大咗：已支 $15,000，預測跟今月走。
+        transactions.append(txn(date(2026, 12, 11), amountMinor: 1300000,
+                                fingerprint: "fc-current-2"))
+        let overspent = ForecastCalculator.summary(
+            transactions: transactions, recurringRules: rules,
+            ledgerName: "個人", referenceDate: date(2026, 12, 15))
+        XCTAssertEqual(overspent.predictedExpenseMinor, 1517800)
+        XCTAssertEqual(overspent.predictedBalanceMinor, 1482200)
+    }
+
+    func testRound3ForecastEmptyAndZeroMonths() {
+        // 冇交易：平均 0，預測支出得定期，結餘負數。
+        var yearly = RecurringRule(merchant: "年費保險", amountMinor: 120000)
+        yearly.frequencyRaw = "yearly"
+        let empty = ForecastCalculator.summary(
+            transactions: [], recurringRules: [yearly],
+            ledgerName: "個人", referenceDate: date(2026, 12, 15))
+        XCTAssertEqual(empty.averageIncomeMinor, 0)
+        XCTAssertEqual(empty.averageExpenseMinor, 0)
+        XCTAssertEqual(empty.predictedExpenseMinor, 10000)
+        XCTAssertEqual(empty.predictedBalanceMinor, -10000)
+        // 得一個月有支出 $3,000：照除 3 個月平均 $1,000。
+        let oneMonth = ForecastCalculator.summary(
+            transactions: [txn(date(2026, 11, 16), amountMinor: 300000,
+                               fingerprint: "fc-one-month")],
+            recurringRules: [], ledgerName: "個人",
+            referenceDate: date(2026, 12, 15))
+        XCTAssertEqual(oneMonth.averageExpenseMinor, 100000)
+    }
+
+    // MARK: - Round 3：異常大額
+
+    func testRound3AnomalyThresholdBoundaryAndJPY() {
+        // 預設門檻 $5,000；set 0 唔會關閉，照用預設。
+        XCTAssertEqual(FeatureStore.anomalyThresholdHKD, 5000)
+        FeatureStore.anomalyThresholdHKD = 0
+        XCTAssertEqual(FeatureStore.anomalyThresholdHKD, 5000)
+        // 港幣邊界：$4,999.99 唔提醒，啱啱 $5,000 提醒。
+        XCTAssertFalse(NotificationHelper.isAnomalousExpense(
+            txn(date(2026, 12, 1), amountMinor: 499999, fingerprint: "an-below"),
+            thresholdHKD: 5000))
+        XCTAssertTrue(NotificationHelper.isAnomalousExpense(
+            txn(date(2026, 12, 1), amountMinor: 500000, fingerprint: "an-at"),
+            thresholdHKD: 5000))
+        // 日圓折合：¥96,153 ≈ HKD 4,999.96 唔提醒；¥96,154 ≈ HKD 5,000.01 提醒。
+        XCTAssertFalse(NotificationHelper.isAnomalousExpense(
+            txn(date(2026, 12, 1), merchant: "東京酒店", amountMinor: 96153,
+                currencyCode: "JPY", category: .other, fingerprint: "an-jpy-below"),
+            thresholdHKD: 5000))
+        XCTAssertTrue(NotificationHelper.isAnomalousExpense(
+            txn(date(2026, 12, 1), merchant: "東京酒店", amountMinor: 96154,
+                currencyCode: "JPY", category: .other, fingerprint: "an-jpy-at"),
+            thresholdHKD: 5000))
+        // 原檔港幣金額優先：¥100,000 估算 HKD 5,200，但原檔 HKD 4,900 就唔誤報。
+        XCTAssertFalse(NotificationHelper.isAnomalousExpense(
+            txn(date(2026, 12, 1), merchant: "東京酒店", amountMinor: 100000,
+                currencyCode: "JPY", category: .other, fingerprint: "an-jpy-hkd",
+                hkdMinor: 490000),
+            thresholdHKD: 5000))
+        // 收入／轉賬／垃圾桶大額都唔提醒。
+        XCTAssertFalse(NotificationHelper.isAnomalousExpense(
+            txn(date(2026, 12, 1), amountMinor: 900000, direction: .income,
+                fingerprint: "an-income"), thresholdHKD: 5000))
+        XCTAssertFalse(NotificationHelper.isAnomalousExpense(
+            txn(date(2026, 12, 1), amountMinor: 900000, direction: .transfer,
+                category: .other, accountName: "銀行", fingerprint: "an-transfer",
+                destinationAccount: "八達通"), thresholdHKD: 5000))
+        XCTAssertFalse(NotificationHelper.isAnomalousExpense(
+            txn(date(2026, 12, 1), amountMinor: 900000, fingerprint: "an-trashed",
+                trashed: true), thresholdHKD: 5000))
+    }
+
+    // MARK: - Round 3：多帳本隔離
+
+    func testRound3MultiLedgerIsolationStatsAndRepayment() {
+        let transactions = [
+            txn(date(2026, 12, 5), amountMinor: 10000, accountName: "Mox信用卡",
+                fingerprint: "ml-personal"),
+            txn(date(2026, 12, 5), amountMinor: 20000, accountName: "Mox信用卡",
+                fingerprint: "ml-home", ledgerName: "屋企"),
+            txn(date(2026, 12, 6), amountMinor: 30000, direction: .income,
+                category: .salary, accountName: "銀行", fingerprint: "ml-salary",
+                ledgerName: "屋企")
+        ]
+        XCTAssertEqual(LedgerStats.inLedger(transactions, ledgerName: "個人").count, 1)
+        XCTAssertEqual(LedgerStats.total(
+            LedgerStats.inLedger(transactions, ledgerName: "屋企"), direction: .expense), 20000)
+        // 還款結欠只計目前帳本：切去「屋企」就只見屋企嗰筆卡支出。
+        let rule = CardRule(name: "Mox信用卡", statementDay: 10, dueDay: 21)
+        FeatureStore.currentLedger = "屋企"
+        XCTAssertEqual(
+            CardRepaymentHelper.balanceMinor(
+                rule: rule, transactions: transactions,
+                reference: date(2026, 12, 12), calendar: calendar),
+            20000)
+        FeatureStore.currentLedger = "個人"
+        XCTAssertEqual(
+            CardRepaymentHelper.balanceMinor(
+                rule: rule, transactions: transactions,
+                reference: date(2026, 12, 12), calendar: calendar),
+            10000)
+    }
+
+    @MainActor
+    func testRound3RecurringGeneratedIntoCurrentLedger() throws {
+        FeatureStore.currentLedger = "屋企"
+        var due = RecurringRule(merchant: "屋企訂閱", amountMinor: 9800, dayOfMonth: 1)
+        due.frequencyRaw = "monthly"
+        due.nextDate = Calendar.current.date(byAdding: .day, value: -1, to: Date())
+        FeatureStore.recurringRules = [due]
+        let container = try ModelContainer(
+            for: LedgerTransaction.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        RecurringGenerator.generateDue(context: context)
+        let generated = try context.fetch(FetchDescriptor<LedgerTransaction>())
+        XCTAssertEqual(generated.count, 1)
+        XCTAssertEqual(generated.first?.ledgerName, "屋企")
+        XCTAssertEqual(generated.first?.status, .pending)
+    }
+
+    // MARK: - Round 3：多貨幣顯示換算 JPY
+
+    func testRound3JPYDisplayConversionAndRateGuards() {
+        // 顯示 JPY：冇小數位，HKD 52.00 = ¥1,000。
+        FeatureStore.displayCurrency = "JPY"
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 5200, currencyCode: "HKD"), 1000)
+        XCTAssertEqual(LedgerTransaction.format(amountMinor: 1000, currencyCode: "JPY"), "JPY 1,000")
+        // 日圓交易喺 JPY 顯示下原額不變（來回換算唔漂移）。
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 10000, currencyCode: "JPY"), 10000)
+        // 有原檔港幣金額：以 HKD 523.00 做基準折返日圓 ¥10,058。
+        let imported = txn(date(2026, 12, 1), merchant: "東京戲院", amountMinor: 10000,
+                           currencyCode: "JPY", category: .entertainment,
+                           fingerprint: "jpy-imported", hkdMinor: 52300)
+        XCTAssertEqual(FeatureStore.convertedMinor(for: imported), 10058)
+        // 顯示 HKD：¥10,000 = HKD 520.00；細寫貨幣代碼都認到。
+        FeatureStore.displayCurrency = "HKD"
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 10000, currencyCode: "JPY"), 52000)
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 10000, currencyCode: "jpy"), 52000)
+        // 自訂匯率生效；儲存匯率變 0／負數就用返後備匯率，唔俾金額變 0。
+        FeatureStore.exchangeRates = ["JPY": 0.05]
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 10000, currencyCode: "JPY"), 50000)
+        FeatureStore.exchangeRates = ["JPY": 0]
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 10000, currencyCode: "JPY"), 52000)
+        FeatureStore.exchangeRates = ["JPY": -0.05]
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 10000, currencyCode: "JPY"), 52000)
+    }
+
+    // MARK: - Round 3：訂閱年費攤分
+
+    func testRound3YearlySubscriptionAmortisation() {
+        // 日圓年費 ¥120,000：先折合 HKD 6,240，再攤分每月 HKD 520。
+        var jpyYearly = RecurringRule(merchant: "日本年費", amountMinor: 120000)
+        jpyYearly.currencyCode = "JPY"
+        jpyYearly.frequencyRaw = "yearly"
+        XCTAssertEqual(SubscriptionDueDate.monthlyEquivalentMinor(for: jpyYearly), 52000)
+        // 頻率大小寫唔敏感。
+        var capitalised = RecurringRule(merchant: "年費保險", amountMinor: 120000)
+        capitalised.frequencyRaw = "Yearly"
+        XCTAssertEqual(SubscriptionDueDate.monthlyEquivalentMinor(for: capitalised), 10000)
+        // 除唔盡四捨五入：$100 年費每月約 $8.33。
+        var odd = RecurringRule(merchant: "細年費", amountMinor: 10000)
+        odd.frequencyRaw = "yearly"
+        XCTAssertEqual(SubscriptionDueDate.monthlyEquivalentMinor(for: odd), 833)
+        // 合計：年費攤分 + 月費，停用／收入規則唔計。
+        var disabled = RecurringRule(merchant: "停用年費", amountMinor: 120000)
+        disabled.frequencyRaw = "yearly"
+        disabled.enabled = false
+        var income = RecurringRule(merchant: "年收入", amountMinor: 120000)
+        income.frequencyRaw = "yearly"
+        income.directionRaw = "income"
+        XCTAssertEqual(
+            SubscriptionDueDate.monthlyTotalMinor(rules: [
+                jpyYearly,
+                RecurringRule(merchant: "Netflix", amountMinor: 7800),
+                disabled, income
+            ]),
+            52000 + 7800)
+    }
+
+    // MARK: - Round 3：還款結欠 + 回贈計算
+
+    func testRound3RepaymentBalanceAndCashbackForeign() {
+        FeatureStore.cardRules = [
+            CardRule(name: "Mox信用卡", statementDay: 10, dueDay: 21,
+                     cashbackPercent: 1.5, last4: "1234")
+        ]
+        // 截數 10 號：12 月 5 號日圓支出（原檔 HKD 523）+ 12 月 6 號港幣 $100。
+        let jpyExpense = txn(date(2026, 12, 5), merchant: "東京戲院", amountMinor: 10000,
+                             currencyCode: "JPY", category: .entertainment,
+                             accountName: "Mox信用卡", fingerprint: "rb-jpy",
+                             hkdMinor: 52300, cardLast4: "1234")
+        let hkdExpense = txn(date(2026, 12, 6), amountMinor: 10000,
+                             accountName: "Mox信用卡", fingerprint: "rb-hkd",
+                             cardLast4: "1234")
+        let rule = CardRule(name: "Mox信用卡", statementDay: 10, dueDay: 21,
+                            cashbackPercent: 1.5, last4: "1234")
+        XCTAssertEqual(
+            CardRepaymentHelper.balanceMinor(
+                rule: rule, transactions: [jpyExpense, hkdExpense],
+                reference: date(2026, 12, 12), calendar: calendar),
+            52300 + 10000)
+        // 回贈以原貨幣計：¥10,000 × 1.5% = ¥150，顯示折合 HKD 7.80。
+        XCTAssertEqual(CashbackHelper.cashbackMinor(for: jpyExpense), 150)
+        XCTAssertEqual(FeatureStore.convertedMinor(amountMinor: 150, currencyCode: "JPY"), 780)
+        XCTAssertEqual(CashbackHelper.cashbackMinor(for: hkdExpense), 150)
+        // 四捨五入邊界：$33.33 × 1.5% = $0.49995 → $0.50。
+        let rounding = txn(date(2026, 12, 6), amountMinor: 3333,
+                           accountName: "Mox信用卡", fingerprint: "rb-round",
+                           cardLast4: "1234")
+        XCTAssertEqual(CashbackHelper.cashbackMinor(for: rounding), 50)
+        // 回贈率 0／負數／異常大都回 0，唔 crash。
+        for percent in [0.0, -1.0, 1e308] {
+            FeatureStore.cardRules = [
+                CardRule(name: "Mox信用卡", statementDay: 10, dueDay: 21,
+                         cashbackPercent: percent, last4: "1234")
+            ]
+            XCTAssertEqual(CashbackHelper.cashbackMinor(for: hkdExpense), 0)
+        }
+    }
+
+    // MARK: - Round 3：待確認 auto-confirm threshold
+
+    func testRound3AutoConfirmThresholdAndTrusted() {
+        // 門檻 $100：啱啱 $100 自動確認，$100.01 入待確認，$0 唔自動確認。
+        FeatureStore.autoConfirmThresholdHKD = 100
+        XCTAssertTrue(FeatureStore.shouldAutoConfirm(
+            merchant: "惠康", amountMinor: 10000, currencyCode: "HKD"))
+        XCTAssertFalse(FeatureStore.shouldAutoConfirm(
+            merchant: "惠康", amountMinor: 10001, currencyCode: "HKD"))
+        XCTAssertFalse(FeatureStore.shouldAutoConfirm(
+            merchant: "惠康", amountMinor: 0, currencyCode: "HKD"))
+        // 外幣折合港幣比較：¥1,000 ≈ HKD 52 自動確認；¥2,000 ≈ HKD 104 唔會。
+        XCTAssertTrue(FeatureStore.shouldAutoConfirm(
+            merchant: "東京便利店", amountMinor: 1000, currencyCode: "JPY"))
+        XCTAssertFalse(FeatureStore.shouldAutoConfirm(
+            merchant: "東京便利店", amountMinor: 2000, currencyCode: "JPY"))
+        // 門檻 0 = 關閉，細額都入待確認。
+        FeatureStore.autoConfirmThresholdHKD = 0
+        XCTAssertFalse(FeatureStore.shouldAutoConfirm(
+            merchant: "惠康", amountMinor: 100, currencyCode: "HKD"))
+        // 信任商戶：大小寫／空格唔敏感，大額都自動確認。
+        FeatureStore.trustedMerchants = [" MTR "]
+        XCTAssertTrue(FeatureStore.shouldAutoConfirm(
+            merchant: "mtr", amountMinor: 999900, currencyCode: "HKD"))
+        XCTAssertFalse(FeatureStore.shouldAutoConfirm(
+            merchant: "港鐵", amountMinor: 999900, currencyCode: "HKD"))
+        // 空信任商戶唔可以令空商戶名自動確認。
+        FeatureStore.trustedMerchants = [""]
+        XCTAssertFalse(FeatureStore.shouldAutoConfirm(
+            merchant: "", amountMinor: 999900, currencyCode: "HKD"))
+    }
+
+    // MARK: - Round 3：商戶學習規則
+
+    func testRound3MerchantLearningRules() {
+        // 學咗之後 trim／大小寫都搵得返；再學就覆寫。
+        FeatureStore.learn(merchant: " 麥當勞 ", categoryRaw: "餐飲", accountName: "八達通")
+        XCTAssertEqual(FeatureStore.learned(for: "麥當勞")?.categoryRaw, "餐飲")
+        XCTAssertEqual(FeatureStore.learned(for: "麥當勞")?.accountName, "八達通")
+        FeatureStore.learn(merchant: "麥當勞", categoryRaw: "餐飲", accountName: "信用卡")
+        XCTAssertEqual(FeatureStore.learned(for: "麥當勞")?.accountName, "信用卡")
+        // 空分類／空戶口／未知商戶唔可以覆寫或者新建規則。
+        FeatureStore.learn(merchant: "麥當勞", categoryRaw: "", accountName: "現金")
+        XCTAssertEqual(FeatureStore.learned(for: "麥當勞")?.accountName, "信用卡")
+        FeatureStore.learn(merchant: "未知商戶", categoryRaw: "餐飲", accountName: "現金")
+        XCTAssertNil(FeatureStore.learned(for: "未知商戶"))
+        FeatureStore.learn(merchant: "  ", categoryRaw: "餐飲", accountName: "現金")
+        XCTAssertNil(FeatureStore.learned(for: ""))
+        // 戶口名有「|」都解析得返。
+        FeatureStore.learn(merchant: "茶餐廳", categoryRaw: "餐飲", accountName: "現金|屋企")
+        XCTAssertEqual(FeatureStore.learned(for: "茶餐廳")?.categoryRaw, "餐飲")
+        XCTAssertEqual(FeatureStore.learned(for: "茶餐廳")?.accountName, "現金|屋企")
+        // 刪除 trim／大小寫唔敏感。
+        FeatureStore.learn(merchant: "MTR", categoryRaw: "交通", accountName: "八達通")
+        XCTAssertNotNil(FeatureStore.learned(for: "mtr"))
+        FeatureStore.removeLearned(merchant: " mtr ")
+        XCTAssertNil(FeatureStore.learned(for: "MTR"))
+    }
+
+    @MainActor
+    func testRound3MerchantLearningRenameCustomCategory() throws {
+        let container = try ModelContainer(
+            for: LedgerTransaction.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let transaction = txn(date(2026, 12, 1), merchant: "拼多多", amountMinor: 5000,
+                              category: .other, fingerprint: "learn-rename",
+                              customCategoryName: "舊分類")
+        context.insert(transaction)
+        try context.save()
+        FeatureStore.learn(merchant: "拼多多", categoryRaw: "舊分類", accountName: "信用卡")
+        FeatureStore.renameCustomCategory(from: "舊分類", to: "新分類", context: context)
+        XCTAssertEqual(transaction.customCategoryName, "新分類")
+        XCTAssertEqual(FeatureStore.learned(for: "拼多多")?.categoryRaw, "新分類")
+        XCTAssertEqual(FeatureStore.learned(for: "拼多多")?.accountName, "信用卡")
+    }
+
+    // MARK: - Round 5：LocalAI 本機問答 HK 場景（固定「今日」2026-12-13）
+
+    /// 合成 HK 帳本：今個月支出 HKD 708、收入 HKD 30,228；上個月支出 HKD 350。
+    /// 含信用卡還款／八達通增值轉賬、惠康退款（收入方向）、待確認、
+    /// 垃圾桶（待確認＋已確認各一筆）——全部唔可以入支出總額。
+    private func round5Seed() -> [LedgerTransaction] {
+        [
+            // 上個月（2026-11）：支出 350、薪金 30,000
+            txn(date(2026, 11, 5), merchant: "惠康", amountMinor: 20000, fingerprint: "r5-nov-wellcome"),
+            txn(date(2026, 11, 6), merchant: "麥當勞", amountMinor: 10000,
+                category: .dining, fingerprint: "r5-nov-mcd"),
+            txn(date(2026, 11, 7), merchant: "港鐵", amountMinor: 5000,
+                category: .transport, accountName: "八達通", fingerprint: "r5-nov-mtr"),
+            txn(date(2026, 11, 10), merchant: "公司", amountMinor: 3000000,
+                direction: .income, category: .salary, accountName: "銀行",
+                fingerprint: "r5-nov-salary"),
+            // 今個月（2026-12）支出：超市 350（惠康 128＋「惠康 」72 trim 合併、百佳 150）
+            txn(date(2026, 12, 2), merchant: "惠康", amountMinor: 12800, fingerprint: "r5-wellcome-1"),
+            txn(date(2026, 12, 3), merchant: "惠康 ", amountMinor: 7200, fingerprint: "r5-wellcome-2"),
+            txn(date(2026, 12, 5), merchant: "百佳", amountMinor: 15000, fingerprint: "r5-parknshop"),
+            // 餐飲 210、交通 45、訂閱 78、便利店 25
+            txn(date(2026, 12, 6), merchant: "麥當勞", amountMinor: 5800,
+                category: .dining, fingerprint: "r5-mcd-1"),
+            txn(date(2026, 12, 7), merchant: "譚仔三哥", amountMinor: 6200,
+                category: .dining, fingerprint: "r5-tamjai"),
+            txn(date(2026, 12, 8), merchant: "港鐵", amountMinor: 4500,
+                category: .transport, accountName: "八達通", fingerprint: "r5-mtr"),
+            txn(date(2026, 12, 9), merchant: "Netflix", amountMinor: 7800,
+                category: .subscription, fingerprint: "r5-netflix"),
+            txn(date(2026, 12, 12), merchant: "茶餐廳", amountMinor: 4800,
+                category: .dining, accountName: "現金", fingerprint: "r5-yesterday"),
+            txn(date(2026, 12, 13, hour: 9), merchant: "7-Eleven", amountMinor: 2500,
+                category: .convenience, accountName: "八達通", fingerprint: "r5-today-711"),
+            txn(date(2026, 12, 13, hour: 10), merchant: "麥當勞", amountMinor: 4200,
+                category: .dining, accountName: "八達通", fingerprint: "r5-today-mcd"),
+            // 今個月收入 30,228：薪金 30,000＋惠康退款 28＋今日 FPS 收款 200
+            txn(date(2026, 12, 11), merchant: "公司", amountMinor: 3000000,
+                direction: .income, category: .salary, accountName: "銀行",
+                fingerprint: "r5-salary"),
+            txn(date(2026, 12, 11), merchant: "惠康", amountMinor: 2800,
+                direction: .income, fingerprint: "r5-refund"),
+            txn(date(2026, 12, 13, hour: 11), merchant: "朋友", amountMinor: 20000,
+                direction: .income, category: .social, accountName: "銀行",
+                fingerprint: "r5-today-fps"),
+            // 轉賬唔計支出／收入：信用卡還款 2,000、八達通增值 100
+            txn(date(2026, 12, 10), merchant: "信用卡還款", amountMinor: 200000,
+                direction: .transfer, category: .other, accountName: "銀行",
+                fingerprint: "r5-repayment", destinationAccount: "信用卡"),
+            txn(date(2026, 12, 10), merchant: "八達通", amountMinor: 10000,
+                direction: .transfer, category: .transport, accountName: "銀行",
+                fingerprint: "r5-topup", destinationAccount: "八達通"),
+            // 待確認 2 筆唔計支出；垃圾桶待確認＋已確認都唔計任何總額
+            txn(date(2026, 12, 1), merchant: "HKTVmall", amountMinor: 30000,
+                category: .shopping, status: .pending, fingerprint: "r5-pending-1"),
+            txn(date(2026, 12, 13, hour: 11), merchant: "Keeta", amountMinor: 11000,
+                category: .dining, status: .pending, fingerprint: "r5-pending-2"),
+            txn(date(2026, 12, 13, hour: 11), merchant: "拼多多", amountMinor: 99900,
+                category: .shopping, status: .pending, fingerprint: "r5-pending-trashed",
+                trashed: true),
+            txn(date(2026, 12, 13, hour: 11), merchant: "百佳", amountMinor: 88800,
+                fingerprint: "r5-confirmed-trashed", trashed: true)
+        ]
+    }
+
+    private var round5Now: Date { date(2026, 12, 13) }
+
+    private func round5Answer(_ question: String,
+                              transactions: [LedgerTransaction]? = nil) -> String {
+        LocalAIAnswer.answer(question: question,
+                             transactions: transactions ?? round5Seed(),
+                             now: round5Now)
+    }
+
+    func testRound5LocalAIMonthTodayTopCategoryZh() {
+        // 今個月：支出 708（退款 28 唔扣支出、入收入 30,228；轉賬／待確認／垃圾桶排除）
+        let month = round5Answer("今個月使咗幾多？")
+        XCTAssertTrue(month.contains("HKD 708.00"), "實際：\(month)")
+        XCTAssertTrue(month.contains("HKD 30,228.00"), "實際：\(month)")
+        XCTAssertTrue(round5Answer("呢個月洗咗幾多").contains("HKD 708.00"))
+        // 今日：7-Eleven 25＋麥當勞 42＝67；今日餐飲 42；今日收入 FPS 200
+        XCTAssertTrue(round5Answer("今日使咗幾多？").contains("HKD 67.00"))
+        XCTAssertTrue(round5Answer("今日餐飲使咗幾多？").contains("HKD 42.00"))
+        let todayIncome = round5Answer("今日收入幾多？")
+        XCTAssertTrue(todayIncome.contains("HKD 200.00"), "實際：\(todayIncome)")
+        XCTAssertTrue(todayIncome.contains("HKD 133.00"), "實際：\(todayIncome)")
+        // 今日邊度使最多要收窄到今日（餐飲 42），唔係今個月超市 350
+        let todayTop = round5Answer("今日邊度使最多？")
+        XCTAssertTrue(todayTop.contains("餐飲") && todayTop.contains("HKD 42.00"),
+                      "實際：\(todayTop)")
+        // 邊度使最多：超市總額 350；分類總額：餐飲 210 共 4 筆
+        let top = round5Answer("邊度使最多？")
+        XCTAssertTrue(top.contains("超市") && top.contains("HKD 350.00"), "實際：\(top)")
+        let dining = round5Answer("今個月餐飲使咗幾多？")
+        XCTAssertTrue(dining.contains("HKD 210.00") && dining.contains("4 筆"),
+                      "實際：\(dining)")
+        // 邊日使最多：12 月 5 號百佳 150
+        XCTAssertTrue(round5Answer("邊日使最多？").contains("HKD 150.00"))
+        for question in ["今個月使咗幾多？", "今日使咗幾多？", "邊度使最多？", "邊日使最多？"] {
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
+    }
+
+    func testRound5LocalAILastMonthAndComparisonZh() {
+        let last = round5Answer("上個月使咗幾多？")
+        XCTAssertTrue(last.contains("HKD 350.00") && last.contains("HKD 30,000.00"),
+                      "實際：\(last)")
+        let lastTop = round5Answer("上個月邊度使最多？")
+        XCTAssertTrue(lastTop.contains("超市") && lastTop.contains("HKD 200.00"),
+                      "實際：\(lastTop)")
+        // 比較：708 vs 350，多 358（+102.3%），升得最多超市 +150
+        for question in ["同上個月比點？", "比起上個月點？", "同上個月比較下"] {
+            let answer = round5Answer(question)
+            XCTAssertTrue(answer.contains("HKD 708.00") && answer.contains("HKD 350.00")
+                          && answer.contains("HKD 358.00") && answer.contains("102.3%"),
+                          "問題「\(question)」實際：\(answer)")
+            XCTAssertTrue(answer.contains("超市") && answer.contains("HKD 150.00"),
+                          "問題「\(question)」實際：\(answer)")
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
+        // 上個月冇支出：唔好答 +0.0%
+        let onlyThisMonth = [txn(date(2026, 12, 2), amountMinor: 10000, fingerprint: "r5-only")]
+        let answer = round5Answer("同上個月比點？", transactions: onlyThisMonth)
+        XCTAssertTrue(answer.contains("上個月未有支出"), "實際：\(answer)")
+        XCTAssertFalse(answer.contains("0.0%"), "實際：\(answer)")
+    }
+
+    func testRound5LocalAIBudgetRemainingZh() {
+        UserDefaults.standard.set(1000.0, forKey: "monthlyBudgetHKD")
+        // 「仲可以洗幾多」冇「剩」字都要答剩額 292，唔係只答百分比
+        for question in ["預算仲可以洗幾多？", "仲可以洗幾多？", "預算仲剩幾多？"] {
+            let answer = round5Answer(question)
+            XCTAssertTrue(answer.contains("HKD 292.00"), "問題「\(question)」實際：\(answer)")
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
+        // 問已用百分比照舊
+        let used = round5Answer("預算用咗幾多？")
+        XCTAssertTrue(used.contains("70.8%") && used.contains("HKD 1,000.00"),
+                      "實際：\(used)")
+        // 超支：預算 500，支出 708，超 208
+        UserDefaults.standard.set(500.0, forKey: "monthlyBudgetHKD")
+        XCTAssertTrue(round5Answer("預算仲可以洗幾多？").contains("超支 HKD 208.00"))
+        // 未設定預算：講明未設定＋今個月支出
+        UserDefaults.standard.removeObject(forKey: "monthlyBudgetHKD")
+        let unset = round5Answer("仲可以洗幾多？")
+        XCTAssertTrue(unset.contains("未設定") && unset.contains("HKD 708.00"),
+                      "實際：\(unset)")
+    }
+
+    func testRound5LocalAISubscriptionCountAndTotalZh() {
+        var yearly = RecurringRule(merchant: "年費保險", amountMinor: 120000)
+        yearly.frequencyRaw = "yearly"
+        var disabled = RecurringRule(merchant: "已停用訂閱", amountMinor: 99900)
+        disabled.enabled = false
+        var incomeRule = RecurringRule(merchant: "定期收入", amountMinor: 50000)
+        incomeRule.directionRaw = "income"
+        FeatureStore.recurringRules = [
+            RecurringRule(merchant: "Netflix", amountMinor: 7800),
+            RecurringRule(merchant: "Spotify", amountMinor: 5800),
+            yearly, disabled, incomeRule
+        ]
+        // 每月等值 78＋58＋1200/12＝236；總數 3（停用／收入規則唔計）；實際支出 78
+        for question in ["訂閱總數幾多？", "訂閱每月幾多？", "我有幾多個訂閱？"] {
+            let answer = round5Answer(question)
+            XCTAssertTrue(answer.contains("HKD 236.00") && answer.contains("共 3 個訂閱")
+                          && answer.contains("HKD 78.00"),
+                          "問題「\(question)」實際：\(answer)")
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
+    }
+
+    func testRound5LocalAIPendingNetAssetsIncomeZh() {
+        // 待確認 2 筆：垃圾桶嗰筆待確認唔計；「今日」唔可以搶走待確認意圖
+        for question in ["有幾多待確認？", "有幾多未確認交易？", "今日有幾多待確認？"] {
+            let answer = round5Answer(question)
+            XCTAssertTrue(answer.contains("2 筆待確認"), "問題「\(question)」實際：\(answer)")
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
+        // 淨資產：期初 10,050＋全部收入 60,228−全部支出 1,058＝69,020（轉賬中性）
+        FeatureStore.openingBalances = ["銀行": 1000000, "八達通": 5000]
+        XCTAssertTrue(round5Answer("淨資產幾多？").contains("HKD 69,020.00"))
+        // 收入：30,228，支出 708，結餘 29,520
+        let income = round5Answer("今個月收入幾多？")
+        XCTAssertTrue(income.contains("HKD 30,228.00") && income.contains("HKD 29,520.00"),
+                      "實際：\(income)")
+        XCTAssertTrue(round5Answer("今個月出糧幾多？").contains("HKD 30,228.00"))
+        // 薪金分類係收入：唔可以答「薪金支出 0」
+        let salary = round5Answer("今個月薪金幾多？")
+        XCTAssertTrue(salary.contains("收入 HKD 30,000.00"), "實際：\(salary)")
+        XCTAssertFalse(salary.contains("支出 HKD 0.00"), "實際：\(salary)")
+    }
+
+    func testRound5LocalAIBiggestAndMerchantRankingZh() {
+        // 最大一筆：百佳 150（轉賬 2,000、待確認、垃圾桶 888 全部排除）
+        for question in ["最大一筆消費係咩？", "最大嗰筆係邊筆？", "邊間商戶最大一筆？"] {
+            let answer = round5Answer(question)
+            XCTAssertTrue(answer.contains("百佳") && answer.contains("HKD 150.00"),
+                          "問題「\(question)」實際：\(answer)")
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
+        // 分類內最大一筆：餐飲譚仔三哥 62，唔係餐飲總額 210
+        let diningBiggest = round5Answer("餐飲最大一筆係邊筆？")
+        XCTAssertTrue(diningBiggest.contains("譚仔三哥")
+                      && diningBiggest.contains("HKD 62.00"), "實際：\(diningBiggest)")
+        // 最大一筆收入：公司薪金 30,000
+        let incomeBiggest = round5Answer("最大一筆收入係咩？")
+        XCTAssertTrue(incomeBiggest.contains("公司")
+                      && incomeBiggest.contains("HKD 30,000.00"), "實際：\(incomeBiggest)")
+        // 邊間商戶使最多：「惠康 」trim 後同「惠康」合併 200，贏百佳 150；
+        // 惠康退款 28 係收入，唔扣支出排行
+        let topMerchant = round5Answer("邊間商戶使最多？")
+        XCTAssertTrue(topMerchant.contains("惠康") && topMerchant.contains("HKD 200.00"),
+                      "實際：\(topMerchant)")
+        // 商戶排行頭五名次序：惠康 200、百佳 150、麥當勞 100、Netflix 78、譚仔三哥 62
+        let ranking = round5Answer("商戶排行")
+        let expectedOrder = ["惠康", "百佳", "麥當勞", "Netflix", "譚仔三哥"]
+        var positions: [Int] = []
+        for merchant in expectedOrder {
+            let position = ranking.range(of: merchant).map {
+                ranking.distance(from: ranking.startIndex, to: $0.lowerBound)
+            }
+            XCTAssertNotNil(position, "排行欠 \(merchant)，實際：\(ranking)")
+            positions.append(position ?? -1)
+        }
+        XCTAssertEqual(positions, positions.sorted(), "排行次序錯，實際：\(ranking)")
+        XCTAssertTrue(ranking.contains("HKD 100.00") && ranking.contains("HKD 62.00"),
+                      "實際：\(ranking)")
+        XCTAssertFalse(ranking.contains("茶餐廳"), "頭五名唔應有第六名，實際：\(ranking)")
+        XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "商戶排行"))
+    }
+
+    func testRound5LocalAITodayExcludesFuture() {
+        // 聽日（未來日期）交易唔可以當今日支出／今日最大一筆
+        let transactions = [
+            txn(date(2026, 12, 12), merchant: "茶餐廳", amountMinor: 2000,
+                category: .dining, fingerprint: "r5-future-yesterday"),
+            txn(date(2026, 12, 13, hour: 9), merchant: "7-Eleven", amountMinor: 1000,
+                category: .convenience, fingerprint: "r5-future-today"),
+            txn(date(2026, 12, 14), merchant: "壽司郎", amountMinor: 50000,
+                category: .dining, fingerprint: "r5-future-tomorrow")
+        ]
+        XCTAssertTrue(round5Answer("今日使咗幾多？", transactions: transactions)
+            .contains("HKD 10.00"))
+        let biggest = round5Answer("今日最大一筆係咩？", transactions: transactions)
+        XCTAssertTrue(biggest.contains("7-Eleven") && biggest.contains("HKD 10.00"),
+                      "實際：\(biggest)")
+    }
+
+    func testRound5LocalAIEnglishQuestions() {
+        FeatureStore.appLanguage = "en"
+        UserDefaults.standard.set(1000.0, forKey: "monthlyBudgetHKD")
+        FeatureStore.openingBalances = ["銀行": 1000000, "八達通": 5000]
+        FeatureStore.recurringRules = [
+            RecurringRule(merchant: "Netflix", amountMinor: 7800),
+            RecurringRule(merchant: "Spotify", amountMinor: 5800)
+        ]
+        let cases: [(question: String, expected: [String])] = [
+            ("How much did I spend this month?", ["HKD 708.00", "HKD 30,228.00"]),
+            ("How much did I spend last month?", ["HKD 350.00"]),
+            ("Where did I spend the most?", ["Supermarket", "HKD 350.00"]),
+            ("Which category did I spend most on?", ["Supermarket", "HKD 350.00"]),
+            ("What is the biggest category this month?", ["Supermarket", "HKD 350.00"]),
+            ("How much did I spend today?", ["HKD 67.00"]),
+            ("How much did I spend on food this month?", ["Dining", "HKD 210.00"]),
+            ("Compare this month to last month", ["HKD 708.00", "HKD 350.00", "102.3%"]),
+            ("How much budget do I have left?", ["HKD 292.00"]),
+            ("How much can I still spend?", ["HKD 292.00"]),
+            ("How many subscriptions do I have?", ["2 subscriptions", "HKD 136.00"]),
+            ("How many pending transactions?", ["2 pending"]),
+            ("What are my net assets?", ["HKD 69,020.00"]),
+            ("What is my net worth?", ["HKD 69,020.00"]),
+            ("What was my largest expense this month?", ["百佳", "HKD 150.00"]),
+            ("Which merchant did I spend most on?", ["惠康", "HKD 200.00"]),
+            ("Top merchants this month", ["惠康", "百佳", "麥當勞"]),
+            ("How much income did I get this month?", ["HKD 30,228.00", "HKD 29,520.00"]),
+            ("How much salary did I get this month?", ["HKD 30,000.00"])
+        ]
+        for (question, expected) in cases {
+            let answer = round5Answer(question)
+            for fragment in expected {
+                XCTAssertTrue(answer.contains(fragment),
+                              "問題「\(question)」欠「\(fragment)」，實際：\(answer)")
+            }
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
+        // 英文答案唔可以漏中文分類名
+        XCTAssertFalse(round5Answer("Where did I spend the most?").contains("超市"))
+        // 訂閱總數：2 個規則，實際支出 78
+        let subscriptions = round5Answer("How many subscriptions do I have?")
+        XCTAssertTrue(subscriptions.contains("2 subscriptions in total")
+                      && subscriptions.contains("HKD 78.00"), "實際：\(subscriptions)")
+        FeatureStore.appLanguage = "zh-Hant"
+    }
+
+    func testRound5LocalAIEnglishSubstringTrapsAndNonLedger() {
+        // 英文字界：current≠rent、business≠bus、great/weather≠eat、learn≠earn
+        let current = round5Answer("What is my current spending this month?")
+        XCTAssertTrue(current.contains("HKD 708.00"), "實際：\(current)")
+        XCTAssertFalse(current.contains("家居水電"), "實際：\(current)")
+        let business = round5Answer("What are my business expenses this month?")
+        XCTAssertTrue(business.contains("HKD 708.00"), "實際：\(business)")
+        XCTAssertFalse(business.contains("交通"), "實際：\(business)")
+        let great = round5Answer("Great, how much did I spend this month?")
+        XCTAssertTrue(great.contains("HKD 708.00"), "實際：\(great)")
+        for question in ["今日天氣點？", "What is the weather today?",
+                         "I want to learn English", "八達通儲值點整？"] {
+            XCTAssertFalse(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
+    }
+
+    func testRound5LocalAIEmptyDataAllQuestions() {
+        // 零數據：每條問題都要有答案、係記帳問題，唔好 crash 或者答錯分支
+        let questions = ["今個月使咗幾多？", "邊度使最多？", "今日使咗幾多？",
+                         "同上個月比點？", "預算仲可以洗幾多？", "訂閱總數幾多？",
+                         "有幾多待確認？", "淨資產幾多？", "最大一筆消費係咩？",
+                         "商戶排行", "今個月收入幾多？", "邊日使最多？"]
+        for question in questions {
+            let answer = round5Answer(question, transactions: [])
+            XCTAssertFalse(answer.isEmpty, question)
+            XCTAssertTrue(answer.contains("0.00") || answer.contains("0 筆")
+                          || answer.contains("未有") || answer.contains("未設定")
+                          || answer.contains("一樣"),
+                          "問題「\(question)」實際：\(answer)")
+            XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: question), question)
+        }
     }
 }

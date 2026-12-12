@@ -764,14 +764,17 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
     }
 
     init(rule: RecurringRule) {
-        let divisor = rule.currencyCode == "JPY" ? 1.0 : 100.0
+        // JPY／KRW 零小數位：直接用 minor 整數做文字，唔經 Double
+        // （超大 minor 轉 Double 再 Int() 會溢出 crash）。
+        let code = rule.currencyCode.uppercased()
+        let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
         let amount = Double(rule.amountMinor) / divisor
         let expiry = SubscriptionRadarStore.expiryDate(forRuleID: rule.id)
         self.init(
             id: rule.id,
             isNew: false,
             name: rule.merchant,
-            amountText: amount == amount.rounded() ? String(Int(amount)) : String(format: "%.2f", amount),
+            amountText: divisor == 1.0 ? String(rule.amountMinor) : (amount == amount.rounded() ? String(Int(amount)) : String(format: "%.2f", amount)),
             currencyCode: rule.currencyCode,
             cycleRaw: rule.frequencyRaw.lowercased(),
             nextDate: SubscriptionDueDate.nextDueDate(for: rule),
@@ -809,13 +812,8 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
     }
 
     var amountMinor: Int? {
-        // 貼上 "inf"／超長數字唔好令 Int() 轉換 crash。
-        guard let amount = Double(amountText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              amount.isFinite, amount > 0 else { return nil }
-        let multiplier = currencyCode == "JPY" ? 1.0 : 100.0
-        let scaled = (amount * multiplier).rounded()
-        guard scaled.isFinite, scaled < 9_000_000_000_000_000_000.0 else { return nil }
-        return Int(scaled)
+        // 統一經 parseAmountMinor：擋 "inf"／超長數字貼上，KRW 零小數位、THB 兩位。
+        SplitCalculator.parseAmountMinor(amountText, currencyCode: currencyCode)
     }
 
     var isValid: Bool {
@@ -876,6 +874,12 @@ struct SubscriptionRuleEditorView: View {
         AppLanguage.text(zh, en, code: appLanguage)
     }
 
+    /// 貨幣選項同其他入帳頁一致（含 KRW／THB）；舊規則貨幣唔喺清單都要顯示到。
+    private var currencyOptions: [String] {
+        let options = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP"]
+        return options.contains(draft.currencyCode) ? options : options + [draft.currencyCode]
+    }
+
     private var accounts: [String] {
         accountOptions.contains(draft.accountName) ? accountOptions : accountOptions + [draft.accountName]
     }
@@ -890,10 +894,15 @@ struct SubscriptionRuleEditorView: View {
                 Section(t("基本", "Basics")) {
                     TextField(t("名稱，例如 Netflix 標準", "Name, e.g. Netflix Standard"), text: $draft.name)
                     HStack(spacing: 8) {
-                        Text(draft.currencyCode)
-                            .foregroundStyle(Theme.secondaryText)
                         TextField(t("金額", "Amount"), text: $draft.amountText)
                             .keyboardType(.decimalPad)
+                        Picker(t("貨幣", "Currency"), selection: $draft.currencyCode) {
+                            ForEach(currencyOptions, id: \.self) { code in
+                                Text(code).tag(code)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
                     }
                     if draft.amountText.trimmingCharacters(in: .whitespaces).isEmpty {
                         Text(t("家居賬單金額自己填返。", "Enter your own amount for utility bills."))
@@ -1036,6 +1045,7 @@ struct SubscriptionCatalogView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(t("清除搜尋", "Clear search"))
                 }
             }
             .padding(.horizontal, 10)

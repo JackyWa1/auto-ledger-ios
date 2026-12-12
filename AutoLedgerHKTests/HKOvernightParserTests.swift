@@ -10,10 +10,18 @@ import XCTest
 /// 商戶抽取、分類表），唔係照抄 parser 輸出。
 ///
 /// 已知疑似缺口（未喺度 assert，避免將 bug 鎖死，待 parent 決定）：
-/// - AUD／NT$／KRW／THB 等外幣未支援：冇貨幣標記會被忽略，
-///   「A$45」會誤讀做港幣；加幣種要連匯率表同 KRW 零小數位一齊做。
+/// - AUD／NT$ 等外幣未支援：冇貨幣標記會被忽略，
+///   「A$45」會誤讀做港幣。KRW／THB 已喺 Round3 支援
+///   （KRW 零小數位，Models／CoreFeatures 匯率同步）。
 /// - 淘寶／拼多多「¥88」按現行設計當 JPY＋待確認，唔會按商戶推斷 CNY。
-/// - 信用卡結單到期／結欠通知、櫃員機提款未有專門方向處理。
+/// - 櫃員機提款未有專門方向處理；結單／賬單「應繳」通知同
+///   付款失敗／退票通知 Round3 起忽略（錢未郁過）。
+/// - Round4 adversarial：零／超大（minor > 一萬億）／畸形逗號／三位小數
+///   金額拒絕，唔拎結餘頂替；最低還款／結單備妥／未來扣賬／OTP 授權／
+///   釣魚點擊連結忽略（明確完成字眼贏）；金額計分改最近關鍵字贏；
+///   全形英數字正規化；卡尾號支援尾四位／last 4 digits／xxxx- 遮罩，
+///   「Card HKD 1234」金額唔再誤當尾號。日期本身唔解析，舊／未來日期
+///   嘅已完成交易照常入帳，未來扣賬通知先忽略。
 final class HKOvernightParserTests: XCTestCase {
 
     private struct Case {
@@ -313,5 +321,321 @@ final class HKOvernightParserTests: XCTestCase {
         XCTAssertTrue(BankMessageParser.looksLikeIncome("轉數快收款 HKD 500"))
         XCTAssertFalse(BankMessageParser.looksLikeIncome("繳費 HKD 100"))
     }
-}
+    // MARK: - Round3：轉數快 FPS（轉出／商戶付款／英文收款／電話代理）
 
+    func testFPSRound3() {
+        check([
+            Case(message: "轉數快轉賬成功 HKD 300.00，收款人：陳大文", amountMinor: 30000, direction: .transfer, merchant: "陳大文", category: .other, needsReview: false),
+            Case(message: "轉數快付款成功 HKD 45.00，商戶：茶餐廳", amountMinor: 4500, direction: .expense, merchant: "茶餐廳", category: .dining, needsReview: false),
+            // 英文 FPS 收款冇商戶抽取格式：收入＋待確認，唔好估付款人。
+            Case(message: "FPS: HKD 500.00 received from CHAN TAI MAN", amountMinor: 50000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+            // 付款人係電話號碼：唔當商戶名，收入＋待確認。
+            Case(message: "轉數快收款 HKD 200.00，付款人：9123 4567", amountMinor: 20000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+        ])
+        checkIgnored([
+            "轉數快登記成功，電話號碼已綁定",
+        ])
+    }
+
+    // MARK: - Round3：支票（存入／付款／開出／退票）
+
+    func testChequeRound3() {
+        check([
+            Case(message: "支票存入 HKD 10,000.00，結餘 HKD 25,000.00", amountMinor: 1000000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+            Case(message: "支票付款 HKD 5,000.00，收款人：陳大文", amountMinor: 500000, direction: .expense, merchant: "陳大文", category: .other, needsReview: false),
+            Case(message: "已開出支票 HKD 5,000.00，收款人：陳大文", amountMinor: 500000, direction: .expense, merchant: "陳大文", category: .other, needsReview: false),
+        ])
+        // 退票即係錢冇郁過，唔入帳。
+        checkIgnored([
+            "支票退票 HKD 5,000.00，請聯絡本行",
+        ])
+    }
+
+    // MARK: - Round3：自動轉賬 autopay 賬單（成功／失敗／應繳通知）
+
+    func testAutopayBillsRound3() {
+        check([
+            Case(message: "自動轉賬繳費：香港寬頻 HKD 298.00 已扣賬", amountMinor: 29800, direction: .expense, merchant: "香港寬頻", category: .home, needsReview: false),
+            Case(message: "Autopay: HKD 298.00 paid to HKBN", amountMinor: 29800, direction: .expense, merchant: "HKBN", category: .home, needsReview: false),
+        ])
+        // 失敗同應繳都係未俾嘅錢：忽略，唔好當支出。
+        checkIgnored([
+            "自動轉賬失敗：中電 HKD 456.78 未能扣賬，請確保戶口有足夠結餘",
+            "中電賬單：本期應繳 HKD 456.78，到期日 2026-12-20",
+            "信用卡結單：本期應繳 HKD 5,000.00，到期日 2026-12-25",
+        ])
+    }
+
+    // MARK: - Round3：保險保費／學費
+
+    func testInsuranceAndTuitionRound3() {
+        check([
+            Case(message: "保費自動扣賬 HKD 1,250.00，商戶：宏利保險", amountMinor: 125000, direction: .expense, merchant: "宏利保險", category: .home, needsReview: false),
+            Case(message: "家居保險年費付款成功 HKD 3,600.00", amountMinor: 360000, direction: .expense, merchant: "未知商戶", category: .home, needsReview: true),
+            Case(message: "MANULIFE INSURANCE premium HKD 1,250.00 was charged", amountMinor: 125000, direction: .expense, merchant: "未知商戶", category: .home, needsReview: true),
+            Case(message: "學費自動扣賬 HKD 4,500.00，商戶：聖保羅學校", amountMinor: 450000, direction: .expense, merchant: "聖保羅學校", category: .education, needsReview: false),
+            Case(message: "補習社付款 HKD 1,800.00，商戶：英皇教育", amountMinor: 180000, direction: .expense, merchant: "英皇教育", category: .education, needsReview: false),
+            Case(message: "幼稚園學費付款成功 HKD 3,200.00", amountMinor: 320000, direction: .expense, merchant: "幼稚園", category: .education, needsReview: false),
+        ])
+    }
+
+    // MARK: - Round3：醫療／牙醫
+
+    func testMedicalDentalRound3() {
+        check([
+            Case(message: "於康健牙科診所付款 HKD 1,200.00", amountMinor: 120000, direction: .expense, merchant: "康健牙科診所", category: .medical, needsReview: false),
+            Case(message: "醫院繳費 HKD 200.00，商戶：威爾斯親王醫院", amountMinor: 20000, direction: .expense, merchant: "威爾斯親王醫院", category: .medical, needsReview: false),
+            Case(message: "DENTAL CLINIC charged HKD 900.00", amountMinor: 90000, direction: .expense, merchant: "未知商戶", category: .medical, needsReview: true),
+            Case(message: "中醫診所付款 HKD 350.00，商戶：仁濟中醫", amountMinor: 35000, direction: .expense, merchant: "仁濟中醫", category: .medical, needsReview: false),
+            Case(message: "牙醫付款 HKD 800.00", amountMinor: 80000, direction: .expense, merchant: "牙醫", category: .medical, needsReview: false),
+        ])
+    }
+
+    // MARK: - Round3：旅行外幣 JPY／KRW／THB（KRW 零小數位、雙幣約額）
+
+    func testTravelForeignCurrencyRound3() {
+        check([
+            Case(message: "於東京酒店簽賬 JPY 28,500", amountMinor: 28500, currencyCode: "JPY", direction: .expense, merchant: "東京酒店", category: .other, needsReview: false),
+            Case(message: "於首爾餐廳簽賬 KRW 45,000", amountMinor: 45000, currencyCode: "KRW", direction: .expense, merchant: "首爾餐廳", category: .dining, needsReview: false),
+            Case(message: "韓元 15,000 付款，商戶：首爾便利店", amountMinor: 15000, currencyCode: "KRW", direction: .expense, merchant: "首爾便利店", category: .convenience, needsReview: false),
+            Case(message: "簽賬 ₩32,000，商戶：明洞商店", amountMinor: 32000, currencyCode: "KRW", direction: .expense, merchant: "明洞商店", category: .other, needsReview: false),
+            Case(message: "於曼谷餐廳簽賬 THB 850.00", amountMinor: 85000, currencyCode: "THB", direction: .expense, merchant: "曼谷餐廳", category: .dining, needsReview: false),
+            Case(message: "泰銖 1,200.00 付款，商戶：曼谷酒店", amountMinor: 120000, currencyCode: "THB", direction: .expense, merchant: "曼谷酒店", category: .other, needsReview: false),
+            Case(message: "簽賬 ฿450.00，商戶：曼谷按摩", amountMinor: 45000, currencyCode: "THB", direction: .expense, merchant: "曼谷按摩", category: .other, needsReview: false),
+            Case(message: "酒店退款 JPY 5,000，商戶：東京酒店", amountMinor: 5000, currencyCode: "JPY", direction: .income, merchant: "東京酒店", category: .other, needsReview: false),
+            // 雙幣 SMS：「（約 HKD …）」係換算額，唔好搶原幣金額。
+            Case(message: "簽賬 KRW 45,000（約 HKD 250.00），商戶：首爾餐廳", amountMinor: 45000, currencyCode: "KRW", direction: .expense, merchant: "首爾餐廳", category: .dining, needsReview: false),
+            Case(message: "簽賬 JPY 10,000（約 HKD 520.00），商戶：東京商店", amountMinor: 10000, currencyCode: "JPY", direction: .expense, merchant: "東京商店", category: .other, needsReview: false),
+        ])
+        XCTAssertEqual(BankMessageParser.parseAmountString("KRW 45,000")?.amountMinor, 45000)
+        XCTAssertEqual(BankMessageParser.parseAmountString("KRW 45,000")?.currencyCode, "KRW")
+        XCTAssertEqual(BankMessageParser.parseAmountString("泰銖850.00")?.amountMinor, 85000)
+        XCTAssertEqual(BankMessageParser.parseAmountString("泰銖850.00")?.currencyCode, "THB")
+    }
+
+    // MARK: - Round3：部分退款／現金回贈入賬／積分兌換
+
+    func testPartialRefundCashbackPointsRound3() {
+        check([
+            // 原交易金額唔好同退款額爭，唔使待確認。
+            Case(message: "部分退款 HKD 30.00，商戶：百佳，原交易 HKD 100.00", amountMinor: 3000, direction: .income, merchant: "百佳", category: .supermarket, needsReview: false),
+            Case(message: "AlipayHK部分退款成功 HK$25.50，商戶：淘寶", amountMinor: 2550, direction: .income, merchant: "淘寶", category: .shopping, needsReview: false),
+            Case(message: "信用卡現金回贈 HKD 88.00 已入賬", amountMinor: 8800, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+            Case(message: "積分兌換現金回贈 HKD 50.00 已入賬", amountMinor: 5000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+            // 淨係兌換、冇入賬字眼：方向唔肯定，轉賬＋待確認俾用戶揀。
+            Case(message: "以積分兌換 HKD 100.00 機票", amountMinor: 10000, direction: .transfer, merchant: "未知商戶", category: .other, needsReview: true),
+        ])
+    }
+
+    // MARK: - Round3：強積金供款／稅局繳稅／差餉／管理費
+
+    func testMPFTaxRatesManagementFeeRound3() {
+        check([
+            Case(message: "強積金供款 HKD 1,500.00 已扣賬，商戶：宏利強積金", amountMinor: 150000, direction: .expense, merchant: "宏利強積金", category: .other, needsReview: false),
+            Case(message: "強積金供款入賬 HKD 1,500.00", amountMinor: 150000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+            Case(message: "稅務局繳稅 HKD 8,200.00 已扣賬", amountMinor: 820000, direction: .expense, merchant: "稅務局", category: .other, needsReview: false),
+            Case(message: "繳稅成功 HKD 8,200.00，商戶：稅務局", amountMinor: 820000, direction: .expense, merchant: "稅務局", category: .other, needsReview: false),
+            Case(message: "退稅 HKD 1,200.00 已入賬", amountMinor: 120000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+            Case(message: "差餉繳費成功 HKD 1,234.00，商戶：差餉物業估價署", amountMinor: 123400, direction: .expense, merchant: "差餉物業估價署", category: .home, needsReview: false),
+            Case(message: "自動轉賬繳付差餉 HKD 987.00", amountMinor: 98700, direction: .expense, merchant: "差餉", category: .home, needsReview: false),
+            Case(message: "管理費自動轉賬扣賬 HKD 2,100.00，商戶：啟勝管理", amountMinor: 210000, direction: .expense, merchant: "啟勝管理", category: .home, needsReview: false),
+            Case(message: "Management fee autopay HKD 1,850.00 paid to CITYBASE", amountMinor: 185000, direction: .expense, merchant: "未知商戶", category: .home, needsReview: true),
+        ])
+    }
+
+    // MARK: - Round3：停車場／隧道費
+
+    func testParkingAndTunnelRound3() {
+        check([
+            Case(message: "於IFC停車場付款 HKD 96.00", amountMinor: 9600, direction: .expense, merchant: "IFC停車場", category: .transport, needsReview: false),
+            Case(message: "停車場月租自動扣賬 HKD 3,200.00，商戶：領展停車場", amountMinor: 320000, direction: .expense, merchant: "領展停車場", category: .transport, needsReview: false),
+            Case(message: "易通行隧道費扣賬 HKD 25.00，商戶：西區海底隧道", amountMinor: 2500, direction: .expense, merchant: "西區海底隧道", category: .transport, needsReview: false),
+            Case(message: "HKeToll: HKD 30.00 was charged for tunnel toll", amountMinor: 3000, direction: .expense, merchant: "未知商戶", category: .transport, needsReview: true),
+            Case(message: "WILSON PARKING HKD 45.00 charged", amountMinor: 4500, direction: .expense, merchant: "未知商戶", category: .transport, needsReview: true),
+        ])
+    }
+
+    // MARK: - Round3：街市／茶餐廳現金訊息格式
+
+    func testWetMarketChaChaanCashRound3() {
+        check([
+            // 用戶自己打嘅現金短訊：已知商戶類別＋金額，唔使待確認。
+            Case(message: "街市買餸 $86", amountMinor: 8600, direction: .expense, merchant: "街市", category: .supermarket, needsReview: false),
+            Case(message: "茶餐廳午餐 $58 現金", amountMinor: 5800, direction: .expense, merchant: "茶餐廳", category: .dining, needsReview: false),
+            Case(message: "現金付款 HKD 120.00，商戶：街市菜檔", amountMinor: 12000, direction: .expense, merchant: "街市菜檔", category: .supermarket, needsReview: false),
+            Case(message: "轉數快付款 HKD 52.00，收款人：金華茶餐廳", amountMinor: 5200, direction: .expense, merchant: "金華茶餐廳", category: .dining, needsReview: false),
+        ])
+    }
+    // MARK: - Round4 adversarial：金額逗號／零／負數／超大／畸形／全形
+
+    func testAdversarialAmountsRound4() {
+        check([
+            Case(message: "閣下於豐澤簽賬 HKD 12,345，結餘 HKD 50,000.00", amountMinor: 1234500, direction: .expense, merchant: "豐澤", category: .shopping, needsReview: false),
+            Case(message: "閣下於豐澤簽賬 HKD 9,999,999.99", amountMinor: 999999999, direction: .expense, merchant: "豐澤", category: .shopping, needsReview: false),
+            Case(message: "付款 HKD 0.01，商戶：港鐵", amountMinor: 1, direction: .expense, merchant: "港鐵", category: .transport, needsReview: false),
+            // Unicode minus（U+2212）同負號喺貨幣前面，金額照取絕對值。
+            Case(message: "退款 HKD \u{2212}59.00，商戶：莎莎", amountMinor: 5900, direction: .income, merchant: "莎莎", category: .shopping, needsReview: false),
+            Case(message: "退款成功 -HKD 68.00，商戶：麥當勞", amountMinor: 6800, direction: .income, merchant: "麥當勞", category: .dining, needsReview: false),
+            // 全形英數字／冒號／小數點正規化後照常解析。
+            Case(message: "ＨＳＢＣ：閣下於百佳簽賬 ＨＫＤ ３４２．５０", amountMinor: 34250, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+        ])
+        checkIgnored([
+            // 零金額唔入帳；零交易＋結餘唔可以拎結餘頂替入帳。
+            "閣下於百佳簽賬 HKD 0.00",
+            "閣下於百佳簽賬 HKD 0.00，結餘 HKD 100.00",
+            // 超大金額拒絕；超大交易＋結餘同樣唔拎結餘頂替。
+            "閣下於豐澤簽賬 HKD 999,999,999,999.99",
+            "閣下於豐澤簽賬 HKD 999,999,999,999.99，結餘 HKD 100.00",
+            // 畸形千分位／三位小數唔好截斷誤讀做細金額。
+            "閣下於百佳簽賬 HKD 1,23.45",
+            "閣下於百佳簽賬 1,23港元",
+            "閣下於百佳簽賬 HKD 100.123",
+        ])
+        XCTAssertNil(BankMessageParser.parseAmountString("HKD 1,23"))
+        XCTAssertNil(BankMessageParser.parseAmountString("HKD 100.123"))
+        XCTAssertNil(BankMessageParser.parseAmountString("HKD 999,999,999,999.99"))
+        XCTAssertEqual(BankMessageParser.parseAmountString("ＨＫＤ ６８．００")?.amountMinor, 6800)
+        XCTAssertEqual(BankMessageParser.parseAmountString("HKD 0.01")?.amountMinor, 1)
+    }
+
+    // MARK: - Round4 adversarial：日期舊／未來／到期日／未來扣賬
+
+    func testAdversarialDatesRound4() {
+        check([
+            // 日期本身唔解析：舊日期／未來日期嘅已完成交易照常入帳。
+            Case(message: "2020-01-01 閣下於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+            Case(message: "2027-12-31 閣下於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+            Case(message: "12月12日於麥當勞付款 HKD 68.00", amountMinor: 6800, direction: .expense, merchant: "麥當勞", category: .dining, needsReview: false),
+            // 「信用卡將於…到期」唔係未來扣賬，唔誤殺同一訊息嘅真簽賬。
+            Case(message: "閣下信用卡將於2027年12月到期，於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+            Case(message: "信用卡有效期至 12/28，閣下於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+        ])
+        // 到期日 12/28 唔係卡尾號。
+        if case .transaction(let parsed) = BankMessageParser.parse("信用卡有效期至 12/28，閣下於百佳簽賬 HKD 100.00") {
+            XCTAssertNil(parsed.cardLast4)
+        } else {
+            XCTFail("到期日訊息應該照常解析")
+        }
+        checkIgnored([
+            // 未來扣賬通知：錢未扣，唔入帳。
+            "中電將於2027-01-01扣賬 HKD 456.78",
+            "預定扣賬：香港寬頻 HKD 298.00，日期2027-01-01",
+            "Autopay: HKD 298.00 will be debited on 2027-01-01",
+        ])
+    }
+
+    // MARK: - Round4 adversarial：中英混雜／emoji／換行／tab
+
+    func testMixedLanguageEmojiLineBreaksRound4() {
+        check([
+            Case(message: "HSBC Alert: 閣下 card ending 4321 charged HKD 88.00 at 惠康", amountMinor: 8800, direction: .expense, merchant: "惠康", category: .supermarket, needsReview: false, cardLast4: "4321"),
+            Case(message: "Mox: You spent HKD 62.00 at 譚仔雲南米線", amountMinor: 6200, direction: .expense, merchant: "譚仔", category: .dining, needsReview: false),
+            Case(message: "付款成功 Payment successful\n商戶 Merchant: 麥當勞 McDonald's, 金額 Amount: HKD 68.00", amountMinor: 6800, direction: .expense, category: .dining, needsReview: false),
+            // Emoji 夾喺貨幣同金額之間、商戶前後，唔好斷金額／商戶。
+            Case(message: "🍔麥當勞付款成功 HKD💰68.00🎉", amountMinor: 6800, direction: .expense, merchant: "麥當勞", category: .dining, needsReview: false),
+            Case(message: "付款成功\n商戶：🍔麥當勞\n金額：HKD 68.00", amountMinor: 6800, direction: .expense, merchant: "麥當勞", category: .dining, needsReview: false),
+            // CRLF＋商戶／金額分行。
+            Case(message: "付款成功\r\n商戶：\r\n百佳\r\n金額：\r\nHKD\r\n156.30", amountMinor: 15630, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+            Case(message: "閣下於惠康\t付款\tHKD\t88.20", amountMinor: 8820, direction: .expense, merchant: "惠康", category: .supermarket, needsReview: false),
+            // 錢包標題帶 emoji＋未知商戶：照樣認到錢包通知方向。
+            Case(message: "📱銀包\nABC商店\nHK$68.00\nMox •••• 1234", amountMinor: 6800, direction: .expense, merchant: "ABC商店", category: .other, needsReview: false, cardLast4: "1234"),
+            Case(message: "\n\n銀包\n\n麥當勞\n\nHK$68.00\n\nMox •••• 1234", amountMinor: 6800, direction: .expense, merchant: "麥當勞", category: .dining, needsReview: false, cardLast4: "1234"),
+        ])
+    }
+
+    // MARK: - Round4 adversarial：卡尾號格式變化
+
+    func testCardTailVariationsRound4() {
+        check([
+            Case(message: "閣下信用卡尾四位4321於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false, cardLast4: "4321"),
+            Case(message: "Card last 4 digits: 4321 charged HKD 88.00 at WATSONS", amountMinor: 8800, direction: .expense, merchant: "WATSONS", category: .shopping, needsReview: false, cardLast4: "4321"),
+            Case(message: "閣下信用卡 xxxx-xxxx-xxxx-4321 於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false, cardLast4: "4321"),
+            Case(message: "閣下信用卡 **** **** **** 4321 於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false, cardLast4: "4321"),
+            Case(message: "卡號：4321，閣下於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false, cardLast4: "4321"),
+        ])
+        // 「Card HKD 1234」嘅 1234 係金額，唔係卡尾號。
+        if case .transaction(let parsed) = BankMessageParser.parse("Card charged HKD 1234 at WATSONS") {
+            XCTAssertEqual(parsed.amountMinor, 123400)
+            XCTAssertNil(parsed.cardLast4)
+        } else {
+            XCTFail("Card charged 訊息應該照常解析")
+        }
+        XCTAssertEqual(BankMessageParser.cardLast4(fromCardText: "尾四位 4321"), "4321")
+        XCTAssertEqual(BankMessageParser.cardLast4(fromCardText: "xxxx-4321"), "4321")
+    }
+
+    // MARK: - Round4 adversarial：結餘＋交易金額／可用信用額
+
+    func testBalanceAndAvailableCreditRound4() {
+        check([
+            // 結餘喺前、交易喺後：揀交易金額，唔使待確認。
+            Case(message: "結餘 HKD 12,345.67，閣下於百佳簽賬 HKD 342.50", amountMinor: 34250, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+            Case(message: "Available credit HKD 20,000.00. Card ending 4321 charged HKD 88.00 at WATSONS", amountMinor: 8800, direction: .expense, merchant: "WATSONS", category: .shopping, needsReview: false, cardLast4: "4321"),
+            Case(message: "可用信用額 HKD 20,000.00，閣下於百佳簽賬 HKD 342.50", amountMinor: 34250, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+            // 結餘＋可用額度兩個都喺後面，照揀交易金額。
+            Case(message: "閣下於百佳簽賬 HKD 342.50，結餘 HKD 12,345.67，可用額度 HKD 20,000.00", amountMinor: 34250, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+            // 交易金額同結餘同額，唔算相近金額爭議。
+            Case(message: "閣下於百佳簽賬 HKD 100.00，結餘 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+            // 負結餘＋交易：揀交易金額，唔揀結餘絕對值。
+            Case(message: "結餘 HKD -500.00，閣下於百佳簽賬 HKD 100.00", amountMinor: 10000, direction: .expense, merchant: "百佳", category: .supermarket, needsReview: false),
+        ])
+        checkIgnored([
+            // 純可用額／結欠通知，冇交易，唔入帳。
+            "閣下信用卡可用信用額 HKD 20,000.00",
+            "Available credit: HKD 20,000.00 on card ending 4321",
+            "信用額度 HKD 50,000.00，可用額度 HKD 20,000.00",
+            "閣下信用卡結欠 HKD 5,000.00",
+            "Outstanding balance HKD 5,000.00",
+        ])
+    }
+
+    // MARK: - Round4 adversarial：最低還款／結單備妥
+
+    func testMinimumPaymentAndStatementRound4() {
+        checkIgnored([
+            "信用卡結單：最低還款額 HKD 500.00，到期日2027-01-01",
+            "最低付款額 HKD 250.00，請於到期日前繳付",
+            "Minimum payment due: HKD 250.00 by 2027-01-01",
+            "Your statement is ready. Total amount due HKD 5,000.00. Minimum payment due HKD 250.00.",
+            "結單已備妥，本期簽賬總額 HKD 5,000.00",
+            "電子結單已發出：結餘 HKD 5,000.00",
+            "Statement ready: HKD 5,000.00 due on 2027-01-01",
+        ])
+        check([
+            // 真還款完成＋順帶提最低還款額：揀還款金額，轉賬＋待確認。
+            Case(message: "信用卡還款成功 HKD 5,000.00，最低還款額 HKD 500.00", amountMinor: 500000, direction: .transfer, merchant: "未知商戶", category: .other, needsReview: true),
+            // 結單訊息入面有明確已付款：照常解析付款金額。
+            Case(message: "結單已備妥，閣下已付款 HKD 5,000.00", amountMinor: 500000, direction: .expense, merchant: "未知商戶", category: .other, needsReview: true),
+        ])
+    }
+
+    // MARK: - Round4 adversarial：OTP 帶金額樣數字
+
+    func testOTPAmountLikeRound4() {
+        checkIgnored([
+            "驗證碼：123456，金額 HKD 500.00，切勿向任何人透露",
+            "驗證碼 123456，你正在付款 HKD 500.00，商戶：百佳",
+            "Your OTP is 654321 to authorize payment of HKD 1,200.00. Do not share it.",
+            "保安編碼 500000，用於確認付款 HKD 500.00",
+            "Your verification code is 500000.",
+        ])
+    }
+
+    // MARK: - Round4 adversarial：釣魚／詐騙 vs 真銀行提示
+
+    func testScamPhishingRound4() {
+        checkIgnored([
+            "【HSBC】你的戶口已被凍結，立即點擊連結驗證身份，否則扣款 HKD 500.00",
+            "你有一筆退款 HKD 500.00 待領取，點擊連結領取",
+            "HSBC: Your account has been suspended. Verify your account via the link to avoid a charge of HKD 500.00.",
+            "銀行通知：信用卡被盜用消費 HKD 9,999.00，請點擊以下連結確認交易 http://example.invalid",
+            "你的戶口已被停用，請重新登入連結 http://example.invalid，結餘 HKD 5,000.00",
+        ])
+        check([
+            // 真銀行盜用提示（致電、冇點擊連結）照常入帳俾用戶核對。
+            Case(message: "HSBC: Card ending 4321 charged HKD 999.00 at UNKNOWNSTORE. If this was not you, call 2233 3000.", amountMinor: 99900, direction: .expense, merchant: "UNKNOWNSTORE", category: .other, needsReview: false, cardLast4: "4321"),
+            // 真收據有明確完成字眼，就算提點擊連結睇詳情都照常入帳。
+            Case(message: "付款成功 HKD 68.00，商戶：麥當勞，詳情點擊連結查看", amountMinor: 6800, direction: .expense, merchant: "麥當勞", category: .dining, needsReview: false),
+        ])
+    }
+}

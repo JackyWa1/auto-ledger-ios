@@ -594,10 +594,10 @@ final class OvernightTourTests: XCTestCase {
         assertText("八達通增值有時入兩次", maxSwipes: 2)
         XCTAssertTrue(tapText("全部", maxSwipes: 0))
         assertText("希望加雙貓育成小屋", maxSwipes: 2)
-        // 讚好（本機示範，129 → 130，之後掣 disable）。
-        XCTAssertTrue(tapText("讚好，現有 129 個讚", maxSwipes: 2), "許願讚好掣搵唔到")
+        // 讚好（本機示範，86 → 87，之後掣 disable）。
+        XCTAssertTrue(tapText("讚好，現有 86 個讚", maxSwipes: 2), "許願讚好掣搵唔到")
         wait(0.6)
-        assertText("已讚好，130 個讚", maxSwipes: 0)
+        assertText("已讚好，87 個讚", maxSwipes: 0)
         // 詳情＋開發者回覆。
         XCTAssertTrue(tapText("希望加雙貓育成小屋", maxSwipes: 2))
         assertText("開發者回覆", maxSwipes: 4)

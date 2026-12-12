@@ -676,6 +676,10 @@ struct LedgerView: View {
             .listStyle(.insetGrouped)
             .listSectionSpacing(10)
             .scrollContentBackground(.hidden)
+            // FAB（46pt＋底距 16）浮喺列表上面：透明 scroll 底 inset，
+            // 捲到尾嗰陣最後一行唔會俾 FAB 遮住；內容照樣捲到 FAB 底下，
+            // 唔留固定空白帶。
+            .contentMargins(.bottom, 78, for: .scrollContent)
             .onAppear {
                 scrollToJump(proxy)
             }

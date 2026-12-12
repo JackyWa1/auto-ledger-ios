@@ -1903,6 +1903,18 @@ struct AccountsView: View {
 }
 
 
+/// 期初結餘輸入 → minor units（港幣，可負數／零）。
+/// 經 parseAmountMinor 解絕對值再加返負號：貼上 inf／超長數字回 0，
+/// 唔好令 Int() 轉換 crash；空／唔合法同舊行為一樣當 0。
+private func signedOpeningBalanceMinor(_ text: String) -> Int {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return 0 }
+    let negative = trimmed.hasPrefix("-") || trimmed.hasPrefix("−")
+    let magnitudeText = negative ? String(trimmed.dropFirst()) : trimmed
+    guard let minor = SplitCalculator.parseAmountMinor(magnitudeText, currencyCode: "HKD") else { return 0 }
+    return negative ? -minor : minor
+}
+
 // 戶口詳情：自訂／匯入戶口撳入去睇交易＋改期初結餘。
 struct AccountDetailSheet: View {
     var accountName: String
@@ -1935,7 +1947,7 @@ struct AccountDetailSheet: View {
                     }
                     Button(AppLanguage.text("儲存期初結餘", "Save opening balance", code: appLanguage)) {
                         var balances = FeatureStore.openingBalances
-                        balances[accountName] = Int(((Double(openingText) ?? 0) * 100.0).rounded())
+                        balances[accountName] = signedOpeningBalanceMinor(openingText)
                         FeatureStore.openingBalances = balances
                         dismiss()
                     }
@@ -2011,7 +2023,7 @@ struct OpeningBalancesSheet: View {
                     Button(AppLanguage.text("一次過儲存", "Save all", code: appLanguage)) {
                         var balances = FeatureStore.openingBalances
                         for name in accountNames {
-                            balances[name] = Int(((Double(texts[name] ?? "") ?? 0) * 100.0).rounded())
+                            balances[name] = signedOpeningBalanceMinor(texts[name] ?? "")
                         }
                         FeatureStore.openingBalances = balances
                         dismiss()
@@ -2060,7 +2072,7 @@ struct OpeningBalanceRow: View {
                 .frame(width: 110)
             Button(AppLanguage.text(saved ? "已存" : "儲存", saved ? "Saved" : "Save", code: appLanguage)) {
                 var balances = FeatureStore.openingBalances
-                balances[accountName] = Int(((Double(text) ?? 0) * 100.0).rounded())
+                balances[accountName] = signedOpeningBalanceMinor(text)
                 FeatureStore.openingBalances = balances
                 saved = true
             }

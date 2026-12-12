@@ -105,7 +105,7 @@ struct TransactionEditorView: View {
     @State private var receiptImage: UIImage? = nil
     @State private var receiptData: Data? = nil
 
-    private let currencies = ["HKD", "USD", "JPY", "CNY", "EUR", "GBP"]
+    private let currencies = ["HKD", "USD", "JPY", "KRW", "THB", "CNY", "EUR", "GBP"]
     private let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
 
     init(transaction: LedgerTransaction?) {
@@ -162,10 +162,13 @@ struct TransactionEditorView: View {
     }
 
     private static func amountText(_ transaction: LedgerTransaction) -> String {
-        if transaction.currencyCode == "JPY" {
-            return "\(transaction.amountMinor)"
-        }
-        return String(format: "%.2f", Double(transaction.amountMinor) / 100.0)
+        // JPY／KRW 零小數位，THB 同其他貨幣一樣兩位（SplitCalculator 統一處理）。
+        SplitCalculator.amountText(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+    }
+
+    /// Picker 選項：現有交易貨幣唔喺清單（例如匯入嘅其他貨幣）都要顯示到，唔好空白。
+    private var currencyOptions: [String] {
+        currencies.contains(currencyCode) ? currencies : currencies + [currencyCode]
     }
 
     private var accountOptions: [String] {
@@ -191,20 +194,23 @@ struct TransactionEditorView: View {
     }
 
     private var amountMinor: Int? {
+        // 保留 Decimal 精確捨入（2.675 -> 268，Double 會變 267），
+        // 但貼上 inf／超長數字要擋：超出 Int 範圍回 nil，唔好 intValue 溢出亂值。
         let cleaned = amountText.replacingOccurrences(of: ",", with: "")
-        guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else {
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")),
+              value > 0 else {
             return nil
         }
-        if value <= 0 {
-            return nil
-        }
-        let exponent = currencyCode == "JPY" ? 0 : 2
+        let code = currencyCode.uppercased()
+        let exponent = (code == "JPY" || code == "KRW") ? 0 : 2
         var scaled = value
         for _ in 0..<exponent {
             scaled *= 10
         }
         var rounded = Decimal()
         NSDecimalRound(&rounded, &scaled, 0, .plain)
+        guard rounded > 0, rounded <= Decimal(Int.max) else { return nil }
         return NSDecimalNumber(decimal: rounded).intValue
     }
 
@@ -253,7 +259,7 @@ struct TransactionEditorView: View {
                                 .multilineTextAlignment(.trailing)
                                 .frame(width: 130)
                             Picker(AppLanguage.text("貨幣", "Currency", code: appLanguage), selection: $currencyCode) {
-                                ForEach(currencies, id: \.self) { code in
+                                ForEach(currencyOptions, id: \.self) { code in
                                     Text(code).tag(code)
                                 }
                             }
@@ -451,6 +457,7 @@ struct TransactionEditorView: View {
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(AppLanguage.text("移除標籤 #\(tag)", "Remove tag #\(DisplayNames.localized(tag))", code: appLanguage))
             }
         }
     }
@@ -470,6 +477,7 @@ struct TransactionEditorView: View {
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(AppLanguage.text("加入標籤 #\(tag)", "Add tag #\(DisplayNames.localized(tag))", code: appLanguage))
             }
         }
     }

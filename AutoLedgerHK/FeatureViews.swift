@@ -129,7 +129,7 @@ struct AutoConfirmView: View {
     var body: some View {
         featureForm(title: AppLanguage.text("自動確認規則", "Auto-Confirm Rules", code: appLanguage)) {
             Section(AppLanguage.text("細額自動確認", "Small-Amount Auto-Confirm", code: appLanguage)) {
-                Text(AppLanguage.text("金額細過門檻嘅自動交易會直接入帳，唔入待確認。0 = 關閉。", "Auto transactions below the threshold go straight into the ledger without pending confirmation. 0 = off.", code: appLanguage))
+                Text(AppLanguage.text("金額細過或等於門檻嘅自動交易會直接入帳，唔入待確認（外幣按匯率折合港幣）。0 = 關閉。", "Auto transactions at or below the threshold go straight into the ledger without pending confirmation (foreign currency converted to HKD). 0 = off.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 HStack {
@@ -141,7 +141,9 @@ struct AutoConfirmView: View {
                         .frame(width: 100)
                 }
                 Button(AppLanguage.text("儲存門檻", "Save Threshold", code: appLanguage)) {
-                    FeatureStore.autoConfirmThresholdHKD = Double(thresholdText) ?? 0
+                    // 經 parseAmountMinor 擋 inf／超長數字，唔俾門檻變無限大。
+                    let minor = SplitCalculator.parseAmountMinor(thresholdText, currencyCode: "HKD") ?? 0
+                    FeatureStore.autoConfirmThresholdHKD = Double(minor) / 100.0
                 }
             }
             .listRowBackground(Theme.card)
@@ -471,7 +473,7 @@ struct RecurringRulesView: View {
                     }
                 }
                 Button(AppLanguage.text("新增", "Add", code: appLanguage)) { addRule() }
-                    .disabled(merchant.isEmpty || Double(amountText) == nil)
+                    .disabled(merchant.isEmpty || SplitCalculator.parseAmountMinor(amountText, currencyCode: "HKD") == nil)
             }
             .listRowBackground(Theme.card)
         }
@@ -479,11 +481,12 @@ struct RecurringRulesView: View {
     }
 
     private func addRule() {
-        guard let amount = Double(amountText), amount > 0 else { return }
+        // 經 parseAmountMinor 擋 inf／超長數字貼上令 Int() crash。
+        guard let amountMinor = SplitCalculator.parseAmountMinor(amountText, currencyCode: "HKD") else { return }
         let day = min(max(Int(dayText) ?? 1, 1), 28)
         rules.append(RecurringRule(
             merchant: merchant,
-            amountMinor: Int((amount * 100.0).rounded()),
+            amountMinor: amountMinor,
             categoryRaw: categoryRaw,
             accountName: accountName,
             dayOfMonth: day
@@ -526,16 +529,17 @@ struct AlertSettingsView: View {
             Section(AppLanguage.text("異常消費", "Unusual Spending", code: appLanguage)) {
                 TextField(AppLanguage.text("單筆門檻（港幣）", "Single-transaction threshold (HKD)", code: appLanguage), text: $anomalyText)
                     .keyboardType(.decimalPad)
-                Text(AppLanguage.text("單筆支出大過門檻會即刻提醒核對。", "You'll be alerted right away to check any single expense above this amount.", code: appLanguage))
+                Text(AppLanguage.text("單筆支出達到或大過門檻會即刻提醒核對（外幣折合港幣）。", "You'll be alerted right away to check any single expense at or above this amount (foreign currency converted to HKD).", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
             Section {
                 Button(AppLanguage.text("儲存並開啟通知權限", "Save & Enable Notifications", code: appLanguage)) {
-                    budgetHKD = Double(budgetText) ?? 0
-                    if let value = Double(anomalyText), value > 0 {
-                        FeatureStore.anomalyThresholdHKD = value
+                    // 經 parseAmountMinor 擋 inf／超長數字，唔俾預算／門檻變無限大。
+                    budgetHKD = Double(SplitCalculator.parseAmountMinor(budgetText, currencyCode: "HKD") ?? 0) / 100.0
+                    if let minor = SplitCalculator.parseAmountMinor(anomalyText, currencyCode: "HKD") {
+                        FeatureStore.anomalyThresholdHKD = Double(minor) / 100.0
                     }
                     NotificationHelper.requestAuthorization()
                     NotificationHelper.refreshCardReminders()
@@ -688,11 +692,12 @@ struct CardRulesView: View {
     }
 
     private func addCard() {
+        let parsedCashback = Double(cashbackText) ?? 0
         cards.append(CardRule(
             name: name,
             statementDay: min(max(Int(statementText) ?? 1, 1), 28),
             dueDay: min(max(Int(dueText) ?? 21, 1), 28),
-            cashbackPercent: Double(cashbackText) ?? 0
+            cashbackPercent: parsedCashback.isFinite && parsedCashback > 0 ? parsedCashback : 0
         ))
         FeatureStore.cardRules = cards
         NotificationHelper.requestAuthorization()
@@ -736,7 +741,7 @@ struct SplitBillView: View {
                     .keyboardType(.numberPad)
                 TextField(AppLanguage.text("朋友名（逗號分隔，可選）", "Friends' names (comma-separated, optional)", code: appLanguage), text: $namesText)
                 Button(AppLanguage.text("入帳（你嗰份入支出，其餘記應收）", "Record (your share as expense, the rest as owed to you)", code: appLanguage)) { addSplit() }
-                    .disabled(merchant.isEmpty || Double(totalText) == nil)
+                    .disabled(merchant.isEmpty || SplitCalculator.parseAmountMinor(totalText, currencyCode: "HKD") == nil)
                 if !message.isEmpty {
                     Text(message)
                         .font(.caption)
@@ -764,12 +769,14 @@ struct SplitBillView: View {
     }
 
     private func addSplit() {
-        guard let total = Double(totalText), total > 0 else { return }
+        // 經 parseAmountMinor 擋 inf／超長數字；餘數由自己嗰份包底。
+        guard let totalMinor = SplitCalculator.parseAmountMinor(totalText, currencyCode: "HKD") else { return }
         let people = max(Int(peopleText) ?? 2, 2)
-        let totalMinor = Int((total * 100.0).rounded())
-        let shareMinor = totalMinor / people
-        let owedMinor = totalMinor - shareMinor
-        let names = namesText.isEmpty ? AppLanguage.text("朋友", "Friends", code: appLanguage) : namesText
+        guard let split = SplitCalculator.aaSplit(totalMinor: totalMinor, people: people) else { return }
+        let shareMinor = split.ownShareMinor
+        let owedMinor = split.owedMinor
+        let trimmedNames = namesText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let names = trimmedNames.isEmpty ? AppLanguage.text("朋友", "Friends", code: appLanguage) : trimmedNames
         let transaction = LedgerTransaction(
             amountMinor: shareMinor,
             currencyCode: "HKD",
@@ -806,42 +813,23 @@ struct ForecastView: View {
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
-    // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
-    private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
-    }
-
     private var forecastLines: [String] {
         var lines: [String] = []
-        var incomeSamples: [Int] = []
-        var expenseSamples: [Int] = []
-        for offset in [-3, -2, -1] {
-            let month = LedgerFormat.month(byAdding: offset, to: Date())
-            let confirmed = LedgerStats.confirmed(ledgerTransactions, in: month)
-            incomeSamples.append(LedgerStats.total(confirmed, direction: .income))
-            expenseSamples.append(LedgerStats.total(confirmed, direction: .expense))
-        }
-        let avgIncome = incomeSamples.reduce(0, +) / max(incomeSamples.count, 1)
-        let avgExpense = expenseSamples.reduce(0, +) / max(expenseSamples.count, 1)
-        // v4.1.4：定期規則金額按各自原貨幣換算做顯示貨幣先加總，
-        // 唔可以直接將 HKD 假設嘅 raw minor 加落已經換算咗嘅今個月支出。
-        // 每月等值：yearly ÷12、weekly ×52÷12、daily ×30，唔好將年費當月費。
-        let recurringTotal = SubscriptionDueDate.monthlyTotalMinor(rules: FeatureStore.recurringRules)
-        let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
-        let current = LedgerStats.confirmed(ledgerTransactions, in: thisMonth)
-        let currentExpense = LedgerStats.total(current, direction: .expense)
-        let currentIncome = LedgerStats.total(current, direction: .income)
-        let predictedExpense = max(avgExpense, currentExpense + recurringTotal)
-        let predictedBalance = max(avgIncome, currentIncome) - predictedExpense
-        // v4.1.4：上面嘅平均數／今個月數已經係顯示貨幣 minor，直接經 maskedBalanceText 顯示，
+        // 純邏輯喺 ForecastCalculator：過去 3 個月平均 + 定期每月等值
+        // （yearly ÷12 攤分，唔當月費），只計目前帳本。
+        let summary = ForecastCalculator.summary(
+            transactions: transactions,
+            recurringRules: FeatureStore.recurringRules,
+            ledgerName: currentLedger)
+        // 上面嘅平均數／今個月數已經係顯示貨幣 minor，直接經 maskedBalanceText 顯示，
         // 唔好再經 convertedMinor 換算多次；隱藏結餘開咗就變「****」。
-        lines.append(AppLanguage.text("過去 3 個月平均收入：", "Average income (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(avgIncome))
-        lines.append(AppLanguage.text("過去 3 個月平均支出：", "Average expenses (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(avgExpense))
-        lines.append(AppLanguage.text("每月定期支出合計：", "Monthly recurring expenses: ", code: appLanguage) + FeatureStore.maskedBalanceText(recurringTotal))
-        lines.append(AppLanguage.text("今個月已支出：", "Spent so far this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(currentExpense))
-        lines.append(AppLanguage.text("預測今個月總支出約：", "Predicted total spending this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(predictedExpense))
-        lines.append(AppLanguage.text("預測月尾結餘約：", "Predicted end-of-month balance: ", code: appLanguage) + FeatureStore.maskedBalanceText(predictedBalance))
-        if predictedBalance < 0 {
+        lines.append(AppLanguage.text("過去 3 個月平均收入：", "Average income (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.averageIncomeMinor))
+        lines.append(AppLanguage.text("過去 3 個月平均支出：", "Average expenses (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.averageExpenseMinor))
+        lines.append(AppLanguage.text("每月定期支出合計：", "Monthly recurring expenses: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.recurringMonthlyMinor))
+        lines.append(AppLanguage.text("今個月已支出：", "Spent so far this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.currentExpenseMinor))
+        lines.append(AppLanguage.text("預測今個月總支出約：", "Predicted total spending this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.predictedExpenseMinor))
+        lines.append(AppLanguage.text("預測月尾結餘約：", "Predicted end-of-month balance: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.predictedBalanceMinor))
+        if summary.predictedBalanceMinor < 0 {
             lines.append(AppLanguage.text("預測會入不敷支，建議減少非必要支出或者調整預算。", "Forecast shows spending may exceed income. Consider cutting non-essential spending or adjusting your budget.", code: appLanguage))
         }
         return lines
@@ -888,7 +876,7 @@ struct SavingsGoalsView: View {
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
-                        ProgressView(value: goal.targetMinor > 0 ? min(Double(goal.savedMinor) / Double(goal.targetMinor), 1.0) : 0)
+                        ProgressView(value: goal.progressFraction)
                             .tint(Theme.accent)
                         HStack {
                             TextField(AppLanguage.text("存入金額", "Amount to deposit", code: appLanguage), text: binding(for: goal.id))
@@ -909,8 +897,11 @@ struct SavingsGoalsView: View {
                 TextField(AppLanguage.text("目標金額（港幣）", "Target amount (HKD)", code: appLanguage), text: $targetText)
                     .keyboardType(.decimalPad)
                 Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
-                    guard let target = Double(targetText), target > 0, !name.isEmpty else { return }
-                    goals.append(SavingsGoal(name: name, targetMinor: Int((target * 100.0).rounded())))
+                    // 經 parseAmountMinor 擋 inf／超長數字。
+                    let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let targetMinor = SplitCalculator.parseAmountMinor(targetText, currencyCode: "HKD"),
+                          !trimmedName.isEmpty else { return }
+                    goals.append(SavingsGoal(name: trimmedName, targetMinor: targetMinor))
                     FeatureStore.savingsGoals = goals
                     name = ""
                     targetText = ""
@@ -929,9 +920,9 @@ struct SavingsGoalsView: View {
     }
 
     private func deposit(goalID: String) {
-        guard let amount = Double(addText[goalID] ?? ""), amount > 0 else { return }
+        guard let amountMinor = SplitCalculator.parseAmountMinor(addText[goalID] ?? "", currencyCode: "HKD") else { return }
         for index in goals.indices where goals[index].id == goalID {
-            goals[index].savedMinor += Int((amount * 100.0).rounded())
+            goals[index].savedMinor += amountMinor
         }
         FeatureStore.savingsGoals = goals
         addText[goalID] = ""
@@ -951,7 +942,7 @@ struct CurrencyView: View {
     @State private var rates: [String: Double] = [:]
     @State private var message = ""
 
-    private let codes = ["USD", "JPY", "CNY", "EUR", "GBP"]
+    private let codes = ["USD", "JPY", "KRW", "THB", "CNY", "EUR", "GBP"]
 
     // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
@@ -962,7 +953,7 @@ struct CurrencyView: View {
         featureForm(title: AppLanguage.text("多貨幣換算", "Multi-Currency Conversion", code: appLanguage)) {
             Section(AppLanguage.text("顯示貨幣", "Display currency", code: appLanguage)) {
                 Picker(AppLanguage.text("顯示貨幣", "Display currency", code: appLanguage), selection: $displayCurrency) {
-                    ForEach(["HKD", "USD", "JPY", "CNY", "EUR", "GBP"], id: \.self) { code in
+                    ForEach(["HKD", "USD", "JPY", "KRW", "THB", "CNY", "EUR", "GBP"], id: \.self) { code in
                         Text(code).tag(code)
                     }
                 }

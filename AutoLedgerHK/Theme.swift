@@ -297,6 +297,11 @@ enum LedgerFormat {
 // MARK: - 統計 helper（只計已確認交易；v4.1.3：金額一律換算做顯示貨幣先加總，唔再只計 HKD）
 
 enum LedgerStats {
+    /// 多帳本隔離：只留指定帳本嘅交易（統計／預測／預算共用同一規則）。
+    static func inLedger(_ transactions: [LedgerTransaction], ledgerName: String) -> [LedgerTransaction] {
+        transactions.filter { $0.ledgerName == ledgerName }
+    }
+
     static func confirmed(_ transactions: [LedgerTransaction], in month: Date) -> [LedgerTransaction] {
         transactions.filter { transaction in
             // 垃圾桶交易唔計統計：有 caller 直接 fetch 全部（例如預算提醒），
@@ -330,7 +335,11 @@ enum LedgerStats {
         for (category, total) in totals {
             result.append(CategoryTotal(category: category, total: total))
         }
-        result.sort { $0.total > $1.total }
+        // 同額按分類名排，排行結果穩定，唔受 Dictionary 次序影響（Round 5）。
+        result.sort {
+            if $0.total != $1.total { return $0.total > $1.total }
+            return $0.category.rawValue < $1.category.rawValue
+        }
         return result
     }
 }
@@ -361,6 +370,7 @@ struct ChipView: View {
 
 struct MonthSwitcher: View {
     @Binding var monthOffset: Int
+    @AppStorage("appLanguage") private var appLanguage = "system"
 
     var body: some View {
         HStack(spacing: 16) {
@@ -372,6 +382,7 @@ struct MonthSwitcher: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
+            .accessibilityLabel(AppLanguage.text("上個月", "Previous month", code: appLanguage))
             Text(LedgerFormat.monthTitle(LedgerFormat.month(byAdding: monthOffset, to: Date())))
                 .font(.headline)
                 .frame(minWidth: 110)
@@ -385,6 +396,7 @@ struct MonthSwitcher: View {
             }
             .disabled(monthOffset >= 0)
             .opacity(monthOffset >= 0 ? 0.3 : 1.0)
+            .accessibilityLabel(AppLanguage.text("下個月", "Next month", code: appLanguage))
         }
         .foregroundStyle(Theme.text)
     }
@@ -419,6 +431,7 @@ struct MeowneyLogoAvatar: View {
 }
 
 struct MeowneyHeader<RightContent: View>: View {
+    @AppStorage("appLanguage") private var appLanguage = "system"
     var title: String
     var showBack: Bool = false
     var onBack: (() -> Void)? = nil
@@ -439,6 +452,7 @@ struct MeowneyHeader<RightContent: View>: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(AppLanguage.text("返回", "Back", code: appLanguage))
                 }
                 MeowneyWordmark()
                 Spacer(minLength: 8)

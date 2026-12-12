@@ -245,7 +245,7 @@ final class LedgerTransaction {
 
     /// 主單位金額（例如 342.50）。只用嚟顯示，唔好用嚟做精確運算。
     var amountMajor: Double {
-        let divisor = currencyCode == "JPY" ? 1.0 : 100.0
+        let divisor = (currencyCode == "JPY" || currencyCode == "KRW") ? 1.0 : 100.0
         return Double(amountMinor) / divisor
     }
 
@@ -260,12 +260,12 @@ final class LedgerTransaction {
     }
 
     static func format(amountMinor: Int, currencyCode: String) -> String {
-        let fractionDigits = currencyCode == "JPY" ? 0 : 2
+        let fractionDigits = (currencyCode == "JPY" || currencyCode == "KRW") ? 0 : 2
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.minimumFractionDigits = fractionDigits
         formatter.maximumFractionDigits = fractionDigits
-        let divisor = currencyCode == "JPY" ? 1.0 : 100.0
+        let divisor = (currencyCode == "JPY" || currencyCode == "KRW") ? 1.0 : 100.0
         let number = NSNumber(value: Double(amountMinor) / divisor)
         let amountText = formatter.string(from: number) ?? "\(amountMinor)"
         return "\(currencyCode) \(amountText)"

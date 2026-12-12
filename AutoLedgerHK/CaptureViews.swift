@@ -55,7 +55,7 @@ struct ReceiptOCRView: View {
                     TextField(AppLanguage.text("金額", "Amount", code: appLanguage), text: $amountText)
                         .keyboardType(.decimalPad)
                     Picker(AppLanguage.text("幣別", "Currency", code: appLanguage), selection: $currencyCode) {
-                        ForEach(["HKD", "CNY", "JPY", "USD", "EUR", "GBP"], id: \.self) { code in
+                        ForEach(["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP"], id: \.self) { code in
                             Text(code).tag(code)
                         }
                     }
@@ -77,7 +77,7 @@ struct ReceiptOCRView: View {
                             .lineLimit(8)
                     }
                     Button(AppLanguage.text("入帳（待確認）", "Save (pending)", code: appLanguage)) { saveTransaction() }
-                        .disabled(Double(amountText) == nil)
+                        .disabled(SplitCalculator.parseAmountMinor(amountText, currencyCode: currencyCode) == nil)
                     if !message.isEmpty {
                         Text(message)
                             .font(.caption)
@@ -136,13 +136,15 @@ struct ReceiptOCRView: View {
                 merchant = first
             }
         }
-        if let parsed = BankMessageParser.parseAmountString(extractAmount(from: recognizedText)) {
-            amountText = String(format: "%.2f", Double(parsed.amountMinor) / 100.0)
+        let detectedCurrency = detectCurrency(from: recognizedText)
+        currencyCode = detectedCurrency
+        // 金額 token 要用偵測到嘅貨幣解讀：KRW／JPY 零小數位，唔可以一律除 100
+        // （韓元 45,000 除 100 會變 450.00，入帳再乘返就錯晒）。
+        if let minor = SplitCalculator.parseAmountMinor(extractAmount(from: recognizedText), currencyCode: detectedCurrency) {
+            amountText = SplitCalculator.amountText(amountMinor: minor, currencyCode: detectedCurrency)
         } else {
             amountText = ""
         }
-        let detectedCurrency = detectCurrency(from: recognizedText)
-        currencyCode = detectedCurrency
         detectedCurrencyText = detectedCurrency
         if let detectedDate = extractReceiptDate(from: recognizedText) {
             receiptDate = detectedDate
@@ -231,7 +233,7 @@ struct ReceiptOCRView: View {
 
     /// 行入面有冇貨幣標記：純整數金額只喺有標記嗰陣先認，
     /// 避免參考編號／年份／電話被當金額。
-    private let currencyMarkers = ["HKD", "HK$", "$", "¥", "€", "£", "港幣", "美元", "日圓", "人民幣", "歐元", "英鎊", "元"]
+    private let currencyMarkers = ["HKD", "HK$", "$", "¥", "€", "£", "₩", "฿", "KRW", "THB", "港幣", "美元", "日圓", "韓元", "韓圜", "泰銖", "泰幣", "人民幣", "歐元", "英鎊", "元"]
 
     private func lineHasCurrencyMarker(_ line: String) -> Bool {
         currencyMarkers.contains(where: { line.contains($0) })
@@ -299,6 +301,13 @@ struct ReceiptOCRView: View {
         if text.contains("日圓") || text.contains("日元") || text.contains("円") || text.contains("JPY") {
             return "JPY"
         }
+        // 「韓元」含「元」，一定要喺單字「元」兜底之前認。
+        if text.contains("韓元") || text.contains("韓圜") || text.contains("KRW") || text.contains("₩") {
+            return "KRW"
+        }
+        if text.contains("泰銖") || text.contains("泰幣") || text.contains("THB") || text.contains("฿") {
+            return "THB"
+        }
         if text.contains("人民幣") || text.contains("CNY") || text.contains("RMB") {
             return "CNY"
         }
@@ -364,9 +373,9 @@ struct ReceiptOCRView: View {
     }
 
     private func saveTransaction() {
-        guard let amount = Double(amountText), amount > 0 else { return }
+        // 經 parseAmountMinor：擋 inf／超長數字貼上令 Int() crash，KRW 零小數位。
+        guard let amountMinor = SplitCalculator.parseAmountMinor(amountText, currencyCode: currencyCode) else { return }
         let finalMerchant = merchant.isEmpty ? (detectedDirection == .transfer ? "銀行轉賬" : "收據消費") : merchant
-        let amountMinor = currencyCode == "JPY" ? Int(amount.rounded()) : Int((amount * 100.0).rounded())
         let transaction = LedgerTransaction(
             createdAt: receiptDate,
             amountMinor: amountMinor,

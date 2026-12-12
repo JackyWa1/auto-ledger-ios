@@ -300,14 +300,15 @@ enum ChingCSVImporter {
         return "🐾"
     }
 
-    /// 金額文字 → minor units（JPY 冇小數，其餘兩位）。支援千分位逗號。
+    /// 金額文字 → minor units（JPY／KRW 冇小數，THB 同其餘兩位）。支援千分位逗號。
     static func minorUnits(_ text: String, currencyCode: String) -> Int? {
         let cleaned = text.replacingOccurrences(of: ",", with: "")
             .trimmingCharacters(in: .whitespaces)
         guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else {
             return nil
         }
-        let exponent = currencyCode.uppercased() == "JPY" ? 0 : 2
+        let code = currencyCode.uppercased()
+        let exponent = (code == "JPY" || code == "KRW") ? 0 : 2
         var scaled = value
         for _ in 0..<exponent { scaled *= 10 }
         var rounded = Decimal()
