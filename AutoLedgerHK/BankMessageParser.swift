@@ -207,6 +207,11 @@ enum BankMessageParser {
            // 「登記」係開支名本身，唔係推廣文案；推廣
            // 訊號少過兩組先豁免，購物優惠推廣照忽略。
            !isShoppingShorthand(lower),
+           // Round48：戲院會員登記／演唱會報名參加簡
+           // 寫入面嘅「登記／報名／參加」係開支名本
+           // 身，唔係推廣文案；推廣訊號少過兩組先豁
+           // 免，娛樂優惠推廣照忽略。
+           !isEntertainmentShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -277,7 +282,8 @@ enum BankMessageParser {
             || isGroceryNotice(lower)
             || isTransportNotice(lower)
             || isUtilitiesNotice(lower)
-            || isShoppingNotice(lower)) {
+            || isShoppingNotice(lower)
+            || isEntertainmentNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1065,6 +1071,39 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round48：娛樂方向覆寫——戲飛／演唱會門票
+        // ／主題公園／KTV／課金「轉賬成功」係俾場
+        // 館平台嘅錢，唔係自己戶口轉賬；戲院演唱會
+        // 退款同中獎派彩係收入（跟返開支分類）。排
+        // 喺購物之後嘅效果靠 entertainmentKind 排
+        // 除：餐飲買餸交通水電健身興趣醫療育兒學校
+        // 外傭寵物保險軟件訂閱直播打賞入貨副業、娛
+        // 樂津貼售票員薪金（薪金）、信用卡還款全部
+        // 唔入；投注戶口增值有「增值」字眼唔拗，照
+        // 舊轉賬。場館收到門票入賬（供應商收入）喺
+        // entertainmentKind 判做收入，分類照跟性
+        // 質。
+        let entertainment = entertainmentKind(
+            in: lower, merchantLower: merchantLower)
+        if let entertainment = entertainment {
+            switch entertainment {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, entertainmentIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, entertainmentSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1372,6 +1411,23 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = shoppingCat
         } else if containsAny(lower, shoppingSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round48：娛樂分類按性質分（戲院演唱會主
+        // 題公園 KTV 機舖課金投注娛樂、串流影視音
+        // 樂訂閱、周邊紀念品實體遊戲購物、娛樂場所
+        // 租金人工雜費），唔俾餐飲／超市／交通／水
+        // 電／購物零售商戶名搶走；零售商戶優先同餐
+        // 飲買餸交通水電健身興趣醫療育兒學校排除喺
+        // entertainmentKind。娛樂津貼售票員薪金唔
+        // 入 entertainmentKind，照歸薪金。
+        if entertainment != nil, !octopusTopUp,
+           let entertainmentCat = entertainmentCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = entertainmentCat
+        } else if containsAny(lower, entertainmentSalaryKeywords) {
             category = .salary
         }
 
@@ -2175,6 +2231,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round48：戲飛／演唱會門票／主題公園／課
+        // 金開支唔係收入——裸「英皇戲院／演唱會門
+        // 票／課金」捷徑 fallback 唔可以當收入；戲
+        // 院退款／中獎派彩／娛樂津貼先係收入。
+        if entertainmentKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2539,6 +2603,30 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round48：英皇戲院／演唱會門票／主題公園
+        // ／課金商戶係支出商戶；戲院退款／中獎派彩
+        // ／娛樂津貼／售票員薪金唔係消費商戶。
+        if let entertainment = entertainmentKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return entertainment == .expense
+        }
+        if containsAny(merchantLower, entertainmentSalaryKeywords) {
+            return false
+        }
+        // Round48：場館收到門票已入賬／存入／到帳
+        // ／轉入係供應商收入，entertainmentKind 判
+        // 做收入之後唔好跌落商戶表「戲院／門票」字
+        // 眼判做支出商戶（跟購物供應商守衛一致；裸
+        // 「入賬」都算）。
+        if containsAny(merchantLower, entertainmentExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -2728,6 +2816,14 @@ enum BankMessageParser {
         // 錢，購物退款係外部收入，都唔算強轉賬字眼；
         // 信用卡還款／八達通增值照舊係。
         if shoppingKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round48：戲飛／演唱會門票「轉賬成功」係
+        // 俾場館平台嘅錢，戲院退款係外部收入，都唔
+        // 算強轉賬字眼；信用卡還款／投注戶口增值照
+        // 舊係。
+        if entertainmentKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2962,6 +3058,14 @@ enum BankMessageParser {
         // Round47：購物開支／購物退款係外部收支，唔填
         // 轉賬目的地；信用卡還款／八達通增值照舊填。
         if shoppingKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round48：娛樂開支／戲院退款係外部收支，
+        // 唔填轉賬目的地；信用卡還款／投注戶口增值
+        // 照舊填。
+        if entertainmentKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -8404,6 +8508,18 @@ enum BankMessageParser {
         "服飾退款", "買衫退款", "化妝品退款",
         "護膚品退款", "電器退款", "傢俬退款",
         "手袋退款", "波鞋退款", "退貨",
+        // Round48 compile sweep 修 Round47：購物／網
+        // 購／品牌回贈同買衫化妝品電器退回以前冇入
+        // 表，裸簡寫俾購物／買衫支出字眼判做支出。
+        "購物回贈", "網購回贈", "淘寶回贈",
+        "崇光回贈", "豐澤回贈", "莎莎回贈",
+        "買衫回贈", "化妝品回贈", "電器回贈",
+        "退貨回贈", "訂單回贈", "買衫退回",
+        "化妝品退回", "電器退回", "手袋退回",
+        "波鞋退回", "服飾退回", "傢俬退回",
+        "京東退回", "天貓退回", "拼多多退回",
+        "宜家退回", "屈臣氏退回", "萬寧退回",
+        "訂單退回", "商戶退回",
         "shopping refund", "online shopping refund",
         "return refund", "department store refund",
         "clothing refund", "cosmetics refund",
@@ -8419,7 +8535,21 @@ enum BankMessageParser {
         "售貨員薪金", "店員薪金", "零售員工薪金",
         "商場員工薪金", "百貨公司薪金", "崇光薪金",
         "豐澤薪金", "莎莎薪金", "屈臣氏薪金",
-        "萬寧薪金", "宜家薪金", "shopping allowance",
+        "萬寧薪金", "宜家薪金",
+        // Round48 compile sweep 修 Round47：品牌工資
+        // ／收入／佣金／獎金同購物補貼以前冇入表，
+        // 俾品牌字眼判做購物支出（跟 Round47 修中電
+        // 工資一樣）。人工係僱主營運開支，照舊雜費。
+        "崇光工資", "京東工資", "淘寶工資",
+        "莎莎工資", "豐澤工資", "宜家工資",
+        "百貨公司工資", "商場工資", "零售工資",
+        "崇光收入", "京東收入", "淘寶收入",
+        "莎莎收入", "豐澤收入", "售貨員收入",
+        "店員收入", "零售收入", "售貨員佣金",
+        "店員佣金", "零售佣金", "崇光佣金",
+        "售貨員獎金", "店員獎金", "崇光獎金",
+        "購物補貼", "服飾補貼",
+        "shopping allowance",
         "clothing allowance", "salesperson salary",
         "retail salary", "shop assistant salary"
     ]
@@ -8603,6 +8733,357 @@ enum BankMessageParser {
         return .shopping
     }
 
+
+    /// Round48：香港娛樂品牌／場館／售票（百老匯院
+    /// 線嘉禾英皇 MCL 影藝高先戲院、城市售票網快達
+    /// 票、紅館亞博啟德體育園西九戲曲中心文化中
+    /// 心、迪士尼海洋公園主題公園、Neway Red MR
+    /// 卡拉 OK、Steam PlayStation、馬會六合彩、
+    /// 故宮 M+ 藝術館科學館博物館）。以前電影票／
+    /// 音樂劇／歌劇／劇院／主題公園／機舖／課金／
+    /// 麻雀／投注／戲院退款／娛樂津貼全 repo 零命
+    /// 中，裸「電影票 HKD 120」「主題公園 HKD
+    /// 699」「課金 HKD 648」未知商戶＋其他＋轉賬
+    /// 待確認。百老匯電器、英皇珠寶、任天堂遊戲
+    /// 機購物、Netflix 串流訂閱、直播打賞副業收
+    /// 入喺 entertainmentKind 排除或者按性質分。
+    /// 英文品牌用字界判斷，mcl／ktv 唔會子字串亂
+    /// 中；唔入裸 max／viu／apple，太易誤中。
+    private static let entertainmentBrandKeywords = [
+        "百老匯院線", "嘉禾院線", "嘉禾戲院",
+        "英皇戲院", "mcl戲院", "影藝戲院",
+        "高先電影院", "高先戲院", "圓方戲院",
+        "premiere elements", "broadway circuit",
+        "golden harvest", "emperor cinemas",
+        "mcl cinemas", "cinema city",
+        "城市售票網", "urbtix", "快達票",
+        "hk ticketing", "hkticketing",
+        "ticketflap", "klook", "kkday",
+        "香港體育館", "紅館", "亞洲國際博覽館",
+        "亞博館", "啟德體育園", "西九文化區",
+        "戲曲中心", "香港文化中心", "葵青劇院",
+        "沙田大會堂", "屯門大會堂", "元朗劇院",
+        "香港管弦樂團", "港樂", "香港中樂團",
+        "香港芭蕾舞團", "香港話劇團", "中英劇團",
+        "香港迪士尼樂園", "迪士尼樂園", "迪士尼",
+        "海洋公園", "ocean park", "disneyland",
+        "hong kong disneyland", "主題公園",
+        "水上樂園", "昂坪360", "天際100",
+        "杜莎夫人蠟像館", "蠟像館",
+        "neway", "red mr", "卡拉ok",
+        "steam", "playstation",
+        "香港賽馬會", "馬會", "hkjc", "六合彩",
+        "香港故宮文化博物館", "故宮文化博物館",
+        "m+博物館", "香港藝術館", "香港科學館",
+        "香港歷史博物館", "香港太空館",
+        "cinema", "cinemas"
+    ]
+
+    /// Round48：娛樂開支泛稱（娛樂戲飛電影票睇
+    /// 戲、演唱會音樂會演奏會音樂劇話劇舞台劇歌劇
+    /// 芭蕾、門票入場費樂園年票、唱 K 包廂、機舖
+    /// 打機手遊課金遊戲點數、桌遊密室劇本殺 VR 卡
+    /// 丁車摩天輪、打麻雀桌球保齡溜冰、展覽博物館
+    /// 藝術展動漫節、投注賽馬足球博彩六合彩），唔
+    /// 開新分類，一律歸「娛樂」。以前電影票／音樂
+    /// 劇／主題公園門票／課金／打麻雀分類表冇，裸
+    /// 簡寫跌做其他。裸「遊戲」唔入表——遊戲機購
+    /// 物；裸「打賞」唔入——直播打賞係副業收入；
+    /// 裸「票」唔入——車票船票機票各跟原本慣例。
+    private static let entertainmentExpenseKeywords = [
+        "娛樂開支", "娛樂支出", "娛樂", "戲飛",
+        "電影票", "電影", "睇戲", "看電影",
+        "戲院門票", "戲院", "影院", "電影院",
+        "演唱會門票", "演唱會", "音樂會門票",
+        "音樂會", "演奏會門票", "演奏會",
+        "音樂劇", "話劇門票", "話劇", "舞台劇",
+        "歌劇", "芭蕾舞表演", "芭蕾舞劇",
+        "劇院", "門票", "入場費", "入場券",
+        "主題公園門票", "樂園門票", "樂園年票",
+        "迪士尼年票", "海洋公園年票",
+        "唱k", "唱ktv", "去ktv", "ktv店",
+        "ktv房", "ktv包廂", "包廂費", "ktv",
+        "機舖", "遊戲中心", "打機", "電子遊戲",
+        "手機遊戲", "手遊課金", "遊戲課金",
+        "課金", "遊戲點數", "點數卡",
+        "桌遊cafe", "桌遊", "密室逃脫",
+        "劇本殺", "vr體驗", "虛擬實境體驗",
+        "卡丁車", "碰碰車", "摩天輪", "旋轉木馬",
+        "夾公仔", "扭蛋機", "彈珠機",
+        "打麻雀", "麻雀館", "桌球", "保齡球",
+        "溜冰", "展覽門票", "展覽", "博物館門票",
+        "博物館", "藝術館", "藝術展", "動漫節",
+        "電玩展", "投注", "賽馬投注", "賽馬",
+        "足球博彩", "籃球博彩", "六合彩投注",
+        "買六合彩", "跑馬", "賭波", "賭馬",
+        "entertainment", "movie ticket",
+        "movie", "movies", "concert ticket",
+        "concert", "musical", "theatre",
+        "theater", "opera", "ballet",
+        "theme park", "karaoke", "arcade",
+        "in-game purchase", "game top-up",
+        "exhibition", "museum"
+    ]
+
+    /// Round48：串流影視音樂按性質歸「訂閱」（跟
+    /// Netflix／Spotify 既有慣例），唔跌去娛樂／
+    /// 其他；戲院睇戲先係娛樂。裸 viu／max 唔入
+    /// 表，太易誤中其他意思。
+    private static let entertainmentSubscriptionKeywords = [
+        "netflix", "disney+", "disneyplus",
+        "now tv", "nowtv", "mytvsuper",
+        "viu premium", "hbo max", "prime video",
+        "apple tv+", "appletv+", "spotify",
+        "youtube premium", "kkbox", "joox",
+        "apple.com/bill", "串流訂閱", "影視訂閱",
+        "音樂串流", "電視訂閱", "寬頻電視",
+        "netflix月費", "串流月費", "影視月費"
+    ]
+
+    /// Round48：周邊紀念品實體遊戲按性質歸「購
+    /// 物」，唔跌去娛樂；明講門票入場先歸娛樂。迪
+    /// 士尼紀念品／演唱會周邊以前俾品牌字眼判娛
+    /// 樂，買嘢同入場分唔開。
+    private static let entertainmentShoppingKeywords = [
+        "演唱會周邊", "電影周邊", "周邊商品",
+        "迪士尼紀念品", "主題公園紀念品",
+        "海洋公園紀念品", "紀念品", "遊戲機",
+        "遊戲光碟", "遊戲卡帶", "實體遊戲",
+        "扭蛋"
+    ]
+
+    /// Round48：娛樂場所營運開支係雜費，唔係自己
+    /// 入場——戲院劇院 KTV 機舖租金人工牌照跟營
+    /// 運開支慣例歸雜費。入貨檔租照舊跟 Round32
+    /// 副業，唔入呢度。
+    private static let entertainmentBusinessKeywords = [
+        "戲院租金", "劇院租金", "ktv租金",
+        "機舖租金", "娛樂場所租金",
+        "戲院人工", "劇院人工", "ktv人工",
+        "機舖人工", "戲院牌照", "娛樂牌照",
+        "放映牌照", "cinema rent", "theatre rent"
+    ]
+
+    /// Round48：戲飛演唱會門票主題公園 KTV 課金
+    /// 退款、中獎派彩係收入，跟返開支分類（娛樂
+    /// ／訂閱／購物），唔當薪金。以前「戲院退款
+    /// HKD 240」「演唱會退款 HKD 880」裸簡寫變
+    /// 轉賬待確認，戲院退款全 repo 零命中。裸「退
+    /// 票」唔入表——退票係支票退票失敗字眼。
+    private static let entertainmentIncomeKeywords = [
+        "娛樂退款", "娛樂退回", "戲飛退款",
+        "電影票退款", "戲院退款", "演唱會退款",
+        "演唱會退回", "音樂會退款", "音樂劇退款",
+        "話劇退款", "門票退款", "門票退回",
+        "主題公園退款", "迪士尼退款",
+        "海洋公園退款", "ktv退款", "唱k退款",
+        "課金退款", "遊戲退款", "展覽退款",
+        "博物館退款", "投注退款", "netflix退款",
+        "串流訂閱退款", "周邊退款", "紀念品退款",
+        "六合彩中獎", "中獎獎金", "賽馬派彩",
+        "投注派彩", "派彩",
+        "entertainment refund", "movie ticket refund",
+        "concert refund", "theme park refund",
+        "karaoke refund"
+    ]
+
+    /// Round48：娛樂津貼同售票員戲院主題公園員工
+    /// 演員歌手主播薪金係收入，歸「薪金」；
+    /// entertainmentKind 排除，classify 另外認返
+    /// 薪金。以前娛樂津貼／售票員薪金全 repo 零命
+    /// 中，入賬跌做其他。直播打賞收入照舊副業薪
+    /// 金，唔入呢度。
+    private static let entertainmentSalaryKeywords = [
+        "娛樂津貼", "售票員薪金", "戲院員工薪金",
+        "戲院薪金", "主題公園員工薪金",
+        "迪士尼員工薪金", "海洋公園員工薪金",
+        "演員薪金", "歌手薪金", "表演者薪金",
+        "主播薪金", "entertainment allowance",
+        "cinema salary", "box office salary"
+    ]
+
+    private static let entertainmentExpenseAllKeywords =
+        entertainmentBrandKeywords
+        + entertainmentExpenseKeywords
+        + entertainmentSubscriptionKeywords
+        + entertainmentShoppingKeywords
+        + entertainmentBusinessKeywords
+
+    private static let entertainmentCategoryKeywords =
+        entertainmentExpenseAllKeywords
+        + entertainmentIncomeKeywords
+
+    /// Round48：娛樂訊息方向種類。
+    private enum EntertainmentKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種娛樂交易，唔係回 nil。觀眾
+    /// 角度：品牌場館門票演唱會主題公園 KTV 課金
+    /// 裸簡寫係俾出去嘅錢；退款中獎跟返開支分
+    /// 類。餐飲買餸交通水電健身興趣醫療育兒裝修
+    /// 學校外傭寵物機票酒店保險捐款入貨副業投資
+    /// 軟件訂閱交稅貸款律師簽證院舍管理費差餉按
+    /// 揭、娛樂津貼售票員薪金（薪金）、直播打賞
+    /// （副業收入）、信用卡還款全部唔入。商戶名
+    /// 優先：惠康買戲飛、星巴克買演唱會門票照跟
+    /// 商戶表；商戶名本身係娛樂品牌嗰陣唔俾零售
+    /// 排除搶走。實付複合詞贏退款收入詞；退款複
+    /// 合詞贏裸娛樂支出詞。場館收到門票入賬係供
+    /// 應商收入，冇付款字眼判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟性質。
+    private static func entertainmentKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> EntertainmentKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "donation", "donate",
+                               "保險", "保費", "人壽",
+                               "婚禮", "婚宴", "婚戒", "結婚",
+                               "禮金", "人情", "帛金", "喪禮",
+                               "殯儀", "學校", "校服", "校鞋",
+                               "學費", "課程", "補習", "書店",
+                               "誠品", "文具", "教科書",
+                               "興趣班", "鋼琴堂", "結他堂",
+                               "工作坊", "書展", "圖書館",
+                               "外傭", "家傭", "工人姐姐",
+                               "寵物", "貓糧", "狗糧", "獸醫",
+                               "機票", "航班", "酒店", "旅行團",
+                               "健身月費", "健身中心", "瑜伽堂",
+                               "普拉提堂", "私人教練", "康文署",
+                               "醫院", "診所", "藥房", "牙醫",
+                               "中醫", "物理治療", "藥物",
+                               "疫苗", "體檢", "奶粉", "尿片",
+                               "嬰兒", "童裝", "陪月", "託嬰",
+                               "兒童", "幼稚園",
+                               "裝修", "泥水", "油漆工程",
+                               "水電工程", "冷氣安裝", "訂造",
+                               "搬屋", "迷你倉", "租金按金",
+                               "按金退回", "入貨", "檔租",
+                               "代購收入", "團購", "寄賣",
+                               "二手賣出", "副業", "直播打賞",
+                               "打賞收入", "股票",
+                               "基金", "投資", "股息",
+                               "強積金", "軟件訂閱", "軟體訂閱",
+                               "icloud", "chatgpt", "canva",
+                               "figma", "notion", "microsoft",
+                               "adobe", "openai",
+                               "交稅", "稅款",
+                               "貸款", "分期付款", "信用卡分期",
+                               "律師", "訴訟", "簽證", "移民",
+                               "護照", "院舍", "護老",
+                               "管理費", "差餉", "按揭",
+                               "供樓", "交租", "緊急基金",
+                               "餐費", "外賣", "餐廳",
+                               "茶餐廳", "酒樓", "咖啡",
+                               "奶茶", "麵包", "蛋糕",
+                               "超市", "街市", "菜檔", "買餸",
+                               "百佳", "惠康", "一田",
+                               "便利店", "7-eleven", "車費",
+                               "月票", "港鐵", "巴士", "小巴",
+                               "電車", "渡輪", "的士",
+                               "停車場", "泊車", "隧道費",
+                               "油站", "電費", "水費", "煤氣費",
+                               "寬頻費", "電話費", "手機月費",
+                               "上網費", "漫遊費", "中電",
+                               "港燈", "水務署", "英皇珠寶",
+                               "健身用品", "運動鞋", "瑜伽墊",
+                               "樂器", "買鋼琴", "school shoes"]
+                       + entertainmentSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "菜檔", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "誠品", "書店", "星巴克",
+                               "麥當勞", "大家樂", "大快活",
+                               "茶餐廳", "餐廳", "酒樓",
+                               "咖啡", "藥房", "醫院", "診所",
+                               "學校", "幼稚園", "健身中心",
+                               "港鐵", "九巴", "城巴", "中電",
+                               "港燈", "水務署", "香港寬頻",
+                               "數碼通", "中國移動", "香港電訊",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "淘寶", "京東", "崇光"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, entertainmentBrandKeywords
+                   + entertainmentExpenseKeywords
+                   + entertainmentSubscriptionKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "娛樂實付", "門票實付", "戲飛實付",
+               "演唱會實付", "實付門票"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, entertainmentIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "refund"]),
+           containsInsuranceKeyword(
+               lower, entertainmentBrandKeywords
+                   + entertainmentExpenseKeywords
+                   + entertainmentSubscriptionKeywords
+                   + entertainmentShoppingKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, entertainmentExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round48：分類按性質分——娛樂場所租金人工
+    /// 雜費、串流影視音樂訂閱、周邊紀念品實體遊戲
+    /// 購物，其餘戲院演唱會主題公園 KTV 機舖課金
+    /// 投注一律娛樂。
+    private static func entertainmentCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard entertainmentKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, entertainmentBusinessKeywords) {
+            return .misc
+        }
+        if containsInsuranceKeyword(
+            lower, entertainmentSubscriptionKeywords) {
+            return .subscription
+        }
+        if containsInsuranceKeyword(
+            lower, entertainmentShoppingKeywords),
+           !containsAny(lower, ["門票", "入場", "年票"]) {
+            return .shopping
+        }
+        return .entertainment
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -8667,6 +9148,10 @@ enum BankMessageParser {
         // Round47：購物津貼／售貨員薪金同薪金一樣歸薪
         // 金，分類／方向／收入判斷／金額計分共用。
         + shoppingSalaryKeywords
+        // Round48：娛樂津貼／售票員薪金同薪金一樣
+        // 歸薪金，分類／方向／收入判斷／金額計分共
+        // 用。
+        + entertainmentSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -8746,6 +9231,10 @@ enum BankMessageParser {
         // Round47：購物／退貨退款係收入方向（購物喺支
         // 出表，距離決勝後 parse 購物覆寫定方向）。
         + shoppingIncomeKeywords
+        // Round48：戲院／演唱會退款中獎派彩係收入
+        // 方向（門票喺支出表，距離決勝後 parse 娛
+        // 樂覆寫定方向）。
+        + entertainmentIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -8810,6 +9299,9 @@ enum BankMessageParser {
         // Round47：購物／崇光京東網購買衫係支出方向
         // （唔俾津貼薪金收入詞搶走）。
         + shoppingExpenseAllKeywords
+        // Round48：戲飛／演唱會門票主題公園課金係
+        // 支出方向（唔俾津貼薪金收入詞搶走）。
+        + entertainmentExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -9094,7 +9586,11 @@ enum BankMessageParser {
             // Round47：零售租金人工商戶名預設雜費支出
             // （classify 購物預檢行先按性質分，呢度係後
             // 備）。
-            + shoppingBusinessKeywords),
+            + shoppingBusinessKeywords
+            // Round48：娛樂場所租金人工商戶名預設雜
+            // 費支出（classify 娛樂預檢行先按性質
+            // 分，呢度係後備）。
+            + entertainmentBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -9201,8 +9697,21 @@ enum BankMessageParser {
             "snap fitness", "crossfit", "康文署", "smartplay",
             "羽毛球場", "網球場", "壁球場", "游泳池",
             "私人教練", "健身教練", "馬拉松報名", "攀石場",
-            "泰拳館", "保齡球場", "溜冰場"]),
+            "泰拳館", "保齡球場", "溜冰場"]
+            // Round48：戲院售票場館主題公園 KTV 機
+            // 舖課金商戶名預設娛樂（classify 娛樂預檢
+            // 行先按性質分，呢度係後備；串流訂閱／周
+            // 邊購物唔入呢排）。
+            + entertainmentBrandKeywords
+            + entertainmentExpenseKeywords
+            + entertainmentIncomeKeywords),
         (.subscription, ["nowtv", "microsoft365", "netflix", "spotify", "disneyplus", "youtube", "apple.com/bill", "now tv", "viu premium", "openai", "microsoft 365", "adobe", "icloud",
+            // Round48：串流影視音樂商戶名預設訂閱
+            // （classify 娛樂預檢行先按性質分，呢度係
+            // 後備）。
+            "disney+", "mytvsuper", "hbo max",
+            "prime video", "apple tv+", "kkbox",
+            "joox", "串流訂閱", "影視訂閱",
             // Round21：自由工作軟件訂閱。
             "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱", "軟件月費"]),
         // Round27：裝修工程服務歸家居水電，排喺購物之前：
@@ -9613,6 +10122,24 @@ enum BankMessageParser {
                        shoppingSalaryKeywords) {
             return .salary
         }
+        // Round48：娛樂預檢——串流訂閱（訂閱）、周
+        // 邊紀念品（購物）、娛樂場所租金人工（雜
+        // 費）按性質分，退款中獎入賬唔會變薪金，排
+        // 喺津貼判斷同投資預檢之前。零售商戶優先同
+        // 餐飲買餸交通水電健身興趣醫療育兒學校排除
+        // 喺 entertainmentKind；場館收到門票入賬照
+        // 跟性質。
+        if let entertainmentCat = entertainmentCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return entertainmentCat
+        }
+        // Round48：娛樂津貼／售票員薪金係收入歸薪
+        // 金，唔俾商戶表「戲院／娛樂」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       entertainmentSalaryKeywords) {
+            return .salary
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -9861,7 +10388,10 @@ enum BankMessageParser {
             (.misc, gigBusinessExpenseKeywords
              // Round47：零售租金人工全文鏡像（未知商戶靠
              // 全文分類）。
-             + shoppingBusinessKeywords),
+             + shoppingBusinessKeywords
+             // Round48：娛樂場所租金人工全文鏡像（未
+             // 知商戶靠全文分類）。
+             + entertainmentBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -9998,7 +10528,14 @@ enum BankMessageParser {
              // Round42：興趣活動全文鏡像（未知商戶靠全文
              // 分類）；用品購物排喺下面，鋼琴靠興趣預檢先
              // 判購物，唔會俾呢度「鋼琴堂」搶做娛樂。
-             + hobbyEntertainmentKeywords),
+             + hobbyEntertainmentKeywords
+             // Round48：戲院演唱會主題公園 KTV 機舖
+             // 課金全文鏡像（未知商戶靠全文分類）；串
+             // 流訂閱排喺上面，Netflix 唔會俾呢度搶做
+             // 娛樂，周邊購物靠娛樂預檢先判。
+             + entertainmentBrandKeywords
+             + entertainmentExpenseKeywords
+             + entertainmentIncomeKeywords),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]
              // Round47：化妝品護膚品香水全文鏡像（未知商
              // 戶靠全文分類）。
@@ -11472,10 +12009,18 @@ enum BankMessageParser {
                                    "訂單未付款", "未付款訂單",
                                    "訂單待付款", "待收購物退款",
                                    "購物退款申請中",
-                                   "退貨申請中"])
+                                   "退貨申請中",
+                                   // Round48 sweep：津貼
+                                   // 待領俾 salary 排除擋
+                                   // 住 shoppingKind，guard
+                                   // 要明列先入到通知判斷。
+                                   "購物津貼待領",
+                                   "購物補貼待領",
+                                   "待收購物津貼"])
         else { return false }
         if containsAny(lower, ["購物預算", "購物開支預算",
                                "網購預算", "服飾預算",
+                               "預計購物", "預計網購",
                                "預計購物開支", "預計網購開支",
                                "累計購物開支", "購物開支總額",
                                "累計網購開支", "購物總額",
@@ -11489,11 +12034,93 @@ enum BankMessageParser {
                                "購物退款申請中",
                                "網購退款申請中",
                                "退貨申請中",
+                               // Round48 compile sweep 修
+                               // Round47：訂單待繳未清逾
+                               // 期、退款退貨待收、津貼補
+                               // 貼待領、服飾化妝品電器預
+                               // 算累計都係錢未郁／快照，
+                               // 唔好提早入帳雙重計算（之
+                               // 前淨係得待收購物退款／訂
+                               // 單未付款）。
+                               "訂單待繳", "網購待繳",
+                               "購物待繳", "訂單未清",
+                               "網購未清", "購物未清",
+                               "訂單逾期", "網購逾期",
+                               "購物退款待收",
+                               "網購退款待收",
+                               "退貨待收", "退貨退款待收",
+                               "購物津貼待領",
+                               "購物補貼待領",
+                               "待收購物津貼",
+                               "服飾津貼待領",
+                               "化妝品預算", "電器預算",
+                               "累計服飾開支", "服飾總額",
+                               "累計化妝品開支",
+                               "化妝品總額",
+                               "累計電器開支", "電器總額",
                                "shopping budget",
                                "online shopping budget",
                                "free shopping",
                                "shopping cart",
                                "cumulative shopping"]) {
+            return true
+        }
+        return false
+    }
+
+
+    /// Round48：戲院會員登記／演唱會報名參加簡寫
+    /// 入面嘅「登記／報名／參加」係開支名本身，唔
+    /// 係推廣文案。只認呢啲字眼嘅娛樂簡寫，娛樂優
+    /// 惠唔入呢度；推廣訊號少過兩組先豁免。
+    private static func isEntertainmentShorthand(_ lower: String) -> Bool {
+        entertainmentKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "會員登記",
+                                   "演唱會登記"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round48：娛樂預算／預計娛樂開支／累計娛樂
+    /// 開支／免費門票／門票積分／待收戲院退款／演
+    /// 唱會門票未付款係未俾未收或者快照，唔係今次
+    /// 交易；以前「娛樂預算 HKD 1,000」「免費門票
+    /// HKD 880」會當支出入帳，真俾錢嗰陣再入一次
+    /// 雙重計算。已有明確完成字眼（已扣賬／已付款
+    /// …）嗰陣 caller 唔適用，明細同時寫預算同實
+    /// 付門票照入實付嗰筆（金額計分預算標籤扣
+    /// 分）。
+    private static func isEntertainmentNotice(_ lower: String) -> Bool {
+        guard entertainmentKind(in: lower) != nil
+            || containsAny(lower, ["娛樂預算", "戲飛預算",
+                                   "演唱會預算", "預計娛樂",
+                                   "累計娛樂", "娛樂開支總額",
+                                   "娛樂總額", "免費門票",
+                                   "免費戲飛", "門票積分",
+                                   "門票未付款", "未付款門票",
+                                   "待收戲院退款",
+                                   "戲院退款申請中",
+                                   "演唱會退款申請中"])
+        else { return false }
+        if containsAny(lower, ["娛樂預算", "娛樂開支預算",
+                               "戲飛預算", "演唱會預算",
+                               "預計娛樂", "預計娛樂開支",
+                               "預計戲飛開支",
+                               "累計娛樂開支", "娛樂開支總額",
+                               "累計戲飛開支", "娛樂總額",
+                               "戲飛總額", "演唱會總額",
+                               "免費門票", "免費戲飛",
+                               "免費演唱會", "門票積分",
+                               "積分價值", "門票未付款",
+                               "未付款門票", "門票待付款",
+                               "待收戲院退款",
+                               "待收演唱會退款",
+                               "戲院退款申請中",
+                               "演唱會退款申請中",
+                               "門票退款申請中",
+                               "entertainment budget",
+                               "free ticket",
+                               "cumulative entertainment"]) {
             return true
         }
         return false
@@ -11724,6 +12351,9 @@ enum BankMessageParser {
         // Round47：購物／崇光京東網購買衫都係交易字
         // 眼。
         + shoppingExpenseAllKeywords
+        // Round48：戲飛／演唱會門票主題公園課金都
+        // 係交易字眼。
+        + entertainmentExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -11795,6 +12425,10 @@ enum BankMessageParser {
         // Round47：購物／退貨退款係收入字眼（購物唔入
         // 呢度，looksLikeIncome 購物守衛先判）。
         + shoppingIncomeKeywords
+        // Round48：戲院／演唱會退款中獎派彩係收入
+        // 字眼（門票唔入呢度，looksLikeIncome 娛樂
+        // 守衛先判）。
+        + entertainmentIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -11870,6 +12504,9 @@ enum BankMessageParser {
         // Round47：購物品零售用詞／品牌貼住金額嗰陣係
         // 交易金額；實付標籤要贏預算／累計開支字眼。
         + shoppingCategoryKeywords
+        // Round48：娛樂用詞／品牌貼住金額嗰陣係交
+        // 易金額；實付標籤要贏預算／累計開支字眼。
+        + entertainmentCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -12027,7 +12664,20 @@ enum BankMessageParser {
         "購物預算", "網購預算", "預計購物",
         "累計購物開支", "購物開支總額",
         "購物總額", "網購總額", "待收購物退款",
-        "購物車總額", "服飾預算", "累計網購開支"
+        "購物車總額", "服飾預算", "累計網購開支",
+        // Round48 sweep：退款待收／津貼待領／累計服
+        // 飾化妝品電器開支快照唔好揀做交易金額。
+        "購物退款待收", "網購退款待收", "退貨待收",
+        "購物津貼待領", "購物補貼待領",
+        "累計服飾開支", "服飾總額",
+        "累計化妝品開支", "化妝品總額",
+        "累計電器開支", "電器總額",
+        // Round48：娛樂預算／累計娛樂開支係預算快
+        // 照，唔好揀預算數當今期門票入帳。
+        "娛樂預算", "戲飛預算", "預計娛樂",
+        "累計娛樂開支", "娛樂開支總額",
+        "娛樂總額", "演唱會總額", "待收戲院退款",
+        "免費門票", "累計戲飛開支"
     ]
 
     private static let knownMerchants = [
@@ -12789,6 +13439,13 @@ enum BankMessageParser {
         "退貨退款", "淘寶退款", "崇光退款",
         "購物津貼", "服飾津貼", "售貨員薪金",
         "店員薪金", "零售店租金", "商舖租金",
+        // Round48 sweep：回贈／退回／補貼／收入複合
+        // 詞簡寫要抽到成個商戶（以前「購物回贈」抽剩
+        // 「購物」）。品牌工資唔入：跟 Round47 預期，
+        // 崇光工資商戶抽品牌名。
+        "購物回贈", "網購回贈", "買衫退回",
+        "化妝品退回", "電器退回", "購物補貼",
+        "售貨員收入", "店員收入",
         "崇光", "連卡佛", "永安百貨", "先施百貨",
         "裕華國貨", "千色店", "海港城", "太古廣場",
         "又一城", "朗豪坊", "時代廣場", "希慎廣場",
@@ -12852,6 +13509,42 @@ enum BankMessageParser {
         "高踭鞋", "手袋", "背囊", "化妝品",
         "護膚品", "香水", "口紅", "粉底", "面膜",
         "防曬", "美容院", "理髮店", "髮型屋",
-        "美甲店", "退貨費", "退貨"
+        "美甲店", "退貨費", "退貨",
+        // Round48：戲院售票場館主題公園 KTV 機舖
+        // 課金／退款簡寫，冇商戶標籤都抽到商戶，方
+        // 向唔肯定嗰陣開支當支出、退款中獎當收入
+        // （預算／免費門票／未付款通知上面已先忽
+        // 略）。長複合詞同位置揀較長嗰個，唔會抽走
+        // 「戲院退款」剩「戲院」、「娛樂津貼」剩
+        // 「娛樂」。唔加裸「票／遊戲」：車票交通、
+        // 遊戲機購物唔可以抽做娛樂商戶。
+        "戲院退款", "戲飛退款", "演唱會退款",
+        "主題公園退款", "迪士尼退款",
+        "海洋公園退款", "課金退款", "娛樂退款",
+        "娛樂津貼", "售票員薪金", "戲院租金",
+        "戲院人工", "六合彩中獎", "中獎獎金",
+        "百老匯院線", "嘉禾院線", "英皇戲院",
+        "MCL戲院", "影藝戲院", "高先電影院",
+        "城市售票網", "快達票", "URBTIX",
+        "香港體育館", "紅館", "亞博館",
+        "啟德體育園", "戲曲中心", "西九文化區",
+        "香港文化中心", "香港迪士尼樂園",
+        "迪士尼樂園", "海洋公園", "主題公園",
+        "水上樂園", "Neway", "Red MR",
+        "卡拉OK", "唱K", "機舖", "遊戲中心",
+        "Steam", "PlayStation", "香港賽馬會",
+        "六合彩", "香港故宮文化博物館",
+        "香港藝術館", "香港科學館",
+        "娛樂開支", "戲飛", "電影票", "睇戲",
+        "演唱會門票", "演唱會", "音樂會",
+        "音樂劇", "話劇", "舞台劇", "歌劇",
+        "劇院", "入場費", "樂園年票",
+        "手遊課金", "遊戲課金", "課金",
+        "打麻雀", "麻雀館", "卡丁車", "摩天輪",
+        "展覽門票", "博物館門票", "動漫節",
+        "投注", "賽馬", "足球博彩",
+        "Netflix", "Disney+", "Now TV",
+        "myTVSUPER", "串流訂閱",
+        "演唱會周邊", "紀念品", "娛樂"
     ]
 }

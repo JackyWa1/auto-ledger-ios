@@ -4245,18 +4245,24 @@ enum LocalAIAnswer {
         // 部購物總額答非所問。主題按商戶／備註關鍵字
         // 配對，唔用裸「銀包」做關鍵字（付款方式唔係
         // 購物商戶）。
-        let asksShoppingRefund = (query.contains("購物退款")
-            || query.contains("購物退回")
-            || query.contains("網購退款")
-            || query.contains("退貨退款")
-            || query.contains("淘寶退款")
-            || query.contains("崇光退款")
-            || query.contains("豐澤退款")
-            || query.contains("莎莎退款")
-            || query.contains("訂單退款")
-            || query.contains("shopping refund")
-            || query.contains("online shopping refund")
-            || query.contains("return refund"))
+        // Round48 compile sweep 修 Round47：網購退回
+        // ／品牌退款退回／購物回贈／買衫化妝品電器退
+        // 款問法以前俾購物開支主題搶走（含購物／網購
+        // ／崇光字眼），退款要先判收入主題。改用陣列
+        // contains，唔好再拉長 || 鏈加重 type-check。
+        let asksShoppingRefund = [
+            "購物退款", "購物退回", "網購退款",
+            "網購退回", "退貨退款", "退貨退回",
+            "淘寶退款", "天貓退款", "京東退款",
+            "拼多多退款", "崇光退款", "豐澤退款",
+            "莎莎退款", "屈臣氏退款", "萬寧退款",
+            "宜家退款", "訂單退款", "商戶退款",
+            "買衫退款", "化妝品退款", "電器退款",
+            "購物回贈", "網購回贈", "淘寶回贈",
+            "崇光回贈", "買衫退回", "化妝品退回",
+            "電器退回", "shopping refund",
+            "online shopping refund", "return refund"
+        ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
         if asksShoppingRefund {
             return TopicQuestion(labelZh: "購物退款",
@@ -4271,41 +4277,55 @@ enum LocalAIAnswer {
                                                    "豐澤退款",
                                                    "莎莎退款",
                                                    "訂單退款",
+                                                   "網購退回",
+                                                   "退貨退回",
+                                                   "天貓退款",
+                                                   "京東退款",
+                                                   "拼多多退款",
+                                                   "屈臣氏退款",
+                                                   "萬寧退款",
+                                                   "宜家退款",
+                                                   "商戶退款",
+                                                   "買衫退款",
+                                                   "化妝品退款",
+                                                   "電器退款",
+                                                   "購物回贈",
+                                                   "網購回贈",
+                                                   "淘寶回贈",
+                                                   "崇光回贈",
+                                                   "買衫退回",
+                                                   "化妝品退回",
+                                                   "電器退回",
                                                    "退貨"],
                                  englishKeywords: ["shopping refund",
                                                    "online shopping refund",
                                                    "return refund"])
         }
-        let asksShoppingExpense = (query.contains("購物")
-            || query.contains("網購")
-            || query.contains("買嘢")
-            || query.contains("買衫")
-            || query.contains("服飾")
-            || query.contains("化妝品")
-            || query.contains("護膚品")
-            || query.contains("香水")
-            || query.contains("電器")
-            || query.contains("傢俬")
-            || query.contains("百貨")
-            || query.contains("商場購物")
-            || query.contains("崇光")
-            || query.contains("豐澤")
-            || query.contains("莎莎")
-            || query.contains("淘寶")
-            || query.contains("拼多多")
-            || query.contains("京東")
-            || query.contains("shopping expense")
-            || query.contains("online shopping")
+        // Round48 sweep：天貓／宜家／屈臣氏／萬寧／
+        // 卓悅／連卡佛／海港城問法以前認唔到主題；
+        // 購物補貼／品牌工資收入／售貨員收入問法唔
+        // 好俾開支主題搶走。改用陣列 contains。
+        let asksShoppingExpense = ([
+            "購物", "網購", "買嘢", "買衫", "服飾",
+            "化妝品", "護膚品", "香水", "電器",
+            "傢俬", "百貨", "商場購物", "崇光",
+            "豐澤", "莎莎", "淘寶", "拼多多",
+            "京東", "天貓", "宜家", "屈臣氏",
+            "萬寧", "卓悅", "連卡佛", "海港城",
+            "太古廣場", "無印", "迪卡儂", "周大福",
+            "shopping expense", "online shopping"
+        ].contains { query.contains($0) }
             || containsEnglish(query, "shopping")
             || containsEnglish(query, "clothing")
             || containsEnglish(query, "clothes"))
             && !query.contains("交稅") && !query.contains("稅款")
-            && !query.contains("購物津貼")
-            && !query.contains("服飾津貼")
-            && !query.contains("售貨員薪金")
-            && !query.contains("店員薪金")
-            && !query.contains("超市購物")
-            && !query.contains("買餸")
+            && ![
+                "購物津貼", "服飾津貼", "售貨員薪金",
+                "店員薪金", "購物補貼", "服飾補貼",
+                "崇光工資", "京東工資", "崇光收入",
+                "京東收入", "售貨員收入", "店員收入",
+                "零售收入", "超市購物", "買餸"
+            ].contains { query.contains($0) }
         if asksShoppingExpense {
             let narrowKeywords: [String]?
             if query.contains("網購")
@@ -4368,6 +4388,136 @@ enum LocalAIAnswer {
                                                    "zara", "sogo",
                                                    "watsons",
                                                    "mannings"])
+        }
+
+        // Round48：娛樂主題——娛樂／戲飛／演唱會／
+        // 主題公園／唱 K／課金問法以前認唔到主題
+        // （分類名係「娛樂」，但串流歸訂閱、周邊歸
+        // 購物），跌入今個月總支出答非所問；戲院演
+        // 唱會退款中獎同開支分開計，娛樂津貼售票員
+        // 薪金唔計入開支。排喺購物之後、強積金稅務
+        // 之前：「娛樂交稅幾多」照答稅（守衛）；健
+        // 身興趣主題排喺前面，健身娛樂／興趣娛樂唔
+        // 俾呢度搶走。明講種類（戲院／演唱會／主題
+        // 公園／KTV／課金）嗰陣只計嗰種，唔俾全部
+        // 娛樂總額答非所問。主題按商戶／備註關鍵字
+        // 配對，唔用裸「票」做關鍵字（車票交通唔計
+        // 入娛樂開支）。
+        let asksEntertainmentRefund = (query.contains("娛樂退款")
+            || query.contains("戲院退款")
+            || query.contains("戲飛退款")
+            || query.contains("演唱會退款")
+            || query.contains("門票退款")
+            || query.contains("主題公園退款")
+            || query.contains("迪士尼退款")
+            || query.contains("課金退款")
+            || query.contains("中獎")
+            || query.contains("派彩")
+            || query.contains("entertainment refund")
+            || query.contains("concert refund"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksEntertainmentRefund {
+            return TopicQuestion(labelZh: "娛樂退款",
+                                 labelEn: "entertainment refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["娛樂退款",
+                                                   "戲院退款",
+                                                   "戲飛退款",
+                                                   "演唱會退款",
+                                                   "門票退款",
+                                                   "主題公園退款",
+                                                   "迪士尼退款",
+                                                   "海洋公園退款",
+                                                   "課金退款",
+                                                   "中獎獎金",
+                                                   "派彩"],
+                                 englishKeywords: ["entertainment refund",
+                                                   "concert refund",
+                                                   "movie ticket refund"])
+        }
+        let asksEntertainmentExpense = (query.contains("娛樂")
+            || query.contains("戲飛")
+            || query.contains("電影票")
+            || query.contains("睇戲")
+            || query.contains("演唱會")
+            || query.contains("音樂會")
+            || query.contains("音樂劇")
+            || query.contains("話劇")
+            || query.contains("主題公園")
+            || query.contains("迪士尼")
+            || query.contains("海洋公園")
+            || query.contains("唱k")
+            || query.contains("卡拉ok")
+            || query.contains("機舖")
+            || query.contains("課金")
+            || query.contains("打麻雀")
+            || query.contains("entertainment expense")
+            || containsEnglish(query, "entertainment")
+            || containsEnglish(query, "concert")
+            || containsEnglish(query, "karaoke"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("娛樂津貼")
+            && !query.contains("售票員薪金")
+            && !query.contains("健身")
+            && !query.contains("興趣")
+        if asksEntertainmentExpense {
+            let narrowKeywords: [String]?
+            if query.contains("戲飛")
+                || query.contains("電影票")
+                || query.contains("睇戲")
+                || query.contains("戲院") {
+                narrowKeywords = ["戲飛", "電影票",
+                                  "戲院", "睇戲",
+                                  "英皇戲院", "嘉禾",
+                                  "百老匯院線", "mcl"]
+            } else if query.contains("演唱會")
+                || query.contains("音樂會")
+                || query.contains("音樂劇")
+                || containsEnglish(query, "concert") {
+                narrowKeywords = ["演唱會", "音樂會",
+                                  "音樂劇", "話劇",
+                                  "紅館", "城市售票網",
+                                  "快達票"]
+            } else if query.contains("主題公園")
+                || query.contains("迪士尼")
+                || query.contains("海洋公園") {
+                narrowKeywords = ["主題公園", "迪士尼",
+                                  "海洋公園", "樂園年票",
+                                  "水上樂園"]
+            } else if query.contains("唱k")
+                || query.contains("卡拉ok")
+                || containsEnglish(query, "karaoke") {
+                narrowKeywords = ["唱k", "卡拉ok",
+                                  "neway", "red mr",
+                                  "ktv"]
+            } else if query.contains("課金")
+                || query.contains("機舖") {
+                narrowKeywords = ["課金", "機舖",
+                                  "遊戲中心", "steam",
+                                  "playstation"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "娛樂開支",
+                                 labelEn: "entertainment expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "娛樂", "戲飛", "電影票",
+                                     "戲院", "演唱會",
+                                     "音樂會", "音樂劇",
+                                     "話劇", "主題公園",
+                                     "迪士尼", "海洋公園",
+                                     "唱k", "卡拉ok",
+                                     "機舖", "課金",
+                                     "打麻雀", "城市售票網",
+                                     "紅館", "英皇戲院",
+                                     "嘉禾", "百老匯院線"],
+                                 englishKeywords: ["entertainment",
+                                                   "concert",
+                                                   "karaoke",
+                                                   "cinema",
+                                                   "theme park",
+                                                   "steam"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
