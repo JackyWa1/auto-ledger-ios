@@ -155,6 +155,14 @@ enum BankMessageParser {
         if isRenovationLoanApprovalNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係裝修貸款批核／放款通知，未有實際交易，已忽略", "Looks like a renovation-loan approval / drawdown notice — ignored")), .failedOrDue)
         }
+        // Round30：私人／稅務／學生貸款批核／放款同按揭／
+        // 裝修貸款一樣唔係交易——貸款額入戶口唔係收入，
+        // 之後每月供款嗰筆先係支出；以前「私人貸款已批核
+        // HKD 200,000」會當支出／轉賬入帳爆數。真供款扣賬
+        // 有已扣賬／已還款字眼，唔受影響。
+        if isDebtLoanApprovalNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係貸款批核／放款通知，未有實際交易，已忽略", "Looks like a loan approval / drawdown notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -177,7 +185,8 @@ enum BankMessageParser {
             || isBabyNotice(lower)
             || isRenovationNotice(lower)
             || isRetirementNotice(lower)
-            || isEmergencyFundNotice(lower) {
+            || isEmergencyFundNotice(lower)
+            || isDebtNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -245,8 +254,16 @@ enum BankMessageParser {
         // Round23：按揭還款／供樓係俾銀行嘅住屋開支，唔係信用卡
         // 還款轉賬——以前「按揭還款 HKD 18,500 已扣賬」俾「還款」
         // 強轉賬字眼判做銀行→信用卡轉賬，支出統計完全見唔到供樓。
-        let isRepaymentOrTopUp = (lower.contains("還款") || lower.contains("增值"))
+        // Round30：貸款／分期供款同財務費用係俾銀行／財務
+        // 公司嘅支出，唔係信用卡還款轉賬——以前「私人貸款
+        // 還款 HKD 5,000 已扣賬」俾「還款」判做銀行→信用卡
+        // 轉賬，支出統計見唔到供款，信用卡欠款仲無端端減。
+        // 還卡數／結餘轉戶照舊係轉賬。
+        let debt = debtKind(in: lower, merchantLower: merchantLower)
+        let isRepaymentOrTopUp = (lower.contains("還款") || lower.contains("增值")
+            || debt == .cardTransfer || debt == .balanceTransfer)
             && !isMortgageRepaymentWording(lower)
+            && debt != .loanExpense && debt != .feeExpense
         // 八達通增值：OCL*OCTOPUS 商戶描述／Octopus 增值／Mox 卡扣
         // Octopus 商戶都係增值轉賬，唔係消費——就算訊息寫住「消費」
         // （Mox 通知寫法）都唔可以變支出，否則會同八達通 app 嘅
@@ -466,6 +483,30 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round30：債務方向覆寫——還卡數／結餘轉戶係銀行
+        // →信用卡轉賬（簽賬嗰陣已經入咗支出，唔好雙重
+        // 計算）；私人／稅務／學生貸款供款、分期付款、財務
+        // 費用／循環利息／遲繳費係俾外人嘅支出（退款先係
+        // 收入）；朋友還錢／還款回贈係收入。按揭／裝修貸款／
+        // 車貸喺 debtKind 排除，照舊跟返各自輪次。
+        if let debt = debt {
+            switch debt {
+            case .cardTransfer, .balanceTransfer:
+                direction = .transfer
+                directionAmbiguous = false
+            case .loanExpense, .feeExpense:
+                if containsAny(lower, ["退款", "退回", "refund"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -555,6 +596,17 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = emergencyCat
+        }
+
+        // Round30：債務分類按性質分（還卡數／貸款供款／
+        // 財務費用其他、學生貸款還款教育），唔俾「利息」
+        // 收入、保險家居、稅務字眼搶走。零售商戶優先同
+        // 按揭／裝修／車貸排除喺 debtKind 入面處理。
+        if debt != nil,
+           let debtCat = debtCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = debtCat
         }
 
         // 7. 其他不確定因素。
@@ -1238,6 +1290,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round30：還卡數／貸款供款／財務費用唔係收入——
+        // 裸「循環利息／貸款利息」有「利息」字眼，捷徑
+        // fallback 唔可以當收入；朋友還錢／還款回贈／
+        // 費用退款先係收入。
+        if let debt = debtKind(in: lower), debt != .income,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1305,6 +1365,12 @@ enum BankMessageParser {
             in: merchantLower, merchantLower: merchantLower) {
             return emergency == .donation
         }
+        // Round30：貸款供款／財務費用商戶係支出商戶；
+        // 還卡數／結餘轉戶／朋友還錢唔係消費商戶。
+        if let debt = debtKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return debt == .loanExpense || debt == .feeExpense
+        }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, knownExpenseMerchantKeywords)
@@ -1371,6 +1437,15 @@ enum BankMessageParser {
         if emergencyFundKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
+        }
+        // Round30：還卡數／結餘轉戶係自己戶口之間搬移，
+        // 係強轉賬字眼（「還卡數」冇「還款」兩個字，以前
+        // 唔算）；貸款供款／財務費用「轉賬成功」係俾外人
+        // 嘅錢，唔算。信用卡還款照舊係。
+        if let debt = debtKind(in: lower) {
+            return debt == .cardTransfer || debt == .balanceTransfer
+                || isTopUpToAccount
+                || isOctopusTopUp(merchant: "", message: text)
         }
         return containsAny(lower, strongTransferKeywords)
             || isTopUpToAccount
@@ -1471,6 +1546,20 @@ enum BankMessageParser {
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
+        }
+        // Round30：還卡數／結餘轉戶填銀行 → 信用卡；
+        // 貸款供款／財務費用／朋友還錢係外部收支，唔填
+        // 轉賬目的地（以前私人貸款還款俾「還款」填咗入
+        // 信用卡戶口，欠款無端端減）。
+        if let debt = debtKind(in: lower, merchantLower: merchant.lowercased()) {
+            switch debt {
+            case .cardTransfer, .balanceTransfer:
+                return ("銀行", "信用卡")
+            case .loanExpense, .feeExpense, .income:
+                if !containsAny(lower, ["增值", "top-up", "top up", "充值"]) {
+                    return nil
+                }
+            }
         }
         if lower.contains("還款") || lower.contains("repayment") {
             // 還款入信用卡戶口；來源預設銀行（用戶可喺待確認改）。
@@ -1694,12 +1783,22 @@ enum BankMessageParser {
                               // 結餘快照。
                               "存入緊急基金", "撥入緊急基金",
                               "緊急基金存入金額", "存入應急基金",
-                              "緊急基金提取金額"]
+                              "緊急基金提取金額",
+                              // Round30：貸款還款明細入帳係
+                              // 本期還款總額，唔係本金／利息
+                              // 分拆或者尚欠結餘。
+                              "本期還款", "還款金額", "供款金額",
+                              "分期金額", "貸款還款金額",
+                              "repayment amount"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
+        // Round30：貸款還款總額標籤同按揭供款總額一樣，
+        // 本金／利息分拆要扣分。
         let hasMortgageTotalLabel = containsAny(fullLower, [
             "總供款", "供款總額", "每月供款", "每月還款", "還款總額",
-            "月供金額", "monthly repayment", "total repayment"
+            "月供金額", "monthly repayment", "total repayment",
+            "本期還款", "還款金額", "供款金額", "分期金額",
+            "貸款還款金額", "repayment amount"
         ])
         let hasInvestmentTotalLabel = containsAny(fullLower, [
             "應付總額", "成交總額", "總成交金額", "派息總額",
@@ -2818,6 +2917,160 @@ enum BankMessageParser {
         }
     }
 
+
+    /// Round30：香港還卡數口語（還卡數／找卡數／繳付卡數）
+    /// 同信用卡還款一樣係銀行→信用卡轉賬，歸「其他」。
+    /// 以前「還卡數」冇「還款」兩個字，唔算強轉賬字眼，
+    /// 簡寫變轉賬＋待確認兼未知商戶。唔用裸「卡數」：
+    /// 簽賬訊息順帶提卡數結欠唔可以變還卡數轉賬，裸
+    /// 簡寫靠商戶抽取＋方向唔肯定待確認處理。
+    private static let debtCardRepaymentKeywords = [
+        "還卡數", "找卡數", "繳付卡數", "清還卡數", "卡數還款",
+        "繳卡數", "還信用卡", "信用卡還款", "信用卡找數",
+        "信用卡繳款", "繳付信用卡", "清還信用卡",
+        "信用卡全數還款", "信用卡部分還款",
+        "credit card repayment", "card repayment"
+    ]
+
+    /// Round30：私人／個人／稅務／學生貸款、財務公司、
+    /// 分期付款供款係俾銀行／財務公司嘅支出，唔開新
+    /// 分類歸「其他」（學生貸款跟 Round20 歸教育）。
+    /// 以前「私人貸款還款」俾「還款」判做信用卡轉賬、
+    /// 「分期付款」簡寫變轉賬待確認。裸「貸款」唔入表：
+    /// 貸款額／批核金額唔係供款。按揭／裝修貸款／車貸
+    /// 喺 debtKind 排除，照舊家居／交通。
+    private static let debtLoanRepaymentKeywords = [
+        "私人貸款還款", "私人貸款供款", "私人貸款月供",
+        "個人貸款還款", "個人貸款供款", "個人貸款月供",
+        "稅務貸款還款", "稅務貸款供款", "稅務貸款月供",
+        "學生貸款還款", "學生貸款供款", "學貸還款", "學貸供款",
+        "財務公司還款", "財務公司供款",
+        "結餘轉戶還款", "結餘轉戶供款",
+        "循環貸款還款", "借貸還款", "貸款還款", "貸款供款",
+        "貸款月供", "債務償還", "債務還款", "清還債務", "還債",
+        "分期付款", "分期供款", "分期還款", "信用卡分期",
+        "免息分期", "分期月供",
+        "personal loan repayment", "loan repayment",
+        "student loan repayment", "debt repayment",
+        "installment payment", "instalment payment",
+        "installment repayment", "instalment repayment"
+    ]
+
+    /// Round30：財務費用／循環利息／現金透支／遲繳費係
+    /// 借貸成本支出，歸「其他」。以前「循環利息」俾裸
+    /// 「利息」判做收入、「遲繳費」跌做其他待確認。
+    /// 唔用裸「利息／罰息」：存款利息係收入、按揭罰息
+    /// 係家居（Round23），只認明確複合詞。
+    private static let debtFeeKeywords = [
+        "財務費用", "循環利息", "現金透支利息", "現金透支手續費",
+        "透支利息", "透支費用", "遲繳費", "遲繳費用",
+        "逾期還款費", "逾期費用", "信用卡罰息",
+        "私人貸款利息", "貸款利息", "分期手續費", "分期利息",
+        "結餘轉戶手續費", "提前還款手續費", "提前清還手續費",
+        "還款手續費", "債務重組費用", "卡數利息",
+        "finance charge", "late payment fee", "late fee",
+        "cash advance fee", "cash advance interest",
+        "overdraft interest", "loan interest"
+    ]
+
+    /// Round30：結餘轉戶／債務重組係新貸款直接清舊卡數，
+    /// 資產搬移當轉賬（銀行→信用卡），唔係支出亦唔係
+    /// 收入；之後每月供款嗰筆先係支出（結餘轉戶還款
+    /// 喺上面貸款表先判）。手續費喺費用表先判。
+    private static let debtBalanceTransferKeywords = [
+        "結餘轉戶", "結餘轉移", "債務重組",
+        "balance transfer", "debt consolidation"
+    ]
+
+    /// Round30：朋友還錢／收到還款／還款回贈係收入，
+    /// 歸「其他」（跟按揭回贈唔同，唔係家居）。以前
+    /// 「朋友還錢已入賬」冇收入字眼變轉賬待確認。
+    private static let debtIncomeKeywords = [
+        "朋友還錢", "收到還款", "還款回贈", "貸款回贈",
+        "債務豁免", "repayment cashback", "loan cashback"
+    ]
+
+    private static let debtCategoryKeywords =
+        debtCardRepaymentKeywords + debtLoanRepaymentKeywords
+        + debtFeeKeywords + debtBalanceTransferKeywords
+        + debtIncomeKeywords
+
+    /// Round30：債務訊息方向種類。還卡數／結餘轉戶係
+    /// 轉賬、貸款供款／財務費用係支出、朋友還錢係收入，
+    /// 全部歸「其他」（學生貸款還款歸教育）。
+    private enum DebtKind {
+        case cardTransfer, balanceTransfer, loanExpense, feeExpense, income
+    }
+
+    /// 判斷訊息係邊種債務交易，唔係回 nil。按揭／裝修
+    /// 貸款／車貸／強積金分期照舊跟返各自輪次（家居／
+    /// 交通／轉賬），唔入呢度；貸款課程／債務書／顧問
+    /// 服務收入全部唔入。商戶名優先：惠康買嘢順便提
+    /// 卡數、誠品買債務書照跟商戶表（跟 Round18–29
+    /// 慣例）。次序重要：費用／收入／貸款供款贏結餘
+    /// 轉戶同裸卡數（結餘轉戶還款係支出、卡數利息係
+    /// 費用、信用卡還款回贈係收入）。
+    private static func debtKind(
+        in lower: String, merchantLower: String = ""
+    ) -> DebtKind? {
+        if containsAny(lower, ["貸款課程", "債務課程", "還款課程",
+                               "理財課程", "貸款講座", "債務書",
+                               "還款書", "loan course"]) {
+            return nil
+        }
+        if containsAny(lower, ["費收入", "服務收入", "工作收入"]),
+           !containsAny(lower, debtIncomeKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, debtCategoryKeywords) {
+            return nil
+        }
+        // 按揭／裝修貸款／車貸／強積金唔入呢度，除非訊息
+        // 明講還卡數／結餘轉戶（嗰筆係卡數轉賬，唔俾順帶
+        // 提嘅按揭字眼拗走）。
+        if containsAny(lower, ["按揭", "樓按", "供樓", "裝修貸款",
+                               "車貸", "汽車貸款", "供車", "汽車分期",
+                               "強積金", "安老按揭", "mortgage"]),
+           !containsAny(lower, debtCardRepaymentKeywords
+                        + debtBalanceTransferKeywords) {
+            return nil
+        }
+        if containsAny(lower, debtFeeKeywords) {
+            return .feeExpense
+        }
+        if containsAny(lower, debtIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, debtLoanRepaymentKeywords) {
+            return .loanExpense
+        }
+        if containsAny(lower, debtBalanceTransferKeywords) {
+            return .balanceTransfer
+        }
+        if containsAny(lower, debtCardRepaymentKeywords) {
+            return .cardTransfer
+        }
+        return nil
+    }
+
+    /// Round30：債務分類按性質分。學生貸款還款歸教育
+    /// （跟 Round20 學生貸款一致），其餘一律「其他」。
+    private static func debtCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard debtKind(in: lower, merchantLower: merchantLower) != nil
+        else { return nil }
+        if containsAny(lower, ["學生貸款", "學貸", "student loan"]) {
+            return .education
+        }
+        return .other
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -2862,6 +3115,10 @@ enum BankMessageParser {
         // Round29：緊急援助金／基金利息係收入方向（存入
         // 提取唔入呢度，parse 緊急基金覆寫定做轉賬）。
         + emergencyAidKeywords + emergencyFundInterestKeywords
+        // Round30：朋友還錢／還款回贈係收入方向（還卡數
+        // 轉賬、貸款供款支出唔入呢度，parse 債務覆寫
+        // 定方向）。
+        + debtIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -2876,6 +3133,9 @@ enum BankMessageParser {
         // Round29：捐款俾緊急基金係支出方向（存入提取
         // 唔入呢度，parse 緊急基金覆寫定做轉賬）。
         + emergencyDonationKeywords
+        // Round30：貸款供款／財務費用係支出方向（還卡數
+        // 唔入呢度，parse 債務覆寫定做轉賬）。
+        + debtLoanRepaymentKeywords + debtFeeKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -3426,6 +3686,16 @@ enum BankMessageParser {
             merchantLower: merchantLower) {
             return emergencyCat
         }
+        // Round30：債務預檢——財務費用／循環利息（利息
+        // 收入字眼）、稅務貸款還款（稅務字眼）、學生貸款
+        // 還款（教育）按性質分類，排喺自由工作預檢之前。
+        // 零售商戶優先同按揭／裝修／車貸排除喺 debtKind
+        // 入面處理。
+        if let debtCat = debtCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return debtCat
+        }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
         // 唔預檢就會俾商戶表搶走。要有收入字眼先拗，付款請人
@@ -3896,6 +4166,55 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round30：私人／稅務／學生貸款、結餘轉戶批核／
+    /// 放款通知——貸款額唔係收入亦唔係支出（同按揭／
+    /// 裝修貸款批核一致）。有明確供款扣賬字眼（已扣賬／
+    /// 已還款／還款成功）嗰陣唔算，照常解析；淨係寫
+    /// 每月還款金額嘅還款表照忽略，唔提早入帳。
+    private static func isDebtLoanApprovalNotice(_ lower: String) -> Bool {
+        containsAny(lower, ["私人貸款", "個人貸款", "稅務貸款",
+                            "學生貸款", "借貸", "結餘轉戶",
+                            "personal loan", "student loan"])
+            && containsAny(lower, ["已批核", "批核通知", "成功批核",
+                                   "貸款批核", "已批出", "批出貸款",
+                                   "貸款放款", "已放款", "放款通知",
+                                   "貸款額", "loan approved",
+                                   "drawdown"])
+            && !containsAny(lower, ["已扣賬", "已扣款", "已還款",
+                                    "還款成功", "已繳付", "付款成功",
+                                    "repayment successful"])
+    }
+
+    /// Round30：卡數／貸款供款到期、未繳、還款日提醒
+    /// 係未俾嘅錢，唔係支出／轉賬；以前「私人貸款供款
+    /// HKD 5,000 未繳」「卡數到期 HKD 8,000」會提早入帳，
+    /// 真還款嗰陣再入一次，雙重計算。要有債務字眼＋
+    /// 到期／未繳／請還款字眼先算，裸簡寫「還卡數
+    /// HKD 5,000／私人貸款還款 HKD 5,000」照入帳；已有
+    /// 明確完成字眼嗰陣 caller 唔適用，照常解析。
+    /// 尚欠／結欠快照唔入呢度（純結餘判斷處理，明細
+    /// 同時寫尚欠同已扣賬還款照入還款嗰筆）。
+    private static func isDebtNotice(_ lower: String) -> Bool {
+        guard debtKind(in: lower) != nil
+            || containsAny(lower, ["還款日", "貸款供款", "卡數到期"])
+        else { return false }
+        if containsAny(lower, ["未繳", "尚未繳付", "未還款",
+                               "逾期未還", "請還款", "請於到期日",
+                               "還款日提醒", "到期還款", "卡數到期",
+                               "供款到期", "還款到期",
+                               "payment reminder",
+                               "repayment reminder"]) {
+            return true
+        }
+        if containsAny(lower, ["到期", "請繳付", "須繳付",
+                               "繳付期限"]),
+           containsAny(lower, ["卡數", "貸款", "分期", "供款",
+                               "還款"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -4007,7 +4326,8 @@ enum BankMessageParser {
         "付款成功", "已付款", "已扣賬", "已扣款", "交易成功", "消費成功",
         "簽賬成功", "已簽賬", "轉賬成功", "轉帳成功", "已入賬", "已入帳",
         "已繳付", "繳付成功", "繳費成功", "已繳費", "已繳稅", "繳稅成功", "扣賬成功",
-        "還款成功", "已還款", "已退款", "退款成功", "已存入", "增值成功", "已增值", "已出糧",
+        "還款成功", "已還款", "已還卡數", "還卡數成功", "已清還", "清還成功",
+        "已退款", "退款成功", "已存入", "增值成功", "已增值", "已出糧",
         "正式簽賬", "正式扣賬",
         "已收款", "payment successful", "paid successfully",
         "transaction successful", "txn approved", "was approved"
@@ -4019,7 +4339,7 @@ enum BankMessageParser {
         "未能扣賬", "未能付款", "未能成功扣賬", "退票",
         // Round15：繳稅／供款／薪金入賬失敗以前唔喺表入面，
         // 「自動轉賬繳稅失敗」會當支出、「薪金入賬失敗」會當收入入帳。
-        "繳稅失敗", "繳費失敗", "繳付失敗", "扣稅失敗", "供款失敗",
+        "繳稅失敗", "繳費失敗", "繳付失敗", "扣稅失敗", "供款失敗", "還款失敗",
         "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
         "退稅失敗", "退款失敗",
         // Round24：認購／買賣／派息失敗錢未郁，唔入帳。
@@ -4059,6 +4379,11 @@ enum BankMessageParser {
         + emergencyFundDepositKeywords
         + emergencyFundWithdrawalKeywords
         + emergencyFundNameKeywords + emergencyDonationKeywords
+        // Round30：還卡數／貸款供款／財務費用／結餘轉戶
+        // 都係交易字眼（方向之後覆寫，呢度只係唔好俾
+        // 純結餘判斷吞咗）。
+        + debtCardRepaymentKeywords + debtLoanRepaymentKeywords
+        + debtFeeKeywords + debtBalanceTransferKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -4072,6 +4397,9 @@ enum BankMessageParser {
         // Round29：緊急援助金／基金利息係收入字眼（存入
         // 提取唔入呢度，looksLikeIncome 緊急基金守衛先判）。
         + emergencyAidKeywords + emergencyFundInterestKeywords
+        // Round30：朋友還錢／還款回贈係收入字眼（還卡數
+        // 供款費用唔入呢度，looksLikeIncome 債務守衛先判）。
+        + debtIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -4092,6 +4420,9 @@ enum BankMessageParser {
         // Round29：緊急基金用詞貼住金額嗰陣係交易金額；
         // 存入／提取金額標籤要贏目標／結餘字眼。
         + emergencyFundCategoryKeywords
+        // Round30：債務用詞貼住金額嗰陣係交易金額；還款
+        // 總額標籤要贏尚欠結餘字眼。
+        + debtCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -4119,7 +4450,12 @@ enum BankMessageParser {
         "累算權益", "accrued benefits",
         // Round29：緊急基金目標金額／儲蓄目標係未存嘅錢，
         // 唔好揀目標當存入入帳（結餘本身已喺上面）。
-        "目標金額", "儲蓄目標", "emergency fund goal"
+        "目標金額", "儲蓄目標", "emergency fund goal",
+        // Round30：尚欠結餘／貸款結欠／卡數結欠係欠款
+        // 快照，唔係今期還款金額，唔好揀成筆結欠當
+        // 供款入帳（結欠／尚欠本身已喺上面）。
+        "尚欠結餘", "貸款結欠", "卡數結欠", "未償還結餘",
+        "債務結餘", "結欠金額", "尚欠金額"
     ]
 
     private static let knownMerchants = [
@@ -4265,6 +4601,20 @@ enum BankMessageParser {
         "緊急基金利息", "緊急基金捐款", "緊急援助金",
         "緊急救濟金", "緊急基金", "應急基金", "緊急儲備",
         "應急儲備", "緊急備用金", "應急錢", "備用金",
-        "Emergency Fund"
+        "Emergency Fund",
+        // Round30：還卡數／貸款供款／財務費用簡寫，冇
+        // 商戶標籤都抽到商戶，還卡數當轉賬、供款費用當
+        // 支出（批核放款／到期未繳通知上面已先忽略）。
+        // 唔加「信用卡還款」：HSBC信用卡還款商戶維持
+        // 未知＋待確認（既有規格）。
+        "私人貸款還款", "私人貸款供款", "個人貸款還款",
+        "稅務貸款還款", "學生貸款還款", "財務公司還款",
+        "結餘轉戶還款", "貸款還款", "貸款供款", "債務償還",
+        "分期付款", "分期供款", "信用卡分期", "免息分期",
+        "財務費用", "循環利息", "現金透支利息", "遲繳費",
+        "逾期還款費", "貸款利息", "分期手續費",
+        "還卡數", "找卡數", "繳付卡數", "清還卡數",
+        "卡數還款", "結餘轉戶", "債務重組",
+        "朋友還錢", "還款回贈", "卡數"
     ]
 }

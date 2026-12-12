@@ -3102,6 +3102,80 @@ enum LocalAIAnswer {
                                                    "emergency fund contribution",
                                                    "rainy day fund deposit"])
         }
+        // Round30：債務主題——還卡數係轉賬、貸款供款／
+        // 財務費用係其他支出，三邊分開計，唔好俾「其他」
+        // 分類總額（包稅／強積金）或者稅務主題（稅務
+        // 貸款還款有「稅」字）答非所問。排喺強積金／
+        // 稅務之前：明講卡數／貸款還款／財務費用先入
+        // 呢度，「貸款交稅幾多」照答稅（守衛）。
+        let asksCardRepayment = (query.contains("還卡數")
+            || query.contains("找卡數") || query.contains("卡數還款")
+            || query.contains("信用卡還款")
+            || query.contains("credit card repayment")
+            || query.contains("card repayment"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksCardRepayment {
+            return TopicQuestion(labelZh: "還卡數",
+                                 labelEn: "credit card repayments",
+                                 direction: .transfer,
+                                 chineseKeywords: ["還卡數",
+                                                   "找卡數",
+                                                   "繳付卡數",
+                                                   "清還卡數",
+                                                   "卡數還款",
+                                                   "信用卡還款",
+                                                   "信用卡找數"],
+                                 englishKeywords: ["credit card repayment",
+                                                   "card repayment"])
+        }
+        let asksDebtFee = query.contains("財務費用")
+            || query.contains("循環利息") || query.contains("遲繳費")
+            || query.contains("貸款利息")
+            || query.contains("finance charge")
+            || query.contains("late payment fee")
+        if asksDebtFee {
+            return TopicQuestion(labelZh: "財務費用",
+                                 labelEn: "finance charges",
+                                 direction: .expense,
+                                 chineseKeywords: ["財務費用",
+                                                   "循環利息",
+                                                   "現金透支利息",
+                                                   "遲繳費",
+                                                   "逾期還款費",
+                                                   "貸款利息",
+                                                   "分期手續費"],
+                                 englishKeywords: ["finance charge",
+                                                   "late payment fee",
+                                                   "late fee"])
+        }
+        let asksLoanRepayment = (query.contains("貸款還款")
+            || query.contains("貸款供款") || query.contains("還債")
+            || query.contains("債務償還") || query.contains("分期付款")
+            || query.contains("loan repayment")
+            || query.contains("debt repayment"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksLoanRepayment {
+            return TopicQuestion(labelZh: "貸款還款",
+                                 labelEn: "loan repayments",
+                                 direction: .expense,
+                                 chineseKeywords: ["私人貸款還款",
+                                                   "私人貸款供款",
+                                                   "個人貸款還款",
+                                                   "稅務貸款還款",
+                                                   "稅務貸款供款",
+                                                   "學生貸款還款",
+                                                   "財務公司還款",
+                                                   "結餘轉戶還款",
+                                                   "貸款還款",
+                                                   "貸款供款",
+                                                   "債務償還",
+                                                   "還債",
+                                                   "分期付款",
+                                                   "分期供款"],
+                                 englishKeywords: ["loan repayment",
+                                                   "debt repayment",
+                                                   "installment payment"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",

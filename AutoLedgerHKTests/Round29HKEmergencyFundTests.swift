@@ -276,22 +276,30 @@ final class Round29HKEmergencyFundTests: XCTestCase {
         2026-12-04 12:00,income,10000.00,HKD,10000.00,緊急援助金,銀行,,,,,,,緊急援助金
         2026-12-05 12:00,income,120.00,HKD,120.00,緊急基金利息,銀行,,,,,,,緊急基金利息
         2026-12-06 12:00,expense,500.00,HKD,500.00,緊急基金捐款,銀行,,,,,,,緊急基金捐款
+        2026-12-07 12:00,expense,5000.00,HKD,5000.00,緊急基金,銀行,,,,,,,存入緊急基金
         """
         let rows = ChingCSVImporter.parse(text: sample)
-        XCTAssertEqual(rows.count, 6)
+        XCTAssertEqual(rows.count, 7)
         let expected: [ExpenseCategory] = [
-            .other, .other, .other, .salary, .other, .misc
+            .other, .other, .other, .salary, .other, .misc, .other
         ]
-        for (row, category) in zip(rows, expected) {
+        // Round30 compile sweep 修正：transfer 行 resolveCategory
+        // 跟既有慣例固定回 (.other, "轉賬")（ChingCSVImportTests
+        // 已鎖定），唔會行到 suggestedMap；suggestedMap 嘅
+        // 「緊急基金 → 其他」要靠上面 expense 行先測到。
+        let expectedCustomNames = ["轉賬", "轉賬", "轉賬", "", "", "", ""]
+        for ((row, category), customName) in zip(zip(rows, expected),
+                                                 expectedCustomNames) {
             let resolved = ChingCSVImporter.resolveCategory(row: row, choices: [:])
             XCTAssertEqual(resolved.category, category, row.categoryName)
-            XCTAssertEqual(resolved.customName, "", row.categoryName)
+            XCTAssertEqual(resolved.customName, customName, row.categoryName)
         }
-        // 用戶已有自訂「緊急基金」分類：照用自訂，唔俾建議蓋過。
+        // 用戶已有自訂「緊急基金」分類：照用自訂，唔俾建議蓋過
+        // （要用 expense 行，transfer 行固定回「轉賬」）。
         FeatureStore.customCategories = [
             CustomCategory(name: "緊急基金", icon: "🛟", colorHex: "#748695")
         ]
-        let custom = ChingCSVImporter.resolveCategory(row: rows[0], choices: [:])
+        let custom = ChingCSVImporter.resolveCategory(row: rows[6], choices: [:])
         XCTAssertEqual(custom.category, .other)
         XCTAssertEqual(custom.customName, "緊急基金")
     }
