@@ -56,13 +56,30 @@ jobs:
           sys.exit(1)
           ")
           echo "Using simulator: $SIM_ID"
+          set +e
           xcodebuild test \
             -project AutoLedgerHK.xcodeproj \
             -scheme AutoLedgerHK \
             -only-testing:AutoLedgerHKTests \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee unit-test.log
+          EXIT=${PIPESTATUS[0]}
+          if [ "$EXIT" != "0" ]; then
+            echo "::group::Failure summary"
+            grep -E "error:|XCTAssert|Test Case .* failed|Failing tests:" unit-test.log | head -60 || true
+            grep -E "error:|XCTAssert" unit-test.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+            echo "::endgroup::"
+          fi
+          exit $EXIT
 
+
+      - name: Upload unit test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-log
+          path: unit-test.log
+          if-no-files-found: warn
 
   ui-screenshots:
     name: UI screenshot tour (simulator)
