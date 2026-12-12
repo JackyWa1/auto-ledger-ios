@@ -329,7 +329,8 @@ enum BankMessageParser {
             || isEducationNotice(lower)
             || isTravelNotice(lower)
             || isSubscriptionNotice(lower)
-            || isRentNotice(lower)) {
+            || isRentNotice(lower)
+            || isSalaryNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1408,6 +1409,33 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round57：薪金方向覆寫——薪金／出糧／花紅
+        // 「轉賬成功」係僱主出糧俾自己，唔係自己戶口
+        // 轉賬；人工成本／招聘費係僱主俾出去嘅支出。
+        // 排喺租金之後嘅效果靠 salaryKind 排除：強積
+        // 金薪俸稅（其他）、外傭人工（家居）、證券地
+        // 產佣金（投資家居）、薪金貸款（債務）、租金
+        // 津貼（租金段已判收入）、信用卡還款全部唔
+        // 入。糧單寫扣除強積金嗰陣唔入呢度，照舊跟
+        // Round15 實收規格。
+        let salary = salaryKind(
+            in: lower, merchantLower: merchantLower)
+        if let salary = salary {
+            switch salary {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, salaryIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         // Round54：積分／里數／優惠券兌換機票酒店唔
         // 係現金支出——機票入咗支出方向詞表之後，
         // 「以積分兌換 HKD 100 機票」會俾最近方向
@@ -1439,6 +1467,18 @@ enum BankMessageParser {
         if containsAny(lower, ["積分兌換", "里數兌換",
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, rentExpenseKeywords),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款"]) {
+            direction = .transfer
+            directionAmbiguous = true
+        }
+        // Round57：積分兌換薪金同租金一樣唔係現金收
+        // 入，冇明確付款字眼拗返轉賬＋待確認，唔同
+        // 之後真出糧雙重計算。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, salaryIncomeKeywords
+               + ["薪金", "工資", "花紅", "出糧"]),
            !containsAny(lower, ["已付款", "付款成功",
                                 "已扣賬", "已扣款"]) {
             direction = .transfer
@@ -1918,6 +1958,16 @@ enum BankMessageParser {
         if containsAny(lower, ["積分兌換", "里數兌換",
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, rentExpenseKeywords),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已扣賬", "已扣款"]) {
+            category = .other
+        }
+        // Round57：積分兌換薪金分類照舊其他（方向上
+        // 面已拗返轉賬）。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, salaryIncomeKeywords
+               + ["薪金", "工資", "花紅", "出糧"]),
            !containsAny(lower, ["已付款", "付款成功",
                                 "已扣賬", "已扣款"]) {
             category = .other
@@ -2794,6 +2844,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round57：人工成本／薪金支出／招聘費唔係收
+        // 入——裸「人工成本」捷徑 fallback 唔可以當
+        // 收入；薪金花紅日薪職津先係收入。
+        if salaryKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -3371,6 +3428,13 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round57：人工成本／招聘費商戶係支出商戶；
+        // 薪金花紅日薪職津唔係消費商戶，捷徑 fallback
+        // 唔可以當支出。
+        if let salary = salaryKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return salary == .expense
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3629,6 +3693,13 @@ enum BankMessageParser {
         // 錢，租金退款／收租係外部收入，都唔算強轉賬
         // 字眼；信用卡還款／八達通增值照舊係。
         if rentKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round57：出糧花紅「轉賬成功」係僱主俾自己
+        // 嘅錢，人工成本係俾員工嘅錢，都唔算強轉賬字
+        // 眼；信用卡還款／八達通增值照舊係。
+        if salaryKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3935,6 +4006,14 @@ enum BankMessageParser {
         // 填轉賬目的地；信用卡還款／八達通增值照舊
         // 填。
         if rentKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round57：薪金收入／人工成本支出係外部收
+        // 支，唔填轉賬目的地；信用卡還款／八達通增值
+        // 照舊填。
+        if salaryKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -12929,6 +13008,162 @@ enum BankMessageParser {
         return .home
     }
 
+    /// Round57：香港薪金深挖（唔重複 Round15 稅務
+    /// 強積金薪金嗰套：日薪時薪週薪、三糧、勤工獎
+    /// 全勤獎、職津在職家庭津貼傷殘津貼、離職補償
+    /// 工傷補償、年假假期薪酬、OT費、夜班輪班危險
+    /// 駐外制服洗衣電話津貼、英文 overtime/severance
+    /// /double pay 等）。以前日薪時薪週薪三糧勤工獎
+    /// 全勤獎職津離職補償工傷補償 OT費同英文寫法全
+    /// repo 零命中，入賬跌做其他／轉賬待確認，捷徑
+    /// fallback title 更會當支出。分類按性質分，唔
+    /// 開新分類——僱主／政府俾嘅收入一律薪金；僱主
+    /// 俾出去嘅人工成本招聘費一律雜費；強積金供款
+    /// 薪俸稅照舊其他、外傭人工家居、兼職人工雜
+    /// 費、證券地產佣金跟返投資家居、人工智能唔係
+    /// 人工、薪金貸款係債務唔係收入。
+    private static let salaryIncomeKeywords = [
+        "日薪", "時薪", "週薪", "三糧",
+        "勤工獎", "全勤獎", "表現花紅", "績效獎金",
+        "職津", "在職家庭津貼", "傷殘津貼",
+        "離職補償", "工傷補償",
+        "年假薪酬", "假期薪酬", "ot費",
+        "加班津貼", "夜班津貼", "輪班津貼",
+        "危險津貼", "駐外津貼", "制服津貼",
+        "洗衣津貼", "電話津貼", "停工津貼",
+        "病假津貼", "疾病津貼",
+        "薪金收入", "工資收入", "花紅收入",
+        "overtime pay", "severance pay",
+        "long service payment",
+        "payment in lieu of notice",
+        "maternity pay", "sick pay",
+        "holiday pay", "double pay",
+        "attendance bonus", "13th month"
+    ]
+
+    /// Round57：僱主俾出去嘅人工成本／薪金支出／招
+    /// 聘獵頭費係營運開支雜費，唔係自己收入——以前
+    /// 「薪金支出／人工成本」有「薪金」字眼會判做收
+    /// 入，支出統計完全見唔到。員工薪金唔入呢度：
+    /// 嗰個係自己份糧（Round46 既有規格）。
+    private static let salaryBusinessKeywords = [
+        "人工成本", "薪金支出", "工資支出",
+        "人工支出", "員工人工", "外判人工",
+        "招聘費", "獵頭費", "招聘廣告費",
+        "staff cost", "recruitment fee"
+    ]
+
+    private static let salaryCategoryKeywords =
+        salaryIncomeKeywords + salaryBusinessKeywords
+
+    /// Round57：薪金訊息方向種類。收入歸薪金、僱主
+    /// 人工成本歸雜費。
+    private enum SalaryKind {
+        case income, expense
+    }
+
+    /// 判斷訊息係邊種薪金交易，唔係回 nil。企喺打
+    /// 工仔角度：薪金工資出糧花紅津貼裸簡寫係收返
+    /// 嚟嘅錢；人工成本招聘費係俾出去。強積金供款
+    /// 薪俸稅（其他）、外傭姐姐人工（家居）、兼職
+    /// 人工（雜費既有）、證券股票地產佣金（投資家
+    /// 居）、保險保費、捐款、租金訂閱、人工智能、
+    /// 薪金貸款出糧貸款（債務）、信用卡還款全部唔
+    /// 入。商戶名優先：惠康買薪金用品照跟商戶表。
+    /// 糧單同時寫扣除強積金／薪俸稅嗰陣唔入呢度，
+    /// 方向金額照舊跟 Round15 實收規格。轉賬俾個
+    /// 人、備註只寫「薪金」照舊轉賬（跟租金規格，
+    /// 唔可以俾薪金覆寫做收入）。
+    private static func salaryKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> SalaryKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "強積金", "mpf", "積金易",
+                               "薪俸稅", "salaries tax",
+                               "交稅", "稅款", "暫繳稅",
+                               "供樓", "按揭", "mortgage",
+                               "外傭", "姐姐人工", "傭工",
+                               "domestic helper",
+                               "兼職人工", "人工智能",
+                               "薪金貸款", "出糧貸款",
+                               "貸款", "證券佣金",
+                               "股票佣金", "地產佣金",
+                               "股票", "基金認購", "新股",
+                               "保費", "捐款", "月捐",
+                               "慈善", "租金", "交租",
+                               "訂閱費", "兌換", "增值",
+                               "出糧戶口迎新", "迎新優惠"]) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "星巴克", "麥當勞", "大家樂",
+                               "茶餐廳", "咖啡", "港鐵",
+                               "九巴", "中電", "港燈",
+                               "水務署", "香港寬頻", "數碼通",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "淘寶", "京東", "崇光",
+                               "hktvmall", "ikea", "宜家"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, salaryIncomeKeywords) {
+            return nil
+        }
+        if containsAny(lower, ["收款人", "轉賬予", "轉帳予",
+                               "付款予"]),
+           containsAny(lower, ["轉賬成功", "轉帳成功"]),
+           !containsAny(lower, ["薪金收入", "工資收入",
+                                "花紅收入", "人工成本",
+                                "薪金支出", "招聘費"]) {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, salaryBusinessKeywords) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, salaryIncomeKeywords) {
+            return .income
+        }
+        // Round57：核心薪金用詞（薪金／工資／出糧／
+        // 月薪／花紅／雙糧／佣金／津貼…）裸簡寫係收
+        // 入；明講已付款／已扣賬又冇入賬字眼先係僱
+        // 主俾錢支出。salaryKeywords 本身包埋各主題
+        // 津貼工資，嗰啲主題 Kind 排喺前面已先判，
+        // 呢度係最後覆寫，唔會搶走退款分類。
+        if containsAny(lower, salaryKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已付款", "付款成功",
+                                   "已扣賬", "已扣款",
+                                   "扣賬", "扣款"]),
+               !containsAny(lower, ["已入賬", "已入帳",
+                                    "入賬", "入帳",
+                                    "存入", "到帳",
+                                    "credited", "received"]) {
+                return .expense
+            }
+            return .income
+        }
+        return nil
+    }
+
+    /// Round57：分類按性質分——人工成本招聘費雜
+    /// 費、其餘薪金花紅津貼一律薪金。
+    private static func salaryCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard let kind = salaryKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: false) else {
+            return nil
+        }
+        return kind == .expense ? .misc : .salary
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -13030,6 +13265,11 @@ enum BankMessageParser {
         // 歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
         + rentSalaryKeywords
+        // Round57：日薪時薪三糧勤工獎職津離職補償
+        // OT費同英文 overtime/severance 同薪金一樣
+        // 歸薪金，分類／方向／收入判斷／金額計分共
+        // 用。
+        + salaryIncomeKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -13554,7 +13794,11 @@ enum BankMessageParser {
             // Round56：寫字樓商用租金商戶名預設雜費支
             // 出（classify 租金預檢行先按性質分，呢度
             // 係後備）。
-            + rentBusinessKeywords),
+            + rentBusinessKeywords
+            // Round57：人工成本招聘費商戶名預設雜費支
+            // 出（classify 薪金預檢行先按性質分，呢度
+            // 係後備）。
+            + salaryBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -14355,6 +14599,17 @@ enum BankMessageParser {
                        rentSalaryKeywords) {
             return .salary
         }
+        // Round57：薪金預檢——日薪三糧勤工獎職津離
+        // 職補償（未知商戶其他）、人工成本招聘費（雜
+        // 費）按性質分，排喺津貼判斷同投資預檢之前。
+        // 零售商戶優先同強積金薪俸稅外傭人工證券地產
+        // 佣金薪金貸款排除喺 salaryKind；糧單扣除強
+        // 積金嗰陣唔入呢度，照舊跟全文薪金規則。
+        if let salaryCat = salaryCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return salaryCat
+        }
         // Round54：國泰君安係證券商唔係國泰航空，唔
         // 俾商戶表「國泰」搶做交通。
         if merchantLower.contains("國泰君安") {
@@ -14637,6 +14892,10 @@ enum BankMessageParser {
              // Round54：旅行社酒店租金人工企業出差
              // 全文鏡像（未知商戶靠全文分類）。
              + travelBusinessKeywords
+             // Round57：人工成本招聘費全文鏡像（未知
+             // 商戶靠全文分類）；薪金排喺上面，人工成
+             // 本靠薪金預檢先判雜費，唔會變收入。
+             + salaryBusinessKeywords
              // Round55：訂閱平台串流公司租金人工全文
              // 鏡像（未知商戶靠全文分類）。
              + subscriptionBusinessKeywords
@@ -17240,6 +17499,51 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round57：薪金預算／預計薪金／累計薪金／薪
+    /// 金待領未出糧欠薪／加薪減薪花紅通知／出糧日
+    /// 係未收或者快照，唔係今次交易；以前「薪金預
+    /// 算 HKD 30,000」「未出糧 HKD 30,000」「加薪
+    /// 通知 HKD 2,000」會當收入入帳，真出糧嗰陣再
+    /// 入一次雙重計算。已有明確完成字眼（已入賬／
+    /// 已存入…）嗰陣 caller 唔適用，明細同時寫預算
+    /// 同實收薪金照入實收嗰筆（金額計分預算標籤扣
+    /// 分）。
+    private static func isSalaryNotice(_ lower: String) -> Bool {
+        guard salaryKind(in: lower) != nil
+            || containsAny(lower, ["薪金預算", "工資預算",
+                                   "花紅預算", "預計薪金",
+                                   "預計工資", "預計花紅",
+                                   "累計薪金", "累計工資",
+                                   "薪金總額", "工資總額",
+                                   "花紅總額", "薪金待領",
+                                   "待收薪金", "花紅待領",
+                                   "待收花紅", "未出糧",
+                                   "欠薪", "拖欠薪金",
+                                   "加薪通知", "減薪通知",
+                                   "花紅通知", "出糧日",
+                                   "薪金申請中", "工資申請中",
+                                   "salary budget",
+                                   "cumulative salary"])
+        else { return false }
+        if containsAny(lower, ["薪金預算", "工資預算",
+                               "花紅預算", "預計薪金",
+                               "預計工資", "預計花紅",
+                               "累計薪金", "累計工資",
+                               "薪金總額", "工資總額",
+                               "花紅總額", "薪金待領",
+                               "待收薪金", "花紅待領",
+                               "待收花紅", "未出糧",
+                               "欠薪", "拖欠薪金",
+                               "加薪通知", "減薪通知",
+                               "花紅通知", "出糧日",
+                               "薪金申請中", "工資申請中",
+                               "salary budget",
+                               "cumulative salary"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -17701,6 +18005,10 @@ enum BankMessageParser {
         // Round56：租金用詞貼住金額嗰陣係交易金額；
         // 預算累計快照喺 balanceKeywords 扣分。
         + rentCategoryKeywords
+        // Round57：人工成本招聘費用詞貼住金額嗰陣係
+        // 交易金額；預算累計快照喺 balanceKeywords
+        // 扣分。
+        + salaryCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -17999,7 +18307,15 @@ enum BankMessageParser {
         "租金開支總額", "租金總額", "交租總額",
         "待收租金退款", "租金退款待收",
         "租金津貼待領", "欠租", "拖欠租金",
-        "免租期", "加租通知", "續租通知"
+        "免租期", "加租通知", "續租通知",
+        // Round57：薪金預算／累計薪金／加薪花紅通
+        // 知快照唔好揀做交易金額。
+        "薪金預算", "工資預算", "花紅預算",
+        "預計薪金", "預計花紅", "累計薪金",
+        "累計工資", "薪金總額", "工資總額",
+        "花紅總額", "待收薪金", "薪金待領",
+        "花紅待領", "加薪通知", "減薪通知",
+        "花紅通知", "未出糧", "欠薪"
     ]
 
     private static let knownMerchants = [
@@ -19290,6 +19606,29 @@ enum BankMessageParser {
         "租金開支", "租金支出", "租金費用",
         "住宅租金", "每月租金", "預繳租金",
         "續租費", "交租", "房租", "月租",
-        "租屋", "租樓", "租金"
+        "租屋", "租樓", "租金",
+        // Round57：薪金出糧花紅日薪職津／人工成本招
+        // 聘費簡寫，冇商戶標籤都抽到商戶，方向唔肯定
+        // 嗰陣收入當收入、人工成本當支出（預算／加薪
+        // 通知上面已先忽略）。長複合詞同位置揀較長嗰
+        // 個，唔會抽走「薪金收入」剩「薪金」、「人工
+        // 成本」剩「人工」。唔加裸「人工／糧」：外傭
+        // 人工兼職人工糧單各跟原本規格。
+        "薪金收入", "工資收入", "花紅收入",
+        "人工成本", "薪金支出", "工資支出",
+        "人工支出", "員工人工", "外判人工",
+        "招聘費", "獵頭費",
+        "在職家庭津貼", "傷殘津貼",
+        "離職補償", "工傷補償",
+        "年假薪酬", "假期薪酬",
+        "勤工獎", "全勤獎", "表現花紅",
+        "績效獎金", "基本薪金",
+        "日薪", "時薪", "週薪", "三糧",
+        "職津", "ot費",
+        "薪金", "工資", "出糧", "月薪",
+        "花紅", "雙糧", "獎金", "佣金",
+        "底薪", "薪酬", "加班費",
+        "遣散費", "長期服務金", "代通知金",
+        "預支薪金"
     ]
 }

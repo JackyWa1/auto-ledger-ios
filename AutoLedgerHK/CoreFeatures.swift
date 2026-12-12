@@ -2912,6 +2912,13 @@ enum LocalAIAnswer {
         // 「今個月出糧幾多」既有行為係答總收入，唔改。
         if query.contains("月薪") || query.contains("工資") || query.contains("工资")
             || query.contains("薪酬") || query.contains("花紅") || query.contains("雙糧")
+            // Round57：日薪時薪週薪三糧勤工獎全勤獎職
+            // 津加班費問法同薪金一樣係薪金分類，唔好跌
+            // 入今個月支出／收入總額答非所問。
+            || query.contains("日薪") || query.contains("時薪")
+            || query.contains("週薪") || query.contains("三糧")
+            || query.contains("勤工獎") || query.contains("全勤獎")
+            || query.contains("職津") || query.contains("加班費")
             // Round21：兼職／自由工作收入同薪金一樣係薪金分類。
             || query.contains("兼職收入") || query.contains("自由工作收入")
             || query.contains("稿費") || query.contains("版稅")
@@ -5886,6 +5893,61 @@ enum LocalAIAnswer {
                                  englishKeywords: ["rent expense",
                                                    "monthly rent",
                                                    "house rent"])
+        }
+        // Round57：薪金窄主題——花紅雙糧／加班費／
+        // 佣金問法以前認唔到主題（分類名係「薪金」，
+        // 花紅問法跌入薪金分類總額包埋月薪答非所
+        // 問）；同月薪分開計。排喺租金之後、強積金差
+        // 餉稅務之前：「花紅交稅幾多」照答稅（守
+        // 衛）；講師酒店保險佣金（各主題窄問法排喺前
+        // 面）、地產證券佣金（家居投資）、姐姐花紅
+        // （外傭主題）唔俾呢度搶走。主題按商戶／備註
+        // 關鍵字配對。
+        let asksBonus = [
+            "花紅", "雙糧", "三糧", "獎金",
+            "勤工獎", "全勤獎", "bonus",
+            "double pay"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("姐姐") && !query.contains("外傭")
+        if asksBonus {
+            return TopicQuestion(labelZh: "花紅／獎金",
+                                 labelEn: "bonuses",
+                                 direction: .income,
+                                 chineseKeywords: ["花紅",
+                                                   "雙糧",
+                                                   "三糧",
+                                                   "獎金",
+                                                   "勤工獎",
+                                                   "全勤獎"],
+                                 englishKeywords: ["bonus",
+                                                   "double pay"])
+        }
+        let asksOvertime = [
+            "加班費", "ot費", "overtime"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksOvertime {
+            return TopicQuestion(labelZh: "加班費",
+                                 labelEn: "overtime pay",
+                                 direction: .income,
+                                 chineseKeywords: ["加班費",
+                                                   "ot費"],
+                                 englishKeywords: ["overtime"])
+        }
+        let asksCommission = query.contains("佣金")
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !["地產佣金", "證券佣金", "股票佣金",
+                 "保險佣金", "講師佣金", "酒店佣金",
+                 "寄賣佣金", "平台抽佣"].contains {
+                query.contains($0)
+            }
+        if asksCommission {
+            return TopicQuestion(labelZh: "佣金",
+                                 labelEn: "commission",
+                                 direction: .income,
+                                 chineseKeywords: ["佣金"],
+                                 englishKeywords: ["commission"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
