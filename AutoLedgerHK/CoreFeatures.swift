@@ -4612,6 +4612,18 @@ enum LocalAIAnswer {
                 "sephora收入", "美甲師工資",
                 "理髮師工資", "美容院工資",
                 "美容院收入", "髮廊工資",
+                // Round51 sweep：品牌佣金獎金／場所
+                // 工資收入問法唔俾美容開支主題搶走。
+                "資生堂薪金", "資生堂佣金",
+                "資生堂獎金", "sephora薪金",
+                "sephora佣金", "sephora獎金",
+                "美甲師佣金", "美甲師獎金",
+                "理髮師收入", "美容院佣金",
+                "美容院獎金", "髮廊收入",
+                "髮廊佣金", "髮廊獎金",
+                "美容中心工資", "美容中心收入",
+                "美甲店工資", "美甲店收入",
+                "髮型屋工資", "髮型屋收入",
                 "寵物美容", "汽車美容", "新娘化妝",
                 "婚禮", "課程", "化妝班"
             ].contains { query.contains($0) }
@@ -4691,6 +4703,18 @@ enum LocalAIAnswer {
             "藥費退款", "住院退款", "手術退款",
             "牙科退款", "中醫退款", "體檢退款",
             "醫療回贈", "診金退回",
+            // Round51 compile sweep 修 Round50：睇
+            // 醫生診金藥費牙醫中醫體檢疫苗回贈、機
+            // 構品牌回贈退款問法以前俾開支主題搶
+            // 走。
+            "睇醫生回贈", "診金回贈", "藥費回贈",
+            "牙醫回贈", "牙醫退款", "補牙回贈",
+            "補牙退款", "中醫回贈", "體檢回贈",
+            "疫苗回贈", "養和回贈", "養和退款",
+            "卓健回贈", "卓健退款", "醫院退款",
+            "醫院回贈", "診所退款", "診所回贈",
+            "藥房退款", "藥房回贈", "推拿退款",
+            "洗牙退款",
             "medical refund", "clinic refund",
             "dental refund"
         ].contains { query.contains($0) }
@@ -4709,7 +4733,29 @@ enum LocalAIAnswer {
                                                    "中醫退款",
                                                    "體檢退款",
                                                    "醫療回贈",
-                                                   "診金退回"],
+                                                   "診金退回",
+                                                   "睇醫生回贈",
+                                                   "診金回贈",
+                                                   "藥費回贈",
+                                                   "牙醫回贈",
+                                                   "牙醫退款",
+                                                   "補牙回贈",
+                                                   "補牙退款",
+                                                   "中醫回贈",
+                                                   "體檢回贈",
+                                                   "疫苗回贈",
+                                                   "養和回贈",
+                                                   "養和退款",
+                                                   "卓健回贈",
+                                                   "卓健退款",
+                                                   "醫院退款",
+                                                   "醫院回贈",
+                                                   "診所退款",
+                                                   "診所回贈",
+                                                   "藥房退款",
+                                                   "藥房回贈",
+                                                   "推拿退款",
+                                                   "洗牙退款"],
                                  englishKeywords: ["medical refund",
                                                    "clinic refund",
                                                    "dental refund"])
@@ -4722,6 +4768,10 @@ enum LocalAIAnswer {
             "驗身", "體檢", "身體檢查", "抽血",
             "疫苗", "流感針", "配眼鏡", "診所",
             "醫院", "藥房", "養和", "卓健",
+            // Round51 sweep：仁安醫思余仁生等品牌
+            // 問法以前認唔到主題。
+            "仁安", "醫思", "余仁生", "位元堂",
+            "港怡", "聖保祿",
             "medical expense"
         ].contains { query.contains($0) }
             || containsEnglish(query, "medical")
@@ -4732,7 +4782,18 @@ enum LocalAIAnswer {
             && !query.contains("交稅") && !query.contains("稅款")
             && ![
                 "醫療津貼", "醫療補貼", "醫生薪金",
-                "護士薪金", "醫療保險", "寵物醫療",
+                "護士薪金",
+                // Round51 sweep：品牌／場所／醫護工
+                // 資收入佣金問法唔俾醫療開支主題搶
+                // 走。
+                "養和工資", "養和收入", "卓健工資",
+                "卓健收入", "醫生收入", "護士工資",
+                "護士收入", "牙醫工資", "牙醫薪金",
+                "醫院工資", "醫院收入", "診所工資",
+                "診所收入", "藥房工資", "藥房收入",
+                "醫療工資", "醫療收入", "醫療薪金",
+                "醫生佣金", "護士佣金", "余仁生工資",
+                "醫療保險", "寵物醫療",
                 "動物醫院", "醫美", "美容", "護老",
                 "院舍", "外傭醫療", "移民體檢",
                 "學童牙科", "課程", "捐款"
@@ -4778,6 +4839,18 @@ enum LocalAIAnswer {
                                   "門診", "覆診",
                                   "診症", "普通科",
                                   "專科醫生"]
+            } else if query.contains("養和")
+                || query.contains("卓健")
+                || query.contains("仁安")
+                || query.contains("醫思")
+                || query.contains("余仁生") {
+                // Round51 sweep：明講機構品牌只計品
+                // 牌商戶，唔俾全部醫療總額答非所問
+                // （跟 Sephora 問法一樣）。
+                narrowKeywords = ["養和", "卓健",
+                                  "仁安", "醫思",
+                                  "余仁生", "位元堂",
+                                  "港怡", "聖保祿"]
             } else {
                 narrowKeywords = nil
             }
@@ -4799,6 +4872,122 @@ enum LocalAIAnswer {
                                                    "dental",
                                                    "pharmacy",
                                                    "hospital"])
+        }
+        // Round51：寵物主題——寵物開支／毛孩／貓
+        // 糧／獸醫／寵物美容問法以前認唔到主題（分
+        // 類名係「雜費」，包捐款入貨等），跌入今個
+        // 月總支出答非所問；寵物貓糧退款回贈同開支
+        // 分開計，寵物津貼獸醫薪金唔計入開支。排喺
+        // 醫療之後、強積金稅務之前：「寵物交稅幾
+        // 多」照答稅（守衛）；寵物保險問法俾保險主
+        // 題先判，寵物咖啡店貓 cafe 寵物餐廳（餐
+        // 飲）、寵物美容課程（教育）唔俾呢度搶走。
+        // 明講種類（貓糧／獸醫／寵物美容／寄宿）嗰
+        // 陣只計嗰種，唔俾全部寵物總額答非所問。主
+        // 題按商戶／備註關鍵字配對。
+        let asksPetRefund = [
+            "寵物退款", "寵物退回", "貓糧退款",
+            "狗糧退款", "獸醫退款", "寵物美容退款",
+            "寵物回贈", "貓糧回贈", "貓糧退回",
+            "獸醫回贈", "寵物店退款", "小佩退款",
+            "pet refund", "vet refund"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksPetRefund {
+            return TopicQuestion(labelZh: "寵物退款",
+                                 labelEn: "pet refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["寵物退款",
+                                                   "寵物退回",
+                                                   "貓糧退款",
+                                                   "狗糧退款",
+                                                   "獸醫退款",
+                                                   "寵物美容退款",
+                                                   "寵物回贈",
+                                                   "貓糧回贈",
+                                                   "貓糧退回",
+                                                   "獸醫回贈",
+                                                   "寵物店退款",
+                                                   "小佩退款"],
+                                 englishKeywords: ["pet refund",
+                                                   "vet refund"])
+        }
+        let asksPetExpense = ([
+            "寵物", "毛孩", "貓主子", "主子開支",
+            "貓咪", "狗狗", "獸醫", "動物醫院",
+            "貓糧", "狗糧", "貓砂", "絕育",
+            "狗牌", "寵物美容", "寵物寄宿",
+            "寵物酒店", "寵物訓練", "寵物的士",
+            "小佩", "petkit", "q-pets",
+            "pet expense"
+        ].contains { query.contains($0) }
+            || containsEnglish(query, "pet")
+            || containsEnglish(query, "vet"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && ![
+                "寵物津貼", "寵物補貼", "獸醫薪金",
+                "獸醫工資", "寵物保險", "寵物咖啡",
+                "貓cafe", "貓 cafe", "寵物餐廳",
+                "課程", "捐款", "寵物美容師工資",
+                "寵物店工資", "寵物店收入"
+            ].contains { query.contains($0) }
+        if asksPetExpense {
+            let narrowKeywords: [String]?
+            if query.contains("貓糧")
+                || query.contains("狗糧")
+                || query.contains("寵物糧")
+                || query.contains("貓砂") {
+                narrowKeywords = ["貓糧", "狗糧",
+                                  "寵物糧", "貓砂",
+                                  "貓罐頭", "寵物食品",
+                                  "寵物零食"]
+            } else if query.contains("獸醫")
+                || query.contains("動物醫院")
+                || query.contains("寵物醫療")
+                || query.contains("絕育")
+                || containsEnglish(query, "vet") {
+                narrowKeywords = ["獸醫", "動物醫院",
+                                  "動物診所", "寵物醫療",
+                                  "寵物疫苗", "絕育",
+                                  "spca", "愛護動物協會"]
+            } else if query.contains("寵物美容")
+                || query.contains("寵物沖涼")
+                || query.contains("剪毛") {
+                narrowKeywords = ["寵物美容",
+                                  "寵物沖涼", "剪毛",
+                                  "貓沖涼", "狗沖涼"]
+            } else if query.contains("寵物寄宿")
+                || query.contains("寵物酒店")
+                || query.contains("寵物託管") {
+                narrowKeywords = ["寵物寄宿",
+                                  "寵物寄養", "寵物酒店",
+                                  "寵物託管", "寵物保姆"]
+            } else if query.contains("小佩")
+                || query.contains("petkit")
+                || query.contains("q-pets") {
+                narrowKeywords = ["小佩", "petkit",
+                                  "q-pets", "寵物國度",
+                                  "whiskers n paws"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "寵物開支",
+                                 labelEn: "pet expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "寵物", "毛孩", "貓主子",
+                                     "貓咪", "狗狗", "獸醫",
+                                     "動物醫院", "貓糧",
+                                     "狗糧", "貓砂", "絕育",
+                                     "寵物美容", "寵物寄宿",
+                                     "寵物酒店", "寵物訓練",
+                                     "寵物的士", "小佩",
+                                     "寵物店", "愛護動物協會",
+                                     "spca"],
+                                 englishKeywords: ["pet",
+                                                   "vet",
+                                                   "petkit",
+                                                   "q-pets"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {

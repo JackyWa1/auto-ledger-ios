@@ -222,6 +222,11 @@ enum BankMessageParser {
            // 文案；推廣訊號少過兩組先豁免，醫療優惠
            // 推廣照忽略。
            !isMedicalShorthand(lower),
+           // Round51：寵物會員登記／寵物展登記／獸醫
+           // 預約登記簡寫入面嘅「登記／預約」係開支名
+           // 本身，唔係推廣文案；推廣訊號少過兩組先豁
+           // 免，寵物優惠推廣照忽略。
+           !isPetShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -295,7 +300,8 @@ enum BankMessageParser {
             || isShoppingNotice(lower)
             || isEntertainmentNotice(lower)
             || isBeautyNotice(lower)
-            || isMedicalNotice(lower)) {
+            || isMedicalNotice(lower)
+            || isPetNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1178,6 +1184,37 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round51：寵物方向覆寫——寵物開支／毛孩／
+        // 貓糧／獸醫「轉賬成功」係俾寵物店獸醫嘅
+        // 錢，唔係自己戶口轉賬；寵物貓糧獸醫退款回
+        // 贈係收入（跟返開支分類雜費）。排喺醫療之
+        // 後嘅效果靠 petKind 排除：餐飲咖啡店買餸交
+        // 通水電健身美容學校外傭保險捐款機票移民訂
+        // 閱入貨副業、寵物津貼獸醫薪金（薪金）、寵
+        // 物保險賠償（保險輪次）、信用卡還款全部唔
+        // 入。寵物店收到貓糧入賬（供應商收入）喺
+        // petKind 判做收入，分類照跟性質。
+        let pet = petKind(
+            in: lower, merchantLower: merchantLower)
+        if let pet = pet {
+            switch pet {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, petIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, petSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1533,6 +1570,21 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = medicalCat
         } else if containsAny(lower, medicalSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round51：寵物分類按性質分（寵物毛孩貓糧
+        // 獸醫寵物美容寄宿一律雜費、寵物店獸醫診所
+        // 租金人工都係雜費），唔俾餐飲咖啡店／超市
+        // ／購物零售商戶名搶走；零售商戶優先同保險
+        // 學校外傭移民排除喺 petKind。寵物津貼獸醫
+        // 薪金唔入 petKind，照歸薪金。
+        if pet != nil, !octopusTopUp,
+           let petCat = petCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = petCat
+        } else if containsAny(lower, petSalaryKeywords) {
             category = .salary
         }
 
@@ -2360,6 +2412,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round51：寵物開支／毛孩／貓糧／獸醫開支
+        // 唔係收入——裸「寵物開支／貓糧／獸醫」捷徑
+        // fallback 唔可以當收入；寵物退款／寵物津貼
+        // 先係收入。
+        if petKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2796,6 +2856,30 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round51：寵物店／獸醫／貓糧商戶係支出商
+        // 戶；寵物退款／寵物津貼／獸醫薪金唔係消費
+        // 商戶。
+        if let pet = petKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return pet == .expense
+        }
+        if containsAny(merchantLower, petSalaryKeywords) {
+            return false
+        }
+        // Round51：寵物店收到貓糧已入賬／存入／到
+        // 帳／轉入係供應商收入，petKind 判做收入之
+        // 後唔好跌落商戶表「寵物／貓糧」字眼判做支
+        // 出商戶（跟醫療供應商守衛一致；裸「入賬」
+        // 都算）。
+        if containsAny(merchantLower, petExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3008,6 +3092,14 @@ enum BankMessageParser {
         // 所醫院嘅錢，醫療退款係外部收入，都唔算強
         // 轉賬字眼；信用卡還款／八達通增值照舊係。
         if medicalKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round51：寵物開支／貓糧「轉賬成功」係俾
+        // 寵物店獸醫嘅錢，寵物退款係外部收入，都唔
+        // 算強轉賬字眼；信用卡還款／八達通增值照舊
+        // 係。
+        if petKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3266,6 +3358,14 @@ enum BankMessageParser {
         // 唔填轉賬目的地；信用卡還款／八達通增值照
         // 舊填。
         if medicalKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round51：寵物開支／寵物退款係外部收支，
+        // 唔填轉賬目的地；信用卡還款／八達通增值照
+        // 舊填。
+        if petKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -9505,6 +9605,10 @@ enum BankMessageParser {
         "纖體退款", "瘦身退款", "水療退款",
         "足浴退款", "紋身退款", "洗剪吹退款",
         "電髮退款", "焗油退款", "焗油回贈",
+        // Round51 compile sweep 修 Round50：蘭蔻
+        // 植村秀歐萊雅回贈退回以前冇入表。
+        "蘭蔻退回", "植村秀回贈", "植村秀退回",
+        "歐萊雅回贈", "歐萊雅退回",
         "beauty refund", "haircut refund",
         "facial refund", "salon refund"
     ]
@@ -9541,6 +9645,17 @@ enum BankMessageParser {
         "美容中心工資", "美容中心收入",
         "美容中心薪金", "美甲店工資", "美甲店收入",
         "髮型屋工資", "髮型屋收入",
+        // Round51 compile sweep 修 Round50：品牌
+        // 佣金獎金同場所薪金佣金獎金以前俾美容字
+        // 眼判做美容支出。
+        "資生堂佣金", "資生堂獎金",
+        "雅詩蘭黛薪金", "雅詩蘭黛佣金",
+        "雅詩蘭黛獎金", "蘭蔻收入", "蘭蔻薪金",
+        "蘭蔻佣金", "蘭蔻獎金", "植村秀收入",
+        "植村秀薪金", "歐萊雅收入", "歐萊雅薪金",
+        "美容中心佣金", "美容中心獎金",
+        "美甲店薪金", "美甲店佣金", "美甲店獎金",
+        "髮型屋薪金", "髮型屋佣金", "髮型屋獎金",
         "beauty allowance", "hairdresser salary",
         "beautician salary", "makeup artist salary"
     ]
@@ -9670,6 +9785,24 @@ enum BankMessageParser {
                                "已扣賬", "已扣款"]),
            !containsAny(lower, ["已入賬", "已入帳",
                                 "credited"]) {
+            return .expense
+        }
+        // Round51 compile sweep 修 Round50：明講已
+        // 付款／已扣賬賺回贈係買嘢支出，唔係收入；
+        // 以前「Sephora買香水回贈積分已付款」俾明
+        // 確收入詞表入面嘅「香水回贈」先判做收入，
+        // Round50 嘅回贈守衛排喺後面救唔返。
+        if lower.contains("回贈"),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款",
+                               "扣賬", "扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "退款", "退回",
+                                "credited"]),
+           containsInsuranceKeyword(
+               lower, beautyBrandKeywords
+                   + beautyExpenseKeywords
+                   + beautyIncomeKeywords) {
             return .expense
         }
         if containsInsuranceKeyword(
@@ -9903,6 +10036,33 @@ enum BankMessageParser {
         "診所退款", "藥房退款", "配眼鏡退款",
         "治療退款", "治療退回", "門診退款",
         "覆診退款", "急症退款", "睇醫生退款",
+        // Round51 compile sweep 修 Round50：睇醫
+        // 生診金藥費補牙牙醫中醫體檢疫苗回贈同機
+        // 構品牌回贈退回以前冇入表，looksLikeIncome
+        // 認唔到（回贈唔喺通用收入詞表）、商戶抽取
+        // 抽剩裸名，跟 Round50 修美容回贈一樣。
+        "睇醫生回贈", "睇醫生退回", "診金回贈",
+        "藥費回贈", "住院回贈", "手術回贈",
+        "牙科回贈", "牙科退回", "牙醫回贈",
+        "牙醫退回", "補牙退款", "補牙回贈",
+        "洗牙退款", "洗牙回贈", "中醫回贈",
+        "中醫退回", "推拿退款", "推拿回贈",
+        "脊醫退款", "體檢回贈", "體檢退回",
+        "驗身回贈", "疫苗回贈", "疫苗退回",
+        "流感針退款", "配眼鏡回贈", "配眼鏡退回",
+        "隱形眼鏡退款", "醫院回贈", "醫院退回",
+        "診所回贈", "診所退回", "藥房回贈",
+        "藥房退回", "門診回贈", "門診退回",
+        "覆診回贈", "覆診退回", "急症回贈",
+        "治療回贈", "養和退款", "養和回贈",
+        "養和退回", "仁安退款", "仁安回贈",
+        "卓健退款", "卓健回贈", "卓健退回",
+        "醫思退款", "醫思回贈", "余仁生退款",
+        "余仁生回贈", "位元堂退款", "龍豐退款",
+        "龍豐回贈", "眼鏡88退款",
+        "補牙退回", "推拿退回", "針灸退款",
+        "針灸回贈", "脊醫回贈", "物理治療退款",
+        "物理治療回贈",
         "medical refund", "clinic refund",
         "dental refund", "pharmacy refund"
     ]
@@ -9925,6 +10085,41 @@ enum BankMessageParser {
         "護士獎金", "營養師薪金",
         "營養師收入", "治療師薪金",
         "護理員薪金", "視光師薪金",
+        // Round51 compile sweep 修 Round50：機構
+        // 品牌工資收入佣金獎金同醫護工資佣金以前
+        // 冇入表，俾醫療字眼判做醫療支出（跟
+        // Round50 修資生堂工資一樣）。人工係僱主
+        // 營運開支，照舊雜費。
+        "醫療工資", "醫療收入", "醫療薪金",
+        "醫療佣金", "醫療獎金", "醫院薪金",
+        "醫院佣金", "醫院獎金", "診所薪金",
+        "診所佣金", "診所獎金", "藥房工資",
+        "藥房薪金", "藥房佣金", "藥房獎金",
+        "牙科工資", "牙科收入", "牙科薪金",
+        "養和工資", "養和收入", "養和薪金",
+        "養和佣金", "養和獎金", "仁安工資",
+        "仁安收入", "聖保祿工資", "聖保祿收入",
+        "港怡工資", "港怡收入", "卓健工資",
+        "卓健收入", "卓健薪金", "卓健佣金",
+        "卓健獎金", "醫思工資", "醫思收入",
+        "盈健工資", "盈健收入", "尚至工資",
+        "尚至收入", "余仁生工資", "余仁生收入",
+        "位元堂工資", "位元堂收入",
+        "華潤堂工資", "華潤堂收入", "龍豐工資",
+        "龍豐收入", "眼鏡88工資", "眼鏡88收入",
+        "醫生佣金", "護士佣金", "牙醫工資",
+        "牙醫佣金", "牙醫獎金", "中醫師工資",
+        "中醫師佣金", "中醫師獎金",
+        "中醫工資", "中醫收入", "中醫佣金",
+        "物理治療師工資", "物理治療師收入",
+        "物理治療師佣金", "藥劑師工資",
+        "藥劑師收入", "藥劑師佣金",
+        "視光師工資", "視光師收入",
+        "護理員工資", "護理員收入",
+        "營養師工資", "營養師佣金",
+        "治療師工資", "治療師收入",
+        "註冊護士工資", "註冊護士收入",
+        "醫療人員工資", "醫療人員收入",
         "medical allowance",
         "doctor salary", "nurse salary",
         "dentist salary"
@@ -10075,6 +10270,24 @@ enum BankMessageParser {
                                 "credited"]) {
             return .expense
         }
+        // Round51 compile sweep 修 Round50：明講已
+        // 付款／已扣賬賺回贈係買藥支出，唔係收入
+        // （跟美容 Round51 修法一致）；以前「藥房
+        // 買感冒藥回贈積分已付款」俾通用回贈
+        // fallback 判做收入。
+        if lower.contains("回贈"),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款",
+                               "扣賬", "扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "退款", "退回",
+                                "credited"]),
+           containsInsuranceKeyword(
+               lower, medicalBrandKeywords
+                   + medicalExpenseKeywords
+                   + medicalIncomeKeywords) {
+            return .expense
+        }
         if containsInsuranceKeyword(
             lower, medicalIncomeKeywords) {
             return .income
@@ -10120,6 +10333,306 @@ enum BankMessageParser {
             return .misc
         }
         return .medical
+    }
+
+    /// Round51：香港寵物品牌／機構（Q-Pets、寵物
+    /// 國度、寵物城、Whiskers N Paws、PetsOrder、
+    /// 小佩 Petkit、愛護動物協會 SPCA、城大動物醫
+    /// 療中心、Creature Comforts、Pets Central、
+    /// Royal Canin、Orijen、Whiskas 偉嘉、Pedigree
+    /// 糧食品牌）。Round18 已有商戶表，呢度補方向
+    /// ／收入判斷共用表；以前毛孩／主子開支／絕
+    /// 育／狗牌／漁護署／貓砂盆／魚糧／倉鼠全
+    /// repo 零命中，裸「毛孩 HKD 680」「絕育 HKD
+    /// 2,800」未知商戶＋其他＋轉賬待確認。英文品牌
+    /// 用字界判斷，唔用裸 pet／vet（carpet／
+    /// velvet 唔誤中）。
+    private static let petBrandKeywords = [
+        "q-pets", "寵物國度", "寵物城",
+        "whiskers n paws", "whiskers & paws",
+        "petsorder", "petkit", "小佩",
+        "愛護動物協會", "spca",
+        "城大動物醫療中心", "creature comforts",
+        "pets central", "pet central",
+        "the ark veterinary", "acorn veterinary",
+        "royal canin", "orijen", "whiskas",
+        "pedigree", "偉嘉", "漁護署"
+    ]
+
+    /// Round51：寵物開支泛稱（寵物開支毛孩貓主子
+    /// 貓咪狗狗、獸醫動物醫院寵物疫苗絕育晶片狗
+    /// 牌、寵物美容沖涼剪毛寄宿訓練保姆放狗、寵物
+    /// 糧貓糧狗糧魚糧貓砂貓樹牽繩寵物推車、寵物驅
+    /// 蟲跳蚤心絲蟲、寵物領養買貓買狗、寵物火化善
+    /// 終），唔開新分類，一律歸「雜費」（跟
+    /// Round18 慣例，唔污染人類醫療／美容）。寵物
+    /// 咖啡店貓 cafe 寵物餐廳係人類餐飲、寵物保險
+    /// 賠償跟保險輪次、寵物移民機票跟移民、寵物美
+    /// 容課程教育、外傭照顧寵物家居，喺 petKind
+    /// 排除。裸「晶片／項圈」唔入表——電子晶片／
+    /// 時裝項圈唔係寵物；裸「蛋糕」唔入，寵物蛋糕
+    /// 先入。
+    private static let petExpenseKeywords = [
+        "寵物開支", "寵物支出", "寵物費", "寵物",
+        "毛孩開支", "毛孩", "貓主子", "主子開支",
+        "主子糧", "主子用品", "貓咪開支", "貓咪",
+        "狗狗開支", "狗狗", "貓貓開支",
+        "獸醫診所", "獸醫", "動物醫院", "動物診所",
+        "動物醫療", "動物牙科", "動物物理治療",
+        "貓醫院", "狗醫院", "寵物醫療", "寵物診金",
+        "寵物藥費", "寵物疫苗", "貓疫苗", "狗疫苗",
+        "寵物體檢", "寵物手術", "寵物住院",
+        "寵物急症", "寵物覆診", "寵物牙科",
+        "寵物眼科", "寵物皮膚", "寵物絕育", "絕育",
+        "寵物晶片", "狗晶片", "貓晶片", "植入晶片",
+        "狗牌", "寵物牌照", "狗隻牌照",
+        "寵物美容店", "寵物美容", "寵物沖涼",
+        "寵物剪毛", "寵物造型", "寵物洗澡",
+        "寵物清潔", "貓沖涼", "狗沖涼", "剪毛服務",
+        "剪毛", "寵物寄宿", "寵物寄養", "寵物酒店",
+        "寵物託管", "寵物托管", "寵物保姆",
+        "放狗服務", "放狗", "遛狗", "寵物訓練",
+        "狗隻訓練", "犬隻訓練", "寵物的士",
+        "寵物接送", "寵物托運", "寵物店", "寵物街",
+        "寵物糧", "寵物食品", "寵物用品", "寵物零食",
+        "寵物玩具", "寵物百貨", "寵物電器",
+        "寵物推車", "寵物背包", "寵物包", "貓包",
+        "寵物攝影", "寵物蛋糕", "寵物用品展",
+        "寵物展", "貓糧訂購", "貓糧", "狗糧訂購",
+        "狗糧", "魚糧", "鳥糧", "兔糧", "龜糧",
+        "倉鼠糧", "倉鼠", "貓砂盆", "貓砂",
+        "豆腐貓砂", "豆腐砂", "貓樹", "貓爬架",
+        "貓抓板", "逗貓棒", "貓罐頭", "狗罐頭",
+        "主食罐", "貓乾糧", "濕糧", "貓條",
+        "貓零食", "狗零食", "狗尿墊", "貓玩具",
+        "狗玩具", "貓奶粉", "狗奶粉", "寵物奶粉",
+        "牽繩", "狗帶", "寵物項圈", "狗項圈",
+        "貓項圈", "智能貓砂機", "自動餵食器",
+        "寵物飲水機", "水族用品", "水族", "魚缸",
+        "寵物驅蟲", "貓驅蟲", "狗驅蟲", "驅蟲",
+        "跳蚤", "心絲蟲", "杜蟲", "除蚤", "防蚤",
+        "寵物保健", "寵物維他命", "寵物益生菌",
+        "寵物領養", "動物領養", "領養費",
+        "買貓", "買狗", "寵物購買", "寵物火化",
+        "寵物善終", "寵物骨灰", "寵物墓地",
+        "pet shop", "petshop", "pet food",
+        "pet grooming", "dog grooming",
+        "cat grooming", "pet boarding",
+        "dog boarding", "pet hotel", "pet sitting",
+        "pet sitter", "doggy daycare",
+        "dog training", "pet taxi", "pet supplies",
+        "pet expense", "pet expenses",
+        "veterinary", "animal hospital",
+        "animal clinic", "vet clinic",
+        "vet centre", "vet center"
+    ]
+
+    /// Round51：寵物場所營運開支係雜費，唔係自己
+    /// 養寵物——寵物店獸醫診所租金人工牌照跟營運
+    /// 開支慣例歸雜費。入貨檔租照舊跟 Round32 副
+    /// 業，唔入呢度。
+    private static let petBusinessKeywords = [
+        "寵物店租金", "獸醫診所租金",
+        "寵物美容店租金", "寵物酒店租金",
+        "寵物店人工", "獸醫診所人工",
+        "寵物美容店人工", "寵物店牌照",
+        "pet shop rent"
+    ]
+
+    /// Round51：寵物貓糧獸醫寵物美容寄宿退款、退
+    /// 回、回贈係收入，跟返開支分類（雜費），唔當
+    /// 薪金。以前「寵物退款 HKD 200」「貓糧回贈
+    /// HKD 30」裸簡寫未知商戶，寵物退款全 repo 零
+    /// 命中。寵物保險賠償退款跟保險輪次，唔入呢
+    /// 度。
+    private static let petIncomeKeywords = [
+        "寵物退款", "寵物退回", "寵物回贈",
+        "貓糧退款", "貓糧退回", "貓糧回贈",
+        "狗糧退款", "狗糧回贈", "獸醫退款",
+        "獸醫退回", "獸醫回贈", "動物醫院退款",
+        "寵物美容退款", "寵物美容回贈",
+        "寵物寄宿退款", "寵物酒店退款",
+        "寵物店退款", "寵物店回贈", "寵物用品退款",
+        "貓砂退款", "小佩退款", "小佩回贈",
+        "q-pets退款", "q-pets回贈",
+        "寵物糧退款", "毛孩退款",
+        "pet refund", "vet refund",
+        "pet food refund"
+    ]
+
+    /// Round51：寵物津貼同獸醫寵物美容師寵物店薪
+    /// 金工資收入佣金獎金、寵物補貼係收入，歸「薪
+    /// 金」；petKind 排除，classify 另外認返薪
+    /// 金。以前寵物津貼／獸醫薪金全 repo 零命中，
+    /// 入賬跌做雜費／其他。寵物托管收入／放狗收入
+    /// Round32 已入副業表，唔重複加。
+    private static let petSalaryKeywords = [
+        "寵物津貼", "寵物補貼", "獸醫薪金",
+        "獸醫工資", "獸醫收入", "獸醫佣金",
+        "獸醫獎金", "寵物美容師薪金",
+        "寵物美容師工資", "寵物美容師收入",
+        "寵物美容師佣金", "寵物店薪金",
+        "寵物店工資", "寵物店收入", "寵物店佣金",
+        "寵物店獎金", "寵物保姆收入",
+        "寵物保姆工資", "放狗工資",
+        "寵物托管工資", "寵物託管工資",
+        "小佩工資", "小佩收入", "petkit工資",
+        "q-pets工資", "q-pets收入",
+        "pet allowance", "vet salary",
+        "veterinarian salary"
+    ]
+
+    private static let petExpenseAllKeywords =
+        petBrandKeywords + petExpenseKeywords
+        + petBusinessKeywords
+
+    private static let petCategoryKeywords =
+        petExpenseAllKeywords + petIncomeKeywords
+
+    /// Round51：寵物訊息方向種類。
+    private enum PetKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種寵物交易，唔係回 nil。主人
+    /// 角度：寵物店獸醫貓糧毛孩裸簡寫係俾出去嘅
+    /// 錢；退款回贈跟返開支分類。餐飲咖啡店買餸交
+    /// 通水電健身學校外傭保險捐款機票移民訂閱入貨
+    /// 副業投資交稅貸款管理費差餉按揭、寵物津貼獸
+    /// 醫薪金（薪金）、寵物保險賠償（保險輪次）、
+    /// 寵物美容課程（教育）、信用卡還款全部唔入。
+    /// 商戶名優先：惠康買貓糧、HKTVmall 買貓砂照
+    /// 跟商戶表；商戶名本身係寵物品牌嗰陣唔俾零售
+    /// 排除搶走。實付複合詞贏退款收入詞；退款複合
+    /// 詞贏裸寵物支出詞。寵物店收到貓糧入賬係供應
+    /// 商收入，冇付款字眼判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟性質。
+    private static func petKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> PetKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "捐贈", "義賣", "慈善",
+                               "donation", "donate",
+                               "保險", "保費", "人壽", "賠償",
+                               "婚禮", "婚宴", "婚戒", "結婚",
+                               "新娘", "禮金", "人情", "帛金",
+                               "喪禮", "殯儀", "遺體", "入殮",
+                               "學校", "校服", "校鞋", "學費",
+                               "課程", "補習", "書店", "誠品",
+                               "文具", "教科書", "培訓",
+                               "外傭", "家傭", "工人姐姐",
+                               "機票", "航班", "旅行團",
+                               "簽證", "移民", "護照",
+                               "健身", "瑜伽", "普拉提",
+                               "私人教練", "康文署",
+                               "嬰兒", "童裝", "陪月", "託嬰",
+                               "幼稚園", "裝修", "泥水",
+                               "油漆工程", "水電工程",
+                               "冷氣安裝", "訂造", "搬屋",
+                               "搬遷", "迷你倉", "租金按金",
+                               "按金退回", "入貨", "檔租",
+                               "代購收入", "團購", "寄賣",
+                               "二手賣出", "副業", "股票",
+                               "基金", "投資", "股息",
+                               "強積金", "訂閱", "netflix",
+                               "spotify", "apple.com/bill",
+                               "交稅", "稅款", "貸款",
+                               "分期付款", "信用卡分期",
+                               "律師", "訴訟", "管理費",
+                               "差餉", "按揭", "供樓", "交租",
+                               "緊急基金", "汽車", "車輛",
+                               "洗車", "車保", "餐費", "外賣",
+                               "餐廳", "茶餐廳", "酒樓",
+                               "咖啡", "cafe", "奶茶",
+                               "麵包", "超市", "街市", "菜檔",
+                               "買餸", "百佳", "惠康", "一田",
+                               "便利店", "7-eleven", "車費",
+                               "月票", "港鐵", "巴士", "小巴",
+                               "電車", "渡輪", "停車場",
+                               "泊車", "隧道費", "油站",
+                               "電費", "水費", "煤氣費",
+                               "寬頻費", "電話費", "手機月費",
+                               "上網費", "漫遊費", "中電",
+                               "港燈", "水務署", "門票",
+                               "演唱會", "戲院", "工作坊",
+                               "興趣堂", "太陽眼鏡",
+                               "school shoes"]
+                       + petSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "菜檔", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "誠品", "書店", "星巴克",
+                               "麥當勞", "大家樂", "大快活",
+                               "茶餐廳", "餐廳", "酒樓",
+                               "咖啡", "學校", "幼稚園",
+                               "健身中心", "港鐵", "九巴",
+                               "城巴", "中電", "港燈",
+                               "水務署", "香港寬頻", "數碼通",
+                               "中國移動", "香港電訊",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "卓悅", "卡萊美", "淘寶",
+                               "京東", "崇光", "hktvmall"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, petBrandKeywords
+                   + petExpenseKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "寵物實付", "貓糧實付", "獸醫實付",
+               "實付寵物"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, petIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "回贈", "refund"]),
+           containsInsuranceKeyword(
+               lower, petBrandKeywords
+                   + petExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, petExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round51：分類按性質分——寵物毛孩貓糧獸醫
+    /// 寵物美容寄宿同寵物店租金人工一律雜費。
+    private static func petCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard petKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        return .misc
     }
 
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
@@ -10198,6 +10711,10 @@ enum BankMessageParser {
         // 樣歸薪金，分類／方向／收入判斷／金額計分
         // 共用。
         + medicalSalaryKeywords
+        // Round51：寵物津貼／獸醫薪金同薪金一樣歸
+        // 薪金，分類／方向／收入判斷／金額計分共
+        // 用。
+        + petSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -10289,6 +10806,10 @@ enum BankMessageParser {
         // （診金喺支出表，距離決勝後 parse 醫療覆
         // 寫定方向）。
         + medicalIncomeKeywords
+        // Round51：寵物／貓糧退款回贈係收入方向
+        // （貓糧喺支出表，距離決勝後 parse 寵物覆
+        // 寫定方向）。
+        + petIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -10362,6 +10883,9 @@ enum BankMessageParser {
         // Round50：睇醫生／診金／藥費／牙醫係支出
         // 方向（唔俾津貼薪金收入詞搶走）。
         + medicalExpenseAllKeywords
+        // Round51：寵物開支／毛孩／貓糧／獸醫係支
+        // 出方向（唔俾津貼薪金收入詞搶走）。
+        + petExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -10658,7 +11182,11 @@ enum BankMessageParser {
             // Round50：診所醫院藥房租金人工商戶名預
             // 設雜費支出（classify 醫療預檢行先按性
             // 質分，呢度係後備）。
-            + medicalBusinessKeywords),
+            + medicalBusinessKeywords
+            // Round51：寵物店獸醫診所租金人工商戶名
+            // 預設雜費支出（classify 寵物預檢行先按性
+            // 質分，呢度係後備）。
+            + petBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -10880,6 +11408,14 @@ enum BankMessageParser {
             + medicalBrandKeywords
             + medicalExpenseKeywords
             + medicalIncomeKeywords),
+        // Round51：寵物品牌／毛孩貓糧獸醫寵物美容
+        // 寄宿／退款商戶名預設雜費（classify 寵物預
+        // 檢行先按性質分，呢度係後備；津貼薪金唔入
+        // 呢排，歸薪金）。排喺餐飲之後，寵物咖啡店
+        // 照歸餐飲。
+        (.misc, petBrandKeywords
+            + petExpenseKeywords
+            + petIncomeKeywords),
         // Round20 學生開支：學校收嘅錢（學費／校服／書簿／校巴／
         // 午膳費／考試費／交流團／宿舍費）同補習興趣班一齊歸教育。
         // 以前小學／中學／校服／教科書／功課輔導／考試費／考評局／
@@ -11282,6 +11818,34 @@ enum BankMessageParser {
                         "護士學校", "醫學院"]) {
             return .education
         }
+        // Round51：寵物預檢——寵物咖啡店（咖啡餐
+        // 飲）、寵物保險（保險雜費）、寵物移民（移
+        // 民雜費）按性質分，退款回贈入賬唔會變薪
+        // 金，排喺津貼判斷同投資預檢之前。零售商戶
+        // 優先同保險學校外傭移民排除喺 petKind；寵
+        // 物店收到貓糧入賬照歸雜費。
+        if let petCat = petCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return petCat
+        }
+        // Round51：寵物津貼／獸醫薪金係收入歸薪
+        // 金，唔俾商戶表「寵物／獸醫」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       petSalaryKeywords) {
+            return .salary
+        }
+        // Round51：寵物美容／獸醫課程培訓班係教
+        // 育，唔俾商戶表「寵物」字眼搶做雜費支出
+        // （petKind 已排除課程／班，呢度拗返教
+        // 育）。寵物學校照舊雜費，唔入呢度。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["寵物美容課程", "寵物護理課程",
+                        "獸醫課程", "寵物訓練課程",
+                        "寵物美容培訓", "寵物美容班",
+                        "獸醫培訓"]) {
+            return .education
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -11539,7 +12103,11 @@ enum BankMessageParser {
              + beautyBusinessKeywords
              // Round50：診所醫院藥房租金人工全文鏡
              // 像（未知商戶靠全文分類）。
-             + medicalBusinessKeywords),
+             + medicalBusinessKeywords
+            // Round51：寵物店獸醫診所租金人工商戶名
+            // 預設雜費支出（classify 寵物預檢行先按性
+            // 質分，呢度係後備）。
+            + petBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -11596,7 +12164,13 @@ enum BankMessageParser {
                      "pet store", "pet supplies", "pet care",
                      "逗貓棒", "貓抓板", "貓爬架", "狗尿墊", "豆腐砂",
                      "royal canin", "orijen", "whiskas", "pedigree",
-                     "purina", "動物領養"]),
+                     "purina", "動物領養"]
+             // Round51：寵物品牌／毛孩貓糧獸醫寵物美
+             // 容寄宿／退款全文鏡像（未知商戶靠全文分
+             // 類）。
+             + petBrandKeywords
+             + petExpenseKeywords
+             + petIncomeKeywords),
             (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental", "物理治療", "physio", "physical therapy", "針灸", "中藥", "余仁生", "位元堂", "華潤堂",
                         // Round19：門診覆診／檢查／復康／慢性病用品。
                         "門診", "急症室", "覆診", "住院", "手術", "配藥",
@@ -13445,7 +14019,15 @@ enum BankMessageParser {
                                    "醫療退款申請中",
                                    "醫療津貼待領",
                                    "醫療補貼待領",
-                                   "待收醫療津貼"])
+                                   "待收醫療津貼",
+                                   // Round51 sweep：津貼
+                                   // 申請中／待收補貼
+                                   // medicalKind 排除薪
+                                   // 金詞，guard 要自己
+                                   // 認。
+                                   "醫療津貼申請中",
+                                   "醫療補貼申請中",
+                                   "待收醫療補貼"])
         else { return false }
         if containsAny(lower, ["醫療預算", "醫療開支預算",
                                "診金預算", "藥費預算",
@@ -13473,9 +14055,124 @@ enum BankMessageParser {
                                "待收醫療津貼",
                                "累計藥費開支",
                                "藥費開支總額",
+                               // Round51 compile sweep
+                               // 修 Round50：牙醫住院
+                               // 藥費體檢中醫門診待繳
+                               // 未清逾期、退款待收、
+                               // 津貼申請中、牙醫體檢
+                               // 預算累計以前提早入帳。
+                               "牙醫待繳", "牙醫未清",
+                               "牙醫逾期", "補牙待繳",
+                               "住院待繳", "住院未清",
+                               "住院逾期", "手術待繳",
+                               "藥費未清", "藥費逾期",
+                               "體檢待繳", "體檢未清",
+                               "中醫待繳", "推拿待繳",
+                               "疫苗待繳", "門診待繳",
+                               "門診未清", "覆診待繳",
+                               "醫院待繳", "診所待繳",
+                               "藥房待繳",
+                               "藥費退款待收",
+                               "牙醫退款待收",
+                               "牙科退款待收",
+                               "住院退款待收",
+                               "體檢退款待收",
+                               "中醫退款待收",
+                               "待收藥費退款",
+                               "待收牙醫退款",
+                               "待收住院退款",
+                               "醫療津貼申請中",
+                               "醫療補貼申請中",
+                               "待收醫療補貼",
+                               "牙醫預算", "體檢預算",
+                               "住院預算",
+                               "累計牙醫開支",
+                               "累計體檢開支",
+                               "牙醫總額", "體檢總額",
+                               "免費疫苗", "免費診症",
+                               "免費洗牙",
                                "medical budget",
                                "free health check",
                                "cumulative medical"]) {
+            return true
+        }
+        return false
+    }
+
+
+    /// Round51：寵物會員登記／寵物展登記／獸醫預
+    /// 約登記簡寫入面嘅「登記／預約／參加」係開支
+    /// 名本身，唔係推廣文案。只認呢啲字眼嘅寵物簡
+    /// 寫，寵物優惠唔入呢度；推廣訊號少過兩組先豁
+    /// 免。
+    private static func isPetShorthand(_ lower: String) -> Bool {
+        petKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "預約", "會員登記",
+                                   "寵物登記", "狗牌登記"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round51：寵物預算／預計寵物開支／累計寵物
+    /// 開支／免費寵物美容／寵物積分／待收寵物退款
+    /// ／貓糧未付款係未俾未收或者快照，唔係今次交
+    /// 易；以前「寵物預算 HKD 2,000」「免費寵物美
+    /// 容 HKD 380」會當支出入帳，真俾錢嗰陣再入
+    /// 一次雙重計算。已有明確完成字眼（已扣賬／已
+    /// 付款…）嗰陣 caller 唔適用，明細同時寫預算
+    /// 同實付貓糧照入實付嗰筆（金額計分預算標籤扣
+    /// 分）。
+    private static func isPetNotice(_ lower: String) -> Bool {
+        guard petKind(in: lower) != nil
+            || containsAny(lower, ["寵物預算", "貓糧預算",
+                                   "獸醫預算", "預計寵物",
+                                   "累計寵物", "寵物開支總額",
+                                   "寵物總額", "免費寵物美容",
+                                   "免費獸醫", "寵物積分",
+                                   "貓糧未付款", "未付款貓糧",
+                                   "待收寵物退款",
+                                   "寵物退款申請中",
+                                   "寵物津貼待領",
+                                   "寵物補貼待領",
+                                   "待收寵物津貼",
+                                   "寵物補貼申請中",
+                                   "待收寵物補貼"])
+        else { return false }
+        if containsAny(lower, ["寵物預算", "寵物開支預算",
+                               "貓糧預算", "獸醫預算",
+                               "預計寵物", "預計寵物開支",
+                               "預計貓糧開支",
+                               "累計寵物開支", "寵物開支總額",
+                               "累計貓糧開支", "寵物總額",
+                               "貓糧總額", "獸醫總額",
+                               "免費寵物美容", "免費獸醫",
+                               "免費寵物", "寵物積分",
+                               "積分價值", "貓糧未付款",
+                               "未付款貓糧", "貓糧待付款",
+                               "待收寵物退款",
+                               "待收貓糧退款",
+                               "寵物退款申請中",
+                               "貓糧退款申請中",
+                               "獸醫退款申請中",
+                               "寵物待繳", "貓糧待繳",
+                               "獸醫待繳", "寵物未清",
+                               "貓糧未清", "寵物逾期",
+                               "貓糧逾期", "寵物退款待收",
+                               "貓糧退款待收",
+                               "寵物津貼待領",
+                               "寵物補貼待領",
+                               "待收寵物津貼",
+                               "累計獸醫開支",
+                               "獸醫開支總額",
+                               "寵物補貼申請中",
+                               "待收寵物補貼",
+                               "寵物美容待繳",
+                               "寵物寄宿待繳",
+                               "寵物美容未清",
+                               "寵物寄宿未清",
+                               "pet budget",
+                               "free pet grooming",
+                               "cumulative pet"]) {
             return true
         }
         return false
@@ -13715,6 +14412,9 @@ enum BankMessageParser {
         // Round50：睇醫生／診金／藥費／牙醫都係交
         // 易字眼。
         + medicalExpenseAllKeywords
+        // Round51：寵物開支／毛孩／貓糧／獸醫都係
+        // 交易字眼。
+        + petExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -13798,6 +14498,10 @@ enum BankMessageParser {
         // （診金唔入呢度，looksLikeIncome 醫療守
         // 衛先判）。
         + medicalIncomeKeywords
+        // Round51：寵物／貓糧退款回贈係收入字眼
+        // （貓糧喺支出表，距離決勝後 parse 寵物守
+        // 衛先判）。
+        + petIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -13882,6 +14586,9 @@ enum BankMessageParser {
         // Round50：醫療用詞／機構貼住金額嗰陣係交
         // 易金額；實付標籤要贏預算／累計開支字眼。
         + medicalCategoryKeywords
+        // Round51：寵物用詞／品牌貼住金額嗰陣係交
+        // 易金額；實付標籤要贏預算／累計開支字眼。
+        + petCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -14085,7 +14792,24 @@ enum BankMessageParser {
         "免費體檢", "累計診金開支",
         "醫療退款待收", "醫療津貼待領",
         "醫療補貼待領", "累計藥費開支",
-        "藥費開支總額", "藥費預算"
+        "藥費開支總額", "藥費預算",
+        // Round51 sweep：退款待收／津貼申請中／累
+        // 計牙醫體檢開支快照唔好揀做交易金額。
+        "藥費退款待收", "牙醫退款待收",
+        "住院退款待收", "體檢退款待收",
+        "醫療津貼申請中", "待收醫療補貼",
+        "牙醫預算", "體檢預算", "住院預算",
+        "累計牙醫開支", "累計體檢開支",
+        "牙醫總額", "體檢總額",
+        // Round51：寵物預算／累計寵物開支係預算快
+        // 照，唔好揀預算數當今期貓糧入帳。
+        "寵物預算", "貓糧預算", "預計寵物",
+        "累計寵物開支", "寵物開支總額",
+        "寵物總額", "貓糧總額", "待收寵物退款",
+        "免費寵物美容", "累計貓糧開支",
+        "寵物退款待收", "寵物津貼待領",
+        "寵物補貼待領", "累計獸醫開支",
+        "獸醫開支總額", "獸醫預算"
     ]
 
     private static let knownMerchants = [
@@ -15015,6 +15739,21 @@ enum BankMessageParser {
         "住院退款", "手術退款", "牙科退款",
         "中醫退款", "體檢退款", "醫療回贈",
         "醫療退回", "診金退回", "醫療津貼",
+        // Round51 sweep：回贈／退回／補貼／醫護工
+        // 資複合詞簡寫要抽到成個商戶（以前「診金
+        // 回贈」抽剩「診金」）；品牌工資唔入：跟美
+        // 容預期，養和工資商戶抽品牌名。裸品牌名
+        // 以前冇入表，「卓健 HKD 450」抽唔到商戶
+        // 跌做未知商戶（Round50 測試預期卓健）。
+        "睇醫生回贈", "診金回贈", "藥費回贈",
+        "補牙回贈", "牙醫回贈", "中醫回贈",
+        "體檢回贈", "疫苗回贈", "養和回贈",
+        "養和退回", "卓健回贈", "卓健退款",
+        "卓健退回", "醫療補貼", "護士工資",
+        "牙醫工資", "養和", "仁安", "聖保祿",
+        "港怡", "卓健", "醫思", "盈健", "尚至",
+        "仁健", "余仁生", "位元堂", "華潤堂",
+        "龍豐",
         "醫生薪金", "護士薪金", "診所租金",
         "藥房租金", "診所人工", "養和醫院",
         "仁安醫院", "浸會醫院", "聖保祿醫院",
@@ -15048,6 +15787,49 @@ enum BankMessageParser {
         "流感針", "打針", "感冒藥", "退燒藥",
         "止痛藥", "抗生素", "眼藥水", "藥膏",
         "活絡油", "維他命", "保健品", "營養師",
-        "救護車費", "救護車", "醫療券", "醫療"
+        "救護車費", "救護車", "醫療券", "醫療",
+        // Round51：寵物品牌／毛孩貓糧獸醫寵物美容
+        // 寄宿／退款簡寫，冇商戶標籤都抽到商戶，方
+        // 向唔肯定嗰陣開支當支出、退款津貼當收入
+        // （預算／免費寵物美容／未付款貓糧通知上面
+        // 已先忽略）。長複合詞同位置揀較長嗰個，唔
+        // 會抽走「寵物退款」剩「寵物」、「寵物津
+        // 貼」剩「寵物」。唔加裸「晶片／項圈／蛋
+        // 糕」：電子／時裝／餐飲既有規格。
+        "寵物退款", "貓糧退款", "狗糧退款",
+        "獸醫退款", "寵物美容退款", "寵物回贈",
+        "寵物退回", "貓糧回贈", "貓糧退回",
+        "獸醫回贈", "寵物店退款", "小佩退款",
+        "寵物津貼", "獸醫薪金", "寵物美容師工資",
+        "寵物補貼", "寵物店租金", "獸醫診所租金",
+        "寵物店人工", "Q-PETS", "Whiskers N Paws",
+        "寵物國度", "寵物城", "PetsOrder",
+        "愛護動物協會", "SPCA", "城大動物醫療中心",
+        "Creature Comforts", "Pets Central",
+        "Royal Canin", "Orijen", "Whiskas",
+        "Pedigree", "偉嘉", "漁護署",
+        "寵物開支", "毛孩開支", "毛孩",
+        "貓主子", "主子開支", "貓咪開支",
+        "狗狗開支", "獸醫診所", "獸醫",
+        "動物醫院", "動物診所", "貓醫院",
+        "寵物醫療", "寵物疫苗", "貓疫苗",
+        "狗疫苗", "寵物絕育", "絕育", "狗牌",
+        "寵物牌照", "寵物美容店", "寵物美容",
+        "寵物沖涼", "貓沖涼", "狗沖涼", "剪毛",
+        "寵物寄宿", "寵物寄養", "寵物酒店",
+        "寵物託管", "寵物保姆", "放狗",
+        "寵物訓練", "寵物的士", "寵物接送",
+        "寵物托運", "寵物店", "寵物糧",
+        "寵物食品", "寵物用品", "寵物零食",
+        "寵物玩具", "寵物推車", "寵物攝影",
+        "寵物蛋糕", "寵物展", "貓糧訂購",
+        "貓糧", "狗糧", "魚糧", "倉鼠",
+        "貓砂盆", "貓砂", "貓樹", "貓爬架",
+        "貓罐頭", "貓條", "牽繩", "狗帶",
+        "智能貓砂機", "自動餵食器", "小佩",
+        "Petkit", "水族", "魚缸", "寵物驅蟲",
+        "跳蚤", "心絲蟲", "杜蟲", "寵物領養",
+        "領養費", "買貓", "買狗", "寵物火化",
+        "寵物善終", "貓咪", "狗狗", "寵物"
     ]
 }
