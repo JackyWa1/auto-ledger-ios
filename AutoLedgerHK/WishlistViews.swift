@@ -150,9 +150,11 @@ extension Wish: Decodable {
         title = (try? container.decodeIfPresent(String.self, forKey: .title)) ?? nil ?? ""
         body = (try? container.decodeIfPresent(String.self, forKey: .body)) ?? nil ?? ""
         if let intLikes = try? container.decode(Int.self, forKey: .likes) {
-            likes = intLikes
-        } else if let doubleLikes = try? container.decode(Double.self, forKey: .likes) {
-            likes = Int(doubleLikes.rounded())
+            likes = max(0, intLikes)
+        } else if let doubleLikes = try? container.decode(Double.self, forKey: .likes),
+                  doubleLikes.isFinite {
+            // 超大／負數 likes 唔好令 Int() 轉換 crash 或者顯示負讚。
+            likes = Int(min(max(doubleLikes.rounded(), 0), 1_000_000_000))
         } else {
             likes = 0
         }
@@ -252,16 +254,20 @@ enum WishTimeText {
         if seconds < 60 {
             return AppLanguage.text("剛剛", "just now")
         }
-        let minutes = Int(seconds / 60)
-        if minutes < 60 {
+        // 先用 Double 比較先轉 Int：異常舊日期（epoch 0 兜底）唔會溢出 crash。
+        let minutesValue = seconds / 60
+        if minutesValue < 60 {
+            let minutes = Int(minutesValue)
             return AppLanguage.text("\(minutes)分鐘前", "\(minutes)m ago")
         }
-        let hours = minutes / 60
-        if hours < 24 {
+        let hoursValue = minutesValue / 60
+        if hoursValue < 24 {
+            let hours = Int(hoursValue)
             return AppLanguage.text("\(hours)小時前", "\(hours)h ago")
         }
-        let days = hours / 24
-        if days < 30 {
+        let daysValue = hoursValue / 24
+        if daysValue < 30 {
+            let days = Int(daysValue)
             return AppLanguage.text("\(days)日前", "\(days)d ago")
         }
         let formatter = DateFormatter()
@@ -662,7 +668,7 @@ struct WishlistView: View {
                 .lineLimit(1)
                 .foregroundStyle(isSelected ? Color.white : Theme.secondaryText)
                 .padding(.horizontal, 14)
-                .frame(minHeight: 40)
+                .frame(minHeight: 44)
                 .background(isSelected ? Theme.accent : Theme.cardLight)
                 .overlay(
                     Capsule().stroke(isSelected ? Color.clear : Theme.border, lineWidth: 1)
@@ -776,7 +782,7 @@ struct WishlistView: View {
                     .font(.caption)
                     .fontWeight(.bold)
                     .foregroundStyle(Theme.secondaryText)
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

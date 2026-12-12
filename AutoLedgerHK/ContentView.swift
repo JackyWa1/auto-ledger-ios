@@ -348,9 +348,11 @@ struct LedgerView: View {
                                 .stroke(Theme.border, lineWidth: 1)
                         )
                         .clipShape(Circle())
-                        .contentShape(Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(AppLanguage.text("搜尋交易", "Search transactions", code: appLanguage))
                 Button {
                     showingImageCapture = true
                 } label: {
@@ -362,7 +364,8 @@ struct LedgerView: View {
                         .background(Theme.card)
                         .overlay(Circle().stroke(Theme.border, lineWidth: 1))
                         .clipShape(Circle())
-                        .contentShape(Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(AppLanguage.text("見圖入帳", "Scan image to log", code: appLanguage))
@@ -384,8 +387,11 @@ struct LedgerView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(Theme.secondaryText)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(AppLanguage.text("清除搜尋", "Clear search", code: appLanguage))
                         }
                     }
                     .padding(.horizontal, 11)
@@ -433,10 +439,11 @@ struct LedgerView: View {
                 Image(systemName: "chevron.left")
                     .font(.subheadline)
                     .fontWeight(.bold)
-                    .frame(width: 32, height: 36)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(AppLanguage.text("上個月", "Previous month", code: appLanguage))
             Text(LedgerFormat.monthTitle(displayedMonth))
                 .font(.subheadline)
                 .fontWeight(.semibold)
@@ -448,10 +455,11 @@ struct LedgerView: View {
                 Image(systemName: "chevron.right")
                     .font(.subheadline)
                     .fontWeight(.bold)
-                    .frame(width: 32, height: 36)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(AppLanguage.text("下個月", "Next month", code: appLanguage))
             .disabled(monthOffset >= 0)
             .opacity(monthOffset >= 0 ? 0.3 : 1.0)
         }
@@ -511,8 +519,10 @@ struct LedgerView: View {
                                 .stroke(Theme.border, lineWidth: 1)
                         )
                         .clipShape(Circle())
-                        .contentShape(Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
             }
+            .accessibilityLabel(AppLanguage.text("篩選", "Filter", code: appLanguage))
     }
 
     private var subTabBar: some View {
@@ -689,11 +699,15 @@ struct LedgerView: View {
                 Text(hideBalances ? "****" : "+" + LedgerFormat.display(group.incomeTotal))
                     .font(.caption)
                     .foregroundStyle(Theme.income)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
             if group.expenseTotal > 0 {
                 Text(hideBalances ? "****" : "-" + LedgerFormat.display(group.expenseTotal))
                     .font(.caption)
                     .foregroundStyle(Theme.expense)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
         }
         .textCase(nil)
@@ -943,9 +957,9 @@ struct PendingRowView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 5) {
-                    pendingButton(systemName: "xmark", color: Theme.expense, action: onSkip)
-                    pendingButton(systemName: "pencil", color: .orange, action: onEdit)
-                    pendingButton(systemName: "checkmark", color: Theme.accent, action: onConfirm)
+                    pendingButton(systemName: "xmark", color: Theme.expense, label: AppLanguage.text("略過 \(transaction.merchant)", "Skip \(transaction.merchant)", code: appLanguage), action: onSkip)
+                    pendingButton(systemName: "pencil", color: .orange, label: AppLanguage.text("編輯 \(transaction.merchant)", "Edit \(transaction.merchant)", code: appLanguage), action: onEdit)
+                    pendingButton(systemName: "checkmark", color: Theme.accent, label: AppLanguage.text("確認 \(transaction.merchant)", "Confirm \(transaction.merchant)", code: appLanguage), action: onConfirm)
                 }
             }
             .padding(.leading, 43)
@@ -953,7 +967,7 @@ struct PendingRowView: View {
         .padding(.vertical, 2)
     }
 
-    private func pendingButton(systemName: String, color: Color, action: @escaping () -> Void) -> some View {
+    private func pendingButton(systemName: String, color: Color, label: String, action: @escaping () -> Void) -> some View {
         Button {
             action()
         } label: {
@@ -968,5 +982,6 @@ struct PendingRowView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }

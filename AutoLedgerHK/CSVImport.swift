@@ -312,6 +312,8 @@ enum ChingCSVImporter {
         for _ in 0..<exponent { scaled *= 10 }
         var rounded = Decimal()
         NSDecimalRound(&rounded, &scaled, 0, .plain)
+        // 超出 Int 範圍嘅金額 intValue 會溢出亂值，寧願跳過嗰行。
+        guard rounded > 0, rounded <= Decimal(Int.max) else { return nil }
         let result = NSDecimalNumber(decimal: rounded).intValue
         return result > 0 ? result : nil
     }

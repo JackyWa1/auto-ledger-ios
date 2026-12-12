@@ -322,7 +322,9 @@ enum SplitCalculator {
         guard count > 0 else { return [] }
         let base = totalMinor / count
         let remainder = totalMinor - base * count
-        return (0..<count).map { index in base + (index < remainder ? 1 : 0) }
+        // 負總額（退款分拆）餘數係負數：逐 -1 派俾頭幾項，總和先等於總額。
+        let step = remainder > 0 ? 1 : -1
+        return (0..<count).map { index in base + (index < abs(remainder) ? step : 0) }
     }
 
     /// 用戶輸入文字 → minor units（JPY 無小數，其餘 2 位小數）。唔合法回 nil。
@@ -330,9 +332,12 @@ enum SplitCalculator {
         let cleaned = text
             .replacingOccurrences(of: ",", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, let value = Double(cleaned), value > 0 else { return nil }
+        // "inf"／超長數字 Double 會變 inf 或超出 Int，Int() 轉換會 crash，擋喺呢度。
+        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite, value > 0 else { return nil }
         let multiplier = currencyCode == "JPY" ? 1.0 : 100.0
-        let minor = Int((value * multiplier).rounded())
+        let scaled = (value * multiplier).rounded()
+        guard scaled.isFinite, scaled < 9_000_000_000_000_000_000.0 else { return nil }
+        let minor = Int(scaled)
         return minor > 0 ? minor : nil
     }
 

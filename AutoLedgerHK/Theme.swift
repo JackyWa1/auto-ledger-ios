@@ -299,14 +299,17 @@ enum LedgerFormat {
 enum LedgerStats {
     static func confirmed(_ transactions: [LedgerTransaction], in month: Date) -> [LedgerTransaction] {
         transactions.filter { transaction in
+            // 垃圾桶交易唔計統計：有 caller 直接 fetch 全部（例如預算提醒），
+            // 唔可以靠 caller 預先過濾。
             transaction.status == .confirmed
+                && !transaction.isTrashed
                 && LedgerFormat.isSameMonth(transaction.createdAt, as: month)
         }
     }
 
     static func total(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> Int {
         var sum = 0
-        for transaction in transactions where transaction.direction == direction {
+        for transaction in transactions where transaction.direction == direction && !transaction.isTrashed {
             sum += FeatureStore.convertedMinor(for: transaction)
         }
         return sum
@@ -320,7 +323,7 @@ enum LedgerStats {
 
     static func categoryTotals(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> [CategoryTotal] {
         var totals: [ExpenseCategory: Int] = [:]
-        for transaction in transactions where transaction.direction == direction {
+        for transaction in transactions where transaction.direction == direction && !transaction.isTrashed {
             totals[transaction.category, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [CategoryTotal] = []

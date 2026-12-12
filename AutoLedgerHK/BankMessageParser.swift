@@ -244,7 +244,17 @@ enum BankMessageParser {
         if haystack.contains("信用卡") || haystack.contains("credit card") {
             return "信用卡"
         }
-        if haystack.contains("bochk") || haystack.contains("中銀") || haystack.contains("恒生") || haystack.contains("hang seng") || haystack.contains("hsbc") || haystack.contains("匯豐") {
+        if haystack.contains("美國運通") || haystack.contains("amex") {
+            return "信用卡"
+        }
+        // 香港常見銀行／發卡機構：之前只有匯豐／恒生／中銀，
+        // 渣打／DBS／AEON／星展／東亞等訊息會跌做「現金」。
+        if haystack.contains("bochk") || haystack.contains("中銀") || haystack.contains("恒生") || haystack.contains("hang seng") || haystack.contains("hsbc") || haystack.contains("匯豐")
+            || haystack.contains("渣打") || haystack.contains("standard chartered") || haystack.contains("dbs") || haystack.contains("星展")
+            || haystack.contains("眾安") || haystack.contains("za bank") || haystack.contains("aeon")
+            || haystack.contains("東亞") || haystack.contains("大新") || haystack.contains("dah sing")
+            || haystack.contains("建行") || haystack.contains("工銀") || haystack.contains("icbc")
+            || haystack.contains("花旗") || haystack.contains("citibank") || haystack.contains("富邦") || haystack.contains("fubon") {
             return "銀行"
         }
         if haystack.contains("銀包") || haystack.contains("wallet") || haystack.contains("apple pay") {
@@ -568,8 +578,10 @@ enum BankMessageParser {
         let nsMessage = message as NSString
         var candidates: [AmountCandidate] = []
 
-        // 格式 A：貨幣在前，例如 HKD 342.50 / HK$12.5 / $88 / ¥1,200 / 港幣 123.45
-        let patternA = #"(HKD|HK\$|港幣|港元|USD|US\$|JPY|CNY|RMB|人民幣|EUR|GBP|£|€|¥|円|\$)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"#
+        // 格式 A：貨幣在前，例如 HKD 342.50 / HK$12.5 / $88 / ¥1,200 / 港幣 123.45。
+        // 容許負號喺貨幣同金額之間（退款通知常見「HKD -59.00」／「HK$-59.00」，
+        // 金額照取絕對值，方向由退款等字眼決定）；全形＄亦當港幣。
+        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|CNY|RMB|人民幣|EUR|GBP|£|€|¥|円|\$)\s*[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"#
         // 格式 B：金額在前，例如 342.50港元 / 1,200日圓 / 88元 / 123.45 港元
         let patternB = #"([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(港元|港幣|人民幣|日圓|日元|円|美元|歐元|英鎊|HKD|USD|JPY|CNY|RMB|EUR|GBP|元)"#
 
@@ -635,7 +647,7 @@ enum BankMessageParser {
 
     private static func normalizeCurrency(_ token: String) -> (code: String, ambiguous: Bool) {
         switch token.uppercased() {
-        case "HKD", "HK$", "港幣", "港元", "$":
+        case "HKD", "HK$", "港幣", "港元", "$", "＄":
             // 香港情境下，單獨「$」預設當港幣。
             return ("HKD", false)
         case "USD", "US$", "美元":
@@ -675,12 +687,15 @@ enum BankMessageParser {
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
-        "存入", "入賬", "入帳", "收到", "退款", "轉入",
+        "存入", "入賬", "入帳", "收到", "退款", "退回", "收款", "轉入",
+        // PayMe／轉數快收款寫法：「陳大文已向你付款」「俾咗你」係收入，
+        // 唔係支出（「付款」嗰個出現位置會喺 nearestDirectionDistance 跳過）。
+        "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
         "credited", "received", "refund", "deposited", "salary"
     ]
 
     private static let expenseDirectionKeywords = [
-        "簽賬", "消費", "付款", "扣賬", "轉出", "提款",
+        "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付",
         "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal",
         "approved", "authorised", "authorized", "車費", "支付成功", "txn of", "transaction of"
     ]
@@ -732,9 +747,20 @@ enum BankMessageParser {
                 if found.location == NSNotFound {
                     break
                 }
-                let distance = gapBetween(found, amountRange)
-                if nearest == nil || distance < nearest! {
-                    nearest = distance
+                // 「付款人：」／「收款人：」係標籤，唔係方向證據：
+                // 轉數快收款訊息寫住付款人，唔可以因為「付款」兩個字變支出；
+                // 已付款訊息寫住收款人，亦唔可以變收入。
+                // 「向你付款」入面嘅「付款」同理，成句係收入。
+                let nextLocationForSkip = found.location + found.length
+                let followedByPerson = nextLocationForSkip < nsLower.length
+                    && nsLower.substring(with: NSRange(location: nextLocationForSkip, length: 1)) == "人"
+                let precededByToYou = keyword == "付款" && found.location >= 2
+                    && nsLower.substring(with: NSRange(location: found.location - 2, length: 2)) == "向你"
+                if !((keyword == "付款" || keyword == "收款") && followedByPerson) && !precededByToYou {
+                    let distance = gapBetween(found, amountRange)
+                    if nearest == nil || distance < nearest! {
+                        nearest = distance
+                    }
                 }
                 let nextLocation = found.location + max(found.length, 1)
                 if nextLocation >= nsLower.length {
@@ -799,13 +825,13 @@ enum BankMessageParser {
     private static func extractMerchant(from message: String) -> String? {
         let nsMessage = message as NSString
         let patterns = [
-            #"(?:商戶全稱|商戶名稱|收款方|付款對象|商戶|merchant)\s*[:：]\s*([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|\$)|[，。;；\n]|$)"#,
+            #"(?:商戶全稱|商戶名稱|收款方|付款對象|付款人|僱主|商戶|merchant)\s*[:：]\s*([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|\$)|[，。;；\n]|$)"#,
             #"(?:商戶名稱|商戶|merchant)\s+([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|\$)|[，。;；\n]|$)"#,
             #"(?:\bat\b|@)\s*([A-Za-z0-9][A-Za-z0-9 .&'*\-]{1,40}?)(?:\s+on\s|\s+for\s|[.,;]|$)"#,
             #"(?:paid|payment)\s+(?:HKD|HK\$|\$)\s*[0-9,.]+\s+to\s+([^\n,，。;；]{2,40}?)(?:[，。;；\n]|$)"#,
             #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
             #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|USD)|[，。;；]|$)"#,
-            #"(?:付款予|轉賬予|轉帳予|收款人|向)\s*([^\s,，。;；]{2,30}?)(?:付款|支付|轉賬|轉帳|HKD|HK\$|\$|,|。|$)"#,
+            #"(?:付款予|轉賬予|轉帳予|付款俾|轉賬俾|收款人|向)\s*[:：]?\s*([^\s,，。;；]{2,30}?)\s*(?:付款|支付|轉賬|轉帳|HKD|HK\$|\$|,|，|。|$)"#,
             #"(?:交易|車費)\s*[:：]\s*([^\s,，。;；]{2,30}?)(?:\s|車費|扣賬|HK\$|HKD|$)"#
         ]
         for pattern in patterns {
@@ -859,6 +885,8 @@ enum BankMessageParser {
             text = String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
         }
         guard text.count >= 2, text.count <= 40 else { return nil }
+        // 「向你付款」抽出嚟嘅「你付款」唔係商戶名（收款訊息）。
+        if text == "你" || text.hasPrefix("你付款") || text.hasPrefix("你支付") { return nil }
         let lower = text.lowercased()
         // 包含銀行／戶口字眼或者長數字串，多數唔係商戶名。
         let banned = ["信用卡", "戶口", "帳戶", "賬戶", "結餘", "餘額", "hkd", "hk$", "閣下", "本行", "銀行"]
@@ -872,10 +900,12 @@ enum BankMessageParser {
     private static func extractCardLast4(from message: String) -> String? {
         let nsMessage = message as NSString
         let patterns = [
-            #"(?:尾號|尾号|尾)\s*[:：]?\s*([0-9]{4})\b"#,
-            #"(?:card|信用卡|卡號|卡号)\D{0,12}([0-9]{4})\b"#,
-            #"(?:ending(?:\s+in)?)\s*([0-9]{4})\b"#,
-            #"[*＊xX]{2,}\s*([0-9]{4})\b"#
+            // 尾號後面接中文（「尾號9876於惠康…」）嗰陣 \b 唔成立，
+            // 用 (?![0-9]) 確保唔係更長數字串嘅頭四位就夠。
+            #"(?:尾號|尾号|尾)\s*[:：]?\s*([0-9]{4})(?![0-9])"#,
+            #"(?:card|信用卡|卡號|卡号)\D{0,12}([0-9]{4})(?![0-9])"#,
+            #"(?:ending(?:\s+in)?)\s*([0-9]{4})(?![0-9])"#,
+            #"[*＊xX•·●]{2,}\s*([0-9]{4})(?![0-9])"#
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
@@ -894,16 +924,19 @@ enum BankMessageParser {
     /// 便利店（7-Eleven／Circle K／OK 便利店）歸入便利店；「其他」一欄按本身性質分類
     ///（醫院／診所／藥房 → 醫療；中電／港燈／煤氣／水務 → 家居水電；
     /// Netflix／Spotify → 訂閱；戲院 → 娛樂）。
+    // 英文 descriptor（銀行 SMS 常見 WATSONS／WELLCOME／CLP POWER 等）
+    // 同中文名一齊入表，唔好全部跌做「其他」。娛樂／訂閱排喺購物之前：
+    // 「百老匯院線」係戲院唔係電器舖，「APPLE.COM/BILL」係訂閱唔係購物。
     private static let merchantCategoryTable: [(ExpenseCategory, [String])] = [
-        (.dining, ["麥當勞", "mcdonald", "kfc", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta"]),
-        (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站"]),
-        (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
-        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny"]),
-        (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall"]),
-        (.medical, ["醫院", "診所", "藥房"]),
-        (.home, ["中電", "港燈", "煤氣", "水務"]),
-        (.subscription, ["netflix", "spotify"]),
-        (.entertainment, ["戲院"])
+        (.dining, ["麥當勞", "mcdonald", "kfc", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe"]),
+        (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車"]),
+        (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
+        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "ds groceries", "tesco"]),
+        (.entertainment, ["戲院", "cinema", "cinemas", "百老匯院線", "嘉禾院線", "英皇戲院", "golden harvest", "海洋公園", "ocean park", "迪士尼", "disneyland", "klook", "kkday", "steam", "playstation", "neway"]),
+        (.subscription, ["netflix", "spotify", "disneyplus", "youtube", "apple.com/bill", "now tv", "viu premium", "openai", "microsoft 365", "adobe", "icloud"]),
+        (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall", "watsons", "mannings", "sasa", "matsukiyo", "japan home", "miniso", "fortress", "broadway", "apple store", "amazon", "ikea", "muji", "decathlon", "taobao", "拼多多", "pinduoduo", "zalora", "zara"]),
+        (.medical, ["醫院", "診所", "藥房", "牙科", "hospital", "clinic", "pharmacy", "healthcare"]),
+        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻"])
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
@@ -947,13 +980,13 @@ enum BankMessageParser {
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃"]),
             (.salary, ["薪金", "出糧", "salary"]),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
-            (.supermarket, ["百佳", "惠康", "超市", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper"]),
-            (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星"]),
+            (.supermarket, ["百佳", "惠康", "超市", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco"]),
+            (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell"]),
             (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food"]),
             (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "clinic", "hospital", "pharmacy", "醫療", "中醫"]),
-            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "ikea", "傢俬"]),
+            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "ikea", "傢俬", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone"]),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲"]),
-            (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器"])
+            (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress"])
         ]
         for (category, keywords) in rules where containsAny(haystack, keywords) {
             return category
@@ -980,6 +1013,7 @@ enum BankMessageParser {
     /// v4.1.8：推廣訊號。任何一個出現＋冇強交易字眼，就當廣告忽略。
     private static let promotionKeywords = [
         "推廣", "廣告", "優惠", "優惠期", "優惠碼", "禮遇", "折扣", "特價",
+        "半價", "買一送一", "買二送一", "清貨", "減價",
         "價值高達", "售價", "原價", "低至", "只需", "數量有限", "送完即止",
         "售完即止", "條款及細則", "親臨門市", "立即選購", "立即申請",
         "迎新獎賞", "現金回贈高達", "抽獎", "promotion", "offer",
@@ -994,7 +1028,7 @@ enum BankMessageParser {
         ["消費滿", "滿額"],
         ["賺", "回贈", "獎賞", "禮遇", "cashback", "earn"],
         ["立即", "登記", "參加", "申請", "register", "join now"],
-        ["優惠", "折扣", "特價", "推廣", "廣告", "promotion", "offer"],
+        ["優惠", "折扣", "特價", "半價", "買一送一", "買二送一", "清貨", "減價", "推廣", "廣告", "promotion", "offer"],
         ["條款", "借定唔借", "還得到先好借", "terms apply"],
         ["數量有限", "送完即止", "售完即止", "親臨門市"],
         ["價值高達", "原價", "低至", "只需"],
@@ -1101,6 +1135,9 @@ enum BankMessageParser {
         "小巴", "停車場", "隧道", "油站", "一田", "AEON", "759",
         "Market Place", "City'super", "大生", "UNY", "OK 便利店",
         "豐澤", "百老匯", "醫院", "診所", "藥房", "中電", "港燈",
-        "煤氣", "水務", "戲院"
+        "煤氣", "水務", "戲院", "拼多多", "便利店", "香港寬頻", "數碼通",
+        "CLP POWER", "TOWNGAS", "HK ELECTRIC", "HKBN",
+        "WELLCOME", "PARKNSHOP", "WATSONS", "MANNINGS", "SASA", "FORTRESS",
+        "KMB", "CITYBUS"
     ]
 }

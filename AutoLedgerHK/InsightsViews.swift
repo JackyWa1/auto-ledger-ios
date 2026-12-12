@@ -422,7 +422,7 @@ private struct InsightsPillSelector<Option: Hashable>: View {
                         .font(.subheadline.weight(selection == option.value ? .semibold : .regular))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(selection == option.value ? Theme.accent.opacity(0.22) : Color.clear)
                         .foregroundStyle(selection == option.value ? Theme.text : Theme.secondaryText)
                         .clipShape(Capsule())
@@ -537,7 +537,7 @@ struct SpendingTrendCardView: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.subheadline.weight(.semibold))
-                    .frame(minWidth: 44, minHeight: 36)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -565,7 +565,7 @@ struct SpendingTrendCardView: View {
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.subheadline.weight(.semibold))
-                    .frame(minWidth: 44, minHeight: 36)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

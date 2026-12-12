@@ -377,10 +377,11 @@ struct StatsView: View {
                 Image(systemName: "chevron.left")
                     .font(.subheadline)
                     .fontWeight(.bold)
-                    .frame(width: 32, height: 36)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(AppLanguage.text("上一期", "Previous period", code: appLanguage))
             Text(periodSelectorLabel)
                 .font(.subheadline)
                 .fontWeight(.semibold)
@@ -392,10 +393,11 @@ struct StatsView: View {
                 Image(systemName: "chevron.right")
                     .font(.subheadline)
                     .fontWeight(.bold)
-                    .frame(width: 32, height: 36)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(AppLanguage.text("下一期", "Next period", code: appLanguage))
             .disabled(!canMoveForward)
             .opacity(canMoveForward ? 1.0 : 0.3)
         }
@@ -963,18 +965,8 @@ struct AIInsightsView: View {
     }
 
     private var subscriptionMonthlyMinor: Int {
-        var total = 0
-        for rule in FeatureStore.recurringRules where rule.enabled && rule.directionRaw == "expense" {
-            let converted = FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
-            if rule.frequencyRaw == "daily" {
-                total += converted * 30
-            } else if rule.frequencyRaw == "weekly" {
-                total += converted * 52 / 12
-            } else {
-                total += converted
-            }
-        }
-        return total
+        // 用共用每月等值（yearly ÷12），唔好將年費當月費。
+        SubscriptionDueDate.monthlyTotalMinor(rules: FeatureStore.recurringRules)
     }
 
     private var alertText: String? {
@@ -1130,6 +1122,7 @@ struct AIInsightsView: View {
                 Image(systemName: "chevron.left")
                     .frame(width: 44, height: 44)
             }
+            .accessibilityLabel(t("上個月", "Previous month"))
             Spacer()
             Text(monthLabel)
                 .font(.headline)
@@ -1143,6 +1136,7 @@ struct AIInsightsView: View {
                 Image(systemName: "chevron.right")
                     .frame(width: 44, height: 44)
             }
+            .accessibilityLabel(t("下個月", "Next month"))
             .disabled(aiMonthOffset >= 0)
             .opacity(aiMonthOffset >= 0 ? 0.3 : 1.0)
         }
@@ -1584,6 +1578,7 @@ struct AIInsightsView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(t("傳送問題", "Send question"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -1784,6 +1779,8 @@ struct AccountsView: View {
                                     .clipShape(Circle())
                                 Text(DisplayNames.localized(account.name))
                                     .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                 if account.balance < 0 {
                                     Text(AppLanguage.text("欠款", "Owed", code: appLanguage))
                                         .font(.caption2)
@@ -1798,6 +1795,8 @@ struct AccountsView: View {
                                 Text(FeatureStore.maskedBalanceText(account.balance))
                                     .font(.headline)
                                     .foregroundStyle(account.balance >= 0 ? Theme.income : Theme.expense)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)

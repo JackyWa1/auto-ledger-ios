@@ -100,7 +100,25 @@ enum SubscriptionRadar {
     static func isKnownMerchant(_ merchant: String) -> Bool {
         let normalized = normalizedMerchant(merchant)
         if normalized.isEmpty { return false }
-        return knownMerchantKeywords.contains { normalized.contains(normalizedMerchant($0)) }
+        let tokens = normalized.split(separator: " ").map(String.init)
+        return knownMerchantKeywords.contains { keyword in
+            let normalizedKeyword = normalizedMerchant(keyword)
+            if normalizedKeyword.isEmpty { return false }
+            // 中文關鍵字冇空格分詞，照用子字串（中電控股）。
+            if normalizedKeyword.unicodeScalars.contains(where: { $0.value > 0x2FFF }) {
+                return normalized.contains(normalizedKeyword)
+            }
+            // 英文關鍵字要成個詞對上，避免 "pineapple" 誤中 "apple"、
+            // "now entertainment" 誤中 "now e"。
+            let keywordTokens = normalizedKeyword.split(separator: " ").map(String.init)
+            guard !keywordTokens.isEmpty, keywordTokens.count <= tokens.count else { return false }
+            for start in 0...(tokens.count - keywordTokens.count) {
+                if Array(tokens[start..<(start + keywordTokens.count)]) == keywordTokens {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     /// 通用商戶名（八達通／支付寶等）唔當訂閱證據，避免日常消費誤判。
@@ -426,9 +444,14 @@ enum SubscriptionDueDate {
             return date
         case "yearly":
             if let nextDate = rule.nextDate {
+                // 保留原定月／日向前滾：2 月 29 號年費喺非閏年係 2 月 28，
+                // 到閏年要返去 29，唔好逐年加一年漂移走。
+                let anchor = calendar.dateComponents([.month, .day], from: nextDate)
                 var date = calendar.startOfDay(for: nextDate)
                 while date < today {
-                    date = calendar.date(byAdding: .year, value: 1, to: date) ?? today
+                    let nextYear = calendar.component(.year, from: date) + 1
+                    date = clampedDate(year: nextYear, month: anchor.month ?? 1,
+                                       day: anchor.day ?? 1, calendar: calendar) ?? today
                 }
                 return date
             }
@@ -442,9 +465,17 @@ enum SubscriptionDueDate {
             return date
         default: // monthly（同未知頻率當 monthly）
             if let nextDate = rule.nextDate {
+                // 保留原定日子向前滾：1 月 31 號到期，2 月夾到月尾，
+                // 3 月要返去 31，唔好逐月加一個月漂移做 28／29 號。
+                let anchorDay = calendar.component(.day, from: nextDate)
                 var date = calendar.startOfDay(for: nextDate)
                 while date < today {
-                    date = calendar.date(byAdding: .month, value: 1, to: date) ?? today
+                    let components = calendar.dateComponents([.year, .month], from: date)
+                    var year = components.year ?? 2000
+                    var month = (components.month ?? 1) + 1
+                    if month > 12 { month = 1; year += 1 }
+                    date = clampedDate(year: year, month: month, day: anchorDay,
+                                       calendar: calendar) ?? today
                 }
                 return date
             }
@@ -457,6 +488,21 @@ enum SubscriptionDueDate {
             }
             return date
         }
+    }
+
+    /// 指定年／月／日，日子超出當月日數就夾到月尾。
+    private static func clampedDate(year: Int, month: Int, day: Int, calendar: Calendar) -> Date? {
+        var first = DateComponents()
+        first.year = year
+        first.month = month
+        first.day = 1
+        guard let monthStart = calendar.date(from: first) else { return nil }
+        let daysInMonth = calendar.range(of: .day, in: .month, for: monthStart)?.count ?? 28
+        var target = DateComponents()
+        target.year = year
+        target.month = month
+        target.day = min(max(day, 1), daysInMonth)
+        return calendar.date(from: target)
     }
 
     static func daysUntil(_ date: Date, from reference: Date = Date(), calendar: Calendar = .current) -> Int {
@@ -763,9 +809,13 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
     }
 
     var amountMinor: Int? {
-        guard let amount = Double(amountText.trimmingCharacters(in: .whitespacesAndNewlines)), amount > 0 else { return nil }
+        // 貼上 "inf"／超長數字唔好令 Int() 轉換 crash。
+        guard let amount = Double(amountText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              amount.isFinite, amount > 0 else { return nil }
         let multiplier = currencyCode == "JPY" ? 1.0 : 100.0
-        return Int((amount * multiplier).rounded())
+        let scaled = (amount * multiplier).rounded()
+        guard scaled.isFinite, scaled < 9_000_000_000_000_000_000.0 else { return nil }
+        return Int(scaled)
     }
 
     var isValid: Bool {

@@ -71,6 +71,67 @@ struct SavingsGoal: Codable, Identifiable, Equatable {
     var savedMinor: Int = 0
 }
 
+// 舊版本儲存嘅 JSON 可能缺後加欄位（例如 RecurringRule.frequencyRaw、
+// CardRule.last4）：synthesized Decodable 唔會用 property default，
+// 缺一欄就成個 array 解碼失敗、規則全部消失。以下逐欄容錯。
+extension CustomCategory {
+    enum CodingKeys: String, CodingKey { case name, icon, colorHex }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? "🐾"
+        colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex) ?? "#748695"
+    }
+}
+
+extension RecurringRule {
+    enum CodingKeys: String, CodingKey {
+        case id, merchant, amountMinor, currencyCode, directionRaw, categoryRaw
+        case accountName, dayOfMonth, lastGeneratedMonth, enabled, frequencyRaw, nextDate
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        merchant = try container.decodeIfPresent(String.self, forKey: .merchant) ?? ""
+        amountMinor = try container.decodeIfPresent(Int.self, forKey: .amountMinor) ?? 0
+        currencyCode = try container.decodeIfPresent(String.self, forKey: .currencyCode) ?? "HKD"
+        directionRaw = try container.decodeIfPresent(String.self, forKey: .directionRaw) ?? "expense"
+        categoryRaw = try container.decodeIfPresent(String.self, forKey: .categoryRaw) ?? "訂閱"
+        accountName = try container.decodeIfPresent(String.self, forKey: .accountName) ?? "信用卡"
+        dayOfMonth = try container.decodeIfPresent(Int.self, forKey: .dayOfMonth) ?? 1
+        lastGeneratedMonth = try container.decodeIfPresent(String.self, forKey: .lastGeneratedMonth) ?? ""
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        frequencyRaw = try container.decodeIfPresent(String.self, forKey: .frequencyRaw) ?? "monthly"
+        nextDate = try container.decodeIfPresent(Date.self, forKey: .nextDate)
+    }
+}
+
+extension CardRule {
+    enum CodingKeys: String, CodingKey {
+        case id, name, statementDay, dueDay, cashbackPercent, last4
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        statementDay = try container.decodeIfPresent(Int.self, forKey: .statementDay) ?? 1
+        dueDay = try container.decodeIfPresent(Int.self, forKey: .dueDay) ?? 21
+        cashbackPercent = try container.decodeIfPresent(Double.self, forKey: .cashbackPercent) ?? 0
+        last4 = try container.decodeIfPresent(String.self, forKey: .last4) ?? ""
+    }
+}
+
+extension SavingsGoal {
+    enum CodingKeys: String, CodingKey { case id, name, targetMinor, savedMinor }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        targetMinor = try container.decodeIfPresent(Int.self, forKey: .targetMinor) ?? 0
+        savedMinor = try container.decodeIfPresent(Int.self, forKey: .savedMinor) ?? 0
+    }
+}
+
 enum FeatureStore {
     private static let defaults = UserDefaults.standard
 
@@ -662,9 +723,18 @@ enum RecurringGenerator {
                 if rule.lastGeneratedMonth == fingerprintSuffix { continue }
             } else {
                 if rule.lastGeneratedMonth == monthKey { continue }
-                if today < rule.dayOfMonth { continue }
-                isDue = true
-                nextDue = rule.nextDate
+                if let nextDate = rule.nextDate {
+                    // 訂閱規則有明確下次到期日：未到期唔產生。
+                    // 否則新訂閱（下月先到期、dayOfMonth 已過）會即刻
+                    // 誤產生一筆入待確認，到期嗰月又再產生多筆。
+                    if now < Calendar.current.startOfDay(for: nextDate) { continue }
+                    isDue = true
+                    nextDue = Calendar.current.date(byAdding: .month, value: 1, to: nextDate)
+                } else {
+                    if today < rule.dayOfMonth { continue }
+                    isDue = true
+                    nextDue = nil
+                }
                 fingerprintSuffix = monthKey
             }
             if !isDue { continue }
@@ -736,10 +806,12 @@ struct TransactionBackup: Codable {
     var hkdMinor: Int? = nil
     var isTrashed: Bool = false
     var trashedAt: Date? = nil
+    /// AI 分類建議（舊備份冇呢欄就當空）。
+    var aiSuggestedCategoryRaw: String = ""
     /// 收據相片唔入 JSON backup：CodingKeys 刻意唔包佢，encode / decode 都會略過。
     var receiptPhotoData: Data? = nil
 
-    private enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey {
         case createdAt
         case amountMinor
         case currencyCode
@@ -764,6 +836,60 @@ struct TransactionBackup: Codable {
         case hkdMinor
         case isTrashed
         case trashedAt
+        case aiSuggestedCategoryRaw
+    }
+}
+
+// 舊備份缺後加欄位（tags／destinationAccount／isTrashed 等）都要還原到：
+// synthesized Decodable 唔用 property default，缺一欄成個檔解碼失敗。
+extension TransactionBackup {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        amountMinor = try container.decode(Int.self, forKey: .amountMinor)
+        currencyCode = try container.decodeIfPresent(String.self, forKey: .currencyCode) ?? "HKD"
+        directionRaw = try container.decodeIfPresent(String.self, forKey: .directionRaw) ?? "expense"
+        merchant = try container.decodeIfPresent(String.self, forKey: .merchant) ?? ""
+        categoryRaw = try container.decodeIfPresent(String.self, forKey: .categoryRaw) ?? "其他"
+        cardLast4 = try container.decodeIfPresent(String.self, forKey: .cardLast4)
+        sender = try container.decodeIfPresent(String.self, forKey: .sender)
+        rawMessage = try container.decodeIfPresent(String.self, forKey: .rawMessage)
+        fingerprint = try container.decodeIfPresent(String.self, forKey: .fingerprint) ?? UUID().uuidString
+        needsReview = try container.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
+        sourceRaw = try container.decodeIfPresent(String.self, forKey: .sourceRaw) ?? "manual"
+        statusRaw = try container.decodeIfPresent(String.self, forKey: .statusRaw) ?? "confirmed"
+        accountName = try container.decodeIfPresent(String.self, forKey: .accountName) ?? "現金"
+        note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        ledgerName = try container.decodeIfPresent(String.self, forKey: .ledgerName) ?? "個人"
+        customCategoryName = try container.decodeIfPresent(String.self, forKey: .customCategoryName) ?? ""
+        splitInfo = try container.decodeIfPresent(String.self, forKey: .splitInfo) ?? ""
+        cashbackMinor = try container.decodeIfPresent(Int.self, forKey: .cashbackMinor) ?? 0
+        tags = try container.decodeIfPresent(String.self, forKey: .tags) ?? ""
+        destinationAccount = try container.decodeIfPresent(String.self, forKey: .destinationAccount) ?? ""
+        hkdMinor = try container.decodeIfPresent(Int.self, forKey: .hkdMinor)
+        isTrashed = try container.decodeIfPresent(Bool.self, forKey: .isTrashed) ?? false
+        trashedAt = try container.decodeIfPresent(Date.self, forKey: .trashedAt)
+        aiSuggestedCategoryRaw = try container.decodeIfPresent(String.self, forKey: .aiSuggestedCategoryRaw) ?? ""
+        receiptPhotoData = nil
+    }
+}
+
+extension LedgerBackupFile {
+    enum CodingKeys: String, CodingKey {
+        case version, exportedAt, transactions, openingBalances
+        case customCategories, recurringRules, cardRules, savingsGoals, ledgers
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        exportedAt = try container.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date(timeIntervalSince1970: 0)
+        transactions = try container.decodeIfPresent([TransactionBackup].self, forKey: .transactions) ?? []
+        openingBalances = try container.decodeIfPresent([String: Int].self, forKey: .openingBalances) ?? [:]
+        customCategories = try container.decodeIfPresent([CustomCategory].self, forKey: .customCategories) ?? []
+        recurringRules = try container.decodeIfPresent([RecurringRule].self, forKey: .recurringRules) ?? []
+        cardRules = try container.decodeIfPresent([CardRule].self, forKey: .cardRules) ?? []
+        savingsGoals = try container.decodeIfPresent([SavingsGoal].self, forKey: .savingsGoals) ?? []
+        ledgers = try container.decodeIfPresent([String].self, forKey: .ledgers) ?? []
     }
 }
 
@@ -777,6 +903,7 @@ struct LedgerBackupFile: Codable {
     var cardRules: [CardRule]
     var savingsGoals: [SavingsGoal]
     var ledgers: [String]
+    var customAccounts: [String]? = nil
 }
 
 /// v4.1.6：還原模式。merge = 交易去重插入、設定只合併唔覆寫；
@@ -816,6 +943,7 @@ enum BackupHelper {
                 hkdMinor: transaction.hkdMinor,
                 isTrashed: transaction.isTrashed,
                 trashedAt: transaction.trashedAt,
+                aiSuggestedCategoryRaw: transaction.aiSuggestedCategoryRaw,
                 receiptPhotoData: nil
             )
         }
@@ -826,7 +954,8 @@ enum BackupHelper {
             recurringRules: FeatureStore.recurringRules,
             cardRules: FeatureStore.cardRules,
             savingsGoals: FeatureStore.savingsGoals,
-            ledgers: FeatureStore.ledgers
+            ledgers: FeatureStore.ledgers,
+            customAccounts: UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -881,6 +1010,7 @@ enum BackupHelper {
             transaction.hkdMinor = item.hkdMinor ?? 0
             transaction.isTrashed = item.isTrashed
             transaction.trashedAt = item.trashedAt
+            transaction.aiSuggestedCategoryRaw = item.aiSuggestedCategoryRaw
             transaction.receiptPhotoData = item.receiptPhotoData
             context.insert(transaction)
             inserted += 1
@@ -895,6 +1025,7 @@ enum BackupHelper {
             if !backup.ledgers.isEmpty {
                 FeatureStore.ledgers = backup.ledgers
             }
+            UserDefaults.standard.set(backup.customAccounts ?? [], forKey: "customAccounts")
         case .merge:
             // 設定唔覆寫，只合併：期初結餘按戶口逐個補，已有嘅戶口唔覆寫。
             var openingBalances = FeatureStore.openingBalances
@@ -929,6 +1060,11 @@ enum BackupHelper {
                 ledgers.append(ledger)
             }
             FeatureStore.ledgers = ledgers
+            var accounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+            for account in backup.customAccounts ?? [] where !accounts.contains(account) {
+                accounts.append(account)
+            }
+            UserDefaults.standard.set(accounts, forKey: "customAccounts")
         }
         try? context.save()
         if AppLanguage.isEnglish {
@@ -1135,7 +1271,9 @@ enum StatementImporter {
             return nil
         }
         let numeric = text.filter { "0123456789.-".contains($0) }
-        guard let value = Double(numeric), numeric.contains(where: { $0.isNumber }) else { return nil }
+        // 超長數字會變 inf／超出 Int 範圍，之後 Int() 轉換會 crash，喺呢度擋。
+        guard let value = Double(numeric), value.isFinite, abs(value) < 1_000_000_000_000,
+              numeric.contains(where: { $0.isNumber }) else { return nil }
         let hasTwoDecimals: Bool = {
             guard let dot = numeric.lastIndex(of: ".") else { return false }
             return numeric.distance(from: dot, to: numeric.endIndex) == 3
@@ -1362,7 +1500,7 @@ enum LocalAIAnswer {
         // (a) 今日分支：如果同時提到某分類，就只計今日嗰個分類嘅支出。
         if query.contains("今日") || query.contains("今天") || query.contains("today") {
             let today = Calendar.current.startOfDay(for: Date())
-            let todayExpense = transactions.filter { $0.status == .confirmed && $0.direction == .expense && $0.createdAt >= today }
+            let todayExpense = transactions.filter { $0.status == .confirmed && !$0.isTrashed && $0.direction == .expense && $0.createdAt >= today }
             if let category = matchedCategory(in: query) {
                 let total = todayExpense
                     .filter { $0.category == category }
@@ -1444,7 +1582,7 @@ enum LocalAIAnswer {
             for (_, opening) in FeatureStore.openingBalances {
                 netAssets += FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
             }
-            for transaction in transactions where transaction.status == .confirmed {
+            for transaction in transactions where transaction.status == .confirmed && !transaction.isTrashed {
                 let converted = FeatureStore.convertedMinor(for: transaction)
                 if transaction.direction == .income {
                     netAssets += converted
@@ -1477,17 +1615,8 @@ enum LocalAIAnswer {
         }
         // v4.1.8 (e) 訂閱每月幾多：定期規則換算做每月總額＋今個月訂閱分類實際支出。
         if query.contains("訂閱") || query.contains("subscription") {
-            var monthlyRuleTotal = 0
-            for rule in FeatureStore.recurringRules where rule.enabled && rule.directionRaw == "expense" {
-                let converted = FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
-                if rule.frequencyRaw == "daily" {
-                    monthlyRuleTotal += converted * 30
-                } else if rule.frequencyRaw == "weekly" {
-                    monthlyRuleTotal += converted * 52 / 12
-                } else {
-                    monthlyRuleTotal += converted
-                }
-            }
+            // 每月等值共用計算（yearly ÷12），唔好將年費當月費。
+            let monthlyRuleTotal = SubscriptionDueDate.monthlyTotalMinor(rules: FeatureStore.recurringRules)
             let subscriptionSpent = spending
                 .filter { $0.category == .subscription && $0.direction == .expense }
                 .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
@@ -1678,6 +1807,7 @@ enum LocalAIAnswer {
 
         let isoFormatter = ISO8601DateFormatter()
         let recent = transactions
+            .filter { !$0.isTrashed }
             .sorted { $0.createdAt > $1.createdAt }
             .prefix(35)
             .map { transaction -> [String: Any] in
@@ -1696,13 +1826,13 @@ enum LocalAIAnswer {
             // v4.1.6：期初結餘係 HKD 原值，要換算做顯示貨幣先加落已換算嘅交易金額度。
             balances[account] = FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
         }
-        for transaction in transactions where transaction.status == .confirmed && transaction.direction != .transfer {
+        for transaction in transactions where transaction.status == .confirmed && !transaction.isTrashed && transaction.direction != .transfer {
             let converted = FeatureStore.convertedMinor(for: transaction)
             let signed = transaction.direction == .income ? converted : -converted
             balances[transaction.accountName, default: 0] += signed
         }
         // v4.1.6：已確認轉賬雙邊入賬（同戶口頁一致），目的地為空嘅舊數據跳過。
-        for transaction in transactions where transaction.status == .confirmed && transaction.direction == .transfer && !transaction.destinationAccount.isEmpty {
+        for transaction in transactions where transaction.status == .confirmed && !transaction.isTrashed && transaction.direction == .transfer && !transaction.destinationAccount.isEmpty {
             let converted = FeatureStore.convertedMinor(for: transaction)
             balances[transaction.accountName, default: 0] -= converted
             balances[transaction.destinationAccount, default: 0] += converted

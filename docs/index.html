@@ -859,6 +859,9 @@ const ACCOUNTS = [
 ];
 const SUBS = [{n:'Netflix', a:9800, c:'HKD', next:'2026-12-15'}, {n:'iCloud+', a:2800, c:'HKD', next:'2026-12-20'}];
 const CATS = ['餐飲','交通','超市','購物','娛樂','醫療','家居水電','教育','雜費','服飾','訂閱','社交','美容','便利店','薪金','轉賬','收入','其他']; // v4.1.10 同 app ExpenseCategory 對齊
+// 英文模式：預設分類標籤顯示英文（儲存值不變，自訂分類照原名顯示）
+const CAT_EN={'餐飲':'Food & Drink','交通':'Transport','超市':'Groceries','購物':'Shopping','娛樂':'Entertainment','醫療':'Medical','家居水電':'Home & Utilities','教育':'Education','雜費':'Miscellaneous','服飾':'Clothing','訂閱':'Subscriptions','社交':'Social','美容':'Beauty','便利店':'Convenience Store','薪金':'Salary','轉賬':'Transfer','收入':'Income','其他':'Other','家居':'Home'};
+function catLabel(c){ return (typeof S!=='undefined' && S.lang==='en' && CAT_EN[c]) ? CAT_EN[c] : c; }
 // v4.1.6 商戶優先分類（內置預設規則；原型冇 SMS parser，用商戶名查表）。
 // 「飲食」對應原型分類「餐飲」。付款方式字（八達通／Octopus／Mox／WeChat Pay）唔參與分類。
 const PAYMENT_WORDS = ['八達通','Octopus','Mox','WeChat Pay','WeChat','AlipayHK','Alipay','PayMe'];
@@ -1766,11 +1769,11 @@ function render(){
   const budgetCats={}; ['超市','餐飲','交通','其他'].forEach(c=>budgetCats[c]=0);
   confirmed().forEach(t=>{ if(!inCurrentMonth(t))return; if(t.dir!=='expense')return; budgetCats[t.category]=(budgetCats[t.category]||0)+converted(t,S.currency); });
   document.getElementById('budget-cats').innerHTML = Object.entries(budgetCats).sort((a,b)=>b[1]-a[1])
-    .map(([c,v])=>`<div class="row" style="padding:6px 0"><span>${catIcon(c)} ${escHtml(c)}</span><b class="exp">${masked(fmt(v,S.currency))}</b></div>`).join('');
+    .map(([c,v])=>`<div class="row" style="padding:6px 0"><span>${catIcon(c)} ${escHtml(catLabel(c))}</span><b class="exp">${masked(fmt(v,S.currency))}</b></div>`).join('');
   // 備註：撳落去可以改／刪除
   document.getElementById('notes-list').innerHTML = (S.notes||[]).map((n,i)=>`<div class="txn" onclick="openNoteForm(${i})"><div><div class="m" style="white-space:normal;">${escHtml(n.text)}</div></div><span class="muted">›</span></div>`).join('') || `<p class="muted">${L('冇備註','No notes')}</p>`;
   // 訂閱（加每月總數 + 下次扣款日；撳落去可以改／刪除）
-  document.getElementById('subs-list').innerHTML = (S.subs||[]).map((s,i)=>`<div class="txn" onclick="openSubForm(${i})" role="button" aria-label="${escAttr(L('編輯訂閱 ','Edit subscription ')+s.n)}"><div style="min-width:0"><div class="m" title="${escAttr(s.n)}">${escHtml(s.n)} <span class="muted">✎</span></div><div class="s">${s.cycle==='yearly'?L('每年','Yearly'):L('每月','Monthly')}・${L('下次扣款','Next charge')} ${fmtDate(s.next)}${s.account?'・'+escHtml(s.account):''}${s.category?'・'+escHtml(s.category):''}${s.trialEnd?'・'+L('到期日','Expiry date')+' '+fmtDate(s.trialEnd):''}</div></div><div class="amt exp">−${masked(fmt(s.a/100*RATES[S.currency], S.currency))} <span class="muted">›</span></div></div>`).join('') || `<p class="muted">${L('冇訂閱','No subscriptions')}</p>`;
+  document.getElementById('subs-list').innerHTML = (S.subs||[]).map((s,i)=>`<div class="txn" onclick="openSubForm(${i})" role="button" aria-label="${escAttr(L('編輯訂閱 ','Edit subscription ')+s.n)}"><div style="min-width:0"><div class="m" title="${escAttr(s.n)}">${escHtml(s.n)} <span class="muted">✎</span></div><div class="s">${s.cycle==='yearly'?L('每年','Yearly'):L('每月','Monthly')}・${L('下次扣款','Next charge')} ${fmtDate(s.next)}${s.account?'・'+escHtml(s.account):''}${s.category?'・'+escHtml(catLabel(s.category)):''}${s.trialEnd?'・'+L('到期日','Expiry date')+' '+fmtDate(s.trialEnd):''}</div></div><div class="amt exp">−${masked(fmt(s.a/100*RATES[S.currency], S.currency))} <span class="muted">›</span></div></div>`).join('') || `<p class="muted">${L('冇訂閱','No subscriptions')}</p>`;
   renderSubCatalog();
   const subsTotal = subsMonthly();
   document.getElementById('subs-total').textContent = L('每月共 ','')+masked(fmt(subsTotal, S.currency))+L('（'+(S.subs||[]).length+' 個訂閱）',' per month ('+(S.subs||[]).length+' subscriptions)');
@@ -1785,7 +1788,7 @@ function render(){
   const catListEl=document.getElementById('stats-cat-list');
   if(catListEl){
     catListEl.innerHTML = catEntries.map(([c,v])=>{ const share=catTotal?v/catTotal:0; const esc=c.replace(/'/g,"\\'");
-      return '<div class="cat-row" onclick="openCategoryDetail(\''+esc+'\')"><div class="top"><span class="sq" style="background:'+catColor(c)+'"></span><span>'+catIcon(c)+' '+escHtml(c)+'</span><span class="pc">'+masked(fmt(v,S.currency))+'&nbsp;&nbsp;'+(S.hide?'****':Math.round(share*100)+'%')+' ›</span></div><div class="track"><div class="fill" style="background:'+catColor(c)+';width:'+(S.hide?0:Math.round(share*100))+'%"></div></div></div>'; }).join('')
+      return '<div class="cat-row" onclick="openCategoryDetail(\''+esc+'\')"><div class="top"><span class="sq" style="background:'+catColor(c)+'"></span><span>'+catIcon(c)+' '+escHtml(catLabel(c))+'</span><span class="pc">'+masked(fmt(v,S.currency))+'&nbsp;&nbsp;'+(S.hide?'****':Math.round(share*100)+'%')+' ›</span></div><div class="track"><div class="fill" style="background:'+catColor(c)+';width:'+(S.hide?0:Math.round(share*100))+'%"></div></div></div>'; }).join('')
       || '<p class="muted">'+L('冇紀錄','No records')+'</p>';
   }
   const catTotalEl=document.getElementById('stats-cat-total');
@@ -1883,7 +1886,7 @@ function render(){
     attachSwipeChart(el,dir=>shiftStatsWindow(dir));
     const legendEl=document.getElementById('stats-bar-legend');
     if(legendEl) legendEl.innerHTML=Object.entries(legendTotals).sort((a,b)=>b[1]-a[1])
-      .map(([c])=>'<span><span class="sq" style="background:'+catColor(c)+'"></span>'+catIcon(c)+' '+escHtml(c)+'</span>').join('');
+      .map(([c])=>'<span><span class="sq" style="background:'+catColor(c)+'"></span>'+catIcon(c)+' '+escHtml(catLabel(c))+'</span>').join('');
   })();
   document.getElementById('stats-expense-view').style.display = statsDir==='expense'?'block':'none';
   document.getElementById('stats-income-view').style.display = statsDir==='income'?'block':'none';
@@ -1922,7 +1925,7 @@ function render(){
       <button class="btn btn-ghost" style="min-width:44px; min-height:44px" onclick="changeMonth(1)">›</button>
     </div>
     <div class="card"><h2>✦ ${L('摘要','Summary')}</h2>
-      <p>${L('呢個月支出 ','Spending this month ')}${masked(fmt(exp,S.currency))}${vsLast===null?'':L('，同上個月比 ',' vs last month ')+(S.hide?'****':(vsLast>0?'+':'')+vsLast+'%')}${topCat?L('；使最多係 ','; top category ')+escHtml(topCat[0]):''}。</p>
+      <p>${L('呢個月支出 ','Spending this month ')}${masked(fmt(exp,S.currency))}${vsLast===null?'':L('，同上個月比 ',' vs last month ')+(S.hide?'****':(vsLast>0?'+':'')+vsLast+'%')}${topCat?L('；使最多係 ','; top category ')+escHtml(catLabel(topCat[0])):''}。</p>
       <p class="small" style="margin-top:6px">${L('本機分析・唔上網・唔使密碼','On-device analysis · No internet · No PIN needed')}</p>
     </div>
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px">
@@ -1939,7 +1942,7 @@ function render(){
     </div>
     <div class="card"><h2>${L('分類佔比','Spending by category')}</h2>
       ${catEntries.slice(0,4).map(([c,v],i)=>{ const share=catTotal?Math.round(v/catTotal*100):0;
-        return `<div class="catbar"><span class="nm">${catIcon(c)} ${escHtml(c)}</span><span class="bar"><i style="width:${S.hide?0:share}%; background:${catColor(c)}"></i></span><span class="vl">${S.hide?'****':share+'%'} · ${masked(fmt(v,S.currency))}</span></div>`; }).join('') || `<p class="muted">${L('今個月冇支出紀錄','No expenses this month')}</p>`}
+        return `<div class="catbar"><span class="nm">${catIcon(c)} ${escHtml(catLabel(c))}</span><span class="bar"><i style="width:${S.hide?0:share}%; background:${catColor(c)}"></i></span><span class="vl">${S.hide?'****':share+'%'} · ${masked(fmt(v,S.currency))}</span></div>`; }).join('') || `<p class="muted">${L('今個月冇支出紀錄','No expenses this month')}</p>`}
     </div>
     <div class="card"><h2>${L('使最多商戶','Top merchants')}</h2>
       ${merchTop.map(([m,v],i)=>`<div class="row" style="padding:6px 0"><span style="min-width:0; overflow-wrap:anywhere">${i+1}. ${escHtml(m)}</span><b class="exp" style="white-space:nowrap">${masked(fmt(v,S.currency))}</b></div>`).join('') || `<p class="muted">${L('今個月冇支出紀錄','No expenses this month')}</p>`}
@@ -1978,7 +1981,7 @@ function render(){
   document.getElementById('export-summary').textContent = L(`匯出預覽（共 ${totalN} 筆交易）`, `Export preview (${totalN} transactions)`);
   document.getElementById('export-body').innerHTML = `
     <p>${L('預覽：共 ','Preview: ')}${totalN}${L(' 筆交易。',' transactions.')}</p>
-    <p style="margin-top:4px">${L('分類第 1 名：','Top category: ')}${topCat?escHtml(topCat[0]):'—'}（${topCat?masked(fmt(topCat[1],S.currency)):''}）</p>
+    <p style="margin-top:4px">${L('分類第 1 名：','Top category: ')}${topCat?escHtml(catLabel(topCat[0])):'—'}（${topCat?masked(fmt(topCat[1],S.currency)):''}）</p>
     <p>${L('付款方式第 1 名：','Top payment method: ')}${escHtml((()=>{const m={};confirmed().forEach(t=>{if(t.dir==='expense')m[t.account]=(m[t.account]||0)+converted(t,S.currency);});const top=Object.entries(m).sort((a,b)=>b[1]-a[1])[0];return top?top[0]:'—';})())}</p>
     <p class="small" style="margin-top:6px">${L('資料只儲喺部機，建議定期匯出 CSV 備份。','Data stays on this device. Export a CSV backup regularly.')}</p>`;
   // B13：示範數據筆數即時顯示（已確認＋待確認＋垃圾桶分開計，唔會消失）
@@ -2023,7 +2026,7 @@ function render(){
   const _nt=document.getElementById('sw-notify'); if(_nt) _nt.checked = S.notify!==false;
   const _cn=document.getElementById('sw-capture-notify'); if(_cn) _cn.checked = S.captureNotify!==false;
   const _tch=document.getElementById('trash-count-home'); if(_tch) _tch.textContent = S.trash.length;
-  const _cl=document.getElementById('cats-list'); if(_cl) _cl.innerHTML = CATS.map(c=>`<div class="set-row" onclick="openCatEdit('${c.replace(/'/g,"\\'")}')" style="cursor:pointer"><span><span class="catic">${catIcon(c)}</span>${escHtml(c)}</span><span class="muted">›</span></div>`).join('');
+  const _cl=document.getElementById('cats-list'); if(_cl) _cl.innerHTML = CATS.map(c=>`<div class="set-row" onclick="openCatEdit('${c.replace(/'/g,"\\'")}')" style="cursor:pointer"><span><span class="catic">${catIcon(c)}</span>${escHtml(catLabel(c))}</span><span class="muted">›</span></div>`).join('');
   applyTheme();
   applyFeatures();
   applyLang();
@@ -2077,7 +2080,7 @@ function answerAI(q){
   }
   if(/邊度使最多|邊個分類|邊類|分類|category|where.*spen/.test(qq)){
     return topCat
-      ? L(`今個月使最多係${topCat[0]}，總共 ${masked(fmt(topCat[1],S.currency))}。`, `The top category this month is ${topCat[0]}, totalling ${masked(fmt(topCat[1],S.currency))}.`)
+      ? L(`今個月使最多係${catLabel(topCat[0])}，總共 ${masked(fmt(topCat[1],S.currency))}。`, `The top category this month is ${catLabel(topCat[0])}, totalling ${masked(fmt(topCat[1],S.currency))}.`)
       : L('今個月冇支出紀錄。','No expenses this month.');
   }
   if(/今日|today/.test(qq)){
@@ -2404,7 +2407,7 @@ function runPasteTest(add){
   const r=parseBankMessage(text);
   if(!r.ok){ out.textContent='🚫 '+r.reason; return; }
   const desc=L(`解析結果：${r.merchant} · ${fmt(r.amount,'HKD')} · 分類「${r.category}」· ${r.dir==='income'?'收入':'支出'}`,
-               `Parsed: ${r.merchant} · ${fmt(r.amount,'HKD')} · category "${r.category}" · ${r.dir}`);
+               `Parsed: ${r.merchant} · ${fmt(r.amount,'HKD')} · category "${catLabel(r.category)}" · ${r.dir}`);
   if(!add){ out.textContent='✅ '+desc; return; }
   S.txns.push({id:'p'+Date.now(), merchant:r.merchant, category:r.category, account:'現金',
     date:'2026-12-11', amountMinor:Math.round(r.amount*100), currency:'HKD', dir:r.dir,
@@ -2419,7 +2422,7 @@ function openAddTxn(){
     {key:'merchant', label:L('商戶','Merchant'), type:'text', value:''},
     {key:'amount', label:L('金額（HKD）','Amount (HKD)'), type:'text', value:''},
     {key:'dir', label:L('方向','Direction'), type:'select', options:[L('支出','Expense'),L('收入','Income')], value:L('支出','Expense')},
-    {key:'category', label:L('分類','Category'), type:'select', options:CATS.slice(), value:'餐飲'},
+    {key:'category', label:L('分類','Category'), type:'select', options:CATS.map(c=>({value:c,label:catLabel(c)})), value:'餐飲'},
     {key:'account', label:L('戶口','Account'), type:'select', options:allAccounts().map(a=>a.name), value:'現金'},
     {key:'date', label:L('日期','Date'), type:'date', value:'2026-12-11'}
   ], (v)=>{
@@ -2457,7 +2460,7 @@ function openTxnDetail(id){
     <div class="row" style="margin-top:6px"><span class="muted">${L('狀態','Status')}</span><b>${t.status==='pending'?L('待確認','Pending'):L('已確認','Confirmed')}</b></div>
     ${t.note && getFeatures().notes?`<p class="small" style="margin-top:8px">${escHtml(t.note)}</p>`:''}`;
   document.getElementById('edit-merchant').value = t.merchant;
-  document.getElementById('edit-category').innerHTML = CATS.map(c=>`<option ${c===t.category?'selected':''}>${c}</option>`).join('');
+  document.getElementById('edit-category').innerHTML = CATS.map(c=>`<option value="${escAttr(c)}" ${c===t.category?'selected':''}>${escHtml(catLabel(c))}</option>`).join('');
   const destOpts = allAccounts().map(a=>`<option ${a.name===(t.destinationAccount||'')?'selected':''}>${a.name}</option>`).join('');
   document.getElementById('edit-dest').innerHTML = (t.destinationAccount && !allAccounts().some(a=>a.name===t.destinationAccount)) ? `<option selected>${t.destinationAccount}</option>`+destOpts : destOpts;
   document.getElementById('edit-dest-field').style.display = t.dir==='transfer'?'block':'none';
@@ -2524,12 +2527,12 @@ function openFeature(kind){
     body.innerHTML = merchants.map(m=>{
       const cur=(S.merchantRules&&S.merchantRules[m]) || (S.txns.find(t=>t.merchant===m)||{}).category || '其他';
       const esc=m.replace(/'/g,"\\'");
-      return `<div class="field"><label title="${escAttr(m)}">${escHtml(m)}</label><div style="display:flex; gap:6px;"><select style="flex:1" onchange="setRule('${esc}', this.value)">${CATS.map(c=>`<option ${c===cur?'selected':''}>${c}</option>`).join('')}</select><button class="btn btn-ghost" style="flex:0 0 auto; min-height:34px; padding:6px 10px;" title="${L('刪除規則','Delete rule')}" onclick="delRule('${esc}')">✕</button></div></div>`;
+      return `<div class="field"><label title="${escAttr(m)}">${escHtml(m)}</label><div style="display:flex; gap:6px;"><select style="flex:1" onchange="setRule('${esc}', this.value)">${CATS.map(c=>`<option value="${escAttr(c)}" ${c===cur?'selected':''}>${escHtml(catLabel(c))}</option>`).join('')}</select><button class="btn btn-ghost" style="flex:0 0 auto; min-height:34px; padding:6px 10px;" title="${L('刪除規則','Delete rule')}" onclick="delRule('${esc}')">✕</button></div></div>`;
     }).join('') + `<div style="margin-top:12px"><b>${L('內置預設規則（商戶名優先）','Built-in defaults (merchant name first)')}</b><p class="small" style="margin-top:4px">${MERCHANT_BUILTIN.map(([k,c])=>k+' → '+c).join('、')}</p><p class="small">${L('付款方式字（八達通／Octopus／Mox／WeChat Pay）唔參與分類；認唔到預設交通＋待確認。','Payment-method words (Octopus / Mox / WeChat Pay) are ignored for classification; unknown merchants default to Transport + pending.')}</p></div>
     <p class="small">${L('改分類會即時套用到該商戶全部交易。','Changing a category applies to all transactions of that merchant immediately.')}</p>
     <div style="border-top:1px solid var(--border); margin-top:12px; padding-top:12px">
       <div class="field"><label>${L('新增規則：商戶名','New rule: merchant name')}</label><input type="text" id="new-rule-name" placeholder="${L('例如：大家樂','e.g. Cafe de Coral')}"></div>
-      <div class="field"><label>${L('分類','Category')}</label><select id="new-rule-cat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
+      <div class="field"><label>${L('分類','Category')}</label><select id="new-rule-cat">${CATS.map(c=>`<option value="${escAttr(c)}">${escHtml(catLabel(c))}</option>`).join('')}</select></div>
       <button class="btn btn-green" style="width:100%" onclick="addRule()">${L('新增規則','Add rule')}</button>
     </div>`;
   } else {
@@ -2627,7 +2630,7 @@ function subFormFields(s){
     {key:'cycle', label:L('週期','Cycle'), type:'select', value:s.cycle||'monthly', options:[{value:'monthly',label:L('每月','Monthly')},{value:'yearly',label:L('每年','Yearly')}]},
     {key:'next', label:L('下次扣款日','Next charge date'), type:'date', value:s.next},
     {key:'account', label:L('戶口','Account'), type:'select', value:s.account||accounts[0]||'現金', options:accounts},
-    {key:'category', label:L('分類','Category'), type:'select', value:s.category||'訂閱', options:cats},
+    {key:'category', label:L('分類','Category'), type:'select', value:s.category||'訂閱', options:cats.map(c=>({value:c,label:catLabel(c)}))},
     {key:'expiry', label:L('到期日（可留空）','Expiry date (optional)'), type:'date', value:s.trialEnd||''}
   ];
 }
@@ -2675,7 +2678,7 @@ function openAccountDetail(name){
     ${adj!==0?`<div class="row" style="margin-top:6px"><span class="muted">${L('已確認入帳調整','Confirmed adjustments')}</span><b>${masked(fmt(adj/100,'HKD'))}</b></div>`:''}
     <div class="row" style="margin-top:6px"><span class="muted">${L('現時結餘','Current balance')}</span><b>${masked(fmt(balMinor/100*RATES[S.currency], S.currency))}</b></div>
     <h2 style="margin-top:14px; text-align:left;">${L('交易','Transactions')}（${list.length}）</h2>
-    ${list.length?list.map(t=>`<div class="txn" onclick="closeAccSheet();openTxnDetail('${t.id}')"><div><div class="m" title="${escAttr(t.merchant)}">${t.merchant}</div><div class="s">${fmtDate(t.date)}・${t.category}</div></div><div class="amt ${t.dir==='income'?'inc':(t.dir==='transfer'?'':'exp')}">${t.dir==='income'?'+':(t.dir==='transfer'?'⇄ ':'−')}${txnAmtHtml(t)}</div></div>`).join(''):`<p class="muted">${L('呢個戶口冇交易','No transactions for this account')}</p>`}`;
+    ${list.length?list.map(t=>`<div class="txn" onclick="closeAccSheet();openTxnDetail('${t.id}')"><div><div class="m" title="${escAttr(t.merchant)}">${escHtml(t.merchant)}</div><div class="s">${fmtDate(t.date)}・${escHtml(catLabel(t.category))}</div></div><div class="amt ${t.dir==='income'?'inc':(t.dir==='transfer'?'':'exp')}">${t.dir==='income'?'+':(t.dir==='transfer'?'⇄ ':'−')}${txnAmtHtml(t)}</div></div>`).join(''):`<p class="muted">${L('呢個戶口冇交易','No transactions for this account')}</p>`}`;
   document.getElementById('acc-sheet').classList.add('open');
 }
 function closeAccSheet(){ document.getElementById('acc-sheet').classList.remove('open'); }
@@ -2701,7 +2704,7 @@ function openMerchantDetail(m){
 function openCategoryDetail(c){
   const list=confirmed().filter(t=>t.dir==='expense'&&inCurrentMonth(t)&&t.category===c);
   const total=list.reduce((a,t)=>a+converted(t,S.currency),0);
-  document.getElementById('detail-sheet-title').textContent=catIcon(c)+' '+c;
+  document.getElementById('detail-sheet-title').textContent=catIcon(c)+' '+catLabel(c);
   document.getElementById('detail-sheet-body').innerHTML = `<div class="row" style="margin-bottom:8px"><span class="muted">${L('今個月總計','This month total')}</span><b class="exp">${masked(fmt(total,S.currency))}</b></div>` + (list.length?list.map(t=>txnRow(t,false)).join(''):`<p class="muted">${L('冇紀錄','No records')}</p>`);
   document.getElementById('detail-sheet').classList.add('open');
 }
@@ -2832,7 +2835,7 @@ function renderImportPreview(text){
     h+='<div style="margin-top:10px"><b>'+escHtml(u.name)+'</b> <span class="small">('+u.count+L(' 筆，Meowneys 冇呢個分類',' rows, not in Meowneys')+')</span>'
       +'<div class="field"><label><input type="radio" name="imp-cat-'+i+'" value="new"> '+L('加做新分類','Add as new category')+'</label></div>'
       +'<div class="field"><label><input type="radio" name="imp-cat-'+i+'" value="map" checked> '+L('對應去現有分類','Map to existing')+'</label>'
-      +'<select id="imp-cat-sel-'+i+'">'+CATS.map(c=>'<option'+(c===u.suggest?' selected':'')+'>'+escHtml(c)+'</option>').join('')+'</select></div></div>';
+      +'<select id="imp-cat-sel-'+i+'">'+CATS.map(c=>'<option value="'+escAttr(c)+'"'+(c===u.suggest?' selected':'')+'>'+escHtml(catLabel(c))+'</option>').join('')+'</select></div></div>';
   });
   h+='<div class="btn-row" style="margin-top:12px"><button class="btn btn-green" style="flex:1" onclick="doImportFromUI()">'
     +L('確認匯入 ','Confirm import ')+d.fresh.length+L(' 筆','')+'</button>'
@@ -2967,7 +2970,7 @@ function onScreenPaste(ev){
   for(const it of items){ if(it.type&&it.type.indexOf('image')===0){ const f=it.getAsFile(); const r=new FileReader(); r.onload=()=>setScreenImage(r.result); r.readAsDataURL(f); ev.preventDefault(); return; } }
 }
 function screenPreviewHtml(d){
-  const cats=CATS.map(c=>`<option ${c===d.category?'selected':''}>${escHtml(c)}</option>`).join('');
+  const cats=CATS.map(c=>`<option value="${escAttr(c)}" ${c===d.category?'selected':''}>${escHtml(catLabel(c))}</option>`).join('');
   const accs=allAccounts().map(a=>`<option ${a.name===d.account?'selected':''}>${escHtml(a.name)}</option>`).join('');
   return `<div style="margin-top:10px">
     <div class="field"><label>${L('商戶','Merchant')}</label><input type="text" id="scr-merchant" value="${escAttr(d.merchant||'')}"></div>
@@ -3302,7 +3305,7 @@ function ensureSplitSheet(){
 function splitRowHtml(amount,cat,acc){
   return `<div class="split-row" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
   <input type="text" inputmode="decimal" class="split-amount" value="${amount}" style="flex:1;min-width:90px" oninput="updateSplitSum()">
-  <select class="split-cat" style="flex:1;min-width:110px">${CATS.map(c=>`<option ${c===cat?'selected':''}>${escHtml(c)}</option>`).join('')}</select>
+  <select class="split-cat" style="flex:1;min-width:110px">${CATS.map(c=>`<option value="${escAttr(c)}" ${c===cat?'selected':''}>${escHtml(catLabel(c))}</option>`).join('')}</select>
   <select class="split-acc" style="flex:1;min-width:110px">${allAccounts().map(a=>`<option ${a.name===acc?'selected':''}>${escHtml(a.name)}</option>`).join('')}</select></div>`;
 }
 function openSplit(id){

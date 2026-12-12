@@ -825,9 +825,8 @@ struct ForecastView: View {
         let avgExpense = expenseSamples.reduce(0, +) / max(expenseSamples.count, 1)
         // v4.1.4：定期規則金額按各自原貨幣換算做顯示貨幣先加總，
         // 唔可以直接將 HKD 假設嘅 raw minor 加落已經換算咗嘅今個月支出。
-        let recurringTotal = FeatureStore.recurringRules
-            .filter { $0.enabled && $0.directionRaw == "expense" }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode) }
+        // 每月等值：yearly ÷12、weekly ×52÷12、daily ×30，唔好將年費當月費。
+        let recurringTotal = SubscriptionDueDate.monthlyTotalMinor(rules: FeatureStore.recurringRules)
         let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
         let current = LedgerStats.confirmed(ledgerTransactions, in: thisMonth)
         let currentExpense = LedgerStats.total(current, direction: .expense)
