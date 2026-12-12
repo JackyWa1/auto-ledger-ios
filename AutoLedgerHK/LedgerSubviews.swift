@@ -528,7 +528,8 @@ struct MonthlyNoteView: View {
 enum RecurringFrequencyStore {
     static let frequencies = ["每日", "每週", "每月", "每兩個月", "每年"]
 
-    private static var map: [String: String] {
+    /// Round23：internal 俾備份匯出／還原批量讀寫頻率 sidecar。
+    static var map: [String: String] {
         get {
             guard let data = UserDefaults.standard.data(forKey: "recurringRuleFrequency") else { return [:] }
             return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]

@@ -1508,6 +1508,104 @@ extension TransactionBackup {
     }
 }
 
+/// Round23：偏好設定（顯示／通知／功能開關）。全部 optional：
+/// 舊備份冇呢嚿就 nil，還原唔掂現有設定。只喺覆寫還原套用——
+/// 合併（家庭共享）唔應該改埋對方部機嘅顯示同通知偏好。
+/// 刻意唔包 faceIDEnabled（保安設定唔可以俾匯入檔案靜靜雞開）
+/// 同 appLanguage（合併／覆寫都唔好突然轉走介面語言）。
+struct BackupPreferences: Codable, Equatable {
+    var displayCurrency: String? = nil
+    var hideBalances: Bool? = nil
+    var dateFormat: String? = nil
+    var showTransactionTime: Bool? = nil
+    var appearance: String? = nil
+    var notificationsEnabled: Bool? = nil
+    var captureNotificationsEnabled: Bool? = nil
+    var overBudgetAlertsEnabled: Bool? = nil
+    var featureTagsEnabled: Bool? = nil
+    var featureNotesEnabled: Bool? = nil
+    var featureDailyNotesEnabled: Bool? = nil
+    var featureCalendarEnabled: Bool? = nil
+    var featureBudgetEnabled: Bool? = nil
+    var featureSubscriptionsEnabled: Bool? = nil
+    var aiAutoClassifyEnabled: Bool? = nil
+    var subscriptionReminderEnabled: Bool? = nil
+
+    static func current() -> BackupPreferences {
+        BackupPreferences(
+            displayCurrency: FeatureStore.displayCurrency,
+            hideBalances: FeatureStore.hideBalances,
+            dateFormat: FeatureStore.dateFormat,
+            showTransactionTime: FeatureStore.showTransactionTime,
+            appearance: FeatureStore.appearance,
+            notificationsEnabled: FeatureStore.notificationsEnabled,
+            captureNotificationsEnabled: FeatureStore.captureNotificationsEnabled,
+            overBudgetAlertsEnabled: FeatureStore.overBudgetAlertsEnabled,
+            featureTagsEnabled: FeatureStore.featureTagsEnabled,
+            featureNotesEnabled: FeatureStore.featureNotesEnabled,
+            featureDailyNotesEnabled: FeatureStore.featureDailyNotesEnabled,
+            featureCalendarEnabled: FeatureStore.featureCalendarEnabled,
+            featureBudgetEnabled: FeatureStore.featureBudgetEnabled,
+            featureSubscriptionsEnabled: FeatureStore.featureSubscriptionsEnabled,
+            aiAutoClassifyEnabled: FeatureStore.aiAutoClassifyEnabled,
+            subscriptionReminderEnabled: SubscriptionRadarStore.reminderEnabled)
+    }
+
+    /// 覆寫還原套用。字串值做白名單，唔俾損壞／偽造備份寫入
+    /// Picker 認唔到嘅值令設定頁空白。
+    func apply() {
+        if let displayCurrency = displayCurrency,
+           !displayCurrency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            FeatureStore.displayCurrency = displayCurrency
+        }
+        if let hideBalances = hideBalances { FeatureStore.hideBalances = hideBalances }
+        if let dateFormat = dateFormat,
+           ["default", "slash-ymd", "slash-dmy"].contains(dateFormat) {
+            FeatureStore.dateFormat = dateFormat
+        }
+        if let showTransactionTime = showTransactionTime {
+            FeatureStore.showTransactionTime = showTransactionTime
+        }
+        if let appearance = appearance,
+           ["dark", "light", "system"].contains(appearance) {
+            FeatureStore.appearance = appearance
+        }
+        if let notificationsEnabled = notificationsEnabled {
+            FeatureStore.notificationsEnabled = notificationsEnabled
+        }
+        if let captureNotificationsEnabled = captureNotificationsEnabled {
+            FeatureStore.captureNotificationsEnabled = captureNotificationsEnabled
+        }
+        if let overBudgetAlertsEnabled = overBudgetAlertsEnabled {
+            FeatureStore.overBudgetAlertsEnabled = overBudgetAlertsEnabled
+        }
+        if let featureTagsEnabled = featureTagsEnabled {
+            FeatureStore.featureTagsEnabled = featureTagsEnabled
+        }
+        if let featureNotesEnabled = featureNotesEnabled {
+            FeatureStore.featureNotesEnabled = featureNotesEnabled
+        }
+        if let featureDailyNotesEnabled = featureDailyNotesEnabled {
+            FeatureStore.featureDailyNotesEnabled = featureDailyNotesEnabled
+        }
+        if let featureCalendarEnabled = featureCalendarEnabled {
+            FeatureStore.featureCalendarEnabled = featureCalendarEnabled
+        }
+        if let featureBudgetEnabled = featureBudgetEnabled {
+            FeatureStore.featureBudgetEnabled = featureBudgetEnabled
+        }
+        if let featureSubscriptionsEnabled = featureSubscriptionsEnabled {
+            FeatureStore.featureSubscriptionsEnabled = featureSubscriptionsEnabled
+        }
+        if let aiAutoClassifyEnabled = aiAutoClassifyEnabled {
+            FeatureStore.aiAutoClassifyEnabled = aiAutoClassifyEnabled
+        }
+        if let subscriptionReminderEnabled = subscriptionReminderEnabled {
+            SubscriptionRadarStore.reminderEnabled = subscriptionReminderEnabled
+        }
+    }
+}
+
 extension LedgerBackupFile {
     enum CodingKeys: String, CodingKey {
         case version, exportedAt, transactions, openingBalances
@@ -1515,6 +1613,15 @@ extension LedgerBackupFile {
         // Round8：customAccounts 以前唔喺 CodingKeys，encode/decode 都略過，
         // 還原永遠攞唔返自訂戶口，overwrite 仲會將現有戶口清成空陣列。
         case customAccounts
+        // Round23：以下全部要入 CodingKeys，唔係 encode 會靜靜雞略過
+        // （Round8 customAccounts 同一類 bug）。
+        case learnedMerchantMap, cardAccountMap, allTags
+        case monthlyBudgetHKD, monthlyNotes
+        case trustedMerchants, autoConfirmThresholdHKD, anomalyThresholdHKD
+        case exchangeRates
+        case subscriptionIgnoredKeys, subscriptionHiddenReminderKeys
+        case subscriptionExpiryDates, cardRemindDays, cardPaidCycles
+        case recurringRuleFrequency, preferences
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -1529,6 +1636,24 @@ extension LedgerBackupFile {
         ledgers = try container.decodeIfPresent([String].self, forKey: .ledgers) ?? []
         // 舊備份冇 customAccounts 就保持 nil，overwrite 嗰陣唔好清走現有戶口。
         customAccounts = try container.decodeIfPresent([String].self, forKey: .customAccounts)
+        // Round23：新欄位全部 decodeIfPresent，舊備份冇就 nil，
+        // 還原嗰陣保留現有值，唔清走。
+        learnedMerchantMap = try container.decodeIfPresent([String: String].self, forKey: .learnedMerchantMap)
+        cardAccountMap = try container.decodeIfPresent([String: String].self, forKey: .cardAccountMap)
+        allTags = try container.decodeIfPresent([String].self, forKey: .allTags)
+        monthlyBudgetHKD = try container.decodeIfPresent(Double.self, forKey: .monthlyBudgetHKD)
+        monthlyNotes = try container.decodeIfPresent([String: String].self, forKey: .monthlyNotes)
+        trustedMerchants = try container.decodeIfPresent([String].self, forKey: .trustedMerchants)
+        autoConfirmThresholdHKD = try container.decodeIfPresent(Double.self, forKey: .autoConfirmThresholdHKD)
+        anomalyThresholdHKD = try container.decodeIfPresent(Double.self, forKey: .anomalyThresholdHKD)
+        exchangeRates = try container.decodeIfPresent([String: Double].self, forKey: .exchangeRates)
+        subscriptionIgnoredKeys = try container.decodeIfPresent([String].self, forKey: .subscriptionIgnoredKeys)
+        subscriptionHiddenReminderKeys = try container.decodeIfPresent([String].self, forKey: .subscriptionHiddenReminderKeys)
+        subscriptionExpiryDates = try container.decodeIfPresent([String: Double].self, forKey: .subscriptionExpiryDates)
+        cardRemindDays = try container.decodeIfPresent([String: Int].self, forKey: .cardRemindDays)
+        cardPaidCycles = try container.decodeIfPresent([String].self, forKey: .cardPaidCycles)
+        recurringRuleFrequency = try container.decodeIfPresent([String: String].self, forKey: .recurringRuleFrequency)
+        preferences = try container.decodeIfPresent(BackupPreferences.self, forKey: .preferences)
     }
 }
 
@@ -1543,6 +1668,31 @@ struct LedgerBackupFile: Codable {
     var savingsGoals: [SavingsGoal]
     var ledgers: [String]
     var customAccounts: [String]? = nil
+    // Round23 匯出完整性：以下全部係用戶自己建立／調校嘅數據，
+    // 以前備份冇包，換機還原會唔見晒（商戶學習規則、卡戶口對應、
+    // 標籤清單、月預算、每月備註、信任商戶、自訂匯率、訂閱／
+    // 還款提醒 sidecar、偏好設定）。全部 optional：舊備份冇呢啲
+    // 欄就 nil，還原保留現有值；新備份俾舊版 app 讀，舊 decoder
+    // 忽略未知欄位照還原核心數據，所以唔使升 version。
+    var learnedMerchantMap: [String: String]? = nil
+    var cardAccountMap: [String: String]? = nil
+    var allTags: [String]? = nil
+    var monthlyBudgetHKD: Double? = nil
+    /// 每月備註：key 係 yyyy-MM（UserDefaults monthlyNote-* 嘅尾段）。
+    var monthlyNotes: [String: String]? = nil
+    var trustedMerchants: [String]? = nil
+    var autoConfirmThresholdHKD: Double? = nil
+    var anomalyThresholdHKD: Double? = nil
+    /// 只匯出用戶儲存過嘅匯率表；未儲存過就 nil，唔將後備匯率
+    /// 寫死入備份令還原後匯率永遠停喺匯出嗰日。
+    var exchangeRates: [String: Double]? = nil
+    var subscriptionIgnoredKeys: [String]? = nil
+    var subscriptionHiddenReminderKeys: [String]? = nil
+    var subscriptionExpiryDates: [String: Double]? = nil
+    var cardRemindDays: [String: Int]? = nil
+    var cardPaidCycles: [String]? = nil
+    var recurringRuleFrequency: [String: String]? = nil
+    var preferences: BackupPreferences? = nil
 }
 
 /// v4.1.6：還原模式。merge = 交易去重插入、設定只合併唔覆寫；
@@ -1589,7 +1739,10 @@ enum BackupHelper {
                 customCategoryName: transaction.customCategoryName,
                 splitInfo: transaction.splitInfo,
                 cashbackMinor: transaction.cashbackMinor,
-                tags: transaction.tags,
+                // Round23：UI 標籤存喺 TagStore sidecar，唔係
+                // transaction.tags 欄（嗰欄通常係空）。兩邊 union
+                // 先匯出，唔係還原完標籤全部唔見晒。
+                tags: BackupHelper.mergedTags(for: transaction).joined(separator: ","),
                 destinationAccount: transaction.destinationAccount,
                 hkdMinor: transaction.hkdMinor,
                 isTrashed: transaction.isTrashed,
@@ -1598,6 +1751,7 @@ enum BackupHelper {
                 receiptPhotoData: nil
             )
         }
+        let defaults = UserDefaults.standard
         let backup = LedgerBackupFile(
             transactions: items,
             openingBalances: FeatureStore.openingBalances,
@@ -1607,12 +1761,220 @@ enum BackupHelper {
             savingsGoals: FeatureStore.savingsGoals,
             ledgers: ledgerNames.map { FeatureStore.normalizedLedgers($0) }
                 ?? FeatureStore.ledgers,
-            customAccounts: UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+            customAccounts: defaults.stringArray(forKey: "customAccounts") ?? [],
+            // Round23：補齊以前漏匯出嘅用戶數據（見 LedgerBackupFile）。
+            learnedMerchantMap: FeatureStore.learnedMap,
+            cardAccountMap: FeatureStore.cardAccountMap,
+            allTags: TagStore.allTags,
+            monthlyBudgetHKD: defaults.object(forKey: "monthlyBudgetHKD") == nil
+                ? nil : defaults.double(forKey: "monthlyBudgetHKD"),
+            monthlyNotes: currentMonthlyNotes(),
+            trustedMerchants: FeatureStore.trustedMerchants,
+            autoConfirmThresholdHKD: defaults.object(forKey: "autoConfirmThresholdHKD") == nil
+                ? nil : FeatureStore.autoConfirmThresholdHKD,
+            anomalyThresholdHKD: defaults.object(forKey: "anomalyThresholdHKD") == nil
+                ? nil : FeatureStore.anomalyThresholdHKD,
+            exchangeRates: FeatureStore.load([String: Double].self, key: "exchangeRates"),
+            subscriptionIgnoredKeys: Array(SubscriptionRadarStore.ignoredKeys).sorted(),
+            subscriptionHiddenReminderKeys: Array(SubscriptionRadarStore.hiddenReminderKeys).sorted(),
+            subscriptionExpiryDates: SubscriptionRadarStore.expiryMap,
+            cardRemindDays: CardRepaymentHelper.remindDaysByRuleID,
+            cardPaidCycles: Array(CardRepaymentHelper.paidCycleKeys).sorted(),
+            recurringRuleFrequency: RecurringFrequencyStore.map,
+            preferences: BackupPreferences.current()
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try? encoder.encode(backup)
+    }
+
+    /// 交易標籤 union：TagStore sidecar（UI 實際儲存）+ 交易 tags 欄
+    /// （舊數據／匯入），trim、去空、去重，保留次序。
+    static func mergedTags(for transaction: LedgerTransaction) -> [String] {
+        var result: [String] = []
+        let fieldTags = transaction.tags
+            .components(separatedBy: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        for tag in TagStore.tags(for: transaction) + fieldTags
+        where !tag.isEmpty && !result.contains(tag) {
+            result.append(tag)
+        }
+        return result
+    }
+
+    /// 每月備註現況：UserDefaults monthlyNote-yyyy-MM，空備註唔匯出
+    /// （覆寫還原會清走冇備註嘅月份，空值唔使佔位）。
+    static func currentMonthlyNotes(
+        defaults: UserDefaults = .standard) -> [String: String] {
+        var notes: [String: String] = [:]
+        for (key, value) in defaults.dictionaryRepresentation()
+        where key.hasPrefix("monthlyNote-") {
+            guard let text = value as? String, !text.isEmpty else { continue }
+            notes[String(key.dropFirst("monthlyNote-".count))] = text
+        }
+        return notes
+    }
+
+    /// monthlyNotes key 格式驗證（yyyy-MM），唔俾偽造備份寫入
+    /// 任意 UserDefaults key（尾段點都只會入 monthlyNote- 前綴，
+    /// 呢度再收窄到合法月份）。
+    static func isValidMonthlyNoteKey(_ key: String) -> Bool {
+        let parts = key.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].count == 4, parts[1].count == 2,
+              let month = Int(parts[1]), (1...12).contains(month) else {
+            return false
+        }
+        return parts[0].allSatisfy { $0.isNumber }
+    }
+
+    /// Round23：還原新欄位。語意同既有設定一致——
+    /// 覆寫：備份有值（非 nil）就取代，舊備份冇欄就保留現有；
+    /// 合併：dict 只補缺 key、清單取 union、純量只喺現時未設定
+    /// 嗰陣先填，偏好設定完全唔掂（家庭共享唔改對方部機偏好）。
+    /// 數值做有限／非負驗證，唔俾損壞備份寫入 inf／負預算。
+    static func applyRestoredSettings(_ backup: LedgerBackupFile,
+                                      mode: BackupRestoreMode) {
+        let defaults = UserDefaults.standard
+        func validAmount(_ value: Double?) -> Double? {
+            guard let value = value, value.isFinite, value >= 0 else { return nil }
+            return value
+        }
+        func mergedDict<V>(_ current: [String: V],
+                           _ incoming: [String: V]?) -> [String: V] {
+            guard let incoming = incoming else { return current }
+            var result = current
+            for (key, value) in incoming where result[key] == nil {
+                result[key] = value
+            }
+            return result
+        }
+        func unionList(_ current: [String], _ incoming: [String]?) -> [String] {
+            guard let incoming = incoming else { return current }
+            var result = current
+            for item in incoming where !result.contains(item) {
+                result.append(item)
+            }
+            return result
+        }
+        // 每月備註先驗證 key 格式同非空，兩種模式共用。
+        let incomingNotes = (backup.monthlyNotes ?? [:]).filter {
+            isValidMonthlyNoteKey($0.key) && !$0.value.isEmpty
+        }
+        // 匯率只收正數有限值，貨幣代碼正規化大寫。
+        var incomingRates: [String: Double]? = nil
+        if let rates = backup.exchangeRates {
+            var cleaned: [String: Double] = [:]
+            for (code, rate) in rates where rate > 0 && rate.isFinite {
+                let normalized = code.trimmingCharacters(
+                    in: .whitespacesAndNewlines).uppercased()
+                if !normalized.isEmpty { cleaned[normalized] = rate }
+            }
+            incomingRates = cleaned.isEmpty ? nil : cleaned
+        }
+        let incomingExpiry = backup.subscriptionExpiryDates?.filter {
+            $0.value.isFinite
+        }
+
+        switch mode {
+        case .overwrite:
+            if let map = backup.learnedMerchantMap {
+                FeatureStore.learnedMap = map
+            }
+            if let map = backup.cardAccountMap {
+                FeatureStore.cardAccountMap = map
+            }
+            if let budget = validAmount(backup.monthlyBudgetHKD) {
+                defaults.set(budget, forKey: "monthlyBudgetHKD")
+            }
+            if backup.monthlyNotes != nil {
+                for key in defaults.dictionaryRepresentation().keys
+                where key.hasPrefix("monthlyNote-") {
+                    defaults.removeObject(forKey: key)
+                }
+                for (month, text) in incomingNotes {
+                    defaults.set(text, forKey: "monthlyNote-" + month)
+                }
+            }
+            if let trusted = backup.trustedMerchants {
+                FeatureStore.trustedMerchants = trusted
+            }
+            if let threshold = validAmount(backup.autoConfirmThresholdHKD) {
+                FeatureStore.autoConfirmThresholdHKD = threshold
+            }
+            if let threshold = validAmount(backup.anomalyThresholdHKD),
+               threshold > 0 {
+                FeatureStore.anomalyThresholdHKD = threshold
+            }
+            if let rates = incomingRates {
+                FeatureStore.exchangeRates = rates
+            }
+            if let keys = backup.subscriptionIgnoredKeys {
+                SubscriptionRadarStore.ignoredKeys = Set(keys)
+            }
+            if let keys = backup.subscriptionHiddenReminderKeys {
+                SubscriptionRadarStore.hiddenReminderKeys = Set(keys)
+            }
+            if let expiry = incomingExpiry {
+                SubscriptionRadarStore.expiryMap = expiry
+            }
+            if let days = backup.cardRemindDays {
+                CardRepaymentHelper.remindDaysByRuleID = days
+            }
+            if let cycles = backup.cardPaidCycles {
+                CardRepaymentHelper.paidCycleKeys = Set(cycles)
+            }
+            if let frequency = backup.recurringRuleFrequency {
+                RecurringFrequencyStore.map = frequency
+            }
+            backup.preferences?.apply()
+        case .merge:
+            FeatureStore.learnedMap = mergedDict(
+                FeatureStore.learnedMap, backup.learnedMerchantMap)
+            FeatureStore.cardAccountMap = mergedDict(
+                FeatureStore.cardAccountMap, backup.cardAccountMap)
+            if defaults.object(forKey: "monthlyBudgetHKD") == nil,
+               let budget = validAmount(backup.monthlyBudgetHKD) {
+                defaults.set(budget, forKey: "monthlyBudgetHKD")
+            }
+            for (month, text) in incomingNotes
+            where defaults.string(forKey: "monthlyNote-" + month) == nil {
+                defaults.set(text, forKey: "monthlyNote-" + month)
+            }
+            FeatureStore.trustedMerchants = unionList(
+                FeatureStore.trustedMerchants, backup.trustedMerchants)
+            if defaults.object(forKey: "autoConfirmThresholdHKD") == nil,
+               let threshold = validAmount(backup.autoConfirmThresholdHKD) {
+                FeatureStore.autoConfirmThresholdHKD = threshold
+            }
+            if defaults.object(forKey: "anomalyThresholdHKD") == nil,
+               let threshold = validAmount(backup.anomalyThresholdHKD),
+               threshold > 0 {
+                FeatureStore.anomalyThresholdHKD = threshold
+            }
+            if let rates = incomingRates {
+                // 現時未儲存匯率表就成份填入；有就只補缺貨幣，
+                // 唔覆寫用戶自己調校過嘅匯率。
+                let stored = FeatureStore.load(
+                    [String: Double].self, key: "exchangeRates")
+                FeatureStore.exchangeRates = mergedDict(stored ?? [:], rates)
+            }
+            SubscriptionRadarStore.ignoredKeys = Set(unionList(
+                Array(SubscriptionRadarStore.ignoredKeys),
+                backup.subscriptionIgnoredKeys))
+            SubscriptionRadarStore.hiddenReminderKeys = Set(unionList(
+                Array(SubscriptionRadarStore.hiddenReminderKeys),
+                backup.subscriptionHiddenReminderKeys))
+            SubscriptionRadarStore.expiryMap = mergedDict(
+                SubscriptionRadarStore.expiryMap, incomingExpiry)
+            CardRepaymentHelper.remindDaysByRuleID = mergedDict(
+                CardRepaymentHelper.remindDaysByRuleID, backup.cardRemindDays)
+            CardRepaymentHelper.paidCycleKeys = Set(unionList(
+                Array(CardRepaymentHelper.paidCycleKeys), backup.cardPaidCycles))
+            RecurringFrequencyStore.map = mergedDict(
+                RecurringFrequencyStore.map, backup.recurringRuleFrequency)
+            // 偏好設定合併唔套用（見 BackupPreferences）。
+        }
     }
 
     @MainActor
@@ -1776,6 +2138,23 @@ enum BackupHelper {
             }
             UserDefaults.standard.set(accounts, forKey: "customAccounts")
         }
+        // Round23：補齊設定還原（商戶規則／預算／備註／匯率／
+        // 提醒 sidecar／偏好），同標籤 sidecar 批量 union。
+        // 標籤唔經 transaction.tags 欄顯示，唔寫返 TagStore
+        // 還原完喺 UI 會唔見晒（匯出嗰邊已 union 兩邊）。
+        applyRestoredSettings(backup, mode: mode)
+        var restoredTags: [String: [String]] = [:]
+        for item in backup.transactions {
+            let tags = item.tags
+                .components(separatedBy: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !tags.isEmpty {
+                restoredTags[item.fingerprint] = tags
+            }
+        }
+        TagStore.applyRestoredTags(restoredTags,
+                                   extraAllTags: backup.allTags ?? [])
         do {
             try context.save()
         } catch {
@@ -2493,7 +2872,9 @@ enum LocalAIAnswer {
         case .entertainment: return ["entertainment", "movie", "cinema"]
         // Round19：長者照顧歸醫療，英文問 elderly／nursing 都認到。
         case .medical: return ["medical", "doctor", "health", "clinic", "hospital", "pharmacy", "elderly", "nursing"]
-        case .home: return ["home", "utilities", "rent", "electricity"]
+        // Round23：業主開支歸家居水電，英文問 mortgage 都認到。
+        case .home: return ["home", "utilities", "rent", "electricity",
+                            "mortgage"]
         // Round20：學生開支歸教育，英文問 tuition／tutorial 都認到。
         case .education: return ["education", "school", "course", "tuition", "tutorial", "student"]
         case .misc: return ["misc"]
@@ -2646,6 +3027,26 @@ enum LocalAIAnswer {
                                                    "sinopec", "tesla",
                                                    "parking", "petrol",
                                                    "toll", "supercharger"])
+        }
+        // Round23：供樓／業主主題——唔好俾家居水電分類總額
+        // （包電費／寬頻／家用）答非所問。排喺稅務／差餉之後：
+        // 「供樓交稅幾多」照答稅、「差餉幾多」照答差餉主題。
+        // 主題按商戶／備註關鍵字配對，待確認／垃圾桶由分支篩走。
+        let asksMortgageExpense = query.contains("供樓")
+            || query.contains("按揭") || query.contains("樓按")
+            || query.contains("業主開支") || query.contains("物業開支")
+            || query.contains("mortgage")
+        if asksMortgageExpense {
+            return TopicQuestion(labelZh: "供樓開支", labelEn: "mortgage expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["供樓", "按揭", "樓按",
+                                                   "管理費", "物業管理",
+                                                   "火險", "家居保險",
+                                                   "維修基金", "業主立案法團",
+                                                   "大廈維修", "強制驗樓",
+                                                   "裝修", "地產佣金",
+                                                   "印花稅"],
+                                 englishKeywords: ["mortgage", "hkmc"])
         }
         if asksYear && (query.contains("薪金") || query.contains("出糧")
             || query.contains("月薪") || query.contains("工資")

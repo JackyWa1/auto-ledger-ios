@@ -52,6 +52,113 @@ enum CSVExportRange: String, CaseIterable, Identifiable {
     }
 }
 
+/// Round23：CSV 匯出邏輯抽出嚟做純函數，俾測試直接驗證
+/// 欄位完整性／跳脫／範圍邊界，唔使經 SwiftUI view。
+enum CSVExporter {
+    /// 範圍篩選。以前「本月」只設下限，未來月份預先入嘅交易
+    /// （例如下個月定期）會混入本月 CSV，總數對唔上統計頁；
+    /// 「最近30日」同樣包晒所有未來交易。兩者都要設上限：
+    /// 本月到下月一號之前，最近30日到聽日零時之前（包今日
+    /// 稍後時間嘅交易，唔包聽日打後）。
+    static func filtered(_ transactions: [LedgerTransaction],
+                         range: CSVExportRange,
+                         now: Date = Date(),
+                         customStart: Date,
+                         customEnd: Date,
+                         calendar: Calendar = .current) -> [LedgerTransaction] {
+        switch range {
+        case .thisMonth:
+            let start = LedgerFormat.startOfMonth(now)
+            let end = LedgerFormat.month(byAdding: 1, to: now)
+            return transactions.filter { $0.createdAt >= start && $0.createdAt < end }
+        case .lastMonth:
+            let thisStart = LedgerFormat.startOfMonth(now)
+            let lastStart = LedgerFormat.month(byAdding: -1, to: now)
+            return transactions.filter {
+                $0.createdAt >= lastStart && $0.createdAt < thisStart
+            }
+        case .last30Days:
+            let start = calendar.date(byAdding: .day, value: -30, to: now) ?? now
+            let end = calendar.date(
+                byAdding: .day, value: 1,
+                to: calendar.startOfDay(for: now)) ?? now
+            return transactions.filter { $0.createdAt >= start && $0.createdAt < end }
+        case .custom:
+            let start = calendar.startOfDay(for: customStart)
+            let end = calendar.date(
+                byAdding: .day, value: 1,
+                to: calendar.startOfDay(for: customEnd)) ?? customEnd
+            return transactions.filter { $0.createdAt >= start && $0.createdAt < end }
+        }
+    }
+
+    /// CSV 全文。Round23 補欄（加喺尾，唔郁既有欄序，舊試算表
+    /// 公式唔受影響）：自訂分類、轉入戶口、標籤、回贈、港幣
+    /// 金額、寄件人、需要核對——以前呢啲欄匯出會靜靜雞唔見，
+    /// 自訂分類交易喺 CSV 只剩「其他」、轉賬冇目的地、標籤全失。
+    /// 開頭加 UTF-8 BOM，Excel 開中文 CSV 先唔會亂碼（匯入嗰邊
+    /// 一直有剝 BOM，round-trip 安全）。
+    static func csvText(transactions: [LedgerTransaction]) -> String {
+        var lines = ["日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源,帳本,分帳,自訂分類,轉入戶口,標籤,回贈,港幣金額,寄件人,需要核對"]
+        let formatter = ISO8601DateFormatter()
+        for transaction in transactions {
+            let code = transaction.currencyCode
+                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
+            let fields = [
+                formatter.string(from: transaction.createdAt),
+                transaction.status.label,
+                transaction.direction.label,
+                String(format: "%.2f", transaction.amountMajor),
+                transaction.currencyCode,
+                transaction.merchant,
+                transaction.categoryRaw,
+                transaction.accountName,
+                transaction.note,
+                transaction.cardLast4 ?? "",
+                transaction.source.label,
+                transaction.ledgerName,
+                transaction.splitInfo,
+                transaction.customCategoryName,
+                transaction.destinationAccount,
+                BackupHelper.mergedTags(for: transaction)
+                    .joined(separator: ";"),
+                String(format: "%.2f",
+                       Double(transaction.cashbackMinor) / divisor),
+                transaction.hkdMinor > 0
+                    ? String(format: "%.2f",
+                             Double(transaction.hkdMinor) / 100.0)
+                    : "",
+                transaction.sender ?? "",
+                transaction.needsReview ? "是" : "否"
+            ]
+            lines.append(fields.map(escape).joined(separator: ","))
+        }
+        return "\u{FEFF}" + lines.joined(separator: "\n")
+    }
+
+    static func escape(_ field: String) -> String {
+        // Round14：防 CSV formula injection——商戶／備註以 = + - @
+        // 開頭嗰陣 Excel／Sheets 會當公式行；加前置單引號令佢
+        // 當純文字。Round23：前置空白／tab 之後先係公式符號都
+        // 要擋（Excel 會 trim 走空白照行公式）；淨係含 \r 冇 \n
+        // 嘅欄都要加引號，唔係部份 parser 會當佢係換行斷行。
+        var value = field
+        let firstMeaningful = value.first {
+            $0 != " " && $0 != "\t"
+        }
+        if let first = firstMeaningful, "=+-@\r".contains(first) {
+            value = "'" + value
+        }
+        if value.contains(",") || value.contains("\"")
+            || value.contains("\n") || value.contains("\r") {
+            return "\"" + value.replacingOccurrences(
+                of: "\"", with: "\"\"") + "\""
+        }
+        return value
+    }
+}
+
 // MARK: - 設定
 
 struct SettingsView: View {
@@ -261,6 +368,11 @@ Text(range.label).tag(range)
 if exportRange == .custom {
 DatePicker(t("由", "From"), selection: $customExportStart, displayedComponents: .date)
 DatePicker(t("至", "To"), selection: $customExportEnd, displayedComponents: .date)
+if Calendar.current.startOfDay(for: customExportStart) > Calendar.current.startOfDay(for: customExportEnd) {
+Text(t("「由」日期遲過「至」日期，呢個範圍冇交易可以匯出。", "The From date is after the To date, so this range has nothing to export."))
+.font(.caption)
+.foregroundStyle(Theme.secondaryText)
+}
 }
 if let exportURL = exportURL {
 ShareLink(item: exportURL) {
@@ -294,7 +406,7 @@ Text(t("付款方式第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.e
 .lineLimit(2)
 .fixedSize(horizontal: false, vertical: true)
 }
-Text(t("共 \(transactions.count) 筆交易（包括待確認）。資料只儲喺部機，建議定期匯出 CSV 備份。", "\(transactions.count) transactions in total (including pending). Data is stored only on this device — export a CSV backup regularly."))
+Text(t("共 \(transactions.count) 筆交易（包括待確認，唔包垃圾桶；CSV 包全部帳本，帳本欄有寫明）。資料只儲喺部機，建議定期匯出 CSV 備份。", "\(transactions.count) transactions in total (including pending, excluding Trash; the CSV covers all ledgers — see the ledger column). Data is stored only on this device — export a CSV backup regularly."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(3)
@@ -353,6 +465,10 @@ Text(t("Meowneys：銀行訊息經 iOS 捷徑自動化入待確認隊列，你�
 .toolbar(.hidden, for: .navigationBar)
 .onAppear {
 pinGate.refresh()
+// Round23：交易編輯（金額／商戶改咗但筆數冇變）唔會觸發
+// onChange(count)，舊 CSV 會俾人分享出去。返入設定頁就
+// 失效已產生嘅匯出檔，迫重新產生先分享到最新內容。
+exportURL = nil
 }
 .sheet(isPresented: $showingShortcutSetup) {
 ShortcutSetupView()
@@ -377,24 +493,8 @@ exportURL = nil
 }
 
 private var exportFilteredTransactions: [LedgerTransaction] {
-let calendar = Calendar.current
-let now = Date()
-switch exportRange {
-case .thisMonth:
-let start = LedgerFormat.startOfMonth(now)
-return transactions.filter { $0.createdAt >= start }
-case .lastMonth:
-let thisStart = LedgerFormat.startOfMonth(now)
-let lastStart = LedgerFormat.month(byAdding: -1, to: now)
-return transactions.filter { $0.createdAt >= lastStart && $0.createdAt < thisStart }
-case .last30Days:
-let start = calendar.date(byAdding: .day, value: -30, to: now) ?? now
-return transactions.filter { $0.createdAt >= start }
-case .custom:
-let start = calendar.startOfDay(for: customExportStart)
-let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: customExportEnd)) ?? customExportEnd
-return transactions.filter { $0.createdAt >= start && $0.createdAt < end }
-}
+CSVExporter.filtered(transactions, range: exportRange,
+customStart: customExportStart, customEnd: customExportEnd)
 }
 
 private struct ExportTopItem {
@@ -419,48 +519,14 @@ return counts.sorted { $0.value > $1.value }.prefix(3).map { ExportTopItem(name:
 }
 
 private func makeCSVFile(transactions: [LedgerTransaction]) -> URL? {
-// Round17: add ledger and split columns at end.
-var lines = ["日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源,帳本,分帳"]
-let formatter = ISO8601DateFormatter()
-for transaction in transactions {
-let fields = [
-formatter.string(from: transaction.createdAt),
-transaction.status.label,
-transaction.direction.label,
-String(format: "%.2f", transaction.amountMajor),
-transaction.currencyCode,
-transaction.merchant,
-transaction.categoryRaw,
-transaction.accountName,
-transaction.note,
-transaction.cardLast4 ?? "",
-transaction.source.label,
-transaction.ledgerName,
-transaction.splitInfo
-]
-lines.append(fields.map(csvEscape).joined(separator: ","))
-}
 let url = FileManager.default.temporaryDirectory
 .appendingPathComponent("auto-ledger-transactions.csv")
 do {
-try Data(lines.joined(separator: "\n").utf8).write(to: url, options: [.atomic, .completeFileProtection])
+try Data(CSVExporter.csvText(transactions: transactions).utf8).write(to: url, options: [.atomic, .completeFileProtection])
 return url
 } catch {
 return nil
 }
-}
-
-private func csvEscape(_ field: String) -> String {
-// Round14：防 CSV formula injection——商戶／備註以 = + - @ 開頭嗰陣，
-// Excel／Sheets 會當公式行；加前置單引號令佢當純文字。
-var value = field
-if let first = value.first, "=+-@\t\r".contains(first) {
-value = "'" + value
-}
-if value.contains(",") || value.contains("\"") || value.contains("\n") {
-return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-}
-return value
 }
 }
 

@@ -77,6 +77,35 @@ enum TagStore {
         current.removeValue(forKey: transaction.fingerprint)
         map = current
     }
+
+    /// Round23：備份還原批量寫入標籤。UI 標籤存喺呢個 sidecar
+    /// （transactionTags），唔係 LedgerTransaction.tags 欄——以前
+    /// 備份只匯出後者（通常係空），還原完標籤全部唔見晒。
+    /// 一次過寫 map，唔逐筆 setTags（嗰個每次重寫成個 map，
+    /// 大帳本還原會變 O(N²)）。標籤只做 union：覆寫還原都唔刪
+    /// 備份以外交易嘅標籤（覆寫本身都唔刪交易，一致）。
+    static func applyRestoredTags(_ restored: [String: [String]],
+                                  extraAllTags: [String]) {
+        var current = map
+        var all = allTags
+        for tag in extraAllTags where !all.contains(tag) {
+            all.append(tag)
+        }
+        for (fingerprint, tags) in restored {
+            var merged = current[fingerprint] ?? []
+            for tag in tags where !merged.contains(tag) {
+                merged.append(tag)
+            }
+            if !merged.isEmpty {
+                current[fingerprint] = merged
+            }
+            for tag in tags where !all.contains(tag) {
+                all.append(tag)
+            }
+        }
+        map = current
+        allTags = all
+    }
 }
 
 // MARK: - 收據相片儲存（LedgerTransaction 數據層未有 receiptPhotoData 欄位，

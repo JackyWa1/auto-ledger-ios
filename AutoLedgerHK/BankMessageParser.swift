@@ -132,6 +132,15 @@ enum BankMessageParser {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
 
+        // Round23：按揭批核／放款通知唔係交易——貸款額幾百萬，
+        // 以前「按揭貸款已批核 HKD 4,000,000」「放款已存入律師樓」
+        // 會當收入／轉賬入帳，成個帳本即刻爆數。批核／放款字眼
+        // 要喺明確完成字眼豁免之前判（「已存入」係放款入律師樓，
+        // 唔係自己收入）；真供款扣賬冇批核字眼，唔受影響。
+        if isMortgageApprovalNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係按揭批核／放款通知，未有實際交易，已忽略", "Looks like a mortgage approval / drawdown notice — ignored")), .failedOrDue)
+        }
+
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
         // 「自動轉賬失敗：中電 HKD 456.78 未能扣賬」以前會當支出入帳；
@@ -146,7 +155,8 @@ enum BankMessageParser {
             || isFutureDebitNotice(lower)
             || isPaymentDueNotice(lower)
             || isUnpaidInvoiceNotice(lower)
-            || isCarDueNotice(lower) {
+            || isCarDueNotice(lower)
+            || isHomeownerDueNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -211,7 +221,11 @@ enum BankMessageParser {
         // 強轉賬字眼先至可以將已知消費商戶判做轉賬：轉賬成功／轉帳成功／
         // 還款／增值去戶口（八達通／信用卡／銀包等）。淨係「轉賬」兩個字、
         // 或者冇方向詞，唔算強證據。
-        let isRepaymentOrTopUp = lower.contains("還款") || lower.contains("增值")
+        // Round23：按揭還款／供樓係俾銀行嘅住屋開支，唔係信用卡
+        // 還款轉賬——以前「按揭還款 HKD 18,500 已扣賬」俾「還款」
+        // 強轉賬字眼判做銀行→信用卡轉賬，支出統計完全見唔到供樓。
+        let isRepaymentOrTopUp = (lower.contains("還款") || lower.contains("增值"))
+            && !isMortgageRepaymentWording(lower)
         // 八達通增值：OCL*OCTOPUS 商戶描述／Octopus 增值／Mox 卡扣
         // Octopus 商戶都係增值轉賬，唔係消費——就算訊息寫住「消費」
         // （Mox 通知寫法）都唔可以變支出，否則會同八達通 app 嘅
@@ -274,6 +288,19 @@ enum BankMessageParser {
         if direction == .expense,
            containsAny(lower, ["客戶已付款", "客人已付款", "客戶付款成功", "客人付款成功"]) {
             direction = .income
+            directionAmbiguous = false
+        }
+        // Round23：地產佣金／買樓訂金俾錢嗰陣係業主開支——「佣金」
+        // 係薪金收入關鍵字，貼住金額會判收入；有明確付款完成字眼
+        // 又冇收款／退款字眼嗰陣拗返支出（地產代理收到佣金入賬
+        // 冇付款字眼，照舊收入）。
+        if direction == .income || directionAmbiguous,
+           containsAny(lower, homeownerExpenseKeywords),
+           containsAny(lower, ["已付款", "付款成功", "已扣賬", "已扣款",
+                               "已繳付", "繳付成功", "支付成功"]),
+           !containsAny(lower, ["收到", "收款", "已入賬", "已入帳",
+                                "退款", "refund", "credited", "received"]) {
+            direction = .expense
             directionAmbiguous = false
         }
         if directionAmbiguous {
@@ -954,6 +981,11 @@ enum BankMessageParser {
     static func isKnownExpenseMerchant(merchant: String, message: String) -> Bool {
         let lower = message.lowercased()
         let merchantLower = merchant.lowercased()
+        // Round23：收租／租金收入係業主收入，唔係消費商戶——
+        // 唔排除嘅話捷徑金額 fallback 會將收租當支出。
+        if containsAny(merchantLower, rentalIncomeKeywords) {
+            return false
+        }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, knownExpenseMerchantKeywords)
@@ -966,9 +998,25 @@ enum BankMessageParser {
     static func hasStrongTransferWording(_ text: String) -> Bool {
         let lower = text.lowercased()
         let isTopUpToAccount = lower.contains("增值") && containsAny(lower, topUpAccountKeywords)
+        // Round23：按揭還款／供樓自動轉賬唔係自己戶口之間轉賬，
+        // 「還款／轉賬成功」喺呢度唔算強轉賬字眼（信用卡還款照舊）。
+        if isMortgageRepaymentWording(lower) {
+            return isTopUpToAccount
+                || isOctopusTopUp(merchant: "", message: text)
+        }
         return containsAny(lower, strongTransferKeywords)
             || isTopUpToAccount
             || isOctopusTopUp(merchant: "", message: text)
+    }
+
+    /// Round23：按揭還款用詞（供樓／按揭供款／按揭還款…）。
+    /// 信用卡還款唔中呢度，照舊銀行→信用卡轉賬。
+    private static func isMortgageRepaymentWording(_ lower: String) -> Bool {
+        containsAny(lower, ["按揭還款", "按揭供款", "供樓", "樓按還款",
+                            "樓按供款", "房屋貸款還款", "住屋貸款還款",
+                            "mortgage repayment", "mortgage payment",
+                            "home loan repayment"])
+            && !containsAny(lower, ["信用卡", "credit card"])
     }
 
     /// Round10：已知轉賬嘅來源／目的地推斷。以前除八達通增值外
@@ -999,6 +1047,10 @@ enum BankMessageParser {
                 source = "信用卡"
             }
             return (source, "八達通")
+        }
+        // Round23：按揭還款唔係入信用卡戶口，唔填轉賬目的地。
+        if isMortgageRepaymentWording(lower) {
+            return nil
         }
         if lower.contains("還款") || lower.contains("repayment") {
             // 還款入信用卡戶口；來源預設銀行（用戶可喺待確認改）。
@@ -1185,12 +1237,24 @@ enum BankMessageParser {
         // （自僱強積金扣賬）分數仍然 > 0，照入帳。
         // Round22：油站／易通行月結一樣——原價／總額、折扣、實付
         // 三個金額嗰陣，入帳係實付，唔係原價或者折扣額。
+        // Round23：按揭供款明細一樣——本金／利息分拆、尚欠本金
+        // 幾百萬、總供款／每月供款三類金額嗰陣，入帳係每月供款
+        // 總額，唔係本金或者利息其中一截，更唔係尚欠本金。
         // Round21：平台結算同糧單一樣——總收入／扣除平台抽佣／實收
         // 三個金額嗰陣，入帳係實收（結算金額），唔係總收入或者抽佣額。
         let netPayKeywords = ["實收", "實付", "淨薪", "淨金額", "淨收入", "淨額",
                               "結算金額", "net pay", "net salary", "net amount",
-                              "net earnings", "net payout", "payout amount"]
-        let hasNetPayLabel = containsAny((nsMessage as String).lowercased(), netPayKeywords)
+                              "net earnings", "net payout", "payout amount",
+                              // Round23：供款總額標籤同實付一樣加分。
+                              "總供款", "供款總額", "每月供款", "每月還款",
+                              "還款總額", "月供金額",
+                              "monthly repayment", "total repayment"]
+        let fullLower = (nsMessage as String).lowercased()
+        let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
+        let hasMortgageTotalLabel = containsAny(fullLower, [
+            "總供款", "供款總額", "每月供款", "每月還款", "還款總額",
+            "月供金額", "monthly repayment", "total repayment"
+        ])
         let labelGroups: [(keywords: [String], delta: Int)] = [
             (netPayKeywords, 40),
             (["扣除", "扣減", "平台抽佣", "抽佣", "折扣", "優惠金額",
@@ -1199,6 +1263,11 @@ enum BankMessageParser {
                 ? ["基本薪金", "底薪", "基本工資", "總收入", "收入總額",
                    "結算總額", "原價", "總額", "gross pay", "gross salary",
                    "gross income", "gross earnings"]
+                : [], -40),
+            // Round23：有供款總額標籤嗰陣，本金／利息分拆先扣分；
+            // 淨係得「按揭利息」一個金額嗰陣照入帳，唔扣。
+            (hasMortgageTotalLabel
+                ? ["本金", "利息", "principal", "interest"]
                 : [], -40)
         ]
         var nearestLabel: (distance: Int, delta: Int)? = nil
@@ -1409,6 +1478,53 @@ enum BankMessageParser {
         "皇冠車行", "大昌行汽車"
     ]
 
+    /// Round23：香港業主／按揭開支用詞，全部歸「家居水電」
+    /// （唔開新分類，同供樓／按揭／管理費／差餉既有慣例一致）。
+    /// 以前按揭保險／火險俾一般保險分類啱啱好歸家居，但裝修費／
+    /// 大廈維修／強制驗樓／地產佣金／買樓律師費／印花稅／收租
+    /// 全部跌做「其他」，按揭還款仲俾判做信用卡還款轉賬。
+    /// 唔用裸「樓／地產／律師／維修／清潔／首期」做關鍵字：
+    /// 樓梯、地產股、一般律師費、手機維修、汽車首期都唔係
+    /// 業主開支，只認明確複合詞。傢俬／家居用品照歸購物
+    /// （商戶表購物排先），唔入呢度。
+    private static let homeownerExpenseKeywords = [
+        // 按揭供款／利息／保險／費用
+        "供樓", "按揭供款", "按揭還款", "按揭利息", "按揭保費",
+        "按揭保險", "樓按", "房屋貸款", "住屋貸款", "按揭",
+        "轉按手續費", "轉按回贈", "按揭回贈", "加按", "二按",
+        "提前還款罰息", "逾期罰息", "罰息", "贖樓",
+        "按揭申請費", "按揭手續費", "物業估價費", "估價費",
+        "香港按揭證券", "按證保險", "hkmc",
+        "mortgage", "home loan", "housing loan",
+        // 買樓交易成本
+        "買樓律師費", "樓宇買賣律師費", "物業買賣律師費",
+        "地產佣金", "地產代理佣金", "物業代理佣金", "地產代理", "物業代理",
+        "印花稅", "買樓首期", "物業首期", "樓宇首期",
+        "買樓訂金", "物業訂金", "臨時買賣合約", "樓宇尾款",
+        "stamp duty",
+        // 大廈／物業管理
+        "物業管理費", "物業管理", "管理費", "業主立案法團",
+        "法團費", "大廈維修", "樓宇維修", "維修基金",
+        "強制驗樓", "驗樓費", "驗樓", "大廈保險", "火險",
+        "家居保險", "住宅保險", "差餉", "地租",
+        "property management", "management fee",
+        // 住宅維修／裝修／家居服務
+        "家居維修", "住宅維修", "裝修費", "裝修工程", "裝修公司",
+        "室內裝修", "冷氣維修", "冷氣清洗", "漏水維修",
+        "水喉維修", "通渠", "開鎖服務", "家居滅蟲", "滅蟲服務",
+        "家居清潔", "鐘點清潔", "外傭中介費", "家傭", "外傭",
+        "renovation",
+        // 業主收租（收入方向，分類同家居開支一樣歸家居水電）
+        "收租", "租金收入", "租客租金", "rental income"
+    ]
+
+    /// Round23：業主收租收入用詞。以前「收租 HKD 12,000」冇
+    /// 方向詞會變轉賬＋待確認，捷徑 fallback 仲會當支出。
+    private static let rentalIncomeKeywords = [
+        "收租", "租金收入", "租客租金", "收到租金",
+        "rental income", "rent received"
+    ]
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -1442,7 +1558,7 @@ enum BankMessageParser {
         // 唔係支出（「付款」嗰個出現位置會喺 nearestDirectionDistance 跳過）。
         "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
         "credited", "received", "refund", "deposited"
-    ] + salaryKeywords
+    ] + salaryKeywords + rentalIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -1873,7 +1989,11 @@ enum BankMessageParser {
             // 醫療／覆診等字眼會先中醫療排，唔入呢度）。
             "孝親", "供養父母", "贍養費",
             // Round20：零用錢同家用一樣歸家居（俾仔女／收到都係）。
-            "零用錢"]),
+            "零用錢"]
+            // Round23：業主／按揭開支一律家居水電（供樓／按揭保險／
+            // 火險／大廈維修／裝修／地產佣金／收租），排喺購物之後：
+            // 傢俬／家居用品照歸購物，唔俾呢度搶走。
+            + homeownerExpenseKeywords),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         (.social, ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"])
     ]
@@ -1944,6 +2064,21 @@ enum BankMessageParser {
         if merchantIsCarOrUnknown,
            containsAny(haystackAll, carExpenseKeywords) {
             return .transport
+        }
+        // Round23：業主開支預檢——商戶係保險公司／物業管理公司／
+        // 律師樓／地產代理嗰陣，全文嘅火險／按揭保險／管理費／
+        // 買樓律師費／地產佣金要歸家居水電。車保預檢喺上面行先，
+        // 汽車保險唔俾呢度搶走；商戶名優先：已知零售商戶（惠康
+        // 買清潔用品順便提家居清潔）唔入呢度，照跟商戶表。
+        let merchantIsHomeOrUnknown = merchant == unknownMerchant
+            || containsAny(merchantLower, homeownerExpenseKeywords)
+            || containsAny(merchantLower, ["保險", "物業管理", "差餉",
+                                           "地政", "律師", "地產代理",
+                                           "property management"])
+            || paymentMethodWords.contains { merchantLower.contains($0) }
+        if merchantIsHomeOrUnknown,
+           containsAny(haystackAll, homeownerExpenseKeywords) {
+            return .home
         }
         // (a) 先用商戶名對商戶表判斷，淨係睇商戶名。
         for (category, keywords) in merchantCategoryTable where containsAny(merchantLower, keywords) {
@@ -2049,7 +2184,9 @@ enum BankMessageParser {
                           "學生宿舍", "宿舍費", "宿費", "student hall", "hall fee",
                           "影印費", "列印費", "打印費", "圖書館罰款"]),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
-            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]),
+            // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
+            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
+             + homeownerExpenseKeywords),
             (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
@@ -2141,6 +2278,35 @@ enum BankMessageParser {
             && containsAny(lower, ["到期", "續保", "續牌", "請繳付",
                                    "須繳付", "未繳", "逾期", "通知書",
                                    "繳付期限", "請於"])
+    }
+
+    /// Round23：按揭供款／管理費／差餉／火險通知書係未俾嘅錢，
+    /// 唔係支出；以前「按揭供款 HKD 18,500 未繳」「差餉通知書
+    /// HKD 1,234」會提早入帳，真俾錢嗰陣再入一次，雙重計算。
+    /// 要有業主收費字眼＋到期／通知／未繳字眼先算，裸簡寫
+    /// 「供樓 HKD 18,500／管理費 HKD 2,100」照當支出；已有明確
+    /// 完成字眼（已繳付…）嗰陣 caller 唔適用，照常解析。
+    private static func isHomeownerDueNotice(_ lower: String) -> Bool {
+        containsAny(lower, ["按揭供款", "按揭還款", "供樓", "樓按",
+                            "管理費", "物業管理費", "差餉", "地租",
+                            "火險", "家居保險", "維修基金", "大廈維修"])
+            && containsAny(lower, ["到期", "請繳付", "須繳付", "未繳",
+                                   "尚未繳付", "逾期", "通知書",
+                                   "繳付期限", "請於", "未付款"])
+    }
+
+    /// Round23：按揭批核／放款通知——貸款額唔係收入亦唔係支出。
+    /// 有供款／還款扣賬字眼嗰陣唔算（嗰啲係真供款，照入帳）。
+    private static func isMortgageApprovalNotice(_ lower: String) -> Bool {
+        containsAny(lower, ["按揭", "樓按", "房屋貸款", "住屋貸款",
+                            "mortgage", "home loan"])
+            && containsAny(lower, ["已批核", "批核通知", "成功批核",
+                                   "貸款批核", "已批出", "批出貸款",
+                                   "按揭放款", "貸款放款", "已放款",
+                                   "放款通知", "loan approved",
+                                   "mortgage approved", "drawdown"])
+            && !containsAny(lower, ["供款", "還款", "已扣賬", "已扣款",
+                                    "已繳付", "付款成功", "repayment"])
     }
 
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
@@ -2295,7 +2461,7 @@ enum BankMessageParser {
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
         "到賬", "到帳", "到账", "利息", "tax refund",
         "credited", "received", "refund", "deposited"
-    ] + salaryKeywords
+    ] + salaryKeywords + rentalIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -2307,6 +2473,7 @@ enum BankMessageParser {
         "purchase", "spent", "debited", "paid", "charged", "credited",
         "received", "refund", "amount", "payment"
     ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
+        + homeownerExpenseKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -2319,7 +2486,11 @@ enum BankMessageParser {
         "（約", "(約", "約等值", "approx", "原交易", "original amount",
         // Round16：折合／等值港幣係等值金額唔係交易主金額，扣分等
         // 外幣原額贏出（實際港幣另外抽做 hkdMinor）。
-        "折合", "等值", "equivalent", "converted"
+        "折合", "等值", "equivalent", "converted",
+        // Round23：尚欠／未償還本金、貸款結餘係結欠唔係供款金額，
+        // 唔好揀幾百萬尚欠本金當每月供款入帳。
+        "未償還", "貸款結餘", "按揭結餘", "尚欠本金", "貸款額",
+        "outstanding principal", "loan balance"
     ]
 
     private static let knownMerchants = [
@@ -2386,6 +2557,14 @@ enum BankMessageParser {
         "易通行", "快易通", "運輸署", "牌費", "車保", "汽車保險",
         "驗車", "車房", "洗車", "汽車美容", "月租車位", "停車費",
         "泊車費", "隧道費", "充電樁", "電動車充電", "定額罰款",
-        "違例泊車", "拖車", "租車", "車貸", "供車", "輪胎", "車胎"
+        "違例泊車", "拖車", "租車", "車貸", "供車", "輪胎", "車胎",
+        // Round23：業主／按揭開支，冇商戶標籤都抽到商戶，方向
+        // 唔肯定嗰陣當支出（未繳通知／批核放款上面已先忽略，
+        // 收租係收入方向詞，唔會因為呢度變支出）。
+        "供樓", "按揭供款", "按揭還款", "按揭保險", "按揭利息",
+        "樓按", "物業管理費", "物業管理公司", "業主立案法團",
+        "維修基金", "強制驗樓", "大廈維修", "家居保險", "火險",
+        "裝修費", "裝修工程", "家居維修", "地產佣金", "印花稅",
+        "買樓律師費", "收租", "租金收入", "HKMC", "香港按揭證券"
     ]
 }

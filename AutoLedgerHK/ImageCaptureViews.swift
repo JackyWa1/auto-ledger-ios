@@ -758,6 +758,9 @@ enum GeminiReceiptParser {
             // Round22：養車簡體分類歸交通（跟 parser 慣例）。
             "汽车": .transport, "养车": .transport, "车保": .transport,
             "牌费": .transport, "停车": .transport, "油费": .transport,
+            // Round23：業主／按揭簡體分類歸家居水電（跟 parser 慣例）。
+            "按揭": .home, "供楼": .home, "楼按": .home,
+            "管理费": .home, "装修": .home, "家居保险": .home,
             "服饰": .clothing, "服装": .clothing, "订阅": .subscription,
             "社交": .social, "美容": .beauty, "工资": .salary, "薪金": .salary,
             "其他": .other
@@ -779,7 +782,11 @@ enum GeminiReceiptParser {
             (.shopping, ["shopping", "retail", "store"]),
             (.entertainment, ["entertainment", "movie", "game"]),
             (.medical, ["medical", "health", "clinic", "pharmacy"]),
-            (.home, ["home", "utilities", "utility", "rent"]),
+            // Round23：mortgage／management fee／renovation 歸
+            // 家居水電，唔好跌做其他（car insurance 喺上面交通行先）。
+            (.home, ["home", "utilities", "utility", "rent",
+                     "mortgage", "management fee", "renovation",
+                     "property management"]),
             (.education, ["education", "school", "course", "tuition", "tutorial"]),
             (.clothing, ["clothing", "fashion", "apparel"]),
             (.subscription, ["subscription"]),

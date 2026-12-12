@@ -1172,7 +1172,7 @@ struct BackupView: View {
                             : ""
                     }
                 }
-                Text(AppLanguage.text("備份包含目前帳本嘅全部交易（包括垃圾桶入面嘅，等屋企人合併嗰陣刪除都會同步）、期初結餘、自訂分類、定期規則、卡同目標（原始銀行訊息同收據相片唔會入備份）。備份檔係明文 JSON，任何人開到就睇到全部帳目，唔好亂傳。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger (including trashed ones, so deletions sync when family merge it), opening balances, custom categories, recurring rules, cards and goals (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — anyone who opens it can read the whole ledger, so do not share it carelessly. Save it to Files or iCloud Drive.", code: appLanguage))
+                Text(AppLanguage.text("備份包含目前帳本嘅全部交易（包括垃圾桶入面嘅，等屋企人合併嗰陣刪除都會同步；其他帳本唔包，要逐個帳本匯出）、期初結餘、自訂分類、定期規則、卡、目標、商戶學習規則、標籤、月預算、每月備註、信任商戶、自訂匯率、提醒設定同偏好設定（原始銀行訊息同收據相片唔會入備份）。備份檔係明文 JSON，任何人開到就睇到全部帳目，唔好亂傳。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger (including trashed ones, so deletions sync when family merge it; other ledgers are not included — export each ledger separately), opening balances, custom categories, recurring rules, cards, goals, learned merchant rules, tags, monthly budget, monthly notes, trusted merchants, custom exchange rates, reminder settings and preferences (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — anyone who opens it can read the whole ledger, so do not share it carelessly. Save it to Files or iCloud Drive.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -1194,6 +1194,11 @@ struct BackupView: View {
         }
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json, .data]) { result in
             handleImport(result)
+        }
+        // Round23：編輯交易／改設定唔改筆數，onChange(count) 唔會
+        // 觸發，舊備份檔會俾人分享出去。入返呢版就失效，要重新產生。
+        .onAppear {
+            exportURL = nil
         }
         // Round8：切帳本／交易數變咗就失效已產生嘅備份檔，唔好分享舊帳本
         // 或者舊內容嘅備份（以前產生一次之後永遠分享同一份）。

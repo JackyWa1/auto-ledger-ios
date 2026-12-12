@@ -687,7 +687,8 @@ enum SubscriptionRadarStore {
         set { UserDefaults.standard.set(newValue, forKey: reminderEnabledKey) }
     }
 
-    private static var expiryMap: [String: Double] {
+    /// Round23：internal 俾備份匯出／還原批量讀寫到期日 sidecar。
+    static var expiryMap: [String: Double] {
         get {
             guard let data = UserDefaults.standard.data(forKey: expiryKey) else { return [:] }
             return (try? JSONDecoder().decode([String: Double].self, from: data)) ?? [:]
