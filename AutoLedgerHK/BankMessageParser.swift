@@ -846,7 +846,11 @@ enum BankMessageParser {
     private static func cleanMerchant(_ raw: String) -> String? {
         var text = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r,，。;；:：-"))
         // 去走尾隨嘅日期／時間字眼。
-        for suffix in ["於", "在", "on", "at"] where text.lowercased().hasSuffix(suffix) {
+        for suffix in ["於", "在"] where text.hasSuffix(suffix) {
+            text = String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+        }
+        // 英文 on/at 要係獨立字先剝，唔好食咗 AEON／AMAZON 尾兩個字母。
+        for suffix in [" on", " at"] where text.lowercased().hasSuffix(suffix) {
             text = String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
         }
         guard text.count >= 2, text.count <= 40 else { return nil }
