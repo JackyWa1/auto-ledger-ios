@@ -17,7 +17,7 @@ final class FullFeatureLogicTests: XCTestCase {
     /// 固定曆法：公曆 + 香港時區，令日期推算唔受 runner 時區影響。
     private var calendar: Calendar {
         var cal = Calendar(identifier:.gregorian)
-        cal.timeZone = TimeZone(identifier: "Asia/Hong_Kong")??.current
+        cal.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
         cal.firstWeekday = 2 // 星期一
         return cal
     }
@@ -31,7 +31,7 @@ final class FullFeatureLogicTests: XCTestCase {
         components.hour = hour
         components.minute = minute
         components.second = second
-        return calendar.date(from: components)??.distantPast
+        return calendar.date(from: components) ?? .distantPast
     }
 
     private func txn(
@@ -39,9 +39,9 @@ final class FullFeatureLogicTests: XCTestCase {
         merchant: String = "測試商戶",
         amountMinor: Int = 10000,
         currencyCode: String = "HKD",
-        direction: TransactionDirection =.expense,
-        category: ExpenseCategory =.other,
-        status: TransactionStatus =.confirmed,
+        direction: TransactionDirection = .expense,
+        category: ExpenseCategory = .other,
+        status: TransactionStatus = .confirmed,
         accountName: String = "信用卡",
         fingerprint: String = UUID().uuidString,
         sender: String? = nil,
@@ -171,12 +171,12 @@ final class FullFeatureLogicTests: XCTestCase {
         let yen = assertParsed("閣下簽賬 ¥1,200")
         XCTAssertEqual(yen?.currencyCode, "JPY")
         XCTAssertEqual(yen?.amountMinor, 1200)
-        XCTAssertTrue(yen?.needsReview?? false)
+        XCTAssertTrue(yen?.needsReview ?? false)
 
         let yuan = assertParsed("閣下於百佳消費 88元")
         XCTAssertEqual(yuan?.currencyCode, "HKD")
         XCTAssertEqual(yuan?.amountMinor, 8800)
-        XCTAssertTrue(yuan?.needsReview?? false)
+        XCTAssertTrue(yuan?.needsReview ?? false)
     }
 
     func testParseAmountStringCurrencies() {
@@ -219,7 +219,7 @@ final class FullFeatureLogicTests: XCTestCase {
         XCTAssertNotEqual(a, BankMessageParser.fingerprint(for: "簽賬 HKD 100.01 百佳"))
         // SHA256 hex：64 個十六進制字元。
         XCTAssertEqual(a.count, 64)
-        XCTAssertTrue(a.allSatisfy { $0.isHexDigit &&!$0.isUppercase})
+        XCTAssertTrue(a.allSatisfy { $0.isHexDigit && !$0.isUppercase})
     }
 
     func testParsedFingerprintMatchesMessageFingerprint() {
