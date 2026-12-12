@@ -2774,7 +2774,9 @@ enum LocalAIAnswer {
 
     /// 俾 AI 摘要用嘅結構化 JSON 字串：今個月 / 上個月分類總數、商戶總數、
     /// 最近 35 筆、戶口結餘、預算使用率。轉賬唔計入支出。
-    /// 最近 35 筆只含日期 / 分類 / 商戶 / 金額，唔含 rawMessage、卡尾號、姓名。
+    /// 最近 35 筆只含日期 / 分類 / 商戶 / 金額 / 狀態，唔含 rawMessage、
+    /// 卡尾號、姓名。Round12：最近清單含待確認交易，必須標明 status，
+    /// 唔可以俾 AI 當已確認入帳（月總數同結餘都只計已確認）。
     static func aiSummaryJSON(transactions: [LedgerTransaction]) -> String {
         let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
         let lastMonth = LedgerFormat.month(byAdding: -1, to: Date())
@@ -2793,7 +2795,8 @@ enum LocalAIAnswer {
                     "merchant": transaction.merchant,
                     "amountMinor": transaction.amountMinor,
                     "currencyCode": transaction.currencyCode,
-                    "direction": transaction.directionRaw
+                    "direction": transaction.directionRaw,
+                    "status": transaction.statusRaw
                 ]
             }
 

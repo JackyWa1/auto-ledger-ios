@@ -8,14 +8,18 @@ import SwiftData
 /// 結餘欄唔當交易、外幣原額＋港幣欄、重複匯入、引號逗號商戶。
 final class Round6HKBankStatementCSVTests: XCTestCase {
 
-    @MainActor
-    private func importRows(_ text: String) throws -> [LedgerTransaction] {
-        let container = try ModelContainer(
-            for: LedgerTransaction.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        let context = container.mainContext
-        _ = StatementImporter.importCSV(text: text, context: context, ledgerName: "個人")
-        return try context.fetch(FetchDescriptor<LedgerTransaction>())
+    /// 必須保留到成個 test 結束嘅 in-memory container／context。
+    /// `mainContext` 唔會保留 container：helper 只回傳 context／
+    /// fetch 出嚟嘅 model，container 一釋放 SwiftData 就 reset
+    /// model backing data，caller 再讀屬性會 fatal crash
+    /// （CI v33）。由 test case 持有到 tearDown 先安全。
+    private var retainedContainers: [ModelContainer] = []
+    private var retainedContexts: [ModelContext] = []
+
+    override func tearDown() {
+        retainedContexts.removeAll()
+        retainedContainers.removeAll()
+        super.tearDown()
     }
 
     @MainActor
@@ -23,7 +27,17 @@ final class Round6HKBankStatementCSVTests: XCTestCase {
         let container = try ModelContainer(
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        return container.mainContext
+        let context = container.mainContext
+        retainedContainers.append(container)
+        retainedContexts.append(context)
+        return context
+    }
+
+    @MainActor
+    private func importRows(_ text: String) throws -> [LedgerTransaction] {
+        let context = try makeContext()
+        _ = StatementImporter.importCSV(text: text, context: context, ledgerName: "個人")
+        return try context.fetch(FetchDescriptor<LedgerTransaction>())
     }
 
     private func day(_ transaction: LedgerTransaction) -> Int {

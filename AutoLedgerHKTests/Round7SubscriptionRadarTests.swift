@@ -524,6 +524,7 @@ final class Round7SubscriptionRadarTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         let now = Date()
         var bimonthlyDue = RecurringRule(merchant: "中電", amountMinor: 39000, dayOfMonth: 1)
         bimonthlyDue.frequencyRaw = "bimonthly"

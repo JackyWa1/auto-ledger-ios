@@ -258,6 +258,7 @@ final class Round9NotificationLogicTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         UserDefaults.standard.set(1000.0, forKey: "monthlyBudgetHKD") // 預算 HK$1,000
         FeatureStore.anomalyThresholdHKD = 5000
         let monthKey = LedgerFormat.monthKey(Date())

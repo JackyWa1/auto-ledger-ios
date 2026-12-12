@@ -206,6 +206,7 @@ final class Round10ReceiptCaptureTests: XCTestCase {
             ("C$", "CAD"), ("NZ$", "NZD"), ("CHF", "CHF"),
             ("RM", "MYR"), ("馬幣", "MYR"), ("₱", "PHP"),
             ("US$", "USD"), ("HK$", "HKD"), // US$ 入面有 S$，唔好當坡幣
+            ("EUR", "EUR"), ("euro", "EUR"), ("€", "EUR"), ("yen", "JPY"),
             ("KWD", "KWD") // 認唔出嘅三字母代碼保留，唔當港幣
         ]
         for (raw, expected) in cases {

@@ -38,7 +38,16 @@ final class Round8SettingsDataIntegrityTests: XCTestCase {
         UserDefaults.standard.set([String](), forKey: "customAccounts")
     }
 
+    /// 必須保留到成個 test 結束嘅 in-memory container／context。
+    /// `mainContext` 唔會保留 container：makeContext 只回傳
+    /// context，container 一釋放 SwiftData 就 reset model
+    /// backing data，再讀屬性會 fatal crash（同 Round6 CI v33）。
+    private var retainedContainers: [ModelContainer] = []
+    private var retainedContexts: [ModelContext] = []
+
     override func tearDown() {
+        retainedContexts.removeAll()
+        retainedContainers.removeAll()
         for key in touchedKeys {
             if let value = savedDefaults[key] {
                 UserDefaults.standard.set(value, forKey: key)
@@ -54,7 +63,10 @@ final class Round8SettingsDataIntegrityTests: XCTestCase {
         let container = try ModelContainer(
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        return container.mainContext
+        let context = container.mainContext
+        retainedContainers.append(container)
+        retainedContexts.append(context)
+        return context
     }
 
     private func txn(fingerprint: String, amountMinor: Int = 12800,

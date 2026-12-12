@@ -482,13 +482,19 @@ enum GeminiReceiptParser {
             if token == "RP" { return "IDR" }
             if knownCurrencies.contains(token) { return token }
         }
-        let lower = raw.lowercased()
-        if lower.contains("euro") { return "EUR" }
-        if lower.contains("yen") { return "JPY" }
-        if lower.contains("won") { return "KRW" }
-        if lower.contains("baht") { return "THB" }
-        if lower.contains("pound") { return "GBP" }
-        if lower.contains("yuan") { return "CNY" }
+        // 英文幣名同 ISO 代碼一樣用成個 token 對，唔用子字串：
+        // 「EUROPE」唔係 euro、「wonder」唔係 won（CI v33）。
+        for token in tokens {
+            switch token {
+            case "EURO", "EUROS": return "EUR"
+            case "YEN": return "JPY"
+            case "WON": return "KRW"
+            case "BAHT": return "THB"
+            case "POUND", "POUNDS": return "GBP"
+            case "YUAN": return "CNY"
+            default: break
+            }
+        }
         if raw.contains("¥") || raw.contains("￥") { return "JPY" }
         if raw == "$" || raw == "＄" { return "HKD" }
         // 認唔出但係三個英文字母（例如 KWD）：保留原代碼俾用戶核對，

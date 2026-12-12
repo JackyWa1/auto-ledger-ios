@@ -159,9 +159,12 @@ final class HKOvernightLogicTests: XCTestCase {
         let categorySum = LedgerStats.categoryTotals(confirmed, direction: .expense)
             .reduce(0) { $0 + $1.total }
         XCTAssertEqual(categorySum, 12800)
-        // 直接傳未過濾清單入 total，垃圾桶都唔可以計（預算提醒 fetch 全部嗰種 caller）。
+        // 直接傳未過濾清單入 total，垃圾桶同待確認都唔可以計
+        // （預算提醒 fetch 全部嗰種 caller；Round 8 起 total 自己
+        // 篩 pending，見 Round8StatsYearSimulationTests 專門回歸）。
+        // total 唔篩月份，所以 1 月／11 月已確認支出照計。
         XCTAssertEqual(LedgerStats.total(december, direction: .expense),
-                       12800 + 99000 + 5000 + 7000)
+                       12800 + 5000 + 7000)
     }
 
     func testLedgerFormatLeapAndYearRollover() {
@@ -676,6 +679,7 @@ final class HKOvernightLogicTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         let now = Date()
         var future = RecurringRule(merchant: "下月訂閱", amountMinor: 7800, dayOfMonth: 1)
         future.frequencyRaw = "monthly"
@@ -771,6 +775,7 @@ final class HKOvernightLogicTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         let inserted = ChingCSVImporter.performImport(
             preview: preview, choices: ["拼多多": .addNew],
             context: context, ledgerName: "個人")
@@ -812,6 +817,7 @@ final class HKOvernightLogicTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         _ = StatementImporter.importCSV(text: text, context: context, ledgerName: "個人")
         var stored = try context.fetch(FetchDescriptor<LedgerTransaction>())
         XCTAssertEqual(stored.count, 3)
@@ -887,6 +893,7 @@ final class HKOvernightLogicTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         let message = BackupHelper.restore(data: data, context: context, mode: .overwrite)
         XCTAssertTrue(message.contains("新增 6"), "實際：\(message)")
         let restored = try context.fetch(FetchDescriptor<LedgerTransaction>())
@@ -954,6 +961,7 @@ final class HKOvernightLogicTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         let message = BackupHelper.restore(
             data: Data(oldJSON.utf8), context: context, mode: .overwrite)
         XCTAssertTrue(message.contains("新增 1"), "實際：\(message)")
@@ -1301,6 +1309,7 @@ final class HKOvernightLogicTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         RecurringGenerator.generateDue(context: context)
         let generated = try context.fetch(FetchDescriptor<LedgerTransaction>())
         XCTAssertEqual(generated.count, 1)
@@ -1473,6 +1482,7 @@ final class HKOvernightLogicTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
+        defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         let transaction = txn(date(2026, 12, 1), merchant: "拼多多", amountMinor: 5000,
                               category: .other, fingerprint: "learn-rename",
                               customCategoryName: "舊分類")

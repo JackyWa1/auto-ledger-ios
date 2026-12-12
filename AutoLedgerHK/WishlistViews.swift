@@ -8,7 +8,9 @@ import SwiftUI
 //   GET  {base}/api/wishes?sort=hot|new
 //        -> { wishes: [{ id, nickname, category, title, body, likes, createdAt, devReply? }] }
 //   POST {base}/api/wishes { nickname, category, title, body, deviceId, honeypot: "" }
-//   POST {base}/api/wishes/{id}/like { deviceId } -> { likes, liked }
+//        -> 201 { ok, wish }（wish 即刻本機顯示，唔等 KV 最終一致性）
+//   POST {base}/api/wishes/{id}/like { deviceId } -> { likes, liked, alreadyLiked }
+// 錯誤格式：{ ok: false, error: { code, message } }（message 係中文，app 按 code 本地化）
 // UI 截圖測試（-UITestSeedData）用本機示範許願，完全唔出網絡，截圖 deterministic。
 
 enum WishlistAPI {
@@ -27,24 +29,89 @@ enum WishlistAPI {
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
+        // 許願列表唔好食 URL cache 舊資料（提交／讚好後即刻刷新要見到最新）。
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
     }
 
-    /// 檢查 HTTP 狀態；非 2xx 就盡量抽後端 { error: "..." } 訊息俾用戶睇。
+    /// 檢查 HTTP 狀態；非 2xx 就抽後端 { error: { code, message } }，
+    /// code 留返俾 WishlistError 本地化（後端 message 只有中文）。
     private static func validate(data: Data, response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else {
-            throw WishlistError.server(nil)
+            throw WishlistError.server(message: nil, code: nil, statusCode: 0)
         }
         guard (200..<300).contains(http.statusCode) else {
             var message: String? = nil
+            var code: String? = nil
             if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                message = (object["error"] as? String)
-                    ?? ((object["error"] as? [String: Any])?["message"] as? String)
-                    ?? (object["message"] as? String)
+                if let errorObject = object["error"] as? [String: Any] {
+                    message = errorObject["message"] as? String
+                    code = errorObject["code"] as? String
+                }
+                message = message ?? (object["error"] as? String) ?? (object["message"] as? String)
+                code = code ?? (object["code"] as? String)
             }
-            throw WishlistError.server(message)
+            throw WishlistError.server(
+                message: sanitizedServerMessage(message),
+                code: code,
+                statusCode: http.statusCode
+            )
         }
+    }
+
+    /// 後端錯誤訊息顯示前清理：壓走換行／控制字元、截長，
+    /// 唔好俾異常回覆喺 banner 塞一大段字或者偽造介面文字。
+    static func sanitizedServerMessage(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !cleaned.isEmpty else { return nil }
+        return String(cleaned.prefix(200))
+    }
+
+    /// path segment 編碼：只留 unreserved 字元，
+    /// id 入面嘅「/ ? #」一定要 encode，唔可以變成額外路徑段。
+    /// （.urlPathAllowed 唔 encode「/」，唔啱用。）
+    static func encodedPathComponent(_ value: String) -> String {
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
+    }
+
+    /// 列表解碼（容錯）：一筆壞資料跳過、重複 id 去重，唔拖冧成個列表；
+    /// 但成個回覆唔係預期形狀（冇 wishes 欄位等）就照 throw badResponse，
+    /// 唔好扮「暫時未有許願」誤導用戶。
+    static func decodeWishes(data: Data) throws -> [Wish] {
+        // 後端最多回 200 筆、每筆欄位有長度上限；4MB 以上一定唔正常。
+        guard data.count <= 4_000_000 else { throw WishlistError.badResponse }
+        do {
+            return try JSONDecoder().decode(WishListResponse.self, from: data).wishes
+        } catch {
+            throw WishlistError.badResponse
+        }
+    }
+
+    /// 讚好回覆解碼（永不 throw）：HTTP 2xx 即係後端已計到，
+    /// 回覆格式再怪都唔好當失敗還原樂觀讚好，否則用戶重撳只會撞 alreadyLiked。
+    static func decodeLikeResponse(data: Data) -> WishLikeResponse {
+        guard data.count <= 256_000,
+              let decoded = try? JSONDecoder().decode(WishLikeResponse.self, from: data) else {
+            return WishLikeResponse(likes: nil, liked: true, alreadyLiked: false)
+        }
+        return decoded
+    }
+
+    /// 提交回覆入面嘅新許願（解唔到就 nil）：201 即係已建立，
+    /// 解碼失敗唔可以報「提交唔到」引用戶重複提交。
+    static func decodeSubmittedWish(data: Data) -> Wish? {
+        guard data.count <= 256_000 else { return nil }
+        if let response = try? JSONDecoder().decode(WishSubmitResponse.self, from: data),
+           let wish = response.wish {
+            return wish
+        }
+        return try? JSONDecoder().decode(Wish.self, from: data)
     }
 
     static func fetchWishes(sort: WishSort) async throws -> [Wish] {
@@ -54,14 +121,11 @@ enum WishlistAPI {
         )
         let (data, response) = try await URLSession.shared.data(for: request)
         try validate(data: data, response: response)
-        do {
-            return try JSONDecoder().decode(WishListResponse.self, from: data).wishes
-        } catch {
-            throw WishlistError.badResponse
-        }
+        return try decodeWishes(data: data)
     }
 
-    static func submitWish(nickname: String, category: String, title: String, body: String, deviceID: String) async throws {
+    /// 回傳後端建立嘅許願（解唔到就 nil，但提交本身已成功）。
+    static func submitWish(nickname: String, category: String, title: String, body: String, deviceID: String) async throws -> Wish? {
         var request = try makeRequest(path: "/api/wishes")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -76,28 +140,27 @@ enum WishlistAPI {
         request.httpBody = try JSONEncoder().encode(payload)
         let (data, response) = try await URLSession.shared.data(for: request)
         try validate(data: data, response: response)
+        return decodeSubmittedWish(data: data)
     }
 
     static func likeWish(id: String, deviceID: String) async throws -> WishLikeResponse {
-        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        var request = try makeRequest(path: "/api/wishes/\(encodedID)/like")
+        var request = try makeRequest(path: "/api/wishes/\(encodedPathComponent(id))/like")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(WishLikePayload(deviceId: deviceID))
         let (data, response) = try await URLSession.shared.data(for: request)
         try validate(data: data, response: response)
-        do {
-            return try JSONDecoder().decode(WishLikeResponse.self, from: data)
-        } catch {
-            throw WishlistError.badResponse
-        }
+        return decodeLikeResponse(data: data)
     }
 }
 
 enum WishlistError: LocalizedError {
     case invalidURL
     case badResponse
-    case server(String?)
+    /// 本機驗證失敗（訊息已按 app 語言組好）。
+    case validation(String)
+    /// 後端非 2xx：message 係後端中文原文，code 用嚟本地化。
+    case server(message: String?, code: String?, statusCode: Int)
 
     var errorDescription: String? {
         switch self {
@@ -105,12 +168,117 @@ enum WishlistError: LocalizedError {
             return AppLanguage.text("許願服務網址未設定好，請稍後再試。", "The wishlist service address is not set up yet. Please try again later.")
         case .badResponse:
             return AppLanguage.text("伺服器回覆格式唔啱，請稍後再試。", "The server returned an unexpected response. Please try again later.")
-        case .server(let message):
-            if let message, !message.isEmpty {
+        case .validation(let message):
+            return message
+        case .server(let message, let code, let statusCode):
+            return Self.serverMessage(message: message, code: code, statusCode: statusCode)
+        }
+    }
+
+    /// 後端已知中文訊息 → 英文（英文介面唔好直接出中文原文）。
+    private static let knownMessageTranslations: [String: String] = [
+        "暱稱最多 20 個字": "Nickname can be at most 20 characters.",
+        "標題要 2 至 60 個字": "Title must be 2 to 60 characters.",
+        "內容最多 500 個字": "Details can be at most 500 characters.",
+        "分類唔正確，可用：feature / bug / improvement / other（或新功能 / 報錯 / 改進建議 / 其他）":
+            "That category is not valid. Please choose another category.",
+        "需要 deviceId": "This device could not be identified. Please try again.",
+        "連結太多，唔可以提交": "Too many links — this wish cannot be submitted.",
+        "內容包含唔適當字眼，唔可以提交": "This wish contains inappropriate words and cannot be submitted.",
+        "提交太頻密，請遲啲再試（每小時最多 3 個、每日最多 10 個願望）":
+            "Submitting too often. Please try again later (max 3 wishes per hour, 10 per day).",
+        "搵唔到呢個願望": "That wish could not be found. It may have been removed.",
+        "搵唔到呢個路徑": "The wishlist service could not be found. Please try again later.",
+        "請求內容唔係有效 JSON": "Submission failed. Please try again.",
+        "提交失敗，請再試一次": "Submission failed. Please try again."
+    ]
+
+    private static func serverMessage(message: String?, code: String?, statusCode: Int) -> String {
+        // 已知 code 優先用本地化訊息（rate limit／spam／搵唔到）。
+        switch code {
+        case "rate_limited":
+            return AppLanguage.text(
+                "提交太頻密，請遲啲再試（每小時最多 3 個、每日最多 10 個願望）。",
+                "Submitting too often. Please try again later (max 3 wishes per hour, 10 per day).")
+        case "invalid_json", "invalid_submission":
+            return AppLanguage.text("提交失敗，請再試一次。", "Submission failed. Please try again.")
+        default:
+            break
+        }
+        if let message, !message.isEmpty {
+            if !AppLanguage.isEnglish {
                 return message
             }
+            if let translated = knownMessageTranslations[message] {
+                return translated
+            }
+            // 英文介面遇到未知中文訊息：出英文兜底，好過出睇唔明嘅原文；
+            // 非中文訊息（例如英文原文）就照出，保留資訊。
+            if !message.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) {
+                return message
+            }
+            return "The server rejected the request. Please check your wish and try again."
+        }
+        switch statusCode {
+        case 429:
+            return AppLanguage.text("提交太頻密，請遲啲再試。", "Submitting too often. Please try again later.")
+        case 404:
+            return AppLanguage.text("搵唔到相關內容，可能已經被移除。", "That content could not be found. It may have been removed.")
+        case 400..<500:
+            return AppLanguage.text("提交唔到，請檢查內容再試。", "Could not submit. Please check your wish and try again.")
+        default:
             return AppLanguage.text("伺服器暫時用唔到，請稍後再試。", "The server is unavailable right now. Please try again later.")
         }
+    }
+
+    /// 統一錯誤 → 用戶訊息：分開離線／逾時／取消，唔好一律「網絡連唔到」。
+    static func message(for error: Error) -> String {
+        if let wishlistError = error as? WishlistError, let description = wishlistError.errorDescription {
+            return description
+        }
+        if isCancellation(error) {
+            return AppLanguage.text("已取消。", "Cancelled.")
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
+                 .internationalRoamingOff, .cannotFindHost, .dnsLookupFailed:
+                return AppLanguage.text("網絡連唔到，請檢查連線再試。", "Could not connect. Check your connection and try again.")
+            case .timedOut:
+                return AppLanguage.text("連線逾時，請稍後再試。", "The connection timed out. Please try again later.")
+            case .secureConnectionFailed, .serverCertificateUntrusted,
+                 .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
+                 .serverCertificateNotYetValid, .clientCertificateRejected:
+                return AppLanguage.text("安全連線失敗，請稍後再試。", "The secure connection failed. Please try again later.")
+            default:
+                break
+            }
+        }
+        return AppLanguage.text("網絡連唔到，請檢查連線再試。", "Could not connect. Check your connection and try again.")
+    }
+
+    /// 用戶離開頁面／下拉刷新被系統取消唔係錯誤，唔應該彈錯誤訊息。
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
+    }
+}
+
+/// 表單／後端共用長度上限。後端用 [...str].length（code point）計，
+/// app 要跟 unicodeScalars 計，emoji 組合字先唔會 app 過到、後端先拒。
+enum WishLimits {
+    static let nickname = 20
+    static let title = 60
+    static let body = 500
+
+    static func scalarCount(_ text: String) -> Int {
+        text.unicodeScalars.count
+    }
+
+    static func truncated(_ text: String, scalarLimit: Int) -> String {
+        guard scalarCount(text) > scalarLimit else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.prefix(scalarLimit)))
     }
 }
 
@@ -136,58 +304,189 @@ extension Wish: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // id 容忍字串或數字，後端用邊種都入到。
+        // id 容忍字串或數字，後端用邊種都入到；空白／超長 id 當壞資料，
+        // 喺列表層面跳過嗰筆（讚好 URL 同 likedIDs 都靠 id，唔可以係空）。
+        let rawID: String
         if let stringID = try? container.decode(String.self, forKey: .id) {
-            id = stringID
+            rawID = stringID
         } else if let intID = try? container.decode(Int.self, forKey: .id) {
-            id = String(intID)
+            rawID = String(intID)
         } else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: container, debugDescription: "Wish id missing")
         }
-        // 除 id 外全部容錯：一筆資料欄位唔齊都唔好拖冧成個列表。
-        nickname = (try? container.decodeIfPresent(String.self, forKey: .nickname)) ?? nil ?? ""
-        category = (try? container.decodeIfPresent(String.self, forKey: .category)) ?? nil ?? ""
-        title = (try? container.decodeIfPresent(String.self, forKey: .title)) ?? nil ?? ""
-        body = (try? container.decodeIfPresent(String.self, forKey: .body)) ?? nil ?? ""
-        if let intLikes = try? container.decode(Int.self, forKey: .likes) {
-            likes = max(0, intLikes)
-        } else if let doubleLikes = try? container.decode(Double.self, forKey: .likes),
-                  doubleLikes.isFinite {
-            // 超大／負數 likes 唔好令 Int() 轉換 crash 或者顯示負讚。
-            likes = Int(min(max(doubleLikes.rounded(), 0), 1_000_000_000))
-        } else {
-            likes = 0
+        let trimmedID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty, trimmedID.count <= 512 else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: container, debugDescription: "Wish id invalid")
         }
+        id = trimmedID
+        // 除 id 外全部容錯：一筆資料欄位唔齊都唔好拖冧成個列表。
+        // 顯示文字一律清理控制／雙向字元同截長，防異常資料塞爆 UI 或偽造文字方向。
+        nickname = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .nickname)) ?? nil, limit: 100)
+        category = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .category)) ?? nil, limit: 100)
+        title = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .title)) ?? nil, limit: 300)
+        body = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .body)) ?? nil, limit: 5000, allowNewlines: true)
+        likes = Wish.flexibleLikes(from: container, forKey: .likes) ?? 0
         createdAt = (try? Wish.decodeDate(from: container)) ?? Date(timeIntervalSince1970: 0)
-        devReply = (try? container.decodeIfPresent(String.self, forKey: .devReply)) ?? nil
-        status = (try? container.decodeIfPresent(String.self, forKey: .status)) ?? nil
+        let reply = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .devReply)) ?? nil, limit: 5000, allowNewlines: true)
+        devReply = reply.isEmpty ? nil : reply
+        let statusText = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .status)) ?? nil, limit: 100)
+        status = statusText.isEmpty ? nil : statusText
     }
 
-    /// createdAt 容忍 ISO8601 字串（有冇小數秒都得）或 epoch 秒／毫秒數字。
+    /// 清理顯示文字：去控制字元（內文保留換行）、雙向覆寫字元、BOM，
+    /// trim 頭尾，截到上限。ZWJ 保留，emoji 組合字唔受影響。
+    static func cleanedText(_ raw: String?, limit: Int, allowNewlines: Bool = false) -> String {
+        guard let raw else { return "" }
+        var scalars = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            switch scalar.value {
+            case 0x202A...0x202E, 0x2066...0x2069, 0x061C, 0xFEFF:
+                continue
+            case 0x0A where allowNewlines:
+                scalars.append(scalar)
+            case 0x09 where allowNewlines:
+                scalars.append(scalar)
+            case 0x00...0x1F, 0x7F...0x9F:
+                continue
+            default:
+                scalars.append(scalar)
+            }
+        }
+        let cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(cleaned.prefix(limit))
+    }
+
+    /// likes 容忍 Int／Double／數字字串，clamp 0...10 億；
+    /// 超大／負數／NaN 唔好令 Int() 轉換 crash 或者顯示負讚。解唔到回 nil。
+    static func flexibleLikes<Key: CodingKey>(from container: KeyedDecodingContainer<Key>, forKey key: Key) -> Int? {
+        if let intLikes = try? container.decode(Int.self, forKey: key) {
+            return min(max(intLikes, 0), 1_000_000_000)
+        }
+        let doubleLikes: Double?
+        if let value = try? container.decode(Double.self, forKey: key) {
+            doubleLikes = value
+        } else if let text = try? container.decode(String.self, forKey: key) {
+            doubleLikes = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            doubleLikes = nil
+        }
+        guard let doubleLikes, doubleLikes.isFinite else { return nil }
+        return Int(min(max(doubleLikes.rounded(), 0), 1_000_000_000))
+    }
+
+    /// createdAt 容忍 ISO8601 字串（有冇小數秒／時區都得）、epoch 秒／毫秒
+    /// 數字或數字字串；結果 clamp 喺 1970...2100，異常值唔好令相對時間亂晒。
     private static func decodeDate(from container: KeyedDecodingContainer<CodingKeys>) throws -> Date {
+        func clamped(_ interval: TimeInterval) -> Date {
+            Date(timeIntervalSince1970: min(max(interval, 0), 4_102_444_800))
+        }
         if let text = try? container.decode(String.self, forKey: .createdAt) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let fractional = ISO8601DateFormatter()
             fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = fractional.date(from: text) {
-                return date
+            if let date = fractional.date(from: trimmed) {
+                return clamped(date.timeIntervalSince1970)
             }
             let plain = ISO8601DateFormatter()
             plain.formatOptions = [.withInternetDateTime]
-            if let date = plain.date(from: text) {
-                return date
+            if let date = plain.date(from: trimmed) {
+                return clamped(date.timeIntervalSince1970)
+            }
+            // 無時區 ISO 字串當 UTC 解，唔好成筆跌去 epoch 0。
+            for format in ["yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"] {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = format
+                if let date = formatter.date(from: trimmed) {
+                    return clamped(date.timeIntervalSince1970)
+                }
+            }
+            if let number = Double(trimmed), number.isFinite {
+                return clamped(number > 100_000_000_000 ? number / 1000 : number)
             }
             throw DecodingError.dataCorruptedError(forKey: .createdAt, in: container, debugDescription: "createdAt is not ISO8601")
         }
-        if let number = try? container.decode(Double.self, forKey: .createdAt) {
+        if let number = try? container.decode(Double.self, forKey: .createdAt), number.isFinite {
             // 大過 10^11 當毫秒，否則當秒。
-            return Date(timeIntervalSince1970: number > 100_000_000_000 ? number / 1000 : number)
+            return clamped(number > 100_000_000_000 ? number / 1000 : number)
         }
         throw DecodingError.dataCorruptedError(forKey: .createdAt, in: container, debugDescription: "createdAt missing")
     }
 }
 
+/// 單筆容錯包裝：一筆解唔到回 nil，唔好拖冧成個 array 解碼。
+private struct LossyWish: Decodable {
+    var wish: Wish?
+
+    init(from decoder: Decoder) throws {
+        wish = try? Wish(from: decoder)
+    }
+}
+
 private struct WishListResponse: Decodable {
     var wishes: [Wish]
+
+    private enum CodingKeys: String, CodingKey {
+        case wishes
+    }
+
+    init(from decoder: Decoder) throws {
+        // 容忍頂層直接係 array（{ wishes: [...] } 係現行 contract）。
+        if var unkeyed = try? decoder.unkeyedContainer() {
+            wishes = Self.lossyWishes(from: &unkeyed)
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard container.contains(.wishes) else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.wishes,
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "wishes missing")
+            )
+        }
+        if try container.decodeNil(forKey: .wishes) {
+            wishes = []
+            return
+        }
+        // wishes 唔係 array 就 throw（nestedUnkeyedContainer 會 throw），
+        // 唔好扮空列表。
+        var nested = try container.nestedUnkeyedContainer(forKey: .wishes)
+        wishes = Self.lossyWishes(from: &nested)
+    }
+
+    /// 跳過壞筆、重複 id 只留第一筆（ForEach id 重複會令 SwiftUI 行為唔定）、
+    /// 最多 500 筆（後端最多回 200，留有餘地）。
+    private static func lossyWishes(from container: inout UnkeyedDecodingContainer) -> [Wish] {
+        var result: [Wish] = []
+        var seenIDs = Set<String>()
+        while !container.isAtEnd {
+            guard let element = try? container.decode(LossyWish.self),
+                  let wish = element.wish,
+                  seenIDs.insert(wish.id).inserted else {
+                continue
+            }
+            result.append(wish)
+            if result.count >= 500 { break }
+        }
+        return result
+    }
+}
+
+private struct WishSubmitResponse: Decodable {
+    var wish: Wish?
+
+    private enum CodingKeys: String, CodingKey {
+        case wish
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let lossy = try? container.decodeIfPresent(LossyWish.self, forKey: .wish) {
+            wish = lossy?.wish
+        } else {
+            wish = nil
+        }
+    }
 }
 
 private struct WishSubmitPayload: Encodable {
@@ -203,9 +502,47 @@ private struct WishLikePayload: Encodable {
     var deviceId: String
 }
 
-struct WishLikeResponse: Decodable {
-    var likes: Int
+struct WishLikeResponse {
+    /// 後端回嘅最新讚數；回覆冇呢個欄位就 nil（保留樂觀數字，唔好歸零）。
+    var likes: Int?
     var liked: Bool
+    /// 後端話之前已經讚過：讚數已包含自己嗰讚，本機要保持已讚狀態。
+    var alreadyLiked: Bool
+}
+
+extension WishLikeResponse: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case likes, liked, alreadyLiked
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        likes = Wish.flexibleLikes(from: container, forKey: .likes)
+        alreadyLiked = Self.flexibleBool(from: container, forKey: .alreadyLiked) ?? false
+        // liked 缺失但 HTTP 2xx：當已計到；alreadyLiked 亦即係已讚。
+        liked = (Self.flexibleBool(from: container, forKey: .liked) ?? true) || alreadyLiked
+    }
+
+    /// Bool 容忍 true/false、1/0、"true"/"false" 等寫法。
+    private static func flexibleBool(from container: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys) -> Bool? {
+        if let value = try? container.decode(Bool.self, forKey: key) {
+            return value
+        }
+        if let value = try? container.decode(Int.self, forKey: key) {
+            return value != 0
+        }
+        if let value = try? container.decode(Double.self, forKey: key) {
+            return value != 0
+        }
+        if let text = try? container.decode(String.self, forKey: key) {
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes": return true
+            case "false", "0", "no": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
 }
 
 enum WishSort: String, CaseIterable {
@@ -296,6 +633,11 @@ final class WishlistViewModel: ObservableObject {
     private var hasLoaded = false
     private var loadGeneration = 0
     private var seedSubmitCounter = 0
+    /// 自己啱啱提交、後端列表未必即刻見到嘅許願（KV 最終一致性）：
+    /// 刷新嗰陣合併返入去，直到後端列表真係包含佢為止，唔好俾用戶以為唔見咗而重複提交。
+    private var locallySubmittedWishes: [Wish] = []
+    /// 已確認讚好嘅讚數下限：後端列表 stale 嗰陣讚數唔好倒退。
+    private var likeCountFloors: [String: Int] = [:]
 
     private static let deviceIDKey = "wishlistDeviceID"
     private static let likedIDsKey = "wishlistLikedIDs"
@@ -313,14 +655,17 @@ final class WishlistViewModel: ObservableObject {
             likedIDs = ["uitest-wish-1"]
         } else {
             let defaults = UserDefaults.standard
-            if let existing = defaults.string(forKey: Self.deviceIDKey), !existing.isEmpty {
+            // 空白 deviceId 後端會拒（需要 deviceId），當冇咁重新產生。
+            if let existing = defaults.string(forKey: Self.deviceIDKey),
+               !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 deviceID = existing
             } else {
                 let generated = UUID().uuidString
                 defaults.set(generated, forKey: Self.deviceIDKey)
                 deviceID = generated
             }
-            likedIDs = Set(defaults.stringArray(forKey: Self.likedIDsKey) ?? [])
+            likedIDs = Set((defaults.stringArray(forKey: Self.likedIDsKey) ?? [])
+                .filter { !$0.isEmpty && $0.count <= 512 })
         }
     }
 
@@ -334,12 +679,12 @@ final class WishlistViewModel: ObservableObject {
     }
 
     func load() async {
-        hasLoaded = true
         actionError = nil
         if isSeedMode {
             wishes = Self.sortedSamples(sort: sort)
             loadError = nil
             isLoading = false
+            hasLoaded = true
             return
         }
         isLoading = true
@@ -349,18 +694,66 @@ final class WishlistViewModel: ObservableObject {
             let fetched = try await WishlistAPI.fetchWishes(sort: sort)
             // 快速切換排序嗰陣，舊請求遲返唔好覆蓋新排序嘅結果。
             guard generation == loadGeneration else { return }
-            wishes = fetched
+            let fetchedIDs = Set(fetched.map(\.id))
+            wishes = Self.mergedWishes(
+                fetched: fetched,
+                locallySubmitted: locallySubmittedWishes,
+                likeCountFloors: likeCountFloors,
+                sort: sort
+            )
+            // 後端列表已經包含嘅本機許願唔使再合併。
+            locallySubmittedWishes.removeAll { fetchedIDs.contains($0.id) }
             loadError = nil
+            // 成功先算載入過：失敗／取消之後返嚟要自動重試，唔好停喺空列表。
+            hasLoaded = true
         } catch {
             guard generation == loadGeneration else { return }
-            // 有舊資料就保留顯示，淨係喺冇資料嗰陣先出全屏錯誤。
-            if wishes.isEmpty {
-                loadError = Self.message(for: error)
-            } else {
-                actionError = Self.message(for: error)
+            // 離開頁面令請求取消唔係錯誤，唔彈訊息。
+            if !WishlistError.isCancellation(error) {
+                // 有舊資料就保留顯示，淨係喺冇資料嗰陣先出全屏錯誤。
+                if wishes.isEmpty {
+                    loadError = Self.message(for: error)
+                } else {
+                    actionError = Self.message(for: error)
+                }
             }
         }
-        isLoading = false
+        if generation == loadGeneration {
+            isLoading = false
+        }
+    }
+
+    /// 合併後端列表＋本機啱提交嘅許願＋讚數下限。
+    /// 本機許願後端未見到就按排序插入；已經喺列表就唔重複。
+    nonisolated static func mergedWishes(
+        fetched: [Wish],
+        locallySubmitted: [Wish],
+        likeCountFloors: [String: Int],
+        sort: WishSort
+    ) -> [Wish] {
+        var result = fetched.map { wish in
+            var wish = wish
+            if let floor = likeCountFloors[wish.id] {
+                wish.likes = max(wish.likes, floor)
+            }
+            return wish
+        }
+        let fetchedIDs = Set(result.map(\.id))
+        for local in locallySubmitted where !fetchedIDs.contains(local.id) {
+            var local = local
+            if let floor = likeCountFloors[local.id] {
+                local.likes = max(local.likes, floor)
+            }
+            let insertIndex: Int
+            switch sort {
+            case .newest:
+                insertIndex = result.firstIndex { $0.createdAt < local.createdAt } ?? result.count
+            case .hot:
+                insertIndex = result.firstIndex { $0.likes < local.likes } ?? result.count
+            }
+            result.insert(local, at: insertIndex)
+        }
+        return result
     }
 
     func selectSort(_ newSort: WishSort) {
@@ -375,8 +768,12 @@ final class WishlistViewModel: ObservableObject {
 
     /// 讚好（只可一次）：先樂觀更新，後端失敗就還原並顯示錯誤。
     func like(_ wish: Wish) {
-        guard !likedIDs.contains(wish.id), !likingIDs.contains(wish.id) else { return }
+        guard !wish.id.isEmpty,
+              !likedIDs.contains(wish.id), !likingIDs.contains(wish.id) else { return }
         actionError = nil
+        // 還原要用讚之前嘅數字做基準：期間刷新過列表嘅話，
+        // 盲目 -1 會扣埋其他人嘅讚。
+        let likesBefore = wishes.first(where: { $0.id == wish.id })?.likes ?? wish.likes
         likedIDs.insert(wish.id)
         updateLikes(id: wish.id, delta: 1)
         persistLikedIDs()
@@ -386,24 +783,68 @@ final class WishlistViewModel: ObservableObject {
         Task {
             do {
                 let response = try await WishlistAPI.likeWish(id: wish.id, deviceID: deviceID)
-                setLikes(id: wish.id, likes: response.likes)
-                if !response.liked {
-                    // 後端話冇計到（例如之前已經讚過）：還原本機讚好狀態。
+                if response.liked {
+                    // alreadyLiked 都係已讚（讚數已包自己嗰讚），保持已讚狀態，
+                    // 唔好還原俾用戶無限重撳。
+                    if let likes = response.likes {
+                        setLikes(id: wish.id, likes: likes)
+                        likeCountFloors[wish.id] = max(0, likes)
+                    } else if let current = wishes.first(where: { $0.id == wish.id })?.likes {
+                        likeCountFloors[wish.id] = current
+                    }
+                } else {
+                    // 後端話冇計到：還原本機讚好狀態同樂觀數字。
                     likedIDs.remove(wish.id)
+                    likeCountFloors.removeValue(forKey: wish.id)
                     persistLikedIDs()
+                    if let likes = response.likes {
+                        setLikes(id: wish.id, likes: likes)
+                    } else {
+                        rollbackOptimisticLike(id: wish.id, likesBefore: likesBefore)
+                    }
                 }
             } catch {
                 likedIDs.remove(wish.id)
-                updateLikes(id: wish.id, delta: -1)
+                likeCountFloors.removeValue(forKey: wish.id)
+                rollbackOptimisticLike(id: wish.id, likesBefore: likesBefore)
                 persistLikedIDs()
-                actionError = Self.message(for: error)
+                if !WishlistError.isCancellation(error) {
+                    actionError = Self.message(for: error)
+                }
             }
             likingIDs.remove(wish.id)
         }
     }
 
-    /// 提交許願；成功後切去「最新」重新載入，等用戶即刻見到自己嗰個。
+    /// 還原樂觀 +1：而家個數仲係「讚之前 +1」先至還原；
+    /// 期間刷新攞到新數字就信新數字，唔好扣錯。
+    private func rollbackOptimisticLike(id: String, likesBefore: Int) {
+        guard let index = wishes.firstIndex(where: { $0.id == id }),
+              wishes[index].likes == likesBefore + 1 else { return }
+        wishes[index].likes = likesBefore
+    }
+
+    /// 提交許願；成功後切去「最新」，即刻本機顯示自己嗰個再背景刷新。
+    /// 本機先驗證（長度跟後端 code point 計法），唔合規唔出網絡。
     func submit(nickname: String, category: WishCategory, title: String, body: String) async throws {
+        let nickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nickname.isEmpty, WishLimits.scalarCount(nickname) <= WishLimits.nickname else {
+            throw WishlistError.validation(AppLanguage.text(
+                "暱稱要填，最多 \(WishLimits.nickname) 個字。",
+                "Please enter a nickname (at most \(WishLimits.nickname) characters)."))
+        }
+        guard WishLimits.scalarCount(title) >= 2, WishLimits.scalarCount(title) <= WishLimits.title else {
+            throw WishlistError.validation(AppLanguage.text(
+                "標題要 2 至 \(WishLimits.title) 個字。",
+                "Title must be 2 to \(WishLimits.title) characters."))
+        }
+        guard !body.isEmpty, WishLimits.scalarCount(body) <= WishLimits.body else {
+            throw WishlistError.validation(AppLanguage.text(
+                "詳細內容要填，最多 \(WishLimits.body) 個字。",
+                "Please enter details (at most \(WishLimits.body) characters)."))
+        }
         if isSeedMode {
             seedSubmitCounter += 1
             let wish = Wish(
@@ -421,7 +862,7 @@ final class WishlistViewModel: ObservableObject {
             notice = AppLanguage.text("許願已提交，多謝你！", "Wish submitted — thank you!")
             return
         }
-        try await WishlistAPI.submitWish(
+        let submittedWish = try await WishlistAPI.submitWish(
             nickname: nickname,
             category: category.rawValue,
             title: title,
@@ -430,8 +871,29 @@ final class WishlistViewModel: ObservableObject {
         )
         UserDefaults.standard.set(nickname, forKey: Self.nicknameKey)
         sort = .newest
-        await load()
-        notice = AppLanguage.text("許願已提交，多謝你！", "Wish submitted — thank you!")
+        if let submittedWish {
+            // 後端 KV 最終一致性：列表未必即刻有自己嗰個，先本機插入，
+            // 之後刷新靠 locallySubmittedWishes 合併，唔會閃走。
+            locallySubmittedWishes.removeAll { $0.id == submittedWish.id }
+            locallySubmittedWishes.insert(submittedWish, at: 0)
+            locallySubmittedWishes = Array(locallySubmittedWishes.prefix(10))
+            wishes.sort { $0.createdAt > $1.createdAt }
+            wishes = Self.mergedWishes(
+                fetched: wishes,
+                locallySubmitted: locallySubmittedWishes,
+                likeCountFloors: likeCountFloors,
+                sort: sort
+            )
+            loadError = nil
+            hasLoaded = true
+            notice = AppLanguage.text("許願已提交，多謝你！", "Wish submitted — thank you!")
+            // 背景刷新攞最新列表，唔好要用戶等刷新先閂到表單。
+            Task { await load() }
+        } else {
+            // 回覆解唔到新許願：唯有等刷新，成功訊息照出（提交本身已成功）。
+            await load()
+            notice = AppLanguage.text("許願已提交，多謝你！", "Wish submitted — thank you!")
+        }
     }
 
     private func updateLikes(id: String, delta: Int) {
@@ -446,14 +908,11 @@ final class WishlistViewModel: ObservableObject {
 
     private func persistLikedIDs() {
         guard !isSeedMode else { return }
-        UserDefaults.standard.set(Array(likedIDs), forKey: Self.likedIDsKey)
+        UserDefaults.standard.set(likedIDs.sorted(), forKey: Self.likedIDsKey)
     }
 
     private static func message(for error: Error) -> String {
-        if let wishlistError = error as? WishlistError, let description = wishlistError.errorDescription {
-            return description
-        }
-        return AppLanguage.text("網絡連唔到，請檢查連線再試。", "Could not connect. Check your connection and try again.")
+        WishlistError.message(for: error)
     }
 
     /// 截圖示範許願（跟批准 mockup）；時間相對而家推算，顯示文字每次一致。
@@ -1077,9 +1536,9 @@ private struct WishFormView: View {
     @State private var isSubmitting = false
     @State private var errorMessage: String? = nil
 
-    private let nicknameLimit = 20
-    private let titleLimit = 60
-    private let bodyLimit = 500
+    private let nicknameLimit = WishLimits.nickname
+    private let titleLimit = WishLimits.title
+    private let bodyLimit = WishLimits.body
 
     private func t(_ zh: String, _ en: String) -> String {
         AppLanguage.text(zh, en, code: appLanguage)
@@ -1089,10 +1548,12 @@ private struct WishFormView: View {
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedBody: String { bodyText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    // 長度跟後端用 code point 計（unicodeScalars），emoji 組合字
+    // 唔會 app 顯示未超限、提交先俾後端拒。
     private var isValid: Bool {
-        !trimmedNickname.isEmpty && trimmedNickname.count <= nicknameLimit
-            && trimmedTitle.count >= 2 && trimmedTitle.count <= titleLimit
-            && !trimmedBody.isEmpty && trimmedBody.count <= bodyLimit
+        !trimmedNickname.isEmpty && WishLimits.scalarCount(trimmedNickname) <= nicknameLimit
+            && WishLimits.scalarCount(trimmedTitle) >= 2 && WishLimits.scalarCount(trimmedTitle) <= titleLimit
+            && !trimmedBody.isEmpty && WishLimits.scalarCount(trimmedBody) <= bodyLimit
     }
 
     var body: some View {
@@ -1106,13 +1567,13 @@ private struct WishFormView: View {
                             .fontWeight(.bold)
                             .foregroundStyle(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
-                        fieldLabel(t("暱稱", "Nickname"), count: trimmedNickname.count, limit: nicknameLimit)
+                        fieldLabel(t("暱稱", "Nickname"), count: WishLimits.scalarCount(trimmedNickname), limit: nicknameLimit)
                         textField(placeholder: t("例如：貓奴阿May", "e.g. CatFanMay"), text: $nickname)
                         fieldLabel(t("分類", "Category"), count: nil, limit: nil)
                         categoryPicker
-                        fieldLabel(t("標題", "Title"), count: trimmedTitle.count, limit: titleLimit)
+                        fieldLabel(t("標題", "Title"), count: WishLimits.scalarCount(trimmedTitle), limit: titleLimit)
                         textField(placeholder: t("一句講晒你想要咩", "Sum up your wish in one line"), text: $title)
-                        fieldLabel(t("詳細講下", "Details"), count: trimmedBody.count, limit: bodyLimit)
+                        fieldLabel(t("詳細講下", "Details"), count: WishLimits.scalarCount(trimmedBody), limit: bodyLimit)
                         bodyEditor
                         privacyWarning
                         if let errorMessage {
@@ -1153,7 +1614,7 @@ private struct WishFormView: View {
         .interactiveDismissDisabled(isSubmitting)
         .onAppear {
             if nickname.isEmpty, !viewModel.isSeedMode {
-                nickname = UserDefaults.standard.string(forKey: WishlistViewModel.nicknameKey) ?? ""
+                nickname = WishLimits.truncated(UserDefaults.standard.string(forKey: WishlistViewModel.nicknameKey) ?? "", scalarLimit: nicknameLimit)
             }
         }
     }
@@ -1288,11 +1749,8 @@ private struct WishFormView: View {
                 )
                 dismiss()
             } catch {
-                if let wishlistError = error as? WishlistError {
-                    errorMessage = wishlistError.errorDescription
-                } else {
-                    errorMessage = t("提交唔到，請檢查網絡再試。", "Could not submit. Check your connection and try again.")
-                }
+                // 離線／逾時／後端拒絕分開講；表單內容保留，唔使重打。
+                errorMessage = WishlistError.message(for: error)
                 isSubmitting = false
             }
         }
