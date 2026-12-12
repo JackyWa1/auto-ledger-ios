@@ -2952,6 +2952,71 @@ enum LocalAIAnswer {
             return nil
         }
         let asksYear = query.contains("今年") || query.contains("this year")
+        // Round28：退休主題——強積金提取係轉賬、供款保費係
+        // 其他支出、退休金／年金派發係薪金收入，三邊分開
+        // 計，唔好俾強積金供款主題（提取查詢）／稅務主題
+        // （可扣稅自願性供款）／薪金分類總額（包正職）
+        // 答非所問。排喺強積金／稅務之前：明講提取／供款
+        // 保費／退休金先入呢度，「強積金供款幾多」照答
+        // 強積金主題、「退休金交稅幾多」照答稅（守衛）。
+        let asksRetirementTransfer = query.contains("強積金提取")
+            || query.contains("強積金整合") || query.contains("公積金提取")
+            || query.contains("退休金提取")
+            || query.contains("mpf withdrawal")
+            || query.contains("mpf consolidation")
+        if asksRetirementTransfer {
+            return TopicQuestion(labelZh: "強積金提取",
+                                 labelEn: "MPF withdrawal",
+                                 direction: .transfer,
+                                 chineseKeywords: ["強積金提取",
+                                                   "強積金整合",
+                                                   "公積金提取",
+                                                   "職業退休計劃提取",
+                                                   "退休金提取"],
+                                 englishKeywords: ["mpf withdrawal",
+                                                   "mpf consolidation"])
+        }
+        let asksRetirementExpense = query.contains("自願性供款")
+            || query.contains("退休儲蓄") || query.contains("退休金供款")
+            || query.contains("公積金供款") || query.contains("年金保費")
+            || query.contains("退休保險")
+            || containsEnglish(query, "tvc")
+            || query.contains("annuity premium")
+            || query.contains("retirement savings")
+        if asksRetirementExpense {
+            return TopicQuestion(labelZh: "退休儲蓄供款",
+                                 labelEn: "retirement savings contributions",
+                                 direction: .expense,
+                                 chineseKeywords: ["自願性供款",
+                                                   "退休儲蓄",
+                                                   "退休金供款",
+                                                   "公積金供款",
+                                                   "年金保費",
+                                                   "退休保險"],
+                                 englishKeywords: ["tvc",
+                                                   "annuity premium",
+                                                   "retirement savings"])
+        }
+        let asksRetirementIncome = (query.contains("退休收入")
+            || query.contains("退休金") || query.contains("長俸")
+            || query.contains("年金派發") || query.contains("每月年金")
+            || query.contains("香港年金") || query.contains("年金")
+            || query.contains("安老按揭月入")
+            || containsEnglish(query, "pension")
+            || containsEnglish(query, "annuity"))
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksRetirementIncome {
+            return TopicQuestion(labelZh: "退休收入",
+                                 labelEn: "retirement income",
+                                 direction: .income,
+                                 chineseKeywords: ["退休金", "長俸",
+                                                   "年金派發", "每月年金",
+                                                   "香港年金", "年金收入",
+                                                   "安老按揭", "高齡津貼",
+                                                   "長者生活津貼",
+                                                   "生果金"],
+                                 englishKeywords: ["pension", "annuity"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",
@@ -3683,7 +3748,8 @@ enum LocalAIAnswer {
 
         // (h2) Round15 稅務／強積金／差餉主題總額：問「今年」就計今年
         // （唔計未來日期），問今個月／上個月跟返月份範圍，冇講時間就
-        // 跟今個月（同其他分支一致）。待確認／垃圾桶／轉賬唔計；
+        // 跟今個月（同其他分支一致）。待確認／垃圾桶唔計，轉賬只喺
+        // 主題本身係轉賬嗰陣計（Round28 強積金提取）；
         // 退稅係收入方向，唔扣交稅總額。
         if let topic = matchedTopicQuestion(in: query) {
             let asksYear = query.contains("今年") || query.contains("this year")
@@ -3694,14 +3760,15 @@ enum LocalAIAnswer {
                 let year = Calendar.current.component(.year, from: now)
                 pool = transactions.filter {
                     $0.status == .confirmed && !$0.isTrashed
-                        && $0.direction != .transfer
+                        && (topic.direction == .transfer
+                            || $0.direction != .transfer)
                         && Calendar.current.component(.year, from: $0.createdAt) == year
                         && $0.createdAt < tomorrowStart
                 }
                 topicScopeZh = "今年"
                 topicScopeEn = "this year"
             } else {
-                pool = spending
+                pool = topic.direction == .transfer ? confirmed : spending
                 topicScopeZh = monthLabel
                 topicScopeEn = monthLabelLower
             }

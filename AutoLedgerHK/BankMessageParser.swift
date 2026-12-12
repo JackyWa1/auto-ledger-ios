@@ -175,7 +175,8 @@ enum BankMessageParser {
             || isInvestmentNotice(lower)
             || isWeddingNotice(lower)
             || isBabyNotice(lower)
-            || isRenovationNotice(lower) {
+            || isRenovationNotice(lower)
+            || isRetirementNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -402,6 +403,37 @@ enum BankMessageParser {
                 directionAmbiguous = false
             }
         }
+        // Round28：退休方向覆寫——退休金／長俸／年金派發
+        // 簡寫冇方向詞都係收入；強積金提取／整合係自己資產
+        // 搬移（同賣出投資本金先例），「已入賬」都唔係收入，
+        // 唔好成筆幾十萬當收入爆數；年金保費／自願性供款
+        // 「轉賬成功」係俾保險公司／受託人嘅支出，退款先係
+        // 收入（供款入賬係入強積金戶口，照舊支出）。信用卡
+        // 還款／增值照舊轉賬，唔俾呢度拗走。
+        let retirement = retirementKind(in: lower, merchantLower: merchantLower)
+        if let retirement = retirement {
+            switch retirement {
+            case .transfer:
+                direction = .transfer
+                directionAmbiguous = false
+                reviewReasons.append(AppLanguage.text("強積金提取／整合當轉賬（唔係收入／支出），請核對戶口", "MPF withdrawal / consolidation treated as a transfer (not income / spending) — please check the accounts"))
+            case .income, .otherIncome:
+                if !containsAny(lower, ["還款", "增值", "repayment"])
+                    || containsAny(lower, ["已入賬", "已入帳", "已存入",
+                                            "credited", "deposited"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                }
+            case .expense, .social:
+                if containsAny(lower, ["退款", "退回", "refund"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -468,6 +500,18 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = renovationCat
+        }
+
+        // Round28：退休分類按性質分（退休金／年金派發
+        // 薪金、安老按揭月入／提取供款保費其他、歡送宴
+        // 社交），唔俾保費家居保險、安老按揭家居按揭、
+        // 酒樓商戶名餐飲搶走。零售商戶優先同供應商收入
+        // 排除喺 retirementKind 入面處理。
+        if retirement != nil,
+           let retirementCat = retirementCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = retirementCat
         }
 
         // 7. 其他不確定因素。
@@ -1133,6 +1177,15 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round28：退休供款保費／歡送宴／強積金提取唔係
+        // 收入——裸「年金保費／自願性供款／強積金提取」
+        // 捷徑 fallback 唔可以當收入；退休金／長俸／年金
+        // 派發／退款先係收入。
+        if let retirement = retirementKind(in: lower),
+           retirement != .income, retirement != .otherIncome,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1184,6 +1237,13 @@ enum BankMessageParser {
         if renovationKind(in: merchantLower, merchantLower: merchantLower) == .expense {
             return true
         }
+        // Round28：退休金／年金派發／強積金提取商戶唔係
+        // 消費商戶；年金保費／自願性供款／歡送宴商戶係
+        // 支出商戶，方向唔肯定嗰陣當支出唔當轉賬。
+        if let retirement = retirementKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return retirement == .expense || retirement == .social
+        }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, knownExpenseMerchantKeywords)
@@ -1228,6 +1288,17 @@ enum BankMessageParser {
         if renovationKind(in: lower) != nil,
            isRenovationLoanRepaymentWording(lower)
             || !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round28：強積金提取／整合係自己戶口之間搬移，
+        // 係強轉賬字眼；年金保費／供款／歡送宴「轉賬成功」
+        // 係俾外人嘅錢，退休金入賬係收入，都唔算；信用卡
+        // 還款／增值照舊係。
+        if retirementTransferPair(in: lower) != nil {
+            return true
+        }
+        if retirementKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
         return containsAny(lower, strongTransferKeywords)
@@ -1304,6 +1375,18 @@ enum BankMessageParser {
            isRenovationLoanRepaymentWording(lower)
             || !containsAny(lower, ["還款", "repayment", "增值",
                                    "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round28：強積金提取填強積金戶口 → 銀行、整合填
+        // 強積金戶口 → 強積金戶口，結餘雙邊入賬；退休金／
+        // 年金保費等外部收支唔填轉賬目的地，信用卡還款／
+        // 銀包增值照舊填（下面判斷）。
+        if let pair = retirementTransferPair(in: lower) {
+            return pair
+        }
+        if retirementKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
             return nil
         }
         if lower.contains("還款") || lower.contains("repayment") {
@@ -1516,7 +1599,13 @@ enum BankMessageParser {
                               "訂金", "尾款", "已付訂金", "已付金額",
                               // Round26：託嬰／月子中心明細
                               // 按金同訂金一樣係實際俾咗嗰筆。
-                              "按金", "已付按金"]
+                              "按金", "已付按金",
+                              // Round28：強積金提取明細入帳係
+                              // 提取金額，唔係累算權益／剩餘
+                              // 結餘；年金明細入帳係每月年金，
+                              // 唔係保費總額。
+                              "提取金額", "提取總額", "每月年金",
+                              "年金派發金額"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         let hasMortgageTotalLabel = containsAny(fullLower, [
@@ -2309,6 +2398,162 @@ enum BankMessageParser {
                                     "已繳付", "付款成功", "repayment"])
     }
 
+    /// Round28：香港退休收入用詞，唔開新分類：退休金／
+    /// 長俸／年金派發同薪金一樣歸「薪金」（同津貼／生果金
+    /// 慣例一致）。以前「退休金 HKD 15,000」冇方向詞變
+    /// 轉賬＋待確認、「香港年金已入賬」跌做其他。裸「年金」
+    /// 預設派發收入，年金保費喺開支表先判；裸「退休」唔入
+    /// 表，退休雜誌／課程／儲蓄唔係收入。
+    private static let retirementIncomeKeywords = [
+        "退休金", "長俸", "公務員退休金", "每月退休金",
+        "退休福利金", "退休收入",
+        "年金派發", "年金收入", "每月年金", "香港年金",
+        "退休年金派發", "年金",
+        "高齡津貼", "長者生活津貼",
+        "pension", "retirement pension", "annuity payout",
+        "annuity payment", "monthly annuity"
+    ]
+
+    /// Round28：安老按揭／逆按揭每月派發係借貸提款，唔係
+    /// 薪金式收入，歸「其他」收入；安老按揭利息／保費冇
+    /// 月入字眼，照舊跟按揭歸家居水電（見 retirementKind
+    /// 只認月入／派發複合詞）。
+    private static let retirementOtherIncomeKeywords = [
+        "安老按揭月入", "安老按揭年金", "安老按揭派發",
+        "逆按揭月入", "保單逆按月入",
+        "reverse mortgage payout"
+    ]
+
+    /// Round28：退休儲蓄開支用詞，歸「其他」（同強積金
+    /// 供款／稅務慣例一致）：可扣稅自願性供款裸簡寫、退休
+    /// 儲蓄／公積金供款、年金／退休保險保費。以前年金保費
+    /// 俾「保費」判做家居保險、自願性供款冇受託人名就
+    /// 未知商戶待確認。
+    private static let retirementExpenseKeywords = [
+        "可扣稅自願性供款", "自願性供款", "tvc供款",
+        "退休儲蓄供款", "退休儲蓄計劃供款", "退休金供款",
+        "公積金供款", "職業退休計劃供款", "退休計劃供款",
+        "年金保費", "香港年金保費", "退休年金保費",
+        "年金供款", "退休保險保費", "退休保險",
+        "annuity premium", "retirement insurance premium",
+        "voluntary contribution"
+    ]
+
+    /// Round28：強積金提取／整合係資產搬移唔係收入／支出
+    /// （同賣出投資本金先例）：提取入銀行當轉賬，唔好成筆
+    /// 累算權益當收入；整合／轉移係受託人之間搬移。強積金
+    /// 基金轉換唔入呢度，照舊轉賬＋待確認（Round15）。
+    private static let retirementTransferKeywords = [
+        "強積金提取", "強積金分期提取", "強積金一筆過提取",
+        "提取強積金", "mpf提取", "公積金提取",
+        "職業退休計劃提取", "退休金提取",
+        "強積金整合", "整合強積金", "強積金轉移",
+        "強積金個人帳戶整合", "個人帳戶整合",
+        "mpf withdrawal", "mpf consolidation"
+    ]
+
+    /// Round28：退休歡送宴／禮物歸「社交」（同婚宴／滿月
+    /// 酒慣例一致），唔俾酒樓商戶名判做餐飲。
+    private static let retirementSocialKeywords = [
+        "退休歡送宴", "退休宴", "退休歡送會", "退休禮物",
+        "歡送宴", "farewell dinner"
+    ]
+
+    private static let retirementCategoryKeywords =
+        retirementIncomeKeywords + retirementOtherIncomeKeywords
+        + retirementExpenseKeywords + retirementTransferKeywords
+        + retirementSocialKeywords
+
+    /// Round28：退休訊息方向種類。退休金／年金派發係薪金
+    /// 收入、安老按揭月入係其他收入、供款保費係其他支出、
+    /// 提取整合係轉賬、歡送宴係社交支出。
+    private enum RetirementKind {
+        case income, otherIncome, expense, transfer, social
+    }
+
+    /// 判斷訊息係邊種退休交易，唔係退休訊息回 nil。
+    /// 退休雜誌／書／課程係教育消費、退休儲蓄／退休基金
+    /// 裸轉賬係自己戶口搬移、退休規劃顧問嘅「服務收入」
+    /// 係自由工作收入，全部唔入呢度。商戶名優先：惠康買
+    /// 退休禮物、誠品買退休書照跟商戶表（跟 Round18–27
+    /// 慣例）；酒樓收歡送宴唔喺零售名單，照歸社交。
+    /// 次序重要：提取（轉賬）贏退休金（收入）、供款保費
+    /// （支出）贏退休金／香港年金（收入）。
+    private static func retirementKind(
+        in lower: String, merchantLower: String = ""
+    ) -> RetirementKind? {
+        if containsAny(lower, ["退休雜誌", "退休書", "退休課程",
+                               "退休講座", "退休規劃課程",
+                               "年金雜誌", "年金課程"]) {
+            return nil
+        }
+        if containsAny(lower, ["退休儲蓄", "退休基金"]),
+           !containsAny(lower, retirementExpenseKeywords) {
+            return nil
+        }
+        if containsAny(lower, ["費收入", "服務收入", "工作收入"]),
+           !containsAny(lower, retirementIncomeKeywords
+                        + retirementOtherIncomeKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, retirementCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, retirementTransferKeywords) {
+            return .transfer
+        }
+        if containsAny(lower, retirementExpenseKeywords) {
+            return .expense
+        }
+        if containsAny(lower, retirementSocialKeywords) {
+            return .social
+        }
+        if containsAny(lower, retirementOtherIncomeKeywords) {
+            return .otherIncome
+        }
+        if containsAny(lower, retirementIncomeKeywords) {
+            return .income
+        }
+        return nil
+    }
+
+    /// Round28：退休分類按性質分。次序跟 retirementKind：
+    /// 提取供款保費（其他）贏退休金（薪金）、歡送宴
+    /// （社交）贏酒樓餐飲、安老按揭月入（其他）贏按揭
+    /// 家居。
+    private static func retirementCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard let kind = retirementKind(
+            in: lower, merchantLower: merchantLower) else { return nil }
+        switch kind {
+        case .income: return .salary
+        case .otherIncome, .expense, .transfer: return .other
+        case .social: return .social
+        }
+    }
+
+    /// Round28：強積金提取／整合嘅來源／目的地。提取：
+    /// 強積金戶口 → 銀行（公積金就公積金戶口 → 銀行）；
+    /// 整合／轉移：強積金戶口 → 強積金戶口。唔係提取整合
+    /// 回 nil，呼叫方用返原本推斷。
+    private static func retirementTransferPair(
+        in lower: String
+    ) -> (source: String, destination: String)? {
+        guard retirementKind(in: lower) == .transfer else { return nil }
+        if containsAny(lower, ["整合", "轉移", "consolidation"]) {
+            return ("強積金戶口", "強積金戶口")
+        }
+        let source = containsAny(lower, ["公積金", "職業退休"])
+            ? "公積金戶口" : "強積金戶口"
+        return (source, "銀行")
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -2345,6 +2590,10 @@ enum BankMessageParser {
     ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
         + weddingIncomeKeywords + babyIncomeKeywords
         + renovationIncomeKeywords
+        // Round28：退休金／長俸／年金派發／安老按揭月入係
+        // 收入方向（供款保費複合詞喺支出表，距離決勝後
+        // parse 退休覆寫定方向）。
+        + retirementIncomeKeywords + retirementOtherIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -2353,6 +2602,9 @@ enum BankMessageParser {
         // Round24：投資費用係支出方向（證券佣金唔俾「佣金」薪金
         // 收入詞搶走；打和嗰陣 parse 投資覆寫會定方向）。
     ] + investmentFeeKeywords
+        // Round28：退休供款保費／歡送宴係支出方向（提取
+        // 整合唔入呢度，parse 退休覆寫定做轉賬）。
+        + retirementExpenseKeywords + retirementSocialKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -2883,6 +3135,16 @@ enum BankMessageParser {
             merchantLower: merchantLower) {
             return renovationCat
         }
+        // Round28：退休預檢——年金保費（保費家居）、安老
+        // 按揭月入（按揭家居）、退休歡送宴（酒樓餐飲）按
+        // 性質分類，排喺自由工作預檢之前，保費退款入賬
+        // 唔會變薪金。零售商戶優先同供應商收入排除喺
+        // retirementKind 入面處理。
+        if let retirementCat = retirementCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return retirementCat
+        }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
         // 唔預檢就會俾商戶表搶走。要有收入字眼先拗，付款請人
@@ -3300,6 +3562,33 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round28：退休預算／儲蓄目標／年金報價係未俾嘅錢，
+    /// 退休金／年金預計發放、強積金提取申請審批係未到嘅
+    /// 錢，唔係收入／轉賬；以前「退休預算 HKD 3,000,000」
+    /// 「強積金提取申請 HKD 500,000 審批中」會當轉賬＋
+    /// 待確認入帳，真提取嗰陣再入一次，雙重計算。已有
+    /// 明確完成字眼嗰陣 caller 唔適用，照常解析。
+    private static func isRetirementNotice(_ lower: String) -> Bool {
+        if containsAny(lower, ["退休預算", "退休儲蓄目標",
+                               "退休目標金額", "年金報價",
+                               "年金計劃報價", "退休金預計",
+                               "預計退休金", "預計年金"]) {
+            return true
+        }
+        guard retirementKind(in: lower) != nil else { return false }
+        if containsAny(lower, ["預算", "報價", "套餐價", "價目",
+                               "申請中", "審批中", "提取申請",
+                               "預計發放", "將會發放", "待發放",
+                               "預計派發", "將會派發"]) {
+            return true
+        }
+        if containsAny(lower, ["未付", "尚欠", "請繳付", "須繳付",
+                               "到期未付"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -3454,6 +3743,10 @@ enum BankMessageParser {
     ] + investmentBuyKeywords + investmentSellKeywords + investmentFeeKeywords
         + weddingExpenseKeywords + babyExpenseKeywords
         + renovationExpenseKeywords
+        // Round28：退休供款保費／歡送宴／提取整合都係交易
+        // 字眼（方向之後覆寫，呢度只係唔好俾純結餘判斷吞咗）。
+        + retirementExpenseKeywords + retirementSocialKeywords
+        + retirementTransferKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -3462,6 +3755,7 @@ enum BankMessageParser {
     ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
         + weddingIncomeKeywords + babyIncomeKeywords
         + renovationIncomeKeywords
+        + retirementIncomeKeywords + retirementOtherIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -3476,6 +3770,9 @@ enum BankMessageParser {
         + homeownerExpenseKeywords + investmentCategoryKeywords
         + weddingCategoryKeywords + babyCategoryKeywords
         + renovationCategoryKeywords
+        // Round28：退休用詞貼住金額嗰陣係交易金額；提取
+        // 金額標籤要贏累算權益結餘字眼。
+        + retirementCategoryKeywords + ["提取金額", "提取總額"]
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -3497,7 +3794,10 @@ enum BankMessageParser {
         // 唔係交易金額，唔好揀幾十萬市值當買入入帳。
         "持倉市值", "市值", "證券結餘", "投資結餘", "可用資金",
         "購買力", "孖展額度", "portfolio value", "market value",
-        "buying power"
+        "buying power",
+        // Round28：強積金累算權益係資產快照，唔係提取金額，
+        // 唔好揀成個戶口權益當提取入帳。
+        "累算權益", "accrued benefits"
     ]
 
     private static let knownMerchants = [
@@ -3616,6 +3916,19 @@ enum BankMessageParser {
         "訂造衣櫃", "冷氣安裝", "除甲醛", "入伙清潔",
         "裝修公司", "訂造傢俬", "窗簾", "燈飾", "建材",
         "五金店", "裝修津貼", "裝修資助", "裝修貸款還款",
-        "裝修"
+        "裝修",
+        // Round28：退休收入／供款保費／提取整合／歡送宴
+        // 簡寫，冇商戶標籤都抽到商戶，方向唔肯定嗰陣收入
+        // 詞當收入、開支詞當支出、提取整合當轉賬（預算／
+        // 報價／申請審批上面已先忽略）。長複合詞同位置揀
+        // 較長嗰個，唔會抽走「香港年金保費」剩「年金」。
+        "公務員退休金", "每月退休金", "退休金供款",
+        "退休金提取", "退休金", "長俸",
+        "香港年金保費", "香港年金派發", "香港年金",
+        "年金派發", "每月年金", "年金保費", "年金",
+        "可扣稅自願性供款", "自願性供款", "退休儲蓄供款",
+        "強積金分期提取", "強積金提取", "強積金整合",
+        "公積金提取", "安老按揭月入", "退休歡送宴",
+        "退休禮物", "高齡津貼", "長者生活津貼"
     ]
 }
