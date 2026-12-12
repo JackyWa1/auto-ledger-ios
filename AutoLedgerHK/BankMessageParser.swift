@@ -148,6 +148,13 @@ enum BankMessageParser {
         if isMortgageApprovalNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係按揭批核／放款通知，未有實際交易，已忽略", "Looks like a mortgage approval / drawdown notice — ignored")), .failedOrDue)
         }
+        // Round27：裝修貸款批核／放款同按揭一樣唔係交易——
+        // 貸款額入咗戶口唔係收入，之後俾裝修公司嗰筆先係
+        // 支出；以前「裝修貸款已批核 HKD 200,000」會當支出
+        // 入帳。還款／供款扣賬冇批核字眼，唔受影響。
+        if isRenovationLoanApprovalNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係裝修貸款批核／放款通知，未有實際交易，已忽略", "Looks like a renovation-loan approval / drawdown notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -167,7 +174,8 @@ enum BankMessageParser {
             || isHomeownerDueNotice(lower)
             || isInvestmentNotice(lower)
             || isWeddingNotice(lower)
-            || isBabyNotice(lower) {
+            || isBabyNotice(lower)
+            || isRenovationNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -373,6 +381,27 @@ enum BankMessageParser {
                 directionAmbiguous = false
             }
         }
+        // Round27：裝修方向覆寫——裝修訂金／尾款／期款
+        // 「轉賬成功」係俾判頭／裝修公司嘅錢，唔係自己戶口
+        // 轉賬；泥水／油漆／翻新簡寫冇方向詞都係支出；裝修
+        // 津貼／資助冇方向詞都係收入。退款係收入；裝修貸款
+        // 還款係俾銀行嘅住屋開支（同按揭還款一致），唔係
+        // 信用卡還款轉賬；信用卡還款／增值照舊轉賬，唔俾
+        // 呢度拗走（簽賬嗰筆已經入咗支出）。
+        let renovation = renovationKind(in: lower, merchantLower: merchantLower)
+        if let renovation = renovation {
+            let renovationIncomeWording = containsAny(lower, [
+                "已入賬", "已入帳", "退款", "退回", "refund", "credited"
+            ])
+            if renovation == .income || renovationIncomeWording {
+                direction = .income
+                directionAmbiguous = false
+            } else if isRenovationLoanRepaymentWording(lower)
+                        || !containsAny(lower, ["還款", "增值", "repayment"]) {
+                direction = .expense
+                directionAmbiguous = false
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -428,6 +457,17 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = babyCat
+        }
+
+        // Round27：裝修分類按性質分（工程服務家居水電、
+        // 傢俬建材購物、津貼資助薪金），唔俾設計費雜費／
+        // 訂金尾款自由工作字眼搶走。零售商戶優先同供應商
+        // 收入排除喺 renovationKind 入面處理。
+        if renovation != nil,
+           let renovationCat = renovationCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = renovationCat
         }
 
         // 7. 其他不確定因素。
@@ -1086,6 +1126,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round27：裝修開支唔係收入——裸「裝修訂金／泥水費／
+        // 室內設計費」捷徑 fallback 唔可以當收入；裝修津貼／
+        // 資助／退款先係收入。
+        if renovationKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1128,6 +1175,15 @@ enum BankMessageParser {
         if babyKind(in: merchantLower, merchantLower: merchantLower) == .expense {
             return true
         }
+        // Round27：裝修津貼／資助商戶唔係消費商戶；裝修／
+        // 泥水／翻新等工程商戶係支出商戶，方向唔肯定嗰陣
+        // 當支出唔當轉賬。
+        if containsAny(merchantLower, renovationIncomeKeywords) {
+            return false
+        }
+        if renovationKind(in: merchantLower, merchantLower: merchantLower) == .expense {
+            return true
+        }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, knownExpenseMerchantKeywords)
@@ -1163,6 +1219,15 @@ enum BankMessageParser {
         // 信用卡還款／增值照舊係。
         if babyKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round27：裝修訂金／尾款「轉賬成功」係俾外人嘅
+        // 錢，唔係自己戶口之間轉賬，唔算強轉賬字眼；裝修
+        // 貸款還款同按揭還款一樣唔算；信用卡還款／增值
+        // 照舊係。
+        if renovationKind(in: lower) != nil,
+           isRenovationLoanRepaymentWording(lower)
+            || !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
         return containsAny(lower, strongTransferKeywords)
@@ -1230,6 +1295,15 @@ enum BankMessageParser {
         if babyKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round27：裝修開支／津貼係外部收支，唔填轉賬
+        // 目的地；裝修貸款還款唔係入信用卡戶口，一樣唔填；
+        // 信用卡還款／銀包增值照舊填（下面判斷）。
+        if renovationKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           isRenovationLoanRepaymentWording(lower)
+            || !containsAny(lower, ["還款", "repayment", "增值",
+                                   "top-up", "top up", "充值"]) {
             return nil
         }
         if lower.contains("還款") || lower.contains("repayment") {
@@ -1616,7 +1690,7 @@ enum BankMessageParser {
         "兼職收入", "兼職工資", "自由工作收入", "接案收入", "斜槓收入",
         "稿費", "版稅",
         "設計費收入", "顧問費收入", "翻譯費收入", "攝影費收入",
-        "項目收入", "服務收入", "平台結算", "結算收入",
+        "項目收入", "服務收入", "工程收入", "平台結算", "結算收入",
         "車手收入", "送遞員收入", "外賣員收入", "騎手收入",
         "司機收入", "跑單收入", "接單收入", "送遞收入",
         "日薪", "時薪", "散工收入", "臨時工收入",
@@ -2099,6 +2173,142 @@ enum BankMessageParser {
         return nil
     }
 
+    /// Round27：香港裝修開支用詞，唔開新分類，按性質分：
+    /// 工程服務（裝修／翻新／室內設計／泥水油漆木工水電／
+    /// 防水清拆／訂造廚櫃衣櫃／冷氣安裝／除甲醛入伙清潔）
+    /// 歸家居水電（跟 Round23 裝修費／家居維修一致）；傢俬
+    /// 建材零售（訂造傢俬／窗簾燈飾／建材五金／磁磚地板
+    /// 潔具材料）歸購物（跟傢俬／家居用品一致）。以前得
+    /// 「裝修費／裝修工程／室內裝修」認到，裸「裝修」、泥水
+    /// 油漆、翻新、室內設計費全部跌做其他／雜費，裝修訂金
+    /// 尾款轉賬成功仲俾判做自己戶口轉賬。唔用裸「設計／
+    /// 工程／維修／清潔」：平面設計、手機維修、一般清潔都
+    /// 唔係裝修，只認明確複合詞（裸「裝修」本身夠明確，
+    /// 雜誌／儲蓄排除喺 renovationKind 處理）。
+    private static let renovationHomeKeywords = [
+        "裝修", "翻新工程", "全屋翻新", "廚房翻新", "浴室翻新",
+        "家居翻新", "住宅翻新", "翻新費",
+        "室內設計", "interior design",
+        "泥水", "油漆工程", "油漆費", "髹油", "木工",
+        "水電工程", "水電安裝", "防水工程", "防水維修",
+        "清拆", "拆牆", "廚櫃", "衣櫃訂造", "訂造衣櫃",
+        "地板工程", "鋪地板", "磁磚工程", "鋪磚",
+        "潔具安裝", "冷氣安裝", "鋁窗工程", "換鋁窗",
+        "鐵閘", "入伙清潔", "裝修後清潔", "除甲醛",
+        "判頭費", "裝修師傅", "裝修貸款還款", "裝修貸款供款",
+        "renovation", "home renovation", "kitchen renovation",
+        "bathroom renovation", "waterproofing"
+    ]
+    /// 商戶表／全文規則用嘅家居裝修表：唔入裸「裝修」，
+    /// 唔係「裝修雜誌／裝修儲蓄」會俾表搶做家居（真裝修
+    /// 由 classify 裝修預檢按 renovationKind 分類，排除
+    /// 雜誌／儲蓄喺嗰度處理）。
+    private static let renovationHomeTableKeywords =
+        renovationHomeKeywords.filter { $0 != "裝修" }
+    private static let renovationShoppingKeywords = [
+        "訂造傢俬", "傢俬訂造", "訂造家具", "窗簾", "燈飾",
+        "地毯", "沙發", "床褥", "建材", "五金",
+        "磁磚", "地板", "油漆", "潔具", "浴缸", "座廁",
+        "馬桶", "花灑", "水龍頭", "門鎖",
+        "curtain", "curtains", "sofa", "mattress", "tiles"
+    ]
+    private static let renovationExpenseKeywords =
+        renovationHomeKeywords + renovationShoppingKeywords
+
+    /// Round27：裝修津貼／資助係收入，同津貼一樣歸薪金。
+    /// 裸「津貼」已喺薪金表，呢度補冇津貼字眼嘅資助同
+    /// 樓宇維修津貼複合詞。
+    private static let renovationIncomeKeywords = [
+        "裝修津貼", "裝修資助", "樓宇維修津貼", "維修津貼",
+        "樓宇更新資助", "市建局資助",
+        "renovation subsidy", "renovation grant"
+    ]
+
+    private static let renovationCategoryKeywords =
+        renovationExpenseKeywords + renovationIncomeKeywords
+
+    /// Round27：裝修訊息方向種類。開支係支出、津貼資助係
+    /// 收入，分類按性質分（見 renovationCategory）。
+    private enum RenovationKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種裝修交易，唔係裝修訊息回 nil。
+    /// 裝修雜誌／書／課程係教育消費、裝修儲蓄係自己戶口
+    /// 搬移、裝修公司／設計師嘅「服務收入」係自由工作
+    /// 收入、汽車裝修唔係家居裝修，全部唔入呢度。
+    /// 商戶名優先：IKEA／實惠買窗簾、豐澤收冷氣安裝、
+    /// 誠品買裝修書照跟商戶表（跟 Round18–26 慣例）；
+    /// 窗簾店／建材店商戶名本身中裝修字眼，照按性質分類。
+    private static func renovationKind(
+        in lower: String, merchantLower: String = ""
+    ) -> RenovationKind? {
+        if containsAny(lower, ["裝修雜誌", "裝修書", "裝修課程",
+                               "裝修講座", "室內設計課程",
+                               "裝修儲蓄", "裝修基金",
+                               "汽車裝修", "車身裝修"]) {
+            return nil
+        }
+        if containsAny(lower, ["費收入", "服務收入", "工作收入",
+                               "工程收入"]),
+           !containsAny(lower, renovationIncomeKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, renovationCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, renovationIncomeKeywords) { return .income }
+        if containsAny(lower, renovationExpenseKeywords) { return .expense }
+        return nil
+    }
+
+    /// Round27：裝修分類按性質分。次序重要：油漆工程／
+    /// 磁磚工程／潔具安裝（家居）贏油漆／磁磚／潔具材料
+    /// （購物）、津貼資助（薪金）贏工程字眼。
+    private static func renovationCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard renovationKind(in: lower, merchantLower: merchantLower) != nil
+        else { return nil }
+        if containsAny(lower, renovationIncomeKeywords) { return .salary }
+        if containsAny(lower, renovationHomeKeywords) { return .home }
+        if containsAny(lower, renovationShoppingKeywords) {
+            return .shopping
+        }
+        return nil
+    }
+
+    /// Round27：裝修貸款還款用詞（同按揭還款一樣係俾銀行
+    /// 嘅住屋開支，唔係信用卡還款轉賬）。信用卡還款唔中
+    /// 呢度，照舊銀行→信用卡轉賬。
+    private static func isRenovationLoanRepaymentWording(
+        _ lower: String
+    ) -> Bool {
+        containsAny(lower, ["裝修貸款還款", "裝修貸款供款",
+                            "裝修貸款月供", "renovation loan repayment"])
+            && !containsAny(lower, ["信用卡", "credit card"])
+    }
+
+    /// Round27：裝修貸款批核／放款通知——貸款額唔係收入
+    /// 亦唔係支出。有還款／供款扣賬字眼嗰陣唔算（嗰啲係
+    /// 真還款，照入帳）。
+    private static func isRenovationLoanApprovalNotice(
+        _ lower: String
+    ) -> Bool {
+        containsAny(lower, ["裝修貸款", "renovation loan"])
+            && containsAny(lower, ["已批核", "批核通知", "成功批核",
+                                   "貸款批核", "已批出", "批出貸款",
+                                   "已放款", "放款通知",
+                                   "loan approved", "drawdown"])
+            && !containsAny(lower, ["供款", "還款", "已扣賬", "已扣款",
+                                    "已繳付", "付款成功", "repayment"])
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -2134,6 +2344,7 @@ enum BankMessageParser {
         "credited", "received", "refund", "deposited"
     ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
         + weddingIncomeKeywords + babyIncomeKeywords
+        + renovationIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -2477,6 +2688,11 @@ enum BankMessageParser {
         (.subscription, ["nowtv", "microsoft365", "netflix", "spotify", "disneyplus", "youtube", "apple.com/bill", "now tv", "viu premium", "openai", "microsoft 365", "adobe", "icloud",
             // Round21：自由工作軟件訂閱。
             "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱", "軟件月費"]),
+        // Round27：裝修工程服務歸家居水電，排喺購物之前：
+        // 「油漆工程／磁磚工程」唔俾下面油漆／磁磚材料
+        // 購物搶走。室內設計費含「設計費」會先中上面雜費
+        // 排，classify 裝修預檢會拗返做家居。
+        (.home, renovationHomeTableKeywords),
         // 美容／理髮：排喺購物之前，明確寫美容／髮型嘅商戶贏個人護理鏈名。
         (.beauty, ["美容", "美甲", "修甲", "salon", "理髮", "髮型", "髮廊", "美髮", "剪髮", "barber", "化妝品", "護膚", "facial", "脫毛", "瘦身", "水療", "足浴"]),
         // Round26：童裝／嬰兒衫歸服飾，唔跌去購物／其他。
@@ -2487,7 +2703,10 @@ enum BankMessageParser {
             // Round21：工作器材購買歸購物（同電器一致）。
             "攝影器材", "器材費", "相機", "鏡頭"]
             // Round26：嬰兒車／安全座椅／母嬰用品店歸購物。
-            + babyShoppingKeywords),
+            + babyShoppingKeywords
+            // Round27：窗簾燈飾／建材五金／磁磚地板潔具
+            // 材料歸購物（工程服務喺上面家居排先判）。
+            + renovationShoppingKeywords),
         // 寵物：排喺醫療之前，寵物醫院／獸醫診所歸雜費唔歸醫療。
         // Round18 擴充：香港寵物連鎖／網店、糧食罐頭零食、貓砂尿墊、
         // 智能用品（小佩 Petkit）、常見糧食品品牌、領養／善終。
@@ -2654,6 +2873,16 @@ enum BankMessageParser {
             merchantLower: merchantLower) {
             return babyCat
         }
+        // Round27：裝修預檢——室內設計費（設計費雜費）、
+        // 裝修訂金尾款（訂金雜費）、油漆工程（油漆材料
+        // 購物）按性質分類，排喺自由工作預檢之前，訂金
+        // 退款入賬唔會變薪金。零售商戶優先同供應商收入
+        // 排除喺 renovationKind 入面處理。
+        if let renovationCat = renovationCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return renovationCat
+        }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
         // 唔預檢就會俾商戶表搶走。要有收入字眼先拗，付款請人
@@ -2814,7 +3043,11 @@ enum BankMessageParser {
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
             // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
             (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
-             + homeownerExpenseKeywords + babyHomeKeywords),
+             + homeownerExpenseKeywords + babyHomeKeywords
+             // Round27：裝修工程全文鏡像（未知商戶靠全文
+             // 分類）；家居排喺購物之前，油漆工程唔俾
+             // 油漆材料搶走。
+             + renovationHomeTableKeywords),
             // Round25：婚禮全文鏡像（未知商戶靠全文分類）。
             (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]
                 + weddingCategoryKeywords + babySocialKeywords),
@@ -2822,7 +3055,7 @@ enum BankMessageParser {
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
             (.clothing, babyClothingKeywords),
             (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"]
-             + babyShoppingKeywords)
+             + babyShoppingKeywords + renovationShoppingKeywords)
         ]
         for (category, keywords) in rules where containsAny(haystack, keywords) {
             return category
@@ -3040,6 +3273,33 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round27：裝修預算／報價／合約總額／未付尾款期款
+    /// 係未俾嘅錢，唔係支出；裝修津貼申請／審批／預計
+    /// 發放係未到嘅錢，唔係收入。以前「裝修預算
+    /// HKD 300,000」「裝修合約總額 HKD 300,000」會提早
+    /// 入帳，真俾訂金嗰陣再入一次，雙重計算。明細同時
+    /// 寫明訂金／尾款／期款嗰陣唔入總額判斷（入帳實際
+    /// 俾咗嗰筆）；已有明確完成字眼嗰陣 caller 唔適用。
+    private static func isRenovationNotice(_ lower: String) -> Bool {
+        guard renovationKind(in: lower) != nil else { return false }
+        if containsAny(lower, ["預算", "報價", "套餐價", "價目",
+                               "申請中", "審批中", "預計發放",
+                               "將會發放", "待發放"]) {
+            return true
+        }
+        if containsAny(lower, ["合約總額", "工程總額", "裝修總額",
+                               "合約價", "工程報價總額"]),
+           !containsAny(lower, ["訂金", "尾款", "期款", "按金"]) {
+            return true
+        }
+        if containsAny(lower, ["未付", "尚欠", "請繳付", "須繳付",
+                               "到期未付"]),
+           !containsAny(lower, ["訂金", "按金"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
@@ -3193,6 +3453,7 @@ enum BankMessageParser {
         // Round25：婚禮開支都係交易字眼（方向之後覆寫做支出）。
     ] + investmentBuyKeywords + investmentSellKeywords + investmentFeeKeywords
         + weddingExpenseKeywords + babyExpenseKeywords
+        + renovationExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -3200,6 +3461,7 @@ enum BankMessageParser {
         "credited", "received", "refund", "deposited"
     ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
         + weddingIncomeKeywords + babyIncomeKeywords
+        + renovationIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -3213,6 +3475,7 @@ enum BankMessageParser {
     ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
         + homeownerExpenseKeywords + investmentCategoryKeywords
         + weddingCategoryKeywords + babyCategoryKeywords
+        + renovationCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -3340,6 +3603,19 @@ enum BankMessageParser {
         "託嬰費", "託嬰", "育嬰園", "playgroup", "陪月費",
         "陪月", "月子中心", "百日宴", "滿月酒", "出生登記費",
         "生育津貼", "育兒津貼", "新生嬰兒獎勵金",
-        "Mothercare", "荷花親子"
+        "Mothercare", "荷花親子",
+        // Round27：裝修工程／傢俬建材／津貼簡寫，冇商戶
+        // 標籤都抽到商戶，方向唔肯定嗰陣開支當支出、津貼
+        // 當收入（預算／報價／合約總額／貸款批核上面已先
+        // 忽略）。長複合詞同位置揀較長嗰個，唔會抽走
+        // 「裝修訂金」剩「裝修」。
+        "裝修訂金", "裝修尾款", "裝修期款", "全屋裝修",
+        "室內設計費", "室內設計", "泥水費", "泥水工程",
+        "油漆工程", "木工費", "水電工程", "防水工程",
+        "廚房翻新", "浴室翻新", "全屋翻新", "訂造廚櫃",
+        "訂造衣櫃", "冷氣安裝", "除甲醛", "入伙清潔",
+        "裝修公司", "訂造傢俬", "窗簾", "燈飾", "建材",
+        "五金店", "裝修津貼", "裝修資助", "裝修貸款還款",
+        "裝修"
     ]
 }

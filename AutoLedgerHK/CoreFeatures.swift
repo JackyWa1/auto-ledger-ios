@@ -3040,6 +3040,48 @@ enum LocalAIAnswer {
                                                    "parking", "petrol",
                                                    "toll", "supercharger"])
         }
+        // Round27：裝修主題——裝修開支跨家居水電（工程）
+        // 同購物（傢俬建材），分類總額答唔到；裝修津貼
+        // 同裝修開支分開計。排喺供樓主題之前：明講「裝修
+        // 開支」唔好俾供樓主題（關鍵字包「裝修」）搶走；
+        // 排喺稅務之後：「裝修交稅幾多」照答稅。主題按
+        // 商戶／備註關鍵字配對，方向篩走另一邊。
+        let asksRenovationExpense = query.contains("裝修開支")
+            || query.contains("裝修支出") || query.contains("裝修費幾多")
+            || query.contains("翻新開支") || query.contains("翻新支出")
+            || query.contains("renovation expense")
+            || query.contains("renovation cost")
+        if asksRenovationExpense {
+            return TopicQuestion(labelZh: "裝修開支",
+                                 labelEn: "renovation expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["裝修", "翻新",
+                                                   "室內設計", "泥水",
+                                                   "油漆", "木工",
+                                                   "水電工程", "防水",
+                                                   "廚櫃", "衣櫃",
+                                                   "冷氣安裝", "除甲醛",
+                                                   "入伙清潔", "窗簾",
+                                                   "燈飾", "建材",
+                                                   "傢俬", "家具"],
+                                 englishKeywords: ["renovation",
+                                                   "interior design"])
+        }
+        let asksRenovationIncome = query.contains("裝修津貼")
+            || query.contains("裝修資助") || query.contains("維修津貼")
+            || query.contains("renovation subsidy")
+            || query.contains("renovation grant")
+        if asksRenovationIncome {
+            return TopicQuestion(labelZh: "裝修津貼",
+                                 labelEn: "renovation subsidy",
+                                 direction: .income,
+                                 chineseKeywords: ["裝修津貼",
+                                                   "裝修資助",
+                                                   "樓宇維修津貼",
+                                                   "維修津貼"],
+                                 englishKeywords: ["renovation subsidy",
+                                                   "renovation grant"])
+        }
         // Round23：供樓／業主主題——唔好俾家居水電分類總額
         // （包電費／寬頻／家用）答非所問。排喺稅務／差餉之後：
         // 「供樓交稅幾多」照答稅、「差餉幾多」照答差餉主題。
