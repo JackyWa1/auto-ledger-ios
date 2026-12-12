@@ -16,6 +16,9 @@ final class ScreenshotTourTests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = true
+        // Round11: single mega-tour, but still bounded (was: only the
+        // 45-minute CI job timeout). Generous — 58 screenshots.
+        executionTimeAllowance = 600
         app = XCUIApplication()
         app.launchArguments += ["-UITestSeedData"]
         app.launch()
@@ -24,8 +27,9 @@ final class ScreenshotTourTests: XCTestCase {
     // MARK: - Helpers
 
     private func snap(_ name: String) {
-        // 等版面定落嚟先截，避免截到轉場一半。
-        Thread.sleep(forTimeInterval: 0.6)
+        // 等版面定落嚟先截，避免截到轉場一半。0.4 已夠轉場，58 張 snap
+        // 每張慳 0.2 = 成個巡遊慳十幾秒純 sleep。
+        Thread.sleep(forTimeInterval: 0.4)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -67,17 +71,20 @@ final class ScreenshotTourTests: XCTestCase {
         maxSwipes: Int = 6,
         bottommost: Bool = false
     ) -> Bool {
-        for _ in 0...maxSwipes {
+        // Round11 有界：單次搜尋 25 秒死線、查完最後一次唔白碌、
+        // 向下碌返唔多過向上碌嘅次數（以前多碌一下，碌過頭）。
+        let deadline = Date().addingTimeInterval(25)
+        for swipe in 0...maxSwipes {
             if let element = findTappable(text, containing: containing, bottommost: bottommost) {
                 element.tap()
                 wait(0.4)
                 return true
             }
-            if maxSwipes > 0 { app.swipeUp() }
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
         }
         // 可能一早碌過頭／元素喺上面：碌返落再搵。
         if maxSwipes > 0 {
-            for _ in 0...maxSwipes {
+            for _ in 0..<maxSwipes where Date() < deadline {
                 app.swipeDown()
                 if let element = findTappable(text, containing: containing, bottommost: bottommost) {
                     element.tap()
@@ -92,17 +99,18 @@ final class ScreenshotTourTests: XCTestCase {
     /// 用 accessibility identifier 搵掣撳（同 tapIfExists 一樣上下碌搵）。
     @discardableResult
     private func tapIdentifier(_ identifier: String, maxSwipes: Int = 8) -> Bool {
-        for _ in 0...maxSwipes {
+        let deadline = Date().addingTimeInterval(25)
+        for swipe in 0...maxSwipes {
             let element = app.buttons[identifier].firstMatch
             if element.exists && element.isHittable {
                 element.tap()
                 wait(0.5)
                 return true
             }
-            if maxSwipes > 0 { app.swipeUp() }
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
         }
         if maxSwipes > 0 {
-            for _ in 0...maxSwipes {
+            for _ in 0..<maxSwipes where Date() < deadline {
                 app.swipeDown()
                 let element = app.buttons[identifier].firstMatch
                 if element.exists && element.isHittable {
@@ -118,11 +126,12 @@ final class ScreenshotTourTests: XCTestCase {
     /// 碌到文字出現喺畫面（唔撳），俾截圖影到嗰個位。
     @discardableResult
     private func scrollToText(_ text: String, containing: Bool = false, maxSwipes: Int = 8) -> Bool {
-        for _ in 0...maxSwipes {
+        let deadline = Date().addingTimeInterval(25)
+        for swipe in 0...maxSwipes {
             if findTappable(text, containing: containing, bottommost: false) != nil {
                 return true
             }
-            app.swipeUp()
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
         }
         return false
     }
@@ -138,7 +147,7 @@ final class ScreenshotTourTests: XCTestCase {
             }
         }
         let tabBar = app.tabBars.firstMatch
-        guard tabBar.waitForExistence(timeout: 10) else { return false }
+        guard tabBar.waitForExistence(timeout: 5) else { return false }
         let byLabel = tabBar.buttons[label]
         if byLabel.exists && byLabel.isHittable {
             byLabel.tap()
@@ -234,7 +243,7 @@ final class ScreenshotTourTests: XCTestCase {
 
     func testScreenshotTour() {
         // 單一 launch 完成全部檢查，避免第二次 launch 喺 CI 模擬器 flaky。
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15), "Tab bar 冇出現，app 可能開唔到")
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10), "Tab bar 冇出現，app 可能開唔到")
         XCTAssertEqual(app.tabBars.firstMatch.buttons.count, 5, "應該有 5 個 tab：帳目/統計/AI/戶口/設定")
 
         // MARK: 帳目（每日）+ 待確認卡
@@ -251,7 +260,7 @@ final class ScreenshotTourTests: XCTestCase {
 
         // MARK: 新增交易（FAB）填金額＋商戶＋分類再儲存
         let addButton = app.buttons["addTransactionButton"]
-        if addButton.waitForExistence(timeout: 5) && addButton.isHittable {
+        if addButton.waitForExistence(timeout: 3) && addButton.isHittable {
             addButton.tap()
             wait(0.5)
             snap("03-add-transaction-sheet")
@@ -379,7 +388,7 @@ final class ScreenshotTourTests: XCTestCase {
         if scrollToText("照現在這樣用", containing: true, maxSwipes: 8) {
             snap("34-ai-chips")
             if tapIfExists("照現在這樣用", containing: true, maxSwipes: 0) {
-                wait(1.2) // 本機 AI 即答，唔使等網絡
+                wait(0.8) // 本機 AI 即答，唔使等網絡
                 snap("35-ai-chip-answer")
             }
         }
@@ -409,13 +418,17 @@ final class ScreenshotTourTests: XCTestCase {
         }
         if tapIfExists("信用卡還款提醒", containing: true, maxSwipes: 6) {
             snap("42-settings-repayment")
-            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已逾期")).firstMatch.exists,
+            // Round11: 唔好即刻 exists 硬 assert 種子/日期相關 banner
+            // （lazy list 未 render 嘅 row exists=false、收埋嘅 row 又
+            // 可能 exists=true，兩個方向都假 fail）。碌到先驗；
+            // 收埋檢查改 isHittable，唔受 hierarchy 殘留影響。
+            XCTAssertTrue(scrollToText("已逾期", containing: true, maxSwipes: 2),
                           "逾期卡 banner 應該顯示已逾期")
-            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "提前 7 日提醒")).firstMatch.exists,
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "提前 7 日提醒")).firstMatch.isHittable,
                            "還款設定預設應該收埋")
             if tapIfExists("信用卡還款提醒設定", containing: true, maxSwipes: 2) {
                 snap("43-settings-repayment-expanded")
-                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "恒生信用卡")).firstMatch.exists,
+                XCTAssertTrue(scrollToText("恒生信用卡", containing: true, maxSwipes: 2),
                               "展開後應該見到未到期卡")
             }
             goBack()

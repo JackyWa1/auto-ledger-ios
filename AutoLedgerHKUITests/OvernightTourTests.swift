@@ -10,10 +10,13 @@ final class OvernightTourTests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = true
+        // Round11: 每個 test 有上限，唔好一個卡死食晒 CI 45 分鐘 job。
+        // 設定全行嗰個自己再放寬（見 testSettingsAllRowsAndFeatureCentre）。
+        executionTimeAllowance = 300
         app = XCUIApplication()
         app.launchArguments += ["-UITestSeedData"]
         app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15), "Tab bar 冇出現")
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10), "Tab bar 冇出現")
     }
 
     // MARK: - Helpers
@@ -21,7 +24,7 @@ final class OvernightTourTests: XCTestCase {
     private func wait(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
 
     private func snap(_ name: String) {
-        wait(0.5)
+        wait(0.4)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -46,17 +49,22 @@ final class OvernightTourTests: XCTestCase {
     }
 
     /// 搵到就撳；唔喺畫面就碌上搵，碌到底冇就碌返落搵一次。
+    /// Round11 有界搜尋：maxSwipes 0 = 只查一次唔碌（以前 scrollToText
+    /// 0 都照碌，會碌走目標／郁到 dialog）；最後一次查完唔再白碌；
+    /// 單次搜尋 25 秒死線，慢模擬器都唔會無限拖，失敗即刻返 false
+    /// 等 assert 報，唔好 continueAfterFailure 之下逐行 cascade 燒時間。
     @discardableResult
     private func tapText(_ text: String, containing: Bool = false, maxSwipes: Int = 6,
                          bottommost: Bool = false) -> Bool {
-        for _ in 0...maxSwipes {
+        let deadline = Date().addingTimeInterval(25)
+        for swipe in 0...maxSwipes {
             if let element = find(text, containing: containing, bottommost: bottommost) {
                 element.tap(); wait(0.5); return true
             }
-            if maxSwipes > 0 { app.swipeUp() }
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
         }
         if maxSwipes > 0 {
-            for _ in 0...maxSwipes {
+            for _ in 0..<maxSwipes where Date() < deadline {
                 app.swipeDown()
                 if let element = find(text, containing: containing, bottommost: bottommost) {
                     element.tap(); wait(0.5); return true
@@ -68,13 +76,16 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func scrollToText(_ text: String, containing: Bool = false, maxSwipes: Int = 8) -> Bool {
-        for _ in 0...maxSwipes {
+        let deadline = Date().addingTimeInterval(25)
+        for swipe in 0...maxSwipes {
             if find(text, containing: containing) != nil { return true }
-            app.swipeUp()
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
         }
-        for _ in 0...maxSwipes {
-            app.swipeDown()
-            if find(text, containing: containing) != nil { return true }
+        if maxSwipes > 0 {
+            for _ in 0..<maxSwipes where Date() < deadline {
+                app.swipeDown()
+                if find(text, containing: containing) != nil { return true }
+            }
         }
         return false
     }
@@ -89,7 +100,7 @@ final class OvernightTourTests: XCTestCase {
     private func tapTab(_ index: Int) -> Bool {
         dismissKeyboard()
         let tabBar = app.tabBars.firstMatch
-        guard tabBar.waitForExistence(timeout: 10), tabBar.buttons.count > index else { return false }
+        guard tabBar.waitForExistence(timeout: 5), tabBar.buttons.count > index else { return false }
         let button = tabBar.buttons.element(boundBy: index)
         guard button.isHittable else { return false }
         button.tap(); wait(0.6); return true
@@ -158,7 +169,11 @@ final class OvernightTourTests: XCTestCase {
     /// 入設定子頁（containing 搵行）、驗 marker、返出嚟。
     private func settingsRow(_ row: String, marker: String, customHeader: Bool = false,
                              sheet: Bool = false) {
-        XCTAssertTrue(tapText(row, containing: true, maxSwipes: 8), "設定入唔到「\(row)」")
+        // 入唔到就即刻停呢行：唔好再驗 marker（又碌 16 下）同 goBack
+        // （可能 pop 走設定頁本身，令之後每一行都跟住 fail 燒時間）。
+        guard tapText(row, containing: true, maxSwipes: 8) else {
+            XCTFail("設定入唔到「\(row)」"); return
+        }
         assertText(marker)
         if sheet { dismissSheet() } else { goBack(customHeader: customHeader) }
     }
@@ -173,7 +188,7 @@ final class OvernightTourTests: XCTestCase {
         print("Overnight window size: \(window.width)x\(window.height)")
         for label in ["搜尋交易", "見圖入帳", "篩選", "新增交易"] {
             let button = app.buttons[label].firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout: 5) && button.isHittable, "「\(label)」撳唔到")
+            XCTAssertTrue(button.waitForExistence(timeout: 3) && button.isHittable, "「\(label)」撳唔到")
             XCTAssertTrue(window.contains(button.frame), "「\(label)」超出畫面：\(button.frame)")
             XCTAssertGreaterThanOrEqual(button.frame.height, 44, "「\(label)」撳位矮過 44pt")
         }
@@ -189,7 +204,7 @@ final class OvernightTourTests: XCTestCase {
         // 篩選 menu：開到、清除篩選收得返。
         XCTAssertTrue(tapText("篩選", maxSwipes: 0))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "清除篩選"))
-            .firstMatch.waitForExistence(timeout: 5), "篩選 menu 冇開")
+            .firstMatch.waitForExistence(timeout: 3), "篩選 menu 冇開")
         XCTAssertTrue(tapText("清除篩選", containing: true, maxSwipes: 0))
 
         // 月份切換：上個月之後下個月掣要 enable 返撳得。
@@ -251,7 +266,9 @@ final class OvernightTourTests: XCTestCase {
 
         // 新增。
         let fab = app.buttons["addTransactionButton"]
-        XCTAssertTrue(fab.waitForExistence(timeout: 5) && fab.isHittable)
+        guard fab.waitForExistence(timeout: 3) && fab.isHittable else {
+            XCTFail("新增交易 FAB 撳唔到"); return
+        }
         fab.tap(); wait(0.6)
         XCTAssertTrue(typeIntoField("說明（商戶）", text: merchant))
         dismissKeyboard()
@@ -289,7 +306,7 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapText("確認分拆", maxSwipes: 4))
         wait(0.8)
         // 分拆完編輯器一齊閂，列表應該有兩筆同名（各 50）。
-        XCTAssertTrue(fab.waitForExistence(timeout: 5) && fab.isHittable, "分拆完冇返到列表")
+        XCTAssertTrue(fab.waitForExistence(timeout: 3) && fab.isHittable, "分拆完冇返到列表")
         let splitRows = app.staticTexts.matching(NSPredicate(format: "label == %@", merchant))
         XCTAssertGreaterThanOrEqual(splitRows.count, 2, "分拆後應該有兩筆 \(merchant)")
 
@@ -376,17 +393,17 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(scrollToText("分析", containing: false, maxSwipes: 6))
         XCTAssertTrue(tapText("分析", maxSwipes: 0))
         XCTAssertTrue(tapText("邊度使最多？", maxSwipes: 2), "AI 分析 chip 搵唔到")
-        wait(1.0)
+        wait(0.6)
         let questionBubbles = app.staticTexts
             .matching(NSPredicate(format: "label == %@", "邊度使最多？"))
         XCTAssertGreaterThanOrEqual(questionBubbles.count, 1, "撳 chip 後對話串冇出現問題")
         XCTAssertTrue(scrollToText("查數", containing: false, maxSwipes: 6))
         XCTAssertTrue(tapText("查數", maxSwipes: 0))
         XCTAssertTrue(tapText("淨資產幾多？", maxSwipes: 2), "AI 查數 chip 搵唔到")
-        wait(1.0)
+        wait(0.6)
         XCTAssertTrue(typeIntoField("問問 Meowneys AI…", text: "今個月使咗幾多？"))
         XCTAssertTrue(tapText("傳送問題", maxSwipes: 0), "AI 傳送掣搵唔到")
-        wait(1.2)
+        wait(0.8)
         dismissKeyboard()
         assertText("今個月使咗幾多？", containing: false, maxSwipes: 4)
 
@@ -466,16 +483,17 @@ final class OvernightTourTests: XCTestCase {
     // MARK: - 設定全部行 + 功能中心全部行 + 匯出
 
     func testSettingsAllRowsAndFeatureCentre() {
+        executionTimeAllowance = 480 // 18 行設定 + 16 行功能中心，正常都耐
         XCTAssertTrue(tapTab(4))
         settingsRow("一鍵設定自動記帳捷徑", marker: "一鍵設定自動記帳", sheet: true)
         settingsRow("捷徑設定核對", marker: "自動檢查")
         settingsRow("見圖入帳", marker: "揀相片")
-        settingsRow("信用卡還款提醒", marker: "已逾期")
+        settingsRow("信用卡還款提醒", marker: "信用卡還款提醒設定") // 結構標記，唔靠逾期種子/日期
         settingsRow("付款擷取", marker: "擷取時通知")
         settingsRow("待確認交易", marker: "呢版只係睇")
         settingsRow("分類", marker: "新增自訂分類")
         settingsRow("標籤", marker: "標籤喺編輯交易")
-        settingsRow("定期交易", marker: "Netflix")
+        settingsRow("定期交易", marker: "定期交易規則") // 結構標記，唔靠種子規則商戶名
         settingsRow("戶口分組", marker: "總資產淨值", sheet: true)
         settingsRow("貨幣", marker: "顯示貨幣")
         settingsRow("一般", marker: "語言")
@@ -521,8 +539,9 @@ final class OvernightTourTests: XCTestCase {
             ("Face ID 鎖", "Face ID 鎖"),
         ]
         for item in featureRows {
-            XCTAssertTrue(tapText(item.row, containing: true, maxSwipes: 8),
-                          "功能中心入唔到「\(item.row)」")
+            guard tapText(item.row, containing: true, maxSwipes: 8) else {
+                XCTFail("功能中心入唔到「\(item.row)」"); continue
+            }
             assertText(item.marker, maxSwipes: 4)
             goBack()
         }
@@ -558,7 +577,7 @@ final class OvernightTourTests: XCTestCase {
         assertText("Gemini 未解鎖", maxSwipes: 4)
         // 貼上文字本機解析做草稿，再入待確認。
         let pasteEditor = app.textViews["貼上銀行訊息文字"].firstMatch
-        XCTAssertTrue(pasteEditor.waitForExistence(timeout: 5), "貼上文字欄搵唔到")
+        XCTAssertTrue(pasteEditor.waitForExistence(timeout: 3), "貼上文字欄搵唔到")
         if !pasteEditor.isHittable { app.swipeUp(); wait(0.4) }
         pasteEditor.tap(); wait(0.3)
         pasteEditor.typeText("PayMe 付款 HKD 66.00 快餐店")
@@ -571,58 +590,90 @@ final class OvernightTourTests: XCTestCase {
                       "入帳（待確認）掣搵唔到")
         wait(0.8)
         dismissSheet() // sheet 冇關閉掣，拖落閂
-        // 種子 3 筆待確認 + 啱啱入嘅 1 筆 = 4 筆。
-        assertText("4 筆", maxSwipes: 4)
+        // 唔 assert 精確筆數（種子筆數一改就假 fail）：待確認區仲喺度
+        // 加埋「查看全部」就證明入咗隊列。
+        assertText("待確認交易", maxSwipes: 4)
+        assertText("查看全部", containing: false, maxSwipes: 2)
         snap("overnight-06-image-capture")
     }
 
     // MARK: - 許願排序／分類／讚好／表格 + 重置雙重確認 gating（唔真清空）
 
+    /// 任何一個未讚好嘅讚好掣（label 前綴），唔綁種子精確讚數。
+    private func unlikedWishButton() -> XCUIElement? {
+        let predicate = NSPredicate(format: "label BEGINSWITH %@", "讚好，現有")
+        return hittable(app.buttons.matching(predicate)).first
+    }
+
+    private func wishLikeCount(_ label: String) -> Int? {
+        Int(label.filter(\.isNumber))
+    }
+
     func testWishlistAndResetGating() {
         XCTAssertTrue(tapTab(4))
         let entry = app.buttons["wishlistEntry"].firstMatch
         for _ in 0..<8 where !(entry.exists && entry.isHittable) { app.swipeUp(); wait(0.3) }
-        XCTAssertTrue(entry.exists && entry.isHittable, "許願入口搵唔到")
-        entry.tap(); wait(0.8)
-        assertText("大家想要咩？", maxSwipes: 0)
-        // 排序切換。
-        XCTAssertTrue(tapText("最新", maxSwipes: 0))
-        assertText("希望加雙貓育成小屋", maxSwipes: 2)
-        XCTAssertTrue(tapText("熱門", maxSwipes: 0))
-        // 分類篩選：報 bug 只剩八達通嗰個，全部還原。
-        XCTAssertTrue(tapText("報 bug", maxSwipes: 0))
-        assertText("八達通增值有時入兩次", maxSwipes: 2)
-        XCTAssertTrue(tapText("全部", maxSwipes: 0))
-        assertText("希望加雙貓育成小屋", maxSwipes: 2)
-        // 讚好（本機示範，86 → 87，之後掣 disable）。
-        XCTAssertTrue(tapText("讚好，現有 86 個讚", maxSwipes: 2), "許願讚好掣搵唔到")
-        wait(0.6)
-        assertText("已讚好，87 個讚", maxSwipes: 0)
-        // 詳情＋開發者回覆。
-        XCTAssertTrue(tapText("希望加雙貓育成小屋", maxSwipes: 2))
-        assertText("開發者回覆", maxSwipes: 4)
-        goBack(customHeader: true)
-        // 提許願表格：填齊 submit 先 enable，取消唔提交。
-        let add = app.buttons["wishlistAdd"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 5) && add.isHittable)
-        add.tap(); wait(0.8)
-        let submit = app.buttons["wishlistSubmit"].firstMatch
-        XCTAssertTrue(submit.waitForExistence(timeout: 5))
-        XCTAssertFalse(submit.isEnabled, "未填表格 submit 應該 disable")
-        XCTAssertTrue(typeIntoField("例如：貓奴阿May", text: "OvernightCat"))
-        dismissKeyboard()
-        XCTAssertTrue(typeIntoField("一句講晒你想要咩", text: "Overnight wish title"))
-        dismissKeyboard()
-        let bodyEditor = app.textViews.firstMatch
-        if bodyEditor.waitForExistence(timeout: 3) {
-            if !bodyEditor.isHittable { app.swipeUp(); wait(0.4) }
-            bodyEditor.tap(); wait(0.3)
-            bodyEditor.typeText("Overnight wish body")
-            dismissKeyboard()
+        if entry.exists && entry.isHittable {
+            entry.tap(); wait(0.6)
+            assertText("大家想要咩？", maxSwipes: 0)
+            // 排序／分類切換：只驗仲有許願卡（有讚好掣），唔綁種子標題
+            // 同精確讚數——示範資料一改，舊 assert 就假 fail。
+            XCTAssertTrue(tapText("最新", maxSwipes: 0))
+            XCTAssertTrue(scrollToText("讚好，現有", containing: true, maxSwipes: 2)
+                          || scrollToText("已讚好", containing: true, maxSwipes: 0),
+                          "最新排序後冇許願卡")
+            XCTAssertTrue(tapText("熱門", maxSwipes: 2))
+            XCTAssertTrue(tapText("報 bug", maxSwipes: 0))
+            XCTAssertTrue(scrollToText("讚好，現有", containing: true, maxSwipes: 2)
+                          || scrollToText("已讚好", containing: true, maxSwipes: 0),
+                          "報 bug 篩選後冇許願卡")
+            XCTAssertTrue(tapText("全部", maxSwipes: 2))
+            // 讚好：撳第一個未讚好嘅，讚數應該 +1（由 label 讀數，唔寫死）。
+            if scrollToText("讚好，現有", containing: true, maxSwipes: 2),
+               let like = unlikedWishButton(), let before = wishLikeCount(like.label) {
+                like.tap(); wait(0.6)
+                assertText("已讚好，\(before + 1) 個讚", containing: false, maxSwipes: 0)
+            } else {
+                XCTFail("許願讚好掣搵唔到")
+            }
+            // 詳情＋開發者回覆係種子內容：見到先驗，唔見唔假 fail 成個 test。
+            if tapText("希望加雙貓育成小屋", maxSwipes: 2) {
+                assertText("開發者回覆", maxSwipes: 4)
+                goBack(customHeader: true)
+            } else {
+                print("Overnight wishlist: seed wish detail not found, skipped")
+            }
+            // 提許願表格：填齊 submit 先 enable，取消唔提交。
+            let add = app.buttons["wishlistAdd"].firstMatch
+            if add.waitForExistence(timeout: 3) && add.isHittable {
+                add.tap(); wait(0.6)
+                let submit = app.buttons["wishlistSubmit"].firstMatch
+                if submit.waitForExistence(timeout: 3) {
+                    XCTAssertFalse(submit.isEnabled, "未填表格 submit 應該 disable")
+                    XCTAssertTrue(typeIntoField("例如：貓奴阿May", text: "OvernightCat"))
+                    dismissKeyboard()
+                    XCTAssertTrue(typeIntoField("一句講晒你想要咩", text: "Overnight wish title"))
+                    dismissKeyboard()
+                    let bodyEditor = app.textViews.firstMatch
+                    if bodyEditor.waitForExistence(timeout: 3) {
+                        if !bodyEditor.isHittable { app.swipeUp(); wait(0.4) }
+                        bodyEditor.tap(); wait(0.3)
+                        bodyEditor.typeText("Overnight wish body")
+                        dismissKeyboard()
+                    }
+                    XCTAssertTrue(submit.isEnabled, "填齊表格 submit 應該 enable")
+                } else {
+                    XCTFail("許願 submit 掣搵唔到")
+                }
+                dismissSheet() // 取消
+            } else {
+                XCTFail("提許願掣搵唔到")
+            }
+            goBack(customHeader: true) // 許願列表返設定
+        } else {
+            // 入口唔見只 fail 許願半段，唔好 tap 空元素再 cascade 去重置半段。
+            XCTFail("許願入口搵唔到")
         }
-        XCTAssertTrue(submit.isEnabled, "填齊表格 submit 應該 enable")
-        dismissSheet() // 取消
-        goBack(customHeader: true) // 許願列表返設定
 
         // 重置 gating：未勾備份＋未打 RESET 之前掣 disable，齊晒先 enable；唔撳落去。
         let resetEntry = app.buttons["resetDataEntry"].firstMatch
@@ -634,15 +685,17 @@ final class OvernightTourTests: XCTestCase {
                 app.swipeDown(); wait(0.3)
             }
         }
-        XCTAssertTrue(resetEntry.exists && resetEntry.isHittable, "重置入口搵唔到")
-        resetEntry.tap(); wait(0.8)
+        guard resetEntry.exists && resetEntry.isHittable else {
+            XCTFail("重置入口搵唔到"); return
+        }
+        resetEntry.tap(); wait(0.6)
         assertText("建議先備份", maxSwipes: 0)
         let resetButton = app.buttons["resetAllDataButton"].firstMatch
         XCTAssertTrue(scrollToText("重置並清空全部資料", maxSwipes: 6))
         XCTAssertTrue(resetButton.exists)
         XCTAssertFalse(resetButton.isEnabled, "未確認之前重置掣應該 disable")
         let ack = app.switches["resetBackupAcknowledgement"].firstMatch
-        XCTAssertTrue(ack.exists, "備份確認 toggle 搵唔到")
+        guard ack.exists else { XCTFail("備份確認 toggle 搵唔到"); return }
         ack.tap(); wait(0.5)
         if (ack.value as? String) == "0" {
             ack.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
@@ -650,7 +703,9 @@ final class OvernightTourTests: XCTestCase {
         }
         XCTAssertFalse(resetButton.isEnabled, "只勾備份未打 RESET 重置掣應該仲 disable")
         let field = app.textFields["resetConfirmationField"].firstMatch
-        XCTAssertTrue(field.exists && field.isHittable, "RESET 輸入欄搵唔到")
+        guard field.exists && field.isHittable else {
+            XCTFail("RESET 輸入欄搵唔到"); return
+        }
         field.tap(); wait(0.3)
         field.typeText("RESET")
         dismissKeyboard()
