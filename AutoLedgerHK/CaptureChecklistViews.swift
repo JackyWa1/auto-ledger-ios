@@ -661,20 +661,21 @@ enum CardRepaymentHelper {
         set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: paidCyclesKey) }
     }
 
-    static func paidCycleKey(rule: CardRule, dueDate: Date) -> String {
+    static func paidCycleKey(rule: CardRule, dueDate: Date, calendar: Calendar = .current) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         return rule.id + "|" + formatter.string(from: dueDate)
     }
 
-    static func isPaid(rule: CardRule, dueDate: Date) -> Bool {
-        paidCycleKeys.contains(paidCycleKey(rule: rule, dueDate: dueDate))
+    static func isPaid(rule: CardRule, dueDate: Date, calendar: Calendar = .current) -> Bool {
+        paidCycleKeys.contains(paidCycleKey(rule: rule, dueDate: dueDate, calendar: calendar))
     }
 
-    static func markPaid(rule: CardRule, dueDate: Date) {
+    static func markPaid(rule: CardRule, dueDate: Date, calendar: Calendar = .current) {
         var keys = paidCycleKeys
-        keys.insert(paidCycleKey(rule: rule, dueDate: dueDate))
+        keys.insert(paidCycleKey(rule: rule, dueDate: dueDate, calendar: calendar))
         paidCycleKeys = keys
     }
 
@@ -715,13 +716,13 @@ enum CardRepaymentHelper {
         let previousCandidate = date(day: rule.dueDay, inMonthOf: previousMonth, calendar: calendar)
         if previousCandidate < today {
             let previousOverdueDays = calendar.dateComponents([.day], from: previousCandidate, to: today).day ?? 0
-            if previousOverdueDays <= 14 && !isPaid(rule: rule, dueDate: previousCandidate) {
+            if previousOverdueDays <= 14 && !isPaid(rule: rule, dueDate: previousCandidate, calendar: calendar) {
                 return previousCandidate
             }
         }
         if candidate >= today { return candidate }
         let overdueDays = calendar.dateComponents([.day], from: candidate, to: today).day ?? 0
-        if overdueDays <= 14 && !isPaid(rule: rule, dueDate: candidate) {
+        if overdueDays <= 14 && !isPaid(rule: rule, dueDate: candidate, calendar: calendar) {
             return candidate
         }
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: today) ?? today
@@ -778,7 +779,7 @@ enum CardRepaymentHelper {
             let balance = balanceMinor(rule: rule, transactions: transactions, reference: reference, calendar: calendar)
             guard balance > 0 else { return nil }
             let dueDate = relevantDueDate(for: rule, reference: reference, calendar: calendar)
-            guard !isPaid(rule: rule, dueDate: dueDate) else { return nil }
+            guard !isPaid(rule: rule, dueDate: dueDate, calendar: calendar) else { return nil }
             let days = daysUntilDue(for: rule, reference: reference, calendar: calendar)
             guard days <= remindDays(for: rule) else { return nil }
             return DueItem(rule: rule, balanceMinor: balance, dueDate: dueDate, daysUntil: days)
@@ -800,14 +801,14 @@ enum CardRepaymentHelper {
         var items: [NotificationPlanItem] = []
         var due = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         for _ in 0..<max(cycles, 1) {
-            if !isPaid(rule: rule, dueDate: due) {
+            if !isPaid(rule: rule, dueDate: due, calendar: calendar) {
                 let remindDay = calendar.date(byAdding: .day, value: -remindDays(for: rule), to: due) ?? due
                 let fire = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: remindDay) ?? remindDay
                 if fire > reference {
-                    items.append(NotificationPlanItem(identifier: "card-due-" + paidCycleKey(rule: rule, dueDate: due), fireDate: fire, dueDate: due, isStatement: false))
+                    items.append(NotificationPlanItem(identifier: "card-due-" + paidCycleKey(rule: rule, dueDate: due, calendar: calendar), fireDate: fire, dueDate: due, isStatement: false))
                 } else if due >= today {
                     // 已入提醒窗口但今日 9 點已過：即刻補排 1 分鐘後，唔好等下期。
-                    items.append(NotificationPlanItem(identifier: "card-due-" + paidCycleKey(rule: rule, dueDate: due), fireDate: reference.addingTimeInterval(60), dueDate: due, isStatement: false))
+                    items.append(NotificationPlanItem(identifier: "card-due-" + paidCycleKey(rule: rule, dueDate: due, calendar: calendar), fireDate: reference.addingTimeInterval(60), dueDate: due, isStatement: false))
                 }
             }
             let nextMonth = calendar.date(byAdding: .month, value: 1, to: due) ?? due
@@ -821,7 +822,7 @@ enum CardRepaymentHelper {
         for _ in 0..<max(cycles, 1) {
             let fire = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: statement) ?? statement
             if fire > reference {
-                items.append(NotificationPlanItem(identifier: "card-statement-" + paidCycleKey(rule: rule, dueDate: statement), fireDate: fire, dueDate: statement, isStatement: true))
+                items.append(NotificationPlanItem(identifier: "card-statement-" + paidCycleKey(rule: rule, dueDate: statement, calendar: calendar), fireDate: fire, dueDate: statement, isStatement: true))
             }
             let nextMonth = calendar.date(byAdding: .month, value: 1, to: statement) ?? statement
             statement = date(day: rule.statementDay, inMonthOf: nextMonth, calendar: calendar)

@@ -1555,7 +1555,7 @@ extension FullFeatureLogicTests {
             reference: date(2026, 12, 12), calendar: calendar)
         XCTAssertEqual(items.map(\.rule.id), ["overdue", "soon"])
         XCTAssertEqual(items.map(\.daysUntil), [-2, 3])
-        CardRepaymentHelper.markPaid(rule: overdue, dueDate: date(2026, 12, 10))
+        CardRepaymentHelper.markPaid(rule: overdue, dueDate: date(2026, 12, 10), calendar: calendar)
         let afterPaid = CardRepaymentHelper.dueItems(
             rules: [soon, overdue], transactions: txns,
             reference: date(2026, 12, 12), calendar: calendar)
@@ -1569,7 +1569,7 @@ extension FullFeatureLogicTests {
         let plan = CardRepaymentHelper.notificationPlan(
             rule: rule, reference: date(2026, 12, 12), calendar: calendar)
         let dueItems = plan.filter { !$0.isStatement }
-        XCTAssertEqual(dueItems.count, 3)
+        XCTAssertEqual(dueItems.count, 2) // 上期已逾期唔補排，排未來兩期
         XCTAssertEqual(calendar.component(.month, from: dueItems[0].fireDate), 12)
         XCTAssertEqual(calendar.component(.day, from: dueItems[0].fireDate), 26)
         XCTAssertEqual(calendar.component(.hour, from: dueItems[0].fireDate), 9)
@@ -1580,7 +1580,7 @@ extension FullFeatureLogicTests {
     func testRepaymentNotificationPlanSkipsPaidCycle() {
         let rule = cardRule(id: "notify-paid", name: "已還卡", statementDay: 25, dueDay: 15)
         CardRepaymentHelper.setRemindDays(7, for: rule)
-        CardRepaymentHelper.markPaid(rule: rule, dueDate: date(2026, 12, 15))
+        CardRepaymentHelper.markPaid(rule: rule, dueDate: date(2026, 12, 15), calendar: calendar)
         let plan = CardRepaymentHelper.notificationPlan(
             rule: rule, reference: date(2026, 12, 12), calendar: calendar)
         XCTAssertFalse(plan.contains { !$0.isStatement && calendar.component(.month, from: $0.dueDate) == 12 })
