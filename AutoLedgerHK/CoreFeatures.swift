@@ -3481,6 +3481,27 @@ enum LocalAIAnswer {
             || query.contains("校巴費退款")
             || query.contains("午膳費退款")
             || query.contains("學校退款")
+            // Round38 compile sweep 修 Round37：家教會費／
+            // 訂飯費／提名權退款同退回寫法以前俾學校開支
+            // 主題搶走（計支出唔計退款），學校按金退回俾
+            // 搬屋按金退回主題搶走。
+            || query.contains("家教會費退款")
+            || query.contains("家教會費退回")
+            || query.contains("訂飯費退款")
+            || query.contains("訂飯費退回")
+            || query.contains("提名權退款")
+            || query.contains("提名權退回")
+            || query.contains("學校按金退回")
+            || query.contains("學校按金退款")
+            || query.contains("學校雜費退款")
+            || query.contains("學校雜費退回")
+            || query.contains("學費退回")
+            || query.contains("留位費退回")
+            || query.contains("校巴費退回")
+            || query.contains("午膳費退回")
+            || query.contains("暑期班退款")
+            || query.contains("暑期班退回")
+            || query.contains("補習費退款")
             || query.contains("school refund")
             || query.contains("tuition refund")
         if asksSchoolRefund {
@@ -3496,7 +3517,20 @@ enum LocalAIAnswer {
                                                    "校巴費退款",
                                                    "午膳費退款",
                                                    "訂飯費退款",
-                                                   "學校退款"],
+                                                   "學校退款",
+                                                   "家教會費退款",
+                                                   "家教會費退回",
+                                                   "訂飯費退回",
+                                                   "提名權退回",
+                                                   "學校按金退款",
+                                                   "學校雜費退回",
+                                                   "學費退回",
+                                                   "留位費退回",
+                                                   "校巴費退回",
+                                                   "午膳費退回",
+                                                   "暑期班退款",
+                                                   "暑期班退回",
+                                                   "補習費退款"],
                                  englishKeywords: ["school refund",
                                                    "tuition refund",
                                                    "debenture refund"])
@@ -3508,6 +3542,12 @@ enum LocalAIAnswer {
             || query.contains("學費津貼")
             || query.contains("持續進修基金")
             || query.contains("獎學金")
+            // Round38 compile sweep 修 Round37：開學／學童
+            // 津貼、學生資助、助學金問法以前入唔到津貼主題。
+            || query.contains("開學津貼")
+            || query.contains("學童津貼")
+            || query.contains("學生資助")
+            || query.contains("助學金")
             || query.contains("student allowance")
             || query.contains("scholarship")
         if asksSchoolAllowance {
@@ -3541,6 +3581,20 @@ enum LocalAIAnswer {
             || query.contains("提名權")
             || query.contains("校巴費")
             || query.contains("訂飯費")
+            // Round38 compile sweep 修 Round37：暑期班／
+            // 校友會費／聯招／朗誦節／模擬試／學童牙科／
+            // 堂費圖書費問法以前入唔到學校主題。
+            || query.contains("暑期班")
+            || query.contains("校友會費")
+            || query.contains("聯招")
+            || query.contains("朗誦節")
+            || query.contains("模擬試")
+            || query.contains("學童牙科")
+            || query.contains("堂費")
+            || query.contains("圖書費")
+            || query.contains("特定用途費")
+            || query.contains("校鞋")
+            || query.contains("學生手冊")
             || query.contains("school expense")
             || query.contains("school cost")
             || query.contains("tuition fee")
@@ -3612,6 +3666,109 @@ enum LocalAIAnswer {
                                                    "school fees",
                                                    "tuition",
                                                    "school debenture"])
+        }
+        // Round38：喪禮主題——喪禮開支（殯儀費／龕位／
+        // 墓地／花圈帛金）同收到帛金／殯儀費退款、殮
+        // 葬費津貼分開計，唔好俾社交分類總額（包利是／
+        // 人情婚禮）或者薪金總額答非所問。排喺稅務之
+        // 後：「喪禮交稅幾多」照答稅；收到帛金／津貼查
+        // 詢排先，唔俾喪禮開支主題搶走。
+        let asksFuneralIncome = query.contains("收到帛金")
+            || query.contains("帛金收入")
+            || query.contains("殯儀費退款")
+            || query.contains("殯儀費退回")
+            || query.contains("喪禮退款")
+            || query.contains("喪禮費退款")
+            || query.contains("龕位退款")
+            || query.contains("墓地退款")
+            || query.contains("funeral refund")
+            || query.contains("condolence money")
+        if asksFuneralIncome {
+            return TopicQuestion(labelZh: "收到帛金",
+                                 labelEn: "condolence money received",
+                                 direction: .income,
+                                 chineseKeywords: ["收到帛金",
+                                                   "帛金收入",
+                                                   "殯儀費退款",
+                                                   "殯儀費退回",
+                                                   "喪禮費退款",
+                                                   "喪禮費退回",
+                                                   "喪禮退款",
+                                                   "龕位退款",
+                                                   "龕位退回",
+                                                   "墓地退款",
+                                                   "骨灰龕退款"],
+                                 englishKeywords: ["funeral refund",
+                                                   "condolence money"])
+        }
+        let asksFuneralAllowance = query.contains("殮葬費津貼")
+            || query.contains("喪葬津貼")
+            || query.contains("殮葬補助")
+            || query.contains("恩恤金")
+            || query.contains("撫恤金")
+            || query.contains("burial grant")
+            || query.contains("funeral grant")
+        if asksFuneralAllowance {
+            return TopicQuestion(labelZh: "殮葬費津貼",
+                                 labelEn: "burial grants",
+                                 direction: .income,
+                                 chineseKeywords: ["殮葬費津貼",
+                                                   "喪葬津貼",
+                                                   "殮葬津貼",
+                                                   "殮葬補助",
+                                                   "喪葬補助",
+                                                   "恩恤金",
+                                                   "撫恤金"],
+                                 englishKeywords: ["burial grant",
+                                                   "funeral grant"])
+        }
+        let asksFuneralExpense = query.contains("喪禮開支")
+            || query.contains("喪禮支出")
+            || query.contains("喪事開支")
+            || query.contains("白事開支")
+            || query.contains("殯葬開支")
+            || query.contains("殯儀開支")
+            || query.contains("殯儀費")
+            || query.contains("喪禮費")
+            || query.contains("帛金幾多")
+            || query.contains("龕位費")
+            || query.contains("墓地費")
+            || query.contains("花圈費")
+            || query.contains("喪禮幾多")
+            || query.contains("funeral expense")
+            || query.contains("funeral cost")
+        if asksFuneralExpense {
+            return TopicQuestion(labelZh: "喪禮開支",
+                                 labelEn: "funeral expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["喪禮",
+                                                   "殯儀",
+                                                   "殯葬",
+                                                   "白事",
+                                                   "帛事",
+                                                   "帛金",
+                                                   "龕位",
+                                                   "骨灰",
+                                                   "墓地",
+                                                   "墓碑",
+                                                   "靈位",
+                                                   "花圈",
+                                                   "香燭",
+                                                   "紙紮",
+                                                   "打齋",
+                                                   "火葬",
+                                                   "棺木",
+                                                   "壽衣",
+                                                   "纓紅宴",
+                                                   "解穢酒",
+                                                   "祭品",
+                                                   "拜祭",
+                                                   "掃墓",
+                                                   "死亡登記"],
+                                 englishKeywords: ["funeral expense",
+                                                   "funeral",
+                                                   "cremation",
+                                                   "condolence"])
         }
         // Round33：搬屋主題——搬屋開支（搬運／迷你倉／租金
         // 按金／地產佣金／交吉清潔）同按金退回分開計，唔好

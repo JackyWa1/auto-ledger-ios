@@ -163,6 +163,11 @@ enum BankMessageParser {
            // 本身，唔係推廣文案；推廣訊號少過兩組先豁免，
            // 補習社優惠推廣（多組訊號）照忽略。
            !isSchoolShorthand(lower),
+           // Round38：死亡登記費／龕位申請費簡寫入面嘅
+           // 「登記／申請」係開支名本身，唔係推廣文案；
+           // 推廣訊號少過兩組先豁免，殯儀優惠推廣（多組
+           // 訊號）照忽略。
+           !isFuneralShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -223,7 +228,8 @@ enum BankMessageParser {
             || isImmigrationNotice(lower)
             || isElderlyCareNotice(lower)
             || isDomesticHelperNotice(lower)
-            || isSchoolNotice(lower)) {
+            || isSchoolNotice(lower)
+            || isFuneralNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -721,6 +727,33 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round38：喪禮方向覆寫——殯儀費／龕位費／帛金
+        // 「轉賬成功」係俾殯儀館／家屬嘅社交支出，唔係
+        // 自己戶口轉賬；收到帛金／殯儀費退款係收入（跟
+        // 返社交），殮葬費津貼係收入（歸薪金）。排喺學校
+        // 之後嘅效果靠 funeralKind 排除：殯儀館薪金／
+        // 恩恤金（薪金）、捐款（慈善雜費）、寵物火化
+        // （雜費）、人壽保險賠償（家居）、遺產遺囑
+        // （其他）、信用卡還款全部唔入。殯儀館收到殯儀
+        // 費入賬（供應商收入）喺 funeralKind 排除，方向
+        // 交返通用判斷、分類照歸社交。
+        let funeral = funeralKind(in: lower, merchantLower: merchantLower)
+        if let funeral = funeral {
+            switch funeral {
+            case .income, .allowance:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, funeralIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -881,6 +914,15 @@ enum BankMessageParser {
         // schoolKind。
         if let school = school {
             category = school == .allowance ? .salary : .education
+        }
+
+        // Round38：喪禮分類按方向分（殯儀費／龕位／墓地／
+        // 花圈帛金同收到帛金／退款一律社交，殮葬費津貼
+        // 一律薪金），唔俾管理費家居、年費訂閱、酒樓
+        // 餐飲、訂金雜費搶走；零售商戶優先同捐款／寵物
+        // 火化／人壽保險排除喺 funeralKind。
+        if let funeral = funeral {
+            category = funeral == .allowance ? .salary : .social
         }
 
         // 7. 其他不確定因素。
@@ -1610,6 +1652,13 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round38：殯儀費／龕位費／帛金唔係收入——裸
+        // 「帛金／殯儀費」捷徑 fallback 唔可以當收入；
+        // 收到帛金／殯儀費退款／殮葬費津貼先係收入。
+        if funeralKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -1734,6 +1783,39 @@ enum BankMessageParser {
         if containsAny(merchantLower, schoolSalaryKeywords) {
             return false
         }
+        // Round38：殯儀費／龕位費／帛金商戶係支出商戶；
+        // 收到帛金／殯儀費退款／殮葬費津貼／殯儀館薪金
+        // （員工收入）唔係消費商戶。
+        if let funeral = funeralKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return funeral == .expense
+        }
+        if containsAny(merchantLower, funeralSalaryKeywords) {
+            return false
+        }
+        // Round38：殯儀館收到殯儀費／家屬收到帛金已入
+        // 賬係供應商／家屬收入，funeralKind 回 nil 之後
+        // 唔好跌落商戶表「殯儀／帛金」字眼判做支出商
+        // 戶，捷徑 fallback 會當俾出去嘅支出（跟學校供
+        // 應商守衛一致）。
+        if containsAny(merchantLower, funeralExpenseKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
+        // Round38 compile sweep 修 Round37：學校收到雜費／
+        // 家教會費已入賬係供應商收入，schoolKind 回 nil
+        // 之後以前跌落商戶表「學校」字眼判做支出商戶，
+        // 捷徑 fallback 會當家長支出。
+        if containsAny(merchantLower, schoolExpenseKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -1853,6 +1935,13 @@ enum BankMessageParser {
         // 都唔算強轉賬字眼；信用卡還款／學生八達通增值
         // 照舊係。
         if schoolKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round38：殯儀費／帛金「轉賬成功」係俾外人嘅
+        // 錢，收到帛金／殮葬費津貼係外部收入，都唔算強
+        // 轉賬字眼；信用卡還款／增值照舊係。
+        if funeralKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -2016,6 +2105,14 @@ enum BankMessageParser {
         // 外部收支，唔填轉賬目的地；信用卡還款／學生
         // 八達通增值照舊填。
         if schoolKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round38：喪禮開支／收到帛金／殮葬費津貼係
+        // 外部收支，唔填轉賬目的地；信用卡還款／增值
+        // 照舊填。
+        if funeralKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -4465,6 +4562,14 @@ enum BankMessageParser {
         "暑期班退款", "補習費退款", "考試費退款",
         "學校退款", "入學費退款", "註冊費退款",
         "聯招費退款",
+        // Round38 compile sweep 修 Round37：「退回」寫法
+        // 以前只有債券／提名權／按金認到，學費退回／
+        // 學校雜費退回俾 schoolKind 判做支出商戶。
+        "學校雜費退回", "學校費退回", "學費退回",
+        "留位費退回", "校巴費退回", "校車費退回",
+        "午膳費退回", "訂飯費退回", "家教會費退回",
+        "暑期班退回", "補習費退回", "考試費退回",
+        "入學費退回", "註冊費退回", "聯招費退回",
         "debenture refund", "tuition refund",
         "school fee refund", "school refund"
     ]
@@ -4594,6 +4699,196 @@ enum BankMessageParser {
         return nil
     }
 
+    /// Round38：香港喪禮開支用詞（屋企人白事嘅成套
+    /// 成本：殯儀館靈堂守夜出殯、棺木壽衣遺體接送
+    /// 防腐化妝、火葬土葬墓地墓碑、骨灰龕位靈位牌位
+    /// 管理年費、花圈花牌帛金吉儀回禮、香燭紙紮祭品
+    /// 掃墓拜祭、打齋超度法事破地獄、喪宴纓紅宴解穢
+    /// 酒、死亡登記證副本火葬許可證、龕位墓地申請、
+    /// 生前殯儀計劃預繳、喪禮訂金尾款），唔開新分類，
+    /// 一律歸「社交」（跟 Round25 婚禮／帛金人情一致，
+    /// 紅白事同屬社交）。以前呢啲用詞全 repo 零命中
+    /// （得帛金）：殯儀費／龕位費／花圈／打齋跌做其他
+    /// ＋未知商戶、墓地管理費俾管理費搶做家居、靈位
+    /// 年費俾年費搶做訂閱、喪宴俾酒樓搶做餐飲、帛金
+    /// 轉賬成功變轉賬待確認。裸「死亡／墓／靈／花」唔
+    /// 入表——死亡保險、墓園旅行、靈活、花店買花都唔
+    /// 係喪禮開支，只認明確複合詞；殯儀館薪金／恩恤
+    /// 金、捐款、寵物火化、人壽保險賠償、遺產遺囑喺
+    /// funeralKind 排除。
+    private static let funeralExpenseKeywords = [
+        "喪禮開支", "喪事開支", "白事開支", "殯葬開支",
+        "殯儀開支", "喪禮費", "殯儀費", "殯儀館費",
+        "殯儀服務費", "殯葬費", "殮葬費", "喪葬費",
+        "帛事費", "喪事費", "白事費", "喪禮訂金",
+        "殯儀訂金", "龕位訂金", "墓地訂金", "喪禮尾款",
+        "殯儀尾款", "生前殯儀契約", "預繳殯儀費",
+        "殯儀計劃", "殯儀館", "殯儀公司", "長生店",
+        "壽衣店", "靈堂租用", "靈堂費", "守夜場地費",
+        "告別式場地費", "追思會場地費", "追悼會場地費",
+        "棺木費", "棺材費", "棺木", "棺材", "壽衣",
+        "遺體接送費", "遺體運送費", "遺體接送",
+        "遺體防腐費", "遺體化妝費", "入殮費",
+        "出殯費", "守夜費", "辭靈費",
+        "火葬費", "火化費", "火葬場費", "土葬費",
+        "下葬費", "墓地費", "墓穴費", "墓碑費",
+        "墓地管理費", "墓園管理費", "墓地", "墓碑",
+        "骨灰龕位", "骨灰龕費", "骨灰龕", "龕位費",
+        "龕位年費", "龕位管理費", "骨灰位費", "骨灰盅",
+        "靈位費", "靈位年費", "牌位費", "祖先牌位",
+        "神主牌", "龕位", "靈位",
+        "花圈費", "花圈", "花牌費", "帛金", "吉儀",
+        "喪禮回禮", "白事回禮", "香燭費", "香燭",
+        "紙紮費", "紙紮", "祭品費", "祭品",
+        "拜祭用品", "掃墓祭品", "祭祖用品", "掃墓開支",
+        "打齋費", "打齋", "超度法事", "法事費",
+        "破地獄", "喃嘸師傅費", "誦經費", "功德法事",
+        "喪宴", "纓紅宴", "解穢酒", "帛事酒席",
+        "喪禮酒席", "死亡登記費", "死亡證副本費",
+        "死亡證明費", "火葬許可證費", "土葬許可證費",
+        "骨灰龕申請費", "龕位申請費", "墓地申請費",
+        "funeral expense", "funeral expenses",
+        "funeral fee", "funeral service",
+        "cremation fee", "burial fee",
+        "columbarium niche", "columbarium fee",
+        "coffin", "casket", "funeral wreath",
+        "condolence money",
+        "喪禮", "葬禮", "殯儀", "殯葬", "白事", "帛事",
+        "funeral", "cremation"
+    ]
+
+    /// Round38：收到帛金同殯儀費／龕位／墓地／火葬費
+    /// 退款係收入，跟返開支分類「社交」（同禮金收入
+    /// Round25 慣例），唔當薪金。裸「帛金」唔入呢度
+    /// ——俾帛金嗰陣係支出，方向由入賬／退款字眼決定
+    /// （見 parse 喪禮覆寫）。以前「收到帛金 HKD
+    /// 5,000」冇方向詞變轉賬待確認。
+    private static let funeralIncomeKeywords = [
+        "收到帛金", "帛金收入", "收帛金",
+        "殯儀費退款", "喪禮費退款", "殯儀訂金退款",
+        "喪禮訂金退款", "龕位退款", "墓地退款",
+        "骨灰龕退款", "靈位退款", "火葬費退款",
+        "喪禮退款", "殯葬費退款", "殮葬費退款",
+        "花圈退款", "殯儀退款",
+        // 「退回」寫法同退款一樣係收入（跟 Round38
+        // compile sweep 修學校退回一致，唔好重蹈）。
+        "殯儀費退回", "喪禮費退回", "龕位退回",
+        "墓地退回", "骨灰龕退回", "殯儀訂金退回",
+        "靈位退回", "火葬費退回",
+        "funeral refund", "cremation refund",
+        "condolence money received"
+    ]
+
+    /// Round38：殮葬費津貼／喪葬津貼／殮葬補助係政府
+    /// 收入（綜援殮葬費津貼），歸「薪金」（跟學生津貼
+    /// Round37 慣例），唔俾殮葬費支出表搶走。以前全
+    /// repo 零命中，靠裸「津貼」啱啱好歸薪金但商戶抽
+    /// 唔到、方向唔肯定嗰陣變轉賬待確認。
+    private static let funeralAllowanceKeywords = [
+        "殮葬費津貼", "喪葬津貼", "殮葬津貼",
+        "殮葬補助", "喪葬補助", "殮葬費補助",
+        "綜援殮葬費",
+        "burial grant", "funeral grant",
+        "funeral allowance"
+    ]
+
+    /// Round38：殯儀館俾員工嘅糧、喪假薪酬、僱主恩恤
+    /// 金／撫恤金係收入，歸「薪金」，唔係屋企人俾嘅
+    /// 喪禮開支；funeralKind 排除，classify／
+    /// isKnownExpenseMerchant 另外認返薪金。
+    private static let funeralSalaryKeywords = [
+        "殯儀館薪金", "殯儀薪金", "喪假薪酬",
+        "喪假工資", "恩恤金", "撫恤金",
+        "funeral salary", "compassionate leave pay"
+    ]
+
+    private static let funeralCategoryKeywords =
+        funeralExpenseKeywords + funeralIncomeKeywords
+        + funeralAllowanceKeywords
+
+    /// Round38：喪禮訊息方向種類。開支同收到帛金／
+    /// 退款歸社交，殮葬費津貼歸薪金。
+    private enum FuneralKind {
+        case expense, income, allowance
+    }
+
+    /// 判斷訊息係邊種喪禮交易，唔係回 nil。企喺家屬
+    /// 角度：殯儀費／龕位費／帛金係俾出去嘅錢（裸簡
+    /// 寫都係支出）；收到帛金／退款跟返社交、殮葬費
+    /// 津貼歸薪金。殯儀館薪金／恩恤金（薪金）、捐款
+    /// （慈善雜費）、寵物火化善終（雜費）、人壽保險
+    /// 賠償（家居）、遺產遺囑遺贈（其他／慈善）、殯
+    /// 儀儲蓄基金（自己戶口搬移）、信用卡還款全部唔
+    /// 入。商戶名優先：惠康買香燭照跟商戶表（跟
+    /// Round18–37 慣例）。次序重要：明細明講實付／已
+    /// 付款嘅殯儀費贏順帶提嘅帛金收入（成筆係支出）；
+    /// 收到帛金／退款／津貼複合詞贏裸「殯儀／帛金」
+    /// 支出詞。殯儀館收到殯儀費入賬係供應商收入，冇
+    /// 付款字眼嗰陣唔入呢度（方向交返通用判斷），但
+    /// 分類嗰陣 allowSupplierIncome 照歸社交。
+    private static func funeralKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> FuneralKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "donation", "donate",
+                               "寵物", "人壽保險", "保險賠償",
+                               "遺產", "遺囑", "遺贈",
+                               "殯儀儲蓄", "喪禮儲蓄",
+                               "殯儀基金", "喪禮基金",
+                               "費收入", "服務收入"]
+                       + funeralSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, funeralCategoryKeywords) {
+            return nil
+        }
+        // 實付先判只認明確費用複合詞，唔認裸「殯儀／
+        // 帛金」——收到帛金／退款／津貼複合詞要贏，唔
+        // 俾裸詞＋已付款搶做支出（跟 Round37 學校修法
+        // 一致）。
+        if containsAny(lower, ["殯儀費", "喪禮費",
+                               "喪禮開支", "白事開支",
+                               "龕位費", "墓地費",
+                               "火葬費", "花圈費",
+                               "喪禮訂金", "殯儀訂金"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, funeralIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, funeralAllowanceKeywords) {
+            return .allowance
+        }
+        if containsAny(lower, funeralExpenseKeywords) {
+            // 殯儀館收到殯儀費／家屬收到帛金入賬係收入，
+            // 唔係俾出去嘅支出；有付款／轉賬成功字眼先
+            // 當支出。
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款",
+                                    "轉賬成功", "轉帳成功"]) {
+                return nil
+            }
+            return .expense
+        }
+        return nil
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -4624,6 +4919,9 @@ enum BankMessageParser {
         // Round37：學生津貼／持續進修基金資助同獎學金
         // 一樣歸薪金，分類／方向／收入判斷共用。
         + schoolAllowanceKeywords
+        // Round38：殮葬費津貼／恩恤金撫恤金同津貼一樣
+        // 歸薪金，分類／方向／收入判斷共用。
+        + funeralAllowanceKeywords + funeralSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -4670,6 +4968,10 @@ enum BankMessageParser {
         // （學校雜費喺支出表，距離決勝後 parse 學校
         // 覆寫定方向）。
         + schoolRefundKeywords + schoolAllowanceKeywords
+        // Round38：收到帛金／殯儀費退款／殮葬費津貼係
+        // 收入方向（殯儀費喺支出表，距離決勝後 parse
+        // 喪禮覆寫定方向）。
+        + funeralIncomeKeywords + funeralAllowanceKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -4704,6 +5006,9 @@ enum BankMessageParser {
         // Round37：學校雜費／學校債券係支出方向（唔俾
         // 「債券」投資、「津貼」薪金收入詞搶走）。
         + schoolExpenseKeywords
+        // Round38：殯儀費／龕位費／帛金係支出方向（唔
+        // 俾「津貼」薪金收入詞搶走）。
+        + funeralExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -5181,7 +5486,11 @@ enum BankMessageParser {
         (.social, ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"]
             + weddingCategoryKeywords
             // Round26：滿月／百日宴歸社交（跟滿月酒一致）。
-            + babySocialKeywords)
+            + babySocialKeywords
+            // Round38：殯儀費／龕位／花圈同收到帛金／退款
+            // 商戶名預設社交（classify 喪禮預檢行先，呢度
+            // 係後備；殮葬費津貼唔入呢排，歸薪金）。
+            + funeralExpenseKeywords + funeralIncomeKeywords)
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
@@ -5234,6 +5543,24 @@ enum BankMessageParser {
         // 商戶表「學校」教育字眼搶走。
         if containsAny(merchantLower + " " + messageLower,
                        schoolSalaryKeywords) {
+            return .salary
+        }
+        // Round38：喪禮預檢——墓地管理費（管理費家居）、
+        // 靈位年費（年費訂閱）、喪宴（酒樓餐飲）、喪禮
+        // 訂金（訂金雜費）一律社交，殮葬費津貼一律薪
+        // 金，排喺津貼判斷同投資預檢之前。零售商戶優先
+        // 同捐款／寵物火化／人壽保險排除喺 funeralKind；
+        // 殯儀館收到殯儀費入賬照歸社交。
+        if let funeral = funeralKind(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower,
+            allowSupplierIncome: true) {
+            return funeral == .allowance ? .salary : .social
+        }
+        // Round38：殯儀館薪金／恩恤金係收入歸薪金，唔
+        // 俾商戶表「殯儀」社交字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       funeralSalaryKeywords) {
             return .salary
         }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
@@ -5575,7 +5902,11 @@ enum BankMessageParser {
              + movingCategoryKeywords),
             // Round25：婚禮全文鏡像（未知商戶靠全文分類）。
             (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]
-                + weddingCategoryKeywords + babySocialKeywords),
+                + weddingCategoryKeywords + babySocialKeywords
+                // Round38：喪禮全文鏡像（未知商戶靠全文
+                // 分類）；津貼排喺上面薪金，殮葬費津貼唔
+                // 會變社交支出。
+                + funeralExpenseKeywords + funeralIncomeKeywords),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
             (.clothing, babyClothingKeywords),
@@ -6205,8 +6536,68 @@ enum BankMessageParser {
                                "學費減免", "減免額",
                                "累計學校開支", "學校開支總額",
                                "累計學費", "學費總額",
+                               // Round38 compile sweep 修
+                               // Round37：雜費／債券預算、學費
+                               // 報價、家教會費／訂飯費未繳、
+                               // 津貼獎學金申請中以前提早入帳。
+                               "學校雜費預算", "學校債券預算",
+                               "校巴費預算", "學費報價",
+                               "學校報價", "累計學校雜費",
+                               "家教會費未繳", "訂飯費未繳",
+                               "學校債券未繳",
+                               "學生津貼申請中", "獎學金申請中",
+                               "學生資助申請中",
+                               "持續進修基金申請中",
+                               "入學申請未批", "學生津貼未批",
                                "school budget",
                                "tuition pending"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round38：死亡登記費／龕位申請費簡寫入面嘅
+    /// 「登記／申請」係開支名本身，唔係推廣文案。只認
+    /// 呢兩個字眼嘅喪禮簡寫，殯儀優惠唔入呢度；推廣
+    /// 訊號少過兩組先豁免。
+    private static func isFuneralShorthand(_ lower: String) -> Bool {
+        funeralKind(in: lower) != nil
+            && containsAny(lower, ["登記", "申請", "參加"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round38：喪禮預算／殯儀報價／預計喪禮開支／殮
+    /// 葬費津貼申請審批中／殯儀費未繳／累計喪禮開支
+    /// 係未俾未收或者已入過帳嘅錢，唔係今次交易；以
+    /// 前「喪禮預算 HKD 80,000」「殯儀費未繳 HKD
+    /// 30,000」「累計喪禮開支 HKD 60,000」會當支出
+    /// 入帳，真俾嗰陣再入一次雙重計算。已有明確完成
+    /// 字眼（已付款／已入賬…）嗰陣 caller 唔適用，明
+    /// 細同時寫預算同已付款照入付款嗰筆。
+    private static func isFuneralNotice(_ lower: String) -> Bool {
+        guard funeralKind(in: lower) != nil
+            || containsAny(lower, ["喪禮預算", "殯儀預算",
+                                   "預計喪禮", "預計殯儀",
+                                   "殯儀報價", "殮葬費津貼申請"])
+        else { return false }
+        if containsAny(lower, ["喪禮預算", "喪禮開支預算",
+                               "殯儀預算", "預計喪禮開支",
+                               "預計殯儀費", "預計喪禮費",
+                               "殯儀報價", "殯儀館報價",
+                               "喪禮報價", "龕位報價",
+                               "殮葬費津貼申請審批",
+                               "喪葬津貼申請審批",
+                               "申請審批中",
+                               "殯儀費未繳", "喪禮費未繳",
+                               "龕位費未繳", "墓地費未繳",
+                               "殯儀費未付", "喪禮費未付",
+                               "累計喪禮開支", "喪禮開支總額",
+                               "累計殯儀開支", "殯儀開支總額",
+                               "殯儀費預算", "喪禮費報價",
+                               "花圈費未繳", "殮葬費津貼申請中",
+                               "喪葬津貼申請中", "累計殯儀費",
+                               "funeral budget",
+                               "funeral quote"]) {
             return true
         }
         return false
@@ -6411,6 +6802,8 @@ enum BankMessageParser {
         + domesticHelperExpenseKeywords
         // Round37：學校雜費／學校債券都係交易字眼。
         + schoolExpenseKeywords
+        // Round38：殯儀費／龕位費／帛金都係交易字眼。
+        + funeralExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -6449,6 +6842,10 @@ enum BankMessageParser {
         // 入呢度，looksLikeIncome 學校守衛先判；學生津
         // 貼經 salaryKeywords 入）。
         + schoolRefundKeywords
+        // Round38：收到帛金／殯儀費退款係收入字眼（殯
+        // 儀費唔入呢度，looksLikeIncome 喪禮守衛先判；
+        // 殮葬費津貼經 salaryKeywords 入）。
+        + funeralIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -6493,6 +6890,9 @@ enum BankMessageParser {
         // Round37：學校用詞貼住金額嗰陣係交易金額；實付
         // 標籤要贏預算／減免字眼。
         + schoolCategoryKeywords
+        // Round38：喪禮用詞貼住金額嗰陣係交易金額；實
+        // 付標籤要贏預算／總額字眼。
+        + funeralCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -6556,7 +6956,17 @@ enum BankMessageParser {
         // 學校開支係預算快照，唔好揀預算數當今期學校
         // 雜費入帳。
         "學校預算", "預計學費", "學費預算",
-        "累計學校開支", "學校開支總額", "學費減免額"
+        "累計學校開支", "學校開支總額", "學費減免額",
+        // Round38 compile sweep 修 Round37：雜費預算／
+        // 累計雜費／學費報價快照唔好揀做交易金額。
+        "學校雜費預算", "累計學校雜費", "學費報價",
+        // Round38：喪禮預算／殯儀報價／喪禮總額／累計
+        // 喪禮開支係預算快照，唔好揀預算數當今期殯儀
+        // 費入帳。
+        "喪禮預算", "殯儀預算", "預計喪禮開支",
+        "殯儀報價", "喪禮總額", "殯儀總額",
+        "累計喪禮開支", "喪禮開支總額",
+        "殯儀費預算", "喪禮費報價", "累計殯儀費"
     ]
 
     private static let knownMerchants = [
@@ -6896,6 +7306,53 @@ enum BankMessageParser {
         "直資學校學費", "私立學校學費", "國際學校學費",
         "學校繳費", "校園繳費", "學校冷氣費",
         "特定用途費", "堂費", "圖書費", "學校活動費",
-        "學校薪金", "教師薪金", "學費"
+        "學校薪金", "教師薪金", "學費",
+        // Round38 compile sweep 修 Round37：退回複合詞／
+        // 津貼獎學金／裸陸運會模擬試暑期課程等簡寫以前
+        // 只抽到短詞（學費退回抽「學費」）或者抽唔到。
+        "學校雜費退回", "學費退回", "留位費退回",
+        "校巴費退回", "家教會費退款", "家教會費退回",
+        "訂飯費退款", "訂飯費退回", "暑期班退款",
+        "暑期班退回", "提名權退款", "提名權退回",
+        "學校按金退回", "學校按金退款", "補習費退款",
+        "補習費退回", "學校保險費", "學校保險",
+        "學校按金", "學童牙科費", "朗誦節費",
+        "音樂節費", "校際比賽費", "陸運會", "水運會",
+        "模擬試", "公開試", "文憑試", "暑期課程",
+        "幼小銜接", "補習費", "家教會", "校友會",
+        "開學津貼", "學童津貼", "書簿津貼", "車船津貼",
+        "學生資助", "獎學金", "助學金",
+        // Round38：喪禮開支／收到帛金／殮葬費津貼簡
+        // 寫，冇商戶標籤都抽到商戶，方向唔肯定嗰陣開
+        // 支當支出、收到帛金津貼當收入（預算／報價／
+        // 未繳通知上面已先忽略）。長複合詞同位置揀較長
+        // 嗰個，唔會抽走「殯儀費退款」剩「殯儀費」、
+        // 「殮葬費津貼」剩「殮葬費」、「收到帛金」剩
+        // 「帛金」。唔加裸「喪禮／殯儀」：喪禮預算唔可
+        // 以抽做商戶（通知上面已忽略，雙重保險）。
+        "喪禮開支", "白事開支", "殯葬開支",
+        "殯儀費退款", "喪禮費退款", "殯儀訂金退款",
+        "龕位退款", "墓地退款", "骨灰龕退款",
+        "收到帛金", "帛金收入",
+        "殯儀費退回", "喪禮費退回", "龕位退回",
+        "墓地退回", "骨灰龕退回", "殯儀訂金退回",
+        "殮葬費津貼", "喪葬津貼", "殮葬補助",
+        "殯儀費", "喪禮費", "殯葬費", "殮葬費",
+        "喪葬費", "帛事費", "喪禮訂金", "殯儀訂金",
+        "龕位訂金", "墓地訂金", "喪禮尾款", "殯儀尾款",
+        "殯儀館", "殯儀公司", "靈堂租用",
+        "棺木費", "壽衣", "遺體接送費", "遺體防腐費",
+        "火葬費", "火化費", "土葬費", "墓地費",
+        "墓碑費", "墓地管理費", "骨灰龕位", "骨灰龕",
+        "龕位費", "龕位年費", "骨灰位費", "骨灰盅",
+        "靈位費", "靈位年費", "牌位費", "祖先牌位",
+        "花圈費", "花圈", "帛金", "吉儀",
+        "喪禮回禮", "香燭", "紙紮", "祭品",
+        "拜祭用品", "掃墓祭品", "打齋費", "打齋",
+        "超度法事", "破地獄", "喪宴", "纓紅宴",
+        "解穢酒", "死亡登記費", "死亡證副本費",
+        "龕位申請費", "墓地申請費",
+        "生前殯儀契約", "預繳殯儀費", "殯儀計劃",
+        "恩恤金", "撫恤金", "殯儀館薪金"
     ]
 }
