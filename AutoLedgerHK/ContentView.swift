@@ -352,29 +352,47 @@ struct LedgerView: View {
         }
     }
 
-    private var dayGroups: [DayGroup] {
-        var filtered = monthConfirmed
-        if filterCategory != "全部" {
-            filtered = filtered.filter { $0.categoryRaw == filterCategory || $0.customCategoryName == filterCategory }
+    /// Round25：搜尋／篩選係咪生效緊（淨係空格嘅搜尋唔算）。
+    private var isFiltering: Bool {
+        LedgerFilter.isFiltering(
+            searchText: searchText, category: filterCategory,
+            account: filterAccount, directionLabel: filterDirection,
+            tag: filterTag)
+    }
+
+    /// Round25：戶口篩選選項。以前 filterAccount 有狀態、有套用、
+    /// 有清除，但篩選選單根本冇戶口 Picker——永遠係「全部」。
+    private var filterAccountOptions: [String] {
+        var options = AccountBalanceCalculator.presetAccounts
+        for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+        where !options.contains(where: { LedgerSearch.equal($0, name) }) {
+            options.append(name)
         }
-        if filterAccount != "全部" {
-            filtered = filtered.filter { $0.accountName == filterAccount }
-        }
-        if filterDirection != "全部" {
-            filtered = filtered.filter { $0.direction.label == filterDirection }
-        }
-        if filterTag != "全部" {
-            filtered = filtered.filter { TagStore.tags(for: $0).contains(filterTag) }
-        }
-        if !searchText.isEmpty {
-            filtered = filtered.filter { transaction in
-                transaction.merchant.localizedCaseInsensitiveContains(searchText)
-                    || transaction.note.localizedCaseInsensitiveContains(searchText)
-                    || transaction.accountName.localizedCaseInsensitiveContains(searchText)
-                    || transaction.categoryRaw.localizedCaseInsensitiveContains(searchText)
-                    || TagStore.tags(for: transaction).joined(separator: " ").localizedCaseInsensitiveContains(searchText)
+        for transaction in ledgerTransactions {
+            for name in [transaction.accountName, transaction.destinationAccount]
+            where !name.isEmpty
+                && !options.contains(where: { LedgerSearch.equal($0, name) }) {
+                options.append(name)
             }
         }
+        if filterAccount != "全部"
+            && !options.contains(where: { LedgerSearch.equal($0, filterAccount) }) {
+            options.append(filterAccount)
+        }
+        return options
+    }
+
+    private var dayGroups: [DayGroup] {
+        // Round25：篩選／搜尋統一經 LedgerFilter（自訂分類搜得到、
+        // 中英名都中、多詞／全形／重音 folding、轉賬目的地戶口）。
+        // 金額可搜尋，但隱藏結餘嗰陣唔俾用金額探邊筆係邊個數。
+        let filtered = LedgerFilter.apply(
+            monthConfirmed,
+            searchText: searchText, category: filterCategory,
+            account: filterAccount, directionLabel: filterDirection,
+            tag: filterTag,
+            tagsFor: { TagStore.tags(for: $0) },
+            includeAmount: !hideBalances)
         // Round14：日→index 查表，唔好每筆 firstIndex 線性掃 groups
         // （一個月 5000 筆 × 31 日）。次序同舊版一致：items 跟
         // filtered 原次序，groups 最後按日倒序。
@@ -394,9 +412,12 @@ struct LedgerView: View {
     }
 
     // 跳去嗰日：就算嗰日冇交易，都要顯示一個空 group，唔好無反應。
+    // Round25：搜尋／篩選緊就唔好加空 group——以前日曆跳日之後
+    // 搜尋冇結果，畫面淨係出「呢日未有已確認交易」，遮住
+    // noMatches 提示同「清除搜尋同篩選」掣，用戶以為搜尋壞咗。
     private var visibleDayGroups: [DayGroup] {
         var groups = dayGroups
-        if let target = jumpToDay {
+        if let target = jumpToDay, !isFiltering {
             let day = Calendar.current.startOfDay(for: target)
             if !groups.contains(where: { $0.day == day }) {
                 groups.append(DayGroup(day: day, items: []))
@@ -411,11 +432,7 @@ struct LedgerView: View {
         LedgerEmptyStateKind.decide(
             hasAnyTransaction: !transactions.isEmpty,
             hasPending: !pendingTransactions.isEmpty,
-            isFiltering: !searchText.isEmpty
-                || filterCategory != "全部"
-                || filterAccount != "全部"
-                || filterDirection != "全部"
-                || filterTag != "全部"
+            isFiltering: isFiltering
         )
     }
 
@@ -426,8 +443,10 @@ struct LedgerView: View {
                                     "No transactions yet. Tap + at the bottom right to add one manually, or set up the Shortcut in Settings → Auto Logging so transaction notifications enter pending confirmation automatically.",
                                     code: appLanguage)
         case .noMatches:
-            return AppLanguage.text("搵唔到符合搜尋／篩選嘅已確認交易。",
-                                    "No confirmed transactions match your search or filters.",
+            // Round25：搜尋／篩選只睇緊顯示緊嗰個月，要講明——
+            // 以前用戶搵上個月嘅交易會以為俾人刪咗。
+            return AppLanguage.text("呢個月搵唔到符合搜尋／篩選嘅已確認交易。撳上面月份箭嘴可以睇其他月份，或者清除搜尋同篩選。",
+                                    "No confirmed transactions match your search or filters this month. Use the month arrows above to check other months, or clear the search and filters.",
                                     code: appLanguage)
         case .pendingOnly:
             return AppLanguage.text("呢個月未有已確認交易。上面嘅待確認交易撳 ✓ 確認之後，就會喺呢度列出並計入統計。",
@@ -483,6 +502,12 @@ struct LedgerView: View {
             }
             .onChange(of: monthOffset) { _, _ in
                 jumpToDay = nil
+            }
+            // Round25：標籤功能關咗，標籤篩選入口會消失——生效緊嘅
+            // 標籤篩選要一齊清，唔好留一個睇唔到又改唔到嘅篩選
+            // 靜靜雞收埋啲交易。
+            .onChange(of: featureTagsEnabled) { _, enabled in
+                if !enabled { filterTag = "全部" }
             }
             .onChange(of: currentLedger) { _, newValue in
                 FeatureStore.currentLedger = newValue
@@ -568,7 +593,7 @@ struct LedgerView: View {
                         Image(systemName: "magnifyingglass")
                             .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .foregroundStyle(Theme.secondaryText)
-                        TextField(AppLanguage.text("搜尋商戶、備註、戶口、分類、標籤", "Search merchant, note, account, category, tag", code: appLanguage), text: $searchText)
+                        TextField(AppLanguage.text("搜尋商戶、備註、戶口、分類、標籤、金額", "Search merchant, note, account, category, tag, amount", code: appLanguage), text: $searchText)
                             .font(.subheadline)
                             .foregroundStyle(Theme.text)
                             .focused($searchFocused)
@@ -680,6 +705,13 @@ struct LedgerView: View {
                         Text(DisplayNames.localized(category.name)).tag(category.name)
                     }
                 }
+                // Round25：補返戶口篩選入口（狀態一直有，選單一直冇）。
+                Picker(AppLanguage.text("戶口篩選", "Account Filter", code: appLanguage), selection: $filterAccount) {
+                    Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
+                    ForEach(filterAccountOptions, id: \.self) { name in
+                        Text(DisplayNames.localized(name)).tag(name)
+                    }
+                }
                 // v4.1.7：標籤功能關咗就唔顯示標籤篩選。
                 if featureTagsEnabled {
                     Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
@@ -695,7 +727,7 @@ struct LedgerView: View {
                     Text(AppLanguage.text("收入", "Income", code: appLanguage)).tag("收入")
                     Text(AppLanguage.text("轉帳", "Transfer", code: appLanguage)).tag("轉帳")
                 }
-                Button(AppLanguage.text("清除篩選", "Clear Filters")) {
+                Button(AppLanguage.text("清除篩選", "Clear Filters", code: appLanguage)) {
                     filterCategory = "全部"
                     filterAccount = "全部"
                     filterDirection = "全部"
@@ -703,22 +735,35 @@ struct LedgerView: View {
                     searchText = ""
                 }
             } label: {
+                // Round25：篩選／搜尋生效緊要有指示——以前圖示永遠
+                // 灰色，用戶唔記得開咗篩選會以為交易唔見晒（搜尋
+                // 圖示一早有 accent，篩選冇，唔一致）。
                 Image(systemName: "line.3.horizontal.decrease")
                     .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.subheadline)
                         .fontWeight(.semibold)
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(isFiltering ? Theme.accent : Theme.secondaryText)
                         .frame(width: 36, height: 36)
                         .background(Theme.card)
+                        .clipShape(Circle())
                         .overlay(
                             Circle()
-                                .stroke(Theme.border, lineWidth: 1)
+                                .stroke(isFiltering ? Theme.accent : Theme.border, lineWidth: 1)
                         )
-                        .clipShape(Circle())
+                        .overlay(alignment: .topTrailing) {
+                            if isFiltering {
+                                Circle()
+                                    .fill(Theme.accent)
+                                    .frame(width: 8, height: 8)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
             }
-            .accessibilityLabel(AppLanguage.text("篩選", "Filter", code: appLanguage))
+            .accessibilityLabel(isFiltering
+                ? AppLanguage.text("篩選（生效中）", "Filter (active)", code: appLanguage)
+                : AppLanguage.text("篩選", "Filter", code: appLanguage))
     }
 
     private var subTabBar: some View {

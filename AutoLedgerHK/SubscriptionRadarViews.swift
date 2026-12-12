@@ -1034,13 +1034,23 @@ enum HKSubscriptionCatalog {
     ]
 
     static func filtered(searchText: String, category: Category?) -> [Entry] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return entries.filter { entry in
+        entries.filter { entry in
             if let category = category, entry.category != category { return false }
-            if query.isEmpty { return true }
-            let haystack = (entry.name + " " + entry.aliases + " " + entry.category.rawValue + " "
-                + entry.plans.map { $0.name }.joined(separator: " ")).lowercased()
-            return haystack.contains(query)
+            // Round25：同帳目搜尋同一套（多詞 AND／全形／重音），
+            // 欄位補英文分類名、帳目分類、服務／計劃英文名——以前
+            // 英文介面照畫面打 "Utilities"／"Standard" 都搵唔到，
+            // 「標準 netflix」詞序調轉亦搵唔到。
+            var fields = [
+                entry.name, DisplayNames.english(entry.name), entry.aliases,
+                entry.category.rawValue, entry.category.englishLabel,
+                entry.category.ledgerCategoryName,
+                DisplayNames.english(entry.category.ledgerCategoryName),
+            ]
+            for plan in entry.plans {
+                fields.append(plan.name)
+                fields.append(DisplayNames.english(plan.name))
+            }
+            return LedgerSearch.matches(query: searchText, fields: fields)
         }
     }
 }
@@ -1402,9 +1412,23 @@ struct SubscriptionCatalogView: View {
             }
 
             if filteredEntries.isEmpty {
-                Text(t("搵唔到，試吓其他關鍵字。", "No matches. Try another keyword."))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(t("搵唔到，試吓其他關鍵字。", "No matches. Try another keyword."))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                    // Round25：分類篩選＋搜尋一齊收窄嗰陣，俾個掣
+                    // 一次過清晒，唔使用戶自己逐樣還原。
+                    Button(t("清除搜尋同分類", "Clear search and category")) {
+                        searchText = ""
+                        selectedCategory = nil
+                    }
                     .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                }
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], alignment: .leading, spacing: 10) {
                     ForEach(filteredEntries) { entry in

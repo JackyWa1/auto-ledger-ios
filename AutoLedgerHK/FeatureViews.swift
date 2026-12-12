@@ -273,8 +273,13 @@ struct LearnedMerchantsView: View {
             let parts = value.components(separatedBy: "|")
             let category = parts.first ?? "其他"
             let account = parts.count > 1 ? parts[1] : ""
-            let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
-            if !query.isEmpty && !key.lowercased().contains(query) && !category.lowercased().contains(query) {
+            // Round25：同帳目搜尋同一套（多詞／全形／重音 folding），
+            // 而且要搜到畫面顯示嘅戶口同中英分類／戶口名——以前
+            // 搜戶口（明明每行都顯示）同英文名都搵唔到。
+            if !LedgerSearch.matches(query: searchText, fields: [
+                key, category, DisplayNames.english(category),
+                account, DisplayNames.english(account),
+            ]) {
                 continue
             }
             groups[category, default: []].append(MerchantItem(merchant: key, account: account))
@@ -321,14 +326,34 @@ struct LearnedMerchantsView: View {
             .listRowBackground(Theme.card)
             if groupedMerchants.isEmpty {
                 Section {
-                    Text(AppLanguage.text("未有學習紀錄。", "No learned merchants yet.", code: appLanguage))
-                        .foregroundStyle(Theme.secondaryText)
+                    // Round25：搜尋冇結果同真係未有紀錄要分開講——
+                    // 以前搜唔到都話「未有學習紀錄」，用戶以為規則唔見晒。
+                    if map.isEmpty {
+                        Text(AppLanguage.text("未有學習紀錄。", "No learned merchants yet.", code: appLanguage))
+                            .foregroundStyle(Theme.secondaryText)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(AppLanguage.text("搵唔到符合搜尋嘅商戶規則。", "No merchant rules match your search.", code: appLanguage))
+                                .foregroundStyle(Theme.secondaryText)
+                            Button(AppLanguage.text("清除搜尋", "Clear search", code: appLanguage)) {
+                                searchText = ""
+                            }
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Theme.accent)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
                 .listRowBackground(Theme.card)
             }
             ForEach(groupedMerchants, id: \.category) { group in
                 // v4.1.7：組標題加數量（例如「餐飲（3）」）。
-                Section(group.category + "（\(group.items.count)）") {
+                // Round25：英文介面組標題／戶口跟住譯（以前照出中文，
+                // 同搜尋打英文對唔上）。
+                Section(DisplayNames.localized(group.category) + "（\(group.items.count)）") {
                     ForEach(group.items, id: \.merchant) { item in
                         Button {
                             editingMerchant = item.merchant
@@ -340,7 +365,7 @@ struct LearnedMerchantsView: View {
                                 Text(item.merchant)
                                     .foregroundStyle(Theme.text)
                                 Spacer()
-                                Text(item.account)
+                                Text(DisplayNames.localized(item.account))
                                     .foregroundStyle(Theme.secondaryText)
                                 Image(systemName: "chevron.right")
                                     .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名

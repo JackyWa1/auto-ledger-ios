@@ -982,6 +982,12 @@ enum UserFacingError {
 enum DisplayNames {
     static func localized(_ value: String) -> String {
         guard AppLanguage.isEnglish else { return value }
+        return english(value)
+    }
+
+    /// Round25：唔理介面語言都俾英文名——搜尋要中英兩邊都搵到
+    /// （英文介面打「餐飲」、中文介面打 "Dining" 都應該中）。
+    static func english(_ value: String) -> String {
         let map = [
             "現金":"Cash","八達通":"Octopus","信用卡":"Credit Card","銀行":"Bank","儲蓄戶口":"Savings Account","恒生信用卡":"Hang Seng Credit Card",
             "日常":"Daily","工作":"Work","朋友":"Friends","健康":"Health","固定支出":"Fixed Expenses","旅行":"Travel","貓咪":"Cats","出差":"Business Trip","公司":"Company",
@@ -3087,6 +3093,42 @@ enum LocalAIAnswer {
                                                    "投資收入"],
                                  englishKeywords: ["dividend", "dividends",
                                                    "interest income"])
+        }
+        // Round25：婚禮主題——結婚開支同禮金收入分開計，唔好
+        // 俾「社交」分類總額（包利是／帛金）答非所問。排喺
+        // 稅務之後：「結婚交稅幾多」照答稅。主題按商戶／備註
+        // 關鍵字配對，方向篩走另一邊（俾人情唔計入禮金收入）。
+        let asksWeddingExpense = query.contains("結婚開支")
+            || query.contains("婚禮開支") || query.contains("婚宴開支")
+            || query.contains("結婚支出") || query.contains("婚禮支出")
+            || query.contains("人情開支") || query.contains("人情支出")
+            || query.contains("禮金開支")
+            || query.contains("wedding expense")
+            || query.contains("wedding cost")
+        if asksWeddingExpense {
+            return TopicQuestion(labelZh: "結婚開支", labelEn: "wedding expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["婚宴", "酒席", "喜宴",
+                                                   "婚禮", "結婚", "婚紗",
+                                                   "婚戒", "對戒", "求婚",
+                                                   "訂婚", "過大禮", "聘禮",
+                                                   "嫁妝", "龍鳳鐲", "喜帖",
+                                                   "喜餅", "回禮", "婚攝",
+                                                   "新娘化妝", "姊妹裙",
+                                                   "婚車", "證婚", "蜜月",
+                                                   "人情", "禮金", "賀禮"],
+                                 englishKeywords: ["wedding", "bridal",
+                                                   "honeymoon"])
+        }
+        let asksWeddingIncome = query.contains("禮金收入")
+            || query.contains("人情收入") || query.contains("收到禮金")
+            || query.contains("收到人情") || query.contains("禮金幾多")
+            || query.contains("wedding gift")
+        if asksWeddingIncome {
+            return TopicQuestion(labelZh: "禮金收入", labelEn: "wedding gift income",
+                                 direction: .income,
+                                 chineseKeywords: ["禮金", "人情", "賀禮"],
+                                 englishKeywords: ["wedding gift"])
         }
         if asksYear && (query.contains("薪金") || query.contains("出糧")
             || query.contains("月薪") || query.contains("工資")

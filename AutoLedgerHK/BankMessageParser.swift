@@ -128,6 +128,10 @@ enum BankMessageParser {
         if isPromoMessage(lower),
            !containsAny(lower, explicitCompletedTransactionKeywords),
            !isGigExpenseShorthand(lower),
+           // Round25：婚姻登記費／結婚註冊費簡寫入面嘅「登記」
+           // 係開支名本身，唔係推廣文案；推廣訊號少過兩組先
+           // 豁免，婚展優惠（多組訊號）照忽略。
+           !isWeddingShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -157,7 +161,8 @@ enum BankMessageParser {
             || isUnpaidInvoiceNotice(lower)
             || isCarDueNotice(lower)
             || isHomeownerDueNotice(lower)
-            || isInvestmentNotice(lower) {
+            || isInvestmentNotice(lower)
+            || isWeddingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -326,6 +331,25 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round25：婚禮方向覆寫——婚宴訂金／尾款俾「訂金／尾款」
+        // 自由工作字眼判做雜費甚至收入、過大禮／人情「轉賬成功」
+        // 俾判做自己戶口轉賬、禮金收入冇方向詞變轉賬待確認。
+        // 婚禮開支係俾外人嘅錢，轉賬成功都係支出；收到禮金／
+        // 人情同訂金退款係收入。信用卡還款／增值照舊轉賬，
+        // 唔俾呢度拗走（婚宴簽賬嗰筆已經入咗支出）。
+        let wedding = weddingKind(in: lower, merchantLower: merchantLower)
+        if let wedding = wedding {
+            let weddingIncomeWording = containsAny(lower, [
+                "已入賬", "已入帳", "退款", "退回", "refund", "credited"
+            ])
+            if wedding == .income || weddingIncomeWording {
+                direction = .income
+                directionAmbiguous = false
+            } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                direction = .expense
+                directionAmbiguous = false
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -363,6 +387,13 @@ enum BankMessageParser {
         // 其他關鍵字搶走（證券佣金唔係薪金、股票印花稅唔係家居）。
         if investment != nil {
             category = .other
+        }
+        // Round25：婚禮交易分類固定「社交」，唔俾酒樓商戶名
+        // （餐飲）、訂金／尾款／攝影費（雜費／薪金）、化妝
+        // （美容）、婚車（交通）搶走。零售商戶優先同週年紀念
+        // 排除喺 weddingKind 入面處理。
+        if wedding != nil {
+            category = .social
         }
 
         // 7. 其他不確定因素。
@@ -1007,6 +1038,13 @@ enum BankMessageParser {
         if let kind = investmentKind(in: lower), kind != .income {
             return false
         }
+        // Round25：婚禮開支唔係收入——裸「禮金／人情／婚宴
+        // 訂金」捷徑 fallback 唔可以當收入；禮金收入／收到
+        // 人情／訂金退款先係收入。
+        if weddingKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         return containsAny(lower, incomeKeywords)
     }
 
@@ -1031,6 +1069,15 @@ enum BankMessageParser {
                        + investmentBuyKeywords + investmentSellKeywords) {
             return false
         }
+        // Round25：禮金收入／收到人情商戶唔係消費商戶；婚宴
+        // 訂金／過大禮／人情等婚禮開支商戶係支出商戶，方向
+        // 唔肯定嗰陣當支出唔當轉賬。
+        if containsAny(merchantLower, weddingIncomeKeywords) {
+            return false
+        }
+        if containsAny(merchantLower, weddingExpenseKeywords) {
+            return true
+        }
         return containsAny(lower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
             || containsAny(merchantLower, knownExpenseMerchantKeywords)
@@ -1053,6 +1100,13 @@ enum BankMessageParser {
         // 係強轉賬字眼，唔好俾「已扣賬／已入賬」判做支出／收入。
         if investmentTransferPair(in: lower) != nil {
             return true
+        }
+        // Round25：過大禮／人情／婚宴訂金「轉賬成功」係俾
+        // 外人嘅錢，唔係自己戶口之間轉賬，唔算強轉賬字眼；
+        // 信用卡還款／增值照舊係。
+        if weddingKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
         }
         return containsAny(lower, strongTransferKeywords)
             || isTopUpToAccount
@@ -1106,6 +1160,13 @@ enum BankMessageParser {
         // 結餘雙邊入賬，唔好當外部支出／收入。
         if let pair = investmentTransferPair(in: lower) {
             return pair
+        }
+        // Round25：婚禮開支／禮金係外部收支，唔填轉賬目的地；
+        // 信用卡還款／銀包增值照舊填（下面判斷）。
+        if weddingKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
         }
         if lower.contains("還款") || lower.contains("repayment") {
             // 還款入信用卡戶口；來源預設銀行（用戶可喺待確認改）。
@@ -1309,7 +1370,12 @@ enum BankMessageParser {
                               // 真正搬移／入賬嗰筆，唔係佣金分拆）。
                               "應付總額", "成交總額", "總成交金額",
                               "派息總額", "股息總額", "實收股息",
-                              "淨派息", "本息總額", "到期總額"]
+                              "淨派息", "本息總額", "到期總額",
+                              // Round25：酒席明細每圍價／總額／訂金／
+                              // 尚欠尾款三四個金額嗰陣，入帳係實際
+                              // 俾咗嘅訂金或者尾款，唔係每圍價、
+                              // 總額或者尚欠嗰截。
+                              "訂金", "尾款", "已付訂金", "已付金額"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         let hasMortgageTotalLabel = containsAny(fullLower, [
@@ -1320,7 +1386,20 @@ enum BankMessageParser {
             "應付總額", "成交總額", "總成交金額", "派息總額",
             "股息總額", "實收股息", "淨派息", "本息總額", "到期總額"
         ])
+        // Round25：有訂金／尾款標籤嗰陣，每圍／每席價先扣分；
+        // 淨係得「每圍」一個金額嗰陣由通知判斷處理，唔扣。
+        let hasWeddingDepositLabel = containsAny(fullLower, [
+            "訂金", "尾款", "已付金額"
+        ])
+        // Round25：尾款明細「已付訂金 HKD 20,000，尾款
+        // HKD 237,760 已付款」入面，已付訂金係之前俾咗嘅舊數，
+        // 今次入帳係尾款；有尾款＋明確完成字眼嗰陣，已付訂金
+        // 標籤扣分（排喺訂金加分之前，距離相同先贏）。
+        let hasPaidTailLabel = fullLower.contains("尾款")
+            && containsAny(fullLower, ["已付款", "付款成功",
+                                       "已扣賬", "已扣款"])
         let labelGroups: [(keywords: [String], delta: Int)] = [
+            (hasPaidTailLabel ? ["已付訂金", "已付金額"] : [], -40),
             (netPayKeywords, 40),
             (["扣除", "扣減", "平台抽佣", "抽佣", "折扣", "優惠金額",
                    "deduction", "deducted", "discount"], -40),
@@ -1341,6 +1420,10 @@ enum BankMessageParser {
             (hasInvestmentTotalLabel
                 ? ["佣金", "印花稅", "徵費", "平台費", "存倉費",
                    "每股派息", "每股股息", "commission", "stamp duty"]
+                : [], -40),
+            // Round25：酒席每圍／每席價係單價，唔係俾咗嘅錢。
+            (hasWeddingDepositLabel
+                ? ["每圍", "每席", "圍價", "席價"]
                 : [], -40)
         ]
         var nearestLabel: (distance: Int, delta: Int)? = nil
@@ -1736,6 +1819,76 @@ enum BankMessageParser {
         return (isFixedDeposit ? "定期存款" : "證券戶口", "銀行")
     }
 
+    /// Round25：香港婚禮開支用詞，全部歸「社交」（唔開新分類，
+    /// 同人情／賀禮／飲宴既有慣例一致）：婚宴酒席、婚紗攝影、
+    /// 婚戒、過大禮聘禮嫁妝、喜帖回禮、新娘化妝、姊妹裙、
+    /// 婚車、證婚註冊、統籌佈置、蜜月。以前婚宴訂金俾「訂金」
+    /// 判做雜費、酒樓商戶判做餐飲、婚禮攝影費判做雜費／薪金、
+    /// 新娘化妝判做美容、婚車判做交通、其餘全部跌做其他。
+    /// 唔用裸「婚／金飾／珠寶／酒店／機票」：離婚、一般金飾
+    /// 購物、一般旅行都唔係婚禮開支，只認明確複合詞。
+    private static let weddingExpenseKeywords = [
+        "婚宴", "酒席", "喜宴", "婚禮", "結婚", "婚紗", "婚戒",
+        "對戒", "求婚", "訂婚", "過大禮", "聘禮", "嫁妝",
+        "龍鳳鐲", "裙褂", "喜帖", "喜餅", "回禮", "敬茶",
+        "婚攝", "婚禮攝影", "新娘化妝", "姊妹裙", "兄弟禮服",
+        "婚車", "證婚", "結婚註冊", "婚姻登記", "婚禮統籌",
+        "婚禮佈置", "婚宴佈置", "婚禮場地", "蜜月",
+        "人情", "禮金", "賀禮", "飲宴",
+        "wedding", "bridal", "honeymoon"
+    ]
+
+    /// Round25：收到禮金／人情係收入，歸社交。裸「禮金／人情」
+    /// 唔入呢度——俾人情／俾聘禮嗰陣係支出，方向由入賬／
+    /// 退款等字眼決定（見 parse 婚禮覆寫）。
+    private static let weddingIncomeKeywords = [
+        "禮金收入", "收到禮金", "收禮金", "人情收入",
+        "收到人情", "收人情", "結婚禮金收入", "婚禮禮金收入",
+        "wedding gift received", "gift money received"
+    ]
+
+    private static let weddingCategoryKeywords =
+        weddingExpenseKeywords + weddingIncomeKeywords
+
+    /// Round25：婚禮訊息方向種類。開支係支出、收到禮金係收入，
+    /// 分類一律「社交」。
+    private enum WeddingKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種婚禮交易，唔係婚禮訊息回 nil。
+    /// 結婚紀念／週年晚餐係餐飲、婚禮雜誌／結婚書係教育、
+    /// 離婚唔係結婚、婚禮儲蓄轉賬係自己戶口搬移、婚禮供應商
+    /// 嘅「攝影費收入」係自由工作收入，全部唔入呢度。
+    /// 商戶名優先：惠康買喜餅照歸超市、誠品買結婚書照歸
+    /// 教育（跟 Round18–24 慣例）；酒樓／酒店收婚宴訂金
+    /// 唔喺零售名單，照歸社交。
+    private static func weddingKind(
+        in lower: String, merchantLower: String = ""
+    ) -> WeddingKind? {
+        if containsAny(lower, ["結婚紀念", "結婚週年", "結婚周年",
+                               "婚禮雜誌", "結婚雜誌", "離婚",
+                               "婚禮儲蓄", "結婚儲蓄",
+                               "婚禮基金", "結婚基金"]) {
+            return nil
+        }
+        if containsAny(lower, ["費收入", "服務收入"]),
+           !containsAny(lower, weddingIncomeKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, weddingCategoryKeywords) {
+            return nil
+        }
+        if containsAny(lower, weddingIncomeKeywords) { return .income }
+        if containsAny(lower, weddingExpenseKeywords) { return .expense }
+        return nil
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -1770,6 +1923,7 @@ enum BankMessageParser {
         "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
         "credited", "received", "refund", "deposited"
     ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
+        + weddingIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -2208,7 +2362,10 @@ enum BankMessageParser {
             // 傢俬／家居用品照歸購物，唔俾呢度搶走。
             + homeownerExpenseKeywords),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
-        (.social, ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"])
+        // Round25：婚禮開支／禮金收入一律社交（預檢喺 classify
+        // 行先，呢度係商戶名本身中婚禮字眼嗰陣嘅後備）。
+        (.social, ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"]
+            + weddingCategoryKeywords)
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
@@ -2253,6 +2410,15 @@ enum BankMessageParser {
            containsAny(merchantLower + " " + messageLower,
                        investmentCategoryKeywords) {
             return .other
+        }
+        // Round25：婚禮預檢——婚宴訂金（酒樓商戶名餐飲、訂金
+        // 雜費）、婚禮攝影費（雜費）、新娘化妝（美容）、婚車
+        // （交通）一律歸社交，排喺自由工作預檢之前，訂金退款
+        // 入賬唔會變薪金。零售商戶優先同週年紀念／供應商
+        // 收入排除喺 weddingKind 入面處理。
+        if weddingKind(in: merchantLower + " " + messageLower,
+                       merchantLower: merchantLower) != nil {
+            return .social
         }
         // Round21：自由工作收入預檢——外賣平台車手收入／Uber 司機
         // 收入／設計費入賬，商戶名本身係餐飲／交通／雜費關鍵字，
@@ -2414,7 +2580,9 @@ enum BankMessageParser {
             // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
             (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
              + homeownerExpenseKeywords),
-            (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]),
+            // Round25：婚禮全文鏡像（未知商戶靠全文分類）。
+            (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]
+                + weddingCategoryKeywords),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
             (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"])
@@ -2476,6 +2644,13 @@ enum BankMessageParser {
         containsAny(lower, ["商業登記", "公司註冊", "廣告費", "推廣費",
                             "平台抽佣", "會計師費", "共享工作空間"])
             && promoSignalCount(lower) < 2
+    }
+
+    /// Round25：婚禮開支簡寫（婚姻登記費／結婚註冊費）入面嘅
+    /// 「登記」係開支名本身，唔係推廣文案。推廣訊號少過兩組
+    /// 先豁免，婚展優惠（多組訊號）照忽略。
+    private static func isWeddingShorthand(_ lower: String) -> Bool {
+        weddingKind(in: lower) != nil && promoSignalCount(lower) < 2
     }
 
     /// Round21：發出發票／報價／應收款係未收到嘅錢，唔係收入；
@@ -2568,6 +2743,31 @@ enum BankMessageParser {
                                "證券賬戶結餘", "證券帳戶結餘",
                                "投資戶口結餘", "portfolio value"]),
            investmentKind(in: lower) == nil {
+            return true
+        }
+        return false
+    }
+
+    /// Round25：婚禮預算／報價／每圍價／未付尾款係未俾嘅錢，
+    /// 唔係支出；以前「婚禮預算 HKD 300,000」「酒席每圍
+    /// HKD 12,888」會當轉賬／支出入帳，真俾訂金嗰陣再入
+    /// 一次，雙重計算。明細同時寫明訂金嗰陣唔入呢度（入帳
+    /// 訂金嗰筆）；已有明確完成字眼嗰陣 caller 唔適用。
+    private static func isWeddingNotice(_ lower: String) -> Bool {
+        if containsAny(lower, ["婚禮預算", "結婚預算", "婚宴預算",
+                               "婚禮報價", "婚宴報價", "酒席報價",
+                               "婚紗報價", "婚禮套餐價", "婚宴價目",
+                               "酒席價目"]) {
+            return true
+        }
+        if containsAny(lower, ["每圍", "每席"]),
+           !containsAny(lower, ["訂金", "尾款", "已付", "付款"]) {
+            return true
+        }
+        if weddingKind(in: lower) != nil,
+           containsAny(lower, ["未付", "尚欠", "請繳付", "須繳付",
+                               "到期未付"]),
+           !containsAny(lower, ["訂金"]) {
             return true
         }
         return false
@@ -2723,13 +2923,16 @@ enum BankMessageParser {
         "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment", "approved"
         // Round24：投資買賣／費用都係交易字眼（買賣方向之後
         // 覆寫做轉賬，呢度只係唔好俾純結餘判斷吞咗）。
+        // Round25：婚禮開支都係交易字眼（方向之後覆寫做支出）。
     ] + investmentBuyKeywords + investmentSellKeywords + investmentFeeKeywords
+        + weddingExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
         "到賬", "到帳", "到账", "利息", "tax refund",
         "credited", "received", "refund", "deposited"
     ] + salaryKeywords + rentalIncomeKeywords + investmentIncomeKeywords
+        + weddingIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -2742,6 +2945,7 @@ enum BankMessageParser {
         "received", "refund", "amount", "payment"
     ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
         + homeownerExpenseKeywords + investmentCategoryKeywords
+        + weddingCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -2847,6 +3051,16 @@ enum BankMessageParser {
         "定期存款", "證券佣金", "存倉費", "孖展利息",
         "富途證券", "moomoo", "老虎證券", "盈透證券",
         "耀才證券", "輝立證券", "致富證券", "華盛證券",
-        "長橋證券", "iBond", "綠色債券"
+        "長橋證券", "iBond", "綠色債券",
+        // Round25：婚禮開支／禮金簡寫，冇商戶標籤都抽到商戶，
+        // 方向唔肯定嗰陣開支當支出、禮金收入當收入（預算／
+        // 報價／每圍價上面已先忽略，唔會因為呢度入帳）。
+        "婚宴訂金", "婚宴尾款", "酒席訂金", "酒席尾款", "婚宴",
+        "酒席", "婚紗攝影", "婚禮攝影", "婚紗", "婚戒", "對戒",
+        "過大禮", "聘禮", "嫁妝", "龍鳳鐲", "喜帖", "喜餅",
+        "回禮", "新娘化妝", "姊妹裙", "婚車租賃", "婚車",
+        "證婚律師費", "結婚註冊費", "婚姻登記費", "婚姻登記",
+        "婚禮統籌", "婚禮佈置", "蜜月旅行", "蜜月",
+        "禮金收入", "收到人情", "人情", "禮金", "賀禮"
     ]
 }

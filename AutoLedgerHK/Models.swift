@@ -350,6 +350,157 @@ enum PendingQueue {
     }
 }
 
+/// Round25：搜尋／篩選共用正規化。以前帳目搜尋用
+/// localizedCaseInsensitiveContains 原字串直比：貼上帶頭尾空格、
+/// 打多個關鍵字（「麥當勞 餐飲」）、全形英文（ＭＴＲ，銀行訊息常見）、
+/// 重音字（cafe 搵 Café）全部搵唔到；分類／戶口／標籤儲存係中文、
+/// 英文介面顯示英文名，照畫面打英文亦搵唔到。商戶規則搜尋同
+/// 訂閱目錄搜尋又各自一套 lowercased().contains，行為唔一致。
+/// 統一：case／diacritic／width folding + 空白分詞逐個 AND 比對。
+enum LedgerSearch {
+    static func normalized(_ value: String) -> String {
+        value.folding(
+            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+            locale: nil)
+    }
+
+    /// 查詢分詞：空白（連全形空格、換行）分隔；標籤慣用嘅
+    /// 開頭「#」剝走（打 #旅行 同打旅行一樣）。
+    static func tokens(_ query: String) -> [String] {
+        query
+            .components(separatedBy: .whitespacesAndNewlines)
+            .map { raw -> String in
+                var token = raw
+                while token.hasPrefix("#") || token.hasPrefix("＃") {
+                    token.removeFirst()
+                }
+                return normalized(token)
+            }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 空查詢（包括淨係空格）= 冇搜尋，全部中。
+    static func isActive(_ query: String) -> Bool {
+        !tokens(query).isEmpty
+    }
+
+    /// 每個詞都要喺欄位集合入面搵到（可以分佈喺唔同欄位，
+    /// 例如「麥當勞 餐飲」商戶中一個、分類中另一個）。
+    static func matches(query: String, fields: [String]) -> Bool {
+        let queryTokens = tokens(query)
+        if queryTokens.isEmpty { return true }
+        let haystack = normalized(fields.joined(separator: " "))
+        return queryTokens.allSatisfy { haystack.contains($0) }
+    }
+
+    /// 篩選等值比對同搜尋同一套 folding：匯入戶口大小寫／全形
+    /// 變體（"mox" vs "Mox"）揀一個要包埋另一個。
+    static func equal(_ lhs: String, _ rhs: String) -> Bool {
+        normalized(lhs.trimmingCharacters(in: .whitespacesAndNewlines))
+            == normalized(rhs.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// 一筆交易可搜尋欄位。分類用顯示嗰個（自訂優先）＋中英兩名，
+    /// 戶口連轉賬目的地，標籤連「#標籤」寫法。金額只喺冇隱藏
+    /// 結餘嗰陣先入欄位——隱藏緊嗰陣用金額搜尋會洩露邊筆係邊個數。
+    static func fields(for transaction: LedgerTransaction,
+                       tags: [String],
+                       includeAmount: Bool) -> [String] {
+        let displayedCategory = transaction.customCategoryName.isEmpty
+            ? transaction.categoryRaw : transaction.customCategoryName
+        var fields = [
+            transaction.merchant,
+            transaction.note,
+            transaction.accountName,
+            DisplayNames.english(transaction.accountName),
+            transaction.destinationAccount,
+            DisplayNames.english(transaction.destinationAccount),
+            displayedCategory,
+            DisplayNames.english(displayedCategory),
+            transaction.direction.label,
+            // 方向英文名唔靠介面語言：中文介面打 expense 都要中。
+            ["支出": "Expense", "收入": "Income", "轉帳": "Transfer"][transaction.direction.label] ?? "",
+            transaction.currencyCode,
+        ]
+        for tag in tags {
+            fields.append(tag)
+            fields.append("#" + tag)
+            fields.append(DisplayNames.english(tag))
+        }
+        if includeAmount {
+            // 「342」「342.5」「342.50」都中：原格式＋去尾零寫法。
+            let formatted = LedgerTransaction.format(
+                amountMinor: transaction.amountMinor,
+                currencyCode: transaction.currencyCode)
+            fields.append(formatted)
+            fields.append(formatted.replacingOccurrences(of: ",", with: ""))
+            let major = transaction.amountMajor
+            if major == major.rounded() && major < 9_000_000_000_000_000 {
+                fields.append(String(Int(major)))
+            }
+        }
+        return fields
+    }
+}
+
+/// Round25：帳目列表篩選抽做純函數（以前 inline 喺 ContentView，
+/// 冇得測）。「全部」= 唔篩嗰一維。
+enum LedgerFilter {
+    static let all = "全部"
+
+    static func isFiltering(searchText: String,
+                            category: String,
+                            account: String,
+                            directionLabel: String,
+                            tag: String) -> Bool {
+        LedgerSearch.isActive(searchText)
+            || category != all || account != all
+            || directionLabel != all || tag != all
+    }
+
+    static func apply(_ transactions: [LedgerTransaction],
+                      searchText: String,
+                      category: String,
+                      account: String,
+                      directionLabel: String,
+                      tag: String,
+                      tagsFor: (LedgerTransaction) -> [String],
+                      includeAmount: Bool) -> [LedgerTransaction] {
+        transactions.filter { transaction in
+            if category != all {
+                // 跟畫面顯示嘅分類（自訂優先）：以前 raw 同自訂任一
+                // 中都算，一筆顯示「寵物」嘅交易篩「其他」都會出。
+                let displayed = transaction.customCategoryName.isEmpty
+                    ? transaction.categoryRaw : transaction.customCategoryName
+                if !LedgerSearch.equal(displayed, category) { return false }
+            }
+            if account != all {
+                // 轉賬兩邊戶口都算：篩八達通要見到增值入八達通嗰筆。
+                if !LedgerSearch.equal(transaction.accountName, account)
+                    && !LedgerSearch.equal(transaction.destinationAccount, account) {
+                    return false
+                }
+            }
+            if directionLabel != all && transaction.direction.label != directionLabel {
+                return false
+            }
+            if tag != all
+                && !tagsFor(transaction).contains(where: { LedgerSearch.equal($0, tag) }) {
+                return false
+            }
+            if LedgerSearch.isActive(searchText)
+                && !LedgerSearch.matches(
+                    query: searchText,
+                    fields: LedgerSearch.fields(
+                        for: transaction, tags: tagsFor(transaction),
+                        includeAmount: includeAmount)) {
+                return false
+            }
+            return true
+        }
+    }
+}
+
 enum TransactionImporter {
 
     /// 解析一條銀行訊息並入帳。必須喺 MainActor 執行（SwiftData ModelContext 唔係 Sendable）。
