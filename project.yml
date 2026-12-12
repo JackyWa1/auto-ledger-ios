@@ -122,15 +122,31 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AutoLedgerHK.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/AutoLedgerHK"
         BUNDLE_LOADER: "$(TEST_HOST)"
 
+  AutoLedgerHKUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - AutoLedgerHKUITests
+    dependencies:
+      - target: AutoLedgerHK
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wong.autoledger.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AutoLedgerHK
+        TARGETED_DEVICE_FAMILY: "1,2"
+
 schemes:
   AutoLedgerHK:
     build:
       targets:
         AutoLedgerHK: all
         AutoLedgerHKTests: [test]
+        AutoLedgerHKUITests: [test]
     test:
       targets:
         - AutoLedgerHKTests
+        - AutoLedgerHKUITests
     run:
       config: Debug
     archive:

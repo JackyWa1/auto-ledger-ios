@@ -277,6 +277,19 @@ final class LedgerTransaction {
 enum SharedModelContainer {
     static let shared: ModelContainer = {
         do {
+            #if DEBUG
+            // UI 截圖測試：in-memory store + 示範資料，唔掂真資料。
+            if UITestSupport.isEnabled {
+                let container = try ModelContainer(
+                    for: LedgerTransaction.self,
+                    configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+                )
+                MainActor.assumeIsolated {
+                    UITestSupport.seed(into: container)
+                }
+                return container
+            }
+            #endif
             return try ModelContainer(for: LedgerTransaction.self)
         } catch {
             fatalError("無法建立 SwiftData 資料庫：\(error)")

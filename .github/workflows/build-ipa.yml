@@ -59,8 +59,86 @@ jobs:
           xcodebuild test \
             -project AutoLedgerHK.xcodeproj \
             -scheme AutoLedgerHK \
+            -only-testing:AutoLedgerHKTests \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             CODE_SIGNING_ALLOWED=NO
+
+
+  ui-screenshots:
+    name: UI screenshot tour (simulator)
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode 27
+        run: |
+          set -euo pipefail
+          APP=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$APP" ]; then sudo xcode-select -s "$APP/Contents/Developer"; fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run UI screenshot tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in data.get('devices', {}).items():
+              if 'iOS' not in runtime:
+                  continue
+              for device in devices:
+                  if device.get('isAvailable') and 'iPhone' in device.get('name', ''):
+                      print(device['udid'])
+                      sys.exit(0)
+          sys.exit(1)
+          ")
+          echo "Using simulator: $SIM_ID"
+          mkdir -p TestResults
+          # UI test 紅咗都要出截圖，所以唔 set -e，記低結果最後先報。
+          xcodebuild test \
+            -project AutoLedgerHK.xcodeproj \
+            -scheme AutoLedgerHK \
+            -only-testing:AutoLedgerHKUITests \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -resultBundlePath TestResults/UITests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+          echo "UI_TEST_EXIT=$?" >> "$GITHUB_ENV"
+
+      - name: Export screenshots from xcresult
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p screenshots
+          xcrun xcresulttool export attachments \
+            --path TestResults/UITests.xcresult \
+            --output-path screenshots || echo "xcresulttool export 失敗，照上載 xcresult 本體"
+          ls -la screenshots || true
+
+      - name: Upload screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: |
+            screenshots
+            TestResults/UITests.xcresult
+          if-no-files-found: warn
+
+      - name: Fail if UI tests failed
+        if: always()
+        run: |
+          if [ "${UI_TEST_EXIT:-1}" != "0" ]; then
+            echo "UI screenshot tests failed (exit ${UI_TEST_EXIT:-unknown})，截圖已上載 artifact"
+            exit 1
+          fi
 
   build-ipa:
     name: Build unsigned IPA

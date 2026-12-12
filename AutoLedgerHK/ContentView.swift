@@ -789,6 +789,8 @@ struct LedgerView: View {
         }
         .padding(.trailing, Theme.pageMargin)
         .padding(.bottom, 16)
+        .accessibilityIdentifier("addTransactionButton")
+        .accessibilityLabel(AppLanguage.text("新增交易", "Add transaction", code: appLanguage))
     }
 
     private func confirmTransaction(_ transaction: LedgerTransaction) {
