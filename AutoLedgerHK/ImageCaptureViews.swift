@@ -752,6 +752,7 @@ enum GeminiReceiptParser {
             "超市": .supermarket, "便利店": .convenience, "购物": .shopping,
             "娱乐": .entertainment, "医疗": .medical, "家居水电": .home,
             "家居": .home, "教育": .education, "杂费": .misc, "杂项": .misc,
+            "宠物": .misc, "宠物美容": .misc,
             "服饰": .clothing, "服装": .clothing, "订阅": .subscription,
             "社交": .social, "美容": .beauty, "工资": .salary, "薪金": .salary,
             "其他": .other
@@ -759,6 +760,9 @@ enum GeminiReceiptParser {
         if let mapped = simplifiedMap[raw] { return mapped }
         let lower = raw.lowercased()
         let englishMap: [(ExpenseCategory, [String])] = [
+            // Round18：pet food／veterinary／grooming 歸雜費，
+            // 唔好俾下面 dining 嘅 "food"／medical 嘅 "clinic" 搶走。
+            (.misc, ["pet care", "pet food", "pets", "veterinary", "grooming"]),
             (.dining, ["dining", "food", "restaurant", "meal", "cafe", "coffee"]),
             (.transport, ["transport", "travel", "transit", "taxi", "bus", "train"]),
             (.supermarket, ["supermarket", "grocery", "groceries"]),

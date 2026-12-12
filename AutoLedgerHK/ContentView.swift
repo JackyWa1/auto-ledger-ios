@@ -271,7 +271,9 @@ struct LedgerView: View {
     /// 轉顯示貨幣筆數都唔變，widget 繼續顯示舊數（甚至未遮罩金額）。
     private var widgetSignature: String {
         let figures = WidgetSnapshot.figures(transactions: transactions)
-        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(hideBalances)|\(displayCurrency)|\(currentLedger)"
+        // Round18：語言都要入簽名——轉英文模式 widget／Watch
+        // 標籤要即刻跟，唔好等下一次數字變。
+        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
     }
 
     private var monthConfirmed: [LedgerTransaction] {
@@ -409,9 +411,10 @@ struct LedgerView: View {
                 // Round8：切帳本即刻更新 widget／Watch，唔好留舊帳本數字。
                 WidgetSnapshot.update(transactions: transactions)
             }
-            .onChange(of: transactions.count) { _, _ in
-                WidgetSnapshot.update(transactions: transactions)
-            }
+            // Round18：唔再另外聽 transactions.count——影響快照嘅
+            // 變化（今日支出／待確認／遮罩／貨幣／帳本／語言）
+            // 全部入咗 widgetSignature，以前兩邊一齊觸發，
+            // 每次入帳 reload widget＋推 Watch 兩次。
             .onChange(of: widgetSignature) { _, _ in
                 WidgetSnapshot.update(transactions: transactions)
             }

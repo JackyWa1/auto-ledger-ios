@@ -402,7 +402,7 @@ enum UITestSupport {
         add(daysAgo(37, hour: 8), 156, .expense, "Uber", .transport, "信用卡", note: "去機場")
         add(daysAgo(12, hour: 17), 268, .expense, "寵物店", .misc, "信用卡",
             note: "貓砂同玩具", tags: "貓咪", custom: "貓咪")
-        add(daysAgo(76, hour: 12), 680, .expense, "獸醫診所", .medical, "信用卡",
+        add(daysAgo(76, hour: 12), 680, .expense, "獸醫診所", .misc, "信用卡",
             note: "貓貓打針同檢查", tags: "貓咪,健康", custom: "貓咪")
         add(daysAgo(90, hour: 11), 520, .expense, "健身用品店", .shopping, "信用卡",
             note: "瑜伽墊同啞鈴", tags: "健康", custom: "健身")

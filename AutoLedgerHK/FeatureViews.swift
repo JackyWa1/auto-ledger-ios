@@ -20,36 +20,73 @@ enum WidgetSnapshot {
         let today = calendar.startOfDay(for: reference)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today
         // Round8：只計目前帳本（同帳目／統計／戶口頁一致）。
-        let ledgerTransactions = transactions.filter {
-            $0.ledgerName == FeatureStore.currentLedger && !$0.isTrashed
-        }
-        // v4.1.4：全部貨幣換算做顯示貨幣先加總（同 AI「今日支出」一致）。
-        let todayExpense = ledgerTransactions
-            .filter {
-                $0.status == .confirmed && $0.direction == .expense
-                    && $0.createdAt >= today && $0.createdAt < tomorrow
+        // Round18：單次掃描——widgetSignature 每次 body render 都計，
+        // 以前 filter 三次掃晒全部交易。
+        var todayExpense = 0
+        var pending = 0
+        for transaction in transactions
+        where transaction.ledgerName == FeatureStore.currentLedger && !transaction.isTrashed {
+            if transaction.status == .pending {
+                pending += 1
+            } else if transaction.status == .confirmed && transaction.direction == .expense
+                        && transaction.createdAt >= today && transaction.createdAt < tomorrow {
+                // v4.1.4：全部貨幣換算做顯示貨幣先加總（同 AI「今日支出」一致）。
+                todayExpense += FeatureStore.convertedMinor(for: transaction)
             }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
-        let pending = ledgerTransactions.filter { $0.status == .pending }.count
+        }
         return (todayExpense, pending)
+    }
+
+    /// Round18：快照係邊一日嘅「今日支出」。以前快照冇日期，用家
+    /// 過咗午夜唔開 app，widget／Watch 每小時重讀同一份舊 defaults，
+    /// 尋日嘅支出會無限期當今日顯示。快照日唔係今日（包括冇日期嘅
+    /// 舊版快照、未來日期）就顯示 0；待確認數唔受日期影響照顯示。
+    /// Widget／Watch target 冇共用 code，嗰邊有同一份邏輯，要同步改。
+    static func displayedTodayExpenseMinor(
+        snapshotMinor: Int,
+        snapshotDay: TimeInterval?,
+        reference: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Int {
+        guard let snapshotDay = snapshotDay, snapshotDay > 0 else { return 0 }
+        let snapshotDate = Date(timeIntervalSince1970: snapshotDay)
+        return calendar.isDate(snapshotDate, inSameDayAs: reference) ? snapshotMinor : 0
     }
 
     static func update(transactions: [LedgerTransaction]) {
         let figures = figures(transactions: transactions)
         let todayExpense = figures.todayExpenseMinor
         let pending = figures.pendingCount
+        // Round18：連快照日同介面語言一齊寫——widget／Watch 唔可以
+        // 讀 app 嘅 standard defaults，冇語言就永遠中文標籤。
+        let snapshotDay = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+        let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
+        let values: [(String, Any)] = [
+            ("widgetTodayExpenseMinor", todayExpense),
+            ("widgetPendingCount", pending),
+            ("widgetDisplayCurrency", FeatureStore.displayCurrency),
+            ("widgetHideBalances", FeatureStore.hideBalances),
+            ("widgetSnapshotDay", snapshotDay),
+            ("widgetLanguage", language)
+        ]
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
-            defaults.set(todayExpense, forKey: "widgetTodayExpenseMinor")
-            defaults.set(pending, forKey: "widgetPendingCount")
-            defaults.set(FeatureStore.displayCurrency, forKey: "widgetDisplayCurrency")
-            defaults.set(FeatureStore.hideBalances, forKey: "widgetHideBalances")
+            for (key, value) in values { defaults.set(value, forKey: key) }
         }
-        UserDefaults.standard.set(todayExpense, forKey: "widgetTodayExpenseMinor")
-        UserDefaults.standard.set(pending, forKey: "widgetPendingCount")
+        for (key, value) in values { UserDefaults.standard.set(value, forKey: key) }
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
         #endif
         PhoneWatchSession.shared.pushSnapshot(todayExpenseMinor: todayExpense, pendingCount: pending)
+    }
+
+    /// Round18：背景入帳（捷徑 App Intent、Watch 快速記帳）之後即刻
+    /// 刷新快照。以前只有 ContentView onAppear／onChange 先 update，
+    /// app 冇開過嘅話 widget 待確認數同今日支出一直係舊數。
+    @MainActor
+    static func refreshFromStore() {
+        let context = SharedModelContainer.shared.mainContext
+        let transactions = (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
+        update(transactions: transactions)
     }
 }
 

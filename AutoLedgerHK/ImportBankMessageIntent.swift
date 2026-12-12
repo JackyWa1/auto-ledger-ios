@@ -33,8 +33,12 @@ struct ImportBankMessageIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let messageText = message
         let senderText = sender
-        let outcome = await MainActor.run {
-            TransactionImporter.importMessage(messageText, sender: senderText, source: .shortcut)
+        let outcome = await MainActor.run { () -> ImportOutcome in
+            let result = TransactionImporter.importMessage(messageText, sender: senderText, source: .shortcut)
+            // Round18：背景匯入完即刷新 widget／Watch 快照——以前
+            // 要等用家開 app，widget 待確認數先更新。
+            WidgetSnapshot.refreshFromStore()
+            return result
         }
         return .result(dialog: IntentDialog("\(outcome.dialogText)"))
     }
@@ -106,8 +110,8 @@ struct RecordTransactionIntent: AppIntent {
         let subtitleText = subtitle
         let bodyText = body
         let dateText = date
-        let outcome = await MainActor.run {
-            TransactionImporter.importShortcutTransaction(
+        let outcome = await MainActor.run { () -> ImportOutcome in
+            let result = TransactionImporter.importShortcutTransaction(
                 amount: amountText,
                 merchant: merchantText,
                 card: cardText,
@@ -118,6 +122,9 @@ struct RecordTransactionIntent: AppIntent {
                 body: bodyText,
                 date: dateText
             )
+            // Round18：同上，背景入帳即刷新 widget／Watch。
+            WidgetSnapshot.refreshFromStore()
+            return result
         }
         return .result(dialog: IntentDialog("\(outcome.dialogText)"))
     }

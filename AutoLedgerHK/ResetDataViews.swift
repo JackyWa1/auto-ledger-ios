@@ -35,7 +35,8 @@ enum DataResetter {
         "subscriptionRadarIgnoredKeys", "subscriptionReminderHiddenKeys",
         "subscriptionReminderEnabled", "subscriptionRuleExpiryDates",
         "wishlistNickname", "widgetTodayExpenseMinor", "widgetPendingCount",
-        "widgetDisplayCurrency", "widgetHideBalances"
+        "widgetDisplayCurrency", "widgetHideBalances",
+        "widgetSnapshotDay", "widgetLanguage"
     ]
 
     static let resetPrefixes = ["monthlyNote-", "receiptPhoto-", "budgetAlerted-"]
@@ -68,6 +69,13 @@ enum DataResetter {
             groupDefaults.set(0, forKey: "widgetPendingCount")
             groupDefaults.set("HKD", forKey: "widgetDisplayCurrency")
             groupDefaults.set(false, forKey: "widgetHideBalances")
+            // Round18：快照日寫今日（唔係 widget 會當舊快照歸零，
+            // 數字本身已經係 0 所以冇分別，但保持一致）；語言跟
+            // 保留咗嘅 appLanguage，重置唔好將 widget 變返中文。
+            groupDefaults.set(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970,
+                              forKey: "widgetSnapshotDay")
+            groupDefaults.set(AppLanguage.isEnglish ? "en" : "zh-Hant",
+                              forKey: "widgetLanguage")
         }
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()

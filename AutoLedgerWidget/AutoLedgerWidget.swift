@@ -7,21 +7,39 @@ struct LedgerEntry: TimelineEntry {
     var pendingCount: Int
     var displayCurrency: String
     var hideBalances: Bool
+    // Round18：跟 app 介面語言（快照寫入），唔再永遠中文標籤。
+    var isEnglish: Bool
 }
 
 struct LedgerProvider: TimelineProvider {
     func placeholder(in context: Context) -> LedgerEntry {
-        LedgerEntry(date: Date(), todayExpenseMinor: 0, pendingCount: 0, displayCurrency: "HKD", hideBalances: false)
+        LedgerEntry(date: Date(), todayExpenseMinor: 0, pendingCount: 0,
+                    displayCurrency: "HKD", hideBalances: false, isEnglish: false)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (LedgerEntry) -> Void) {
+        // Round18：widget gallery 預覽唔好顯示真金額／待確認數，
+        // 用示範數字（隱藏結餘開咗固然遮，冇開都唔應該喺揀
+        // widget 嗰陣俾人睇到今日使咗幾多）。
+        if context.isPreview {
+            completion(LedgerEntry(date: Date(), todayExpenseMinor: 12800, pendingCount: 2,
+                                   displayCurrency: "HKD", hideBalances: false,
+                                   isEnglish: currentEntry().isEnglish))
+            return
+        }
         completion(currentEntry())
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<LedgerEntry>) -> Void) {
         let entry = currentEntry()
-        let next = Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date()
-        completion(Timeline(entries: [entry], policy: .after(next)))
+        let now = Date()
+        let nextHour = Calendar.current.date(byAdding: .hour, value: 1, to: now) ?? now
+        // Round18：午夜準時刷新——以前固定一小時後，23:30 刷新嘅
+        // timeline 會將尋日支出顯示到 00:30 先變。快照日檢查
+        // （currentEntry）係第二重保險，呢度令佢準時歸零。
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        let nextMidnight = Calendar.current.date(byAdding: .day, value: 1, to: startOfToday) ?? nextHour
+        completion(Timeline(entries: [entry], policy: .after(min(nextHour, nextMidnight))))
     }
 
     private func currentEntry() -> LedgerEntry {
@@ -29,13 +47,33 @@ struct LedgerProvider: TimelineProvider {
         var pending = 0
         var currency = "HKD"
         var hideBalances = false
+        var isEnglish = false
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
             expense = defaults.integer(forKey: "widgetTodayExpenseMinor")
-            pending = defaults.integer(forKey: "widgetPendingCount")
-            currency = defaults.string(forKey: "widgetDisplayCurrency") ?? "HKD"
+            // Round18：快照唔係今日（過午夜未開 app、舊版冇日期）
+            // 就唔好將尋日支出當今日；待確認數照顯示。
+            // 同 app 嘅 WidgetSnapshot.displayedTodayExpenseMinor 一致。
+            let snapshotDay = defaults.object(forKey: "widgetSnapshotDay") as? Double
+            if let snapshotDay = snapshotDay, snapshotDay > 0,
+               Calendar.current.isDate(Date(timeIntervalSince1970: snapshotDay),
+                                       inSameDayAs: Date()) {
+                // 今日快照，照用
+            } else {
+                expense = 0
+            }
+            pending = max(0, defaults.integer(forKey: "widgetPendingCount"))
+            // Round18：貨幣代碼正規化——空字串／細階唔好顯示成
+            // 「 128.00」或者將 jpy 當兩位小數。
+            let storedCurrency = (defaults.string(forKey: "widgetDisplayCurrency") ?? "HKD")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            currency = storedCurrency.isEmpty ? "HKD" : storedCurrency
             hideBalances = defaults.bool(forKey: "widgetHideBalances")
+            isEnglish = defaults.string(forKey: "widgetLanguage") == "en"
         }
-        return LedgerEntry(date: Date(), todayExpenseMinor: expense, pendingCount: pending, displayCurrency: currency, hideBalances: hideBalances)
+        return LedgerEntry(date: Date(), todayExpenseMinor: expense, pendingCount: pending,
+                           displayCurrency: currency, hideBalances: hideBalances,
+                           isEnglish: isEnglish)
     }
 }
 
@@ -80,7 +118,7 @@ struct LedgerWidgetView: View {
             Label("Meowneys", systemImage: "wallet.pass.fill")
                 .font(.caption)
                 .foregroundStyle(accentColor)
-            Text("今日支出")
+            Text(entry.isEnglish ? "Today's spending" : "今日支出")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             // v4.1.4：今日支出已經換算做顯示貨幣（見 WidgetSnapshot.update）；
@@ -88,7 +126,11 @@ struct LedgerWidgetView: View {
             Text(expenseText)
                 .font(.title3)
                 .fontWeight(.bold)
-            Text("待確認 " + String(entry.pendingCount) + " 筆")
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(entry.isEnglish
+                 ? "Pending: \(entry.pendingCount)"
+                 : "待確認 " + String(entry.pendingCount) + " 筆")
                 .font(.caption)
                 .foregroundStyle(entry.pendingCount > 0 ? pendingColor : .secondary)
         }
@@ -105,7 +147,7 @@ struct AutoLedgerWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Meowneys")
-        .description("今日支出同待確認交易數。")
+        .description("今日支出同待確認交易數。Today's spending and pending count.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

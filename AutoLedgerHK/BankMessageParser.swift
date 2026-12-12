@@ -1141,15 +1141,36 @@ enum BankMessageParser {
         }
         // Round15 糧單／出糧通知：同一訊息有底薪、扣除強積金／薪俸稅、
         // 實收三個金額嗰陣，入帳金額係實收（淨額），唔係底薪或者扣除額。
-        // 實收／淨額字眼貼住金額加分，扣除字眼貼住金額扣分；淨係得
-        // 扣除額一個金額嗰陣（自僱強積金扣賬）分數仍然 > 0，照入帳。
-        let beforeTail = String(before.suffix(24))
-        if containsAny(beforeTail, ["實收", "淨薪", "淨金額", "淨收入",
-                                    "net pay", "net salary", "net amount"]) {
-            score += 40
+        // 標籤要睇邊個離金額最近，唔可以逐個標籤獨立加減分：實收金額
+        // 之前 24 字同時有上一筆嘅「扣除…」同貼住自己嘅「實收」，
+        // +40 同 -40 互相抵消，而底薪冇扣分，結果底薪（75 分）贏實收
+        // （73 分）。改做最近標籤決勝：實收貼住金額就只加分，扣除／
+        // 底薪貼住金額就只扣分；標籤離金額超過 12 字當唔係呢個金額
+        // 嘅標籤（例如實收喺前、供款喺後，實收唔可以幫供款額加分）。
+        // 底薪只喺訊息同時寫明實收嗰陣先扣分：冇實收嗰陣基本薪金
+        // 本身就係入帳金額，唔好扣。淨係得扣除額一個金額嗰陣
+        // （自僱強積金扣賬）分數仍然 > 0，照入帳。
+        let netPayKeywords = ["實收", "淨薪", "淨金額", "淨收入", "淨額",
+                              "net pay", "net salary", "net amount"]
+        let hasNetPayLabel = containsAny((nsMessage as String).lowercased(), netPayKeywords)
+        let labelGroups: [(keywords: [String], delta: Int)] = [
+            (netPayKeywords, 40),
+            (["扣除", "扣減", "deduction", "deducted"], -40),
+            (hasNetPayLabel
+                ? ["基本薪金", "底薪", "基本工資", "gross pay", "gross salary"]
+                : [], -40)
+        ]
+        var nearestLabel: (distance: Int, delta: Int)? = nil
+        for group in labelGroups {
+            guard let distance = nearestKeywordDistance(
+                    in: before, keywords: group.keywords, fromEnd: true),
+                  distance <= 12 else { continue }
+            if nearestLabel == nil || distance < nearestLabel!.distance {
+                nearestLabel = (distance, group.delta)
+            }
         }
-        if containsAny(beforeTail, ["扣除", "扣減", "deduction", "deducted"]) {
-            score -= 40
+        if let nearestLabel = nearestLabel {
+            score += nearestLabel.delta
         }
         // 越早出現越似交易金額（結餘通常喺後面），輕微加分做 tie-break。
         score += max(0, 10 - range.location / 20)
@@ -1410,8 +1431,13 @@ enum BankMessageParser {
             #"(?:商戶名稱|商戶|merchant)\s+([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|\$)|[，。;；\n]|$)"#,
             #"(?:\bat\b|@)\s*([A-Za-z0-9][A-Za-z0-9 .&'*\-]{1,40}?)(?:\s+on\s|\s+for\s|[.,;]|$)"#,
             #"(?:paid|payment)\s+(?:HKD|HK\$|\$)\s*[0-9,.]+\s+to\s+([^\n,，。;；]{2,40}?)(?:[，。;；\n]|$)"#,
-            #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
-            #"(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|KRW|THB|USD|韓元|泰銖)|[，。;；]|$)"#,
+            // 「請於／須於／將於／應於／定於…」係期限／未來時間，唔係
+            // 「於<商戶>」地點：唔擋住嘅話「管理費已繳付，請於下月
+            // 到期日前繳付下期」會抽咗「下月到期日前繳付下期」做商戶，
+            // 仲因為有商戶名而唔使待確認。lookbehind 擋走呢啲前綴，
+            // 真商戶寫法（閣下於百佳／你喺百佳／位於…）唔受影響。
+            #"(?<![請須將應定])(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
+            #"(?<![請須將應定])(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|KRW|THB|USD|韓元|泰銖)|[，。;；]|$)"#,
             #"(?:付款予|轉賬予|轉帳予|付款俾|轉賬俾|收款人|向)\s*[:：]?\s*([^\s,，。;；]{2,30}?)\s*(?:付款|支付|轉賬|轉帳|HKD|HK\$|\$|,|，|。|$)"#,
             #"(?:交易|車費)\s*[:：]\s*([^\s,，。;；]{2,30}?)(?:\s|車費|扣賬|HK\$|HKD|$)"#
         ]
@@ -1476,7 +1502,11 @@ enum BankMessageParser {
         if text == "你" || text.hasPrefix("你付款") || text.hasPrefix("你支付") { return nil }
         let lower = text.lowercased()
         // 包含銀行／戶口字眼或者長數字串，多數唔係商戶名。
-        let banned = ["信用卡", "戶口", "帳戶", "賬戶", "結餘", "餘額", "hkd", "hk$", "閣下", "本行", "銀行"]
+        // 到期／繳付／下期係期限指示字眼（例如裸「於下月到期日前
+        // 繳付下期」冇請／將前綴嗰陣抽出嚟嘅成串），唔係商戶名；
+        // 「繳費靈」係真商戶，所以唔擋「繳費」。
+        let banned = ["信用卡", "戶口", "帳戶", "賬戶", "結餘", "餘額", "hkd", "hk$", "閣下", "本行", "銀行",
+                      "到期", "繳付", "下期"]
         if banned.contains(where: { lower.contains($0) }) { return nil }
         if text.range(of: #"[0-9]{4,}"#, options: .regularExpression) != nil { return nil }
         return text
@@ -1536,6 +1566,25 @@ enum BankMessageParser {
             "壽司郎", "sushiro", "板前", "千兩", "sen-ryo", "德美", "刺身", "鮨", "日本料理", "丼", "韓燒", "韓烤", "燒肉", "燒烤", "串燒", "炑八", "喜來稀肉", "牛角", "gyu-kaku", "gyukaku", "barbecue", "bbq", "火鍋", "邊爐", "牛大人", "海底撈", "haidilao", "湊湊", "一鍋堂", "牛站", "雞煲", "涮涮鍋", "shabu", "麻辣燙",
             // 咖啡／手搖
             "咖啡", "coffee", "arabica", "blue bottle", "pret a manger", "cupping room", "elephant grounds", "手搖", "茶飲", "珍珠奶茶", "奶茶", "貢茶", "gong cha", "天仁茗茶", "茗茶", "吃茶三千", "老虎堂", "tiger sugar", "鹿角巷", "the alley", "喜茶", "heytea", "奈雪", "一芳", "春水堂", "幸福堂", "迷客夏", "珍煮丹", "丸作", "bubble tea", "milk tea"]),
+        // Round18 寵物服務（明確字眼，排喺交通／美容／購物／醫療之前）：
+        // 「寵物美容」唔係人類美容、「動物醫院／veterinary」唔係人類醫療、
+        // 「寵物的士」唔係一般交通、「貓奶粉」唔係嬰兒奶粉（超市）、
+        // 「寵物玩具」唔係一般玩具購物。淨係明確寵物字眼先入呢排，
+        // 裸「寵物」留返下面主排，唔搶「寵物咖啡店」嘅餐飲（餐飲排先）。
+        (.misc, ["動物醫院", "動物診所", "動物醫療", "動物牙科", "動物物理治療",
+                 "貓醫院", "狗醫院", "獸醫", "愛護動物協會", "spca",
+                 "veterinary", "animal hospital", "animal clinic",
+                 "vet clinic", "vet centre", "vet center",
+                 "creature comforts", "pets central", "pet central",
+                 "寵物美容", "寵物沖涼", "寵物剪毛", "寵物造型", "剪毛",
+                 "pet grooming", "dog grooming", "cat grooming",
+                 "寵物寄宿", "寵物寄養", "寵物酒店", "寵物託管", "寵物保姆",
+                 "寵物訓練", "狗隻訓練", "犬隻訓練", "dog training",
+                 "pet boarding", "dog boarding", "pet hotel",
+                 "pet sitting", "pet sitter", "doggy daycare",
+                 "寵物保險", "pet insurance", "寵物的士", "pet taxi", "寵物接送",
+                 "貓奶粉", "狗奶粉", "寵物奶粉",
+                 "寵物玩具", "貓玩具", "狗玩具", "寵物百貨", "寵物電器"]),
         (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車", "易通行", "tunnel", "toll", "parking"]),
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
         (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
@@ -1551,7 +1600,22 @@ enum BankMessageParser {
             // 電器／傢俬／運動／玩具
             "電器", "蘇寧", "suning", "衛訊", "小米之家", "mi store", "xiaomi", "傢俬", "家具", "furniture", "宜家", "實惠", "pricerite", "家居用品", "家品", "迪卡儂", "健身用品", "運動用品", "體育用品", "運動店", "體育店", "gigasports", "sportshouse", "運動家", "馬拉松體育", "nike", "adidas", "玩具", "toys r us", "樂高", "lego", "模型店", "扭蛋", "百貨"]),
         // 寵物：排喺醫療之前，寵物醫院／獸醫診所歸雜費唔歸醫療。
-        (.misc, ["寵物", "獸醫", "q-pets", "pet shop", "petshop", "-pets", " pets", "pets ", "貓糧", "狗糧", "貓砂"]),
+        // Round18 擴充：香港寵物連鎖／網店、糧食罐頭零食、貓砂尿墊、
+        // 智能用品（小佩 Petkit）、常見糧食品品牌、領養／善終。
+        // 唔用裸「pet／vet」做關鍵字（carpet／petrol／velvet 會誤中）。
+        (.misc, ["寵物", "q-pets", "pet shop", "petshop", "-pets", " pets", "pets ",
+                 "whiskers n paws", "whiskers & paws", "寵物國度", "寵物城",
+                 "petsorder", "pet planet", "pet store", "pet supplies",
+                 "pet food", "pet care", "pet mart", "petco", "petsmart",
+                 "貓糧", "狗糧", "貓砂", "寵物食品", "寵物用品",
+                 "貓罐頭", "狗罐頭", "主食罐", "副食罐", "貓乾糧", "狗乾糧", "濕糧",
+                 "貓條", "貓零食", "狗零食", "寵物零食", "豆腐砂", "狗尿墊",
+                 "逗貓棒", "貓抓板", "貓爬架", "貓草", "貓薄荷",
+                 "寵物驅蟲", "貓驅蟲", "狗驅蟲", "除蚤", "防蚤",
+                 "智能貓砂機", "自動餵食器", "寵物飲水機", "petkit", "小佩",
+                 "royal canin", "orijen", "acana", "ziwi", "whiskas",
+                 "pedigree", "purina", "愛肯拿", "偉嘉", "希爾思", "希爾斯",
+                 "動物領養", "寵物善終", "寵物火化"]),
         (.medical, ["醫院", "診所", "藥房", "牙科", "牙醫", "hospital", "clinic", "pharmacy", "healthcare", "dental",
             // 診所／牙醫／中醫／物理治療／藥房鏈
             "中醫", "物理治療", "physio", "physical therapy", "針灸", "跌打", "骨傷", "中藥", "藥行", "龍豐", "華潤堂", "余仁生", "位元堂", "維特健靈", "馬百良", "濟生堂", "gleneagles", "eu yan sang", "wai yuen tong", "vita green", "醫療", "醫務", "卓健", "醫思", "專科", "眼科", "皮膚科", "婦科", "兒科", "耳鼻喉", "箍牙", "植牙", "洗牙", "心理治療"]),
@@ -1615,12 +1679,29 @@ enum BankMessageParser {
         let rules: [(ExpenseCategory, [String])] = [
             (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃"]),
             (.salary, salaryKeywords),
+            // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
+            // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
+            // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
+            (.misc, ["寵物美容", "寵物沖涼", "動物醫院", "動物診所", "動物醫療",
+                     "獸醫", "愛護動物協會", "spca", "veterinary",
+                     "animal hospital", "animal clinic", "vet clinic",
+                     "pet grooming", "pet boarding", "pet hotel",
+                     "pet insurance", "寵物保險", "寵物寄宿", "寵物寄養",
+                     "寵物酒店", "寵物的士", "pet taxi",
+                     "貓糧", "狗糧", "貓砂", "貓奶粉", "狗奶粉",
+                     "寵物食品", "寵物用品", "貓罐頭", "狗罐頭",
+                     "pet food", "pet shop", "petshop", "q-pets",
+                     "whiskers n paws", "petkit", "小佩"]),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
             (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking"]),
             (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶"]),
-            // 寵物排醫療之前：寵物醫院／獸醫歸雜費。
-            (.misc, ["寵物", "獸醫", "q-pets", "pet shop", "-pets", " pets", "pets "]),
+            // 寵物排醫療之前：寵物醫院／獸醫歸雜費（明確字眼已喺上面先判）。
+            (.misc, ["寵物", "-pets", " pets", "pets ", "petsorder",
+                     "pet store", "pet supplies", "pet care",
+                     "逗貓棒", "貓抓板", "貓爬架", "狗尿墊", "豆腐砂",
+                     "royal canin", "orijen", "whiskas", "pedigree",
+                     "purina", "動物領養"]),
             (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental", "物理治療", "physio", "physical therapy", "針灸", "中藥", "余仁生", "位元堂", "華潤堂"]),
             (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書店", "書局", "誠品", "eslite", "bookstore", "文具", "書簿", "校車", "托兒", "興趣班"]),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
@@ -1885,6 +1966,12 @@ enum BankMessageParser {
         // 就維持未知商戶＋待確認（入 MPF 戶口唔係銀行現金收入，要用戶核對）。
         "宏利強積金", "友邦強積金", "永明強積金", "滙豐強積金", "恒生強積金",
         "中銀保誠強積金", "信安強積金", "富達強積金", "景順強積金",
-        "東亞強積金", "積金易", "地政總署", "差餉物業估價署"
+        "東亞強積金", "積金易", "地政總署", "差餉物業估價署",
+        // Round18：寵物連鎖／獸醫／美容，冇商戶標籤都抽到商戶，
+        // 方向唔肯定嗰陣當支出（knownExpenseMerchant 跟分類表關鍵字）。
+        "Q-PETS", "Whiskers N Paws", "寵物國度", "寵物城",
+        "愛護動物協會", "SPCA", "城大動物醫療中心", "動物醫院",
+        "獸醫診所", "寵物美容", "貓糧訂購", "貓糧", "狗糧",
+        "小佩", "Petkit", "Pets Central", "Creature Comforts"
     ]
 }

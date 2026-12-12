@@ -3149,11 +3149,59 @@ enum LocalAIAnswer {
 
 // MARK: - Apple Watch 同步（iPhone 端）
 
+/// Round18：Watch 快速記帳 payload 純解析（可測）。
+/// 以前 phone 端寫死 HKD：Watch 顯示貨幣係 JPY／KRW 嗰陣，
+/// 用家照畫面貨幣入 1000，入帳變 HKD 1,000.00，差成廿倍。
+/// 而家 Watch 傳返貨幣，phone 只收顯示貨幣清單入面嘅代碼，
+/// 其他（舊版 Watch 冇傳、損壞 payload）一律當 HKD。
+/// 金額要有上限、商戶要 trim＋截長、每筆要有 ID 做 fingerprint
+/// 防重（傳送失敗重試唔會入兩筆）。
+struct WatchExpensePayload: Equatable {
+    var amountMinor: Int
+    var currencyCode: String
+    var merchant: String
+    var fingerprint: String
+
+    static let supportedCurrencies: Set<String> = [
+        "HKD", "USD", "JPY", "KRW", "THB", "TWD", "CNY", "EUR", "GBP"
+    ]
+    /// minor units 上限（HKD 約一億、JPY／KRW 約一百億），
+    /// 擋損壞 payload 令之後加總溢出。
+    static let maxAmountMinor = 9_999_999_999
+
+    static func parse(_ payload: [String: Any]) -> WatchExpensePayload? {
+        guard let amountMinor = payload["watchExpenseMinor"] as? Int,
+              amountMinor > 0, amountMinor <= maxAmountMinor else { return nil }
+        let rawCurrency = (payload["watchCurrency"] as? String ?? "HKD")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let currencyCode = supportedCurrencies.contains(rawCurrency) ? rawCurrency : "HKD"
+        let rawMerchant = (payload["watchMerchant"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let merchant = rawMerchant.isEmpty ? "Apple Watch" : String(rawMerchant.prefix(60))
+        let rawID = (payload["watchExpenseID"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let validID = !rawID.isEmpty && rawID.count <= 64
+            && rawID.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        let fingerprint = "watch-" + (validID ? rawID : UUID().uuidString)
+        return WatchExpensePayload(amountMinor: amountMinor, currencyCode: currencyCode,
+                                   merchant: merchant, fingerprint: fingerprint)
+    }
+}
+
 #if canImport(WatchConnectivity)
 import WatchConnectivity
 
 final class PhoneWatchSession: NSObject, WCSessionDelegate {
     static let shared = PhoneWatchSession()
+
+    // Round18：未啟動完成就推快照，以前直接 return 掉咗嗰份，
+    // Watch 要等下一次數字變先更新（開 app 嗰陣 ContentView
+    // onAppear 好多時早過 WCSession activation 完成）。
+    // 而家留住最新一份，activation 完成即補推。
+    private let lock = NSLock()
+    private var pendingContext: [String: Any]? = nil
+    private var pendingGeneration = 0
 
     func activate() {
         if WCSession.isSupported() {
@@ -3163,43 +3211,95 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
     }
 
     func pushSnapshot(todayExpenseMinor: Int, pendingCount: Int) {
-        if WCSession.default.activationState != .activated { return }
         // Round8：Watch 都要跟隱藏結餘同顯示貨幣，唔可以淨係推金額
         // （以前 Watch 永遠顯示真金額，仲假設港幣兩位小數）。
-        try? WCSession.default.updateApplicationContext([
+        // Round18：加快照日同語言，Watch 跨午夜唔好顯示尋日支出、
+        // 英文模式唔好出中文標籤。
+        let context: [String: Any] = [
             "widgetTodayExpenseMinor": todayExpenseMinor,
             "widgetPendingCount": pendingCount,
             "widgetHideBalances": FeatureStore.hideBalances,
-            "widgetDisplayCurrency": FeatureStore.displayCurrency
-        ])
+            "widgetDisplayCurrency": FeatureStore.displayCurrency,
+            "widgetSnapshotDay": Calendar.current.startOfDay(for: Date()).timeIntervalSince1970,
+            "widgetLanguage": AppLanguage.isEnglish ? "en" : "zh-Hant"
+        ]
+        lock.lock()
+        pendingContext = context
+        pendingGeneration += 1
+        lock.unlock()
+        flushPendingContext()
     }
 
-    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {}
+    private func flushPendingContext() {
+        guard WCSession.isSupported(),
+              WCSession.default.activationState == .activated else { return }
+        lock.lock()
+        let context = pendingContext
+        let generation = pendingGeneration
+        lock.unlock()
+        guard let context = context else { return }
+        do {
+            try WCSession.default.updateApplicationContext(context)
+            lock.lock()
+            // 推緊嗰陣有更新嘅快照入嚟就唔好清走新嗰份
+            // （淨係遮罩／貨幣／語言唔同都算新一份）。
+            if pendingGeneration == generation {
+                pendingContext = nil
+            }
+            lock.unlock()
+        } catch {
+            // 未配對／Watch app 未裝會 throw；留住最新一份，
+            // 下次 push 或者 activation 完成再試，唔好掉。
+        }
+    }
+
+    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        flushPendingContext()
+    }
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) {
         WCSession.default.activate()
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        handle(payload: message)
+        handle(payload: message, reply: nil)
+    }
+
+    // Round18：Watch 要等 phone 確認入咗帳先顯示成功——以前
+    // sendMessage 冇 errorHandler，傳送失敗都照顯示「已傳去」，
+    // 金額欄仲清埋，筆帳靜靜雞唔見咗。
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                 replyHandler: @escaping ([String: Any]) -> Void) {
+        handle(payload: message, reply: replyHandler)
     }
 
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        handle(payload: userInfo)
+        handle(payload: userInfo, reply: nil)
     }
 
-    private func handle(payload: [String: Any]) {
-        guard let amountMinor = payload["watchExpenseMinor"] as? Int, amountMinor > 0 else { return }
-        let merchant = payload["watchMerchant"] as? String ?? "Apple Watch"
+    private func handle(payload: [String: Any], reply: (([String: Any]) -> Void)?) {
+        guard let expense = WatchExpensePayload.parse(payload) else {
+            reply?(["ok": false])
+            return
+        }
         DispatchQueue.main.async {
             let context = SharedModelContainer.shared.mainContext
+            // Round18：同一 ID 重試（回覆唔見咗再撳）唔入第二筆。
+            let fingerprint = expense.fingerprint
+            let descriptor = FetchDescriptor<LedgerTransaction>(
+                predicate: #Predicate { $0.fingerprint == fingerprint }
+            )
+            if let existing = try? context.fetch(descriptor), !existing.isEmpty {
+                reply?(["ok": true, "duplicate": true])
+                return
+            }
             let transaction = LedgerTransaction(
-                amountMinor: amountMinor,
-                currencyCode: "HKD",
+                amountMinor: expense.amountMinor,
+                currencyCode: expense.currencyCode,
                 direction: .expense,
-                merchant: merchant,
+                merchant: expense.merchant,
                 category: .other,
-                fingerprint: "watch-" + UUID().uuidString,
+                fingerprint: expense.fingerprint,
                 source: .manual,
                 status: .pending,
                 accountName: "現金",
@@ -3207,7 +3307,17 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
             )
             transaction.ledgerName = FeatureStore.currentLedger
             context.insert(transaction)
-            try? context.save()
+            do {
+                try context.save()
+            } catch {
+                context.delete(transaction)
+                reply?(["ok": false])
+                return
+            }
+            // Round18：入帳即刷新 widget／Watch 待確認數，
+            // 唔使等用家開 app 先更新。（呢度已經喺 main queue）
+            MainActor.assumeIsolated { WidgetSnapshot.refreshFromStore() }
+            reply?(["ok": true])
         }
     }
 }
