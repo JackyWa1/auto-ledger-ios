@@ -3399,6 +3399,15 @@ enum LocalAIAnswer {
             || query.contains("外傭保險退款")
             || query.contains("外傭簽證費退款")
             || query.contains("外傭費退款")
+            // Round37 compile sweep 修 Round36：家傭／僱傭
+            // 中心退款問法以前入唔到退款主題。
+            || query.contains("家傭中介費退款")
+            || query.contains("僱傭中心退款")
+            || query.contains("家傭機票退款")
+            || query.contains("家傭保險退款")
+            || query.contains("家傭簽證費退款")
+            || query.contains("家傭費退款")
+            || query.contains("外傭中介費退回")
             || query.contains("domestic helper refund")
             || query.contains("helper agency refund")
         if asksDomesticHelperRefund {
@@ -3411,7 +3420,11 @@ enum LocalAIAnswer {
                                                    "外傭機票退款",
                                                    "外傭保險退款",
                                                    "外傭簽證費退款",
-                                                   "外傭費退款"],
+                                                   "外傭費退款",
+                                                   "外傭中介費退回",
+                                                   "家傭中介費退回",
+                                                   "外傭機票退回",
+                                                   "外傭保險退回"],
                                  englishKeywords: ["domestic helper refund",
                                                    "helper agency refund"])
         }
@@ -3422,6 +3435,21 @@ enum LocalAIAnswer {
             || query.contains("外傭月薪") || query.contains("姐姐月薪")
             || query.contains("外傭幾多") || query.contains("家傭幾多")
             || query.contains("僱傭中心")
+            // Round37 compile sweep 修 Round36：中介費／
+            // 保險／機票／簽證費／膳食津貼／家傭月薪／
+            // 菲傭印傭鐘點工問法以前入唔到外傭主題，
+            // 簽證費仲俾移民主題搶走連自己簽證費一齊計。
+            || query.contains("外傭中介費")
+            || query.contains("外傭保險")
+            || query.contains("外傭機票")
+            || query.contains("外傭簽證費")
+            || query.contains("外傭膳食津貼")
+            || query.contains("外傭長期服務金")
+            || query.contains("家傭月薪")
+            || query.contains("家傭費")
+            || query.contains("菲傭") || query.contains("印傭")
+            || query.contains("工人姐姐")
+            || query.contains("鐘點工")
             || query.contains("domestic helper expense")
             || query.contains("domestic helper cost")
             || query.contains("helper salary")
@@ -3431,14 +3459,159 @@ enum LocalAIAnswer {
                                  direction: .expense,
                                  chineseKeywords: ["外傭", "家傭",
                                                    "工人姐姐", "菲傭",
-                                                   "印傭", "泰傭",
+                                                   "印傭", "泰傭", "緬傭",
                                                    "僱傭中心", "傭工",
-                                                   "鐘點工", "姐姐月薪",
+                                                   "鐘點工", "鐘點清潔",
+                                                   "姐姐月薪",
                                                    "姐姐人工", "姐姐機票",
                                                    "姐姐花紅"],
                                  englishKeywords: ["domestic helper",
                                                    "helper salary",
                                                    "maid agency"])
+        }
+        // Round37：學校主題——學校開支（雜費／債券／
+        // 家教會／訂飯／校巴費）同學校債券退款、學生
+        // 津貼分開計，唔好俾教育分類總額（包補習社／
+        // 誠品書店）或者薪金總額答非所問。排喺稅務之
+        // 後：「學校交稅幾多」照答稅；退款／津貼查詢
+        // 排先，唔俾學校開支主題搶走。
+        let asksSchoolRefund = query.contains("學校債券退款")
+            || query.contains("學費退款")
+            || query.contains("留位費退款")
+            || query.contains("校巴費退款")
+            || query.contains("午膳費退款")
+            || query.contains("學校退款")
+            || query.contains("school refund")
+            || query.contains("tuition refund")
+        if asksSchoolRefund {
+            return TopicQuestion(labelZh: "學校債券退款",
+                                 labelEn: "school refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["學校債券退款",
+                                                   "提名權退款",
+                                                   "學校按金退回",
+                                                   "學費退款",
+                                                   "學校雜費退款",
+                                                   "留位費退款",
+                                                   "校巴費退款",
+                                                   "午膳費退款",
+                                                   "訂飯費退款",
+                                                   "學校退款"],
+                                 englishKeywords: ["school refund",
+                                                   "tuition refund",
+                                                   "debenture refund"])
+        }
+        let asksSchoolAllowance = query.contains("學生津貼")
+            || query.contains("上網費津貼")
+            || query.contains("書簿津貼")
+            || query.contains("車船津貼")
+            || query.contains("學費津貼")
+            || query.contains("持續進修基金")
+            || query.contains("獎學金")
+            || query.contains("student allowance")
+            || query.contains("scholarship")
+        if asksSchoolAllowance {
+            return TopicQuestion(labelZh: "學生津貼",
+                                 labelEn: "student allowances",
+                                 direction: .income,
+                                 chineseKeywords: ["學生津貼",
+                                                   "學童津貼",
+                                                   "開學津貼",
+                                                   "上網費津貼",
+                                                   "書簿津貼",
+                                                   "車船津貼",
+                                                   "學費津貼",
+                                                   "學生資助",
+                                                   "獎學金",
+                                                   "助學金",
+                                                   "持續進修基金資助",
+                                                   "持續進修基金發還"],
+                                 englishKeywords: ["student allowance",
+                                                   "student grant",
+                                                   "scholarship"])
+        }
+        let asksSchoolExpense = query.contains("學校開支")
+            || query.contains("學校支出")
+            || query.contains("學校雜費")
+            || query.contains("學校費")
+            || query.contains("學費幾多")
+            || query.contains("學校幾多")
+            || query.contains("家教會費")
+            || query.contains("學校債券")
+            || query.contains("提名權")
+            || query.contains("校巴費")
+            || query.contains("訂飯費")
+            || query.contains("school expense")
+            || query.contains("school cost")
+            || query.contains("tuition fee")
+        if asksSchoolExpense {
+            return TopicQuestion(labelZh: "學校開支",
+                                 labelEn: "school expenses",
+                                 direction: .expense,
+                                 chineseKeywords: ["學校開支",
+                                                   "學校雜費",
+                                                   "學校債券",
+                                                   "提名權",
+                                                   "家教會",
+                                                   "家長教師會",
+                                                   "校友會費",
+                                                   "學費",
+                                                   "留位費",
+                                                   "小一註冊",
+                                                   "中一註冊",
+                                                   "學位申請",
+                                                   "聯招",
+                                                   "毅進",
+                                                   "應用教育文憑",
+                                                   "校服",
+                                                   "教科書",
+                                                   "書簿",
+                                                   "校巴",
+                                                   "午膳費",
+                                                   "訂飯",
+                                                   "校鞋",
+                                                   "學生手冊",
+                                                   "朗誦節",
+                                                   "音樂節",
+                                                   "校際比賽",
+                                                   "陸運會",
+                                                   "水運會",
+                                                   "校隊",
+                                                   "樂團",
+                                                   "合唱團",
+                                                   "模擬試",
+                                                   "公開試",
+                                                   "文憑試",
+                                                   "劍橋英語",
+                                                   "鋼琴考試",
+                                                   "樂理考試",
+                                                   "成績表副本",
+                                                   "在學證明",
+                                                   "學童牙科",
+                                                   "學生健康服務",
+                                                   "暑期班",
+                                                   "升小一",
+                                                   "幼小銜接",
+                                                   "奧數班",
+                                                   "寫作班",
+                                                   "足球班",
+                                                   "堂費",
+                                                   "圖書費",
+                                                   "特定用途費",
+                                                   "學校冷氣費",
+                                                   "學校活動費",
+                                                   "學校繳費",
+                                                   "校園繳費",
+                                                   "直資學校",
+                                                   "私立學校",
+                                                   "國際學校",
+                                                   "幼稚園",
+                                                   "小學",
+                                                   "中學"],
+                                 englishKeywords: ["school expense",
+                                                   "school fees",
+                                                   "tuition",
+                                                   "school debenture"])
         }
         // Round33：搬屋主題——搬屋開支（搬運／迷你倉／租金
         // 按金／地產佣金／交吉清潔）同按金退回分開計，唔好

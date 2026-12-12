@@ -158,6 +158,11 @@ enum BankMessageParser {
            // 推廣訊號少過兩組先豁免，中介優惠推廣（多組
            // 訊號）照忽略。
            !isDomesticHelperShorthand(lower),
+           // Round37：入學申請費／學校債券登記費／朗誦節
+           // 參加費簡寫入面嘅「申請／登記／參加」係開支名
+           // 本身，唔係推廣文案；推廣訊號少過兩組先豁免，
+           // 補習社優惠推廣（多組訊號）照忽略。
+           !isSchoolShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -217,7 +222,8 @@ enum BankMessageParser {
             || isMovingNotice(lower)
             || isImmigrationNotice(lower)
             || isElderlyCareNotice(lower)
-            || isDomesticHelperNotice(lower)) {
+            || isDomesticHelperNotice(lower)
+            || isSchoolNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -685,6 +691,36 @@ enum BankMessageParser {
                 }
             }
         }
+        // Round37：學校方向覆寫——學校雜費／學校債券／
+        // 提名權／家教會費／訂飯費「轉賬成功」係俾學校
+        // 嘅教育支出，唔係自己戶口轉賬，亦唔俾「債券」
+        // 投資表搶做其他；學校債券／學費退款係收入（跟
+        // 返教育），學生津貼／上網費津貼／持續進修基金
+        // 資助係收入（歸薪金）。排喺外傭之後、搬屋按金
+        // 之前嘅效果靠 schoolKind 排除：學校薪金（教師
+        // 收入）、捐款俾學校（慈善雜費）、學校飯堂（餐
+        // 飲）、補習收入（副業薪金）、學生八達通增值
+        // （交通轉賬）、學生簽證／學歷認證（移民雜費）、
+        // 學生貸款還款（債務教育）全部唔入。學校收到
+        // 雜費入賬（供應商收入）喺 schoolKind 排除，
+        // 方向交返通用判斷、分類照歸教育。
+        let school = schoolKind(in: lower, merchantLower: merchantLower)
+        if let school = school {
+            switch school {
+            case .refund, .allowance:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, schoolRefundKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -835,6 +871,16 @@ enum BankMessageParser {
         // domesticHelperKind。
         if domesticHelper != nil {
             category = .home
+        }
+
+        // Round37：學校分類按方向分（雜費／債券／提名權／
+        // 家教會／訂飯／暑期班同退款一律教育，學生津貼／
+        // 持續進修基金資助一律薪金），唔俾債券投資其他、
+        // 牙科醫療、保險家居、按金搬屋家居搶走；零售
+        // 商戶優先同捐款／學校薪金／飯堂排除喺
+        // schoolKind。
+        if let school = school {
+            category = school == .allowance ? .salary : .education
         }
 
         // 7. 其他不確定因素。
@@ -1556,6 +1602,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round37：學校雜費／學校債券／家教會費唔係
+        // 收入——裸「學校債券」捷徑 fallback 唔可以當
+        // 投資收入；學校債券退款／學生津貼／持續進修
+        // 基金資助先係收入。
+        if schoolKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -1669,6 +1723,17 @@ enum BankMessageParser {
             in: merchantLower, merchantLower: merchantLower) {
             return domesticHelper == .expense
         }
+        // Round37：學校雜費／學校債券／家教會費商戶係
+        // 支出商戶；學校債券退款／學生津貼／學校薪金
+        // （教師收入）唔係消費商戶。排喺搬屋之前，學校
+        // 按金商戶唔俾裸「按金」判錯方向。
+        if let school = schoolKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return school == .expense
+        }
+        if containsAny(merchantLower, schoolSalaryKeywords) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -1780,6 +1845,14 @@ enum BankMessageParser {
         // 中介費退款係外部收入，都唔算強轉賬字眼；信用
         // 卡還款／增值照舊係。
         if domesticHelperKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round37：學校雜費／學校債券「轉賬成功」係俾
+        // 外人嘅錢，學校債券退款／學生津貼係外部收入，
+        // 都唔算強轉賬字眼；信用卡還款／學生八達通增值
+        // 照舊係。
+        if schoolKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -1935,6 +2008,14 @@ enum BankMessageParser {
         // Round36：外傭開支／中介費退款係外部收支，唔填
         // 轉賬目的地；信用卡還款／銀包增值照舊填。
         if domesticHelperKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round37：學校開支／學校債券退款／學生津貼係
+        // 外部收支，唔填轉賬目的地；信用卡還款／學生
+        // 八達通增值照舊填。
+        if schoolKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -4173,7 +4254,7 @@ enum BankMessageParser {
         "僱員再培訓徵款", "外傭徵款", "僱傭徵款",
         "外傭按金", "家傭按金",
         "外傭住宿費", "外傭交通費", "外傭培訓費",
-        "鐘點工", "鐘點傭工", "鐘點家傭",
+        "鐘點工", "鐘點傭工", "鐘點家傭", "鐘點清潔",
         "domestic helper salary", "domestic helper wage",
         "domestic helper insurance", "domestic helper agency",
         "foreign domestic helper", "domestic helper",
@@ -4200,6 +4281,11 @@ enum BankMessageParser {
         "工人姐姐機票退款", "姐姐機票退款",
         "外傭簽證費退款", "家傭簽證費退款",
         "外傭費退款", "家傭費退款",
+        // Round37 compile sweep 修 Round36：「退回」寫法
+        // 以前跌做支出商戶／支出方向，退款要贏裸詞。
+        "外傭中介費退回", "家傭中介費退回",
+        "外傭機票退回", "外傭保險退回",
+        "外傭簽證費退回", "退回外傭中介費",
         "domestic helper refund", "helper agency refund",
         "maid agency refund"
     ]
@@ -4265,7 +4351,244 @@ enum BankMessageParser {
         if containsAny(lower, domesticHelperIncomeKeywords) {
             return .income
         }
+        // Round37 compile sweep 修 Round36：姐姐／僱傭中心
+        // 收到月薪／中介費入賬係供應商收入，唔係自己俾
+        // 外傭費（跟護老／移民供應商守衛一致）；有付款
+        // 字眼先當外傭開支。退款複合詞上面已判收入，
+        // 唔俾呢度吞咗。
+        if containsAny(lower, domesticHelperExpenseKeywords),
+           containsAny(lower, ["已入賬", "已入帳", "收到",
+                               "收款", "收入", "credited",
+                               "received"]),
+           !containsAny(lower, ["已付款", "付款成功", "已扣賬",
+                                "已扣款", "轉賬成功"]) {
+            return nil
+        }
         if containsAny(lower, domesticHelperExpenseKeywords) {
+            return .expense
+        }
+        return nil
+    }
+
+
+    /// Round37：香港學校開支用詞（家長／學生俾學校嘅
+    /// 成套成本：學校雜費堂費特定用途費、直資私立國際
+    /// 學校學費、學校債券提名權資本費建校費、小一中一
+    /// 註冊留位學位申請、聯招毅進應用教育文憑、家教會
+    /// 校友會費、學校午膳訂飯校巴費、校鞋學生手冊家課
+    /// 冊、朗誦節音樂節校際比賽陸運會校隊樂團、模擬試
+    /// 公開試文憑試劍橋英語鋼琴樂理考試、成績表副本
+    /// 在學證明、學童牙科學生健康服務、暑期班升小一
+    /// 幼小銜接奧數寫作足球班、專科網上補習月費），唔
+    /// 開新分類，一律歸「教育」（跟 Round20 學費校服
+    /// 書簿校巴午膳費一致）。以前呢啲用詞大半零命中：
+    /// 家教會費／校友會費／聯招／毅進／校鞋／朗誦節／
+    /// 陸運會／模擬試／暑期班／堂費／圖書費跌做其他＋
+    /// 未知商戶、學校債券俾「債券」投資表搶做其他、
+    /// 學童牙科俾牙科搶做醫療、學校雜費轉賬成功變
+    /// 轉賬待確認。裸「班／債券／提名／堂／圖書」唔入
+    /// 表——航班、一般債券投資、提名候選人、餐廳堂食、
+    /// 圖書館借書都唔係學校開支，只認學校複合詞同
+    /// 明確學校稱呼；學校薪金／捐款／飯堂／補習收入／
+    /// 學生八達通／學生簽證／學歷認證／學生貸款喺
+    /// schoolKind 排除。
+    private static let schoolExpenseKeywords = [
+        "學校開支", "學校支出", "學校費用", "學校雜費",
+        "學校費", "學費雜費", "學費", "學校繳費",
+        "校園繳費", "學費繳費", "繳費靈學費",
+        "學校活動費", "學生活動費", "學校冷氣費",
+        "特定用途費", "堂費", "圖書費", "學校圖書費",
+        "學校電腦費", "實驗室費", "學校保險", "校園保險",
+        "學校債券", "學校資本債券", "資本債券",
+        "學校提名權", "提名權費", "提名權",
+        "學校資本費", "建校費", "校舍發展費",
+        "學校發展費", "學校按金", "入學按金",
+        "小一註冊費", "中一註冊費", "小一註冊",
+        "中一註冊", "入學註冊費", "入學報名費",
+        "學校報名費", "入學面試費", "學位申請費",
+        "申請學位費", "叩門費", "留位費",
+        "學校留位費", "幼稚園留位費", "學位留位費",
+        "直資學校", "私立學校", "國際學校",
+        "資助學校", "官立學校", "特殊學校", "寄宿學校",
+        "大學學費", "大學雜費", "聯招申請費",
+        "聯招報名費", "聯招費", "jupas",
+        "毅進文憑", "毅進學費", "應用教育文憑",
+        "副學士學費", "高級文憑學費", "學士學位學費",
+        "持續進修課程費", "進修課程費",
+        "學校午膳費", "學校午膳", "訂飯費", "學校訂飯",
+        "午膳供應商", "校巴費", "校車費", "學生接送費",
+        "校鞋", "校褸", "校服費", "體育服費",
+        "學生手冊", "家課冊", "功課袋", "通告費",
+        "教科書費", "書簿費", "練習簿費", "文具費",
+        "家教會費", "家教會", "家長教師會費",
+        "家長教師會", "校友會費", "校友會",
+        "朗誦節", "音樂節", "校際比賽", "陸運會",
+        "水運會", "校隊費", "校隊", "樂團費",
+        "學校樂團", "合唱團費", "學校合唱團",
+        "學校樂器", "模擬試", "模擬考試", "公開試",
+        "文憑試", "劍橋英語", "abrsm", "鋼琴考試",
+        "樂理考試", "成績表副本", "在學證明",
+        "畢業證書費", "學校畢業費", "畢業費",
+        "學童牙科", "學生健康服務", "學校疫苗",
+        "學校牙科",
+        "暑期班", "暑期課程", "升小一預備班",
+        "升小一班", "幼小銜接", "升中預備班",
+        "奧數班", "寫作班", "閱讀班", "拼音班",
+        "phonics班", "phonics課程", "足球班",
+        "籃球班", "羽毛球班", "網球班", "圍棋班",
+        "象棋班", "書法班", "戲劇班", "唱歌班",
+        "結他班", "鼓班", "體操班", "溜冰班",
+        "專科補習", "網上補習", "補習月費",
+        "一對一補習", "小組補習", "補習費",
+        "school fee", "school fees", "school expense",
+        "school expenses", "school debenture",
+        "nomination right", "capital levy",
+        "school bus fee", "school lunch", "pta fee",
+        "alumni association fee", "summer class",
+        "mock exam", "public exam", "piano exam",
+        "student handbook", "school shoes",
+        "school uniform fee",
+        "學校", "幼稚園", "小學", "中學", "school"
+    ]
+
+    /// Round37：學校債券／提名權／學費／留位費／校巴
+    /// 費／午膳費退款係收入，跟返開支分類「教育」（同
+    /// 學費退款 Round20 慣例），唔當薪金、唔當投資
+    /// 賣出。以前「學校債券退款 HKD 500,000 已入賬」
+    /// 分類俾債券投資表搶做其他。
+    private static let schoolRefundKeywords = [
+        "學校債券退款", "學校債券退回", "提名權退款",
+        "提名權退回", "學校按金退回", "學校按金退款",
+        "學費退款", "學校雜費退款", "學校費退款",
+        "留位費退款", "校巴費退款", "校車費退款",
+        "午膳費退款", "訂飯費退款", "家教會費退款",
+        "暑期班退款", "補習費退款", "考試費退款",
+        "學校退款", "入學費退款", "註冊費退款",
+        "聯招費退款",
+        "debenture refund", "tuition refund",
+        "school fee refund", "school refund"
+    ]
+
+    /// Round37：學生津貼／上網費津貼／書簿車船津貼／
+    /// 學費津貼／學生資助／獎學金助學金／持續進修基金
+    /// 資助發還係政府收入，歸「薪金」（跟 Round20 獎
+    /// 學金學生資助慣例），唔俾學費教育表搶做支出、
+    /// 唔俾「基金」搶做投資其他。以前學生津貼／上網
+    /// 費津貼／持續進修基金全 repo 零命中，靠裸「津
+    /// 貼」啱啱好歸薪金但商戶抽唔到、方向唔肯定嗰陣
+    /// 變轉賬待確認。
+    private static let schoolAllowanceKeywords = [
+        "學生津貼", "學童津貼", "開學津貼",
+        "上網費津貼", "學校書簿津貼", "書簿津貼",
+        "學生車船津貼", "車船津貼", "幼稚園學費津貼",
+        "學費津貼", "學生資助", "學生財務資助",
+        "獎學金", "助學金", "學費資助",
+        "持續進修基金資助", "持續進修基金發還",
+        "持續進修基金撥款", "進修基金資助", "進修資助",
+        "student allowance", "student grant",
+        "scholarship", "bursary",
+        "continuing education fund subsidy"
+    ]
+
+    /// Round37：學校俾老師嘅糧係教師收入，歸「薪金」，
+    /// 唔係家長俾學校嘅教育開支；schoolKind 排除，
+    /// classify／isKnownExpenseMerchant 另外認返薪金。
+    private static let schoolSalaryKeywords = [
+        "學校薪金", "學校月薪", "教師薪金", "教師月薪",
+        "老師薪金", "大學薪金",
+        "school salary", "teacher salary"
+    ]
+
+    private static let schoolCategoryKeywords =
+        schoolExpenseKeywords + schoolRefundKeywords
+        + schoolAllowanceKeywords
+
+    /// Round37：學校訊息方向種類。開支同退款歸教育，
+    /// 津貼資助歸薪金。
+    private enum SchoolKind {
+        case expense, refund, allowance
+    }
+
+    /// 判斷訊息係邊種學校交易，唔係回 nil。企喺家長／
+    /// 學生角度：學校雜費／債券／家教會費係俾出去嘅
+    /// 錢（裸簡寫都係支出）；退款跟返教育、學生津貼
+    /// 歸薪金。學校薪金（教師收入）、捐款俾學校（慈
+    /// 善雜費）、學校飯堂小食部（餐飲）、補習收入
+    /// （副業薪金）、學生八達通（交通）、學生簽證／
+    /// 學歷認證（移民雜費）、學生貸款（債務教育）、
+    /// 託嬰陪月（育兒）、寵物學校（雜費）、信用卡還
+    /// 款全部唔入。商戶名優先：惠康買校鞋照跟商戶表
+    /// （跟 Round18–36 慣例）。次序重要：明細明講實
+    /// 付／已付款嘅學校雜費贏順帶提嘅退款／津貼（成
+    /// 筆係支出）；退款／津貼複合詞贏裸「學校／學費」
+    /// 支出詞。學校收到雜費入賬係供應商收入，冇付款
+    /// 字眼嗰陣唔入呢度（方向交返通用判斷），但分類
+    /// 嗰陣 allowSupplierIncome 照歸教育，唔俾債券投
+    /// 資表搶走。
+    private static func schoolKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> SchoolKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "donation", "donate",
+                               "學校飯堂", "學校食堂", "小食部",
+                               "school canteen",
+                               "補習收入", "教琴收入",
+                               "學校收入", "學費收入",
+                               "服務收入", "費收入",
+                               "學生八達通", "student octopus",
+                               "學生簽證", "學歷認證",
+                               "學生貸款", "學貸", "student loan",
+                               "學校儲蓄", "教育基金", "教育儲蓄",
+                               "學費儲蓄",
+                               "託嬰", "托兒", "陪月", "寵物"]
+                       + schoolSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "超市",
+                               "便利店", "7-eleven", "屈臣氏", "萬寧",
+                               "莎莎", "ikea", "宜家", "淘寶", "amazon",
+                               "豐澤", "hktvmall", "實惠", "pricerite"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsAny(merchantLower, schoolCategoryKeywords) {
+            return nil
+        }
+        // 實付先判只認明確費用複合詞，唔認裸「學校／
+        // 學費」——退款／津貼複合詞要贏，唔俾裸詞＋已
+        // 付款搶做支出（跟 Round36 外傭修法一致）。
+        if containsAny(lower, ["學校雜費", "學校開支",
+                               "學校債券", "提名權",
+                               "家教會費", "訂飯費",
+                               "校巴費", "暑期班",
+                               "補習費", "小一註冊費",
+                               "中一註冊費", "聯招申請費",
+                               "學校午膳費", "朗誦節"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        if containsAny(lower, schoolRefundKeywords) {
+            return .refund
+        }
+        if containsAny(lower, schoolAllowanceKeywords) {
+            return .allowance
+        }
+        if containsAny(lower, schoolExpenseKeywords) {
+            // 學校收到雜費／債券入賬係供應商收入，唔係
+            // 家長支出；有付款／轉賬成功字眼先當支出。
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款",
+                                    "轉賬成功", "轉帳成功"]) {
+                return nil
+            }
             return .expense
         }
         return nil
@@ -4298,6 +4621,9 @@ enum BankMessageParser {
         // Round32：副業收入同兼職收入一樣歸薪金，分類／
         // 方向／收入判斷／金額計分共用。
         + sideHustleIncomeKeywords
+        // Round37：學生津貼／持續進修基金資助同獎學金
+        // 一樣歸薪金，分類／方向／收入判斷共用。
+        + schoolAllowanceKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -4340,6 +4666,10 @@ enum BankMessageParser {
         // Round36：外傭中介費退款係收入方向（外傭月薪喺
         // 支出表，距離決勝後 parse 外傭覆寫定方向）。
         + domesticHelperIncomeKeywords
+        // Round37：學校債券退款／學生津貼係收入方向
+        // （學校雜費喺支出表，距離決勝後 parse 學校
+        // 覆寫定方向）。
+        + schoolRefundKeywords + schoolAllowanceKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -4371,6 +4701,9 @@ enum BankMessageParser {
         // Round36：外傭月薪／膳食津貼係支出方向（唔俾
         // 「月薪／津貼」薪金收入詞搶走）。
         + domesticHelperExpenseKeywords
+        // Round37：學校雜費／學校債券係支出方向（唔俾
+        // 「債券」投資、「津貼」薪金收入詞搶走）。
+        + schoolExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -4817,7 +5150,11 @@ enum BankMessageParser {
             // 書店
             "書店", "書局", "誠品", "eslite", "印書館", "bookstore", "page one", "文具"]
             // Round26：託嬰／育嬰園／playgroup 歸教育。
-            + babyEducationKeywords),
+            + babyEducationKeywords
+            // Round37：學校雜費／債券／家教會／暑期班同
+            // 退款商戶名預設教育（classify 學校預檢行先，
+            // 呢度係後備；津貼唔入呢排，歸薪金）。
+            + schoolExpenseKeywords + schoolRefundKeywords),
         (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
             // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
             // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
@@ -4880,6 +5217,24 @@ enum BankMessageParser {
         if domesticHelperKind(in: merchantLower + " " + messageLower,
                               merchantLower: merchantLower) != nil {
             return .home
+        }
+        // Round37：學校預檢——學校債券（債券投資其他）、
+        // 學童牙科（牙科醫療）、學校保險（保險家居）、
+        // 學校按金（按金搬屋家居）一律教育，學生津貼／
+        // 持續進修基金資助一律薪金，排喺津貼判斷同投資
+        // 預檢之前。零售商戶優先同捐款／飯堂／補習收入
+        // 排除喺 schoolKind；學校收到雜費入賬照歸教育。
+        if let school = schoolKind(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower,
+            allowSupplierIncome: true) {
+            return school == .allowance ? .salary : .education
+        }
+        // Round37：學校／教師薪金係教師收入歸薪金，唔俾
+        // 商戶表「學校」教育字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       schoolSalaryKeywords) {
+            return .salary
         }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
@@ -5204,7 +5559,10 @@ enum BankMessageParser {
                           "學校旅行", "畢業袍", "畢業相", "畢業禮", "謝師宴",
                           "迎新營", "宿營", "學會費", "學生會費",
                           "學生宿舍", "宿舍費", "宿費", "student hall", "hall fee",
-                          "影印費", "列印費", "打印費", "圖書館罰款"]),
+                          "影印費", "列印費", "打印費", "圖書館罰款"]
+             // Round37：學校全文鏡像（未知商戶靠全文分類）；
+             // 津貼排喺上面薪金，學生津貼唔會變教育支出。
+             + schoolExpenseKeywords + schoolRefundKeywords),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
             // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
             (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
@@ -5792,9 +6150,63 @@ enum BankMessageParser {
                                "外傭費未繳", "中介費未繳",
                                "累計外傭開支", "外傭開支總額",
                                "累計家傭開支",
+                               // Round37 compile sweep 修
+                               // Round36：月薪預算／保險報價／
+                               // 保險費未繳以前提早入帳。
+                               "外傭月薪預算", "家傭月薪預算",
+                               "外傭保險報價", "外傭機票預算",
+                               "外傭保險費未繳",
+                               "外傭中介費未付",
+                               "累計外傭月薪",
                                "domestic helper budget",
                                "maid agency quote",
                                "helper visa pending"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round37：入學申請費／學校債券登記費／朗誦節參
+    /// 加費簡寫入面嘅「申請／登記／參加」係開支名本
+    /// 身，唔係推廣文案。只認呢三個字眼嘅學校簡寫，
+    /// 補習社優惠唔入呢度；推廣訊號少過兩組先豁免。
+    private static func isSchoolShorthand(_ lower: String) -> Bool {
+        schoolKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round37：學校預算／預計學費／入學申請審批中／
+    /// 學生津貼申請審批中／學費未繳／學費減免額／累計
+    /// 學校開支係未俾未收或者已入過帳嘅錢，唔係今次
+    /// 交易；以前「學校預算 HKD 100,000」「學費未繳
+    /// HKD 4,500」「累計學校開支 HKD 60,000」會當支
+    /// 出入帳，真俾嗰陣再入一次雙重計算。已有明確完
+    /// 成字眼（已付款／已入賬…）嗰陣 caller 唔適用，
+    /// 明細同時寫預算同已付款照入付款嗰筆。
+    private static func isSchoolNotice(_ lower: String) -> Bool {
+        guard schoolKind(in: lower) != nil
+            || containsAny(lower, ["學校預算", "學費預算",
+                                   "預計學費", "預計學校",
+                                   "學費減免", "學生津貼申請",
+                                   "入學申請審批"])
+        else { return false }
+        if containsAny(lower, ["學校預算", "學校開支預算",
+                               "學費預算", "預計學費",
+                               "預計學校開支", "預計學校費",
+                               "入學申請審批", "學位申請審批",
+                               "申請審批中",
+                               "學生津貼申請審批",
+                               "學生資助審批", "獎學金申請審批",
+                               "持續進修基金申請審批",
+                               "學費未繳", "學校雜費未繳",
+                               "學校費未繳", "留位費未繳",
+                               "校巴費未繳", "午膳費未繳",
+                               "學費減免", "減免額",
+                               "累計學校開支", "學校開支總額",
+                               "累計學費", "學費總額",
+                               "school budget",
+                               "tuition pending"]) {
             return true
         }
         return false
@@ -5997,6 +6409,8 @@ enum BankMessageParser {
         + elderlyCareExpenseKeywords
         // Round36：外傭月薪／中介費都係交易字眼。
         + domesticHelperExpenseKeywords
+        // Round37：學校雜費／學校債券都係交易字眼。
+        + schoolExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -6031,6 +6445,10 @@ enum BankMessageParser {
         // Round36：外傭中介費退款係收入字眼（外傭月薪唔
         // 入呢度，looksLikeIncome 外傭守衛先判）。
         + domesticHelperIncomeKeywords
+        // Round37：學校債券退款係收入字眼（學校雜費唔
+        // 入呢度，looksLikeIncome 學校守衛先判；學生津
+        // 貼經 salaryKeywords 入）。
+        + schoolRefundKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -6072,6 +6490,9 @@ enum BankMessageParser {
         // Round36：外傭用詞貼住金額嗰陣係交易金額；實付
         // 標籤要贏預算／報價字眼。
         + domesticHelperCategoryKeywords
+        // Round37：學校用詞貼住金額嗰陣係交易金額；實付
+        // 標籤要贏預算／減免字眼。
+        + schoolCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -6130,7 +6551,12 @@ enum BankMessageParser {
         // Round36：外傭預算／中介報價／累計外傭開支係
         // 預算快照，唔好揀預算數當今期外傭月薪入帳。
         "外傭預算", "預計外傭開支", "外傭中介報價",
-        "累計外傭開支", "外傭開支總額", "累計家傭開支"
+        "累計外傭開支", "外傭開支總額", "累計家傭開支",
+        // Round37：學校預算／預計學費／學費減免額／累計
+        // 學校開支係預算快照，唔好揀預算數當今期學校
+        // 雜費入帳。
+        "學校預算", "預計學費", "學費預算",
+        "累計學校開支", "學校開支總額", "學費減免額"
     ]
 
     private static let knownMerchants = [
@@ -6413,8 +6839,63 @@ enum BankMessageParser {
         "外傭利是", "姐姐花紅",
         "僱員再培訓徵款", "外傭徵款",
         "鐘點工", "鐘點傭工",
+        // Round37 compile sweep 修 Round36：工資／人工／
+        // 膳食費／保費／驗身／遣散／代通知／年假補償／
+        // 退回退款簡寫以前只抽到裸「外傭／家傭」做商戶。
+        "外傭工資", "外傭人工", "家傭人工",
+        "姐姐薪金", "傭工月薪", "傭工薪金", "傭工人工",
+        "工人姐姐膳食", "外傭膳食費", "家傭膳食費",
+        "傭工中介費", "工人姐姐中介費",
+        "外傭中介", "家傭中介", "外傭續約費", "外傭續約",
+        "傭工保險", "工人姐姐保險",
+        "外傭保費", "家傭保費",
+        "傭工簽證費", "傭工簽證", "工人姐姐簽證",
+        "家傭機票", "傭工機票", "外傭返鄉機票",
+        "外傭驗身", "家傭驗身", "姐姐驗身費",
+        "家傭醫療費", "外傭身體檢查", "外傭疫苗費",
+        "家傭合約認證", "領事館合約認證",
+        "姐姐長期服務金", "傭工長期服務金",
+        "外傭遣散費", "家傭遣散費",
+        "外傭代通知金", "家傭代通知金",
+        "外傭年假補償", "家傭年假補償",
+        "外傭假期補償", "外傭休息日補償",
+        "家傭利是", "姐姐利是", "外傭花紅", "外傭獎金",
+        "僱傭徵款", "外傭按金", "家傭按金",
+        "外傭住宿費", "外傭交通費", "外傭培訓費",
+        "鐘點家傭", "鐘點清潔",
+        "外傭中介費退回", "家傭中介費退回",
+        "外傭機票退回", "外傭保險退回",
+        "外傭簽證費退回",
         "外籍家庭傭工", "家庭傭工",
-        "工人姐姐", "菲傭", "印傭", "泰傭",
-        "家傭", "外傭"
+        "工人姐姐", "菲傭", "印傭", "泰傭", "緬傭",
+        "傭工", "家傭", "外傭",
+        // Round37：學校雜費／債券／家教會／津貼簡寫，
+        // 冇商戶標籤都抽到商戶，方向唔肯定嗰陣開支當
+        // 支出、退款津貼當收入（預算／未繳／審批中通
+        // 知上面已先忽略）。長複合詞同位置揀較長嗰個，
+        // 唔會抽走「學校債券退款」剩「學校債券」、「學
+        // 費津貼」剩「學費」。唔加裸「學校」：學校飯堂
+        // 唔可以抽做學校商戶變教育。
+        "學校開支", "學校雜費退款", "學校雜費",
+        "學校債券退款", "學校債券", "學校提名權",
+        "提名權費", "家教會費", "家長教師會費",
+        "校友會費", "學生津貼", "上網費津貼",
+        "持續進修基金資助", "持續進修基金發還",
+        "學費津貼", "學費退款", "留位費退款",
+        "聯招申請費", "毅進文憑學費", "應用教育文憑學費",
+        "小一註冊費", "中一註冊費", "學位申請費",
+        "學校午膳費", "訂飯費", "校巴費退款", "校巴費",
+        "午膳費退款", "校鞋", "學生手冊",
+        "朗誦節報名費", "音樂節報名費", "校際比賽報名費",
+        "陸運會費", "校隊費", "樂團費", "模擬試費",
+        "公開試報名費", "文憑試報名費", "劍橋英語考試費",
+        "鋼琴考試費", "成績表副本費", "在學證明費",
+        "學童牙科保健費", "學生健康服務費",
+        "暑期班", "升小一預備班", "奧數班", "寫作班",
+        "足球班", "專科補習", "網上補習", "補習月費",
+        "直資學校學費", "私立學校學費", "國際學校學費",
+        "學校繳費", "校園繳費", "學校冷氣費",
+        "特定用途費", "堂費", "圖書費", "學校活動費",
+        "學校薪金", "教師薪金", "學費"
     ]
 }
