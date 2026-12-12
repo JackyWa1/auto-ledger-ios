@@ -4896,6 +4896,11 @@ enum LocalAIAnswer {
             "絕育退款", "絕育回贈", "狗牌退款",
             "貓砂退款", "貓砂回贈", "小佩退回",
             "寵物寄宿退款", "寵物寄宿回贈",
+            // Round52 sweep 補：狗糧小佩寵物美容回
+            // 贈問法以前俾開支主題搶走。
+            "狗糧回贈", "狗糧退回", "小佩回贈",
+            "寵物美容回贈", "獸醫退回",
+            "寵物店回贈",
             "pet refund", "vet refund"
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
@@ -4925,7 +4930,13 @@ enum LocalAIAnswer {
                                                    "貓砂回贈",
                                                    "小佩退回",
                                                    "寵物寄宿退款",
-                                                   "寵物寄宿回贈"],
+                                                   "寵物寄宿回贈",
+                                                   "狗糧回贈",
+                                                   "狗糧退回",
+                                                   "小佩回贈",
+                                                   "寵物美容回贈",
+                                                   "獸醫退回",
+                                                   "寵物店回贈"],
                                  englishKeywords: ["pet refund",
                                                    "vet refund"])
         }
@@ -4955,7 +4966,16 @@ enum LocalAIAnswer {
                 "寵物國度工資", "寵物國度收入",
                 "愛護動物協會工資", "spca工資",
                 "小佩工資", "小佩收入",
-                "獸醫收入", "獸醫佣金"
+                "獸醫收入", "獸醫佣金",
+                // Round52 sweep 補：品牌角色佣金獎金
+                // 問法唔俾寵物開支主題搶走。
+                "小佩佣金", "獸醫獎金",
+                "寵物美容師薪金", "寵物美容師收入",
+                "寵物美容師佣金", "寵物店薪金",
+                "寵物店佣金", "寵物店獎金",
+                "寵物國度佣金", "寵物國度獎金",
+                "q-pets工資", "放狗工資",
+                "寵物保姆收入"
             ].contains { query.contains($0) }
         if asksPetExpense {
             let narrowKeywords: [String]?
@@ -5037,6 +5057,12 @@ enum LocalAIAnswer {
             "紅包收入", "收到賀禮", "賀禮收入",
             "聚會退款", "聚餐退款", "派對退款",
             "送禮退款", "利是退回",
+            // Round53 sweep：利是聚會派對送禮回贈問
+            // 法以前俾社交開支主題搶走。
+            "利是回贈", "紅包回贈", "聚會回贈",
+            "聚餐回贈", "派對回贈", "送禮回贈",
+            "生日禮物退款", "生日禮物回贈",
+            "團年飯回贈", "夾錢退款",
             "lai see received", "red packet received"
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
@@ -5057,7 +5083,17 @@ enum LocalAIAnswer {
                                                    "聚餐退款",
                                                    "派對退款",
                                                    "送禮退款",
-                                                   "利是退回"],
+                                                   "利是退回",
+                                                   "利是回贈",
+                                                   "紅包回贈",
+                                                   "聚會回贈",
+                                                   "聚餐回贈",
+                                                   "派對回贈",
+                                                   "送禮回贈",
+                                                   "生日禮物退款",
+                                                   "生日禮物回贈",
+                                                   "團年飯回贈",
+                                                   "夾錢退款"],
                                  englishKeywords: ["lai see received",
                                                    "red packet received"])
         }
@@ -5077,6 +5113,13 @@ enum LocalAIAnswer {
                 "社交津貼", "社交補貼", "開工利是",
                 "活動統籌薪金", "派對公司工資",
                 "派對公司收入", "婚禮", "婚宴",
+                // Round53 sweep：社交工資／派對公司獎
+                // 金／統籌工資問法唔俾社交開支主題搶
+                // 走。
+                "社交工資", "社交佣金", "社交獎金",
+                "派對公司獎金", "派對統籌工資",
+                "派對統籌收入", "聚會統籌工資",
+                "活動統籌獎金", "活動司儀工資",
                 "禮金", "人情收入", "收到人情",
                 "帛金", "喪禮", "殯儀", "滿月",
                 "百日宴", "謝師宴", "退休",
@@ -5140,6 +5183,178 @@ enum LocalAIAnswer {
                                                    "lai see",
                                                    "red packet",
                                                    "gathering"])
+        }
+        // Round53：教育主題——教育開支／網課／培
+        // 訓／進修／語言課程／專業考試／教材／講座
+        // 問法以前認唔到主題（分類名係「教育」，但
+        // 網課培訓問法跌入今個月總支出答非所問）；
+        // 課程培訓退款、教育培訓津貼同開支分開計，
+        // 教育津貼講師收入唔計入開支。排喺社交之
+        // 後、強積金稅務之前：「教育交稅幾多」照答
+        // 稅（守衛）；學校開支學費（學校主題）、工
+        // 作坊興趣堂（娛樂）、外傭培訓（家居）、託
+        // 嬰育兒、捐款慈善、教育基金儲蓄、訂閱唔俾
+        // 呢度搶走。明講種類（網課／培訓／進修／語
+        // 言／教材／講座）嗰陣只計嗰種，唔俾全部教
+        // 育總額答非所問。主題按商戶／備註關鍵字配
+        // 對。
+        let asksEducationIncome = [
+            "課程退款", "課程退回", "課程回贈",
+            "培訓退款", "培訓退回", "教育退款",
+            "教育退回", "進修退款", "網課退款",
+            "網課退回", "教材退款", "講座退款",
+            "研討會退款", "education refund",
+            "course refund", "training refund"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksEducationIncome {
+            return TopicQuestion(labelZh: "課程退款",
+                                 labelEn: "course refunds",
+                                 direction: .income,
+                                 chineseKeywords: ["課程退款",
+                                                   "課程退回",
+                                                   "課程回贈",
+                                                   "培訓退款",
+                                                   "培訓退回",
+                                                   "教育退款",
+                                                   "教育退回",
+                                                   "進修退款",
+                                                   "網課退款",
+                                                   "網課退回",
+                                                   "教材退款",
+                                                   "講座退款",
+                                                   "研討會退款"],
+                                 englishKeywords: ["education refund",
+                                                   "course refund",
+                                                   "training refund"])
+        }
+        let asksEducationAllowance = [
+            "教育津貼", "培訓津貼", "進修津貼",
+            "教育補貼", "培訓補貼", "培訓資助",
+            "教育資助", "再培訓津貼", "學習津貼",
+            "education allowance",
+            "training allowance"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+        if asksEducationAllowance {
+            return TopicQuestion(labelZh: "教育津貼",
+                                 labelEn: "education allowances",
+                                 direction: .income,
+                                 chineseKeywords: ["教育津貼",
+                                                   "培訓津貼",
+                                                   "進修津貼",
+                                                   "教育補貼",
+                                                   "培訓補貼",
+                                                   "培訓資助",
+                                                   "教育資助",
+                                                   "再培訓津貼",
+                                                   "學習津貼"],
+                                 englishKeywords: ["education allowance",
+                                                   "training allowance",
+                                                   "training subsidy"])
+        }
+        let asksEducationExpense = ([
+            "教育", "進修", "培訓", "網課",
+            "課程費", "課程開支", "語言課程",
+            "語言班", "日文班", "韓文班",
+            "專業考試", "考牌", "教材", "講座",
+            "研討會", "升學顧問", "留學",
+            "謝師宴", "udemy", "coursera",
+            "duolingo", "education expense",
+            "training expense", "online course",
+            "language course", "course fee"
+        ].contains { query.contains($0) }
+            || containsEnglish(query, "education")
+            || containsEnglish(query, "training"))
+            && !query.contains("交稅") && !query.contains("稅款")
+            && ![
+                "教育津貼", "培訓津貼", "進修津貼",
+                "教育補貼", "培訓資助", "講師收入",
+                "講師工資", "教師收入", "課程收入",
+                "學校開支", "學校支出", "學校雜費",
+                "學費幾多", "學校幾多", "家教會",
+                "校友會", "工作坊", "興趣堂",
+                "外傭", "家傭", "託嬰", "育兒",
+                "嬰兒", "捐款", "慈善", "教育基金",
+                "教育儲蓄", "持續進修基金", "訂閱",
+                "社交", "婚禮", "寵物"
+            ].contains { query.contains($0) }
+        if asksEducationExpense {
+            let narrowKeywords: [String]?
+            if query.contains("網課")
+                || query.contains("網上課程")
+                || query.contains("線上課程")
+                || query.contains("udemy")
+                || query.contains("coursera")
+                || query.contains("online course") {
+                narrowKeywords = ["網課", "網上課程",
+                                  "線上課程", "遙距課程",
+                                  "學習平台", "udemy",
+                                  "coursera", "duolingo"]
+            } else if query.contains("培訓")
+                || query.contains("training") {
+                narrowKeywords = ["培訓費", "培訓開支",
+                                  "培訓課程", "職業培訓",
+                                  "技能培訓", "在職培訓",
+                                  "培訓中心", "培訓機構"]
+            } else if query.contains("進修") {
+                narrowKeywords = ["進修費", "進修開支",
+                                  "進修課程", "持續進修課程",
+                                  "進修學院"]
+            } else if query.contains("語言")
+                || query.contains("日文")
+                || query.contains("韓文")
+                || query.contains("language course") {
+                narrowKeywords = ["語言課程", "語言班",
+                                  "語言中心", "英文課程",
+                                  "日文課程", "日文班",
+                                  "韓文課程", "韓文班",
+                                  "普通話課程", "廣東話班"]
+            } else if query.contains("教材")
+                || query.contains("參考書")
+                || query.contains("學習用品") {
+                narrowKeywords = ["教材費", "教材",
+                                  "參考書", "練習冊",
+                                  "題庫", "學習用品",
+                                  "書籍費"]
+            } else if query.contains("講座")
+                || query.contains("研討會") {
+                narrowKeywords = ["講座費", "講座",
+                                  "研討會費", "研討會",
+                                  "學術研討會"]
+            } else if query.contains("專業考試")
+                || query.contains("考牌") {
+                narrowKeywords = ["專業考試", "考牌費",
+                                  "會計師考試", "hkicpa",
+                                  "acca", "地產代理考試",
+                                  "保險中介人考試",
+                                  "證券考試", "導遊考試",
+                                  "救生員考試", "急救證書"]
+            } else {
+                narrowKeywords = nil
+            }
+            return TopicQuestion(labelZh: "教育開支",
+                                 labelEn: "education expenses",
+                                 direction: .expense,
+                                 chineseKeywords: narrowKeywords ?? [
+                                     "教育", "課程", "培訓",
+                                     "進修", "網課", "學費",
+                                     "學校", "補習", "教材",
+                                     "書店", "誠品", "文具",
+                                     "考試", "語言", "講座",
+                                     "研討會", "大學", "學院",
+                                     "幼稚園", "興趣班",
+                                     "校服", "書簿", "校巴",
+                                     "午膳費", "謝師宴",
+                                     "參考書", "學習用品"],
+                                 englishKeywords: ["education",
+                                                   "training",
+                                                   "course",
+                                                   "tuition",
+                                                   "tutorial",
+                                                   "udemy",
+                                                   "coursera",
+                                                   "duolingo"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {

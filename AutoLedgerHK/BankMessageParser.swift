@@ -232,6 +232,11 @@ enum BankMessageParser {
            // 係推廣文案；推廣訊號少過兩組先豁免，派
            // 對優惠推廣照忽略。
            !isSocialShorthand(lower),
+           // Round53：課程登記／培訓報名／留學申請簡寫入面
+           // 嘅「登記／報名／申請」係開支名本身，唔係推廣
+           // 文案；推廣訊號少過兩組先豁免，課程優惠推廣照
+           // 忽略。
+           !isEducationShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -307,7 +312,8 @@ enum BankMessageParser {
             || isBeautyNotice(lower)
             || isMedicalNotice(lower)
             || isPetNotice(lower)
-            || isSocialNotice(lower)) {
+            || isSocialNotice(lower)
+            || isEducationNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -1254,6 +1260,41 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round53：教育方向覆寫——教育開支／網課／
+        // 培訓費／進修費／教材費「轉賬成功」係俾培
+        // 訓機構／學習平台嘅錢，唔係自己戶口轉賬；
+        // 課程培訓退款係收入（跟返教育）。排喺社交
+        // 之後嘅效果靠 educationKind 排除：學校學費
+        // 雜費（學校輪次）、工作坊興趣堂（娛樂）、
+        // 外傭培訓（家居）、託嬰（教育育兒）、捐款
+        // 俾學校（慈善雜費）、補習收入（副業薪金）、
+        // 學生八達通（交通轉賬）、學歷認證（移民雜
+        // 費）、教育基金儲蓄（自己戶口搬移）、教育
+        // 津貼培訓資助講師收入（薪金）、信用卡還款
+        // 全部唔入。培訓中心收到課程費入賬（供應商
+        // 收入）喺 educationKind 判做收入，分類照
+        // 跟性質。
+        let education = educationKind(
+            in: lower, merchantLower: merchantLower)
+        if let education = education {
+            switch education {
+            case .income:
+                direction = .income
+                directionAmbiguous = false
+            case .expense:
+                if containsAny(lower, ["退款", "退回", "refund"]),
+                   !containsAny(lower, educationIncomeKeywords) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            }
+        } else if containsAny(lower, educationSalaryKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1639,6 +1680,22 @@ enum BankMessageParser {
                merchantLower: merchantLower) {
             category = socialCat
         } else if containsAny(lower, socialSalaryKeywords) {
+            category = .salary
+        }
+
+        // Round53：教育分類按性質分（教育開支網課
+        // 培訓進修語言專業考試教材講座一律教育、培
+        // 訓教育中心租金人工企業員工培訓雜費），唔
+        // 俾餐飲酒樓／超市／購物零售商戶名搶走；零
+        // 售商戶優先同學校工作坊外傭託嬰捐款排除喺
+        // educationKind。教育津貼培訓資助講師收入
+        // 唔入 educationKind，照歸薪金。
+        if education != nil, !octopusTopUp,
+           let educationCat = educationCategory(
+               in: merchantLower + " " + lower,
+               merchantLower: merchantLower) {
+            category = educationCat
+        } else if containsAny(lower, educationSalaryKeywords) {
             category = .salary
         }
 
@@ -2482,6 +2539,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round53：教育開支／網課／培訓費／教材費唔
+        // 係收入——裸「網課／培訓費／進修費」捷徑
+        // fallback 唔可以當收入；課程退款／教育津
+        // 貼先係收入。
+        if educationKind(in: lower) == .expense,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -2966,6 +3031,30 @@ enum BankMessageParser {
                                         "已扣賬", "已扣款"]) {
             return false
         }
+        // Round53：教育開支／網課／培訓費／教材商戶
+        // 係支出商戶；課程退款／教育津貼唔係消費商
+        // 戶。
+        if let education = educationKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return education == .expense
+        }
+        if containsAny(merchantLower, educationSalaryKeywords) {
+            return false
+        }
+        // Round53：培訓中心收到課程費已入賬／存入／
+        // 到帳／轉入係供應商收入，educationKind 判
+        // 做收入之後唔好跌落商戶表「課程／教育」字
+        // 眼判做支出商戶（跟社交供應商守衛一致；裸
+        // 「入賬」都算）。
+        if containsAny(merchantLower, educationExpenseAllKeywords),
+           containsAny(merchantLower, ["已入賬", "已入帳", "入賬",
+                                       "入帳", "到賬", "到帳",
+                                       "存入", "轉入", "收到",
+                                       "收款", "credited", "received"]),
+           !containsAny(merchantLower, ["已付款", "付款成功",
+                                        "已扣賬", "已扣款"]) {
+            return false
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3194,6 +3283,14 @@ enum BankMessageParser {
         // 入，都唔算強轉賬字眼；信用卡還款／八達通
         // 增值照舊係。
         if socialKind(in: lower) != nil,
+           !containsAny(lower, ["還款", "增值", "repayment"]) {
+            return false
+        }
+        // Round53：教育開支／網課／培訓費「轉賬成
+        // 功」係俾培訓機構學習平台嘅錢，課程退款係
+        // 外部收入，都唔算強轉賬字眼；信用卡還款／
+        // 八達通增值照舊係。
+        if educationKind(in: lower) != nil,
            !containsAny(lower, ["還款", "增值", "repayment"]) {
             return false
         }
@@ -3468,6 +3565,14 @@ enum BankMessageParser {
         // 唔填轉賬目的地；信用卡還款／八達通增值照
         // 舊填。
         if socialKind(in: lower, merchantLower: merchant.lowercased()) != nil,
+           !containsAny(lower, ["還款", "repayment", "增值",
+                                "top-up", "top up", "充值"]) {
+            return nil
+        }
+        // Round53：教育開支／課程退款係外部收支，唔
+        // 填轉賬目的地；信用卡還款／八達通增值照舊
+        // 填。
+        if educationKind(in: lower, merchantLower: merchant.lowercased()) != nil,
            !containsAny(lower, ["還款", "repayment", "增值",
                                 "top-up", "top up", "充值"]) {
             return nil
@@ -10574,6 +10679,17 @@ enum BankMessageParser {
         "貓砂退回", "寵物寄宿回贈",
         "寵物酒店回贈", "小佩退回",
         "q-pets退回", "寵物用品回贈",
+        // Round52 sweep 補：狗糧寵物美容寄宿店糧
+        // 國度回贈退回同寵物醫療疫苗退款以前
+        // looksLikeIncome 認唔到。
+        "狗糧退回", "寵物美容退回",
+        "寵物寄宿退回", "寵物店退回",
+        "寵物用品退回", "寵物糧回贈",
+        "寵物糧退回", "寵物國度退款",
+        "寵物國度回贈", "寵物國度退回",
+        "愛護動物協會退款", "spca退款",
+        "寵物疫苗退款", "寵物醫療退款",
+        "寵物醫療回贈",
         "pet refund", "vet refund",
         "pet food refund"
     ]
@@ -10608,6 +10724,20 @@ enum BankMessageParser {
         "royal canin工資", "漁護署工資",
         "漁護署收入", "寵物保姆佣金",
         "寵物保姆獎金", "放狗佣金",
+        // Round52 sweep 補：小佩 Q-Pets 薪金佣金
+        // 獎金、寵物訓練師保姆薪金以前俾寵物字眼
+        // 判做雜費支出。
+        "寵物工資", "寵物收入", "寵物薪金",
+        "寵物佣金", "寵物獎金", "小佩薪金",
+        "小佩佣金", "小佩獎金", "petkit收入",
+        "petkit薪金", "petkit佣金",
+        "q-pets薪金", "q-pets佣金",
+        "q-pets獎金", "寵物國度薪金",
+        "寵物城工資", "寵物城收入",
+        "愛護動物協會薪金", "漁護署薪金",
+        "寵物美容師獎金", "寵物保姆薪金",
+        "寵物訓練師工資", "寵物訓練師收入",
+        "寵物訓練師薪金",
         "pet allowance", "vet salary",
         "veterinarian salary"
     ]
@@ -10853,6 +10983,18 @@ enum BankMessageParser {
         "聚會退回", "聚餐退回", "送禮退款",
         "利是退回", "紅包退回", "團年飯退款",
         "夾錢退回", "慰問金收入",
+        // Round53 sweep 修 Round52：利是聚會派對送
+        // 禮回贈／生日禮物退款退回／夾錢退款以前
+        // looksLikeIncome 認唔到（回贈唔喺收入表）、
+        // 裸簡寫抽唔到成個商戶。
+        "利是回贈", "紅包回贈", "賀禮回贈",
+        "賀禮退回", "聚會回贈", "聚餐回贈",
+        "派對回贈", "送禮回贈", "送禮退回",
+        "生日禮物退款", "生日禮物退回",
+        "生日禮物回贈", "聖誕禮物退款",
+        "團年飯回贈", "團年飯退回",
+        "夾錢退款", "夾錢回贈", "喜酒退款",
+        "同學會費退款",
         "lai see received", "red packet received",
         "party refund", "gathering refund"
     ]
@@ -10868,6 +11010,19 @@ enum BankMessageParser {
         "活動統籌收入", "活動統籌佣金",
         "派對公司薪金", "派對公司工資",
         "派對公司收入", "派對公司佣金",
+        // Round53 sweep 修 Round52：社交工資佣金獎
+        // 金／派對公司獎金／派對聚會統籌／司儀工資
+        // 收入以前俾社交字眼判做社交支出、
+        // looksLikeIncome 認唔到。
+        "活動統籌獎金", "派對公司獎金",
+        "派對統籌薪金", "派對統籌工資",
+        "派對統籌收入", "派對統籌佣金",
+        "派對統籌獎金", "聚會統籌工資",
+        "聚會統籌收入", "聚會統籌佣金",
+        "活動司儀工資", "活動司儀收入",
+        "活動司儀佣金", "司儀工資",
+        "司儀收入", "司儀佣金",
+        "社交工資", "社交佣金", "社交獎金",
         "social allowance"
     ]
 
@@ -11042,6 +11197,340 @@ enum BankMessageParser {
         return .social
     }
 
+    /// Round53：香港日常教育開支用詞（成人／持續
+    /// 進修／專業嗰套，唔重複 Round37 學校同
+    /// Round20 學生嗰套），全部歸「教育」（唔開新
+    /// 分類，跟學費補習課程既有慣例）：教育進修培
+    /// 訓課程學習泛稱、網課網上遙距錄播直播一對一
+    /// 小組課程同學習平台、語言課程語言班、專業證
+    /// 書文憑學位碩士博士大學課程、成人職業技能在
+    /// 職培訓、講座研討會讀書會、教材書籍參考書練
+    /// 習冊題庫學習用品圖書證、考牌專業資格會計師
+    /// 地產保險證券導遊救生員急救安全考試、升學留
+    /// 學顧問海外升學暑期交流、導師費私人導師、培
+    /// 訓教育學習中心補習中心進修學院同大專院校簡
+    /// 稱。以前網課／培訓費／進修費／教材／研討會
+    /// ／語言班／日文班／考牌費／升學顧問／Udemy
+    /// ／Coursera 全 repo 零命中，裸「網課 HKD
+    /// 680」「培訓費 HKD 3,000」未知商戶＋其他＋
+    /// 轉賬待確認，課程費轉賬成功變自己戶口轉賬。
+    /// 唔用裸「課程／培訓／教育／書／班」做 Kind
+    /// 關鍵字——工作坊興趣堂娛樂、外傭培訓家居、
+    /// 美容醫療寵物課程各跟性質、買書購物、航班交
+    /// 通都唔係呢度，只認明確複合詞同機構平台名；
+    /// 裸課程教育大學照舊靠商戶表分類。
+    private static let educationExpenseKeywords = [
+        "教育開支", "教育支出", "教育費用", "教育費",
+        "進修開支", "進修費", "培訓開支", "培訓費",
+        "課程開支", "課程費用", "課程費",
+        "學習開支", "學習費", "讀書開支", "讀書費",
+        "課程登記", "課程報名", "培訓報名",
+        "講座報名",
+        "網課", "網上課程", "線上課程", "遙距課程",
+        "錄播課程", "直播課程", "一對一課程",
+        "小組課程", "團體課程", "私人課程",
+        "學習平台", "udemy", "coursera",
+        "skillshare", "masterclass", "duolingo",
+        "udemy課程", "coursera課程",
+        "duolingo月費", "skillshare月費",
+        "masterclass課程",
+        "語言課程", "語言班", "語言中心", "語言學校",
+        "英文課程", "英文班", "英語課程",
+        "日文課程", "日文班", "日語課程",
+        "韓文課程", "韓文班", "韓語課程",
+        "普通話課程", "廣東話課程", "廣東話班",
+        "法文課程", "法文班", "法語課程",
+        "德文課程", "德文班",
+        "西班牙文課程", "西班牙文班", "意大利文班",
+        "專業課程", "專業考試", "證書課程",
+        "文憑課程", "學位課程", "碩士課程",
+        "博士課程", "大學課程", "成人教育",
+        "職業培訓", "技能培訓", "在職培訓",
+        "職前培訓", "入職培訓", "管理課程",
+        "領導課程", "銷售課程", "市場推廣課程",
+        "數碼營銷課程", "編程課程", "程式設計課程",
+        "python課程", "excel課程", "會計課程",
+        "財務課程", "設計課程", "室內設計課程",
+        "碩士學費", "博士學費", "兼讀制課程",
+        "全日制課程", "遙距學習", "網上學習",
+        "混合學習", "持續進修課程", "進修課程",
+        "培訓課程", "教育課程", "興趣班", "謝師宴",
+        "講座費", "講座", "研討會費", "研討會",
+        "學術研討會", "讀書會費",
+        "教材費", "教材", "書籍費", "買書費",
+        "參考書", "練習冊", "題庫", "模擬試卷",
+        "學習用品", "圖書證", "借書證",
+        "圖書館會員費", "電子教材",
+        "考牌費", "專業資格考試", "會計師考試",
+        "hkicpa", "hkicpa考試", "acca",
+        "acca考試", "cfa考試",
+        "地產代理考試", "保險中介人考試",
+        "證券考試", "期貨考試", "導遊考試",
+        "領隊考試", "救生員考試", "急救證書",
+        "急救課程", "安全主任課程", "地盤安全課程",
+        "綠卡課程", "建造業安全課程", "公開考試",
+        "入學試費", "專業資格", "資歷架構課程",
+        "升學顧問費", "升學顧問", "留學顧問費",
+        "留學顧問", "留學申請費", "海外升學",
+        "暑期交流", "交流課程", "遊學課程",
+        "導師費", "私人導師", "一對一導師",
+        "培訓機構", "培訓中心", "教育機構",
+        "教育中心", "學習中心", "補習中心",
+        "補習社", "補習費", "進修學院",
+        "專業進修學校", "hku space",
+        "職業訓練局", "vtc", "vtc課程",
+        "僱員再培訓",
+        "再培訓課程", "erb課程",
+        "港大", "中大", "科大", "理大", "城大",
+        "浸大", "嶺大", "教大", "都會大學",
+        "樹仁大學", "恒生大學", "珠海學院",
+        "明愛專上學院", "學費",
+        "education expense", "education expenses",
+        "online course", "language course",
+        "training course", "training fee",
+        "course fee", "seminar fee", "textbook",
+        "study materials", "exam fee",
+        "professional exam", "language school",
+        "training centre", "training center",
+        "education centre", "education center",
+        "learning centre", "learning center",
+        "cram school", "tuition fee"
+    ]
+
+    /// Round53：培訓／教育／補習／語言中心營運開
+    /// 支同企業員工培訓係雜費，唔係自己進修——場
+    /// 地租金人工跟營運開支慣例歸雜費。
+    private static let educationBusinessKeywords = [
+        "培訓中心租金", "培訓中心人工",
+        "教育中心租金", "教育中心人工",
+        "補習中心租金", "補習中心人工",
+        "語言中心租金", "語言中心人工",
+        "培訓機構租金", "培訓機構人工",
+        "教育機構租金", "培訓場地租金",
+        "企業培訓費", "員工培訓費",
+        "企業培訓", "員工培訓",
+        "education centre rent",
+        "training centre rent"
+    ]
+
+    /// Round53：課程／培訓／教育／進修／網課／教
+    /// 材／講座退款退回回贈係收入，跟返開支分類
+    /// 「教育」，唔當薪金。裸「課程／培訓」唔入呢
+    /// 度——俾課程費嗰陣係支出，方向由退款／入賬
+    /// 字眼決定（見 educationKind）。以前「課程退
+    /// 款 HKD 680」全 repo 零命中，入賬跌做其他
+    /// ／轉賬。
+    private static let educationIncomeKeywords = [
+        "課程退款", "課程退回", "課程回贈",
+        "培訓退款", "培訓退回", "培訓回贈",
+        "教育退款", "教育退回", "教育回贈",
+        "進修退款", "進修退回", "網課退款",
+        "網課退回", "教材退款", "教材退回",
+        "講座退款", "講座退回", "研討會退款",
+        "語言課程退款", "專業考試退款",
+        "考牌費退款", "升學顧問退款",
+        "留學申請退款", "導師費退款",
+        "學習平台退款", "udemy退款",
+        "coursera退款", "duolingo退款",
+        "學費退款", "學費退回",
+        "education refund", "course refund",
+        "training refund", "online course refund",
+        "seminar refund", "textbook refund"
+    ]
+
+    /// Round53：培訓進修教育津貼補貼資助、培訓導
+    /// 師講師教師收入工資薪金、培訓教育機構工資收
+    /// 入、課程講座研討會收入係收入，歸「薪金」；
+    /// educationKind 排除，classify 另外認返薪
+    /// 金。以前培訓津貼／進修津貼／教育津貼全
+    /// repo 零命中。
+    private static let educationSalaryKeywords = [
+        "培訓津貼", "培訓補貼", "進修津貼",
+        "進修補貼", "教育津貼", "教育補貼",
+        "培訓資助", "教育資助", "再培訓津貼",
+        "學習津貼", "培訓導師收入",
+        "培訓導師工資", "講師收入", "講師工資",
+        "講師薪金", "教師收入", "培訓機構工資",
+        "培訓機構收入", "教育機構工資",
+        "教育機構收入", "補習中心工資",
+        "課程收入", "講座收入", "研討會收入",
+        "education allowance", "training allowance",
+        "training subsidy", "lecturer income",
+        "teacher income"
+    ]
+
+    private static let educationExpenseAllKeywords =
+        educationExpenseKeywords + educationBusinessKeywords
+
+    private static let educationCategoryKeywords =
+        educationExpenseAllKeywords + educationIncomeKeywords
+
+    /// Round53：教育訊息方向種類。開支同課程退款
+    /// 歸教育，中心營運企業培訓歸雜費，津貼講師收
+    /// 入歸薪金（唔入呢度）。
+    private enum EducationKind {
+        case expense, income
+    }
+
+    /// 判斷訊息係邊種教育交易，唔係回 nil。企喺學
+    /// 員角度：教育開支網課培訓進修教材裸簡寫係俾
+    /// 出去嘅錢；課程退款跟返教育。學校飯堂（餐
+    /// 飲）、補習收入（副業薪金）、學生八達通（交
+    /// 通）、學生簽證學歷認證移民（雜費）、學生貸
+    /// 款（債務教育）、教育基金儲蓄持續進修基金
+    /// （自己戶口搬移／學校津貼）、工作坊興趣堂
+    /// （娛樂）、外傭培訓（家居）、託嬰陪月（育
+    /// 兒）、寵物訓練（雜費）、婚禮喪禮滿月（社
+    /// 交）、社交媒體訂閱、保險賠償保費、醫院診
+    /// 所、機票旅行、基金強積金、捐款慈善、教育
+    /// 津貼講師收入（薪金）、信用卡還款全部唔入。
+    /// 商戶名優先：惠康買教材、崇光買學習用品照跟
+    /// 商戶表；誠品買參考書唔喺零售名單，照歸教
+    /// 育。實付複合詞贏退款收入詞；退款複合詞贏裸
+    /// 教育支出詞。培訓中心收到課程費入賬係供應商
+    /// 收入，冇付款字眼判做收入，分類嗰陣
+    /// allowSupplierIncome 照跟性質。
+    private static func educationKind(
+        in lower: String, merchantLower: String = "",
+        allowSupplierIncome: Bool = false
+    ) -> EducationKind? {
+        if containsAny(lower, ["信用卡還款", "還卡數", "找卡數",
+                               "card repayment",
+                               "捐款", "月捐", "善款", "助養",
+                               "籌款", "慈善",
+                               "donation", "donate",
+                               "教育基金", "教育儲蓄",
+                               "學費儲蓄", "讀書基金",
+                               "持續進修基金",
+                               "學生貸款", "學貸",
+                               "教育貸款", "進修貸款",
+                               "student loan",
+                               "學生八達通", "student octopus",
+                               "學生簽證", "學歷認證",
+                               "移民", "簽證",
+                               "學校飯堂", "學校食堂", "小食部",
+                               "school canteen",
+                               "補習收入", "教琴收入",
+                               "工作坊", "興趣堂",
+                               "外傭", "家傭", "工人姐姐",
+                               "託嬰", "托兒", "陪月", "嬰兒",
+                               "寵物", "貓糧", "狗糧",
+                               "獸醫", "動物",
+                               "婚禮", "婚宴", "結婚",
+                               "喪禮", "殯儀", "帛金",
+                               "滿月", "百日宴",
+                               "社交媒體", "社交平台", "訂閱",
+                               "保險賠償", "理賠", "保費",
+                               "人壽保險", "醫療保險",
+                               "家居保險", "旅遊保險", "車保",
+                               "醫院", "診所", "藥房",
+                               "睇醫生", "診金",
+                               "機票", "航班", "旅行團", "酒店",
+                               "基金", "強積金", "股息",
+                               "交稅", "稅款", "律師", "訴訟",
+                               "管理費", "差餉", "按揭",
+                               "供樓", "交租", "租金按金",
+                               "搬屋", "迷你倉", "裝修", "泥水",
+                               "退休", "年金", "緊急基金",
+                               "院舍", "護老", "入貨", "檔租",
+                               "副業", "二手賣出", "代購收入",
+                               "健身月費", "健身年費",
+                               "瑜伽堂", "瑜伽月費",
+                               "普拉提堂", "教練費",
+                               "美容院", "剪髮", "facial",
+                               "超市禮券", "花束", "生日蛋糕",
+                               "ktv", "戲院", "演唱會",
+                               "中獎", "派彩", "管理大廈",
+                               "管理大樓", "宗教", "大會堂",
+                               "中大西洋"]
+                       + educationSalaryKeywords) {
+            return nil
+        }
+        let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                               "街市", "便利店",
+                               "7-eleven", "7-11", "circle k",
+                               "星巴克", "麥當勞", "大家樂",
+                               "茶餐廳", "咖啡", "港鐵",
+                               "九巴", "中電", "港燈",
+                               "水務署", "香港寬頻", "數碼通",
+                               "煤氣公司", "豐澤", "百老匯",
+                               "屈臣氏", "萬寧", "莎莎",
+                               "淘寶", "京東", "崇光",
+                               "hktvmall"]
+        if containsAny(merchantLower, retailMerchants),
+           !containsInsuranceKeyword(
+               merchantLower, educationExpenseKeywords) {
+            return nil
+        }
+        if containsInsuranceKeyword(lower, [
+               "教育實付", "課程實付", "培訓實付",
+               "實付教育"]),
+           containsAny(lower, ["實付", "已付款", "付款成功",
+                               "已扣賬", "已扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "credited"]) {
+            return .expense
+        }
+        // Round53：明講已付款賺回贈係俾錢支出，唔
+        // 係收入（跟社交修法一致）。
+        if lower.contains("回贈"),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已扣賬", "已扣款",
+                               "扣賬", "扣款"]),
+           !containsAny(lower, ["已入賬", "已入帳",
+                                "退款", "退回",
+                                "credited"]),
+           containsInsuranceKeyword(
+               lower, educationExpenseKeywords
+                   + educationIncomeKeywords) {
+            return .expense
+        }
+        if containsInsuranceKeyword(
+            lower, educationIncomeKeywords) {
+            return .income
+        }
+        if containsAny(lower, ["退款", "退回", "回贈", "refund"]),
+           containsInsuranceKeyword(
+               lower, educationExpenseKeywords) {
+            return .income
+        }
+        if containsInsuranceKeyword(
+            lower, educationExpenseAllKeywords) {
+            if !allowSupplierIncome,
+               containsAny(lower, ["已入賬", "已入帳", "入賬",
+                                   "入帳", "到賬", "到帳",
+                                   "存入", "轉入", "收到",
+                                   "收款", "收入", "credited",
+                                   "received"]),
+               !containsAny(lower, ["已付款", "付款成功",
+                                    "已扣賬", "已扣款", "扣賬",
+                                    "扣款", "自動轉賬",
+                                    "轉賬成功", "轉帳成功"]) {
+                return .income
+            }
+            return .expense
+        }
+        return nil
+    }
+
+    /// Round53：分類按性質分——教育開支網課培訓
+    /// 進修教材一律教育，培訓教育中心租金人工企業
+    /// 員工培訓雜費。
+    private static func educationCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        guard educationKind(
+            in: lower, merchantLower: merchantLower,
+            allowSupplierIncome: true) != nil else {
+            return nil
+        }
+        if containsInsuranceKeyword(
+            lower, educationBusinessKeywords) {
+            return .misc
+        }
+        return .education
+    }
+
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
     /// 月薪／工資／PAYROLL／花紅／雙糧／佣金／津貼入賬全部跌做「其他」，
     /// 淨係寫「出糧 HKD …」冇入賬字眼仲會變轉賬＋待確認；捷徑金額
@@ -11126,6 +11615,10 @@ enum BankMessageParser {
         // 金同薪金一樣歸薪金，分類／方向／收入判斷
         // ／金額計分共用。
         + socialSalaryKeywords
+        // Round53：教育培訓津貼／講師收入同薪金一
+        // 樣歸薪金，分類／方向／收入判斷／金額計分
+        // 共用。
+        + educationSalaryKeywords
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
     private static let incomeDirectionKeywords = [
@@ -11225,6 +11718,10 @@ enum BankMessageParser {
         // 是喺支出表，距離決勝後 parse 社交覆寫定方
         // 向）。
         + socialIncomeKeywords
+        // Round53：課程培訓退款係收入方向（課程費
+        // 喺支出表，距離決勝後 parse 教育覆寫定方
+        // 向）。
+        + educationIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -11304,6 +11801,9 @@ enum BankMessageParser {
         // Round52：利是／聚會／派對／送禮係支出方
         // 向（唔俾津貼薪金收入詞搶走）。
         + socialExpenseAllKeywords
+        // Round53：教育開支／網課／培訓費係支出方
+        // 向（唔俾津貼薪金收入詞搶走）。
+        + educationExpenseAllKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -11608,7 +12108,11 @@ enum BankMessageParser {
             // Round52：派對聚會場地租金人工商戶名預
             // 設雜費支出（classify 社交預檢行先按性質
             // 分，呢度係後備）。
-            + socialBusinessKeywords),
+            + socialBusinessKeywords
+            // Round53：培訓教育中心租金人工企業培訓商
+            // 戶名預設雜費支出（classify 教育預檢行先
+            // 按性質分，呢度係後備）。
+            + educationBusinessKeywords),
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
             "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
@@ -11886,7 +12390,13 @@ enum BankMessageParser {
             + schoolExpenseKeywords + schoolRefundKeywords
             // Round43：烹飪班廚藝課程商戶名預設教育
             // （classify 餐飲預檢行先，呢度係後備）。
-            + diningEducationKeywords),
+            + diningEducationKeywords
+            // Round53：教育開支網課培訓進修教材講座／
+            // 退款商戶名預設教育（classify 教育預檢行
+            // 先，呢度係後備；津貼講師收入唔入呢排，
+            // 歸薪金）。
+            + educationExpenseKeywords
+            + educationIncomeKeywords),
         (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
             // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
             // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
@@ -12298,6 +12808,33 @@ enum BankMessageParser {
                        socialSalaryKeywords) {
             return .salary
         }
+        // Round53：學習平台／網課訂閱係訂閱，唔俾
+        // 商戶表教育平台名搶做教育開支
+        // （educationKind 已排除訂閱，呢度拗返訂
+        // 閱）。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["學習平台訂閱", "網課訂閱",
+                        "課程訂閱", "duolingo訂閱",
+                        "udemy訂閱", "coursera訂閱"]) {
+            return .subscription
+        }
+        // Round53：教育預檢——網課培訓進修教材（未
+        // 知商戶其他）、培訓中心租金（雜費）按性質
+        // 分，課程退款入賬唔會變薪金，排喺津貼判斷
+        // 同投資預檢之前。零售商戶優先同學校工作坊
+        // 外傭託嬰捐款排除喺 educationKind；培訓中
+        // 心收到課程費入賬照歸教育。
+        if let educationCat = educationCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) {
+            return educationCat
+        }
+        // Round53：教育津貼／講師收入係收入歸薪
+        // 金，唔俾商戶表「教育／課程」字眼搶走。
+        if containsAny(merchantLower + " " + messageLower,
+                       educationSalaryKeywords) {
+            return .salary
+        }
         // Round15：津貼係僱主俾嘅收入（交通／醫療／房屋津貼），唔好俾
         // 商戶表嘅交通／醫療／家居關鍵字搶走變支出分類。
         if merchantLower.contains("津貼") || merchantLower.contains("allowance") {
@@ -12562,7 +13099,10 @@ enum BankMessageParser {
             + petBusinessKeywords
              // Round52：派對聚會場地租金人工全文鏡像
              // （未知商戶靠全文分類）。
-             + socialBusinessKeywords),
+             + socialBusinessKeywords
+             // Round53：培訓教育中心租金人工企業培訓
+             // 全文鏡像（未知商戶靠全文分類）。
+             + educationBusinessKeywords),
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
@@ -12675,7 +13215,12 @@ enum BankMessageParser {
              + schoolExpenseKeywords + schoolRefundKeywords
              // Round43：烹飪班廚藝課程全文鏡像（未知商戶
              // 靠全文分類）。
-             + diningEducationKeywords),
+             + diningEducationKeywords
+             // Round53：教育開支網課培訓進修教材講座／
+             // 退款全文鏡像（未知商戶靠全文分類）；津貼
+             // 排喺上面薪金，教育津貼唔會變教育支出。
+             + educationExpenseKeywords
+             + educationIncomeKeywords),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
             // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
             (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
@@ -14596,7 +15141,12 @@ enum BankMessageParser {
                                    "寵物補貼待領",
                                    "待收寵物津貼",
                                    "寵物補貼申請中",
-                                   "待收寵物補貼"])
+                                   "待收寵物補貼",
+                                   // Round52 sweep 補：津
+                                   // 貼申請中 petKind 排
+                                   // 除薪金詞，guard 要
+                                   // 自己認。
+                                   "寵物津貼申請中"])
         else { return false }
         if containsAny(lower, ["寵物預算", "寵物開支預算",
                                "貓糧預算", "獸醫預算",
@@ -14639,6 +15189,26 @@ enum BankMessageParser {
                                "毛孩預算", "累計毛孩開支",
                                "毛孩開支總額", "毛孩總額",
                                "寵物退款待收", "絕育預算",
+                               // Round52 sweep 補：狗
+                               // 糧獸醫待繳未清逾期、
+                               // 退款待收、津貼申請
+                               // 中、預算累計、未付款
+                               // 以前提早入帳。
+                               "狗糧待繳", "狗糧未清",
+                               "獸醫未清", "獸醫逾期",
+                               "寵物美容逾期",
+                               "寵物寄宿逾期",
+                               "獸醫退款待收",
+                               "狗糧退款待收",
+                               "寵物美容退款待收",
+                               "待收獸醫退款",
+                               "待收狗糧退款",
+                               "寵物津貼申請中",
+                               "狗糧預算", "寵物美容預算",
+                               "累計狗糧開支",
+                               "寵物未付款", "獸醫未付款",
+                               "狗糧未付款", "未付款寵物",
+                               "未付款獸醫",
                                "pet budget",
                                "free pet grooming",
                                "cumulative pet"]) {
@@ -14680,7 +15250,16 @@ enum BankMessageParser {
                                    "社交補貼待領",
                                    "待收社交津貼",
                                    "社交補貼申請中",
-                                   "待收社交補貼"])
+                                   "待收社交補貼",
+                                   // Round53 sweep：開工
+                                   // 利是待領／社交津貼
+                                   // 申請中 socialKind 排
+                                   // 除（薪金），guard 要
+                                   // 明列先入到通知判斷。
+                                   "社交津貼申請中",
+                                   "開工利是待領",
+                                   "開工利是申請中",
+                                   "待收開工利是"])
         else { return false }
         if containsAny(lower, ["社交預算", "社交開支預算",
                                "利是預算", "聚會預算",
@@ -14710,9 +15289,95 @@ enum BankMessageParser {
                                "社交補貼申請中",
                                "待收社交補貼",
                                "派對待繳", "派對未清",
+                               // Round53 sweep：利是聚
+                               // 會送禮待繳未清逾期／
+                               // 預算累計／退款待收以
+                               // 前提早入帳雙重計算。
+                               "利是待繳", "利是未清",
+                               "利是逾期", "聚會待繳",
+                               "聚會未清", "聚會逾期",
+                               "派對逾期", "送禮待繳",
+                               "送禮預算", "生日禮物預算",
+                               "團年飯預算", "團年飯待繳",
+                               "夾錢待繳", "夾錢未清",
+                               "聚餐預算", "累計派對開支",
+                               "累計送禮開支",
+                               "派對退款待收",
+                               "利是退款待收",
+                               "社交津貼申請中",
+                               "開工利是待領",
+                               "開工利是申請中",
+                               "待收開工利是",
                                "social budget",
                                "free party",
                                "cumulative social"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round53：課程登記／培訓報名／講座參加／留
+    /// 學申請簡寫入面嘅「登記／報名／參加／申請」
+    /// 係開支名本身，唔係推廣文案。只認呢啲字眼嘅
+    /// 教育簡寫，課程優惠唔入呢度；推廣訊號少過兩
+    /// 組先豁免。
+    private static func isEducationShorthand(_ lower: String) -> Bool {
+        educationKind(in: lower) != nil
+            && containsAny(lower, ["申請", "登記", "參加",
+                                   "報名", "預約", "會員登記",
+                                   "課程登記", "培訓報名",
+                                   "講座報名", "留學申請"])
+            && promoSignalCount(lower) < 2
+    }
+
+    /// Round53：教育預算／預計教育開支／累計教育
+    /// 開支／免費課程／課程未付款／教育津貼待領係
+    /// 未俾未收或者快照，唔係今次交易；以前「教育
+    /// 預算 HKD 5,000」「免費課程 HKD 680」會當
+    /// 支出入帳，真俾錢嗰陣再入一次雙重計算。已有
+    /// 明確完成字眼（已扣賬／已付款…）嗰陣 caller
+    /// 唔適用，明細同時寫預算同實付課程費照入實付
+    /// 嗰筆（金額計分預算標籤扣分）。
+    private static func isEducationNotice(_ lower: String) -> Bool {
+        guard educationKind(in: lower) != nil
+            || containsAny(lower, ["教育預算", "培訓預算",
+                                   "進修預算", "課程預算",
+                                   "預計教育", "累計教育",
+                                   "教育開支總額", "教育總額",
+                                   "免費課程", "免費講座",
+                                   "免費培訓", "課程未付款",
+                                   "未付款課程", "網課未付款",
+                                   "待收教育津貼",
+                                   "教育津貼待領",
+                                   "培訓津貼待領",
+                                   "課程退款申請中",
+                                   "教育待繳", "課程待繳",
+                                   "教育未清", "課程逾期"])
+        else { return false }
+        if containsAny(lower, ["教育預算", "教育開支預算",
+                               "培訓預算", "進修預算",
+                               "課程預算", "預計教育",
+                               "預計教育開支", "預計培訓開支",
+                               "累計教育開支", "教育開支總額",
+                               "累計培訓開支", "教育總額",
+                               "培訓總額", "課程總額",
+                               "免費課程", "免費講座",
+                               "免費培訓", "免費網課",
+                               "教育積分", "積分價值",
+                               "課程未付款", "未付款課程",
+                               "網課未付款", "課程待付款",
+                               "待收教育津貼", "教育津貼待領",
+                               "培訓津貼待領", "進修津貼待領",
+                               "課程退款申請中",
+                               "培訓退款申請中",
+                               "教育待繳", "課程待繳",
+                               "培訓待繳", "教育未清",
+                               "課程未清", "教育逾期",
+                               "課程逾期", "教育退款待收",
+                               "課程退款待收",
+                               "education budget",
+                               "free course",
+                               "cumulative education"]) {
             return true
         }
         return false
@@ -14958,6 +15623,9 @@ enum BankMessageParser {
         // Round52：利是／聚會／派對／送禮都係交易
         // 字眼。
         + socialExpenseAllKeywords
+        // Round53：教育開支／網課／培訓費都係交易
+        // 字眼。
+        + educationExpenseAllKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -15049,6 +15717,10 @@ enum BankMessageParser {
         // 是喺支出表，距離決勝後 parse 社交守衛先
         // 判）。
         + socialIncomeKeywords
+        // Round53：課程培訓退款係收入字眼（課程費
+        // 喺支出表，距離決勝後 parse 教育守衛先
+        // 判）。
+        + educationIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -15139,6 +15811,9 @@ enum BankMessageParser {
         // Round52：社交用詞貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
         + socialCategoryKeywords
+        // Round53：教育用詞貼住金額嗰陣係交易金
+        // 額；實付標籤要贏預算／累計開支字眼。
+        + educationCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -15374,7 +16049,24 @@ enum BankMessageParser {
         "待收利是", "利是待領",
         "社交退款待收", "聚會退款待收",
         "免費派對", "累計聚會開支",
-        "聚會開支總額", "派對預算"
+        "聚會開支總額", "派對預算",
+        // Round53 sweep：送禮生日禮物團年飯聚餐預
+        // 算／累計派對送禮開支快照唔好揀做交易金
+        // 額。
+        "送禮預算", "生日禮物預算",
+        "團年飯預算", "聚餐預算",
+        "累計派對開支", "累計送禮開支",
+        "派對開支總額", "送禮總額",
+        // Round53：教育預算／累計教育開支係預算快
+        // 照，唔好揀預算數當今期課程費入帳。
+        "教育預算", "培訓預算", "進修預算",
+        "課程預算", "預計教育開支",
+        "累計教育開支", "教育開支總額",
+        "教育總額", "累計培訓開支",
+        "培訓總額", "待收教育退款",
+        "教育退款待收", "課程退款待收",
+        "教育津貼待領", "免費課程",
+        "累計課程開支", "課程總額"
     ]
 
     private static let knownMerchants = [
@@ -16405,6 +17097,15 @@ enum BankMessageParser {
         "毛孩回贈", "毛孩退回", "絕育退款",
         "絕育回贈", "狗牌退款", "貓砂回贈",
         "小佩退回", "寵物寄宿回贈",
+        // Round52 sweep 補：狗糧小佩回贈同獸醫角
+        // 色工資簡寫抽成個商戶，唔抽剩裸名。
+        "狗糧回贈", "狗糧退回", "小佩回贈",
+        "寵物美容回贈", "獸醫退回",
+        "寵物國度退款", "寵物國度回贈",
+        "獸醫工資", "獸醫收入", "獸醫佣金",
+        "寵物美容師薪金", "寵物美容師收入",
+        "寵物美容師佣金", "寵物保姆收入",
+        "放狗工資",
         // Round52：社交開支／收利是退款簡寫，冇商
         // 戶標籤都抽到商戶，方向唔肯定嗰陣開支當支
         // 出、收利是津貼當收入（預算／免費派對／未
@@ -16420,6 +17121,14 @@ enum BankMessageParser {
         "利是退回", "團年飯退款",
         "社交津貼", "開工利是", "社交補貼",
         "活動統籌薪金", "派對公司工資",
+        // Round53 sweep：回贈退回／統籌司儀工資複
+        // 合詞簡寫抽成個商戶，唔抽剩裸利是派對。
+        "利是回贈", "紅包回贈", "聚會回贈",
+        "聚餐回贈", "派對回贈", "送禮回贈",
+        "生日禮物退款", "生日禮物回贈",
+        "團年飯回贈", "夾錢退款",
+        "社交工資", "派對公司獎金",
+        "派對統籌工資", "活動司儀工資",
         "派對場地租金", "聚會場地租金",
         "派對公司租金", "派對公司人工",
         "社交開支", "社交支出", "社交費",
@@ -16444,6 +17153,65 @@ enum BankMessageParser {
         "請食飯", "做東", "同學會費",
         "同學會", "社團會費", "工會會費",
         "宗親會費", "賀禮", "紅包", "利是",
-        "社交"
+        "社交",
+        // Round53：教育開支／網課培訓進修教材講座
+        // 退款簡寫，冇商戶標籤都抽到商戶，方向唔肯
+        // 定嗰陣開支當支出、退款津貼當收入（預算／
+        // 免費課程／未付款課程通知上面已先忽略）。
+        // 長複合詞同位置揀較長嗰個，唔會抽走「課程
+        // 退款」剩「課程費」、「教育津貼」剩「教育
+        // 開支」。唔加裸「課程／培訓／書／班」：工
+        // 作坊娛樂、購物、交通既有規格。
+        "課程退款", "課程退回", "培訓退款",
+        "教育退款", "進修退款", "網課退款",
+        "教材退款", "講座退款", "研討會退款",
+        "教育津貼", "培訓津貼", "進修津貼",
+        "教育補貼", "培訓資助", "講師收入",
+        "培訓中心租金", "教育中心租金",
+        "補習中心租金", "企業培訓費",
+        "員工培訓費", "課程登記", "培訓報名",
+        "講座報名", "教育開支", "教育支出",
+        "教育費用", "教育費", "進修開支",
+        "進修費", "培訓開支", "培訓費",
+        "課程開支", "課程費用", "課程費",
+        "學習開支", "學習費", "讀書費",
+        "網課", "網上課程", "線上課程",
+        "遙距課程", "錄播課程", "直播課程",
+        "一對一課程", "小組課程", "學習平台",
+        "Udemy", "Coursera", "Skillshare",
+        "MasterClass", "Duolingo",
+        "語言課程", "語言班", "語言中心",
+        "語言學校", "英文課程", "日文課程",
+        "日文班", "韓文課程", "韓文班",
+        "普通話課程", "廣東話班", "法文班",
+        "德文班", "西班牙文班",
+        "專業課程", "專業考試", "證書課程",
+        "文憑課程", "學位課程", "碩士課程",
+        "博士課程", "大學課程", "成人教育",
+        "職業培訓", "技能培訓", "在職培訓",
+        "編程課程", "會計課程", "碩士學費",
+        "博士學費", "持續進修課程", "進修課程",
+        "培訓課程", "教育課程", "興趣班",
+        "謝師宴", "講座費", "講座",
+        "研討會費", "研討會", "教材費", "教材",
+        "書籍費", "參考書", "練習冊", "題庫",
+        "模擬試卷", "學習用品", "圖書證",
+        "借書證", "考牌費", "專業資格考試",
+        "會計師考試", "HKICPA", "ACCA",
+        "地產代理考試", "保險中介人考試",
+        "證券考試", "導遊考試", "救生員考試",
+        "急救證書", "急救課程", "安全主任課程",
+        "公開考試", "升學顧問費", "升學顧問",
+        "留學顧問費", "留學顧問", "留學申請費",
+        "海外升學", "暑期交流", "導師費",
+        "私人導師", "培訓機構", "培訓中心",
+        "教育機構", "教育中心", "學習中心",
+        "補習中心", "補習社", "進修學院",
+        "專業進修學校", "HKU SPACE",
+        "職業訓練局", "VTC", "僱員再培訓",
+        "再培訓課程", "港大", "中大", "科大",
+        "理大", "城大", "浸大", "嶺大", "教大",
+        "都會大學", "樹仁大學", "恒生大學",
+        "珠海學院", "明愛專上學院"
     ]
 }

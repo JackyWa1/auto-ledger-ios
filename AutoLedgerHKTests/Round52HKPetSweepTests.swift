@@ -48,7 +48,11 @@ final class Round52HKPetSweepTests: XCTestCase {
                          "寵物保姆佣金", "寵物保姆獎金",
                          "放狗佣金", "獸醫佣金",
                          "寵物美容師佣金",
-                         "小佩工資", "小佩收入"] {
+                         "小佩工資", "小佩收入",
+                         "小佩佣金", "小佩獎金",
+                         "寵物國度薪金", "寵物工資",
+                         "寵物訓練師工資",
+                         "Q-PETS佣金"] {
             XCTAssertEqual(
                 BankMessageParser.category(merchant: merchant, message: ""),
                 .salary, merchant)
@@ -87,6 +91,11 @@ final class Round52HKPetSweepTests: XCTestCase {
             ("寵物用品回贈", .misc),
             ("貓糧回贈", .misc),
             ("獸醫回贈", .misc),
+            ("狗糧回贈", .misc),
+            ("狗糧退回", .misc),
+            ("小佩回贈", .misc),
+            ("寵物國度回贈", .misc),
+            ("寵物醫療退款", .misc),
         ]
         for (merchant, expected) in cases {
             XCTAssertEqual(
@@ -115,6 +124,10 @@ final class Round52HKPetSweepTests: XCTestCase {
              26800, "寵物國度", .misc, .expense),
             ("寵物補貼 HKD 1,000.00 已入賬",
              100000, "寵物補貼", .salary, .income),
+            ("狗糧回贈 HKD 20.00 已入賬",
+             2000, "狗糧回贈", .misc, .income),
+            ("獸醫工資 HKD 60,000.00 已入賬",
+             6000000, "獸醫工資", .salary, .income),
             // 明講已付款賺回贈係買嘢支出，唔係收入。
             ("寵物店買貓糧回贈積分 HKD 180.00 已付款",
              18000, "寵物店", .misc, .expense),
@@ -150,6 +163,11 @@ final class Round52HKPetSweepTests: XCTestCase {
             "絕育預算 HKD 3,000.00",
             "累計毛孩開支 HKD 6,000.00",
             "累計寵物開支 HKD 8,000.00",
+            "寵物津貼申請中 HKD 1,000.00",
+            "狗糧待繳 HKD 200.00",
+            "獸醫退款待收 HKD 850.00",
+            "狗糧預算 HKD 500.00",
+            "獸醫未付款 HKD 850.00",
         ]
         for message in ignored {
             guard case .ignored = BankMessageParser.parse(message) else {
@@ -172,12 +190,15 @@ final class Round52HKPetSweepTests: XCTestCase {
         2026-09-06 12:00,expense,30000.00,HKD,30000.00,寵物店租金,銀行,,,,,,,寵物店租金
         2026-09-07 12:00,income,25000.00,HKD,25000.00,寵物國度工資,銀行,,,,,,,寵物國度工資
         2026-09-08 12:00,income,28000.00,HKD,28000.00,愛護動物協會工資,銀行,,,,,,,愛護動物協會工資
+        2026-09-09 12:00,income,20.00,HKD,20.00,狗糧回贈,銀行,,,,,,,狗糧回贈
+        2026-09-10 12:00,income,30000.00,HKD,30000.00,小佩工資,銀行,,,,,,,小佩工資
         """
         let rows = ChingCSVImporter.parse(text: sample)
-        XCTAssertEqual(rows.count, 8)
+        XCTAssertEqual(rows.count, 10)
         let expected: [ExpenseCategory] = [
             .misc, .misc, .misc, .misc,
-            .misc, .misc, .salary, .salary
+            .misc, .misc, .salary, .salary,
+            .misc, .salary
         ]
         for (row, category) in zip(rows, expected) {
             let resolved = ChingCSVImporter.resolveCategory(row: row, choices: [:])
@@ -229,6 +250,7 @@ final class Round52HKPetSweepTests: XCTestCase {
             txn("毛孩回贈", 3000, .income, .misc),
             txn("絕育退款", 2000, .income, .misc),
             txn("貓糧回贈", 1000, .income, .misc),
+            txn("狗糧回贈", 1000, .income, .misc),
             txn("寵物國度工資", 2500000, .income, .salary),
             txn("太興", 6800, .expense, .dining),
         ]
@@ -236,12 +258,14 @@ final class Round52HKPetSweepTests: XCTestCase {
         func answer(_ question: String) -> String {
             LocalAIAnswer.answer(question: question, transactions: transactions, now: now)
         }
-        // 寵物退款主題總額 50＋30＋20＋10＝110，唔
-        // 係開支。
-        XCTAssertTrue(answer("今年毛孩回贈幾多？").contains("HKD 110.00"),
+        // 寵物退款主題總額 50＋30＋20＋10＋10＝
+        // 120，唔係開支。
+        XCTAssertTrue(answer("今年毛孩回贈幾多？").contains("HKD 120.00"),
                       "實際：\(answer("今年毛孩回贈幾多？"))")
-        XCTAssertTrue(answer("今年絕育退款幾多？").contains("HKD 110.00"),
+        XCTAssertTrue(answer("今年絕育退款幾多？").contains("HKD 120.00"),
                       "實際：\(answer("今年絕育退款幾多？"))")
+        XCTAssertTrue(answer("今年狗糧回贈幾多？").contains("HKD 120.00"),
+                      "實際：\(answer("今年狗糧回贈幾多？"))")
         // 寵物國度問法認到品牌窄主題：寵物國度
         // 268＋小佩 899，唔包貓糧 180。
         XCTAssertTrue(answer("今年寵物國度幾多？").contains("HKD 1,167.00"),
