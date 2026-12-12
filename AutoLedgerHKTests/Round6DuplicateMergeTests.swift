@@ -30,6 +30,19 @@ final class Round6DuplicateMergeTests: XCTestCase {
     private var savedTrusted: [String]?
     private var savedThreshold: Double = 0
 
+    /// 必須保留到成個 test 結束嘅 in-memory container／context。
+    ///
+    /// `mergeOutcome` 喺 helper 入面建立 container／context 再 insert
+    /// `existing`；如果只靠 helper 入面嘅 `defer { _ = container }`，
+    /// helper 一 return，container／context 就會釋放，SwiftData 會
+    /// reset／destroy 已 insert model 嘅 backing data。Caller 之後再讀
+    /// `existing.merchant`／`status`／`note` 等屬性就會 fatal crash
+    /// （「model destroyed by ModelContext.reset」）。所以每個 context
+    /// 都要由 test case 持有到 tearDown，先至可以安全咁喺 caller
+    /// 檢查合併後嘅 existing。
+    private var retainedContainers: [ModelContainer] = []
+    private var retainedContexts: [ModelContext] = []
+
     override func setUp() {
         super.setUp()
         savedTrusted = UserDefaults.standard.stringArray(forKey: "trustedMerchants")
@@ -45,6 +58,10 @@ final class Round6DuplicateMergeTests: XCTestCase {
             UserDefaults.standard.removeObject(forKey: "trustedMerchants")
         }
         FeatureStore.autoConfirmThresholdHKD = savedThreshold
+        // Test method 嘅 local model 已經釋放，而家先釋放 container／
+        // context，唔會有人再讀已 reset 嘅 model。
+        retainedContexts.removeAll()
+        retainedContainers.removeAll()
         super.tearDown()
     }
 
@@ -94,17 +111,25 @@ final class Round6DuplicateMergeTests: XCTestCase {
             for: LedgerTransaction.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
-        return (container, container.mainContext)
+        let context = container.mainContext
+        // 唔可以只靠 caller 嘅 `defer { _ = container }`：mergeOutcome
+        // 嘅 defer 喺 helper return 嗰刻就完，caller 之後讀 existing
+        // 就會讀到已 reset 嘅 model 而 crash。由 test case 持有到
+        // tearDown，保證成個 test 期間 backing data 仍然有效。
+        retainedContainers.append(container)
+        retainedContexts.append(context)
+        return (container, context)
     }
 
     /// 插入 existing，再試合併 candidate，回 outcome。
+    /// Container／context 由 inMemoryContext() 保留到 tearDown，
+    /// 所以 caller 可以安全咁檢查合併後嘅 existing 屬性。
     @MainActor
     private func mergeOutcome(
         existing: LedgerTransaction,
         candidate: LedgerTransaction
     ) throws -> ImportOutcome? {
-        let (container, context) = try inMemoryContext()
-        defer { _ = container }
+        let (_, context) = try inMemoryContext()
         context.insert(existing)
         try context.save()
         return TransactionImporter.mergeDuplicateIfNeeded(context: context, candidate: candidate)

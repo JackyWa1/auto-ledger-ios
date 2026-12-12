@@ -525,7 +525,9 @@ struct TransactionEditorView: View {
         let finalMerchant = trimmedMerchant.isEmpty ? category.rawValue : trimmedMerchant
         let savedNote = finalNote
         let savedDestination = direction == .transfer ? destinationAccount : ""
+        var savedTransaction: LedgerTransaction? = nil
         if let existing = transaction {
+            savedTransaction = existing
             existing.createdAt = date
             existing.amountMinor = minor
             existing.currencyCode = currencyCode
@@ -566,6 +568,7 @@ struct TransactionEditorView: View {
                 newTransaction.cashbackMinor = CashbackHelper.cashbackMinor(for: newTransaction)
             }
             modelContext.insert(newTransaction)
+            savedTransaction = newTransaction
             TagStore.setTags(tags, for: newTransaction)
             if let data = receiptData {
                 ReceiptStore.save(data, for: newTransaction)
@@ -574,6 +577,12 @@ struct TransactionEditorView: View {
         let learnedCategory = customCategoryName.isEmpty ? category.rawValue : customCategoryName
         FeatureStore.learn(merchant: finalMerchant, categoryRaw: learnedCategory, accountName: accountName)
         try? modelContext.save()
+        // Round9：手動新增／編輯以前唔 check 預算／異常，
+        // 手動入大額跨預算永遠唔彈。異常 fingerprint 去重，
+        // 編輯同一筆唔會重彈；預算靠 alerted 狀態去重。
+        if let savedTransaction {
+            NotificationHelper.checkBudgetAndAnomaly(context: modelContext, newTransaction: savedTransaction)
+        }
         dismiss()
     }
 }

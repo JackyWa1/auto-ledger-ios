@@ -31,6 +31,7 @@ enum DataResetter {
         "autoConfirmThresholdHKD", "trustedMerchants", "anomalyThresholdHKD",
         "exchangeRates", "monthlyBudgetHKD", "captureChecklistManualChecks",
         "cardRepaymentRemindDays", "cardRepaymentPaidCycles",
+        "cardReminderCatchUpNotified", "anomalyNotifiedFingerprints",
         "subscriptionRadarIgnoredKeys", "subscriptionReminderHiddenKeys",
         "subscriptionReminderEnabled", "subscriptionRuleExpiryDates",
         "wishlistNickname", "widgetTodayExpenseMinor", "widgetPendingCount",

@@ -889,6 +889,10 @@ struct LedgerView: View {
         FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
         transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
         try? modelContext.save()
+        // Round9：pending 嗰陣預算總額未計呢筆，確認先係真正入帳——
+        // 以前確認唔 check，跨 80%／超支要等下一筆匯入先彈（或者永遠唔彈）。
+        // 異常有 fingerprint 去重，匯入嗰陣彈過就唔會重彈。
+        NotificationHelper.checkBudgetAndAnomaly(context: modelContext, newTransaction: transaction)
         successToast = .custom(AppLanguage.text("記錄成功", "Recorded", code: appLanguage))
     }
 

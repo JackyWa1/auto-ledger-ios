@@ -657,6 +657,10 @@ enum CardRepaymentHelper {
     static let defaultRemindDays = 3
     private static let remindDaysKey = "cardRepaymentRemindDays"
     private static let paidCyclesKey = "cardRepaymentPaidCycles"
+    /// Round9：已排過 catch-up 補排嘅通知 identifier。
+    /// 以前 plan 每次 refresh（帳目頁 onAppear）都重新產生「1 分鐘後」補排，
+    /// 通知送達／俾用戶清走之後再開 app 又再彈，同一週期無限重複。
+    static let catchUpNotifiedKey = "cardReminderCatchUpNotified"
 
     // MARK: 提前提醒日數（rule.id -> 日數）
 
@@ -708,6 +712,43 @@ enum CardRepaymentHelper {
         var keys = paidCycleKeys
         keys.insert(paidCycleKey(rule: rule, dueDate: dueDate, calendar: calendar))
         paidCycleKeys = keys
+    }
+
+    // MARK: Catch-up 補排去重（identifier 集合）
+
+    static var catchUpNotifiedIdentifiers: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: catchUpNotifiedKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: catchUpNotifiedKey) }
+    }
+
+    static func markCatchUpNotified(identifier: String, reference: Date = Date(), calendar: Calendar = .current) {
+        var identifiers = catchUpNotifiedIdentifiers
+        identifiers.insert(identifier)
+        catchUpNotifiedIdentifiers = prunedCatchUpIdentifiers(identifiers, reference: reference, calendar: calendar)
+    }
+
+    /// 總開關關閉嗰陣 refresh 會取消 pending 兼清已送達卡提醒；
+    /// 現行週期嘅 catch-up marker 一齊清，重新開啟嗰陣先補排得返，
+    /// 唔會俾「排過但俾用戶取消咗」嘅 marker 永久擋住。
+    static func catchUpMarkersAfterDisable(markers: Set<String>, currentIdentifiers: Set<String>) -> Set<String> {
+        markers.subtracting(currentIdentifiers)
+    }
+
+    /// identifier 尾段係 yyyy-MM-dd（還款／截數日）；過咗 40 日嘅 marker
+    /// 已經冇去重用途，清走免無限增長。解析唔到嘅保留（寧願唔重彈）。
+    static func prunedCatchUpIdentifiers(_ identifiers: Set<String>, reference: Date, calendar: Calendar = .current) -> Set<String> {
+        let cutoff = calendar.date(byAdding: .day, value: -40, to: calendar.startOfDay(for: reference)) ?? reference
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return identifiers.filter { identifier in
+            guard let suffix = identifier.split(separator: "|").last,
+                  let date = formatter.date(from: String(suffix)) else {
+                return true
+            }
+            return date >= cutoff
+        }
     }
 
     // MARK: 日期推算
@@ -825,42 +866,66 @@ enum CardRepaymentHelper {
         var fireDate: Date
         var dueDate: Date
         var isStatement: Bool
+        /// Round9：補排（原定 9 點已過、改排 1 分鐘後）。排程方要用
+        /// time-interval trigger，唔好將 +60 秒截到分鐘變即刻彈；
+        /// 排成功要 markCatchUpNotified，同一週期只補排一次。
+        var isCatchUp: Bool = false
+        /// 彈嗰陣距離還款日實際日數（補排嗰陣細過 remindDays，
+        /// 內文唔可以再寫「仲有 remindDays 日」）。截數提醒係 0。
+        var daysBeforeDue: Int = 0
     }
 
     /// 未來通知計劃：還款提醒喺 due-remindDays 朝早 9 點（可跨月），
     /// 截數提醒喺截數日朝早 9 點；只排未來、跳過已還今期。
-    static func notificationPlan(rule: CardRule, reference: Date = Date(), calendar: Calendar = .current, cycles: Int = 3) -> [NotificationPlanItem] {
+    /// 已入窗口但 9 點已過（還款未到期／今日截數）補排一次，
+    /// 已補排過（catchUpNotifiedIdentifiers）就唔再排，免每次開 app 重彈；
+    /// 已逾期還款／已過截數日唔補排（banner 會顯示，唔追舊通知）。
+    /// ignoringCatchUpMarkers 只俾 refresh 計「已送達邊啲仲有效」用：
+    /// 已補排但未還／未刪嘅週期保留已送達提醒，已還／已刪／已過期就清。
+    static func notificationPlan(rule: CardRule, reference: Date = Date(), calendar: Calendar = .current, cycles: Int = 3, ignoringCatchUpMarkers: Bool = false) -> [NotificationPlanItem] {
         let today = calendar.startOfDay(for: reference)
+        let catchUpDone: Set<String> = ignoringCatchUpMarkers ? [] : catchUpNotifiedIdentifiers
         var items: [NotificationPlanItem] = []
         var due = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         for _ in 0..<max(cycles, 1) {
             if !isPaid(rule: rule, dueDate: due, calendar: calendar) {
+                let identifier = "card-due-" + paidCycleKey(rule: rule, dueDate: due, calendar: calendar)
                 let remindDay = calendar.date(byAdding: .day, value: -remindDays(for: rule), to: due) ?? due
                 let fire = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: remindDay) ?? remindDay
                 if fire > reference {
-                    items.append(NotificationPlanItem(identifier: "card-due-" + paidCycleKey(rule: rule, dueDate: due, calendar: calendar), fireDate: fire, dueDate: due, isStatement: false))
-                } else if due >= today {
-                    // 已入提醒窗口但今日 9 點已過：即刻補排 1 分鐘後，唔好等下期。
-                    items.append(NotificationPlanItem(identifier: "card-due-" + paidCycleKey(rule: rule, dueDate: due, calendar: calendar), fireDate: reference.addingTimeInterval(60), dueDate: due, isStatement: false))
+                    items.append(NotificationPlanItem(identifier: identifier, fireDate: fire, dueDate: due, isStatement: false, daysBeforeDue: remindDays(for: rule)))
+                } else if due >= today && !catchUpDone.contains(identifier) {
+                    let actualDays = max(calendar.dateComponents([.day], from: today, to: due).day ?? 0, 0)
+                    items.append(NotificationPlanItem(identifier: identifier, fireDate: reference.addingTimeInterval(60), dueDate: due, isStatement: false, isCatchUp: true, daysBeforeDue: actualDays))
                 }
             }
             let nextMonth = calendar.date(byAdding: .month, value: 1, to: due) ?? due
             due = date(day: rule.dueDay, inMonthOf: nextMonth, calendar: calendar)
         }
         var statement = statementDate(for: rule, reference: reference, calendar: calendar)
-        if statement < today || (statement == today && reference >= (calendar.date(bySettingHour: 9, minute: 0, second: 0, of: today) ?? today)) {
+        if statement < today {
             let nextMonth = calendar.date(byAdding: .month, value: 1, to: statement) ?? statement
             statement = date(day: rule.statementDay, inMonthOf: nextMonth, calendar: calendar)
         }
         for _ in 0..<max(cycles, 1) {
+            let identifier = "card-statement-" + paidCycleKey(rule: rule, dueDate: statement, calendar: calendar)
             let fire = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: statement) ?? statement
             if fire > reference {
-                items.append(NotificationPlanItem(identifier: "card-statement-" + paidCycleKey(rule: rule, dueDate: statement, calendar: calendar), fireDate: fire, dueDate: statement, isStatement: true))
+                items.append(NotificationPlanItem(identifier: identifier, fireDate: fire, dueDate: statement, isStatement: true))
+            } else if statement == today && !catchUpDone.contains(identifier) {
+                // Round9：今日截數但 9 點已過先開 app——以前直接跳下個月，
+                // 今期截數提醒永遠唔彈。而家同還款一樣補排一次。
+                items.append(NotificationPlanItem(identifier: identifier, fireDate: reference.addingTimeInterval(60), dueDate: statement, isStatement: true, isCatchUp: true))
             }
             let nextMonth = calendar.date(byAdding: .month, value: 1, to: statement) ?? statement
             statement = date(day: rule.statementDay, inMonthOf: nextMonth, calendar: calendar)
         }
-        return items.sorted { $0.fireDate < $1.fireDate }
+        // 同一 identifier 只留最早一項（備份還原可能有重複 id 嘅卡規則，
+        // refresh 跨卡再去重一次）。
+        var seen = Set<String>()
+        return items
+            .sorted { $0.fireDate < $1.fireDate }
+            .filter { seen.insert($0.identifier).inserted }
     }
 }
 

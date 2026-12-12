@@ -492,6 +492,16 @@ final class HKOvernightParserTests: XCTestCase {
             "閣下於百佳簽賬 HKD 100.123",
         ])
         XCTAssertNil(BankMessageParser.parseAmountString("HKD 1,23"))
+        // 畸形千分位一律成個拒絕，唔截段誤讀做 123／23 等金額。
+        XCTAssertNil(BankMessageParser.parseAmountString("HKD 12,34"))
+        XCTAssertNil(BankMessageParser.parseAmountString("HKD 1,2345"))
+        XCTAssertNil(BankMessageParser.parseAmountString("HKD 12,34,567"))
+        XCTAssertNil(BankMessageParser.parseAmountString("HKD 1,23.45"))
+        XCTAssertNil(BankMessageParser.parseAmountString("1,23"))
+        // 合法千分位／冇逗號金額唔受影響。
+        XCTAssertEqual(BankMessageParser.parseAmountString("HKD 1,234")?.amountMinor, 123400)
+        XCTAssertEqual(BankMessageParser.parseAmountString("HKD 12,345.67")?.amountMinor, 1234567)
+        XCTAssertEqual(BankMessageParser.parseAmountString("HKD 1234.50")?.amountMinor, 123450)
         XCTAssertNil(BankMessageParser.parseAmountString("HKD 100.123"))
         XCTAssertNil(BankMessageParser.parseAmountString("HKD 999,999,999,999.99"))
         XCTAssertEqual(BankMessageParser.parseAmountString("ＨＫＤ ６８．００")?.amountMinor, 6800)

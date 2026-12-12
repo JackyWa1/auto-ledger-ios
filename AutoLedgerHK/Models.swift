@@ -1022,6 +1022,12 @@ extension TransactionImporter {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
                 }
                 try? context.save()
+                // Round9：合併可能將 pending 升級做已確認，預算總額即刻變——
+                // 以前直接 return duplicate 唔 check，跨預算嗰刻漏彈。
+                // 異常 fingerprint 去重，唔會因合併重彈。
+                if existing.status == .confirmed {
+                    NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: existing)
+                }
                 return .duplicate
             }
         }

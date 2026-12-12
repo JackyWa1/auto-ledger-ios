@@ -632,6 +632,8 @@ enum NotificationHelper {
     }
 
     static func notify(title: String, body: String, identifier: String) {
+        // Round9：總開關喺呢度兜底，唔靠每個 caller 記得 check。
+        guard FeatureStore.notificationsEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -687,6 +689,9 @@ enum NotificationHelper {
     }
 
     static func scheduleMonthly(identifier: String, title: String, body: String, day: Int) {
+        // Round9：暫時冇 caller；保留 API 但總開關關閉唔可以排，
+        // 唔係將來有人接上就會繞過用戶設定。
+        guard FeatureStore.notificationsEnabled else { return }
         var components = DateComponents()
         components.day = min(max(day, 1), 28)
         components.hour = 9
@@ -700,35 +705,105 @@ enum NotificationHelper {
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
+    /// 卡提醒 identifier 前綴（pending／delivered 清理共用，純邏輯可測）。
+    static func isCardReminderIdentifier(_ identifier: String) -> Bool {
+        identifier.hasPrefix("card-due-") || identifier.hasPrefix("card-statement-")
+    }
+
+    /// 已送達但唔再有效嘅卡提醒（已還／已刪卡／總開關關閉／週期已過）：
+    /// 唔清嘅話通知中心仲留住叫用戶還已還嘅卡。keep 入面嘅保留
+    /// （現行計劃 + 已補排 catch-up，唔好開 app 就刪走啱啱彈嘅提醒）。
+    static func staleDeliveredCardIdentifiers(delivered: [String], keep: Set<String>) -> [String] {
+        delivered.filter { isCardReminderIdentifier($0) && !keep.contains($0) }
+    }
+
     static func refreshCardReminders() {
         let center = UNUserNotificationCenter.current()
         // 先清走所有舊卡通知（包括已刪卡、改咗提前日數、已還今期、總開關關閉），
-        // 再按最新計劃重排，避免 stale 通知。
+        // 再按最新計劃重排，避免 stale 通知。狀態喺 callback 入面先讀，
+        // 連續 refresh 嗰陣後到嘅 callback 讀到最新狀態，唔會用舊計劃覆蓋。
         center.getPendingNotificationRequests { requests in
-            let stale = requests.map(\.identifier).filter {
-                $0.hasPrefix("card-due-") || $0.hasPrefix("card-statement-")
-            }
+            let stale = requests.map(\.identifier).filter { isCardReminderIdentifier($0) }
             if !stale.isEmpty {
                 center.removePendingNotificationRequests(withIdentifiers: stale)
             }
-            guard FeatureStore.notificationsEnabled else { return }
-            for card in FeatureStore.cardRules {
-                for item in CardRepaymentHelper.notificationPlan(rule: card) {
-                    let content = UNMutableNotificationContent()
-                    content.sound = .default
-                    if item.isStatement {
-                        content.title = AppLanguage.text("信用卡截數提醒", "Credit card statement reminder")
-                        content.body = card.name + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance.")
-                    } else {
-                        content.title = AppLanguage.text("信用卡還款提醒", "Credit card payment reminder")
-                        let days = CardRepaymentHelper.remindDays(for: card)
-                        content.body = days == 0
-                            ? card.name + AppLanguage.text(" 今日還款到期，記得還款。", " payment is due today. Don't forget to pay.")
-                            : card.name + AppLanguage.text(" 仲有 \(days) 日還款到期，記得還款。", " payment is due in \(days) day(s). Don't forget to pay.")
+            let enabled = FeatureStore.notificationsEnabled
+            // 跨卡去重：備份還原可能有重複 id 嘅卡規則，同一 identifier
+            // 只排一次（UN 本身會取代同 id pending，但內文邊張卡名唔確定）。
+            var seen = Set<String>()
+            var desired: [(card: CardRule, item: CardRepaymentHelper.NotificationPlanItem)] = []
+            if enabled {
+                for card in FeatureStore.cardRules {
+                    for item in CardRepaymentHelper.notificationPlan(rule: card)
+                    where seen.insert(item.identifier).inserted {
+                        desired.append((card: card, item: item))
                     }
+                }
+            }
+            // 已送達 stale 清理：總開關關閉就全部清；開住就保留仍然有效
+            // 嘅週期（包括已補排 catch-up），已還／已刪卡／已過期就清走，
+            // 唔好俾 catch-up marker 保住已還卡嘅已送達提醒。
+            var currentIdentifiers: Set<String> = []
+            for card in FeatureStore.cardRules {
+                for item in CardRepaymentHelper.notificationPlan(rule: card, ignoringCatchUpMarkers: true) {
+                    currentIdentifiers.insert(item.identifier)
+                }
+            }
+            let keepDelivered: Set<String> = enabled ? currentIdentifiers : []
+            if enabled {
+                let pruned = CardRepaymentHelper.prunedCatchUpIdentifiers(
+                    CardRepaymentHelper.catchUpNotifiedIdentifiers, reference: Date())
+                if pruned != CardRepaymentHelper.catchUpNotifiedIdentifiers {
+                    CardRepaymentHelper.catchUpNotifiedIdentifiers = pruned
+                }
+            } else {
+                // 停用取消咗 pending／已送達，現行週期 marker 一齊清，
+                // 重新開啟嗰陣 catch-up 補排得返。
+                let remaining = CardRepaymentHelper.catchUpMarkersAfterDisable(
+                    markers: CardRepaymentHelper.catchUpNotifiedIdentifiers,
+                    currentIdentifiers: currentIdentifiers)
+                if remaining != CardRepaymentHelper.catchUpNotifiedIdentifiers {
+                    CardRepaymentHelper.catchUpNotifiedIdentifiers = remaining
+                }
+            }
+            center.getDeliveredNotifications { delivered in
+                let staleDelivered = staleDeliveredCardIdentifiers(
+                    delivered: delivered.map { $0.request.identifier },
+                    keep: keepDelivered)
+                if !staleDelivered.isEmpty {
+                    center.removeDeliveredNotifications(withIdentifiers: staleDelivered)
+                }
+            }
+            for (card, item) in desired {
+                let content = UNMutableNotificationContent()
+                content.sound = .default
+                if item.isStatement {
+                    content.title = AppLanguage.text("信用卡截數提醒", "Credit card statement reminder")
+                    content.body = card.name + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance.")
+                } else {
+                    content.title = AppLanguage.text("信用卡還款提醒", "Credit card payment reminder")
+                    // Round9：用彈嗰陣實際日數，補排嗰陣唔再寫錯 remindDays。
+                    let days = item.daysBeforeDue
+                    content.body = days == 0
+                        ? card.name + AppLanguage.text(" 今日還款到期，記得還款。", " payment is due today. Don't forget to pay.")
+                        : card.name + AppLanguage.text(" 仲有 \(days) 日還款到期，記得還款。", " payment is due in \(days) day(s). Don't forget to pay.")
+                }
+                let trigger: UNNotificationTrigger
+                if item.isCatchUp {
+                    // +60 秒用 interval trigger；calendar components 會截走秒數，
+                    // 接近分鐘尾嗰陣變相即刻彈。
+                    trigger = UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+                } else {
+                    // 唔綁 timeZone：跟裝置當地牆鐘 9 點（香港冇 DST；
+                    // 旅行嗰陣跟當地時間，唔係香港時間半夜彈）。
                     let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireDate)
-                    let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-                    center.add(UNNotificationRequest(identifier: item.identifier, content: content, trigger: trigger), withCompletionHandler: nil)
+                    trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                }
+                center.add(UNNotificationRequest(identifier: item.identifier, content: content, trigger: trigger)) { error in
+                    // 補排排成功先記 marker；排唔到（例如未授權）下次 refresh 再試。
+                    if error == nil && item.isCatchUp {
+                        CardRepaymentHelper.markCatchUpNotified(identifier: item.identifier)
+                    }
                 }
             }
         }
@@ -750,12 +825,52 @@ enum NotificationHelper {
         return Double(amountHKDMinor) >= thresholdHKD * 100.0
     }
 
+    // MARK: 預算／異常去重（純邏輯）
+
+    /// Round9：提醒狀態 key。以前只含月份＋顯示貨幣預算值：
+    /// (1) 唔分帳本——帳本 A 彈咗 80%，帳本 B 同月超支都唔彈；
+    /// (2) 轉顯示貨幣／匯率更新令顯示值變，同一月重彈。
+    /// 而家用月份＋帳本（base64 免分隔符撞名）＋港幣預算值，
+    /// 改預算金額仍然可以再提醒（原設計）。
+    static func budgetAlertKey(monthKey: String, ledgerName: String, budgetHKDMinor: Int) -> String {
+        let ledgerPart = Data(ledgerName.utf8).base64EncodedString()
+        return "budgetAlerted-" + monthKey + "-" + ledgerPart + "-" + String(budgetHKDMinor)
+    }
+
+    /// 0 = 唔彈、1 = 80%、2 = 超支。已彈過高級別唔降級重彈；
+    /// 預算顯示值 <= 0（極細預算換算捨入做 0）唔彈，免 expense>=0 誤報超支。
+    static func budgetAlertLevel(expenseMinor: Int, budgetDisplayMinor: Int, alreadyAlerted: Int) -> Int {
+        guard budgetDisplayMinor > 0, expenseMinor > 0 else { return 0 }
+        if expenseMinor >= budgetDisplayMinor { return alreadyAlerted < 2 ? 2 : 0 }
+        if Double(expenseMinor) >= Double(budgetDisplayMinor) * 0.8 {
+            return alreadyAlerted < 1 ? 1 : 0
+        }
+        return 0
+    }
+
+    /// Round9：異常提醒每筆交易只彈一次。以前靠 identifier 相同，
+    /// 但已送達通知俾用戶清走之後，確認／編輯嗰筆又會再彈。
+    static let anomalyNotifiedKey = "anomalyNotifiedFingerprints"
+
+    static func appendingAnomalyFingerprint(_ fingerprint: String, to notified: [String], cap: Int = 200) -> [String] {
+        guard !fingerprint.isEmpty, !notified.contains(fingerprint) else { return notified }
+        var updated = notified + [fingerprint]
+        if updated.count > max(cap, 1) {
+            updated.removeFirst(updated.count - max(cap, 1))
+        }
+        return updated
+    }
+
     @MainActor
     static func checkBudgetAndAnomaly(context: ModelContext, newTransaction: LedgerTransaction) {
         // v4.1.7：啟用通知關咗就唔做預算／異常提醒。
         if !FeatureStore.notificationsEnabled { return }
         // v4.1.6：異常提醒唔再只睇 HKD，任何貨幣都先換算做港幣先同門檻比。
-        if isAnomalousExpense(newTransaction) {
+        let anomalyNotified = UserDefaults.standard.stringArray(forKey: anomalyNotifiedKey) ?? []
+        if isAnomalousExpense(newTransaction) && !anomalyNotified.contains(newTransaction.fingerprint) {
+            UserDefaults.standard.set(
+                appendingAnomalyFingerprint(newTransaction.fingerprint, to: anomalyNotified),
+                forKey: anomalyNotifiedKey)
             let amountHKDMinor = newTransaction.hkdMinor > 0
                 ? newTransaction.hkdMinor
                 : FeatureStore.hkdEquivalent(amountMinor: newTransaction.amountMinor,
@@ -772,20 +887,28 @@ enum NotificationHelper {
         let descriptor = FetchDescriptor<LedgerTransaction>()
         guard let all = try? context.fetch(descriptor) else { return }
         let month = LedgerFormat.month(byAdding: 0, to: Date())
-        // 預算只計目前帳本，唔俾其他帳本嘅支出觸發超支提醒。
+        // Round9：預算計交易所屬帳本，唔係目前顯示緊嘅帳本——
+        // 確認／編輯其他帳本交易嗰陣，唔好攞目前帳本總額誤報／漏報。
+        let ledgerName = newTransaction.ledgerName.isEmpty
+            ? FeatureStore.currentLedger
+            : newTransaction.ledgerName
         let confirmed = LedgerStats.confirmed(
-            LedgerStats.inLedger(all, ledgerName: FeatureStore.currentLedger), in: month)
+            LedgerStats.inLedger(all, ledgerName: ledgerName), in: month)
         let expense = LedgerStats.total(confirmed, direction: .expense)
         // v4.1.6：LedgerStats.total 已經係顯示貨幣，預算（HKD 計）要先換算做顯示貨幣先比較。
         let budgetMinor = Int(budgetHKD * 100.0)
         let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
-        // 提醒狀態 key 包含預算值（顯示貨幣 minor），用戶改預算之後同一月可以再提醒。
-        let key = "budgetAlerted-" + LedgerFormat.monthKey(month) + "-" + String(budgetDisplayMinor)
+        let key = budgetAlertKey(monthKey: LedgerFormat.monthKey(month),
+                                 ledgerName: ledgerName,
+                                 budgetHKDMinor: budgetMinor)
         let alerted = UserDefaults.standard.integer(forKey: key)
-        if expense >= budgetDisplayMinor && alerted < 2 {
+        let level = budgetAlertLevel(expenseMinor: expense,
+                                     budgetDisplayMinor: budgetDisplayMinor,
+                                     alreadyAlerted: alerted)
+        if level == 2 {
             notify(title: AppLanguage.text("預算超支提醒", "Budget exceeded"), body: AppLanguage.text("今個月支出已超出預算 ", "This month's spending has exceeded your budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + AppLanguage.text("。", "."), identifier: key + "-100")
             UserDefaults.standard.set(2, forKey: key)
-        } else if Double(expense) >= Double(budgetDisplayMinor) * 0.8 && alerted < 1 {
+        } else if level == 1 {
             notify(title: AppLanguage.text("預算提醒", "Budget reminder"), body: AppLanguage.text("今個月支出已用預算 80% 以上。", "This month's spending has used over 80% of your budget."), identifier: key + "-80")
             UserDefaults.standard.set(1, forKey: key)
         }
@@ -1234,6 +1357,10 @@ enum BackupHelper {
             UserDefaults.standard.set(accounts, forKey: "customAccounts")
         }
         try? context.save()
+        // Round9：還原會覆寫／合併卡規則，以前冇 refresh——
+        // overwrite 刪走嘅卡仲有 pending 還款提醒、新增嘅卡又冇提醒，
+        // 要等下次入帳目頁先修正。還原完即刻按新卡清單重排（順便清已送達 stale）。
+        NotificationHelper.refreshCardReminders()
         if AppLanguage.isEnglish {
             return "Restore done: added " + String(inserted) + " transactions (duplicates skipped)."
         }

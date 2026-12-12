@@ -10,11 +10,16 @@ struct AutoLedgerHKApp: App {
             UITestSupport.prepareDefaults()
         } else {
             PhoneWatchSession.shared.activate()
-            NotificationHelper.requestAuthorization()
+            // Round9：總開關關咗就唔好開 app 彈授權框。
+            if FeatureStore.notificationsEnabled {
+                NotificationHelper.requestAuthorization()
+            }
         }
         #else
         PhoneWatchSession.shared.activate()
-        NotificationHelper.requestAuthorization()
+        if FeatureStore.notificationsEnabled {
+            NotificationHelper.requestAuthorization()
+        }
         #endif
     }
 

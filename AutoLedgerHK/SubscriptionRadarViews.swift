@@ -1462,6 +1462,86 @@ struct SubscriptionCatalogView: View {
 
 // MARK: - 細行提醒 banner（3 日內到期，一行；✕ 隱藏嗰一次；有總開關）
 
+/// Round9：訂閱提醒係 app 內 banner（唔係本機通知，設計如此，
+/// 見提醒開關說明文字），邏輯抽出嚟做純函數可測：
+/// - key 分 expiry／due 同貨幣：以前同日同額嘅到期同扣款撞 key，
+///   撳 ✕ 隱藏到期會連扣款提醒都隱藏埋；舊 key 仍然認，唔會更新後重現。
+/// - 到期日過咗 3 日內仍然提示（試用完咗先開 app 都知），
+///   以前 expiryDays < 0 直接唔顯示，過期提示永遠睇唔到。
+/// - daily 規則唔提示：每日扣款永遠喺 3 日窗口入面，
+///   banner 會日日出現、✕ 隱藏完第二日又嚟，變永久 nag。
+/// - 停用／收入規則唔提示（刪除規則即刻冇，唔使取消排程）。
+enum SubscriptionReminderLogic {
+    struct Item: Identifiable, Equatable {
+        var rule: RecurringRule
+        var date: Date
+        var days: Int
+        var isExpiry: Bool
+        var key: String
+        var id: String { key }
+    }
+
+    static func reminderKey(rule: RecurringRule, date: Date, isExpiry: Bool, calendar: Calendar = .current) -> String {
+        rule.id + "|" + (isExpiry ? "expiry" : "due") + "|" + dayKey(date, calendar: calendar)
+            + "|" + String(rule.amountMinor) + "|" + rule.currencyCode.uppercased()
+    }
+
+    /// Round9 之前嘅 key 格式，淨係用嚟認返用戶已經隱藏咗嘅提醒。
+    static func legacyReminderKey(rule: RecurringRule, date: Date, calendar: Calendar = .current) -> String {
+        rule.id + "|" + dayKey(date, calendar: calendar) + "|" + String(rule.amountMinor)
+    }
+
+    private static func dayKey(_ date: Date, calendar: Calendar) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    static func items(rules: [RecurringRule],
+                      hiddenKeys: Set<String>,
+                      expiryDate: (String) -> Date?,
+                      reference: Date = Date(),
+                      calendar: Calendar = .current) -> [Item] {
+        var result: [Item] = []
+        for rule in rules where rule.enabled && rule.directionRaw == "expense"
+            && rule.frequencyRaw.lowercased() != "daily" {
+            let dueDate = SubscriptionDueDate.nextDueDate(for: rule, from: reference, calendar: calendar)
+            let dueDays = SubscriptionDueDate.daysUntil(dueDate, from: reference, calendar: calendar)
+            let expiry = expiryDate(rule.id)
+            let expiryDays = expiry.map { SubscriptionDueDate.daysUntil($0, from: reference, calendar: calendar) }
+            // 候選先篩走已隱藏，先揀優先嗰項：隱藏咗扣款提醒嗰陣，
+            // 同期到期提醒要浮返出嚟，唔可以俾優先分支連帶遮埋。
+            func visible(_ item: Item) -> Bool {
+                !hiddenKeys.contains(item.key)
+                    && !hiddenKeys.contains(legacyReminderKey(rule: rule, date: item.date, calendar: calendar))
+            }
+            var expiryItem: Item? = nil
+            if let expiry = expiry, let expiryDays = expiryDays,
+               expiryDays >= -3 && expiryDays <= 3 {
+                let candidate = Item(rule: rule, date: expiry, days: expiryDays, isExpiry: true,
+                                     key: reminderKey(rule: rule, date: expiry, isExpiry: true, calendar: calendar))
+                if visible(candidate) { expiryItem = candidate }
+            }
+            var dueItem: Item? = nil
+            if dueDays >= 0 && dueDays <= 3 {
+                let candidate = Item(rule: rule, date: dueDate, days: dueDays, isExpiry: false,
+                                     key: reminderKey(rule: rule, date: dueDate, isExpiry: false, calendar: calendar))
+                if visible(candidate) { dueItem = candidate }
+            }
+            // 到期（試用／合約完）：已過期優先提示；未過期但扣款都喺
+            // 窗口入面就提示扣款（同以前一致）。
+            if let expiryItem = expiryItem, expiryItem.days < 0 || dueItem == nil {
+                result.append(expiryItem)
+            } else if let dueItem = dueItem {
+                result.append(dueItem)
+            }
+        }
+        return result.sorted { $0.days < $1.days }
+    }
+}
+
 struct SubscriptionReminderBannerView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage(SubscriptionRadarStore.reminderEnabledKey) private var reminderEnabled = true
@@ -1479,45 +1559,11 @@ struct SubscriptionReminderBannerView: View {
         AppLanguage.text(zh, en, code: appLanguage)
     }
 
-    private struct DueItem: Identifiable {
-        var rule: RecurringRule
-        var date: Date
-        var days: Int
-        var isExpiry: Bool
-        var key: String
-        var id: String { key }
-    }
-
-    private var dueItems: [DueItem] {
-        let effectiveRules = rules ?? loadedRules
-        var items: [DueItem] = []
-        for rule in effectiveRules where rule.enabled && rule.directionRaw == "expense" {
-            let dueDate = SubscriptionDueDate.nextDueDate(for: rule)
-            let dueDays = SubscriptionDueDate.daysUntil(dueDate)
-            let expiryDate = SubscriptionRadarStore.expiryDate(forRuleID: rule.id)
-            let expiryDays = expiryDate.map { SubscriptionDueDate.daysUntil($0) }
-            // 到期日（試用／合約完）喺 3 日內而且早過扣款日，優先提示到期。
-            if let expiryDate = expiryDate, let expiryDays = expiryDays,
-               expiryDays >= 0 && expiryDays <= 3 && !(dueDays >= 0 && dueDays <= 3) {
-                let key = reminderKey(rule: rule, date: expiryDate)
-                if !hiddenKeys.contains(key) {
-                    items.append(DueItem(rule: rule, date: expiryDate, days: expiryDays, isExpiry: true, key: key))
-                }
-            } else if dueDays >= 0 && dueDays <= 3 {
-                let key = reminderKey(rule: rule, date: dueDate)
-                if !hiddenKeys.contains(key) {
-                    items.append(DueItem(rule: rule, date: dueDate, days: dueDays, isExpiry: false, key: key))
-                }
-            }
-        }
-        return items.sorted { $0.days < $1.days }
-    }
-
-    private func reminderKey(rule: RecurringRule, date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return rule.id + "|" + formatter.string(from: date) + "|" + String(rule.amountMinor)
+    private var dueItems: [SubscriptionReminderLogic.Item] {
+        SubscriptionReminderLogic.items(
+            rules: rules ?? loadedRules,
+            hiddenKeys: hiddenKeys,
+            expiryDate: { SubscriptionRadarStore.expiryDate(forRuleID: $0) })
     }
 
     var body: some View {
@@ -1568,7 +1614,7 @@ struct SubscriptionReminderBannerView: View {
         }
     }
 
-    private func bannerText(_ item: DueItem) -> String {
+    private func bannerText(_ item: SubscriptionReminderLogic.Item) -> String {
         let formatter = DateFormatter()
         if AppLanguage.isEnglish(code: appLanguage) {
             formatter.locale = Locale(identifier: "en_US")
@@ -1577,8 +1623,13 @@ struct SubscriptionReminderBannerView: View {
             formatter.locale = Locale(identifier: "zh_HK")
             formatter.dateFormat = "M月d日"
         }
-        let when = item.days <= 0 ? t("今日", "today") : t("\(item.days) 日後", "in \(item.days)d")
-        let action = item.isExpiry ? t("即將到期", "ending soon") : t("即將扣款", "charging soon")
+        // Round9：已過期到期日寫明「已到期／x 日前」，唔再當今日。
+        let when = item.days < 0
+            ? t("\(-item.days) 日前", "\(-item.days)d ago")
+            : (item.days == 0 ? t("今日", "today") : t("\(item.days) 日後", "in \(item.days)d"))
+        let action = item.isExpiry
+            ? (item.days < 0 ? t("已到期", "ended") : t("即將到期", "ending soon"))
+            : t("即將扣款", "charging soon")
         let amount = FeatureStore.maskedBalanceText(
             FeatureStore.convertedMinor(amountMinor: item.rule.amountMinor, currencyCode: item.rule.currencyCode)
         )
