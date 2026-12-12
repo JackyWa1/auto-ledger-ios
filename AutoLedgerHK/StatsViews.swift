@@ -530,7 +530,7 @@ struct StatsView: View {
                 Text(AppLanguage.text("轉賬總額（唔計入支出／收入）", "Total transfers (not counted as expenses / income)", code: appLanguage) + " " + FeatureStore.maskedBalanceText(snapshot.transferTotal))
                     .foregroundStyle(Theme.secondaryText)
                 if snapshot.transfers.isEmpty {
-                    Text(AppLanguage.text("呢個月未有轉賬紀錄。", "No transfers this month.", code: appLanguage))
+                    Text(AppLanguage.text("呢段期間未有轉賬紀錄。", "No transfers in this period.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 } else {
                     ForEach(snapshot.transfers) { transaction in
@@ -548,7 +548,7 @@ struct StatsView: View {
                         .foregroundStyle(direction == .expense ? Theme.expense : Theme.income)
                 }
                 if snapshot.categoryTotals.isEmpty {
-                    Text(AppLanguage.text("呢個月未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records this month.", code: appLanguage))
+                    Text(AppLanguage.text("呢段期間未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records in this period.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 } else {
                     ForEach(snapshot.categoryTotals) { item in
@@ -1045,7 +1045,15 @@ struct AIInsightsView: View {
             return t("主子提示：今個月「", "Heads up: \"") + increase.category.localizedLabel + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), increase.percent)
         }
         if currentMonthExpenseMinor == 0 {
-            return t("今個月仲未有已確認支出，確認待確認交易之後，呢度會自動分析你嘅消費喵。", "No confirmed spending yet this month. Confirm pending transactions and this page will analyse your spending.")
+            // Round19：以前一律叫人「確認待確認交易」，但首次使用
+            // 根本未有任何交易（亦未設定捷徑），講錯下一步。
+            if ledgerTransactions.isEmpty {
+                return t("未有任何交易。去「帳目」撳 + 新增，或者喺設定設定自動記帳捷徑，呢度就會開始分析你嘅消費喵。", "No transactions yet. Add one with + on the Ledger tab, or set up the auto-logging Shortcut in Settings, and this page will start analysing your spending.")
+            }
+            if ledgerTransactions.contains(where: { $0.status == .pending }) {
+                return t("今個月仲未有已確認支出，確認待確認交易之後，呢度會自動分析你嘅消費喵。", "No confirmed spending yet this month. Confirm pending transactions and this page will analyse your spending.")
+            }
+            return t("今個月仲未有已確認支出，入咗帳之後呢度會自動分析你嘅消費喵。", "No confirmed spending yet this month. Once you log some, this page will analyse your spending.")
         }
         return t("今個月支出 ", "Spending this month is ") + FeatureStore.maskedBalanceText(currentMonthExpenseMinor) + t("，撳下面嘅問題即刻有答案喵。", ". Tap a question below for an instant answer.")
     }
@@ -1818,6 +1826,20 @@ struct AccountsView: View {
                             .accessibilityHint(AppLanguage.text("撳入去睇戶口交易同設定期初結餘", "Shows account transactions and opening balance settings", code: appLanguage))
                             .listRowBackground(Theme.card)
                         }
+                    }
+
+                    // Round19：首次使用全部戶口 $0、淨值 $0，冇提示
+                    // 要設定期初結餘先有意義。
+                    if ledgerTransactions.isEmpty && FeatureStore.openingBalances.isEmpty {
+                        Section {
+                            Text(AppLanguage.text("未有交易，戶口結餘暫時全部係 $0。撳下面「期初結餘」填返而家各戶口實際有幾多，之後入帳就會自動加減；唔用嘅預設戶口唔使理。",
+                                                  "No transactions yet, so every balance is $0. Tap \"Opening balances\" below to enter what each account actually holds now — logging will then adjust them automatically. Preset accounts you don't use can be ignored.",
+                                                  code: appLanguage))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .listRowBackground(Theme.card)
                     }
 
                     Section {

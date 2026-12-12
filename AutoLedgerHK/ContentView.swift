@@ -30,6 +30,9 @@ enum AppLockPolicy {
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
+    // Round19：onboarding 閘門要知有冇任何交易（包括垃圾桶——
+    // 用過 app 嘅人唔應該再見引導頁）。
+    @Query private var allTransactions: [LedgerTransaction]
     // Round13：鎖定畫面 icon 跟 Dynamic Type 放大（以前固定 56pt）。
     @ScaledMetric(relativeTo: .largeTitle) private var lockIconSize: CGFloat = 56
     @State private var unlocked = AppLockPolicy.initialUnlocked(faceIDEnabled: FeatureStore.faceIDEnabled)
@@ -41,6 +44,10 @@ struct ContentView: View {
     // v4.1.7：外觀設定（深色／淺色／跟隨系統）。
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("appLanguage") private var appLanguage = "system"
+    // Round19：首次開啟引導頁完成標記。
+    @AppStorage(OnboardingPolicy.completedKey) private var hasCompletedOnboarding = false
+    @State private var showingOnboarding = false
+    @State private var didEvaluateOnboarding = false
 
     /// 外觀設定對應嘅 colorScheme：深色固定深色，淺色固定淺色，跟隨系統就由系統決定。
     private var preferredScheme: ColorScheme? {
@@ -79,9 +86,27 @@ struct ContentView: View {
         .toolbarColorScheme(.dark, for: .navigationBar, .tabBar)
         .preferredColorScheme(preferredScheme)
         .uiTestAXLarge()
+        .sheet(isPresented: $showingOnboarding, onDismiss: {
+            // Round19：引導頁關閉（完成／跳過／下拉）先標記完成，
+            // 跟住先請求通知授權——唔好一開 app 未講用途就彈。
+            hasCompletedOnboarding = true
+            if FeatureStore.notificationsEnabled {
+                NotificationHelper.requestAuthorization()
+            }
+        }) {
+            OnboardingView()
+        }
         .onAppear {
             if !unlocked {
                 authenticate()
+            } else {
+                evaluateOnboarding()
+            }
+        }
+        .onChange(of: unlocked) { _, isUnlocked in
+            // 鎖定畫面之上唔彈引導頁；解鎖之後先評估。
+            if isUnlocked {
+                evaluateOnboarding()
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -136,6 +161,23 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }
+            }
+        }
+    }
+
+    /// Round19：首次開啟評估。已有交易（舊用家升級）靜靜標記
+    /// 完成、照舊請求通知授權；全新用家彈引導頁，通知授權
+    /// 等引導頁關閉先請求（見 sheet onDismiss）。
+    private func evaluateOnboarding() {
+        guard !didEvaluateOnboarding else { return }
+        didEvaluateOnboarding = true
+        if OnboardingPolicy.shouldShow(hasCompleted: hasCompletedOnboarding,
+                                       transactionCount: allTransactions.count) {
+            showingOnboarding = true
+        } else if !hasCompletedOnboarding {
+            hasCompletedOnboarding = true
+            if FeatureStore.notificationsEnabled {
+                NotificationHelper.requestAuthorization()
             }
         }
     }
@@ -360,6 +402,40 @@ struct LedgerView: View {
             }
         }
         return groups
+    }
+
+    /// Round19：每日列表空狀態分類（見 LedgerEmptyStateKind）。
+    private var ledgerEmptyKind: LedgerEmptyStateKind {
+        LedgerEmptyStateKind.decide(
+            hasAnyTransaction: !transactions.isEmpty,
+            hasPending: !pendingTransactions.isEmpty,
+            isFiltering: !searchText.isEmpty
+                || filterCategory != "全部"
+                || filterAccount != "全部"
+                || filterDirection != "全部"
+                || filterTag != "全部"
+        )
+    }
+
+    private var ledgerEmptyText: String {
+        switch ledgerEmptyKind {
+        case .firstRun:
+            return AppLanguage.text("未有任何交易。撳右下角 + 手動新增，或者去「設定 → 自動記帳」設定捷徑，之後交易通知會自動入待確認。",
+                                    "No transactions yet. Tap + at the bottom right to add one manually, or set up the Shortcut in Settings → Auto Logging so transaction notifications enter pending confirmation automatically.",
+                                    code: appLanguage)
+        case .noMatches:
+            return AppLanguage.text("搵唔到符合搜尋／篩選嘅已確認交易。",
+                                    "No confirmed transactions match your search or filters.",
+                                    code: appLanguage)
+        case .pendingOnly:
+            return AppLanguage.text("呢個月未有已確認交易。上面嘅待確認交易撳 ✓ 確認之後，就會喺呢度列出並計入統計。",
+                                    "No confirmed transactions this month yet. Confirm the pending transactions above with ✓ and they will appear here and count in stats.",
+                                    code: appLanguage)
+        case .monthEmpty:
+            return AppLanguage.text("呢個月未有已確認交易。撳右下角 + 新增，或者撳上面月份箭嘴睇其他月份。",
+                                    "No confirmed transactions this month. Tap + at the bottom right to add one, or use the month arrows above to view other months.",
+                                    code: appLanguage)
+        }
     }
 
     private func scrollToJump(_ proxy: ScrollViewProxy) {
@@ -773,8 +849,30 @@ struct LedgerView: View {
                 }
                 if visibleDayGroups.isEmpty {
                     Section {
-                        Text(AppLanguage.text("呢個月未有已確認交易。撳右下角 + 新增，或者等銀行訊息自動入待確認。", "No confirmed transactions this month. Tap + at the bottom right to add one, or wait for a bank message to enter pending confirmation.", code: appLanguage))
-                            .foregroundStyle(Theme.secondaryText)
+                        // Round19：空狀態分四種講法。以前搜尋／篩選
+                        // 冇結果、得待確認、第一次用全部共用一句
+                        // 「等銀行訊息」——未設定捷徑根本唔會入，
+                        // 篩選緊嗰陣叫人新增亦講錯重點。
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(ledgerEmptyText)
+                                .foregroundStyle(Theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if ledgerEmptyKind == .noMatches {
+                                Button(AppLanguage.text("清除搜尋同篩選", "Clear search and filters", code: appLanguage)) {
+                                    searchText = ""
+                                    filterCategory = "全部"
+                                    filterAccount = "全部"
+                                    filterDirection = "全部"
+                                    filterTag = "全部"
+                                }
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Theme.accent)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                     .listRowBackground(Theme.card)
                 }

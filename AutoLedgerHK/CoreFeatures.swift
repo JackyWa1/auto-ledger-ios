@@ -2387,7 +2387,8 @@ enum LocalAIAnswer {
         case .convenience: return ["convenience", "7-eleven", "circle k"]
         case .shopping: return ["shopping"]
         case .entertainment: return ["entertainment", "movie", "cinema"]
-        case .medical: return ["medical", "doctor", "health", "clinic"]
+        // Round19：長者照顧歸醫療，英文問 elderly／nursing 都認到。
+        case .medical: return ["medical", "doctor", "health", "clinic", "hospital", "pharmacy", "elderly", "nursing"]
         case .home: return ["home", "utilities", "rent", "electricity"]
         case .education: return ["education", "school", "course"]
         case .misc: return ["misc"]

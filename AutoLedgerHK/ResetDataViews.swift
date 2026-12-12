@@ -34,6 +34,8 @@ enum DataResetter {
         "cardReminderCatchUpNotified", "anomalyNotifiedFingerprints",
         "subscriptionRadarIgnoredKeys", "subscriptionReminderHiddenKeys",
         "subscriptionReminderEnabled", "subscriptionRuleExpiryDates",
+        // Round19：重置後當新用家，首次開啟引導頁再顯示。
+        OnboardingPolicy.completedKey,
         "wishlistNickname", "widgetTodayExpenseMinor", "widgetPendingCount",
         "widgetDisplayCurrency", "widgetHideBalances",
         "widgetSnapshotDay", "widgetLanguage"

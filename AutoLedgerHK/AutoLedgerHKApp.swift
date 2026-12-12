@@ -10,17 +10,23 @@ struct AutoLedgerHKApp: App {
             UITestSupport.prepareDefaults()
         } else {
             PhoneWatchSession.shared.activate()
-            // Round9：總開關關咗就唔好開 app 彈授權框。
-            if FeatureStore.notificationsEnabled {
-                NotificationHelper.requestAuthorization()
-            }
+            Self.requestNotificationsIfOnboarded()
         }
         #else
         PhoneWatchSession.shared.activate()
-        if FeatureStore.notificationsEnabled {
+        Self.requestNotificationsIfOnboarded()
+        #endif
+    }
+
+    /// Round9：總開關關咗就唔好開 app 彈授權框。
+    /// Round19：全新用家（未完成 onboarding）唔喺啟動嗰陣彈，
+    /// 等引導頁講清楚用途、關閉之後先由 ContentView 請求。
+    private static func requestNotificationsIfOnboarded() {
+        let hasCompleted = UserDefaults.standard.bool(forKey: OnboardingPolicy.completedKey)
+        if FeatureStore.notificationsEnabled
+            && OnboardingPolicy.shouldRequestNotificationsOnLaunch(hasCompleted: hasCompleted) {
             NotificationHelper.requestAuthorization()
         }
-        #endif
     }
 
     var body: some Scene {

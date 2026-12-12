@@ -753,6 +753,8 @@ enum GeminiReceiptParser {
             "娱乐": .entertainment, "医疗": .medical, "家居水电": .home,
             "家居": .home, "教育": .education, "杂费": .misc, "杂项": .misc,
             "宠物": .misc, "宠物美容": .misc,
+            // Round19：長者照顧簡體分類歸醫療（跟 parser 慣例）。
+            "长者医疗": .medical, "养老": .medical, "护老": .medical,
             "服饰": .clothing, "服装": .clothing, "订阅": .subscription,
             "社交": .social, "美容": .beauty, "工资": .salary, "薪金": .salary,
             "其他": .other

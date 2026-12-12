@@ -47,6 +47,8 @@ enum UITestSupport {
         defaults.set(false, forKey: "faceIDEnabled")
         defaults.set(false, forKey: "hideBalances")
         defaults.set(false, forKey: "notificationsEnabled")
+        // Round19：截圖測試唔彈首次開啟引導頁。
+        defaults.set(true, forKey: OnboardingPolicy.completedKey)
         defaults.set(true, forKey: "featureCalendarEnabled")
         defaults.set(true, forKey: "featureBudgetEnabled")
         defaults.set(true, forKey: "featureNotesEnabled")

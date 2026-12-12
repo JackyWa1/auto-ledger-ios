@@ -1015,13 +1015,17 @@ enum BankMessageParser {
         if compact.contains("ocloctopus") {
             return true
         }
+        // Round19：樂悠咭係長者八達通，增值同八達通增值一樣係
+        // 轉賬唔係消費（用樂悠咭俾車費／買嘢冇增值字眼唔中）。
         let mentionsOctopus = combined.contains("octopus") || combined.contains("八達通")
+            || combined.contains("樂悠咭") || combined.contains("joyyou")
         guard mentionsOctopus else { return false }
         let topUpWording = ["增值", "top-up", "top up", "topup", "auto-reload", "auto reload"]
         if containsAny(combined, topUpWording) {
             return true
         }
         let merchantIsOctopus = merchantLower.contains("octopus") || merchant.contains("八達通")
+            || merchant.contains("樂悠咭") || merchantLower.contains("joyyou")
         guard merchantIsOctopus else { return false }
         if lower.contains("mox") || lower.contains("信用卡") {
             return true
@@ -1282,6 +1286,10 @@ enum BankMessageParser {
         "薪金", "出糧", "月薪", "工資", "工资", "薪酬", "底薪", "基本薪金",
         "花紅", "雙糧", "年終獎金", "獎金", "佣金", "津貼", "加班費",
         "遣散費", "長期服務金", "代通知金",
+        // Round19：長者福利金係政府收入，同津貼一樣歸薪金分類
+        // （「長者生活津貼／照顧者津貼」靠「津貼」已中，呢度補
+        // 簡稱生果金／長生津同綜援，以前入賬跌做其他／轉賬）。
+        "生果金", "長生津", "綜援",
         "payroll", "salary", "bonus", "allowance", "wages",
         "net pay", "gross pay"
     ]
@@ -1559,7 +1567,7 @@ enum BankMessageParser {
     private static let merchantCategoryTable: [(ExpenseCategory, [String])] = [
         (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
             // 茶餐廳／冰室
-            "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木",
+            "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
             // 燒味／粉麵
             "燒味", "燒臘", "燒鵝", "叉燒", "棋哥", "鏞記", "再興", "龍邦", "粉麵", "米線", "雲吞", "車仔麵", "牛腩", "麵家", "麵店", "麵館", "南記", "雲桂香", "三哥", "麥奀", "池記", "何洪記", "沾仔記", "擔擔麵", "魚蛋粉",
             // 壽司／韓燒／火鍋
@@ -1585,6 +1593,26 @@ enum BankMessageParser {
                  "寵物保險", "pet insurance", "寵物的士", "pet taxi", "寵物接送",
                  "貓奶粉", "狗奶粉", "寵物奶粉",
                  "寵物玩具", "貓玩具", "狗玩具", "寵物百貨", "寵物電器"]),
+        // Round19 長者交通（排喺長者醫療之前）：樂悠咭係長者八達通、
+        // 復康巴士係接載服務，唔好俾下面「復康」醫療字眼搶走。
+        (.transport, ["樂悠咭", "joyyou", "復康巴士", "長者乘車", "兩蚊乘車"]),
+        // Round19 長者／父母照顧（明確字眼，排喺超市／購物／美容／
+        // 家居之前）：護老院／陪診／平安鐘歸醫療（同父母醫療開支
+        // 一齊計）；「成人尿片」唔係嬰兒尿片（超市）、「營養奶粉／
+        // 安素」唔係超市奶粉、醫療類保險（住院／危疾／自願醫保）
+        // 歸醫療唔歸家居一般保險。裸「護理」唔入呢排，留返主醫療
+        // 排，等「美容護理中心」照歸美容。
+        (.medical, ["護老院", "安老院", "老人院", "護老中心", "安老中心",
+                    "日間護理", "長者護理", "長者日間", "陪診", "私家看護",
+                    "上門護理", "家居照顧", "長者中心", "長者健康",
+                    "平安鐘", "長者安居", "耆康", "長者膳食", "送飯服務",
+                    "成人尿片", "成人紙尿", "營養奶粉", "營養補充",
+                    "安素", "加營素", "ensure",
+                    "助聽器", "輪椅", "配眼鏡", "老花眼鏡", "驗眼",
+                    "視光中心", "住院保險", "危疾保險", "自願醫保",
+                    "醫療保險", "長者醫療券", "醫療券",
+                    "nursing home", "elderly care", "elderly health",
+                    "hearing aid", "wheelchair"]),
         (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車", "易通行", "tunnel", "toll", "parking"]),
         (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
         (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
@@ -1618,21 +1646,45 @@ enum BankMessageParser {
                  "動物領養", "寵物善終", "寵物火化"]),
         (.medical, ["醫院", "診所", "藥房", "牙科", "牙醫", "hospital", "clinic", "pharmacy", "healthcare", "dental",
             // 診所／牙醫／中醫／物理治療／藥房鏈
-            "中醫", "物理治療", "physio", "physical therapy", "針灸", "跌打", "骨傷", "中藥", "藥行", "龍豐", "華潤堂", "余仁生", "位元堂", "維特健靈", "馬百良", "濟生堂", "gleneagles", "eu yan sang", "wai yuen tong", "vita green", "醫療", "醫務", "卓健", "醫思", "專科", "眼科", "皮膚科", "婦科", "兒科", "耳鼻喉", "箍牙", "植牙", "洗牙", "心理治療"]),
+            "中醫", "物理治療", "physio", "physical therapy", "針灸", "跌打", "骨傷", "中藥", "藥行", "龍豐", "華潤堂", "余仁生", "位元堂", "維特健靈", "馬百良", "濟生堂", "gleneagles", "eu yan sang", "wai yuen tong", "vita green", "醫療", "醫務", "卓健", "醫思", "專科", "眼科", "皮膚科", "婦科", "兒科", "耳鼻喉", "箍牙", "植牙", "洗牙", "心理治療",
+            // Round19 長者／父母醫療：公立門診覆診、檢查、復康、
+            // 慢性病用品、牙眼耳。以前「普通科門診／急症室／覆診／
+            // 住院／驗血／身體檢查／職業治療」全部跌做其他。
+            // 「護理中心／護理員」放主排（美容排先）：美容護理歸
+            // 美容，淨護理中心先歸醫療。
+            "門診", "急症室", "覆診", "住院", "手術", "配藥", "藥物",
+            "西藥", "處方藥", "驗血", "身體檢查", "健康檢查", "體檢",
+            "磁力共振", "超聲波", "大腸鏡", "胃鏡", "心電圖",
+            "骨質密度", "職業治療", "言語治療", "復康", "護理中心",
+            "護理員", "老人科", "老年科", "骨科", "心臟科", "精神科",
+            "腫瘤科", "泌尿科", "腸胃科", "腦神經", "假牙", "杜牙根",
+            "白內障", "青光眼", "黃斑", "助行器", "拐杖", "血壓計",
+            "血糖機", "血糖試紙", "保健品", "維他命", "鈣片", "魚油",
+            "葡萄糖胺", "益生菌", "化療", "電療", "洗腎", "透析",
+            "糖尿", "血壓藥",
+            "疫苗", "衞生署", "衛生署", "醫管局", "ha go",
+            "occupational therapy", "speech therapy", "rehabilitation",
+            "health check", "blood test", "mri scan", "ct scan",
+            "ultrasound", "endoscopy", "colonoscopy", "cataract",
+            "vaccination"]),
         (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書簿", "校車", "托兒", "興趣班",
             // 書店
             "書店", "書局", "誠品", "eslite", "印書館", "bookstore", "page one", "文具"]),
         (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
             // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
             // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
-            "家用", "交租", "房租", "租屋", "供樓", "按揭", "水電煤", "家傭", "外傭", "工人姐姐"]),
+            "家用", "交租", "房租", "租屋", "供樓", "按揭", "水電煤", "家傭", "外傭", "工人姐姐",
+            // Round19 供養父母同家用一樣歸家居（父母醫療費含
+            // 醫療／覆診等字眼會先中醫療排，唔入呢度）。
+            "孝親", "供養父母", "贍養費"]),
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         (.social, ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"])
     ]
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
     private static let paymentMethodWords = [
-        "八達通", "octopus", "mox", "wechat", "微信", "alipay", "支付寶", "payme", "銀包", "wallet", "apple pay"
+        // Round19：樂悠咭係長者八達通，係付款方式唔係商戶名。
+        "八達通", "octopus", "樂悠咭", "joyyou", "mox", "wechat", "微信", "alipay", "支付寶", "payme", "銀包", "wallet", "apple pay"
     ]
 
     /// 商戶名係咪真名（唔係「未知商戶」／付款方式本身／OCR 佔位名）。
@@ -1667,7 +1719,8 @@ enum BankMessageParser {
         // 改過一次會記入商戶規則。
         let merchantIsUnknownOrPayment = merchant == unknownMerchant
             || paymentMethodWords.contains { merchantLower.contains($0) }
-        if merchantIsUnknownOrPayment && (messageLower.contains("八達通") || messageLower.contains("octopus")) {
+        if merchantIsUnknownOrPayment && (messageLower.contains("八達通") || messageLower.contains("octopus")
+            || messageLower.contains("樂悠咭") || messageLower.contains("joyyou")) {
             return .transport
         }
         // (b) 商戶表搵唔到，先用返原本全文規則，但 haystack 要剔走付款方式字。
@@ -1692,20 +1745,42 @@ enum BankMessageParser {
                      "寵物食品", "寵物用品", "貓罐頭", "狗罐頭",
                      "pet food", "pet shop", "petshop", "q-pets",
                      "whiskers n paws", "petkit", "小佩"]),
+            // Round19：明確長者照顧字眼排喺超市／餐飲之前——
+            // 「成人尿片／營養奶粉」唔係超市、「送飯服務」唔係
+            // 餐飲 food、「住院保險」唔係家居一般保險（家居排喺
+            // 下面）。津貼排喺上面：照顧者津貼照歸薪金收入。
+            (.medical, ["護老院", "安老院", "老人院", "日間護理",
+                        "長者護理", "陪診", "私家看護", "上門護理",
+                        "家居照顧", "長者中心", "長者健康", "平安鐘",
+                        "長者安居", "耆康", "送飯服務", "成人尿片",
+                        "成人紙尿", "營養奶粉", "營養補充", "安素",
+                        "加營素", "助聽器", "輪椅", "配眼鏡",
+                        "老花眼鏡", "住院保險", "危疾保險", "自願醫保",
+                        "醫療券", "nursing home", "elderly care",
+                        "hearing aid", "wheelchair"]),
             (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
             (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]),
             (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking"]),
-            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶"]),
+            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂"]),
             // 寵物排醫療之前：寵物醫院／獸醫歸雜費（明確字眼已喺上面先判）。
             (.misc, ["寵物", "-pets", " pets", "pets ", "petsorder",
                      "pet store", "pet supplies", "pet care",
                      "逗貓棒", "貓抓板", "貓爬架", "狗尿墊", "豆腐砂",
                      "royal canin", "orijen", "whiskas", "pedigree",
                      "purina", "動物領養"]),
-            (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental", "物理治療", "physio", "physical therapy", "針灸", "中藥", "余仁生", "位元堂", "華潤堂"]),
+            (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental", "物理治療", "physio", "physical therapy", "針灸", "中藥", "余仁生", "位元堂", "華潤堂",
+                        // Round19：門診覆診／檢查／復康／慢性病用品。
+                        "門診", "急症室", "覆診", "住院", "手術", "配藥",
+                        "藥物", "驗血", "身體檢查", "健康檢查", "體檢",
+                        "磁力共振", "超聲波", "大腸鏡", "胃鏡", "心電圖",
+                        "職業治療", "言語治療", "復康", "護理中心",
+                        "老人科", "老年科", "假牙", "白內障", "助行器",
+                        "血壓計", "血糖試紙", "保健品", "疫苗",
+                        "衞生署", "衛生署", "醫管局",
+                        "health check", "blood test", "rehabilitation"]),
             (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書店", "書局", "誠品", "eslite", "bookstore", "文具", "書簿", "校車", "托兒", "興趣班"]),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
-            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭"]),
+            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費"]),
             (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]),
             (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]),
             (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]),
@@ -1851,7 +1926,7 @@ enum BankMessageParser {
     /// 「增值」要增值去呢啲戶口／工具先算強轉賬字眼；
     /// 淨係寫「增值」而商戶係已知消費商戶，當支出。
     private static let topUpAccountKeywords = [
-        "戶口", "帳戶", "賬戶", "八達通", "octopus", "信用卡", "銀包", "wallet", "apple pay"
+        "戶口", "帳戶", "賬戶", "八達通", "octopus", "樂悠咭", "joyyou", "信用卡", "銀包", "wallet", "apple pay"
     ]
 
     /// 強交易字眼：出現就贏推廣字眼，真收據／真交易照常入帳。
@@ -1972,6 +2047,13 @@ enum BankMessageParser {
         "Q-PETS", "Whiskers N Paws", "寵物國度", "寵物城",
         "愛護動物協會", "SPCA", "城大動物醫療中心", "動物醫院",
         "獸醫診所", "寵物美容", "貓糧訂購", "貓糧", "狗糧",
-        "小佩", "Petkit", "Pets Central", "Creature Comforts"
+        "小佩", "Petkit", "Pets Central", "Creature Comforts",
+        // Round19：長者照顧／醫療／樂悠咭，冇商戶標籤都抽到
+        // 商戶，方向唔肯定嗰陣當支出（樂悠咭增值上面已先判
+        // 轉賬，唔會因為呢度變支出）。
+        "樂悠咭", "護老院", "安老院", "老人院", "平安鐘",
+        "長者中心", "長者健康中心", "陪診", "助聽器", "輪椅",
+        "覆診", "急症室", "身體檢查", "長者醫療券", "孝親費",
+        "家用", "成人尿片", "營養奶粉"
     ]
 }
