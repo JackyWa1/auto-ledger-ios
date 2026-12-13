@@ -409,7 +409,9 @@ enum LedgerStats {
             totals[transaction.category, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [CategoryTotal] = []
-        for (category, total) in totals {
+        // Round64：總額啱啱好 0（零金額／支出退款相抵）唔出分類行，
+        // 唔係統計頁多一行 0% 佔位、圖例多個冇數嘅分類。
+        for (category, total) in totals where total != 0 {
             result.append(CategoryTotal(category: category, total: total))
         }
         // 同額按分類名排，排行結果穩定，唔受 Dictionary 次序影響（Round 5）。

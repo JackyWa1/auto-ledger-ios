@@ -1215,6 +1215,15 @@ enum ChingCSVImporter {
         "快遞": "雜費", "郵費": "雜費",
         "郵寄": "雜費", "香港郵政": "雜費",
         "順豐寄件": "雜費",
+        // Round64：街坊維修小服務分類建議（修鞋改衫
+        // 服飾、修錶手機電腦維修購物、曬相證件相雜
+        // 費、電器維修清潔公司家居），跟 parser 慣例。
+        "修鞋": "服飾", "補鞋": "服飾",
+        "改衫": "服飾", "改褲": "服飾",
+        "裁縫": "服飾", "修錶": "購物",
+        "手機維修": "購物", "電腦維修": "購物",
+        "曬相": "雜費", "證件相": "雜費",
+        "電器維修": "家居水電", "清潔公司": "家居水電",
         // Round53：教育分類預設建議按性質分（跟
         // parser 慣例：教育開支網課培訓進修語言專
         // 業考試教材講座一律教育、培訓教育中心租金
@@ -1584,7 +1593,9 @@ enum ChingCSVImporter {
         if clean.hasPrefix("\u{FEFF}") {
             clean = String(clean.dropFirst())
         }
-        let lines = clean.components(separatedBy: .newlines)
+        // Round64：引號入面嘅換行（備註／商戶多行）唔切開，
+        // 同月結單匯入一致；以前逐行切會將一筆拆做兩筆壞行。
+        let lines = splitCSVRecords(clean)
             .filter { !$0.replacingOccurrences(of: "\u{FEFF}", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard lines.count > 1 else { return [] }
@@ -1612,9 +1623,11 @@ enum ChingCSVImporter {
             let currencyCode = field(currencyCol).uppercased().isEmpty ? "HKD" : field(currencyCol).uppercased()
             let hkdMinor = minorUnits(field(hkdCol), currencyCode: "HKD") ?? 0
             let direction: TransactionDirection
+            // Round64：中文 Type（收入／轉賬／轉帳）都要認，
+            // 以前全部跌做支出，收入變支出、轉賬變支出。
             switch field(typeCol).lowercased() {
-            case "income": direction = .income
-            case "transfer": direction = .transfer
+            case "income", "收入": direction = .income
+            case "transfer", "轉賬", "轉帳": direction = .transfer
             default: direction = .expense
             }
             let description = field(descriptionCol)
@@ -1851,8 +1864,17 @@ enum ChingCSVImporter {
 
     /// 金額文字 → minor units（JPY／KRW 冇小數，THB 同其餘兩位）。支援千分位逗號。
     static func minorUnits(_ text: String, currencyCode: String) -> Int? {
-        let cleaned = text.replacingOccurrences(of: ",", with: "")
+        // Round64：金額欄帶 HK$／$／空格、或者負號（銀行寫法
+        // "-128.00" 支出）都要入到；方向由 Type 欄決定，
+        // 金額取絕對值，同月結單匯入一致。
+        var cleaned = text.replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: " ", with: "")
             .trimmingCharacters(in: .whitespaces)
+        for prefix in ["HK$", "hk$", "$", "-HK$", "-$", "+"] where cleaned.hasPrefix(prefix) {
+            cleaned = String(cleaned.dropFirst(prefix.count))
+            break
+        }
+        if cleaned.hasPrefix("-") { cleaned = String(cleaned.dropFirst()) }
         guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else {
             return nil
         }
@@ -1869,17 +1891,70 @@ enum ChingCSVImporter {
     }
 
     static func parseDate(_ text: String) -> Date? {
-        let formats = ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"]
+        // Round64：ISO "T" 分隔都要認；解析完回讀年月日對返原文，
+        // 唔俾寬鬆解析將 2026-02-31 靜靜雞變 3 月 3 號入帳。
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let formats = ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd",
+                       "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss"]
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
         for format in formats {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
             formatter.dateFormat = format
-            if let date = formatter.date(from: text.trimmingCharacters(in: .whitespaces)) {
+            if let date = formatter.date(from: trimmed) {
+                let parts = trimmed.prefix(10).split(separator: "-")
+                if parts.count == 3, let year = Int(parts[0]),
+                   let month = Int(parts[1]), let day = Int(parts[2]) {
+                    let components = calendar.dateComponents([.year, .month, .day], from: date)
+                    if components.year != year || components.month != month
+                        || components.day != day {
+                        return nil
+                    }
+                }
                 return date
             }
         }
         return nil
+    }
+
+    /// Round64：按 CSV record 切行（引號內換行唔切、"" 轉義），
+    /// 引號唔成對就退返逐行切，唔好黏埋之後所有行。
+    static func splitCSVRecords(_ text: String) -> [String] {
+        var records: [String] = []
+        var current = ""
+        var inQuotes = false
+        var index = text.startIndex
+        while index < text.endIndex {
+            let char = text[index]
+            if char == "\"" {
+                let next = text.index(after: index)
+                if inQuotes && next < text.endIndex && text[next] == "\"" {
+                    current.append(char)
+                    current.append(text[next])
+                    index = text.index(after: next)
+                    continue
+                }
+                inQuotes.toggle()
+                current.append(char)
+                index = next
+                continue
+            }
+            if (char == "\n" || char == "\r") && !inQuotes {
+                records.append(current)
+                current = ""
+                index = text.index(after: index)
+                continue
+            }
+            current.append(char)
+            index = text.index(after: index)
+        }
+        if inQuotes {
+            return text.components(separatedBy: .newlines)
+        }
+        records.append(current)
+        return records
     }
 
     /// CSV 一行解析：引號內逗號唔切、"" 轉義、BOM 喺 parse() 已剝。

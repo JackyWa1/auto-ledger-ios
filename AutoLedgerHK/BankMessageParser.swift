@@ -1546,6 +1546,13 @@ enum BankMessageParser {
                 directionAmbiguous = false
             }
         }
+        // CI 修復：FPS 商戶付款（轉數快付款＋收款人：
+        // 商戶）係支出，唔俾「收款人」標籤入面嘅收款
+        // 字眼經供應商收入判斷拗做收入。
+        if isFPSMerchantPayment(lower) {
+            direction = .expense
+            directionAmbiguous = false
+        }
         // Round54：積分／里數／優惠券兌換機票酒店唔
         // 係現金支出——機票入咗支出方向詞表之後，
         // 「以積分兌換 HKD 100 機票」會俾最近方向
@@ -2078,6 +2085,14 @@ enum BankMessageParser {
            let lifeCat = lifeServiceCategory(
                merchantLower: merchantLower, in: lower) {
             category = lifeCat
+        }
+        // Round64：街坊維修小服務分類覆寫（修鞋改衫
+        // 服飾、修錶手機電腦維修購物、曬相證件相雜
+        // 費、電器維修清潔公司家居），唔俾商戶表搶走。
+        if !octopusTopUp,
+           let repairCat = dailyRepairCategory(
+               merchantLower: merchantLower, in: lower) {
+            category = repairCat
         }
         // Round54：積分兌換機票分類照舊其他，唔俾商
         // 戶表「機票」搶做交通支出（方向上面已拗返
@@ -2754,6 +2769,11 @@ enum BankMessageParser {
     /// 俾捷徑直接入帳用：文字係咪似收入（收款／退款／入賬）。
     static func looksLikeIncome(_ text: String) -> Bool {
         let lower = text.lowercased()
+        // CI 修復：FPS 商戶付款（轉數快付款＋收款人）
+        // 唔係收入，收款人只係標籤。
+        if isFPSMerchantPayment(lower) {
+            return false
+        }
         // Round60：錢包增值提現朋友轉帳唔係收入；消費券
         // 派發／回贈入錢包先係收入，排最前唔俾消費字眼搶。
         if let eWallet = eWalletKind(in: lower) {
@@ -2773,6 +2793,12 @@ enum BankMessageParser {
         // Round63：洗衣／寄件／家居維修開支唔係收入，
         // 退款先係收入。
         if lifeServiceCategory(
+            merchantLower: lower, in: lower) != nil {
+            return containsAny(lower, ["退款", "退回", "refund"])
+        }
+        // Round64：修鞋改衫／維修／曬相開支唔係收
+        // 入，退款先係收入。
+        if dailyRepairCategory(
             merchantLower: lower, in: lower) != nil {
             return containsAny(lower, ["退款", "退回", "refund"])
         }
@@ -3074,6 +3100,13 @@ enum BankMessageParser {
         // Round63：洗衣／寄件／家居維修係支出商戶，
         // 退款商戶唔係。
         if lifeServiceCategory(
+            merchantLower: merchantLower, in: lower) != nil {
+            return !containsAny(merchantLower + lower,
+                                ["退款", "退回", "refund"])
+        }
+        // Round64：街坊維修小服務係支出商戶，退款
+        // 商戶唔係。
+        if dailyRepairCategory(
             merchantLower: merchantLower, in: lower) != nil {
             return !containsAny(merchantLower + lower,
                                 ["退款", "退回", "refund"])
@@ -3721,6 +3754,12 @@ enum BankMessageParser {
             merchantLower: lower, in: lower) != nil {
             return false
         }
+        // Round64：修鞋改衫／維修／曬相「轉賬成功」
+        // 係俾外人嘅錢，唔係自己戶口轉賬。
+        if dailyRepairCategory(
+            merchantLower: lower, in: lower) != nil {
+            return false
+        }
         // Round25：過大禮／人情／婚宴訂金「轉賬成功」係俾
         // 外人嘅錢，唔係自己戶口之間轉賬，唔算強轉賬字眼；
         // 信用卡還款／增值照舊係。
@@ -4050,6 +4089,12 @@ enum BankMessageParser {
         // Round63：洗衣／寄件／家居維修係外部收支，
         // 唔填轉賬目的地。
         if lifeServiceCategory(
+            merchantLower: merchant.lowercased(), in: lower) != nil {
+            return nil
+        }
+        // Round64：街坊維修小服務係外部收支，唔填
+        // 轉賬目的地。
+        if dailyRepairCategory(
             merchantLower: merchant.lowercased(), in: lower) != nil {
             return nil
         }
@@ -13959,6 +14004,22 @@ enum BankMessageParser {
     /// 費用）、利息贏回贈。FPS排除收款／商戶付款／
     /// 零售商戶／薪金租金捐款還款增值，入票排除薪
     /// 金租金支票（照各自收入分類）。
+    /// CI 修復：FPS 商戶付款寫法「轉數快付款 HKD 52，
+    /// 收款人：金華茶餐廳」係俾商戶嘅支出——「收款人」
+    /// 係標籤唔係收款證據，唔好俾各 Kind 供應商收入
+    /// 判斷（收款字眼＋冇已付款排除）拗做收入。退款／
+    /// 收到／已入賬／向你付款照舊收入，唔入呢度。
+    private static func isFPSMerchantPayment(_ lower: String) -> Bool {
+        lower.contains("收款人")
+            && containsAny(lower, ["轉數快付款", "fps付款",
+                                   "轉數快支付", "fps支付",
+                                   "已付款", "付款成功"])
+            && !containsAny(lower, ["退款", "退回", "refund",
+                                    "收到", "已入賬", "已入帳",
+                                    "向你付款", "收款成功",
+                                    "credited", "received"])
+    }
+
     private static func bankFeesKind(
         in lower: String, merchantLower: String = ""
     ) -> BankFeesKind? {
@@ -15453,8 +15514,63 @@ enum BankMessageParser {
         return nil
     }
 
+    // Round64：香港街坊維修小服務按性質分，唔開新
+    // 分類——修鞋補鞋改衫改褲車邊裁縫歸服飾（同買
+    // 衫鞋襪一致）；修錶換錶帶手機爆mon電腦維修歸
+    // 購物（同手錶手機電腦一致）；曬相沖曬證件相過
+    // 膠歸雜費；電器雪櫃維修清潔公司地氈窗簾清洗歸
+    // 家居水電（同家居維修清潔一致）。以前全部未知
+    // 商戶跌其他。排除：津貼薪金工資收入（薪金）、
+    // 婚紗婚禮（社交）、校服校鞋（教育）、寵物醫院
+    // 診所照舊。
+    private static let clothingRepairKeywords = [
+        "修鞋", "補鞋", "鞋匠", "改衫", "改褲",
+        "車褲腳", "車邊", "改衣", "裁縫", "修補衣服"
+    ]
+    private static let gadgetRepairKeywords = [
+        "修錶", "換錶帶", "換錶電池", "手機維修",
+        "爆mon", "換mon", "電腦維修", "平板維修"
+    ]
+    private static let photoServiceKeywords = [
+        "曬相", "沖曬", "證件相", "過膠"
+    ]
+    private static let homeServiceKeywords = [
+        "電器維修", "雪櫃維修", "清潔公司",
+        "地氈清洗", "窗簾清洗"
+    ]
+    private static func dailyRepairCategory(
+        merchantLower: String, in lower: String
+    ) -> ExpenseCategory? {
+        let text = merchantLower + " " + lower
+        if containsAny(text, ["薪金", "工資", "佣金", "獎金",
+                              "津貼", "員工收入", "婚紗",
+                              "婚禮", "校服", "校鞋",
+                              "寵物", "醫院", "診所"]) {
+            return nil
+        }
+        if containsAny(text, clothingRepairKeywords) {
+            return .clothing
+        }
+        if containsAny(text, gadgetRepairKeywords) {
+            return .shopping
+        }
+        if containsAny(text, homeServiceKeywords) {
+            return .home
+        }
+        if containsAny(text, photoServiceKeywords) {
+            return .misc
+        }
+        return nil
+    }
+
     private static func classify(merchant: String, messageLower: String) -> ExpenseCategory {
         let merchantLower = merchant.lowercased()
+        // Round64：街坊維修小服務先按性質分（修鞋改
+        // 衫服飾、維修購物、曬相雜費、電器清潔家居）。
+        if let repairCat = dailyRepairCategory(
+            merchantLower: merchantLower, in: messageLower) {
+            return repairCat
+        }
         // Round63：生活服務先按性質分（洗衣／家居
         // 維修家居、寄件快遞雜費；便利店寄件唔跌
         // 便利店，代繳已喺 lifeService 排除）。

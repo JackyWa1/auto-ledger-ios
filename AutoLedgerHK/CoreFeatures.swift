@@ -573,7 +573,9 @@ enum FeatureStore {
     ]
 
     static func exchangeRate(for currencyCode: String) -> Double {
-        let code = currencyCode.uppercased()
+        // Round64：備份／匯入嘅貨幣代碼可能帶空白（" jpy "），
+        // 唔 trim 會認唔到匯率表當 1.0，統計成倍錯。
+        let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if code == "HKD" { return 1.0 }
         // 儲存匯率異常（0／負數／inf）唔可以令外幣金額變 0 或者負數，用返後備匯率。
         if let stored = exchangeRates[code], stored > 0, stored.isFinite {
@@ -582,26 +584,37 @@ enum FeatureStore {
         return fallbackExchangeRates[code] ?? 1.0
     }
 
+    /// Round64：換算結果封頂（HK$1 兆 minor），損壞備份嘅
+    /// Int.max 金額唔可以令 Int(Double) 溢出 crash 統計頁。
+    static let maxConvertedMinor = 100_000_000_000_000
+    static func clampedMinor(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int(min(Double(maxConvertedMinor),
+                       max(-Double(maxConvertedMinor), value.rounded())))
+    }
+
     static func hkdEquivalent(amountMinor: Int, currencyCode: String) -> Int {
-        let code = currencyCode.uppercased()
-        if code == "HKD" { return amountMinor }
+        let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if code == "HKD" {
+            return min(maxConvertedMinor, max(-maxConvertedMinor, amountMinor))
+        }
         let rate = exchangeRate(for: code)
         let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
-        return Int((Double(amountMinor) / divisor * rate * 100.0).rounded())
+        return clampedMinor(Double(amountMinor) / divisor * rate * 100.0)
     }
 
     /// v4.1.3：將一筆交易換算做用戶揀咗嘅顯示貨幣（minor units）。
     /// 先經港幣（匯率表：1 單位外幣 = 幾多港幣），再除以顯示貨幣嘅匯率。
     /// JPY 顯示貨幣冇小數位，其餘用分。
     static func convertedMinor(amountMinor: Int, currencyCode: String) -> Int {
-        let display = displayCurrency.uppercased()
+        let display = displayCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let hkdMinor = hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
         if display == "HKD" { return hkdMinor }
         let displayRate = exchangeRate(for: display)
         if displayRate <= 0 { return hkdMinor }
         let displayMajor = Double(hkdMinor) / 100.0 / displayRate
         let multiplier = (display == "JPY" || display == "KRW") ? 1.0 : 100.0
-        return Int((displayMajor * multiplier).rounded())
+        return clampedMinor(displayMajor * multiplier)
     }
 
     /// v4.1.11：一筆交易嘅顯示貨幣金額。匯入交易有原檔港幣金額（hkdMinor > 0）
@@ -667,13 +680,19 @@ enum AccountBalanceCalculator {
         "cash": "現金", "octopus": "八達通", "credit card": "信用卡",
         "creditcard": "信用卡", "bank": "銀行", "wechat": "WeChat Pay",
         "wechatpay": "WeChat Pay", "alipay": "AlipayHK", "alipayhk": "AlipayHK",
-        "payme": "PayMe"
+        "payme": "PayMe",
+        // Round64：匯入／備份常見寫法，唔合併會變兩個戶口分開計。
+        "alipay hk": "AlipayHK", "we chat pay": "WeChat Pay",
+        "octopus card": "八達通", "credit-card": "信用卡"
     ]
 
     /// 戶口名正規化：trim、空當現金、已知英文別名／大小寫合併做 preset 名。
     /// 自訂戶口名原樣保留（只 trim），唔亂合併唔同嘅自訂戶口。
     static func canonicalAccountName(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round64：內部連續空白／全形空白壓做一個空格，
+        // "WeChat  Pay" 同 preset 係同一戶口。
+        let trimmed = raw.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }.joined(separator: " ")
         if trimmed.isEmpty { return "現金" }
         if presetAccounts.contains(trimmed) { return trimmed }
         let key = trimmed.lowercased()
@@ -798,12 +817,23 @@ enum OpeningBalanceParser {
             trimmed = String(trimmed.dropFirst().dropLast())
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        // Round64：負號喺貨幣標記前（"-HK$5,000"／"-$5"）都要認，
+        // 以前只認 "HK$-5,000"，貼上銀行負結餘會回 nil 儲存唔到。
+        var signSeen = false
+        if let first = trimmed.first, "-−–+".contains(first) {
+            signSeen = true
+            if first != "+" { negative = true }
+            trimmed = String(trimmed.dropFirst())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         for prefix in ["HK$", "hk$", "$"] where trimmed.hasPrefix(prefix) {
             trimmed = String(trimmed.dropFirst(prefix.count))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             break
         }
+        // 雙重符號（"--5"／"-HK$-5"）唔合法，唔好靜靜雞當負數。
         if let first = trimmed.first, "-−–+".contains(first) {
+            if signSeen { return nil }
             if first != "+" { negative = true }
             trimmed = String(trimmed.dropFirst())
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1560,9 +1590,14 @@ struct BackupPreferences: Codable, Equatable {
     /// 覆寫還原套用。字串值做白名單，唔俾損壞／偽造備份寫入
     /// Picker 認唔到嘅值令設定頁空白。
     func apply() {
-        if let displayCurrency = displayCurrency,
-           !displayCurrency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            FeatureStore.displayCurrency = displayCurrency
+        // Round64：顯示貨幣做白名單＋正規化，唔俾損壞備份寫入
+        // "XXX"／" jpy " 令 Picker 空白、換算當 1.0。
+        if let displayCurrency = displayCurrency {
+            let code = displayCurrency
+                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if FeatureStore.fallbackExchangeRates[code] != nil {
+                FeatureStore.displayCurrency = code
+            }
         }
         if let hideBalances = hideBalances { FeatureStore.hideBalances = hideBalances }
         if let dateFormat = dateFormat,
@@ -1991,7 +2026,8 @@ enum BackupHelper {
             return AppLanguage.text("檔案格式唔啱，唔係本 app 嘅備份檔，冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。", "File format doesn't match — this isn't a backup file from this app, so nothing was restored. Please choose a backup exported from Meowneys.")
         }
         // v4.1.6：還原前檢查版本，太新就唔還原。
-        if backup.version > supportedBackupVersion {
+        // Round64：版本 0／負數係損壞檔，唔好當舊版照還原。
+        if backup.version < 1 || backup.version > supportedBackupVersion {
             return AppLanguage.text(
                 "備份檔版本太新（v" + String(backup.version) + "），呢個版本 app 唔支援，請更新 app 再試。",
                 "Backup file version is too new (v" + String(backup.version) + ") — this app version doesn't support it. Please update the app and try again."
@@ -2000,13 +2036,22 @@ enum BackupHelper {
         let descriptor = FetchDescriptor<LedgerTransaction>()
         let existing = (try? context.fetch(descriptor)) ?? []
         var byFingerprint: [String: LedgerTransaction] = [:]
-        for transaction in existing where byFingerprint[transaction.fingerprint] == nil {
+        // Round64：空指紋唔入索引——以前全部空指紋交易撞埋一齊，
+        // 備份入面得第一筆入到，其餘靜靜雞當重複跳過。
+        for transaction in existing
+        where !transaction.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && byFingerprint[transaction.fingerprint] == nil {
             byFingerprint[transaction.fingerprint] = transaction
         }
         var inserted = 0
         var updated = 0
         for item in backup.transactions {
-            if let current = byFingerprint[item.fingerprint] {
+            // Round64：空／空白指紋逐筆俾新 UUID，唔互相撞；
+            // 金額消毒（負數取絕對值、封頂），唔俾損壞備份毒統計。
+            let itemFingerprint = item.fingerprint
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? UUID().uuidString : item.fingerprint
+            if let current = byFingerprint[itemFingerprint] {
                 // Round17 家庭共享單調同步：以前指紋撞就成筆跳過，
                 // 屋企人喺另一部機確認咗待確認、刪咗重複買餸、補咗
                 // AA 分帳資料，合併返嚟全部唔生效，共享帳本永遠係舊版。
@@ -2032,17 +2077,19 @@ enum BackupHelper {
                 if changed { updated += 1 }
                 continue
             }
+            let cleanCurrency = item.currencyCode
+                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let transaction = LedgerTransaction(
                 createdAt: item.createdAt,
-                amountMinor: item.amountMinor,
-                currencyCode: item.currencyCode,
+                amountMinor: item.amountMinor == Int.min ? FeatureStore.maxConvertedMinor : min(FeatureStore.maxConvertedMinor, abs(item.amountMinor)),
+                currencyCode: cleanCurrency.isEmpty ? "HKD" : cleanCurrency,
                 direction: TransactionDirection(rawValue: item.directionRaw) ?? .expense,
                 merchant: item.merchant,
                 category: ExpenseCategory(rawValue: item.categoryRaw) ?? .other,
                 cardLast4: item.cardLast4,
                 sender: item.sender,
                 rawMessage: item.rawMessage,
-                fingerprint: item.fingerprint,
+                fingerprint: itemFingerprint,
                 needsReview: item.needsReview,
                 source: TransactionSource(rawValue: item.sourceRaw) ?? .manual,
                 status: TransactionStatus(rawValue: item.statusRaw) ?? .confirmed,
@@ -2055,16 +2102,16 @@ enum BackupHelper {
             transaction.ledgerName = itemLedger.isEmpty ? "個人" : itemLedger
             transaction.customCategoryName = item.customCategoryName
             transaction.splitInfo = item.splitInfo
-            transaction.cashbackMinor = item.cashbackMinor
+            transaction.cashbackMinor = min(FeatureStore.maxConvertedMinor, max(0, item.cashbackMinor))
             transaction.tags = item.tags
             transaction.destinationAccount = item.destinationAccount
-            transaction.hkdMinor = item.hkdMinor ?? 0
+            transaction.hkdMinor = min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0))
             transaction.isTrashed = item.isTrashed
             transaction.trashedAt = item.trashedAt
             transaction.aiSuggestedCategoryRaw = item.aiSuggestedCategoryRaw
             transaction.receiptPhotoData = item.receiptPhotoData
             context.insert(transaction)
-            byFingerprint[item.fingerprint] = transaction
+            byFingerprint[itemFingerprint] = transaction
             inserted += 1
         }
         // Round8：帳本名先正規化（trim、去空、去重）；備份交易所屬帳本
@@ -2155,7 +2202,10 @@ enum BackupHelper {
                 .components(separatedBy: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-            if !tags.isEmpty {
+            // Round64：空指紋交易還原時攞咗新 UUID，標籤冇得對應，
+            // 唔好用空 key 寫入 sidecar 污染其他交易。
+            if !tags.isEmpty,
+               !item.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 restoredTags[item.fingerprint] = tags
             }
         }

@@ -169,6 +169,19 @@ final class Round59HKBankFeesTests: XCTestCase {
             XCTAssertEqual(parsed.direction, .expense)
             XCTAssertEqual(parsed.category, .dining)
         }
+        // CI 修復：收款人標籤唔係收款證據，轉數快付
+        // 款俾茶餐廳係餐飲支出唔係收入。
+        switch BankMessageParser.parse("轉數快付款 HKD 52.00，收款人：金華茶餐廳") {
+        case .ignored(let reason):
+            XCTFail("預期成功解析但被忽略（\(reason)）")
+        case .transaction(let parsed):
+            XCTAssertEqual(parsed.amountMinor, 5200)
+            XCTAssertEqual(parsed.direction, .expense)
+            XCTAssertEqual(parsed.merchant, "金華茶餐廳")
+            XCTAssertEqual(parsed.category, .dining)
+        }
+        XCTAssertFalse(BankMessageParser.looksLikeIncome(
+            "轉數快付款 HKD 52.00，收款人：金華茶餐廳"))
         switch BankMessageParser.parse("轉數快收款 HKD 500.00，付款人：陳大文") {
         case .ignored(let reason):
             XCTFail("預期成功解析但被忽略（\(reason)）")
