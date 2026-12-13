@@ -824,20 +824,23 @@ enum SubscriptionRadarStore {
 
 enum SubscriptionDueDate {
 
-    /// ContinuousRound7：原定扣款日。anchorDay 有就跟佢（29–31），
+    /// ContinuousRound7：原定扣款日。anchorDay 有就跟佢，
     /// 冇就由 nextDate 推斷；舊規則 dayOfMonth clamp 咗做 28、
     /// nextDate 係 31 號嗰陣跟 nextDate，唔好俾 28 蓋過。
+    /// GH331：明示 anchorDay 唔可以俾 nextDate 覆蓋——以前
+    /// anchor 27 號、nextDate 12 月 30 號嗰陣回傳 30，推下期
+    /// 變 1 月 30 號而唔係原定 1 月 27 號，扣款日永久漂移。
+    /// 所有寫入 anchorDay 嘅路徑（雷達確認／編輯草稿／產生器）
+    /// 存嘅都係真 anchor，legacy clamp 28 只出現喺 anchorDay
+    /// 係 nil、dayOfMonth 停喺 28 嗰陣，嗰種先由 nextDate 推斷。
     static func anchorDay(for rule: RecurringRule, calendar: Calendar = .current) -> Int {
-        let stored = rule.anchorDay.map { min(max($0, 1), 31) }
-        if let nextDate = rule.nextDate {
-            let nextDay = calendar.component(.day, from: nextDate)
-            if let stored = stored {
-                if stored > 28 || nextDay <= 28 { return stored }
-                return nextDay
-            }
-            return min(max(nextDay, 1), 31)
+        if let stored = rule.anchorDay {
+            return min(max(stored, 1), 31)
         }
-        return stored ?? min(max(rule.dayOfMonth, 1), 31)
+        if let nextDate = rule.nextDate {
+            return min(max(calendar.component(.day, from: nextDate), 1), 31)
+        }
+        return min(max(rule.dayOfMonth, 1), 31)
     }
 
     /// ContinuousRound7：停用咗嘅規則重新啟用——下次到期推去

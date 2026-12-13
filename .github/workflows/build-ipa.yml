@@ -247,6 +247,13 @@ jobs:
         if: always()
         run: |
           if [ "${UI_TEST_EXIT:-1}" != "0" ]; then
+            # run331 教訓：UI shard annotation 淨係得 exit 65，
+            # 要 download 62-192MB artifact 先知邊個 assert 紅。
+            # 同 unit job 一樣，將失敗行出做 ::error:: annotation，
+            # run 頁面直接睇到。grep 唔到都唔好遮住原本 exit。
+            grep -E "error:|XCTAssert|Test Case .* failed" ui-test.log 2>/dev/null \
+              | head -20 | cut -c1-500 \
+              | while IFS= read -r line; do echo "::error::$line"; done || true
             echo "UI screenshot tests failed (exit ${UI_TEST_EXIT:-unknown})，截圖已上載 artifact"
             exit 1
           fi
@@ -329,8 +336,13 @@ jobs:
           done
 
       - name: Upload IPA artifact
+        # run331 教訓：verify 步誤殺（missing loose icon PNG）連帶
+        # 已經 package 好嘅 IPA 都冇 artifact 出。verify 係診斷，
+        # 唔應該擋住產物：always() 上載，build 本身失敗冇 IPA
+        # 就 warn（job 已經因為 build 步紅，唔使再加一個 error）。
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: AutoLedgerHK-unsigned-ipa
           path: AutoLedgerHK-unsigned.ipa
-          if-no-files-found: error
+          if-no-files-found: warn

@@ -568,6 +568,17 @@ final class HKOvernightLogicTests: XCTestCase {
         XCTAssertEqual(
             SubscriptionDueDate.nextDueDate(for: noDate, from: date(2027, 2, 1), calendar: calendar),
             calendar.startOfDay(for: date(2027, 2, 28)))
+        // GH331：明示 anchorDay 27 號唔可以俾 nextDate 30 號
+        // 覆蓋——12 月 30 號嗰期過咗之後，下期係 1 月 27 號，
+        // 唔係跟 nextDate 日子漂移做 1 月 30 號。
+        var anchored = RecurringRule(merchant: "27號訂閱", amountMinor: 5000, dayOfMonth: 27)
+        anchored.frequencyRaw = "monthly"
+        anchored.anchorDay = 27
+        anchored.nextDate = date(2026, 12, 30)
+        XCTAssertEqual(SubscriptionDueDate.anchorDay(for: anchored, calendar: calendar), 27)
+        XCTAssertEqual(
+            SubscriptionDueDate.nextDueDate(for: anchored, from: date(2027, 1, 1), calendar: calendar),
+            calendar.startOfDay(for: date(2027, 1, 27)))
     }
 
     func testSubscriptionRadarHKUtilityAndFebruaryShortMonth() {
