@@ -875,7 +875,7 @@ enum CardRepaymentHelper {
     /// 截數後新消費屬於下期，唔計；截數前入卡嘅還款係還上期，
     /// 唔扣今期。結果唔會負數（還多咗／退款多過支出當零結欠）。
     /// 戶口名經正規化比較（"信用卡 "／"Credit Card" 同一張卡）。
-    static func balanceMinor(rule: CardRule, transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current) -> Int {
+    static func balanceMinor(rule: CardRule, transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current, ledgerName: String? = nil) -> Int {
         let dueDate = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         let statement = statementDateForDueDate(rule: rule, dueDate: dueDate, calendar: calendar)
         let previousStatementMonth = calendar.date(byAdding: .month, value: -1, to: statement) ?? statement
@@ -891,7 +891,7 @@ enum CardRepaymentHelper {
             // （截數窗口包到未來嗰陣都一樣；到嗰日先計）。
             && transaction.createdAt <= reference
             // 多帳本隔離：其他帳本同名卡嘅交易唔入今期結欠。
-            && transaction.ledgerName == FeatureStore.currentLedger {
+            && transaction.ledgerName == (ledgerName ?? FeatureStore.currentLedger) {
             let converted = FeatureStore.convertedMinor(for: transaction)
             let source = AccountBalanceCalculator.canonicalAccountName(transaction.accountName)
             let destinationRaw = transaction.destinationAccount

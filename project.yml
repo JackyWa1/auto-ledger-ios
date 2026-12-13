@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.92"
-    CURRENT_PROJECT_VERSION: "97"
+    MARKETING_VERSION: "4.1.93"
+    CURRENT_PROJECT_VERSION: "98"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -21,6 +21,13 @@ targets:
     # AutoLedgerWidget/PrivacyInfo.xcprivacy 由 sources 自動入
     # Copy Bundle Resources（XcodeGen 按副檔名分類），唔好再喺
     # resources 重複加，唔係會 duplicate file error。
+    # Round6: AutoLedgerWatch/PrivacyInfo.xcprivacy 同
+    # AutoLedgerWatchWidget/PrivacyInfo.xcprivacy 同樣經各自
+    # target 嘅 sources path 自動入，唔使另外加 resources。
+    # 注意：widget 深連結 meowneys:// 嘅 URL scheme 尚未註冊
+    # （GENERATE_INFOPLIST_FILE + INFOPLIST_KEY 唔支援
+    # CFBundleURLTypes 巢狀結構，要改 info properties 先得，
+    # 未經 CI 驗證唔好亂改）；app 側 onOpenURL 白名單驗證已備。
     sources:
       - path: AutoLedgerHK
         excludes:

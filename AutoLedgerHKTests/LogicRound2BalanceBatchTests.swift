@@ -157,8 +157,13 @@ final class LogicRound2BalanceBatchTests: XCTestCase {
     }
 
     func testCardOwedExcludesFutureDatedInStatementWindow() {
-        // 截數 18、還款 28：12-12 參考，今期窗口 11-19 至 12-18，
+        // 截數 18、還款 28：12-13 參考，今期窗口 11-19 至 12-18，
         // 窗口入面 12-16 嘅未來支出未發生，唔入現時結欠。
+        // GH326：唔用 12-12——上期還款日 11-28 啱啱逾期
+        // 14 日，relevantDueDate 按既有逾期語義（FullFeature
+        // testRepaymentOverdueWithinFourteenDays）仲指住上期，
+        // 結欠計嘅係上期窗口，12-10 支出唔入，唔係未來
+        // 支出邏輯錯。12-13 逾期 15 日跳今期先啱測呢度。
         let rule = CardRule(id: "lr2-card", name: "信用卡",
                             statementDay: 18, dueDay: 28)
         let transactions = [
@@ -169,11 +174,11 @@ final class LogicRound2BalanceBatchTests: XCTestCase {
         ]
         XCTAssertEqual(CardRepaymentHelper.balanceMinor(
             rule: rule, transactions: transactions,
-            reference: date(2026, 12, 12), calendar: calendar), 20000)
+            reference: date(2026, 12, 13), calendar: calendar, ledgerName: "個人"), 20000)
         // 到 12-17（截數前、未來支出已發生）：兩筆都入結欠。
         XCTAssertEqual(CardRepaymentHelper.balanceMinor(
             rule: rule, transactions: transactions,
-            reference: date(2026, 12, 17), calendar: calendar), 70000)
+            reference: date(2026, 12, 17), calendar: calendar, ledgerName: "個人"), 70000)
     }
 
     // MARK: - 批次確認只揀唔使核對

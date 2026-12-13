@@ -142,7 +142,10 @@ final class HKOvernightParserTests: XCTestCase {
             Case(message: "自動轉賬繳費：中電 HKD 456.78 已扣賬", amountMinor: 45678, direction: .expense, merchant: "中電", category: .home, needsReview: false),
             Case(message: "港燈電費繳費成功 HKD 320.10", amountMinor: 32010, direction: .expense, merchant: "港燈", category: .home, needsReview: false),
             Case(message: "煤氣費自動扣賬 HKD 188.60，商戶：煤氣", amountMinor: 18860, direction: .expense, merchant: "煤氣", category: .home, needsReview: false),
-            Case(message: "水務署繳費 HKD 145.20 已扣賬", amountMinor: 14520, direction: .expense, merchant: "水務", category: .home, needsReview: false),
+            // GH326：商戶 canonical 名係「水務署」（跟
+            // Round46「水務署 HKD 320.50 已付款」同稅務局
+            // 保留「署」一致），唔係簡稱「水務」。
+            Case(message: "水務署繳費 HKD 145.20 已扣賬", amountMinor: 14520, direction: .expense, merchant: "水務署", category: .home, needsReview: false),
             Case(message: "繳費成功 HKD 298.00，商戶：香港寬頻", amountMinor: 29800, direction: .expense, merchant: "香港寬頻", category: .home, needsReview: false),
             Case(message: "電話費自動扣賬 HKD 168.00，商戶：數碼通", amountMinor: 16800, direction: .expense, merchant: "數碼通", category: .home, needsReview: false),
             Case(message: "管理費付款成功 HKD 1,850.00，商戶：物業管理公司", amountMinor: 185000, direction: .expense, merchant: "物業管理公司", category: .home, needsReview: false),

@@ -2276,6 +2276,38 @@ enum BankMessageParser {
         if !rivalCandidates.isEmpty {
             reviewReasons.append(AppLanguage.text("訊息入面有多個相近金額", "Multiple similar amounts in the message"))
         }
+        // GH326：第二個金額貼住「原價／現金回贈」標籤
+        // 嗰陣，就算計分好肯定揀啱主金額，都要待確認
+        // ——「簽賬 HKD 100，現金回贈 HKD 5」回贈係
+        // 另一筆收入定優惠未入賬、「已付款 HKD 160
+        // （原價 HKD 200）」實付係咪 160，用戶要核對，
+        // 唔好靜靜雞入。rival 計分差太遠（回贈額分數
+        // 低主金額十幾分）以前唔會標。明講實付／實收
+        // 淨額嗰啲（油站原價／折扣／實付三金額）主金
+        // 額已標明，唔標；部分退款「原交易」唔入呢度，
+        // 照舊唔使待確認。標籤要貼住第二金額（之前
+        // 12 字內），結餘金額唔會俾遠處回贈字眼誤標。
+        if rivalCandidates.isEmpty,
+           !containsAny(lower, ["實付", "實收", "淨額",
+                                "net amount", "net pay"]) {
+            let nsMessage = message as NSString
+            let hasPromoReferenceAmount = candidates.contains { candidate in
+                guard candidate.range != best.range,
+                      candidate.range != equivalentRange,
+                      candidate.amountMinor != best.amountMinor
+                else { return false }
+                let start = max(0, candidate.range.location - 12)
+                let before = nsMessage.substring(
+                    with: NSRange(
+                        location: start,
+                        length: candidate.range.location - start))
+                    .lowercased()
+                return containsAny(before, ["原價", "現金回贈"])
+            }
+            if hasPromoReferenceAmount {
+                reviewReasons.append(AppLanguage.text("訊息入面有原價／現金回贈金額，請核對主金額", "Message also shows an original-price / cashback amount — please check the main amount"))
+            }
+        }
         if best.score <= 0 {
             reviewReasons.append(AppLanguage.text("金額附近冇交易關鍵字", "No transaction keyword near the amount"))
         }
@@ -2506,7 +2538,8 @@ enum BankMessageParser {
         if haystack.contains("alipay") || haystack.contains("支付寶") {
             return "AlipayHK"
         }
-        if haystack.contains("payme") {
+        // GH326：payment 唔係 PayMe，要字界判斷。
+        if containsPayMeWord(haystack) {
             return "PayMe"
         }
         // Round66：Tap&Go（拍住賞）／BoC Pay／PayPal（貝寶）
@@ -4818,7 +4851,7 @@ enum BankMessageParser {
             || lower.contains("top up") || lower.contains("充值")
         if isTopUp {
             let destination: String?
-            if lower.contains("payme") {
+            if containsPayMeWord(lower) {
                 destination = "PayMe"
             } else if lower.contains("wechat") || lower.contains("微信") {
                 destination = "WeChat Pay"
@@ -10391,7 +10424,13 @@ enum BankMessageParser {
         "購物退款", "購物退回", "網購退款",
         "網購退回", "淘寶退款", "天貓退款",
         "京東退款", "拼多多退款", "hktvmall退款",
-        "amazon退款", "崇光退款", "豐澤退款",
+        "amazon退款",
+        // GH326：英文品牌＋退回複合詞之前冇入表，
+        // 而品牌字界判斷將中文當 letter，「hktvmall
+        // 退回」中唔到裸 hktvmall 品牌，俾已知消費
+        // 商戶判做支出。複合詞唔係全 ASCII，contains
+        // 直接中到，退回照判收入（跟 hktvmall退款）。
+        "hktvmall退回", "amazon退回", "崇光退款", "豐澤退款",
         "百老匯退款", "莎莎退款", "屈臣氏退款",
         "萬寧退款", "宜家退款", "退貨退款",
         "退貨退回", "訂單退款", "商戶退款",
@@ -14870,7 +14909,7 @@ enum BankMessageParser {
     private static func eWalletAccountName(
         in lower: String
     ) -> String {
-        if lower.contains("payme") { return "PayMe" }
+        if containsPayMeWord(lower) { return "PayMe" }
         if lower.contains("wechat") || lower.contains("微信") {
             return "WeChat Pay"
         }
@@ -15430,7 +15469,14 @@ enum BankMessageParser {
     /// 後備註解）。標籤抽到「商戶：薪金」一樣唔算有商戶。
     private static let genericMerchantPhrases: Set<String> = [
         "薪金", "花紅", "現金回贈", "積分兌換現金回贈",
-        "部分退款"
+        "部分退款",
+        // GH326：「支付寶增值 HKD 500，已由銀行戶口
+        // 扣賬」係銀行→錢包轉賬，泛稱增值字眼唔係
+        // 商戶名，跌做未知商戶＋待確認（跟 HKOvernight
+        // ／Round12 規格）。只加中文泛稱呢個：裸簡寫
+        // 「AlipayHK增值／PayMe增值／電子錢包增值」
+        // Round60 規格係商戶名，唔郁。
+        "支付寶增值"
     ]
 
     private static func cleanMerchant(_ raw: String) -> String? {
@@ -15973,7 +16019,7 @@ enum BankMessageParser {
         if name == unknownMerchant { return false }
         if name == "收據消費" || name == "銀行轉賬" { return false }
         let lower = name.lowercased()
-        if paymentMethodWords.contains(where: { lower.contains($0) }) { return false }
+        if containsAny(lower, paymentMethodWords) { return false }
         // 卡名／戶口名商戶（「信用卡」「銀行」「現金」）都唔係真商戶名，
         // 合併嗰陣要俾真名嗰邊升級，AI 分類都唔使問。
         let accountNameWords = ["信用卡", "銀行", "現金", "credit card", "debit card"]
@@ -16670,7 +16716,7 @@ enum BankMessageParser {
             in: merchantLower + " " + messageLower) != nil
         let merchantIsInvestmentOrUnknown = merchant == unknownMerchant
             || containsInvestmentCategoryKeyword(in: merchantLower)
-            || paymentMethodWords.contains { merchantLower.contains($0) }
+            || containsAny(merchantLower, paymentMethodWords)
         if merchantIsInvestmentOrUnknown,
            hasExplicitInvestmentKind || !isSubscriptionMerchant,
            containsInvestmentCategoryKeyword(
@@ -16814,7 +16860,7 @@ enum BankMessageParser {
         let merchantIsGigOrPlatform = merchant == unknownMerchant
             || containsAny(merchantLower, gigBusinessExpenseKeywords)
             || containsAny(merchantLower, foodDeliveryMerchantKeywords)
-            || paymentMethodWords.contains { merchantLower.contains($0) }
+            || containsAny(merchantLower, paymentMethodWords)
         if !hasIncomeWording, merchantIsGigOrPlatform,
            containsAny(haystackAll, gigBusinessExpenseKeywords) {
             return .misc
@@ -16827,7 +16873,7 @@ enum BankMessageParser {
             || containsAny(merchantLower, carExpenseKeywords)
             || containsAny(merchantLower, ["保險", "運輸署", "中電", "港燈",
                                            "clp", "hk electric"])
-            || paymentMethodWords.contains { merchantLower.contains($0) }
+            || containsAny(merchantLower, paymentMethodWords)
         if merchantIsCarOrUnknown,
            containsAny(haystackAll, carExpenseKeywords) {
             return .transport
@@ -16842,7 +16888,7 @@ enum BankMessageParser {
             || containsAny(merchantLower, ["保險", "物業管理", "差餉",
                                            "地政", "律師", "地產代理",
                                            "property management"])
-            || paymentMethodWords.contains { merchantLower.contains($0) }
+            || containsAny(merchantLower, paymentMethodWords)
         if merchantIsHomeOrUnknown,
            containsAny(haystackAll, homeownerExpenseKeywords) {
             return .home
@@ -16855,7 +16901,7 @@ enum BankMessageParser {
         // 而且訊息提到八達通／Octopus，就預設交通，等用戶喺待確認改，
         // 改過一次會記入商戶規則。
         let merchantIsUnknownOrPayment = merchant == unknownMerchant
-            || paymentMethodWords.contains { merchantLower.contains($0) }
+            || containsAny(merchantLower, paymentMethodWords)
         if merchantIsUnknownOrPayment && (messageLower.contains("八達通") || messageLower.contains("octopus")
             || messageLower.contains("樂悠咭") || messageLower.contains("joyyou")) {
             return .transport
@@ -16871,7 +16917,12 @@ enum BankMessageParser {
         // (b) 商戶表搵唔到，先用返原本全文規則，但 haystack 要剔走付款方式字。
         var haystack = (merchant + " " + messageLower).lowercased()
         for word in paymentMethodWords {
-            haystack = haystack.replacingOccurrences(of: word, with: " ")
+            // GH326：剝 payme 要字界，唔好將 payment 剝剩「 nt」。
+            haystack = word == "payme"
+                ? haystack.replacingOccurrences(
+                    of: "(?<![a-z])payme(?![a-z])", with: " ",
+                    options: .regularExpression)
+                : haystack.replacingOccurrences(of: word, with: " ")
         }
         // 次序重要：超市／交通要喺購物之前判斷。
         let rules: [(ExpenseCategory, [String])] = [
@@ -17154,7 +17205,37 @@ enum BankMessageParser {
     // MARK: - 關鍵字表
 
     private static func containsAny(_ text: String, _ keywords: [String]) -> Bool {
-        keywords.contains { text.contains($0) }
+        keywords.contains { keyword in
+            // GH326：「payment」入面有「payme」子字串，
+            // 裸子字串判斷會將英文付款訊息誤認做 PayMe
+            // 錢包（戶口推斷／錢包種類／增值目的地全部
+            // 中招）。payme 要 ASCII 字界：前後唔可以係
+            // 英文字母；中文緊貼（payme增值／增值至payme）
+            // 照認，唔俾中文 isLetter 擋走。
+            keyword == "payme"
+                ? containsPayMeWord(text)
+                : text.contains(keyword)
+        }
+    }
+
+    /// 訊息係咪真係提 PayMe（唔係 payment／payments
+    /// 入面嘅子字串）。前後係英文字母嘅出現唔算，
+    /// 繼續搵下一個；空格／標點／中文緊貼都算。
+    private static func containsPayMeWord(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        var searchRange = lower.startIndex ..< lower.endIndex
+        while let range = lower.range(of: "payme", range: searchRange) {
+            let beforeOK = range.lowerBound == lower.startIndex
+                || !lower[lower.index(before: range.lowerBound)].isASCII
+                || !lower[lower.index(before: range.lowerBound)].isLetter
+            let afterOK = range.upperBound == lower.endIndex
+                || !lower[range.upperBound].isASCII
+                || !lower[range.upperBound].isLetter
+            if beforeOK && afterOK { return true }
+            if range.upperBound >= lower.endIndex { break }
+            searchRange = range.upperBound ..< lower.endIndex
+        }
+        return false
     }
 
     private static let otpKeywords = [
@@ -20561,6 +20642,11 @@ enum BankMessageParser {
         "outstanding", "minimum payment", "amount due", "total due",
         "payment due", "statement balance",
         "（約", "(約", "約等值", "approx", "原交易", "original amount",
+        // GH326：原價係參考價唔係實付額，貼住金額嗰陣
+        // 要扣分——以前只喺有實付標籤先扣，「已付款
+        // HKD 160（原價 HKD 200），商戶：莎莎」原價額
+        // 靠商戶名 after 加分贏咗實付額。
+        "原價",
         // Round16：折合／等值港幣係等值金額唔係交易主金額，扣分等
         // 外幣原額贏出（實際港幣另外抽做 hkdMinor）。
         "折合", "等值", "equivalent", "converted",
