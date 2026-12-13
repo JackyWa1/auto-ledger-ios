@@ -379,9 +379,12 @@ final class Round22HKCarOwnerTests: XCTestCase {
         let year = answer("今年養車開支幾多？")
         XCTAssertTrue(year.contains("HKD 5,900.00") && year.contains("3 筆"),
                       "實際：\(year)")
-        // 月份範圍跟既有主題／分類分支行為：包埋同月未來日期
-        // 嗰筆洗車（600＋300＋888），今年總額先至唔計未來。
-        XCTAssertTrue(answer("今個月養車開支幾多？").contains("HKD 1,788.00"))
+        // GH346：月份主題總額同今年一樣唔計未來日期（GH343
+        // 慈善／副業 pattern）——今個月只計油費 600＋停車 300，
+        // 12 月 20 日洗車 888 未到唔計。
+        let month = answer("今個月養車開支幾多？")
+        XCTAssertTrue(month.contains("HKD 900.00") && month.contains("2 筆"),
+                      "實際：\(month)")
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年養車開支幾多？"))
         FeatureStore.appLanguage = "en"
         XCTAssertTrue(

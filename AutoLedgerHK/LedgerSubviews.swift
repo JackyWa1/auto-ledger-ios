@@ -1123,6 +1123,8 @@ struct TrashView: View {
                             }
                             .buttonStyle(.plain)
                             .contentShape(RoundedRectangle(cornerRadius: 10))
+                            // GH346：dialog 入面同名掣，identifier 分開行掣同確認掣。
+                            .accessibilityIdentifier("trashPermanentDeleteButton")
                         }
                         .padding(.vertical, 4)
                         .listRowBackground(Theme.card)
@@ -1145,23 +1147,31 @@ struct TrashView: View {
         .onAppear {
             TrashHelper.purgeExpired(context: modelContext)
         }
-        .confirmationDialog(AppLanguage.text("永久刪除全部？", "Delete everything permanently?", code: appLanguage), isPresented: $showingClearConfirm) {
-            Button(AppLanguage.text("全部永久刪除", "Delete all permanently", code: appLanguage), role: .destructive) {
-                permanentlyDelete(trashed)
-            }
-            Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
-        } message: {
-            Text(AppLanguage.text("刪除咗就還原唔返。", "This cannot be undone.", code: appLanguage))
-        }
-        .confirmationDialog(AppLanguage.text("永久刪除呢筆？", "Delete this transaction permanently?", code: appLanguage), isPresented: Binding(
-            get: { deleteTarget != nil },
-            set: { if !$0 { deleteTarget = nil } }
-        )) {
-            Button(AppLanguage.text("永久刪除", "Delete permanently", code: appLanguage), role: .destructive) {
-                if let transaction = deleteTarget {
-                    permanentlyDelete([transaction])
+        // GH346：清空／逐筆兩個 confirmationDialog 掛同一 view，
+        // SwiftUI 只呈現一個，逐筆永久刪除撳咗 dialog 冇出現
+        // （run346 CRUD 1028/1029）。合併做一個，標題／掣按
+        // showingClearConfirm 定 deleteTarget 切換。
+        .confirmationDialog(
+            showingClearConfirm
+                ? AppLanguage.text("永久刪除全部？", "Delete everything permanently?", code: appLanguage)
+                : AppLanguage.text("永久刪除呢筆？", "Delete this transaction permanently?", code: appLanguage),
+            isPresented: Binding(
+                get: { showingClearConfirm || deleteTarget != nil },
+                set: { if !$0 { showingClearConfirm = false; deleteTarget = nil } }
+            )
+        ) {
+            if showingClearConfirm {
+                Button(AppLanguage.text("全部永久刪除", "Delete all permanently", code: appLanguage), role: .destructive) {
+                    permanentlyDelete(trashed)
                 }
-                deleteTarget = nil
+            } else {
+                Button(AppLanguage.text("永久刪除", "Delete permanently", code: appLanguage), role: .destructive) {
+                    if let transaction = deleteTarget {
+                        permanentlyDelete([transaction])
+                    }
+                    deleteTarget = nil
+                }
+                .accessibilityIdentifier("trashPermanentDeleteConfirmButton")
             }
             Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) { deleteTarget = nil }
         } message: {

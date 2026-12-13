@@ -405,9 +405,12 @@ final class Round25HKWeddingTests: XCTestCase {
         let income = answer("今年禮金收入幾多？")
         XCTAssertTrue(income.contains("HKD 60,000.00") && income.contains("2 筆"),
                       "實際：\(income)")
-        // 月份範圍跟既有主題／分類分支行為：包埋同月未來日期
-        // 嗰筆婚戒（12,888＋1,000＋8,888），今年總額先至唔計未來。
-        XCTAssertTrue(answer("今個月結婚開支幾多？").contains("HKD 22,776.00"))
+        // GH346：月份主題總額同今年一樣唔計未來日期（GH343
+        // 慈善／副業 pattern）——今個月只計婚紗攝影 12,888＋
+        // 人情 1,000，12 月 20 日婚戒 8,888 未到唔計。
+        let month = answer("今個月結婚開支幾多？")
+        XCTAssertTrue(month.contains("HKD 13,888.00") && month.contains("2 筆"),
+                      "實際：\(month)")
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年結婚開支幾多？"))
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年禮金收入幾多？"))
         FeatureStore.appLanguage = "en"

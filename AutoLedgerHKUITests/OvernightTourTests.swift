@@ -7,6 +7,12 @@ import XCTest
 /// 搵唔到掣即 fail，唔好靜靜雞跳過當過咗。
 final class OvernightTourTests: XCTestCase {
     private var app: XCUIApplication!
+    /// GH346：鍵盤唔存在嗰陣 snapshot() 會 retry 幾秒到十幾秒
+    /// （run346 settings 一次 19 秒、ledger 每圈 5-9 秒），
+    /// searchText 每圈查一次就燒晒 30 秒死線。確認冇鍵盤之後
+    /// cache 10 秒；任何 tap／打字 helper 都即刻失效重查，
+    /// 唔會將鍵盤下面嘅元素誤判 hittable（GH334 不減）。
+    private var keyboardAbsentUntil: Date?
 
     override func setUpWithError() throws {
         continueAfterFailure = true
@@ -36,12 +42,20 @@ final class OvernightTourTests: XCTestCase {
     /// loop 嘅 snapshot 數目翻倍，CI 慢機直接 snapshot timeout
     /// （CRUD 153 實證）。而家 find 只查一次傳入嚟。
     private func keyboardTop() -> CGFloat {
-        let keyboard = app.keyboards.firstMatch
-        guard let frame = try? keyboard.snapshot().frame, frame.height > 0 else {
+        if let until = keyboardAbsentUntil, until > Date() {
             return .greatestFiniteMagnitude
         }
+        let keyboard = app.keyboards.firstMatch
+        guard let frame = try? keyboard.snapshot().frame, frame.height > 0 else {
+            keyboardAbsentUntil = Date().addingTimeInterval(10)
+            return .greatestFiniteMagnitude
+        }
+        keyboardAbsentUntil = nil
         return frame.minY
     }
+
+    /// tap／打字之後鍵盤狀態可能變，cache 即刻失效（見上）。
+    private func invalidateKeyboardCache() { keyboardAbsentUntil = nil }
 
     private func hittable(_ query: XCUIElementQuery,
                           keyboardTop knownKeyboardTop: CGFloat? = nil) -> [XCUIElement] {
@@ -212,6 +226,7 @@ final class OvernightTourTests: XCTestCase {
     @discardableResult
     private func tapText(_ text: String, containing: Bool = false, maxSwipes: Int = 6,
                          bottommost: Bool = false) -> Bool {
+        invalidateKeyboardCache()
         guard let element = searchText(text, containing: containing,
                                        maxSwipes: maxSwipes, bottommost: bottommost)
         else { return false }
@@ -346,6 +361,7 @@ final class OvernightTourTests: XCTestCase {
     /// 用 predicate 等 focus，攞唔到就回 false 等 caller assert。
     @discardableResult
     private func focusField(_ element: XCUIElement) -> Bool {
+        invalidateKeyboardCache()
         let focused = NSPredicate(format: "hasKeyboardFocus == true")
         for _ in 0..<3 {
             element.tap()
@@ -431,6 +447,7 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func tapTab(_ index: Int) -> Bool {
+        invalidateKeyboardCache()
         dismissKeyboard()
         let tabBar = app.tabBars.firstMatch
         guard tabBar.waitForExistence(timeout: 5),
@@ -445,9 +462,17 @@ final class OvernightTourTests: XCTestCase {
 
     private func dismissKeyboard() {
         // GH340：snapshot() throwing 查鍵盤，唔用 exists 直查。
+        // GH346：cache 未過期即係啱啱確認冇鍵盤，唔使再查；
+        // 查到冇鍵盤就 set cache，撳完成收鍵盤就失效重查。
+        if let until = keyboardAbsentUntil, until > Date() { return }
         guard let frame = try? app.keyboards.firstMatch.snapshot().frame,
-              frame.height > 0 else { return }
+              frame.height > 0 else {
+            keyboardAbsentUntil = Date().addingTimeInterval(10)
+            return
+        }
+        keyboardAbsentUntil = nil
         if let done = find("完成", containing: false) { done.tap(); wait(0.4) }
+        invalidateKeyboardCache()
     }
 
     /// 撳帳目頁固定頁首掣（篩選／上個月／下個月）。
@@ -456,12 +481,65 @@ final class OvernightTourTests: XCTestCase {
     /// 燒 30 秒死線，menu 開咗但清除掣未 materialize 嗰陣
     /// 第二次重撳仲會喺 menu 開住嗰陣亂碌（355 實證）。而家
     /// 直接等掣 hittable（搜尋欄收起動畫完）先撳，唔碌。
+    /// GH346：頁首掣用 identifier 查——「篩選」生效中 label
+    /// 會變「篩選（生效中）」、「上個月／下個月」統計頁都有
+    /// 同名掣，label firstMatch 可能揀中隱藏分頁嗰粒，5 秒
+    /// waitHittable 喺慢機一兩圈 snapshot 就燒晒（GH346
+    /// 篩選／月份 cascade）。identifier 鎖定帳目頁首嗰粒，
+    /// 有界等 15 秒 hittable 先撳，assert 強度不變。
+    private func headerButton(_ label: String) -> XCUIElement {
+        let identifier: String
+        switch label {
+        case "篩選": identifier = "ledgerFilterButton"
+        case "上個月": identifier = "ledgerPreviousMonth"
+        case "下個月": identifier = "ledgerNextMonth"
+        default: return app.buttons[label].firstMatch
+        }
+        return app.buttons[identifier].firstMatch
+    }
+
     @discardableResult
     private func tapHeaderButton(_ label: String) -> Bool {
-        let button = app.buttons[label].firstMatch
-        guard button.waitForExistence(timeout: 5) else { return false }
-        // GH342：snapshot polling 等 hittable（見 waitHittable）。
-        guard waitHittable(button, timeout: 5) else { return false }
+        invalidateKeyboardCache()
+        let button = headerButton(label)
+        guard waitHittable(button, timeout: 15) else { return false }
+        button.tap(); wait(0.5); return true
+    }
+
+    /// 頁首掣 enable 有界等（identifier 版，見 headerButton）。
+    @discardableResult
+    private func waitHeaderEnabled(_ label: String) -> Bool {
+        waitEnabled(headerButton(label), timeout: 15)
+    }
+
+    /// 等文字掣出現兼 hittable 先撳（dialog 動畫未完嗰陣
+    /// tapText maxSwipes 0 只 scan 一次就判死，GH346 永久
+    /// 刪除 dialog 實證）。有界 15 秒逐圈 find，唔碌。
+    @discardableResult
+    private func waitTapText(_ text: String, containing: Bool = false,
+                             bottommost: Bool = false) -> Bool {
+        invalidateKeyboardCache()
+        let deadline = Date().addingTimeInterval(15)
+        while true {
+            if let element = find(text, containing: containing,
+                                  bottommost: bottommost) {
+                element.tap(); wait(0.5); return true
+            }
+            guard Date() < deadline else { return false }
+            wait(0.4)
+        }
+    }
+
+    /// identifier 掣碌入畫面先撳，兼驗 label 真係預期文字
+    /// （identifier 唔可以代替文字 assert，兩樣都要啱）。
+    @discardableResult
+    private func tapIdentifier(_ identifier: String,
+                               labelContains expectedLabel: String) -> Bool {
+        invalidateKeyboardCache()
+        let button = app.buttons[identifier].firstMatch
+        guard scrollIntoView(button) else { return false }
+        let label = (try? button.snapshot())?.label ?? ""
+        guard label.contains(expectedLabel) else { return false }
         button.tap(); wait(0.5); return true
     }
 
@@ -479,24 +557,35 @@ final class OvernightTourTests: XCTestCase {
     /// 離開頁首；下半屏唔 hittable 先等 toast／動畫消失。
     @discardableResult
     private func scrollLedgerToPending() -> Bool {
-        let deadline = Date().addingTimeInterval(30)
+        // GH346：用 pendingTransactionsHeader identifier 直接
+        // 查標題 frame——舊版 scanText 三種 query 逐圈掃，
+        // 設定行同名「待確認交易」嘅 hidden match frame 會
+        // 誤導方向，慢機 30 秒死線碌幾下就燒晒（GH346
+        // 待確認區碌唔返入畫面）。待確認喺 List 頂：標題
+        // 未入安全帶（固定頁首下面、tab bar 上面）就向下
+        // 碌返頂，有界 12 下／45 秒；入咗安全帶兼 hittable
+        // 先算到，強度不減。
+        let header = app.descendants(matching: .any)
+            .matching(identifier: "pendingTransactionsHeader").firstMatch
         guard let window = try? app.windows.firstMatch.snapshot().frame else {
             return false
         }
-        for _ in 0...10 {
-            let scan = scanText("待確認交易", containing: false)
-            if scan.hittable != nil { return true }
-            guard Date() < deadline else { return false }
-            if let frame = scan.anyFrame,
-               frame.midY >= window.midY, frame.midY <= window.maxY {
-                // 標題已入下半屏但唔 hittable：toast／動畫遮住，
-                // 等遮擋消失，唔好碌走佢。
-                wait(0.4)
-                continue
+        let deadline = Date().addingTimeInterval(45)
+        for _ in 0...12 {
+            if let frame = try? header.snapshot().frame,
+               frame.width > 0, frame.height > 0,
+               frame.midY >= window.minY + 120,
+               frame.midY <= window.maxY - 80,
+               waitHittable(header, timeout: 1) {
+                return true
             }
+            guard Date() < deadline else { return false }
             app.swipeDown(); wait(0.3)
         }
-        return find("待確認交易", containing: false) != nil
+        guard let frame = try? header.snapshot().frame else { return false }
+        return frame.midY >= window.minY + 120
+            && frame.midY <= window.maxY - 80
+            && waitHittable(header, timeout: 2)
     }
 
     /// 逐筆確認待確認預覽排喺 merchant 前面嘅交易（FIFO），
@@ -604,6 +693,7 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func tapMerchantRow(_ merchant: String) -> Bool {
+        invalidateKeyboardCache()
         guard let row = scrollToMerchantRow(merchant) else { return false }
         row.tap(); wait(0.5); return true
     }
@@ -616,6 +706,7 @@ final class OvernightTourTests: XCTestCase {
 
     /// 閂 sheet：取消／關閉／完成優先，冇就由頂拖落。
     private func dismissSheet() {
+        invalidateKeyboardCache()
         dismissKeyboard()
         for label in ["取消", "關閉", "完成"] {
             if let button = find(label, containing: false) { button.tap(); wait(0.6); return }
@@ -626,6 +717,7 @@ final class OvernightTourTests: XCTestCase {
 
     /// 返上一頁；customHeader 係 AI 及私隱／許願嗰種自訂 header（左上 chevron）。
     private func goBack(customHeader: Bool = false) {
+        invalidateKeyboardCache()
         dismissKeyboard()
         let back = app.navigationBars.buttons.element(boundBy: 0)
         // GH342：snapshot frame＋snapshot polling 等 hittable，
@@ -703,6 +795,7 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func tapSwitch(_ label: String) -> Bool {
+        invalidateKeyboardCache()
         let predicate = NSPredicate(format: "label CONTAINS %@", label)
         guard let toggle = hittable(app.switches.matching(predicate)).first else { return false }
         let before = snapshotValue(toggle)
@@ -783,7 +876,7 @@ final class OvernightTourTests: XCTestCase {
             if !filterMenuIsOpen() {
                 XCTAssertTrue(tapHeaderButton("篩選"), "篩選掣撳唔到")
             }
-            if waitHittable(clearFilter, timeout: 5) {
+            if waitHittable(clearFilter, timeout: 10) {
                 menuOpened = true
                 break
             }
@@ -797,7 +890,7 @@ final class OvernightTourTests: XCTestCase {
                     drag(fromX: 0.78, fromY: 0.5, toX: 0.78, toY: 0.3)
                     wait(0.4)
                 }
-                menuOpened = waitHittable(clearFilter, timeout: 5)
+                menuOpened = waitHittable(clearFilter, timeout: 10)
             }
         }
         XCTAssertTrue(menuOpened, "篩選 menu 冇開")
@@ -820,8 +913,8 @@ final class OvernightTourTests: XCTestCase {
         // GH335：同篩選一樣係固定頁首掣，直接撳唔碌 List；
         // enable 狀態有界等，唔好即刻查判死。
         XCTAssertTrue(tapHeaderButton("上個月"), "上個月掣撳唔到")
-        let nextMonth = app.buttons["下個月"].firstMatch
-        XCTAssertTrue(waitEnabled(nextMonth), "去咗上個月之後下個月掣應該撳得")
+        // GH346：identifier 查下個月掣（統計頁同名掣唔好揀錯）。
+        XCTAssertTrue(waitHeaderEnabled("下個月"), "去咗上個月之後下個月掣應該撳得")
         XCTAssertTrue(tapHeaderButton("下個月"), "下個月掣撳唔到")
 
         // 待確認：確認一筆，剩 2 筆「查看全部」唔再寫仲有幾多筆。
@@ -840,7 +933,8 @@ final class OvernightTourTests: XCTestCase {
         var taxiConfirmed = false
         for _ in 0..<2 where !taxiConfirmed {
             XCTAssertTrue(scrollLedgerToPending(), "待確認區碌唔返入畫面")
-            XCTAssertTrue(tapText("確認 的士", maxSwipes: 4), "待確認確認掣（的士）搵唔到")
+            XCTAssertTrue(tapIdentifier("pendingConfirm-的士", labelContains: "確認 的士"),
+                          "待確認確認掣（的士）搵唔到")
             taxiConfirmed = waitForDisappearance(
                 app.buttons["確認 的士"].firstMatch)
         }
@@ -849,9 +943,13 @@ final class OvernightTourTests: XCTestCase {
 
         // 全部移去垃圾桶：彈確認 dialog，撳取消唔應該郁到啲待確認。
         XCTAssertTrue(scrollLedgerToPending(), "待確認區碌唔返入畫面（垃圾桶前）")
-        XCTAssertTrue(tapText("全部移去垃圾桶", maxSwipes: 4))
-        assertText("全部待確認交易會移去垃圾桶", maxSwipes: 0)
-        XCTAssertTrue(tapText("取消", maxSwipes: 0, bottommost: true))
+        XCTAssertTrue(tapIdentifier("pendingTrashAllButton", labelContains: "全部移去垃圾桶"))
+        // GH346：dialog 動畫有界等標題出現，唔好單次 scan 判死。
+        XCTAssertTrue(app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "全部待確認交易會移去垃圾桶"))
+            .firstMatch.waitForExistence(timeout: 10),
+            "全部移去垃圾桶 dialog 冇出現")
+        XCTAssertTrue(waitTapText("取消", bottommost: true))
         assertText("查看全部", containing: false, maxSwipes: 4)
 
         // 待確認鉛筆：開編輯器再取消。編輯器標題用
@@ -859,7 +957,8 @@ final class OvernightTourTests: XCTestCase {
         // 三種 query scan（慢機每圈幾秒，sheet 動畫未完
         // 就判死）；閂完等標題消失先開查看全部 sheet。
         XCTAssertTrue(scrollLedgerToPending(), "待確認區碌唔返入畫面（編輯前）")
-        XCTAssertTrue(tapText("編輯 網上商店", maxSwipes: 4), "待確認編輯掣搵唔到")
+        XCTAssertTrue(tapIdentifier("pendingEdit-網上商店", labelContains: "編輯 網上商店"),
+                      "待確認編輯掣搵唔到")
         XCTAssertTrue(app.staticTexts["編輯交易"].firstMatch
                         .waitForExistence(timeout: 5),
                       "待確認編輯器冇出現")
@@ -868,7 +967,7 @@ final class OvernightTourTests: XCTestCase {
 
         // 查看全部 sheet：入面編輯掣開到編輯器，閂返 sheet。
         XCTAssertTrue(scrollLedgerToPending(), "待確認區碌唔返入畫面（查看全部前）")
-        XCTAssertTrue(tapText("查看全部", maxSwipes: 4))
+        XCTAssertTrue(tapIdentifier("pendingViewAllButton", labelContains: "查看全部"))
         assertText("呢版只係睇", maxSwipes: 4)
         XCTAssertTrue(tapText("編輯", containing: true, maxSwipes: 4), "待確認 sheet 編輯掣搵唔到")
         XCTAssertTrue(app.staticTexts["編輯交易"].firstMatch
@@ -1024,13 +1123,36 @@ final class OvernightTourTests: XCTestCase {
         wait(0.6)
         XCTAssertTrue(tapTab(4))
         XCTAssertTrue(tapText("垃圾桶", containing: true, maxSwipes: 8))
-        XCTAssertTrue(tapText("永久刪除", maxSwipes: 2))
-        assertText("永久刪除呢筆", maxSwipes: 0)
-        XCTAssertTrue(tapText("取消", maxSwipes: 0, bottommost: true))
+        // GH346：行掣用 identifier（dialog 確認掣同名），
+        // dialog 標題有界等出現先撳取消／確認——舊版
+        // assertText/tapText maxSwipes 0 單次 scan，dialog
+        // 動畫未完就判死（1028/1029 實證）。
+        let deleteDialogTitle = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "永久刪除呢筆")).firstMatch
+        XCTAssertTrue(tapIdentifier("trashPermanentDeleteButton",
+                                    labelContains: "永久刪除"))
+        XCTAssertTrue(deleteDialogTitle.waitForExistence(timeout: 10),
+                      "永久刪除 dialog 冇出現")
+        XCTAssertTrue(waitTapText("取消", bottommost: true),
+                      "永久刪除 dialog 取消掣搵唔到")
+        XCTAssertTrue(waitForDisappearance(deleteDialogTitle),
+                      "取消後永久刪除 dialog 冇收起")
         assertText(merchant, containing: false, maxSwipes: 2)
-        XCTAssertTrue(tapText("永久刪除", maxSwipes: 2))
-        XCTAssertTrue(tapText("永久刪除", maxSwipes: 0, bottommost: true))
-        wait(0.6)
+        XCTAssertTrue(tapIdentifier("trashPermanentDeleteButton",
+                                    labelContains: "永久刪除"))
+        XCTAssertTrue(deleteDialogTitle.waitForExistence(timeout: 10),
+                      "永久刪除 dialog 第二次冇出現")
+        // 確認掣：identifier 優先，唔暴露就等同名 bottommost 掣。
+        let confirmDelete = app.buttons["trashPermanentDeleteConfirmButton"].firstMatch
+        if waitHittable(confirmDelete, timeout: 5) {
+            confirmDelete.tap(); wait(0.6)
+        } else {
+            XCTAssertTrue(waitTapText("永久刪除", bottommost: true),
+                          "永久刪除確認掣搵唔到")
+        }
+        XCTAssertTrue(waitForDisappearance(
+            app.staticTexts[merchant].firstMatch),
+            "永久刪除後垃圾桶仲有 \(merchant)")
         assertText("垃圾桶係空嘅", maxSwipes: 2)
         snap("overnight-02-trash-empty")
     }
@@ -1211,7 +1333,18 @@ final class OvernightTourTests: XCTestCase {
         settingsRow("信用卡還款提醒", marker: "信用卡還款提醒設定") // 結構標記，唔靠逾期種子/日期
         settingsRow("付款擷取", marker: "擷取時通知")
         settingsRow("待確認交易", marker: "呢版只係睇")
-        settingsRow("分類", marker: "新增自訂分類")
+        // GH346：「新增自訂分類」喺長 List 底（16 內置＋4 自訂
+        // 之後），三種 query scan＋盲碌喺慢機 30 秒死線內
+        // 到唔到底。identifier 直接查 frame 方向碌入畫面，
+        // 兼驗 label 文字，強度不減。
+        XCTAssertTrue(tapText("分類", containing: true, maxSwipes: 8),
+                      "設定入唔到「分類」")
+        let addCategory = app.buttons["addCustomCategoryButton"].firstMatch
+        XCTAssertTrue(scrollIntoView(addCategory),
+                      "搵唔到文字「新增自訂分類」")
+        XCTAssertTrue(((try? addCategory.snapshot())?.label ?? "")
+            .contains("新增自訂分類"), "新增自訂分類掣 label 唔啱")
+        goBack()
         settingsRow("標籤", marker: "標籤喺編輯交易")
         // 設定「定期交易」入嘅係 FeatureViews 定期頁（「規則」+
         // 「新增規則」inline form），唔係 LedgerSubviews 嗰版

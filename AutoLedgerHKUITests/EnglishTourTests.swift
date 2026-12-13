@@ -116,6 +116,23 @@ final class EnglishTourTests: XCTestCase {
     // silently skips missing rows. Seed wish titles are user content
     // and stay Chinese in English mode — assert the English chrome.
 
+    /// Bounded hittable wait via snapshot() polling (throwing, so a
+    /// snapshot timeout is not recorded as a test failure), mirroring
+    /// OvernightTourTests.waitHittable (GH335/GH342/GH344).
+    @discardableResult
+    private func enWaitHittable(_ app: XCUIApplication, _ element: XCUIElement,
+                                timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if (try? element.snapshot()) != nil, element.isHittable {
+                return true
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { return false }
+            Thread.sleep(forTimeInterval: min(0.2, remaining))
+        }
+    }
+
     private func enFind(_ app: XCUIApplication, _ text: String,
                         containing: Bool = true) -> XCUIElement? {
         let predicate = NSPredicate(format: containing ? "label CONTAINS %@" : "label == %@", text)
@@ -123,16 +140,37 @@ final class EnglishTourTests: XCTestCase {
         // hits keyboard keys (wishlist title field). Treat elements
         // whose centre is under the keyboard as not hittable. The
         // keyboard-toolbar Done button sits above it, unaffected.
-        let keyboard = app.keyboards.firstMatch
-        let keyboardTop = keyboard.exists ? keyboard.frame.minY : CGFloat.greatestFiniteMagnitude
+        // GH346: the old filter/sort read element.frame (and
+        // isHittable) directly per candidate — every read is a fresh
+        // snapshot query, and the sort comparator re-read frames
+        // O(n log n) times; on a slow runner that timed out
+        // evaluating the UI query and recorded a failure at this
+        // line. Snapshot each match once (throwing), filter by that
+        // frame (centre in window, above keyboard), and only then
+        // check isHittable on the survivors. Same topmost-hittable
+        // result, far fewer queries.
+        guard let window = try? app.windows.firstMatch.snapshot().frame else {
+            return nil
+        }
+        let keyboardTop = (try? app.keyboards.firstMatch.snapshot().frame.minY)
+            ?? CGFloat.greatestFiniteMagnitude
         for query in [app.buttons.matching(predicate),
                       app.staticTexts.matching(predicate),
                       app.switches.matching(predicate),
                       app.textFields.matching(predicate)] {
-            let candidates = query.allElementsBoundByIndex
-                .filter { $0.isHittable && $0.frame.midY < keyboardTop }
-                .sorted { $0.frame.minY < $1.frame.minY }
-            if let element = candidates.first { return element }
+            var candidates: [(element: XCUIElement, frame: CGRect)] = []
+            for element in query.allElementsBoundByIndex {
+                guard let frame = try? element.snapshot().frame,
+                      frame.width > 0, frame.height > 0,
+                      frame.midY >= window.minY, frame.midY <= window.maxY,
+                      frame.midY < keyboardTop,
+                      element.isHittable
+                else { continue }
+                candidates.append((element, frame))
+            }
+            if let first = candidates.sorted(by: { $0.frame.minY < $1.frame.minY }).first {
+                return first.element
+            }
         }
         return nil
     }
@@ -185,32 +223,43 @@ final class EnglishTourTests: XCTestCase {
     @discardableResult
     private func enScrollIntoView(_ app: XCUIApplication, _ element: XCUIElement,
                                   maxSwipes: Int = 10) -> Bool {
-        guard element.waitForExistence(timeout: 3) else { return false }
-        let deadline = Date().addingTimeInterval(12)
+        // GH346: snapshot() throwing for every frame/keyboard read
+        // (direct .frame/.exists reads record a failure on snapshot
+        // timeout); a not-yet-materialised lazy row blind-swipes up
+        // instead of failing waitForExistence up front. Safe-band
+        // and hittable criteria unchanged.
+        guard let window = try? app.windows.firstMatch.snapshot().frame else {
+            return false
+        }
+        let deadline = Date().addingTimeInterval(30)
         for _ in 0..<maxSwipes {
-            let window = app.windows.firstMatch.frame
-            let frame = element.frame
+            let keyboardTop = (try? app.keyboards.firstMatch.snapshot().frame.minY)
+                ?? CGFloat.greatestFiniteMagnitude
             // GH334: safe band must stop at the keyboard top, or the
             // field centre stays under the keyboard and taps hit keys.
-            let keyboard = app.keyboards.firstMatch
-            let safeBottom = keyboard.exists
-                ? min(window.maxY - 70, keyboard.frame.minY - 10)
-                : window.maxY - 70
-            if element.isHittable, frame.minY >= window.minY + 70,
-               frame.maxY <= safeBottom {
-                return true
-            }
-            guard Date() < deadline else { break }
-            if frame.height == 0 || frame.midY > window.midY {
-                app.swipeUp()
+            let safeBottom = min(window.maxY - 70, keyboardTop - 10)
+            if let frame = try? element.snapshot().frame,
+               frame.width > 0, frame.height > 0 {
+                if frame.minY >= window.minY + 70, frame.maxY <= safeBottom,
+                   enWaitHittable(app, element, timeout: 1) {
+                    return true
+                }
+                guard Date() < deadline else { break }
+                if frame.midY > window.midY {
+                    app.swipeUp()
+                } else {
+                    app.swipeDown()
+                }
             } else {
-                app.swipeDown()
+                guard Date() < deadline else { break }
+                app.swipeUp()
             }
             Thread.sleep(forTimeInterval: 0.3)
         }
-        let keyboard = app.keyboards.firstMatch
-        let keyboardTop = keyboard.exists ? keyboard.frame.minY : CGFloat.greatestFiniteMagnitude
-        return element.exists && element.isHittable && element.frame.midY < keyboardTop
+        guard let frame = try? element.snapshot().frame else { return false }
+        let keyboardTop = (try? app.keyboards.firstMatch.snapshot().frame.minY)
+            ?? CGFloat.greatestFiniteMagnitude
+        return frame.midY < keyboardTop && enWaitHittable(app, element, timeout: 2)
     }
 
     /// Scroll into view, tap, type, verify the value landed; clear
@@ -222,7 +271,7 @@ final class EnglishTourTests: XCTestCase {
         for attempt in 0..<2 {
             element.tap(); Thread.sleep(forTimeInterval: 0.3)
             if attempt > 0 {
-                let existing = (element.value as? String) ?? ""
+                let existing = ((try? element.snapshot())?.value as? String) ?? ""
                 if !existing.isEmpty {
                     element.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,
                                             count: existing.count + 2))
@@ -230,25 +279,26 @@ final class EnglishTourTests: XCTestCase {
                 }
             }
             element.typeText(text); Thread.sleep(forTimeInterval: 0.3)
-            if ((element.value as? String) ?? "").contains(text) { return true }
+            if (((try? element.snapshot())?.value as? String) ?? "").contains(text) { return true }
             let done = app.buttons["Done"].firstMatch
-            if done.exists && done.isHittable {
+            if enWaitHittable(app, done, timeout: 1) {
                 done.tap(); Thread.sleep(forTimeInterval: 0.4)
             }
             _ = enScrollIntoView(app, element)
         }
-        return ((element.value as? String) ?? "").contains(text)
+        return (((try? element.snapshot())?.value as? String) ?? "").contains(text)
     }
 
     /// Back from a settings subpage: navigation-bar back button, or the
     /// custom MeowneyHeader chevron (accessibility label "Back").
     private func enGoBack(_ app: XCUIApplication) {
         let navBack = app.navigationBars.buttons.element(boundBy: 0)
-        if navBack.exists && navBack.isHittable && navBack.frame.minX < 90 {
+        if let frame = try? navBack.snapshot().frame, frame.minX < 90,
+           enWaitHittable(app, navBack, timeout: 1) {
             navBack.tap(); Thread.sleep(forTimeInterval: 0.6); return
         }
         let headerBack = app.buttons["Back"].firstMatch
-        guard headerBack.waitForExistence(timeout: 3) && headerBack.isHittable else {
+        guard enWaitHittable(app, headerBack, timeout: 5) else {
             XCTFail("No back button (nav bar or custom header)"); return
         }
         headerBack.tap(); Thread.sleep(forTimeInterval: 0.6)
@@ -282,7 +332,21 @@ final class EnglishTourTests: XCTestCase {
         enSettingsRow(app, row: "Scan image to log", marker: "Choose a photo")
         enSettingsRow(app, row: "Payment Capture", marker: "Notify on capture")
         enSettingsRow(app, row: "Pending transactions", marker: "view-only")
-        enSettingsRow(app, row: "Categories", marker: "Add custom category")
+        // GH346: "Add custom category" sits at the bottom of a long
+        // list (16 built-in + 4 custom rows); text scan + blind
+        // swipes could not reach it inside the search deadline.
+        // Scroll by identifier frame direction and verify the label.
+        if enTap(app, "Categories", containing: false) {
+            let addCategory = app.buttons["addCustomCategoryButton"].firstMatch
+            XCTAssertTrue(enScrollIntoView(app, addCategory),
+                          "Missing English text \"Add custom category\"")
+            XCTAssertTrue(((try? addCategory.snapshot())?.label ?? "")
+                .contains("Add custom category"),
+                "Add custom category button label not English")
+            enGoBack(app)
+        } else {
+            XCTFail("Settings row \"Categories\" not tappable in English")
+        }
         enSettingsRow(app, row: "Tags", marker: "Tags are added when editing")
         // Recurring: Settings opens the FeatureViews recurring page
         // ("Rules" section + inline "Add Rule" form, no toolbar +;

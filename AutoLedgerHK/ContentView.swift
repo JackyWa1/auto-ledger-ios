@@ -750,6 +750,9 @@ struct LedgerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AppLanguage.text("上個月", "Previous month", code: appLanguage))
+            // GH346：統計頁都有「上個月／下個月」掣，label query
+            // firstMatch 可能揀中隱藏分頁嗰粒；identifier 鎖定帳目頁首。
+            .accessibilityIdentifier("ledgerPreviousMonth")
             Text(LedgerFormat.monthTitle(displayedMonth))
                 .font(.subheadline)
                 .fontWeight(.semibold)
@@ -767,6 +770,7 @@ struct LedgerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AppLanguage.text("下個月", "Next month", code: appLanguage))
+            .accessibilityIdentifier("ledgerNextMonth")
             .disabled(monthOffset >= 0)
             .opacity(monthOffset >= 0 ? 0.3 : 1.0)
         }
@@ -849,6 +853,9 @@ struct LedgerView: View {
             .accessibilityLabel(isFiltering
                 ? AppLanguage.text("篩選（生效中）", "Filter (active)", code: appLanguage)
                 : AppLanguage.text("篩選", "Filter", code: appLanguage))
+            // GH346：生效中 label 會變，identifier 不變，UI test
+            // 唔使靠 label 猜邊個狀態。
+            .accessibilityIdentifier("ledgerFilterButton")
     }
 
     private var subTabBar: some View {
@@ -1010,6 +1017,8 @@ struct LedgerView: View {
                             Label(AppLanguage.text("待確認交易", "Pending Transactions", code: appLanguage), systemImage: "clock.badge.exclamationmark")
                                 .font(.headline)
                                 .foregroundStyle(.orange)
+                                // GH346：設定行同名，identifier 鎖定帳目待確認標題。
+                                .accessibilityIdentifier("pendingTransactionsHeader")
                             Spacer()
                             Text(AppLanguage.text("\(pendingTransactions.count) 筆", "\(pendingTransactions.count) pending", code: appLanguage))
                                 .font(.caption)
@@ -1095,6 +1104,7 @@ struct LedgerView: View {
                             }
                             .buttonStyle(.plain)
                             .contentShape(RoundedRectangle(cornerRadius: 10))
+                            .accessibilityIdentifier("pendingViewAllButton")
                             Button(role: .destructive) {
                                 showingTrashAllConfirm = true
                             } label: {
@@ -1114,6 +1124,7 @@ struct LedgerView: View {
                             }
                             .buttonStyle(.plain)
                             .contentShape(RoundedRectangle(cornerRadius: 10))
+                            .accessibilityIdentifier("pendingTrashAllButton")
                         }
                         .id("pending-actions")
                         .listRowBackground(Theme.cardLight)
@@ -1196,24 +1207,38 @@ struct LedgerView: View {
             // 批次確認／全部移去垃圾桶嘅 dialog 掛喺 List 層，唔好掛喺
             // 待確認行入面：presentation modifier 喺可重用 cell 入面，
             // 捲動重用嗰陣會令 cell 內容殘留／重影。
-            .confirmationDialog(AppLanguage.text("批次確認 \(batchConfirmablePending.count) 筆？", "Confirm \(batchConfirmablePending.count) transactions?", code: appLanguage), isPresented: $showingBatchConfirm) {
-                Button(AppLanguage.text("確認 \(batchConfirmablePending.count) 筆", "Confirm \(batchConfirmablePending.count)", code: appLanguage)) {
-                    confirmBatch(batchConfirmablePending)
-                }
-                Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
-            } message: {
-                Text(AppLanguage.text("只會確認冇標「請核對」嘅待確認交易；標咗請核對嘅會留低逐筆睇。如果同一筆消費同時有點卡同通知兩個觸發入咗兩筆，批次確認之前請先檢查有冇重複。", "Only pending transactions not flagged \"Please check\" will be confirmed; flagged ones stay for individual review. If one purchase entered twice via both a card tap and a notification trigger, check for duplicates before batch-confirming.", code: appLanguage))
-            }
-            .confirmationDialog(AppLanguage.text("全部移去垃圾桶？", "Move all to Trash?", code: appLanguage), isPresented: $showingTrashAllConfirm) {
-                Button(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage), role: .destructive) {
-                    for transaction in pendingTransactions {
-                        transaction.moveToTrash()
+            // GH346：兩個 confirmationDialog 掛同一 view，SwiftUI
+            // 只會呈現其中一個（另一個撳咗冇反應，run346 全部移去
+            // 垃圾桶／垃圾桶永久刪除 dialog 冇出現實證）。合併做
+            // 一個 dialog，標題／掣／訊息按邊個 flag 開咗切換。
+            .confirmationDialog(
+                showingTrashAllConfirm
+                    ? AppLanguage.text("全部移去垃圾桶？", "Move all to Trash?", code: appLanguage)
+                    : AppLanguage.text("批次確認 \(batchConfirmablePending.count) 筆？", "Confirm \(batchConfirmablePending.count) transactions?", code: appLanguage),
+                isPresented: Binding(
+                    get: { showingBatchConfirm || showingTrashAllConfirm },
+                    set: { if !$0 { showingBatchConfirm = false; showingTrashAllConfirm = false } }
+                )
+            ) {
+                if showingTrashAllConfirm {
+                    Button(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage), role: .destructive) {
+                        for transaction in pendingTransactions {
+                            transaction.moveToTrash()
+                        }
+                        try? modelContext.save()
                     }
-                    try? modelContext.save()
+                } else {
+                    Button(AppLanguage.text("確認 \(batchConfirmablePending.count) 筆", "Confirm \(batchConfirmablePending.count)", code: appLanguage)) {
+                        confirmBatch(batchConfirmablePending)
+                    }
                 }
                 Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
             } message: {
-                Text(AppLanguage.text("全部待確認交易會移去垃圾桶，3 日內可以喺設定還原。", "All pending transactions will be moved to Trash. You can restore them in Settings within 3 days.", code: appLanguage))
+                if showingTrashAllConfirm {
+                    Text(AppLanguage.text("全部待確認交易會移去垃圾桶，3 日內可以喺設定還原。", "All pending transactions will be moved to Trash. You can restore them in Settings within 3 days.", code: appLanguage))
+                } else {
+                    Text(AppLanguage.text("只會確認冇標「請核對」嘅待確認交易；標咗請核對嘅會留低逐筆睇。如果同一筆消費同時有點卡同通知兩個觸發入咗兩筆，批次確認之前請先檢查有冇重複。", "Only pending transactions not flagged \"Please check\" will be confirmed; flagged ones stay for individual review. If one purchase entered twice via both a card tap and a notification trigger, check for duplicates before batch-confirming.", code: appLanguage))
+                }
             }
             .onAppear {
                 scrollToJump(proxy)
@@ -1491,9 +1516,9 @@ struct PendingRowView: View {
                     if dynamicTypeSize.isAccessibilitySize {
                         Spacer(minLength: 0)
                     }
-                    pendingButton(systemName: "xmark", color: Theme.expense, label: AppLanguage.text("略過 \(transaction.merchant)", "Skip \(transaction.merchant)", code: appLanguage), action: onSkip)
-                    pendingButton(systemName: "pencil", color: .orange, label: AppLanguage.text("編輯 \(transaction.merchant)", "Edit \(transaction.merchant)", code: appLanguage), action: onEdit)
-                    pendingButton(systemName: "checkmark", color: Theme.accent, label: AppLanguage.text("確認 \(transaction.merchant)", "Confirm \(transaction.merchant)", code: appLanguage), action: onConfirm)
+                    pendingButton(systemName: "xmark", color: Theme.expense, label: AppLanguage.text("略過 \(transaction.merchant)", "Skip \(transaction.merchant)", code: appLanguage), identifier: "pendingSkip-\(transaction.merchant)", action: onSkip)
+                    pendingButton(systemName: "pencil", color: .orange, label: AppLanguage.text("編輯 \(transaction.merchant)", "Edit \(transaction.merchant)", code: appLanguage), identifier: "pendingEdit-\(transaction.merchant)", action: onEdit)
+                    pendingButton(systemName: "checkmark", color: Theme.accent, label: AppLanguage.text("確認 \(transaction.merchant)", "Confirm \(transaction.merchant)", code: appLanguage), identifier: "pendingConfirm-\(transaction.merchant)", action: onConfirm)
                 }
             }
             .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 43)
@@ -1501,7 +1526,7 @@ struct PendingRowView: View {
         .padding(.vertical, 2)
     }
 
-    private func pendingButton(systemName: String, color: Color, label: String, action: @escaping () -> Void) -> some View {
+    private func pendingButton(systemName: String, color: Color, label: String, identifier: String, action: @escaping () -> Void) -> some View {
         Button {
             action()
         } label: {
@@ -1518,6 +1543,8 @@ struct PendingRowView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        // GH346：同名商戶／其他分頁同 label 唔會揀錯掣。
+        .accessibilityIdentifier(identifier)
     }
 }
 

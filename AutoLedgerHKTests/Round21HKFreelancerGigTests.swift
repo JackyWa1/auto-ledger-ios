@@ -426,9 +426,12 @@ final class Round21HKFreelancerGigTests: XCTestCase {
         let incomeYear = answer("今年自由工作收入幾多？")
         XCTAssertTrue(incomeYear.contains("HKD 5,000.00") && incomeYear.contains("2 筆"),
                       "實際：\(incomeYear)")
-        // 月份範圍跟既有主題／分類分支行為：包埋同月未來日期
-        // 嗰筆稿費（3,000＋8,888），今年總額先至唔計未來。
-        XCTAssertTrue(answer("今個月自由工作收入幾多？").contains("HKD 11,888.00"))
+        // GH346：月份主題總額同今年一樣唔計未來日期（GH343
+        // 慈善／副業 pattern）——今個月只計已到嘅稿費 3,000，
+        // 12 月 20 日嗰筆 8,888 未到唔計。
+        let incomeMonth = answer("今個月自由工作收入幾多？")
+        XCTAssertTrue(incomeMonth.contains("HKD 3,000.00") && incomeMonth.contains("1 筆"),
+                      "實際：\(incomeMonth)")
         let expenseYear = answer("今年生意開支幾多？")
         XCTAssertTrue(expenseYear.contains("HKD 2,400.00") && expenseYear.contains("2 筆"),
                       "實際：\(expenseYear)")

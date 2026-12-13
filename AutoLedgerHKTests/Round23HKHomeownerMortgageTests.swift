@@ -407,9 +407,12 @@ final class Round23HKHomeownerMortgageTests: XCTestCase {
         let year = answer("今年供樓開支幾多？")
         XCTAssertTrue(year.contains("HKD 20,600.00") && year.contains("2 筆"),
                       "實際：\(year)")
-        // 月份範圍跟既有主題／分類分支行為：包埋同月未來日期
-        // 嗰筆裝修（2,100＋8,888），今年總額先至唔計未來。
-        XCTAssertTrue(answer("今個月供樓開支幾多？").contains("HKD 10,988.00"))
+        // GH346：月份主題總額同今年一樣唔計未來日期（GH343
+        // 慈善／副業 pattern）——今個月只計管理費 2,100，
+        // 12 月 20 日裝修 8,888 未到唔計。
+        let month = answer("今個月供樓開支幾多？")
+        XCTAssertTrue(month.contains("HKD 2,100.00") && month.contains("1 筆"),
+                      "實際：\(month)")
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年供樓開支幾多？"))
         FeatureStore.appLanguage = "en"
         XCTAssertTrue(

@@ -838,6 +838,9 @@ struct CategoryListView: View {
                         openEditor(oldName: nil, name: "", icon: "🏷️", colorHex: "2ED573")
                     }
                     .foregroundStyle(Theme.accent)
+                    // GH346：掣喺長 List 底，identifier 直接查 frame
+                    // 決定碌向，唔使三種 query scan 猜位置。
+                    .accessibilityIdentifier("addCustomCategoryButton")
                 }
                 .listRowBackground(Theme.card)
             }
