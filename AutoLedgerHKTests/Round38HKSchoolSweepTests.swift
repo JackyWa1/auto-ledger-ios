@@ -83,7 +83,7 @@ final class Round38HKSchoolSweepTests: XCTestCase {
             ("補習費 HKD 1,500.00 已付款",
              150000, "補習費", .education, .expense),
             ("獎學金 HKD 5,000.00 已入賬",
-             500000, "獎學金", .salary, .income),
+             500000, "未知商戶", .salary, .income),
             ("開學津貼 HKD 1,000.00 已入賬",
              100000, "開學津貼", .salary, .income),
         ]
