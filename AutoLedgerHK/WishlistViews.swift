@@ -607,10 +607,8 @@ enum WishTimeText {
             let days = Int(daysValue)
             return AppLanguage.text("\(days)日前", "\(days)d ago")
         }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: AppLanguage.isEnglish ? "en_US" : "zh_HK")
-        formatter.dateFormat = AppLanguage.isEnglish ? "MMM d, yyyy" : "yyyy年M月d日"
-        return formatter.string(from: date)
+        // Round7：跟「日期格式」設定。
+        return LedgerFormat.dateText(date)
     }
 }
 

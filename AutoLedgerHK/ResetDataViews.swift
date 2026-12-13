@@ -31,7 +31,7 @@ enum DataResetter {
         "autoConfirmThresholdHKD", "trustedMerchants", "anomalyThresholdHKD",
         "exchangeRates", "monthlyBudgetHKD", "categoryBudgetsHKD",
         "captureChecklistManualChecks",
-        "cardRepaymentRemindDays", "cardRepaymentPaidCycles",
+        "cardRepaymentRemindDays", "cardRepaymentRemindDaysList", "cardRepaymentPaidCycles",
         "cardReminderCatchUpNotified", "anomalyNotifiedFingerprints",
         "subscriptionRadarIgnoredKeys", "subscriptionReminderHiddenKeys",
         "subscriptionReminderEnabled", "subscriptionRuleExpiryDates",
@@ -45,7 +45,11 @@ enum DataResetter {
         "widgetWeekExpenseMinor", "widgetPendingItemsJSON",
         "widgetRecentItemsJSON", "widgetCategoriesJSON",
         "widgetQueuedActionsJSON", "widgetPage", "widgetPendingIndex",
-        "widgetOpenAdd"
+        "widgetOpenAdd",
+        // Round6：上次備份紀錄都要清——重置完仲話「上次備份 X 日前」
+        // 會令用戶以為新數據有備份，唔再產生新備份。
+        BackupExportRecord.lastBackupAtKey,
+        BackupExportRecord.lastBackupScopeKey
     ]
 
     static let resetPrefixes = ["monthlyNote-", "receiptPhoto-", "budgetAlerted-"]

@@ -34,12 +34,21 @@ enum AICategorySuggester {
     ) -> Bool {
         guard AIPinStore.isGeminiUnlocked else { return false }
         guard FeatureStore.aiAutoClassifyEnabled else { return false }
-        guard direction != .transfer else { return false }
+        // Round6 AI audit：可建議清單全部係支出分類；收入交易
+        // （出糧／退款入帳）問 AI 只會俾支出分類污染待確認同
+        // 之後嘅商戶學習規則，唔問。
+        guard direction == .expense else { return false }
         guard category == .other else { return false }
         guard BankMessageParser.isRealMerchantName(merchant) else { return false }
         guard FeatureStore.learned(for: merchant) == nil else { return false }
         return true
     }
+
+    /// Round6 AI audit：同一商戶同時匯入多筆唔好逐筆 call
+    /// Gemini 燒 quota；問過嘅建議今次 session 內重用（仍然
+    /// 只係待確認建議，用戶確認先學習，唔會自動入帳）。
+    @MainActor private static var inFlightMerchants: Set<String> = []
+    @MainActor private static var suggestionCache: [String: ExpenseCategory] = [:]
 
     /// 匯入之後喺背景問 AI 建議分類，返嚟嗰陣如果筆交易仲係待確認、
     /// 而且用戶未改過分類，就將建議寫入分類（仍然待確認，等用戶確認）。
@@ -51,12 +60,33 @@ enum AICategorySuggester {
         guard shouldSuggest(merchant: transaction.merchant, category: category, direction: transaction.direction) else { return }
         let originalCategoryRaw = transaction.categoryRaw
         let merchant = transaction.merchant
+        let merchantKey = merchant
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let cached = suggestionCache[merchantKey] {
+            transaction.categoryRaw = cached.rawValue
+            transaction.aiSuggestedCategoryRaw = cached.rawValue
+            transaction.needsReview = true
+            try? SharedModelContainer.shared.mainContext.save()
+            return
+        }
+        guard !inFlightMerchants.contains(merchantKey) else { return }
+        inFlightMerchants.insert(merchantKey)
         Task {
-            guard let suggested = await suggestCategory(for: merchant) else { return }
+            let suggested = await suggestCategory(for: merchant)
+            inFlightMerchants.remove(merchantKey)
+            guard let suggested = suggested else { return }
+            // Round7：請求期間用戶關咗自動分類／鎖返 Gemini，
+            // 返嚟唔可以照套用（亦唔好入 cache 俾之後用）。
+            guard FeatureStore.aiAutoClassifyEnabled, AIPinStore.isGeminiUnlocked else { return }
+            suggestionCache[merchantKey] = suggested
             guard transaction.modelContext != nil else { return }
-            guard transaction.status == .pending, !transaction.isTrashed else { return }
-            guard transaction.categoryRaw == originalCategoryRaw else { return }
-            guard FeatureStore.learned(for: merchant) == nil else { return }
+            guard AIClassifyApplyPolicy.shouldApply(
+                autoClassifyEnabled: FeatureStore.aiAutoClassifyEnabled,
+                geminiUnlocked: AIPinStore.isGeminiUnlocked,
+                isPending: transaction.status == .pending,
+                isTrashed: transaction.isTrashed,
+                categoryUnchanged: transaction.categoryRaw == originalCategoryRaw,
+                alreadyLearned: FeatureStore.learned(for: merchant) != nil) else { return }
             transaction.categoryRaw = suggested.rawValue
             transaction.aiSuggestedCategoryRaw = suggested.rawValue
             transaction.needsReview = true
@@ -64,23 +94,52 @@ enum AICategorySuggester {
         }
     }
 
+    /// Round6 資料最小化：送去 Gemini 之前消毒商戶名——去走換行／
+    /// 控制字元（商戶名夾帶指令文字都唔可以另起一行扮 prompt），
+    /// 封頂 60 字（同 Watch 商戶名上限一致），唔好成段銀行訊息
+    /// 誤入商戶欄嗰陣原封不動傳出去。
+    static func sanitizedMerchant(_ merchant: String) -> String {
+        let cleaned = merchant.unicodeScalars
+            .filter { !CharacterSet.controlCharacters.contains($0) }
+            .map { Character($0) }
+        return String(String(cleaned)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(60))
+    }
+
+    /// 分類 prompt（純文字，可測）：只含消毒後商戶名＋分類清單。
+    static func classificationPrompt(merchant: String) -> String {
+        let list = suggestableCategories.map { $0.rawValue }.joined(separator: "、")
+        return "商戶名：「\(sanitizedMerchant(merchant))」。請由以下分類揀一個最適合呢個商戶嘅分類，只回覆分類名，唔好加其他字。如果唔肯定，就只回覆「未知」。分類：\(list)。"
+    }
+
     /// 只傳商戶名＋分類清單問 Gemini，揀一個分類。回覆唔係清單入面就回 nil。
     static func suggestCategory(for merchant: String) async -> ExpenseCategory? {
         guard AIPinStore.isGeminiUnlocked else { return nil }
         guard FeatureStore.aiAutoClassifyEnabled else { return nil }
+        guard !sanitizedMerchant(merchant).isEmpty else { return nil }
         guard let url = RelayConfig.relayURL, let secret = RelayConfig.relaySecret else { return nil }
-        let list = suggestableCategories.map { $0.rawValue }.joined(separator: "、")
-        let prompt = "商戶名：「\(merchant)」。請由以下分類揀一個最適合呢個商戶嘅分類，只回覆分類名，唔好加其他字。如果唔肯定，就只回覆「未知」。分類：\(list)。"
-        let body: [String: Any] = ["contents": [["parts": [["text": prompt]]]]]
+        let prompt = classificationPrompt(merchant: merchant)
+        // Round6 token 上限：回覆只需要一個分類名，封頂輸出，
+        // temperature 0 求穩定；以前冇 generationConfig，輸出無上限。
+        let body: [String: Any] = [
+            "contents": [["parts": [["text": prompt]]]],
+            "generationConfig": ["maxOutputTokens": 16, "temperature": 0]
+        ]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
+        // Round6：以前冇 timeout（預設 60 秒），背景分類唔使等咁耐。
+        request.timeoutInterval = 15
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(secret, forHTTPHeaderField: "X-Relay-Secret")
         request.httpBody = bodyData
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else { return nil }
+            // 回覆只係一個分類名：超大 body 係異常，唔好成份 parse
+            // （同 vision 辨識一致）。
+            guard data.count <= 1_048_576,
+                  let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else { return nil }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                 let candidates = json["candidates"] as? [[String: Any]],
                 let firstCandidate = candidates.first,
@@ -103,6 +162,12 @@ enum AICategorySuggester {
         if trimmed.isEmpty || trimmed == "未知" { return nil }
         if let exact = ExpenseCategory(rawValue: trimmed), suggestableCategories.contains(exact) {
             return exact
+        }
+        // Round6 AI audit：否定句（「唔係餐飲」「非交通」）入面
+        // 嘅分類名係排除緊嗰個，唔可以當建議寫入交易。
+        if trimmed.contains("唔係") || trimmed.contains("不是")
+            || trimmed.contains("不屬") || trimmed.hasPrefix("非") {
+            return nil
         }
         let found = suggestableCategories.filter { trimmed.contains($0.rawValue) }
         if found.count == 1 { return found.first }

@@ -98,19 +98,38 @@ enum CSVExporter {
     /// 自訂分類交易喺 CSV 只剩「其他」、轉賬冇目的地、標籤全失。
     /// 開頭加 UTF-8 BOM，Excel 開中文 CSV 先唔會亂碼（匯入嗰邊
     /// 一直有剝 BOM，round-trip 安全）。
+    /// Round7：minor units 精確格式化，唔經 Double——大金額
+    /// （minor 超過 2^53）Double 會靜靜雞差幾仙，負數亦照出。
+    /// JPY／KRW divisor 1 都出兩位小數，維持既有欄格式。
+    static func formatMinor(_ minor: Int, divisor: Int) -> String {
+        let sign = minor < 0 ? "-" : ""
+        let magnitude = minor.magnitude
+        if divisor == 1 {
+            return sign + String(magnitude) + ".00"
+        }
+        let major = magnitude / UInt(divisor)
+        let fraction = magnitude % UInt(divisor)
+        return sign + String(major) + "."
+            + (fraction < 10 ? "0" : "") + String(fraction)
+    }
+
     static func csvText(transactions: [LedgerTransaction]) -> String {
-        var lines = ["日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源,帳本,分帳,自訂分類,轉入戶口,標籤,回贈,港幣金額,寄件人,需要核對"]
+        // Round7 效能：預留容量逐行 append，唔好砌 lines array
+        // 再 joined（大檔多一份成份字串副本）。
+        var text = "\u{FEFF}日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源,帳本,分帳,自訂分類,轉入戶口,標籤,回贈,港幣金額,寄件人,需要核對"
+        text.reserveCapacity(256 + transactions.count * 160)
         let formatter = ISO8601DateFormatter()
         for transaction in transactions {
-            let code = transaction.currencyCode
+            let rawCode = transaction.currencyCode
                 .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
+            let code = rawCode.isEmpty ? "HKD" : rawCode
+            let divisor = (code == "JPY" || code == "KRW") ? 1 : 100
             let fields = [
                 formatter.string(from: transaction.createdAt),
                 transaction.status.label,
                 transaction.direction.label,
-                String(format: "%.2f", transaction.amountMajor),
-                transaction.currencyCode,
+                formatMinor(transaction.amountMinor, divisor: divisor),
+                code,
                 transaction.merchant,
                 transaction.categoryRaw,
                 transaction.accountName,
@@ -123,18 +142,18 @@ enum CSVExporter {
                 transaction.destinationAccount,
                 BackupHelper.mergedTags(for: transaction)
                     .joined(separator: ";"),
-                String(format: "%.2f",
-                       Double(transaction.cashbackMinor) / divisor),
-                transaction.hkdMinor > 0
-                    ? String(format: "%.2f",
-                             Double(transaction.hkdMinor) / 100.0)
+                formatMinor(transaction.cashbackMinor, divisor: divisor),
+                // Round7：負港幣金額（退款調整）以前俾 >0 判斷
+                // 靜靜雞變空欄；非零就出。
+                transaction.hkdMinor != 0
+                    ? formatMinor(transaction.hkdMinor, divisor: 100)
                     : "",
                 transaction.sender ?? "",
                 transaction.needsReview ? "是" : "否"
             ]
-            lines.append(fields.map(escape).joined(separator: ","))
+            text += "\n" + fields.map(escape).joined(separator: ",")
         }
-        return "\u{FEFF}" + lines.joined(separator: "\n")
+        return text
     }
 
     static func escape(_ field: String) -> String {
@@ -147,11 +166,21 @@ enum CSVExporter {
         let firstMeaningful = value.first {
             $0 != " " && $0 != "\t"
         }
-        if let first = firstMeaningful, "=+-@\r".contains(first) {
+        // Round7：純數字（負金額「-128.00」）唔係公式，唔好加
+        // 前置引號令 Excel 當文字、再匯入又要剝。
+        let isPlainNumber = value.range(
+            of: "^[+-]?[0-9]+(\\.[0-9]+)?$",
+            options: .regularExpression) != nil
+        if !isPlainNumber, let first = firstMeaningful,
+           "=+-@\r".contains(first) {
             value = "'" + value
         }
+        // Round7：首尾空白／tab 都要加引號，唔係匯入嗰邊 trim
+        // 走，商戶／備註首尾空白 round-trip 唔見。
         if value.contains(",") || value.contains("\"")
-            || value.contains("\n") || value.contains("\r") {
+            || value.contains("\n") || value.contains("\r")
+            || value.hasPrefix(" ") || value.hasSuffix(" ")
+            || value.hasPrefix("\t") || value.hasSuffix("\t") {
             return "\"" + value.replacingOccurrences(
                 of: "\"", with: "\"\"") + "\""
         }
@@ -169,6 +198,9 @@ private var transactions: [LedgerTransaction]
 @State private var showingShortcutSetup = false
 @State private var showingAccounts = false
 @AppStorage("appLanguage") private var appLanguage = "system"
+// Round7：標籤／訂閱功能關咗，設定頁對應入口一齊收埋。
+@AppStorage("featureTagsEnabled") private var featureTagsEnabled = true
+@AppStorage("featureSubscriptionsEnabled") private var featureSubscriptionsEnabled = true
 @State private var exportRange: CSVExportRange = .thisMonth
 @State private var customExportStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
 @State private var customExportEnd = Date()
@@ -277,15 +309,19 @@ CategoryListView()
 } label: {
 Label(t("分類", "Categories"), systemImage: "square.grid.2x2.fill")
 }
+if FeatureVisibilityPolicy.showsTagsEntry(tagsEnabled: featureTagsEnabled) {
 NavigationLink {
 TagsManagementView()
 } label: {
 Label(t("標籤", "Tags"), systemImage: "tag.fill")
 }
+}
+if FeatureVisibilityPolicy.showsRecurringEntry(subscriptionsEnabled: featureSubscriptionsEnabled) {
 NavigationLink {
 RecurringRulesView()
 } label: {
 Label(t("定期交易", "Recurring transactions"), systemImage: "repeat.circle.fill")
+}
 }
 Button {
 showingAccounts = true

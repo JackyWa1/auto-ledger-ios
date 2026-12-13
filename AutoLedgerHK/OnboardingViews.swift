@@ -155,7 +155,7 @@ struct OnboardingView: View {
                 ShortcutSetupView()
             }
         }
-        .preferredColorScheme(.dark)
+        .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
 
     private func stepCard(number: Int, icon: String, title: String, detail: String) -> some View {

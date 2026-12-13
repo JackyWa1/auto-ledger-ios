@@ -75,6 +75,7 @@ struct GeneralSettingsView: View {
     @AppStorage("showTransactionTime") private var showTransactionTime = true
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("notificationsEnabled") private var notificationsEnabled = true
+    @State private var notificationDenied = false
 
     var body: some View {
         settingsList(title: AppLanguage.text("一般", "General", code: appLanguage)) {
@@ -83,6 +84,10 @@ struct GeneralSettingsView: View {
                     Text(AppLanguage.text("跟隨系統", "Follow system", code: appLanguage)).tag("system")
                     Text("繁體中文").tag("zh-Hant")
                     Text("English").tag("en")
+                }
+                .onChange(of: appLanguage) { _, _ in
+                    // Round6：已排卡提醒內文係舊語言，轉語言即刻重排。
+                    NotificationHelper.refreshCardReminders()
                 }
                 Picker(AppLanguage.text("日期格式", "Date format", code: appLanguage), selection: $dateFormat) {
                     Text(AppLanguage.text("預設（跟語言）", "Default (follows language)", code: appLanguage)).tag("default")
@@ -111,13 +116,35 @@ struct GeneralSettingsView: View {
                     .onChange(of: notificationsEnabled) { _, newValue in
                         if newValue {
                             NotificationHelper.requestAuthorization()
+                            Task {
+                                notificationDenied = await NotificationHelper.isAuthorizationDenied()
+                            }
                         }
                         NotificationHelper.refreshCardReminders()
                     }
+                if notificationsEnabled && notificationDenied {
+                    // Round6：系統授權被拒嗰陣總開關開住都彈唔到，
+                    // requestAuthorization 唔會再彈窗，要帶去 iOS 設定。
+                    Text(AppLanguage.text("iOS 系統通知權限已被拒絕，通知暫時彈唔到。", "iOS notification permission is denied, so notifications can't be shown.", code: appLanguage))
+                        .font(.caption)
+                        .foregroundStyle(Theme.expense)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(AppLanguage.text("去 iOS 設定開啟通知", "Open iOS Settings to enable notifications", code: appLanguage)) {
+                        NotificationHelper.openSystemSettings()
+                    }
+                    .frame(minHeight: 44)
+                }
                 Text(AppLanguage.text("總開關：關咗就唔彈任何本機通知（擷取、預算、異常、還款提醒）。", "Master switch: when off, no local notifications are shown (capture, budget, anomaly, repayment reminders)."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 Toggle(AppLanguage.text("隱藏結餘", "Hide balances", code: appLanguage), isOn: $hideBalances)
+                    .onChange(of: hideBalances) { _, newValue in
+                        // Round6：清走通知中心入面含金額嘅舊通知，
+                        // 唔好鎖屏仲睇到開隱藏之前嘅金額。
+                        if newValue {
+                            NotificationHelper.clearDeliveredAmountNotifications()
+                        }
+                    }
                 Text(AppLanguage.text("開咗之後，戶口頁結餘、帳目總計同統計金額會顯示「****」。", "When on, account balances, ledger totals and stats amounts show as \"****\"."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
@@ -140,6 +167,9 @@ struct GeneralSettingsView: View {
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
+        }
+        .task {
+            notificationDenied = await NotificationHelper.isAuthorizationDenied()
         }
     }
 }
@@ -300,7 +330,7 @@ struct FeatureSwitchesView: View {
             .listRowBackground(Theme.card)
             Section {
                 Toggle(AppLanguage.text("標籤", "Tags", code: appLanguage), isOn: $featureTagsEnabled)
-                Text(AppLanguage.text("關咗會隱藏編輯器嘅標籤欄同帳目嘅標籤篩選。", "When off, the tag field in the editor and the tag filter in the ledger are hidden."))
+                Text(AppLanguage.text("關咗會隱藏編輯器嘅標籤欄、帳目嘅標籤篩選同列表標籤、設定嘅標籤入口，搜尋亦唔再靠標籤命中。", "When off, the tag field in the editor, the tag filter and row tags in the ledger, and the Tags entry in Settings are hidden, and search no longer matches by tag."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 Toggle(AppLanguage.text("備註", "Notes", code: appLanguage), isOn: $featureNotesEnabled)
@@ -308,7 +338,7 @@ struct FeatureSwitchesView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 Toggle(AppLanguage.text("每日備註", "Daily notes", code: appLanguage), isOn: $featureDailyNotesEnabled)
-                Text(AppLanguage.text("關咗會隱藏編輯器嘅備註欄（嗰筆交易嗰日嘅備註）。", "When off, the note field in the transaction editor (the note for that transaction's day) is hidden."))
+                Text(AppLanguage.text("關咗會隱藏編輯器嘅備註欄同帳目列表嘅備註（嗰筆交易嗰日嘅備註）。", "When off, the note field in the transaction editor and notes in the ledger list are hidden."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -319,11 +349,11 @@ struct FeatureSwitchesView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 Toggle(AppLanguage.text("預算", "Budget", code: appLanguage), isOn: $featureBudgetEnabled)
-                Text(AppLanguage.text("關咗會隱藏帳目嘅預算分頁。", "When off, the Budget tab in the ledger is hidden."))
+                Text(AppLanguage.text("關咗會隱藏帳目嘅預算分頁、統計嘅分類預算卡，超支通知亦唔再彈。", "When off, the Budget tab, the category budget card in Stats, and over-budget notifications are hidden."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 Toggle(AppLanguage.text("訂閱", "Subscriptions", code: appLanguage), isOn: $featureSubscriptionsEnabled)
-                Text(AppLanguage.text("關咗會隱藏帳目嘅訂閱分頁。", "When off, the Subscriptions tab in the ledger is hidden."))
+                Text(AppLanguage.text("關咗會隱藏帳目嘅訂閱分頁、每日頁嘅扣款提醒同設定嘅定期交易入口。", "When off, the Subscriptions tab, the charge reminder banner, and the recurring entry in Settings are hidden."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }

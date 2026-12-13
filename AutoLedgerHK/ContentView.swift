@@ -51,11 +51,7 @@ struct ContentView: View {
 
     /// 外觀設定對應嘅 colorScheme：深色固定深色，淺色固定淺色，跟隨系統就由系統決定。
     private var preferredScheme: ColorScheme? {
-        switch appearance {
-        case "light": return .light
-        case "system": return nil
-        default: return .dark
-        }
+        AppearancePolicy.preferredScheme(appearance: appearance)
     }
 
     var body: some View {
@@ -399,7 +395,7 @@ struct LedgerView: View {
             searchText: searchText, category: filterCategory,
             account: filterAccount, directionLabel: filterDirection,
             tag: filterTag,
-            tagsFor: { TagStore.tags(for: $0) },
+            tagsFor: { FeatureVisibilityPolicy.searchableTags(tags: TagStore.tags(for: $0), tagsEnabled: featureTagsEnabled) },
             includeAmount: !hideBalances)
         // Round14：日→index 查表，唔好每筆 firstIndex 線性掃 groups
         // （一個月 5000 筆 × 31 日）。次序同舊版一致：items 跟
@@ -924,11 +920,15 @@ struct LedgerView: View {
                 // spacing 撐出 summary 同待確認之間一大截空白）。
                 // insetGrouped 本身已有 16pt section inset，row insets 左右要 0，
                 // 唔係會疊加變 32pt，同 summary／列表卡唔對齊。
-                if !FeatureStore.cardRules.isEmpty || !FeatureStore.recurringRules.isEmpty {
+                if !FeatureStore.cardRules.isEmpty || (featureSubscriptionsEnabled && !FeatureStore.recurringRules.isEmpty) {
                     Section {
                         VStack(spacing: 6) {
                             CardRepaymentBannerView()
-                            SubscriptionReminderBannerView()
+                            // Round7：訂閱功能關咗，扣款提醒 banner 都要收埋
+                            // （以前只藏分頁，每日頁照彈提醒）。
+                            if FeatureVisibilityPolicy.showsSubscriptionBanner(subscriptionsEnabled: featureSubscriptionsEnabled) {
+                                SubscriptionReminderBannerView()
+                            }
                         }
                         // 穩定 identity：條件 section 出現／消失嗰陣，
                         // List diff 唔好將呢行同下面待確認／日子行撈亂
@@ -1289,6 +1289,10 @@ struct LedgerView: View {
 struct TransactionRowView: View {
     var transaction: LedgerTransaction
     @AppStorage("hideBalances") private var hideBalances = false
+    // Round7：第二行跟返設定——時間／標籤／備註開關以前喺呢行唔生效。
+    @AppStorage("showTransactionTime") private var showTransactionTime = true
+    @AppStorage("featureTagsEnabled") private var featureTagsEnabled = true
+    @AppStorage("featureDailyNotesEnabled") private var featureDailyNotesEnabled = true
 
     /// v4.1.4：主金額換算做顯示貨幣再經 maskedBalanceText 顯示，
     /// 隱藏結餘開咗就變「****」；原本貨幣金額改放喺 ≈ 細字。
@@ -1329,15 +1333,16 @@ struct TransactionRowView: View {
     }
 
     private var detailText: String {
-        var parts = [DisplayNames.localized(transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName), DisplayNames.localized(transaction.accountName), LedgerFormat.timeText(transaction.createdAt)]
-        let tags = TagStore.tags(for: transaction)
-        if !tags.isEmpty {
-            parts.append(tags.map { "#" + DisplayNames.localized($0) }.joined(separator: " "))
-        }
-        if !transaction.note.isEmpty {
-            parts.append(transaction.note)
-        }
-        return parts.joined(separator: "・")
+        TransactionDetailPolicy.parts(
+            category: DisplayNames.localized(transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName),
+            account: DisplayNames.localized(transaction.accountName),
+            timeText: LedgerFormat.timeText(transaction.createdAt),
+            showTime: showTransactionTime,
+            tags: TagStore.tags(for: transaction).map { "#" + DisplayNames.localized($0) },
+            showTags: featureTagsEnabled,
+            note: transaction.note,
+            showNote: featureDailyNotesEnabled
+        ).joined(separator: "・")
     }
 }
 

@@ -904,11 +904,9 @@ extension FullFeatureLogicTests {
             .subscriptionCategory, .knownMerchant, .threePlusRegular] {
             XCTAssertTrue(candidate?.reasons.contains(reason) ?? false, "缺理由 \(reason)")
         }
-        // 下次預計 = 最後一筆 + 平均間隔
-        if let candidate = candidate {
-            let expected = calendar.date(byAdding: .day, value: candidate.averageGapDays, to: candidate.lastDate)
-            XCTAssertEqual(candidate.nextExpectedDate, expected)
-        }
+        // ContinuousRound7：下次預計跟曆法月推（12 月 15 號），
+        // 唔加平均間隔 31 日漂移到 12 月 16 號。
+        XCTAssertEqual(candidate?.nextExpectedDate, date(2026, 12, 15))
     }
 
     func testSubscriptionSuspectedScoreBand() {

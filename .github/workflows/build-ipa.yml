@@ -16,7 +16,15 @@ name: Build unsigned IPA
 
 concurrency:
   group: build-ipa-main
-  cancel-in-progress: true
+  # 警告（run325 教訓）：新 push 會即刻取消上一 run 未跑完嘅 job。
+  # 全 workflow 有 10 個 mac job（unit + IPA + 8 個 UI shard），
+  # GitHub macOS 同時最多跑 5 個，其餘要排隊等第二波；上一 run
+  # 未出齊 artifact 就 push，排隊/跑緊嘅 shard 會俾人取消、截圖
+  # 永遠唔會出現。連續 test-fix 時要等 shard 出齊先好 push 下一版，
+  # 或者將 cancel-in-progress 改 false（代價：新 run 要等舊 run
+  # 跑完先開始，IPA 反饋慢咗）。
+  # 2026-12-13 決定：改 false 保護 UI shard artifact；push 要 batch，唔好連續推。
+  cancel-in-progress: false
 
 jobs:
   test:
@@ -38,7 +46,7 @@ jobs:
           echo "iOS SDK: $SDK"
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -121,7 +129,9 @@ jobs:
           - shard: overnight-settings
             tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests/testSettingsAllRowsAndFeatureCentre"
           - shard: overnight-misc
-            tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests/testShortcutChecklistAndImageCaptureEntry -only-testing:AutoLedgerHKUITests/OvernightTourTests/testWishlistAndResetGating"
+            # PendingCardScrollTests 之前冇入任何 shard，即係寫咗都
+            # 從來冇喺 CI 跑過（pending 卡重疊正係要驗嘅嘢），補返。
+            tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests/testShortcutChecklistAndImageCaptureEntry -only-testing:AutoLedgerHKUITests/OvernightTourTests/testWishlistAndResetGating -only-testing:AutoLedgerHKUITests/PendingCardScrollTests"
           - shard: layout-a11y
             tests: "-only-testing:AutoLedgerHKUITests/Round13LayoutTests -only-testing:AutoLedgerHKUITests/Round16AccessibilityTests -only-testing:AutoLedgerHKUITests/Round17ContrastUITests"
     steps:
@@ -200,6 +210,7 @@ jobs:
             --output-path screenshots || echo "xcresulttool export 失敗，照上載 xcresult 本體"
           COUNT=$(find screenshots -type f | wc -l | tr -d ' ')
           echo "Exported $COUNT attachment file(s)"
+          echo "EXPORT_COUNT=$COUNT" >> "$GITHUB_ENV"
           if [ "$COUNT" = "0" ]; then
             echo "::warning::${{ matrix.shard }} 冇 export 到任何截圖，睇 artifact 入面嘅 xcresult 同 ui-test.log"
           fi
@@ -210,15 +221,27 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ui-screenshots-${{ matrix.shard }}
-          # 截圖之外連 xcresult 本體 + log 一齊上：export 失敗或者
-          # test 俾 timeout 殺嗰陣，仲有原始證據可以翻查。
+          # 只上截圖 + log，唔再夾埋 xcresult 本體：run325 實測
+          # overnight-ledger artifact 478MB、stats-accounts 319MB、
+          # settings 200MB（xcresult 入面有齊所有 attachment 原檔 +
+          # 錄影，同 export 出嚟嘅截圖重複），上載食晒 job 時間、
+          # 拖慢第二波 shard 開始。xcresult 只喺 export 唔到截圖
+          # 嗰陣先另外上（下面一步），保留原始證據。
           path: |
             screenshots
-            TestResults
             ui-test.log
           if-no-files-found: warn
           retention-days: 14
-          compression-level: 0
+
+      - name: Upload xcresult only when screenshot export was empty
+        # EXPORT_COUNT 未 set（export 步俾 timeout 殺）都照上。
+        if: always() && (env.EXPORT_COUNT == '0' || env.EXPORT_COUNT == '')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-xcresult-${{ matrix.shard }}
+          path: TestResults
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Fail if UI tests failed
         if: always()
@@ -247,7 +270,7 @@ jobs:
           echo "iOS SDK: $SDK"
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate

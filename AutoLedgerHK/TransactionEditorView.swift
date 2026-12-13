@@ -477,8 +477,14 @@ struct TransactionEditorView: View {
                             if let existing = transaction, existing.status == .confirmed {
                                 Button(AppLanguage.text("移返待確認", "Move back to Pending", code: appLanguage)) {
                                     existing.status = .pending
-                                    try? modelContext.save()
-                                    dismiss()
+                                    // Round6：儲存失敗唔好照 dismiss 扮成功。
+                                    do {
+                                        try modelContext.save()
+                                        dismiss()
+                                    } catch {
+                                        modelContext.rollback()
+                                        saveError = UserFacingError.message(.save, code: appLanguage)
+                                    }
                                 }
                             }
                             Button(AppLanguage.text("分拆交易", "Split transaction", code: appLanguage)) {
@@ -522,16 +528,24 @@ struct TransactionEditorView: View {
                 Button(AppLanguage.text("移去垃圾桶", "Move to Trash", code: appLanguage), role: .destructive) {
                     if let existing = transaction {
                         existing.moveToTrash()
-                        try? modelContext.save()
+                        // Round6：儲存失敗留喺編輯頁出訊息，唔好扮刪咗。
+                        do {
+                            try modelContext.save()
+                            dismiss()
+                        } catch {
+                            modelContext.rollback()
+                            saveError = UserFacingError.message(.save, code: appLanguage)
+                        }
+                    } else {
+                        dismiss()
                     }
-                    dismiss()
                 }
                 Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
             } message: {
                 Text(AppLanguage.text("唔會即刻刪除，喺設定 → 已刪除待確認留 3 日，3 日內可以還原。", "It won't be deleted right away. It stays in Settings → Deleted (Pending) for 3 days and can be restored within 3 days.", code: appLanguage))
             }
         }
-        .preferredColorScheme(.dark)
+        .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
 
     private var tagChips: some View {
@@ -828,6 +842,6 @@ struct CategoryGridView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
 }

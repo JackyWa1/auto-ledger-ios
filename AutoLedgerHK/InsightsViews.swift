@@ -334,9 +334,9 @@ enum BudgetCalculator {
         calendar: Calendar = .current
     ) -> Result {
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-        let monthlyBudgetMinor = budgetHKD > 0
-            ? FeatureStore.convertedMinor(amountMinor: Int((budgetHKD * 100.0).rounded()), currencyCode: "HKD")
-            : 0
+        // Round7：共用 budgetDisplayMinor（四捨五入＋封頂）——以前
+        // 損壞備份嘅天文數字預算會令 Int() 溢出 crash 統計頁。
+        let monthlyBudgetMinor = FeatureStore.budgetDisplayMinor(hkd: budgetHKD)
 
         let todayStart = calendar.startOfDay(for: referenceDate)
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
@@ -875,8 +875,8 @@ struct SpendingTrendCardView: View {
         formatter.locale = Locale(identifier: AppLanguage.isEnglish ? "en_US" : "zh_HK")
         switch granularity {
         case .day:
-            formatter.dateFormat = AppLanguage.isEnglish ? "MMM d, yyyy" : "yyyy年M月d日"
-            return formatter.string(from: bucket.start)
+            // Round7：跟「日期格式」設定。
+            return LedgerFormat.dateText(bucket.start)
         case .week:
             formatter.dateFormat = "M/d"
             let lastDay = Calendar.current.date(byAdding: .day, value: -1, to: bucket.end) ?? bucket.start

@@ -52,9 +52,14 @@ enum WidgetSnapshot {
         var recentDate = Date.distantPast
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? today
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? tomorrow
-        let week = calendar.dateInterval(of: .weekOfYear, for: reference)
-        let weekStart = week?.start ?? today
-        let weekEnd = week?.end ?? tomorrow
+        // Round7 統計審核：今週跟統計頁／預算卡／LocalAI 一律星期一
+        // 開始。以前用 dateInterval(.weekOfYear) 跟裝置 locale
+        // firstWeekday（en_US／zh_HK 都係星期日），星期日嗰日 widget
+        // 「今週支出」只計嗰一日、統計頁週粒度計成個星期一至日，
+        // 兩邊差成個星期。
+        let daysFromMonday = (calendar.component(.weekday, from: today) + 5) % 7
+        let weekStart = calendar.date(byAdding: .day, value: -daysFromMonday, to: today) ?? today
+        let weekEnd = calendar.date(byAdding: .day, value: 7, to: weekStart) ?? tomorrow
         var pendingTx: [LedgerTransaction] = []
         var recentTx: [LedgerTransaction] = []
         var catTotals: [String: Int] = [:]
@@ -156,10 +161,8 @@ enum WidgetSnapshot {
         let snapshotDay = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-        let budgetMinor = (budgetHKD > 0 && budgetHKD.isFinite)
-            ? FeatureStore.convertedMinor(
-                amountMinor: Int(min(budgetHKD * 100.0, Double(FeatureStore.maxConvertedMinor))),
-                currencyCode: "HKD") : 0
+        // Round7：共用預算換算（四捨五入），widget 預算先同 app 內一致。
+        let budgetMinor = FeatureStore.budgetDisplayMinor(hkd: budgetHKD)
         let values: [(String, Any)] = [
             ("widgetTodayExpenseMinor", todayExpense),
             ("widgetPendingCount", pending),
@@ -272,6 +275,7 @@ enum WidgetSnapshot {
 
 struct FeatureCenterView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("featureSubscriptionsEnabled") private var featureSubscriptionsEnabled = true
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
@@ -283,8 +287,10 @@ struct FeatureCenterView: View {
                     NavigationLink { LearnedMerchantsView() } label: {
                         Label(AppLanguage.text("分類學習紀錄", "Learned Categories", code: appLanguage), systemImage: "brain.head.profile")
                     }
-                    NavigationLink { RecurringRulesView() } label: {
-                        Label(AppLanguage.text("訂閱 / 定期自動產生", "Subscriptions / Recurring", code: appLanguage), systemImage: "repeat.circle.fill")
+                    if FeatureVisibilityPolicy.showsRecurringEntry(subscriptionsEnabled: featureSubscriptionsEnabled) {
+                        NavigationLink { RecurringRulesView() } label: {
+                            Label(AppLanguage.text("訂閱 / 定期自動產生", "Subscriptions / Recurring", code: appLanguage), systemImage: "repeat.circle.fill")
+                        }
                     }
                     NavigationLink { AlertSettingsView() } label: {
                         Label(AppLanguage.text("預算 / 異常提醒", "Budget / Anomaly Alerts", code: appLanguage), systemImage: "bell.badge.fill")
@@ -715,6 +721,12 @@ struct RecurringRulesView: View {
                     }
                 }
                 .onDelete { offsets in
+                    // ContinuousRound7：頻率／到期日 sidecar 一齊清，
+                    // 同其他刪除入口一致。
+                    for index in offsets {
+                        RecurringFrequencyStore.removeFrequency(for: rules[index])
+                        SubscriptionRadarStore.setExpiryDate(nil, forRuleID: rules[index].id)
+                    }
                     rules.remove(atOffsets: offsets)
                     FeatureStore.recurringRules = rules
                 }
@@ -758,13 +770,15 @@ struct RecurringRulesView: View {
         // 經 parseAmountMinor 擋 inf／超長數字貼上令 Int() crash。
         guard let amountMinor = SplitCalculator.parseAmountMinor(amountText, currencyCode: "HKD") else { return }
         let day = min(max(Int(dayText) ?? 1, 1), 28)
-        rules.append(RecurringRule(
-            merchant: merchant,
+        var newRule = RecurringRule(
+            merchant: merchant.trimmingCharacters(in: .whitespacesAndNewlines),
             amountMinor: amountMinor,
             categoryRaw: categoryRaw,
             accountName: accountName,
             dayOfMonth: day
-        ))
+        )
+        newRule.anchorDay = day
+        rules.append(newRule)
         FeatureStore.recurringRules = rules
         RecurringGenerator.generateDue(context: modelContext)
         merchant = ""
@@ -1446,6 +1460,10 @@ struct BackupView: View {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("auto-ledger-backup.json")
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtection])
+            // Round6：舊 BackupView 以前唔記上次備份，喺呢度產生完
+            // 備份，備份匯出頁仲話「未產生過備份」。呢度匯出嘅係
+            // 目前帳本，照 BackupExportSection 咁記低。
+            BackupExportRecord.record(scope: .currentLedger)
             return url
         } catch {
             return nil
@@ -1604,6 +1622,7 @@ struct CustomCategoriesView: View {
     @State private var editingName = ""
     @State private var editingIcon = "🏷️"
     @State private var editingColorHex = "2ED573"
+    @State private var message = ""
 
     var body: some View {
         featureForm(title: AppLanguage.text("自訂分類", "Custom Categories", code: appLanguage)) {
@@ -1647,6 +1666,11 @@ struct CustomCategoriesView: View {
                 Text(AppLanguage.text("新增交易嗰陣可以揀自訂分類；分類學習亦會記住。", "You can pick a custom category when adding a transaction; merchant learning remembers it too.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(Theme.expense)
+                }
             }
             .listRowBackground(Theme.card)
         }
@@ -1667,7 +1691,8 @@ struct CustomCategoriesView: View {
     }
 
     private func saveEdited(_ saved: CustomCategory) {
-        var updated = FeatureStore.customCategories
+        let previous = FeatureStore.customCategories
+        var updated = previous
         if let oldName = editingOldName {
             updated.removeAll { $0.name == oldName }
         }
@@ -1675,9 +1700,14 @@ struct CustomCategoriesView: View {
         updated.append(saved)
         FeatureStore.customCategories = updated
         categories = updated
+        message = ""
         if let oldName = editingOldName, oldName != saved.name,
-           ExpenseCategory(rawValue: oldName) == nil {
-            FeatureStore.renameCustomCategory(from: oldName, to: saved.name, context: modelContext)
+           ExpenseCategory(rawValue: oldName) == nil,
+           !FeatureStore.renameCustomCategory(from: oldName, to: saved.name, context: modelContext) {
+            // Round6：交易改名儲存失敗，還原分類清單，唔好兩邊唔同名。
+            FeatureStore.customCategories = previous
+            categories = previous
+            message = UserFacingError.message(.save, code: appLanguage)
         }
     }
 }
@@ -1770,11 +1800,12 @@ struct StatementImportView: View {
                         )
                         // Round21：-1 = 儲存失敗（交易已 rollback），
                         // 唔好報「新增 -1／0 筆」扮匯入完成。
+                        // Round7：壞行數都要報，唔好用戶以為成個檔入晒。
                         message = inserted < 0
                             ? UserFacingError.message(.importSave, code: appLanguage)
                             : AppLanguage.text(
-                                "匯入完成：新增 " + String(inserted) + " 筆已確認交易，重複 " + String(preview.duplicateCount) + " 筆已跳過。",
-                                "Import done: added " + String(inserted) + " confirmed transactions, skipped " + String(preview.duplicateCount) + " duplicates.",
+                                "匯入完成：新增 " + String(inserted) + " 筆已確認交易，重複 " + String(preview.duplicateCount) + " 筆已跳過，認唔到 " + String(preview.skippedCount) + " 行已略過。",
+                                "Import done: added " + String(inserted) + " confirmed transactions, skipped " + String(preview.duplicateCount) + " duplicates, skipped " + String(preview.skippedCount) + " unrecognised lines.",
                                 code: appLanguage
                             )
                         showingChingPreview = false
@@ -1805,10 +1836,13 @@ struct StatementImportView: View {
             if isPDF {
                 message = StatementImporter.importPDF(url: url, context: modelContext, ledgerName: FeatureStore.currentLedger)
             } else if let data = fileData,
-                      let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) {
+                      // Round7：Big5／GB18030 銀行 CSV 都解到，
+                      // 唔好淨係 UTF-8／UTF-16。
+                      let text = StatementImporter.decodeText(data: data) {
                 if ChingCSVImporter.isChingCSV(text: text) {
                     // v4.1.11：Ching 格式行預覽流程，唔啱分類逐個問，確認先入。
-                    let rows = ChingCSVImporter.parse(text: text)
+                    let parsed = ChingCSVImporter.parseDetailed(text: text)
+                    let rows = parsed.rows
                     var knownAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
                     for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? [] {
                         if !knownAccounts.contains(name) { knownAccounts.append(name) }
@@ -1823,14 +1857,23 @@ struct StatementImportView: View {
                     }
                     let knownCategories = Set(ExpenseCategory.allCases.map { $0.rawValue })
                         .union(FeatureStore.customCategories.map { $0.name })
+                    // Round7 multiset 去重：俾指紋筆數，同一檔
+                    // 兩筆相同真交易唔好第二筆俾當重複。
+                    var fingerprintCounts: [String: Int] = [:]
+                    for transaction in allTransactions {
+                        fingerprintCounts[transaction.fingerprint, default: 0] += 1
+                    }
                     chingPreview = ChingCSVImporter.preview(
                         rows: rows,
-                        existingFingerprints: Set(allTransactions.map { $0.fingerprint }),
+                        existingFingerprints: Set(fingerprintCounts.keys),
                         knownAccounts: knownAccounts,
-                        knownCategoryNames: knownCategories
+                        knownCategoryNames: knownCategories,
+                        existingFingerprintCounts: fingerprintCounts,
+                        skippedCount: parsed.skippedCount
                     )
                     showingChingPreview = true
-                } else if text.contains(",") || text.contains("\t") {
+                } else if text.contains(",") || text.contains("\t")
+                            || text.contains(";") {
                     message = StatementImporter.importCSV(text: text, context: modelContext, ledgerName: FeatureStore.currentLedger)
                 } else {
                     message = AppLanguage.text("呢個檔案唔似 CSV 月結單（冇逗號分隔欄位）。請揀 Ching 匯出 CSV、銀行 CSV 或者文字型 PDF。", "This file doesn't look like a CSV statement (no comma-separated fields). Please choose a Ching CSV export, a bank CSV, or a text-based PDF.", code: appLanguage)

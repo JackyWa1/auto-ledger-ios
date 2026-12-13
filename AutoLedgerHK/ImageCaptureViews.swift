@@ -1483,6 +1483,7 @@ struct ImageCaptureView: View {
             + "date 用 yyyy-MM-dd HH:mm，睇唔出時間就用 yyyy-MM-dd，完全睇唔出用 null；"
             + "account 係付款方式（現金／八達通／信用卡／銀行／WeChat Pay／AlipayHK／PayMe），睇唔出用 null；"
             + "merchant 睇唔出用 null。唔好作冇喺圖入面出現嘅數字。"
+        // Round6：回覆只需要一小段 JSON，輸出封頂，唔好無上限燒 quota。
         let body: [String: Any] = [
             "contents": [
                 [
@@ -1491,7 +1492,8 @@ struct ImageCaptureView: View {
                         ["inline_data": ["mime_type": "image/jpeg", "data": jpegData.base64EncodedString()]]
                     ]
                 ]
-            ]
+            ],
+            "generationConfig": ["maxOutputTokens": 512, "temperature": 0]
         ]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)

@@ -16,6 +16,8 @@ struct StatsView: View {
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("displayCurrency") private var displayCurrency = "HKD"
     @AppStorage("currentLedger") private var currentLedger = "個人"
+    // Round7：預算功能關咗，分類預算卡都要收埋（以前只藏帳目分頁）。
+    @AppStorage("featureBudgetEnabled") private var featureBudgetEnabled = true
     @State private var editingTransaction: LedgerTransaction? = nil
     @State private var selectedMerchant: String? = nil
     @State private var showingMerchantSheet = false
@@ -303,7 +305,7 @@ struct StatsView: View {
                         breakdownCard(snap)
                         // Round3：分類預算係每月預算，只喺月粒度＋支出顯示；
                         // 未設定任何分類預算就唔出卡（卡內部判斷）。
-                        if granularity == "月" && direction == .expense {
+                        if granularity == "月" && direction == .expense && FeatureVisibilityPolicy.showsCategoryBudgetCard(budgetEnabled: featureBudgetEnabled) {
                             CategoryBudgetStatsCard(totals: snap.categoryTotals,
                                                     periodLabel: periodSelectorLabel)
                         }
@@ -711,7 +713,8 @@ struct StatsView: View {
                         .fill(Theme.cardLight)
                     RoundedRectangle(cornerRadius: 3)
                         .fill(rowColor)
-                        .frame(width: hideBalances ? 0 : geometry.size.width * CGFloat(percent))
+                        // Round7：負數分類嗰陣 percent 可以負／>1，條闊夾 0...1。
+                        .frame(width: hideBalances ? 0 : geometry.size.width * CGFloat(min(max(percent, 0), 1)))
                 }
             }
             .frame(height: 5)
@@ -836,8 +839,11 @@ private struct StatsChartCardView: View {
         if totalMinor == 0 {
             return "0"
         }
-        let dollars = Double(totalMinor) / 100.0
-        if dollars >= 1000 {
+        // Round7：JPY／KRW 顯示貨幣 minor 就係整數單位，唔除 100——
+        // 以前 JPY 150,000 柱頂寫 $1.50K（差 100 倍）。
+        let divisor = (displayCurrency == "JPY" || displayCurrency == "KRW") ? 1.0 : 100.0
+        let dollars = Double(totalMinor) / divisor
+        if abs(dollars) >= 1000 {
             var text = String(format: "$%.2fK", dollars / 1000.0)
             if text.hasSuffix("0K") {
                 text = String(text.dropLast(2)) + "K"
@@ -871,7 +877,11 @@ private struct StatsChartCardView: View {
                             .fill(segmentColors[segment.category] ?? Theme.categoryColor(segment.category))
                             .frame(
                                 width: 34,
-                                height: max(barHeight * CGFloat(segment.total) / CGFloat(bar.total), 2)
+                                // Round7：負數分類段唔畫（以前 max(...,2)
+                                // 俾負數段一條 2pt 幻影段，段高加埋唔等於柱高）。
+                                height: segment.total > 0
+                                    ? max(barHeight * CGFloat(segment.total) / CGFloat(bar.total), 2)
+                                    : 0
                             )
                     }
                 }
@@ -896,6 +906,48 @@ private struct StatsChartCardView: View {
 }
 
 // MARK: - AI 消費洞察（本機分析，唔上網）
+
+/// Round7 統計審核：每日平均純邏輯。
+/// 今個月：分子只計月初至今日（連今日全日），分母係已過日數——
+/// 以前分子用成個月總額（連未來日期交易），分母用已過日數，
+/// 月初入咗一筆月尾大額支出，每日平均同月尾推算即刻脹幾倍。
+/// 過去月份：成個月總額 ÷ 成個月日數。四捨五入，同趨勢平均一致
+/// （以前整數除法截尾，每日平均永遠少一仙）。
+enum DailyAverageCalculator {
+    static func dailyAverageMinor(
+        transactions: [LedgerTransaction],
+        monthOffset: Int,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Int {
+        let offset = min(0, monthOffset)
+        let components = calendar.dateComponents([.year, .month], from: referenceDate)
+        let thisMonthStart = calendar.date(from: components)
+            ?? calendar.startOfDay(for: referenceDate)
+        let start = calendar.date(byAdding: .month, value: offset, to: thisMonthStart)
+            ?? thisMonthStart
+        let nextMonth = calendar.date(byAdding: .month, value: 1, to: start) ?? start
+        let todayStart = calendar.startOfDay(for: referenceDate)
+        let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
+        let isCurrentMonth = offset == 0
+        let end = isCurrentMonth ? min(nextMonth, tomorrowStart) : nextMonth
+        let daysInMonth = calendar.range(of: .day, in: .month, for: start)?.count ?? 30
+        let elapsed = isCurrentMonth
+            ? calendar.component(.day, from: referenceDate)
+            : daysInMonth
+        guard elapsed > 0 else { return 0 }
+        var total = 0
+        for transaction in transactions
+        where transaction.direction == .expense
+            && transaction.status == .confirmed
+            && !transaction.isTrashed
+            && transaction.createdAt >= start
+            && transaction.createdAt < end {
+            total += FeatureStore.convertedMinor(for: transaction)
+        }
+        return Int((Double(total) / Double(elapsed)).rounded())
+    }
+}
 
 struct AIInsightsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -947,11 +999,8 @@ struct AIInsightsView: View {
     }
 
     private var dailyAverageMinor: Int {
-        let elapsed = aiMonthOffset == 0 ? Calendar.current.component(.day, from: Date()) : daysInSelectedMonth
-        if elapsed <= 0 {
-            return 0
-        }
-        return currentMonthExpenseMinor / elapsed
+        DailyAverageCalculator.dailyAverageMinor(
+            transactions: ledgerTransactions, monthOffset: aiMonthOffset)
     }
 
     private var selectedMonthDate: Date {
@@ -975,18 +1024,16 @@ struct AIInsightsView: View {
     }
 
     private var budgetDisplayMinor: Int {
-        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-        if budgetHKD <= 0 {
-            return 0
-        }
-        return FeatureStore.convertedMinor(amountMinor: Int(budgetHKD * 100.0), currencyCode: "HKD")
+        // Round7：共用四捨五入算法，同預算頁／LocalAI／widget 一致。
+        FeatureStore.budgetDisplayMinor(
+            hkd: UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))
     }
 
     private var budgetProgress: Double {
         if budgetDisplayMinor <= 0 {
             return 0
         }
-        return min(Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor), 1.0)
+        return min(max(Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor), 0), 1.0)
     }
 
     private var categoryTotals: [LedgerStats.CategoryTotal] {
@@ -1544,7 +1591,7 @@ struct AIInsightsView: View {
                         .fill(Theme.cardLight)
                     Capsule()
                         .fill(Theme.categoryColor(item.category))
-                        .frame(width: geometry.size.width * share)
+                        .frame(width: geometry.size.width * min(max(share, 0), 1))
                 }
             }
             .frame(height: 6)
@@ -1920,7 +1967,7 @@ struct AccountsView: View {
                     .navigationTitle(AppLanguage.text("新增戶口", "Add account", code: appLanguage))
                     .navigationBarTitleDisplayMode(.inline)
                 }
-                .preferredColorScheme(.dark)
+                .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
             }
             .sheet(item: $selectedAccount) { account in
                 AccountDetailSheet(accountName: account.name, balance: account.balance,
@@ -1929,11 +1976,11 @@ struct AccountsView: View {
                                            || (!$0.destinationAccount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                                && AccountBalanceCalculator.canonicalAccountName($0.destinationAccount) == account.name)
                                    })
-                    .preferredColorScheme(.dark)
+                    .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
             }
             .sheet(isPresented: $showingOpeningBalances) {
                 OpeningBalancesSheet(accountNames: currentBalances.map { $0.name })
-                    .preferredColorScheme(.dark)
+                    .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
             }
             .onAppear {
                 customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []

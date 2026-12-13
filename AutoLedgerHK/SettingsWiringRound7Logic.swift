@@ -1,0 +1,167 @@
+import SwiftUI
+
+// MARK: - Round7（continuous test-fix）：設定接線完整性
+//
+// 審計發現幾處「半接線」：設定改咗，但部分畫面／入口唔跟。
+// 呢度集中純邏輯（可測），各畫面改用同一套判斷，唔好再各自
+// 寫死：
+// 1. 外觀：root 做咗「內容固定深色 scheme（深啡主題對比）＋
+//    preferredColorScheme 跟設定（鍵盤／彈窗／選單）」，但多個
+//    sheet 硬寫 .preferredColorScheme(.dark)，淺色／跟隨系統
+//    入到 sheet 就失效。統一用 .meowneysAppearance()。
+// 2. 顯示帳目時間／標籤／每日備註：主列表交易行以前永遠顯示
+//    時間、標籤、備註，關咗開關都照出。
+// 3. 日期格式：只有 LedgerFormat.dateTimeText 跟設定，多處全
+//    日期顯示（日曆 a11y、定期下次日期、訂閱日期、趨勢標籤、
+//    願望時間）硬寫跟語言格式，揀咗 2026/12/11 都唔變。
+// 4. 功能開關：訂閱關咗每日頁提醒 banner 同設定入口照出；
+//    預算關咗統計分類預算卡同超支通知照出；標籤關咗設定入口
+//    同搜尋標籤配對照行。
+// 5. AI 自動分類：in-flight 請求返嚟嗰陣唔再查開關，用戶中途
+//    關咗都照套用建議。
+
+/// 外觀設定 → 系統介面 scheme。內容本身永遠深色（見 modifier），
+/// 呢度只決定鍵盤／彈窗／選單等系統介面深淺，同設定頁文案一致。
+enum AppearancePolicy {
+    /// "light" / "dark" / nil（跟隨系統或者唔認得嘅值當跟隨系統？
+    /// 唔係——舊資料／備份寫咗怪值嗰陣，預設係 dark（app 主題），
+    /// 同 ContentView 以前 default 分支一致）。
+    static func preferredSchemeName(appearance: String) -> String? {
+        switch appearance {
+        case "light": return "light"
+        case "system": return nil
+        default: return "dark"
+        }
+    }
+
+    static func preferredScheme(appearance: String) -> ColorScheme? {
+        switch preferredSchemeName(appearance: appearance) {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+}
+
+/// 同 root（ContentView）一致嘅外觀套用：內容固定深色 scheme
+/// 保證深啡主題對比，preferredColorScheme 跟用戶設定俾系統
+/// 介面（鍵盤、彈窗、選單、sheet 本身）。Sheet 呈現會重置
+/// environment，所以每個 sheet 根都要套，唔可以硬寫 .dark。
+struct MeowneysAppearanceModifier: ViewModifier {
+    @AppStorage("appearance") private var appearance = "dark"
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.colorScheme, .dark)
+            .preferredColorScheme(AppearancePolicy.preferredScheme(appearance: appearance))
+    }
+}
+
+extension View {
+    func meowneysAppearance() -> some View {
+        modifier(MeowneysAppearanceModifier())
+    }
+}
+
+/// 日期顯示格式選擇（純邏輯）：跟「日期格式」設定＋語言＋
+/// 「顯示帳目時間」。LedgerFormat.dateText / dateTimeText 共用，
+/// 其他全日期顯示唔好再自己砌 formatter。
+enum DateDisplayPolicy {
+    static func format(dateFormat: String, isEnglish: Bool, showTime: Bool)
+        -> (pattern: String, localeID: String) {
+        let base: (pattern: String, localeID: String)
+        switch dateFormat {
+        case "slash-ymd":
+            base = ("yyyy/MM/dd", "en_US_POSIX")
+        case "slash-dmy":
+            base = ("dd/MM/yyyy", "en_US_POSIX")
+        default:
+            base = isEnglish ? ("MMM d, yyyy", "en_US") : ("yyyy年M月d日", "zh_HK")
+        }
+        return (showTime ? base.pattern + " HH:mm" : base.pattern, base.localeID)
+    }
+}
+
+/// 主列表交易行第二行（分類・戶口・時間・標籤・備註）嘅組成：
+/// 時間跟「顯示帳目時間」，標籤跟標籤功能開關，備註跟每日
+/// 備註開關。以前三樣都無條件顯示。
+enum TransactionDetailPolicy {
+    static func parts(category: String,
+                      account: String,
+                      timeText: String,
+                      showTime: Bool,
+                      tags: [String],
+                      showTags: Bool,
+                      note: String,
+                      showNote: Bool) -> [String] {
+        var parts = [category, account]
+        if showTime {
+            parts.append(timeText)
+        }
+        if showTags && !tags.isEmpty {
+            parts.append(tags.joined(separator: " "))
+        }
+        if showNote && !note.isEmpty {
+            parts.append(note)
+        }
+        return parts
+    }
+}
+
+/// 功能開關對「分頁以外入口／提醒」嘅可見性。開關文案講明只係
+/// 隱藏入口、資料同計算不變——但入口唔止分頁：banner、統計卡、
+/// 設定頁入口、搜尋配對、超支通知都係入口／提醒，要一齊跟。
+enum FeatureVisibilityPolicy {
+    /// 每日頁訂閱扣款提醒 banner。
+    static func showsSubscriptionBanner(subscriptionsEnabled: Bool) -> Bool {
+        subscriptionsEnabled
+    }
+
+    /// 設定頁「標籤」管理入口。
+    static func showsTagsEntry(tagsEnabled: Bool) -> Bool {
+        tagsEnabled
+    }
+
+    /// 設定頁／功能中心「定期交易／訂閱」入口。
+    static func showsRecurringEntry(subscriptionsEnabled: Bool) -> Bool {
+        subscriptionsEnabled
+    }
+
+    /// 統計頁分類預算卡。
+    static func showsCategoryBudgetCard(budgetEnabled: Bool) -> Bool {
+        budgetEnabled
+    }
+
+    /// 超支／分類預算通知：預算功能關咗就唔彈（異常提醒唔受影響，
+    /// 嗰個係另一個功能）。overBudgetAlertsEnabled 係預算頁入面
+    /// 嘅提醒開關，兩個都要開先彈。
+    static func budgetAlertsAllowed(budgetEnabled: Bool,
+                                    overBudgetAlertsEnabled: Bool) -> Bool {
+        budgetEnabled && overBudgetAlertsEnabled
+    }
+
+    /// 搜尋配對用嘅標籤：標籤功能關咗，搜尋唔好再靠睇唔到嘅
+    /// 標籤命中（用戶會唔明點解嗰筆出咗嚟）。
+    static func searchableTags(tags: [String], tagsEnabled: Bool) -> [String] {
+        tagsEnabled ? tags : []
+    }
+}
+
+/// AI 自動分類建議套用閘門：請求出發前查過開關唔夠——用戶
+/// 喺請求 in-flight 期間關咗開關（或者鎖返 Gemini），返嚟
+/// 嗰陣唔可以照套用。
+enum AIClassifyApplyPolicy {
+    static func shouldApply(autoClassifyEnabled: Bool,
+                            geminiUnlocked: Bool,
+                            isPending: Bool,
+                            isTrashed: Bool,
+                            categoryUnchanged: Bool,
+                            alreadyLearned: Bool) -> Bool {
+        autoClassifyEnabled
+            && geminiUnlocked
+            && isPending
+            && !isTrashed
+            && categoryUnchanged
+            && !alreadyLearned
+    }
+}

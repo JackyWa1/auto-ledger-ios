@@ -78,6 +78,16 @@ final class AIChatStore: ObservableObject {
         let gen = generation
         let localAnswer = localOverride ?? LocalAIAnswer.answer(question: trimmed, transactions: transactions)
         let isLedger = forceLedger || LocalAIAnswer.isLedgerQuestion(question: trimmed)
+        // Round6：未解鎖（公開用戶）問無關問題直接拒絕，唔 call
+        // Gemini 亦唔 call Apple Intelligence；以前會跌入 Apple
+        // 一般模式，或者 Apple 唔可用嗰陣攞今個月總額答非所問。
+        // 已解鎖（Wong 本人）一般問題照舊 unrestricted。
+        if Self.shouldRejectUnrelated(geminiUnlocked: geminiUnlocked, isLedger: isLedger) {
+            finish(generation: gen,
+                   answer: Self.unrelatedRejectionText(languageCode: languageCode),
+                   source: .local)
+            return
+        }
         // Round3：記帳問題先俾近 6 個月摘要 context（逐月總額、子分類
         // 排行、卡結欠／還款日，有 token 上限）；一般問題唔送任何帳目
         // 摘要去雲端。數字驗證要包埋摘要入面嘅數，唔係 Gemini 用咗
@@ -133,6 +143,16 @@ final class AIChatStore: ObservableObject {
         }
     }
 
+    /// Round6：公開用戶（未解鎖 Gemini）嘅無關問題拒絕判斷。
+    /// 已解鎖用戶一般問題 unrestricted，唔受呢度影響。
+    nonisolated static func shouldRejectUnrelated(geminiUnlocked: Bool, isLedger: Bool) -> Bool {
+        !geminiUnlocked && !isLedger
+    }
+
+    nonisolated static func unrelatedRejectionText(languageCode: String) -> String {
+        AppLanguage.text("我係記帳助理，只答帳目問題（例如今個月使咗幾多、邊度使最多、預算用咗幾多）。一般問題要解鎖 Gemini 先答到。", "I'm a ledger assistant and only answer questions about your accounts (for example how much you spent this month, where you spent most, or how much budget is left). General questions need Gemini unlocked.", code: languageCode)
+    }
+
     // Round8：重置／清空資料嗰陣清走對話歷史（入面有舊金額答案），
     // 取消進行中請求，generation 推進令遲到嘅答案入唔到嚟。
     func reset() {
@@ -157,7 +177,11 @@ final class AIChatStore: ObservableObject {
             return
         }
         askTask?.cancel()
-        let note = AppLanguage.text("\n（已取消 Gemini，上面係本機回答。）", "\n(Gemini cancelled — the above is the on-device answer.)", code: fallback.languageCode)
+        // Round6：未解鎖嗰陣等緊嘅係 Apple Intelligence，唔好
+        // 標籤做「已取消 Gemini」誤導用戶以為 call 咗雲端。
+        let note = fallback.geminiUnlocked
+            ? AppLanguage.text("\n（已取消 Gemini，上面係本機回答。）", "\n(Gemini cancelled — the above is the on-device answer.)", code: fallback.languageCode)
+            : AppLanguage.text("\n（已取消，上面係本機回答。）", "\n(Cancelled — the above is the on-device answer.)", code: fallback.languageCode)
         finish(generation: fallback.generation, answer: fallback.text + note, source: fallback.geminiUnlocked ? .localGeminiFailed : .local)
     }
 }
@@ -368,6 +392,14 @@ struct AIChatView: View {
         let geminiUnlocked = pinGate.unlocked
         let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: transactions)
         let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
+        // Round6：同 AIChatStore.ask 一致——未解鎖問無關問題
+        // 直接拒絕，唔 call Gemini／Apple Intelligence。
+        if AIChatStore.shouldRejectUnrelated(geminiUnlocked: geminiUnlocked, isLedger: isLedger) {
+            store.finish(generation: gen,
+                         answer: AIChatStore.unrelatedRejectionText(languageCode: languageCode),
+                         source: .local)
+            return
+        }
         // Round3：同 AIChatStore.ask 一致——記帳問題先加 6 個月摘要
         // context，數字驗證包埋摘要數字；一般問題唔送帳目摘要。
         let summaryContext = isLedger
@@ -452,7 +484,12 @@ struct AIChatView: View {
     static func geminiAnswer(question: String, localAnswer: String, summaryContext: String = "", languageCode: String, isLedger: Bool) async -> String? {
         guard let url = RelayConfig.relayURL, let secret = RelayConfig.relaySecret else { return nil }
         let prompt = Self.geminiPrompt(question: question, localAnswer: localAnswer, summaryContext: summaryContext, languageCode: languageCode, isLedger: isLedger)
-        let body: [String: Any] = ["contents": [["parts": [["text": prompt]]]]]
+        // Round6：prompt 已有 AITokenCap 封頂，輸出都要封頂，
+        // 唔好俾長回覆燒 quota／拖慢顯示。
+        let body: [String: Any] = [
+            "contents": [["parts": [["text": prompt]]]],
+            "generationConfig": ["maxOutputTokens": 512]
+        ]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
         // v4.1.9：總預算——Gemini 15 秒逾時，唔再串連 Apple Intelligence 長等。
@@ -517,27 +554,57 @@ struct AIChatView: View {
     // MARK: - AI 數字驗證（審計第 14 項）
     // AI 文字入面每一個數字都要喺本機答案入面搵到相同數值（容差 0.01）先接受；
     // AI 文字完全冇數字嗰陣直接接受。
+    // Round6 補漏洞：以前唔睇負號（本機 500、AI -500 都過）、
+    // 百分比同金額互換（本機 50%、AI HKD 50 都過）、中文數字
+    // 金額（「一千蚊」）完全抽唔到、全形數字抽唔到。
     static func numbersMatch(aiText: String, localAnswer: String) -> Bool {
+        if Self.containsChineseNumeralAmount(aiText) { return false }
         let aiNumbers = Self.extractNumbers(from: aiText)
         if aiNumbers.isEmpty { return true }
         let localNumbers = Self.extractNumbers(from: localAnswer)
         for number in aiNumbers {
-            if !localNumbers.contains(where: { abs($0 - number) <= 0.01 }) { return false }
+            if !localNumbers.contains(where: {
+                $0.isPercent == number.isPercent
+                    && abs($0.value - number.value) <= 0.01
+            }) { return false }
         }
         return true
     }
 
+    /// 中文數字金額（「一千蚊」「五百元」「兩萬」）本機答案
+    /// 一律用阿拉伯數字，出現即係 AI 自己作數，拒絕。
+    /// 「一句／一杯」呢類量詞唔入（要含千／萬／億，或者
+    /// 後面跟貨幣單位）。
+    private static func containsChineseNumeralAmount(_ text: String) -> Bool {
+        let pattern = "[零一二兩三四五六七八九十百千萬億點]+(蚊|元|港幣|美元|%)|[一二兩三四五六七八九][千萬億]"
+        return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
     // 由文字抽出全部十進制數字（金額／百分比／筆數），忽略千分位逗號。
-    private static func extractNumbers(from text: String) -> [Double] {
-        let cleaned = text.replacingOccurrences(of: ",", with: "")
-        var numbers: [Double] = []
-        let pattern = #"\d+(?:\.\d+)?"#
+    // 負號要連貨幣標記一齊認（「-HKD 500」係 -500）；日期
+    // 「2026-12-13」嘅 -12／-13 兩邊一樣抽，照樣對得上。
+    private static func extractNumbers(
+        from text: String
+    ) -> [(value: Double, isPercent: Bool)] {
+        var cleaned = text.replacingOccurrences(of: ",", with: "")
+        // 全形數字正規化做半形，唔好俾「５００」繞過驗證。
+        let fullWidth: [Character: Character] = [
+            "０": "0", "１": "1", "２": "2", "３": "3", "４": "4",
+            "５": "5", "６": "6", "７": "7", "８": "8", "９": "9",
+            "．": ".", "％": "%", "－": "-"
+        ]
+        cleaned = String(cleaned.map { fullWidth[$0] ?? $0 })
+        var numbers: [(value: Double, isPercent: Bool)] = []
+        let pattern = #"(-)?(?:HKD|USD|JPY|KRW|CNY|EUR|GBP|THB|TWD|\$)?\s*(\d+(?:\.\d+)?)(\s*%)?"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let range = NSRange(cleaned.startIndex..., in: cleaned)
         for match in regex.matches(in: cleaned, range: range) {
-            if let matchRange = Range(match.range, in: cleaned), let value = Double(cleaned[matchRange]) {
-                numbers.append(value)
-            }
+            guard let valueRange = Range(match.range(at: 2), in: cleaned),
+                  let value = Double(cleaned[valueRange]) else { continue }
+            let negative = match.range(at: 1).location != NSNotFound
+            let isPercent = match.range(at: 3).location != NSNotFound
+            numbers.append((value: negative ? -value : value,
+                            isPercent: isPercent))
         }
         return numbers
     }

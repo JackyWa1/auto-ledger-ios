@@ -3,6 +3,10 @@ import SwiftData
 
 @main
 struct AutoLedgerHKApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("faceIDEnabled") private var faceIDEnabled = false
+
     init() {
         #if DEBUG
         if UITestSupport.isEnabled {
@@ -31,7 +35,27 @@ struct AutoLedgerHKApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ZStack {
+                ContentView()
+                // Round6：inactive／background 遮蓋擴到「隱藏結餘」
+                // （以前淨 Face ID 鎖開咗先遮，ContentView 入面嗰層
+                // 照舊，呢層係頂層兜底）。app switcher 快照影唔到帳目。
+                if PrivacyCoverPolicy.shouldCover(
+                    faceIDEnabled: faceIDEnabled,
+                    hideBalances: hideBalances,
+                    isInactiveOrBackground: scenePhase != .active) {
+                    Theme.background.ignoresSafeArea()
+                }
+            }
+            .onOpenURL { url in
+                // Round6：widget 深連結白名單驗證（meowneys://
+                // summary|pending|categories|recent）。唔合格靜靜
+                // 忽略；合格先記低目的地，等 ContentView 消費
+                // （切頁接線未做，見審核報告）。注意：URL scheme
+                // 尚未喺 project.yml 註冊，註冊之前呢度唔會觸發。
+                guard let destination = DeepLinkPolicy.destination(for: url) else { return }
+                UserDefaults.standard.set(destination, forKey: "pendingDeepLinkDestination")
+            }
         }
         // 同 App Intent 共用同一個 store，背景匯入嘅交易會即刻喺 UI 見到。
         .modelContainer(SharedModelContainer.shared)

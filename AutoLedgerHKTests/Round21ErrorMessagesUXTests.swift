@@ -68,11 +68,13 @@ final class Round21ErrorMessagesUXTests: XCTestCase {
     }
 
     func testRestoreSaveMessageIsHonestAboutSettings() {
-        // 設定已寫入 UserDefaults 先至 save 交易，失敗唔可以
-        // 講「乜都冇改過」。
+        // Round6：交易先 save 成功先套用設定，失敗嗰陣要講明
+        // 交易冇入帳、設定未改變（以前調轉次序，設定先冇咗）。
         let zh = UserFacingError.message(.restoreSave, code: "zh-Hant")
-        XCTAssertTrue(zh.contains("部份設定可能已經改變"), zh)
+        XCTAssertTrue(zh.contains("設定亦未改變"), zh)
         XCTAssertTrue(zh.contains("再還原一次"), zh)
+        let read = UserFacingError.message(.restoreRead, code: "en")
+        XCTAssertTrue(read.contains("nothing was restored"), read)
     }
 
     func testResetMessageWarnsPartlyCleared() {

@@ -40,6 +40,10 @@ struct ChingCSVPreview {
     var newAccounts: [String]
     /// Meowneys 冇嘅分類（名稱 → 筆數），要逐個問用戶。
     var unmatchedCategories: [(name: String, count: Int)]
+    /// Round7 import/export：日期／金額解析唔到而略過嘅行數。
+    /// 以前壞行靜靜雞唔見，用戶以為成個檔入晒；預覽同完成
+    /// 訊息都要報返出嚟。
+    var skippedCount: Int = 0
 }
 
 enum ChingCSVImporter {
@@ -1578,17 +1582,29 @@ enum ChingCSVImporter {
     /// 用第一行非空行做 header（同 parse 一致），唔好用 .first：
     /// BOM/前導空行會令 .first 係空字串，誤判唔係 Ching 格式。
     static func isChingCSV(text: String) -> Bool {
-        let firstLine = text.components(separatedBy: .newlines)
-            .first { !$0.replacingOccurrences(of: "\u{FEFF}", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
-        let fields = normalizedHeaderFields(firstLine)
-        return fields.contains("date") && fields.contains("type")
-            && fields.contains("amount (hkd)") && fields.contains("category")
-            && fields.contains("account")
+        // Round7：同銀行 CSV 一樣，header 前可能有匯出說明／
+        // 戶口資料行；喺頭 10 行非空行入面搵 header，唔好淨係
+        // 睇第一行就跌去月結單匯入（分類／戶口／轉賬全失）。
+        let candidates = text.components(separatedBy: .newlines)
+            .filter { !$0.replacingOccurrences(of: "\u{FEFF}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .prefix(10)
+        return candidates.contains { line in
+            let fields = normalizedHeaderFields(line)
+            return fields.contains("date") && fields.contains("type")
+                && fields.contains("amount (hkd)") && fields.contains("category")
+                && fields.contains("account")
+        }
     }
 
     /// 解析成行。解析唔到嘅行跳過。純函數，方便 unit test。
     static func parse(text: String) -> [ChingCSVRow] {
+        parseDetailed(text: text).rows
+    }
+
+    /// Round7：連壞行數一齊回傳，預覽／完成訊息要報俾用戶知
+    /// 有幾行因為日期／金額格式唔啱而略過，唔好靜靜雞唔見。
+    static func parseDetailed(text: String) -> (rows: [ChingCSVRow], skippedCount: Int) {
         var clean = text
         if clean.hasPrefix("\u{FEFF}") {
             clean = String(clean.dropFirst())
@@ -1598,29 +1614,64 @@ enum ChingCSVImporter {
         let lines = splitCSVRecords(clean)
             .filter { !$0.replacingOccurrences(of: "\u{FEFF}", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard lines.count > 1 else { return [] }
-        let header = normalizedHeaderFields(lines[0])
+        // Round7：header 可以唔係第一行（匯出說明行喺前），
+        // 喺頭 10 行搵，同 isChingCSV 一致。
+        var headerIndex: Int? = nil
+        var header: [String] = []
+        for index in 0..<min(lines.count, 10) {
+            let fields = normalizedHeaderFields(lines[index])
+            if fields.contains("date") && fields.contains("type")
+                && fields.contains("amount (hkd)") && fields.contains("category")
+                && fields.contains("account") {
+                headerIndex = index
+                header = fields
+                break
+            }
+        }
+        guard let headerIndex = headerIndex else {
+            return (rows: [], skippedCount: lines.count)
+        }
+        guard lines.count > headerIndex + 1 else {
+            return (rows: [], skippedCount: 0)
+        }
         func column(_ name: String) -> Int? { header.firstIndex(of: name) }
         guard let dateCol = column("date"), let typeCol = column("type"),
-              let amountCol = column("amount"), let currencyCol = column("currency"),
               let hkdCol = column("amount (hkd)"), let categoryCol = column("category"),
-              let accountCol = column("account") else { return [] }
+              let accountCol = column("account") else {
+            return (rows: [], skippedCount: lines.count - headerIndex - 1)
+        }
+        // Round7：冇 Amount／Currency 欄嘅變體（得 Amount (HKD)）
+        // 以前成個檔 parse 出 0 行；用港幣欄做金額、貨幣當 HKD。
+        let amountCol = column("amount") ?? hkdCol
+        let currencyCol = column("currency")
         let toAccountCol = column("to account")
         let noteCol = column("note")
         let descriptionCol = column("description")
 
         var rows: [ChingCSVRow] = []
-        for (offset, line) in lines.dropFirst().enumerated() {
+        var skippedCount = 0
+        for (offset, line) in lines.dropFirst(headerIndex + 1).enumerated() {
             let fields = splitCSVLine(line)
             func field(_ index: Int?) -> String {
                 guard let index = index, index < fields.count else { return "" }
-                return fields[index].trimmingCharacters(in: .whitespaces)
+                var value = fields[index]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                // Round7：匯出防公式注入加嘅前置單引號（'=SUM…）
+                // 再匯入嗰陣剝返，唔好商戶名多咗個引號。
+                if value.hasPrefix("'"), value.count > 1,
+                   "=+-@".contains(value.dropFirst().first!) {
+                    value = String(value.dropFirst())
+                }
+                return value
             }
+            // 冇 Amount 欄嗰陣金額係港幣欄，貨幣唔可以跟 Currency 欄。
+            let currencyCode = column("amount") == nil
+                ? "HKD" : normalizedCurrencyCode(field(currencyCol))
             guard let date = parseDate(field(dateCol)),
-                  let amountMinor = minorUnits(field(amountCol), currencyCode: field(currencyCol)) else {
+                  let amountMinor = minorUnits(field(amountCol), currencyCode: currencyCode) else {
+                skippedCount += 1
                 continue
             }
-            let currencyCode = field(currencyCol).uppercased().isEmpty ? "HKD" : field(currencyCol).uppercased()
             let hkdMinor = minorUnits(field(hkdCol), currencyCode: "HKD") ?? 0
             let direction: TransactionDirection
             // Round64：中文 Type（收入／轉賬／轉帳）都要認，
@@ -1678,7 +1729,31 @@ enum ChingCSVImporter {
                 legacyFingerprint: legacyFingerprint
             ))
         }
-        return rows
+        return (rows: rows, skippedCount: skippedCount)
+    }
+
+    /// Round7：貨幣欄寫法正規化——符號（HK$／¥／€）同中文名
+    /// （港幣／日圓）都要認到，以前原樣存入做 currencyCode，
+    /// 顯示／換算全部認唔到。空欄當 HKD（Ching 本地交易慣例）。
+    static func normalizedCurrencyCode(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        switch trimmed {
+        case "", "HK$", "HKD", "港幣", "港元", "$": return "HKD"
+        case "US$", "USD", "美元", "美金": return "USD"
+        case "¥", "JPY", "日圓", "日元", "日幣": return "JPY"
+        case "RMB", "CNY", "人民幣": return "CNY"
+        case "€", "EUR", "歐元": return "EUR"
+        case "£", "GBP", "英鎊": return "GBP"
+        case "₩", "KRW", "韓元", "韓圓": return "KRW"
+        case "฿", "THB", "泰銖": return "THB"
+        case "MOP", "澳門幣": return "MOP"
+        case "AUD", "澳元": return "AUD"
+        case "CAD", "加元": return "CAD"
+        case "SGD", "新加坡元": return "SGD"
+        case "TWD", "新台幣", "台幣": return "TWD"
+        default: return trimmed
+        }
     }
 
     /// 預覽：去重、戶口、唔啱分類。existingFingerprints 包括垃圾桶入面嘅。
@@ -1686,32 +1761,62 @@ enum ChingCSVImporter {
         rows: [ChingCSVRow],
         existingFingerprints: Set<String>,
         knownAccounts: [String],
-        knownCategoryNames: Set<String>
+        knownCategoryNames: Set<String>,
+        existingFingerprintCounts: [String: Int]? = nil,
+        skippedCount: Int = 0
     ) -> ChingCSVPreview {
-        var seen = existingFingerprints
+        // Round7 multiset 去重：同一檔入面兩筆完全相同嘅真交易
+        // （同分鐘買兩杯咖啡、增值兩次）以前第二筆俾當重複
+        // 靜靜雞唔見。俾咗現有筆數就逐筆扣：檔有 2 筆、庫有
+        // 0 筆入晒 2 筆；再入同一檔庫有 2 筆就跳晒 2 筆；
+        // 庫得 1 筆就入返 1 筆。冇俾 counts（舊呼叫方）維持
+        // 以前 Set 語義：同檔相同行第二筆判重複。
         var fresh: [ChingCSVRow] = []
         var duplicates = 0
-        for row in rows {
-            // 新舊指紋任何一個撞到都當重複（舊版匯入存嘅係原文指紋）。
-            if seen.contains(row.fingerprint)
-                || (!row.legacyFingerprint.isEmpty && seen.contains(row.legacyFingerprint)) {
-                duplicates += 1
-            } else {
-                seen.insert(row.fingerprint)
-                if !row.legacyFingerprint.isEmpty {
-                    seen.insert(row.legacyFingerprint)
+        if var remaining = existingFingerprintCounts {
+            for row in rows {
+                // 新舊指紋任何一個有剩餘筆數都當重複（舊版匯入
+                // 存嘅係原文指紋），扣一筆。
+                if (remaining[row.fingerprint] ?? 0) > 0 {
+                    remaining[row.fingerprint, default: 0] -= 1
+                    duplicates += 1
+                } else if !row.legacyFingerprint.isEmpty
+                            && (remaining[row.legacyFingerprint] ?? 0) > 0 {
+                    remaining[row.legacyFingerprint, default: 0] -= 1
+                    duplicates += 1
+                } else {
+                    fresh.append(row)
                 }
-                fresh.append(row)
+            }
+        } else {
+            var seen = existingFingerprints
+            for row in rows {
+                if seen.contains(row.fingerprint)
+                    || (!row.legacyFingerprint.isEmpty
+                        && seen.contains(row.legacyFingerprint)) {
+                    duplicates += 1
+                } else {
+                    seen.insert(row.fingerprint)
+                    if !row.legacyFingerprint.isEmpty {
+                        seen.insert(row.legacyFingerprint)
+                    }
+                    fresh.append(row)
+                }
             }
         }
         var accounts: [String] = []
+        var accountSet: Set<String> = []
         for row in fresh {
-            if !accounts.contains(row.accountName) { accounts.append(row.accountName) }
-            if !row.destinationAccount.isEmpty && !accounts.contains(row.destinationAccount) {
+            if accountSet.insert(row.accountName).inserted {
+                accounts.append(row.accountName)
+            }
+            if !row.destinationAccount.isEmpty
+                && accountSet.insert(row.destinationAccount).inserted {
                 accounts.append(row.destinationAccount)
             }
         }
-        let newAccounts = accounts.filter { !knownAccounts.contains($0) }
+        let knownAccountSet = Set(knownAccounts)
+        let newAccounts = accounts.filter { !knownAccountSet.contains($0) }
         var unmatchedCounts: [String: Int] = [:]
         var unmatchedOrder: [String] = []
         for row in fresh where row.direction != .transfer {
@@ -1732,7 +1837,8 @@ enum ChingCSVImporter {
             toDate: dates.max(),
             accounts: accounts,
             newAccounts: newAccounts,
-            unmatchedCategories: unmatchedOrder.map { (name: $0, count: unmatchedCounts[$0] ?? 0) }
+            unmatchedCategories: unmatchedOrder.map { (name: $0, count: unmatchedCounts[$0] ?? 0) },
+            skippedCount: skippedCount
         )
     }
 
@@ -1772,16 +1878,23 @@ enum ChingCSVImporter {
         // Round8：匯入當刻再查一次現有指紋。preview 係揀檔嗰陣計嘅，
         // 之後先確認（或者唔小心確認兩次）唔可以重複入帳。
         let existing = (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
-        var seen = Set(existing.map { $0.fingerprint })
+        // Round7：同 preview 一樣 multiset 扣筆數，唔好將同一檔
+        // 入面第二筆相同真交易當重複；確認兩次嗰陣庫入面筆數
+        // 已經夠，照樣全部跳過。
+        var remaining: [String: Int] = [:]
+        for transaction in existing {
+            remaining[transaction.fingerprint, default: 0] += 1
+        }
         var inserted = 0
         for row in preview.freshRows {
-            if seen.contains(row.fingerprint)
-                || (!row.legacyFingerprint.isEmpty && seen.contains(row.legacyFingerprint)) {
+            if (remaining[row.fingerprint] ?? 0) > 0 {
+                remaining[row.fingerprint, default: 0] -= 1
                 continue
             }
-            seen.insert(row.fingerprint)
-            if !row.legacyFingerprint.isEmpty {
-                seen.insert(row.legacyFingerprint)
+            if !row.legacyFingerprint.isEmpty
+                && (remaining[row.legacyFingerprint] ?? 0) > 0 {
+                remaining[row.legacyFingerprint, default: 0] -= 1
+                continue
             }
             let resolved = resolveCategory(row: row, choices: choices)
             let transaction = LedgerTransaction(
@@ -1867,14 +1980,53 @@ enum ChingCSVImporter {
         // Round64：金額欄帶 HK$／$／空格、或者負號（銀行寫法
         // "-128.00" 支出）都要入到；方向由 Type 欄決定，
         // 金額取絕對值，同月結單匯入一致。
-        var cleaned = text.replacingOccurrences(of: ",", with: "")
+        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round7：會計括號負數「(128.00)」、尾隨負號「128.00-」、
+        // 舊匯出防公式前置引號「'-128.00」都要入到（方向由
+        // Type 欄決定，金額取絕對值）。
+        if cleaned.hasPrefix("'") { cleaned = String(cleaned.dropFirst()) }
+        if cleaned.hasPrefix("(") && cleaned.hasSuffix(")") && cleaned.count > 2 {
+            cleaned = String(cleaned.dropFirst().dropLast())
+        }
+        if cleaned.hasSuffix("-") && cleaned.count > 1 {
+            cleaned = String(cleaned.dropLast())
+        }
+        cleaned = cleaned.replacingOccurrences(of: ",", with: "")
             .replacingOccurrences(of: " ", with: "")
             .trimmingCharacters(in: .whitespaces)
-        for prefix in ["HK$", "hk$", "$", "-HK$", "-$", "+"] where cleaned.hasPrefix(prefix) {
-            cleaned = String(cleaned.dropFirst(prefix.count))
-            break
+        // 「-HK$128」負號喺貨幣標記前，先剝負號再剝標記。
+        if cleaned.hasPrefix("-") || cleaned.hasPrefix("+") {
+            cleaned = String(cleaned.dropFirst())
         }
-        if cleaned.hasPrefix("-") { cleaned = String(cleaned.dropFirst()) }
+        // 貨幣標記前綴／後綴（HKD128、¥1000、128元）剝走；
+        // 大小楷唔拘。用 uppercased 對照，drop 返原文長度。
+        let currencyTokens = ["HK$", "US$", "HKD", "USD", "JPY", "CNY",
+                              "RMB", "EUR", "GBP", "KRW", "THB", "MOP",
+                              "AUD", "CAD", "SGD", "TWD", "¥", "€", "£",
+                              "₩", "฿", "$"]
+        for token in currencyTokens {
+            if cleaned.uppercased().hasPrefix(token) {
+                cleaned = String(cleaned.dropFirst(token.count))
+                break
+            }
+        }
+        for token in currencyTokens + ["港幣", "港元", "日圓", "日元", "元"] {
+            if cleaned.uppercased().hasSuffix(token) {
+                cleaned = String(cleaned.dropLast(token.count))
+                break
+            }
+        }
+        if cleaned.hasPrefix("-") || cleaned.hasPrefix("+") {
+            cleaned = String(cleaned.dropFirst())
+        }
+        // Round7：Decimal(string:) 會食前綴（「128abc」→128、
+        // 「12.34.56」→12.34），壞金額唔可以靜靜雞變啱數入帳；
+        // 成個欄位必須係純數字寫法先收。
+        let numericPattern = "^[0-9]+(\\.[0-9]*)?([eE][+-]?[0-9]+)?$|^\\.[0-9]+$"
+        guard cleaned.range(of: numericPattern,
+                            options: .regularExpression) != nil else {
+            return nil
+        }
         guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else {
             return nil
         }
@@ -1890,27 +2042,57 @@ enum ChingCSVImporter {
         return result > 0 ? result : nil
     }
 
-    static func parseDate(_ text: String) -> Date? {
-        // Round64：ISO "T" 分隔都要認；解析完回讀年月日對返原文，
-        // 唔俾寬鬆解析將 2026-02-31 靜靜雞變 3 月 3 號入帳。
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
+    /// Round7：formatter 建立好貴，大檔逐行逐格式建立會好慢；
+    /// 預先建立一次重用（匯入係 @MainActor 流程，唔會並行用）。
+    private static let dateFormatters: [(format: String, formatter: DateFormatter)] = {
         let formats = ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd",
-                       "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss"]
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
-        for format in formats {
+                       "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss",
+                       "yyyy-MM-dd'T'HH:mm:ssXXXXX",
+                       "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX",
+                       "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd",
+                       "dd/MM/yyyy HH:mm", "dd/MM/yyyy"]
+        return formats.map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
             formatter.dateFormat = format
+            return (format: format, formatter: formatter)
+        }
+    }()
+
+    static func parseDate(_ text: String) -> Date? {
+        // Round64：ISO "T" 分隔都要認；解析完回讀年月日對返原文，
+        // 唔俾寬鬆解析將 2026-02-31 靜靜雞變 3 月 3 號入帳。
+        // Round7：加 ISO 時區（自己匯出嘅 ...Z）、yyyy/MM/dd、
+        // 香港 dd/MM/yyyy；回讀驗證跟格式次序對年月日。
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
+        for (format, formatter) in dateFormatters {
             if let date = formatter.date(from: trimmed) {
-                let parts = trimmed.prefix(10).split(separator: "-")
-                if parts.count == 3, let year = Int(parts[0]),
-                   let month = Int(parts[1]), let day = Int(parts[2]) {
-                    let components = calendar.dateComponents([.year, .month, .day], from: date)
-                    if components.year != year || components.month != month
-                        || components.day != day {
-                        return nil
+                let components = calendar.dateComponents(
+                    [.year, .month, .day], from: date)
+                guard let year = components.year,
+                      (1900...2100).contains(year) else { continue }
+                let datePart = trimmed
+                    .split(whereSeparator: { $0 == " " || $0 == "T" })
+                    .first.map(String.init) ?? trimmed
+                let parts = datePart.split(whereSeparator: {
+                    $0 == "-" || $0 == "/"
+                }).compactMap { Int($0) }
+                // 帶時區嘅 ISO 日期唔做回讀驗證：UTC 日期同
+                // 香港日期可以差一日（凌晨交易），驗證會誤殺。
+                if parts.count == 3 && !format.contains("XXXXX") {
+                    let expected: (year: Int, month: Int, day: Int)
+                    if format.hasPrefix("yyyy") {
+                        expected = (parts[0], parts[1], parts[2])
+                    } else {
+                        expected = (parts[2], parts[1], parts[0])
+                    }
+                    if components.year != expected.year
+                        || components.month != expected.month
+                        || components.day != expected.day {
+                        continue
                     }
                 }
                 return date
@@ -1921,10 +2103,14 @@ enum ChingCSVImporter {
 
     /// Round64：按 CSV record 切行（引號內換行唔切、"" 轉義），
     /// 引號唔成對就退返逐行切，唔好黏埋之後所有行。
+    /// Round7：引號淨係喺欄位開頭先係 CSV 引號；商戶名入面嘅
+    /// 吋號（12" 螢幕）或者引文（買咗"特價"）以前會 toggle
+    /// inQuotes，之後嘅逗號／換行全部唔切，成行黏埋變壞行。
     static func splitCSVRecords(_ text: String) -> [String] {
         var records: [String] = []
         var current = ""
         var inQuotes = false
+        var atFieldStart = true
         var index = text.startIndex
         while index < text.endIndex {
             let char = text[index]
@@ -1936,7 +2122,14 @@ enum ChingCSVImporter {
                     index = text.index(after: next)
                     continue
                 }
-                inQuotes.toggle()
+                if inQuotes || atFieldStart {
+                    inQuotes.toggle()
+                    atFieldStart = false
+                    current.append(char)
+                    index = next
+                    continue
+                }
+                // 欄位中間嘅引號係普通文字。
                 current.append(char)
                 index = next
                 continue
@@ -1946,8 +2139,14 @@ enum ChingCSVImporter {
             if (char == "\n" || char == "\r" || char == "\r\n") && !inQuotes {
                 records.append(current)
                 current = ""
+                atFieldStart = true
                 index = text.index(after: index)
                 continue
+            }
+            if char == "," && !inQuotes {
+                atFieldStart = true
+            } else if char != " " && char != "\t" {
+                atFieldStart = false
             }
             current.append(char)
             index = text.index(after: index)
@@ -1960,10 +2159,13 @@ enum ChingCSVImporter {
     }
 
     /// CSV 一行解析：引號內逗號唔切、"" 轉義、BOM 喺 parse() 已剝。
+    /// Round7：同 splitCSVRecords 一樣，引號淨係欄首先特殊，
+    /// 欄中吋號／引文照字面保留，之後嘅逗號照切。
     static func splitCSVLine(_ line: String) -> [String] {
         var fields: [String] = []
         var current = ""
         var inQuotes = false
+        var atFieldStart = true
         var index = line.startIndex
         while index < line.endIndex {
             let character = line[index]
@@ -1974,15 +2176,25 @@ enum ChingCSVImporter {
                     index = line.index(after: next)
                     continue
                 }
-                inQuotes.toggle()
+                if inQuotes || atFieldStart {
+                    inQuotes.toggle()
+                    atFieldStart = false
+                    index = next
+                    continue
+                }
+                current.append(character)
                 index = next
                 continue
             }
             if character == "," && !inQuotes {
                 fields.append(current.trimmingCharacters(in: .whitespaces))
                 current = ""
+                atFieldStart = true
                 index = line.index(after: index)
                 continue
+            }
+            if character != " " && character != "\t" {
+                atFieldStart = false
             }
             current.append(character)
             index = line.index(after: index)
@@ -2025,6 +2237,10 @@ struct ChingCSVImportPreviewView: View {
             Text(summaryText)
             if preview.duplicateCount > 0 {
                 Text(t("重複 ", "Duplicates skipped: ") + String(preview.duplicateCount) + t(" 筆會跳過", ""))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            if preview.skippedCount > 0 {
+                Text(t("認唔到 ", "Unrecognised rows skipped: ") + String(preview.skippedCount) + t(" 行會略過（日期／金額格式唔啱）", " (bad date / amount format)"))
                     .foregroundStyle(Theme.secondaryText)
             }
             if let from = preview.fromDate, let to = preview.toDate {

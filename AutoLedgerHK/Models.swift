@@ -1096,6 +1096,13 @@ extension TransactionImporter {
             || transaction.note.contains("定期交易自動產生")
     }
 
+    /// ContinuousRound7：真・自動產生嗰筆指紋係 recurring- 開頭；
+    /// 銀行紀錄合併後只係備註帶住標記。分開兩者先分得清
+    /// 「兩個同額訂閱各自產生」同「同一筆已經合併過一次」。
+    static func hasRecurringFingerprint(_ transaction: LedgerTransaction) -> Bool {
+        transaction.fingerprint.hasPrefix("recurring-")
+    }
+
     /// 同一筆消費同時有點卡同通知，合併唔重複入。四條路徑：
     /// (1) 舊路徑：金額／貨幣／方向相同、10 分鐘內，要有商戶證據
     ///     （商戶相近／一邊未知或卡名商戶）加至少一項強證據
@@ -1191,9 +1198,15 @@ extension TransactionImporter {
             if existing.fingerprint == candidate.fingerprint { continue }
             // 兩邊都係訂閱自動產生：係兩個同商戶同金額訂閱（例如兩個
             // Apple 68 蚊計劃同日產生），任何路徑都唔可以合併食咗一個。
+            // ContinuousRound7 例外：一邊只係銀行紀錄合併後備註帶
+            // 標記（指紋唔係 recurring-），另一邊係產生器再跑嘅
+            // candidate（規則未推進／用戶改返到期日）——嗰個係
+            // 同一筆，唔俾合併就會變返兩筆 Hutchison -148。
             let existingGenerated = isRecurringGenerated(existing)
             let candidateGenerated = isRecurringGenerated(candidate)
-            if existingGenerated && candidateGenerated { continue }
+            if hasRecurringFingerprint(existing) && hasRecurringFingerprint(candidate) {
+                continue
+            }
             // 唔跨帳本合併：公司帳本嘅消費唔可以俾個人帳本同金額嗰筆食咗。
             if existing.ledgerName != candidate.ledgerName { continue }
             if existing.amountMinor != candidate.amountMinor { continue }
@@ -1221,7 +1234,8 @@ extension TransactionImporter {
             // 訂閱路徑（見上面 (4)）：恰好一邊自動產生＋同曆日＋同方向
             // ＋商戶真係相近（未知／卡名商戶唔夠，唔好食咗同日同額
             // 嘅未知消費）。唔受 30 分鐘窗限制；其他路徑照舊 30 分鐘。
-            let subscriptionMerge = existingGenerated != candidateGenerated
+            let subscriptionMerge = (existingGenerated != candidateGenerated
+                    || hasRecurringFingerprint(existing) != hasRecurringFingerprint(candidate))
                 && sameDirection
                 && candidate.amountMinor > 0
                 && similarKnownMerchant
@@ -1403,7 +1417,13 @@ extension TransactionImporter {
                 .filter { other in
                     other !== generated
                         && !other.isTrashed
-                        && !isRecurringGenerated(other)
+                        // ContinuousRound7：generated 係真・自動產生
+                        // 嗰陣，合併過嘅銀行紀錄（備註標記）都係
+                        // 同一筆對手；generated 本身只係備註標記
+                        // 嗰陣唔好將另一個同額訂閱嘅銀行紀錄當對手。
+                        && (hasRecurringFingerprint(generated)
+                            ? !hasRecurringFingerprint(other)
+                            : !isRecurringGenerated(other))
                         && other.ledgerName == generated.ledgerName
                         && other.directionRaw == generated.directionRaw
                         && other.merchant != BankMessageParser.unknownMerchant

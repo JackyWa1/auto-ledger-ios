@@ -10,15 +10,21 @@ import SwiftData
 /// 重算（例如拖動／開關）再嚟一次。而家一遍 O(N)，格仔／bar 查表。
 /// 語意同舊 expenseTotal(onDay:)／dailyExpenseTotal(onDay:) 完全一樣：
 /// 只睇 day-of-month（月份篩選由 caller 傳入嗰批交易負責）、
-/// 只計 direction == .expense、金額經 convertedMinor 換算；
-/// status／垃圾桶唔喺呢度再篩（caller 傳 monthConfirmed）。
+/// 只計 direction == .expense、金額經 convertedMinor 換算。
+/// Round7 統計審核：同 LedgerStats.total 一致，待確認／垃圾桶
+/// 喺呢度都排除，唔靠 caller 預先過濾——caller 傳錯成個 fetch
+/// 結果嗰陣，日曆每日總額唔可以同月總額對唔上。
 enum DailyExpenseTotals {
     static func totalsByDay(
         transactions: [LedgerTransaction],
         calendar: Calendar = .current
     ) -> [Int: Int] {
         var totals: [Int: Int] = [:]
-        for transaction in transactions where transaction.direction == .expense {
+        // Round7：同月總額同一集合（已確認、非垃圾桶），唔靠 caller 預先過濾。
+        for transaction in transactions
+        where transaction.direction == .expense
+            && transaction.status == .confirmed
+            && !transaction.isTrashed {
             let day = calendar.component(.day, from: transaction.createdAt)
             totals[day, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
@@ -32,6 +38,8 @@ struct CalendarMonthView: View {
     var onSelectDay: ((Date) -> Void)? = nil
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
+    // Round7：日期格式改咗要即刻重畫（a11y 日期跟 LedgerFormat.dateText）。
+    @AppStorage("dateFormat") private var dateFormatSetting = "default"
     // Round13：日曆格以前固定 56pt 高、28pt 圓圈、9pt 金額字，
     // AX 字級下日期數字凸出圓圈、金額唔跟字級。改 ScaledMetric
     // 跟住放大（預設字級數值不變）。
@@ -100,11 +108,13 @@ struct CalendarMonthView: View {
                     .frame(width: dayCircleSize, height: dayCircleSize)
                     .background(today ? Theme.accent : Color.clear)
                     .clipShape(Circle())
-                if total > 0 {
+                if total != 0 {
                     // v4.1.4：每日支出總額經 maskedBalanceText，隱藏結餘開咗就變「****」。
+                    // Round7：淨退款日（負數）都要顯示——以前 total > 0 先出，
+                    // 負數日喺日曆變空白，逐格加埋同月總額對唔上。
                     Text(FeatureStore.maskedBalanceText(total))
                         .font(.caption2)
-                        .foregroundStyle(Theme.expense)
+                        .foregroundStyle(total > 0 ? Theme.expense : Theme.income)
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
                 } else {
@@ -125,19 +135,13 @@ struct CalendarMonthView: View {
 
     private func calendarDayAccessibilityLabel(day: Int, total: Int, isToday: Bool) -> String {
         let date = Calendar.current.date(byAdding: .day, value: day - 1, to: LedgerFormat.startOfMonth(month)) ?? month
-        let formatter = DateFormatter()
-        if AppLanguage.isEnglish(code: appLanguage) {
-            formatter.locale = Locale(identifier: "en_US")
-            formatter.dateFormat = "MMMM d, yyyy"
-        } else {
-            formatter.locale = Locale(identifier: "zh_HK")
-            formatter.dateFormat = "yyyy年M月d日"
-        }
-        var parts = [formatter.string(from: date)]
+        // Round7：跟「日期格式」設定（以前硬寫跟語言格式）。
+        _ = dateFormatSetting
+        var parts = [LedgerFormat.dateText(date)]
         if isToday {
             parts.append(AppLanguage.text("今日", "today", code: appLanguage))
         }
-        if total > 0 {
+        if total != 0 {
             parts.append(AppLanguage.text("支出 \(FeatureStore.maskedBalanceText(total))", "spending \(FeatureStore.maskedBalanceText(total))", code: appLanguage))
         } else {
             parts.append(AppLanguage.text("未有支出", "no spending", code: appLanguage))
@@ -160,7 +164,8 @@ struct BudgetView: View {
     @State private var budgetText = ""
 
     private var budgetMinor: Int {
-        Int(budgetHKD * 100.0)
+        // Round7：共用四捨五入算法，同 LocalAI／widget 預算一致。
+        FeatureStore.budgetMinor(hkd: budgetHKD)
     }
 
     /// 預算以港幣輸入儲存，比較／顯示嗰陣換算做顯示貨幣。
@@ -169,10 +174,13 @@ struct BudgetView: View {
     }
 
     private var progress: Double {
-        if budgetMinor <= 0 {
+        // Round7：顯示貨幣換算後可能係 0（細預算換 JPY／KRW 四捨五入
+        // 到 0），以前除以 0 得 inf、min 後變 1.0，進度條無啦啦全滿；
+        // 淨退款月（負支出）進度亦唔可以係負數闊度。
+        if budgetDisplayMinor <= 0 {
             return 0
         }
-        return min(Double(monthExpense) / Double(budgetDisplayMinor), 1.0)
+        return min(max(Double(monthExpense) / Double(budgetDisplayMinor), 0), 1.0)
     }
 
     private var daysInMonth: Int {
@@ -211,14 +219,22 @@ struct BudgetView: View {
 
     private var accountSplits: [AccountSplit] {
         var totals: [String: Int] = [:]
-        for transaction in transactions where transaction.direction == .expense {
+        // Round7：同月總額同一集合（已確認、非垃圾桶），唔靠 caller 預先過濾。
+        for transaction in transactions
+        where transaction.direction == .expense
+            && transaction.status == .confirmed
+            && !transaction.isTrashed {
             totals[transaction.accountName, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [AccountSplit] = []
         for (name, total) in totals {
             result.append(AccountSplit(name: name, total: total))
         }
-        result.sort { $0.total > $1.total }
+        // 同額按戶口名排，次序穩定唔受 Dictionary 次序影響。
+        result.sort {
+            if $0.total != $1.total { return $0.total > $1.total }
+            return $0.name < $1.name
+        }
         return result
     }
 
@@ -386,7 +402,9 @@ struct BudgetView: View {
                         .fill(Theme.cardLight)
                     RoundedRectangle(cornerRadius: 4)
                         .fill(Theme.accent)
-                        .frame(width: geometry.size.width * CGFloat(share))
+                        // Round7：有負數戶口（淨退款）嗰陣 share 可以
+                        // 超過 1／負數，條闊要夾返 0...1。
+                        .frame(width: geometry.size.width * CGFloat(min(max(share, 0), 1)))
                 }
             }
             .frame(height: 8)
@@ -473,7 +491,7 @@ struct BudgetView: View {
             .navigationTitle(AppLanguage.text("設定預算", "Set budget", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
         }
-        .preferredColorScheme(.dark)
+        .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
 }
 
@@ -575,6 +593,7 @@ struct SubscriptionListView: View {
     var transactions: [LedgerTransaction]
 
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("dateFormat") private var dateFormatSetting = "default"
     @State private var rules: [RecurringRule] = []
     @State private var showingAddRule = false
     @State private var newMerchant = ""
@@ -625,6 +644,9 @@ struct SubscriptionListView: View {
                     .onDelete { offsets in
                         for index in offsets {
                             RecurringFrequencyStore.removeFrequency(for: rules[index])
+                            // ContinuousRound7：到期日 sidecar 一齊清，
+                            // 唔好刪咗規則仲留低到期日俾備份帶返出嚟。
+                            SubscriptionRadarStore.setExpiryDate(nil, forRuleID: rules[index].id)
                         }
                         rules.remove(atOffsets: offsets)
                         FeatureStore.recurringRules = rules
@@ -680,15 +702,8 @@ struct SubscriptionListView: View {
     private func ruleRow(rule: Binding<RecurringRule>) -> some View {
         let frequency = RecurringFrequencyStore.frequency(for: rule.wrappedValue)
         let nextDate = RecurringFrequencyStore.nextDate(for: rule.wrappedValue)
-        let formatter = DateFormatter()
-        if AppLanguage.isEnglish(code: appLanguage) {
-            formatter.locale = Locale(identifier: "en_US")
-            formatter.dateFormat = "MMM d, yyyy"
-        } else {
-            formatter.locale = Locale(identifier: "zh_HK")
-            formatter.dateFormat = "yyyy年M月d日"
-        }
-        let nextText = formatter.string(from: nextDate)
+        _ = dateFormatSetting // Round7：日期格式改咗要重畫
+        let nextText = LedgerFormat.dateText(nextDate)
         // v4.1.6 D3：舊佈局將商戶、頻率、下次日期、分類、戶口、金額、開關全部
         // 擠喺一個唔會換行嘅 HStack 入面，長文字會同金額／開關重疊。
         // 改做兩行：第一行商戶＋金額＋開關，第二行詳細資料獨立一行，可換兩行。
@@ -705,7 +720,19 @@ struct SubscriptionListView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 // Round16：空 label Toggle VoiceOver 淨係讀「開關」，唔知邊條規則。
-                Toggle(AppLanguage.text("啟用 \(rule.wrappedValue.merchant) 定期交易", "Enable \(rule.wrappedValue.merchant) recurring transaction", code: appLanguage), isOn: rule.enabled)
+                // ContinuousRound7：重新啟用要將下次到期推去未來
+                // 第一期，停用期間唔補產生（同訂閱編輯頁一致）；
+                // 直接翻 enabled 會令產生器倒返停用期逐筆入待確認。
+                Toggle(AppLanguage.text("啟用 \(rule.wrappedValue.merchant) 定期交易", "Enable \(rule.wrappedValue.merchant) recurring transaction", code: appLanguage), isOn: Binding(
+                    get: { rule.wrappedValue.enabled },
+                    set: { newValue in
+                        if newValue {
+                            rule.wrappedValue = SubscriptionDueDate.resumedRule(rule.wrappedValue)
+                        } else {
+                            rule.wrappedValue.enabled = false
+                        }
+                    }
+                ))
                     .labelsHidden()
             }
             Text(frequencyLabel(frequency) + "・" + AppLanguage.text("下次 ", "Next ", code: appLanguage) + nextText + "・" + DisplayNames.localized(rule.wrappedValue.categoryRaw) + "・" + DisplayNames.localized(rule.wrappedValue.accountName))
@@ -759,7 +786,7 @@ struct SubscriptionListView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
 
     private func saveNewRule() {
@@ -776,7 +803,10 @@ struct SubscriptionListView: View {
             dayOfMonth: day
         )
         rule.frequencyRaw = newFrequency == "每日" ? "daily" : newFrequency == "每週" ? "weekly" : newFrequency == "每兩個月" ? "bimonthly" : newFrequency == "每年" ? "yearly" : "monthly"
-        rule.nextDate = newNextDate
+        // ContinuousRound7：下次日期存曆日（唔帶建立時間），
+        // anchor 保留 29–31 號，推下期唔漂移做 28。
+        rule.nextDate = Calendar.current.startOfDay(for: newNextDate)
+        rule.anchorDay = min(max(Calendar.current.component(.day, from: newNextDate), 1), 31)
         rules.append(rule)
         RecurringFrequencyStore.setFrequency(newFrequency, for: rule)
         FeatureStore.recurringRules = rules
@@ -841,7 +871,7 @@ struct PendingTransactionsView: View {
                 TransactionEditorView(transaction: transaction)
             }
         }
-        .preferredColorScheme(.dark)
+        .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
 
     private func pendingCard(_ transaction: LedgerTransaction) -> some View {
@@ -925,12 +955,22 @@ enum TrashHelper {
             predicate: #Predicate { $0.isTrashed }
         )
         guard let trashed = try? context.fetch(descriptor) else { return }
-        let expired = trashed.filter { ($0.trashedAt ?? Date.distantPast) < cutoff }
+        // Round6：trashedAt 係 nil（舊備份還原）唔知刪咗幾耐，
+        // 唔可以當 distantPast 即刻永久刪除——daysLeft 仲話剩 3 日。
+        let expired = trashed.filter {
+            guard let trashedAt = $0.trashedAt else { return false }
+            return trashedAt < cutoff
+        }
         if expired.isEmpty { return }
         for transaction in expired {
             context.delete(transaction)
         }
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            // 儲存失敗 rollback，下次開頁再試，唔好記憶體同磁碟唔一致。
+            context.rollback()
+        }
     }
 
     /// 仲剩幾多日（最少 0 日）。
@@ -950,6 +990,18 @@ struct TrashView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var showingClearConfirm = false
     @State private var deleteTarget: LedgerTransaction? = nil
+    @State private var errorText: String? = nil
+
+    /// Round6：垃圾桶還原／永久刪除以前 try? 吞咗儲存失敗，
+    /// 畫面扮成功、重開 app 又變返。而家 rollback＋出訊息。
+    private func saveOrReport() {
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            errorText = UserFacingError.message(.save, code: appLanguage)
+        }
+    }
 
     private func daysLeftText(for transaction: LedgerTransaction) -> String {
         let days = TrashHelper.daysLeft(for: transaction)
@@ -1007,7 +1059,7 @@ struct TrashView: View {
                                 Spacer()
                                 Button {
                                     transaction.restoreFromTrash()
-                                    try? modelContext.save()
+                                    saveOrReport()
                                 } label: {
                                     Text(AppLanguage.text("還原", "Restore", code: appLanguage))
                                         .font(.subheadline)
@@ -1066,7 +1118,7 @@ struct TrashView: View {
                 for transaction in trashed {
                     modelContext.delete(transaction)
                 }
-                try? modelContext.save()
+                saveOrReport()
             }
             Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
         } message: {
@@ -1079,7 +1131,7 @@ struct TrashView: View {
             Button(AppLanguage.text("永久刪除", "Delete permanently", code: appLanguage), role: .destructive) {
                 if let transaction = deleteTarget {
                     modelContext.delete(transaction)
-                    try? modelContext.save()
+                    saveOrReport()
                 }
                 deleteTarget = nil
             }
@@ -1087,6 +1139,14 @@ struct TrashView: View {
         } message: {
             Text(AppLanguage.text("刪除咗就還原唔返。", "This cannot be undone.", code: appLanguage))
         }
-        .preferredColorScheme(.dark)
+        .alert(AppLanguage.text("儲存唔到", "Couldn't save", code: appLanguage), isPresented: Binding(
+            get: { errorText != nil },
+            set: { if !$0 { errorText = nil } }
+        )) {
+            Button(AppLanguage.text("好", "OK"), role: .cancel) {}
+        } message: {
+            Text(errorText ?? "")
+        }
+        .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
 }

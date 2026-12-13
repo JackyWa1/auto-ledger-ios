@@ -2,6 +2,9 @@ import Foundation
 import SwiftData
 import UserNotifications
 import Security
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(PDFKit)
 import PDFKit
 #endif
@@ -30,6 +33,11 @@ struct RecurringRule: Codable, Identifiable, Equatable {
     var frequencyRaw: String = "monthly"
     /// 下次到期日（有就跟佢判斷到期同推下一個週期；monthly 冇就沿用 dayOfMonth）。
     var nextDate: Date? = nil
+    /// ContinuousRound7：原定扣款日（29–31 號月尾／2 月 29 號年費）。
+    /// dayOfMonth 歷史上 clamp 到 28、nextDate 夾到 2 月 28 之後，
+    /// 冇呢欄就推唔返 3 月 31／閏年 2 月 29，日子永久漂移做 28。
+    /// 舊 JSON／舊備份冇呢欄照解碼（nil = 由 nextDate／dayOfMonth 推斷）。
+    var anchorDay: Int? = nil
 }
 
 struct CardRule: Codable, Identifiable, Equatable {
@@ -108,7 +116,7 @@ extension CustomCategory {
 extension RecurringRule {
     enum CodingKeys: String, CodingKey {
         case id, merchant, amountMinor, currencyCode, directionRaw, categoryRaw
-        case accountName, dayOfMonth, lastGeneratedMonth, enabled, frequencyRaw, nextDate
+        case accountName, dayOfMonth, lastGeneratedMonth, enabled, frequencyRaw, nextDate, anchorDay
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -124,6 +132,7 @@ extension RecurringRule {
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         frequencyRaw = try container.decodeIfPresent(String.self, forKey: .frequencyRaw) ?? "monthly"
         nextDate = try container.decodeIfPresent(Date.self, forKey: .nextDate)
+        anchorDay = try container.decodeIfPresent(Int.self, forKey: .anchorDay)
     }
 }
 
@@ -211,7 +220,10 @@ enum FeatureStore {
         let category = categoryRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         let account = accountName.trimmingCharacters(in: .whitespacesAndNewlines)
         // 空分類／空戶口唔可以覆寫咗原本好地地嘅規則。
+        // Round6 AI audit：分類名含「|」會令 learned() 切錯
+        // （分類／戶口互換），唔好寫入壞規則覆寫舊規則。
         if key.isEmpty || category.isEmpty || account.isEmpty
+            || category.contains("|")
             || key == BankMessageParser.unknownMerchant.lowercased() { return }
         var map = learnedMap
         map[key] = category + "|" + account
@@ -236,20 +248,30 @@ enum FeatureStore {
     }
 
     /// 自訂分類改名同步：交易 customCategoryName + 商戶學習規則一齊改，持久化。
-    static func renameCustomCategory(from oldName: String, to newName: String, context: ModelContext) {
-        guard !oldName.isEmpty, oldName != newName else { return }
+    /// Round6：回傳成功與否，caller 失敗嗰陣要還原分類清單＋出訊息，
+    /// 唔好清單改咗名、交易仲係舊名。
+    @discardableResult
+    static func renameCustomCategory(from oldName: String, to newName: String, context: ModelContext) -> Bool {
+        guard !oldName.isEmpty, oldName != newName else { return true }
         let descriptor = FetchDescriptor<LedgerTransaction>(
             predicate: #Predicate { $0.customCategoryName == oldName }
         )
-        if let rows = try? context.fetch(descriptor) {
-            for row in rows { row.customCategoryName = newName }
-            try? context.save()
+        // Round6：交易改名 save 成功先更新商戶學習規則；以前
+        // save 失敗都照改規則，兩邊指住唔同分類名。
+        guard let rows = try? context.fetch(descriptor) else { return false }
+        for row in rows { row.customCategoryName = newName }
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            return false
         }
         var map = learnedMap
         for (key, value) in map where value.hasPrefix(oldName + "|") {
             map[key] = newName + String(value.dropFirst(oldName.count))
         }
         learnedMap = map
+        return true
     }
 
     // 交易用過嘅 tag 集合（UserDefaults stringArray）。
@@ -626,6 +648,22 @@ enum FeatureStore {
         return convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
     }
 
+    /// Round7 統計審核：每月預算（港幣元，Double 儲存）→ minor units
+    /// 唯一算法。以前五處各寫一套：BudgetCalculator／LocalAI 四捨五入，
+    /// 預算頁／AI 洞察／widget 快照／超支提醒截尾——預算 0.29 元
+    /// （29.999… 仙）嗰邊計 28 仙、呢邊 29 仙，同一預算唔同畫面差一仙，
+    /// 進度／剩額／提醒門檻全部對唔上。NaN／inf／負數當未設定，
+    /// 天文數字封頂，唔可以令 Int() 溢出 crash。
+    static func budgetMinor(hkd: Double) -> Int {
+        guard hkd > 0, hkd.isFinite else { return 0 }
+        return Int(min((hkd * 100.0).rounded(), Double(maxConvertedMinor)))
+    }
+
+    /// 每月預算換算做顯示貨幣 minor units（同支出總額同一貨幣先比較）。
+    static func budgetDisplayMinor(hkd: Double) -> Int {
+        convertedMinor(amountMinor: budgetMinor(hkd: hkd), currencyCode: "HKD")
+    }
+
     /// 換算後金額文字（顯示貨幣），例如 JPY 交易揀 HKD 顯示就係「HKD 52.00」。
     static func convertedText(amountMinor: Int, currencyCode: String) -> String {
         LedgerTransaction.format(amountMinor: convertedMinor(amountMinor: amountMinor, currencyCode: currencyCode), currencyCode: displayCurrency)
@@ -944,6 +982,7 @@ enum UserFacingError {
         case importFile
         case importSave
         case restoreSave
+        case restoreRead
         case backupCreate
         case reset
         case recognition
@@ -964,8 +1003,12 @@ enum UserFacingError {
             pair = ("匯入儲存唔到，交易冇加入。請檢查手機儲存空間，再匯入一次；重複交易會自動略過。",
                     "The import couldn't be saved — no transactions were added. Check your phone's storage and import again; duplicates are skipped automatically.")
         case .restoreSave:
-            pair = ("還原儲存唔到：交易未確認入帳，部份設定可能已經改變。請檢查手機儲存空間，再還原一次；重複交易會自動略過。",
-                    "The restore couldn't be saved: transactions were not confirmed as added, and some settings may have changed. Check your phone's storage and restore again; duplicates are skipped automatically.")
+            // Round6：交易先 save 成功先套用設定，失敗嗰陣設定未改變。
+            pair = ("還原儲存唔到：交易冇入帳，設定亦未改變。請檢查手機儲存空間，再還原一次；重複交易會自動略過。",
+                    "The restore couldn't be saved: no transactions were added and settings were not changed. Check your phone's storage and restore again; duplicates are skipped automatically.")
+        case .restoreRead:
+            pair = ("讀唔到現有帳目，冇還原任何數據（怕重複入帳）。請重新開 app，再還原一次。",
+                    "Couldn't read your current ledger, so nothing was restored (to avoid duplicate transactions). Reopen the app and restore again.")
         case .backupCreate:
             pair = ("產生唔到備份檔，冇分享任何檔案。請檢查手機儲存空間，再試一次。",
                     "Couldn't create the backup file — nothing was shared. Check your phone's storage and try again.")
@@ -1040,8 +1083,88 @@ enum DisplayNames {
 // MARK: - 本機通知
 
 enum NotificationHelper {
+    /// Round6：系統授權被拒之後，requestAuthorization 唔會再彈窗，
+    /// UI 要改為帶用戶去 iOS 設定，唔可以撳完冇反應扮已開啟。
+    enum AuthorizationAction: Equatable {
+        case none
+        case request
+        case openSettings
+    }
+
+    static func authorizationAction(status: UNAuthorizationStatus) -> AuthorizationAction {
+        switch status {
+        case .notDetermined:
+            return .request
+        case .denied:
+            return .openSettings
+        case .authorized, .provisional, .ephemeral:
+            return .none
+        @unknown default:
+            return .none
+        }
+    }
+
+    /// 最近一次已知系統授權係咪被拒（request／refresh／擷取時更新）。
+    /// 預算／異常去重 marker 唔可以喺明知彈唔到嗰陣消耗咗：
+    /// 用戶之後去 iOS 設定開返通知，同一月／同一筆要仲提醒到。
+    /// 預設 false（未查過就照舊行為，唔擋通知）。
+    static var lastKnownAuthorizationDenied = false
+
     static func requestAuthorization() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
+            lastKnownAuthorizationDenied = !granted
+        }
+    }
+
+    static func isAuthorizationDenied() async -> Bool {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let denied = settings.authorizationStatus == .denied
+        lastKnownAuthorizationDenied = denied
+        return denied
+    }
+
+    static func openSystemSettings() {
+        #if canImport(UIKit)
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        Task { @MainActor in
+            UIApplication.shared.open(url)
+        }
+        #endif
+    }
+
+    /// 內文可能含金額嘅已送達通知（擷取／異常／預算／記錄成功）。
+    /// 用戶開「隱藏結餘」嗰陣要清走，唔係鎖屏通知中心仲留住舊金額；
+    /// 卡提醒內文冇金額，唔清。
+    static func isAmountBearingIdentifier(_ identifier: String) -> Bool {
+        identifier.hasPrefix("capture-")
+            || identifier.hasPrefix("anomaly-")
+            || identifier.hasPrefix("budgetAlerted-")
+            || identifier.hasPrefix("record-success-")
+    }
+
+    static func clearDeliveredAmountNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let stale = delivered.map { $0.request.identifier }
+                .filter { isAmountBearingIdentifier($0) }
+            if !stale.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: stale)
+            }
+        }
+    }
+
+    /// 卡提醒內文（純文字，可測）：英文單數唔寫「1 day(s)」。
+    static func cardReminderBody(cardName: String, isStatement: Bool, daysBeforeDue: Int) -> String {
+        if isStatement {
+            return cardName + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance.")
+        }
+        if daysBeforeDue <= 0 {
+            return cardName + AppLanguage.text(" 今日還款到期，記得還款。", " payment is due today. Don't forget to pay.")
+        }
+        if daysBeforeDue == 1 {
+            return cardName + AppLanguage.text(" 仲有 1 日還款到期，記得還款。", " payment is due in 1 day. Don't forget to pay.")
+        }
+        return cardName + AppLanguage.text(" 仲有 \(daysBeforeDue) 日還款到期，記得還款。", " payment is due in \(daysBeforeDue) days. Don't forget to pay.")
     }
 
     static func notify(title: String, body: String, identifier: String) {
@@ -1083,12 +1206,21 @@ enum NotificationHelper {
         let (title, body) = captureNotificationText(transaction: transaction)
         let request = makeCaptureRequest(transaction: transaction, title: title, body: body)
         UNUserNotificationCenter.current().getNotificationSettings { settings in
-            if settings.authorizationStatus == .notDetermined {
-                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in
-                    UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+            lastKnownAuthorizationDenied = settings.authorizationStatus == .denied
+            switch authorizationAction(status: settings.authorizationStatus) {
+            case .request:
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
+                    lastKnownAuthorizationDenied = !granted
+                    if granted {
+                        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+                    }
                 }
-            } else {
+            case .none:
                 UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+            case .openSettings:
+                // 已被拒：add 咗都唔會送達，唔好扮彈咗；
+                // 設定頁／核對頁會提示去 iOS 設定開返。
+                break
             }
         }
     }
@@ -1135,87 +1267,96 @@ enum NotificationHelper {
         // 先清走所有舊卡通知（包括已刪卡、改咗提前日數、已還今期、總開關關閉），
         // 再按最新計劃重排，避免 stale 通知。狀態喺 callback 入面先讀，
         // 連續 refresh 嗰陣後到嘅 callback 讀到最新狀態，唔會用舊計劃覆蓋。
-        center.getPendingNotificationRequests { requests in
-            let stale = requests.map(\.identifier).filter { isCardReminderIdentifier($0) }
-            if !stale.isEmpty {
-                center.removePendingNotificationRequests(withIdentifiers: stale)
-            }
-            let enabled = FeatureStore.notificationsEnabled
-            // 跨卡去重：備份還原可能有重複 id 嘅卡規則，同一 identifier
-            // 只排一次（UN 本身會取代同 id pending，但內文邊張卡名唔確定）。
-            var seen = Set<String>()
-            var desired: [(card: CardRule, item: CardRepaymentHelper.NotificationPlanItem)] = []
-            if enabled {
+        center.getNotificationSettings { settings in
+            let authorizationDenied = settings.authorizationStatus == .denied
+            lastKnownAuthorizationDenied = authorizationDenied
+            center.getPendingNotificationRequests { requests in
+                let stale = requests.map(\.identifier).filter { isCardReminderIdentifier($0) }
+                if !stale.isEmpty {
+                    center.removePendingNotificationRequests(withIdentifiers: stale)
+                }
+                let enabled = FeatureStore.notificationsEnabled
+                // 跨卡去重：備份還原可能有重複 id 嘅卡規則，同一 identifier
+                // 只排一次（UN 本身會取代同 id pending，但內文邊張卡名唔確定）。
+                var seen = Set<String>()
+                var desired: [(card: CardRule, item: CardRepaymentHelper.NotificationPlanItem)] = []
+                if enabled {
+                    for card in FeatureStore.cardRules {
+                        for item in CardRepaymentHelper.notificationPlan(rule: card)
+                        where seen.insert(item.identifier).inserted {
+                            // Round6：授權被拒嗰陣唔排 catch-up、唔消耗
+                            // marker；用戶開返通知後下次 refresh 補排得返。
+                            // 未來 calendar 提醒照排，開返授權就送達。
+                            if authorizationDenied && item.isCatchUp { continue }
+                            desired.append((card: card, item: item))
+                        }
+                    }
+                    // Round6：按觸發時間排先加，pending 64 個上限嗰陣
+                    // 最接近嘅提醒優先入到，唔俾遠期週期霸位。
+                    desired.sort { $0.item.fireDate < $1.item.fireDate }
+                }
+                // 已送達 stale 清理：總開關關閉就全部清；開住就保留仍然有效
+                // 嘅週期（包括已補排 catch-up），已還／已刪卡／已過期就清走，
+                // 唔好俾 catch-up marker 保住已還卡嘅已送達提醒。
+                var currentIdentifiers: Set<String> = []
                 for card in FeatureStore.cardRules {
-                    for item in CardRepaymentHelper.notificationPlan(rule: card)
-                    where seen.insert(item.identifier).inserted {
-                        desired.append((card: card, item: item))
+                    for item in CardRepaymentHelper.notificationPlan(rule: card, ignoringCatchUpMarkers: true) {
+                        currentIdentifiers.insert(item.identifier)
                     }
                 }
-            }
-            // 已送達 stale 清理：總開關關閉就全部清；開住就保留仍然有效
-            // 嘅週期（包括已補排 catch-up），已還／已刪卡／已過期就清走，
-            // 唔好俾 catch-up marker 保住已還卡嘅已送達提醒。
-            var currentIdentifiers: Set<String> = []
-            for card in FeatureStore.cardRules {
-                for item in CardRepaymentHelper.notificationPlan(rule: card, ignoringCatchUpMarkers: true) {
-                    currentIdentifiers.insert(item.identifier)
-                }
-            }
-            let keepDelivered: Set<String> = enabled ? currentIdentifiers : []
-            if enabled {
-                let pruned = CardRepaymentHelper.prunedCatchUpIdentifiers(
-                    CardRepaymentHelper.catchUpNotifiedIdentifiers, reference: Date())
-                if pruned != CardRepaymentHelper.catchUpNotifiedIdentifiers {
-                    CardRepaymentHelper.catchUpNotifiedIdentifiers = pruned
-                }
-            } else {
-                // 停用取消咗 pending／已送達，現行週期 marker 一齊清，
-                // 重新開啟嗰陣 catch-up 補排得返。
-                let remaining = CardRepaymentHelper.catchUpMarkersAfterDisable(
-                    markers: CardRepaymentHelper.catchUpNotifiedIdentifiers,
-                    currentIdentifiers: currentIdentifiers)
-                if remaining != CardRepaymentHelper.catchUpNotifiedIdentifiers {
-                    CardRepaymentHelper.catchUpNotifiedIdentifiers = remaining
-                }
-            }
-            center.getDeliveredNotifications { delivered in
-                let staleDelivered = staleDeliveredCardIdentifiers(
-                    delivered: delivered.map { $0.request.identifier },
-                    keep: keepDelivered)
-                if !staleDelivered.isEmpty {
-                    center.removeDeliveredNotifications(withIdentifiers: staleDelivered)
-                }
-            }
-            for (card, item) in desired {
-                let content = UNMutableNotificationContent()
-                content.sound = .default
-                if item.isStatement {
-                    content.title = AppLanguage.text("信用卡截數提醒", "Credit card statement reminder")
-                    content.body = card.name + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance.")
+                let keepDelivered: Set<String> = enabled ? currentIdentifiers : []
+                if enabled {
+                    let pruned = CardRepaymentHelper.prunedCatchUpIdentifiers(
+                        CardRepaymentHelper.catchUpNotifiedIdentifiers, reference: Date())
+                    if pruned != CardRepaymentHelper.catchUpNotifiedIdentifiers {
+                        CardRepaymentHelper.catchUpNotifiedIdentifiers = pruned
+                    }
                 } else {
-                    content.title = AppLanguage.text("信用卡還款提醒", "Credit card payment reminder")
-                    // Round9：用彈嗰陣實際日數，補排嗰陣唔再寫錯 remindDays。
-                    let days = item.daysBeforeDue
-                    content.body = days == 0
-                        ? card.name + AppLanguage.text(" 今日還款到期，記得還款。", " payment is due today. Don't forget to pay.")
-                        : card.name + AppLanguage.text(" 仲有 \(days) 日還款到期，記得還款。", " payment is due in \(days) day(s). Don't forget to pay.")
+                    // 停用取消咗 pending／已送達，現行週期 marker 一齊清，
+                    // 重新開啟嗰陣 catch-up 補排得返。
+                    let remaining = CardRepaymentHelper.catchUpMarkersAfterDisable(
+                        markers: CardRepaymentHelper.catchUpNotifiedIdentifiers,
+                        currentIdentifiers: currentIdentifiers)
+                    if remaining != CardRepaymentHelper.catchUpNotifiedIdentifiers {
+                        CardRepaymentHelper.catchUpNotifiedIdentifiers = remaining
+                    }
                 }
-                let trigger: UNNotificationTrigger
-                if item.isCatchUp {
-                    // +60 秒用 interval trigger；calendar components 會截走秒數，
-                    // 接近分鐘尾嗰陣變相即刻彈。
-                    trigger = UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
-                } else {
-                    // 唔綁 timeZone：跟裝置當地牆鐘 9 點（香港冇 DST；
-                    // 旅行嗰陣跟當地時間，唔係香港時間半夜彈）。
-                    let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireDate)
-                    trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                center.getDeliveredNotifications { delivered in
+                    let staleDelivered = staleDeliveredCardIdentifiers(
+                        delivered: delivered.map { $0.request.identifier },
+                        keep: keepDelivered)
+                    if !staleDelivered.isEmpty {
+                        center.removeDeliveredNotifications(withIdentifiers: staleDelivered)
+                    }
                 }
-                center.add(UNNotificationRequest(identifier: item.identifier, content: content, trigger: trigger)) { error in
-                    // 補排排成功先記 marker；排唔到（例如未授權）下次 refresh 再試。
-                    if error == nil && item.isCatchUp {
-                        CardRepaymentHelper.markCatchUpNotified(identifier: item.identifier)
+                for (card, item) in desired {
+                    let content = UNMutableNotificationContent()
+                    content.sound = .default
+                    // Round6：卡名跟介面語言（英文介面唔再出「信用卡」），
+                    // 內文經 cardReminderBody（單數 day、實際剩餘日數）。
+                    content.title = item.isStatement
+                        ? AppLanguage.text("信用卡截數提醒", "Credit card statement reminder")
+                        : AppLanguage.text("信用卡還款提醒", "Credit card payment reminder")
+                    content.body = cardReminderBody(
+                        cardName: DisplayNames.localized(card.name),
+                        isStatement: item.isStatement,
+                        daysBeforeDue: item.daysBeforeDue)
+                    let trigger: UNNotificationTrigger
+                    if item.isCatchUp {
+                        // +60 秒用 interval trigger；calendar components 會截走秒數，
+                        // 接近分鐘尾嗰陣變相即刻彈。
+                        trigger = UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+                    } else {
+                        // 唔綁 timeZone：跟裝置當地牆鐘 9 點（香港冇 DST；
+                        // 旅行嗰陣跟當地時間，唔係香港時間半夜彈）。
+                        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireDate)
+                        trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                    }
+                    center.add(UNNotificationRequest(identifier: item.identifier, content: content, trigger: trigger)) { error in
+                        // 補排排成功先記 marker；排唔到（例如未授權）下次 refresh 再試。
+                        if error == nil && item.isCatchUp {
+                            CardRepaymentHelper.markCatchUpNotified(identifier: item.identifier)
+                        }
                     }
                 }
             }
@@ -1278,6 +1419,9 @@ enum NotificationHelper {
     static func checkBudgetAndAnomaly(context: ModelContext, newTransaction: LedgerTransaction) {
         // v4.1.7：啟用通知關咗就唔做預算／異常提醒。
         if !FeatureStore.notificationsEnabled { return }
+        // Round6：明知系統授權被拒就唔消耗去重 marker（見
+        // lastKnownAuthorizationDenied），開返通知後仲提醒到。
+        if lastKnownAuthorizationDenied { return }
         // v4.1.6：異常提醒唔再只睇 HKD，任何貨幣都先換算做港幣先同門檻比。
         let anomalyNotified = UserDefaults.standard.stringArray(forKey: anomalyNotifiedKey) ?? []
         if isAnomalousExpense(newTransaction) && !anomalyNotified.contains(newTransaction.fingerprint) {
@@ -1294,7 +1438,11 @@ enum NotificationHelper {
                 identifier: "anomaly-" + newTransaction.fingerprint
             )
         }
-        if !FeatureStore.overBudgetAlertsEnabled { return }
+        // Round7：預算功能本身關咗都唔彈超支通知（以前只睇提醒開關，
+        // 用戶關咗預算照收預算通知）。異常提醒喺上面，唔受影響。
+        if !FeatureVisibilityPolicy.budgetAlertsAllowed(
+            budgetEnabled: FeatureStore.featureBudgetEnabled,
+            overBudgetAlertsEnabled: FeatureStore.overBudgetAlertsEnabled) { return }
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         let hasMonthlyBudget = budgetHKD > 0 && budgetHKD.isFinite
         // Round3：分類預算同總預算獨立——冇設總預算都要查分類。
@@ -1313,7 +1461,7 @@ enum NotificationHelper {
         if hasMonthlyBudget {
             let expense = LedgerStats.total(confirmed, direction: .expense)
             // v4.1.6：LedgerStats.total 已經係顯示貨幣，預算（HKD 計）要先換算做顯示貨幣先比較。
-            let budgetMinor = Int(budgetHKD * 100.0)
+            let budgetMinor = FeatureStore.budgetMinor(hkd: budgetHKD)
             let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
             let key = budgetAlertKey(monthKey: LedgerFormat.monthKey(month),
                                      ledgerName: ledgerName,
@@ -1376,6 +1524,16 @@ enum NotificationHelper {
 // MARK: - 定期交易自動產生
 
 enum RecurringGenerator {
+    /// ContinuousRound7 重寫到期產生：
+    /// - 漏咗幾多期一次過補齊（以前只產生一筆再推一期，monthly／
+    ///   yearly 仲俾 lastGeneratedMonth 擋住，漏期永遠追唔返，
+    ///   1 月 31 號到期 2 月先開 app，2 月嗰期會俾指紋月份食咗）。
+    /// - 指紋跟「到期嗰期」唔跟開 app 嗰日；交易日期跟到期日
+    ///   （到期係尋日／今日先用而家時間，俾銀行同日／翌日通知
+    ///   照合併到，Hutchison -148 路徑不變）。
+    /// - 29–31 號／2 月 29 號用 anchorDay 推進，唔漂移做 28 號。
+    /// - 安全上限：規則日期異常舊（備份還原／停用好耐）唔好一次
+    ///   倒幾千筆入待確認；只補最近上限期數，之後跳去未來週期。
     @MainActor
     static func generateDue(context: ModelContext) {
         // 先清掃已經入咗帳嘅訂閱重複（自動產生＋銀行待確認同日同額
@@ -1385,129 +1543,279 @@ enum RecurringGenerator {
         var rules = FeatureStore.recurringRules
         if rules.isEmpty { return }
         let now = Date()
-        let monthKey = LedgerFormat.monthKey(now)
-        let today = Calendar.current.component(.day, from: now)
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
         var changed = false
+
         for index in rules.indices {
             let rule = rules[index]
-            if !rule.enabled { continue }
-            // 按 frequency 判斷到期：
-            // monthly 沿用 dayOfMonth；weekly 每 7 日；daily 每日。
-            // daily / weekly 用 nextDate（有就跟 nextDate，冇就即刻到期並設下次）。
-            let frequency = rule.frequencyRaw.lowercased()
-            var isDue = false
-            var nextDue: Date? = nil
-            var fingerprintSuffix = monthKey
-            if frequency == "daily" {
+            guard rule.enabled, rule.amountMinor > 0,
+                  !rule.merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { continue }
+            let rawFrequency = rule.frequencyRaw.lowercased()
+            let frequency = ["daily", "weekly", "monthly", "bimonthly", "yearly"]
+                .contains(rawFrequency) ? rawFrequency : "monthly"
+            let anchor = SubscriptionDueDate.anchorDay(for: rule, calendar: calendar)
+            let cap: Int
+            switch frequency {
+            case "daily": cap = 366
+            case "weekly": cap = 104
+            default: cap = 120
+            }
+
+            var periods: [(due: Date, suffix: String)] = []
+            var finalNextDate: Date? = rule.nextDate
+            var finalLastGenerated = rule.lastGeneratedMonth
+
+            if frequency == "daily" || frequency == "weekly" {
+                let step = frequency == "daily" ? 1 : 7
                 if let nextDate = rule.nextDate {
-                    isDue = now >= nextDate
-                    nextDue = Calendar.current.date(byAdding: .day, value: 1, to: nextDate)
+                    // 到期日以曆日計：舊規則 nextDate 可能帶住建立嗰陣
+                    // 嘅時間（下午 3 點），唔好要等到嗰個鐘先產生，
+                    // 提醒頁一早已經顯示今日到期。
+                    var due = calendar.startOfDay(for: nextDate)
+                    if due <= today {
+                        let elapsed = calendar.dateComponents([.day], from: due, to: today).day ?? 0
+                        let totalDue = elapsed / step + 1
+                        if totalDue > cap {
+                            due = calendar.date(
+                                byAdding: .day, value: (totalDue - cap) * step, to: due) ?? due
+                        }
+                        while due <= today {
+                            periods.append((due: due, suffix: dayKey(due, calendar: calendar)))
+                            guard let next = calendar.date(byAdding: .day, value: step, to: due)
+                            else { break }
+                            due = next
+                        }
+                    }
+                    finalNextDate = due
                 } else {
-                    isDue = true
-                    nextDue = Calendar.current.date(byAdding: .day, value: 1, to: now)
+                    periods.append((due: today, suffix: dayKey(today, calendar: calendar)))
+                    finalNextDate = calendar.date(byAdding: .day, value: step, to: today)
                 }
-                fingerprintSuffix = dayKey(now)
-            } else if frequency == "weekly" {
-                if let nextDate = rule.nextDate {
-                    isDue = now >= nextDate
-                    nextDue = Calendar.current.date(byAdding: .day, value: 7, to: nextDate)
-                } else {
-                    isDue = true
-                    nextDue = Calendar.current.date(byAdding: .day, value: 7, to: now)
+                if let last = periods.last {
+                    finalLastGenerated = LedgerFormat.monthKey(last.due)
                 }
-                fingerprintSuffix = dayKey(now)
-            } else if frequency == "yearly" {
-                // v4.1.16：年費訂閱——跟 nextDate 到期先產生，下次加一年
-                // （保留 anchor 日子：2 月 29 號年費唔好漂移做 28 號）。
-                if let nextDate = rule.nextDate {
-                    isDue = now >= Calendar.current.startOfDay(for: nextDate)
-                    nextDue = SubscriptionDueDate.advancedDate(from: nextDate, frequencyRaw: "yearly")
-                } else if today >= rule.dayOfMonth {
-                    isDue = true
-                    nextDue = Calendar.current.date(byAdding: .year, value: 1, to: now)
+            } else if let nextDate = rule.nextDate {
+                var due = calendar.startOfDay(for: nextDate)
+                var iterations = 0
+                while due <= today && iterations < 10_000 {
+                    let suffix = frequency == "yearly"
+                        ? String(calendar.component(.year, from: due))
+                        : LedgerFormat.monthKey(due)
+                    periods.append((due: due, suffix: suffix))
+                    due = SubscriptionDueDate.advancedDate(
+                        from: due, frequencyRaw: frequency,
+                        anchorDay: anchor, calendar: calendar)
+                    iterations += 1
                 }
-                fingerprintSuffix = String(Calendar.current.component(.year, from: now))
-                if rule.lastGeneratedMonth == fingerprintSuffix { continue }
-            } else if frequency == "bimonthly" {
-                // Round 7：雙月賬單（中電）——跟 nextDate 到期先產生，
-                // 下次推兩個月（保留 anchor 日子）。指紋用到期月份，
-                // 遲開 app 補產生都唔會同下個週期撞。
-                if let nextDate = rule.nextDate {
-                    if now < Calendar.current.startOfDay(for: nextDate) { continue }
-                    isDue = true
-                    nextDue = SubscriptionDueDate.advancedDate(from: nextDate, frequencyRaw: "bimonthly")
-                    fingerprintSuffix = LedgerFormat.monthKey(nextDate)
-                } else {
-                    if today < rule.dayOfMonth { continue }
-                    if rule.lastGeneratedMonth == monthKey { continue }
-                    isDue = true
-                    var anchorComponents = Calendar.current.dateComponents([.year, .month], from: now)
-                    anchorComponents.day = min(max(rule.dayOfMonth, 1), 28)
-                    let anchorDate = Calendar.current.date(from: anchorComponents) ?? now
-                    nextDue = SubscriptionDueDate.advancedDate(from: anchorDate, frequencyRaw: "bimonthly")
-                    fingerprintSuffix = monthKey
+                if periods.count > cap {
+                    periods.removeFirst(periods.count - cap)
+                }
+                finalNextDate = due
+                if let last = periods.last {
+                    finalLastGenerated = last.suffix
+                }
+            } else if frequency == "monthly" || frequency == "bimonthly" {
+                // 冇 nextDate：跟 dayOfMonth／anchorDay；lastGeneratedMonth
+                // 記住上次產生到邊個月，唔開 app 漏咗嘅月份補返。
+                // 冇 lastGeneratedMonth（新規則）只產生今期，唔好
+                // 追溯到規則建立之前。29–31 號喺短月夾到月尾照到期，
+                // 以前 today >= 31 喺 2 月永遠唔成立，成個月唔見咗。
+                let stepMonths = frequency == "bimonthly" ? 2 : 1
+                let current = calendar.dateComponents([.year, .month], from: now)
+                let currentYear = current.year ?? 2000
+                let currentMonth = current.month ?? 1
+                var start = (year: currentYear, month: currentMonth)
+                if let last = parseMonthKey(rule.lastGeneratedMonth) {
+                    if last.year > currentYear
+                        || (last.year == currentYear && last.month >= currentMonth) {
+                        continue
+                    }
+                    start = addMonths(last, stepMonths)
+                    // 上限：太舊就由最近 cap 期開始，唔倒成年歷史。
+                    let earliest = addMonths(
+                        (year: currentYear, month: currentMonth), -(cap - 1) * stepMonths)
+                    if start.year < earliest.year
+                        || (start.year == earliest.year && start.month < earliest.month) {
+                        start = earliest
+                    }
+                }
+                var cursor = start
+                var nextCycleDue: Date? = nil
+                while cursor.year < currentYear
+                    || (cursor.year == currentYear && cursor.month <= currentMonth) {
+                    guard let due = clampedDate(
+                        year: cursor.year, month: cursor.month,
+                        anchorDay: anchor, calendar: calendar) else { break }
+                    if due <= today {
+                        periods.append((due: due, suffix: LedgerFormat.monthKey(due)))
+                    } else {
+                        nextCycleDue = due
+                        break
+                    }
+                    cursor = addMonths(cursor, stepMonths)
+                }
+                if periods.isEmpty { continue }
+                if let last = periods.last {
+                    finalLastGenerated = last.suffix
+                    if frequency == "bimonthly" {
+                        // 雙月冇 nextDate 產生後轉入 nextDate 模式，
+                        // 之後奇偶月跟到期日走，唔靠 lastGeneratedMonth。
+                        finalNextDate = nextCycleDue ?? SubscriptionDueDate.advancedDate(
+                            from: last.due, frequencyRaw: "bimonthly",
+                            anchorDay: anchor, calendar: calendar)
+                    } else {
+                        finalNextDate = nil
+                    }
                 }
             } else {
-                if rule.lastGeneratedMonth == monthKey { continue }
-                if let nextDate = rule.nextDate {
-                    // 訂閱規則有明確下次到期日：未到期唔產生。
-                    // 否則新訂閱（下月先到期、dayOfMonth 已過）會即刻
-                    // 誤產生一筆入待確認，到期嗰月又再產生多筆。
-                    // 下次日期保留 anchor 日子（31 號月費唔好漂移做 28 號）。
-                    if now < Calendar.current.startOfDay(for: nextDate) { continue }
-                    isDue = true
-                    nextDue = SubscriptionDueDate.advancedDate(from: nextDate, frequencyRaw: "monthly")
-                } else {
-                    if today < rule.dayOfMonth { continue }
-                    isDue = true
-                    nextDue = nil
+                // yearly 冇 nextDate（舊規則）：冇月份欄位，沿用
+                // 「今個月 anchor 日」做到期日；lastGeneratedMonth
+                // 存年份，漏咗嘅年份補返。
+                let currentYear = calendar.component(.year, from: now)
+                let currentMonth = calendar.component(.month, from: now)
+                var startYear = currentYear
+                if rule.lastGeneratedMonth.count == 4,
+                   let lastYear = Int(rule.lastGeneratedMonth) {
+                    if lastYear >= currentYear { continue }
+                    startYear = max(lastYear + 1, currentYear - (cap - 1))
                 }
-                fingerprintSuffix = monthKey
+                var nextCycleDue: Date? = nil
+                for year in startYear...currentYear {
+                    guard let due = clampedDate(
+                        year: year, month: currentMonth,
+                        anchorDay: anchor, calendar: calendar) else { break }
+                    if due <= today {
+                        periods.append((due: due, suffix: String(year)))
+                    } else {
+                        nextCycleDue = due
+                        break
+                    }
+                }
+                if periods.isEmpty { continue }
+                if let last = periods.last {
+                    finalLastGenerated = last.suffix
+                    finalNextDate = nextCycleDue ?? SubscriptionDueDate.advancedDate(
+                        from: last.due, frequencyRaw: "yearly",
+                        anchorDay: anchor, calendar: calendar)
+                }
             }
-            if !isDue { continue }
-            let fingerprint = "recurring-" + rule.id + "-" + fingerprintSuffix
-            let descriptor = FetchDescriptor<LedgerTransaction>(
-                predicate: #Predicate { $0.fingerprint == fingerprint }
-            )
-            let existing = (try? context.fetch(descriptor)) ?? []
-            if existing.isEmpty {
+
+            if periods.isEmpty { continue }
+            for period in periods {
+                let fingerprint = "recurring-" + rule.id + "-" + period.suffix
+                let descriptor = FetchDescriptor<LedgerTransaction>(
+                    predicate: #Predicate { $0.fingerprint == fingerprint }
+                )
+                let existing = (try? context.fetch(descriptor)) ?? []
+                // 舊版指紋用開 app 嗰個月：1 月期 2 月先產生，指紋寫
+                // 2 月，嗰筆日期早過 2 月到期日。嗰種舊紀錄唔可以
+                // 擋住今期產生（寧願同指紋多一筆，唔好漏一期）。
+                let periodFloor = calendar.startOfDay(for: period.due)
+                    .addingTimeInterval(-86_400)
+                if existing.contains(where: { $0.createdAt >= periodFloor }) {
+                    continue
+                }
+                let builtinCategory = ExpenseCategory(rawValue: rule.categoryRaw)
                 let transaction = LedgerTransaction(
-                    createdAt: now,
+                    createdAt: candidateDate(due: period.due, now: now, calendar: calendar),
                     amountMinor: rule.amountMinor,
                     currencyCode: rule.currencyCode,
                     direction: TransactionDirection(rawValue: rule.directionRaw) ?? .expense,
                     merchant: rule.merchant,
-                    category: ExpenseCategory(rawValue: rule.categoryRaw) ?? .subscription,
+                    // 自訂分類（電訊／寵物等）唔係內置 rawValue：
+                    // 以前一律跌做「訂閱」唔見咗用戶揀嘅分類。
+                    category: builtinCategory ?? .subscription,
                     fingerprint: fingerprint,
                     source: .manual,
                     status: .pending,
-                    accountName: rule.accountName,
+                    accountName: rule.accountName.isEmpty ? "信用卡" : rule.accountName,
                     note: "定期交易自動產生"
                 )
+                if builtinCategory == nil, !rule.categoryRaw.isEmpty {
+                    transaction.customCategoryName = rule.categoryRaw
+                }
                 // 定期交易入目前帳本，唔好跌返去預設「個人」帳本唔見咗。
                 transaction.ledgerName = FeatureStore.currentLedger
                 // 銀行通知可能已經先入咗待確認（同日同額同商戶）：
                 // 行一次合併判斷，合併到就唔好再插多一筆自動產生
                 // （以前直接 insert，Hutchison -148 就係咁變兩筆）。
-                // 規則照樣推進到下個週期，唔會下次開 app 再試產生。
+                // 補漏期嗰陣 candidate 日期係到期日，嗰日嘅銀行紀錄
+                // 照合併到。規則照樣推進到下個週期。
                 if TransactionImporter.mergeDuplicateIfNeeded(
                     context: context, candidate: transaction) == nil {
                     context.insert(transaction)
                 }
             }
-            rules[index].lastGeneratedMonth = frequency == "yearly" ? fingerprintSuffix : monthKey
-            rules[index].nextDate = nextDue
+            rules[index].lastGeneratedMonth = finalLastGenerated
+            rules[index].nextDate = finalNextDate
+            rules[index].anchorDay = anchor
             changed = true
         }
         if changed {
-            FeatureStore.recurringRules = rules
-            try? context.save()
+            // Round6：先 save 產生咗嘅交易，成功先將規則推進到
+            // 下個週期。以前規則先寫入 UserDefaults，save 失敗
+            // 嗰筆定期交易唔見咗、規則又唔會再產生嗰個月。
+            do {
+                try context.save()
+                FeatureStore.recurringRules = rules
+            } catch {
+                context.rollback()
+            }
         }
     }
 
-    private static func dayKey(_ date: Date) -> String {
+    /// 交易日期：到期係尋日／今日就用而家時間（銀行通知可能
+    /// 翌日先到，同日合併窗要對得上）；更舊嘅漏期用返到期日
+    /// （加而家嘅時分秒，排序唔會全部擠喺午夜）。
+    private static func candidateDate(due: Date, now: Date, calendar: Calendar) -> Date {
+        let today = calendar.startOfDay(for: now)
+        if due >= calendar.date(byAdding: .day, value: -1, to: today) ?? today {
+            return now
+        }
+        var components = calendar.dateComponents([.year, .month, .day], from: due)
+        let time = calendar.dateComponents([.hour, .minute, .second], from: now)
+        components.hour = time.hour
+        components.minute = time.minute
+        components.second = time.second
+        return calendar.date(from: components) ?? due
+    }
+
+    private static func clampedDate(
+        year: Int, month: Int, anchorDay: Int, calendar: Calendar
+    ) -> Date? {
+        var first = DateComponents()
+        first.year = year
+        first.month = month
+        first.day = 1
+        guard let monthStart = calendar.date(from: first) else { return nil }
+        let daysInMonth = calendar.range(of: .day, in: .month, for: monthStart)?.count ?? 28
+        var target = DateComponents()
+        target.year = year
+        target.month = month
+        target.day = min(max(anchorDay, 1), daysInMonth)
+        return calendar.date(from: target)
+    }
+
+    private static func parseMonthKey(_ key: String) -> (year: Int, month: Int)? {
+        let parts = key.split(separator: "-")
+        guard parts.count == 2, let year = Int(parts[0]), let month = Int(parts[1]),
+              (1...12).contains(month) else { return nil }
+        return (year: year, month: month)
+    }
+
+    private static func addMonths(
+        _ value: (year: Int, month: Int), _ delta: Int
+    ) -> (year: Int, month: Int) {
+        let total = value.year * 12 + (value.month - 1) + delta
+        return (year: total / 12, month: total % 12 + 1)
+    }
+
+    private static func dayKey(_ date: Date, calendar: Calendar) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.string(from: date)
     }
@@ -1735,7 +2043,7 @@ extension LedgerBackupFile {
         case trustedMerchants, autoConfirmThresholdHKD, anomalyThresholdHKD
         case exchangeRates
         case subscriptionIgnoredKeys, subscriptionHiddenReminderKeys
-        case subscriptionExpiryDates, cardRemindDays, cardPaidCycles
+        case subscriptionExpiryDates, cardRemindDays, cardRemindDaysList, cardPaidCycles
         case recurringRuleFrequency, preferences
     }
     init(from decoder: Decoder) throws {
@@ -1766,6 +2074,8 @@ extension LedgerBackupFile {
         subscriptionHiddenReminderKeys = try container.decodeIfPresent([String].self, forKey: .subscriptionHiddenReminderKeys)
         subscriptionExpiryDates = try container.decodeIfPresent([String: Double].self, forKey: .subscriptionExpiryDates)
         cardRemindDays = try container.decodeIfPresent([String: Int].self, forKey: .cardRemindDays)
+        // Round6：多提醒日數 sidecar，舊備份冇就 nil（fallback 舊單值）。
+        cardRemindDaysList = try container.decodeIfPresent([String: [Int]].self, forKey: .cardRemindDaysList)
         cardPaidCycles = try container.decodeIfPresent([String].self, forKey: .cardPaidCycles)
         recurringRuleFrequency = try container.decodeIfPresent([String: String].self, forKey: .recurringRuleFrequency)
         preferences = try container.decodeIfPresent(BackupPreferences.self, forKey: .preferences)
@@ -1805,6 +2115,9 @@ struct LedgerBackupFile: Codable {
     var subscriptionHiddenReminderKeys: [String]? = nil
     var subscriptionExpiryDates: [String: Double]? = nil
     var cardRemindDays: [String: Int]? = nil
+    /// Round6：每張卡多個提前提醒日數。舊版 app 讀新備份會忽略
+    /// 呢欄，照用 cardRemindDays（最早提醒）還原，唔使升 version。
+    var cardRemindDaysList: [String: [Int]]? = nil
     var cardPaidCycles: [String]? = nil
     var recurringRuleFrequency: [String: String]? = nil
     var preferences: BackupPreferences? = nil
@@ -1894,6 +2207,7 @@ enum BackupHelper {
             subscriptionHiddenReminderKeys: Array(SubscriptionRadarStore.hiddenReminderKeys).sorted(),
             subscriptionExpiryDates: SubscriptionRadarStore.expiryMap,
             cardRemindDays: CardRepaymentHelper.remindDaysByRuleID,
+            cardRemindDaysList: CardRepaymentHelper.remindDaysListByRuleID,
             cardPaidCycles: Array(CardRepaymentHelper.paidCycleKeys).sorted(),
             recurringRuleFrequency: RecurringFrequencyStore.map,
             preferences: BackupPreferences.current()
@@ -2036,6 +2350,13 @@ enum BackupHelper {
             if let days = backup.cardRemindDays {
                 CardRepaymentHelper.remindDaysByRuleID = days
             }
+            if let list = backup.cardRemindDaysList {
+                CardRepaymentHelper.remindDaysListByRuleID = list
+            } else if backup.cardRemindDays != nil {
+                // 舊備份得單值：清走現有 sidecar，唔好俾舊多值
+                // 遮住還原咗嘅單值設定。
+                CardRepaymentHelper.remindDaysListByRuleID = [:]
+            }
             if let cycles = backup.cardPaidCycles {
                 CardRepaymentHelper.paidCycleKeys = Set(cycles)
             }
@@ -2084,6 +2405,17 @@ enum BackupHelper {
                 SubscriptionRadarStore.expiryMap, incomingExpiry)
             CardRepaymentHelper.remindDaysByRuleID = mergedDict(
                 CardRepaymentHelper.remindDaysByRuleID, backup.cardRemindDays)
+            // 合併現有設定優先：現有單值／多值都唔俾入嚟嘅多值遮住，
+            // 只補完全未設定過嘅卡。
+            if let incomingList = backup.cardRemindDaysList {
+                var mergedList = CardRepaymentHelper.remindDaysListByRuleID
+                for (id, days) in incomingList
+                where mergedList[id] == nil
+                    && CardRepaymentHelper.remindDaysByRuleID[id] == nil {
+                    mergedList[id] = days
+                }
+                CardRepaymentHelper.remindDaysListByRuleID = mergedList
+            }
             CardRepaymentHelper.paidCycleKeys = Set(unionList(
                 Array(CardRepaymentHelper.paidCycleKeys), backup.cardPaidCycles))
             RecurringFrequencyStore.map = mergedDict(
@@ -2108,7 +2440,11 @@ enum BackupHelper {
             )
         }
         let descriptor = FetchDescriptor<LedgerTransaction>()
-        let existing = (try? context.fetch(descriptor)) ?? []
+        // Round6：讀唔到現有交易唔可以當「冇交易」照還原——
+        // 去重索引係空嘅，成份備份會重複入帳。寧願成個還原停低。
+        guard let existing = try? context.fetch(descriptor) else {
+            return UserFacingError.message(.restoreRead)
+        }
         var byFingerprint: [String: LedgerTransaction] = [:]
         // Round64：空指紋唔入索引——以前全部空指紋交易撞埋一齊，
         // 備份入面得第一筆入到，其餘靜靜雞當重複跳過。
@@ -2181,12 +2517,25 @@ enum BackupHelper {
             transaction.destinationAccount = item.destinationAccount
             transaction.hkdMinor = min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0))
             transaction.isTrashed = item.isTrashed
-            transaction.trashedAt = item.trashedAt
+            // Round6：isTrashed 但 trashedAt 係 nil（舊備份）以前
+            // 一還原就俾 TrashHelper 當「刪咗好耐」即刻永久刪除；
+            // 保留期由還原嗰刻起計。未刪但有 trashedAt 係矛盾狀態
+            // （部份統計當已刪、垃圾桶又睇唔到），一併清走。
+            transaction.trashedAt = item.isTrashed ? (item.trashedAt ?? Date()) : nil
             transaction.aiSuggestedCategoryRaw = item.aiSuggestedCategoryRaw
             transaction.receiptPhotoData = item.receiptPhotoData
             context.insert(transaction)
             byFingerprint[itemFingerprint] = transaction
             inserted += 1
+        }
+        // Round6：交易先 save，成功先套用設定／標籤 sidecar。
+        // 以前設定（覆寫模式會清走現有設定）寫晒入 UserDefaults
+        // 先 save，save 失敗 rollback 得返交易，設定已經冇咗。
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            return UserFacingError.message(.restoreSave)
         }
         // Round8：帳本名先正規化（trim、去空、去重）；備份交易所屬帳本
         // 一定要入到帳本清單，唔係還原咗嘅交易會變孤兒、邊版都睇唔到。
@@ -2280,20 +2629,18 @@ enum BackupHelper {
             // 唔好用空 key 寫入 sidecar 污染其他交易。
             if !tags.isEmpty,
                !item.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                restoredTags[item.fingerprint] = tags
+                // Round6：同一指紋喺備份出現兩次（標籤唔同）取 union，
+                // 以前後者覆寫前者，部份標籤靜靜雞唔見。
+                var merged = restoredTags[item.fingerprint] ?? []
+                for tag in tags where !merged.contains(tag) {
+                    merged.append(tag)
+                }
+                restoredTags[item.fingerprint] = merged
             }
         }
         TagStore.applyRestoredTags(restoredTags,
                                    extraAllTags: backup.allTags ?? [])
-        do {
-            try context.save()
-        } catch {
-            // Round21：以前 try? 吞咗失敗照報「還原完成」。
-            // 交易改動 rollback；設定已寫入 UserDefaults 唔可以
-            // 當冇事，要老實講部份設定可能已改變。
-            context.rollback()
-            return UserFacingError.message(.restoreSave)
-        }
+        // 交易已喺套用設定之前 save 成功（見上），呢度唔使再 save。
         // Round9：還原會覆寫／合併卡規則，以前冇 refresh——
         // overwrite 刪走嘅卡仲有 pending 還款提醒、新增嘅卡又冇提醒，
         // 要等下次入帳目頁先修正。還原完即刻按新卡清單重排（順便清已送達 stale）。
@@ -2313,6 +2660,29 @@ enum BackupHelper {
 // MARK: - CSV / 月結單匯入
 
 enum StatementImporter {
+    /// Round7：檔案文字解碼。香港銀行舊 CSV 好多係 Big5、
+    /// 內地平台係 GB18030，以前淨係試 UTF-8／UTF-16，Big5 檔
+    /// 直接報「讀唔到檔案」。UTF-16 淨係有 BOM 先試，唔好將
+    /// Big5 bytes 亂解做 UTF-16 亂碼。
+    static func decodeText(data: Data) -> String? {
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+            return String(data: data, encoding: .utf16)
+        }
+        if let utf8 = String(data: data, encoding: .utf8) {
+            return utf8
+        }
+        let big5 = String.Encoding(rawValue:
+            CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.big5.rawValue)))
+        if let decoded = String(data: data, encoding: big5) {
+            return decoded
+        }
+        let gb18030 = String.Encoding(rawValue:
+            CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        return String(data: data, encoding: gb18030)
+    }
+
     @MainActor
     static func importCSV(text: String, context: ModelContext, ledgerName: String) -> String {
         var cleanText = text
@@ -2325,6 +2695,7 @@ enum StatementImporter {
         // header 必須有日期欄，兼日期欄個值唔係真日期（唔好將
         // 「Statement Date,2026-12-31」呢啲資料行誤認做 header）。
         var header: CSVHeader? = nil
+        var headerIsWhitespace = false
         var startIndex = 0
         for index in 0..<min(lines.count, 10) {
             let fields = splitCSVLine(lines[index])
@@ -2332,13 +2703,29 @@ enum StatementImporter {
                let dateIndex = detected.date, dateIndex < fields.count,
                dateValue(from: fields[dateIndex]) == nil {
                 header = detected
+                // PDF 抽文 header 行冇分隔符，數據行都係空白
+                // 分隔（商戶名入面嘅逗號唔係欄分隔）。
+                headerIsWhitespace = !lines[index].contains(",")
+                    && !lines[index].contains("\t")
+                    && !lines[index].contains(";")
                 startIndex = index + 1
                 break
             }
         }
         var inserted = 0
+        var pendingInserted = 0
         var skipped = 0
         var duplicates = 0
+        // Round7 效能＋去重：以前逐行用 predicate fetch 查指紋，
+        // 大檔（幾千行）就係幾千次 DB 查詢。一次過預載現有
+        // 指紋筆數，逐行 multiset 扣數——同一檔兩筆完全相同
+        // 嘅真交易（冇結餘欄分）兩筆都入，再入同一檔兩筆都跳。
+        var remainingFingerprints: [String: Int] = [:]
+        let existingTransactions =
+            (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
+        for transaction in existingTransactions {
+            remainingFingerprints[transaction.fingerprint, default: 0] += 1
+        }
         if startIndex >= lines.count {
             return AppLanguage.text("檔案得表頭，冇交易行，冇匯入任何數據。請確認揀啱月份嘅月結單再試。", "The file only has a header and no transaction rows — nothing was imported. Check you picked the right month's statement and try again.")
         }
@@ -2350,7 +2737,34 @@ enum StatementImporter {
             if let repeated = CSVHeader(from: fields), repeated.matchedCount >= 2,
                let repeatedDate = repeated.date, repeatedDate < fields.count,
                dateValue(from: fields[repeatedDate]) == nil { continue }
-            guard let parsed = parseStatementLine(fields: fields, header: header) else {
+            // Round7 PDF：PDF 抽出嚟嘅行冇逗號／tab，欄位係用
+            // 空白切嘅，商戶多一個字成行欄位就錯位——照 header
+            // 欄序讀會將結餘當 Credit 欄，支出變巨額收入。空白
+            // 行改行啟發式：剔走最後一個金額（結餘欄），方向
+            // 睇 DR/CR／正負號，冇提示預設支出（月結單大部份
+            // 係支出，入待確認俾用戶核對）。
+            let parsed: ParsedLine?
+            if header != nil && (headerIsWhitespace
+                || (!line.contains(",") && !line.contains("\t")
+                    && !line.contains(";"))) {
+                var heuristicFields = headerIsWhitespace
+                    ? line.components(separatedBy: .whitespaces)
+                        .filter { !$0.isEmpty }
+                    : fields
+                if header?.balance != nil {
+                    let amountIndexes = heuristicFields.indices.filter {
+                        amountValue(from: heuristicFields[$0]) != nil
+                    }
+                    if amountIndexes.count >= 2, let last = amountIndexes.last {
+                        heuristicFields.remove(at: last)
+                    }
+                }
+                parsed = parseHeuristicLine(
+                    fields: heuristicFields, defaultDirection: .expense)
+            } else {
+                parsed = parseStatementLine(fields: fields, header: header)
+            }
+            guard let parsed = parsed else {
                 skipped += 1
                 continue
             }
@@ -2360,29 +2774,51 @@ enum StatementImporter {
             // 舊檔唔會重複。
             let fingerprint = statementFingerprint(fields: fields)
             let legacyFingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
-            let descriptor = FetchDescriptor<LedgerTransaction>(
-                predicate: #Predicate { $0.fingerprint == fingerprint || $0.fingerprint == legacyFingerprint }
-            )
-            let existing = (try? context.fetch(descriptor)) ?? []
-            if !existing.isEmpty { skipped += 1; duplicates += 1; continue }
+            if (remainingFingerprints[fingerprint] ?? 0) > 0 {
+                remainingFingerprints[fingerprint, default: 0] -= 1
+                duplicates += 1
+                continue
+            }
+            if (remainingFingerprints[legacyFingerprint] ?? 0) > 0 {
+                remainingFingerprints[legacyFingerprint, default: 0] -= 1
+                duplicates += 1
+                continue
+            }
+            // Round7 round-trip：自己匯出嘅 CSV 有分類／自訂分類
+            // 欄就照用，冇先用商戶名估；戶口／備註／狀態／轉入
+            // 戶口／標籤／回贈等欄一併保留，唔好匯出再匯入唔見晒。
+            let resolvedCategory = ExpenseCategory(rawValue: parsed.categoryName)
+                ?? (parsed.customCategoryName.isEmpty
+                    ? BankMessageParser.category(
+                        merchant: parsed.merchant, message: parsed.merchant)
+                    : .other)
             let transaction = LedgerTransaction(
                 createdAt: parsed.date,
                 amountMinor: parsed.amountMinor,
                 currencyCode: parsed.currencyCode,
                 direction: parsed.direction,
                 merchant: parsed.merchant,
-                category: BankMessageParser.category(merchant: parsed.merchant, message: parsed.merchant),
+                category: resolvedCategory,
+                cardLast4: parsed.cardLast4,
+                sender: parsed.sender,
                 rawMessage: line,
                 fingerprint: fingerprint,
+                needsReview: parsed.needsReview,
                 source: .manual,
-                status: .pending,
-                accountName: "銀行",
-                note: "月結單匯入"
+                status: parsed.status,
+                accountName: parsed.accountName,
+                note: parsed.note,
+                tags: parsed.tags
             )
             transaction.ledgerName = ledgerName
             transaction.hkdMinor = parsed.hkdMinor
+            transaction.destinationAccount = parsed.destinationAccount
+            transaction.customCategoryName = parsed.customCategoryName
+            transaction.splitInfo = parsed.splitInfo
+            transaction.cashbackMinor = parsed.cashbackMinor
             context.insert(transaction)
             inserted += 1
+            if parsed.status == .pending { pendingInserted += 1 }
         }
         do {
             try context.save()
@@ -2397,10 +2833,19 @@ enum StatementImporter {
         if inserted == 0 && duplicates == 0 {
             return AppLanguage.text("認唔到交易行，呢個檔案可能唔係 Ching / 銀行 CSV，或者格式唔支援。冇匯入任何數據。", "No transaction rows recognised — this file may not be a Ching / bank CSV, or its format isn't supported. Nothing was imported.")
         }
+        // Round7：完成訊息分開報重複同認唔到嘅行數，以前撈埋
+        // 一個「略過 X 行」，用戶分唔到係重複定壞行唔見咗。
         if AppLanguage.isEnglish {
-            return "Import done: added " + String(inserted) + " transactions to pending, skipped " + String(skipped) + " lines."
+            return "Import done: added " + String(inserted)
+                + " transactions, skipped " + String(duplicates)
+                + " duplicates, skipped " + String(skipped)
+                + " unrecognised lines."
         }
-        return "匯入完成：新增 " + String(inserted) + " 筆入待確認，略過 " + String(skipped) + " 行。"
+        let destinationText = pendingInserted == inserted && inserted > 0
+            ? " 筆入待確認" : " 筆"
+        return "匯入完成：新增 " + String(inserted) + destinationText + "，重複 "
+            + String(duplicates) + " 筆已跳過，認唔到 " + String(skipped)
+            + " 行已略過。"
     }
 
     @MainActor
@@ -2427,10 +2872,13 @@ enum StatementImporter {
     /// Round6：按 CSV record 切行，引號入面嘅換行（商戶／備註多行）
     /// 唔切開。引號唔成對（例如商戶名有吋號）就退返逐行切，
     /// 唔好將之後嘅行全部黏埋一齊。
+    /// Round7：引號淨係喺欄位開頭先特殊，欄中吋號（12" 螢幕）
+    /// ／引文唔再 toggle inQuotes 黏埋之後嘅行。
     private static func splitCSVRecords(_ text: String) -> [String] {
         var records: [String] = []
         var current = ""
         var inQuotes = false
+        var atFieldStart = true
         var index = text.startIndex
         while index < text.endIndex {
             let char = text[index]
@@ -2442,7 +2890,13 @@ enum StatementImporter {
                     index = text.index(after: next)
                     continue
                 }
-                inQuotes.toggle()
+                if inQuotes || atFieldStart {
+                    inQuotes.toggle()
+                    atFieldStart = false
+                    current.append(char)
+                    index = next
+                    continue
+                }
                 current.append(char)
                 index = next
                 continue
@@ -2452,8 +2906,14 @@ enum StatementImporter {
             if (char == "\n" || char == "\r" || char == "\r\n") && !inQuotes {
                 records.append(current)
                 current = ""
+                atFieldStart = true
                 index = text.index(after: index)
                 continue
+            }
+            if (char == "," || char == ";" || char == "\t") && !inQuotes {
+                atFieldStart = true
+            } else if char != " " {
+                atFieldStart = false
             }
             current.append(char)
             index = text.index(after: index)
@@ -2469,15 +2929,20 @@ enum StatementImporter {
     /// 金額統一兩位小數（連 DR/CR）、文字細楷兼壓縮空白、尾隨空欄剔走。
     /// 結餘等其他欄照保留數值，同一日同金額買兩次（結餘唔同）
     /// 唔會俾誤判重複。
+    /// Round7：指紋日期 formatter 重用，唔好逐欄建立。
+    private static let fingerprintDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
     private static func statementFingerprint(fields: [String]) -> String {
         var parts = fields.map { field -> String in
             let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
             if let date = dateValue(from: trimmed) {
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
-                formatter.dateFormat = "yyyy-MM-dd"
-                return "d:" + formatter.string(from: date)
+                return "d:" + fingerprintDateFormatter.string(from: date)
             }
             if isAmountLikeField(trimmed), let amount = amountValue(from: trimmed) {
                 var part = "a:" + String(format: "%.2f", amount.value)
@@ -2509,43 +2974,97 @@ enum StatementImporter {
     }
 
     /// v4.1.6：真正 CSV 解析：支援引號內逗號（"百佳, 超市" 唔切開）同引號轉義（"" 代表一個引號）。
+    /// Round7：分隔符按引號外出現次數揀（逗號／tab／分號）——
+    /// tab 檔商戶名有逗號以前會俾逗號切散；分號分隔（歐洲銀行）
+    /// 以前成行當空白切。引號淨係欄首先特殊，欄中吋號照字面。
     private static func splitCSVLine(_ line: String) -> [String] {
-        // Round6：中銀等有啲匯出係 tab 分隔，唔好用空白切到商戶名散晒。
-        if !line.contains(",") && line.contains("\t") {
-            return line.components(separatedBy: "\t")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-        }
-        if line.contains(",") {
-            var fields: [String] = []
-            var current = ""
+        func countOutsideQuotes(_ delimiter: Character) -> Int {
+            var count = 0
             var inQuotes = false
+            var atFieldStart = true
             var index = line.startIndex
             while index < line.endIndex {
                 let char = line[index]
                 if char == "\"" {
                     let next = line.index(after: index)
                     if inQuotes && next < line.endIndex && line[next] == "\"" {
-                        current.append("\"")
                         index = line.index(after: next)
                         continue
                     }
-                    inQuotes.toggle()
+                    if inQuotes || atFieldStart {
+                        inQuotes.toggle()
+                        atFieldStart = false
+                    }
                     index = next
                     continue
                 }
-                if char == "," && !inQuotes {
-                    fields.append(current.trimmingCharacters(in: .whitespaces))
-                    current = ""
-                    index = line.index(after: index)
+                if !inQuotes && char == delimiter { count += 1 }
+                if !inQuotes && (char == "," || char == ";" || char == "\t") {
+                    atFieldStart = true
+                } else if char != " " {
+                    atFieldStart = false
+                }
+                index = line.index(after: index)
+            }
+            return count
+        }
+        let commaCount = countOutsideQuotes(",")
+        let tabCount = countOutsideQuotes("\t")
+        let semicolonCount = countOutsideQuotes(";")
+        let delimiter: Character?
+        if tabCount > commaCount && tabCount >= semicolonCount {
+            delimiter = "\t"
+        } else if semicolonCount >= 2 && semicolonCount > commaCount {
+            delimiter = ";"
+        } else if commaCount > 0 {
+            delimiter = ","
+        } else if tabCount > 0 {
+            delimiter = "\t"
+        } else {
+            delimiter = nil
+        }
+        guard let delimiter = delimiter else {
+            return line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+        }
+        var fields: [String] = []
+        var current = ""
+        var inQuotes = false
+        var atFieldStart = true
+        var index = line.startIndex
+        while index < line.endIndex {
+            let char = line[index]
+            if char == "\"" {
+                let next = line.index(after: index)
+                if inQuotes && next < line.endIndex && line[next] == "\"" {
+                    current.append("\"")
+                    index = line.index(after: next)
+                    continue
+                }
+                if inQuotes || atFieldStart {
+                    inQuotes.toggle()
+                    atFieldStart = false
+                    index = next
                     continue
                 }
                 current.append(char)
-                index = line.index(after: index)
+                index = next
+                continue
             }
-            fields.append(current.trimmingCharacters(in: .whitespaces))
-            return fields
+            if char == delimiter && !inQuotes {
+                fields.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+                atFieldStart = true
+                index = line.index(after: index)
+                continue
+            }
+            if char != " " {
+                atFieldStart = false
+            }
+            current.append(char)
+            index = line.index(after: index)
         }
-        return line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+        fields.append(current.trimmingCharacters(in: .whitespaces))
+        return fields
     }
 
     /// CSV header 欄位對應（日期／商戶／金額／貨幣／方向）。
@@ -2567,6 +3086,21 @@ enum StatementImporter {
         var balance: Int? = nil
         var currency: Int? = nil
         var direction: Int? = nil
+        // Round7 round-trip：自己匯出 CSV 嘅其餘欄（戶口／分類／
+        // 備註／狀態／轉入戶口／標籤／回贈／寄件人／需要核對／
+        // 卡尾號／分帳）再匯入嗰陣保留，唔好唔見晒。
+        var account: Int? = nil
+        var category: Int? = nil
+        var customCategory: Int? = nil
+        var destination: Int? = nil
+        var note: Int? = nil
+        var status: Int? = nil
+        var tags: Int? = nil
+        var cashback: Int? = nil
+        var sender: Int? = nil
+        var needsReview: Int? = nil
+        var cardLast4: Int? = nil
+        var splitInfo: Int? = nil
         /// 主金額欄名帶嘅貨幣（例如「Amount (JPY)」），冇貨幣欄嗰陣用。
         var amountCurrencyCode: String? = nil
         /// Debit/Credit 欄名帶嘅貨幣（例如「Debit (USD)」）。
@@ -2574,7 +3108,8 @@ enum StatementImporter {
         private var dateIsPosting = false
 
         var matchedCount: Int {
-            [date, merchant, amount, debit, credit, balance, currency, direction]
+            [date, merchant, amount, debit, credit, balance, currency, direction,
+             account, category, destination, note, status]
                 .compactMap { $0 }.count
         }
 
@@ -2619,13 +3154,39 @@ enum StatementImporter {
                         date = index
                         dateIsPosting = false
                     }
+                } else if lower.contains("轉入戶口") || lower.contains("to account")
+                            || lower.contains("destination") {
+                    if destination == nil { destination = index }
+                } else if lower.contains("自訂分類") || lower.contains("custom category") {
+                    if customCategory == nil { customCategory = index }
+                } else if lower.contains("分類") || lower.contains("category") {
+                    if category == nil { category = index }
+                } else if lower.contains("戶口") || lower.contains("帳戶")
+                            || lower.contains("賬戶") || lower == "account" {
+                    if account == nil { account = index }
+                } else if lower.contains("備註") || lower == "note"
+                            || lower.contains("remarks") {
+                    if note == nil { note = index }
+                } else if lower.contains("狀態") || lower == "status" {
+                    if status == nil { status = index }
+                } else if lower.contains("標籤") || lower == "tags" {
+                    if tags == nil { tags = index }
+                } else if lower.contains("回贈") || lower.contains("cashback") {
+                    if cashback == nil { cashback = index }
+                } else if lower.contains("寄件人") || lower == "sender" {
+                    if sender == nil { sender = index }
+                } else if lower.contains("需要核對") || lower.contains("needs review") {
+                    if needsReview == nil { needsReview = index }
+                } else if lower.contains("卡尾號") || lower.contains("card last") {
+                    if cardLast4 == nil { cardLast4 = index }
+                } else if lower.contains("分帳") || lower == "split" {
+                    if splitInfo == nil { splitInfo = index }
                 } else if lower.contains("merchant") || lower.contains("description")
                             || lower.contains("details") || lower.contains("particulars")
                             || lower.contains("narrative") || lower.contains("商戶")
                             || lower.contains("商店") || lower.contains("名稱")
                             || lower.contains("描述") || lower.contains("摘要")
-                            || lower.contains("詳情") || lower.contains("明細")
-                            || lower.contains("備註") {
+                            || lower.contains("詳情") || lower.contains("明細") {
                     if merchant == nil { merchant = index }
                 } else if lower.contains("amount") || lower.contains("金額") {
                     amountCandidates.append(
@@ -2661,6 +3222,20 @@ enum StatementImporter {
         var direction: TransactionDirection
         /// 原檔港幣金額（外幣行嘅 Amount (HKD) 欄；港幣行等於 amountMinor）。
         var hkdMinor: Int = 0
+        // Round7 round-trip 欄；銀行月結單冇呢啲欄就用預設值
+        // （入待確認、戶口「銀行」、備註「月結單匯入」）。
+        var accountName: String = "銀行"
+        var note: String = "月結單匯入"
+        var status: TransactionStatus = .pending
+        var categoryName: String = ""
+        var customCategoryName: String = ""
+        var destinationAccount: String = ""
+        var tags: String = ""
+        var cashbackMinor: Int = 0
+        var sender: String? = nil
+        var needsReview: Bool = false
+        var cardLast4: String? = nil
+        var splitInfo: String = ""
     }
 
     /// 由欄位文字認貨幣；認唔到回 nil（呼叫方預設 HKD）。
@@ -2731,6 +3306,24 @@ enum StatementImporter {
             text = String(text.dropLast()).trimmingCharacters(in: .whitespaces)
         }
         let hasCurrencyMarker = currencyCode(from: text) != nil || text.contains("$") || text.contains("¥")
+        // Round7：成個欄位必須係金額寫法——以前淨係抽數字，
+        // 「惠康128」「Shop 123」都變金額 128，啟發式解析會將
+        // 商戶欄當金額入帳。字母只准係貨幣標記。
+        var amountCheck = text.uppercased()
+        for token in ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP",
+                      "KRW", "THB", "AUD", "CAD", "SGD", "TWD", "MOP",
+                      "NZD", "CHF", "HK$", "US$", "$", "¥", "€", "£",
+                      "₩", "฿", "港幣", "港元", "日圓", "日元", "人民幣",
+                      "歐元", "英鎊", "韓元", "泰銖", "澳門幣", "澳元",
+                      "加元", "新加坡元", "新台幣", "台幣", "元", "圓",
+                      "円", ",", " ", "'"] {
+            amountCheck = amountCheck.replacingOccurrences(of: token, with: "")
+        }
+        guard !amountCheck.isEmpty,
+              amountCheck.allSatisfy({ "0123456789.-+".contains($0) }),
+              amountCheck.filter({ $0 == "." }).count <= 1,
+              amountCheck.dropFirst().allSatisfy({ $0 != "-" && $0 != "+" })
+        else { return nil }
         let digitsOnly = text.filter { $0.isNumber }
         let cleanedCheck = text
             .replacingOccurrences(of: ",", with: "")
@@ -2764,6 +3357,10 @@ enum StatementImporter {
                                         "存款", "存入"]
         if expenseWords.contains(lower) { return .expense }
         if incomeWords.contains(lower) { return .income }
+        // Round7：自己匯出嘅方向欄寫「轉帳」，以前認唔到跌做
+        // 收入（金額正數），轉賬再匯入變收入。
+        let transferWords: Set<String> = ["transfer", "轉賬", "轉帳"]
+        if transferWords.contains(lower) { return .transfer }
         return nil
     }
 
@@ -2789,6 +3386,10 @@ enum StatementImporter {
     private static let statementDateFormats = [
         "dd-MMM-yyyy", "d MMM yyyy", "dd MMM yyyy", "MMM d, yyyy",
         "dd-MMM-yy", "d MMM yy", "dd MMM yy",
+        // Round7：自己匯出嘅 ISO8601（...T...Z）要認得返，
+        // 唔係匯出再匯入成行俾當壞行跳過。
+        "yyyy-MM-dd'T'HH:mm:ssXXXXX", "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX",
+        "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm",
         "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
         "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm",
         "yyyy-MM-dd", "yyyy/MM/dd", "yyyy.MM.dd", "yyyy年M月d日", "yyyyMMdd",
@@ -2797,11 +3398,25 @@ enum StatementImporter {
         "MM/dd/yyyy", "MM-dd-yyyy", "MM/dd/yy", "MM-dd-yy"
     ]
 
+    /// Round7：formatter 預先建立重用。大檔逐行逐格式建立
+    /// DateFormatter（每行試十幾個格式）係匯入最慢嘅一環。
+    /// 匯入係 @MainActor 流程，唔會並行用同一 formatter。
+    private static let statementDateFormatters:
+        [(format: String, formatter: DateFormatter)] =
+        statementDateFormats.map { format in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            // 月結單日期以香港時間解讀，唔好跟裝置時區走樣一日。
+            formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
+            formatter.dateFormat = format
+            return (format: format, formatter: formatter)
+        }
+
     private static func dateValue(from field: String) -> Date? {
         let trimmed = field.trimmingCharacters(in: .whitespaces)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
-        for format in statementDateFormats {
+        for (format, formatter) in statementDateFormatters {
             // yyyy 格式要真係有四位年份先試：寬鬆解析會將兩位年份
             // （03/12/26 嘅 26、02-Dec-26 嘅 02）當 yyyy 食咗，
             // 年份變公元 26／2 年或者日月倒轉，之後 yy 格式永遠
@@ -2813,19 +3428,67 @@ enum StatementImporter {
                     continue
                 }
             }
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            // 月結單日期以香港時間解讀，唔好跟裝置時區走樣一日。
-            formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
-            formatter.dateFormat = format
-            if let value = formatter.date(from: trimmed) {
-                // 兜底：寬鬆解析出嚟嘅年份唔合理（例如兩位數當咗
-                // 四位年）就唔收，繼續試下一個格式，唔好入錯日期。
-                let year = calendar.component(.year, from: value)
-                if (1900...2100).contains(year) { return value }
+            guard let value = formatter.date(from: trimmed) else { continue }
+            // 兜底：寬鬆解析出嚟嘅年份唔合理（例如兩位數當咗
+            // 四位年）就唔收，繼續試下一個格式，唔好入錯日期。
+            let components = calendar.dateComponents(
+                [.year, .month, .day], from: value)
+            guard let year = components.year,
+                  (1900...2100).contains(year) else { continue }
+            // Round7：回讀驗證年月日對返原文。寬鬆解析會將
+            // 31/02/2026 變 3 月 3 號、02/13 用 dd/MM 食做
+            // 出年 1 月，靜靜雞入錯日期；對唔返就試下一個格式
+            // （02/13 之後輪到美式 MM/dd），全部唔啱就當壞行。
+            // 帶時區 ISO 唔驗證：UTC 日期同香港日期可以差一日。
+            if !format.contains("XXXXX"),
+               !dateComponentsMatch(field: trimmed, format: format,
+                                    components: components) {
+                continue
             }
+            return value
         }
         return nil
+    }
+
+    /// 原文數字同解析出嚟嘅年月日係咪對得返（按格式次序）。
+    private static func dateComponentsMatch(
+        field: String, format: String, components: DateComponents
+    ) -> Bool {
+        guard let year = components.year, let month = components.month,
+              let day = components.day else { return false }
+        func yearMatches(_ token: Int) -> Bool {
+            format.contains("yyyy") ? token == year : token == year % 100
+        }
+        if format.contains("MMM") {
+            let numbers = field.components(
+                separatedBy: CharacterSet.decimalDigits.inverted)
+                .filter { !$0.isEmpty }.compactMap { Int($0) }
+            guard numbers.count >= 2 else { return true }
+            return numbers[0] == day && yearMatches(numbers[1])
+        }
+        if format == "yyyyMMdd" {
+            guard field.count == 8,
+                  let tokenYear = Int(field.prefix(4)),
+                  let tokenMonth = Int(field.dropFirst(4).prefix(2)),
+                  let tokenDay = Int(field.suffix(2)) else { return true }
+            return tokenYear == year && tokenMonth == month && tokenDay == day
+        }
+        let datePart = field.split(whereSeparator: { $0 == " " || $0 == "T" })
+            .first.map(String.init) ?? field
+        let numbers = datePart.components(
+            separatedBy: CharacterSet.decimalDigits.inverted)
+            .filter { !$0.isEmpty }.compactMap { Int($0) }
+        guard numbers.count == 3 else { return true }
+        if format.hasPrefix("yyyy") {
+            return yearMatches(numbers[0]) && numbers[1] == month
+                && numbers[2] == day
+        }
+        if format.hasPrefix("MM") {
+            return numbers[0] == month && numbers[1] == day
+                && yearMatches(numbers[2])
+        }
+        return numbers[0] == day && numbers[1] == month
+            && yearMatches(numbers[2])
     }
 
     private static func amountMinor(for value: Double, currencyCode: String) -> Int {
@@ -2846,13 +3509,31 @@ enum StatementImporter {
               let date = dateValue(from: fields[dateIndex]) else {
             return nil
         }
+        func textField(_ index: Int?) -> String {
+            guard let index = index, index < fields.count else { return "" }
+            var value = fields[index]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // Round7：匯出防公式注入前置單引號再匯入剝返。
+            if value.hasPrefix("'"), value.count > 1,
+               "=+-@".contains(value.dropFirst().first!) {
+                value = String(value.dropFirst())
+            }
+            return value
+        }
         var merchant = ""
         if let merchantIndex = header.merchant, merchantIndex < fields.count {
-            merchant = fields[merchantIndex]
+            merchant = textField(merchantIndex)
+        } else if header.note != nil {
+            // 得備註欄做描述嘅銀行檔：備註就係商戶名。
+            merchant = textField(header.note)
         } else {
             let skip = Set([header.date, header.amount, header.hkdAmount, header.debit,
                             header.credit, header.balance, header.currency,
-                            header.direction].compactMap { $0 })
+                            header.direction, header.account, header.category,
+                            header.customCategory, header.destination, header.note,
+                            header.status, header.tags, header.cashback,
+                            header.sender, header.needsReview, header.cardLast4,
+                            header.splitInfo].compactMap { $0 })
             merchant = fields.enumerated()
                 .filter { !skip.contains($0.offset) && amountValue(from: $0.element) == nil }
                 .map { $0.element }
@@ -2914,17 +3595,59 @@ enum StatementImporter {
         if let hkdValue = fieldValue(header.hkdAmount) {
             hkdMinor = amountMinor(for: hkdValue.value, currencyCode: "HKD")
         }
+        // Round7 round-trip 欄：有欄先用欄值，冇欄用預設
+        // （待確認／銀行／月結單匯入）。狀態欄寫已確認先入
+        // 已確認，銀行月結單冇狀態欄照入待確認。
+        let accountName = textField(header.account)
+        let statusText = textField(header.status).lowercased()
+        let cashbackValue = header.cashback.flatMap { index -> Double? in
+            guard index < fields.count else { return nil }
+            return amountValue(from: fields[index])?.value
+        }
+        let cashbackMinor = cashbackValue.map { value in
+            let magnitude = amountMinor(for: value, currencyCode: detectedCurrency)
+            return value < 0 ? -magnitude : magnitude
+        } ?? 0
+        let senderText = textField(header.sender)
+        let cardText = textField(header.cardLast4)
+        let reviewText = textField(header.needsReview).lowercased()
         return ParsedLine(
             date: date,
             merchant: trimmedMerchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : trimmedMerchant,
             amountMinor: minor,
             currencyCode: detectedCurrency,
             direction: finalDirection,
-            hkdMinor: hkdMinor
+            hkdMinor: hkdMinor,
+            accountName: accountName.isEmpty ? "銀行" : accountName,
+            note: header.note != nil ? textField(header.note) : "月結單匯入",
+            status: (statusText == "已確認" || statusText == "confirmed")
+                ? .confirmed : .pending,
+            categoryName: textField(header.category),
+            customCategoryName: textField(header.customCategory),
+            destinationAccount: textField(header.destination),
+            // 匯出標籤用 ";" 分隔（避 CSV 逗號），交易 tags 欄
+            // 用 "," 分隔，入庫前換返。
+            tags: textField(header.tags)
+                .components(separatedBy: ";")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .joined(separator: ","),
+            cashbackMinor: cashbackMinor,
+            sender: senderText.isEmpty ? nil : senderText,
+            needsReview: reviewText == "是" || reviewText == "yes"
+                || reviewText == "true",
+            cardLast4: cardText.isEmpty ? nil : cardText,
+            splitInfo: textField(header.splitInfo)
         )
     }
 
-    private static func parseHeuristicLine(fields: [String]) -> ParsedLine? {
+    private static func parseHeuristicLine(
+        fields: [String], defaultDirection: TransactionDirection? = nil
+    ) -> ParsedLine? {
+        // Round7 效能：金額／貨幣逐欄預先計一次，唔好喺商戶
+        // 拼湊迴圈入面每欄重複計兩三次（大檔好慢）。
+        let amountValues = fields.map { amountValue(from: $0) }
+        let currencyCodes = fields.map { currencyCode(from: $0) }
         var date: Date? = nil
         var dateIndex: Int? = nil
         var bestAmount: (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool, directionHint: TransactionDirection?)? = nil
@@ -2943,7 +3666,7 @@ enum StatementImporter {
                 directionIndex = index
                 continue
             }
-            if let candidate = amountValue(from: field) {
+            if let candidate = amountValues[index] {
                 // 唔再揀「絕對值最大」：優先有貨幣標記／小數兩位嘅數字，同分揀最早出現嗰個。
                 let score = (candidate.hasCurrencyMarker ? 2 : 0) + (candidate.hasTwoDecimals ? 1 : 0)
                 if score > bestScore {
@@ -2957,19 +3680,20 @@ enum StatementImporter {
             return nil
         }
         var detectedCurrency = "HKD"
-        if let amountIndex = amountIndex, let found = currencyCode(from: fields[amountIndex]) {
+        if let amountIndex = amountIndex, let found = currencyCodes[amountIndex] {
             detectedCurrency = found
         } else if let found = currencyCode(from: fields.joined(separator: " ")) {
             detectedCurrency = found
         }
         let finalDirection = direction ?? finalAmount.directionHint
+            ?? defaultDirection
             ?? (finalAmount.value < 0 ? .expense : .income)
         var merchantParts: [String] = []
         for (index, field) in fields.enumerated() {
             if index == dateIndex || index == amountIndex || index == directionIndex { continue }
             // 純貨幣標記欄（例如 "HKD"）同其他數字欄（例如結餘）唔係商戶名。
-            if currencyCode(from: field) != nil && amountValue(from: field) == nil { continue }
-            if amountValue(from: field) != nil { continue }
+            if currencyCodes[index] != nil && amountValues[index] == nil { continue }
+            if amountValues[index] != nil { continue }
             if !field.isEmpty {
                 merchantParts.append(field)
             }
@@ -7707,6 +8431,114 @@ enum LocalAIAnswer {
         query.contains("今日") || query.contains("今天") || containsEnglish(query, "today")
     }
 
+    // MARK: - Round6 AI audit：明確時間範圍（尋日／星期／年）
+    // 以前只有今日／今個月／上個月：問「今個星期使咗幾多」
+    // 「尋日使咗幾多」「今年交通使咗幾多」一律跌入今個月
+    // 總額，標籤同數字都錯。星期跟統計頁週粒度（星期一至
+    // 星期日全週，含週內未來已確認交易，同統計頁一致）；
+    // 今年跟主題分支（年初至今日，未來唔計）。
+    private struct PeriodScope {
+        var start: Date
+        var end: Date
+        var labelZh: String
+        var labelEn: String
+        var labelLowerEn: String
+    }
+
+    private static func explicitPeriod(in query: String, now: Date) -> PeriodScope? {
+        // 同時講明月份就以月份為準（範圍較窄），唔好俾
+        // 「今年今個月…」嘅今年搶走今個月範圍。
+        let mentionsMonth = query.contains("今個月") || query.contains("呢個月")
+            || query.contains("本月") || query.contains("上個月")
+            || query.contains("this month") || query.contains("last month")
+        let calendar = Calendar.current
+        let todayStart = calendar.startOfDay(for: now)
+        let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
+        if query.contains("尋日") || query.contains("昨日") || query.contains("昨天")
+            || containsEnglish(query, "yesterday") {
+            let start = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+            return PeriodScope(start: start, end: todayStart,
+                               labelZh: "尋日", labelEn: "Yesterday",
+                               labelLowerEn: "yesterday")
+        }
+        if isTodayQuestion(query) {
+            return PeriodScope(start: todayStart, end: tomorrowStart,
+                               labelZh: "今日", labelEn: "Today",
+                               labelLowerEn: "today")
+        }
+        if mentionsMonth { return nil }
+        let weekday = calendar.component(.weekday, from: todayStart)
+        let monday = calendar.date(byAdding: .day, value: -((weekday + 5) % 7),
+                                   to: todayStart) ?? todayStart
+        if query.contains("上個星期") || query.contains("上星期")
+            || query.contains("上週") || query.contains("上周")
+            || query.contains("last week") {
+            let start = calendar.date(byAdding: .day, value: -7, to: monday) ?? monday
+            return PeriodScope(start: start, end: monday,
+                               labelZh: "上個星期", labelEn: "Last week",
+                               labelLowerEn: "last week")
+        }
+        if query.contains("今個星期") || query.contains("呢個星期")
+            || query.contains("本星期") || query.contains("今週")
+            || query.contains("今周") || query.contains("本週")
+            || query.contains("本周") || query.contains("this week") {
+            let end = calendar.date(byAdding: .day, value: 7, to: monday) ?? monday
+            return PeriodScope(start: monday, end: end,
+                               labelZh: "今個星期", labelEn: "This week",
+                               labelLowerEn: "this week")
+        }
+        let year = calendar.component(.year, from: now)
+        if query.contains("去年") || query.contains("上年")
+            || query.contains("last year") {
+            let start = calendar.date(from: DateComponents(year: year - 1, month: 1, day: 1)) ?? todayStart
+            let end = calendar.date(from: DateComponents(year: year, month: 1, day: 1)) ?? todayStart
+            return PeriodScope(start: start, end: end,
+                               labelZh: "去年", labelEn: "Last year",
+                               labelLowerEn: "last year")
+        }
+        if query.contains("今年") || query.contains("本年")
+            || query.contains("this year") {
+            let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)) ?? todayStart
+            return PeriodScope(start: start, end: tomorrowStart,
+                               labelZh: "今年", labelEn: "This year",
+                               labelLowerEn: "this year")
+        }
+        return nil
+    }
+
+    /// Round6：通用結餘問題（「我戶口結餘幾多」「結餘幾多」）。
+    /// 回傳 (isGeneric, unknownName)：明講咗一個認唔到嘅戶口名
+    /// （「恒生結餘幾多」但冇呢個戶口）就回 unknownName，
+    /// 唔好攞淨資產冒充嗰個戶口嘅結餘。
+    private static func genericBalanceQuestion(
+        _ query: String
+    ) -> (isGeneric: Bool, unknownName: String?) {
+        // 預算／還款／轉戶唔係問戶口結餘，交返各自嘅分支。
+        if query.contains("預算") || containsEnglish(query, "budget")
+            || query.contains("還款") || query.contains("轉戶")
+            || query.contains("貸款") {
+            return (false, nil)
+        }
+        if query.contains("my balance") || query.contains("account balance")
+            || query.contains("total balance") || query.contains("balance in total") {
+            return (true, nil)
+        }
+        for word in ["結餘", "餘額"] where query.contains(word) {
+            guard let range = query.range(of: word) else { continue }
+            var prefix = String(query[..<range.lowerBound])
+            for filler in ["請問", "想知", "而家", "依家", "目前", "我嘅", "我的",
+                           "我", "戶口", "賬戶", "帳戶", "賬號", "帳號", "總"] {
+                prefix = prefix.replacingOccurrences(of: filler, with: "")
+            }
+            prefix = prefix.trimmingCharacters(
+                in: CharacterSet.whitespacesAndNewlines
+                    .union(CharacterSet(charactersIn: "？?。，,：:")))
+            if prefix.isEmpty { return (true, nil) }
+            return (false, prefix)
+        }
+        return (false, nil)
+    }
+
     /// v4.1.7：判斷問題係唔係記帳問題（用嚟決定 Gemini 提示模式同數字驗證）。
     /// 條件同 answer() 嘅分支一致，另外加通用記帳意圖關鍵字；
     /// 「今日」單獨唔計（例如「今日天氣點」唔係記帳問題）。
@@ -7717,6 +8549,10 @@ enum LocalAIAnswer {
         // Round10：戶口結餘／欠款問題係記帳問題（自訂戶口名呢度認唔到，
         // 但 preset／英文別名＋結餘字眼已經覆蓋大部分）。
         if matchedAccountBalanceQuestion(query, transactions: []) != nil { return true }
+        // Round6：通用／未知戶口結餘都係記帳問題，唔好俾公開
+        // 用戶嗰邊當無關問題拒絕、或者俾 Gemini 一般模式亂答。
+        if query.contains("結餘") || query.contains("餘額")
+            || containsEnglish(query, "balance") { return true }
         if query.contains("邊日") || query.contains("which day") { return true }
         if isSubscriptionQuestion(query) { return true }
         if isPendingQuestion(query) { return true }
@@ -7735,6 +8571,20 @@ enum LocalAIAnswer {
         // v4.1.8：今個月／呢個月／本月 × 使咗／用咗／洗咗／花咗 × 幾多。
         if (query.contains("今個月") || query.contains("呢個月") || query.contains("本月")) && (query.contains("使") || query.contains("用") || query.contains("洗") || query.contains("花")) && query.contains("幾多") { return true }
         if isTodayQuestion(query) && (query.contains("使") || query.contains("洗") || query.contains("支出") || query.contains("消費") || containsAnyEnglish(query, ["spend", "spent", "expense"])) { return true }
+        // Round6：尋日／星期／年 × 使錢意圖都係記帳問題。
+        let mentionsPeriod = query.contains("尋日") || query.contains("昨日")
+            || query.contains("昨天") || containsEnglish(query, "yesterday")
+            || query.contains("星期") || query.contains("今週") || query.contains("上週")
+            || query.contains("本週") || query.contains("今年") || query.contains("去年")
+            || query.contains("this week") || query.contains("last week")
+            || query.contains("this year") || query.contains("last year")
+        if mentionsPeriod && (query.contains("使") || query.contains("洗")
+            || query.contains("用咗") || query.contains("花咗")
+            || query.contains("支出") || query.contains("消費")
+            || query.contains("收入") || query.contains("幾多")
+            || containsAnyEnglish(query, ["spend", "spent", "expense", "income"])) {
+            return true
+        }
         return false
     }
 
@@ -7754,14 +8604,22 @@ enum LocalAIAnswer {
         let income = LedgerStats.total(spending, direction: .income)
         // Round 5：提到「今日」就將分類／商戶／最大一筆／分類排行收窄到今日，
         // 而且要有上界——聽日（未來日期）嘅交易唔可以當今日支出。
-        let asksToday = isTodayQuestion(query)
-        let todayStart = Calendar.current.startOfDay(for: now)
-        let tomorrowStart = Calendar.current.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
-        let scoped = asksToday
-            ? spending.filter { $0.createdAt >= todayStart && $0.createdAt < tomorrowStart }
-            : spending
-        let scopeLabel = asksToday ? (en ? "Today" : "今日") : monthLabel
-        let scopeLabelLower = asksToday ? (en ? "today" : "今日") : monthLabelLower
+        // Round6：尋日／今個星期／上個星期／今年／去年一樣收窄，
+        // 範圍可以跨月，所以由全部交易篩，唔可以淨係喺今個月
+        // 嗰池入面篩（月初問尋日／上星期會漏咗上個月嗰幾日）。
+        let period = explicitPeriod(in: query, now: now)
+        let scopedConfirmed: [LedgerTransaction]
+        if let period = period {
+            scopedConfirmed = transactions.filter {
+                $0.status == .confirmed && !$0.isTrashed
+                    && $0.createdAt >= period.start && $0.createdAt < period.end
+            }
+        } else {
+            scopedConfirmed = confirmed
+        }
+        let scoped = scopedConfirmed.filter { $0.direction != .transfer }
+        let scopeLabel = period.map { en ? $0.labelEn : $0.labelZh } ?? monthLabel
+        let scopeLabelLower = period.map { en ? $0.labelLowerEn : $0.labelZh } ?? monthLabelLower
         let scopedExpense = LedgerStats.total(scoped, direction: .expense)
         let scopedIncome = LedgerStats.total(scoped, direction: .income)
         let asksIncome = isIncomeQuestion(query)
@@ -7777,11 +8635,14 @@ enum LocalAIAnswer {
             let diff = currentExpense - previousExpense
             var answer: String
             if diff > 0 && previousExpense > 0 {
-                let percent = Double(diff) / Double(previousExpense) * 100.0
+                // Round6：隱藏結餘嗰陣百分比都要遮（同統計頁一致），
+                // 唔係金額遮咗、升跌幅照樣洩露相對金額。
+                let percentText = FeatureStore.hideBalances ? "****"
+                    : String(format: "%.1f", Double(diff) / Double(previousExpense) * 100.0)
                 if en {
-                    answer = String(format: "This month's spending is %@, last month's was %@ — up %@ (+%.1f%%).", FeatureStore.maskedBalanceText(currentExpense), FeatureStore.maskedBalanceText(previousExpense), FeatureStore.maskedBalanceText(diff), percent)
+                    answer = "This month's spending is " + FeatureStore.maskedBalanceText(currentExpense) + ", last month's was " + FeatureStore.maskedBalanceText(previousExpense) + " — up " + FeatureStore.maskedBalanceText(diff) + " (+" + percentText + "%)."
                 } else {
-                    answer = String(format: "今個月支出 %@，上個月 %@，多咗 %@（升咗 %.1f%%）。", FeatureStore.maskedBalanceText(currentExpense), FeatureStore.maskedBalanceText(previousExpense), FeatureStore.maskedBalanceText(diff), percent)
+                    answer = "今個月支出 " + FeatureStore.maskedBalanceText(currentExpense) + "，上個月 " + FeatureStore.maskedBalanceText(previousExpense) + "，多咗 " + FeatureStore.maskedBalanceText(diff) + "（升咗 " + percentText + "%）。"
                 }
             } else if diff > 0 {
                 // Round 5：上個月冇支出，百分比冇意義，唔好答「+0.0%」。
@@ -7791,11 +8652,12 @@ enum LocalAIAnswer {
                     answer = "今個月支出 " + FeatureStore.maskedBalanceText(currentExpense) + "，上個月未有支出，多咗 " + FeatureStore.maskedBalanceText(diff) + "。"
                 }
             } else if diff < 0 {
-                let percent = Double(-diff) / Double(previousExpense) * 100.0
+                let percentText = FeatureStore.hideBalances ? "****"
+                    : String(format: "%.1f", Double(-diff) / Double(previousExpense) * 100.0)
                 if en {
-                    answer = String(format: "This month's spending is %@, last month's was %@ — down %@ (-%.1f%%).", FeatureStore.maskedBalanceText(currentExpense), FeatureStore.maskedBalanceText(previousExpense), FeatureStore.maskedBalanceText(-diff), percent)
+                    answer = "This month's spending is " + FeatureStore.maskedBalanceText(currentExpense) + ", last month's was " + FeatureStore.maskedBalanceText(previousExpense) + " — down " + FeatureStore.maskedBalanceText(-diff) + " (-" + percentText + "%)."
                 } else {
-                    answer = String(format: "今個月支出 %@，上個月 %@，少咗 %@（跌咗 %.1f%%）。", FeatureStore.maskedBalanceText(currentExpense), FeatureStore.maskedBalanceText(previousExpense), FeatureStore.maskedBalanceText(-diff), percent)
+                    answer = "今個月支出 " + FeatureStore.maskedBalanceText(currentExpense) + "，上個月 " + FeatureStore.maskedBalanceText(previousExpense) + "，少咗 " + FeatureStore.maskedBalanceText(-diff) + "（跌咗 " + percentText + "%）。"
                 }
             } else {
                 if en {
@@ -7867,6 +8729,29 @@ enum LocalAIAnswer {
             return displayName + "結餘 " + FeatureStore.maskedBalanceText(balance) + "。"
         }
 
+        // (b2) Round6 通用結餘：「我戶口結餘幾多」答淨資產；
+        // 明講認唔到嘅戶口名就照直講冇呢個戶口，唔好攞今個月
+        // 支出／淨資產冒充。以前呢啲問題跌入今個月總額分支。
+        let genericBalance = genericBalanceQuestion(query)
+        if genericBalance.isGeneric || genericBalance.unknownName != nil {
+            if let unknown = genericBalance.unknownName {
+                if en {
+                    return "I don't have an account named \"" + unknown + "\" in your ledger, so I can't tell its balance. Ask me for your net assets, or check the account name in Accounts."
+                }
+                return "帳目入面冇「" + unknown + "」呢個戶口，答唔到佢嘅結餘。你可以問我淨資產，或者喺戶口頁核對戶口名。"
+            }
+            let balances = AccountBalanceCalculator.balances(transactions: transactions, referenceDate: now)
+            let netAssets = balances.reduce(0) { $0 + $1.balanceMinor }
+            let liabilities = balances.filter { $0.balanceMinor < 0 }
+                .reduce(0) { $0 - $1.balanceMinor }
+            if en {
+                return "Your total balance (net assets) is " + FeatureStore.maskedBalanceText(netAssets)
+                    + (liabilities > 0 ? ", with liabilities of " + FeatureStore.maskedBalanceText(liabilities) : "") + "."
+            }
+            return "你嘅總結餘（淨資產）係 " + FeatureStore.maskedBalanceText(netAssets)
+                + (liabilities > 0 ? "，其中負債 " + FeatureStore.maskedBalanceText(liabilities) : "") + "。"
+        }
+
         // (c) 待確認：Round 5 修正——垃圾桶入面嘅待確認唔計（以前會計埋）。
         // 放喺今日／分類分支之前，「今日有幾多待確認」唔好答咗今日支出。
         if isPendingQuestion(query) {
@@ -7880,13 +8765,15 @@ enum LocalAIAnswer {
         // (d) 預算：問剩額（包括「仲可以洗幾多」）答剩額，其餘答已用百分比。
         if isBudgetQuestion(query) {
             let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-            if budgetHKD <= 0 {
+            // Round6：NaN／inf／天文數字預算唔可以令 Int() 溢出 crash；
+            // 四捨五入同 BudgetCalculator 一致（以前截尾差一仙）。
+            if !(budgetHKD > 0) || !budgetHKD.isFinite {
                 if en {
                     return "You haven't set a monthly budget yet. Spending " + monthLabelLower + " is " + FeatureStore.maskedBalanceText(expense) + ". You can set a budget in Ledger → Budget."
                 }
                 return "你未設定每月預算，" + monthLabel + "支出 " + FeatureStore.maskedBalanceText(expense) + "。可以喺帳目 → 預算設定。"
             }
-            let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: Int(budgetHKD * 100.0), currencyCode: "HKD")
+            let budgetDisplayMinor = FeatureStore.budgetDisplayMinor(hkd: budgetHKD)
             if isBudgetRemainingQuestion(query) {
                 let remaining = budgetDisplayMinor - expense
                 if remaining >= 0 {
@@ -7901,10 +8788,12 @@ enum LocalAIAnswer {
                 return monthLabel + "預算已超支 " + FeatureStore.maskedBalanceText(-remaining) + "（預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已支出 " + FeatureStore.maskedBalanceText(expense) + "）。"
             }
             let percent = budgetDisplayMinor > 0 ? Double(expense) / Double(budgetDisplayMinor) * 100.0 : 0
+            let percentText = FeatureStore.hideBalances ? "****"
+                : String(format: "%.1f", percent)
             if en {
-                return String(format: "%@ spending %@, budget %@, %.1f%% used.", monthLabel, FeatureStore.maskedBalanceText(expense), FeatureStore.maskedBalanceText(budgetDisplayMinor), percent)
+                return monthLabel + " spending " + FeatureStore.maskedBalanceText(expense) + ", budget " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + ", " + percentText + "% used."
             }
-            return String(format: "%@支出 %@，預算 %@，已用 %.1f%%。", monthLabel, FeatureStore.maskedBalanceText(expense), FeatureStore.maskedBalanceText(budgetDisplayMinor), percent)
+            return monthLabel + "支出 " + FeatureStore.maskedBalanceText(expense) + "，預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已用 " + percentText + "%。"
         }
 
         // (e) 訂閱：每月等值總額＋今個月實際支出＋總數（Round 5 補返「訂閱總數」）。
@@ -7913,7 +8802,7 @@ enum LocalAIAnswer {
         if isSubscriptionQuestion(query) {
             let monthlyRuleTotal = SubscriptionDueDate.monthlyTotalMinor(rules: FeatureStore.recurringRules)
             let ruleCount = FeatureStore.recurringRules.filter { $0.enabled && $0.directionRaw == "expense" }.count
-            let subscriptionSpent = spending
+            let subscriptionSpent = scoped
                 .filter { $0.category == .subscription && $0.direction == .expense }
                 .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
             if en {
@@ -7991,7 +8880,7 @@ enum LocalAIAnswer {
         // (h) 邊日使最多：逐日支出加總，揀最高嗰日（同額取最早嗰日）。
         if query.contains("邊日") || query.contains("which day") {
             var dailyTotals: [Date: Int] = [:]
-            for transaction in spending where transaction.direction == .expense {
+            for transaction in scoped where transaction.direction == .expense {
                 let day = Calendar.current.startOfDay(for: transaction.createdAt)
                 dailyTotals[day, default: 0] += FeatureStore.convertedMinor(for: transaction)
             }
@@ -8001,14 +8890,14 @@ enum LocalAIAnswer {
             }.first
             if let topDay = topDay {
                 if en {
-                    return "Your highest-spending day " + monthLabelLower + " was " + LedgerFormat.dateTimeText(topDay.key) + ", " + FeatureStore.maskedBalanceText(topDay.value) + "."
+                    return "Your highest-spending day " + scopeLabelLower + " was " + LedgerFormat.dateTimeText(topDay.key) + ", " + FeatureStore.maskedBalanceText(topDay.value) + "."
                 }
-                return monthLabel + "使最多嗰日係 " + LedgerFormat.dateTimeText(topDay.key) + "，支出 " + FeatureStore.maskedBalanceText(topDay.value) + "。"
+                return scopeLabel + "使最多嗰日係 " + LedgerFormat.dateTimeText(topDay.key) + "，支出 " + FeatureStore.maskedBalanceText(topDay.value) + "。"
             }
             if en {
-                return monthLabel + " has no spending records yet, highest day " + FeatureStore.maskedBalanceText(0) + "."
+                return scopeLabel + " has no spending records yet, highest day " + FeatureStore.maskedBalanceText(0) + "."
             }
-            return monthLabel + "未有支出紀錄，使最多嗰日支出 " + FeatureStore.maskedBalanceText(0) + "。"
+            return scopeLabel + "未有支出紀錄，使最多嗰日支出 " + FeatureStore.maskedBalanceText(0) + "。"
         }
 
         // (h2) Round15 稅務／強積金／差餉主題總額：問「今年」就計今年
@@ -8017,21 +8906,18 @@ enum LocalAIAnswer {
         // 主題本身係轉賬嗰陣計（Round28 強積金提取）；
         // 退稅係收入方向，唔扣交稅總額。
         if let topic = matchedTopicQuestion(in: query) {
-            let asksYear = query.contains("今年") || query.contains("this year")
+            // Round6：明確時間範圍（尋日／星期／今年／去年）用
+            // scopedConfirmed，唔再淨係識今年同今個月——以前
+            // 「今個星期交稅幾多」答今個月交稅總額。
             let pool: [LedgerTransaction]
             let topicScopeZh: String
             let topicScopeEn: String
-            if asksYear {
-                let year = Calendar.current.component(.year, from: now)
-                pool = transactions.filter {
-                    $0.status == .confirmed && !$0.isTrashed
-                        && (topic.direction == .transfer
-                            || $0.direction != .transfer)
-                        && Calendar.current.component(.year, from: $0.createdAt) == year
-                        && $0.createdAt < tomorrowStart
+            if period != nil {
+                pool = scopedConfirmed.filter {
+                    topic.direction == .transfer || $0.direction != .transfer
                 }
-                topicScopeZh = "今年"
-                topicScopeEn = "this year"
+                topicScopeZh = scopeLabel
+                topicScopeEn = scopeLabelLower
             } else {
                 pool = topic.direction == .transfer ? confirmed : spending
                 topicScopeZh = monthLabel
@@ -8050,6 +8936,111 @@ enum LocalAIAnswer {
             return topicScopeZh + topic.labelZh + " "
                 + FeatureStore.maskedBalanceText(total) + "，共 "
                 + String(matches.count) + " 筆。"
+        }
+
+        // (h3) Round6 商戶／戶口專問：「惠康使咗幾多」
+        // 「信用卡使咗幾多」「how much did I spend at Wellcome」。
+        // 以前一律跌入今個月總額，數字同問題完全無關。商戶名
+        // 要喺交易入面出現過先認（唔作商戶）；戶口名跟結餘
+        // 分支同一套候選＋別名。排行／最大一筆／結餘問題已經
+        // 喺上面處理，唔入呢度；還款問題交返主題分支。
+        let asksAmountIntent = query.contains("幾多") || query.contains("how much")
+            || query.contains("使咗") || query.contains("洗咗")
+            || query.contains("花咗") || query.contains("支出")
+            || containsAnyEnglish(query, ["spend", "spent", "spending", "expense", "income"])
+        if asksAmountIntent && !query.contains("還款") && !query.contains("還卡數")
+            && !query.contains("增值") && !query.contains("轉賬")
+            && !query.contains("轉帳") && !query.contains("top up")
+            && !containsEnglish(query, "transfer") {
+            let direction: TransactionDirection = asksIncome ? .income : .expense
+            let category = matchedCategory(in: query)
+            // 戶口候選（preset＋期初＋交易出現過＋英文別名）。
+            var accountCandidates: [String] = AccountBalanceCalculator.presetAccounts
+            for account in FeatureStore.openingBalances.keys {
+                let name = AccountBalanceCalculator.canonicalAccountName(account)
+                if !accountCandidates.contains(name) { accountCandidates.append(name) }
+            }
+            for transaction in transactions {
+                let name = AccountBalanceCalculator.canonicalAccountName(transaction.accountName)
+                if !accountCandidates.contains(name) { accountCandidates.append(name) }
+            }
+            let englishAliases: [(String, String)] = [
+                ("octopus", "八達通"), ("credit card", "信用卡"), ("cash", "現金"),
+                ("bank", "銀行"), ("wechat", "WeChat Pay"), ("alipay", "AlipayHK"),
+                ("payme", "PayMe")
+            ]
+            var matchedAccount: String? = nil
+            var matchedAccountLength = 0
+            for (alias, account) in englishAliases where query.contains(alias) {
+                if alias.count > matchedAccountLength {
+                    matchedAccount = account
+                    matchedAccountLength = alias.count
+                }
+            }
+            for account in accountCandidates where query.contains(account.lowercased()) {
+                if account.count > matchedAccountLength {
+                    matchedAccount = account
+                    matchedAccountLength = account.count
+                }
+            }
+            // 商戶候選：交易入面出現過嘅商戶名（trim＋小寫合併，
+            // 長名優先；未知商戶／分類名本身唔當商戶問）。
+            var merchantNames: [String: String] = [:]
+            for transaction in transactions where !transaction.isTrashed {
+                let name = transaction.merchant
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = name.lowercased()
+                if name.count >= 2, key != BankMessageParser.unknownMerchant.lowercased(),
+                   ExpenseCategory(rawValue: name) == nil,
+                   merchantNames[key] == nil {
+                    merchantNames[key] = name
+                }
+            }
+            let matchedMerchant = merchantNames
+                .filter { query.contains($0.key) }
+                .sorted { $0.key.count > $1.key.count }
+                .first
+            // 商戶名長過戶口名先當商戶問（「現金兌換」唔好俾
+            // 「現金」戶口搶走）；同長／戶口較長就當戶口問。
+            if let merchant = matchedMerchant,
+               merchant.key.count > matchedAccountLength {
+                let matches = scoped.filter {
+                    $0.direction == direction
+                        && $0.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+                            .lowercased() == merchant.key
+                        && (category == nil || $0.category == category)
+                }
+                let total = matches.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+                if en {
+                    return scopeLabel + " " + (direction == .income ? "income from" : "spending at")
+                        + " \"" + merchant.value + "\" is "
+                        + FeatureStore.maskedBalanceText(total) + ", "
+                        + String(matches.count) + " transactions."
+                }
+                return scopeLabel + "喺「" + merchant.value + "」"
+                    + (direction == .income ? "收入 " : "支出 ")
+                    + FeatureStore.maskedBalanceText(total) + "，共 "
+                    + String(matches.count) + " 筆。"
+            }
+            if let account = matchedAccount {
+                let matches = scoped.filter {
+                    $0.direction == direction
+                        && AccountBalanceCalculator.canonicalAccountName($0.accountName) == account
+                        && (category == nil || $0.category == category)
+                }
+                let total = matches.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+                let displayName = en ? DisplayNames.localized(account) : account
+                if en {
+                    return scopeLabel + " " + (direction == .income ? "income into" : "spending on")
+                        + " " + displayName + " is "
+                        + FeatureStore.maskedBalanceText(total) + ", "
+                        + String(matches.count) + " transactions."
+                }
+                return scopeLabel + "用「" + displayName + "」"
+                    + (direction == .income ? "收入 " : "支出 ")
+                    + FeatureStore.maskedBalanceText(total) + "，共 "
+                    + String(matches.count) + " 筆。"
+            }
         }
 
         // (i) 今個月／上個月總支出同義詞（冇提到分類先入呢度，提到分類由下面答；
@@ -8108,12 +9099,15 @@ enum LocalAIAnswer {
             return scopeLabel + "未有支出紀錄，使最多嘅分類總額 " + FeatureStore.maskedBalanceText(0) + "。"
         }
 
-        // (l) 今日總額（分類／商戶／最大一筆已經喺上面收窄咗範圍）。
-        if asksToday && !asksIncome {
+        // (l) 明確時間範圍總額（今日／尋日／星期／年；分類／
+        // 商戶／最大一筆已經喺上面收窄咗範圍）。
+        if period != nil && !asksIncome {
             if en {
-                return "Today's spending is " + FeatureStore.maskedBalanceText(scopedExpense) + "."
+                return scopeLabel + " spending is " + FeatureStore.maskedBalanceText(scopedExpense)
+                    + ", income " + FeatureStore.maskedBalanceText(scopedIncome) + "."
             }
-            return "今日支出 " + FeatureStore.maskedBalanceText(scopedExpense) + "。"
+            return scopeLabel + "支出 " + FeatureStore.maskedBalanceText(scopedExpense)
+                + "，收入 " + FeatureStore.maskedBalanceText(scopedIncome) + "。"
         }
 
         // (m) 收入：跟範圍（今日／今個月／上個月），連支出同結餘一齊答。
@@ -8124,19 +9118,26 @@ enum LocalAIAnswer {
             return scopeLabel + "收入 " + FeatureStore.maskedBalanceText(scopedIncome) + "，支出 " + FeatureStore.maskedBalanceText(scopedExpense) + "，結餘 " + FeatureStore.maskedBalanceText(scopedIncome - scopedExpense) + "。"
         }
 
-        // (n) 儲蓄率（以月份計）。
+        // (n) 儲蓄率（跟範圍：冇講時間就今個月，講咗今年／
+        // 星期就計嗰段，唔好標籤今年、數字今個月）。
         if isSavingsQuestion(query) {
-            if income <= 0 {
+            if scopedIncome <= 0 {
                 if en {
-                    return monthLabel + " has no income records, so I can't calculate a savings rate."
+                    return scopeLabel + " has no income records, so I can't calculate a savings rate."
                 }
-                return monthLabel + "未有收入紀錄，計唔到儲蓄率。"
+                return scopeLabel + "未有收入紀錄，計唔到儲蓄率。"
             }
-            let rate = Double(income - expense) / Double(income) * 100.0
+            let rate = Double(scopedIncome - scopedExpense) / Double(scopedIncome) * 100.0
+            let rateText = FeatureStore.hideBalances ? "****"
+                : String(format: "%.1f", rate)
             if en {
-                return String(format: "%@ savings rate is about %.1f%% (income %@, spending %@).", monthLabel, rate, FeatureStore.maskedBalanceText(income), FeatureStore.maskedBalanceText(expense))
+                return scopeLabel + " savings rate is about " + rateText + "% (income "
+                    + FeatureStore.maskedBalanceText(scopedIncome) + ", spending "
+                    + FeatureStore.maskedBalanceText(scopedExpense) + ")."
             }
-            return String(format: "%@儲蓄率約 %.1f%%（收入 %@，支出 %@）。", monthLabel, rate, FeatureStore.maskedBalanceText(income), FeatureStore.maskedBalanceText(expense))
+            return scopeLabel + "儲蓄率約 " + rateText + "%（收入 "
+                + FeatureStore.maskedBalanceText(scopedIncome) + "，支出 "
+                + FeatureStore.maskedBalanceText(scopedExpense) + "）。"
         }
 
         if en {
@@ -8178,7 +9179,8 @@ enum LocalAIAnswer {
         let balances = AccountBalanceCalculator.balanceMap(transactions: transactions, referenceDate: referenceDate)
 
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-        let budgetMinor = Int(budgetHKD * 100.0)
+        // Round6：同預算分支一致——NaN／inf 當未設定，唔好 crash。
+        let budgetMinor = FeatureStore.budgetMinor(hkd: budgetHKD)
         let thisExpense = thisMonthSummary["expenseMinor"] as? Int ?? 0
         // v4.1.6：thisExpense 係顯示貨幣，budgetMinor 係 HKD，要先換算做顯示貨幣先計比率。
         let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")

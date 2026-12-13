@@ -310,25 +310,27 @@ enum LedgerFormat {
     /// v4.1.5：跟語言切換。英文時顯示 Dec 11, 2026 07:44。
     /// v4.1.7：跟「一般」設定——日期格式（預設／2026/12/11／11/12/2026）同顯示帳目時間開關。
     static func dateTimeText(_ date: Date) -> String {
+        let choice = DateDisplayPolicy.format(
+            dateFormat: FeatureStore.dateFormat,
+            isEnglish: AppLanguage.isEnglish,
+            showTime: FeatureStore.showTransactionTime)
         let formatter = DateFormatter()
-        let format: String
-        switch FeatureStore.dateFormat {
-        case "slash-ymd":
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            format = "yyyy/MM/dd"
-        case "slash-dmy":
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            format = "dd/MM/yyyy"
-        default:
-            if AppLanguage.isEnglish {
-                formatter.locale = Locale(identifier: "en_US")
-                format = "MMM d, yyyy"
-            } else {
-                formatter.locale = Locale(identifier: "zh_HK")
-                format = "yyyy年M月d日"
-            }
-        }
-        formatter.dateFormat = FeatureStore.showTransactionTime ? format + " HH:mm" : format
+        formatter.locale = Locale(identifier: choice.localeID)
+        formatter.dateFormat = choice.pattern
+        return formatter.string(from: date)
+    }
+
+    /// Round7：全日期（唔包時間）顯示都跟「日期格式」設定。
+    /// 以前多處自己砌 formatter 硬寫跟語言格式，揀咗
+    /// 2026/12/11 嗰啲位照舊出「2026年12月11日」。
+    static func dateText(_ date: Date) -> String {
+        let choice = DateDisplayPolicy.format(
+            dateFormat: FeatureStore.dateFormat,
+            isEnglish: AppLanguage.isEnglish,
+            showTime: false)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: choice.localeID)
+        formatter.dateFormat = choice.pattern
         return formatter.string(from: date)
     }
 

@@ -705,7 +705,14 @@ struct SplitTransactionView: View {
 /// 已還週期記錄（UserDefaults），全部唔掂現有 CardRule 結構。
 enum CardRepaymentHelper {
     static let defaultRemindDays = 3
+    /// Round6（通知）：每張卡最多揀幾多個提前提醒日數。
+    /// 封頂亦係防 pending 通知爆 64 個上限（3 週期 × 3 提醒 + 截數）。
+    static let maxRemindDaysCount = 3
     private static let remindDaysKey = "cardRepaymentRemindDays"
+    /// Round6：多個提醒日數 sidecar（rule.id -> [日數]）。
+    /// 舊 key（單值）保留唔刪：舊版 app／舊備份照讀到最早嗰個提醒，
+    /// 新版冇 sidecar 嗰陣 fallback 返舊單值，升級唔使遷移。
+    static let remindDaysListKey = "cardRepaymentRemindDaysList"
     private static let paidCyclesKey = "cardRepaymentPaidCycles"
     /// Round9：已排過 catch-up 補排嘅通知 identifier。
     /// 以前 plan 每次 refresh（帳目頁 onAppear）都重新產生「1 分鐘後」補排，
@@ -729,14 +736,70 @@ enum CardRepaymentHelper {
         }
     }
 
+    /// 最早嗰個提醒（banner 顯示窗口／舊版相容用）。
     static func remindDays(for rule: CardRule) -> Int {
-        min(max(remindDaysByRuleID[rule.id] ?? defaultRemindDays, 0), 14)
+        if let list = remindDaysListByRuleID[rule.id], !list.isEmpty {
+            return normalizedRemindDaysList(list).first ?? defaultRemindDays
+        }
+        return min(max(remindDaysByRuleID[rule.id] ?? defaultRemindDays, 0), 14)
     }
 
+    /// 單值設定（舊 caller）：同時同步 sidecar 做單元素，
+    /// 唔好留低舊多值令設定改咗都唔生效。
     static func setRemindDays(_ days: Int, for rule: CardRule) {
-        var map = remindDaysByRuleID
-        map[rule.id] = min(max(days, 0), 14)
-        remindDaysByRuleID = map
+        setRemindDaysList([days], for: rule)
+    }
+
+    // MARK: 多個提前提醒日數（rule.id -> [日數]，新 sidecar）
+
+    static var remindDaysListByRuleID: [String: [Int]] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: remindDaysListKey),
+                  let decoded = try? JSONDecoder().decode([String: [Int]].self, from: data) else {
+                return [:]
+            }
+            return decoded
+        }
+        set {
+            // 寫入前消毒：損壞備份／舊數據唔可以塞入超範圍／重複／過多日數。
+            var cleaned: [String: [Int]] = [:]
+            for (id, days) in newValue where !days.isEmpty {
+                cleaned[id] = normalizedRemindDaysList(days)
+            }
+            if let data = try? JSONEncoder().encode(cleaned) {
+                UserDefaults.standard.set(data, forKey: remindDaysListKey)
+            }
+        }
+    }
+
+    /// 夾 0...14、去重、由大至細（最早提醒行先）、封頂 maxRemindDaysCount。
+    /// 空清單回 [defaultRemindDays]：每張卡最少有一個提醒，
+    /// 唔俾 UI／備份整到完全冇提醒又冇開關講明。
+    static func normalizedRemindDaysList(_ days: [Int]) -> [Int] {
+        let unique = Set(days.map { min(max($0, 0), 14) })
+        let sorted = unique.sorted(by: >)
+        if sorted.isEmpty { return [defaultRemindDays] }
+        return Array(sorted.prefix(maxRemindDaysCount))
+    }
+
+    /// 呢張卡全部提醒日數：有 sidecar 用 sidecar，
+    /// 冇就 fallback 舊單值（升級前設定原封不動）。
+    static func remindDaysList(for rule: CardRule) -> [Int] {
+        if let list = remindDaysListByRuleID[rule.id], !list.isEmpty {
+            return normalizedRemindDaysList(list)
+        }
+        return [remindDays(for: rule)]
+    }
+
+    static func setRemindDaysList(_ days: [Int], for rule: CardRule) {
+        let normalized = normalizedRemindDaysList(days)
+        var listMap = remindDaysListByRuleID
+        listMap[rule.id] = normalized
+        remindDaysListByRuleID = listMap
+        // 舊單值同步做最早提醒：舊版 app／舊格式備份仍然提醒到。
+        var legacyMap = remindDaysByRuleID
+        legacyMap[rule.id] = normalized.first ?? defaultRemindDays
+        remindDaysByRuleID = legacyMap
     }
 
     // MARK: 已還週期（rule.id|還款日 yyyy-MM-dd）
@@ -793,10 +856,12 @@ enum CardRepaymentHelper {
         formatter.timeZone = calendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         return identifiers.filter { identifier in
-            guard let suffix = identifier.split(separator: "|").last,
-                  let date = formatter.date(from: String(suffix)) else {
-                return true
-            }
+            // Round6：多提醒 identifier 尾段係 |d<日數>，日期喺中間；
+            // 逐段試解析，舊格式（日期喺尾）照認。
+            let date = identifier.split(separator: "|")
+                .compactMap { formatter.date(from: String($0)) }
+                .first
+            guard let date = date else { return true }
             return date >= cutoff
         }
     }
@@ -973,17 +1038,39 @@ enum CardRepaymentHelper {
         let today = calendar.startOfDay(for: reference)
         let catchUpDone: Set<String> = ignoringCatchUpMarkers ? [] : catchUpNotifiedIdentifiers
         var items: [NotificationPlanItem] = []
+        let remindList = remindDaysList(for: rule)
+        let earliestRemind = remindList.first ?? defaultRemindDays
         var due = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         for _ in 0..<max(cycles, 1) {
             if !isPaid(rule: rule, dueDate: due, calendar: calendar) {
-                let identifier = "card-due-" + paidCycleKey(rule: rule, dueDate: due, calendar: calendar)
-                let remindDay = calendar.date(byAdding: .day, value: -remindDays(for: rule), to: due) ?? due
-                let fire = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: remindDay) ?? remindDay
-                if fire > reference {
-                    items.append(NotificationPlanItem(identifier: identifier, fireDate: fire, dueDate: due, isStatement: false, daysBeforeDue: remindDays(for: rule)))
-                } else if due >= today && !catchUpDone.contains(identifier) {
+                // Round6：多個提醒日數各排一項。最早嗰個沿用舊 identifier
+                // 格式（card-due-<id>|<日期>），升級前 pending／catch-up
+                // marker／已送達去重全部照認，唔會升級就重彈；
+                // 其餘加 |d<日數> 尾段分開。
+                var catchUpCandidate: (identifier: String, days: Int)? = nil
+                for days in remindList {
+                    let base = "card-due-" + paidCycleKey(rule: rule, dueDate: due, calendar: calendar)
+                    let identifier = days == earliestRemind ? base : base + "|d" + String(days)
+                    let remindDay = calendar.date(byAdding: .day, value: -days, to: due) ?? due
+                    let fire = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: remindDay) ?? remindDay
+                    if fire > reference {
+                        items.append(NotificationPlanItem(identifier: identifier, fireDate: fire, dueDate: due, isStatement: false, daysBeforeDue: days))
+                    } else if due >= today {
+                        // 已過嘅提醒唔逐個補排（開 app 一次彈三個重複提醒）：
+                        // 只留最近嗰個（日數最小）補排一次。
+                        if ignoringCatchUpMarkers {
+                            // keep 集合要包晒已過嘅每個提醒 identifier，
+                            // 唔好因為揀咗最近嗰個補排就清走之前已送達嗰個。
+                            let actualDays = max(calendar.dateComponents([.day], from: today, to: due).day ?? 0, 0)
+                            items.append(NotificationPlanItem(identifier: identifier, fireDate: reference.addingTimeInterval(60), dueDate: due, isStatement: false, isCatchUp: true, daysBeforeDue: actualDays))
+                        } else if catchUpCandidate == nil || days < (catchUpCandidate?.days ?? Int.max) {
+                            catchUpCandidate = (identifier: identifier, days: days)
+                        }
+                    }
+                }
+                if let candidate = catchUpCandidate, !catchUpDone.contains(candidate.identifier) {
                     let actualDays = max(calendar.dateComponents([.day], from: today, to: due).day ?? 0, 0)
-                    items.append(NotificationPlanItem(identifier: identifier, fireDate: reference.addingTimeInterval(60), dueDate: due, isStatement: false, isCatchUp: true, daysBeforeDue: actualDays))
+                    items.append(NotificationPlanItem(identifier: candidate.identifier, fireDate: reference.addingTimeInterval(60), dueDate: due, isStatement: false, isCatchUp: true, daysBeforeDue: actualDays))
                 }
             }
             let nextMonth = calendar.date(byAdding: .month, value: 1, to: due) ?? due
@@ -1026,6 +1113,7 @@ struct CardRepaymentBannerView: View {
     @Environment(\.modelContext) private var modelContext
     @State private var pendingRule: CardRule? = nil
     @State private var refreshToken = 0
+    @State private var errorText: String? = nil
 
     init() {}
 
@@ -1065,6 +1153,14 @@ struct CardRepaymentBannerView: View {
                 "會記錄一筆由「現金」轉去呢張卡戶口嘅轉帳，金額等於今期結欠。",
                 "Records a transfer from Cash to this card account for the current balance."
             ))
+        }
+        .alert(AppLanguage.text("儲存唔到", "Couldn't save"), isPresented: Binding(
+            get: { errorText != nil },
+            set: { if !$0 { errorText = nil } }
+        )) {
+            Button(AppLanguage.text("好", "OK"), role: .cancel) {}
+        } message: {
+            Text(errorText ?? "")
         }
     }
 
@@ -1145,7 +1241,15 @@ struct CardRepaymentBannerView: View {
         transfer.destinationAccount = rule.name
         transfer.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transfer)
-        try? modelContext.save()
+        // Round6：轉帳 save 成功先標記已還；以前 save 失敗都標記，
+        // banner 收埋但冇還款紀錄，結餘仲係欠住。
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            errorText = UserFacingError.message(.save)
+            return
+        }
         CardRepaymentHelper.markPaid(rule: rule, dueDate: dueDate)
         NotificationHelper.refreshCardReminders()
         refreshToken += 1
@@ -1158,7 +1262,7 @@ struct CardRepaymentReminderView: View {
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var settingsExpanded = false
-    @State private var remindDaysMap: [String: Int] = CardRepaymentHelper.remindDaysByRuleID
+    @State private var remindDaysMap: [String: [Int]] = [:]
 
     init() {}
 
@@ -1200,7 +1304,9 @@ struct CardRepaymentReminderView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
-            remindDaysMap = CardRepaymentHelper.remindDaysByRuleID
+            remindDaysMap = Dictionary(
+                FeatureStore.cardRules.map { ($0.id, CardRepaymentHelper.remindDaysList(for: $0)) },
+                uniquingKeysWith: { first, _ in first })
         }
     }
 
@@ -1226,14 +1332,9 @@ struct CardRepaymentReminderView: View {
 
     private func ruleRow(rule: CardRule) -> some View {
         let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
-        let daysBinding = Binding<Int>(
-            get: { remindDaysMap[rule.id] ?? CardRepaymentHelper.defaultRemindDays },
-            set: { newValue in
-                remindDaysMap[rule.id] = newValue
-                CardRepaymentHelper.setRemindDays(newValue, for: rule)
-                NotificationHelper.refreshCardReminders()
-            }
-        )
+        let selected = remindDaysMap[rule.id] ?? CardRepaymentHelper.remindDaysList(for: rule)
+        // 常用日數 + 用戶現有自訂日數（舊 stepper 揀嘅 5 日之類唔好唔見）。
+        let options = Array(Set([7, 3, 1, 0] + selected)).sorted(by: >)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(DisplayNames.localized(rule.name))
@@ -1255,16 +1356,45 @@ struct CardRepaymentReminderView: View {
             .foregroundStyle(Theme.secondaryText)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
-            Stepper(value: daysBinding, in: 0...14) {
-                Text(AppLanguage.text(
-                    "提前 \(daysBinding.wrappedValue) 日提醒",
-                    "Remind \(daysBinding.wrappedValue) day(s) before"
-                ))
-                .font(.subheadline)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
+            // Round6：多個提醒日數（例如 7 日前 + 1 日前 + 當日），
+            // 最多揀 3 個、最少保留 1 個。
+            Text(AppLanguage.text(
+                "提前提醒（可揀最多 \(CardRepaymentHelper.maxRemindDaysCount) 個）",
+                "Remind me (pick up to \(CardRepaymentHelper.maxRemindDaysCount))"
+            ))
+            .font(.subheadline)
+            .foregroundStyle(Theme.text)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(options, id: \.self) { days in
+                        let isSelected = selected.contains(days)
+                        Button {
+                            toggleRemindDay(days, rule: rule, selected: selected)
+                        } label: {
+                            Text(days == 0
+                                 ? AppLanguage.text("當日", "Due day")
+                                 : AppLanguage.text("\(days) 日前", "\(days)d before"))
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .background(isSelected ? Theme.accentFill : Theme.background,
+                                            in: Capsule())
+                                .overlay {
+                                    Capsule().stroke(Theme.border, lineWidth: 1)
+                                }
+                                .foregroundStyle(Theme.text)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(AppLanguage.text(
+                            "提前 \(days) 日提醒\(DisplayNames.localized(rule.name))",
+                            "Remind \(days) day(s) before \(DisplayNames.localized(rule.name)) due"))
+                        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                    }
+                }
             }
-            .frame(minHeight: 44)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1273,6 +1403,21 @@ struct CardRepaymentReminderView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(Theme.border, lineWidth: 1)
         }
+    }
+
+    private func toggleRemindDay(_ days: Int, rule: CardRule, selected: [Int]) {
+        var updated = selected
+        if updated.contains(days) {
+            guard updated.count > 1 else { return } // 最少保留一個提醒
+            updated.removeAll { $0 == days }
+        } else {
+            guard updated.count < CardRepaymentHelper.maxRemindDaysCount else { return }
+            updated.append(days)
+        }
+        let normalized = CardRepaymentHelper.normalizedRemindDaysList(updated)
+        remindDaysMap[rule.id] = normalized
+        CardRepaymentHelper.setRemindDaysList(normalized, for: rule)
+        NotificationHelper.refreshCardReminders()
     }
 }
 
@@ -1302,6 +1447,7 @@ struct CaptureChecklistView: View {
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var pinGate = AIPinGate.shared
     @State private var notificationAuthorized: Bool? = nil
+    @State private var notificationDenied = false
     @State private var manualChecks: [String: Bool] = CaptureChecklistView.loadManualChecks()
     @State private var tutorialExpanded = false
     @State private var toast: RecordSuccessToast? = nil
@@ -1462,10 +1608,16 @@ struct CaptureChecklistView: View {
                 detail: notificationDetail,
                 actionTitle: notificationAuthorized == true ? nil : AppLanguage.text("開啟", "Enable"),
                 action: {
-                    NotificationHelper.requestAuthorization()
-                    Task {
-                        try? await Task.sleep(nanoseconds: 1_000_000_000)
-                        await refreshNotificationStatus()
+                    // Round6：已被拒嗰陣 requestAuthorization 唔會再彈窗，
+                    // 直接帶去 iOS 設定；未決定先彈授權窗。
+                    if notificationDenied {
+                        NotificationHelper.openSystemSettings()
+                    } else {
+                        NotificationHelper.requestAuthorization()
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                            await refreshNotificationStatus()
+                        }
                     }
                 }
             )
@@ -1503,6 +1655,8 @@ struct CaptureChecklistView: View {
 
     private func refreshNotificationStatus() async {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
+        notificationDenied = settings.authorizationStatus == .denied
+        NotificationHelper.lastKnownAuthorizationDenied = notificationDenied
         switch settings.authorizationStatus {
         case .authorized, .provisional, .ephemeral:
             notificationAuthorized = true
@@ -1606,7 +1760,14 @@ struct CaptureChecklistView: View {
         )
         transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
-        try? modelContext.save()
+        // Round6：儲存失敗唔好出成功 toast。
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            toast = .failure(UserFacingError.message(.save))
+            return
+        }
         toast = .from(transaction)
         RecordSuccessToast.notify(transaction: transaction)
     }
@@ -1615,7 +1776,13 @@ struct CaptureChecklistView: View {
         for transaction in testTransactions {
             modelContext.delete(transaction)
         }
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            toast = .failure(UserFacingError.message(.save))
+            return
+        }
         toast = .custom(AppLanguage.text("測試交易已刪除", "Test transactions deleted"))
     }
 
