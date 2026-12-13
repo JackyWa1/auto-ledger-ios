@@ -168,8 +168,8 @@ final class Round7StatsCorrectnessTests: XCTestCase {
     func testDailyAveragePastMonthUsesFullMonthAndRounds() {
         let transactions = [
             tx(date(2026, 11, 1), 15_000),
-            tx(date(2026, 11, 30, 23, 59), 15_015),
-            tx(date(2026, 12, 1, 0, 1), 99_900) // 下個月唔入
+            tx(date(2026, 11, 30, hour: 23, minute: 59), 15_015),
+            tx(date(2026, 12, 1, hour: 0, minute: 1), 99_900) // 下個月唔入
         ]
         // 30015 / 30 = 1000.5 → 四捨五入 1001（截尾會得 1000）。
         XCTAssertEqual(
@@ -256,17 +256,17 @@ final class Round7StatsCorrectnessTests: XCTestCase {
 
     func testTrendWeekBucketsStartMondayInHongKong() {
         let entries = [
-            TrendCalculator.Entry(date: date(2026, 12, 6, 23, 59), minor: 400),
-            TrendCalculator.Entry(date: date(2026, 12, 7, 0, 1), minor: 100),
-            TrendCalculator.Entry(date: date(2026, 12, 13, 23, 59), minor: 200),
-            TrendCalculator.Entry(date: date(2026, 12, 14, 0, 1), minor: 800)
+            TrendCalculator.Entry(date: date(2026, 12, 6, hour: 23, minute: 59), minor: 400),
+            TrendCalculator.Entry(date: date(2026, 12, 7, hour: 0, minute: 1), minor: 100),
+            TrendCalculator.Entry(date: date(2026, 12, 13, hour: 23, minute: 59), minor: 200),
+            TrendCalculator.Entry(date: date(2026, 12, 14, hour: 0, minute: 1), minor: 800)
         ]
         let buckets = TrendCalculator.buckets(
             entries: entries, granularity: .week,
             referenceDate: date(2026, 12, 13), calendar: hkCalendar)
         // 最後一個 bucket = 今週（12-07 星期一至 12-13 星期日）。
         XCTAssertEqual(buckets.last?.totalMinor, 300)
-        XCTAssertEqual(buckets.last?.start, date(2026, 12, 7, 0, 0))
+        XCTAssertEqual(buckets.last?.start, date(2026, 12, 7, hour: 0, minute: 0))
         // 12-14 係下週，窗口外唔計；12-06 入上一個 bucket。
         XCTAssertEqual(buckets.reduce(0) { $0 + $1.totalMinor }, 700)
     }
