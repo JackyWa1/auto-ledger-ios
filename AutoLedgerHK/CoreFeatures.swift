@@ -3693,6 +3693,15 @@ enum LocalAIAnswer {
             || query.contains("外賣退款")
             || query.contains("外賣退回")
             || query.contains("餐廳退款")
+            // Round62 sweep：節日食品退款問法收入，
+            // 唔俾下面餐飲開支主題（月餅／生日蛋糕
+            // 字眼）搶走計支出。
+            || query.contains("月餅退款")
+            || query.contains("糭退款")
+            || query.contains("年糕退款")
+            || query.contains("湯圓退款")
+            || query.contains("聖誕大餐退款")
+            || query.contains("生日蛋糕退款")
             || query.contains("dining refund")
             || query.contains("restaurant refund")
             || query.contains("takeaway refund"))
@@ -3711,6 +3720,12 @@ enum LocalAIAnswer {
                                                    "餐廳退回",
                                                    "訂枱訂金退款",
                                                    "餐券退款",
+                                                   "月餅退款",
+                                                   "糭退款",
+                                                   "年糕退款",
+                                                   "湯圓退款",
+                                                   "聖誕大餐退款",
+                                                   "生日蛋糕退款",
                                                    "到會退款"],
                                  englishKeywords: ["dining refund",
                                                    "restaurant refund",
@@ -3735,6 +3750,7 @@ enum LocalAIAnswer {
             // Round61：節日食品／生日蛋糕問法餐飲
             // （送月餅／月餅禮盒送禮社交，守衛排除）。
             || query.contains("月餅") || query.contains("糭")
+            || query.contains("粽")
             || query.contains("湯圓") || query.contains("年糕")
             || query.contains("聖誕大餐")
             || query.contains("生日蛋糕")
@@ -3758,6 +3774,9 @@ enum LocalAIAnswer {
             && !query.contains("送月餅")
             && !query.contains("月餅禮盒")
             && !query.contains("送糭")
+            && !query.contains("送粽")
+            && !query.contains("糭禮盒")
+            && !query.contains("粽禮盒")
         if asksDiningExpense {
             let narrowKeywords: [String]?
             if query.contains("外賣")
@@ -3791,6 +3810,7 @@ enum LocalAIAnswer {
                                   "茶樓", "酒樓"]
             } else if query.contains("月餅")
                 || query.contains("糭")
+                || query.contains("粽")
                 || query.contains("湯圓")
                 || query.contains("年糕")
                 || query.contains("聖誕大餐")
@@ -3843,7 +3863,15 @@ enum LocalAIAnswer {
                                                    "keeta",
                                                    "takeaway",
                                                    "lunch",
-                                                   "dinner"])
+                                                   "dinner"],
+                                 // Round62 sweep：送禮商戶
+                                 // 含月餅／糭字眼都係社交，
+                                 // 唔計入自己食餐飲總額。
+                                 excludeKeywords: ["送月餅",
+                                                   "月餅禮盒",
+                                                   "送糭", "送粽",
+                                                   "糭禮盒",
+                                                   "粽禮盒"])
         }
         // Round44：買餸主題——買餸／街市／雜貨問法以
         // 前認唔到分類（分類名係「超市」），跌入今個月
@@ -3860,6 +3888,8 @@ enum LocalAIAnswer {
             || query.contains("買餸退款")
             || query.contains("買餸退回")
             || query.contains("街市退款")
+            || query.contains("年貨退款")
+            || query.contains("賀年食品退款")
             || query.contains("grocery refund")
             || query.contains("supermarket refund"))
             && !query.contains("交稅") && !query.contains("稅款")
@@ -3874,6 +3904,8 @@ enum LocalAIAnswer {
                                                    "百佳退款",
                                                    "惠康退款",
                                                    "街市退款",
+                                                   "年貨退款",
+                                                   "賀年食品退款",
                                                    "菜檔退款"],
                                  englishKeywords: ["grocery refund",
                                                    "supermarket refund",
@@ -5114,6 +5146,11 @@ enum LocalAIAnswer {
             // Round61：節日送禮退款問法收入社交。
             "節日禮物退款", "交換禮物退款",
             "生日飯退款", "中秋禮盒退款",
+            // Round62 sweep：賀年／月餅糭禮盒送禮退
+            // 款問法收入，唔俾社交開支主題搶走。
+            "賀年禮盒退款", "聖誕禮物退回",
+            "送糭退款", "月餅禮盒退款",
+            "糭禮盒退款",
             "lai see received", "red packet received"
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
@@ -5148,6 +5185,11 @@ enum LocalAIAnswer {
                                                    "交換禮物退款",
                                                    "生日飯退款",
                                                    "中秋禮盒退款",
+                                                   "賀年禮盒退款",
+                                                   "聖誕禮物退回",
+                                                   "送糭退款",
+                                                   "月餅禮盒退款",
+                                                   "糭禮盒退款",
                                                    "夾錢退款"],
                                  englishKeywords: ["lai see received",
                                                    "red packet received"])
@@ -5160,6 +5202,13 @@ enum LocalAIAnswer {
             "節日禮物", "節日禮盒", "生日飯",
             "交換禮物", "中秋禮盒", "賀年禮品",
             "利是封", "冬至飯",
+            // Round62 sweep：送月餅糭／禮盒／端午新
+            // 年拜年賀年禮盒／中秋飯做冬問法以前餐
+            // 飲守衛排除後社交又認唔到，跌總支出。
+            "送月餅", "月餅禮盒", "送糭", "送粽",
+            "糭禮盒", "粽禮盒", "端午禮盒",
+            "新年禮盒", "拜年禮物", "賀年禮盒",
+            "中秋飯", "做冬",
             "夾錢", "飯局", "慶功宴", "春茗",
             "喜酒", "人情費", "同學會",
             "social expense", "lai see",
@@ -5173,7 +5222,7 @@ enum LocalAIAnswer {
                 // Round61：僱主利是薪金，唔計社交支出。
                 "花紅利是", "利是花紅", "收工利是",
                 "公司利是", "老闆利是", "僱主利是",
-                "開工紅包",
+                "開工紅包", "花紅紅包",
                 "活動統籌薪金", "派對公司工資",
                 "派對公司收入", "婚禮", "婚宴",
                 // Round53 sweep：社交工資／派對公司獎
@@ -5213,7 +5262,16 @@ enum LocalAIAnswer {
                 || query.contains("賀年禮盒")
                 || query.contains("節日禮盒")
                 || query.contains("中秋禮盒")
-                || query.contains("賀年禮品") {
+                || query.contains("賀年禮品")
+                || query.contains("送月餅")
+                || query.contains("月餅禮盒")
+                || query.contains("送糭")
+                || query.contains("送粽")
+                || query.contains("糭禮盒")
+                || query.contains("粽禮盒")
+                || query.contains("端午禮盒")
+                || query.contains("新年禮盒")
+                || query.contains("拜年禮物") {
                 narrowKeywords = ["送禮", "生日禮物",
                                   "聖誕禮物", "交換禮物",
                                   "情人節禮物",
@@ -5222,15 +5280,18 @@ enum LocalAIAnswer {
                                   "節日禮物", "節日禮盒",
                                   "中秋禮盒", "端午禮盒",
                                   "新年禮盒", "賀年禮品",
-                                  "送糭",
+                                  "送糭", "送粽",
+                                  "糭禮盒", "粽禮盒",
+                                  "月餅禮盒", "拜年禮物",
                                   "賀年禮盒", "送月餅"]
             } else if query.contains("生日飯")
                 || query.contains("冬至飯")
-                || query.contains("中秋飯") {
+                || query.contains("中秋飯")
+                || query.contains("做冬") {
                 // Round61：生日飯／節日飯局窄主題。
                 narrowKeywords = ["生日飯", "冬至飯",
-                                  "中秋飯", "團年飯",
-                                  "開年飯"]
+                                  "中秋飯", "做冬",
+                                  "團年飯", "開年飯"]
             } else if query.contains("團年飯")
                 || query.contains("開年飯")
                 || query.contains("春茗") {
@@ -5963,7 +6024,7 @@ enum LocalAIAnswer {
         let asksEmployerLaiSee = [
             "開工利是", "花紅利是", "利是花紅",
             "收工利是", "公司利是", "老闆利是",
-            "僱主利是", "開工紅包"
+            "僱主利是", "開工紅包", "花紅紅包"
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
             && !query.contains("外傭") && !query.contains("姐姐")
@@ -5972,7 +6033,7 @@ enum LocalAIAnswer {
             let employerKeywords = [
                 "開工利是", "花紅利是", "利是花紅",
                 "收工利是", "公司利是", "老闆利是",
-                "僱主利是", "開工紅包"
+                "僱主利是", "開工紅包", "花紅紅包"
             ].filter { query.contains($0) }
             return TopicQuestion(labelZh: "開工利是",
                                  labelEn: "employer lai see",

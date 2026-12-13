@@ -2063,6 +2063,14 @@ enum BankMessageParser {
         if eWallet != nil, !octopusTopUp {
             category = .other
         }
+        // Round62：便利店／藥妝複合交易分類覆寫，唔俾
+        // 購物／便利店商戶表同各 kind 零售排除搶走；
+        // 八達通增值照舊交通轉賬。
+        if !octopusTopUp,
+           let convenienceCat = conveniencePharmacyCategory(
+               merchantLower: merchantLower, in: lower) {
+            category = convenienceCat
+        }
         // Round54：積分兌換機票分類照舊其他，唔俾商
         // 戶表「機票」搶做交通支出（方向上面已拗返
         // 轉賬）。
@@ -2748,6 +2756,12 @@ enum BankMessageParser {
                 return containsAny(lower, ["退款", "退回", "refund"])
             }
         }
+        // Round62：便利店代繳／點數卡／藥房配藥／藥妝
+        // 開支唔係收入，退款先係收入。
+        if conveniencePharmacyCategory(
+            merchantLower: lower, in: lower) != nil {
+            return containsAny(lower, ["退款", "退回", "refund"])
+        }
         // Round24：投資費用／買賣本金唔係收入——「證券佣金」
         // 有「佣金」、「孖展利息」有「利息」、新股退款有「退款」，
         // 唔排除嘅話捷徑金額 fallback 會全部當收入。股息／
@@ -3032,6 +3046,17 @@ enum BankMessageParser {
     static func isKnownExpenseMerchant(merchant: String, message: String) -> Bool {
         let lower = message.lowercased()
         let merchantLower = merchant.lowercased()
+        // Round62：便利店增值八達通係轉賬唔係消費商戶；
+        // 代繳／點數卡／藥房配藥／藥妝係支出商戶，
+        // 退款商戶唔係。
+        if isOctopusTopUp(merchant: merchant, message: message) {
+            return false
+        }
+        if conveniencePharmacyCategory(
+            merchantLower: merchantLower, in: lower) != nil {
+            return !containsAny(merchantLower + lower,
+                                ["退款", "退回", "refund"])
+        }
         // Round60：錢包增值提現朋友轉帳／消費券回贈商戶
         // 唔係消費商戶；錢包付款零售商戶唔入 eWalletKind。
         if let eWallet = eWalletKind(
@@ -3661,6 +3686,14 @@ enum BankMessageParser {
                 return false
             }
         }
+        // Round62：便利店代繳／買點數卡／藥房配藥
+        // 「轉賬成功」係俾外人嘅錢，唔係自己戶口轉賬；
+        // 便利店增值八達通照舊係強轉賬（上面已判）。
+        if conveniencePharmacyCategory(
+            merchantLower: lower, in: lower) != nil,
+           !isOctopusTopUp(merchant: "", message: text) {
+            return false
+        }
         // Round25：過大禮／人情／婚宴訂金「轉賬成功」係俾
         // 外人嘅錢，唔係自己戶口之間轉賬，唔算強轉賬字眼；
         // 信用卡還款／增值照舊係。
@@ -3958,7 +3991,15 @@ enum BankMessageParser {
         let lower = (merchant + " " + message).lowercased()
         if isOctopusTopUp(merchant: merchant, message: message) {
             let source: String
-            if lower.contains("現金") || lower.contains("cash") {
+            // Round62：便利店增值八達通通常現金增值，
+            // 冇信用卡／銀行證據唔好當信用卡扣。
+            if (lower.contains("現金") || lower.contains("cash")
+                || containsAny(lower, convenienceMerchantKeywords))
+                && !containsAny(lower, ["信用卡", "credit card",
+                                        "mox", "wallet", "銀包",
+                                        "apple pay", "銀行",
+                                        "自動增值", "auto-reload",
+                                        "auto reload"]) {
                 source = "現金"
             } else if (lower.contains("銀行") || lower.contains("bank")
                         || lower.contains("戶口") || lower.contains("帳戶")
@@ -3972,6 +4013,12 @@ enum BankMessageParser {
                 source = "信用卡"
             }
             return (source, "八達通")
+        }
+        // Round62：便利店代繳／點數卡／藥房配藥／藥妝
+        // 係外部收支，唔填轉賬目的地。
+        if conveniencePharmacyCategory(
+            merchantLower: merchant.lowercased(), in: lower) != nil {
+            return nil
         }
         // Round23：按揭還款唔係入信用卡戶口，唔填轉賬目的地。
         if isMortgageRepaymentWording(lower) {
@@ -8420,7 +8467,8 @@ enum BankMessageParser {
         "荷葉飯", "盆菜", "酸菜魚", "水煮魚",
         // Round61：節日食品（自己食）餐飲——月餅／
         // 糭／年糕／湯圓／節日大餐以前零命中跌其他；
-        // 送月餅／月餅禮盒送禮社交排後覆寫，唔搶。
+        // 送月餅／月餅禮盒／送糭禮盒送禮社交經
+        // diningSocialKeywords 返社交，唔搶（R62）。
         "月餅", "鹹肉糭", "豆沙糭", "糭", "粽",
         "年糕", "湯圓", "聖誕大餐", "聖誕自助餐",
         "除夕大餐", "情人節大餐", "母親節大餐",
@@ -8501,6 +8549,14 @@ enum BankMessageParser {
         // 食嘅社交飯局（跟生日宴／團年飯），唔係一
         // 般餐飲；生日蛋糕照舊餐飲。
         "生日飯", "冬至飯", "中秋飯",
+        // Round62 sweep 修 Round61：送月餅／月餅禮
+        // 盒／送糭送粽／糭粽禮盒係送禮社交，唔係自
+        // 己食餐飲——classify 餐飲預檢排社交之前先
+        // return，裸月餅／糭入 diningExpense 後呢啲
+        // 複合詞俾餐飲搶走（方向照支出、退款照收
+        // 入，分類經呢度返社交）。
+        "送月餅", "月餅禮盒", "送糭", "送粽",
+        "糭禮盒", "粽禮盒",
         "晚宴",
         "birthday banquet", "birthday dinner party"
     ]
@@ -14927,7 +14983,7 @@ enum BankMessageParser {
             // 排，歸薪金）。
             + travelTransportKeywords
             + travelTransportIncomeKeywords),
-        (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店", "vango"]),
+        (.convenience, ["7-eleven", "7-11", "7仔", "circle k", "circlek", "ok便利店", "ok 便利店", "便利店", "vango", "van go"]),
         (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
             // Round17 家庭買餸／嬰兒用品
             "買餸", "奶粉", "尿片", "尿布"]
@@ -15230,8 +15286,97 @@ enum BankMessageParser {
         return true
     }
 
+    // Round62：便利店／藥妝複合交易按性質分，唔俾商戶名搶走——
+    // 便利店代繳水電煤電話寬頻係家居水電（唔係便利店消費）、
+    // 便利店買遊戲點數卡係娛樂、萬寧／屈臣氏藥房配藥買藥係
+    // 醫療（藥妝鏈買藥妝先係購物）、超市買藥妝日用品照超市、
+    // 裸藥妝／藥妝店係美容。便利店增值八達通唔入呢度，照舊
+    // isOctopusTopUp 轉賬交通；薪金工資收入佣金獎金津貼唔入，
+    // 照跟薪金。以前各 kind 嘅零售商戶排除令「7-Eleven代繳
+    // 電費」跌便利店、「便利店買遊戲點數卡」跌便利店、
+    // 「萬寧藥房配藥」跌購物、「OK便利店／CircleK／7仔」
+    // 無空格寫法更係未知商戶。
+    private static let convenienceMerchantKeywords = [
+        "7-eleven", "7-11", "7仔", "circle k", "circlek",
+        "ok便利店", "ok 便利店", "便利店", "vango", "van go"
+    ]
+    private static let pharmacyChainKeywords = [
+        "萬寧", "屈臣氏", "mannings", "watsons",
+        "松本清", "matsukiyo"
+    ]
+    private static func conveniencePharmacyCategory(
+        merchantLower: String, in lower: String
+    ) -> ExpenseCategory? {
+        let text = merchantLower + " " + lower
+        if containsAny(text, ["薪金", "工資", "佣金", "獎金",
+                              "津貼", "員工收入", "便利店收入",
+                              "萬寧收入", "屈臣氏收入"]) {
+            return nil
+        }
+        if isOctopusTopUp(merchant: merchantLower, message: lower) {
+            return nil
+        }
+        let isConvenience = containsAny(
+            text, convenienceMerchantKeywords)
+        // 便利店繳費：代繳／繳交 + 水電煤電話寬頻，先係家居。
+        let utilityNouns = ["電費", "水費", "煤氣費", "水電煤",
+                            "水電費", "電話費", "寬頻費",
+                            "上網費", "中電", "港燈", "煤氣公司",
+                            "水務署"]
+        if containsAny(text, utilityNouns),
+           containsAny(text, ["代繳", "繳費", "繳交", "交費",
+                              "繳付", "交電費", "交水費",
+                              "交煤氣費", "交電話費",
+                              "交寬頻費"]),
+           isConvenience || text.contains("代繳") {
+            return .home
+        }
+        // 買點數卡／遊戲點數：邊度買都係娛樂課金。
+        if containsAny(text, ["遊戲點數卡", "遊戲點數",
+                              "點數卡", "課金卡",
+                              "遊戲儲值卡", "遊戲儲值"]) {
+            return .entertainment
+        }
+        // 藥房配藥／藥妝鏈藥房櫃位：醫療，唔係購物。
+        if containsAny(text, ["萬寧藥房", "屈臣氏藥房",
+                              "藥房配藥", "藥房買藥",
+                              "藥劑師配藥", "處方配藥"])
+            || (containsAny(text, pharmacyChainKeywords + ["藥房"])
+                && containsAny(text, ["配藥", "買藥", "處方藥",
+                                      "藥費"])) {
+            return .medical
+        }
+        // 藥妝分流：超市買照超市、藥妝鏈買照購物、
+        // 裸藥妝／藥妝店先美容。
+        if text.contains("藥妝") {
+            if containsAny(text, ["百佳", "惠康", "超市", "一田",
+                                  "759", "阿信屋", "佳寶", "大生",
+                                  "優品360", "wellcome",
+                                  "parknshop"]) {
+                return .supermarket
+            }
+            if containsAny(text, pharmacyChainKeywords) {
+                return .shopping
+            }
+            return .beauty
+        }
+        // 無空格／俗稱便利店寫法（商戶表以外嗰啲）。
+        if containsAny(merchantLower,
+                       ["7仔", "circlek", "ok便利店", "van go"]) {
+            return .convenience
+        }
+        return nil
+    }
+
     private static func classify(merchant: String, messageLower: String) -> ExpenseCategory {
         let merchantLower = merchant.lowercased()
+        // Round62：便利店／藥妝複合交易先按性質分
+        // （代繳家居、點數卡娛樂、藥房配藥醫療、
+        // 藥妝按渠道分超市／購物／美容）。
+        if let convenienceCat = conveniencePharmacyCategory(
+            merchantLower: merchantLower, in: messageLower) {
+            return convenienceCat
+        }
         // Round36：外傭預檢——外傭膳食津貼（津貼薪金）、
         // 外傭月薪長期服務金（薪金）、外傭簽證費（移民
         // 雜費）、外傭驗身費（醫療）一律家居水電，中介費
@@ -16005,7 +16150,7 @@ enum BankMessageParser {
                         "老花眼鏡", "住院保險", "危疾保險", "自願醫保",
                         "醫療券", "nursing home", "elderly care",
                         "hearing aid", "wheelchair"]),
-            (.convenience, ["7-eleven", "7-11", "circle k", "ok 便利店", "便利店"]),
+            (.convenience, ["7-eleven", "7-11", "7仔", "circle k", "circlek", "ok便利店", "ok 便利店", "便利店", "vango", "van go"]),
             (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]
              + babySupermarketKeywords
              // Round43：買餸餸菜食材全文鏡像（未知商戶靠
@@ -19517,6 +19662,9 @@ enum BankMessageParser {
         "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士",
         "小巴", "停車場", "隧道", "油站", "一田", "AEON", "759",
         "Market Place", "City'super", "大生", "UNY", "OK 便利店",
+        // Round62：便利店俗稱／藥妝複合簡寫，冇商戶標籤都抽到。
+        "OK便利店", "CircleK", "7仔", "便利店代繳", "萬寧藥房",
+        "屈臣氏藥房", "藥妝店", "藥妝", "遊戲點數卡", "點數卡",
         "豐澤", "百老匯", "醫院", "診所", "藥房", "中電", "港燈",
         "煤氣", "水務", "戲院", "拼多多", "便利店", "香港寬頻", "數碼通",
         "CLP POWER", "TOWNGAS", "HK ELECTRIC", "HKBN",
@@ -20601,6 +20749,7 @@ enum BankMessageParser {
         "中秋送禮", "端午禮盒", "端午送禮",
         "新年禮盒", "賀年禮品", "賀年送禮",
         "拜年禮物", "送糭", "送粽", "糭禮盒",
+        "粽禮盒",
         "聖誕送禮", "利是封", "利是支出",
         "派利是錢", "生日飯", "冬至飯",
         "中秋飯", "做冬", "花紅利是",
@@ -20613,7 +20762,7 @@ enum BankMessageParser {
         "聖誕自助餐", "除夕大餐", "節日大餐",
         "情人節大餐", "母親節大餐",
         "父親節大餐", "中秋大餐", "生日蛋糕",
-        "月餅", "鹹肉糭", "豆沙糭", "糭",
+        "月餅", "鹹肉糭", "豆沙糭", "糭", "粽",
         "年糕", "湯圓", "辦年貨", "年貨退款",
         "賀年食品退款", "賀年食品", "年貨",
         // Round54 sweep：教育回贈／工資佣金獎金複
