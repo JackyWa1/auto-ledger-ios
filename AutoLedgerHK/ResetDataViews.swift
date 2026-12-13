@@ -38,7 +38,9 @@ enum DataResetter {
         OnboardingPolicy.completedKey,
         "wishlistNickname", "widgetTodayExpenseMinor", "widgetPendingCount",
         "widgetDisplayCurrency", "widgetHideBalances",
-        "widgetSnapshotDay", "widgetLanguage"
+        "widgetSnapshotDay", "widgetLanguage",
+        "widgetMonthExpenseMinor", "widgetBudgetMinor",
+        "widgetRecentMerchant", "widgetRecentExpenseMinor"
     ]
 
     static let resetPrefixes = ["monthlyNote-", "receiptPhoto-", "budgetAlerted-"]
@@ -78,6 +80,10 @@ enum DataResetter {
                               forKey: "widgetSnapshotDay")
             groupDefaults.set(AppLanguage.isEnglish ? "en" : "zh-Hant",
                               forKey: "widgetLanguage")
+            groupDefaults.set(0, forKey: "widgetMonthExpenseMinor")
+            groupDefaults.set(0, forKey: "widgetBudgetMinor")
+            groupDefaults.set("", forKey: "widgetRecentMerchant")
+            groupDefaults.set(0, forKey: "widgetRecentExpenseMinor")
         }
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()

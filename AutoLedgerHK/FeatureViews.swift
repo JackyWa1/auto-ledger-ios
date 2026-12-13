@@ -16,7 +16,7 @@ enum WidgetSnapshot {
         transactions: [LedgerTransaction],
         reference: Date = Date(),
         calendar: Calendar = .current
-    ) -> (todayExpenseMinor: Int, pendingCount: Int) {
+    ) -> (todayExpenseMinor: Int, pendingCount: Int, monthExpenseMinor: Int, recentMerchant: String, recentExpenseMinor: Int) {
         let today = calendar.startOfDay(for: reference)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today
         // Round8：只計目前帳本（同帳目／統計／戶口頁一致）。
@@ -24,17 +24,32 @@ enum WidgetSnapshot {
         // 以前 filter 三次掃晒全部交易。
         var todayExpense = 0
         var pending = 0
+        var monthExpense = 0
+        var recentMerchant = ""
+        var recentExpense = 0
+        var recentDate = Date.distantPast
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? today
+        let nextMonth = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? tomorrow
         for transaction in transactions
         where transaction.ledgerName == FeatureStore.currentLedger && !transaction.isTrashed {
             if transaction.status == .pending {
                 pending += 1
-            } else if transaction.status == .confirmed && transaction.direction == .expense
-                        && transaction.createdAt >= today && transaction.createdAt < tomorrow {
-                // v4.1.4：全部貨幣換算做顯示貨幣先加總（同 AI「今日支出」一致）。
-                todayExpense += FeatureStore.convertedMinor(for: transaction)
+            } else if transaction.status == .confirmed && transaction.direction == .expense {
+                let converted = FeatureStore.convertedMinor(for: transaction)
+                if transaction.createdAt >= today && transaction.createdAt < tomorrow {
+                    todayExpense += converted
+                }
+                if transaction.createdAt >= monthStart && transaction.createdAt < nextMonth {
+                    monthExpense += converted
+                }
+                if transaction.createdAt <= reference && transaction.createdAt > recentDate {
+                    recentDate = transaction.createdAt
+                    recentMerchant = String(transaction.merchant.prefix(24))
+                    recentExpense = converted
+                }
             }
         }
-        return (todayExpense, pending)
+        return (todayExpense, pending, monthExpense, recentMerchant, recentExpense)
     }
 
     /// Round18：快照係邊一日嘅「今日支出」。以前快照冇日期，用家
@@ -61,13 +76,20 @@ enum WidgetSnapshot {
         // 讀 app 嘅 standard defaults，冇語言就永遠中文標籤。
         let snapshotDay = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
+        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+        let budgetMinor = (budgetHKD > 0 && budgetHKD.isFinite)
+            ? FeatureStore.convertedMinor(amountMinor: Int(budgetHKD * 100.0), currencyCode: "HKD") : 0
         let values: [(String, Any)] = [
             ("widgetTodayExpenseMinor", todayExpense),
             ("widgetPendingCount", pending),
             ("widgetDisplayCurrency", FeatureStore.displayCurrency),
             ("widgetHideBalances", FeatureStore.hideBalances),
             ("widgetSnapshotDay", snapshotDay),
-            ("widgetLanguage", language)
+            ("widgetLanguage", language),
+            ("widgetMonthExpenseMinor", figures.monthExpenseMinor),
+            ("widgetBudgetMinor", budgetMinor),
+            ("widgetRecentMerchant", figures.recentMerchant),
+            ("widgetRecentExpenseMinor", figures.recentExpenseMinor)
         ]
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
             for (key, value) in values { defaults.set(value, forKey: key) }

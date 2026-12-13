@@ -1,141 +1,192 @@
 import SwiftUI
 import WidgetKit
 
+// Meowneys Widget 款 A：深啡奶油。小／中／鎖屏。
 struct LedgerEntry: TimelineEntry {
     var date: Date
     var todayExpenseMinor: Int
     var pendingCount: Int
+    var monthExpenseMinor: Int
+    var budgetMinor: Int
+    var recentMerchant: String
+    var recentExpenseMinor: Int
     var displayCurrency: String
     var hideBalances: Bool
-    // Round18：跟 app 介面語言（快照寫入），唔再永遠中文標籤。
     var isEnglish: Bool
+    var budgetFraction: Double {
+        guard budgetMinor > 0 else { return 0 }
+        return min(1, max(0, Double(monthExpenseMinor) / Double(budgetMinor)))
+    }
+    var budgetPercent: Int { Int((budgetFraction * 100).rounded()) }
+    var dailyAverageMinor: Int {
+        monthExpenseMinor / max(1, Calendar.current.component(.day, from: date))
+    }
 }
 
 struct LedgerProvider: TimelineProvider {
     func placeholder(in context: Context) -> LedgerEntry {
-        LedgerEntry(date: Date(), todayExpenseMinor: 0, pendingCount: 0,
+        LedgerEntry(date: Date(), todayExpenseMinor: 12800, pendingCount: 2,
+                    monthExpenseMinor: 342000, budgetMinor: 550000,
+                    recentMerchant: "午餐", recentExpenseMinor: 5800,
                     displayCurrency: "HKD", hideBalances: false, isEnglish: false)
     }
-
     func getSnapshot(in context: Context, completion: @escaping (LedgerEntry) -> Void) {
-        // Round18：widget gallery 預覽唔好顯示真金額／待確認數，
-        // 用示範數字（隱藏結餘開咗固然遮，冇開都唔應該喺揀
-        // widget 嗰陣俾人睇到今日使咗幾多）。
         if context.isPreview {
-            completion(LedgerEntry(date: Date(), todayExpenseMinor: 12800, pendingCount: 2,
-                                   displayCurrency: "HKD", hideBalances: false,
-                                   isEnglish: currentEntry().isEnglish))
-            return
+            var demo = placeholder(in: context)
+            demo.isEnglish = currentEntry().isEnglish
+            completion(demo); return
         }
         completion(currentEntry())
     }
-
     func getTimeline(in context: Context, completion: @escaping (Timeline<LedgerEntry>) -> Void) {
-        let entry = currentEntry()
         let now = Date()
         let nextHour = Calendar.current.date(byAdding: .hour, value: 1, to: now) ?? now
-        // Round18：午夜準時刷新——以前固定一小時後，23:30 刷新嘅
-        // timeline 會將尋日支出顯示到 00:30 先變。快照日檢查
-        // （currentEntry）係第二重保險，呢度令佢準時歸零。
-        let startOfToday = Calendar.current.startOfDay(for: now)
-        let nextMidnight = Calendar.current.date(byAdding: .day, value: 1, to: startOfToday) ?? nextHour
-        completion(Timeline(entries: [entry], policy: .after(min(nextHour, nextMidnight))))
+        let start = Calendar.current.startOfDay(for: now)
+        let midnight = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? nextHour
+        completion(Timeline(entries: [currentEntry()], policy: .after(min(nextHour, midnight))))
     }
-
     private func currentEntry() -> LedgerEntry {
-        var expense = 0
-        var pending = 0
-        var currency = "HKD"
-        var hideBalances = false
-        var isEnglish = false
-        if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
-            expense = defaults.integer(forKey: "widgetTodayExpenseMinor")
-            // Round18：快照唔係今日（過午夜未開 app、舊版冇日期）
-            // 就唔好將尋日支出當今日；待確認數照顯示。
-            // 同 app 嘅 WidgetSnapshot.displayedTodayExpenseMinor 一致。
-            let snapshotDay = defaults.object(forKey: "widgetSnapshotDay") as? Double
-            if let snapshotDay = snapshotDay, snapshotDay > 0,
-               Calendar.current.isDate(Date(timeIntervalSince1970: snapshotDay),
-                                       inSameDayAs: Date()) {
-                // 今日快照，照用
-            } else {
-                expense = 0
+        var today = 0, pending = 0, month = 0, budget = 0, recent = 0
+        var merchant = "", currency = "HKD", hide = false, english = false
+        if let d = UserDefaults(suiteName: "group.com.wong.autoledger") {
+            today = d.integer(forKey: "widgetTodayExpenseMinor")
+            let day = d.object(forKey: "widgetSnapshotDay") as? Double
+            let snapDate = day.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+            if snapDate.map({ Calendar.current.isDateInToday($0) }) != true { today = 0 }
+            if snapDate.map({ Calendar.current.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
+                month = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
             }
-            pending = max(0, defaults.integer(forKey: "widgetPendingCount"))
-            // Round18：貨幣代碼正規化——空字串／細階唔好顯示成
-            // 「 128.00」或者將 jpy 當兩位小數。
-            let storedCurrency = (defaults.string(forKey: "widgetDisplayCurrency") ?? "HKD")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .uppercased()
-            currency = storedCurrency.isEmpty ? "HKD" : storedCurrency
-            hideBalances = defaults.bool(forKey: "widgetHideBalances")
-            isEnglish = defaults.string(forKey: "widgetLanguage") == "en"
+            pending = max(0, d.integer(forKey: "widgetPendingCount"))
+            budget = max(0, d.integer(forKey: "widgetBudgetMinor"))
+            merchant = d.string(forKey: "widgetRecentMerchant") ?? ""
+            recent = max(0, d.integer(forKey: "widgetRecentExpenseMinor"))
+            let stored = (d.string(forKey: "widgetDisplayCurrency") ?? "HKD")
+                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            currency = stored.isEmpty ? "HKD" : stored
+            hide = d.bool(forKey: "widgetHideBalances")
+            english = d.string(forKey: "widgetLanguage") == "en"
         }
-        return LedgerEntry(date: Date(), todayExpenseMinor: expense, pendingCount: pending,
-                           displayCurrency: currency, hideBalances: hideBalances,
-                           isEnglish: isEnglish)
+        return LedgerEntry(date: Date(), todayExpenseMinor: today, pendingCount: pending,
+                           monthExpenseMinor: month, budgetMinor: budget,
+                           recentMerchant: merchant, recentExpenseMinor: recent,
+                           displayCurrency: currency, hideBalances: hide, isEnglish: english)
+    }
+}
+
+private enum WT {
+    static let cream = Color(red: 245.0/255, green: 239.0/255, blue: 232.0/255)
+    static let muted = cream.opacity(0.72)
+    static let blue = Color(red: 0, green: 153.0/255, blue: 1)
+    static let orange = Color(red: 1, green: 149.0/255, blue: 0)
+    static var gradient: LinearGradient {
+        LinearGradient(colors: [Color(red: 32.0/255, green: 23.0/255, blue: 20.0/255),
+                                Color(red: 58.0/255, green: 42.0/255, blue: 36.0/255),
+                                Color(red: 39.0/255, green: 75.0/255, blue: 102.0/255)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
 struct LedgerWidgetView: View {
     var entry: LedgerEntry
-    @Environment(\.colorScheme) private var colorScheme
-
-    // Round17：widget 底跟系統深淺，唔係 app 嘅深啡底。淺色底
-    // （約 #F2F2F7）上面 accent #0099FF 得 2.69:1、系統橙
-    // #FF9500 得 1.97:1，caption 細字唔合格；淺色模式改用深
-    // 一級（#0066CC 4.99:1、#A85B00 4.52:1），深色模式不變。
-    private var accentColor: Color {
-        colorScheme == .light
-            ? Color(red: 0.0, green: 102.0 / 255.0, blue: 204.0 / 255.0)
-            : Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0)
-    }
-
-    private var pendingColor: Color {
-        colorScheme == .light
-            ? Color(red: 168.0 / 255.0, green: 91.0 / 255.0, blue: 0.0)
-            : .orange
-    }
-
-    private var expenseText: String {
+    @Environment(\.widgetFamily) private var family
+    private func money(_ minor: Int) -> String {
         if entry.hideBalances { return "****" }
-        // Round10：KRW 同 JPY 一樣零小數位（以前 KRW 除 100 顯示，
-        // 差 100 倍）；金額加千分位，同 app 入面格式一致。
         let code = entry.displayCurrency.uppercased()
-        let zeroDecimal = code == "JPY" || code == "KRW"
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = zeroDecimal ? 0 : 2
-        formatter.maximumFractionDigits = zeroDecimal ? 0 : 2
-        let divisor = zeroDecimal ? 1.0 : 100.0
-        let text = formatter.string(
-            from: NSNumber(value: Double(entry.todayExpenseMinor) / divisor)) ?? "0"
-        return code + " " + text
+        let zero = code == "JPY" || code == "KRW"
+        let f = NumberFormatter(); f.numberStyle = .decimal
+        f.minimumFractionDigits = zero ? 0 : 2; f.maximumFractionDigits = zero ? 0 : 2
+        return code + " " + (f.string(from: NSNumber(value: Double(minor) / (zero ? 1 : 100))) ?? "0")
     }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Meowneys", systemImage: "wallet.pass.fill")
-                .font(.caption)
-                .foregroundStyle(accentColor)
-            Text(entry.isEnglish ? "Today's spending" : "今日支出")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            // v4.1.4：今日支出已經換算做顯示貨幣（見 WidgetSnapshot.update）；
-            // JPY／KRW 冇小數位，其他貨幣兩位小數；隱藏結餘開咗就顯示「****」。
-            Text(expenseText)
-                .font(.title3)
-                .fontWeight(.bold)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            Text(entry.isEnglish
-                 ? "Pending: \(entry.pendingCount)"
-                 : "待確認 " + String(entry.pendingCount) + " 筆")
-                .font(.caption)
-                .foregroundStyle(entry.pendingCount > 0 ? pendingColor : .secondary)
+    @ViewBuilder private var badge: some View {
+        if entry.pendingCount > 0 {
+            Text(entry.isEnglish ? "Pending \(entry.pendingCount)" : "待確認 \(entry.pendingCount)")
+                .font(.caption2).fontWeight(.bold).foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(WT.orange, in: Capsule())
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(4)
+    }
+    private var budgetBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.22))
+                    Capsule().fill(entry.budgetFraction >= 1 ? WT.orange : WT.blue)
+                        .frame(width: max(6, geo.size.width * entry.budgetFraction))
+                }
+            }.frame(height: 7)
+            HStack {
+                Text(entry.isEnglish ? "Budget \(entry.budgetPercent)%" : "預算 \(entry.budgetPercent)%")
+                Spacer(); badge
+            }.font(.caption2).foregroundStyle(WT.muted)
+        }
+    }
+    private var header: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "pawprint.fill").foregroundStyle(WT.blue)
+            Text("Meowneys").fontWeight(.bold)
+            Spacer()
+            Text(entry.isEnglish ? "Today" : "今日支出")
+        }.font(.caption).foregroundStyle(WT.cream)
+    }
+    var body: some View {
+        Group {
+            switch family {
+            case .accessoryCircular:
+                ZStack {
+                    AccessoryWidgetBackground()
+                    VStack(spacing: 1) {
+                        Image(systemName: "pawprint.fill").font(.caption2)
+                        Text(money(entry.todayExpenseMinor)).font(.caption2).fontWeight(.bold)
+                            .lineLimit(1).minimumScaleFactor(0.5)
+                    }
+                }
+            case .accessoryRectangular:
+                HStack(spacing: 6) {
+                    Image(systemName: "pawprint.fill")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(entry.isEnglish ? "Today's spending" : "今日支出").font(.caption2)
+                        Text(money(entry.todayExpenseMinor)).font(.headline)
+                            .lineLimit(1).minimumScaleFactor(0.6)
+                    }
+                    Spacer()
+                    if entry.pendingCount > 0 {
+                        Text("\(entry.pendingCount)").font(.caption).fontWeight(.bold)
+                            .padding(5).background(Circle().stroke(lineWidth: 1.5))
+                    }
+                }
+            case .systemMedium:
+                VStack(alignment: .leading, spacing: 6) {
+                    header
+                    Text(money(entry.todayExpenseMinor)).font(.title).fontWeight(.heavy)
+                        .foregroundStyle(WT.cream).lineLimit(1).minimumScaleFactor(0.6)
+                    if entry.budgetMinor > 0 { budgetBar }
+                    HStack(spacing: 12) {
+                        Text((entry.isEnglish ? "Month " : "本月 ") + money(entry.monthExpenseMinor))
+                        Text((entry.isEnglish ? "Avg/day " : "每日平均 ") + money(entry.dailyAverageMinor))
+                        Spacer()
+                        if entry.budgetMinor <= 0 { badge }
+                    }.font(.caption2).foregroundStyle(WT.muted).lineLimit(1).minimumScaleFactor(0.7)
+                    if !entry.recentMerchant.isEmpty && !entry.hideBalances {
+                        Text((entry.isEnglish ? "Recent: " : "最近：") + entry.recentMerchant
+                             + " " + money(entry.recentExpenseMinor))
+                            .font(.caption2).foregroundStyle(WT.muted).lineLimit(1)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            default:
+                VStack(alignment: .leading, spacing: 6) {
+                    header
+                    Text(money(entry.todayExpenseMinor)).font(.title2).fontWeight(.heavy)
+                        .foregroundStyle(WT.cream).lineLimit(1).minimumScaleFactor(0.55)
+                    Spacer(minLength: 0)
+                    if entry.budgetMinor > 0 { budgetBar } else {
+                        HStack {
+                            Text((entry.isEnglish ? "Month " : "本月 ") + money(entry.monthExpenseMinor))
+                            Spacer(); badge
+                        }.font(.caption2).foregroundStyle(WT.muted).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+        }.widgetURL(URL(string: "meowneys://open"))
     }
 }
 
@@ -144,10 +195,10 @@ struct AutoLedgerWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "AutoLedgerWidget", provider: LedgerProvider()) { entry in
             LedgerWidgetView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
+                .containerBackground(for: .widget) { WT.gradient }
         }
         .configurationDisplayName("Meowneys")
-        .description("今日支出同待確認交易數。Today's spending and pending count.")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .description("今日支出、預算進度同待確認。Today's spending, budget and pending.")
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular])
     }
 }
