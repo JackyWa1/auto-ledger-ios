@@ -1537,6 +1537,13 @@ enum BankMessageParser {
             case .voucherIncome, .walletIncome:
                 direction = .income
                 directionAmbiguous = false
+            case .fee:
+                // Round61 sweep：增值提現手續費係支出，
+                // 退款先係收入。
+                direction = containsAny(
+                    lower, ["退款", "退回", "refund"])
+                    ? .income : .expense
+                directionAmbiguous = false
             }
         }
         // Round54：積分／里數／優惠券兌換機票酒店唔
@@ -2737,7 +2744,7 @@ enum BankMessageParser {
             switch eWallet {
             case .voucherIncome, .walletIncome:
                 return true
-            case .topUp, .withdraw, .friendTransfer:
+            case .topUp, .withdraw, .friendTransfer, .fee:
                 return containsAny(lower, ["退款", "退回", "refund"])
             }
         }
@@ -3027,8 +3034,11 @@ enum BankMessageParser {
         let merchantLower = merchant.lowercased()
         // Round60：錢包增值提現朋友轉帳／消費券回贈商戶
         // 唔係消費商戶；錢包付款零售商戶唔入 eWalletKind。
-        if eWalletKind(in: merchantLower, merchantLower: merchantLower) != nil {
-            return false
+        if let eWallet = eWalletKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            // Round61 sweep：增值提現手續費商戶係支出
+            // 商戶，其餘錢包商戶唔係。
+            return eWallet == .fee
         }
         // Round23：收租／租金收入／按揭回贈係業主收入，唔係
         // 消費商戶——唔排除嘅話捷徑金額 fallback 會將收租當
@@ -3647,7 +3657,7 @@ enum BankMessageParser {
             switch eWallet {
             case .topUp, .withdraw, .friendTransfer:
                 return true
-            case .voucherIncome, .walletIncome:
+            case .voucherIncome, .walletIncome, .fee:
                 return false
             }
         }
@@ -3988,7 +3998,7 @@ enum BankMessageParser {
                 return (wallet, "銀行")
             case .friendTransfer:
                 return (wallet, "")
-            case .voucherIncome, .walletIncome:
+            case .voucherIncome, .walletIncome, .fee:
                 return nil
             }
         }
@@ -4330,6 +4340,13 @@ enum BankMessageParser {
         let merchantLower = merchant.lowercased()
         let lower = message.lowercased()
         let combined = merchantLower + " " + lower
+        // Round61 sweep：八達通增值回贈／交通津貼增
+        // 值／增值手續費唔係增值本金轉賬，各跟收入
+        // 其他／薪金／費用支出。
+        if containsAny(combined, ["回贈", "津貼", "補貼",
+                                  "手續費", "服務費"]) {
+            return false
+        }
         let compact = String(combined.filter { $0.isLetter || $0.isNumber })
         if compact.contains("ocloctopus") {
             return true
@@ -8401,6 +8418,14 @@ enum BankMessageParser {
         "皮蛋瘦肉粥", "艇仔粥", "魚片粥", "油炸鬼",
         "牛脷酥", "鹹煎餅", "糯米雞", "珍珠雞",
         "荷葉飯", "盆菜", "酸菜魚", "水煮魚",
+        // Round61：節日食品（自己食）餐飲——月餅／
+        // 糭／年糕／湯圓／節日大餐以前零命中跌其他；
+        // 送月餅／月餅禮盒送禮社交排後覆寫，唔搶。
+        "月餅", "鹹肉糭", "豆沙糭", "糭", "粽",
+        "年糕", "湯圓", "聖誕大餐", "聖誕自助餐",
+        "除夕大餐", "情人節大餐", "母親節大餐",
+        "父親節大餐", "中秋大餐", "節日大餐",
+        "mooncake", "rice dumpling",
         "烤魚", "麻辣香鍋", "乾鍋", "滷水", "滷味",
         "鹵水", "臘味", "散水餅", "唐餅", "到會",
         "宴會到會", "餐券", "食券", "餐飲券",
@@ -8472,6 +8497,10 @@ enum BankMessageParser {
     /// 喪禮學校慣例，喺 diningKind 排除。
     private static let diningSocialKeywords = [
         "壽宴", "彌月宴", "生日宴", "入伙宴", "喜宴",
+        // Round61：生日飯／冬至飯／中秋飯係同親友
+        // 食嘅社交飯局（跟生日宴／團年飯），唔係一
+        // 般餐飲；生日蛋糕照舊餐飲。
+        "生日飯", "冬至飯", "中秋飯",
         "晚宴",
         "birthday banquet", "birthday dinner party"
     ]
@@ -8498,6 +8527,9 @@ enum BankMessageParser {
         "餐廳退款", "餐廳退回", "訂枱訂金退款",
         "訂座訂金退款", "餐券退款", "食券退款",
         "到會退款", "盆菜退款", "點心退款",
+        // Round61：節日食品／生日蛋糕退款收入餐飲。
+        "月餅退款", "糭退款", "年糕退款",
+        "湯圓退款", "聖誕大餐退款", "生日蛋糕退款",
         "糖水退款", "甜品退款", "咖啡退款",
         "奶茶退款", "火鍋退款", "燒肉退款",
         "壽司退款", "茶餐廳退款", "大排檔退款",
@@ -8757,6 +8789,9 @@ enum BankMessageParser {
         "超市消費", "買餸開支", "買餸支出",
         "街市開支", "超市送貨費", "買餸送貨費",
         "超市會員費", "超市會員年費", "超市禮券",
+        // Round61：辦年貨／賀年食品係屋企買餸儲糧
+        // 超市（賀年禮盒送禮先係社交）。
+        "辦年貨", "年貨開支", "年貨", "賀年食品",
         "超市券", "蔬菜", "青菜", "生果", "水果",
         "西瓜", "士多啤梨", "提子", "芒果", "榴槤",
         "車厘子", "藍莓", "牛油果", "番茄", "薯仔",
@@ -8817,6 +8852,7 @@ enum BankMessageParser {
         "買餸退回", "百佳退款", "惠康退款",
         "一田退款", "街市退款", "菜檔退款",
         "雜貨退款", "超市禮券退款", "送貨費退款",
+        "年貨退款", "賀年食品退款",
         "grocery refund", "supermarket refund",
         "wet market refund"
     ]
@@ -11739,6 +11775,21 @@ enum BankMessageParser {
         "母親節禮物", "父親節禮物",
         "拜年賀禮", "賀年禮盒", "送月餅",
         "月餅禮盒", "探病慰問", "慰問金",
+        // Round61：節日送禮社交——節日禮物禮盒／
+        // 中秋端午新年禮盒／賀年禮品／拜年禮物／
+        // 送糭／聖誕送禮／利是封／生日飯冬至飯中
+        // 秋飯做冬以前零命中跌其他／餐飲。裸月餅
+        // 糭自己食餐飲、年貨超市，唔入呢度。
+        "節日禮物", "節日禮盒", "節日送禮",
+        "節日開支", "節日支出", "中秋禮盒",
+        "中秋送禮", "端午禮盒", "端午送禮",
+        "新年禮盒", "賀年禮品", "賀年送禮",
+        "拜年禮物", "送糭", "送粽", "糭禮盒",
+        "粽禮盒", "聖誕送禮", "利是封",
+        "利是支出", "派利是錢", "生日飯",
+        "冬至飯", "中秋飯", "做冬",
+        "festival gift", "holiday gift",
+        "christmas present",
         "慰問禮物", "送花",
         "夾錢食飯", "夾錢", "aa制", "夾份",
         "請客", "請食飯", "做東",
@@ -11788,6 +11839,10 @@ enum BankMessageParser {
         "團年飯回贈", "團年飯退回",
         "夾錢退款", "夾錢回贈", "喜酒退款",
         "同學會費退款",
+        "節日禮物退款", "聖誕禮物退回",
+        "交換禮物退款", "生日飯退款",
+        "中秋禮盒退款", "賀年禮盒退款",
+        "利是錢收入",
         "lai see received", "red packet received",
         "party refund", "gathering refund"
     ]
@@ -11799,6 +11854,14 @@ enum BankMessageParser {
     /// repo 零命中。
     private static let socialSalaryKeywords = [
         "社交津貼", "社交補貼", "開工利是",
+        // Round61：僱主俾嘅利是係薪金收入，唔係派
+        // 利是社交支出——花紅利是以前俾「利是」判
+        // 社交支出（方向都反埋）；收工／公司／老闆
+        // ／僱主利是、開工紅包同開工利是同一規格。
+        // 派利是俾親友／收利是照舊社交。
+        "花紅利是", "利是花紅", "收工利是",
+        "公司利是", "老闆利是", "僱主利是",
+        "開工紅包", "花紅紅包",
         "活動統籌薪金", "活動統籌工資",
         "活動統籌收入", "活動統籌佣金",
         "派對公司薪金", "派對公司工資",
@@ -13544,6 +13607,8 @@ enum BankMessageParser {
     /// 款」字眼嘅找數／自動還款寫法。
     private static let creditCardRepaymentKeywords = [
         "信用卡自動還款", "自動轉賬還款", "自動還款",
+        // Round61 sweep：錢包轉帳還信用卡係還款轉賬。
+        "還信用卡", "信用卡還款",
         "全數找數", "自動找數", "credit card payment",
         "credit card autopay"
     ]
@@ -13970,6 +14035,11 @@ enum BankMessageParser {
         "微信支付回贈", "回贈入錢包", "回贈存入錢包",
         "回贈已存入錢包", "積分入錢包", "積分存入錢包",
         "錢包積分入賬", "八達通回贈", "回贈存入八達通",
+        // Round61 sweep：增值／充值／提現／轉帳回贈
+        // 係錢包俾返嘅錢（收入），唔係增值本金轉賬；
+        // 以前「AlipayHK增值回贈」俾增值表判轉賬。
+        "增值回贈", "充值回贈", "提現回贈",
+        "轉帳回贈", "轉賬回贈",
         "wallet cashback", "cashback to wallet"
     ]
 
@@ -13988,7 +14058,7 @@ enum BankMessageParser {
     /// （八達通增值除外，照舊交通）。
     private enum EWalletKind {
         case topUp, withdraw, friendTransfer
-        case voucherIncome, walletIncome
+        case voucherIncome, walletIncome, fee
     }
 
     /// 判斷訊息係邊種電子錢包交易，唔係回 nil。次序
@@ -14008,18 +14078,57 @@ enum BankMessageParser {
                                "ikea", "宜家", "淘寶",
                                "amazon", "豐澤", "hktvmall",
                                "崇光", "中電", "港燈"]
+        // Round61 sweep：交通津貼／補貼增值入錢包係
+        // 僱主／政府收入歸薪金（transportSalary 表），
+        // 車費／乘車回贈入錢包跟返交通收入，唔俾錢包
+        // 表搶做其他／轉賬。
+        if containsAny(lower, transportSalaryKeywords)
+            || containsAny(lower, ["車費回贈", "乘車回贈"]) {
+            return nil
+        }
+        // Round61 sweep：增值／提現／轉帳手續費係俾
+        // 出去嘅費用（支出其他），唔係增值本金轉賬；
+        // 手續費回贈／退款照下面收入判斷。
+        if containsAny(lower, ["手續費", "服務費"]),
+           !containsAny(lower, ["回贈", "退款", "退回",
+                                "refund"]),
+           containsAny(lower, eWalletBrandKeywords
+               + eWalletTransferKeywords
+               + ["八達通增值", "自動增值", "消費券"]) {
+            return .fee
+        }
         if containsAny(lower, eWalletVoucherKeywords)
             || lower.contains("消費券") {
+            // Round61 sweep：裸「以消費券付款／消費券
+            // 支付」買嘢係商戶支出，唔係派發收入（以
+            // 前只有付款成功先排除）；付款回贈入賬照
+            // 收入。
             if containsAny(lower, ["付款成功", "已付款",
-                                   "支付成功", "消費成功"]),
+                                   "支付成功", "消費成功",
+                                   "消費券付款", "消費券支付",
+                                   "以消費券", "用消費券",
+                                   "消費券消費"]),
                !containsAny(lower, ["入賬", "入帳", "存入",
-                                    "派發", "發放", "收到"]) {
+                                    "派發", "發放", "收到",
+                                    "回贈", "退款"]) {
                 return nil
             }
             return .voucherIncome
         }
         if containsAny(lower, eWalletIncomeOnlyKeywords) {
-            return .walletIncome
+            // Round61 sweep：明講已付款／已扣賬賺回贈
+            // 嗰陣金額係俾出去嗰筆（增值本金／商戶消
+            // 費），唔當回贈收入（跟銀行／信用卡一致）。
+            let paidEarningCashback = lower.contains("回贈")
+                && containsAny(lower, ["已付款", "付款成功",
+                                       "已扣賬", "已扣款",
+                                       "扣賬", "扣款"])
+                && !containsAny(lower, ["已入賬", "已入帳",
+                                        "退款", "退回",
+                                        "credited"])
+            if !paidEarningCashback {
+                return .walletIncome
+            }
         }
         if containsAny(lower, eWalletTopUpKeywords)
             || (containsAny(lower, eWalletBrandKeywords)
@@ -14040,7 +14149,12 @@ enum BankMessageParser {
                                    "薪金", "工資", "出糧",
                                    "租金", "交租", "捐款",
                                    "月捐", "還款", "學費",
-                                   "保費", "salary"]) {
+                                   "保費", "salary",
+                                   // Round61 sweep：轉帳還
+                                   // 信用卡係還款轉賬，唔係
+                                   // 朋友轉帳。
+                                   "還信用卡", "信用卡還款",
+                                   "還卡數", "找卡數"]) {
                 return nil
             }
             if containsAny(merchantLower, retailMerchants)
@@ -20477,6 +20591,31 @@ enum BankMessageParser {
         "同學會", "社團會費", "工會會費",
         "宗親會費", "賀禮", "紅包", "利是",
         "社交",
+        // Round61：節日／利是複合詞簡寫抽成個商戶
+        // （長複合詞贏裸利是／月餅／糭）。
+        "節日禮物退款", "交換禮物退款",
+        "生日飯退款", "中秋禮盒退款",
+        "賀年禮盒退款", "聖誕禮物退回",
+        "節日禮物", "節日禮盒", "節日送禮",
+        "節日開支", "節日支出", "中秋禮盒",
+        "中秋送禮", "端午禮盒", "端午送禮",
+        "新年禮盒", "賀年禮品", "賀年送禮",
+        "拜年禮物", "送糭", "送粽", "糭禮盒",
+        "聖誕送禮", "利是封", "利是支出",
+        "派利是錢", "生日飯", "冬至飯",
+        "中秋飯", "做冬", "花紅利是",
+        "利是花紅", "收工利是", "公司利是",
+        "老闆利是", "僱主利是", "開工紅包",
+        "花紅紅包", "利是錢收入",
+        "月餅退款", "糭退款", "年糕退款",
+        "湯圓退款", "聖誕大餐退款",
+        "生日蛋糕退款", "聖誕大餐",
+        "聖誕自助餐", "除夕大餐", "節日大餐",
+        "情人節大餐", "母親節大餐",
+        "父親節大餐", "中秋大餐", "生日蛋糕",
+        "月餅", "鹹肉糭", "豆沙糭", "糭",
+        "年糕", "湯圓", "辦年貨", "年貨退款",
+        "賀年食品退款", "賀年食品", "年貨",
         // Round54 sweep：教育回贈／工資佣金獎金複
         // 合詞簡寫抽成個商戶，唔抽剩裸網課教材。
         "網課回贈", "教材回贈", "講座回贈",
@@ -20743,6 +20882,11 @@ enum BankMessageParser {
         "PayMe轉帳俾朋友", "AlipayHK轉帳俾朋友",
         "錢包轉帳俾朋友", "電子錢包轉帳",
         "電子錢包回贈", "錢包回贈", "回贈入錢包",
-        "積分入錢包", "AlipayHK回贈", "PayMe回贈"
+        "積分入錢包", "AlipayHK回贈", "PayMe回贈",
+        // Round61 sweep：增值回贈／增值提現手續費簡
+        // 寫商戶，長複合詞揀較長嗰個。
+        "AlipayHK增值回贈", "錢包增值回贈", "增值回贈",
+        "PayMe增值手續費", "電子錢包提現手續費",
+        "增值手續費", "提現手續費"
     ]
 }

@@ -3732,6 +3732,12 @@ enum LocalAIAnswer {
             || query.contains("咖啡") || query.contains("手搖")
             || query.contains("奶茶") || query.contains("糖水")
             || query.contains("甜品") || query.contains("盆菜")
+            // Round61：節日食品／生日蛋糕問法餐飲
+            // （送月餅／月餅禮盒送禮社交，守衛排除）。
+            || query.contains("月餅") || query.contains("糭")
+            || query.contains("湯圓") || query.contains("年糕")
+            || query.contains("聖誕大餐")
+            || query.contains("生日蛋糕")
             || query.contains("dining expense")
             || query.contains("food expense")
             || query.contains("eating out")
@@ -3749,6 +3755,9 @@ enum LocalAIAnswer {
             && !query.contains("烹飪班")
             && !query.contains("咖啡拉花")
             && !query.contains("咖啡師課程")
+            && !query.contains("送月餅")
+            && !query.contains("月餅禮盒")
+            && !query.contains("送糭")
         if asksDiningExpense {
             let narrowKeywords: [String]?
             if query.contains("外賣")
@@ -3780,6 +3789,16 @@ enum LocalAIAnswer {
                 narrowKeywords = ["點心", "飲茶",
                                   "添好運", "一點心",
                                   "茶樓", "酒樓"]
+            } else if query.contains("月餅")
+                || query.contains("糭")
+                || query.contains("湯圓")
+                || query.contains("年糕")
+                || query.contains("聖誕大餐")
+                || query.contains("生日蛋糕") {
+                // Round61：節日食品窄主題。
+                narrowKeywords = ["月餅", "糭", "粽",
+                                  "湯圓", "年糕", "盆菜",
+                                  "聖誕大餐", "生日蛋糕"]
             } else if query.contains("糖水")
                 || query.contains("甜品") {
                 narrowKeywords = ["糖水", "甜品",
@@ -3873,6 +3892,7 @@ enum LocalAIAnswer {
             || query.contains("水果")
             || query.contains("肉類")
             || query.contains("海鮮")
+            || query.contains("年貨")
             || query.contains("百佳")
             || query.contains("惠康")
             || query.contains("grocery expense")
@@ -3895,6 +3915,8 @@ enum LocalAIAnswer {
                 narrowKeywords = ["街市", "菜檔", "肉檔",
                                   "魚檔", "海鮮檔",
                                   "生果檔", "wet market"]
+            } else if query.contains("年貨") {
+                narrowKeywords = ["年貨", "賀年食品"]
             } else if query.contains("百佳") {
                 narrowKeywords = ["百佳", "parknshop"]
             } else if query.contains("惠康") {
@@ -5089,6 +5111,9 @@ enum LocalAIAnswer {
             "聚餐回贈", "派對回贈", "送禮回贈",
             "生日禮物退款", "生日禮物回贈",
             "團年飯回贈", "夾錢退款",
+            // Round61：節日送禮退款問法收入社交。
+            "節日禮物退款", "交換禮物退款",
+            "生日飯退款", "中秋禮盒退款",
             "lai see received", "red packet received"
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
@@ -5119,6 +5144,10 @@ enum LocalAIAnswer {
                                                    "生日禮物退款",
                                                    "生日禮物回贈",
                                                    "團年飯回贈",
+                                                   "節日禮物退款",
+                                                   "交換禮物退款",
+                                                   "生日飯退款",
+                                                   "中秋禮盒退款",
                                                    "夾錢退款"],
                                  englishKeywords: ["lai see received",
                                                    "red packet received"])
@@ -5127,6 +5156,10 @@ enum LocalAIAnswer {
             "社交", "利是", "紅包", "聚會",
             "聚餐", "派對", "送禮", "生日禮物",
             "聖誕禮物", "團年飯", "開年飯",
+            // Round61：節日送禮／生日飯問法社交。
+            "節日禮物", "節日禮盒", "生日飯",
+            "交換禮物", "中秋禮盒", "賀年禮品",
+            "利是封", "冬至飯",
             "夾錢", "飯局", "慶功宴", "春茗",
             "喜酒", "人情費", "同學會",
             "social expense", "lai see",
@@ -5137,6 +5170,10 @@ enum LocalAIAnswer {
             && !query.contains("交稅") && !query.contains("稅款")
             && ![
                 "社交津貼", "社交補貼", "開工利是",
+                // Round61：僱主利是薪金，唔計社交支出。
+                "花紅利是", "利是花紅", "收工利是",
+                "公司利是", "老闆利是", "僱主利是",
+                "開工紅包",
                 "活動統籌薪金", "派對公司工資",
                 "派對公司收入", "婚禮", "婚宴",
                 // Round53 sweep：社交工資／派對公司獎
@@ -5173,13 +5210,27 @@ enum LocalAIAnswer {
                                   "歡送會", "迎新會"]
             } else if query.contains("送禮")
                 || query.contains("禮物")
-                || query.contains("賀年禮盒") {
+                || query.contains("賀年禮盒")
+                || query.contains("節日禮盒")
+                || query.contains("中秋禮盒")
+                || query.contains("賀年禮品") {
                 narrowKeywords = ["送禮", "生日禮物",
                                   "聖誕禮物", "交換禮物",
                                   "情人節禮物",
                                   "母親節禮物",
                                   "父親節禮物",
+                                  "節日禮物", "節日禮盒",
+                                  "中秋禮盒", "端午禮盒",
+                                  "新年禮盒", "賀年禮品",
+                                  "送糭",
                                   "賀年禮盒", "送月餅"]
+            } else if query.contains("生日飯")
+                || query.contains("冬至飯")
+                || query.contains("中秋飯") {
+                // Round61：生日飯／節日飯局窄主題。
+                narrowKeywords = ["生日飯", "冬至飯",
+                                  "中秋飯", "團年飯",
+                                  "開年飯"]
             } else if query.contains("團年飯")
                 || query.contains("開年飯")
                 || query.contains("春茗") {
@@ -5906,6 +5957,29 @@ enum LocalAIAnswer {
         // 面）、地產證券佣金（家居投資）、姐姐花紅
         // （外傭主題）唔俾呢度搶走。主題按商戶／備註
         // 關鍵字配對。
+        // Round61：開工／花紅利是窄主題——僱主俾嘅
+        // 利是係薪金收入，同派利是社交支出、收利是
+        // 社交收入分開計（社交主題已排除呢啲字眼）。
+        let asksEmployerLaiSee = [
+            "開工利是", "花紅利是", "利是花紅",
+            "收工利是", "公司利是", "老闆利是",
+            "僱主利是", "開工紅包"
+        ].contains { query.contains($0) }
+            && !query.contains("交稅") && !query.contains("稅款")
+            && !query.contains("外傭") && !query.contains("姐姐")
+        if asksEmployerLaiSee {
+            // 明講邊種僱主利是只計嗰種，唔包埋其他。
+            let employerKeywords = [
+                "開工利是", "花紅利是", "利是花紅",
+                "收工利是", "公司利是", "老闆利是",
+                "僱主利是", "開工紅包"
+            ].filter { query.contains($0) }
+            return TopicQuestion(labelZh: "開工利是",
+                                 labelEn: "employer lai see",
+                                 direction: .income,
+                                 chineseKeywords: employerKeywords,
+                                 englishKeywords: ["employer lai see"])
+        }
         let asksBonus = [
             "花紅", "雙糧", "三糧", "獎金",
             "勤工獎", "全勤獎", "bonus",
@@ -6037,6 +6111,8 @@ enum LocalAIAnswer {
                                                    "轉賬手續費",
                                                    "轉帳手續費",
                                                    "轉數快手續費",
+                                                   "增值手續費",
+                                                   "提現手續費",
                                                    "外幣兌換差價",
                                                    "兌換差價"],
                                  englishKeywords: ["bank fee",
@@ -6087,9 +6163,14 @@ enum LocalAIAnswer {
         // （分類名係「其他」，跌入其他分類總額答非所
         // 問）；增值唔計支出、消費券唔計薪金，分開計。
         // 排喺銀行窄主題之後、強積金之前。
+        // Round61 sweep：自動增值／微信支付充值／支
+        // 付寶增值問法以前認唔到主題。
         let asksEWalletTopUp = [
             "電子錢包增值", "錢包增值", "八達通增值",
+            "八達通自動增值", "自動增值",
             "alipayhk增值", "payme增值", "錢包充值",
+            "電子錢包充值", "微信支付充值", "微信支付增值",
+            "支付寶增值", "wechat pay增值",
             "e-wallet top-up", "wallet top-up"
         ].contains { query.contains($0) }
         if asksEWalletTopUp {
@@ -6103,13 +6184,18 @@ enum LocalAIAnswer {
                                                    "alipayhk增值",
                                                    "payme增值",
                                                    "wechat pay增值",
+                                                   "微信支付增值",
+                                                   "微信支付充值",
+                                                   "支付寶增值",
+                                                   "電子錢包充值",
                                                    "錢包充值"],
                                  englishKeywords: ["e-wallet top-up",
                                                    "wallet top-up"])
         }
         let asksVoucher = [
             "消費券", "錢包回贈", "電子錢包回贈",
-            "回贈入錢包", "consumption voucher"
+            "回贈入錢包", "增值回贈", "充值回贈",
+            "consumption voucher"
         ].contains { query.contains($0) }
         if asksVoucher {
             return TopicQuestion(labelZh: "消費券／錢包回贈",
@@ -6119,6 +6205,8 @@ enum LocalAIAnswer {
                                                    "錢包回贈",
                                                    "電子錢包回贈",
                                                    "回贈入錢包",
+                                                   "增值回贈",
+                                                   "充值回贈",
                                                    "積分入錢包"],
                                  englishKeywords: ["consumption voucher"])
         }
