@@ -2951,6 +2951,9 @@ enum LocalAIAnswer {
         var chineseKeywords: [String]
         var englishKeywords: [String]
         var salaryCategoryOnly: Bool = false
+        // Round60 sweep：主題配對排除字眼（花紅主題
+        // 唔計 welcome bonus 銀行獎賞）。
+        var excludeKeywords: [String] = []
     }
 
     private static func matchedTopicQuestion(in query: String) -> TopicQuestion? {
@@ -5910,6 +5913,11 @@ enum LocalAIAnswer {
         ].contains { query.contains($0) }
             && !query.contains("交稅") && !query.contains("稅款")
             && !query.contains("姐姐") && !query.contains("外傭")
+            // Round60 sweep：welcome bonus／account
+            // opening bonus 係銀行開戶獎賞歸其他，唔
+            // 俾 bonus 花紅主題搶走（銀行主題認返）。
+            && !query.contains("welcome bonus")
+            && !query.contains("account opening bonus")
         if asksBonus {
             return TopicQuestion(labelZh: "花紅／獎金",
                                  labelEn: "bonuses",
@@ -5921,7 +5929,9 @@ enum LocalAIAnswer {
                                                    "勤工獎",
                                                    "全勤獎"],
                                  englishKeywords: ["bonus",
-                                                   "double pay"])
+                                                   "double pay"],
+                                 excludeKeywords: ["welcome bonus",
+                                                   "account opening bonus"])
         }
         let asksOvertime = [
             "加班費", "ot費", "overtime"
@@ -5990,30 +6000,62 @@ enum LocalAIAnswer {
         // 其他分類總額包埋稅務強積金答非所問）；收費
         // 支出同利息回贈收入分開計。排喺信用卡窄主
         // 題之後、強積金之前。
+        // Round60 sweep：問法同商戶配對要跟返
+        // parser 收費表，唔好銀行手續費／轉賬手續
+        // 費／外幣兌換差價問唔到或者漏計。
         let asksBankFee = [
-            "銀行收費", "戶口月費", "低結餘費",
-            "跨行提款費", "電匯手續費", "支票簿費",
-            "退票費", "bank fee", "bank charge"
+            "銀行收費", "銀行手續費", "戶口月費",
+            "帳戶月費", "低結餘費", "跨行提款費",
+            "提款手續費", "電匯手續費", "匯款手續費",
+            "支票簿費", "退票費", "轉賬手續費",
+            "轉帳手續費", "轉數快手續費", "外幣兌換差價",
+            "bank fee", "bank charge", "service charge"
         ].contains { query.contains($0) }
         if asksBankFee {
             return TopicQuestion(labelZh: "銀行收費",
                                  labelEn: "bank fees",
                                  direction: .expense,
                                  chineseKeywords: ["銀行收費",
+                                                   "銀行手續費",
                                                    "戶口月費",
+                                                   "帳戶月費",
+                                                   "賬戶月費",
+                                                   "戶口管理費",
                                                    "低結餘費",
+                                                   "低結餘收費",
+                                                   "結餘不足費",
                                                    "跨行提款費",
+                                                   "提款手續費",
                                                    "電匯手續費",
+                                                   "電匯費",
+                                                   "匯款手續費",
                                                    "支票簿費",
+                                                   "支票簿收費",
+                                                   "支票手續費",
                                                    "退票費",
-                                                   "外幣兌換差價"],
+                                                   "退票手續費",
+                                                   "轉賬手續費",
+                                                   "轉帳手續費",
+                                                   "轉數快手續費",
+                                                   "外幣兌換差價",
+                                                   "兌換差價"],
                                  englishKeywords: ["bank fee",
-                                                   "bank charge"])
+                                                   "bank charge",
+                                                   "service charge"])
         }
+        // Round60 sweep：定期存款利息／迎新獎賞／
+        // 出糧戶口獎賞／welcome bonus 同樣係銀行
+        // 利息回贈收入，問法同配對一齊補返（定期存
+        // 款利息唔含「定期利息」子串，以前漏計）。
         let asksBankInterest = [
             "利息收入", "活期利息", "定期利息",
-            "存款利息", "銀行回贈", "開戶獎賞",
-            "interest income"
+            "定期存款利息", "存款利息", "儲蓄利息",
+            "到期利息", "銀行回贈", "開戶獎賞",
+            "開戶回贈", "迎新獎賞", "迎新回贈",
+            "戶口回贈", "存款回贈", "出糧戶口獎賞",
+            "手續費回贈", "戶口月費回贈",
+            "interest income", "welcome bonus",
+            "account opening bonus"
         ].contains { query.contains($0) }
         if asksBankInterest {
             return TopicQuestion(labelZh: "利息收入／銀行回贈",
@@ -6022,10 +6064,63 @@ enum LocalAIAnswer {
                                  chineseKeywords: ["利息收入",
                                                    "活期利息",
                                                    "定期利息",
+                                                   "定期存款利息",
                                                    "存款利息",
+                                                   "儲蓄利息",
+                                                   "到期利息",
                                                    "銀行回贈",
-                                                   "開戶獎賞"],
-                                 englishKeywords: ["interest income"])
+                                                   "開戶獎賞",
+                                                   "開戶回贈",
+                                                   "迎新獎賞",
+                                                   "迎新回贈",
+                                                   "戶口回贈",
+                                                   "存款回贈",
+                                                   "出糧戶口獎賞",
+                                                   "手續費回贈",
+                                                   "戶口月費回贈"],
+                                 englishKeywords: ["interest income",
+                                                   "welcome bonus",
+                                                   "account opening bonus"])
+        }
+        // Round60：電子錢包窄主題——錢包增值（轉賬）
+        // 同消費券錢包回贈（收入）問法以前認唔到主題
+        // （分類名係「其他」，跌入其他分類總額答非所
+        // 問）；增值唔計支出、消費券唔計薪金，分開計。
+        // 排喺銀行窄主題之後、強積金之前。
+        let asksEWalletTopUp = [
+            "電子錢包增值", "錢包增值", "八達通增值",
+            "alipayhk增值", "payme增值", "錢包充值",
+            "e-wallet top-up", "wallet top-up"
+        ].contains { query.contains($0) }
+        if asksEWalletTopUp {
+            return TopicQuestion(labelZh: "電子錢包增值",
+                                 labelEn: "e-wallet top-ups",
+                                 direction: .transfer,
+                                 chineseKeywords: ["電子錢包增值",
+                                                   "錢包增值",
+                                                   "八達通增值",
+                                                   "自動增值",
+                                                   "alipayhk增值",
+                                                   "payme增值",
+                                                   "wechat pay增值",
+                                                   "錢包充值"],
+                                 englishKeywords: ["e-wallet top-up",
+                                                   "wallet top-up"])
+        }
+        let asksVoucher = [
+            "消費券", "錢包回贈", "電子錢包回贈",
+            "回贈入錢包", "consumption voucher"
+        ].contains { query.contains($0) }
+        if asksVoucher {
+            return TopicQuestion(labelZh: "消費券／錢包回贈",
+                                 labelEn: "consumption vouchers / wallet cashback",
+                                 direction: .income,
+                                 chineseKeywords: ["消費券",
+                                                   "錢包回贈",
+                                                   "電子錢包回贈",
+                                                   "回贈入錢包",
+                                                   "積分入錢包"],
+                                 englishKeywords: ["consumption voucher"])
         }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
@@ -7170,6 +7265,9 @@ enum LocalAIAnswer {
         }
         let haystack = (transaction.merchant + " " + transaction.note + " "
             + transaction.customCategoryName).lowercased()
+        if topic.excludeKeywords.contains(where: { haystack.contains($0) }) {
+            return false
+        }
         if topic.chineseKeywords.contains(where: { haystack.contains($0) }) {
             return true
         }
