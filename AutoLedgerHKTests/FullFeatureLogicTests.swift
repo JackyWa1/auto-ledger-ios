@@ -1005,22 +1005,30 @@ extension FullFeatureLogicTests {
     }
 
     func testSubscriptionFiltersNonConfirmedAndGeneric() {
-        let base = [
-            txn(date(2026, 10, 15), merchant: "Netflix", amountMinor: 7800, category: .subscription),
-            txn(date(2026, 11, 15), merchant: "Netflix", amountMinor: 7800, category: .subscription)
-        ]
+        // CI 修復：每組用全新交易物件、經 init 參數定狀態，
+        // 唔再共用 base 陣列再 subscript 改 @Model 物件
+        // （共用 reference 會累積改動，三組互相污染）。
+        func netflixPair(secondStatus: TransactionStatus = .confirmed,
+                         secondDirection: TransactionDirection = .expense,
+                         secondTrashed: Bool = false) -> [LedgerTransaction] {
+            let second = txn(date(2026, 11, 15), merchant: "Netflix",
+                             amountMinor: 7800, direction: secondDirection,
+                             category: .subscription, status: secondStatus)
+            second.isTrashed = secondTrashed
+            return [
+                txn(date(2026, 10, 15), merchant: "Netflix", amountMinor: 7800, category: .subscription),
+                second
+            ]
+        }
         // 其中一筆待確認 → 得一筆已確認，唔成候選。
-        var pending = base
-        pending[1].status = .pending
-        XCTAssertTrue(SubscriptionRadar.detect(transactions: pending, calendar: calendar).isEmpty)
+        XCTAssertTrue(SubscriptionRadar.detect(
+            transactions: netflixPair(secondStatus: .pending), calendar: calendar).isEmpty)
         // 收入唔計。
-        var income = base
-        income[1].directionRaw = TransactionDirection.income.rawValue
-        XCTAssertTrue(SubscriptionRadar.detect(transactions: income, calendar: calendar).isEmpty)
+        XCTAssertTrue(SubscriptionRadar.detect(
+            transactions: netflixPair(secondDirection: .income), calendar: calendar).isEmpty)
         // 垃圾桶唔計。
-        var trashed = base
-        trashed[1].isTrashed = true
-        XCTAssertTrue(SubscriptionRadar.detect(transactions: trashed, calendar: calendar).isEmpty)
+        XCTAssertTrue(SubscriptionRadar.detect(
+            transactions: netflixPair(secondTrashed: true), calendar: calendar).isEmpty)
         // 通用商戶（八達通）唔當訂閱證據。
         let octopus = [
             txn(date(2026, 10, 15), merchant: "八達通", amountMinor: 50000, category: .subscription),

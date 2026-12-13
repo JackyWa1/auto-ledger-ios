@@ -90,9 +90,27 @@ jobs:
           if-no-files-found: warn
 
   ui-screenshots:
-    name: UI screenshot tour (simulator)
+    # CI 修復（run320）：16 個 UI test 塞喺同一個 job 串行跑，
+    # build + 逐個 launch + continueAfterFailure cascade wait
+    # 超過 45 分鐘俾 timeout 殺，xcresult 未完成、截圖一張都
+    # export 唔到。改做 4 個 shard 平行跑（截圖巡遊獨立一個
+    # shard，獨佔成個 timeout 窗），每個 shard 各自 export +
+    # 上載 artifact，一個 shard 紅唔阻其他 shard 出截圖。
+    name: UI screenshots (${{ matrix.shard }})
     runs-on: xcode-27
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: screenshot-tour
+            tests: "-only-testing:AutoLedgerHKUITests/ScreenshotTourTests"
+          - shard: english-tour
+            tests: "-only-testing:AutoLedgerHKUITests/EnglishTourTests"
+          - shard: overnight-tour
+            tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests"
+          - shard: layout-a11y
+            tests: "-only-testing:AutoLedgerHKUITests/Round13LayoutTests -only-testing:AutoLedgerHKUITests/Round16AccessibilityTests -only-testing:AutoLedgerHKUITests/Round17ContrastTests"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -134,9 +152,10 @@ jobs:
           xcodebuild test \
             -project AutoLedgerHK.xcodeproj \
             -scheme AutoLedgerHK \
-            -only-testing:AutoLedgerHKUITests \
+            ${{ matrix.tests }} \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             -resultBundlePath TestResults/UITests.xcresult \
+            -test-timeouts-enabled YES \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO
           echo "UI_TEST_EXIT=$?" >> "$GITHUB_ENV"
 
@@ -154,7 +173,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ui-screenshots
+          name: ui-screenshots-${{ matrix.shard }}
           path: screenshots
           if-no-files-found: warn
 

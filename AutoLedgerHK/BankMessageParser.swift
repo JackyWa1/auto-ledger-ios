@@ -402,6 +402,10 @@ enum BankMessageParser {
 
         // 5. 方向：支出 vs 收入／退款。用離最佳金額最近嘅方向詞決定。
         var (direction, directionAmbiguous) = detectDirection(lower: lower, amountRange: best.range)
+        // CI 修復：記低最近方向詞嘅原始判斷，尾段守衛用嚟擋
+        // 「遠處退款／回贈字眼經分類覆寫拗走貼金額嘅支出」。
+        let nearestDirection = direction
+        let nearestAmbiguous = directionAmbiguous
         // 強轉賬字眼先至可以將已知消費商戶判做轉賬：轉賬成功／轉帳成功／
         // 還款／增值去戶口（八達通／信用卡／銀包等）。淨係「轉賬」兩個字、
         // 或者冇方向詞，唔算強證據。
@@ -1601,6 +1605,34 @@ enum BankMessageParser {
             direction = .transfer
             directionAmbiguous = true
         }
+        // CI 修復（方向守衛）：最近方向詞明確係支出（唔係打和）
+        // 嗰陣，分類覆寫唔可以淨係因為全句某處有「退款／回贈」
+        // 就拗做收入——例如「已收到退款通知…於百佳消費 HKD 100」
+        // 金額貼住「消費」，退款喺遠處，係支出唔係收入。真收入
+        // 覆寫（薪金／賠償／收租／退款簡寫等）收入詞都貼住金額，
+        // 最近判斷會係收入或者打和，唔入呢度；「客戶已付款」係
+        // 唯一支出詞貼金額但真係收入嘅寫法，明確豁免。
+        if direction == .income, !nearestAmbiguous,
+           nearestDirection == .expense,
+           !containsAny(lower, ["客戶已付款", "客人已付款",
+                                "客戶付款成功", "客人付款成功"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // CI 修復：已知消費商戶已完成簽賬／付款、訊息只係提
+        // 「可享／已享」回贈優惠（未入賬）嗰陣，金額係俾出去
+        // 嗰筆，唔係回贈收入——例如「於 Keeta 簽賬 HKD 110，
+        // 可享現金回贈」。真回贈入賬有入賬／收到字眼，唔入呢度。
+        if direction == .income,
+           isFoodDeliveryMerchant || knownExpenseMerchant,
+           containsAny(lower, ["可享", "已享"]),
+           containsAny(lower, ["簽賬", "簽帳", "付款成功",
+                               "已付款", "消費", "已扣賬"]),
+           !containsAny(lower, ["已入賬", "已入帳", "入賬", "入帳",
+                                "收到", "退款", "退回", "credited"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -1611,6 +1643,15 @@ enum BankMessageParser {
         // 6. 分類。外賣平台支出固定餐飲，唔俾訊息入面其他字眼搶分類。
         if merchant == unknownMerchant {
             reviewReasons.append(AppLanguage.text("搵唔到商戶名稱", "Merchant name not found"))
+        } else if direction == .income,
+                  ["薪金", "工資", "出糧", "月薪", "基本薪金", "薪金收入"]
+                    .contains(merchant),
+                  !containsAny(lower, ["僱主：", "僱主:", "employer:"]) {
+            // CI 修復：Round57 將裸「薪金」等加入 knownMerchants
+            // 之後，「戶口已存入薪金」抽到商戶名「薪金」就唔再
+            // 待確認；但嗰個係泛稱唔係僱主名，冇僱主標籤嗰陣
+            // 照舊標待確認（跟 testIncomeSalary 原規格）。
+            reviewReasons.append(AppLanguage.text("冇僱主／商戶名稱，請核對", "No employer / merchant name — please check"))
         }
         var category = classify(merchant: merchant, messageLower: lower)
         // Round21：方向定咗先再拗分類——設計費／尾款／訂金入賬係
@@ -13808,8 +13849,12 @@ enum BankMessageParser {
            !containsAny(lower, ["信用卡", "credit card"]) {
             return nil
         }
+        // CI 修復：外賣平台同零售商戶一樣，簽賬／可享回贈照跟
+        // 商戶（餐飲支出），唔俾「現金回贈」搶做信用卡收入。
         let retailMerchants = ["惠康", "百佳", "一田", "超市",
                                "街市", "便利店", "7-eleven",
+                               "keeta", "foodpanda", "food panda",
+                               "deliveroo", "uber eats",
                                "7-11", "circle k", "星巴克",
                                "麥當勞", "大家樂", "太興",
                                "茶餐廳", "咖啡", "港鐵",
