@@ -174,7 +174,7 @@ final class HKOvernightParserTests: XCTestCase {
             Case(message: "一田百貨簽賬 HKD 388.00", amountMinor: 38800, direction: .expense, merchant: "一田", category: .supermarket, needsReview: false),
             Case(message: "759阿信屋付款 HKD 36.50", amountMinor: 3650, direction: .expense, merchant: "759", category: .supermarket, needsReview: false),
             Case(message: "Circle K 付款 HK$18.00", amountMinor: 1800, direction: .expense, merchant: "Circle K", category: .convenience, needsReview: false),
-            Case(message: "OK便利店扣賬 HK$18.00", amountMinor: 1800, direction: .expense, merchant: "便利店", category: .convenience, needsReview: false),
+            Case(message: "OK便利店扣賬 HK$18.00", amountMinor: 1800, direction: .expense, merchant: "OK便利店", category: .convenience, needsReview: false),
             Case(message: "Foodpanda HKD 128.00", amountMinor: 12800, direction: .expense, merchant: "Foodpanda", category: .dining, needsReview: false),
             Case(message: "轉賬 HKD 96.00，商戶：Keeta", amountMinor: 9600, direction: .expense, merchant: "Keeta", category: .dining, needsReview: false),
             Case(message: "大家樂付款成功 HKD 49.00，已享會員優惠", amountMinor: 4900, direction: .expense, merchant: "大家樂", category: .dining, needsReview: false),

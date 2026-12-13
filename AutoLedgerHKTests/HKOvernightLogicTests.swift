@@ -732,16 +732,21 @@ final class HKOvernightLogicTests: XCTestCase {
         不是日期,expense,50.00,HKD,50.00,餐飲,信用卡,,,,,,,壞日期行
         """
         let rows = ChingCSVImporter.parse(text: text)
-        XCTAssertEqual(rows.count, 7)
+        // Round64 起負數行取絕對值照入（方向由 Type 決定），
+        // 只跳零元同壞日期兩行：10 − 2 = 8。
+        XCTAssertEqual(rows.count, 8)
+        XCTAssertEqual(rows.last?.merchant, "負數行")
+        XCTAssertEqual(rows.last?.amountMinor, 5000)
+        XCTAssertEqual(rows.last?.hkdMinor, 5000)
         let known: Set<String> = Set(ExpenseCategory.allCases.map { $0.rawValue })
         let preview = ChingCSVImporter.preview(
             rows: rows, existingFingerprints: [],
             knownAccounts: ["現金", "八達通", "信用卡"],
             knownCategoryNames: known)
         // 兩行完全相同嘅港鐵：第二行判重複（同檔去重已知取捨）。
-        XCTAssertEqual(preview.freshRows.count, 6)
+        XCTAssertEqual(preview.freshRows.count, 7)
         XCTAssertEqual(preview.duplicateCount, 1)
-        XCTAssertEqual(preview.expenseCount, 4)
+        XCTAssertEqual(preview.expenseCount, 5)
         XCTAssertEqual(preview.incomeCount, 1)
         XCTAssertEqual(preview.transferCount, 1)
         XCTAssertEqual(preview.newAccounts, ["銀行"])

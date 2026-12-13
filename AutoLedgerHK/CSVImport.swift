@@ -1941,7 +1941,9 @@ enum ChingCSVImporter {
                 index = next
                 continue
             }
-            if (char == "\n" || char == "\r") && !inQuotes {
+            // Swift 將 "\r\n" 當一個 Character（grapheme cluster），
+            // 唔加呢個比較，CRLF 檔成份黏埋一行、parse 出 0 行。
+            if (char == "\n" || char == "\r" || char == "\r\n") && !inQuotes {
                 records.append(current)
                 current = ""
                 index = text.index(after: index)

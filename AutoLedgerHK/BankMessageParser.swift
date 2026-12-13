@@ -19022,6 +19022,15 @@ enum BankMessageParser {
     /// 還款成功／簽帳成功…）嗰陣 caller 唔適用，明
     /// 細同時寫還款成功同最低還款額照入還款嗰筆。
     private static func isCreditCardNotice(_ lower: String) -> Bool {
+        // 可用信用額／額度快照同時寫真簽賬明細（「可用信用額
+        // HKD 20,000，閣下於百佳簽賬 HKD 342.50」）唔係純通知：
+        // 簽賬金額照入帳，額度金額由 balanceKeywords 扣分唔揀。
+        // 累計／本期簽賬結欠係快照，唔豁免。
+        if containsAny(lower, ["簽賬", "簽帳"]),
+           !containsAny(lower, ["簽賬結欠", "簽帳結欠", "累計簽賬",
+                                "累計簽帳", "本期簽賬", "本期簽帳"]) {
+            return false
+        }
         // Round59 sweep 修 Round58：還款／自動還款／
         // 年費／回贈／預借現金通知同到期還款通知一
         // 樣係錢未郁嘅通知（跟薪金通知修法一致），

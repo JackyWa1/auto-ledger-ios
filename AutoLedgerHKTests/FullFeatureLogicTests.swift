@@ -567,7 +567,8 @@ extension FullFeatureLogicTests {
         XCTAssertEqual(ChingCSVImporter.minorUnits("1.005", currencyCode: "HKD"), 101) // 四捨五入
         XCTAssertEqual(ChingCSVImporter.minorUnits("1000", currencyCode: "JPY"), 1000)
         XCTAssertEqual(ChingCSVImporter.minorUnits("100.5", currencyCode: "jpy"), 101)
-        XCTAssertNil(ChingCSVImporter.minorUnits("-50.00", currencyCode: "HKD"))
+        // Round64：負號金額取絕對值（方向由 Type 欄決定），唔再係 nil。
+        XCTAssertEqual(ChingCSVImporter.minorUnits("-50.00", currencyCode: "HKD"), 5000)
         XCTAssertNil(ChingCSVImporter.minorUnits("abc", currencyCode: "HKD"))
         XCTAssertNil(ChingCSVImporter.minorUnits("", currencyCode: "HKD"))
     }
