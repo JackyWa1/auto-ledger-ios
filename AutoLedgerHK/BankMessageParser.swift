@@ -19038,7 +19038,7 @@ enum BankMessageParser {
         // 贈通知 HKD …」會提早入帳，真交易嗰陣再入
         // 一次；已有明確完成字眼嗰陣 caller 豁免，
         // 真入賬通知照入帳。
-        containsAny(lower, ["信用額度", "可用信用額",
+        return containsAny(lower, ["信用額度", "可用信用額",
                             "credit limit", "截數日",
                             "結單日", "到期還款日",
                             "還款到期日", "還款日通知",
