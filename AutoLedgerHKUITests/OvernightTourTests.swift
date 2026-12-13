@@ -10,7 +10,7 @@ final class OvernightTourTests: XCTestCase {
     /// GH346：鍵盤唔存在嗰陣 snapshot() 會 retry 幾秒到十幾秒
     /// （run346 settings 一次 19 秒、ledger 每圈 5-9 秒），
     /// searchText 每圈查一次就燒晒 30 秒死線。確認冇鍵盤之後
-    /// cache 10 秒；任何 tap／打字 helper 都即刻失效重查，
+    /// cache 60 秒；打字 focus helper 先失效重查，
     /// 唔會將鍵盤下面嘅元素誤判 hittable（GH334 不減）。
     private var keyboardAbsentUntil: Date?
 
@@ -47,7 +47,7 @@ final class OvernightTourTests: XCTestCase {
         }
         let keyboard = app.keyboards.firstMatch
         guard let frame = try? keyboard.snapshot().frame, frame.height > 0 else {
-            keyboardAbsentUntil = Date().addingTimeInterval(10)
+            keyboardAbsentUntil = Date().addingTimeInterval(60)
             return .greatestFiniteMagnitude
         }
         keyboardAbsentUntil = nil
@@ -226,7 +226,6 @@ final class OvernightTourTests: XCTestCase {
     @discardableResult
     private func tapText(_ text: String, containing: Bool = false, maxSwipes: Int = 6,
                          bottommost: Bool = false) -> Bool {
-        invalidateKeyboardCache()
         guard let element = searchText(text, containing: containing,
                                        maxSwipes: maxSwipes, bottommost: bottommost)
         else { return false }
@@ -282,7 +281,7 @@ final class OvernightTourTests: XCTestCase {
         guard let window = try? app.windows.firstMatch.snapshot().frame else {
             return false
         }
-        let deadline = Date().addingTimeInterval(30)
+        let deadline = Date().addingTimeInterval(45)
         var swipes = 0
         var waits = 0
         var hadFrame = false
@@ -362,12 +361,25 @@ final class OvernightTourTests: XCTestCase {
     @discardableResult
     private func focusField(_ element: XCUIElement) -> Bool {
         invalidateKeyboardCache()
-        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        // GH346：predicate expectation 等 focus，慢機每次都要
+        // capture debug description（17-30 秒），金額欄 tap
+        // 三次都確認唔到 focus、typeText 根本冇試就判死
+        // （run347 CRUD 金額打唔入）。改 snapshot polling
+        // hasKeyboardFocus（throwing，timeout 唔記錄
+        // failure）；鍵盤真係彈咗出嚟亦當 focus 成功，
+        // caller 之後驗 value 入唔入到，強度不減。
         for _ in 0..<3 {
             element.tap()
-            let expectation = XCTNSPredicateExpectation(predicate: focused,
-                                                        object: element)
-            if XCTWaiter().wait(for: [expectation], timeout: 3) == .completed { return true }
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                if (try? element.snapshot())?.hasKeyboardFocus == true {
+                    return true
+                }
+                wait(0.3)
+            }
+            if keyboardTop() < CGFloat.greatestFiniteMagnitude {
+                return true
+            }
             wait(0.3)
         }
         return false
@@ -447,7 +459,6 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func tapTab(_ index: Int) -> Bool {
-        invalidateKeyboardCache()
         dismissKeyboard()
         let tabBar = app.tabBars.firstMatch
         guard tabBar.waitForExistence(timeout: 5),
@@ -467,7 +478,7 @@ final class OvernightTourTests: XCTestCase {
         if let until = keyboardAbsentUntil, until > Date() { return }
         guard let frame = try? app.keyboards.firstMatch.snapshot().frame,
               frame.height > 0 else {
-            keyboardAbsentUntil = Date().addingTimeInterval(10)
+            keyboardAbsentUntil = Date().addingTimeInterval(60)
             return
         }
         keyboardAbsentUntil = nil
@@ -500,7 +511,6 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func tapHeaderButton(_ label: String) -> Bool {
-        invalidateKeyboardCache()
         let button = headerButton(label)
         guard waitHittable(button, timeout: 15) else { return false }
         button.tap(); wait(0.5); return true
@@ -518,7 +528,6 @@ final class OvernightTourTests: XCTestCase {
     @discardableResult
     private func waitTapText(_ text: String, containing: Bool = false,
                              bottommost: Bool = false) -> Bool {
-        invalidateKeyboardCache()
         let deadline = Date().addingTimeInterval(15)
         while true {
             if let element = find(text, containing: containing,
@@ -535,7 +544,6 @@ final class OvernightTourTests: XCTestCase {
     @discardableResult
     private func tapIdentifier(_ identifier: String,
                                labelContains expectedLabel: String) -> Bool {
-        invalidateKeyboardCache()
         let button = app.buttons[identifier].firstMatch
         guard scrollIntoView(button) else { return false }
         let label = (try? button.snapshot())?.label ?? ""
@@ -693,7 +701,6 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func tapMerchantRow(_ merchant: String) -> Bool {
-        invalidateKeyboardCache()
         guard let row = scrollToMerchantRow(merchant) else { return false }
         row.tap(); wait(0.5); return true
     }
@@ -706,7 +713,6 @@ final class OvernightTourTests: XCTestCase {
 
     /// 閂 sheet：取消／關閉／完成優先，冇就由頂拖落。
     private func dismissSheet() {
-        invalidateKeyboardCache()
         dismissKeyboard()
         for label in ["取消", "關閉", "完成"] {
             if let button = find(label, containing: false) { button.tap(); wait(0.6); return }
@@ -717,7 +723,6 @@ final class OvernightTourTests: XCTestCase {
 
     /// 返上一頁；customHeader 係 AI 及私隱／許願嗰種自訂 header（左上 chevron）。
     private func goBack(customHeader: Bool = false) {
-        invalidateKeyboardCache()
         dismissKeyboard()
         let back = app.navigationBars.buttons.element(boundBy: 0)
         // GH342：snapshot frame＋snapshot polling 等 hittable，
@@ -795,7 +800,6 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func tapSwitch(_ label: String) -> Bool {
-        invalidateKeyboardCache()
         let predicate = NSPredicate(format: "label CONTAINS %@", label)
         guard let toggle = hittable(app.switches.matching(predicate)).first else { return false }
         let before = snapshotValue(toggle)
@@ -864,12 +868,22 @@ final class OvernightTourTests: XCTestCase {
         // 先驗 menu 開咗未（清除／分類篩選任一存在），
         // 開咗就碌 menu 露出清除掣，唔再撳篩選閂佢；
         // 真係冇開先重撳一次。有界兩輪。
-        let clearFilter = app.buttons["清除篩選"].firstMatch
-        let categoryFilter = app.buttons.matching(
+        // GH346：menu 入面 Picker／清除掣唔一定暴露做 button
+        // （run346 撳咗篩選之後 buttons query 查唔到清除／
+        // 分類篩選，test 以為 menu 冇開再撳第二次，頁首俾
+        // menu 遮住，月份／待確認跟住 cascade）。用
+        // descendants(any) 查 label，menu 開咗就認到，碌
+        // menu 露出清除掣先撳，唔再重撳篩選。
+        let clearFilter = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "清除篩選")).firstMatch
+        let categoryFilter = app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS %@", "分類篩選")).firstMatch
+        let accountFilter = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "戶口篩選")).firstMatch
         func filterMenuIsOpen() -> Bool {
             (try? clearFilter.snapshot()) != nil
                 || (try? categoryFilter.snapshot()) != nil
+                || (try? accountFilter.snapshot()) != nil
         }
         var menuOpened = false
         for _ in 0..<2 where !menuOpened {

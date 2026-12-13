@@ -1,5 +1,23 @@
 import XCTest
 final class EnglishTourTests: XCTestCase {
+    /// GH346: absent-keyboard snapshot() retries for seconds
+    /// (run346 line 127 timed out evaluating the query); cache
+    /// a confirmed-absent keyboard for 60s.
+    private var keyboardAbsentUntil: Date?
+
+    private func enKeyboardTop(_ app: XCUIApplication) -> CGFloat {
+        if let until = keyboardAbsentUntil, until > Date() {
+            return .greatestFiniteMagnitude
+        }
+        guard let frame = try? app.keyboards.firstMatch.snapshot().frame,
+              frame.height > 0 else {
+            keyboardAbsentUntil = Date().addingTimeInterval(60)
+            return .greatestFiniteMagnitude
+        }
+        keyboardAbsentUntil = nil
+        return frame.minY
+    }
+
     private func shot(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
@@ -152,8 +170,7 @@ final class EnglishTourTests: XCTestCase {
         guard let window = try? app.windows.firstMatch.snapshot().frame else {
             return nil
         }
-        let keyboardTop = (try? app.keyboards.firstMatch.snapshot().frame.minY)
-            ?? CGFloat.greatestFiniteMagnitude
+        let keyboardTop = enKeyboardTop(app)
         for query in [app.buttons.matching(predicate),
                       app.staticTexts.matching(predicate),
                       app.switches.matching(predicate),
@@ -233,8 +250,7 @@ final class EnglishTourTests: XCTestCase {
         }
         let deadline = Date().addingTimeInterval(30)
         for _ in 0..<maxSwipes {
-            let keyboardTop = (try? app.keyboards.firstMatch.snapshot().frame.minY)
-                ?? CGFloat.greatestFiniteMagnitude
+            let keyboardTop = enKeyboardTop(app)
             // GH334: safe band must stop at the keyboard top, or the
             // field centre stays under the keyboard and taps hit keys.
             let safeBottom = min(window.maxY - 70, keyboardTop - 10)
@@ -257,8 +273,7 @@ final class EnglishTourTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.3)
         }
         guard let frame = try? element.snapshot().frame else { return false }
-        let keyboardTop = (try? app.keyboards.firstMatch.snapshot().frame.minY)
-            ?? CGFloat.greatestFiniteMagnitude
+        let keyboardTop = enKeyboardTop(app)
         return frame.midY < keyboardTop && enWaitHittable(app, element, timeout: 2)
     }
 
