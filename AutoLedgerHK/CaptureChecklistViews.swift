@@ -137,6 +137,7 @@ struct RecordSuccessToastView: View {
 
 /// Toast overlay：綁一個 optional toast，出現後自動消失（預設 2.5 秒）。
 struct RecordSuccessToastOverlay<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var toast: RecordSuccessToast?
     var duration: TimeInterval
     var content: Content
@@ -154,14 +155,19 @@ struct RecordSuccessToastOverlay<Content: View>: View {
                     RecordSuccessToastView(toast: toast)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 16)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        // A11y Round4：Reduce Motion 開咗唔好滑入，淨淡入。
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.25), value: toast)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: toast)
             .task(id: toast) {
-                guard toast != nil else { return }
+                guard let currentToast = toast else { return }
+                // A11y Round4：toast 2.5 秒就消失，VoiceOver 用戶
+                // 掃唔切就冇咗；出現即刻公告一次（訊息已跟語言／
+                // 隱藏結餘遮罩，同畫面一致）。
+                AccessibilityNotification.Announcement(currentToast.message).post()
                 // Round21：失敗訊息長過成功提示，停留最少 5 秒睇得完。
-                let effective = (toast?.isFailure ?? false) ? max(duration, 5) : duration
+                let effective = currentToast.isFailure ? max(duration, 5) : duration
                 try? await Task.sleep(nanoseconds: UInt64(max(effective, 0.5) * 1_000_000_000))
                 if !Task.isCancelled {
                     toast = nil

@@ -221,14 +221,14 @@ final class Round57HKSalaryTests: XCTestCase {
     func testParseSalaryEndToEnd() {
         let cases: [(String, Int, String, ExpenseCategory, TransactionDirection)] = [
             ("薪金 HKD 30,000.00 已入賬",
-             3000000, "薪金", .salary, .income),
+             3000000, "未知商戶", .salary, .income),
             // 裸出糧簡寫預設收入，唔係轉賬待確認。
             ("出糧 HKD 30,000.00",
              3000000, "出糧", .salary, .income),
             // 薪金轉賬成功係僱主出糧，唔係自己戶口轉
             // 賬。
             ("薪金 HKD 30,000.00 轉賬成功",
-             3000000, "薪金", .salary, .income),
+             3000000, "未知商戶", .salary, .income),
             ("日薪 HKD 800.00 已入賬",
              80000, "日薪", .salary, .income),
             ("三糧 HKD 30,000.00 已入賬",
@@ -242,7 +242,7 @@ final class Round57HKSalaryTests: XCTestCase {
             ("工傷補償 HKD 20,000.00 已入賬",
              2000000, "工傷補償", .salary, .income),
             ("AlipayHK\n收款成功\n商戶：薪金\n金額：HK$30,000.00",
-             3000000, "薪金", .salary, .income),
+             3000000, "未知商戶", .salary, .income),
             // 人工成本係僱主支出，歸雜費。
             ("人工成本 HKD 100,000.00 已付款",
              10000000, "人工成本", .misc, .expense),
@@ -251,7 +251,7 @@ final class Round57HKSalaryTests: XCTestCase {
             // 明細同時寫薪金入賬同強積金供款，入賬薪
             // 金嗰筆，唔揀供款。
             ("薪金 HKD 30,000.00 已入賬，強積金供款 HKD 1,500.00",
-             3000000, "薪金", .salary, .income),
+             3000000, "未知商戶", .salary, .income),
             // 糧單實收贏底薪加班費（Round15 規格）。
             ("基本薪金 HKD 28,000.00，加班費 HKD 2,000.00，實收 HKD 30,000.00 已入賬",
              3000000, "基本薪金", .salary, .income),
@@ -262,7 +262,7 @@ final class Round57HKSalaryTests: XCTestCase {
             // 積分兌換薪金照舊轉賬＋其他，唔俾薪金搶
             // 做收入（跟 Round56 租金規格）。
             ("以積分兌換 HKD 100.00 薪金",
-             10000, "薪金", .other, .transfer),
+             10000, "未知商戶", .other, .transfer),
             ("overtime pay HKD 2,000.00 credited",
              200000, "未知商戶", .salary, .income),
             ("severance pay HKD 50,000.00 credited",
@@ -490,5 +490,69 @@ final class Round57HKSalaryTests: XCTestCase {
         XCTAssertTrue(
             answer("How much bonus this year?")
                 .contains("HKD 85,000.00"))
+    }
+
+    // MARK: - Round58 sweep 修 Round57：回贈／通知／品牌工資
+
+    func testRound58SweepCashbackNoticeBrandWages() {
+        // 品牌＋薪金工資複合詞係員工收入，唔俾裸品牌
+        // 判做買餸／餐飲／交通／購物支出。
+        assertCategories([
+            ("惠康薪金", .salary),
+            ("百佳工資", .salary),
+            ("麥當勞工資", .salary),
+            ("星巴克薪金", .salary),
+            ("九巴工資", .salary),
+            ("港鐵薪金", .salary),
+            ("屈臣氏工資", .salary),
+            ("便利店工資", .salary),
+            // 薪金／花紅回贈係銀行現金回贈歸其他。
+            ("薪金回贈", .other),
+            ("花紅回贈", .other),
+            // 人工成本／招聘費回贈係支出退回跟雜費。
+            ("招聘費回贈", .misc),
+        ])
+        for merchant in ["惠康薪金", "麥當勞工資", "九巴工資"] {
+            XCTAssertFalse(BankMessageParser.isKnownExpenseMerchant(
+                merchant: merchant, message: ""), merchant)
+            XCTAssertTrue(BankMessageParser.looksLikeIncome(merchant), merchant)
+        }
+        XCTAssertTrue(BankMessageParser.looksLikeIncome("招聘費回贈"))
+        // 薪金回贈入賬係其他收入；招聘費回贈係雜費收入。
+        let cases: [(String, Int, ExpenseCategory, TransactionDirection)] = [
+            ("薪金回贈 HKD 500.00 已入賬", 50000, .other, .income),
+            ("花紅回贈 HKD 500.00 已入賬", 50000, .other, .income),
+            ("招聘費回贈 HKD 1,000.00 已入賬", 100000, .misc, .income),
+            ("惠康薪金 HKD 18,000.00 已入賬", 1800000, .salary, .income),
+            ("麥當勞工資 HKD 15,000.00 轉賬成功", 1500000, .salary, .income),
+        ]
+        for (message, amountMinor, category, direction) in cases {
+            switch BankMessageParser.parse(message) {
+            case .ignored(let reason):
+                XCTFail("預期成功解析但被忽略（\(reason)）：\(message)")
+            case .transaction(let parsed):
+                XCTAssertEqual(parsed.amountMinor, amountMinor, message)
+                XCTAssertEqual(parsed.direction, direction, message)
+                XCTAssertEqual(parsed.category, category, message)
+            }
+        }
+        // 薪金／出糧通知未收款唔入帳；明講已入賬照入。
+        for message in ["薪金通知 HKD 30,000.00",
+                        "工資通知 HKD 30,000.00",
+                        "出糧通知 HKD 30,000.00",
+                        "雙糧通知 HKD 30,000.00"] {
+            guard case .ignored = BankMessageParser.parse(message) else {
+                XCTFail("預期被忽略但入咗帳：\(message)")
+                continue
+            }
+        }
+        switch BankMessageParser.parse("薪金通知 HKD 30,000.00 已入賬") {
+        case .ignored(let reason):
+            XCTFail("預期成功解析但被忽略（\(reason)）")
+        case .transaction(let parsed):
+            XCTAssertEqual(parsed.amountMinor, 3000000)
+            XCTAssertEqual(parsed.direction, .income)
+            XCTAssertEqual(parsed.category, .salary)
+        }
     }
 }

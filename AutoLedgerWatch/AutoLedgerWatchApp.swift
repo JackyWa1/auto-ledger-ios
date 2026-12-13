@@ -102,7 +102,7 @@ struct WatchContentView: View {
 
     private func statBox(_ label: String, _ minor: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.system(size: 10)).foregroundStyle(cream.opacity(0.62)).lineLimit(1)
+            Text(label).font(.system(size: 10)).foregroundStyle(cream.opacity(0.72)).lineLimit(1)
             Text(money(minor)).font(.system(size: 14, weight: .bold))
                 .foregroundStyle(cream).lineLimit(1).minimumScaleFactor(0.65)
                 .privacySensitive()
@@ -139,7 +139,7 @@ struct WatchContentView: View {
                     }
                 }
                 Text(t("今日支出", "TODAY'S SPENDING"))
-                    .font(.system(size: 10)).foregroundStyle(cream.opacity(0.62))
+                    .font(.system(size: 10)).foregroundStyle(cream.opacity(0.72))
                 Text(expenseText)
                     .font(.system(size: 27, weight: .heavy)).foregroundStyle(cream)
                     .lineLimit(1).minimumScaleFactor(0.55)
@@ -170,7 +170,7 @@ struct WatchContentView: View {
                               : "\(Int((budgetFraction * 100).rounded()))% · ")
                              + t("剩 ", "Left ") + money(max(0, budgetMinor - monthExpenseMinor)))
                             .fontWeight(.bold).foregroundStyle(cream)
-                    }.font(.system(size: 10.5)).foregroundStyle(cream.opacity(0.62))
+                    }.font(.system(size: 10.5)).foregroundStyle(cream.opacity(0.72))
                         .privacySensitive()
                 }
                 if showingQuickAdd {
@@ -188,7 +188,9 @@ struct WatchContentView: View {
                         showingQuickAdd = true
                     } label: {
                         Text(t("＋ 快速記帳", "+ Quick Add"))
-                            .font(.system(size: 14, weight: .bold)).foregroundStyle(blue)
+                            // A11y Round4：blue 字 on blue 0.16 tint／漸變藍端得 2.96:1；
+                            // 光一級（accentLight 同值）最差 4.53:1。
+                            .font(.system(size: 14, weight: .bold)).foregroundStyle(Color(red: 102.0/255, green: 194.0/255, blue: 1))
                             .frame(maxWidth: .infinity).frame(height: 44)
                             .contentShape(Rectangle())
                             .background(blue.opacity(0.16), in: Capsule())
@@ -197,7 +199,7 @@ struct WatchContentView: View {
                         .accessibilityLabel(t("快速記帳", "Quick add"))
                 }
                 if !message.isEmpty {
-                    Text(message).font(.caption).foregroundStyle(blue)
+                    Text(message).font(.caption).foregroundStyle(Color(red: 102.0/255, green: 194.0/255, blue: 1))
                 }
             }
             .padding(.horizontal, 4)

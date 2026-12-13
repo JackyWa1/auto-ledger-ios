@@ -631,6 +631,10 @@ struct StatsView: View {
                                 .lineLimit(1)
                                 .frame(minWidth: 52, alignment: .trailing)
                         }
+                        // A11y Round4：卡入面唔係 List row，之前撳位得
+                        // 文字高（約 20pt），補返 44pt。
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1256,6 +1260,8 @@ struct AIInsightsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 13))
                     }
                     .buttonStyle(.plain)
+                    // A11y Round4：揀緊邊組以前淨係靠顏色。
+                    .accessibilityAddTraits(aiGroup == index ? [.isButton, .isSelected] : [.isButton])
                 }
             }
             ForEach(groupQuestions[aiGroup], id: \.zh) { question in
@@ -1807,7 +1813,8 @@ struct AccountsView: View {
                                     Text(AppLanguage.text("欠款", "Owed", code: appLanguage))
                                         .font(.caption2)
                                         .fontWeight(.bold)
-                                        .foregroundStyle(Theme.expense)
+                                        // A11y Round4：expense on expense 0.14 tint 得約 4.46:1。
+                                        .foregroundStyle(Theme.expenseLight)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
                                         .background(Theme.expense.opacity(0.14))

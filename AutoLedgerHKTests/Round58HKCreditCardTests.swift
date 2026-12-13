@@ -130,11 +130,11 @@ final class Round58HKCreditCardTests: XCTestCase {
             // 現金回贈／積分兌換現金／年費退回：收入
             // 其他；裸回贈簡寫唔俾推廣判斷吞咗。
             ("現金回贈 HKD 50.00 已入賬",
-             5000, "現金回贈", .other, .income),
+             5000, "未知商戶", .other, .income),
             ("現金回贈 HKD 50.00",
-             5000, "現金回贈", .other, .income),
+             5000, "未知商戶", .other, .income),
             ("積分兌換現金回贈 HKD 100.00 已入賬",
-             10000, "積分兌換現金回贈", .other, .income),
+             10000, "未知商戶", .other, .income),
             ("年費退回 HKD 1,800.00 已入賬",
              180000, "年費退回", .other, .income),
             // 積分兌換禮券：轉賬其他待確認，唔係現金
@@ -349,5 +349,72 @@ final class Round58HKCreditCardTests: XCTestCase {
         XCTAssertTrue(
             answer("How much cashback this year?")
                 .contains("HKD 100.00"))
+    }
+
+    // MARK: - Round59 sweep：回贈／還款／通知複合詞
+    // 唔俾 creditCardKind 搶走 debt／訂閱／薪金
+
+    func testRound59SweepCreditCardCompounds() {
+        let cases: [(String, ExpenseCategory, TransactionDirection)] = [
+            // 還款／年費回贈係收入，唔係轉賬／支出。
+            ("自動還款回贈 HKD 100.00 已入賬", .other, .income),
+            ("全數找數回贈 HKD 100.00 已入賬", .other, .income),
+            ("信用卡年費回贈 HKD 100.00 已入賬", .other, .income),
+            ("財務費用退款 HKD 320.00 已入賬", .other, .income),
+            // 現金透支利息／cash advance fee 係費用支出，
+            // 唔係預借現金本金轉賬。
+            ("現金透支利息 HKD 150.00", .other, .expense),
+            ("cash advance fee HKD 100.00 charged", .other, .expense),
+            // 訂閱／會員年費退款、品牌 annual fee 照跟
+            // 訂閱，唔俾年費退回／annual fee 搶做其他。
+            ("訂閱年費退回 HKD 500.00 已入賬", .subscription, .income),
+            ("會員年費退款 HKD 500.00 已入賬", .subscription, .income),
+            ("Netflix annual fee HKD 500.00 已扣賬",
+             .subscription, .expense),
+            // 健身年費退回照跟娛樂；年費津貼係薪金收入。
+            ("健身年費退回 HKD 1,000.00 已入賬",
+             .entertainment, .income),
+            ("信用卡年費津貼 HKD 1,800.00 已入賬", .salary, .income),
+            // 明講已扣賬賺回贈，金額係俾出去嗰筆年費。
+            ("信用卡年費 HKD 1,800.00 已扣賬賺回贈",
+             .other, .expense),
+        ]
+        for (message, category, direction) in cases {
+            switch BankMessageParser.parse(message) {
+            case .ignored(let reason):
+                XCTFail("預期成功解析但被忽略（\(reason)）：\(message)")
+            case .transaction(let parsed):
+                XCTAssertEqual(parsed.direction, direction, message)
+                XCTAssertEqual(parsed.category, category, message)
+            }
+        }
+        XCTAssertTrue(BankMessageParser.looksLikeIncome("自動還款回贈"))
+        XCTAssertFalse(BankMessageParser.hasStrongTransferWording(
+            "自動還款回贈 HKD 100.00 已入賬"))
+        XCTAssertNil(BankMessageParser.transferAccounts(
+            merchant: "自動還款回贈",
+            message: "自動還款回贈 HKD 100.00 已入賬"))
+    }
+
+    func testRound59SweepCreditCardNoticeCompounds() {
+        for message in ["信用卡還款通知 HKD 5,000.00",
+                        "自動還款通知 HKD 5,000.00",
+                        "到期還款通知 HKD 5,000.00",
+                        "信用卡年費通知 HKD 1,800.00",
+                        "現金回贈通知 HKD 50.00",
+                        "預借現金通知 HKD 3,000.00"] {
+            guard case .ignored = BankMessageParser.parse(message) else {
+                XCTFail("預期被忽略但入咗帳：\(message)")
+                continue
+            }
+        }
+        // 通知寫明已入賬係真交易，照入帳。
+        switch BankMessageParser.parse("現金回贈通知 HKD 50.00 已入賬") {
+        case .ignored(let reason):
+            XCTFail("預期成功解析但被忽略（\(reason)）")
+        case .transaction(let parsed):
+            XCTAssertEqual(parsed.direction, .income)
+            XCTAssertEqual(parsed.category, .other)
+        }
     }
 }

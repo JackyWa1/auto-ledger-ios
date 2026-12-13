@@ -705,7 +705,7 @@ struct RecurringRulesView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(rule.merchant)
-                            Text(cycleLabel(rule) + " " + String(rule.dayOfMonth) + AppLanguage.text(" 號・", " ・ ", code: appLanguage) + rule.categoryRaw + "・" + rule.accountName)
+                            Text(cycleLabel(rule) + " " + String(rule.dayOfMonth) + AppLanguage.text(" 號・", " ・ ", code: appLanguage) + DisplayNames.localized(rule.categoryRaw) + "・" + DisplayNames.localized(rule.accountName))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }

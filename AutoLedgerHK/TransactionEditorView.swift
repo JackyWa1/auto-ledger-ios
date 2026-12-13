@@ -232,21 +232,24 @@ struct TransactionEditorView: View {
 
     private var accountOptions: [String] {
         var options = presetAccounts
+        // PerfRound4：Set 查 membership；以前 5000 筆交易逐筆
+        // options.contains 線性掃（戶口多嗰陣 O(N×A)），次序／結果不變。
+        var seen = Set(options)
         // v4.1.11：匯入／自訂戶口都要揀到（customAccounts + 交易出現過嘅戶口）。
-        for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? [] {
-            if !options.contains(name) {
-                options.append(name)
-            }
+        for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+        where seen.insert(name).inserted {
+            options.append(name)
         }
         for item in allTransactions {
-            if !options.contains(item.accountName) {
+            if seen.insert(item.accountName).inserted {
                 options.append(item.accountName)
             }
-            if !item.destinationAccount.isEmpty && !options.contains(item.destinationAccount) {
+            if !item.destinationAccount.isEmpty,
+               seen.insert(item.destinationAccount).inserted {
                 options.append(item.destinationAccount)
             }
         }
-        if !options.contains(accountName) {
+        if seen.insert(accountName).inserted {
             options.append(accountName)
         }
         return options
@@ -708,6 +711,7 @@ struct TransactionEditorView: View {
 
 struct CategoryGridView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("appLanguage") private var appLanguage = "system"
     @Binding var selected: ExpenseCategory
     var customSelected: Binding<String>? = nil
@@ -723,7 +727,9 @@ struct CategoryGridView: View {
                 Theme.background.ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 16) {
+                        // A11y Round4：AX 字級 4 欄每格約 75pt（375pt），
+                        // 分類名 caption 兩行都截斷；AX 改 2 欄。
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 16) {
                             ForEach(ExpenseCategory.allCases) { category in
                                 Button {
                                     selected = category
@@ -762,7 +768,9 @@ struct CategoryGridView: View {
                             Text(AppLanguage.text("自訂分類", "Custom Categories", code: appLanguage))
                                 .font(.headline)
                                 .foregroundStyle(Theme.text)
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 16) {
+                            // A11y Round4：AX 字級 4 欄每格約 75pt（375pt），
+                        // 分類名 caption 兩行都截斷；AX 改 2 欄。
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 16) {
                                 ForEach(FeatureStore.customCategories) { custom in
                                     Button {
                                         customSelected?.wrappedValue = custom.name
@@ -802,6 +810,9 @@ struct CategoryGridView: View {
                                         }
                                     }
                                     .buttonStyle(.plain)
+                                    // A11y Round4：自訂分類以前冇 selected trait，
+                                    // VoiceOver 唔知揀緊邊個（內置分類一直有）。
+                                    .accessibilityAddTraits((customSelected?.wrappedValue ?? "") == custom.name ? [.isButton, .isSelected] : [.isButton])
                                 }
                             }
                         }

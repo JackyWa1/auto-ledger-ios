@@ -139,6 +139,15 @@ enum Theme {
     static let accentLightRGB: RGB = (102.0 / 255.0, 194.0 / 255.0, 1.0)
     static let secondaryTextRGB: RGB = (130.0 / 255.0, 150.0 / 255.0, 166.0 / 255.0)
     static let expenseRGB: RGB = (0.95, 0.35, 0.35)
+    /// A11y Round4：紅字放喺紅色半透明底（垃圾桶／刪除掣、欠款
+    /// badge）上面，expense 本身得約 4.0–4.5:1，細字唔過 AA；
+    /// 同 accentLight 同理，tint 底上面用光一級嘅紅（on 紅
+    /// 0.12 tint / cardLight 5.97:1）。
+    static let expenseLightRGB: RGB = (1.0, 138.0 / 255.0, 128.0 / 255.0)
+    /// A11y Round4：ChipView tint 濃度。0.18 嗰陣娛樂紫字得
+    /// 4.20:1、醫療紅 4.43:1、雜費灰藍 4.39:1（caption 細字
+    /// 要 4.5:1）；0.10 全部分類色都過（最差娛樂 4.74:1）。
+    static let chipTintOpacity: Double = 0.10
     static let incomeRGB: RGB = (74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0)
     static let transferRGB: RGB = (0.35, 0.60, 0.98)
     static let heroBrownRGB: RGB = (58.0 / 255.0, 36.0 / 255.0, 23.0 / 255.0)
@@ -161,6 +170,7 @@ enum Theme {
     /// 元件邊界最少 3:1，調光到 on card 4.06:1。
     static let badgeStroke = Color(red: 46.0 / 255.0, green: 127.0 / 255.0, blue: 184.0 / 255.0)
     static var expense: Color { color(expenseRGB) }
+    static var expenseLight: Color { color(expenseLightRGB) }
     static var income: Color { color(incomeRGB) }
     static var transfer: Color { color(transferRGB) }
     static var secondaryText: Color { color(secondaryTextRGB) }
@@ -502,7 +512,7 @@ struct ChipView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(color.opacity(0.18))
+        .background(color.opacity(Theme.chipTintOpacity))
         .foregroundStyle(color)
         .clipShape(Capsule())
     }

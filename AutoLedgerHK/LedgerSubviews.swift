@@ -3,6 +3,29 @@ import SwiftData
 
 // MARK: - 日曆
 
+/// PerfRound4：每日支出總額一遍過計好（day-of-month → 顯示貨幣 minor）。
+/// 以前日曆每格（31 格）各自掃一次全部交易＋逐筆 Calendar.component，
+/// 預算趨勢圖更係每條 bar 掃一次、再計 maxDailyExpense 又掃 31 次，
+/// 即係約 1000×N（5000 筆 ≈ 500 萬次迭代）先畫到一版，body 每次
+/// 重算（例如拖動／開關）再嚟一次。而家一遍 O(N)，格仔／bar 查表。
+/// 語意同舊 expenseTotal(onDay:)／dailyExpenseTotal(onDay:) 完全一樣：
+/// 只睇 day-of-month（月份篩選由 caller 傳入嗰批交易負責）、
+/// 只計 direction == .expense、金額經 convertedMinor 換算；
+/// status／垃圾桶唔喺呢度再篩（caller 傳 monthConfirmed）。
+enum DailyExpenseTotals {
+    static func totalsByDay(
+        transactions: [LedgerTransaction],
+        calendar: Calendar = .current
+    ) -> [Int: Int] {
+        var totals: [Int: Int] = [:]
+        for transaction in transactions where transaction.direction == .expense {
+            let day = calendar.component(.day, from: transaction.createdAt)
+            totals[day, default: 0] += FeatureStore.convertedMinor(for: transaction)
+        }
+        return totals
+    }
+}
+
 struct CalendarMonthView: View {
     var month: Date
     var transactions: [LedgerTransaction]
@@ -25,17 +48,6 @@ struct CalendarMonthView: View {
         return (weekday + 5) % 7
     }
 
-    private func expenseTotal(onDay day: Int) -> Int {
-        var sum = 0
-        for transaction in transactions {
-            let transactionDay = Calendar.current.component(.day, from: transaction.createdAt)
-            if transactionDay == day && transaction.direction == .expense {
-                sum += FeatureStore.convertedMinor(for: transaction)
-            }
-        }
-        return sum
-    }
-
     private func isToday(_ day: Int) -> Bool {
         let today = Date()
         return LedgerFormat.isSameMonth(today, as: month)
@@ -43,7 +55,9 @@ struct CalendarMonthView: View {
     }
 
     var body: some View {
-        ScrollView {
+        // PerfRound4：全月每日總額計一次，31 格查表，唔好每格掃全表。
+        let dailyTotals = DailyExpenseTotals.totalsByDay(transactions: transactions)
+        return ScrollView {
             VStack(spacing: 12) {
                 HStack(spacing: 0) {
                     ForEach([("一", "Mon"), ("二", "Tue"), ("三", "Wed"), ("四", "Thu"), ("五", "Fri"), ("六", "Sat"), ("日", "Sun")], id: \.0) { pair in
@@ -60,7 +74,7 @@ struct CalendarMonthView: View {
                         Color.clear.frame(height: cellMinHeight)
                     }
                     ForEach(1...daysInMonth, id: \.self) { day in
-                        dayCell(day)
+                        dayCell(day, total: dailyTotals[day] ?? 0)
                     }
                 }
                 Text(AppLanguage.text("格仔下面係嗰日支出總額（已確認，顯示貨幣）。撳任何一日會跳去每日列表睇嗰日交易。", "Each cell shows that day's confirmed spending total (in the display currency). Tap any day to see that day's transactions.", code: appLanguage))
@@ -71,8 +85,9 @@ struct CalendarMonthView: View {
         }
     }
 
-    private func dayCell(_ day: Int) -> some View {
-        let total = expenseTotal(onDay: day)
+    private func dayCell(_ day: Int, total: Int) -> some View {
+        // PerfRound4：isToday 以前每格計 4 次（字重／字色／底色／a11y），計一次。
+        let today = isToday(day)
         let date = Calendar.current.date(byAdding: .day, value: day - 1, to: LedgerFormat.startOfMonth(month)) ?? month
         return Button {
             onSelectDay?(date)
@@ -80,10 +95,10 @@ struct CalendarMonthView: View {
             VStack(spacing: 3) {
                 Text("\(day)")
                     .font(.subheadline)
-                    .fontWeight(isToday(day) ? .bold : .regular)
-                    .foregroundStyle(isToday(day) ? .black : .white)
+                    .fontWeight(today ? .bold : .regular)
+                    .foregroundStyle(today ? .black : .white)
                     .frame(width: dayCircleSize, height: dayCircleSize)
-                    .background(isToday(day) ? Theme.accent : Color.clear)
+                    .background(today ? Theme.accent : Color.clear)
                     .clipShape(Circle())
                 if total > 0 {
                     // v4.1.4：每日支出總額經 maskedBalanceText，隱藏結餘開咗就變「****」。
@@ -104,11 +119,11 @@ struct CalendarMonthView: View {
         }
         .buttonStyle(.plain)
         // Round16：日曆格以前淨係讀「15」同金額，唔知邊年邊月、係咪今日。
-        .accessibilityLabel(calendarDayAccessibilityLabel(day: day, total: total))
+        .accessibilityLabel(calendarDayAccessibilityLabel(day: day, total: total, isToday: today))
         .accessibilityHint(AppLanguage.text("撳入去睇嗰日交易", "Shows that day's transactions", code: appLanguage))
     }
 
-    private func calendarDayAccessibilityLabel(day: Int, total: Int) -> String {
+    private func calendarDayAccessibilityLabel(day: Int, total: Int, isToday: Bool) -> String {
         let date = Calendar.current.date(byAdding: .day, value: day - 1, to: LedgerFormat.startOfMonth(month)) ?? month
         let formatter = DateFormatter()
         if AppLanguage.isEnglish(code: appLanguage) {
@@ -119,7 +134,7 @@ struct CalendarMonthView: View {
             formatter.dateFormat = "yyyy年M月d日"
         }
         var parts = [formatter.string(from: date)]
-        if isToday(day) {
+        if isToday {
             parts.append(AppLanguage.text("今日", "today", code: appLanguage))
         }
         if total > 0 {
@@ -188,10 +203,6 @@ struct BudgetView: View {
         return remainingBudgetMinor / remainingDays
     }
 
-    private var monthExpenses: [LedgerTransaction] {
-        transactions.filter { $0.direction == .expense }
-    }
-
     private struct AccountSplit: Identifiable {
         var name: String
         var total: Int
@@ -200,7 +211,7 @@ struct BudgetView: View {
 
     private var accountSplits: [AccountSplit] {
         var totals: [String: Int] = [:]
-        for transaction in monthExpenses {
+        for transaction in transactions where transaction.direction == .expense {
             totals[transaction.accountName, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [AccountSplit] = []
@@ -209,24 +220,6 @@ struct BudgetView: View {
         }
         result.sort { $0.total > $1.total }
         return result
-    }
-
-    private func dailyExpenseTotal(onDay day: Int) -> Int {
-        var sum = 0
-        for transaction in monthExpenses {
-            if Calendar.current.component(.day, from: transaction.createdAt) == day {
-                sum += FeatureStore.convertedMinor(for: transaction)
-            }
-        }
-        return sum
-    }
-
-    private var maxDailyExpense: Int {
-        var maxValue = 0
-        for day in 1...daysInMonth {
-            maxValue = max(maxValue, dailyExpenseTotal(onDay: day))
-        }
-        return maxValue
     }
 
     var body: some View {
@@ -403,7 +396,12 @@ struct BudgetView: View {
     }
 
     private var dailyTrendCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // PerfRound4：每日總額＋最高一日一遍計好傳俾每條 bar；
+        // 以前每條 bar 掃全表一次、計 max 又掃 31 次（約 1000×N）。
+        let dailyTotals = DailyExpenseTotals.totalsByDay(transactions: transactions)
+        // 同舊版一樣：只計本月 1...daysInMonth 嘅日子、最低 0。
+        let maxDailyExpense = max(0, (1...daysInMonth).map { dailyTotals[$0] ?? 0 }.max() ?? 0)
+        return VStack(alignment: .leading, spacing: 10) {
             Text(AppLanguage.text("每日支出趨勢", "Daily spending trend", code: appLanguage))
                 .font(.headline)
                 .foregroundStyle(Theme.text)
@@ -414,7 +412,7 @@ struct BudgetView: View {
             } else {
                 HStack(alignment: .bottom, spacing: 2) {
                     ForEach(1...daysInMonth, id: \.self) { day in
-                        dailyTrendBar(day: day)
+                        dailyTrendBar(total: dailyTotals[day] ?? 0, maxDailyExpense: maxDailyExpense)
                     }
                 }
                 .frame(height: 96)
@@ -439,8 +437,7 @@ struct BudgetView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func dailyTrendBar(day: Int) -> some View {
-        let total = dailyExpenseTotal(onDay: day)
+    private func dailyTrendBar(total: Int, maxDailyExpense: Int) -> some View {
         let height = maxDailyExpense > 0 ? CGFloat(total) / CGFloat(maxDailyExpense) * 72.0 : 0
         return VStack(spacing: 0) {
             Spacer()
@@ -595,10 +592,10 @@ struct SubscriptionListView: View {
 
     private var accountOptions: [String] {
         var options = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
-        for transaction in transactions {
-            if !options.contains(transaction.accountName) {
-                options.append(transaction.accountName)
-            }
+        // PerfRound4：Set 查 membership（5000 筆唔使逐筆線性掃 options），次序不變。
+        var seen = Set(options)
+        for transaction in transactions where seen.insert(transaction.accountName).inserted {
+            options.append(transaction.accountName)
         }
         return options
     }
@@ -711,7 +708,7 @@ struct SubscriptionListView: View {
                 Toggle(AppLanguage.text("啟用 \(rule.wrappedValue.merchant) 定期交易", "Enable \(rule.wrappedValue.merchant) recurring transaction", code: appLanguage), isOn: rule.enabled)
                     .labelsHidden()
             }
-            Text(frequencyLabel(frequency) + "・" + AppLanguage.text("下次 ", "Next ", code: appLanguage) + nextText + "・" + rule.wrappedValue.categoryRaw + "・" + rule.wrappedValue.accountName)
+            Text(frequencyLabel(frequency) + "・" + AppLanguage.text("下次 ", "Next ", code: appLanguage) + nextText + "・" + DisplayNames.localized(rule.wrappedValue.categoryRaw) + "・" + DisplayNames.localized(rule.wrappedValue.accountName))
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
                 .lineLimit(2)
@@ -876,7 +873,9 @@ struct PendingTransactionsView: View {
             HStack(spacing: 8) {
                 ChipView(text: DisplayNames.localized(transaction.accountName), systemImage: "wallet.pass.fill", color: Theme.accent)
                 ChipView(
-                    text: transaction.categoryRaw,
+                    // A11y Round4：英文模式以前直接出中文 categoryRaw，
+                    // 自訂分類名亦俾內置分類蓋住；同交易行 detail 一致。
+                    text: DisplayNames.localized(transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName),
                     systemImage: transaction.category.systemImageName,
                     color: Theme.categoryColor(transaction.category)
                 )
@@ -1028,7 +1027,8 @@ struct TrashView: View {
                                 Text(AppLanguage.text("永久刪除", "Delete permanently", code: appLanguage))
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
-                                    .foregroundStyle(.red)
+                                    // A11y Round4：系統紅 on 紅 0.12 tint 得約 4.5:1 邊緣，改光一級。
+                                    .foregroundStyle(Theme.expenseLight)
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .background(Color.red.opacity(0.12))
                                     .overlay(

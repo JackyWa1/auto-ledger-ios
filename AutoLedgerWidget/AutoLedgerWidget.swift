@@ -444,7 +444,8 @@ struct LedgerProvider: TimelineProvider {
 
 private enum WT {
     static let cream = Color(red: 245.0/255, green: 239.0/255, blue: 232.0/255)
-    static let muted = cream.opacity(0.62)
+    // A11y Round4：0.62 喺漸變藍端 box 上得 3.93:1；0.72 最差 4.81:1。
+    static let muted = cream.opacity(0.72)
     static let blue = Color(red: 0, green: 153.0/255, blue: 1)
     static let orange = Color(red: 1, green: 149.0/255, blue: 0)
     static let boxFill = Color.white.opacity(0.065)
@@ -656,7 +657,8 @@ struct LedgerWidgetView: View {
                             .font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
                             .frame(maxWidth: .infinity).frame(height: 36)
                             .contentShape(Rectangle())
-                            .background(WT.blue, in: RoundedRectangle(cornerRadius: 11))
+                            // A11y Round4：白字 on WT.blue 得 3.00:1；用主 app accentFill 深一級（5.23:1）。
+                            .background(Color(red: 0, green: 111.0/255, blue: 190.0/255), in: RoundedRectangle(cornerRadius: 11))
                     }.buttonStyle(.plain)
                         .accessibilityLabel(t("記帳", "Add transaction"))
                     Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint)) {

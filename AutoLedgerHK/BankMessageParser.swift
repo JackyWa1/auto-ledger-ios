@@ -384,6 +384,7 @@ enum BankMessageParser {
             || isSalaryNotice(lower)
             || isCreditCardNotice(lower)
             || isBankFeesNotice(lower)
+            || isFPSUnionPayServiceNotice(lower)
             || isEWalletNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
@@ -2398,7 +2399,12 @@ enum BankMessageParser {
         // Round66：交易生命週期＋錢包簡體寫法（冲正／
         // 撤销交易／作废／拍住赏／贝宝）。
         ("冲正", "沖正"), ("撤销", "撤銷"), ("作废", "作廢"),
-        ("拍住赏", "拍住賞"), ("贝宝", "貝寶")
+        ("拍住赏", "拍住賞"), ("贝宝", "貝寶"),
+        // Parser round5：銀聯／二維碼／雲閃付簡體寫法，
+        // 「联／维／闪」唔喺逐字表，靠詞組先認到
+        // FPS x 銀聯二維碼同銀聯卡訊息。
+        ("银联", "銀聯"), ("二维码", "二維碼"),
+        ("云闪付", "雲閃付"), ("转数快", "轉數快")
     ]
 
     /// 無歧義簡體字 → 繁體字逐字表（每項啱啱兩個字：簡體＋
@@ -2484,6 +2490,13 @@ enum BankMessageParser {
         if haystack.contains("八達通") || haystack.contains("octopus") {
             return "八達通"
         }
+        // Parser round5：「轉數快 x 銀聯二維碼支付」
+        // （2026-12-14 推出）係經轉數快直接由銀行戶口
+        // 扣賬，唔係碌銀聯信用卡；Mox 係參與機構之一，
+        // 呢類訊息唔可以俾下面 mox→信用卡搶走。
+        if isFPSUnionPayQRWording(haystack) {
+            return "銀行"
+        }
         if haystack.contains("mox") {
             return "信用卡"
         }
@@ -2513,7 +2526,25 @@ enum BankMessageParser {
         if haystack.contains("信用卡") || haystack.contains("credit card") {
             return "信用卡"
         }
-        if haystack.contains("美國運通") || haystack.contains("amex") {
+        // Parser round5：提款卡／借記卡／扣賬卡係直接
+        // 扣銀行戶口，唔係信用卡——銀聯提款卡、
+        // Mastercard debit 唔好俾卡組織名搶做信用卡。
+        if haystack.contains("提款卡") || haystack.contains("借記卡")
+            || haystack.contains("扣賬卡") || haystack.contains("debit card")
+            || haystack.contains("debit卡") {
+            return "銀行"
+        }
+        // Parser round5：卡組織名（銀聯／UnionPay／
+        // 雲閃付／Mastercard／萬事達／JCB／Visa 卡）
+        // 以前完全冇認，簽賬訊息會跌做「現金」。
+        // 裸 visa 唔算（簽證費訊息都有 visa），要夾卡／
+        // card；銀聯二維碼經轉數快嗰種上面已回銀行。
+        if haystack.contains("銀聯") || haystack.contains("unionpay")
+            || haystack.contains("雲閃付")
+            || haystack.contains("mastercard") || haystack.contains("萬事達")
+            || haystack.contains("jcb")
+            || haystack.contains("visa卡") || haystack.contains("visa card")
+            || haystack.contains("美國運通") || haystack.contains("amex") {
             return "信用卡"
         }
         // 香港常見銀行／發卡機構：之前只有匯豐／恒生／中銀，
@@ -2535,7 +2566,18 @@ enum BankMessageParser {
             || haystack.contains("fusion bank") || haystack.contains("富融")
             || haystack.contains("ant bank") || haystack.contains("螞蟻銀行")
             || haystack.contains("airstar") || haystack.contains("天星銀行")
-            || haystack.contains("pao bank") || haystack.contains("平安壹賬通") {
+            || haystack.contains("pao bank") || haystack.contains("平安壹賬通")
+            // Parser round5：轉數快 x 銀聯二維碼首批
+            // 參與機構入面之前未認嘅銀行（交銀／招商
+            // 永隆／大眾銀行／浦發／Ele Bank），唔好
+            // 跌做現金。大眾要夾銀行（裸大眾唔算）。
+            || haystack.contains("交銀") || haystack.contains("交通銀行")
+            || haystack.contains("bank of communications")
+            || haystack.contains("永隆") || haystack.contains("cmb wing lung")
+            || haystack.contains("大眾銀行") || haystack.contains("public bank")
+            || haystack.contains("浦發") || haystack.contains("上海浦東")
+            || haystack.contains("shanghai pudong")
+            || haystack.contains("ele bank") {
             return "銀行"
         }
         if haystack.contains("銀包") || haystack.contains("wallet") || haystack.contains("apple pay") {
@@ -14411,15 +14453,68 @@ enum BankMessageParser {
     /// 係標籤唔係收款證據，唔好俾各 Kind 供應商收入
     /// 判斷（收款字眼＋冇已付款排除）拗做收入。退款／
     /// 收到／已入賬／向你付款照舊收入，唔入呢度。
+    /// Parser round5：「轉數快 x 銀聯二維碼支付」
+    /// 寫法——轉數快／FPS 同銀聯／UnionPay 同時出現，
+    /// 或者銀聯二維碼／UnionPay QR。呢個服務係掃商戶
+    /// 二維碼、經轉數快由銀行戶口即時扣賬，係商戶
+    /// 支出，唔係轉賬俾人、唔係碌卡。
+    private static func isFPSUnionPayQRWording(_ lower: String) -> Bool {
+        let fps = containsAny(lower, ["轉數快", "fps",
+                                      "faster payment"])
+        let unionPay = containsAny(lower, ["銀聯", "unionpay"])
+        return fps && unionPay
+    }
+
+    /// 銀聯二維碼／UnionPay QR 寫法（唔一定要提
+    /// 轉數快）：掃碼俾商戶一樣係商戶支出，服務
+    /// 公告一樣唔入帳；但戶口推斷要見到轉數快先
+    /// 判銀行戶口扣賬，裸銀聯二維碼可能係綁卡。
+    private static func isUnionPayQRWording(_ lower: String) -> Bool {
+        containsAny(lower, ["銀聯", "unionpay"])
+            && containsAny(lower, ["二維碼", "qr code",
+                                   "qr支付", "qr付款",
+                                   "qr payment", "掃碼"])
+    }
+
+    /// Parser round5：轉數快 x 銀聯服務推出／上限
+    /// 公告（2026-12-14 推出、每筆 HK$8,000／每日
+    /// HK$10,000 上限）係通知，金額係限額唔係交易，
+    /// 唔好入帳爆數；真付款成功訊息有明確完成字眼，
+    /// caller 會豁免，照常入支出。
+    private static func isFPSUnionPayServiceNotice(
+        _ lower: String
+    ) -> Bool {
+        (isFPSUnionPayQRWording(lower)
+            || isUnionPayQRWording(lower))
+            && containsAny(lower, ["推出", "即將", "將於",
+                                   "上限", "限額", "每日限",
+                                   "每筆限", "launch",
+                                   "coming soon", "daily limit",
+                                   "per transaction limit",
+                                   "transaction limit"])
+    }
+
     private static func isFPSMerchantPayment(_ lower: String) -> Bool {
-        lower.contains("收款人")
+        let incomeWording = containsAny(
+            lower, ["退款", "退回", "refund",
+                    "收到", "已入賬", "已入帳",
+                    "向你付款", "收款成功",
+                    "credited", "received"])
+        if incomeWording { return false }
+        if lower.contains("收款人")
             && containsAny(lower, ["轉數快付款", "fps付款",
                                    "轉數快支付", "fps支付",
-                                   "已付款", "付款成功"])
-            && !containsAny(lower, ["退款", "退回", "refund",
-                                    "收到", "已入賬", "已入帳",
-                                    "向你付款", "收款成功",
-                                    "credited", "received"])
+                                   "已付款", "付款成功"]) {
+            return true
+        }
+        // Parser round5：轉數快 x 銀聯二維碼掃碼俾
+        // 商戶，冇「收款人」標籤都係商戶支出，唔好
+        // 俾「轉數快」字眼拗做轉賬或者待確認。
+        return (isFPSUnionPayQRWording(lower)
+                || isUnionPayQRWording(lower))
+            && containsAny(lower, ["付款", "支付", "payment",
+                                   "paid", "已扣賬", "扣賬",
+                                   "debited"])
     }
 
     private static func bankFeesKind(
@@ -15303,6 +15398,13 @@ enum BankMessageParser {
                 }
             }
         }
+        // GH325：泛稱收入／退款字眼唔係商戶名——「薪金／
+        // 花紅／現金回贈／積分兌換現金回贈 HKD … 已入賬」
+        // 冇僱主／商戶名嗰陣要跌做未知商戶＋待確認，唔好
+        // 因為 knownMerchants 有呢啲簡寫就當有商戶唔使核對；
+        // 「部分退款 HKD 30，商戶：百佳」亦唔好俾最早出現
+        // 嘅「部分退款」搶走真商戶。分類／方向照跟全文
+        // 關鍵字，唔受影響。
         // 後備：訊息入面出現已知商戶名。按訊息入面最早出現位置揀，
         // 唔係按 list 順序（例如訊息同時有「八達通」同「麥當勞」，唔會永遠揀錯）；
         // 同一位置揀較長嗰個（「壽司郎」贏「壽司」、「寵物店」贏「寵物」）。
@@ -15310,7 +15412,8 @@ enum BankMessageParser {
         let nsLower = lower as NSString
         var bestKnown: String? = nil
         var bestLocation = Int.max
-        for known in knownMerchants {
+        for known in knownMerchants
+        where !genericMerchantPhrases.contains(known) {
             let range = nsLower.range(of: known.lowercased())
             if range.location != NSNotFound
                 && (range.location < bestLocation
@@ -15322,6 +15425,13 @@ enum BankMessageParser {
         }
         return bestKnown
     }
+
+    /// GH325：泛稱字眼唔係商戶名（見 extractMerchant
+    /// 後備註解）。標籤抽到「商戶：薪金」一樣唔算有商戶。
+    private static let genericMerchantPhrases: Set<String> = [
+        "薪金", "花紅", "現金回贈", "積分兌換現金回贈",
+        "部分退款"
+    ]
 
     private static func cleanMerchant(_ raw: String) -> String? {
         // 尾頭 emoji／符號（例如「🍔麥當勞」）唔係商戶名一部分，剝走。
@@ -15335,6 +15445,20 @@ enum BankMessageParser {
         for suffix in [" on", " at"] where text.lowercased().hasSuffix(suffix) {
             text = String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
         }
+        // GH325：「商戶：百佳 部分退款」標籤捕獲會連埋
+        // 退款字眼，剝走尾隨／開頭嘅「部分退款」剩真商戶；
+        // 剩低正正係泛稱嗰陣唔算商戶名。
+        for phrase in [" 部分退款", "部分退款"] where text.hasSuffix(phrase) {
+            let stripped = String(text.dropLast(phrase.count))
+                .trimmingCharacters(in: .whitespaces)
+            if stripped.count >= 2 { text = stripped }
+            break
+        }
+        if text.hasPrefix("部分退款 ") {
+            text = String(text.dropFirst("部分退款 ".count))
+                .trimmingCharacters(in: .whitespaces)
+        }
+        if genericMerchantPhrases.contains(text) { return nil }
         guard text.count >= 2, text.count <= 40 else { return nil }
         // 「向你付款」抽出嚟嘅「你付款」唔係商戶名（收款訊息）。
         if text == "你" || text.hasPrefix("你付款") || text.hasPrefix("你支付") { return nil }
@@ -19804,7 +19928,28 @@ enum BankMessageParser {
         // 贈通知 HKD …」會提早入帳，真交易嗰陣再入
         // 一次；已有明確完成字眼嗰陣 caller 豁免，
         // 真入賬通知照入帳。
-        containsAny(lower, ["信用額度", "可用信用額",
+        // GH325：「可用信用額 HKD 20,000，閣下於百佳
+        // 簽賬 HKD 342.50」係真簽賬順帶提可用額，唔係
+        // 純額度通知——有簽賬／碌卡字眼、又冇截數／
+        // 到期還款／最低還款／積分等通知字眼嗰陣唔算
+        // 通知，照入支出（金額計分會揀簽賬額，唔揀
+        // 可用信用額）。純「可用信用額 HKD 80,000」
+        // 冇簽賬字眼，照舊忽略。
+        if containsAny(lower, ["簽賬", "簽帳", "碌卡",
+                               "刷卡", "charged", "purchase"]),
+           !containsAny(lower, ["截數日", "結單日",
+                                "到期還款", "還款到期",
+                                "還款通知", "年費通知",
+                                "回贈通知", "預借現金通知",
+                                "最低還款", "minimum payment",
+                                "積分結餘", "可用積分",
+                                "積分到期", "年費豁免",
+                                "payment due date",
+                                "statement date",
+                                "annual fee waived"]) {
+            return false
+        }
+        return containsAny(lower, ["信用額度", "可用信用額",
                             "credit limit", "截數日",
                             "結單日", "到期還款日",
                             "還款到期日", "還款日通知",
@@ -20040,6 +20185,11 @@ enum BankMessageParser {
         "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
         // Round59：入票／轉數快失敗錢未郁，唔入帳（退票費真扣賬喺 isBankFeeCharge 豁免）。
         "入票失敗", "轉數快失敗", "fps失敗",
+        // Parser round5：交易被拒／超出每日上限
+        // （轉數快 x 銀聯每日 HK$10,000）錢未郁，
+        // 唔入帳；真付款成功有明確完成字眼豁免。
+        "交易被拒", "付款被拒", "超出每日上限",
+        "超過每日上限", "超出限額", "超過限額",
         // Round60：錢包增值充值提現失敗錢未郁，唔入帳。
         "增值失敗", "充值失敗", "提現失敗", "自動增值失敗",
         "退稅失敗", "退款失敗",
@@ -20400,6 +20550,12 @@ enum BankMessageParser {
     private static let balanceKeywords = [
         "結餘", "餘額", "可用額度", "可用結餘", "可用餘額", "信用額度",
         "可用信用額", "信用額", "可用限額", "結欠", "尚欠",
+        // Parser round5：每日／每筆上限係限額快照
+        // （轉數快 x 銀聯每日 HK$10,000），唔好揀
+        // 上限金額當交易金額。
+        "每日上限", "每筆上限", "交易上限", "上限金額",
+        "每日限額", "交易限額", "daily limit",
+        "transaction limit",
         "最低還款", "最低付款", "應繳",
         "balance", "available", "credit limit", "available credit",
         "outstanding", "minimum payment", "amount due", "total due",

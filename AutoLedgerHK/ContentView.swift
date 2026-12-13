@@ -790,6 +790,23 @@ struct LedgerView: View {
     }
 
     private var subTabBar: some View {
+        // A11y Round4：AX 字級下 5 個分頁喺 375pt 每個得約 69pt，
+        // 中文兩字／英文 Subscriptions 都會截斷。AX 改橫向捲動，
+        // 每格最少 96pt；一般字級照舊平均分滿一行。
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    subTabRow
+                }
+            } else {
+                subTabRow
+            }
+        }
+        .padding(.horizontal, Theme.pageMargin)
+        .padding(.top, 2)
+    }
+
+    private var subTabRow: some View {
         HStack(spacing: 0) {
             ForEach(subTabs, id: \.self) { tab in
                 Button {
@@ -807,14 +824,13 @@ struct LedgerView: View {
                             .frame(height: 2)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? 96 : nil)
                     .contentShape(Rectangle())
                 }
                 // Round16：揀緊邊個子分頁以前淨係靠顏色／底線。
                 .accessibilityAddTraits(subTab == tab ? [.isButton, .isSelected] : [.isButton])
             }
         }
-        .padding(.horizontal, Theme.pageMargin)
-        .padding(.top, 2)
     }
 
     // v4.1.9：一條緊湊 strip，金額一行過唔斷行（唔寫貨幣前綴，數值照舊）。
@@ -999,7 +1015,9 @@ struct LedgerView: View {
                                 Text(pendingTransactions.count > 2 ? AppLanguage.text("仲有 \(pendingTransactions.count - 2) 筆，查看全部", "\(pendingTransactions.count - 2) more — View All", code: appLanguage) : AppLanguage.text("查看全部", "View All", code: appLanguage))
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
-                                    .foregroundStyle(Theme.accent)
+                                    // A11y Round4：accent 字 on accent 0.15 tint / cardLight
+                                    // 得 4.33:1，改 accentLight（6.64:1）。
+                                    .foregroundStyle(Theme.accentLight)
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .padding(.horizontal, 8)
                                     .background(Theme.accent.opacity(0.15))
@@ -1017,7 +1035,8 @@ struct LedgerView: View {
                                 Text(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage))
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
-                                    .foregroundStyle(.red)
+                                    // A11y Round4：系統紅 on 紅 0.12 tint / cardLight 得 4.00:1。
+                                    .foregroundStyle(Theme.expenseLight)
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .padding(.horizontal, 8)
                                     .background(Color.red.opacity(0.12))
@@ -1334,6 +1353,7 @@ struct PendingRowView: View {
     var onConfirm: () -> Void
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// v4.1.4：同 TransactionRowView 一樣，主金額經 maskedBalanceText 顯示。
     private var maskedAmountText: String {
@@ -1370,12 +1390,18 @@ struct PendingRowView: View {
                     }
                 }
             }
-            HStack(spacing: 8) {
+            // A11y Round4：AX 字級下戶口・日期同三個 44pt 掣橫排，
+            // 375pt 左邊得約 126pt，日期截到睇唔到；AX 改疊直，
+            // 掣去下一行靠右，文字俾足成行闊。
+            let detailLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 8))
+            detailLayout {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("\(DisplayNames.localized(transaction.accountName))・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     DuplicateBadgeView(count: duplicateCount)
                     if !transaction.aiSuggestedCategoryRaw.isEmpty {
                         Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(DisplayNames.localized(transaction.aiSuggestedCategoryRaw))", code: appLanguage))
@@ -1386,12 +1412,15 @@ struct PendingRowView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 5) {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
+                    }
                     pendingButton(systemName: "xmark", color: Theme.expense, label: AppLanguage.text("略過 \(transaction.merchant)", "Skip \(transaction.merchant)", code: appLanguage), action: onSkip)
                     pendingButton(systemName: "pencil", color: .orange, label: AppLanguage.text("編輯 \(transaction.merchant)", "Edit \(transaction.merchant)", code: appLanguage), action: onEdit)
                     pendingButton(systemName: "checkmark", color: Theme.accent, label: AppLanguage.text("確認 \(transaction.merchant)", "Confirm \(transaction.merchant)", code: appLanguage), action: onConfirm)
                 }
             }
-            .padding(.leading, 43)
+            .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 43)
         }
         .padding(.vertical, 2)
     }
