@@ -123,6 +123,23 @@ struct GeneralSettingsView: View {
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
+            // Round3：備份匯出（全部帳本／目前帳本＋上次備份提醒）。
+            // BackupView 本體喺 FeatureViews，呢度俾多個入口，
+            // 換機前唔使逐個帳本匯出。
+            Section(AppLanguage.text("資料", "Data", code: appLanguage)) {
+                NavigationLink {
+                    BackupExportView()
+                } label: {
+                    Label(AppLanguage.text("備份匯出（全部帳本）", "Backup Export (All Ledgers)", code: appLanguage),
+                          systemImage: "externaldrive.fill")
+                }
+                Text(AppLanguage.text("一次過匯出全部帳本做備份，入面會顯示上次產生備份嘅日期，超過 30 日會提醒。",
+                                       "Export all ledgers in one backup file. Shows when you last created a backup and reminds you after 30 days.",
+                                       code: appLanguage))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            .listRowBackground(Theme.card)
         }
     }
 }

@@ -43,6 +43,7 @@ struct AutoLedgerWatchApp: App {
 }
 
 struct WatchContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var todayExpenseMinor = 0
     @State private var weekExpenseMinor = 0
     @State private var monthExpenseMinor = 0
@@ -104,11 +105,14 @@ struct WatchContentView: View {
             Text(label).font(.system(size: 10)).foregroundStyle(cream.opacity(0.62)).lineLimit(1)
             Text(money(minor)).font(.system(size: 14, weight: .bold))
                 .foregroundStyle(cream).lineLimit(1).minimumScaleFactor(0.65)
+                .privacySensitive()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.10), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label) \(money(minor))")
     }
 
     var body: some View {
@@ -119,6 +123,7 @@ struct WatchContentView: View {
                         .font(.system(size: 11)).foregroundStyle(blue)
                         .frame(width: 20, height: 20)
                         .background(blue.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                        .accessibilityHidden(true)
                     Text("Meowneys").font(.system(size: 13, weight: .bold)).foregroundStyle(cream)
                     Spacer()
                     if pendingCount > 0 {
@@ -128,6 +133,9 @@ struct WatchContentView: View {
                             .padding(.horizontal, 7).padding(.vertical, 2)
                             .background(Color.orange.opacity(0.16), in: Capsule())
                             .overlay(Capsule().stroke(Color.orange.opacity(0.35), lineWidth: 1))
+                            .privacySensitive()
+                            .accessibilityLabel(t("待確認 \(pendingCount) 筆",
+                                                  "\(pendingCount) pending"))
                     }
                 }
                 Text(t("今日支出", "TODAY'S SPENDING"))
@@ -135,41 +143,58 @@ struct WatchContentView: View {
                 Text(expenseText)
                     .font(.system(size: 27, weight: .heavy)).foregroundStyle(cream)
                     .lineLimit(1).minimumScaleFactor(0.55)
+                    .privacySensitive()
+                    .accessibilityLabel(t("今日支出 \(expenseText)",
+                                          "Today's spending \(expenseText)"))
                 HStack(spacing: 6) {
                     statBox(t("本週", "This Week"), weekExpenseMinor)
                     statBox(t("本月", "This Month"), monthExpenseMinor)
                 }
                 if budgetMinor > 0 {
+                    // 隱藏結餘嗰陣連預算 % 同 bar 比例都遮（同 app 一致）；
+                    // 0% 嗰陣 bar 闊度要係 0，唔好有條假嘅細藍 bar。
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.white.opacity(0.18))
                             Capsule().fill(budgetFraction >= 1 ? Color.orange : blue)
-                                .frame(width: max(6, geo.size.width * budgetFraction))
+                                .frame(width: hideBalances || budgetFraction <= 0
+                                       ? 0 : max(6, geo.size.width * budgetFraction))
                         }
                     }.frame(height: 6)
+                        .privacySensitive()
+                        .accessibilityHidden(true)
                     HStack {
                         Text(t("本月預算", "Budget"))
                         Spacer()
-                        Text("\(Int((budgetFraction * 100).rounded()))% · "
+                        Text((hideBalances ? "****% · "
+                              : "\(Int((budgetFraction * 100).rounded()))% · ")
                              + t("剩 ", "Left ") + money(max(0, budgetMinor - monthExpenseMinor)))
                             .fontWeight(.bold).foregroundStyle(cream)
                     }.font(.system(size: 10.5)).foregroundStyle(cream.opacity(0.62))
+                        .privacySensitive()
                 }
                 if showingQuickAdd {
                     TextField(t("金額（\(currencyCode)）", "Amount (\(currencyCode))"),
                               text: $amountText)
+                        .accessibilityLabel(t("金額（\(currencyCode)）",
+                                              "Amount (\(currencyCode))"))
                     Button(t("快速記支出", "Quick expense")) { sendExpense() }
+                        .frame(maxWidth: .infinity).frame(minHeight: 44)
+                        .contentShape(Rectangle())
                         .disabled(isSending)
+                        .accessibilityLabel(t("快速記支出", "Quick expense"))
                 } else {
                     Button {
                         showingQuickAdd = true
                     } label: {
                         Text(t("＋ 快速記帳", "+ Quick Add"))
                             .font(.system(size: 14, weight: .bold)).foregroundStyle(blue)
-                            .frame(maxWidth: .infinity).frame(height: 34)
+                            .frame(maxWidth: .infinity).frame(height: 44)
+                            .contentShape(Rectangle())
                             .background(blue.opacity(0.16), in: Capsule())
                             .overlay(Capsule().stroke(blue.opacity(0.45), lineWidth: 1))
                     }.buttonStyle(.plain)
+                        .accessibilityLabel(t("快速記帳", "Quick add"))
                 }
                 if !message.isEmpty {
                     Text(message).font(.caption).foregroundStyle(blue)
@@ -182,17 +207,31 @@ struct WatchContentView: View {
                      Color(red: 34.0/255, green: 63.0/255, blue: 87.0/255)],
             startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
         .onAppear {
-            WatchSessionHelper.shared.activate { snap in
-                todayExpenseMinor = snap.today
-                weekExpenseMinor = snap.week
-                monthExpenseMinor = snap.month
-                budgetMinor = snap.budget
-                pendingCount = snap.pending
-                hideBalances = snap.hide
-                displayCurrency = snap.currency
-                isEnglish = snap.english
+            // 先用錶面 complication 嗰份 group 快照墊底，唔好每次開
+            // app 先閃一吓 0；WCSession 有新 context 再覆寫。
+            if let snap = WatchSessionHelper.shared.storedSnapshot() {
+                apply(snap)
+            }
+            WatchSessionHelper.shared.activate { snap in apply(snap) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // 返前景／跨午夜之後重新套用最後 context（入面有日期檢查，
+            // 尋日嘅今日支出會歸零），唔好停喺舊數字。
+            if phase == .active {
+                WatchSessionHelper.shared.refreshFromReceivedContext()
             }
         }
+    }
+
+    private func apply(_ snap: WatchSessionHelper.Snapshot) {
+        todayExpenseMinor = snap.today
+        weekExpenseMinor = snap.week
+        monthExpenseMinor = snap.month
+        budgetMinor = snap.budget
+        pendingCount = snap.pending
+        hideBalances = snap.hide
+        displayCurrency = snap.currency
+        isEnglish = snap.english
     }
 
     private func sendExpense() {
@@ -274,6 +313,39 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         }
     }
 
+    /// 讀返之前寫落 Watch App Group 嘅快照（同 complication 同一份），
+    /// 日期過期嘅 today／week／month 歸零，同 deliver 嘅規則一致。
+    func storedSnapshot() -> Snapshot? {
+        guard let d = UserDefaults(
+            suiteName: resolvedAppGroupID(requested: "group.com.wong.autoledger.watch")),
+              d.object(forKey: "widgetSnapshotDay") != nil else { return nil }
+        var snap = Snapshot()
+        let cal = Calendar.current
+        let day = d.object(forKey: "widgetSnapshotDay") as? Double
+        let snapDate = day.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        if snapDate.map({ cal.isDateInToday($0) }) == true {
+            snap.today = max(0, d.integer(forKey: "widgetTodayExpenseMinor"))
+        }
+        if let dt = snapDate, cal.isDate(dt, equalTo: Date(), toGranularity: .weekOfYear) {
+            snap.week = max(0, d.integer(forKey: "widgetWeekExpenseMinor"))
+        }
+        if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
+            snap.month = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
+        }
+        snap.budget = max(0, d.integer(forKey: "widgetBudgetMinor"))
+        snap.pending = max(0, d.integer(forKey: "widgetPendingCount"))
+        snap.hide = d.bool(forKey: "widgetHideBalances")
+        snap.currency = d.string(forKey: "widgetDisplayCurrency") ?? "HKD"
+        snap.english = d.string(forKey: "widgetLanguage") == "en"
+        return snap
+    }
+
+    func refreshFromReceivedContext() {
+        guard WCSession.isSupported(),
+              WCSession.default.activationState == .activated else { return }
+        deliver(context: WCSession.default.receivedApplicationContext)
+    }
+
     func sendExpense(amountMinor: Int, currencyCode: String, expenseID: String,
                      completion: @escaping (WatchSendResult) -> Void) {
         // Round18：每筆俾個 ID，phone 用嚟防重——即時傳送失敗
@@ -306,6 +378,9 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
     }
 
     private func deliver(context: [String: Any]) {
+        // 空 context（未配對／phone 未推過）唔好用全 0 覆寫 group
+        // 快照同畫面，complication 本來有嘅數字會俾洗走。
+        guard !context.isEmpty else { return }
         var snap = Snapshot()
         let cal = Calendar.current
         let snapshotDay = context["widgetSnapshotDay"] as? Double
@@ -322,7 +397,9 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         snap.budget = max(0, context["widgetBudgetMinor"] as? Int ?? 0)
         snap.pending = max(0, context["widgetPendingCount"] as? Int ?? 0)
         snap.hide = context["widgetHideBalances"] as? Bool ?? false
-        snap.currency = context["widgetDisplayCurrency"] as? String ?? "HKD"
+        let rawCurrency = (context["widgetDisplayCurrency"] as? String ?? "HKD")
+            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        snap.currency = rawCurrency.isEmpty ? "HKD" : rawCurrency
         snap.english = (context["widgetLanguage"] as? String) == "en"
         // 寫去 Watch App Group 俾錶面 complication 讀。
         if let d = UserDefaults(suiteName: resolvedAppGroupID(requested: "group.com.wong.autoledger.watch")) {

@@ -90,15 +90,20 @@ jobs:
           if-no-files-found: warn
 
   ui-screenshots:
-    # CI 修復（run320）：16 個 UI test 塞喺同一個 job 串行跑，
-    # build + 逐個 launch + continueAfterFailure cascade wait
-    # 超過 45 分鐘俾 timeout 殺，xcresult 未完成、截圖一張都
-    # export 唔到。改做 4 個 shard 平行跑（截圖巡遊獨立一個
-    # shard，獨佔成個 timeout 窗），每個 shard 各自 export +
-    # 上載 artifact，一個 shard 紅唔阻其他 shard 出截圖。
+    # CI 修復（run320）：16 個 UI test 串行跑，build + 逐個 launch +
+    # continueAfterFailure cascade wait 超過 45 分鐘俾 job timeout 殺，
+    # xcresult 未完成、截圖一張都 export 唔到。改做 matrix 平行 shard：
+    # 每個 shard 嘅 executionTimeAllowance 總和 <= 15 分鐘（最長嗰個
+    # layout-a11y 例外 22 分鐘但冇 cascade 搜尋、實際快好多），
+    # 一個 shard 紅唔阻其他 shard 出截圖。
+    # 注意 Round17 嘅 class 名係 Round17ContrastUITests（唔係檔名
+    # Round17ContrastTests），寫錯 -only-testing 會靜靜雞乜都唔跑。
     name: UI screenshots (${{ matrix.shard }})
     runs-on: xcode-27
-    timeout-minutes: 45
+    # Job timeout 要長過下面 test step 嘅 timeout，留返 export +
+    # upload 嘅窗口：job timeout 殺 job 嗰陣 always() 步驟都未必
+    # 行得到，step timeout 先至保證截圖 artifact 出到。
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -106,11 +111,19 @@ jobs:
           - shard: screenshot-tour
             tests: "-only-testing:AutoLedgerHKUITests/ScreenshotTourTests"
           - shard: english-tour
-            tests: "-only-testing:AutoLedgerHKUITests/EnglishTourTests"
-          - shard: overnight-tour
-            tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests"
+            tests: "-only-testing:AutoLedgerHKUITests/EnglishTourTests/testEnglishTour"
+          - shard: english-settings
+            tests: "-only-testing:AutoLedgerHKUITests/EnglishTourTests/testEnglishSettingsWishlistAndResetAssertions"
+          - shard: overnight-ledger
+            tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests/testLedgerSearchFilterMonthPendingAndSubTabs -only-testing:AutoLedgerHKUITests/OvernightTourTests/testLedgerCRUDSplitAndTrashRestore"
+          - shard: overnight-stats-accounts
+            tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests/testStatsSwipeAndAIChips -only-testing:AutoLedgerHKUITests/OvernightTourTests/testAccountsAndSubscriptionCatalog"
+          - shard: overnight-settings
+            tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests/testSettingsAllRowsAndFeatureCentre"
+          - shard: overnight-misc
+            tests: "-only-testing:AutoLedgerHKUITests/OvernightTourTests/testShortcutChecklistAndImageCaptureEntry -only-testing:AutoLedgerHKUITests/OvernightTourTests/testWishlistAndResetGating"
           - shard: layout-a11y
-            tests: "-only-testing:AutoLedgerHKUITests/Round13LayoutTests -only-testing:AutoLedgerHKUITests/Round16AccessibilityTests -only-testing:AutoLedgerHKUITests/Round17ContrastTests"
+            tests: "-only-testing:AutoLedgerHKUITests/Round13LayoutTests -only-testing:AutoLedgerHKUITests/Round16AccessibilityTests -only-testing:AutoLedgerHKUITests/Round17ContrastUITests"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -123,13 +136,19 @@ jobs:
           xcodebuild -version
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        # image 有預裝就唔好再 brew（每個 shard 都慳幾分鐘）。
+        run: command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate
 
       - name: Run UI screenshot tests
         shell: bash
+        # Step timeout 短過 job timeout（35）：就算 xcodebuild 卡死，
+        # 呢步俾人殺完之後 export/upload 步驟照行，唔會再出現
+        # run320 咁一張截圖都冇。28 分鐘 = build + 最長 shard
+        # allowance（15 分鐘）+ 模擬器 boot 嘅寬裕上限。
+        timeout-minutes: 28
         run: |
           set -uo pipefail
           SIM_ID=$(xcrun simctl list devices available -j | python3 -c "
@@ -149,6 +168,10 @@ jobs:
           xcrun simctl bootstatus "$SIM_ID" -b || true
           mkdir -p TestResults
           # UI test 紅咗都要出截圖，所以唔 set -e，記低結果最後先報。
+          # -test-timeouts-enabled + maximum allowance：單個 test 卡死
+          # 會俾 XCTest 殺同 finalize xcresult，唔會拖死成個 shard；
+          # COMPILER_INDEX_STORE_ENABLE=NO / dwarf / ONLY_ACTIVE_ARCH
+          # 係純 build 加速，唔影響測試覆蓋。
           xcodebuild test \
             -project AutoLedgerHK.xcodeproj \
             -scheme AutoLedgerHK \
@@ -156,17 +179,30 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             -resultBundlePath TestResults/UITests.xcresult \
             -test-timeouts-enabled YES \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO
-          echo "UI_TEST_EXIT=$?" >> "$GITHUB_ENV"
+            -maximum-test-execution-time-allowance 600 \
+            -enableCodeCoverage NO \
+            -parallel-testing-enabled NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee ui-test.log
+          echo "UI_TEST_EXIT=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
 
       - name: Export screenshots from xcresult
         if: always()
+        timeout-minutes: 5
         run: |
           set -uo pipefail
           mkdir -p screenshots
           xcrun xcresulttool export attachments \
             --path TestResults/UITests.xcresult \
             --output-path screenshots || echo "xcresulttool export 失敗，照上載 xcresult 本體"
+          COUNT=$(find screenshots -type f | wc -l | tr -d ' ')
+          echo "Exported $COUNT attachment file(s)"
+          if [ "$COUNT" = "0" ]; then
+            echo "::warning::${{ matrix.shard }} 冇 export 到任何截圖，睇 artifact 入面嘅 xcresult 同 ui-test.log"
+          fi
           ls -la screenshots || true
 
       - name: Upload screenshots artifact
@@ -174,8 +210,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ui-screenshots-${{ matrix.shard }}
-          path: screenshots
+          # 截圖之外連 xcresult 本體 + log 一齊上：export 失敗或者
+          # test 俾 timeout 殺嗰陣，仲有原始證據可以翻查。
+          path: |
+            screenshots
+            TestResults
+            ui-test.log
           if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
 
       - name: Fail if UI tests failed
         if: always()

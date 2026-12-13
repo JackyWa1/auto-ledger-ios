@@ -425,6 +425,14 @@ enum PendingQueue {
                 return $0.fingerprint < $1.fingerprint
             }
     }
+
+    /// Logic round2：批次確認只揀唔使核對（needsReview == false）
+    /// 嘅待確認交易，FIFO 次序同 ordered 一致。標咗「請核對」嘅
+    /// 一律留低逐筆睇——批次確認唔可以順手將唔肯定嘅交易入帳。
+    /// 已確認／垃圾桶照 ordered 擋走，唔靠呼叫方篩得啱。
+    static func batchConfirmable(_ transactions: [LedgerTransaction]) -> [LedgerTransaction] {
+        ordered(transactions).filter { !$0.needsReview }
+    }
 }
 
 /// Round25：搜尋／篩選共用正規化。以前帳目搜尋用
@@ -1080,7 +1088,15 @@ extension TransactionImporter {
 // MARK: - 重複合併 + 退款配對
 
 extension TransactionImporter {
-    /// 同一筆消費同時有點卡同通知，合併唔重複入。三條路徑：
+    /// 訂閱／定期規則自動產生嗰筆：指紋係 recurring-<rule id>-<週期>，
+    /// 備註有「定期交易自動產生」。合併後保留嗰筆都會帶住備註標記，
+    /// 同日再有銀行通知都認得出係同一筆訂閱扣款。
+    static func isRecurringGenerated(_ transaction: LedgerTransaction) -> Bool {
+        transaction.fingerprint.hasPrefix("recurring-")
+            || transaction.note.contains("定期交易自動產生")
+    }
+
+    /// 同一筆消費同時有點卡同通知，合併唔重複入。四條路徑：
     /// (1) 舊路徑：金額／貨幣／方向相同、10 分鐘內，要有商戶證據
     ///     （商戶相近／一邊未知或卡名商戶）加至少一項強證據
     ///     （商戶相近／同一 sender／同一卡尾號／跨 app 八達通）。
@@ -1096,16 +1112,30 @@ extension TransactionImporter {
     ///     八達通增值證據、30 分鐘內、跨來源或者方向唔同（舊紀錄
     ///     可能係支出），合併成一筆信用卡 → 八達通轉賬；方向以
     ///     轉賬為準，唔俾支出嗰邊搶走。
+    /// (4) 訂閱路徑：恰好一邊係定期規則自動產生、另一邊係銀行／捷徑
+    ///     待確認（或已確認）紀錄，同一曆日、金額／貨幣／方向／帳本
+    ///     相同、商戶正規化後相近（Hutchison Telecom 對
+    ///     HUTCHISON TELECOMMUNICATIONS…／3HK／和記電訊都算），
+    ///     相隔幾耐都合併——自動產生時間係開 app 嗰刻，銀行扣款通知
+    ///     隨時隔幾個鐘先到，30 分鐘窗一定漏（Hutchison -148 兩筆
+    ///     同日待確認就係咁嚟）。回贈 +148 係收入、方向唔同，唔會俾
+    ///     呢條路徑食咗；兩邊都係自動產生（兩個同額訂閱）亦唔合併。
     /// 防重複消費被食：30 分鐘路徑一定要跨來源——同一 sender 隔
     /// 10 分鐘以上再買同一商戶同一金額，唔合併（係真重複消費）。
     @MainActor
     static func mergeDuplicateIfNeeded(context: ModelContext, candidate: LedgerTransaction) -> ImportOutcome? {
-        // 用金額＋貨幣＋±30 分鐘做 predicate 搜尋，唔好拎最新 50 筆再逐筆
+        // 用金額＋貨幣＋時間窗做 predicate 搜尋，唔好拎最新 50 筆再逐筆
         // 篩——忙嗰陣配對嗰筆會俾 50 筆更新嘅紀錄擠走，合併唔到變重複入帳。
+        // 時間窗係 ±30 分鐘同 candidate 嗰個曆日嘅聯集：通知路徑用
+        // ±30 分鐘，訂閱路徑要睇到同日任何時間嗰筆。
         let amountMinor = candidate.amountMinor
         let currencyCode = candidate.currencyCode
-        let windowStart = candidate.createdAt.addingTimeInterval(-1800)
-        let windowEnd = candidate.createdAt.addingTimeInterval(1800)
+        let calendar = Calendar.current
+        let dayStart = calendar.startOfDay(for: candidate.createdAt)
+        let nextDayStart = calendar.date(byAdding: .day, value: 1, to: dayStart)
+            ?? candidate.createdAt.addingTimeInterval(86_400)
+        let windowStart = min(dayStart, candidate.createdAt.addingTimeInterval(-1800))
+        let windowEnd = max(nextDayStart, candidate.createdAt.addingTimeInterval(1800))
         let descriptor = FetchDescriptor<LedgerTransaction>(
             predicate: #Predicate {
                 $0.amountMinor == amountMinor
@@ -1159,6 +1189,11 @@ extension TransactionImporter {
         }
         for existing in recent.filter({ !$0.isTrashed }) {
             if existing.fingerprint == candidate.fingerprint { continue }
+            // 兩邊都係訂閱自動產生：係兩個同商戶同金額訂閱（例如兩個
+            // Apple 68 蚊計劃同日產生），任何路徑都唔可以合併食咗一個。
+            let existingGenerated = isRecurringGenerated(existing)
+            let candidateGenerated = isRecurringGenerated(candidate)
+            if existingGenerated && candidateGenerated { continue }
             // 唔跨帳本合併：公司帳本嘅消費唔可以俾個人帳本同金額嗰筆食咗。
             if existing.ledgerName != candidate.ledgerName { continue }
             if existing.amountMinor != candidate.amountMinor { continue }
@@ -1168,7 +1203,6 @@ extension TransactionImporter {
                 || (existing.direction == .transfer && candidate.direction == .expense)
             if !sameDirection && !expenseTransferPair { continue }
             let interval = abs(existing.createdAt.timeIntervalSince(candidate.createdAt))
-            if interval > 1800 { continue }
             let unknownMerchant = existing.merchant == BankMessageParser.unknownMerchant
                 || candidate.merchant == BankMessageParser.unknownMerchant
             // 商戶證據：商戶相近（包括中英 alias，例如麥當勞對
@@ -1184,6 +1218,15 @@ extension TransactionImporter {
                 || !BankMessageParser.isRealMerchantName(existing.merchant)
                 || !BankMessageParser.isRealMerchantName(candidate.merchant)
             let merchantEvidence = similarKnownMerchant || unknownOrCardMerchant
+            // 訂閱路徑（見上面 (4)）：恰好一邊自動產生＋同曆日＋同方向
+            // ＋商戶真係相近（未知／卡名商戶唔夠，唔好食咗同日同額
+            // 嘅未知消費）。唔受 30 分鐘窗限制；其他路徑照舊 30 分鐘。
+            let subscriptionMerge = existingGenerated != candidateGenerated
+                && sameDirection
+                && candidate.amountMinor > 0
+                && similarKnownMerchant
+                && calendar.isDate(existing.createdAt, inSameDayAs: candidate.createdAt)
+            if interval > 1800 && !subscriptionMerge { continue }
             let sameSender = existing.sender != nil && candidate.sender != nil
                 && existing.sender?.lowercased() == candidate.sender?.lowercased()
             let bothSendersDiffer = existing.sender != nil && candidate.sender != nil
@@ -1223,7 +1266,7 @@ extension TransactionImporter {
                 && isOctopusTopUpRecord(candidate)
             let octopusTopUpMerge = octopusTopUpPair
                 && (crossSource || expenseTransferPair || interval <= 600)
-            if legacyMerge || crossSourceMerge || octopusTopUpMerge {
+            if legacyMerge || crossSourceMerge || octopusTopUpMerge || subscriptionMerge {
                 // 保留一筆：優先已知商戶＋支出方向；八達通增值例外，
                 // 方向以轉賬為準（信用卡 → 八達通），支出嗰邊唔搶。
                 var merchantUpgraded = false
@@ -1268,9 +1311,20 @@ extension TransactionImporter {
                 if existing.sender == nil && candidate.sender != nil {
                     existing.sender = candidate.sender
                 }
+                if existing.rawMessage == nil && candidate.rawMessage != nil {
+                    existing.rawMessage = candidate.rawMessage
+                }
+                if subscriptionMerge && existingGenerated && !candidateGenerated {
+                    // 保留嗰筆係自動產生，時間係開 app 嗰刻唔係扣款時間：
+                    // 用返銀行通知嗰個時間；商戶／分類／戶口保留規則嗰套
+                    // （用戶自己定嘅名好過銀行 descriptor）。
+                    existing.createdAt = candidate.createdAt
+                }
                 // 合併後商戶／方向已經肯定，candidate 又冇待確認原因，
                 // 就唔使再標待確認（狀態仍然係待確認隊列，唔受影響）。
-                if (merchantUpgraded || directionUpgraded) && !candidate.needsReview {
+                // 訂閱合併同理：金額＋商戶＋同日對上，身份已經肯定。
+                if (merchantUpgraded || directionUpgraded || subscriptionMerge)
+                    && !candidate.needsReview {
                     existing.needsReview = false
                 }
                 // 狀態繼承：任何一邊已確認（例如第二個通知俾信任商戶／
@@ -1281,6 +1335,12 @@ extension TransactionImporter {
                     existing.needsReview = false
                 } else if existing.status == .confirmed && !candidate.needsReview {
                     existing.needsReview = false
+                }
+                if subscriptionMerge && !existing.note.contains("定期交易自動產生") {
+                    // 保留嗰筆係銀行紀錄嗰陣都帶住訂閱標記：同日再有
+                    // 銀行通知重複到，訂閱路徑仍然認得出、照合併。
+                    existing.note = existing.note.isEmpty
+                        ? "定期交易自動產生" : existing.note + "・定期交易自動產生"
                 }
                 if !existing.note.contains("已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
@@ -1296,6 +1356,100 @@ extension TransactionImporter {
             }
         }
         return nil
+    }
+
+    /// 清掃已經入咗帳嘅訂閱重複：自動產生嗰筆同銀行待確認嗰筆
+    /// 同曆日、同金額／貨幣／方向／帳本、商戶正規化後相近，就合併
+    /// 成一筆（Hutchison -148 自動產生＋銀行 -148 兩筆待確認嗰種，
+    /// 修復之前已經入咗帳、mergeDuplicateIfNeeded 唔會再行到）。
+    /// 保留邊筆：已確認贏待確認；同狀態保留銀行嗰筆（有原文／卡尾號）。
+    /// 輸嗰筆入垃圾桶（可還原），唔直接刪。兩邊都已確認唔郁——
+    /// 用戶可能真係有兩筆同額扣款，唔好自動改已確認帳目。
+    /// 回贈 +148 係收入，方向唔同，唔會俾清掃掂到。
+    /// 範圍：待確認嘅自動產生（幾舊都掃）＋近 92 日已確認嘅自動
+    /// 產生（配同日仲係待確認嘅銀行紀錄）；再舊嘅已確認訂閱唔掃，
+    /// 免得每次開 app 逐筆查成年歷史。
+    @MainActor
+    static func mergeExistingSubscriptionDuplicates(context: ModelContext) {
+        let pendingRaw = TransactionStatus.pending.rawValue
+        let recentCutoff = Date().addingTimeInterval(-92 * 86_400)
+        let descriptor = FetchDescriptor<LedgerTransaction>(
+            predicate: #Predicate {
+                !$0.isTrashed
+                    && ($0.statusRaw == pendingRaw || $0.createdAt >= recentCutoff)
+            }
+        )
+        guard let fetched = try? context.fetch(descriptor) else { return }
+        let generatedRecords = fetched.filter { isRecurringGenerated($0) }
+        if generatedRecords.isEmpty { return }
+        let calendar = Calendar.current
+        var changed = false
+        for generated in generatedRecords where !generated.isTrashed && generated.amountMinor > 0 {
+            let amountMinor = generated.amountMinor
+            let currencyCode = generated.currencyCode
+            let dayStart = calendar.startOfDay(for: generated.createdAt)
+            let nextDayStart = calendar.date(byAdding: .day, value: 1, to: dayStart)
+                ?? generated.createdAt.addingTimeInterval(86_400)
+            let sameDayDescriptor = FetchDescriptor<LedgerTransaction>(
+                predicate: #Predicate {
+                    $0.amountMinor == amountMinor
+                        && $0.currencyCode == currencyCode
+                        && $0.createdAt >= dayStart
+                        && $0.createdAt < nextDayStart
+                }
+            )
+            guard let sameDay = try? context.fetch(sameDayDescriptor) else { continue }
+            let counterpart = sameDay
+                .filter { other in
+                    other !== generated
+                        && !other.isTrashed
+                        && !isRecurringGenerated(other)
+                        && other.ledgerName == generated.ledgerName
+                        && other.directionRaw == generated.directionRaw
+                        && other.merchant != BankMessageParser.unknownMerchant
+                        && generated.merchant != BankMessageParser.unknownMerchant
+                        && DuplicateDetector.merchantsSimilar(other.merchant, generated.merchant)
+                        && !(other.status == .confirmed && generated.status == .confirmed)
+                }
+                .min {
+                    abs($0.createdAt.timeIntervalSince(generated.createdAt))
+                        < abs($1.createdAt.timeIntervalSince(generated.createdAt))
+                }
+            guard let counterpart = counterpart else { continue }
+            // 已確認贏；同狀態保留銀行嗰筆。
+            let keeper = generated.status == .confirmed && counterpart.status != .confirmed
+                ? generated : counterpart
+            let loser = keeper === generated ? counterpart : generated
+            if keeper.cardLast4 == nil && loser.cardLast4 != nil {
+                keeper.cardLast4 = loser.cardLast4
+            }
+            if keeper.sender == nil && loser.sender != nil {
+                keeper.sender = loser.sender
+            }
+            if keeper.rawMessage == nil && loser.rawMessage != nil {
+                keeper.rawMessage = loser.rawMessage
+            }
+            if keeper === generated {
+                // 保留自動產生嗰筆嗰陣，時間用返銀行扣款時間。
+                keeper.createdAt = counterpart.createdAt
+            }
+            if !loser.needsReview {
+                keeper.needsReview = false
+            }
+            if !keeper.note.contains("定期交易自動產生") {
+                keeper.note = keeper.note.isEmpty
+                    ? "定期交易自動產生" : keeper.note + "・定期交易自動產生"
+            }
+            if !keeper.note.contains("已合併重複通知") {
+                keeper.note = keeper.note.isEmpty
+                    ? "已合併重複通知" : keeper.note + "・已合併重複通知"
+            }
+            loser.moveToTrash()
+            changed = true
+        }
+        if changed {
+            try? context.save()
+        }
     }
 
     /// 退款配對：收入（退款）同之前同商戶同金額支出配對，備註標記。

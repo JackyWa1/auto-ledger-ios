@@ -250,13 +250,17 @@ enum SubscriptionRadar {
         // Round14：每筆只正規化一次——以前 filter 入面 isGenericMerchant
         // 正規化一次，分組再正規化第二次。
         var groups: [String: [LedgerTransaction]] = [:]
-        // CI 修復：直接睇 raw 欄位（source of truth），唔經
-        // SwiftData @Model 嘅 computed status／direction getter，
-        // 待確認／收入／垃圾桶交易一律唔入雷達證據。
+        // CI 修復（GH320）：直接睇 raw 欄位（source of truth），唔經
+        // SwiftData @Model 嘅 computed status／direction getter——
+        // 嗰兩個 getter 喺 raw 值唔認得嗰陣會 fallback 做
+        // .confirmed／.expense，待確認／收入交易會漏入雷達。
+        // raw 精確對上先入證據（fail-safe：唔認得嘅狀態一律唔計），
+        // 垃圾桶同時睇 isTrashed 同 trashedAt，任何一個標咗都唔計。
         for transaction in transactions
         where transaction.statusRaw == TransactionStatus.confirmed.rawValue
             && transaction.directionRaw == TransactionDirection.expense.rawValue
-            && !transaction.isTrashed {
+            && !transaction.isTrashed
+            && transaction.trashedAt == nil {
             let key = normalizedMerchant(transaction.merchant)
             if key.isEmpty || isGenericNormalizedMerchant(key) { continue }
             groups[key, default: []].append(transaction)

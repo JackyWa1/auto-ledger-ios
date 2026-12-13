@@ -881,6 +881,9 @@ enum CardRepaymentHelper {
         for transaction in transactions
         where transaction.status == .confirmed
             && !transaction.isTrashed
+            // Logic round2：未來日期交易未發生，唔入現時結欠
+            // （截數窗口包到未來嗰陣都一樣；到嗰日先計）。
+            && transaction.createdAt <= reference
             // 多帳本隔離：其他帳本同名卡嘅交易唔入今期結欠。
             && transaction.ledgerName == FeatureStore.currentLedger {
             let converted = FeatureStore.convertedMinor(for: transaction)

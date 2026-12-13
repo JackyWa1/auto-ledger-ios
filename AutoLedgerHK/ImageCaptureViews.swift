@@ -60,13 +60,25 @@ enum DuplicateDetector {
         "clp": "中電", "clppower": "中電", "oceanpark": "海洋公園",
         "sfexpress": "順豐速運", "netflixcom": "netflix", "hkelectric": "港燈",
         "towngas": "煤氣", "smartone": "數碼通",
-        "csl": "csl", "3hk": "3香港", "hkt": "香港電訊",
+        "csl": "csl", "3hk": "3香港", "3supreme": "3香港",
+        "hutchison": "3香港", "hutchisontelecom": "3香港",
+        "hutchisontelecommunications": "3香港",
+        "hutchisontelecommunicationshongkong": "3香港",
+        "和記電訊": "3香港", "和記電訊香港": "3香港",
+        "3香港和記電訊": "3香港", "hkt": "香港電訊",
         "hkbn": "香港寬頻", "kmb": "九巴", "citybus": "城巴",
         "uber": "uber", "deliveroo": "deliveroo", "keeta": "keeta"
     ]
 
     static func canonicalMerchant(_ normalized: String) -> String {
         if let hit = merchantAliases[normalized] { return hit }
+        // Hutchison Telecom 訂閱規則名對銀行 descriptor
+        // （HUTCHISON TELECOMMUNICATIONS (HONG KONG) LIMITED 等
+        // 長尾寫法）：hutchison 開頭／含「和記電訊」一律歸 3香港，
+        // 唔好因為尾綴唔同就當兩個商戶、訂閱同銀行通知重複入帳。
+        if normalized.hasPrefix("hutchison") || normalized.contains("和記電訊") {
+            return "3香港"
+        }
         // descriptor 常有尾綴 hk/limited：剝走再查一次
         for suffix in ["hklimited", "limited", "hk"] where normalized.hasSuffix(suffix) {
             let trimmed = String(normalized.dropLast(suffix.count))

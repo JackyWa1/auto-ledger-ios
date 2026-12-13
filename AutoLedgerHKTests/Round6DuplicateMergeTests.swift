@@ -860,4 +860,241 @@ final class Round6DuplicateMergeTests: XCTestCase {
             currencyCode: "HKD", date: base, in: [refund, transfer, expense])
         XCTAssertEqual(unknownMatches.map { $0.fingerprint }, ["r6-expense"])
     }
+
+    // MARK: - 訂閱自動產生 vs 銀行待確認（Hutchison -148 重複）
+
+    private func generatedTxn(
+        _ createdAt: Date,
+        merchant: String = "Hutchison Telecom",
+        amountMinor: Int = 14800,
+        status: TransactionStatus = .pending,
+        fingerprint: String = "recurring-rule-hutchison-2026-12"
+    ) -> LedgerTransaction {
+        let transaction = txn(createdAt, merchant: merchant,
+            amountMinor: amountMinor, category: .subscription,
+            status: status, fingerprint: fingerprint)
+        transaction.sourceRaw = TransactionSource.manual.rawValue
+        transaction.note = "定期交易自動產生"
+        return transaction
+    }
+
+    @MainActor
+    func testSubscriptionGeneratedAndBankPendingSameDayMergeBeyondThirtyMinutes() throws {
+        let dayStart = Calendar.current.startOfDay(for: base)
+        // 商戶寫法對照：規則名／銀行 descriptor／3HK／和記電訊都係同一商戶。
+        XCTAssertTrue(DuplicateDetector.merchantsSimilar(
+            "Hutchison Telecom", "HUTCHISON TELECOMMUNICATIONS (HONG KONG) LIMITED"))
+        XCTAssertTrue(DuplicateDetector.merchantsSimilar("3HK", "Hutchison Telecom"))
+        XCTAssertTrue(DuplicateDetector.merchantsSimilar("和記電訊", "HUTCHISON TELECOM"))
+        XCTAssertFalse(DuplicateDetector.merchantsSimilar("Hutchison Telecom", "CSL"))
+
+        // 自動產生朝早入待確認，銀行通知下晝先到（隔 6.5 小時）：
+        // 以前 30 分鐘窗漏合併變兩筆 -148，而家同日訂閱路徑合併。
+        let generated = generatedTxn(dayStart.addingTimeInterval(9 * 3600))
+        let bankTime = dayStart.addingTimeInterval(15.5 * 3600)
+        let bank = txn(bankTime,
+            merchant: "HUTCHISON TELECOMMUNICATIONS (HONG KONG) LIMITED",
+            amountMinor: 14800, category: .other, sender: "Mox",
+            cardLast4: "1234",
+            rawMessage: "Mox HUTCHISON TELECOMMUNICATIONS 簽賬 HKD 148.00")
+        XCTAssertEqual(try mergeOutcome(existing: generated, candidate: bank), .duplicate)
+        XCTAssertEqual(generated.status, .pending)
+        XCTAssertEqual(generated.createdAt, bankTime)
+        XCTAssertEqual(generated.cardLast4, "1234")
+        XCTAssertEqual(generated.sender, "Mox")
+        XCTAssertTrue(generated.note.contains("定期交易自動產生"))
+        XCTAssertTrue(generated.note.contains("已合併重複通知"))
+
+        // 調轉次序：銀行待確認先入，自動產生 candidate 後到（產生器
+        // 而家會行 mergeDuplicateIfNeeded），保留銀行嗰筆加訂閱標記。
+        let bankFirst = txn(dayStart.addingTimeInterval(9 * 3600),
+            merchant: "HUTCHISON TELECOMMUNICATIONS (HONG KONG) LIMITED",
+            amountMinor: 14800, category: .other, sender: "Mox",
+            rawMessage: "Mox HUTCHISON 簽賬 HKD 148.00")
+        let generatedLater = generatedTxn(dayStart.addingTimeInterval(15.5 * 3600))
+        XCTAssertEqual(try mergeOutcome(existing: bankFirst, candidate: generatedLater),
+            .duplicate)
+        XCTAssertTrue(bankFirst.note.contains("定期交易自動產生"))
+        XCTAssertTrue(bankFirst.note.contains("已合併重複通知"))
+
+        // 銀行嗰筆俾信任商戶／門檻自動確認：合併後保留嗰筆變已確認。
+        let generatedPending = generatedTxn(dayStart.addingTimeInterval(9 * 3600),
+            fingerprint: "recurring-rule-hutchison-b")
+        let bankConfirmed = txn(dayStart.addingTimeInterval(15.5 * 3600),
+            merchant: "3HK", amountMinor: 14800, category: .other,
+            status: .confirmed, sender: "Mox",
+            rawMessage: "Mox 3HK 簽賬 HKD 148.00")
+        XCTAssertEqual(try mergeOutcome(existing: generatedPending, candidate: bankConfirmed),
+            .duplicate)
+        XCTAssertEqual(generatedPending.status, .confirmed)
+    }
+
+    @MainActor
+    func testSubscriptionSameDayMergeRejectsCashbackAndOtherNonDuplicates() throws {
+        let dayStart = Calendar.current.startOfDay(for: base)
+        let morning = dayStart.addingTimeInterval(9 * 3600)
+        let afternoon = dayStart.addingTimeInterval(15.5 * 3600)
+
+        // 回贈 +148 係收入：同日同額同商戶都唔可以俾訂閱支出食咗。
+        XCTAssertNil(try mergeOutcome(
+            existing: generatedTxn(morning),
+            candidate: txn(afternoon, merchant: "Hutchison Telecom",
+                amountMinor: 14800, direction: .income, category: .other,
+                sender: "Mox", rawMessage: "Mox 回贈 +HKD 148.00")))
+        // 唔同日：下個月扣款唔合併。
+        XCTAssertNil(try mergeOutcome(
+            existing: generatedTxn(morning),
+            candidate: txn(afternoon.addingTimeInterval(86_400),
+                merchant: "Hutchison Telecom", amountMinor: 14800,
+                category: .other, sender: "Mox")))
+        // 唔同金額（加價／另一計劃）：唔合併。
+        XCTAssertNil(try mergeOutcome(
+            existing: generatedTxn(morning),
+            candidate: txn(afternoon, merchant: "Hutchison Telecom",
+                amountMinor: 15800, category: .other, sender: "Mox")))
+        // 唔同商戶同額同日：唔合併。
+        XCTAssertNil(try mergeOutcome(
+            existing: generatedTxn(morning),
+            candidate: txn(afternoon, merchant: "CSL",
+                amountMinor: 14800, category: .other, sender: "Mox")))
+        // 未知商戶同額同日：證據唔夠，唔合併。
+        XCTAssertNil(try mergeOutcome(
+            existing: generatedTxn(morning),
+            candidate: txn(afternoon, merchant: BankMessageParser.unknownMerchant,
+                amountMinor: 14800, category: .other, sender: "Mox")))
+        // 兩邊都係自動產生（兩個同額訂閱）：唔合併。
+        XCTAssertNil(try mergeOutcome(
+            existing: generatedTxn(morning),
+            candidate: generatedTxn(afternoon,
+                fingerprint: "recurring-rule-hutchison-2-2026-12")))
+        // 唔同帳本：唔跨帳本合併。
+        XCTAssertNil(try mergeOutcome(
+            existing: generatedTxn(morning),
+            candidate: txn(afternoon, merchant: "Hutchison Telecom",
+                amountMinor: 14800, category: .other, sender: "Mox",
+                ledgerName: "公司")))
+        // 轉賬同額同商戶隔幾個鐘：唔係訂閱扣款，唔合併。
+        XCTAssertNil(try mergeOutcome(
+            existing: generatedTxn(morning),
+            candidate: txn(afternoon, merchant: "Hutchison Telecom",
+                amountMinor: 14800, direction: .transfer, category: .other,
+                sender: "Mox")))
+    }
+
+    @MainActor
+    func testRecurringGeneratorDoesNotInsertWhenBankPendingAlreadyExistsToday() throws {
+        let savedRules = FeatureStore.recurringRules
+        let savedLedger = FeatureStore.currentLedger
+        defer {
+            FeatureStore.recurringRules = savedRules
+            FeatureStore.currentLedger = savedLedger
+        }
+        FeatureStore.currentLedger = "個人"
+        let (_, context) = try inMemoryContext()
+        let now = Date()
+        let bank = txn(now,
+            merchant: "HUTCHISON TELECOMMUNICATIONS (HONG KONG) LIMITED",
+            amountMinor: 14800, category: .other, sender: "Mox",
+            rawMessage: "Mox HUTCHISON 簽賬 HKD 148.00")
+        let cashback = txn(now, merchant: "Mox 回贈", amountMinor: 14800,
+            direction: .income, category: .other, sender: "Mox",
+            rawMessage: "Mox 回贈 +HKD 148.00")
+        context.insert(bank)
+        context.insert(cashback)
+        try context.save()
+
+        var rule = RecurringRule(merchant: "Hutchison Telecom", amountMinor: 14800)
+        rule.frequencyRaw = "monthly"
+        rule.nextDate = Calendar.current.date(byAdding: .day, value: -1, to: now)
+        FeatureStore.recurringRules = [rule]
+
+        RecurringGenerator.generateDue(context: context)
+        var all = try context.fetch(FetchDescriptor<LedgerTransaction>())
+        // 銀行 -148 同回贈 +148 各一筆，冇多一筆自動產生 -148。
+        XCTAssertEqual(all.count, 2)
+        XCTAssertFalse(all.contains { $0.fingerprint.hasPrefix("recurring-") })
+        XCTAssertTrue(bank.note.contains("已合併重複通知"))
+        XCTAssertFalse(cashback.isTrashed)
+        XCTAssertTrue(cashback.note.isEmpty)
+        // 規則已推進下個週期，再行唔會再產生／再合併出新紀錄。
+        XCTAssertTrue((FeatureStore.recurringRules.first?.nextDate ?? .distantPast) > now)
+        RecurringGenerator.generateDue(context: context)
+        all = try context.fetch(FetchDescriptor<LedgerTransaction>())
+        XCTAssertEqual(all.count, 2)
+        XCTAssertFalse(cashback.isTrashed)
+    }
+
+    @MainActor
+    func testSweepMergesExistingSubscriptionDuplicateAndLeavesCashback() throws {
+        let savedRules = FeatureStore.recurringRules
+        defer { FeatureStore.recurringRules = savedRules }
+        FeatureStore.recurringRules = []
+        let (_, context) = try inMemoryContext()
+        let dayStart = Calendar.current.startOfDay(for: Date())
+        let generated = generatedTxn(dayStart.addingTimeInterval(9 * 3600))
+        let bank = txn(dayStart.addingTimeInterval(15.5 * 3600),
+            merchant: "HUTCHISON TELECOMMUNICATIONS (HONG KONG) LIMITED",
+            amountMinor: 14800, category: .other, sender: "Mox",
+            rawMessage: "Mox HUTCHISON 簽賬 HKD 148.00")
+        let cashback = txn(dayStart.addingTimeInterval(16 * 3600),
+            merchant: "Hutchison Telecom", amountMinor: 14800,
+            direction: .income, category: .other, sender: "Mox",
+            rawMessage: "Mox 回贈 +HKD 148.00")
+        context.insert(generated)
+        context.insert(bank)
+        context.insert(cashback)
+        try context.save()
+
+        // 修復之前已經入咗帳嗰對：開 app 行 generateDue 就清掃合併。
+        RecurringGenerator.generateDue(context: context)
+        XCTAssertTrue(generated.isTrashed)
+        XCTAssertFalse(bank.isTrashed)
+        XCTAssertEqual(bank.status, .pending)
+        XCTAssertTrue(bank.note.contains("定期交易自動產生"))
+        XCTAssertTrue(bank.note.contains("已合併重複通知"))
+        // 回贈 +148 原封不動。
+        XCTAssertFalse(cashback.isTrashed)
+        XCTAssertTrue(cashback.note.isEmpty)
+        // 再行一次唔會再郁任何一筆。
+        RecurringGenerator.generateDue(context: context)
+        XCTAssertFalse(bank.isTrashed)
+        XCTAssertFalse(cashback.isTrashed)
+    }
+
+    @MainActor
+    func testSweepKeepsConfirmedSideAndSkipsBothConfirmed() throws {
+        let dayStart = Calendar.current.startOfDay(for: Date())
+
+        // 自動產生已確認、銀行待確認：保留已確認嗰筆，銀行嗰筆入垃圾桶。
+        let (_, context) = try inMemoryContext()
+        let generatedConfirmed = generatedTxn(dayStart.addingTimeInterval(9 * 3600),
+            status: .confirmed)
+        let bankTime = dayStart.addingTimeInterval(15.5 * 3600)
+        let bankPending = txn(bankTime, merchant: "3HK", amountMinor: 14800,
+            category: .other, sender: "Mox",
+            rawMessage: "Mox 3HK 簽賬 HKD 148.00")
+        context.insert(generatedConfirmed)
+        context.insert(bankPending)
+        try context.save()
+        TransactionImporter.mergeExistingSubscriptionDuplicates(context: context)
+        XCTAssertFalse(generatedConfirmed.isTrashed)
+        XCTAssertEqual(generatedConfirmed.status, .confirmed)
+        XCTAssertEqual(generatedConfirmed.createdAt, bankTime)
+        XCTAssertTrue(bankPending.isTrashed)
+
+        // 兩邊都已確認：可能真係兩筆，唔自動郁。
+        let (_, context2) = try inMemoryContext()
+        let generated2 = generatedTxn(dayStart.addingTimeInterval(9 * 3600),
+            status: .confirmed, fingerprint: "recurring-rule-hutchison-c")
+        let bank2 = txn(dayStart.addingTimeInterval(15.5 * 3600),
+            merchant: "3HK", amountMinor: 14800, category: .other,
+            status: .confirmed, sender: "Mox",
+            rawMessage: "Mox 3HK 簽賬 HKD 148.00")
+        context2.insert(generated2)
+        context2.insert(bank2)
+        try context2.save()
+        TransactionImporter.mergeExistingSubscriptionDuplicates(context: context2)
+        XCTAssertFalse(generated2.isTrashed)
+        XCTAssertFalse(bank2.isTrashed)
+    }
 }

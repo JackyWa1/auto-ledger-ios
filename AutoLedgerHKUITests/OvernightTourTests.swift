@@ -24,7 +24,7 @@ final class OvernightTourTests: XCTestCase {
     private func wait(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
 
     private func snap(_ name: String) {
-        wait(0.4)
+        wait(0.3)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -33,7 +33,7 @@ final class OvernightTourTests: XCTestCase {
 
     private func hittable(_ query: XCUIElementQuery) -> [XCUIElement] {
         query.allElementsBoundByIndex
-            .filter { $0.exists && $0.isHittable }
+            .filter { $0.isHittable }
             .sorted { $0.frame.minY < $1.frame.minY }
     }
 
@@ -51,12 +51,12 @@ final class OvernightTourTests: XCTestCase {
     /// 搵到就撳；唔喺畫面就碌上搵，碌到底冇就碌返落搵一次。
     /// Round11 有界搜尋：maxSwipes 0 = 只查一次唔碌（以前 scrollToText
     /// 0 都照碌，會碌走目標／郁到 dialog）；最後一次查完唔再白碌；
-    /// 單次搜尋 25 秒死線，慢模擬器都唔會無限拖，失敗即刻返 false
+    /// 單次搜尋 15 秒死線，慢模擬器都唔會無限拖，失敗即刻返 false
     /// 等 assert 報，唔好 continueAfterFailure 之下逐行 cascade 燒時間。
     @discardableResult
     private func tapText(_ text: String, containing: Bool = false, maxSwipes: Int = 6,
                          bottommost: Bool = false) -> Bool {
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(15)
         for swipe in 0...maxSwipes {
             if let element = find(text, containing: containing, bottommost: bottommost) {
                 element.tap(); wait(0.5); return true
@@ -78,7 +78,7 @@ final class OvernightTourTests: XCTestCase {
 
     @discardableResult
     private func scrollToText(_ text: String, containing: Bool = false, maxSwipes: Int = 8) -> Bool {
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(15)
         for swipe in 0...maxSwipes {
             if find(text, containing: containing) != nil { return true }
             if swipe < maxSwipes && Date() < deadline { app.swipeUp(); wait(0.3) }

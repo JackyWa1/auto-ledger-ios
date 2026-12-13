@@ -301,6 +301,12 @@ struct StatsView: View {
                         SpendingTrendCardView(transactions: ledgerTransactions)
                         WeeklySavingsCardView(transactions: ledgerTransactions)
                         breakdownCard(snap)
+                        // Round3：分類預算係每月預算，只喺月粒度＋支出顯示；
+                        // 未設定任何分類預算就唔出卡（卡內部判斷）。
+                        if granularity == "月" && direction == .expense {
+                            CategoryBudgetStatsCard(totals: snap.categoryTotals,
+                                                    periodLabel: periodSelectorLabel)
+                        }
                         MerchantRankingCardView(transactions: monthConfirmed)
                     }
                     .padding(.horizontal, Theme.pageMargin)
@@ -1876,7 +1882,7 @@ struct AccountsView: View {
                     }
 
                     Section {
-                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減；轉賬會由來源戶口轉去目的戶口，來源減、目的加；未指定目的地嘅轉賬當轉出至外部，來源照減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract; a transfer moves money from the source account to the destination account — source subtracts, destination adds; a transfer with no destination is treated as leaving your tracked accounts, so the source still subtracts). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed.", code: appLanguage))
+                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減；轉賬會由來源戶口轉去目的戶口，來源減、目的加；未指定目的地嘅轉賬當轉出至外部，來源照減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。未來日期嘅已確認交易到嗰日先計入現時結餘。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract; a transfer moves money from the source account to the destination account — source subtracts, destination adds; a transfer with no destination is treated as leaving your tracked accounts, so the source still subtracts). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed. Future-dated confirmed transactions only count towards the current balance once their date arrives.", code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }

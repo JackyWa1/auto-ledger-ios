@@ -78,6 +78,14 @@ final class AIChatStore: ObservableObject {
         let gen = generation
         let localAnswer = localOverride ?? LocalAIAnswer.answer(question: trimmed, transactions: transactions)
         let isLedger = forceLedger || LocalAIAnswer.isLedgerQuestion(question: trimmed)
+        // Round3：記帳問題先俾近 6 個月摘要 context（逐月總額、子分類
+        // 排行、卡結欠／還款日，有 token 上限）；一般問題唔送任何帳目
+        // 摘要去雲端。數字驗證要包埋摘要入面嘅數，唔係 Gemini 用咗
+        // 摘要數字會俾驗證擋走跌返本機。
+        let summaryContext = isLedger
+            ? AISummaryContextAdapter.summaryContext(transactions: transactions, languageCode: languageCode)
+            : ""
+        let verifiableText = localAnswer + "\n" + summaryContext
         pendingFallback = (generation: gen, text: localAnswer, languageCode: languageCode, geminiUnlocked: geminiUnlocked, isLedger: isLedger)
         askTask = Task { @MainActor in
             var finalAnswer = localAnswer
@@ -85,10 +93,10 @@ final class AIChatStore: ObservableObject {
             var geminiFailed = false
             if geminiUnlocked {
                 let result = await AIChatView.withDeadline(seconds: 15) {
-                    await AIChatView.geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+                    await AIChatView.geminiAnswer(question: trimmed, localAnswer: localAnswer, summaryContext: summaryContext, languageCode: languageCode, isLedger: isLedger)
                 }
                 if let geminiText = result {
-                    if !isLedger || AIChatView.numbersMatch(aiText: geminiText, localAnswer: localAnswer) {
+                    if !isLedger || AIChatView.numbersMatch(aiText: geminiText, localAnswer: verifiableText) {
                         finalAnswer = geminiText
                         source = .gemini
                     }
@@ -97,10 +105,10 @@ final class AIChatStore: ObservableObject {
                 }
             } else {
                 let result = await AIChatView.withDeadline(seconds: 15) {
-                    await AIChatView.appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+                    await AIChatView.appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, summaryContext: summaryContext, languageCode: languageCode, isLedger: isLedger)
                 }
                 if let aiText = result {
-                    if !isLedger || AIChatView.numbersMatch(aiText: aiText, localAnswer: localAnswer) {
+                    if !isLedger || AIChatView.numbersMatch(aiText: aiText, localAnswer: verifiableText) {
                         finalAnswer = aiText
                         source = .appleIntelligence
                     }
@@ -360,6 +368,12 @@ struct AIChatView: View {
         let geminiUnlocked = pinGate.unlocked
         let localAnswer = LocalAIAnswer.answer(question: trimmed, transactions: transactions)
         let isLedger = LocalAIAnswer.isLedgerQuestion(question: trimmed)
+        // Round3：同 AIChatStore.ask 一致——記帳問題先加 6 個月摘要
+        // context，數字驗證包埋摘要數字；一般問題唔送帳目摘要。
+        let summaryContext = isLedger
+            ? AISummaryContextAdapter.summaryContext(transactions: transactions, languageCode: languageCode)
+            : ""
+        let verifiableText = localAnswer + "\n" + summaryContext
         store.pendingFallback = (generation: gen, text: localAnswer, languageCode: languageCode, geminiUnlocked: geminiUnlocked, isLedger: isLedger)
         store.askTask = Task { @MainActor in
             var finalAnswer = localAnswer
@@ -369,10 +383,10 @@ struct AIChatView: View {
             // URLRequest.timeoutInterval 只係閒置逾時，唔係總死線，唔可以淨靠佢。
             if geminiUnlocked {
                 let result = await Self.withDeadline(seconds: 15) {
-                    await Self.geminiAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+                    await Self.geminiAnswer(question: trimmed, localAnswer: localAnswer, summaryContext: summaryContext, languageCode: languageCode, isLedger: isLedger)
                 }
                 if let geminiText = result {
-                    if !isLedger || Self.numbersMatch(aiText: geminiText, localAnswer: localAnswer) {
+                    if !isLedger || Self.numbersMatch(aiText: geminiText, localAnswer: verifiableText) {
                         finalAnswer = geminiText
                         source = .gemini
                     }
@@ -382,10 +396,10 @@ struct AIChatView: View {
             } else {
                 // 未解鎖 Gemini 先用 Apple Intelligence，同樣受 15 秒死線管。
                 let result = await Self.withDeadline(seconds: 15) {
-                    await Self.appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+                    await Self.appleIntelligenceAnswer(question: trimmed, localAnswer: localAnswer, summaryContext: summaryContext, languageCode: languageCode, isLedger: isLedger)
                 }
                 if let aiText = result {
-                    if !isLedger || Self.numbersMatch(aiText: aiText, localAnswer: localAnswer) {
+                    if !isLedger || Self.numbersMatch(aiText: aiText, localAnswer: verifiableText) {
                         finalAnswer = aiText
                         source = .appleIntelligence
                     }
@@ -435,9 +449,9 @@ struct AIChatView: View {
     // 唔使喺 App 入面貼 key；網址同 shared secret 喺 RelayConfig.swift 混淆存放，
     // 每次呼叫帶 X-Relay-Secret header。任何失敗都回 nil，唔彈 error。
     // 絕對唔好將 secret 或者解出嚟嘅網址寫入 log。
-    static func geminiAnswer(question: String, localAnswer: String, languageCode: String, isLedger: Bool) async -> String? {
+    static func geminiAnswer(question: String, localAnswer: String, summaryContext: String = "", languageCode: String, isLedger: Bool) async -> String? {
         guard let url = RelayConfig.relayURL, let secret = RelayConfig.relaySecret else { return nil }
-        let prompt = Self.geminiPrompt(question: question, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+        let prompt = Self.geminiPrompt(question: question, localAnswer: localAnswer, summaryContext: summaryContext, languageCode: languageCode, isLedger: isLedger)
         let body: [String: Any] = ["contents": [["parts": [["text": prompt]]]]]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
@@ -465,9 +479,13 @@ struct AIChatView: View {
     }
 
     // v4.1.7：兩個模式，同網頁版一致。
-    // 記帳問題：數字／商戶名只可以用本機答案，照抄，唔好作新數。
-    // 一般問題：本機答唔到，直接答，唔好作任何記帳數字／金額／商戶名。
-    private static func geminiPrompt(question: String, localAnswer: String, languageCode: String, isLedger: Bool) -> String {
+    // 記帳問題：數字／商戶名只可以用本機答案＋6 個月摘要，照抄，唔好作新數。
+    // 一般問題：本機答唔到，直接答，唔好作任何記帳數字／金額／商戶名，
+    // 亦唔會附帶任何帳目摘要（summaryContext 喺呢個模式一律忽略）。
+    // Round3 token 上限：問題／本機答案先截長，成個 prompt 估算超過
+    // AITokenCap.promptMaxTokens 就先丟摘要、再縮本機答案，唔好無上限
+    // 咁將長問題＋長答案＋摘要一齊送去雲端燒 quota。
+    static func geminiPrompt(question: String, localAnswer: String, summaryContext: String = "", languageCode: String, isLedger: Bool) -> String {
         // v4.1.11：俾埋香港而家日期時間，Gemini 唔再答錯年份／唔知今日幾多號。
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
@@ -475,10 +493,25 @@ struct AIChatView: View {
         dateFormatter.dateFormat = "yyyy-MM-dd HH:mm"
         let nowText = dateFormatter.string(from: Date())
         let nowNote = AppLanguage.text("而家係香港時間 " + nowText + "。", "Current Hong Kong date/time: " + nowText + ".", code: languageCode)
+        let cappedQuestion = String(question.prefix(500))
         if isLedger {
-            return nowNote + AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + question + "」。本機計好嘅數據：" + localAnswer + "。請用自然語氣覆述同畀一句建議，金額照抄（例如 10,050 唔可以寫成 0,050），唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + question + "\". Data calculated on-device: " + localAnswer + ". Restate it in a natural tone and give one suggestion. Copy amounts verbatim (e.g. 10,050 must never become 0,050). Do not invent new figures.", code: languageCode)
+            func build(local: String, summary: String) -> String {
+                let summaryBlock = summary.isEmpty ? "" : AppLanguage.text(
+                    "另外附上本機計好嘅近6個月摘要（逐月總額、子分類排行、信用卡結欠同還款日），只可以喺同問題有關嗰陣引用入面嘅數字，唔好將6個月合計當成今個月單月數：\n" + summary + "\n",
+                    "Also attached is an on-device summary of the last 6 months (monthly totals, subcategory ranking, credit card balances and due dates). Only cite its figures when relevant, and never present a 6-month total as a single-month figure:\n" + summary + "\n",
+                    code: languageCode)
+                return nowNote + AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + cappedQuestion + "」。本機計好嘅數據：" + local + "。" + summaryBlock + "請用自然語氣覆述同畀一句建議，金額照抄（例如 10,050 唔可以寫成 0,050），數字只可以用上面本機數據同摘要入面出現過嘅，唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + cappedQuestion + "\". Data calculated on-device: " + local + ". " + summaryBlock + "Restate it in a natural tone and give one suggestion. Copy amounts verbatim (e.g. 10,050 must never become 0,050). Only use figures that appear in the on-device data and summary above. Do not invent new figures.", code: languageCode)
+            }
+            var prompt = build(local: String(localAnswer.prefix(2000)), summary: summaryContext)
+            if AITokenCap.estimatedTokens(prompt) > AITokenCap.promptMaxTokens {
+                prompt = build(local: String(localAnswer.prefix(2000)), summary: "")
+            }
+            if AITokenCap.estimatedTokens(prompt) > AITokenCap.promptMaxTokens {
+                prompt = build(local: String(localAnswer.prefix(800)), summary: "")
+            }
+            return prompt
         }
-        return nowNote + AppLanguage.text("你係記帳助手 Gemini。呢個唔係記帳問題，本機答唔到，你可以直接答（例如你係咩 model、你識做咩、一般知識）。規則：絕對唔好作任何記帳數字、金額、商戶名或者交易記錄出嚟；如果用戶追問記帳數字，就話要問記帳問題先計到。用同用戶問題一樣嘅語言回覆。用戶問題：「" + question + "」。", "You are the ledger assistant Gemini. This is not a ledger question and the on-device AI cannot answer it, so answer it directly (for example what model you are, what you can do, general knowledge). Rules: never invent any ledger figures, amounts, merchant names or transaction records; if the user asks for ledger figures, say they need to ask a ledger question first. Reply in the same language as the user's question. User question: \"" + question + "\".", code: languageCode)
+        return nowNote + AppLanguage.text("你係記帳助手 Gemini。呢個唔係記帳問題，本機答唔到，你可以直接答（例如你係咩 model、你識做咩、一般知識）。規則：絕對唔好作任何記帳數字、金額、商戶名或者交易記錄出嚟；如果用戶追問記帳數字，就話要問記帳問題先計到。用同用戶問題一樣嘅語言回覆。用戶問題：「" + cappedQuestion + "」。", "You are the ledger assistant Gemini. This is not a ledger question and the on-device AI cannot answer it, so answer it directly (for example what model you are, what you can do, general knowledge). Rules: never invent any ledger figures, amounts, merchant names or transaction records; if the user asks for ledger figures, say they need to ask a ledger question first. Reply in the same language as the user's question. User question: \"" + cappedQuestion + "\".", code: languageCode)
     }
 
     // MARK: - AI 數字驗證（審計第 14 項）
@@ -509,14 +542,14 @@ struct AIChatView: View {
         return numbers
     }
 
-    static func appleIntelligenceAnswer(question: String, localAnswer: String, languageCode: String, isLedger: Bool) async -> String? {
+    static func appleIntelligenceAnswer(question: String, localAnswer: String, summaryContext: String = "", languageCode: String, isLedger: Bool) async -> String? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             if SystemLanguageModel.default.availability != .available {
                 return nil
             }
             let session = LanguageModelSession()
-            let prompt = Self.geminiPrompt(question: question, localAnswer: localAnswer, languageCode: languageCode, isLedger: isLedger)
+            let prompt = Self.geminiPrompt(question: question, localAnswer: localAnswer, summaryContext: summaryContext, languageCode: languageCode, isLedger: isLedger)
             do {
                 let response = try await session.respond(to: prompt)
                 let text = response.content.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -98,7 +98,11 @@ enum WidgetSnapshot {
                         category: tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName,
                         categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName))
         }
-        let recentItems = recentTx.sorted { $0.createdAt > $1.createdAt }.prefix(3).map { tx in
+        let recentItems = recentTx.sorted {
+            $0.createdAt != $1.createdAt
+                ? $0.createdAt > $1.createdAt
+                : $0.fingerprint < $1.fingerprint
+        }.prefix(3).map { tx in
             RecentItem(merchant: String(tx.merchant.prefix(24)),
                        minor: FeatureStore.convertedMinor(for: tx),
                        date: tx.createdAt.timeIntervalSince1970,
@@ -106,13 +110,22 @@ enum WidgetSnapshot {
                        categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName),
                        direction: tx.directionRaw)
         }
-        let sortedCats = catTotals.sorted { $0.value > $1.value }
+        // 同額用名稱定序，唔係 dictionary 排序令分類次序／顏色每次跳。
+        // 換算後 0／負數嘅分類唔出，唔係 donut 會有 0% 行。
+        let sortedCats = catTotals.filter { $0.value > 0 }.sorted {
+            $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key
+        }
         var categories = sortedCats.prefix(3).map {
             CategoryItem(name: $0.key, nameEn: DisplayNames.english($0.key), minor: $0.value)
         }
         let othersMinor = sortedCats.dropFirst(3).reduce(0) { $0 + $1.value }
         if othersMinor > 0 {
-            categories.append(CategoryItem(name: "其他", nameEn: "Others", minor: othersMinor))
+            // 「其他」本身入咗頭 3 名嗰陣要合併，唔好出兩行同名分類。
+            if let i = categories.firstIndex(where: { $0.name == "其他" }) {
+                categories[i].minor += othersMinor
+            } else {
+                categories.append(CategoryItem(name: "其他", nameEn: "Others", minor: othersMinor))
+            }
         }
         return (todayExpense, pending, monthExpense, recentMerchant, recentExpense,
                 weekExpense, pendingItems, recentItems, categories)
@@ -144,7 +157,9 @@ enum WidgetSnapshot {
         let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         let budgetMinor = (budgetHKD > 0 && budgetHKD.isFinite)
-            ? FeatureStore.convertedMinor(amountMinor: Int(budgetHKD * 100.0), currencyCode: "HKD") : 0
+            ? FeatureStore.convertedMinor(
+                amountMinor: Int(min(budgetHKD * 100.0, Double(FeatureStore.maxConvertedMinor))),
+                currencyCode: "HKD") : 0
         let values: [(String, Any)] = [
             ("widgetTodayExpenseMinor", todayExpense),
             ("widgetPendingCount", pending),
@@ -163,6 +178,11 @@ enum WidgetSnapshot {
         ]
         if let defaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
             for (key, value) in values { defaults.set(value, forKey: key) }
+            // 待確認清單縮短咗（app 入面確認／忽略）就夾返 index，
+            // 唔好 widget 顯示位置同實際 index 對唔上、跳過一筆。
+            let index = defaults.integer(forKey: "widgetPendingIndex")
+            let maxIndex = max(0, figures.pendingItems.count - 1)
+            if index > maxIndex { defaults.set(maxIndex, forKey: "widgetPendingIndex") }
         }
         for (key, value) in values { UserDefaults.standard.set(value, forKey: key) }
         #if canImport(WidgetKit)
@@ -190,26 +210,45 @@ enum WidgetSnapshot {
               !actions.isEmpty else { return }
         let context = SharedModelContainer.shared.mainContext
         var changed = false
+        var confirmedForAlerts: [LedgerTransaction] = []
         for action in actions {
             let fingerprint = action.fingerprint
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
             )
             guard let tx = (try? context.fetch(descriptor))?.first,
-                  tx.status == .pending, !tx.isTrashed else { continue }
+                  !tx.isTrashed else { continue }
             if action.action == "confirm" {
-                tx.status = .confirmed
-                tx.needsReview = false
+                // Widget 直接寫 store 確認咗嗰陣都會排隊嚟呢度補做
+                // 商戶學習／回贈／預算通知，所以已確認都要處理，
+                // 唔可以因為 status 唔係 pending 就跳過。
+                if tx.status == .pending {
+                    tx.status = .confirmed
+                    tx.needsReview = false
+                }
                 let learned = tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName
                 FeatureStore.learn(merchant: tx.merchant, categoryRaw: learned, accountName: tx.accountName)
                 tx.cashbackMinor = CashbackHelper.cashbackMinor(for: tx)
+                confirmedForAlerts.append(tx)
             } else if action.action == "ignore" {
+                // 已確認嘅唔可以俾舊嘅忽略動作掉去垃圾桶。
+                guard tx.status == .pending else { continue }
                 tx.moveToTrash()
             } else { continue }
             changed = true
         }
-        if changed { try? context.save() }
+        if changed {
+            do {
+                try context.save()
+            } catch {
+                // 儲存失敗保留排隊，下次開 app 再套用，唔好靜靜雞唔見。
+                return
+            }
+        }
         defaults.removeObject(forKey: "widgetQueuedActionsJSON")
+        for tx in confirmedForAlerts {
+            NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: tx)
+        }
     }
 
     struct QueuedAction: Codable {
@@ -743,6 +782,8 @@ struct AlertSettingsView: View {
     @State private var budgetText = ""
     @State private var anomalyText = ""
     @State private var message = ""
+    // Round3：分類預算輸入（分類 rawValue → 港幣文字），跟下面儲存掣一齊存。
+    @State private var categoryBudgetTexts: [String: String] = [:]
 
     var body: some View {
         featureForm(title: AppLanguage.text("預算 / 異常提醒", "Budget / Anomaly Alerts", code: appLanguage)) {
@@ -761,6 +802,7 @@ struct AlertSettingsView: View {
                     .foregroundStyle(Theme.secondaryText)
             }
             .listRowBackground(Theme.card)
+            CategoryBudgetSettingsSection(texts: $categoryBudgetTexts, appLanguage: appLanguage)
             Section(AppLanguage.text("異常消費", "Unusual Spending", code: appLanguage)) {
                 TextField(AppLanguage.text("單筆門檻（港幣）", "Single-transaction threshold (HKD)", code: appLanguage), text: $anomalyText)
                     .keyboardType(.decimalPad)
@@ -773,6 +815,8 @@ struct AlertSettingsView: View {
                 Button(AppLanguage.text("儲存並開啟通知權限", "Save & Enable Notifications", code: appLanguage)) {
                     // 經 parseAmountMinor 擋 inf／超長數字，唔俾預算／門檻變無限大。
                     budgetHKD = Double(SplitCalculator.parseAmountMinor(budgetText, currencyCode: "HKD") ?? 0) / 100.0
+                    CategoryBudgetStore.save(
+                        CategoryBudgetStore.budgets(fromTexts: categoryBudgetTexts))
                     if let minor = SplitCalculator.parseAmountMinor(anomalyText, currencyCode: "HKD") {
                         FeatureStore.anomalyThresholdHKD = Double(minor) / 100.0
                     }
@@ -790,6 +834,7 @@ struct AlertSettingsView: View {
         }
         .onAppear {
             budgetText = budgetHKD > 0 ? String(format: "%.0f", budgetHKD) : ""
+            categoryBudgetTexts = CategoryBudgetStore.texts(from: CategoryBudgetStore.budgets())
             anomalyText = String(format: "%.0f", FeatureStore.anomalyThresholdHKD)
         }
     }

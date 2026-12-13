@@ -863,7 +863,7 @@ step(2, t("撳右上角「＋」，揀「訊息」。", "Tap \"+\" at the top ri
 step(3, t("寄件人揀你銀行發訊息嘅號碼／名稱；或者喺「訊息包含」填一個交易訊息先有嘅字眼，例如「簽賬」或者卡尾號。", "For sender, pick the number / name your bank sends messages from; or under \"Message contains\", enter a word that only appears in transaction messages, e.g. \"簽賬\" or the card's last 4 digits."))
 step(4, t("揀「立即執行」，唔好揀「執行前詢問」，咁先會全自動。", "Choose \"Run Immediately\" — not \"Ask Before Running\" — so it runs fully automatically."))
 step(5, t("撳「下一步」→「新增空白捷徑」，搜尋並加入本 app 嘅「匯入銀行訊息」動作。", "Tap \"Next\" → \"New Blank Automation\", then search for and add this app's \"Import Bank Message\" action."))
-step(6, t("撳動作入面嘅「訊息內容」欄位，揀「捷徑輸入」（Shortcut Input）。呢步最重要，唔揀就冇訊息內容傳入。", "Tap the action's \"Message Content\" field and choose \"Shortcut Input\". This step matters most — without it, no message content is passed in."))
+step(6, t("撳動作入面嘅「訊息內容」欄位，揀「捷徑輸入」（Shortcut Input）。呢步最重要，唔揀就冇訊息內容傳入。「寄件人」欄位如果有寄件人變數可以接埋（幫手認戶口），冇就留空，唔好填自己電話號碼。", "Tap the action's \"Message Content\" field and choose \"Shortcut Input\". This step matters most — without it, no message content is passed in. If a sender variable is available, connect it to the \"Sender\" field too (it helps identify the account); otherwise leave it blank — don't type your own phone number."))
 step(7, t("完成儲存。之後每次收到符合條件嘅銀行訊息，就會自動入「待確認交易」，你撳 ✓ 先正式入帳。", "Save it. From then on, every matching bank message goes into Pending Transactions automatically, and you tap ✓ to confirm it into your ledger."))
 }
 .listRowBackground(Theme.card)
@@ -872,6 +872,7 @@ Section(t("要留意", "Things to note")) {
 Label(t("只會處理設定好之後新收到嘅訊息，舊訊息唔會自動補入。", "Only messages received after setup are processed — older messages are not imported retroactively."), systemImage: "clock.arrow.circlepath")
 Label(t("銀行 app 嘅 push 通知唔等於 SMS，呢個自動化只睇到「訊息」app 入面嘅訊息。", "A bank app's push notifications are not SMS — this automation only sees messages in the Messages app."), systemImage: "bell.slash")
 Label(t("驗證碼同推廣訊息會被忽略；自動匯入嘅交易會先入待確認隊列。", "Verification codes and promotional messages are ignored; auto-imported transactions go to the pending queue first."), systemImage: "checkmark.shield")
+Label(t("唔好雙重觸發：同一筆消費如果同時有銀行 SMS、銀行 app 通知同錢包點卡，開晒幾個自動化可能會入兩筆。app 會盡量合併重複，但唔保證合得晒——每張卡／每個 app 只揀一個主要觸發（例如用咗錢包點卡嗰張卡，就唔好再將佢銀行 app 加入通知自動化）。", "Avoid double triggers: if one purchase produces a bank SMS, a bank-app notification and a wallet card tap, enabling several automations may record it twice. The app tries to merge duplicates but can't guarantee it — pick one primary trigger per card / app (e.g. for a card already covered by the wallet tap automation, don't also add its bank app to the notifications automation)."), systemImage: "exclamationmark.triangle.fill")
 Label(t("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", "All data is stored only on your iPhone and is never uploaded to any server."), systemImage: "lock.fill")
 }
 .listRowBackground(Theme.card)
@@ -1099,7 +1100,7 @@ struct ShortcutSetupView: View {
                         stepRow(3, t("App 預選名單：AlipayHK、WeChat、PayMe、八達通、支付寶、銀包、Mox、ZA Bank、HSBC、恒生、BOCHK、渣打、DBS、訊息、拼多多、淘寶。你冇裝嘅 app 唔使理，唔會觸發，亦唔影響其他 app。", "Pre-selected apps: AlipayHK, WeChat, PayMe, Octopus, Alipay, Wallet, Mox, ZA Bank, HSBC, Hang Seng, BOCHK, Standard Chartered, DBS, Messages, Pinduoduo, Taobao. Apps you haven't installed can be ignored — they won't trigger and won't affect other apps."))
                         stepRow(4, t("揀「立即執行」，唔好揀「執行前詢問」。", "Choose \"Run Immediately\" — not \"Ask Before Running\"."))
                         stepRow(5, t("撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。", "Tap \"Next\" → \"New Blank Automation\", search for \"Record Transaction\" and add this app's \"Record Transaction\" action."))
-                        stepRow(6, t("只接一個欄位：撳「Body」→ 揀「內文」。其他欄位全部唔使填，留空就得。", "Connect just one field: tap \"Body\" → choose \"Body\". Leave all other fields blank."))
+                        stepRow(6, t("接欄位：「Body」→ 揀「內文」（必須，金額同商戶喺入面解析）；「Title」→「標題」、「Subtitle」→「副標題」、「App」→「App 名稱」建議接埋，幫手認商戶同戶口。「金額／商戶／卡或票證／名稱／日期」留空——接錯變數（例如金額接咗結餘）會同內文唔一致，嗰筆會標「請核對」。", "Connect the fields: \"Body\" → \"Body\" (required — amount and merchant are parsed from it); \"Title\" → \"Title\", \"Subtitle\" → \"Subtitle\" and \"App\" → \"App name\" are recommended, as they help identify the merchant and account. Leave \"Amount / Merchant / Card / Name / Date\" blank — connecting the wrong variable (e.g. the balance as the amount) disagrees with the body text and flags that transaction \"Please check\"."))
                         stepRow(7, t("完成儲存。之後嗰個 app 一出交易通知，就會自動入待確認隊列。", "Save it. From then on, whenever that app shows a transaction notification, it goes into the pending queue automatically."))
                     }
                     .listRowBackground(Theme.card)
@@ -1109,7 +1110,7 @@ struct ShortcutSetupView: View {
                         stepRow(2, t("揀「錢包」，再揀「點一下任何卡」（或者揀指定嗰張八達通／信用卡）。", "Choose \"Wallet\", then \"Tap any card\" (or pick a specific Octopus / credit card)."))
                         stepRow(3, t("揀「立即執行」，唔好揀「執行前詢問」。", "Choose \"Run Immediately\" — not \"Ask Before Running\"."))
                         stepRow(4, t("撳「下一步」→「新增空白捷徑」，搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作。", "Tap \"Next\" → \"New Blank Automation\", search for \"Record Transaction\" and add this app's \"Record Transaction\" action."))
-                        stepRow(5, t("只接一個欄位：撳「金額」→ 揀「數量／金額」。其他欄位全部唔使填，留空就得。", "Connect just one field: tap \"Amount\" → choose \"Amount\". Leave all other fields blank."))
+                        stepRow(5, t("接欄位：「金額」→ 揀「數量／金額」（必須）；「商戶」→「商戶」、「卡或票證」→「卡或票證」建議接埋，幫手認商戶同邊張卡／八達通增值。「Title／Subtitle／Body／App／名稱／日期」留空就得。", "Connect the fields: \"Amount\" → \"Amount\" (required); \"Merchant\" → \"Merchant\" and \"Card\" → \"Card or pass\" are recommended, as they help identify the merchant and which card / Octopus top-up it is. Leave \"Title / Subtitle / Body / App / Name / Date\" blank."))
                         stepRow(6, t("完成儲存。之後每次拍卡／Apple Pay 付款，就會自動入待確認隊列。", "Save it. From then on, every card tap / Apple Pay payment goes into the pending queue automatically."))
                     }
                     .listRowBackground(Theme.card)
@@ -1118,6 +1119,7 @@ struct ShortcutSetupView: View {
                         Label(t("自動化只會處理設定好之後嘅新通知／新交易，舊嘅唔會補入。", "Automations only handle new notifications / transactions after setup — older ones are not imported."), systemImage: "clock.arrow.circlepath")
                         Label(t("驗證碼通知會被忽略；唔肯定嘅交易會標記「請核對」。", "Verification-code notifications are ignored; uncertain transactions are flagged \"Please check\"."), systemImage: "checkmark.shield")
                         Label(t("銀行 SMS 亦可以用「訊息」自動化加「匯入銀行訊息」動作，詳情睇設定指南。", "Bank SMS can also use a \"Messages\" automation with the \"Import Bank Message\" action — see the setup guide for details."), systemImage: "message.fill")
+Label(t("唔好雙重觸發：同一筆 Apple Pay／拍卡消費，錢包點卡同銀行 app 通知（甚至銀行 SMS）可以同時觸發，開晒可能會入兩筆。app 會盡量合併重複，但商戶名寫法唔同／時間差太遠就未必合得晒。每張卡／每個 app 只揀一個主要觸發：用咗錢包點卡，就將嗰間銀行 app 由通知自動化名單移除（或者唔用點卡、淨用通知）；八達通增值同理，唔好通知同點卡一齊開。入咗重複嗰陣，喺待確認撳 ✕ 掉走多嗰筆就得。", "Avoid double triggers: one Apple Pay / card-tap purchase can fire both the wallet tap and the bank-app notification (or even a bank SMS) automations, and enabling all of them may record it twice. The app tries to merge duplicates, but different merchant spellings or a long time gap can defeat it. Pick one primary trigger per card / app: if you use the wallet tap automation, remove that bank's app from the notifications automation (or skip the tap and use notifications only); same for Octopus top-ups — don't enable both. If a duplicate does get in, tap ✕ on the extra pending item to discard it."), systemImage: "exclamationmark.triangle.fill")
                         Label(t("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", "All data is stored only on your iPhone and is never uploaded to any server."), systemImage: "lock.fill")
                     }
                     .listRowBackground(Theme.card)

@@ -1005,31 +1005,51 @@ extension FullFeatureLogicTests {
         XCTAssertTrue(found.first?.reasons.contains(.dailyCategory) ?? false)
     }
 
-    func testSubscriptionFiltersNonConfirmedAndGeneric() {
-        // CI 修復：每組用全新交易物件、經 init 參數定狀態，
-        // 唔再共用 base 陣列再 subscript 改 @Model 物件
-        // （共用 reference 會累積改動，三組互相污染）。
+    @MainActor
+    func testSubscriptionFiltersNonConfirmedAndGeneric() throws {
+        // CI 修復（GH320）：每組用全新交易物件，唔共用 base 陣列
+        // 再 subscript 改 @Model 物件（共用 reference 會累積改動，
+        // 三組互相污染）；而且要 insert 入 in-memory context 之後
+        // 先定第二筆嘅 raw 狀態——GH320 三組一齊漏入雷達，
+        // 即係 detect 嗰刻第二筆睇落係 confirmed／expense／未刪；
+        // insert 後先寫 raw 欄位，狀態先至確定落到 backing store。
+        // 定完狀態即刻 assert raw 欄位，令 fixture 壞咗嗰陣
+        // 失敗訊息直接指出係邊個欄位，唔使估。
+        let (container, context) = try inMemoryContext()
+        defer { _ = container } // 保持 in-memory container 存活到 test 結束
         func netflixPair(secondStatus: TransactionStatus = .confirmed,
                          secondDirection: TransactionDirection = .expense,
-                         secondTrashed: Bool = false) -> [LedgerTransaction] {
+                         secondTrashed: Bool = false) throws -> [LedgerTransaction] {
+            let first = txn(date(2026, 10, 15), merchant: "Netflix",
+                            amountMinor: 7800, category: .subscription)
             let second = txn(date(2026, 11, 15), merchant: "Netflix",
                              amountMinor: 7800, direction: secondDirection,
                              category: .subscription, status: secondStatus)
+            context.insert(first)
+            context.insert(second)
+            second.statusRaw = secondStatus.rawValue
+            second.directionRaw = secondDirection.rawValue
             second.isTrashed = secondTrashed
-            return [
-                txn(date(2026, 10, 15), merchant: "Netflix", amountMinor: 7800, category: .subscription),
-                second
-            ]
+            second.trashedAt = secondTrashed ? date(2026, 11, 16) : nil
+            try context.save()
+            XCTAssertEqual(second.statusRaw, secondStatus.rawValue)
+            XCTAssertEqual(second.directionRaw, secondDirection.rawValue)
+            XCTAssertEqual(second.isTrashed, secondTrashed)
+            return [first, second]
         }
+        // Positive control：兩筆都已確認支出 → 一定偵測到，
+        // 證明下面三組空結果係 filter 擋走，唔係 fixture 壞。
+        XCTAssertEqual(SubscriptionRadar.detect(
+            transactions: try netflixPair(), calendar: calendar).count, 1)
         // 其中一筆待確認 → 得一筆已確認，唔成候選。
         XCTAssertTrue(SubscriptionRadar.detect(
-            transactions: netflixPair(secondStatus: .pending), calendar: calendar).isEmpty)
+            transactions: try netflixPair(secondStatus: .pending), calendar: calendar).isEmpty)
         // 收入唔計。
         XCTAssertTrue(SubscriptionRadar.detect(
-            transactions: netflixPair(secondDirection: .income), calendar: calendar).isEmpty)
+            transactions: try netflixPair(secondDirection: .income), calendar: calendar).isEmpty)
         // 垃圾桶唔計。
         XCTAssertTrue(SubscriptionRadar.detect(
-            transactions: netflixPair(secondTrashed: true), calendar: calendar).isEmpty)
+            transactions: try netflixPair(secondTrashed: true), calendar: calendar).isEmpty)
         // 通用商戶（八達通）唔當訂閱證據。
         let octopus = [
             txn(date(2026, 10, 15), merchant: "八達通", amountMinor: 50000, category: .subscription),

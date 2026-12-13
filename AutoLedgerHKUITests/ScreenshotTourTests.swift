@@ -29,7 +29,7 @@ final class ScreenshotTourTests: XCTestCase {
     private func snap(_ name: String) {
         // 等版面定落嚟先截，避免截到轉場一半。0.4 已夠轉場，58 張 snap
         // 每張慳 0.2 = 成個巡遊慳十幾秒純 sleep。
-        Thread.sleep(forTimeInterval: 0.4)
+        Thread.sleep(forTimeInterval: 0.3)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -43,7 +43,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// query 入面而家撳得到嘅元素，依畫面由上到下排。
     private func hittableElements(_ query: XCUIElementQuery) -> [XCUIElement] {
         query.allElementsBoundByIndex
-            .filter { $0.exists && $0.isHittable }
+            .filter { $0.isHittable }
             .sorted { $0.frame.minY < $1.frame.minY }
     }
 
@@ -71,9 +71,9 @@ final class ScreenshotTourTests: XCTestCase {
         maxSwipes: Int = 6,
         bottommost: Bool = false
     ) -> Bool {
-        // Round11 有界：單次搜尋 25 秒死線、查完最後一次唔白碌、
+        // Round11 有界：單次搜尋 15 秒死線、查完最後一次唔白碌、
         // 向下碌返唔多過向上碌嘅次數（以前多碌一下，碌過頭）。
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(15)
         for swipe in 0...maxSwipes {
             if let element = findTappable(text, containing: containing, bottommost: bottommost) {
                 element.tap()
@@ -100,7 +100,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// 用 accessibility identifier 搵掣撳（同 tapIfExists 一樣上下碌搵）。
     @discardableResult
     private func tapIdentifier(_ identifier: String, maxSwipes: Int = 8) -> Bool {
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(15)
         for swipe in 0...maxSwipes {
             let element = app.buttons[identifier].firstMatch
             if element.exists && element.isHittable {
@@ -127,7 +127,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// 碌到文字出現喺畫面（唔撳），俾截圖影到嗰個位。
     @discardableResult
     private func scrollToText(_ text: String, containing: Bool = false, maxSwipes: Int = 8) -> Bool {
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(15)
         for swipe in 0...maxSwipes {
             if findTappable(text, containing: containing, bottommost: false) != nil {
                 return true

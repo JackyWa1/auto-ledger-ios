@@ -30,7 +30,9 @@ func resolvedAppGroupID(requested: String) -> String {
     return matching.first ?? requested
 }
 
-// Apple Watch 錶面 complication：圓形今日支出、長方形今日＋本週＋預算。
+// Apple Watch 錶面 complication：圓形／corner 今日支出、
+// 長方形今日＋本週＋預算、inline 一行。金額 privacySensitive
+// （錶鎖定／唔喺手腕嗰陣遮蔽），placeholder 唔用假金額。
 struct WatchEntry: TimelineEntry {
     var date: Date
     var todayMinor: Int
@@ -41,13 +43,15 @@ struct WatchEntry: TimelineEntry {
     var hideBalances: Bool
     var currency: String
     var isEnglish: Bool
+    // placeholder 骨架用：true 嗰陣成個 view redacted，唔出假金額。
+    var isPlaceholder: Bool = false
     var budgetPercent: Int {
         guard budgetMinor > 0 else { return 0 }
         return Int((min(1, Double(monthMinor) / Double(budgetMinor)) * 100).rounded())
     }
     func money(_ minor: Int) -> String {
         if hideBalances { return "****" }
-        let code = currency.uppercased()
+        let code = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let zero = code == "JPY" || code == "KRW"
         let f = NumberFormatter(); f.numberStyle = .decimal
         f.minimumFractionDigits = 0; f.maximumFractionDigits = 0
@@ -58,16 +62,40 @@ struct WatchEntry: TimelineEntry {
 
 struct WatchProvider: TimelineProvider {
     func placeholder(in context: Context) -> WatchEntry {
-        WatchEntry(date: Date(), todayMinor: 12800, weekMinor: 85600, monthMinor: 342000,
-                   budgetMinor: 550000, pendingCount: 2, hideBalances: false,
-                   currency: "HKD", isEnglish: false)
+        // 唔用假金額：全 0＋isPlaceholder，view 會 redacted 做骨架。
+        return WatchEntry(date: Date(), todayMinor: 0, weekMinor: 0, monthMinor: 0,
+                          budgetMinor: 0, pendingCount: 0, hideBalances: false,
+                          currency: "HKD", isEnglish: false,
+                          isPlaceholder: true)
     }
     func getSnapshot(in context: Context, completion: @escaping (WatchEntry) -> Void) {
-        completion(context.isPreview ? placeholder(in: context) : current())
+        // 預覽出真快照，冇資料就係 0，唔扮有數。
+        completion(current())
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<WatchEntry>) -> Void) {
-        let next = Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date()
-        completion(Timeline(entries: [current()], policy: .after(next)))
+        // 唔再每小時 reload：一次過俾未來 7 個午夜嘅 entry（今日／
+        // 本週／本月按日界預先歸零），policy 去到最後一個午夜先再
+        // reload；有新帳嗰陣 Watch app 會主動 reloadAllTimelines。
+        let cal = Calendar.current
+        let base = current()
+        var entries = [base]
+        var cursor = cal.startOfDay(for: base.date)
+        for _ in 0..<7 {
+            guard let midnight = cal.date(byAdding: .day, value: 1, to: cursor) else { break }
+            cursor = midnight
+            var e = base
+            e.date = midnight
+            if !cal.isDate(midnight, inSameDayAs: base.date) { e.todayMinor = 0 }
+            if !cal.isDate(midnight, equalTo: base.date, toGranularity: .weekOfYear) {
+                e.weekMinor = 0
+            }
+            if !cal.isDate(midnight, equalTo: base.date, toGranularity: .month) {
+                e.monthMinor = 0
+            }
+            entries.append(e)
+        }
+        completion(Timeline(entries: entries,
+                            policy: .after(entries.last?.date ?? base.date)))
     }
     private func current() -> WatchEntry {
         var e = WatchEntry(date: Date(), todayMinor: 0, weekMinor: 0, monthMinor: 0,
@@ -106,6 +134,7 @@ struct WatchWidgetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Image(systemName: "pawprint.fill").foregroundStyle(blue)
+                            .accessibilityHidden(true)
                         Text(entry.isEnglish ? "Today" : "今日支出")
                             .font(.system(size: 11, weight: .bold))
                         Spacer()
@@ -113,47 +142,95 @@ struct WatchWidgetView: View {
                             Text(entry.isEnglish ? "Pending \(entry.pendingCount)"
                                                  : "待確認 \(entry.pendingCount)")
                                 .font(.system(size: 10, weight: .bold)).foregroundStyle(.orange)
+                                .privacySensitive()
                         }
                     }
                     Text(entry.money(entry.todayMinor))
                         .font(.system(size: 17, weight: .heavy)).lineLimit(1)
                         .minimumScaleFactor(0.6)
+                        .privacySensitive()
                     HStack {
                         Text((entry.isEnglish ? "Week " : "本週 ") + entry.money(entry.weekMinor))
                         Spacer()
                         if entry.budgetMinor > 0 {
-                            Text((entry.isEnglish ? "Budget " : "預算 ") + "\(entry.budgetPercent)%")
+                            Text((entry.isEnglish ? "Budget " : "預算 ")
+                                 + (entry.hideBalances ? "****%" : "\(entry.budgetPercent)%"))
                         }
                     }.font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        .privacySensitive()
                     if entry.budgetMinor > 0 {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.white.opacity(0.2))
                                 Capsule().fill(entry.budgetPercent >= 100 ? Color.orange : blue)
-                                    .frame(width: max(5, geo.size.width
+                                    .frame(width: entry.hideBalances || entry.monthMinor <= 0 ? 0
+                                           : max(5, geo.size.width
                                            * min(1, Double(entry.monthMinor) / Double(max(1, entry.budgetMinor)))))
                             }
                         }.frame(height: 4)
+                            .privacySensitive()
+                            .accessibilityHidden(true)
                     }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel((entry.isEnglish ? "Today's spending " : "今日支出 ")
+                    + entry.money(entry.todayMinor)
+                    + (entry.pendingCount > 0
+                       ? (entry.isEnglish ? ", \(entry.pendingCount) pending"
+                                          : "，待確認 \(entry.pendingCount) 筆")
+                       : ""))
             case .accessoryInline:
                 Text("🐾 " + entry.money(entry.todayMinor)
                      + (entry.pendingCount > 0 ? " · \(entry.pendingCount)" : ""))
+                    .privacySensitive()
+                    .accessibilityLabel((entry.isEnglish ? "Today's spending " : "今日支出 ")
+                        + entry.money(entry.todayMinor)
+                        + (entry.pendingCount > 0
+                           ? (entry.isEnglish ? ", \(entry.pendingCount) pending"
+                                              : "，待確認 \(entry.pendingCount) 筆")
+                           : ""))
+            case .accessoryCorner:
+                // 錶面四角：金額喺角位，弧形標籤寫「今日支出」，
+                // 有待確認就改標籤提用家（唔出筆數以外嘅資料）。
+                Text(entry.money(entry.todayMinor))
+                    .font(.system(size: 14, weight: .heavy))
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                    .privacySensitive()
+                    .widgetLabel {
+                        Text(entry.pendingCount > 0
+                             ? (entry.isEnglish ? "\(entry.pendingCount) pending"
+                                                : "待確認 \(entry.pendingCount)")
+                             : (entry.isEnglish ? "Today" : "今日支出"))
+                            .privacySensitive()
+                    }
+                    .accessibilityLabel((entry.isEnglish ? "Today's spending " : "今日支出 ")
+                        + entry.money(entry.todayMinor)
+                        + (entry.pendingCount > 0
+                           ? (entry.isEnglish ? ", \(entry.pendingCount) pending"
+                                              : "，待確認 \(entry.pendingCount) 筆")
+                           : ""))
             default:
                 ZStack {
                     AccessoryWidgetBackground()
                     VStack(spacing: 0) {
                         Image(systemName: "pawprint.fill")
                             .font(.system(size: 10)).foregroundStyle(blue)
+                            .accessibilityHidden(true)
                         Text(entry.money(entry.todayMinor))
                             .font(.system(size: 13, weight: .heavy))
                             .lineLimit(1).minimumScaleFactor(0.5)
+                            .privacySensitive()
                         Text(entry.isEnglish ? "Today" : "今日")
                             .font(.system(size: 9)).foregroundStyle(.secondary)
                     }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel((entry.isEnglish ? "Today's spending " : "今日支出 ")
+                    + entry.money(entry.todayMinor))
             }
-        }.containerBackground(for: .widget) { Color.clear }
+        }
+        .redacted(reason: entry.isPlaceholder ? .placeholder : [])
+        .containerBackground(for: .widget) { Color.clear }
     }
 }
 
@@ -165,6 +242,7 @@ struct AutoLedgerWatchWidget: Widget {
         }
         .configurationDisplayName("Meowneys")
         .description("今日支出同待確認。Today's spending and pending.")
-        .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
+        .supportedFamilies([.accessoryCircular, .accessoryRectangular,
+                            .accessoryInline, .accessoryCorner])
     }
 }

@@ -482,6 +482,33 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(charge.direction, .expense)
     }
 
+    func testDirectionGuardRegressions() {
+        // 「將獲」回贈同「可享」一樣係未入賬優惠，簽賬金額照舊支出。
+        let charge = parsed("閣下信用卡(尾1234)於 Keeta 簽賬 HKD 110.00，將獲現金回贈")
+        XCTAssertEqual(charge.amountMinor, 11000)
+        XCTAssertEqual(charge.direction, .expense)
+        // 真回贈入賬照舊收入，唔俾方向守衛拗走。
+        let cashback = parsed("現金回贈 HKD 50.00 已入賬")
+        XCTAssertEqual(cashback.amountMinor, 5000)
+        XCTAssertEqual(cashback.direction, .income)
+        // 簡寫收入（消費券／客戶已付款）唔俾最近支出詞守衛拗走。
+        let voucher = parsed("消費券 HKD 500.00")
+        XCTAssertEqual(voucher.amountMinor, 50000)
+        XCTAssertEqual(voucher.direction, .income)
+        let clientPaid = parsed("客戶已付款 HKD 5,000.00，設計費")
+        XCTAssertEqual(clientPaid.amountMinor, 500000)
+        XCTAssertEqual(clientPaid.direction, .income)
+        // 泛稱「花紅」同「薪金」一樣唔係僱主名，冇僱主標籤要待確認；
+        // 有僱主名就唔使。
+        let bonus = parsed("【合成範例】閣下戶口已存入花紅 HKD 10,000.00，結餘 HKD 40,000.00")
+        XCTAssertEqual(bonus.direction, .income)
+        XCTAssertTrue(bonus.needsReview)
+        let salary = parsed("僱主：ABC有限公司\n薪金入賬 HKD 31,000.00")
+        XCTAssertEqual(salary.direction, .income)
+        XCTAssertEqual(salary.merchant, "ABC有限公司")
+        XCTAssertFalse(salary.needsReview)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

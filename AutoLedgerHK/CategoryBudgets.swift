@@ -1,0 +1,323 @@
+import Foundation
+import SwiftUI
+
+// MARK: - 分類預算（Round3）
+//
+// 每月分類預算：UserDefaults 一個 key 存 JSON Data
+// （[分類 rawValue: 港幣金額]），唔加 SwiftData schema。
+// 跟每月總預算同一慣例：以港幣輸入／儲存，顯示同比較嗰陣
+// 先換算做顯示貨幣。只包內置支出分類（薪金係收入，唔設預算）；
+// 自訂分類交易喺統計／提醒都歸入佢嘅內置分類（同
+// LedgerStats.categoryTotals 一致），所以預算都跟內置分類計。
+// 備份經 BackupPreferences.categoryBudgetsHKD（覆寫還原先套用，
+// 同其他偏好一致）；提醒去重 key 用 budgetAlerted- 前綴，
+// 重置資料嗰陣會一齊清走。
+
+enum CategoryBudgetStore {
+    static let key = "categoryBudgetsHKD"
+    /// 單一分類預算上限（港幣）：擋損壞備份寫入天文數字，
+    /// 之後 Int(hkd * 100) 唔會 overflow。
+    static let maxHKD: Double = 100_000_000
+
+    /// 可以設預算嘅分類：全部內置分類除咗薪金（收入）。
+    static var budgetableCategories: [ExpenseCategory] {
+        ExpenseCategory.allCases.filter { $0 != .salary }
+    }
+
+    /// 消毒：只留可設預算分類、有限正數、封頂；其餘丟棄。
+    static func sanitized(_ budgets: [String: Double]) -> [String: Double] {
+        let allowed = Set(budgetableCategories.map { $0.rawValue })
+        var result: [String: Double] = [:]
+        for (raw, value) in budgets where allowed.contains(raw) {
+            guard value.isFinite, value > 0 else { continue }
+            result[raw] = min(value, maxHKD)
+        }
+        return result
+    }
+
+    static func decode(_ data: Data) -> [String: Double] {
+        guard let decoded = try? JSONDecoder().decode([String: Double].self, from: data) else {
+            return [:]
+        }
+        return sanitized(decoded)
+    }
+
+    /// 而家儲存緊嘅預算；未設定過／損壞都回空 dict。
+    static func budgets(defaults: UserDefaults = .standard) -> [String: Double] {
+        guard let data = defaults.data(forKey: key) else { return [:] }
+        return decode(data)
+    }
+
+    /// 備份用：從未儲存過回 nil（舊備份語意：還原唔掂現有值）；
+    /// 儲存過（包括清空做空 dict）就回實際值，覆寫還原照跟。
+    static func storedBudgets(defaults: UserDefaults = .standard) -> [String: Double]? {
+        guard defaults.data(forKey: key) != nil else { return nil }
+        return budgets(defaults: defaults)
+    }
+
+    static func save(_ budgets: [String: Double], defaults: UserDefaults = .standard) {
+        let cleaned = sanitized(budgets)
+        if let data = try? JSONEncoder().encode(cleaned) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    /// 港幣金額 → minor units（消毒後先叫，唔會 overflow）。
+    static func budgetMinor(hkd: Double) -> Int {
+        guard hkd.isFinite, hkd > 0 else { return 0 }
+        return Int((min(hkd, maxHKD) * 100.0).rounded())
+    }
+
+    // MARK: 設定頁文字 <-> 預算
+
+    static func texts(from budgets: [String: Double]) -> [String: String] {
+        var result: [String: String] = [:]
+        for (raw, value) in sanitized(budgets) {
+            result[raw] = value == value.rounded()
+                ? String(format: "%.0f", value)
+                : String(format: "%.2f", value)
+        }
+        return result
+    }
+
+    /// 留空／0／唔係數字 = 唔設定嗰類。經 parseAmountMinor
+    /// 擋 inf／超長數字，同每月預算同一條路。
+    static func budgets(fromTexts texts: [String: String]) -> [String: Double] {
+        var result: [String: Double] = [:]
+        for category in budgetableCategories {
+            guard let text = texts[category.rawValue],
+                  let minor = SplitCalculator.parseAmountMinor(text, currencyCode: "HKD")
+            else { continue }
+            result[category.rawValue] = Double(minor) / 100.0
+        }
+        return sanitized(result)
+    }
+
+    // MARK: 狀態（純邏輯）
+
+    struct Status: Identifiable, Equatable {
+        var category: ExpenseCategory
+        /// 本月已用（顯示貨幣 minor units）。
+        var spentMinor: Int
+        /// 預算（顯示貨幣 minor units）。
+        var budgetDisplayMinor: Int
+        /// 0 = 正常、1 = 用咗 80% 以上、2 = 已超支。
+        var level: Int
+        var id: ExpenseCategory { category }
+        var percent: Double {
+            budgetDisplayMinor > 0
+                ? Double(spentMinor) / Double(budgetDisplayMinor) * 100.0
+                : 0
+        }
+        var remainingMinor: Int { budgetDisplayMinor - spentMinor }
+    }
+
+    /// totalsByRaw：分類 rawValue → 本月支出（顯示貨幣 minor）。
+    /// convert：港幣 minor → 顯示貨幣 minor（生產傳
+    /// FeatureStore.convertedMinor(amountMinor:currencyCode: "HKD")）。
+    /// 排序：用咗百分比高到低，同百分比按分類名，次序穩定。
+    static func statuses(totalsByRaw: [String: Int],
+                         budgets: [String: Double],
+                         convert: (Int) -> Int) -> [Status] {
+        var result: [Status] = []
+        for (raw, hkd) in sanitized(budgets) {
+            guard let category = ExpenseCategory(rawValue: raw) else { continue }
+            let budgetDisplayMinor = convert(budgetMinor(hkd: hkd))
+            guard budgetDisplayMinor > 0 else { continue }
+            let spent = totalsByRaw[raw] ?? 0
+            // 同總預算提醒同一判定（80% / 100%），唔另寫一套。
+            let level = NotificationHelper.budgetAlertLevel(
+                expenseMinor: spent,
+                budgetDisplayMinor: budgetDisplayMinor,
+                alreadyAlerted: 0)
+            result.append(Status(category: category,
+                                 spentMinor: spent,
+                                 budgetDisplayMinor: budgetDisplayMinor,
+                                 level: level))
+        }
+        result.sort {
+            if $0.percent != $1.percent { return $0.percent > $1.percent }
+            return $0.category.rawValue < $1.category.rawValue
+        }
+        return result
+    }
+
+    /// 提醒去重 key：月份＋帳本＋分類＋港幣預算值。
+    /// 改預算金額可以再提醒（同總預算原設計一致）；
+    /// budgetAlerted- 前綴令重置資料一齊清走。
+    static func alertKey(monthKey: String, ledgerName: String,
+                         categoryRaw: String, budgetHKDMinor: Int) -> String {
+        let ledgerPart = Data(ledgerName.utf8).base64EncodedString()
+        let categoryPart = Data(categoryRaw.utf8).base64EncodedString()
+        return "budgetAlerted-cat-" + monthKey + "-" + ledgerPart
+            + "-" + categoryPart + "-" + String(budgetHKDMinor)
+    }
+}
+
+// MARK: - 設定頁：分類預算（摺疊區，跟 AlertSettingsView 一齊儲存）
+
+struct CategoryBudgetSettingsSection: View {
+    @Binding var texts: [String: String]
+    var appLanguage: String
+    @State private var expanded = false
+
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
+
+    private var configuredCount: Int {
+        CategoryBudgetStore.budgets(fromTexts: texts).count
+    }
+
+    var body: some View {
+        Section {
+            DisclosureGroup(isExpanded: $expanded) {
+                Text(t("每類每月預算（港幣），留空即係唔設定。支出去到嗰類預算 80% 同超支嗰陣會彈本機通知（跟上面超支提醒開關）。",
+                       "Monthly budget per category (HKD); leave blank for none. You'll get a local notification at 80% and when a category goes over (follows the over-budget alerts switch above)."))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                ForEach(CategoryBudgetStore.budgetableCategories) { category in
+                    HStack(spacing: 10) {
+                        CategoryIconView(category: category, size: 28)
+                        Text(category.localizedLabel)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: 8)
+                        TextField(t("未設定", "Not set"),
+                                  text: Binding(
+                                    get: { texts[category.rawValue] ?? "" },
+                                    set: { texts[category.rawValue] = $0 }))
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 110)
+                            .accessibilityLabel(t("\(category.localizedLabel)每月預算（港幣）",
+                                                  "\(category.localizedLabel) monthly budget (HKD)"))
+                    }
+                    .frame(minHeight: 44)
+                }
+            } label: {
+                Label(configuredCount > 0
+                        ? t("分類預算（已設定 \(configuredCount) 類）",
+                            "Category budgets (\(configuredCount) set)")
+                        : t("分類預算", "Category budgets"),
+                      systemImage: "chart.pie.fill")
+                    .frame(minHeight: 44)
+            }
+        }
+        .listRowBackground(Theme.card)
+    }
+}
+
+// MARK: - 統計頁：分類預算卡（月粒度＋支出先顯示，冇預算就唔出卡）
+
+struct CategoryBudgetStatsCard: View {
+    var totals: [LedgerStats.CategoryTotal]
+    var periodLabel: String
+
+    @AppStorage("categoryBudgetsHKD") private var budgetsData = Data()
+    @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("hideBalances") private var hideBalances = false
+    // 觀察顯示貨幣：轉貨幣嗰陣要重畫（換算經 FeatureStore 讀 defaults）。
+    @AppStorage("displayCurrency") private var displayCurrency = "HKD"
+
+    private func t(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
+
+    private var statuses: [CategoryBudgetStore.Status] {
+        var totalsByRaw: [String: Int] = [:]
+        for item in totals {
+            totalsByRaw[item.category.rawValue, default: 0] += item.total
+        }
+        return CategoryBudgetStore.statuses(
+            totalsByRaw: totalsByRaw,
+            budgets: CategoryBudgetStore.decode(budgetsData),
+            convert: { FeatureStore.convertedMinor(amountMinor: $0, currencyCode: "HKD") })
+    }
+
+    var body: some View {
+        let rows = statuses
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(t("\(periodLabel)分類預算", "\(periodLabel) Category Budgets"))
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+                ForEach(rows) { status in
+                    statusRow(status)
+                }
+            }
+            .padding(16)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private func levelColor(_ level: Int) -> Color {
+        switch level {
+        case 2: return Theme.expense
+        case 1: return .orange
+        default: return Theme.accent
+        }
+    }
+
+    private func statusText(_ status: CategoryBudgetStore.Status) -> String {
+        switch status.level {
+        case 2:
+            return t("已超支 ", "Over by ")
+                + FeatureStore.maskedBalanceText(-status.remainingMinor)
+        case 1:
+            return t("接近上限・仲剩 ", "Near limit · ")
+                + FeatureStore.maskedBalanceText(status.remainingMinor)
+                + t("", " left")
+        default:
+            return t("仲剩 ", "")
+                + FeatureStore.maskedBalanceText(status.remainingMinor)
+                + t("", " left")
+        }
+    }
+
+    private func statusRow(_ status: CategoryBudgetStore.Status) -> some View {
+        let color = levelColor(status.level)
+        let progress = min(max(status.percent / 100.0, 0), 1.0)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 9) {
+                CategoryIconView(category: status.category, size: 28)
+                Text(status.category.localizedLabel)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 8)
+                Text(hideBalances
+                        ? "****"
+                        : FeatureStore.maskedBalanceText(status.spentMinor)
+                            + " / " + FeatureStore.maskedBalanceText(status.budgetDisplayMinor))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(hideBalances ? "****" : String(format: "%.0f%%", status.percent))
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .frame(minWidth: 44, alignment: .trailing)
+            }
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Theme.cardLight)
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(color)
+                        .frame(width: hideBalances ? 0 : geometry.size.width * CGFloat(progress))
+                }
+            }
+            .frame(height: 5)
+            .accessibilityHidden(true)
+            Text(statusText(status))
+                .font(.caption)
+                .foregroundStyle(status.level == 0 ? Theme.secondaryText : color)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+}

@@ -667,6 +667,10 @@ enum FeatureStore {
 /// 自己轉俾自己淨額零。金額係顯示貨幣 minor units，
 /// 期初結餘以港幣儲存、換算一次；交易逐筆換算（同統計一致）。
 /// 呼叫方負責先篩目前帳本（同戶口頁／AI 對話現有做法一致）。
+/// Logic round2：未來日期嘅已確認交易（預先入定嘅定期支出／
+/// 預約轉賬）唔入「現時」結餘——referenceDate 之後嘅一律排除，
+/// 到嗰日先自動計入；唔係今日結餘俾未發生嘅交易拉低／拉高。
+/// 邊界：createdAt == referenceDate 當已發生，照計。
 enum AccountBalanceCalculator {
     struct Balance: Identifiable, Equatable {
         var name: String
@@ -706,7 +710,8 @@ enum AccountBalanceCalculator {
     static func balances(
         transactions: [LedgerTransaction],
         openingBalances: [String: Int] = FeatureStore.openingBalances,
-        knownAccounts: [String] = []
+        knownAccounts: [String] = [],
+        referenceDate: Date = Date()
     ) -> [Balance] {
         var totals: [String: Int] = [:]
         // 期初：同一戶口唔同寫法嘅 key 先以港幣加總、換算一次，
@@ -723,7 +728,8 @@ enum AccountBalanceCalculator {
             if totals[name] == nil { totals[name] = 0 }
         }
         for transaction in transactions
-        where transaction.status == .confirmed && !transaction.isTrashed {
+        where transaction.status == .confirmed && !transaction.isTrashed
+            && transaction.createdAt <= referenceDate {
             let converted = FeatureStore.convertedMinor(for: transaction)
             let source = canonicalAccountName(transaction.accountName)
             switch transaction.direction {
@@ -784,20 +790,24 @@ enum AccountBalanceCalculator {
     static func balanceMap(
         transactions: [LedgerTransaction],
         openingBalances: [String: Int] = FeatureStore.openingBalances,
-        knownAccounts: [String] = []
+        knownAccounts: [String] = [],
+        referenceDate: Date = Date()
     ) -> [String: Int] {
         Dictionary(uniqueKeysWithValues: balances(
             transactions: transactions,
             openingBalances: openingBalances,
-            knownAccounts: knownAccounts
+            knownAccounts: knownAccounts,
+            referenceDate: referenceDate
         ).map { ($0.name, $0.balanceMinor) })
     }
 
     static func netAssets(
         transactions: [LedgerTransaction],
-        openingBalances: [String: Int] = FeatureStore.openingBalances
+        openingBalances: [String: Int] = FeatureStore.openingBalances,
+        referenceDate: Date = Date()
     ) -> Int {
-        balances(transactions: transactions, openingBalances: openingBalances)
+        balances(transactions: transactions, openingBalances: openingBalances,
+                 referenceDate: referenceDate)
             .reduce(0) { $0 + $1.balanceMinor }
     }
 }
@@ -1284,9 +1294,12 @@ enum NotificationHelper {
                 identifier: "anomaly-" + newTransaction.fingerprint
             )
         }
-        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-        if budgetHKD <= 0 || !budgetHKD.isFinite { return }
         if !FeatureStore.overBudgetAlertsEnabled { return }
+        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
+        let hasMonthlyBudget = budgetHKD > 0 && budgetHKD.isFinite
+        // Round3：分類預算同總預算獨立——冇設總預算都要查分類。
+        let categoryBudgets = CategoryBudgetStore.budgets()
+        if !hasMonthlyBudget && categoryBudgets.isEmpty { return }
         let descriptor = FetchDescriptor<LedgerTransaction>()
         guard let all = try? context.fetch(descriptor) else { return }
         let month = LedgerFormat.month(byAdding: 0, to: Date())
@@ -1297,23 +1310,65 @@ enum NotificationHelper {
             : newTransaction.ledgerName
         let confirmed = LedgerStats.confirmed(
             LedgerStats.inLedger(all, ledgerName: ledgerName), in: month)
-        let expense = LedgerStats.total(confirmed, direction: .expense)
-        // v4.1.6：LedgerStats.total 已經係顯示貨幣，預算（HKD 計）要先換算做顯示貨幣先比較。
-        let budgetMinor = Int(budgetHKD * 100.0)
-        let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
-        let key = budgetAlertKey(monthKey: LedgerFormat.monthKey(month),
-                                 ledgerName: ledgerName,
-                                 budgetHKDMinor: budgetMinor)
-        let alerted = UserDefaults.standard.integer(forKey: key)
-        let level = budgetAlertLevel(expenseMinor: expense,
-                                     budgetDisplayMinor: budgetDisplayMinor,
-                                     alreadyAlerted: alerted)
-        if level == 2 {
-            notify(title: AppLanguage.text("預算超支提醒", "Budget exceeded"), body: AppLanguage.text("今個月支出已超出預算 ", "This month's spending has exceeded your budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + AppLanguage.text("。", "."), identifier: key + "-100")
-            UserDefaults.standard.set(2, forKey: key)
-        } else if level == 1 {
-            notify(title: AppLanguage.text("預算提醒", "Budget reminder"), body: AppLanguage.text("今個月支出已用預算 80% 以上。", "This month's spending has used over 80% of your budget."), identifier: key + "-80")
-            UserDefaults.standard.set(1, forKey: key)
+        if hasMonthlyBudget {
+            let expense = LedgerStats.total(confirmed, direction: .expense)
+            // v4.1.6：LedgerStats.total 已經係顯示貨幣，預算（HKD 計）要先換算做顯示貨幣先比較。
+            let budgetMinor = Int(budgetHKD * 100.0)
+            let budgetDisplayMinor = FeatureStore.convertedMinor(amountMinor: budgetMinor, currencyCode: "HKD")
+            let key = budgetAlertKey(monthKey: LedgerFormat.monthKey(month),
+                                     ledgerName: ledgerName,
+                                     budgetHKDMinor: budgetMinor)
+            let alerted = UserDefaults.standard.integer(forKey: key)
+            let level = budgetAlertLevel(expenseMinor: expense,
+                                         budgetDisplayMinor: budgetDisplayMinor,
+                                         alreadyAlerted: alerted)
+            if level == 2 {
+                notify(title: AppLanguage.text("預算超支提醒", "Budget exceeded"), body: AppLanguage.text("今個月支出已超出預算 ", "This month's spending has exceeded your budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + AppLanguage.text("。", "."), identifier: key + "-100")
+                UserDefaults.standard.set(2, forKey: key)
+            } else if level == 1 {
+                notify(title: AppLanguage.text("預算提醒", "Budget reminder"), body: AppLanguage.text("今個月支出已用預算 80% 以上。", "This month's spending has used over 80% of your budget."), identifier: key + "-80")
+                UserDefaults.standard.set(1, forKey: key)
+            }
+        }
+        // Round3：分類預算 80%／超支提醒。全部已設預算分類一齊查
+        // （編輯交易改分類／金額會影響舊分類，唔只新嗰類）；
+        // 每類每月每帳本每預算值只彈一次，靠 alertKey 去重。
+        if !categoryBudgets.isEmpty {
+            var totalsByRaw: [String: Int] = [:]
+            for item in LedgerStats.categoryTotals(confirmed, direction: .expense) {
+                totalsByRaw[item.category.rawValue] = item.total
+            }
+            let statuses = CategoryBudgetStore.statuses(
+                totalsByRaw: totalsByRaw,
+                budgets: categoryBudgets,
+                convert: { FeatureStore.convertedMinor(amountMinor: $0, currencyCode: "HKD") })
+            for status in statuses where status.level > 0 {
+                let key = CategoryBudgetStore.alertKey(
+                    monthKey: LedgerFormat.monthKey(month),
+                    ledgerName: ledgerName,
+                    categoryRaw: status.category.rawValue,
+                    budgetHKDMinor: CategoryBudgetStore.budgetMinor(
+                        hkd: categoryBudgets[status.category.rawValue] ?? 0))
+                let alerted = UserDefaults.standard.integer(forKey: key)
+                let level = budgetAlertLevel(
+                    expenseMinor: status.spentMinor,
+                    budgetDisplayMinor: status.budgetDisplayMinor,
+                    alreadyAlerted: alerted)
+                let name = status.category.localizedLabel
+                if level == 2 {
+                    notify(title: AppLanguage.text("分類預算超支提醒", "Category budget exceeded"),
+                           body: AppLanguage.text("今個月「\(name)」支出已超出分類預算 ", "This month's \(name) spending has exceeded its category budget ")
+                               + FeatureStore.maskedBalanceText(status.budgetDisplayMinor)
+                               + AppLanguage.text("。", "."),
+                           identifier: key + "-100")
+                    UserDefaults.standard.set(2, forKey: key)
+                } else if level == 1 {
+                    notify(title: AppLanguage.text("分類預算提醒", "Category budget reminder"),
+                           body: AppLanguage.text("今個月「\(name)」支出已用分類預算 80% 以上。", "This month's \(name) spending has used over 80% of its category budget."),
+                           identifier: key + "-80")
+                    UserDefaults.standard.set(1, forKey: key)
+                }
+            }
         }
     }
 }
@@ -1323,6 +1378,10 @@ enum NotificationHelper {
 enum RecurringGenerator {
     @MainActor
     static func generateDue(context: ModelContext) {
+        // 先清掃已經入咗帳嘅訂閱重複（自動產生＋銀行待確認同日同額
+        // 同商戶，例如 Hutchison -148 兩筆）：就算規則已經刪咗／
+        // 今期已經產生過，都要合併返做一筆。
+        TransactionImporter.mergeExistingSubscriptionDuplicates(context: context)
         var rules = FeatureStore.recurringRules
         if rules.isEmpty { return }
         let now = Date()
@@ -1427,7 +1486,14 @@ enum RecurringGenerator {
                 )
                 // 定期交易入目前帳本，唔好跌返去預設「個人」帳本唔見咗。
                 transaction.ledgerName = FeatureStore.currentLedger
-                context.insert(transaction)
+                // 銀行通知可能已經先入咗待確認（同日同額同商戶）：
+                // 行一次合併判斷，合併到就唔好再插多一筆自動產生
+                // （以前直接 insert，Hutchison -148 就係咁變兩筆）。
+                // 規則照樣推進到下個週期，唔會下次開 app 再試產生。
+                if TransactionImporter.mergeDuplicateIfNeeded(
+                    context: context, candidate: transaction) == nil {
+                    context.insert(transaction)
+                }
             }
             rules[index].lastGeneratedMonth = frequency == "yearly" ? fingerprintSuffix : monthKey
             rules[index].nextDate = nextDue
@@ -1566,6 +1632,9 @@ struct BackupPreferences: Codable, Equatable {
     var featureSubscriptionsEnabled: Bool? = nil
     var aiAutoClassifyEnabled: Bool? = nil
     var subscriptionReminderEnabled: Bool? = nil
+    /// Round3：每月分類預算（分類 rawValue → 港幣）。nil = 未儲存過
+    /// ／舊備份，還原唔掂；空 dict = 用戶清空咗，覆寫還原照清。
+    var categoryBudgetsHKD: [String: Double]? = nil
 
     static func current() -> BackupPreferences {
         BackupPreferences(
@@ -1584,7 +1653,8 @@ struct BackupPreferences: Codable, Equatable {
             featureBudgetEnabled: FeatureStore.featureBudgetEnabled,
             featureSubscriptionsEnabled: FeatureStore.featureSubscriptionsEnabled,
             aiAutoClassifyEnabled: FeatureStore.aiAutoClassifyEnabled,
-            subscriptionReminderEnabled: SubscriptionRadarStore.reminderEnabled)
+            subscriptionReminderEnabled: SubscriptionRadarStore.reminderEnabled,
+            categoryBudgetsHKD: CategoryBudgetStore.storedBudgets())
     }
 
     /// 覆寫還原套用。字串值做白名單，唔俾損壞／偽造備份寫入
@@ -1643,6 +1713,10 @@ struct BackupPreferences: Codable, Equatable {
         }
         if let subscriptionReminderEnabled = subscriptionReminderEnabled {
             SubscriptionRadarStore.reminderEnabled = subscriptionReminderEnabled
+        }
+        if let categoryBudgetsHKD = categoryBudgetsHKD {
+            // save 內部消毒：未知分類／負數／inf 丟棄，封頂。
+            CategoryBudgetStore.save(categoryBudgetsHKD)
         }
     }
 }
@@ -2373,7 +2447,9 @@ enum StatementImporter {
                 index = next
                 continue
             }
-            if (char == "\n" || char == "\r") && !inQuotes {
+            // Swift 將 "\r\n" 當一個 Character，唔加呢個比較
+            // CRLF 月結單會成份黏埋一行、匯入 0 筆。
+            if (char == "\n" || char == "\r" || char == "\r\n") && !inQuotes {
                 records.append(current)
                 current = ""
                 index = text.index(after: index)
@@ -7753,7 +7829,7 @@ enum LocalAIAnswer {
         // 目的地轉賬照扣來源）。以前呢度自己加總，轉賬一律當淨額零，
         // 同戶口頁可以差一筆轉出外部嘅錢。
         if isNetAssetsQuestion(query) {
-            let balances = AccountBalanceCalculator.balances(transactions: transactions)
+            let balances = AccountBalanceCalculator.balances(transactions: transactions, referenceDate: now)
             let netAssets = balances.reduce(0) { $0 + $1.balanceMinor }
             if query.contains("總資產") || query.contains("total assets") {
                 let assets = balances.filter { $0.balanceMinor > 0 }
@@ -7775,7 +7851,7 @@ enum LocalAIAnswer {
             return "你嘅淨資產係 " + FeatureStore.maskedBalanceText(netAssets) + "（期初結餘加已確認交易推算）。"
         }
         if let account = matchedAccountBalanceQuestion(query, transactions: transactions) {
-            let balance = AccountBalanceCalculator.balanceMap(transactions: transactions)[account] ?? 0
+            let balance = AccountBalanceCalculator.balanceMap(transactions: transactions, referenceDate: now)[account] ?? 0
             let displayName = en ? DisplayNames.localized(account) : account
             if balance < 0 {
                 if en {
@@ -8074,9 +8150,10 @@ enum LocalAIAnswer {
     /// 最近 35 筆只含日期 / 分類 / 商戶 / 金額 / 狀態，唔含 rawMessage、
     /// 卡尾號、姓名。Round12：最近清單含待確認交易，必須標明 status，
     /// 唔可以俾 AI 當已確認入帳（月總數同結餘都只計已確認）。
-    static func aiSummaryJSON(transactions: [LedgerTransaction]) -> String {
-        let thisMonth = LedgerFormat.month(byAdding: 0, to: Date())
-        let lastMonth = LedgerFormat.month(byAdding: -1, to: Date())
+    static func aiSummaryJSON(transactions: [LedgerTransaction],
+                              referenceDate: Date = Date()) -> String {
+        let thisMonth = LedgerFormat.month(byAdding: 0, to: referenceDate)
+        let lastMonth = LedgerFormat.month(byAdding: -1, to: referenceDate)
         let thisMonthSummary = monthSummary(transactions: transactions, month: thisMonth)
         let lastMonthSummary = monthSummary(transactions: transactions, month: lastMonth)
 
@@ -8098,7 +8175,7 @@ enum LocalAIAnswer {
             }
 
         // Round10：同戶口頁／LocalAI 共用 AccountBalanceCalculator。
-        let balances = AccountBalanceCalculator.balanceMap(transactions: transactions)
+        let balances = AccountBalanceCalculator.balanceMap(transactions: transactions, referenceDate: referenceDate)
 
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         let budgetMinor = Int(budgetHKD * 100.0)

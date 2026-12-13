@@ -7,7 +7,9 @@ import SwiftData
 // 小：今日＋本週／本月框。中：四頁切換（合一／待確認／分類／最近），
 // 箭咀＋圓點，待確認頁可直接確認／忽略（AppIntent 寫共用 store，
 // 唔使開 app；store 掂唔到就排隊，app 開嗰陣套用）。
-// 鎖屏：圓形／長方形。
+// 鎖屏：圓形／長方形／inline。金額一律 privacySensitive（鎖機遮蔽），
+// placeholder 唔用假金額（全 0＋redacted 骨架），撳 widget 用 widgetURL
+// 深連結（meowneys://summary|pending|categories|recent）開 app 對應頁。
 
 private let appGroupID = resolvedAppGroupID(requested: "group.com.wong.autoledger")
 
@@ -83,6 +85,8 @@ struct LedgerEntry: TimelineEntry {
     var displayCurrency: String
     var hideBalances: Bool
     var isEnglish: Bool
+    // placeholder 骨架用：true 嗰陣成個 view redacted，唔出假金額。
+    var isPlaceholder: Bool = false
     var budgetFraction: Double {
         guard budgetMinor > 0 else { return 0 }
         return min(1, max(0, Double(monthExpenseMinor) / Double(budgetMinor)))
@@ -158,10 +162,18 @@ enum SnapshotStore {
     }
 
     /// 確認／忽略後即刻更新快照顯示，唔等 app 開。
-    static func applyOptimistic(action: String, item: PendingItem) {
-        guard let d = defaults else { return }
+    /// 回傳 false = 呢筆已經俾之前一次撳掣處理咗（連撳／重複 intent），
+    /// caller 唔好再寫 store／排隊，唔係待確認數同總額會扣／加兩次。
+    /// 只移除第一筆同 fingerprint 嘅：萬一有重複 fingerprint 嘅另一筆
+    /// 仲喺待確認，唔可以一次過喺 widget 收埋晒但 app 仲有。
+    @discardableResult
+    static func applyOptimistic(action: String, item: PendingItem) -> Bool {
+        guard let d = defaults else { return false }
         var items = decode([PendingItem].self, key: "widgetPendingItemsJSON") ?? []
-        items.removeAll { $0.fingerprint == item.fingerprint }
+        guard let removeIndex = items.firstIndex(where: { $0.fingerprint == item.fingerprint }) else {
+            return false
+        }
+        items.remove(at: removeIndex)
         encode(items, key: "widgetPendingItemsJSON")
         d.set(max(0, d.integer(forKey: "widgetPendingCount") - 1), forKey: "widgetPendingCount")
         let idx = d.integer(forKey: "widgetPendingIndex")
@@ -185,17 +197,29 @@ enum SnapshotStore {
                     cats[i].minor += item.minor
                 } else if cats.count < 4 {
                     cats.append(CategoryItem(name: item.category, nameEn: item.categoryEn, minor: item.minor))
+                } else if let i = cats.firstIndex(where: { $0.name == "其他" }) {
+                    // 快照分類係頭 3 名＋「其他」聚合：唔入頭 3 嘅分類
+                    // 要加落「其他」，唔係分類總和會細過本月支出、% 計錯。
+                    cats[i].minor += item.minor
+                } else {
+                    cats[cats.count - 1].minor += item.minor
                 }
-                encode(cats.sorted { $0.minor > $1.minor }, key: "widgetCategoriesJSON")
+                encode(cats.sorted {
+                    $0.minor != $1.minor ? $0.minor > $1.minor : $0.name < $1.name
+                }, key: "widgetCategoriesJSON")
             }
         }
         if action == "confirm" {
             var recent = decode([RecentItem].self, key: "widgetRecentItemsJSON") ?? []
-            recent.insert(RecentItem(merchant: item.merchant, minor: item.minor, date: item.date,
+            // 跟日期插入，唔係一律放最前：確認一筆舊待確認唔應該
+            // 變成「最近」第一筆、擠走真係新啲嘅交易。
+            recent.append(RecentItem(merchant: item.merchant, minor: item.minor, date: item.date,
                                      category: item.category, categoryEn: item.categoryEn,
-                                     direction: item.direction), at: 0)
+                                     direction: item.direction))
+            recent.sort { $0.date > $1.date }
             encode(Array(recent.prefix(3)), key: "widgetRecentItemsJSON")
         }
+        return true
     }
 
     static func queue(action: String, fingerprint: String) {
@@ -256,8 +280,19 @@ enum WidgetActionPerformer {
     static func perform(action: String, fingerprint: String) {
         let entry = SnapshotStore.currentEntry()
         guard let item = entry.pendingItems.first(where: { $0.fingerprint == fingerprint }) else { return }
+        // 先喺快照「認領」呢筆：連撳第二次會喺度停，唔會重複扣數／加總額。
+        guard SnapshotStore.applyOptimistic(action: action, item: item) else { return }
         var done = false
-        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) != nil,
+        // 只開已經存在嘅 group store：app 未將舊 store 搬入 App Group
+        // 之前喺度開 ModelContainer 會建立一個空 store，app 之後見到
+        // group store 存在就唔搬舊資料，舊帳會俾空資料庫遮住。
+        // store 未存在就排隊，等 app 開嗰陣套用。
+        let groupStoreExists = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
+            .map { FileManager.default.fileExists(
+                atPath: $0.appendingPathComponent("Library/Application Support/default.store").path) }
+            ?? false
+        if groupStoreExists,
            let container = try? ModelContainer(
                for: LedgerTransaction.self,
                configurations: ModelConfiguration(groupContainer: .identifier(appGroupID))) {
@@ -276,10 +311,13 @@ enum WidgetActionPerformer {
                 done = (try? context.save()) != nil
             }
         }
-        if !done {
+        // 確認成功都要排隊俾 app 補做 widget 做唔到嘅事：商戶分類學習、
+        // 回贈計算、預算／異常通知（嗰啲資料喺 app 嘅 defaults，widget
+        // 讀唔到）。app 套用嗰陣見到已確認會只補做呢啲，唔會重複入帳。
+        // 直接寫唔到 store 嗰陣，排隊就係唯一入帳途徑，一樣要排。
+        if !done || action == "confirm" {
             SnapshotStore.queue(action: action, fingerprint: fingerprint)
         }
-        SnapshotStore.applyOptimistic(action: action, item: item)
         WidgetCenter.shared.reloadAllTimelines()
     }
 }
@@ -288,13 +326,15 @@ enum WidgetActionPerformer {
 
 struct WidgetPageIntent: AppIntent {
     static var title: LocalizedStringResource = "Switch Widget Page"
+    static var isDiscoverable: Bool = false
     @Parameter(title: "Delta") var delta: Int
     init() { delta = 1 }
     init(delta: Int) { self.delta = delta }
     func perform() async throws -> some IntentResult {
         let d = SnapshotStore.defaults
-        let page = d?.integer(forKey: "widgetPage") ?? 0
-        d?.set(min(3, max(0, page + delta)), forKey: "widgetPage")
+        let page = min(3, max(0, d?.integer(forKey: "widgetPage") ?? 0))
+        // 循環切換：最後一頁再撳右返第一頁，唔好有撳咗冇反應嘅箭咀。
+        d?.set(((page + delta) % 4 + 4) % 4, forKey: "widgetPage")
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
@@ -302,6 +342,7 @@ struct WidgetPageIntent: AppIntent {
 
 struct WidgetPendingNextIntent: AppIntent {
     static var title: LocalizedStringResource = "Next Pending Item"
+    static var isDiscoverable: Bool = false
     init() {}
     func perform() async throws -> some IntentResult {
         let entry = SnapshotStore.currentEntry()
@@ -315,6 +356,7 @@ struct WidgetPendingNextIntent: AppIntent {
 
 struct WidgetConfirmIntent: AppIntent {
     static var title: LocalizedStringResource = "Confirm Pending Transaction"
+    static var isDiscoverable: Bool = false
     @Parameter(title: "Fingerprint") var fingerprint: String
     init() { fingerprint = "" }
     init(fingerprint: String) { self.fingerprint = fingerprint }
@@ -326,6 +368,7 @@ struct WidgetConfirmIntent: AppIntent {
 
 struct WidgetIgnoreIntent: AppIntent {
     static var title: LocalizedStringResource = "Ignore Pending Transaction"
+    static var isDiscoverable: Bool = false
     @Parameter(title: "Fingerprint") var fingerprint: String
     init() { fingerprint = "" }
     init(fingerprint: String) { self.fingerprint = fingerprint }
@@ -337,6 +380,7 @@ struct WidgetIgnoreIntent: AppIntent {
 
 struct WidgetAddIntent: AppIntent {
     static var title: LocalizedStringResource = "Add Transaction"
+    static var isDiscoverable: Bool = false
     static var openAppWhenRun: Bool = true
     init() {}
     func perform() async throws -> some IntentResult {
@@ -349,29 +393,50 @@ struct WidgetAddIntent: AppIntent {
 
 struct LedgerProvider: TimelineProvider {
     func placeholder(in context: Context) -> LedgerEntry {
-        LedgerEntry(date: Date(), todayExpenseMinor: 12800, weekExpenseMinor: 85600,
-                    pendingCount: 2, monthExpenseMinor: 342000, budgetMinor: 550000,
-                    pendingItems: [PendingItem(fingerprint: "demo", merchant: "咖啡", minor: 4200,
-                                               direction: "expense", date: Date().timeIntervalSince1970,
-                                               category: "餐飲", categoryEn: "Dining")],
-                    recentItems: [], categories: [], page: 0, pendingIndex: 0,
-                    displayCurrency: "HKD", hideBalances: false, isEnglish: false)
+        // 唔用假金額：全 0＋isPlaceholder，view 會 redacted 做骨架，
+        // 用家唔會將示範數字誤認做自己嘅帳。
+        return LedgerEntry(date: Date(), todayExpenseMinor: 0, weekExpenseMinor: 0,
+                           pendingCount: 0, monthExpenseMinor: 0, budgetMinor: 0,
+                           pendingItems: [], recentItems: [], categories: [],
+                           page: 0, pendingIndex: 0,
+                           displayCurrency: "HKD",
+                           hideBalances: false, isEnglish: false,
+                           isPlaceholder: true)
     }
     func getSnapshot(in context: Context, completion: @escaping (LedgerEntry) -> Void) {
-        if context.isPreview {
-            var demo = placeholder(in: context)
-            demo.isEnglish = SnapshotStore.currentEntry().isEnglish
-            completion(demo); return
-        }
+        // 預覽（widget gallery）出真快照，冇資料就係 0，唔扮有數。
         completion(SnapshotStore.currentEntry())
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<LedgerEntry>) -> Void) {
-        let now = Date()
-        let nextHour = Calendar.current.date(byAdding: .hour, value: 1, to: now) ?? now
-        let start = Calendar.current.startOfDay(for: now)
-        let midnight = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? nextHour
-        completion(Timeline(entries: [SnapshotStore.currentEntry()],
-                            policy: .after(min(nextHour, midnight))))
+        // 唔再每小時 reload 燒 timeline budget：一次過俾未來 7 個午夜
+        // 嘅 entry（今日／本週／本月按日界預先歸零），policy 去到最後
+        // 一個午夜先再 reload；有新帳嗰陣 app 會主動 reloadAllTimelines。
+        let cal = Calendar.current
+        let base = SnapshotStore.currentEntry()
+        var entries = [base]
+        var cursor = cal.startOfDay(for: base.date)
+        for _ in 0..<7 {
+            guard let midnight = cal.date(byAdding: .day, value: 1, to: cursor) else { break }
+            cursor = midnight
+            entries.append(Self.rolled(base, to: midnight, calendar: cal))
+        }
+        completion(Timeline(entries: entries,
+                            policy: .after(entries.last?.date ?? base.date)))
+    }
+    /// 將快照推去未來某個午夜：唔同日今日歸零、唔同週本週歸零、
+    /// 唔同月本月＋分類歸零；待確認／最近／預算照留。
+    static func rolled(_ base: LedgerEntry, to date: Date, calendar cal: Calendar) -> LedgerEntry {
+        var e = base
+        e.date = date
+        if !cal.isDate(date, inSameDayAs: base.date) { e.todayExpenseMinor = 0 }
+        if !cal.isDate(date, equalTo: base.date, toGranularity: .weekOfYear) {
+            e.weekExpenseMinor = 0
+        }
+        if !cal.isDate(date, equalTo: base.date, toGranularity: .month) {
+            e.monthExpenseMinor = 0
+            e.categories = []
+        }
+        return e
     }
 }
 
@@ -443,6 +508,9 @@ struct LedgerWidgetView: View {
                 .background(WT.orange.opacity(0.16), in: Capsule())
                 .overlay(Capsule().stroke(WT.orange.opacity(0.35), lineWidth: 1))
                 .lineLimit(1)
+                .privacySensitive()
+                .accessibilityLabel(t("待確認 \(entry.pendingCount) 筆",
+                                      "\(entry.pendingCount) pending"))
         }
     }
 
@@ -452,6 +520,7 @@ struct LedgerWidgetView: View {
                 .font(.system(size: 11)).foregroundStyle(WT.blue)
                 .frame(width: 20, height: 20)
                 .background(WT.blue.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityHidden(true)
             Text("Meowneys").font(.system(size: 12, weight: .bold))
             Spacer()
             badge
@@ -463,21 +532,26 @@ struct LedgerWidgetView: View {
             Text(label).font(.system(size: 9.5)).foregroundStyle(WT.muted).lineLimit(1)
             Text(value).font(.system(size: 13, weight: .bold))
                 .foregroundStyle(WT.cream).lineLimit(1).minimumScaleFactor(0.7)
+                .privacySensitive()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8).padding(.vertical, 5)
         .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(WT.boxStroke, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label) \(value)")
     }
 
     private var navRow: some View {
         HStack(spacing: 8) {
             Button(intent: WidgetPageIntent(delta: -1)) {
                 Image(systemName: "chevron.left").font(.system(size: 10, weight: .bold))
-                    .frame(width: 30, height: 20)
+                    .frame(width: 34, height: 24)
+                    .contentShape(Rectangle())
                     .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(WT.boxStroke, lineWidth: 1))
             }.buttonStyle(.plain).foregroundStyle(WT.cream)
+                .accessibilityLabel(t("上一頁", "Previous page"))
             Spacer()
             HStack(spacing: 5) {
                 ForEach(0..<4, id: \.self) { i in
@@ -487,25 +561,32 @@ struct LedgerWidgetView: View {
                 }
             }
             Text("\(entry.page + 1) / 4").font(.system(size: 10)).foregroundStyle(WT.muted)
+                .accessibilityLabel(t("第 \(entry.page + 1) 頁，共 4 頁",
+                                      "Page \(entry.page + 1) of 4"))
             Spacer()
+            // 「下一筆」同下一頁箭咀要同時存在：以前待確認多過一筆嗰陣
+            // 右箭咀俾「下一筆」取代，分類／最近兩頁完全去唔到。
             if entry.page == 1 && entry.pendingItems.count > 1 {
                 Button(intent: WidgetPendingNextIntent()) {
                     HStack(spacing: 2) {
                         Text(t("下一筆", "Next")).font(.system(size: 10, weight: .bold))
                         Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
                     }
-                    .frame(height: 20).padding(.horizontal, 7)
+                    .frame(height: 24).padding(.horizontal, 8)
+                    .contentShape(Rectangle())
                     .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(WT.boxStroke, lineWidth: 1))
                 }.buttonStyle(.plain).foregroundStyle(WT.cream)
-            } else {
-                Button(intent: WidgetPageIntent(delta: 1)) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
-                        .frame(width: 30, height: 20)
-                        .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(WT.boxStroke, lineWidth: 1))
-                }.buttonStyle(.plain).foregroundStyle(WT.cream)
+                    .accessibilityLabel(t("下一筆待確認", "Next pending item"))
             }
+            Button(intent: WidgetPageIntent(delta: 1)) {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
+                    .frame(width: 34, height: 24)
+                    .contentShape(Rectangle())
+                    .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(WT.boxStroke, lineWidth: 1))
+            }.buttonStyle(.plain).foregroundStyle(WT.cream)
+                .accessibilityLabel(t("下一頁", "Next page"))
         }
     }
 
@@ -519,14 +600,19 @@ struct LedgerWidgetView: View {
                     Text(money(entry.todayExpenseMinor))
                         .font(.system(size: 25, weight: .heavy)).foregroundStyle(WT.cream)
                         .lineLimit(1).minimumScaleFactor(0.6)
+                        .privacySensitive()
+                        .accessibilityLabel(t("今日支出 \(money(entry.todayExpenseMinor))",
+                                              "Today's spending \(money(entry.todayExpenseMinor))"))
                 }
                 Spacer()
                 if entry.budgetMinor > 0 {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(t("預算", "BUDGET")).font(.system(size: 10)).foregroundStyle(WT.muted)
-                        Text("\(entry.budgetPercent)% " + t("剩 ", "Left ") + moneyShort(entry.budgetLeftMinor))
+                        Text((entry.hideBalances ? "****% " : "\(entry.budgetPercent)% ")
+                             + t("剩 ", "Left ") + moneyShort(entry.budgetLeftMinor))
                             .font(.system(size: 12, weight: .bold)).foregroundStyle(WT.cream)
                             .lineLimit(1).minimumScaleFactor(0.7)
+                            .privacySensitive()
                     }
                 }
             }
@@ -545,8 +631,10 @@ struct LedgerWidgetView: View {
                 HStack(spacing: 6) {
                     Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
                         .font(.system(size: 15, weight: .bold)).lineLimit(1)
-                    Text(money(item.minor, decimals: false))
+                    // 確認金額要精確到仙，唔好四捨五入做整數俾用家確認。
+                    Text(money(item.minor))
                         .font(.system(size: 15, weight: .bold))
+                        .lineLimit(1).minimumScaleFactor(0.7)
                     Spacer()
                     Text(t("第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
                            "Item \(entry.currentPendingPosition) / \(entry.pendingItems.count)"))
@@ -558,30 +646,42 @@ struct LedgerWidgetView: View {
                 .background(WT.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12)
                     .stroke(WT.orange.opacity(0.3), lineWidth: 1))
+                .privacySensitive()
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(t("待確認：\(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))，第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
+                                      "Pending: \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor)), item \(entry.currentPendingPosition) of \(entry.pendingItems.count)"))
                 HStack(spacing: 7) {
                     Button(intent: WidgetAddIntent()) {
                         Text(t("＋ 記帳", "+ Add"))
                             .font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                            .frame(maxWidth: .infinity).frame(height: 32)
+                            .frame(maxWidth: .infinity).frame(height: 36)
+                            .contentShape(Rectangle())
                             .background(WT.blue, in: RoundedRectangle(cornerRadius: 11))
                     }.buttonStyle(.plain)
+                        .accessibilityLabel(t("記帳", "Add transaction"))
                     Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint)) {
                         Text(t("✓ 確認", "✓ Confirm"))
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(Color(red: 52.0/255, green: 199.0/255, blue: 89.0/255))
-                            .frame(maxWidth: .infinity).frame(height: 32)
+                            .frame(maxWidth: .infinity).frame(height: 36)
+                            .contentShape(Rectangle())
                             .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 11))
                             .overlay(RoundedRectangle(cornerRadius: 11)
                                 .stroke(WT.boxStroke, lineWidth: 1))
                     }.buttonStyle(.plain)
+                        .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))",
+                                              "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor))"))
                     Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint)) {
                         Text(t("× 忽略", "× Ignore"))
                             .font(.system(size: 13, weight: .bold)).foregroundStyle(WT.cream)
-                            .frame(maxWidth: .infinity).frame(height: 32)
+                            .frame(maxWidth: .infinity).frame(height: 36)
+                            .contentShape(Rectangle())
                             .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 11))
                             .overlay(RoundedRectangle(cornerRadius: 11)
                                 .stroke(WT.boxStroke, lineWidth: 1))
                     }.buttonStyle(.plain)
+                        .accessibilityLabel(t("忽略 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))",
+                                              "Ignore \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor))"))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
@@ -600,7 +700,8 @@ struct LedgerWidgetView: View {
         let total = max(1, entry.categories.reduce(0) { $0 + $1.minor })
         return HStack(spacing: 12) {
             ZStack {
-                if entry.categories.isEmpty {
+                if entry.categories.isEmpty || entry.hideBalances {
+                    // 隱藏結餘嗰陣連分類比例都唔出（同 app 統計頁遮 %／bar 一致）。
                     Circle().stroke(Color.white.opacity(0.15), lineWidth: 11)
                 } else {
                     ForEach(Array(entry.categories.enumerated()), id: \.offset) { index, cat in
@@ -614,6 +715,8 @@ struct LedgerWidgetView: View {
                     }
                 }
             }.frame(width: 62, height: 62)
+                .privacySensitive()
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 if entry.categories.isEmpty {
                     Text(t("本月未有支出", "No spending this month"))
@@ -629,10 +732,17 @@ struct LedgerWidgetView: View {
                             Spacer()
                             Text(moneyShort(cat.minor))
                                 .font(.system(size: 11.5, weight: .bold)).foregroundStyle(WT.cream)
-                            Text("\(Int((Double(cat.minor) / Double(total) * 100).rounded()))%")
+                            Text(entry.hideBalances ? "****"
+                                 : "\(Int((Double(cat.minor) / Double(total) * 100).rounded()))%")
                                 .font(.system(size: 11)).foregroundStyle(WT.muted)
                                 .frame(width: 34, alignment: .trailing)
                         }
+                        .privacySensitive()
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel((entry.isEnglish ? cat.nameEn : cat.name)
+                            + " " + moneyShort(cat.minor) + " "
+                            + (entry.hideBalances ? "****"
+                               : "\(Int((Double(cat.minor) / Double(total) * 100).rounded()))%"))
                     }
                 }
             }
@@ -653,6 +763,7 @@ struct LedgerWidgetView: View {
                             .font(.system(size: 11)).foregroundStyle(WT.blue)
                             .frame(width: 24, height: 24)
                             .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 7))
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
                                 .font(.system(size: 12.5, weight: .bold))
@@ -664,6 +775,9 @@ struct LedgerWidgetView: View {
                         Text((item.direction == "income" ? "+" : "") + moneyShort(item.minor))
                             .font(.system(size: 12.5, weight: .bold)).foregroundStyle(WT.cream)
                     }.padding(.vertical, 3)
+                    .privacySensitive()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)，\(recentSubtitle(item))，\((item.direction == "income" ? "+" : "") + moneyShort(item.minor))")
                     if index < entry.recentItems.count - 1 {
                         Divider().overlay(Color.white.opacity(0.08))
                     }
@@ -707,7 +821,7 @@ struct LedgerWidgetView: View {
     }
 
     private var mediumView: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             header
             Group {
                 switch entry.page {
@@ -729,6 +843,9 @@ struct LedgerWidgetView: View {
             Text(money(entry.todayExpenseMinor, decimals: false))
                 .font(.system(size: 26, weight: .heavy)).foregroundStyle(WT.cream)
                 .lineLimit(1).minimumScaleFactor(0.55)
+                .privacySensitive()
+                .accessibilityLabel(t("今日支出 \(money(entry.todayExpenseMinor, decimals: false))",
+                                      "Today's spending \(money(entry.todayExpenseMinor, decimals: false))"))
             Spacer(minLength: 0)
             HStack(spacing: 6) {
                 statBox(t("本週", "This Week"), moneyShort(entry.weekExpenseMinor))
@@ -737,39 +854,74 @@ struct LedgerWidgetView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
+    /// 撳 widget 開 app 對應頁：中 widget 跟目前頁，小／鎖屏有待確認
+    /// 就去待確認，冇就去總覽。掣（確認／忽略／切頁）唔受影響，
+    /// 撳掣以外範圍先跟 widgetURL。
+    private var deepLink: URL? {
+        let host: String
+        switch family {
+        case .systemMedium:
+            host = ["summary", "pending", "categories", "recent"][min(3, max(0, entry.page))]
+        default:
+            host = entry.pendingCount > 0 ? "pending" : "summary"
+        }
+        return URL(string: "meowneys://\(host)")
+    }
+
     var body: some View {
         Group {
             switch family {
+            case .accessoryInline:
+                // 鎖屏時鐘上面一行：inline 只容許 Text／Image。
+                Text("🐾 " + t("今日 ", "Today ") + moneyShort(entry.todayExpenseMinor)
+                     + (entry.pendingCount > 0
+                        ? t(" · 待確認 \(entry.pendingCount)", " · \(entry.pendingCount) pending")
+                        : ""))
+                    .privacySensitive()
+                    .accessibilityLabel(t("今日支出 \(money(entry.todayExpenseMinor))\(entry.pendingCount > 0 ? "，待確認 \(entry.pendingCount) 筆" : "")",
+                                          "Today's spending \(money(entry.todayExpenseMinor))\(entry.pendingCount > 0 ? ", \(entry.pendingCount) pending" : "")"))
             case .accessoryCircular:
                 ZStack {
                     AccessoryWidgetBackground()
                     VStack(spacing: 1) {
                         Image(systemName: "pawprint.fill").font(.caption2)
+                            .accessibilityHidden(true)
                         Text(moneyShort(entry.todayExpenseMinor))
                             .font(.caption2).fontWeight(.bold)
                             .lineLimit(1).minimumScaleFactor(0.5)
+                            .privacySensitive()
                     }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(t("今日支出 \(money(entry.todayExpenseMinor))",
+                                      "Today's spending \(money(entry.todayExpenseMinor))"))
             case .accessoryRectangular:
                 HStack(spacing: 6) {
-                    Image(systemName: "pawprint.fill")
+                    Image(systemName: "pawprint.fill").accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(t("今日支出", "Today's spending")).font(.caption2)
                         Text(money(entry.todayExpenseMinor)).font(.headline)
                             .lineLimit(1).minimumScaleFactor(0.6)
+                            .privacySensitive()
                     }
                     Spacer()
                     if entry.pendingCount > 0 {
                         Text("\(entry.pendingCount)").font(.caption).fontWeight(.bold)
                             .padding(5).background(Circle().stroke(lineWidth: 1.5))
+                            .privacySensitive()
                     }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(t("今日支出 \(money(entry.todayExpenseMinor))\(entry.pendingCount > 0 ? "，待確認 \(entry.pendingCount) 筆" : "")",
+                                      "Today's spending \(money(entry.todayExpenseMinor))\(entry.pendingCount > 0 ? ", \(entry.pendingCount) pending" : "")"))
             case .systemMedium:
                 mediumView
             default:
                 smallView
             }
         }
+        .widgetURL(deepLink)
+        .redacted(reason: entry.isPlaceholder ? .placeholder : [])
     }
 }
 
@@ -782,6 +934,7 @@ struct AutoLedgerWidget: Widget {
         }
         .configurationDisplayName("Meowneys")
         .description("今日／本週／本月、待確認確認、分類同最近交易。Summary, pending, categories and recent.")
-        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular])
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular,
+                            .accessoryCircular, .accessoryInline])
     }
 }

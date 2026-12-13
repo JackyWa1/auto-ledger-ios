@@ -81,7 +81,11 @@ enum BankMessageParser {
         }
         // 全形英數字／標點（ＨＫＤ ６８．００）先正規化做半形，
         // 唔好因為輸入法全形就搵唔到金額。￥（U+FFE5）唔喺範圍內，保留。
-        let trimmedMessage = normalizingFullWidth(rawMessage)
+        // Round65：簡體中文（內地銀行／支付寶／微信支付訊息）一併
+        // 正規化做繁體香港用詞，之後成個 parser 嘅繁體關鍵字表先
+        // 認到「转账／账户余额／验证码／先买后付」呢啲寫法。
+        let trimmedMessage = normalizingSimplifiedChinese(
+                normalizingFullWidth(rawMessage))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedMessage.isEmpty else {
             return (.ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty")), .empty)
@@ -114,6 +118,46 @@ enum BankMessageParser {
         }
 
         let hasTransactionKeyword = hasTransactionKeywordForOTP
+
+        // Round65 P0：錢未郁／未完成授權／指示設定／額度批核，
+        // 唔係交易，成條 hard ignore（金額欄位 fallback 都唔可以
+        // 救返）。四類都要排喺推廣／明確完成豁免之前判：例如
+        // BNPL「application was approved」入面嘅 approved 係批核
+        // 唔係付款完成，唔可以俾 explicitCompleted 嗰表放行；
+        // 每類自己認真正完成字眼（付款成功／已扣賬／已入賬／
+        // 還款成功…）先放行俾下面照常解析，completed control
+        // 唔會俾吞。
+        // (a) 付款請求／待收款：對方請求你俾錢、或者筆錢仲待
+        // 收／待入賬／待兌現，收到／俾咗嗰陣會有完成訊息。
+        if isPaymentRequestOrPendingReceiptNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係付款請求／待收款通知，未有實際交易，已忽略", "Looks like a payment request / pending receipt notice — ignored")), .failedOrDue)
+        }
+        // (b) 雙向短訊授權：叫你回覆 Y／是／1 確認交易，係等緊
+        // 授權，未授權就未扣賬；同 OTP 授權一樣歸 otp hard ignore。
+        if isTwoWaySMSAuthorisationNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係雙向短訊授權訊息，未有實際交易，已忽略", "Looks like a two-way SMS authorisation message — ignored")), .otp)
+        }
+        // (c) eDDA／常行指示設立／更改／取消：訊息入面嘅金額
+        // 通常係每月上限，唔係扣咗嘅錢；真扣賬完成訊息照入。
+        if isDirectDebitInstructionLifecycleNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係 eDDA／常行指示設立或取消通知，未有實際交易，已忽略", "Looks like an eDDA / standing instruction setup or cancellation notice — ignored")), .failedOrDue)
+        }
+        // (d) BNPL（先買後付）批核：批咗額度唔係消費，之後真
+        // 付款／分期還款完成訊息先入帳，唔好同批核額雙重計算。
+        if isBNPLApprovalNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係先買後付批核通知，未有實際交易，已忽略", "Looks like a buy-now-pay-later approval notice — ignored")), .failedOrDue)
+        }
+        // Round66 (e) 交易生命週期：預授權作廢（void）／凍結
+        // 解除（hold released）係未結算授權取消，錢冇郁過，
+        // 同預授權本身一樣忽略，唔好當收入同原支出抵銷（原
+        // 預授權根本冇入帳）；沖正／拒付／退款／兌現處理中
+        // 錢未返到，一樣忽略。真正完成嘅沖正／拒付入賬／
+        // 部分退款照入收入（抵銷原支出）、拒付撤銷重新扣賬
+        // 照入支出、解除凍結後正式簽賬照入支出，守衛自己
+        // 認完成字眼放行，completed control 唔會俾吞。
+        if isTransactionLifecycleNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係交易作廢／凍結解除／處理中通知，未有實際交易，已忽略", "Looks like a void / hold-release / pending lifecycle notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -401,7 +445,8 @@ enum BankMessageParser {
         let knownExpenseMerchant = isKnownExpenseMerchant(merchant: merchant, message: message)
 
         // 5. 方向：支出 vs 收入／退款。用離最佳金額最近嘅方向詞決定。
-        var (direction, directionAmbiguous) = detectDirection(lower: lower, amountRange: best.range)
+        var (direction, directionAmbiguous, nearestIncomeDistance, _) =
+            detectDirection(lower: lower, amountRange: best.range)
         // CI 修復：記低最近方向詞嘅原始判斷，尾段守衛用嚟擋
         // 「遠處退款／回贈字眼經分類覆寫拗走貼金額嘅支出」。
         let nearestDirection = direction
@@ -1550,6 +1595,23 @@ enum BankMessageParser {
                 directionAmbiguous = false
             }
         }
+        // Round66：交易生命週期方向覆寫——沖正／交易撤銷／
+        // 拒付成功入賬／部分退款係錢返嚟，收入抵銷原支出
+        // （金額揀沖正／拒付／退款額，唔係原交易額，見金額
+        // 計分標籤）；拒付撤銷後銀行重新扣賬係錢再出去，
+        // 支出，唔俾「拒付／reversal」收入字眼拗走；沖正／
+        // 拒付手續費係費用支出。作廢／凍結解除／處理中喺
+        // 入口已忽略，唔入呢度。
+        if isChargebackRedebit(lower)
+            || (containsAny(lower, ["沖正", "拒付", "chargeback",
+                                    "reversal"])
+                && containsAny(lower, ["手續費", "服務費", "fee"])) {
+            direction = .expense
+            directionAmbiguous = false
+        } else if containsAny(lower, lifecycleIncomeKeywords) {
+            direction = .income
+            directionAmbiguous = false
+        }
         // CI 修復：FPS 商戶付款（轉數快付款＋收款人：
         // 商戶）係支出，唔俾「收款人」標籤入面嘅收款
         // 字眼經供應商收入判斷拗做收入。
@@ -1605,27 +1667,38 @@ enum BankMessageParser {
             direction = .transfer
             directionAmbiguous = true
         }
-        // CI 修復（方向守衛）：最近方向詞明確係支出（唔係打和）
-        // 嗰陣，分類覆寫唔可以淨係因為全句某處有「退款／回贈」
-        // 就拗做收入——例如「已收到退款通知…於百佳消費 HKD 100」
-        // 金額貼住「消費」，退款喺遠處，係支出唔係收入。真收入
-        // 覆寫（薪金／賠償／收租／退款簡寫等）收入詞都貼住金額，
-        // 最近判斷會係收入或者打和，唔入呢度；「客戶已付款」係
-        // 唯一支出詞貼金額但真係收入嘅寫法，明確豁免。
+        // CI 修復（方向守衛）：最近方向詞明確係支出（唔係打和）、
+        // 而且遠處真係有收入詞嗰陣，分類覆寫唔可以淨係因為全句
+        // 某處有「退款／回贈」就拗做收入——例如「已收到退款通知
+        // …於百佳消費 HKD 100」金額貼住「消費」（距離 1），退款
+        // 喺遠處（距離 15），係支出唔係收入。真收入覆寫（薪金／
+        // 賠償／收租／退款簡寫等）收入詞都貼住金額，最近判斷會係
+        // 收入或者打和，唔入呢度；成句完全冇收入詞、靠簡寫種類
+        // 判收入嘅（例如裸「消費券」類複合詞入面嘅「消費」貼住
+        // 金額）亦唔入呢度，唔好拗走簡寫收入；「客戶已付款」係
+        // 支出詞貼金額但真係收入嘅寫法，明確豁免。
         if direction == .income, !nearestAmbiguous,
            nearestDirection == .expense,
+           nearestIncomeDistance != nil,
            !containsAny(lower, ["客戶已付款", "客人已付款",
                                 "客戶付款成功", "客人付款成功"]) {
             direction = .expense
             directionAmbiguous = false
         }
         // CI 修復：已知消費商戶已完成簽賬／付款、訊息只係提
-        // 「可享／已享」回贈優惠（未入賬）嗰陣，金額係俾出去
-        // 嗰筆，唔係回贈收入——例如「於 Keeta 簽賬 HKD 110，
-        // 可享現金回贈」。真回贈入賬有入賬／收到字眼，唔入呢度。
+        // 「可享／已享／可獲／將獲／賺取」回贈優惠（未入賬）嗰
+        // 陣，金額係俾出去嗰筆，唔係回贈收入——例如「於 Keeta
+        // 簽賬 HKD 110，可享現金回贈」（最近詞打和，上面守衛唔
+        // 入，要靠呢度）。真回贈入賬有入賬／收到字眼，唔入呢度。
         if direction == .income,
-           isFoodDeliveryMerchant || knownExpenseMerchant,
-           containsAny(lower, ["可享", "已享"]),
+           // Round66 Mox regression：未知商戶但明講「已在
+           // <商戶>消費…可獲 CashBack」一樣係支出，唔好
+           // 因為商戶唔喺已知表就俾回贈字眼判收入。
+           isFoodDeliveryMerchant || knownExpenseMerchant
+            || containsAny(lower, ["已在", "已於", "你已在",
+                                   "閣下已於", "交易已完成"]),
+           containsAny(lower, ["可享", "已享", "可獲", "將獲",
+                               "賺取", "賺得"]),
            containsAny(lower, ["簽賬", "簽帳", "付款成功",
                                "已付款", "消費", "已扣賬"]),
            !containsAny(lower, ["已入賬", "已入帳", "入賬", "入帳",
@@ -1644,12 +1717,13 @@ enum BankMessageParser {
         if merchant == unknownMerchant {
             reviewReasons.append(AppLanguage.text("搵唔到商戶名稱", "Merchant name not found"))
         } else if direction == .income,
-                  ["薪金", "工資", "出糧", "月薪", "基本薪金", "薪金收入"]
+                  ["薪金", "工資", "出糧", "月薪", "基本薪金", "薪金收入",
+                   "花紅", "雙糧", "獎金", "薪酬", "底薪"]
                     .contains(merchant),
                   !containsAny(lower, ["僱主：", "僱主:", "employer:"]) {
             // CI 修復：Round57 將裸「薪金」等加入 knownMerchants
             // 之後，「戶口已存入薪金」抽到商戶名「薪金」就唔再
-            // 待確認；但嗰個係泛稱唔係僱主名，冇僱主標籤嗰陣
+            // 待確認；但嗰啲係泛稱唔係僱主名，冇僱主標籤嗰陣
             // 照舊標待確認（跟 testIncomeSalary 原規格）。
             reviewReasons.append(AppLanguage.text("冇僱主／商戶名稱，請核對", "No employer / merchant name — please check"))
         }
@@ -2227,7 +2301,8 @@ enum BankMessageParser {
     }
 
     static func isWalletNotification(_ message: String) -> Bool {
-        let first = message.components(separatedBy: .newlines)
+        let first = normalizingSimplifiedChinese(message)
+            .components(separatedBy: .newlines)
             .map { normalizedWalletHead($0) }
             .first { !$0.isEmpty } ?? ""
         return first == "銀包" || first == "wallet" || first == "apple pay" || first == "apple 銀包"
@@ -2256,9 +2331,152 @@ enum BankMessageParser {
         return result
     }
 
+    /// Round65：簡體中文正規化做繁體香港用詞，俾成個 parser
+    /// 嘅繁體關鍵字／商戶／分類表認到內地銀行、支付寶、微信
+    /// 支付等簡體訊息（「银行卡消费／转账成功／账户余额／
+    /// 工资入账／先买后付」）。先做詞組映射（歧義字同香港
+    /// 用詞：余额→餘額、回复→回覆、发放→發放、之后→之後、
+    /// 宽带→寬頻、出租车→的士、物业费→管理費、
+    /// 空调→冷氣機、冰箱→雪櫃…），再逐字映射無歧義簡體字。
+    /// 歧義字唔逐字亂轉：后（皇后）、发（頭髮／發放靠詞組）、
+    /// 干（乾洗／幹部）、里（公里）、面（麵包／表面）、表
+    /// （手錶／報表靠詞組）都唔入逐字表，唔好改壞繁體商戶名。
+    /// 繁體原文除咗少數香港用詞詞組（冰箱→雪櫃、首付→首期）
+    /// 之外原封不動，唔影響既有繁體訊息同 fingerprint。
+    private static func normalizingSimplifiedChinese(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: {
+            $0.value >= 0x4E00 && $0.value <= 0x9FFF
+        }) else { return text }
+        var result = text
+        for (simplified, traditional) in simplifiedPhraseReplacements
+        where result.contains(simplified) {
+            result = result.replacingOccurrences(
+                of: simplified, with: traditional)
+        }
+        var mapped = ""
+        mapped.reserveCapacity(result.count)
+        for character in result {
+            mapped.append(simplifiedCharacterMap[character] ?? character)
+        }
+        return mapped
+    }
+
+    /// 簡體詞組 → 繁體香港用詞。次序重要：長詞組／專門詞組
+    /// 行先（个人所得税先過个税、先消费后付款先過先买后付），
+    /// 而且要喺逐字映射之前做，唔係「余额」逐字變咗「余額」
+    /// 之後就配唔返詞組。
+    private static let simplifiedPhraseReplacements: [(String, String)] = [
+        ("先消费后付款", "先消費後付款"), ("先买后付", "先買後付"),
+        ("先享后付", "先享後付"), ("个人所得税", "薪俸稅"),
+        ("个税", "薪俸稅"), ("工资条", "糧單"), ("年终奖", "年終獎金"),
+        ("余额", "餘額"), ("剩余", "剩餘"), ("回复", "回覆"),
+        ("恢复", "恢復"), ("复杂", "複雜"), ("重复", "重複"),
+        ("发放", "發放"), ("发出", "發出"), ("发送", "發送"),
+        ("发现", "發現"), ("发展", "發展"), ("出发", "出發"),
+        ("发票", "發票"), ("发薪", "發薪"), ("头发", "頭髮"),
+        ("理发", "理髮"), ("美发", "美髮"), ("染发", "染髮"),
+        ("烫发", "燙髮"), ("之后", "之後"), ("然后", "然後"),
+        ("最后", "最後"), ("后续", "後續"), ("前后", "前後"),
+        ("什么", "什麼"), ("怎么", "怎麼"), ("这么", "這麼"),
+        ("那么", "那麼"), ("计划", "計劃"), ("规划", "規劃"),
+        ("宽带", "寬頻"), ("设置", "設定"),
+        ("登录", "登入"), ("激活", "啟用"), ("合同", "合約"),
+        ("信息", "資訊"), ("隐私", "私隱"), ("公交费", "交通費"),
+        ("公交卡", "交通卡"), ("地铁卡", "交通卡"), ("出租车", "的士"),
+        ("物业费", "管理費"), ("燃气", "煤氣"), ("药店", "藥房"),
+        ("补习班", "補習社"), ("房贷", "按揭"), ("首付", "首期"),
+        ("空调", "冷氣機"), ("冰箱", "雪櫃"), ("返现", "現金回贈"),
+        ("返利", "回贈"), ("压岁钱", "利是"), ("尿不湿", "尿片"),
+        ("纸尿裤", "尿片"), ("手表", "手錶"), ("报表", "報表"),
+        ("杂志", "雜誌"), ("雇主", "僱主"), ("网点", "分行"),
+        ("支行", "分行"), ("准备", "準備"), ("标准", "標準"),
+        ("准确", "準確"), ("准时", "準時"), ("注册", "註冊"),
+        ("注销", "註銷"), ("备注", "備註"), ("注释", "註釋"),
+        ("旅游", "旅遊"), ("游戏", "遊戲"), ("游览", "遊覽"),
+        ("游客", "遊客"), ("游玩", "遊玩"), ("游乐", "遊樂"),
+        ("游行", "遊行"), ("弥补", "彌補"),
+        // Round66：交易生命週期＋錢包簡體寫法（冲正／
+        // 撤销交易／作废／拍住赏／贝宝）。
+        ("冲正", "沖正"), ("撤销", "撤銷"), ("作废", "作廢"),
+        ("拍住赏", "拍住賞"), ("贝宝", "貝寶")
+    ]
+
+    /// 無歧義簡體字 → 繁體字逐字表（每項啱啱兩個字：簡體＋
+    /// 繁體）。只收銀行／付款訊息同日常商戶分類用得著嘅字，
+    /// 唔追求全表；歧義字（后／发／干／里／面／表／复／余）
+    /// 唔入表，靠上面詞組處理。
+    private static let simplifiedCharacterMap: [Character: Character] = {
+        var map: [Character: Character] = [:]
+        for pair in [
+            "账賬", "户戶", "银銀", "转轉", "汇匯", "资資", "缴繳", "验驗",
+            "证證", "码碼", "权權", "确確", "请請", "设設", "额額", "币幣",
+            "购購", "费費", "宝寶", "云雲", "国國", "贷貸", "记記", "储儲",
+            "兑兌", "险險", "赔賠", "赠贈", "奖獎", "励勵", "积積", "礼禮",
+            "红紅", "话話", "热熱", "线線", "询詢", "冻凍", "结結", "补補",
+            "办辦", "续續", "订訂", "阅閱", "会會", "医醫", "疗療", "药藥",
+            "诊診", "厅廳", "饭飯", "场場", "铁鐵", "车車", "机機", "飞飛",
+            "学學", "课課", "训訓", "习習", "书書", "图圖", "电電", "气氣",
+            "网網", "络絡", "脑腦", "软軟", "欢歡", "乐樂", "买買", "卖賣",
+            "产產", "亲親", "仅僅", "从從", "仓倉", "价價", "众眾", "优優",
+            "体體", "内內", "册冊", "写寫", "农農", "决決", "况況", "净淨",
+            "击擊", "创創", "删刪", "刚剛", "务務", "动動", "劳勞",
+            "势勢", "勋勳", "华華", "单單", "卫衛", "历歷", "压壓", "县縣",
+            "参參", "双雙", "变變", "号號", "叹嘆", "吗嗎", "听聽", "启啟",
+            "员員", "响響", "团團", "园園", "围圍", "圆圓", "圣聖", "坏壞",
+            "坚堅", "执執", "扩擴", "扫掃", "扬揚", "扰擾", "抚撫", "抢搶",
+            "护護", "报報", "担擔", "拟擬", "拥擁", "拦攔", "拨撥", "择擇",
+            "挂掛", "挠撓", "挡擋", "挣掙", "挤擠", "挥揮", "捞撈", "损損",
+            "换換", "据據", "掷擲", "摆擺", "摇搖", "摊攤", "撑撐", "敌敵",
+            "数數", "断斷", "无無", "旧舊", "时時", "间間", "点點", "显顯",
+            "晋晉", "晒曬", "晓曉", "晕暈", "暂暫", "术術", "杀殺", "杂雜",
+            "杠槓", "条條", "来來", "杨楊", "极極", "构構", "枢樞",
+            "枣棗", "枪槍", "枫楓", "柜櫃", "柠檸", "标標", "栈棧", "栋棟",
+            "栏欄", "树樹", "样樣", "梦夢", "检檢", "楼樓", "榄欖", "樱櫻",
+            "橱櫥", "欧歐", "残殘", "毁毀", "万萬", "亿億", "两兩", "块塊",
+            "个個", "为為", "与與", "于於", "还還", "这這", "们們", "谁誰",
+            "对對", "给給", "让讓", "将將", "应應", "该該", "须須", "么麼",
+            "门門", "问問", "闻聞", "闲閒", "闷悶", "闹鬧", "关關", "开開",
+            "并並", "异異", "弃棄", "张張", "弯彎", "弹彈", "强強",
+            "归歸", "当當", "录錄", "彻徹", "径徑", "忆憶", "忧憂", "怀懷",
+            "态態", "怜憐", "惊驚", "惧懼", "惨慘", "惩懲", "惯慣", "恼惱",
+            "悬懸", "悭慳", "悯憫", "恶惡", "愤憤", "愿願", "庆慶", "节節",
+            "龄齡", "东東", "区區", "镇鎮", "乡鄉", "层層", "厨廚", "阳陽",
+            "桥橋", "馆館", "铺鋪", "盐鹽", "饼餅", "鱼魚", "虾蝦", "鸡雞",
+            "鸭鴨", "猪豬", "裤褲", "袜襪", "镜鏡", "饰飾", "项項", "链鏈",
+            "环環", "画畫", "视視", "说說", "语語", "词詞", "读讀", "讲講",
+            "试試", "题題", "爱愛", "丑醜", "远遠", "饿餓", "凉涼", "湿濕",
+            "轻輕", "难難", "简簡", "错錯", "独獨", "别別", "类類", "种種",
+            "闭閉", "静靜", "骑騎", "驾駕", "驶駛", "边邊", "顶頂", "赚賺",
+            "亏虧", "赢贏", "输輸", "寻尋", "丢丟", "捡撿", "领領", "辞辭",
+            "职職", "经經", "审審", "许許", "规規", "则則", "约約", "监監",
+            "识識", "档檔", "铜銅", "钢鋼", "铝鋁", "锡錫", "铅鉛", "锌鋅",
+            "矿礦", "叶葉", "饮飲", "宾賓", "师師", "级級", "专專", "伤傷",
+            "签簽", "导導", "盘盤", "业業", "调調", "递遞", "锅鍋", "烧燒",
+            "岁歲", "纸紙", "养養", "广廣", "湾灣", "铢銖", "纽紐", "马馬",
+            "镑鎊", "韩韓", "长長", "达達", "阁閣", "麦麥", "现現", "销銷",
+            "营營", "宽寬", "频頻", "妆妝", "肤膚", "宠寵", "猫貓",
+            "粮糧", "婴嬰", "纱紗", "钻鑽", "丧喪", "装裝", "满滿", "减減",
+            "贵貴", "终終", "滞滯", "纳納", "税稅", "戏戲", "竞競",
+            "剧劇", "温溫", "尔爾", "邮郵", "编編", "协協", "议議", "细細",
+            "隐隱", "咨諮", "总總", "维維", "钱錢", "预預", "罚罰", "儿兒",
+            "传傳", "债債", "凭憑", "备備", "处處", "带帶", "帮幫", "绝絕",
+            "认認", "论論", "评評", "误誤", "诺諾", "财財", "败敗", "货貨",
+            "贴貼", "赞贊", "载載", "辑輯", "过過", "进進", "风風", "黄黃"
+        ] {
+            let characters = Array(pair)
+            if characters.count == 2 {
+                map[characters[0]] = characters[1]
+            }
+        }
+        return map
+    }()
+
     /// 由寄件人／訊息內容推斷戶口名稱，俾待確認卡顯示戶口 chip。
     static func inferAccountName(sender: String?, message: String) -> String {
-        let haystack = ((sender ?? "") + " " + message).lowercased()
+        // Round65：簡體寄件人／訊息（支付宝／微信支付／银行卡）
+        // 先正規化，戶口推斷先認到支付寶／銀行等繁體字眼。
+        let haystack = normalizingSimplifiedChinese(
+            (sender ?? "") + " " + message).lowercased()
         // 八達通增值嘅來源係信用卡／Mox，八達通係目的地，唔係來源戶口。
         if isOctopusTopUp(merchant: "", message: haystack) {
             return "信用卡"
@@ -2278,6 +2496,20 @@ enum BankMessageParser {
         if haystack.contains("payme") {
             return "PayMe"
         }
+        // Round66：Tap&Go（拍住賞）／BoC Pay／PayPal（貝寶）
+        // 係錢包戶口，唔好跌做現金；排喺信用卡／銀行之前，
+        // 「BoC Pay 付款」唔俾中銀字眼搶做銀行。八達通銀包
+        // 上面已回「八達通」。
+        if haystack.contains("tap&go") || haystack.contains("tap & go")
+            || haystack.contains("tap and go") || haystack.contains("拍住賞") {
+            return "Tap&Go"
+        }
+        if haystack.contains("boc pay") || haystack.contains("bocpay") {
+            return "BoC Pay"
+        }
+        if haystack.contains("paypal") || haystack.contains("貝寶") {
+            return "PayPal"
+        }
         if haystack.contains("信用卡") || haystack.contains("credit card") {
             return "信用卡"
         }
@@ -2291,7 +2523,19 @@ enum BankMessageParser {
             || haystack.contains("眾安") || haystack.contains("za bank") || haystack.contains("aeon")
             || haystack.contains("東亞") || haystack.contains("大新") || haystack.contains("dah sing")
             || haystack.contains("建行") || haystack.contains("工銀") || haystack.contains("icbc")
-            || haystack.contains("花旗") || haystack.contains("citibank") || haystack.contains("富邦") || haystack.contains("fubon") {
+            || haystack.contains("花旗") || haystack.contains("citibank") || haystack.contains("富邦") || haystack.contains("fubon")
+            // Round66：香港虛擬銀行寄件人（Mox 上面已回信用卡、
+            // ZA／眾安上面已有）——Livi 理慧／WeLab 匯立／
+            // Fusion 富融／Ant 螞蟻／Airstar 天星／PAO 平安
+            // 壹賬通，唔好跌做現金。Fusion 要夾 bank／富融
+            // （裸 Fusion 係超市）、平安要夾壹賬通／PAO Bank
+            // （裸平安係保險）、Ant 要夾 bank（裸 ant 唔算）。
+            || haystack.contains("livi") || haystack.contains("理慧")
+            || haystack.contains("welab") || haystack.contains("匯立")
+            || haystack.contains("fusion bank") || haystack.contains("富融")
+            || haystack.contains("ant bank") || haystack.contains("螞蟻銀行")
+            || haystack.contains("airstar") || haystack.contains("天星銀行")
+            || haystack.contains("pao bank") || haystack.contains("平安壹賬通") {
             return "銀行"
         }
         if haystack.contains("銀包") || haystack.contains("wallet") || haystack.contains("apple pay") {
@@ -2305,7 +2549,11 @@ enum BankMessageParser {
 
     /// 正規化訊息後做 SHA256，用嚟防止同一條訊息重複入帳。
     static func fingerprint(for message: String) -> String {
-        let normalized = message
+        // Round65：簡體同繁體同一條訊息要同一個 fingerprint，
+        // 唔好簡繁各入一次帳；全形亦一併正規化，同 parse()
+        // 入面用正規化訊息計嘅 fingerprint 對齊。
+        let normalized = normalizingSimplifiedChinese(
+                normalizingFullWidth(message))
             .lowercased()
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
@@ -2319,7 +2567,9 @@ enum BankMessageParser {
     /// ¥ / ￥ 喺呢度當日圓（同 parse() 嘅 normalizeCurrency 一致）；
     /// CNY 只喺明確寫 CNY／RMB／人民幣嗰陣先判。
     static func parseAmountString(_ raw: String) -> (amountMinor: Int, currencyCode: String)? {
-        let text = normalizingFullWidth(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round65：人民币／港币等簡體貨幣名先正規化做人民幣／港幣。
+        let text = normalizingSimplifiedChinese(normalizingFullWidth(raw))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 200 else { return nil }
         let upper = text.uppercased()
         var currencyCode = "HKD"
@@ -2420,7 +2670,9 @@ enum BankMessageParser {
     /// 但裸金額要避開日期／時間／量詞／電話號碼（「三月十五」「一百個人」
     /// 「91234567」唔當金額），同埋「幾百蚊」呢啲唔確定金額回 nil。
     static func parseChineseAmount(_ text: String) -> Int? {
-        let chars = Array(normalizingFullWidth(text))
+        // Round65：两万五千元等簡體中文金額先正規化做兩萬五千元。
+        let chars = Array(normalizingSimplifiedChinese(
+            normalizingFullWidth(text)))
         if let explicit = explicitChineseAmount(chars) {
             return explicit
         }
@@ -2804,16 +3056,33 @@ enum BankMessageParser {
 
     /// 俾捷徑直接入帳用：按商戶名同附加文字推斷分類。
     static func category(merchant: String, message: String) -> ExpenseCategory {
-        return classify(merchant: merchant, messageLower: message.lowercased())
+        // Round65：簡體商戶／訊息（药店／理发店／冰箱）先正規化，
+        // 分類表嘅繁體香港用詞（藥房／理髮店／雪櫃）先認到。
+        return classify(
+            merchant: normalizingSimplifiedChinese(merchant),
+            messageLower: normalizingSimplifiedChinese(message).lowercased())
     }
 
     /// 俾捷徑直接入帳用：文字係咪似收入（收款／退款／入賬）。
     static func looksLikeIncome(_ text: String) -> Bool {
-        let lower = text.lowercased()
+        let lower = normalizingSimplifiedChinese(text).lowercased()
         // CI 修復：FPS 商戶付款（轉數快付款＋收款人）
         // 唔係收入，收款人只係標籤。
         if isFPSMerchantPayment(lower) {
             return false
+        }
+        // Round66：交易生命週期——作廢／凍結解除／處理中
+        // 錢冇郁唔係收入、拒付撤銷重新扣賬同沖正／拒付
+        // 手續費係支出；沖正／拒付入賬／部分退款先係收入。
+        if isTransactionLifecycleNotice(lower)
+            || isChargebackRedebit(lower)
+            || (containsAny(lower, ["沖正", "拒付", "chargeback",
+                                    "reversal"])
+                && containsAny(lower, ["手續費", "服務費", "fee"])) {
+            return false
+        }
+        if containsAny(lower, lifecycleIncomeKeywords) {
+            return true
         }
         // Round60：錢包增值提現朋友轉帳唔係收入；消費券
         // 派發／回贈入錢包先係收入，排最前唔俾消費字眼搶。
@@ -3125,8 +3394,8 @@ enum BankMessageParser {
     /// 俾 parse() 同捷徑金額直接入帳共用：已知消費商戶方向唔肯定嗰陣
     /// 當支出，唔當轉賬。
     static func isKnownExpenseMerchant(merchant: String, message: String) -> Bool {
-        let lower = message.lowercased()
-        let merchantLower = merchant.lowercased()
+        let lower = normalizingSimplifiedChinese(message).lowercased()
+        let merchantLower = normalizingSimplifiedChinese(merchant).lowercased()
         // Round62：便利店增值八達通係轉賬唔係消費商戶；
         // 代繳／點數卡／藥房配藥／藥妝係支出商戶，
         // 退款商戶唔係。
@@ -3159,6 +3428,21 @@ enum BankMessageParser {
             // Round61 sweep：增值提現手續費商戶係支出
             // 商戶，其餘錢包商戶唔係。
             return eWallet == .fee
+        }
+        // Round66：沖正／拒付入賬／部分退款／作廢／凍結
+        // 解除商戶唔係消費商戶，捷徑 fallback 唔好當支出；
+        // 拒付撤銷重新扣賬同手續費先係支出。
+        let lifecycleText = merchantLower + " " + lower
+        if isChargebackRedebit(lifecycleText)
+            || (containsAny(lifecycleText, ["沖正", "拒付",
+                                            "chargeback", "reversal"])
+                && containsAny(lifecycleText, ["手續費", "服務費",
+                                               "fee"])) {
+            return true
+        }
+        if containsAny(lifecycleText, lifecycleIncomeKeywords)
+            || isTransactionLifecycleNotice(lifecycleText) {
+            return false
         }
         // Round23：收租／租金收入／按揭回贈係業主收入，唔係
         // 消費商戶——唔排除嘅話捷徑金額 fallback 會將收租當
@@ -3758,7 +4042,15 @@ enum BankMessageParser {
     /// 「轉入」唔喺度——佢只對已知消費商戶先算強轉賬字眼，
     /// 對未知商戶係收入字眼，呼叫方要另外處理。
     static func hasStrongTransferWording(_ text: String) -> Bool {
-        let lower = text.lowercased()
+        let lower = normalizingSimplifiedChinese(text).lowercased()
+        // Round66：沖正／拒付入賬／作廢／凍結解除係外部
+        // 收支或者冇郁錢，唔係自己戶口轉賬，就算順帶寫
+        // 「轉賬成功」都唔算強轉賬字眼。
+        if containsAny(lower, lifecycleIncomeKeywords)
+            || isTransactionLifecycleNotice(lower)
+            || isChargebackRedebit(lower) {
+            return false
+        }
         let isTopUpToAccount = lower.contains("增值") && containsAny(lower, topUpAccountKeywords)
         // Round23：按揭還款／供樓自動轉賬唔係自己戶口之間轉賬，
         // 「還款／轉賬成功」喺呢度唔算強轉賬字眼（信用卡還款照舊）。
@@ -4095,7 +4387,17 @@ enum BankMessageParser {
     static func transferAccounts(
         merchant: String, message: String
     ) -> (source: String, destination: String)? {
+        let merchant = normalizingSimplifiedChinese(merchant)
+        let message = normalizingSimplifiedChinese(message)
         let lower = (merchant + " " + message).lowercased()
+        // Round66：沖正／拒付入賬／部分退款係外部收入、
+        // 作廢／凍結解除冇郁錢，唔填轉賬雙邊（八達通增值
+        // 沖正都係錢返信用卡，唔係再增值一次）。
+        if containsAny(lower, lifecycleIncomeKeywords)
+            || isTransactionLifecycleNotice(lower)
+            || isChargebackRedebit(lower) {
+            return nil
+        }
         if isOctopusTopUp(merchant: merchant, message: message) {
             let source: String
             // Round62：便利店增值八達通通常現金增值，
@@ -4480,6 +4782,20 @@ enum BankMessageParser {
                 destination = "WeChat Pay"
             } else if lower.contains("alipay") || lower.contains("支付寶") {
                 destination = "AlipayHK"
+            } else if lower.contains("tap&go") || lower.contains("tap & go")
+                        || lower.contains("tap and go")
+                        || lower.contains("拍住賞") {
+                // Round66：增值去 Tap&Go／BoC Pay／PayPal／
+                // 八達通銀包入返嗰個錢包戶口。
+                destination = "Tap&Go"
+            } else if lower.contains("boc pay") || lower.contains("bocpay") {
+                destination = "BoC Pay"
+            } else if lower.contains("paypal") || lower.contains("貝寶") {
+                destination = "PayPal"
+            } else if lower.contains("八達通銀包")
+                        || lower.contains("octopus wallet")
+                        || lower.contains("八達通錢包") {
+                destination = "八達通"
             } else {
                 destination = nil
             }
@@ -4503,8 +4819,10 @@ enum BankMessageParser {
     /// 用八達通俾錢（例如「八達通扣賬」「以八達通於麥當勞付款」）
     /// 商戶唔係八達通本身或者冇資金來源證據，唔會中呢度，照舊支出。
     static func isOctopusTopUp(merchant: String, message: String) -> Bool {
+        // Round65：八达通增值等簡體寫法先正規化做八達通增值。
+        let merchant = normalizingSimplifiedChinese(merchant)
         let merchantLower = merchant.lowercased()
-        let lower = message.lowercased()
+        let lower = normalizingSimplifiedChinese(message).lowercased()
         let combined = merchantLower + " " + lower
         // Round61 sweep：八達通增值回贈／交通津貼增
         // 值／增值手續費唔係增值本金轉賬，各跟收入
@@ -4533,7 +4851,11 @@ enum BankMessageParser {
             return true
         }
         let walletEvidence = ["wallet", "apple pay", "銀包", "錢包"]
-        let expenseWording = ["消費", "付款", "簽賬", "扣賬", "扣款"]
+        // Round66：八達通銀包轉帳俾朋友／收款係錢包轉賬，
+        // 唔係增值，唔好俾 Wallet 證據判做增值轉賬。
+        let expenseWording = ["消費", "付款", "簽賬", "扣賬", "扣款",
+                              "轉帳俾", "轉賬俾", "轉帳給", "轉賬給",
+                              "收款"]
         return containsAny(lower, walletEvidence) && !containsAny(lower, expenseWording)
     }
 
@@ -4708,7 +5030,14 @@ enum BankMessageParser {
                               "月捐金額", "donation amount",
                               // Round33：退租按金明細入帳係實退
                               // 嗰筆，唔係按金總額／扣除清潔費。
-                              "實退", "退回金額", "按金退回金額"]
+                              "實退", "退回金額", "按金退回金額",
+                              // Round66：部分退款／沖正／拒付
+                              // 明細入帳係退款／沖正／拒付嗰截，
+                              // 唔係原交易全額。
+                              "部分退款", "退款金額", "沖正金額",
+                              "拒付金額", "partial refund",
+                              "refund amount", "chargeback amount",
+                              "reversal amount"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         // Round30：貸款還款總額標籤同按揭供款總額一樣，
@@ -4735,7 +5064,20 @@ enum BankMessageParser {
         let hasPaidTailLabel = fullLower.contains("尾款")
             && containsAny(fullLower, ["已付款", "付款成功",
                                        "已扣賬", "已扣款"])
+        // Round66：有部分退款／沖正／拒付標籤嗰陣，原交易
+        // 全額標籤扣分（原交易 HKD 100，部分退款 HKD 30
+        // 入帳係 30）；冇退款生命週期字眼嗰陣原價照舊跟
+        // 上面總額規則，唔喺度扣。
+        let hasRefundLifecycleLabel = containsAny(fullLower, [
+            "部分退款", "退款金額", "沖正", "拒付", "partial refund",
+            "refund amount", "chargeback", "reversal"
+        ])
         let labelGroups: [(keywords: [String], delta: Int)] = [
+            (hasRefundLifecycleLabel
+                ? ["原交易", "原始交易", "原簽賬", "原消費", "原始金額",
+                   "原金額", "original transaction", "original amount",
+                   "purchase amount"]
+                : [], -40),
             (hasPaidTailLabel ? ["已付訂金", "已付金額", "已付按金"] : [], -40),
             (netPayKeywords, 40),
             (["扣除", "扣減", "平台抽佣", "抽佣", "折扣", "優惠金額",
@@ -13894,6 +14236,21 @@ enum BankMessageParser {
                                "還款津貼"]) {
             return nil
         }
+        // Round66 Mox regression：「交易已完成並可賺取
+        // 現金回贈，你已在 Hutchison Telecom 消費
+        // HKD 148，可獲 1% CashBack」金額係消費額，
+        // 回贈只係可獲／賺取未入賬，唔俾 cashback 表
+        // 搶做信用卡收入，跟返商戶支出分類；真回贈
+        // 入賬有已入賬／收到／credited，照舊收入。
+        if containsAny(lower, ["回贈", "cashback", "cash back"]),
+           containsAny(lower, ["可獲", "可享", "將獲", "賺取",
+                               "賺得", "已享"]),
+           containsAny(lower, ["消費", "簽賬", "簽帳",
+                               "已付款", "付款成功"]),
+           !containsAny(lower, ["已入賬", "已入帳", "收到",
+                                "退款", "退回", "credited"]) {
+            return nil
+        }
         // Round59 sweep：還款／找數／年費／財務費用
         // ／分期回贈退款退回係銀行俾返嘅錢，收入歸
         // 其他，唔俾還款轉賬／費用支出搶走（跟
@@ -14185,7 +14542,14 @@ enum BankMessageParser {
     private static let eWalletBrandKeywords = [
         "alipayhk", "alipay", "支付寶", "payme",
         "wechat pay", "wechatpay", "微信支付",
-        "電子錢包", "錢包"
+        "電子錢包", "錢包",
+        // Round66：Tap&Go 拍住賞／BoC Pay／PayPal 貝寶／
+        // 八達通銀包都係錢包戶口，增值提現轉帳同 AlipayHK
+        // 一樣係轉賬，商戶付款照支出。八達通只認銀包／
+        // 錢包複合詞，裸八達通車費唔入錢包表。
+        "tap&go", "tap & go", "tap and go", "拍住賞",
+        "boc pay", "bocpay", "paypal", "貝寶",
+        "八達通銀包", "octopus wallet", "八達通錢包"
     ]
 
     private static let eWalletTopUpKeywords = [
@@ -14196,7 +14560,13 @@ enum BankMessageParser {
         "電子錢包充值", "錢包充值", "增值至alipayhk",
         "增值至payme", "增值至wechat", "增值到alipayhk",
         "增值到payme", "錢包自動增值", "電子錢包自動增值",
-        "wallet top-up", "wallet top up", "e-wallet top-up"
+        "wallet top-up", "wallet top up", "e-wallet top-up",
+        // Round66：新錢包增值複合詞（捷徑 title／商戶名用）。
+        "tap&go增值", "拍住賞增值", "boc pay增值", "paypal增值",
+        "八達通銀包增值", "tap&go充值", "拍住賞充值",
+        "boc pay充值", "paypal充值", "增值至tap&go",
+        "增值至拍住賞", "增值至boc pay", "增值至paypal",
+        "增值至八達通銀包"
     ]
 
     private static let eWalletWithdrawKeywords = [
@@ -14204,7 +14574,14 @@ enum BankMessageParser {
         "支付寶提現", "payme提現", "wechat pay提現",
         "微信支付提現", "提現至銀行", "提現到銀行",
         "提現至戶口", "提現到戶口", "錢包提款至銀行",
-        "wallet withdrawal to bank"
+        "wallet withdrawal to bank",
+        // Round66：新錢包提現＋AlipayHK 兌現（餘額兌現去
+        // 銀行係提現轉賬，唔係收入；支票兌現唔入呢度，
+        // 見 eWalletKind 支票守衛）。
+        "tap&go提現", "拍住賞提現", "boc pay提現",
+        "paypal提現", "paypal提款至銀行", "paypal withdrawal",
+        "alipayhk兌現", "支付寶兌現", "兌現至銀行",
+        "兌現到銀行", "兌現至戶口", "兌現到戶口"
     ]
 
     private static let eWalletFriendKeywords = [
@@ -14213,7 +14590,11 @@ enum BankMessageParser {
         "電子錢包轉帳", "電子錢包轉賬", "alipayhk轉帳",
         "alipayhk轉賬", "支付寶轉帳", "支付寶轉賬",
         "payme轉帳", "payme轉賬", "wechat pay轉帳",
-        "wechat pay轉賬", "微信支付轉帳", "微信支付轉賬"
+        "wechat pay轉賬", "微信支付轉帳", "微信支付轉賬",
+        // Round66：新錢包轉帳複合詞。
+        "tap&go轉帳", "tap&go轉賬", "拍住賞轉帳", "拍住賞轉賬",
+        "boc pay轉帳", "boc pay轉賬", "paypal轉帳", "paypal轉賬",
+        "八達通銀包轉帳", "八達通銀包轉賬"
     ]
 
     private static let eWalletVoucherKeywords = [
@@ -14235,7 +14616,10 @@ enum BankMessageParser {
         // 以前「AlipayHK增值回贈」俾增值表判轉賬。
         "增值回贈", "充值回贈", "提現回贈",
         "轉帳回贈", "轉賬回贈",
-        "wallet cashback", "cashback to wallet"
+        "wallet cashback", "cashback to wallet",
+        // Round66：新錢包回贈入錢包係收入。
+        "tap&go回贈", "拍住賞回贈", "boc pay回贈",
+        "paypal回贈", "八達通銀包回贈"
     ]
 
     private static let eWalletTransferKeywords =
@@ -14331,7 +14715,25 @@ enum BankMessageParser {
                                        "top-up", "top up"])) {
             return .topUp
         }
-        if containsAny(lower, eWalletWithdrawKeywords) {
+        // Round66：品牌＋提現／兌現有空格都認（「AlipayHK
+        // 兌現成功」「Tap&Go 提現」複合詞配唔到）；支票兌現
+        // 係支票入賬唔係錢包提現、積分／里數兌現係回贈
+        // 收入，兩者都唔入提現。
+        let brandCashOut = containsAny(lower, eWalletBrandKeywords)
+            && containsAny(lower, ["提現", "兌現"])
+            && !containsAny(lower, ["積分兌現", "里數兌現",
+                                    "優惠券兌現", "禮券兌現"])
+        if containsAny(lower, eWalletWithdrawKeywords) || brandCashOut {
+            if containsAny(lower, ["支票", "cheque"]),
+               !containsAny(lower, eWalletBrandKeywords) {
+                return nil
+            }
+            if containsAny(lower, ["積分兌現", "里數兌現",
+                                   "優惠券兌現", "禮券兌現"]),
+               !containsAny(lower, ["提現", "兌現至銀行",
+                                    "兌現到銀行"]) {
+                return nil
+            }
             if lower.contains("信用卡"),
                !containsAny(lower, eWalletBrandKeywords) {
                 return nil
@@ -14379,6 +14781,18 @@ enum BankMessageParser {
         }
         if lower.contains("alipay") || lower.contains("支付寶") {
             return "AlipayHK"
+        }
+        // Round66：Tap&Go／BoC Pay／PayPal 轉賬雙邊入返
+        // 各自錢包戶口，唔好跌做泛稱電子錢包。
+        if lower.contains("tap&go") || lower.contains("tap & go")
+            || lower.contains("tap and go") || lower.contains("拍住賞") {
+            return "Tap&Go"
+        }
+        if lower.contains("boc pay") || lower.contains("bocpay") {
+            return "BoC Pay"
+        }
+        if lower.contains("paypal") || lower.contains("貝寶") {
+            return "PayPal"
         }
         if lower.contains("八達通") || lower.contains("octopus") {
             return "八達通"
@@ -14500,7 +14914,14 @@ enum BankMessageParser {
         // PayMe／轉數快收款寫法：「陳大文已向你付款」「俾咗你」係收入，
         // 唔係支出（「付款」嗰個出現位置會喺 nearestDirectionDistance 跳過）。
         "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
-        "credited", "received", "refund", "deposited"
+        "credited", "received", "refund", "deposited",
+        // Round66：沖正／交易撤銷／拒付入賬／部分退款係
+        // 錢返嚟嘅收入方向（作廢／凍結解除入口已忽略、
+        // 拒付撤銷重新扣賬 parse 覆寫做支出）。
+        "沖正", "交易撤銷", "撤銷交易", "拒付成功", "拒付入賬",
+        "拒付已入賬", "部分退款", "chargeback credited",
+        "chargeback won", "reversal credited",
+        "transaction reversed", "partial refund"
     ] + salaryKeywords + rentalIncomeKeywords + mortgageCashbackKeywords
         + investmentIncomeKeywords
         + weddingIncomeKeywords + babyIncomeKeywords
@@ -14713,7 +15134,12 @@ enum BankMessageParser {
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
     ///   方向 .transfer ＋ ambiguous（標待確認）。
     /// - 冇金額位置嗰陣沿用計數法，但打和／零命中都改做 .transfer ＋ ambiguous。
-    private static func detectDirection(lower: String, amountRange: NSRange?) -> (direction: TransactionDirection, ambiguous: Bool) {
+    /// - incomeDistance／expenseDistance 係最近方向詞嘅原始距離（唔截
+    ///   80 字上限，搵唔到回 nil），俾 parse 尾段守衛分辨「遠處有收入
+    ///   詞」同「成句冇收入詞、靠簡寫種類判收入」。
+    private static func detectDirection(lower: String, amountRange: NSRange?)
+        -> (direction: TransactionDirection, ambiguous: Bool,
+            incomeDistance: Int?, expenseDistance: Int?) {
         if let amountRange = amountRange {
             let nsLower = lower as NSString
             let incomeDistance = nearestDirectionDistance(keywords: incomeDirectionKeywords, amountRange: amountRange, in: nsLower)
@@ -14721,29 +15147,30 @@ enum BankMessageParser {
             let incomeNear = incomeDistance.flatMap { $0 <= 80 ? $0 : nil }
             let expenseNear = expenseDistance.flatMap { $0 <= 80 ? $0 : nil }
             if incomeNear == nil && expenseNear == nil {
-                return (.transfer, true)
+                return (.transfer, true, incomeDistance, expenseDistance)
             }
             if let income = incomeNear, let expense = expenseNear {
                 if abs(income - expense) < 10 {
-                    return (.transfer, true)
+                    return (.transfer, true, incomeDistance, expenseDistance)
                 }
-                return income < expense ? (.income, false) : (.expense, false)
+                return (income < expense ? .income : .expense, false,
+                        incomeDistance, expenseDistance)
             }
             if incomeNear != nil {
-                return (.income, false)
+                return (.income, false, incomeDistance, expenseDistance)
             }
-            return (.expense, false)
+            return (.expense, false, incomeDistance, expenseDistance)
         }
         let incomeHits = incomeKeywords.filter { lower.contains($0) }.count
         let expenseHits = expenseKeywords.filter { lower.contains($0) }.count
         if incomeHits > expenseHits {
-            return (.income, false)
+            return (.income, false, nil, nil)
         }
         if expenseHits > incomeHits {
-            return (.expense, false)
+            return (.expense, false, nil, nil)
         }
         // 冇關鍵字或者打和：方向唔肯定，改做轉賬＋待確認，唔再預設支出。
-        return (.transfer, true)
+        return (.transfer, true, nil, nil)
     }
 
     /// 搵一組方向關鍵字入面離金額最近嗰個出現位置嘅距離（字符數），搵唔到回 nil。
@@ -14843,6 +15270,10 @@ enum BankMessageParser {
             // 到期日前繳付下期」會抽咗「下月到期日前繳付下期」做商戶，
             // 仲因為有商戶名而唔使待確認。lookbehind 擋走呢啲前綴，
             // 真商戶寫法（閣下於百佳／你喺百佳／位於…）唔受影響。
+            // Round66 Mox regression：英文多詞商戶夾喺「在…消費」
+            // 中間（在 Hutchison Telecom 消費），空格唔可以截斷
+            // 商戶名，唔係抽唔到商戶俾 CashBack 搶做收入。
+            #"(?<![請須將應定])(?:於|在|喺)\s*([A-Za-z][A-Za-z0-9 .&'*\-]{1,40}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
             #"(?<![請須將應定])(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)"#,
             #"(?<![請須將應定])(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:\s+(?:HKD|HK\$|\$|CNY|RMB|JPY|KRW|THB|USD|韓元|泰銖)|[，。;；]|$)"#,
             #"(?:付款予|轉賬予|轉帳予|付款俾|轉賬俾|收款人|向)\s*[:：]?\s*([^\s,，。;；]{2,30}?)\s*(?:付款|支付|轉賬|轉帳|HKD|HK\$|\$|,|，|。|$)"#,
@@ -15412,7 +15843,8 @@ enum BankMessageParser {
     /// 商戶名係咪真名（唔係「未知商戶」／付款方式本身／OCR 佔位名）。
     /// v4.1.7：AI 自動商家分類只會問真名商戶——冇名就冇得問。
     static func isRealMerchantName(_ merchant: String) -> Bool {
-        let name = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = normalizingSimplifiedChinese(merchant)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { return false }
         if name == unknownMerchant { return false }
         if name == "收據消費" || name == "銀行轉賬" { return false }
@@ -16674,6 +17106,349 @@ enum BankMessageParser {
                             "amount receivable"])
             && !containsAny(lower, ["已收款", "收款成功", "收到款",
                                     "已收到", "客戶已付款", "客戶付款成功"])
+    }
+
+    /// Round65：真正完成、錢已經郁咗嘅字眼，俾下面四類
+    /// 「未完成／設定／批核」守衛放行 completed control 用。
+    /// 特登唔收 approved／批核／設立成功／申請成功呢啲批核
+    /// 設定字眼，亦唔收裸「已收到」（「已收到付款請求／已收到
+    /// 你嘅回覆」唔係收到錢）；要「已收到款」先算收到錢。
+    private static let round65CompletedMoneyMovementKeywords = [
+        "付款成功", "已付款", "已扣賬", "扣賬成功", "已扣款", "扣款成功",
+        "交易成功", "消費成功", "簽賬成功", "已簽賬", "簽帳成功", "已簽帳",
+        "轉賬成功", "轉帳成功", "已轉賬", "已轉帳", "已入賬", "已入帳",
+        "已收款", "收款成功", "已收到款", "款項已收到", "已繳付", "繳付成功",
+        "繳費成功", "已繳費", "還款成功", "已還款", "已存入", "增值成功",
+        "已增值", "已退款", "退款成功",
+        "payment successful", "paid successfully", "successfully paid",
+        "transaction successful", "debited successfully",
+        "successfully debited", "was debited", "has been debited",
+        "debit successful", "credited successfully",
+        "successfully credited", "was credited", "has been credited",
+        "repayment successful", "successfully repaid",
+        "instalment paid", "installment paid",
+        "transferred successfully", "successfully transferred",
+        "has been transferred"
+    ]
+
+    private static func hasRound65CompletedMoneyMovement(
+        _ lower: String, extra: [String] = []
+    ) -> Bool {
+        containsAny(lower, round65CompletedMoneyMovementKeywords + extra)
+    }
+
+    /// Round65：付款請求／待收款通知。PayMe／FPS／支付寶等
+    /// 「向你發出付款請求」「請求你付款」係叫你俾錢，唔係已
+    /// 俾；「待收款／待入賬／收款處理中／支票待兌現／pending
+    /// receipt」係錢未到。以前呢啲會當支出／收入提早入帳，
+    /// 真俾／真收嗰陣再入一次雙重計算。請求已完成／已付款／
+    /// 待收款已入賬等完成字眼照常解析。
+    private static func isPaymentRequestOrPendingReceiptNotice(
+        _ lower: String
+    ) -> Bool {
+        if hasRound65CompletedMoneyMovement(lower, extra: [
+            "付款請求已完成", "收款請求已完成", "請求付款已完成",
+            "payment request completed", "payment request fulfilled",
+            "request has been paid"
+        ]) {
+            return false
+        }
+        let paymentRequest = containsAny(lower, [
+            "付款請求", "收款請求", "請求付款", "請求收款", "請求你付款",
+            "請求您付款", "要求你付款", "要求您付款", "索款請求",
+            "付款邀請", "收款邀請", "邀請你付款", "邀請付款",
+            "向你收款", "向您收款",
+            "payment request", "request for payment", "money request",
+            "requested payment", "requesting payment", "has requested",
+            "requests payment", "request to pay", "sent you a request"
+        ]) || (lower.contains("request")
+            && containsAny(lower, ["pay", "payment", "money", "collect"]))
+        let pendingReceipt = containsAny(lower, [
+            "待收款", "待入賬", "待入帳", "待收賬", "待收帳",
+            "收款待處理", "待處理收款", "收款處理中", "入賬處理中",
+            "入帳處理中", "待確認收款", "收款待確認", "支票待兌現",
+            "待兌現支票", "待清算", "待領取款項", "款項待領取",
+            "紅包待領取", "待領取紅包", "待付款", "付款待處理",
+            "付款處理中", "交易處理中", "轉賬處理中", "轉帳處理中",
+            "pending receipt", "receipt pending", "pending credit",
+            "credit pending", "awaiting receipt", "pending incoming",
+            "incoming payment pending", "pending funds", "funds pending",
+            "pending collection", "awaiting collection",
+            "cheque pending", "check pending", "pending cheque",
+            "pending check", "payment to be received",
+            "funds to be received", "amount to be received",
+            "pending payment", "payment pending"
+        ])
+        // 裸「付款請求手續費 HKD 5」係費用簡寫，唔係請求本身；
+        // 同時有待收款字眼嗰陣照忽略，唔俾手續費例外放行。
+        if paymentRequest, !pendingReceipt,
+           containsAny(lower, ["付款請求手續費", "付款請求費",
+                               "收款請求手續費", "收款請求費"]) {
+            return false
+        }
+        return paymentRequest || pendingReceipt
+    }
+
+    /// Round65：雙向短訊授權。銀行叫你「回覆 Y／是／1 確認
+    /// 交易」「reply YES to authorise payment」係等緊授權，
+    /// 未回覆就未扣賬；以前冇驗證碼數字嗰陣 OTP 守衛唔中，
+    /// 會當已付款入帳，之後真扣賬再入一次。回覆後付款成功
+    /// 嘅完成訊息照常解析；「回覆 STOP 取消」推廣冇確認／
+    /// 交易字眼，唔入呢度（推廣守衛自己處理）。
+    private static func isTwoWaySMSAuthorisationNotice(
+        _ lower: String
+    ) -> Bool {
+        if hasRound65CompletedMoneyMovement(lower) {
+            return false
+        }
+        let transactionWording = [
+            "付款", "交易", "轉賬", "轉帳", "簽賬", "簽帳", "扣賬",
+            "扣款", "消費", "提款", "匯款", "繳費", "還款", "增值",
+            "授權", "payment", "transaction", "transfer", "purchase",
+            "debit", "charge", "pay"
+        ]
+        let chineseReply = lower.contains("回覆")
+            && containsAny(lower, ["確認", "授權", "批准", "同意"])
+            && containsAny(lower, transactionWording)
+        let chineseCodeReply = containsAny(lower, [
+            "回覆y", "回覆 y", "回覆「y」", "回覆yes", "回覆 yes",
+            "回覆是", "回覆「是」", "回覆1", "回覆 1", "回覆「1」",
+            "回覆確認", "回覆授權"
+        ]) && containsAny(lower, transactionWording)
+        let englishReply = containsAny(lower, [
+            "reply", "respond", "text back", "sms back"
+        ]) && containsAny(lower, [
+            "confirm", "authorise", "authorize", "authorisation",
+            "authorization", "approve", "approval"
+        ]) && containsAny(lower, transactionWording)
+        let englishCodeReply = containsAny(lower, [
+            "reply yes", "reply y", "reply 1", "respond yes",
+            "text yes", "reply with yes", "reply with y",
+            "reply to confirm", "reply to authorise",
+            "reply to authorize", "reply to approve"
+        ])
+        let explicitTwoWay = containsAny(lower, [
+            "雙向短訊", "雙向短信", "雙向訊息", "短訊授權", "短信授權",
+            "訊息授權", "two-way sms", "two way sms", "2-way sms",
+            "sms authorisation", "sms authorization",
+            "authorise by sms", "authorize by sms",
+            "authorisation by sms", "authorization by sms",
+            "confirm by sms", "confirm via sms",
+            "authorise via sms", "authorize via sms"
+        ])
+        let replyPattern = chineseReply || chineseCodeReply
+            || englishReply || englishCodeReply
+        // 裸「短訊授權費 HKD 10」係費用簡寫，唔係授權訊息。
+        if explicitTwoWay, !replyPattern,
+           containsAny(lower, ["授權費", "短訊費", "短信費", "訊息費"]) {
+            return false
+        }
+        return replyPattern || explicitTwoWay
+    }
+
+    /// Round65：eDDA／直接扣賬授權／常行指示設立、更改、
+    /// 暫停、取消、到期通知。訊息入面嘅金額通常係每月上限，
+    /// 唔係扣咗嘅錢；以前「eDDA 已設立，每月上限 HKD 5,000」
+    /// 「常行指示已取消，每月轉賬 HKD 10,000」會當支出／轉賬
+    /// 入帳。真扣賬完成（eDDA 扣賬成功／常行指示轉賬成功／
+    /// was debited）照常解析，唔俾設定判斷吞咗。
+    private static func isDirectDebitInstructionLifecycleNotice(
+        _ lower: String
+    ) -> Bool {
+        if hasRound65CompletedMoneyMovement(lower, extra: [
+            "指示已執行", "已執行轉賬", "轉賬已執行", "扣賬已執行",
+            "instruction executed", "debit executed",
+            "payment collected", "debit collected", "amount collected",
+            "successfully collected", "collected successfully"
+        ]) {
+            return false
+        }
+        let subject = containsAny(lower, [
+            "edda", "e-dda", "電子直接扣賬授權", "電子直接付款授權",
+            "直接扣賬授權", "直接付款授權", "直接扣賬指示",
+            "自動轉賬授權", "自動付款授權", "自動轉賬指示",
+            "自動付款指示", "常行指示", "standing instruction",
+            "direct debit authorisation", "direct debit authorization",
+            "direct debit mandate", "autopay instruction",
+            "autopay authorisation", "autopay authorization",
+            // 泛稱主體要夾住下面嘅設立／取消等生命週期字眼先算，
+            // 「自動轉賬繳費：中電已扣賬」完成字眼上面已放行，
+            // 裸「自動轉賬 HKD …」冇生命週期字眼唔入呢度。
+            "自動轉賬", "直接扣賬", "直接付款", "autopay", "direct debit"
+        ])
+        guard subject else { return false }
+        let lifecycle = containsAny(lower, [
+            "設立", "設定", "建立", "新增", "登記", "取消", "終止",
+            "更改", "修改", "修訂", "暫停", "恢復", "啟用", "停用",
+            "失效", "到期", "屆滿", "生效",
+            "set up", "setup", "set-up", "created", "cancelled",
+            "canceled", "cancellation", "terminated", "amended",
+            "modified", "suspended", "activated", "deactivated",
+            "registered", "established", "expired", "now active",
+            "is active", "active"
+        ])
+        let limitWording = containsAny(lower, [
+            "上限", "限額", "limit", "maximum"
+        ])
+        guard lifecycle || limitWording else { return false }
+        // 裸「eDDA 設立費／自動轉賬取消費 HKD 50」係費用簡寫；
+        // 設定通知順帶提手續費但寫明上限嗰陣照忽略，唔拎上限
+        // 當交易金額。
+        if !limitWording,
+           containsAny(lower, ["設立費", "設定費", "取消費", "更改費",
+                               "登記費", "授權費"]) {
+            return false
+        }
+        return true
+    }
+
+    /// Round65：BNPL 先買後付批核通知（Atome／Klarna／
+    /// Afterpay／PayLater／先買後付／先享後付）。批咗申請／
+    /// 信用額度唔係消費，金額係額度唔係支出；以前「Atome
+    /// 申請已批核，信用額度 HKD 10,000」「Klarna application
+    /// was approved, credit limit HKD 20,000」會當支出入帳
+    /// （approved 仲喺明確完成表入面）。真付款／分期還款／
+    /// 退款完成照常解析；批核金額「已入賬／已存入」係貸款
+    /// 額度唔係收入，唔用嗰啲字眼放行，要退款寫明先放行。
+    private static func isBNPLApprovalNotice(_ lower: String) -> Bool {
+        let subject = containsAny(lower, [
+            "atome", "klarna", "afterpay", "clearpay", "paylater",
+            "pay later", "先買後付", "先享後付", "先消費後付款",
+            "bnpl", "buy now pay later", "buy-now-pay-later",
+            "hoolah", "splitit"
+        ])
+        guard subject else { return false }
+        if containsAny(lower, [
+            "付款成功", "已付款", "已扣賬", "扣賬成功", "已扣款",
+            "扣款成功", "交易成功", "消費成功", "簽賬成功", "已簽賬",
+            "轉賬成功", "轉帳成功", "還款成功", "已還款", "已退款",
+            "退款成功", "退款已入賬", "退款已入帳", "退款已存入",
+            "payment successful", "paid successfully",
+            "successfully paid", "transaction successful",
+            "debited successfully", "successfully debited",
+            "was debited", "has been debited", "debit successful",
+            "repayment successful", "successfully repaid",
+            "instalment paid", "installment paid",
+            "refund credited", "refund successful", "refunded"
+        ]) {
+            return false
+        }
+        return containsAny(lower, [
+            "批核", "批准", "核准", "已批", "批出", "申請成功",
+            "成功申請", "開戶成功", "信用額度", "可用額度",
+            "符合資格", "approved", "approval", "pre-approved",
+            "preapproved", "granted", "credit limit", "spending limit",
+            "limit of", "eligible"
+        ])
+    }
+
+    /// Round66：錢已經返嚟嘅生命週期完成字眼——沖正／
+    /// 交易撤銷／拒付成功入賬／部分退款，收入抵銷原支出。
+    /// 裸「拒付／chargeback／reversal」唔入表：申請／爭議
+    /// 處理中錢未返，見 isTransactionLifecycleNotice。
+    private static let lifecycleIncomeKeywords = [
+        "已沖正", "沖正成功", "交易沖正", "沖正入賬", "沖正已入賬",
+        "交易已撤銷", "已撤銷交易", "交易撤銷成功", "撤銷交易成功",
+        "取消交易並退款", "交易取消並退款", "取消交易已退款",
+        "拒付成功", "拒付入賬", "拒付已入賬", "拒付金額已入賬",
+        "部分退款", "partial refund",
+        "reversal credited", "reversal successful",
+        "transaction reversed", "reversed transaction",
+        "chargeback credited", "chargeback won",
+        "chargeback successful", "chargeback refund"
+    ]
+
+    /// Round66：拒付撤銷後銀行重新扣賬（representment）——
+    /// 爭議輸咗，錢再出去，係支出唔係收入。
+    private static func isChargebackRedebit(_ lower: String) -> Bool {
+        (containsAny(lower, [
+            "拒付撤銷", "拒付被撤銷", "爭議失敗", "拒付失敗重新扣賬",
+            "chargeback reversal", "chargeback reversed",
+            "representment"
+        ]) && containsAny(lower, [
+            "重新扣賬", "重新扣款", "再扣賬", "再扣款", "已扣賬",
+            "已扣款", "扣賬成功", "debited", "re-debited",
+            "redebited", "charged again"
+        ])) || (containsAny(lower, [
+            "重新扣賬", "重新扣款"
+        ]) && containsAny(lower, ["拒付", "爭議", "chargeback",
+                                  "dispute"]))
+    }
+
+    /// Round66：交易生命週期未郁錢通知——預授權作廢
+    /// （void）／取消授權、凍結解除（hold released）／
+    /// 授權凍結、沖正／拒付／退款／兌現／提現處理中或
+    /// 申請中。呢啲錢冇郁過或者未返到，成條忽略，唔好
+    /// 當收入抵銷一筆根本冇入帳嘅預授權、亦唔好提早入
+    /// 退款之後真入賬再入一次。真正完成嘅沖正／拒付
+    /// 入賬／退款入賬／正式簽賬／重新扣賬照常解析；
+    /// 作廢費／解除凍結費係真費用簡寫，唔入呢度。
+    private static func isTransactionLifecycleNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["作廢費", "作廢費用", "void fee",
+                               "解除凍結費", "凍結解除費"]) {
+            return false
+        }
+        let voidNotice = containsAny(lower, [
+            "預授權作廢", "授權作廢", "交易作廢", "已作廢",
+            "作廢成功", "取消授權", "授權取消", "授權已取消",
+            "voided", "void successful", "void transaction",
+            "transaction void", "authorization void",
+            "authorisation void", "void authorization",
+            "void authorisation"
+        ])
+        let holdNotice = containsAny(lower, [
+            "解除凍結", "凍結解除", "凍結已解除", "預授權解除",
+            "授權解除", "授權凍結", "凍結金額", "金額凍結",
+            "hold released", "hold has been released",
+            "release of hold", "authorization hold",
+            "authorisation hold", "hold placed", "hold release"
+        ])
+        let pendingNotice = containsAny(lower, [
+            "沖正處理中", "沖正申請", "交易撤銷處理中",
+            "拒付處理中", "拒付申請", "爭議處理中",
+            "已提交拒付", "提交拒付申請", "拒付爭議",
+            "退款處理中", "部分退款處理中", "退款申請已提交",
+            "兌現處理中", "兌現申請", "提現處理中",
+            "reversal pending", "chargeback pending",
+            "chargeback under review", "chargeback filed",
+            "chargeback initiated", "dispute under review",
+            "refund pending", "partial refund pending"
+        ])
+        guard voidNotice || holdNotice || pendingNotice else {
+            return false
+        }
+        // 處理中優先： 「部分退款處理中／交易沖正處理中」
+        // 入面嘅部分退款／交易沖正唔算完成，要寫明已入賬
+        // 先放行；順帶提原付款成功／已扣賬一樣唔算。
+        if pendingNotice {
+            return !containsAny(lower, [
+                "退款已入賬", "退款已入帳", "已退款",
+                "沖正已入賬", "拒付已入賬", "refund credited",
+                "chargeback credited", "reversal credited"
+            ]) && !isChargebackRedebit(lower)
+        }
+        // 真正完成嘅錢郁放行：沖正／拒付入賬／退款入賬／
+        // 重新扣賬；作廢／凍結解除之後正式簽賬成功／
+        // 商戶已扣賬先係真支出。
+        if containsAny(lower, lifecycleIncomeKeywords)
+            || isChargebackRedebit(lower)
+            || containsAny(lower, [
+                "退款已入賬", "退款已入帳", "退款成功", "已退款",
+                "refund credited", "refund successful"
+            ]) {
+            return false
+        }
+        if !pendingNotice,
+           containsAny(lower, [
+               "正式簽賬成功", "正式扣賬成功", "正式簽賬",
+               "正式扣賬", "簽賬成功", "商戶已扣賬",
+               "商戶已扣款"
+           ]) {
+            return false
+        }
+        return true
     }
 
     /// Round22：牌費／車保續保／違泊定額罰款通知書係未俾嘅錢，
@@ -19022,15 +19797,6 @@ enum BankMessageParser {
     /// 還款成功／簽帳成功…）嗰陣 caller 唔適用，明
     /// 細同時寫還款成功同最低還款額照入還款嗰筆。
     private static func isCreditCardNotice(_ lower: String) -> Bool {
-        // 可用信用額／額度快照同時寫真簽賬明細（「可用信用額
-        // HKD 20,000，閣下於百佳簽賬 HKD 342.50」）唔係純通知：
-        // 簽賬金額照入帳，額度金額由 balanceKeywords 扣分唔揀。
-        // 累計／本期簽賬結欠係快照，唔豁免。
-        if containsAny(lower, ["簽賬", "簽帳"]),
-           !containsAny(lower, ["簽賬結欠", "簽帳結欠", "累計簽賬",
-                                "累計簽帳", "本期簽賬", "本期簽帳"]) {
-            return false
-        }
         // Round59 sweep 修 Round58：還款／自動還款／
         // 年費／回贈／預借現金通知同到期還款通知一
         // 樣係錢未郁嘅通知（跟薪金通知修法一致），
@@ -19038,7 +19804,7 @@ enum BankMessageParser {
         // 贈通知 HKD …」會提早入帳，真交易嗰陣再入
         // 一次；已有明確完成字眼嗰陣 caller 豁免，
         // 真入賬通知照入帳。
-        return containsAny(lower, ["信用額度", "可用信用額",
+        containsAny(lower, ["信用額度", "可用信用額",
                             "credit limit", "截數日",
                             "結單日", "到期還款日",
                             "還款到期日", "還款日通知",
@@ -19201,7 +19967,10 @@ enum BankMessageParser {
     private static let topUpAccountKeywords = [
         "戶口", "帳戶", "賬戶", "八達通", "octopus", "樂悠咭", "joyyou", "信用卡", "銀包", "wallet", "apple pay",
         // Round60：增值去 AlipayHK／PayMe／WeChat Pay／電子錢包都係強轉賬。
-        "alipayhk", "alipay", "支付寶", "payme", "wechat", "微信支付", "電子錢包", "錢包"
+        "alipayhk", "alipay", "支付寶", "payme", "wechat", "微信支付", "電子錢包", "錢包",
+        // Round66：增值去 Tap&Go／BoC Pay／PayPal／八達通銀包都係強轉賬。
+        "tap&go", "tap & go", "tap and go", "拍住賞", "boc pay",
+        "bocpay", "paypal", "貝寶", "八達通銀包", "octopus wallet"
     ]
 
     /// 強交易字眼：出現就贏推廣字眼，真收據／真交易照常入帳。
@@ -19209,7 +19978,12 @@ enum BankMessageParser {
         "付款成功", "已付款", "已扣賬", "扣賬", "簽賬", "交易成功",
         "轉賬成功", "轉帳成功", "入賬", "入帳", "收款", "消費成功",
         "已繳付", "繳付成功", "繳費成功", "已繳稅", "繳稅成功",
-        "payment successful", "paid successfully", "transaction successful"
+        "payment successful", "paid successfully", "transaction successful",
+        // Round66：沖正／拒付入賬係真交易，贏推廣字眼；
+        // Mox「交易已完成並可賺取現金回贈」係已完成消費，
+        // 唔係推廣、唔係回贈收入。
+        "已沖正", "沖正成功", "拒付成功", "拒付已入賬",
+        "交易已完成", "已完成交易"
     ]
 
     /// 明確已完成交易字眼：推廣訊號再多都贏，照常入帳。
@@ -19234,7 +20008,20 @@ enum BankMessageParser {
         // Round58：簽帳碌卡找數完成係明確完成，額度截數通知判斷唔可以吞咗真交易。
         "簽帳成功", "已簽帳", "碌卡成功", "找數成功", "已找數",
         "已收款", "payment successful", "paid successfully",
-        "transaction successful", "txn approved", "was approved"
+        "transaction successful", "txn approved", "was approved",
+        // Round66：沖正／拒付入賬／部分退款／兌現完成係
+        // 明確完成，失敗／應繳／釣魚判斷唔可以吞；按金
+        // 已退回係真收入，唔俾「酒店按金」失敗字眼吞。
+        "已沖正", "沖正成功", "交易已撤銷", "拒付成功",
+        "拒付已入賬", "部分退款成功", "已部分退款",
+        "兌現成功", "已兌現", "已退回", "退回成功",
+        "按金已退回", "chargeback credited",
+        "reversal credited", "transaction reversed",
+        // Round66 Mox regression：「交易已完成並可賺取
+        // 現金回贈，你已在 Hutchison Telecom 消費
+        // HKD 148，可獲 1% CashBack」係已完成支出，
+        // 回贈未入賬唔可以當收入／推廣忽略。
+        "交易已完成", "已完成交易"
     ]
 
     /// 失敗交易字眼：出現＋冇明確完成字眼就忽略（錢未郁過）。
@@ -19256,6 +20043,9 @@ enum BankMessageParser {
         // Round60：錢包增值充值提現失敗錢未郁，唔入帳。
         "增值失敗", "充值失敗", "提現失敗", "自動增值失敗",
         "退稅失敗", "退款失敗",
+        // Round66：沖正／拒付／兌現失敗錢冇返，唔入帳。
+        "沖正失敗", "拒付失敗", "兌現失敗",
+        "reversal failed", "chargeback failed",
         // Round24：認購／買賣／派息失敗錢未郁，唔入帳。
         "認購失敗", "買入失敗", "賣出失敗", "派息失敗", "成交失敗",
         "payment failed", "autopay failed", "declined",
@@ -19277,7 +20067,10 @@ enum BankMessageParser {
     private static let expenseKeywords = [
         "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "購物", "繳費", "繳稅",
         "轉出", "提款", "還款", "增值", "交易",
-        "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment", "approved"
+        "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment", "approved",
+        // Round66：沖正／拒付／兌現係交易字眼（方向之後
+        // 覆寫，唔好俾純結餘判斷吞咗）。
+        "沖正", "拒付", "兌現", "chargeback", "reversal"
         // Round24：投資買賣／費用都係交易字眼（買賣方向之後
         // 覆寫做轉賬，呢度只係唔好俾純結餘判斷吞咗）。
         // Round25：婚禮開支都係交易字眼（方向之後覆寫做支出）。
@@ -19374,7 +20167,12 @@ enum BankMessageParser {
         // 回贈係支出退回，捷徑 fallback 當收入。
         "人工成本回贈", "招聘費回贈",
         "到賬", "到帳", "到账", "利息", "tax refund",
-        "credited", "received", "refund", "deposited"
+        "credited", "received", "refund", "deposited",
+        // Round66：沖正／拒付入賬／部分退款係收入字眼
+        // （作廢／凍結解除／處理中 looksLikeIncome 先判）。
+        "沖正", "交易撤銷", "拒付成功", "拒付入賬", "部分退款",
+        "chargeback credited", "reversal credited",
+        "transaction reversed", "partial refund"
     ] + salaryKeywords + rentalIncomeKeywords + mortgageCashbackKeywords
         + investmentIncomeKeywords
         + weddingIncomeKeywords + babyIncomeKeywords
@@ -19488,7 +20286,11 @@ enum BankMessageParser {
         "退稅", "扣除", "扣減", "mpf", "contribution",
         "salaries tax", "tax payment", "income tax",
         "purchase", "spent", "debited", "paid", "charged", "credited",
-        "received", "refund", "amount", "payment"
+        "received", "refund", "amount", "payment",
+        // Round66：沖正／拒付／部分退款／兌現貼住金額嗰陣
+        // 係交易金額，贏結餘字眼。
+        "沖正", "拒付", "部分退款", "兌現", "chargeback",
+        "reversal", "partial refund"
     ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
         + homeownerExpenseKeywords + investmentCategoryKeywords
         + weddingCategoryKeywords + babyCategoryKeywords
@@ -19925,7 +20727,7 @@ enum BankMessageParser {
         "小巴", "停車場", "隧道", "油站", "一田", "AEON", "759",
         "Market Place", "City'super", "大生", "UNY", "OK 便利店",
         // Round62：便利店俗稱／藥妝複合簡寫，冇商戶標籤都抽到。
-        "OK便利店", "CircleK", "7仔", "便利店代繳", "萬寧藥房",
+        "OK便利店", "OK 便利店", "CircleK", "7仔", "便利店代繳", "萬寧藥房",
         "屈臣氏藥房", "藥妝店", "藥妝", "遊戲點數卡", "點數卡",
         // Round63：生活服務簡寫，冇商戶標籤都抽到。
         "自助洗衣", "洗衣店", "洗衣服務", "乾洗店", "乾洗",
@@ -20651,7 +21453,7 @@ enum BankMessageParser {
         "中華電力", "香港電燈", "香港中華煤氣",
         "煤氣公司", "水務署", "網上行",
         "中國移動香港", "中國移動", "香港電訊",
-        "有線寬頻", "和記電訊", "3香港",
+        "有線寬頻", "和記電訊", "Hutchison Telecom", "3香港",
         "電費", "水費", "煤氣費", "水電費",
         "水電煤", "寬頻費", "寬頻月費", "寬頻",
         "上網費", "電話費", "固網電話費",
@@ -21304,6 +22106,19 @@ enum BankMessageParser {
         // 寫商戶，長複合詞揀較長嗰個。
         "AlipayHK增值回贈", "錢包增值回贈", "增值回贈",
         "PayMe增值手續費", "電子錢包提現手續費",
-        "增值手續費", "提現手續費"
+        "增值手續費", "提現手續費",
+        // Round66：新錢包增值提現轉帳回贈＋AlipayHK
+        // 兌現簡寫，冇商戶標籤都抽到商戶；生命週期沖正
+        // 拒付部分退款簡寫同理。唔加裸品牌／裸兌現：
+        // 錢包付款消費照跟零售商戶、支票兌現照跟入賬。
+        "Tap&Go增值", "拍住賞增值", "BoC Pay增值",
+        "PayPal增值", "八達通銀包增值",
+        "Tap&Go提現", "拍住賞提現", "BoC Pay提現",
+        "PayPal提現", "AlipayHK兌現", "支付寶兌現",
+        "Tap&Go轉帳俾朋友", "BoC Pay轉帳俾朋友",
+        "PayPal轉帳俾朋友", "八達通銀包轉帳",
+        "Tap&Go回贈", "拍住賞回贈", "BoC Pay回贈",
+        "PayPal回贈", "八達通銀包回贈",
+        "交易沖正", "沖正入賬", "拒付入賬", "部分退款"
     ]
 }

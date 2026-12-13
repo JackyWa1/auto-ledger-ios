@@ -251,6 +251,7 @@ struct LedgerView: View {
     @State private var successToast: RecordSuccessToast? = nil
     @State private var showingPending = false
     @State private var showingTrashAllConfirm = false
+    @State private var showingBatchConfirm = false
     @State private var editingTransaction: LedgerTransaction? = nil
     @State private var filterCategory = "全部"
     @State private var filterAccount = "全部"
@@ -309,6 +310,12 @@ struct LedgerView: View {
         // Round7：隊列 FIFO（最舊行先），預覽頭 2 筆唔會俾新交易
         // 不斷擠走舊待確認。見 PendingQueue。
         PendingQueue.ordered(ledgerTransactions)
+    }
+
+    /// 批次確認對象（唔使核對嗰啲）。待確認 section 嘅掣同
+    /// List 層 dialog 共用同一份，唔好兩邊各計一次對唔上。
+    private var batchConfirmablePending: [LedgerTransaction] {
+        PendingQueue.batchConfirmable(pendingTransactions)
     }
 
     /// Round10：Widget／Watch 快照簽名。以前只喺 onAppear／切帳本／
@@ -886,6 +893,14 @@ struct LedgerView: View {
         }
     }
 
+    /// 待確認卡（dailyList 入面）拆做 section 入面逐行獨立 List row（標題／每筆預覽／
+    /// 批次掣／查看全部＋垃圾桶），唔再係一整行超高複合 VStack。
+    /// 以前成張卡（內含 ForEach、AnyLayout、dialog）塞喺一個 cell：
+    /// 高度隨批次掣有冇、重複徽章、AI 建議行變嚟變去，List 嘅
+    /// cell 高度快取同重用對唔上，捲動嗰陣卡同下面日子行重疊、
+    /// 出重影甚至重複行。逐行之後每行高度正常、identity 穩定，
+    /// insetGrouped 本身俾 section 圓角卡底，視覺同以前一致
+    /// （cardLight 底、左右 12pt 內距、行距合共 10pt）。
     private var dailyList: some View {
         ScrollViewReader { proxy in
             List {
@@ -899,16 +914,127 @@ struct LedgerView: View {
                             CardRepaymentBannerView()
                             SubscriptionReminderBannerView()
                         }
+                        // 穩定 identity：條件 section 出現／消失嗰陣，
+                        // List diff 唔好將呢行同下面待確認／日子行撈亂
+                        // （cell 重用錯配會出重影／重複行）。
+                        .id("daily-banners")
                     }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0))
                 }
                 if !pendingTransactions.isEmpty {
                     Section {
-                        pendingCard
+                        HStack {
+                            Label(AppLanguage.text("待確認交易", "Pending Transactions", code: appLanguage), systemImage: "clock.badge.exclamationmark")
+                                .font(.headline)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Text(AppLanguage.text("\(pendingTransactions.count) 筆", "\(pendingTransactions.count) pending", code: appLanguage))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                        .id("pending-header")
+                        .listRowBackground(Theme.cardLight)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 5, trailing: 12))
+                        // Round14：疑似重複數目喺呢度一次過批量計（只篩同預覽
+                        // 嗰兩筆同金額／貨幣／方向嘅候選），唔好每行 PendingRowView
+                        // 各自 @Query 全表再 O(N) 掃一次。
+                        let previewPending = Array(pendingTransactions.prefix(2))
+                        let duplicateCounts = DuplicateDetector.duplicateCounts(
+                            for: previewPending, in: transactions)
+                        ForEach(previewPending) { transaction in
+                            PendingRowView(
+                                transaction: transaction,
+                                duplicateCount: duplicateCounts[ObjectIdentifier(transaction)] ?? 0,
+                                onSkip: { trashTransaction(transaction) },
+                                onEdit: { editingTransaction = transaction },
+                                onConfirm: { confirmTransaction(transaction) }
+                            )
+                            // 預覽行 identity 加 pending 前綴：確認之後同一筆會
+                            // 入下面日子 section，唔加前綴 List 會當佢係同一行
+                            // 搬位動畫，捲動中確認容易出重影。
+                            .id("pending-preview-\(transaction.persistentModelID)")
+                            .listRowBackground(Theme.cardLight)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+                        }
+                        // Logic round2：批次確認唔使核對嗰啲（needsReview == false）。
+                        // 有幾多筆就顯示幾多；全部都要核對嗰陣唔出掣，唔好俾
+                        // 用家以為撳咗會確認埋「請核對」嗰啲。先彈確認對話框講明
+                        // 範圍先郁，唔係一撳即入帳。dialog 本身掛喺 List 層
+                        // （見 dailyList），唔掛喺呢行入面。
+                        if !batchConfirmablePending.isEmpty {
+                            Button {
+                                showingBatchConfirm = true
+                            } label: {
+                                Text(AppLanguage.text("確認全部唔使核對（\(batchConfirmablePending.count) 筆）", "Confirm all not needing review (\(batchConfirmablePending.count))", code: appLanguage))
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .padding(.horizontal, 8)
+                                    .background(Theme.accentFill)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .contentShape(RoundedRectangle(cornerRadius: 10))
+                            .id("pending-batch-confirm")
+                            .listRowBackground(Theme.cardLight)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+                        }
+                        // v4.1.2：兩個掣繼續放同一行，但各自係獨立大掣（44pt 高、加 padding、
+                        // 背景 + 邊框、.buttonStyle(.plain) + .contentShape），撳位完全分開，
+                        // 一撳唔會同時觸發隔籬嗰個。「全部移去垃圾桶」要確認先至郁
+                        // （dialog 掛喺 List 層）。
+                        // Round13：AX 字級下兩個掣橫排文字會擠到截斷，改疊直。
+                        let pendingLayout = dynamicTypeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(spacing: 12))
+                            : AnyLayout(HStackLayout(spacing: 12))
+                        pendingLayout {
+                            Button {
+                                showingPending = true
+                            } label: {
+                                Text(pendingTransactions.count > 2 ? AppLanguage.text("仲有 \(pendingTransactions.count - 2) 筆，查看全部", "\(pendingTransactions.count - 2) more — View All", code: appLanguage) : AppLanguage.text("查看全部", "View All", code: appLanguage))
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .padding(.horizontal, 8)
+                                    .background(Theme.accent.opacity(0.15))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(Theme.accent, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .contentShape(RoundedRectangle(cornerRadius: 10))
+                            Button(role: .destructive) {
+                                showingTrashAllConfirm = true
+                            } label: {
+                                Text(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage))
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .padding(.horizontal, 8)
+                                    .background(Color.red.opacity(0.12))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(Color.red.opacity(0.6), lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .contentShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .id("pending-actions")
+                        .listRowBackground(Theme.cardLight)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 12, trailing: 12))
                     }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
                 if visibleDayGroups.isEmpty {
                     Section {
@@ -936,6 +1062,7 @@ struct LedgerView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                        .id("daily-empty")
                     }
                     .listRowBackground(Theme.card)
                 }
@@ -976,6 +1103,28 @@ struct LedgerView: View {
             // 捲到尾嗰陣最後一行唔會俾 FAB 遮住；內容照樣捲到 FAB 底下，
             // 唔留固定空白帶。
             .contentMargins(.bottom, 78, for: .scrollContent)
+            // 批次確認／全部移去垃圾桶嘅 dialog 掛喺 List 層，唔好掛喺
+            // 待確認行入面：presentation modifier 喺可重用 cell 入面，
+            // 捲動重用嗰陣會令 cell 內容殘留／重影。
+            .confirmationDialog(AppLanguage.text("批次確認 \(batchConfirmablePending.count) 筆？", "Confirm \(batchConfirmablePending.count) transactions?", code: appLanguage), isPresented: $showingBatchConfirm) {
+                Button(AppLanguage.text("確認 \(batchConfirmablePending.count) 筆", "Confirm \(batchConfirmablePending.count)", code: appLanguage)) {
+                    confirmBatch(batchConfirmablePending)
+                }
+                Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
+            } message: {
+                Text(AppLanguage.text("只會確認冇標「請核對」嘅待確認交易；標咗請核對嘅會留低逐筆睇。如果同一筆消費同時有點卡同通知兩個觸發入咗兩筆，批次確認之前請先檢查有冇重複。", "Only pending transactions not flagged \"Please check\" will be confirmed; flagged ones stay for individual review. If one purchase entered twice via both a card tap and a notification trigger, check for duplicates before batch-confirming.", code: appLanguage))
+            }
+            .confirmationDialog(AppLanguage.text("全部移去垃圾桶？", "Move all to Trash?", code: appLanguage), isPresented: $showingTrashAllConfirm) {
+                Button(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage), role: .destructive) {
+                    for transaction in pendingTransactions {
+                        transaction.moveToTrash()
+                    }
+                    try? modelContext.save()
+                }
+                Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
+            } message: {
+                Text(AppLanguage.text("全部待確認交易會移去垃圾桶，3 日內可以喺設定還原。", "All pending transactions will be moved to Trash. You can restore them in Settings within 3 days.", code: appLanguage))
+            }
             .onAppear {
                 scrollToJump(proxy)
             }
@@ -1015,94 +1164,6 @@ struct LedgerView: View {
         .textCase(nil)
     }
 
-    private var pendingCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(AppLanguage.text("待確認交易", "Pending Transactions", code: appLanguage), systemImage: "clock.badge.exclamationmark")
-                    .font(.headline)
-                    .foregroundStyle(.orange)
-                Spacer()
-                Text(AppLanguage.text("\(pendingTransactions.count) 筆", "\(pendingTransactions.count) pending", code: appLanguage))
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            // Round14：疑似重複數目喺呢度一次過批量計（只篩同預覽
-            // 嗰兩筆同金額／貨幣／方向嘅候選），唔好每行 PendingRowView
-            // 各自 @Query 全表再 O(N) 掃一次。
-            let previewPending = Array(pendingTransactions.prefix(2))
-            let duplicateCounts = DuplicateDetector.duplicateCounts(
-                for: previewPending, in: transactions)
-            ForEach(previewPending) { transaction in
-                PendingRowView(
-                    transaction: transaction,
-                    duplicateCount: duplicateCounts[ObjectIdentifier(transaction)] ?? 0,
-                    onSkip: { trashTransaction(transaction) },
-                    onEdit: { editingTransaction = transaction },
-                    onConfirm: { confirmTransaction(transaction) }
-                )
-            }
-            // v4.1.2：兩個掣繼續放同一行，但各自係獨立大掣（44pt 高、加 padding、
-            // 背景 + 邊框、.buttonStyle(.plain) + .contentShape），撳位完全分開，
-            // 一撳唔會同時觸發隔籬嗰個。「全部移去垃圾桶」要確認先至郁。
-            // Round13：AX 字級下兩個掣橫排文字會擠到截斷，改疊直。
-            let pendingLayout = dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: 12))
-                : AnyLayout(HStackLayout(spacing: 12))
-            pendingLayout {
-                Button {
-                    showingPending = true
-                } label: {
-                    Text(pendingTransactions.count > 2 ? AppLanguage.text("仲有 \(pendingTransactions.count - 2) 筆，查看全部", "\(pendingTransactions.count - 2) more — View All", code: appLanguage) : AppLanguage.text("查看全部", "View All", code: appLanguage))
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Theme.accent)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 8)
-                        .background(Theme.accent.opacity(0.15))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(Theme.accent, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-                .buttonStyle(.plain)
-                .contentShape(RoundedRectangle(cornerRadius: 10))
-                Button(role: .destructive) {
-                    showingTrashAllConfirm = true
-                } label: {
-                    Text(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage))
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 8)
-                        .background(Color.red.opacity(0.12))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(Color.red.opacity(0.6), lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-                .buttonStyle(.plain)
-                .contentShape(RoundedRectangle(cornerRadius: 10))
-            }
-            .confirmationDialog(AppLanguage.text("全部移去垃圾桶？", "Move all to Trash?", code: appLanguage), isPresented: $showingTrashAllConfirm) {
-                Button(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage), role: .destructive) {
-                    for transaction in pendingTransactions {
-                        transaction.moveToTrash()
-                    }
-                    try? modelContext.save()
-                }
-                Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
-            } message: {
-                Text(AppLanguage.text("全部待確認交易會移去垃圾桶，3 日內可以喺設定還原。", "All pending transactions will be moved to Trash. You can restore them in Settings within 3 days.", code: appLanguage))
-            }
-        }
-        .padding(12)
-        .background(Theme.cardLight)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
-
     private var addButton: some View {
         Button {
             showingAdd = true
@@ -1129,12 +1190,22 @@ struct LedgerView: View {
         .accessibilityHint(AppLanguage.text("開新增交易表格", "Opens the add transaction form", code: appLanguage))
     }
 
-    private func confirmTransaction(_ transaction: LedgerTransaction) {
+    /// 確認前嘅狀態改動（未儲存）。商戶學習等儲存成功先做——
+    /// 以前 learn 喺 save 之前，save 失敗 rollback 咗交易，
+    /// 學咗嘅規則卻留低，下一筆同商戶會跟錯分類。
+    private func prepareConfirmation(_ transaction: LedgerTransaction) {
         transaction.status = .confirmed
         transaction.needsReview = false
+        transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
+    }
+
+    private func learnConfirmed(_ transaction: LedgerTransaction) {
         let learnedCategory = transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName
         FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
-        transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
+    }
+
+    private func confirmTransaction(_ transaction: LedgerTransaction) {
+        prepareConfirmation(transaction)
         do {
             try modelContext.save()
         } catch {
@@ -1144,11 +1215,40 @@ struct LedgerView: View {
             successToast = .failure(UserFacingError.message(.save, code: appLanguage))
             return
         }
+        learnConfirmed(transaction)
         // Round9：pending 嗰陣預算總額未計呢筆，確認先係真正入帳——
         // 以前確認唔 check，跨 80%／超支要等下一筆匯入先彈（或者永遠唔彈）。
         // 異常有 fingerprint 去重，匯入嗰陣彈過就唔會重彈。
         NotificationHelper.checkBudgetAndAnomaly(context: modelContext, newTransaction: transaction)
         successToast = .custom(AppLanguage.text("記錄成功", "Recorded", code: appLanguage))
+    }
+
+    /// Logic round2：批次確認（呼叫方已經用
+    /// PendingQueue.batchConfirmable 篩走 needsReview）。
+    /// 全部一齊改狀態、一次過儲存：儲存失敗成批 rollback
+    /// 返去待確認，唔會確認一半；商戶學習同預算／異常檢查
+    /// 儲存成功先逐筆做，同逐筆確認一致。
+    private func confirmBatch(_ transactions: [LedgerTransaction]) {
+        // 對話框開住嗰陣狀態可能變咗（例如另一處確認／掉垃圾桶），
+        // 執行嗰刻再篩一次，只確認仍然待確認、未掉垃圾桶、
+        // 唔使核對嘅。
+        let targets = PendingQueue.batchConfirmable(transactions)
+        guard !targets.isEmpty else { return }
+        for transaction in targets {
+            prepareConfirmation(transaction)
+        }
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            successToast = .failure(UserFacingError.message(.save, code: appLanguage))
+            return
+        }
+        for transaction in targets {
+            learnConfirmed(transaction)
+            NotificationHelper.checkBudgetAndAnomaly(context: modelContext, newTransaction: transaction)
+        }
+        successToast = .custom(AppLanguage.text("已確認 \(targets.count) 筆", "Confirmed \(targets.count) transactions", code: appLanguage))
     }
 
     /// 刪除唔係真刪：移去垃圾桶，設定 → 已刪除待確認可以喺 3 日內還原。

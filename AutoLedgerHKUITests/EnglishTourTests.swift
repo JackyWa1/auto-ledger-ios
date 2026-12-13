@@ -124,7 +124,7 @@ final class EnglishTourTests: XCTestCase {
                       app.switches.matching(predicate),
                       app.textFields.matching(predicate)] {
             let candidates = query.allElementsBoundByIndex
-                .filter { $0.exists && $0.isHittable }
+                .filter { $0.isHittable }
                 .sorted { $0.frame.minY < $1.frame.minY }
             if let element = candidates.first { return element }
         }
@@ -134,12 +134,12 @@ final class EnglishTourTests: XCTestCase {
     /// Round11 bounded search: maxSwipes 0 = check once, never swipe
     /// (the old version swiped up AND down even for 0, moving the page
     /// under later asserts); no wasted swipe after the last check;
-    /// 25s deadline so a missing row fails fast instead of cascading
+    /// 15s deadline so a missing row fails fast instead of cascading
     /// through every following settings row under continueAfterFailure.
     @discardableResult
     private func enScrollTo(_ app: XCUIApplication, _ text: String,
                             containing: Bool = true, maxSwipes: Int = 8) -> Bool {
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(15)
         for swipe in 0...maxSwipes {
             if enFind(app, text, containing: containing) != nil { return true }
             if swipe < maxSwipes && Date() < deadline {

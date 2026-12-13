@@ -612,7 +612,7 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible{
     </div>
 
     <div class="card"><h2 data-i18n="about">關於</h2>
-      <div class="row"><span data-i18n="version">版本</span><b id="ver-label-2">Meowneys 4.1.26（網頁預覽）</b></div>
+      <div class="row"><span data-i18n="version">版本</span><b id="ver-label-2">Meowneys 4.1.89（網頁預覽）</b></div>
       <p class="small" style="margin-top:8px" data-i18n="aboutText">自動記帳：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。</p>
       <div class="set-row" style="margin-top:6px"><span>🐾 <span id="onboard-reopen-label">新手教學</span></span><button class="btn btn-ghost" onclick="onboardReopen()">›</button></div>
     </div>
@@ -950,12 +950,12 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible{
 </div>
 <script>
 // ---------- 匯率：以 1 HKD 計（固定匯率表，frankfurter 離線 fallback 概念） ----------
-const RATES = { HKD:1, USD:0.128, CNY:0.91, JPY:19.5, GBP:0.095, EUR:0.11 }; // 1 HKD = X 外幣
-const SYM = { HKD:'$', USD:'US$', CNY:'¥', JPY:'¥', GBP:'£', EUR:'€' };
-const DEC = { JPY:0 };
+const RATES = { HKD:1, USD:0.128, CNY:0.91, JPY:19.5, KRW:172, THB:4.15, TWD:3.85, GBP:0.095, EUR:0.11 }; // 1 HKD = X 外幣（KRW/THB/TWD 同 app 九貨幣清單對齊）
+const SYM = { HKD:'$', USD:'US$', CNY:'¥', JPY:'¥', KRW:'₩', THB:'฿', TWD:'NT$', GBP:'£', EUR:'€' };
+const DEC = { JPY:0, KRW:0 }; // JPY/KRW 冇小數（同 app exponent 一致）
 // Round16 旅行多貨幣：minor 進制（JPY 冇小數）＋貨幣選項共用，唔好再散落各處寫死 *100 當 HKD。
 const CURS = Object.keys(RATES);
-function minorFactor(cur){ return cur==='JPY'?1:100; }
+function minorFactor(cur){ return (cur==='JPY'||cur==='KRW')?1:100; }
 const MAX_MINOR=100000000000; // Final-B: HK$1bn cap — a corrupt/huge backup must not overflow totals to Infinity
 function toMinor(major,cur){ const v=Math.round(major*minorFactor(cur)); return Number.isFinite(v)?Math.max(-MAX_MINOR,Math.min(MAX_MINOR,v)):0; }
 function toMajor(minor,cur){ return minor/minorFactor(cur); }
@@ -1463,7 +1463,7 @@ rebuildCats(); // 匯入加嘅自訂分類（Round9：連交易入面嘅分類�
 // 再轉顯示貨幣，咁無論邊條路徑換算結果都一致） ----------
 function amountInHKD(t){
   if(t.hkdMinor!=null) return t.hkdMinor/100; // 匯入行用 Ching 原本 HKD 金額，唔用匯率表重算
-  const major = t.amountMinor / (t.currency==='JPY'?1:100);
+  const major = t.amountMinor / minorFactor(t.currency);
   const hkd = major / RATES[t.currency];
   return Math.round(hkd*100)/100; // 捨入至 HKD 仙，消除日圓→美元 1 仙差
 }
@@ -1479,7 +1479,7 @@ function fmt(amount, cur){
   return SYM[cur] + ' ' + nf.format(amount) + tag;
 }
 function fmtTxn(t){
-  const major = t.amountMinor / (t.currency==='JPY'?1:100);
+  const major = t.amountMinor / minorFactor(t.currency);
   return fmt(major, t.currency);
 }
 function dispAmount(t){
@@ -1636,7 +1636,7 @@ function applyLang(){
   const _al=document.getElementById('new-account-label'); if(_al) _al.textContent=L('戶口名稱','Account name');
   const _nan=document.getElementById('new-account-name'); if(_nan) _nan.placeholder=L('例如 渣打銀行','e.g. Standard Chartered');
   const _bsa=document.getElementById('btn-save-account'); if(_bsa) _bsa.textContent=L('新增','Add');
-  const _v2=document.getElementById('ver-label-2'); if(_v2) _v2.textContent=L('Meowneys 4.1.26（網頁預覽）','Meowneys 4.1.26 (web preview)');
+  const _v2=document.getElementById('ver-label-2'); if(_v2) _v2.textContent=L('Meowneys 4.1.89（網頁預覽）','Meowneys 4.1.89 (web preview)');
   const _be=document.querySelector('[onclick="openBudgetEdit()"]'); if(_be) _be.title=L('更改每月預算','Change monthly budget');
   const _ci=document.getElementById('cat-edit-icon'); if(_ci) _ci.placeholder=L('例如 🍜 或者 食','e.g. 🍜 or a letter');
   const ml = document.getElementById('month-label'); if(ml) ml.textContent = fmtMonthLabel();
@@ -2719,7 +2719,7 @@ function _renderBody(){
   if(_hr){
     if(currentTab==='ai') _setHtml(_hr, `<button class="gem-badge${geminiUnlocked()?' unlocked':''}" onclick="goAiPrivacy()">${geminiUnlocked()?L('Gemini 已解鎖','Gemini unlocked'):L('未解鎖 Gemini ›','Gemini locked ›')}</button>`);
     else if(currentTab==='accounts') _setHtml(_hr, `<button class="hdr-pill" onclick="openAddTxn()">＋ ${L('新增','Add')}</button>`);
-    else if(currentTab==='settings') _setHtml(_hr, `<span class="hdr-pill">Meowneys 4.1.26</span>`);
+    else if(currentTab==='settings') _setHtml(_hr, `<span class="hdr-pill">Meowneys 4.1.89</span>`);
     else if(currentTab==='ledger') _setHtml(_hr, `<button class="hdr-iconbtn" onclick="openSearch()" aria-label="${L('搜尋','Search')}">🔍</button>`);
     else if(currentTab==='stats') _setHtml(_hr, '');
     else _setHtml(_hr, `<span class="hdr-pill"><button onclick="changeMonth(-1)" aria-label="${L('上個月','Previous month')}">‹</button>${fmtMonthLabel()}<button onclick="changeMonth(1)" aria-label="${L('下個月','Next month')}">›</button></span>`);
@@ -3750,18 +3750,21 @@ function findAmountCandidates(t){
   // Round16：外幣候選要帶貨幣（同 app BankMessageParser 對齊）。之前 US$128 俾 $ 規則
   // 當 HKD128、JPY/¥/€/£ 完全搵唔到、人民幣910元當 HKD910，旅行簽賬全部錯。
   const CUR_TOKEN={'HK$':'HKD','HKD':'HKD','港幣':'HKD','港元':'HKD','$':'HKD','蚊':'HKD','元':'HKD','圓':'HKD','塊':'HKD',
-    'US$':'USD','USD':'USD','美元':'USD','JPY':'JPY','日圓':'JPY','日元':'JPY','¥':'JPY',
+    'US$':'USD','USD':'USD','美元':'USD','JPY':'JPY','日圓':'JPY','日元':'JPY','¥':'JPY','￥':'JPY','円':'JPY',
+    'KRW':'KRW','韓元':'KRW','韓圜':'KRW','₩':'KRW','원':'KRW',
+    'THB':'THB','泰銖':'THB','泰幣':'THB','฿':'THB','บาท':'THB',
+    'TWD':'TWD','NT$':'TWD','新台幣':'TWD','台幣':'TWD',
     'CNY':'CNY','RMB':'CNY','人民幣':'CNY','EUR':'EUR','歐元':'EUR','€':'EUR','GBP':'GBP','英鎊':'GBP','£':'GBP'};
-  for(const m of s.matchAll(/(HK\$|HKD|港幣|港元|US\$|USD|美元|JPY|日圓|日元|CNY|RMB|人民幣|EUR|歐元|GBP|英鎊|¥|€|£|(?<![A-Za-z])\$)\s*([\d,]+(?:\.\d{1,2})?)/gi)) // NT$/A$ 唔係港幣，唔支援貨幣寧願解析唔到都唔好入錯數
+  for(const m of s.matchAll(/(HK\$|HKD|港幣|港元|US\$|USD|美元|JPY|日圓|日元|KRW|韓元|韓圜|THB|泰銖|泰幣|TWD|NT\$|新台幣|台幣|CNY|RMB|人民幣|EUR|歐元|GBP|英鎊|¥|￥|円|₩|฿|€|£|(?<![A-Za-z])\$)\s*([\d,]+(?:\.\d{1,2})?)/gi)) // A$/S$ 等未支援貨幣唔好當港幣入錯數（NT$ 已支援 TWD）
     out.push({amount:parseFloat(m[2].replace(/,/g,'')),currency:CUR_TOKEN[m[1].toUpperCase()]||CUR_TOKEN[m[1]]||'HKD',index:m.index,end:m.index+m[0].length,voice:false});
-  const cnRe=new RegExp('(['+CN_NUM_CHARS+']+)(日圓|日元|美元|歐元|英鎊|人民幣|蚊|元|圓|塊|港幣)','g');
+  const cnRe=new RegExp('(['+CN_NUM_CHARS+']+)(日圓|日元|韓元|韓圜|泰銖|泰幣|新台幣|台幣|美元|歐元|英鎊|人民幣|蚊|元|圓|塊|港幣)','g');
   for(const m of s.matchAll(cnRe)){
     const v=cnNumberValue(m[1]); if(v==null) continue;
     const cur=CUR_TOKEN[m[2]]||'HKD';
     const tail=cur==='HKD'?cnAmountTail(s,m.index+m[0].length):{add:0,end:m.index+m[0].length};
     out.push({amount:v+tail.add,currency:cur,index:m.index,end:tail.end,voice:true});
   }
-  for(const m of s.matchAll(/([\d,]+(?:\.\d{1,2})?)\s*(日圓|日元|美元|歐元|英鎊|人民幣|港幣|港元|HKD|USD|JPY|CNY|RMB|EUR|GBP|蚊|元|圓)/gi)){
+  for(const m of s.matchAll(/([\d,]+(?:\.\d{1,2})?)\s*(日圓|日元|韓元|韓圜|원|泰銖|泰幣|บาท|新台幣|台幣|美元|歐元|英鎊|人民幣|港幣|港元|HKD|USD|JPY|KRW|THB|TWD|CNY|RMB|EUR|GBP|蚊|元|圓)/gi)){
     const cur=CUR_TOKEN[m[2].toUpperCase()]||CUR_TOKEN[m[2]]||'HKD';
     const tail=cur==='HKD'?cnAmountTail(s,m.index+m[0].length):{add:0,end:m.index+m[0].length};
     out.push({amount:parseFloat(m[1].replace(/,/g,''))+tail.add,currency:cur,index:m.index,end:tail.end,voice:true});
@@ -3841,6 +3844,20 @@ function voiceCategoryHint(s){
   if(/車費|交通費|搭車/.test(s)) return '交通';
   return null;
 }
+function genericCategoryHint(s){
+  // Audit：app 泛稱分類子集（suggestCategory 商戶表搵唔到先用，唔郁商戶表 parity）
+  if(/車保|汽車保險|機票|高鐵|車費|交通費|月票/.test(s)) return '交通';
+  if(/按揭|搬屋|外傭|裝修/.test(s)) return '家居水電';
+  if(/餐費|午餐|晚餐|早餐|下午茶|宵夜|食飯|飲茶/.test(s)) return '餐飲';
+  if(/買餸|餸菜/.test(s)) return '超市';
+  if(/利是|人情|殯儀|喪禮|婚宴/.test(s)) return '社交';
+  if(/網課|課程|學費|補習|託嬰/.test(s)) return '教育';
+  if(/診金|院舍|護老/.test(s)) return '醫療';
+  if(/演唱會|酒店|旅行團|工作坊|門票/.test(s)) return '娛樂';
+  if(/簽證|移民|捐款|月捐/.test(s)) return '雜費';
+  if(/副業收入|設計費|稿費/.test(s)) return '薪金';
+  return null;
+}
 function parseBankMessage(text){
   const t=String(text||'').trim();
   if(!t) return {ok:false, reason:L('冇內容','Empty message')};
@@ -3856,20 +3873,22 @@ function parseBankMessage(text){
   const cands=findAmountCandidates(t);
   if(!cands.length) return {ok:false, reason:L('搵唔到金額，解析唔到。','No amount found; cannot parse.')};
   const skipCtx=/結餘|餘額|可用額|信用額|仲有|剩返|剩低|預算|平咗|減咗|折扣|慳咗|原價|balance|available|credit limit/i;
-  const isSkip=c=>{
+  const softSkipCtx=/總額|目標|報價|保額|累計|每圍|尚欠|欠款餘額/;
+  const segBefore=c=>{
     const segStart=Math.max(t.lastIndexOf('，',c.index-1),t.lastIndexOf(',',c.index-1),
       t.lastIndexOf('。',c.index-1),t.lastIndexOf(';',c.index-1),t.lastIndexOf('；',c.index-1),
       t.lastIndexOf('\n',c.index-1));
-    if(skipCtx.test(t.slice(segStart+1,c.index))) return true;
-    return /^\s*(結餘|餘額)/.test(t.slice(c.end,c.end+6)); // 「HK$88 餘額」寫法
+    return t.slice(segStart+1,c.index);
   };
-  let pick=cands.find(c=>c.amount>0&&!isSkip(c));
+  const isSkip=c=>skipCtx.test(segBefore(c)) || /^\s*(結餘|餘額)/.test(t.slice(c.end,c.end+6)); // 「HK$88 餘額」寫法
+  const isSoftSkip=c=>softSkipCtx.test(segBefore(c));
+  let pick=cands.find(c=>c.amount>0&&!isSkip(c)&&!isSoftSkip(c));
   // Round16 雙金額：外幣簽賬＋港幣實付（JPY 19,500，折合 HK$1,020.50）兩樣都要留，
   // 外幣做原金額、港幣做 hkdAmount（實付匯率連手續費，唔好用匯率表估）。邊個行先都得；
   // 但要金額比例合理（實付喺匯率表估算 0.5–2 倍內）先合併，唔好將兩筆唔同交易黐埋。
   let hkdAmount=null;
   if(pick){
-    const usable=cands.filter(c=>c.amount>0&&!isSkip(c));
+    const usable=cands.filter(c=>c.amount>0&&!isSkip(c)&&!isSoftSkip(c));
     const foreign=usable.find(c=>(c.currency||'HKD')!=='HKD');
     const hkdCand=usable.find(c=>(c.currency||'HKD')==='HKD');
     if(foreign&&hkdCand){
@@ -3877,6 +3896,7 @@ function parseBankMessage(text){
       if(hkdCand.amount>est*0.5&&hkdCand.amount<est*2){ pick=foreign; hkdAmount=hkdCand.amount; }
     }
   }
+  if(!pick) pick=cands.find(c=>c.amount>0&&!isSkip(c)); // 得總額/目標金額先至用佢，唔好成條拒絕
   if(!pick){
     if(cands.some(c=>c.amount>0))
       return {ok:false, reason:L('只有結餘／預算／折扣金額，冇交易金額，唔入帳。','Only a balance/budget/discount amount; no transaction amount, not recorded.')};
@@ -3891,12 +3911,12 @@ function parseBankMessage(text){
     if(/(?:於|在)$/.test(s)) s=s.slice(0,-1).trim();
     s=s.replace(/\s*(?:金額|支付金額|交易金額)$/,'').replace(/(?:用|以)(?:八達通|octopus|支付寶|alipayhk?|wechat(?: pay)?|payme|mox|銀包|apple pay)$/i,'').trim(); // Round10：「麥當勞用八達通」「WELLCOME 金額」唔好黐尾
     if(s.length<2||s.length>40) return '';
-    if(/到期日|結餘|餘額|戶口|帳戶|信用卡|閣下|本行|銀行|hkd|hk\$|jpy|usd|eur|gbp|cny|rmb/i.test(s)) return '';
+    if(/到期日|結餘|餘額|戶口|帳戶|信用卡|閣下|本行|銀行|hkd|hk\$|jpy|krw|thb|twd|usd|eur|gbp|cny|rmb/i.test(s)) return '';
     if(/^\d{1,2}月\d{1,2}日$|^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(s)) return ''; // Round11：「將於12月20日扣賬」日期唔係商戶，跌返去已知商戶表（港燈）
     if(/\d{4,}/.test(s)) return '';
     return s; };
   const mPatterns=[
-    /(?:商戶全稱|商戶名稱|收款方|付款對象|商戶|merchant)\s*[:：]\s*([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|JPY|USD|EUR|GBP|CNY|¥|€|£|\$)|[，。;；\n]|$)/i,
+    /(?:商戶全稱|商戶名稱|收款方|收款人|付款人|付款對象|僱主|商戶|merchant)\s*[:：]\s*([^\n,，。;；]+?)(?:\s+(?:已退款|已|簽賬|消費|付款|退款|HKD|HK\$|JPY|KRW|THB|TWD|NT\$|USD|EUR|GBP|CNY|¥|￥|₩|฿|€|£|\$)|[，。;；\n]|$)/i,
     /(?:於|在|喺)\s*([^\s,，。;；:：]{2,30}?)(?:簽賬|消費|付款|購物|扣賬|扣款|交易)/,
     /(?:付款予|轉賬予|轉帳予|付款俾|轉賬俾|向)\s*[:：]?\s*([^\s,，。;；]{2,30}?)\s*(?:付款|支付|轉賬|轉帳|HKD|HK\$|JPY|USD|EUR|GBP|CNY|¥|€|£|\$|,|，|。|$)/i,
     /\bat\s+([A-Za-z0-9][A-Za-z0-9 .&'*-]{1,40}?)(?:\s+on\s|\s+for\s|[.,;]|$)/i,
@@ -3915,6 +3935,18 @@ function parseBankMessage(text){
     // Round11：已知商戶表係簡稱（水務/煤氣），訊息有全稱就用全稱（水務署/煤氣公司）
     if(best){ const rest=t.slice(bestAt+best.length); const suf=['署','公司'].find(x=>rest.startsWith(x)); if(suf) best+=suf; }
     merchant=best;
+    // Audit：金額前泛稱名詞做商戶（機票/餐費/利是 HKD…、銀包擷取第二行商戶名）；
+    // 已知商戶只喺金額之後嘅分句（例如「寵物預算」）出現嗰陣，泛稱優先。
+    const gm=(()=>{
+      let seg=(t.slice(0,pick.index).split(/[，。;；\n,]/).filter(x=>x.trim()).pop()||'').trim();
+      seg=seg.replace(/^【[^】]*】/,'').replace(/^(本月|今日|琴日|尋日|今朝|今晚)\s*/,'')
+             .replace(/^(實付|已付|已繳付|已繳|繳付|支付)\s*/,'').trim();
+      if(!/^[\u4e00-\u9fffA-Za-z0-9·・\- ]{2,12}$/.test(seg)) return '';
+      if(/^(wallet|銀包)$/i.test(seg)) return ''; // Wallet 擷取標題唔係商戶
+      if(/閣下|信用卡|戶口|帳戶|銀行|簽賬|扣賬|扣款|付款|消費|轉賬|轉帳|入賬|存入|收到|通知|成功|預算|目標|總額|結餘|餘額|增值|退款|收款|已|請|將於|到期|還款|供款|繳付|繳費/.test(seg)) return '';
+      return seg;
+    })();
+    if(gm && !pick.voice && (!merchant || bestAt>pick.index || /^(八達通|octopus)$/i.test(merchant))) merchant=gm; // 語音句交返 voiceMerchant 拆
     // Round13 語音泛稱：已知表搵唔到（或只搵到付款方式）先抽「午餐/買餸/家用」
     if(pick.voice && (!merchant || /^(八達通|octopus)$/i.test(merchant))){
       const vm=voiceMerchant(t,pick);
@@ -3927,15 +3959,19 @@ function parseBankMessage(text){
   // 「請人工/俾人工」係支出。
   const voiceIncome=/賺咗|賺到|俾返我|還返俾我|退返俾我/.test(t)
     || /收到\s*(?=[一二兩三四五六七八九十百千萬億廿卅壹貳叁肆伍陸柒捌玖零點\d$半])/.test(t)
-    || /收到(錢|人工|薪金|退款)/.test(t);
-  const income=/入賬|收款成功|已收款|received/i.test(t)||voiceIncome;
+    || /收到(錢|人工|薪金)/.test(t)
+    || (/收到退款/.test(t) && !/退款通知/.test(t)); // 「收到退款通知…於百佳消費」係消費，唔係退款收入
+  const income=/入賬|已存入|存入|收款(?!人)|消費券|客戶已付款|按金退回|credited|payout|received/i.test(t)||voiceIncome;
   let dir=income?'income':'expense', category=null;
-  if(/薪金|出糧|工資|salary|payroll/i.test(t)||/(收到|出|入賬).{0,4}人工|人工(入賬|到賬)/.test(t)){ dir='income'; category='薪金'; if(!merchant) merchant=L('薪金','Salary'); }
+  if(/薪金|出糧|工資|退休金|salary|payroll/i.test(t)||/(收到|出|入賬).{0,4}人工|人工(入賬|到賬)/.test(t)){ dir='income'; category='薪金'; if(!merchant) merchant=L('薪金','Salary'); }
   else if(/租金|\brent\b/i.test(t)){ dir='expense'; category='家居水電'; if(!merchant) merchant=L('租金','Rent'); }
-  else if(/八達通增值|增值成功|信用卡還款|還款.*扣賬|轉賬至自己|轉至自己|自己嘅.*戶口|own account/i.test(t)){ dir='transfer'; category='轉賬'; }
+  else if(/八達通增值|增值八達通|PayMe\s*增值|增值成功|信用卡還款|轉賬至自己|轉至自己|自己嘅.*戶口|own account|兌換(日圓|外幣|港幣|美元|歐元|英鎊|韓元|泰銖|台幣|人民幣)|唱錢|買入股票|賣出股票|存入.*(緊急基金|儲蓄戶口|基金戶口)|^(wallet|銀包)\s*\n[\s\S]*octopus/i.test(t)){ dir='transfer'; category='轉賬'; if(/^(wallet|銀包)/i.test(t)&&/octopus/i.test(t)) merchant='八達通'; }
+  else if(/車保|汽車保險/.test(t)){ dir='expense'; category='交通'; }
+  else if(/按揭/.test(t)){ dir='expense'; category='家居水電'; }
+  else if(/(八達通|octopus)/i.test(t)&&/扣賬|扣款/.test(t)&&!/增值/.test(t)&&(!merchant||/^(八達通|octopus)$/i.test(merchant))){ dir='expense'; category='交通'; } // 商戶已知（壽司郎）跟商戶分類
   else if(/電費|水費|煤氣費|寬頻|管理費|差餉|地租|autopay|auto-?pay/i.test(t)){ dir='expense'; category='家居水電'; }
   else if(/保險費|強積金|MPF.*供款|供款/i.test(t)){ dir='expense'; category='雜費'; }
-  else if(/股息|利息.*入賬|退款/i.test(t)){ dir='income'; category='收入'; }
+  else if(/股息|利息.*入賬/.test(t)||(/退款/.test(t)&&!/退款通知.*(消費|簽賬)/.test(t))){ dir='income'; category='收入'; }
   else if(voiceIncome){ dir='income'; category='收入'; }
   else if(income && /轉數快|FPS|PayMe/i.test(t)){ category='收入'; }
   // Round10：PayMe/FPS 俾已知商戶（牛大人火鍋/玩具反斗城）跟商戶分類，唔好一律社交；
@@ -3943,7 +3979,7 @@ function parseBankMessage(text){
   else if(/轉數快|FPS|PayMe/i.test(t) && /轉賬|付款|transfer|paid/i.test(t)){ dir='expense'; if(!suggestCategory(merchant) && !suggestCategory(t)) category='社交'; }
   if(!merchant) merchant=L('未知商戶','Unknown merchant');
   if(!category) category=(S.merchantRules&&S.merchantRules[merchant])||suggestCategory(merchant)||suggestCategory(t)
-    ||(pick.voice?voiceCategoryHint(merchant+' '+t):null)
+    ||genericCategoryHint(t)||(pick.voice?voiceCategoryHint(merchant+' '+t):null)
     ||(dir==='income'?'收入':dir==='transfer'?'轉賬':'其他');
   else if(S.merchantRules&&S.merchantRules[merchant]) category=S.merchantRules[merchant];
   // Round16：戶口對應——卡尾號→cardMap、訊息寫明戶口名、八達通；之前 paste 入帳
@@ -4343,11 +4379,11 @@ function exportCSV(){
   const head=['日期','商戶','分類','戶口','金額','貨幣','方向','狀態','備註','標籤','目的地戶口','港幣金額','目的地金額','目的地貨幣'];
   const lines=[head.join(',')];
   S.txns.forEach(t=>{
-    const major = t.amountMinor / (t.currency==='JPY'?1:100);
+    const major = t.amountMinor / minorFactor(t.currency);
     const destMajor = t.destinationAmountMinor!=null ? toMajor(t.destinationAmountMinor,t.destinationCurrency||t.currency) : null;
-    const row=[t.date, t.merchant, t.category, t.account, major.toFixed(t.currency==='JPY'?0:2), t.currency, t.dir, t.status,
+    const row=[t.date, t.merchant, t.category, t.account, major.toFixed(DEC[t.currency]??2), t.currency, t.dir, t.status,
       t.note||'', (Array.isArray(t.tags)?t.tags:[]).join('、'), t.destinationAccount||'',
-      t.hkdMinor!=null?(t.hkdMinor/100).toFixed(2):'', destMajor!=null?destMajor.toFixed((t.destinationCurrency||t.currency)==='JPY'?0:2):'', t.destinationCurrency||''];
+      t.hkdMinor!=null?(t.hkdMinor/100).toFixed(2):'', destMajor!=null?destMajor.toFixed(DEC[t.destinationCurrency||t.currency]??2):'', t.destinationCurrency||''];
     lines.push(row.map(_csvCell).join(','));
   });
   const _d=new Date();
@@ -4461,7 +4497,7 @@ function chingRowsToTxns(rows){
     const t={id:'imp'+Date.now()+'_'+i, merchant,
       category: dir==='transfer'?'轉賬':(IMPORT_AUTO_MAP[catRaw]||catRaw||'其他'),
       _catRaw:catRaw, account:(own?unformula(pick(r,'Account','戶口')):pick(r,'Account','戶口'))||'現金',
-      date:pick(r,'Date','日期'), amountMinor:Math.round(amt*(cur==='JPY'?1:100)),
+      date:pick(r,'Date','日期'), amountMinor:Math.round(amt*minorFactor(cur)),
       currency:cur, dir, status, note:own?unformula(noteRaw):noteRaw,
       tags:_normTags(pick(r,'Tags','標籤').split(/[、;；]/).map(x=>own?unformula(x.trim()):x.trim()).filter(Boolean)),
       importedFrom:own?'meowneys-csv':'ching-csv'};
@@ -5052,12 +5088,12 @@ function openSplit(id){
   ensureSplitSheet(); _splitId=id;
   const major=toMajor(t.amountMinor,t.currency);
   // Round16：JPY 分拆預設要成數日圓（1251→626+625），唔好 625.50+625.50 入到 1252。
-  const dec=t.currency==='JPY'?0:2, halfMinor=Math.ceil(t.amountMinor/2);
+  const dec=DEC[t.currency]??2, halfMinor=Math.ceil(t.amountMinor/2);
   document.getElementById('split-body').innerHTML=`<p class="small">${escHtml(t.merchant)}・${fmt(major,t.currency)}・${L('各部分總和要等於原金額','Parts must sum to the original')}</p>`
     +splitRowHtml(toMajor(halfMinor,t.currency).toFixed(dec),t.category,t.account)+splitRowHtml(toMajor(t.amountMinor-halfMinor,t.currency).toFixed(dec),t.category,t.account);
   document.getElementById('split-sheet').classList.add('open'); updateSplitSum();
 }
-function addSplitRow(){ const t=S.txns.find(x=>x.id===_splitId); document.getElementById('split-body').insertAdjacentHTML('beforeend',splitRowHtml(t&&t.currency==='JPY'?'0':'0.00',t?t.category:'其他',t?t.account:'現金')); updateSplitSum(); }
+function addSplitRow(){ const t=S.txns.find(x=>x.id===_splitId); document.getElementById('split-body').insertAdjacentHTML('beforeend',splitRowHtml(t&&(DEC[t.currency]??2)===0?'0':'0.00',t?t.category:'其他',t?t.account:'現金')); updateSplitSum(); }
 function closeSplit(){ const el=document.getElementById('split-sheet'); if(el) el.classList.remove('open'); _splitId=null; }
 function splitParts(){
   return [...document.querySelectorAll('.split-row')].map(r=>({amount:parseFloat(r.querySelector('.split-amount').value),category:r.querySelector('.split-cat').value,account:r.querySelector('.split-acc').value}));
