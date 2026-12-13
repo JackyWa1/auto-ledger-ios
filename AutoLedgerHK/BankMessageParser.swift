@@ -10605,7 +10605,10 @@ enum BankMessageParser {
         "ps5", "xbox", "refrigerator",
         "washing machine", "air conditioner",
         "television", "microwave", "vacuum cleaner",
-        "sofa", "mattress", "wardrobe", "carpet",
+        "sofa", "mattress", "wardrobe",
+        // GH334：唔入 carpet——Round18／51 規格
+        // CARPET 歸其他（唔好誤中寵物 pet），中文
+        // 地氈照舊購物。
         "pillow", "towel", "storage box", "souvenir",
         "souvenirs", "flowers", "florist",
         "jewellery", "jewelry", "necklace",
@@ -11633,6 +11636,12 @@ enum BankMessageParser {
                                "外傭", "家傭", "工人姐姐",
                                "寵物", "貓糧", "狗糧", "獸醫",
                                "動物醫院", "剪毛",
+                               // GH334：英文寵物美容唔俾裸
+                               // salon 搶做人類美容（DOG
+                               // GROOMING SALON 歸雜費，
+                               // GROOMING SALON 照舊美容）。
+                               "pet grooming", "dog grooming",
+                               "cat grooming",
                                "機票", "航班", "酒店", "旅行團",
                                "健身月費", "健身中心", "瑜伽堂",
                                "普拉提堂", "私人教練", "康文署",
@@ -12102,6 +12111,12 @@ enum BankMessageParser {
                                "姐姐", "傭工", "菲傭", "印傭",
                                "寵物", "貓糧", "狗糧", "獸醫",
                                "動物醫院", "動物診所",
+                               // GH334：動物醫療／牙科／物理
+                               // 治療係獸醫雜費，唔俾裸醫療／
+                               // 牙科／物理治療搶做人類醫療
+                               // （城大動物醫療中心、動物牙科）。
+                               "動物醫療", "動物牙科",
+                               "動物物理治療",
                                "貓醫院", "狗醫院", "剪毛",
                                "機票", "航班", "酒店", "旅行團",
                                "健身", "瑜伽", "普拉提",
@@ -14553,8 +14568,12 @@ enum BankMessageParser {
         }
         // CI 修復：外賣平台同零售商戶一樣，簽賬／可享回贈照跟
         // 商戶（餐飲支出），唔俾「現金回贈」搶做信用卡收入。
+        // GH334：買餸（超市）／電器（購物）泛稱同超市／街市
+        // 一樣係零售，信用卡簽賬照跟性質分類，唔俾簽賬表喺
+        // parse 最後覆寫做其他（Round17 買餸／家用電器）。
         let retailMerchants = ["惠康", "百佳", "一田", "超市",
-                               "街市", "便利店", "7-eleven",
+                               "街市", "買餸", "電器",
+                               "便利店", "7-eleven",
                                "keeta", "foodpanda", "food panda",
                                "deliveroo", "uber eats",
                                "7-11", "circle k", "星巴克",
