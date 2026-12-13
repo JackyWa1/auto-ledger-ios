@@ -264,7 +264,7 @@ final class OvernightTourTests: XCTestCase {
             element.tap()
             let expectation = XCTNSPredicateExpectation(predicate: focused,
                                                         object: element)
-            if wait(for: [expectation], timeout: 3) == .completed { return true }
+            if XCTWaiter().wait(for: [expectation], timeout: 3) == .completed { return true }
             wait(0.3)
         }
         return false

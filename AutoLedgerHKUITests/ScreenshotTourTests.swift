@@ -312,7 +312,7 @@ final class ScreenshotTourTests: XCTestCase {
                 field.tap()
                 let expectation = XCTNSPredicateExpectation(predicate: focused,
                                                             object: field)
-                hasFocus = wait(for: [expectation], timeout: 3) == .completed
+                hasFocus = XCTWaiter().wait(for: [expectation], timeout: 3) == .completed
                 if !hasFocus { wait(0.3) }
             }
             guard hasFocus else {
