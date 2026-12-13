@@ -38,6 +38,11 @@ final class Round13LayoutTests: XCTestCase {
         let tabBar = app.tabBars.firstMatch
         guard tabBar.waitForExistence(timeout: 5), tabBar.buttons.count > index else { return false }
         let button = tabBar.buttons.element(boundBy: index)
+        // RoundC: 轉 tab／旋轉動畫途中單次 isHittable 會假 fail，等最多約 2 秒。
+        var polls = 0
+        while !button.isHittable && polls < 10 {
+            Thread.sleep(forTimeInterval: 0.2); polls += 1
+        }
         guard button.isHittable else { return false }
         button.tap()
         Thread.sleep(forTimeInterval: 0.6)

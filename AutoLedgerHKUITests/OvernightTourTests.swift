@@ -61,11 +61,13 @@ final class OvernightTourTests: XCTestCase {
             if let element = find(text, containing: containing, bottommost: bottommost) {
                 element.tap(); wait(0.5); return true
             }
-            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
+            // RoundC: 碌完等版面定落嚟先再查 isHittable／撳，
+            // 減速途中查會假陰性、撳移動中元素會撳失。
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp(); wait(0.3) }
         }
         if maxSwipes > 0 {
             for _ in 0..<maxSwipes where Date() < deadline {
-                app.swipeDown()
+                app.swipeDown(); wait(0.3)
                 if let element = find(text, containing: containing, bottommost: bottommost) {
                     element.tap(); wait(0.5); return true
                 }
@@ -79,11 +81,11 @@ final class OvernightTourTests: XCTestCase {
         let deadline = Date().addingTimeInterval(25)
         for swipe in 0...maxSwipes {
             if find(text, containing: containing) != nil { return true }
-            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp(); wait(0.3) }
         }
         if maxSwipes > 0 {
             for _ in 0..<maxSwipes where Date() < deadline {
-                app.swipeDown()
+                app.swipeDown(); wait(0.3)
                 if find(text, containing: containing) != nil { return true }
             }
         }
@@ -102,6 +104,10 @@ final class OvernightTourTests: XCTestCase {
         let tabBar = app.tabBars.firstMatch
         guard tabBar.waitForExistence(timeout: 5), tabBar.buttons.count > index else { return false }
         let button = tabBar.buttons.element(boundBy: index)
+        // RoundC: sheet 收起動畫途中 tab bar 存在但未 hittable，
+        // 單次檢查會假 fail；等最多約 2 秒。
+        var polls = 0
+        while !button.isHittable && polls < 10 { wait(0.2); polls += 1 }
         guard button.isHittable else { return false }
         button.tap(); wait(0.6); return true
     }

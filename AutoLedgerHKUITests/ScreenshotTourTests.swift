@@ -80,12 +80,13 @@ final class ScreenshotTourTests: XCTestCase {
                 wait(0.4)
                 return true
             }
-            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
+            // RoundC: 碌完等定落嚟先查 isHittable／撳，唔好撳移動中元素。
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp(); wait(0.3) }
         }
         // 可能一早碌過頭／元素喺上面：碌返落再搵。
         if maxSwipes > 0 {
             for _ in 0..<maxSwipes where Date() < deadline {
-                app.swipeDown()
+                app.swipeDown(); wait(0.3); wait(0.3)
                 if let element = findTappable(text, containing: containing, bottommost: bottommost) {
                     element.tap()
                     wait(0.4)
@@ -107,7 +108,7 @@ final class ScreenshotTourTests: XCTestCase {
                 wait(0.5)
                 return true
             }
-            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp(); wait(0.3) }
         }
         if maxSwipes > 0 {
             for _ in 0..<maxSwipes where Date() < deadline {
@@ -131,7 +132,17 @@ final class ScreenshotTourTests: XCTestCase {
             if findTappable(text, containing: containing, bottommost: false) != nil {
                 return true
             }
-            if swipe < maxSwipes && Date() < deadline { app.swipeUp() }
+            if swipe < maxSwipes && Date() < deadline { app.swipeUp(); wait(0.3) }
+        }
+        // RoundC: 同 tapIfExists 一致——碌過頭就碌返落搵，
+        // 以前 scrollToText 冇呢步，過頭即假 fail。
+        if maxSwipes > 0 {
+            for _ in 0..<maxSwipes where Date() < deadline {
+                app.swipeDown(); wait(0.3)
+                if findTappable(text, containing: containing, bottommost: false) != nil {
+                    return true
+                }
+            }
         }
         return false
     }
@@ -156,7 +167,12 @@ final class ScreenshotTourTests: XCTestCase {
         }
         let buttons = tabBar.buttons
         guard buttons.count > index else { return false }
-        buttons.element(boundBy: index).tap()
+        // RoundC: fallback 撳之前等 hittable，唔好喺 sheet 未收晒嗰陣硬撳。
+        let fallback = buttons.element(boundBy: index)
+        var polls = 0
+        while !fallback.isHittable && polls < 10 { wait(0.2); polls += 1 }
+        guard fallback.isHittable else { return false }
+        fallback.tap()
         wait(0.4)
         return true
     }

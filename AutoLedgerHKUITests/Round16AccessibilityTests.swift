@@ -35,7 +35,8 @@ final class Round16AccessibilityTests: XCTestCase {
 
     func testCalendarDayLabelHasFullDate() {
         let calendar = app.buttons["日曆"]
-        XCTAssertTrue(calendar.waitForExistence(timeout: 5), "搵唔到「日曆」子分頁")
+        XCTAssertTrue(calendar.waitForExistence(timeout: 5) && calendar.isHittable,
+                      "搵唔到「日曆」子分頁")
         calendar.tap()
         // 日曆格 label 格式：「yyyy年M月d日，今日／支出 …／未有支出」
         let predicate = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "年", "日，")

@@ -2071,6 +2071,14 @@ enum BankMessageParser {
                merchantLower: merchantLower, in: lower) {
             category = convenienceCat
         }
+        // Round63：生活服務分類覆寫（洗衣／家居維修
+        // 家居水電、寄件快遞雜費），唔俾便利店／購物
+        // 商戶表搶走（便利店寄件係雜費唔係便利店）。
+        if !octopusTopUp,
+           let lifeCat = lifeServiceCategory(
+               merchantLower: merchantLower, in: lower) {
+            category = lifeCat
+        }
         // Round54：積分兌換機票分類照舊其他，唔俾商
         // 戶表「機票」搶做交通支出（方向上面已拗返
         // 轉賬）。
@@ -2762,6 +2770,12 @@ enum BankMessageParser {
             merchantLower: lower, in: lower) != nil {
             return containsAny(lower, ["退款", "退回", "refund"])
         }
+        // Round63：洗衣／寄件／家居維修開支唔係收入，
+        // 退款先係收入。
+        if lifeServiceCategory(
+            merchantLower: lower, in: lower) != nil {
+            return containsAny(lower, ["退款", "退回", "refund"])
+        }
         // Round24：投資費用／買賣本金唔係收入——「證券佣金」
         // 有「佣金」、「孖展利息」有「利息」、新股退款有「退款」，
         // 唔排除嘅話捷徑金額 fallback 會全部當收入。股息／
@@ -3053,6 +3067,13 @@ enum BankMessageParser {
             return false
         }
         if conveniencePharmacyCategory(
+            merchantLower: merchantLower, in: lower) != nil {
+            return !containsAny(merchantLower + lower,
+                                ["退款", "退回", "refund"])
+        }
+        // Round63：洗衣／寄件／家居維修係支出商戶，
+        // 退款商戶唔係。
+        if lifeServiceCategory(
             merchantLower: merchantLower, in: lower) != nil {
             return !containsAny(merchantLower + lower,
                                 ["退款", "退回", "refund"])
@@ -3694,6 +3715,12 @@ enum BankMessageParser {
            !isOctopusTopUp(merchant: "", message: text) {
             return false
         }
+        // Round63：洗衣／寄件／家居維修「轉賬成功」
+        // 係俾外人嘅錢，唔係自己戶口轉賬。
+        if lifeServiceCategory(
+            merchantLower: lower, in: lower) != nil {
+            return false
+        }
         // Round25：過大禮／人情／婚宴訂金「轉賬成功」係俾
         // 外人嘅錢，唔係自己戶口之間轉賬，唔算強轉賬字眼；
         // 信用卡還款／增值照舊係。
@@ -4017,6 +4044,12 @@ enum BankMessageParser {
         // Round62：便利店代繳／點數卡／藥房配藥／藥妝
         // 係外部收支，唔填轉賬目的地。
         if conveniencePharmacyCategory(
+            merchantLower: merchant.lowercased(), in: lower) != nil {
+            return nil
+        }
+        // Round63：洗衣／寄件／家居維修係外部收支，
+        // 唔填轉賬目的地。
+        if lifeServiceCategory(
             merchantLower: merchant.lowercased(), in: lower) != nil {
             return nil
         }
@@ -15368,8 +15401,67 @@ enum BankMessageParser {
         return nil
     }
 
+    // Round63：香港生活服務按性質分，唔開新分類——
+    // 洗衣店／乾洗／自助洗衣／熨衫同家居小維修（鎖匠
+    // 開鎖配匙、爆水喉通馬桶、洗冷氣冷氣滴水）歸家居
+    // 水電（同家居維修／家居清潔一致）；寄件快遞郵寄
+    // （快遞費／寄件費／郵局寄包裹／香港郵政／順豐寄件）
+    // 歸雜費（同順豐寄貨 Round32 一致）。以前「洗衣店／
+    // 乾洗／快遞費／郵局／鎖匠」全部未知商戶跌其他。
+    // 排除：洗衣液洗衣粉（超市）、洗衣機（購物）、
+    // 洗衣津貼薪金工資收入（薪金）、酒店洗衣（旅行）、
+    // 順豐到付／集運買嘢（購物）、郵輪（旅行）、
+    // 汽車開鎖（交通）、便利店代繳（Round62 家居）。
+    private static let laundryKeywords = [
+        "洗衣店", "洗衣服務", "自助洗衣", "乾洗店",
+        "乾洗費", "乾洗", "洗衫費", "熨衫", "燙衫",
+        "laundry service", "dry clean"
+    ]
+    private static let courierKeywords = [
+        "快遞費", "速遞費", "寄件費", "寄包裹",
+        "郵寄費", "郵費", "郵局寄", "香港郵政",
+        "hongkong post", "順豐寄件", "sf寄件",
+        "dhl寄件", "寄快遞", "快遞寄件", "郵票"
+    ]
+    private static let homeRepairKeywords = [
+        "鎖匠", "開鎖費", "換鎖費", "換門鎖",
+        "配鎖匙", "配匙", "爆水喉", "水喉匠",
+        "通馬桶", "馬桶維修", "通渠費", "洗冷氣",
+        "冷氣滴水", "水電維修", "電工維修"
+    ]
+    private static func lifeServiceCategory(
+        merchantLower: String, in lower: String
+    ) -> ExpenseCategory? {
+        let text = merchantLower + " " + lower
+        if containsAny(text, ["薪金", "工資", "佣金", "獎金",
+                              "津貼", "員工收入", "快遞員收入",
+                              "洗衣液", "洗衣粉", "洗衣珠",
+                              "洗衣機", "酒店", "郵輪",
+                              "順豐到付", "到付", "集運",
+                              "汽車開鎖", "車門開鎖",
+                              "寵物", "醫院", "診所",
+                              "代繳"]) {
+            return nil
+        }
+        if containsAny(text, laundryKeywords)
+            || containsAny(text, homeRepairKeywords) {
+            return .home
+        }
+        if containsAny(text, courierKeywords) {
+            return .misc
+        }
+        return nil
+    }
+
     private static func classify(merchant: String, messageLower: String) -> ExpenseCategory {
         let merchantLower = merchant.lowercased()
+        // Round63：生活服務先按性質分（洗衣／家居
+        // 維修家居、寄件快遞雜費；便利店寄件唔跌
+        // 便利店，代繳已喺 lifeService 排除）。
+        if let lifeCat = lifeServiceCategory(
+            merchantLower: merchantLower, in: messageLower) {
+            return lifeCat
+        }
         // Round62：便利店／藥妝複合交易先按性質分
         // （代繳家居、點數卡娛樂、藥房配藥醫療、
         // 藥妝按渠道分超市／購物／美容）。
@@ -19665,6 +19757,12 @@ enum BankMessageParser {
         // Round62：便利店俗稱／藥妝複合簡寫，冇商戶標籤都抽到。
         "OK便利店", "CircleK", "7仔", "便利店代繳", "萬寧藥房",
         "屈臣氏藥房", "藥妝店", "藥妝", "遊戲點數卡", "點數卡",
+        // Round63：生活服務簡寫，冇商戶標籤都抽到。
+        "自助洗衣", "洗衣店", "洗衣服務", "乾洗店", "乾洗",
+        "熨衫", "快遞費", "速遞費", "寄件費", "寄包裹",
+        "郵寄費", "香港郵政", "順豐寄件", "寄快遞",
+        "鎖匠", "開鎖費", "換門鎖", "配鎖匙", "爆水喉",
+        "水喉匠", "通馬桶", "通渠費", "洗冷氣", "郵費",
         "豐澤", "百老匯", "醫院", "診所", "藥房", "中電", "港燈",
         "煤氣", "水務", "戲院", "拼多多", "便利店", "香港寬頻", "數碼通",
         "CLP POWER", "TOWNGAS", "HK ELECTRIC", "HKBN",

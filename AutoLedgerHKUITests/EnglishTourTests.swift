@@ -26,7 +26,11 @@ final class EnglishTourTests: XCTestCase {
             shot(app, "en-0\(index + 1)-\(label.lowercased())-scrolled")
         }
         // Ledger > Subscriptions segment (top of Ledger tab).
-        app.tabBars.firstMatch.buttons.element(boundBy: 0).tap()
+        // RoundC: 撳之前驗 hittable，上一步 sheet 未收晒嗰陣硬撳會 cascade fail。
+        let ledgerTab = app.tabBars.firstMatch.buttons.element(boundBy: 0)
+        XCTAssertTrue(ledgerTab.waitForExistence(timeout: 3) && ledgerTab.isHittable,
+                      "Ledger tab not hittable")
+        if ledgerTab.isHittable { ledgerTab.tap() }
         Thread.sleep(forTimeInterval: 0.6)
         let subscriptions = app.buttons["Subscriptions"].firstMatch
         if subscriptions.waitForExistence(timeout: 3) && subscriptions.isHittable {
@@ -38,7 +42,10 @@ final class EnglishTourTests: XCTestCase {
         // Settings subpages by English labels. NOTE: never query "Accounts"
         // here — that label also matches the tab bar button, which leaves
         // Settings and has no back button (run 248 failure).
-        app.tabBars.firstMatch.buttons.element(boundBy: 4).tap()
+        let settingsTab = app.tabBars.firstMatch.buttons.element(boundBy: 4)
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 3) && settingsTab.isHittable,
+                      "Settings tab not hittable")
+        if settingsTab.isHittable { settingsTab.tap() }
         Thread.sleep(forTimeInterval: 0.6)
         app.swipeDown(); Thread.sleep(forTimeInterval: 0.4)
         for label in ["Card repayment reminders", "General", "Tags", "Categories", "Currency"] {

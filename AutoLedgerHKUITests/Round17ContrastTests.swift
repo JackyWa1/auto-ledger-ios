@@ -31,7 +31,8 @@ final class Round17ContrastUITests: XCTestCase {
         snap("round17-light-ledger")
 
         let settingsTab = app.tabBars.buttons["設定"]
-        XCTAssertTrue(settingsTab.waitForExistence(timeout: 5), "搵唔到設定 tab")
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 5) && settingsTab.isHittable,
+                      "搵唔到設定 tab")
         settingsTab.tap()
         snap("round17-light-settings")
 
@@ -43,7 +44,9 @@ final class Round17ContrastUITests: XCTestCase {
             app.swipeUp()
             swipes += 1
         }
-        XCTAssertTrue(generalRow.waitForExistence(timeout: 5), "搵唔到「一般」行")
+        // RoundC: 存在唔等於撳得到（碌完可能半遮住），撳之前驗 hittable。
+        XCTAssertTrue(generalRow.waitForExistence(timeout: 5) && generalRow.isHittable,
+                      "搵唔到「一般」行")
         generalRow.tap()
 
         XCTAssertTrue(app.staticTexts["語言"].waitForExistence(timeout: 5),

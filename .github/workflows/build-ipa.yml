@@ -11,6 +11,10 @@ name: Build unsigned IPA
     branches:
       - main
 
+concurrency:
+  group: build-ipa-main
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Unit tests (simulator)
