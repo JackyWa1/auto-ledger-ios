@@ -555,14 +555,18 @@ final class HKOvernightLogicTests: XCTestCase {
         XCTAssertEqual(
             SubscriptionDueDate.nextDueDate(for: weekly, from: date(2026, 12, 20), calendar: calendar),
             calendar.startOfDay(for: date(2026, 12, 22)))
-        // 冇 nextDate 嘅月規則 dayOfMonth 夾 28。
+        // 冇 nextDate 嘅月規則 dayOfMonth 31：跟 ContinuousRound7
+        // anchor 語意，1 月 31、短月先夾月尾，唔再一律夾 28。
         var noDate = RecurringRule(merchant: "舊規則", amountMinor: 5000, dayOfMonth: 31)
         noDate.frequencyRaw = "monthly"
         XCTAssertEqual(
             SubscriptionDueDate.nextDueDate(for: noDate, from: date(2027, 1, 10), calendar: calendar),
-            calendar.startOfDay(for: date(2027, 1, 28)))
+            calendar.startOfDay(for: date(2027, 1, 31)))
         XCTAssertEqual(
             SubscriptionDueDate.nextDueDate(for: noDate, from: date(2027, 1, 29), calendar: calendar),
+            calendar.startOfDay(for: date(2027, 1, 31)))
+        XCTAssertEqual(
+            SubscriptionDueDate.nextDueDate(for: noDate, from: date(2027, 2, 1), calendar: calendar),
             calendar.startOfDay(for: date(2027, 2, 28)))
     }
 
@@ -825,7 +829,12 @@ final class HKOvernightLogicTests: XCTestCase {
         defer { _ = container } // mainContext 唔保留 container，唔加呢句 container 可能提早釋放令 SwiftData reset model 而 crash
         _ = StatementImporter.importCSV(text: text, context: context, ledgerName: "個人")
         var stored = try context.fetch(FetchDescriptor<LedgerTransaction>())
-        XCTAssertEqual(stored.count, 3)
+        // 同一檔兩筆完全相同、冇結餘欄分：跟 ImportExportRound7
+        // multiset 語意兩筆都係真交易照入；超大金額同壞行先跳過，
+        // 所以係惠康×2＋薪金＋東京酒店＝4，唔係 3。
+        XCTAssertEqual(stored.count, 4)
+        XCTAssertEqual(stored.filter { $0.merchant == "惠康" }.count, 2)
+        XCTAssertFalse(stored.contains { $0.merchant == "超大金額" })
         XCTAssertTrue(stored.allSatisfy { $0.status == .pending })
         let wellcome = stored.first { $0.merchant == "惠康" }
         XCTAssertEqual(wellcome?.direction, .expense)
@@ -839,7 +848,7 @@ final class HKOvernightLogicTests: XCTestCase {
         // 同一檔再入：全部重複，唔加新筆。
         let message = StatementImporter.importCSV(text: text, context: context, ledgerName: "個人")
         stored = try context.fetch(FetchDescriptor<LedgerTransaction>())
-        XCTAssertEqual(stored.count, 3)
+        XCTAssertEqual(stored.count, 4)
         XCTAssertTrue(message.contains("新增 0"), "實際：\(message)")
     }
 

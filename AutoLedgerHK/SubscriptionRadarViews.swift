@@ -300,6 +300,9 @@ enum SubscriptionRadar {
                 ).day ?? 0
             }
             let latestDayNumber = dayNumbers.last ?? 0
+            let daysOfMonth = sorted.map {
+                calendar.component(.day, from: $0.createdAt)
+            }
 
             // 串鏈：每種週期、每筆做起點。
             var chains: [Chain] = []
@@ -342,7 +345,27 @@ enum SubscriptionRadar {
                                 }
                                 if let deviation = deviation {
                                     var blocked = false
-                                    if !isTrial && !variableBill && deviation > 0.05 {
+                                    // ContinuousRound7：鏈已經有 ≥2 筆、扣款
+                                    // 日子定咗之後，下一步日子要接近上一筆
+                                    // （≤4 日，月尾 28–31 互相當接近，同
+                                    // ruleDayClose 一致）。以前 1 號鏈串到
+                                    // 11/1 之後，11/26（同商戶第二個訂閱、
+                                    // 同金額）gap 25 日喺窗入面就俾佢串埋，
+                                    // 兩條鏈重疊淨返一個候選。用上一筆日子
+                                    // 唔用鏈頭：7 日試用鏈頭日子任意，首筆
+                                    // 正價之後先係真 anchor。試用步本身唔受守衛。
+                                    if !isTrial, chainIndices.count >= 2,
+                                       spec.frequencyRaw != "yearly" {
+                                        let anchorDay = daysOfMonth[lastIndex]
+                                        let candidateDay = daysOfMonth[index]
+                                        if !(anchorDay >= 28 && candidateDay >= 28) {
+                                            let rawDiff = abs(anchorDay - candidateDay)
+                                            if min(rawDiff, 31 - rawDiff) > 4 {
+                                                blocked = true
+                                            }
+                                        }
+                                    }
+                                    if !blocked && !isTrial && !variableBill && deviation > 0.05 {
                                         // 目標嗰筆自己有上一週期同額系列 → 係另一個
                                         // 訂閱嘅扣款，唔係呢條鏈加價。
                                         var earlier = index - 1

@@ -556,7 +556,16 @@ extension FullFeatureLogicTests {
         }
         XCTAssertNotNil(ChingCSVImporter.parseDate("2026-10-19 23:34:56"))
         XCTAssertNotNil(ChingCSVImporter.parseDate("2026-10-19"))
-        XCTAssertNil(ChingCSVImporter.parseDate("19/10/2026"))
+        // 香港 dd/MM/yyyy 跟 ImportExportRound7 語意照認，
+        // 19/10 係 10 月 19 號，唔再回 nil。
+        let hkDayMonth = ChingCSVImporter.parseDate("19/10/2026")
+        XCTAssertNotNil(hkDayMonth)
+        if let hkDayMonth = hkDayMonth {
+            let parts = calendar.dateComponents([.year, .month, .day], from: hkDayMonth)
+            XCTAssertEqual(parts.year, 2026)
+            XCTAssertEqual(parts.month, 10)
+            XCTAssertEqual(parts.day, 19)
+        }
         XCTAssertNil(ChingCSVImporter.parseDate(""))
         XCTAssertNil(ChingCSVImporter.parseDate("唔係日期"))
     }

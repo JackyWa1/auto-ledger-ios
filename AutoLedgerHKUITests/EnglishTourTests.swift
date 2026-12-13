@@ -215,12 +215,13 @@ final class EnglishTourTests: XCTestCase {
         enSettingsRow(app, row: "Pending transactions", marker: "view-only")
         enSettingsRow(app, row: "Categories", marker: "Add custom category")
         enSettingsRow(app, row: "Tags", marker: "Tags are added when editing")
-        // Recurring: also pins the toolbar "+" VoiceOver label.
+        // Recurring: Settings opens the FeatureViews recurring page
+        // ("Rules" section + inline "Add Rule" form, no toolbar +;
+        // run331 hierarchy verified — the old "Recurring rules"
+        // section / toolbar label belong to another list view).
         if enTap(app, "Recurring transactions", containing: false) {
-            enAssert(app, "Recurring rules", containing: false, maxSwipes: 2)
-            XCTAssertTrue(app.buttons["Add recurring transaction"].firstMatch
-                            .waitForExistence(timeout: 3),
-                          "Recurring toolbar + missing VoiceOver label")
+            enAssert(app, "Rules", containing: false, maxSwipes: 2)
+            enAssert(app, "Add Rule", containing: false, maxSwipes: 4)
             enGoBack(app)
         } else {
             XCTFail("Settings row \"Recurring transactions\" not tappable")
@@ -301,21 +302,32 @@ final class EnglishTourTests: XCTestCase {
                     let nickname = app.textFields["e.g. CatFanMay"].firstMatch
                     XCTAssertTrue(nickname.waitForExistence(timeout: 3) && nickname.isHittable,
                                   "Nickname field (English placeholder) missing")
+                    // Dismiss the keyboard between fields (same pattern
+                    // as the passing Chinese wishlist test): typing the
+                    // next field while the keyboard covers it / swiping
+                    // with the keyboard up left a field empty in
+                    // run331, so submit stayed disabled.
+                    func dismissKeyboard() {
+                        let done = app.buttons["Done"].firstMatch
+                        if done.exists && done.isHittable {
+                            done.tap(); Thread.sleep(forTimeInterval: 0.4)
+                        }
+                    }
                     if nickname.isHittable { nickname.tap(); nickname.typeText("EnglishCat") }
+                    dismissKeyboard()
                     let title = app.textFields["Sum up your wish in one line"].firstMatch
                     XCTAssertTrue(title.waitForExistence(timeout: 3), "Title field missing")
                     if title.exists {
                         if !title.isHittable { app.swipeUp(); Thread.sleep(forTimeInterval: 0.3) }
                         if title.isHittable { title.tap(); title.typeText("English wish title") }
                     }
+                    dismissKeyboard()
                     let body = app.textViews.firstMatch
                     if body.waitForExistence(timeout: 3) {
                         if !body.isHittable { app.swipeUp(); Thread.sleep(forTimeInterval: 0.3) }
-                        body.tap(); body.typeText("English wish body")
+                        if body.isHittable { body.tap(); body.typeText("English wish body") }
                     }
-                    // Dismiss keyboard via its Done button if present.
-                    let done = app.buttons["Done"].firstMatch
-                    if done.exists && done.isHittable { done.tap(); Thread.sleep(forTimeInterval: 0.4) }
+                    dismissKeyboard()
                     XCTAssertTrue(submit.isEnabled, "Filled wish form submit should be enabled")
                     shot(app, "en-wishlist-form-filled")
                     let cancel = app.buttons["Cancel"].firstMatch

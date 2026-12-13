@@ -2645,7 +2645,11 @@ enum BankMessageParser {
         if haystack.contains("銀包") || haystack.contains("wallet") || haystack.contains("apple pay") {
             return "信用卡"
         }
-        if haystack.contains("銀行") || haystack.contains("bank") || haystack.contains("戶口") || haystack.contains("帳戶") {
+        // GH326：英文「debited from account／credited to account」
+        // 同中文戶口一樣係銀行戶口，唔好跌做現金（裸 account
+        // 唔算，商戶名／accounting 費用唔好誤中）。
+        if haystack.contains("銀行") || haystack.contains("bank") || haystack.contains("戶口") || haystack.contains("帳戶")
+            || haystack.contains("debited from") || haystack.contains("credited to") {
             return "銀行"
         }
         return "現金"
@@ -20936,7 +20940,12 @@ enum BankMessageParser {
         // Round66：沖正／拒付／部分退款／兌現貼住金額嗰陣
         // 係交易金額，贏結餘字眼。
         "沖正", "拒付", "部分退款", "兌現", "chargeback",
-        "reversal", "partial refund"
+        "reversal", "partial refund",
+        // GH326：實付／實收／淨額貼住金額嗰陣係入帳主金額，
+        // 要贏遠處「原價」結餘扣分——油站「原價…折扣…
+        // 實付 HKD 540 已扣賬」以前主金額分數俾原價拖到
+        // ≤0，誤標「金額附近冇交易關鍵字」待確認。
+        "實付", "實收", "淨額", "net amount", "net pay"
     ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
         + homeownerExpenseKeywords + investmentCategoryKeywords
         + weddingCategoryKeywords + babyCategoryKeywords

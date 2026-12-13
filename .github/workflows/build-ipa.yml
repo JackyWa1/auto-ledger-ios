@@ -311,9 +311,18 @@ jobs:
           test "$NAME" = "Meowneys"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$APP_PATH/Info.plist"
           ls "$APP_PATH" | grep -E '^AppIcon' || true
-          for icon in AppIcon20x20@2x.png AppIcon20x20@3x.png AppIcon29x29@2x.png AppIcon29x29@3x.png AppIcon40x40@2x.png AppIcon40x40@3x.png AppIcon60x60@2x.png AppIcon60x60@3x.png Assets.car; do
+          # run331 實測（Xcode 27.2 actool）：全尺寸 icon set 編譯後
+          # 只有主 icon AppIcon60x60@2x 同 iPad 76@2x 係 loose PNG，
+          # 20/29/40pt 等 rendition 全部入 Assets.car，唔會逐張出檔。
+          # 舊驗證要求 8 張 loose PNG 必定誤殺一個本身 build 成功嘅
+          # IPA。改驗：Assets.car 存在、主 icon loose 檔存在、
+          # assetutil 列得出 AppIcon rendition（通知圖標靠佢）。
+          for icon in AppIcon60x60@2x.png Assets.car; do
             test -f "$APP_PATH/$icon" || { echo "::error::missing $icon"; exit 1; }
           done
+          xcrun assetutil --info "$APP_PATH/Assets.car" > /tmp/assets-info.txt
+          grep -q "AppIcon" /tmp/assets-info.txt || { echo "::error::Assets.car has no AppIcon rendition"; exit 1; }
+          grep -c "AppIcon" /tmp/assets-info.txt || true
           for plist in "$APP_PATH"/PlugIns/*.appex/Info.plist "$APP_PATH"/Watch/*.app/Info.plist; do
             [ -f "$plist" ] || continue
             echo "$plist: $(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$plist")"

@@ -201,7 +201,7 @@ final class OvernightTourTests: XCTestCase {
 
         // 搜尋：開、打字篩選、清除、取消收埋。
         XCTAssertTrue(tapText("搜尋交易", maxSwipes: 0))
-        XCTAssertTrue(typeIntoField("搜尋商戶、備註、戶口、分類、標籤", text: "茶餐廳"))
+        XCTAssertTrue(typeIntoField("搜尋商戶、備註、戶口、分類、標籤、金額", text: "茶餐廳"))
         dismissKeyboard()
         assertText("茶餐廳", containing: false, maxSwipes: 2)
         XCTAssertTrue(tapText("清除搜尋", maxSwipes: 0), "清除搜尋掣搵唔到")
@@ -362,8 +362,11 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapTab(1))
         // 方向切換（最頂嗰排）。
         XCTAssertTrue(tapText("收入", maxSwipes: 0))
-        assertText("收入分類", maxSwipes: 2)
-        XCTAssertTrue(tapText("轉帳", maxSwipes: 0))
+        // 分類卡喺趨勢／儲蓄卡下面，2 下碌唔到（run331）；碌到之後
+        // 要碌返頂，先撳得返方向切換同期間掣。
+        assertText("收入分類", maxSwipes: 6)
+        for _ in 0..<6 { app.swipeDown(); wait(0.2) }
+        XCTAssertTrue(tapText("轉帳", maxSwipes: 2))
         assertText("轉帳", maxSwipes: 0)
         XCTAssertTrue(tapText("支出", maxSwipes: 0))
         // 期間箭嘴＋粒度。
@@ -462,7 +465,12 @@ final class OvernightTourTests: XCTestCase {
         // 目錄：展開、音樂分類、搜尋無結果、搜尋 Spotify、撳計劃入編輯器。
         XCTAssertTrue(tapText("香港常用訂閱目錄", containing: true, maxSwipes: 8),
                       "訂閱目錄入口搵唔到")
-        XCTAssertTrue(scrollToText("搜尋服務…", maxSwipes: 6))
+        let catalogSearch = app.textFields["搜尋服務…"].firstMatch
+        for _ in 0..<8 where !(catalogSearch.exists && catalogSearch.isHittable) {
+            app.swipeUp(); wait(0.3)
+        }
+        XCTAssertTrue(catalogSearch.exists && catalogSearch.isHittable,
+                      "目錄搜尋欄搵唔到")
         XCTAssertTrue(tapText("音樂", maxSwipes: 2), "目錄音樂分類 chip 搵唔到")
         assertText("Spotify", maxSwipes: 4)
         XCTAssertTrue(typeIntoField("搜尋服務…", text: "zzzznope"))
@@ -499,7 +507,10 @@ final class OvernightTourTests: XCTestCase {
         settingsRow("待確認交易", marker: "呢版只係睇")
         settingsRow("分類", marker: "新增自訂分類")
         settingsRow("標籤", marker: "標籤喺編輯交易")
-        settingsRow("定期交易", marker: "定期交易規則") // 結構標記，唔靠種子規則商戶名
+        // 設定「定期交易」入嘅係 FeatureViews 定期頁（「規則」+
+        // 「新增規則」inline form），唔係 LedgerSubviews 嗰版
+        // 「定期交易規則」section（run331 hierarchy 實測）。
+        settingsRow("定期交易", marker: "新增規則")
         settingsRow("戶口分組", marker: "總資產淨值", sheet: true)
         settingsRow("貨幣", marker: "顯示貨幣")
         settingsRow("一般", marker: "語言")
@@ -568,7 +579,7 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapText("加入 HK$1 測試交易", containing: true, maxSwipes: 8),
                       "測試交易掣搵唔到")
         wait(0.6)
-        XCTAssertTrue(scrollToText("刪除測試交易", maxSwipes: 4), "加入測試交易後冇刪除掣")
+        XCTAssertTrue(scrollToText("刪除測試交易", containing: true, maxSwipes: 4), "加入測試交易後冇刪除掣")
         XCTAssertTrue(tapText("刪除測試交易", containing: true, maxSwipes: 0))
         wait(0.6)
         // 教學展開。
