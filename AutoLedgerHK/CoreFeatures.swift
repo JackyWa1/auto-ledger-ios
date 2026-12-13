@@ -9072,7 +9072,26 @@ enum LocalAIAnswer {
                 topicScopeZh = scopeLabel
                 topicScopeEn = scopeLabelLower
             } else {
-                pool = topic.direction == .transfer ? confirmed : spending
+                // GH343：今個月主題總額唔計未來日期交易
+                // （同今年 explicitPeriod 上界一致）——
+                // confirmed(in: month) 包埋月內未來日子，
+                // 「今個月副業收入／捐款幾多」會多計一筆
+                // 未到嘅錢。上個月全月已過，照計全月；
+                // 通用今個月總額／預算包未來嘅既有規格
+                // 唔受影響，呢度只收窄主題分支。
+                let monthPool = topic.direction == .transfer
+                    ? confirmed : spending
+                if monthOffset == 0 {
+                    let calendar = Calendar.current
+                    let tomorrowStart = calendar.date(
+                        byAdding: .day, value: 1,
+                        to: calendar.startOfDay(for: now)) ?? now
+                    pool = monthPool.filter {
+                        $0.createdAt < tomorrowStart
+                    }
+                } else {
+                    pool = monthPool
+                }
                 topicScopeZh = monthLabel
                 topicScopeEn = monthLabelLower
             }

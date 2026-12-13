@@ -2303,6 +2303,52 @@ enum BankMessageParser {
             category = .other
         }
 
+        // GH342：信用卡還款順帶提主題開支（婚宴訂金／嬰兒
+        // 車／裝修訂金／退休金／緊急援助金）分類跟返主題
+        // （GH341 規格），喺分類段最尾再定一次，唔俾上面
+        // debt／creditCard／bankFees／eWallet 等「其他」
+        // 覆寫蓋走——GH341 只守 debt 同 creditCard 兩處，
+        // 嬰兒車（購物）／裝修訂金（家居）仍然俾後面覆寫
+        // 做其他，婚宴／退休／緊急嗰陣 creditCard 係 nil
+        // 先冇事。守衛同 GH341 一致：只限還卡數／結餘
+        // 轉戶／信用卡還款，貸款供款／財務費用／年費／
+        // 簽賬唔入，嗰啲照舊其他；冇主題嘅還卡數照舊其他。
+        let repaymentTopicGuarded =
+            (debt == .cardTransfer || debt == .balanceTransfer
+             || creditCard == .repayment)
+            && !(debt != nil && debt != .cardTransfer
+                 && debt != .balanceTransfer)
+            && !(creditCard != nil && creditCard != .repayment)
+        if repaymentTopicCategory, repaymentTopicGuarded {
+            if wedding != nil {
+                category = .social
+            }
+            if baby != nil,
+               let babyCat = babyCategory(
+                   in: merchantLower + " " + lower,
+                   merchantLower: merchantLower) {
+                category = babyCat
+            }
+            if renovation != nil,
+               let renovationCat = renovationCategory(
+                   in: merchantLower + " " + lower,
+                   merchantLower: merchantLower) {
+                category = renovationCat
+            }
+            if retirement != nil,
+               let retirementCat = retirementCategory(
+                   in: merchantLower + " " + lower,
+                   merchantLower: merchantLower) {
+                category = retirementCat
+            }
+            if emergencyFund != nil,
+               let emergencyCat = emergencyFundCategory(
+                   in: merchantLower + " " + lower,
+                   merchantLower: merchantLower) {
+                category = emergencyCat
+            }
+        }
+
         // 7. 其他不確定因素。
         if best.currencyAmbiguous {
             reviewReasons.append(AppLanguage.text("貨幣符號有歧義（例如 ¥ / 元）", "Currency symbol is ambiguous (e.g. ¥ / 元)"))
@@ -10888,6 +10934,16 @@ enum BankMessageParser {
                                "按金退回", "入貨", "檔租",
                                "代購收入", "團購", "寄賣",
                                "二手賣出", "副業", "股票",
+                               // GH343：賣出／轉賣收入係副業
+                               // 薪金，唔俾 Carousell 購物商戶
+                               // 名搶做購物（以前排除表只有
+                               // 「二手賣出／副業」，「Carousell
+                               // 賣出收入」冇中排除，classify
+                               // 購物預檢行先過副業預檢）。
+                               "賣出收入", "轉賣收入",
+                               "轉售收入", "二手收入",
+                               "carousell收入", "旋轉拍賣收入",
+                               "廣告收益", "直播打賞",
                                "基金", "投資", "股息",
                                "強積金", "訂閱", "netflix",
                                "spotify", "apple.com/bill",
@@ -14412,6 +14468,15 @@ enum BankMessageParser {
                                // 喺度排除，交返 gig／副業判斷。
                                "平台佣金", "平台抽佣",
                                "寄賣佣金",
+                               // GH343：副業課程／副業書係
+                               // 教育支出——salaryKeywords
+                               // 包裸「副業」（副業收入），
+                               // 明講已付款嗰陣 salaryKind
+                               // 判 expense，salaryCategory
+                               // 歸雜費，搶走教育分類。
+                               "副業課程", "副業書",
+                               "網店課程", "代購課程",
+                               "side hustle course",
                                "股票", "基金認購", "新股",
                                "保費", "捐款", "月捐",
                                "慈善", "租金", "交租",
@@ -17469,6 +17534,21 @@ enum BankMessageParser {
         if merchantIsHomeOrUnknown,
            containsAny(haystackAll, homeownerExpenseKeywords) {
             return .home
+        }
+        // GH343：副業課程／副業書歸教育，要喺商戶表
+        // 之前判——parse 抽到商戶名「副業」，商戶表
+        // 裸「副業」係薪金，行先過下面 Round33 guard
+        // 就會歸薪金（salaryKind 已排除課程，唔再歸
+        // 雜費）。只限商戶本身係副業／未知商戶嗰陣
+        // 拗，零售商戶（惠康買副業書超市、誠品教育）
+        // 照跟商戶表；明講收入（教課程收錢）唔入。
+        if containsAny(merchantLower + " " + messageLower,
+                       ["副業課程", "副業書"]),
+           !containsAny(messageLower, ["收入", "收益"]),
+           merchant == unknownMerchant
+               || containsAny(merchantLower,
+                              ["副業課程", "副業書", "副業"]) {
+            return .education
         }
         // (a) 先用商戶名對商戶表判斷，淨係睇商戶名。
         for (category, keywords) in merchantCategoryTable where containsAny(merchantLower, keywords) {
