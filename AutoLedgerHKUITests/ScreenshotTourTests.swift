@@ -41,10 +41,29 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     /// query 入面而家撳得到嘅元素，依畫面由上到下排。
-    private func hittableElements(_ query: XCUIElementQuery) -> [XCUIElement] {
-        query.allElementsBoundByIndex
-            .filter { $0.isHittable }
-            .sorted { $0.frame.minY < $1.frame.minY }
+    /// GH335：同 OvernightTour 一致——中心俾鍵盤遮住嘅元素
+    /// isHittable 都回 true，tap 會撳中鍵盤（儲存掣實證風險）；
+    /// frame 用 snapshot() 一次過攞，排序唔再逐個重新 snapshot
+    /// （CI 慢機 snapshot timeout）。鍵盤 toolbar「完成」中心
+    /// 喺鍵盤上面，唔受影響。
+    private func hittableElements(_ query: XCUIElementQuery,
+                                  keyboardTop: CGFloat) -> [XCUIElement] {
+        var candidates: [(element: XCUIElement, frame: CGRect)] = []
+        for element in query.allElementsBoundByIndex {
+            guard let frame = try? element.snapshot().frame,
+                  frame.width > 0, frame.height > 0,
+                  frame.midY < keyboardTop, element.isHittable else { continue }
+            candidates.append((element, frame))
+        }
+        return candidates.sorted { $0.frame.minY < $1.frame.minY }.map { $0.element }
+    }
+
+    private func keyboardTop() -> CGFloat {
+        let keyboard = app.keyboards.firstMatch
+        guard let frame = try? keyboard.snapshot().frame, frame.height > 0 else {
+            return .greatestFiniteMagnitude
+        }
+        return frame.minY
     }
 
     /// 搵一個撳得到嘅 button／staticText（exact label 或 containing）。
@@ -53,8 +72,9 @@ final class ScreenshotTourTests: XCTestCase {
     private func findTappable(_ text: String, containing: Bool, bottommost: Bool) -> XCUIElement? {
         let format = containing ? "label CONTAINS %@" : "label == %@"
         let predicate = NSPredicate(format: format, text)
+        let top = keyboardTop()
         for query in [app.buttons.matching(predicate), app.staticTexts.matching(predicate), app.textFields.matching(predicate)] {
-            let candidates = hittableElements(query)
+            let candidates = hittableElements(query, keyboardTop: top)
             if let element = bottommost ? candidates.last : candidates.first {
                 return element
             }
@@ -225,23 +245,103 @@ final class ScreenshotTourTests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end)
     }
 
-    /// 填 text field（label／placeholder 其中一樣啱就得），搵唔到回 false。
+    /// 將欄碌入畫面安全帶（方向按 frame，有界 10 碌／30 秒）。
+    /// GH335：商戶欄喺 Form 下半部、金額欄喺上半部，填完
+    /// 一個另一個就離屏；舊版只查 isHittable，離屏就靜靜雞
+    /// 回 false，金額入唔到、儲存掣 disable，巡遊影唔到
+    /// filled 狀態。snapshot() throwing，timeout 嗰圈重查
+    /// 唔碌、唔記錄 failure。
+    @discardableResult
+    private func scrollFieldIntoView(_ field: XCUIElement) -> Bool {
+        guard field.waitForExistence(timeout: 8) else { return false }
+        let window = app.windows.firstMatch.frame
+        let deadline = Date().addingTimeInterval(30)
+        var swipes = 0
+        var inBandWaits = 0
+        while true {
+            if let frame = try? field.snapshot().frame,
+               frame.width > 0, frame.height > 0 {
+                if frame.minY >= window.minY + 70, frame.maxY <= window.maxY - 70 {
+                    let top = keyboardTop()
+                    if frame.midY < top, field.isHittable { return true }
+                    if frame.midY >= top {
+                        dismissKeyboard()
+                        wait(0.4)
+                        if field.isHittable, frame.midY < keyboardTop() {
+                            return true
+                        }
+                        guard swipes < 10, Date() < deadline else { return false }
+                        app.swipeUp(); swipes += 1; wait(0.3)
+                        continue
+                    }
+                    inBandWaits += 1
+                    guard inBandWaits <= 12, Date() < deadline else { return false }
+                    wait(0.4)
+                    continue
+                }
+                guard swipes < 10, Date() < deadline else {
+                    return field.isHittable && frame.midY < keyboardTop()
+                }
+                if frame.midY > window.midY { app.swipeUp() } else { app.swipeDown() }
+            } else {
+                inBandWaits += 1
+                guard inBandWaits <= 12, Date() < deadline else { return false }
+                wait(0.4)
+                continue
+            }
+            swipes += 1
+            wait(0.3)
+        }
+    }
+
+    /// 填 text field，驗到 value 真係入咗先回 true。
+    /// GH335（235 keyboard focus）：sheet 動畫未完嗰陣 tap
+    /// 商戶欄落空，舊版照 typeText，XCTest 記錄「Neither
+    /// element nor any descendant has keyboard focus」硬
+    /// failure。而家撳完用 predicate 等 focus，有界重撳
+    /// 三次，攞到 focus 先打字；打完驗 value，入唔到清走
+    /// 重打一次（同 OvernightTour typeIntoField 一致）。
     @discardableResult
     private func typeIntoField(_ label: String, text: String) -> Bool {
         let field = app.textFields[label].firstMatch
-        guard field.waitForExistence(timeout: 3), field.isHittable else { return false }
-        field.tap()
-        wait(0.3)
-        field.typeText(text)
-        wait(0.3)
-        return true
+        guard scrollFieldIntoView(field) else { return false }
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for attempt in 0..<2 {
+            var hasFocus = false
+            for _ in 0..<3 where !hasFocus {
+                field.tap()
+                let expectation = XCTNSPredicateExpectation(predicate: focused,
+                                                            object: field)
+                hasFocus = wait(for: [expectation], timeout: 3) == .completed
+                if !hasFocus { wait(0.3) }
+            }
+            guard hasFocus else {
+                dismissKeyboard()
+                _ = scrollFieldIntoView(field)
+                continue
+            }
+            if attempt > 0 {
+                let existing = (field.value as? String) ?? ""
+                if !existing.isEmpty, existing != label {
+                    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,
+                                          count: existing.count + 2))
+                    wait(0.2)
+                }
+            }
+            field.typeText(text)
+            wait(0.3)
+            if ((field.value as? String) ?? "").contains(text) { return true }
+            dismissKeyboard()
+            _ = scrollFieldIntoView(field)
+        }
+        return ((field.value as? String) ?? "").contains(text)
     }
 
     /// 撳 Toggle 開關（switch 元素，label containing）。
     @discardableResult
     private func tapSwitch(_ label: String) -> Bool {
         let predicate = NSPredicate(format: "label CONTAINS %@", label)
-        guard let toggle = hittableElements(app.switches.matching(predicate)).first else {
+        guard let toggle = hittableElements(app.switches.matching(predicate), keyboardTop: keyboardTop()).first else {
             return false
         }
         let before = toggle.value as? String
@@ -282,7 +382,12 @@ final class ScreenshotTourTests: XCTestCase {
             snap("03-add-transaction-sheet")
             typeIntoField("說明（商戶）", text: "UITestMerchant")
             dismissKeyboard()
-            typeIntoField("0.00", text: "12.34")
+            // GH335：金額欄 accessibility label 係「金額」，
+            // 0.00 只係 placeholder；用 0.00 查欄永遠查唔到、
+            // 金額入唔到、儲存掣一直 disable（OvernightTour
+            // GH333 已實證，呢度係同一 latent bug）。
+            typeIntoField("金額", text: "12.34")
+            dismissKeyboard()
             if tapIfExists("分類", maxSwipes: 0) {
                 snap("04-add-category-grid")
                 if !tapIfExists("餐飲", maxSwipes: 2) {

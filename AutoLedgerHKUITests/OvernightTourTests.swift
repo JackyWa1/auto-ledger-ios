@@ -31,25 +31,46 @@ final class OvernightTourTests: XCTestCase {
         add(attachment)
     }
 
-    private func hittable(_ query: XCUIElementQuery) -> [XCUIElement] {
+    /// 鍵盤頂 Y（冇鍵盤回無限大）。GH335：一次 find 查三種
+    /// query，以前每種都重新查鍵盤 exists＋frame，成個搜尋
+    /// loop 嘅 snapshot 數目翻倍，CI 慢機直接 snapshot timeout
+    /// （CRUD 153 實證）。而家 find 只查一次傳入嚟。
+    private func keyboardTop() -> CGFloat {
+        let keyboard = app.keyboards.firstMatch
+        guard let frame = try? keyboard.snapshot().frame, frame.height > 0 else {
+            return .greatestFiniteMagnitude
+        }
+        return frame.minY
+    }
+
+    private func hittable(_ query: XCUIElementQuery,
+                          keyboardTop knownKeyboardTop: CGFloat? = nil) -> [XCUIElement] {
         // GH334：isHittable 喺鍵盤遮住元素嗰陣都回 true（貼上文字
         // 「本機解析做草稿」掣中心喺鍵盤下面，tap 撳中鍵盤、解析
         // 冇發生）。中心俾鍵盤遮住嘅元素當唔 hittable，searchText
         // 先會收鍵盤／碌開再撳。鍵盤 toolbar「完成」中心喺鍵盤
         // 上面，唔受影響。
-        let keyboard = app.keyboards.firstMatch
-        let keyboardTop = keyboard.exists ? keyboard.frame.minY : CGFloat.greatestFiniteMagnitude
-        return query.allElementsBoundByIndex
-            .filter { $0.isHittable && $0.frame.midY < keyboardTop }
-            .sorted { $0.frame.minY < $1.frame.minY }
+        // GH335：frame 用 snapshot() 一次過攞（throwing，timeout
+        // 唔會記錄成 test failure），中心喺鍵盤下面嘅唔使再查
+        // isHittable；排序用已攞到嘅 frame，唔再逐個重新 snapshot。
+        let top = knownKeyboardTop ?? keyboardTop()
+        var candidates: [(element: XCUIElement, frame: CGRect)] = []
+        for element in query.allElementsBoundByIndex {
+            guard let frame = try? element.snapshot().frame,
+                  frame.width > 0, frame.height > 0, frame.midY < top,
+                  element.isHittable else { continue }
+            candidates.append((element, frame))
+        }
+        return candidates.sorted { $0.frame.minY < $1.frame.minY }.map { $0.element }
     }
 
     private func find(_ text: String, containing: Bool, bottommost: Bool = false) -> XCUIElement? {
         let predicate = NSPredicate(format: containing ? "label CONTAINS %@" : "label == %@", text)
+        let top = keyboardTop()
         for query in [app.buttons.matching(predicate),
                       app.staticTexts.matching(predicate),
                       app.textFields.matching(predicate)] {
-            let candidates = hittable(query)
+            let candidates = hittable(query, keyboardTop: top)
             if let element = bottommost ? candidates.last : candidates.first { return element }
         }
         return nil
@@ -71,9 +92,12 @@ final class OvernightTourTests: XCTestCase {
         for query in [app.buttons.matching(predicate),
                       app.staticTexts.matching(predicate),
                       app.textFields.matching(predicate)] {
-            for element in query.allElementsBoundByIndex where element.exists {
-                let frame = element.frame
-                guard frame.width > 0, frame.height > 0 else { continue }
+            for element in query.allElementsBoundByIndex {
+                // GH335：snapshot() 一次過驗存在＋攞 frame（舊版
+                // exists＋frame 兩次 snapshot）；throw 即當冇呢個
+                // match，唔好俾 snapshot timeout 記錄成 failure。
+                guard let frame = try? element.snapshot().frame,
+                      frame.width > 0, frame.height > 0 else { continue }
                 let distance = abs(frame.midY - window.midY)
                 if distance < bestDistance {
                     bestDistance = distance
@@ -101,11 +125,12 @@ final class OvernightTourTests: XCTestCase {
             }
             guard swipesLeft > 0, Date() < deadline else { return nil }
             if let target = anyMatch(text, containing: containing),
-               target.frame.width > 0, target.frame.height > 0 {
+               let targetFrame = try? target.snapshot().frame,
+               targetFrame.width > 0, targetFrame.height > 0 {
                 let window = app.windows.firstMatch.frame
-                if target.frame.midY > window.maxY - 60 {
+                if targetFrame.midY > window.maxY - 60 {
                     app.swipeUp()
-                } else if target.frame.midY < window.minY + 60 {
+                } else if targetFrame.midY < window.minY + 60 {
                     app.swipeDown()
                 } else {
                     // 喺畫面入面但唔 hittable：俾鍵盤／toast 遮住。
@@ -145,37 +170,104 @@ final class OvernightTourTests: XCTestCase {
     }
 
     /// 將已知元素碌入畫面安全帶（上下各留 70pt，避開 nav bar／
-    /// tab bar／FAB），方向按 frame 決定，有界 10 碌／12 秒。
+    /// tab bar／FAB），方向按 frame 決定，有界 10 碌／30 秒。
     /// GH333：貼上文字欄／許願詳細欄以前只碌一下就硬撳，欄仲喺
     /// fold 下面嗰陣 tap/typeText 全部落空，之後成串 assert cascade。
+    /// GH335（CRUD 153 snapshot timeout＋目錄 658 碌唔返）：
+    /// - 舊版每圈查 window.frame／element.frame／keyboard.exists／
+    ///   keyboard.frame／element.isHittable 五次 snapshot，目錄
+    ///   hierarchy 大嗰陣 12 秒死線碌兩三下就燒晒，欄未入畫面
+    ///   已經判死；而家 window frame 只查一次、element 用
+    ///   snapshot() 一次過攞 frame、鍵盤同 isHittable 只喺
+    ///   frame 已入安全帶先查（短路），死線放寬到同 searchText
+    ///   一致嘅 30 秒（碌數上限不變，唔係放寬 assert）。
+    /// - snapshot() 係 throwing：timeout 嗰圈等一等重查，唔碌、
+    ///   唔俾 XCTest 記錄「Failed to get matching snapshot」。
+    /// - towardTop：已知元素喺上面（目錄搜尋欄碌返上去）而
+    ///   lazy 內容未 materialize、frame 攞唔到嗰陣，向下碌
+    ///   （內容向下移）搵返佢，唔好舊版一律 swipeUp 越碌越遠。
     @discardableResult
-    private func scrollIntoView(_ element: XCUIElement, maxSwipes: Int = 10) -> Bool {
-        guard element.waitForExistence(timeout: 3) else { return false }
-        let deadline = Date().addingTimeInterval(12)
-        for _ in 0..<maxSwipes {
-            let window = app.windows.firstMatch.frame
-            let frame = element.frame
-            // GH334：安全帶底要避開鍵盤頂，唔係欄中心俾鍵盤遮住
-            // 都當入咗畫面，tap 落鍵盤度（許願標題欄實證）。
-            let keyboard = app.keyboards.firstMatch
-            let safeBottom = keyboard.exists
-                ? min(window.maxY - 70, keyboard.frame.minY - 10)
-                : window.maxY - 70
-            if element.isHittable, frame.minY >= window.minY + 70,
-               frame.maxY <= safeBottom {
-                return true
-            }
-            guard Date() < deadline else { break }
-            if frame.height == 0 || frame.midY > window.midY {
-                app.swipeUp()
+    private func scrollIntoView(_ element: XCUIElement, maxSwipes: Int = 10,
+                                towardTop: Bool = false) -> Bool {
+        // 欄可能仲喺 sheet 呈現動畫／lazy row 未 materialize：
+        // 等耐啲先判死（舊版 3 秒，CRUD 新增交易 sheet 慢機
+        // 未出齊就 timeout）。towardTop 嗰陣唔等死：元素可能
+        // 要碌返上去先 materialize，落 loop 碌住等。
+        if !towardTop {
+            guard element.waitForExistence(timeout: 8) else { return false }
+        }
+        let window = app.windows.firstMatch.frame
+        let deadline = Date().addingTimeInterval(30)
+        var swipes = 0
+        var inBandWaits = 0
+        while true {
+            if let frame = try? element.snapshot().frame,
+               frame.width > 0, frame.height > 0 {
+                // GH334：安全帶底要避開鍵盤頂，唔係欄中心俾鍵盤遮住
+                // 都當入咗畫面，tap 落鍵盤度（許願標題欄實證）。
+                // 鍵盤只喺 frame 已入 window 安全帶先查，慳 snapshot。
+                if frame.minY >= window.minY + 70, frame.maxY <= window.maxY - 70 {
+                    let top = keyboardTop()
+                    if frame.midY < top, element.isHittable { return true }
+                    if frame.midY >= top {
+                        // 俾鍵盤遮住：收鍵盤再查；收唔到就碌上
+                        // 將欄推到鍵盤上面，唔好等死線燒晒。
+                        dismissKeyboard()
+                        wait(0.4)
+                        if element.isHittable, frame.midY < keyboardTop() {
+                            return true
+                        }
+                        guard swipes < maxSwipes, Date() < deadline else {
+                            return false
+                        }
+                        app.swipeUp(); swipes += 1; wait(0.3)
+                        continue
+                    }
+                    // 入咗安全帶但唔 hittable（toast／動畫遮住）：
+                    // 有界等遮擋消失（約 5 秒），唔碌、唔燒死線。
+                    inBandWaits += 1
+                    guard inBandWaits <= 12, Date() < deadline else { return false }
+                    wait(0.4)
+                    continue
+                }
+                guard swipes < maxSwipes, Date() < deadline else {
+                    return element.isHittable && frame.midY < keyboardTop()
+                }
+                if frame.midY > window.midY { app.swipeUp() } else { app.swipeDown() }
             } else {
-                app.swipeDown()
+                // 元素未 materialize／snapshot timeout：towardTop
+                // 就向下碌搵返，否則等佢出現；有界唔無限等。
+                guard swipes < maxSwipes, Date() < deadline else { return false }
+                if towardTop {
+                    app.swipeDown()
+                } else {
+                    inBandWaits += 1
+                    guard inBandWaits <= 12 else { return false }
+                    wait(0.4); continue
+                }
             }
+            swipes += 1
             wait(0.3)
         }
-        let keyboard = app.keyboards.firstMatch
-        let keyboardTop = keyboard.exists ? keyboard.frame.minY : CGFloat.greatestFiniteMagnitude
-        return element.exists && element.isHittable && element.frame.midY < keyboardTop
+    }
+
+    /// 撳欄之後等佢真係攞到 keyboard focus，先好 typeText。
+    /// GH335：sheet 動畫未完／欄俾人遮住嗰陣 tap 落空，之後
+    /// typeText 會俾 XCTest 記錄「Neither element nor any
+    /// descendant has keyboard focus」硬 failure（ScreenshotTour
+    /// 235 實證），唔係回 false 咁簡單。有界重撳三次，每次
+    /// 用 predicate 等 focus，攞唔到就回 false 等 caller assert。
+    @discardableResult
+    private func focusField(_ element: XCUIElement) -> Bool {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<3 {
+            element.tap()
+            let expectation = XCTNSPredicateExpectation(predicate: focused,
+                                                        object: element)
+            if wait(for: [expectation], timeout: 3) == .completed { return true }
+            wait(0.3)
+        }
+        return false
     }
 
     /// 有界等掣 enable（toast／動畫／state 更新期間唔好即刻判死）。
@@ -212,6 +304,54 @@ final class OvernightTourTests: XCTestCase {
     private func dismissKeyboard() {
         guard app.keyboards.firstMatch.exists else { return }
         if let done = find("完成", containing: false) { done.tap(); wait(0.4) }
+    }
+
+    /// 撳帳目頁固定頁首掣（篩選／上個月／下個月）。
+    /// GH335：頁首喺 List 外面嘅 VStack，永遠唔會碌走；舊版
+    /// 用 searchText 碌住搵「篩選」，只會將 List 碌離待確認區、
+    /// 燒 30 秒死線，menu 開咗但清除掣未 materialize 嗰陣
+    /// 第二次重撳仲會喺 menu 開住嗰陣亂碌（355 實證）。而家
+    /// 直接等掣 hittable（搜尋欄收起動畫完）先撳，唔碌。
+    @discardableResult
+    private func tapHeaderButton(_ label: String) -> Bool {
+        let button = app.buttons[label].firstMatch
+        guard button.waitForExistence(timeout: 5) else { return false }
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if button.isHittable {
+                button.tap(); wait(0.5); return true
+            }
+            wait(0.2)
+        }
+        return false
+    }
+
+    /// 將帳目 List 碌返頂，令待確認區（List 第一個 section）
+    /// 入返畫面。GH335：搜尋 assert 碌落去搵茶餐廳之後，清
+    /// 搜尋／切月份都唔會重置 List 捲動位置，待確認區喺上面
+    /// 離屏、lazy row 未 materialize；舊版 maxSwipes 2 嘅
+    /// searchText 先盲碌上（越碌越遠）先碌返落，碌數唔夠
+    /// 返唔到頂，確認的士／查看全部／編輯成串搵唔到
+    /// （377-390 實證）。待確認位置已知喺頂：只向下碌
+    /// （內容向下移返頂），有界 10 下，唔碌上。
+    @discardableResult
+    private func scrollLedgerToPending() -> Bool {
+        let deadline = Date().addingTimeInterval(30)
+        let window = app.windows.firstMatch.frame
+        for _ in 0...10 {
+            if find("待確認交易", containing: false) != nil { return true }
+            guard Date() < deadline else { return false }
+            // 標題已入畫面但俾 toast／動畫遮住唔 hittable：
+            // 等遮擋消失，唔好碌走佢。
+            if let header = anyMatch("待確認交易", containing: false),
+               let frame = try? header.snapshot().frame,
+               frame.midY >= window.minY, frame.midY <= window.maxY {
+                wait(0.4)
+                continue
+            }
+            app.swipeDown(); wait(0.3)
+        }
+        return find("待確認交易", containing: false) != nil
     }
 
     private func drag(fromX: CGFloat, fromY: CGFloat, toX: CGFloat, toY: CGFloat) {
@@ -253,7 +393,11 @@ final class OvernightTourTests: XCTestCase {
         let field = app.textFields[label].firstMatch
         guard scrollIntoView(field) else { return false }
         for attempt in 0..<2 {
-            field.tap(); wait(0.3)
+            guard focusField(field) else {
+                dismissKeyboard()
+                _ = scrollIntoView(field)
+                continue
+            }
             if attempt > 0 {
                 // 清走上次可能入咗嘅半截字，先再打過。
                 let existing = (field.value as? String) ?? ""
@@ -279,7 +423,11 @@ final class OvernightTourTests: XCTestCase {
         let expected = verify ?? text
         guard scrollIntoView(editor) else { return false }
         for attempt in 0..<2 {
-            editor.tap(); wait(0.3)
+            guard focusField(editor) else {
+                dismissKeyboard()
+                _ = scrollIntoView(editor)
+                continue
+            }
             if attempt > 0 {
                 let existing = (editor.value as? String) ?? ""
                 if !existing.isEmpty {
@@ -344,37 +492,50 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapText("清除搜尋", maxSwipes: 0), "清除搜尋掣搵唔到")
         XCTAssertTrue(tapText("取消", maxSwipes: 0), "搜尋取消掣搵唔到")
 
-        // 篩選 menu：開到、清除篩選收得返。搜尋嗰陣碌過版面，
-        // 頁首可能離屏，要方向感知碌返去先撳（GH333：maxSwipes 0
-        // 喺頁首離屏嗰陣永遠撳唔到，之後月份／待確認成串 cascade）。
-        // Menu 第一下可能俾鍵盤收起動畫食咗，有界重試一次。
+        // 篩選 menu：開到、清除篩選收得返。GH335：篩選掣喺
+        // 固定頁首，唔使碌（見 tapHeaderButton）；menu 開咗
+        // 之後等清除掣 hittable 有界 10 秒（慢機 menu 動畫＋
+        // snapshot 耐），真係冇開先重撳一次，唔好 menu 開住
+        // 嗰陣再撳篩選／亂碌將 menu 閂走。
         let clearFilter = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@", "清除篩選")).firstMatch
         var menuOpened = false
         for _ in 0..<2 where !menuOpened {
-            XCTAssertTrue(tapText("篩選", maxSwipes: 4), "篩選掣碌唔返入畫面")
-            menuOpened = clearFilter.waitForExistence(timeout: 3)
+            XCTAssertTrue(tapHeaderButton("篩選"), "篩選掣撳唔到")
+            let menuDeadline = Date().addingTimeInterval(10)
+            while Date() < menuDeadline {
+                if clearFilter.exists && clearFilter.isHittable {
+                    menuOpened = true
+                    break
+                }
+                wait(0.25)
+            }
         }
         XCTAssertTrue(menuOpened, "篩選 menu 冇開")
-        var clearPolls = 0
-        while !(clearFilter.exists && clearFilter.isHittable) && clearPolls < 15 {
-            wait(0.2); clearPolls += 1
+        if menuOpened {
+            clearFilter.tap(); wait(0.5)
+        } else {
+            // Menu 可能開咗但清除掣一直唔 hittable：撳出面閂返，
+            // 唔好俾佢遮住之後月份掣成串 cascade。
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+            wait(0.5)
         }
-        XCTAssertTrue(tapText("清除篩選", containing: true, maxSwipes: 0),
-                      "清除篩選 menu 項撳唔到")
 
-        // 月份切換：上個月之後下個月掣要 enable 返撳得（頁首
-        // 可能離屏，方向感知碌返去，唔好 maxSwipes 0 判死）。
-        XCTAssertTrue(tapText("上個月", maxSwipes: 4))
+        // 月份切換：上個月之後下個月掣要 enable 返撳得。
+        // GH335：同篩選一樣係固定頁首掣，直接撳唔碌 List；
+        // enable 狀態有界等，唔好即刻查判死。
+        XCTAssertTrue(tapHeaderButton("上個月"), "上個月掣撳唔到")
         let nextMonth = app.buttons["下個月"].firstMatch
-        XCTAssertTrue(nextMonth.exists && nextMonth.isEnabled, "去咗上個月之後下個月掣應該撳得")
-        XCTAssertTrue(tapText("下個月", maxSwipes: 4))
+        XCTAssertTrue(waitEnabled(nextMonth), "去咗上個月之後下個月掣應該撳得")
+        XCTAssertTrue(tapHeaderButton("下個月"), "下個月掣撳唔到")
 
         // 待確認：確認一筆，剩 2 筆「查看全部」唔再寫仲有幾多筆。
         // 種子 3 筆 FIFO 預覽頭 2 筆係的士（尋日）同網上商店（今日
         // 11:00），快餐店（今日 14:00）唔喺預覽，確認掣根本唔存在
         // （GH333 前舊 assert 寫死快餐店，deterministic fail）。
-        XCTAssertTrue(scrollToText("待確認交易", maxSwipes: 2))
+        // GH335：搜尋碌落過去，List 捲動位置唔會自己返頂；
+        // 先碌返頂令待確認區入畫面，先撳確認掣（377-390）。
+        XCTAssertTrue(scrollLedgerToPending(), "待確認區碌唔返入畫面")
         XCTAssertTrue(tapText("確認 的士", maxSwipes: 2), "待確認確認掣（的士）搵唔到")
         wait(0.6)
         assertText("查看全部", containing: false, maxSwipes: 2)
@@ -467,7 +628,9 @@ final class OvernightTourTests: XCTestCase {
         // 預覽碌到快餐店＋呢筆，先撳得到佢嘅確認掣。
         XCTAssertTrue(tapText("移返待確認", maxSwipes: 6))
         wait(0.6)
-        XCTAssertTrue(scrollToText("待確認交易", maxSwipes: 4), "移返待確認後冇待確認區")
+        // GH335：同帳目搜尋段一樣，List 位置可能喺下面；
+        // 待確認區喺頂，只向下碌返頂，唔好盲碌上。
+        XCTAssertTrue(scrollLedgerToPending(), "移返待確認後冇待確認區")
         XCTAssertTrue(tapText("確認 的士", maxSwipes: 2), "種子待確認（的士）確認掣搵唔到")
         wait(0.6)
         XCTAssertTrue(tapText("確認 網上商店", maxSwipes: 2), "種子待確認（網上商店）確認掣搵唔到")
@@ -655,7 +818,11 @@ final class OvernightTourTests: XCTestCase {
         // 上半屏，空狀態文字（欄＋分類 chips 下面）先入到畫面，
         // 唔好俾鍵盤／fold 遮住（GH333 476-478）。
         let catalogField = app.textFields["搜尋服務…"].firstMatch
-        XCTAssertTrue(scrollIntoView(catalogField), "目錄搜尋欄碌唔返入畫面")
+        // GH335（658）：搜尋欄喺上面，assert Spotify 碌落去
+        // 之後佢可能未 materialize；towardTop 向下碌搵返，
+        // 唔好舊版 frame 攞唔到就 swipeUp 越碌越遠。
+        XCTAssertTrue(scrollIntoView(catalogField, towardTop: true),
+                      "目錄搜尋欄碌唔返入畫面")
         var repositionSwipes = 0
         while catalogField.frame.minY > app.windows.firstMatch.frame.height * 0.4,
               repositionSwipes < 6 {
@@ -669,7 +836,8 @@ final class OvernightTourTests: XCTestCase {
                       "目錄搜尋無結果空狀態冇出現")
         // 清走搜尋字再打 Spotify：用欄邊清除掣（deterministic），
         // 唔靠長按全選 menu 彈唔彈；打完驗 value。
-        XCTAssertTrue(scrollIntoView(catalogField), "清搜尋前搜尋欄碌唔返入畫面")
+        XCTAssertTrue(scrollIntoView(catalogField, towardTop: true),
+                      "清搜尋前搜尋欄碌唔返入畫面")
         XCTAssertTrue(tapText("清除搜尋", maxSwipes: 2), "目錄清除搜尋掣搵唔到")
         wait(0.4)
         XCTAssertTrue(typeIntoField("搜尋服務…", text: "Spotify"))
