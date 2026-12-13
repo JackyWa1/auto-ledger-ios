@@ -171,6 +171,61 @@ final class EnglishTourTests: XCTestCase {
                       "Missing English text \"\(text)\"", file: file, line: line)
     }
 
+    /// Scroll a known element into the safe band (70pt top/bottom),
+    /// direction from its frame, bounded 10 swipes / 12s. GH333:
+    /// the wishlist body editor sits below the fold in English
+    /// (longer labels/warning wrap taller); one blind swipeUp left
+    /// it unhittable, typing went nowhere, submit stayed disabled.
+    @discardableResult
+    private func enScrollIntoView(_ app: XCUIApplication, _ element: XCUIElement,
+                                  maxSwipes: Int = 10) -> Bool {
+        guard element.waitForExistence(timeout: 3) else { return false }
+        let deadline = Date().addingTimeInterval(12)
+        for _ in 0..<maxSwipes {
+            let window = app.windows.firstMatch.frame
+            let frame = element.frame
+            if element.isHittable, frame.minY >= window.minY + 70,
+               frame.maxY <= window.maxY - 70 {
+                return true
+            }
+            guard Date() < deadline else { break }
+            if frame.height == 0 || frame.midY > window.midY {
+                app.swipeUp()
+            } else {
+                app.swipeDown()
+            }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        return element.exists && element.isHittable
+    }
+
+    /// Scroll into view, tap, type, verify the value landed; clear
+    /// and retry once if not. Returns the verified result.
+    @discardableResult
+    private func enType(_ app: XCUIApplication, _ element: XCUIElement,
+                        text: String) -> Bool {
+        guard enScrollIntoView(app, element) else { return false }
+        for attempt in 0..<2 {
+            element.tap(); Thread.sleep(forTimeInterval: 0.3)
+            if attempt > 0 {
+                let existing = (element.value as? String) ?? ""
+                if !existing.isEmpty {
+                    element.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,
+                                            count: existing.count + 2))
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
+            element.typeText(text); Thread.sleep(forTimeInterval: 0.3)
+            if ((element.value as? String) ?? "").contains(text) { return true }
+            let done = app.buttons["Done"].firstMatch
+            if done.exists && done.isHittable {
+                done.tap(); Thread.sleep(forTimeInterval: 0.4)
+            }
+            _ = enScrollIntoView(app, element)
+        }
+        return ((element.value as? String) ?? "").contains(text)
+    }
+
     /// Back from a settings subpage: navigation-bar back button, or the
     /// custom MeowneyHeader chevron (accessibility label "Back").
     private func enGoBack(_ app: XCUIApplication) {
@@ -300,34 +355,37 @@ final class EnglishTourTests: XCTestCase {
                 if submit.waitForExistence(timeout: 3) {
                     XCTAssertFalse(submit.isEnabled, "Empty wish form submit should be disabled")
                     let nickname = app.textFields["e.g. CatFanMay"].firstMatch
-                    XCTAssertTrue(nickname.waitForExistence(timeout: 3) && nickname.isHittable,
+                    XCTAssertTrue(nickname.waitForExistence(timeout: 3),
                                   "Nickname field (English placeholder) missing")
-                    // Dismiss the keyboard between fields (same pattern
-                    // as the passing Chinese wishlist test): typing the
-                    // next field while the keyboard covers it / swiping
-                    // with the keyboard up left a field empty in
-                    // run331, so submit stayed disabled.
+                    // Dismiss the keyboard between fields, scroll each
+                    // field into the safe band and verify its value
+                    // landed (enType). GH333: one blind swipeUp left
+                    // the body editor below the fold in English, the
+                    // text went nowhere and submit stayed disabled.
                     func dismissKeyboard() {
                         let done = app.buttons["Done"].firstMatch
                         if done.exists && done.isHittable {
                             done.tap(); Thread.sleep(forTimeInterval: 0.4)
                         }
                     }
-                    if nickname.isHittable { nickname.tap(); nickname.typeText("EnglishCat") }
+                    XCTAssertTrue(enType(app, nickname, text: "EnglishCat"),
+                                  "Nickname did not take text")
                     dismissKeyboard()
                     let title = app.textFields["Sum up your wish in one line"].firstMatch
                     XCTAssertTrue(title.waitForExistence(timeout: 3), "Title field missing")
-                    if title.exists {
-                        if !title.isHittable { app.swipeUp(); Thread.sleep(forTimeInterval: 0.3) }
-                        if title.isHittable { title.tap(); title.typeText("English wish title") }
-                    }
+                    XCTAssertTrue(enType(app, title, text: "English wish title"),
+                                  "Title did not take text")
                     dismissKeyboard()
                     let body = app.textViews.firstMatch
-                    if body.waitForExistence(timeout: 3) {
-                        if !body.isHittable { app.swipeUp(); Thread.sleep(forTimeInterval: 0.3) }
-                        if body.isHittable { body.tap(); body.typeText("English wish body") }
-                    }
+                    XCTAssertTrue(body.waitForExistence(timeout: 3), "Details editor missing")
+                    XCTAssertTrue(enType(app, body, text: "English wish body"),
+                                  "Details did not take text")
                     dismissKeyboard()
+                    // Bounded wait for the enabled state to settle.
+                    let submitDeadline = Date().addingTimeInterval(5)
+                    while !submit.isEnabled && Date() < submitDeadline {
+                        Thread.sleep(forTimeInterval: 0.2)
+                    }
                     XCTAssertTrue(submit.isEnabled, "Filled wish form submit should be enabled")
                     shot(app, "en-wishlist-form-filled")
                     let cancel = app.buttons["Cancel"].firstMatch

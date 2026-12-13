@@ -68,10 +68,11 @@ final class PerfRound4LargeDataTests: XCTestCase {
         _ createdAt: Date,
         amountMinor: Int,
         direction: TransactionDirection = .expense,
-        status: TransactionStatus = .confirmed
+        status: TransactionStatus = .confirmed,
+        trashed: Bool = false
     ) -> LedgerTransaction {
         serial += 1
-        return LedgerTransaction(
+        let transaction = LedgerTransaction(
             createdAt: createdAt,
             amountMinor: amountMinor,
             currencyCode: "HKD",
@@ -83,18 +84,24 @@ final class PerfRound4LargeDataTests: XCTestCase {
             status: status,
             accountName: "信用卡"
         )
+        transaction.isTrashed = trashed
+        return transaction
     }
 
     // MARK: - DailyExpenseTotals 對舊逐日掃描
 
-    /// 舊 CalendarMonthView.expenseTotal(onDay:) 原算法。
+    /// Round7 後語意：只計已確認、非垃圾桶支出（同
+    /// LedgerStats.total／月總額同一集合，唔靠 caller
+    /// 預先過濾）；月份篩選仍係 caller 責任。
     private func bruteDailyTotal(
         _ transactions: [LedgerTransaction], day: Int
     ) -> Int {
         var sum = 0
         for transaction in transactions {
             let transactionDay = calendar.component(.day, from: transaction.createdAt)
-            if transactionDay == day && transaction.direction == .expense {
+            if transactionDay == day && transaction.direction == .expense
+                && transaction.status == .confirmed
+                && !transaction.isTrashed {
                 sum += FeatureStore.convertedMinor(for: transaction)
             }
         }
@@ -111,10 +118,12 @@ final class PerfRound4LargeDataTests: XCTestCase {
             // 收入／轉賬唔計
             txn(date(2026, 3, 15), amountMinor: 500_000, direction: .income),
             txn(date(2026, 3, 15), amountMinor: 70_000, direction: .transfer),
-            // 語意保留：只睇 day-of-month，唔篩月份／status
-            // （月份＋已確認篩選係 caller 傳 monthConfirmed 嘅責任）
+            // 只睇 day-of-month、唔篩月份（caller 傳
+            // monthConfirmed）；待確認／垃圾桶 Round7 起
+            // 喺 DailyExpenseTotals 內排除，唔計入每日總額。
             txn(date(2026, 2, 15), amountMinor: 1111),
-            txn(date(2026, 3, 15), amountMinor: 2222, status: .pending)
+            txn(date(2026, 3, 15), amountMinor: 2222, status: .pending),
+            txn(date(2026, 3, 15), amountMinor: 3333, trashed: true)
         ]
         let totals = DailyExpenseTotals.totalsByDay(
             transactions: transactions, calendar: calendar)
@@ -123,7 +132,7 @@ final class PerfRound4LargeDataTests: XCTestCase {
                            "day \(day) 唔一致")
         }
         XCTAssertEqual(totals[1], 3500)
-        XCTAssertEqual(totals[15], 4500 + 1111 + 2222)
+        XCTAssertEqual(totals[15], 4500 + 1111)
         XCTAssertNil(totals[2])
         XCTAssertTrue(DailyExpenseTotals.totalsByDay(
             transactions: [], calendar: calendar).isEmpty)

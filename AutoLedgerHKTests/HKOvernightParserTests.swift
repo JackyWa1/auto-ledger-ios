@@ -330,8 +330,9 @@ final class HKOvernightParserTests: XCTestCase {
         check([
             Case(message: "轉數快轉賬成功 HKD 300.00，收款人：陳大文", amountMinor: 30000, direction: .transfer, merchant: "陳大文", category: .other, needsReview: false),
             Case(message: "轉數快付款成功 HKD 45.00，商戶：茶餐廳", amountMinor: 4500, direction: .expense, merchant: "茶餐廳", category: .dining, needsReview: false),
-            // 英文 FPS 收款冇商戶抽取格式：收入＋待確認，唔好估付款人。
-            Case(message: "FPS: HKD 500.00 received from CHAN TAI MAN", amountMinor: 50000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
+            // ParserRound9 起 received from 抽到付款人；
+            // 未認得嘅人名保留＋待確認，唔好自動入帳。
+            Case(message: "FPS: HKD 500.00 received from CHAN TAI MAN", amountMinor: 50000, direction: .income, merchant: "CHAN TAI MAN", category: .other, needsReview: true),
             // 付款人係電話號碼：唔當商戶名，收入＋待確認。
             Case(message: "轉數快收款 HKD 200.00，付款人：9123 4567", amountMinor: 20000, direction: .income, merchant: "未知商戶", category: .other, needsReview: true),
         ])
@@ -446,7 +447,9 @@ final class HKOvernightParserTests: XCTestCase {
             Case(message: "差餉繳費成功 HKD 1,234.00，商戶：差餉物業估價署", amountMinor: 123400, direction: .expense, merchant: "差餉物業估價署", category: .home, needsReview: false),
             Case(message: "自動轉賬繳付差餉 HKD 987.00", amountMinor: 98700, direction: .expense, merchant: "差餉", category: .home, needsReview: false),
             Case(message: "管理費自動轉賬扣賬 HKD 2,100.00，商戶：啟勝管理", amountMinor: 210000, direction: .expense, merchant: "啟勝管理", category: .home, needsReview: false),
-            Case(message: "Management fee autopay HKD 1,850.00 paid to CITYBASE", amountMinor: 185000, direction: .expense, merchant: "未知商戶", category: .home, needsReview: true),
+            // paid to 抽到管理公司名；未認得商戶保留＋
+            // 待確認（已知商戶 paid to HKBN 唔使核對）。
+            Case(message: "Management fee autopay HKD 1,850.00 paid to CITYBASE", amountMinor: 185000, direction: .expense, merchant: "CITYBASE", category: .home, needsReview: true),
         ])
     }
 

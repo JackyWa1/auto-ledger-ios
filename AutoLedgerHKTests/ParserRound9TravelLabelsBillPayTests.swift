@@ -314,14 +314,15 @@ final class ParserRound9TravelLabelsBillPayTests: XCTestCase {
             "Remitter: ABC Company, HKD 25,000.00 credited",
             amountMinor: 2500000, direction: .income,
             merchant: "ABC Company")
+        // GH333：動詞格式抽到未認得人名，保留名＋待確認。
         assertParsed(
             "Received from Mary Chan HKD 200.00",
             amountMinor: 20000, direction: .income,
-            merchant: "Mary Chan")
+            merchant: "Mary Chan", needsReview: true)
         assertParsed(
             "Sent to Peter Chan HKD 200.00",
             amountMinor: 20000, direction: .expense,
-            merchant: "Peter Chan")
+            merchant: "Peter Chan", needsReview: true)
         // Control：sent to your email 唔係商戶，純結餘
         // 通知照忽略；FPS 轉賬俾人照舊轉賬。
         assertIgnored(

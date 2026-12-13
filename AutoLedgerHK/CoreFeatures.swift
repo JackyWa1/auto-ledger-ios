@@ -4957,8 +4957,20 @@ enum LocalAIAnswer {
             } else {
                 narrowKeywords = nil
             }
-            return TopicQuestion(labelZh: "買餸開支",
-                                 labelEn: "grocery expenses",
+            // GH333：明講百佳／惠康係商戶專問，標籤要
+            // 講返間商戶（「喺「惠康」支出」），唔好用
+            // 買餸開支總稱答商戶問題；配對範圍不變。
+            let groceryLabelZh = query.contains("惠康")
+                ? "喺「惠康」支出"
+                : (query.contains("百佳")
+                    ? "喺「百佳」支出" : "買餸開支")
+            let groceryLabelEn = query.contains("惠康")
+                ? "spending at \"Wellcome\""
+                : (query.contains("百佳")
+                    ? "spending at \"ParknShop\""
+                    : "grocery expenses")
+            return TopicQuestion(labelZh: groceryLabelZh,
+                                 labelEn: groceryLabelEn,
                                  direction: .expense,
                                  chineseKeywords: narrowKeywords ?? [
                                      "買餸", "餸菜", "食材",

@@ -1704,9 +1704,15 @@ enum BankMessageParser {
         // 判收入嘅（例如裸「消費券」類複合詞入面嘅「消費」貼住
         // 金額）亦唔入呢度，唔好拗走簡寫收入；「客戶已付款」係
         // 支出詞貼金額但真係收入嘅寫法，明確豁免。
+        // GH333：best.directionHint（括號退款／CR 後綴）
+        // 係貼住金額嘅明確方向證據，唔俾呢度拗走——
+        // 「Refund credited, merchant: ParknShop (59.00)」
+        // 最近支出詞係商戶名入面嘅買餸關鍵字，唔係真支出
+        // 證據，括號退款照舊收入。
         if direction == .income, !nearestAmbiguous,
            nearestDirection == .expense,
            nearestIncomeDistance != nil,
+           best.directionHint == nil,
            !containsAny(lower, ["客戶已付款", "客人已付款",
                                 "客戶付款成功", "客人付款成功"]) {
             direction = .expense
@@ -1743,6 +1749,13 @@ enum BankMessageParser {
         // 6. 分類。外賣平台支出固定餐飲，唔俾訊息入面其他字眼搶分類。
         if merchant == unknownMerchant {
             reviewReasons.append(AppLanguage.text("搵唔到商戶名稱", "Merchant name not found"))
+        } else if isUnrecognisedVerbMerchant(merchant: merchant, lower: lower) {
+            // GH333：Received from／Sent to／Paid to 抽到
+            // 未認得嘅人名／公司名（CHAN TAI MAN／
+            // CITYBASE）保留商戶名俾用戶核對，但唔好靜靜
+            // 雞自動入帳——同未知商戶一樣標待確認。已知
+            // 商戶（paid to HKBN）唔入呢度，照舊唔使核對。
+            reviewReasons.append(AppLanguage.text("商戶名稱未認得，請核對", "Merchant name not recognised — please check"))
         } else if direction == .income,
                   ["薪金", "工資", "出糧", "月薪", "基本薪金", "薪金收入",
                    "花紅", "雙糧", "獎金", "薪酬", "底薪"]
@@ -10226,7 +10239,7 @@ enum BankMessageParser {
         "3香港", "和記電訊", "有線寬頻",
         "csl月費", "smartone月費", "hkbn月費",
         "hkt月費", "cmhk月費", "3hk月費",
-        "clp power", "clp", "hk electric",
+        "clp power", "clp", "hk electric", "hong kong electric",
         "hongkong electric", "towngas",
         "water supplies department", "water supplies",
         "hkbn", "netvigator", "hkt", "smartone",
@@ -15851,6 +15864,27 @@ enum BankMessageParser {
         "支付寶增值"
     ]
 
+    /// GH333：商戶係咪經英文動詞格式（Received from／
+    /// Sent to／Paid to <名>）抽出、而且唔係已知商戶。
+    /// 標籤抽取（商戶：／Payee:）唔入呢度，照舊跟既有
+    /// 待確認規則。
+    private static func isUnrecognisedVerbMerchant(
+        merchant: String, lower: String
+    ) -> Bool {
+        let merchantLower = merchant.lowercased()
+        let verbPattern = "(?:received\\s+from|sent\\s+to|paid\\s+to)"
+            + "\\s*[:：]?\\s*"
+            + NSRegularExpression.escapedPattern(for: merchantLower)
+        guard lower.range(of: verbPattern,
+                          options: .regularExpression) != nil
+        else { return false }
+        return !knownMerchants.contains {
+            let known = $0.lowercased()
+            return merchantLower == known
+                || merchantLower.contains(known)
+        }
+    }
+
     private static func cleanMerchant(_ raw: String) -> String? {
         // 尾頭 emoji／符號（例如「🍔麥當勞」）唔係商戶名一部分，剝走。
         var text = raw.trimmingCharacters(
@@ -16356,7 +16390,7 @@ enum BankMessageParser {
             // 歸薪金）。
             + educationExpenseKeywords
             + educationIncomeKeywords),
-        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
+        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "hong kong electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
             // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
             // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
             "家用", "交租", "房租", "租屋", "供樓", "按揭", "水電煤", "家傭", "外傭", "工人姐姐",
@@ -17291,7 +17325,7 @@ enum BankMessageParser {
         let merchantIsCarOrUnknown = merchant == unknownMerchant
             || containsAny(merchantLower, carExpenseKeywords)
             || containsAny(merchantLower, ["保險", "運輸署", "中電", "港燈",
-                                           "clp", "hk electric"])
+                                           "clp", "hk electric", "hong kong electric"])
             || containsAny(merchantLower, paymentMethodWords)
         if merchantIsCarOrUnknown,
            containsAny(haystackAll, carExpenseKeywords) {
@@ -17528,7 +17562,7 @@ enum BankMessageParser {
              + educationIncomeKeywords),
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
             // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
-            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
+            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "hong kong electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
              + homeownerExpenseKeywords + babyHomeKeywords
              // Round27：裝修工程全文鏡像（未知商戶靠全文
              // 分類）；家居排喺購物之前，油漆工程唔俾
@@ -21403,7 +21437,7 @@ enum BankMessageParser {
         "水喉匠", "通馬桶", "通渠費", "洗冷氣", "郵費",
         "豐澤", "百老匯", "醫院", "診所", "藥房", "中電", "港燈",
         "煤氣", "水務", "戲院", "拼多多", "便利店", "香港寬頻", "數碼通",
-        "CLP POWER", "TOWNGAS", "HK ELECTRIC", "HKBN",
+        "CLP POWER", "TOWNGAS", "HK ELECTRIC", "HONG KONG ELECTRIC", "HKBN",
         "WELLCOME", "PARKNSHOP", "WATSONS", "MANNINGS", "SASA", "FORTRESS",
         "KMB", "CITYBUS", "街市", "稅務局", "差餉", "幼稚園", "牙醫",
         // Round9 expand 2：連鎖名＋泛稱，冇商戶標籤嗰陣都抽到商戶。
