@@ -396,10 +396,12 @@ final class Round27HKRenovationTests: XCTestCase {
         let income = answer("今年裝修津貼幾多？")
         XCTAssertTrue(income.contains("HKD 20,000.00") && income.contains("1 筆"),
                       "實際：\(income)")
-        // 月份範圍跟既有主題／分類分支行為：包埋同月未來日期
-        // 嗰筆裝修尾款（20,000＋3,800＋80,000），今年總額
-        // 先至唔計未來。
-        XCTAssertTrue(answer("今個月裝修開支幾多？").contains("HKD 103,800.00"))
+        // GH346：月份主題總額同今年一樣唔計未來日期（GH343
+        // 慈善／副業 pattern）——今個月只計訂造傢俬 20,000＋
+        // 窗簾 3,800，12 月 20 日裝修尾款 80,000 未到唔計。
+        let month = answer("今個月裝修開支幾多？")
+        XCTAssertTrue(month.contains("HKD 23,800.00") && month.contains("2 筆"),
+                      "實際：\(month)")
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年裝修開支幾多？"))
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年裝修津貼幾多？"))
         FeatureStore.appLanguage = "en"

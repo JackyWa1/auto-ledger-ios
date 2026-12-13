@@ -431,10 +431,12 @@ final class Round26HKBabyExpensesTests: XCTestCase {
         let income = answer("今年生育津貼幾多？")
         XCTAssertTrue(income.contains("HKD 20,000.00") && income.contains("1 筆"),
                       "實際：\(income)")
-        // 月份範圍跟既有主題／分類分支行為：包埋同月未來日期
-        // 嗰筆百日宴（8,000＋25,000＋30,000），今年總額先至
-        // 唔計未來。
-        XCTAssertTrue(answer("今個月育兒開支幾多？").contains("HKD 63,000.00"))
+        // GH346：月份主題總額同今年一樣唔計未來日期（GH343
+        // 慈善／副業 pattern）——今個月只計託嬰費 8,000＋
+        // 陪月費 25,000，12 月 20 日百日宴 30,000 未到唔計。
+        let month = answer("今個月育兒開支幾多？")
+        XCTAssertTrue(month.contains("HKD 33,000.00") && month.contains("2 筆"),
+                      "實際：\(month)")
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年育兒開支幾多？"))
         XCTAssertTrue(LocalAIAnswer.isLedgerQuestion(question: "今年生育津貼幾多？"))
         FeatureStore.appLanguage = "en"
