@@ -177,31 +177,10 @@ schemes:
     build:
       targets:
         AutoLedgerHK: all
-        AutoLedgerWatchWidget:
-    type: app-extension
-    platform: watchOS
-    sources:
-      - AutoLedgerWatchWidget
-    info:
-      path: AutoLedgerWatchWidget/Info.plist
-      properties:
-        CFBundleDisplayName: "Meowneys"
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    entitlements:
-      path: AutoLedgerWatchWidget/AutoLedgerWatchWidget.entitlements
-      properties:
-        com.apple.security.application-groups:
-          - group.com.wong.autoledger.watch
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.wong.autoledger.watchkitapp.widget
-        GENERATE_INFOPLIST_FILE: YES
-        SKIP_INSTALL: YES
-        APPLICATION_EXTENSION_API_ONLY: YES
-        TARGETED_DEVICE_FAMILY: "4"
-
-  AutoLedgerHKTests: [test]
+        AutoLedgerWidget: all
+        AutoLedgerWatch: all
+        AutoLedgerWatchWidget: all
+        AutoLedgerHKTests: [test]
         AutoLedgerHKUITests: [test]
     test:
       targets:
