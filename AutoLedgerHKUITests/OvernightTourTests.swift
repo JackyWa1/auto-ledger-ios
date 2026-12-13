@@ -51,29 +51,45 @@ final class OvernightTourTests: XCTestCase {
         // 先會收鍵盤／碌開再撳。鍵盤 toolbar「完成」中心喺鍵盤
         // 上面，唔受影響。
         // GH335：frame 用 snapshot() 一次過攞（throwing，timeout
-        // 唔會記錄成 test failure），中心喺鍵盤下面嘅唔使再查
-        // isHittable；排序用已攞到嘅 frame，唔再逐個重新 snapshot。
-        // GH340：isHittable 逐個元素查＝逐個 AX snapshot，CI
-        // 慢機 snapshot timeout 直接記錄成 failure（CRUD 實證），
-        // 而且 match 越多越慢。改用 predicate 喺 query 層一次
-        // 過篩 hittable，之後只 snapshot 篩剩嘅 frame 做中心
-        // 位置檢查；半截露喺邊緣嘅元素就算有 hittable point
-        // 都唔揀（GH339），等搜尋碌到佢完整入畫面先撳。
+        // 唔會記錄成 test failure）；排序用已攞到嘅 frame，
+        // 唔再逐個重新 snapshot。
+        // GH342：GH340 改用 NSPredicate "isHittable == true"
+        // 喺 query 層篩，CI 證實 isHittable 唔係 query
+        // predicate 嘅有效 key path（Invalid key path），
+        // 查詢即刻爆。改返逐個 match 用 snapshot() 一次過
+        // 攞 isHittable＋frame（throwing，timeout 唔記錄
+        // failure，唔同直查 .isHittable／.frame 兩張
+        // snapshot）；query 本身已用 label／identifier 篩
+        // 窄，match 數目細。半截露喺邊緣嘅元素就算有
+        // hittable point 都唔揀（GH339），等搜尋碌到佢
+        // 完整入畫面先撳，強度不減。
         let top = knownKeyboardTop ?? keyboardTop()
         guard let window = try? app.windows.firstMatch.snapshot().frame else {
             return []
         }
-        let hittableQuery = query.matching(
-            NSPredicate(format: "isHittable == true"))
+        return hittableCandidates(query, window: window, keyboardTop: top)
+            .map { $0.element }
+    }
+
+    /// query 入面真係 hittable 嘅 match（中心喺 window 入面、
+    /// 唔俾鍵盤遮住），按 frame.minY 排序。GH342：isHittable
+    /// 唔可以入 NSPredicate（Invalid key path），逐個 match
+    /// snapshot() 一次過驗 isHittable＋frame，throwing
+    /// timeout 唔記錄 failure（GH335）。
+    private func hittableCandidates(_ query: XCUIElementQuery,
+                                    window: CGRect, keyboardTop top: CGFloat)
+        -> [(element: XCUIElement, frame: CGRect)] {
         var candidates: [(element: XCUIElement, frame: CGRect)] = []
-        for element in hittableQuery.allElementsBoundByIndex {
-            guard let frame = try? element.snapshot().frame,
-                  frame.width > 0, frame.height > 0, frame.midY < top,
+        for element in query.allElementsBoundByIndex {
+            guard let snapshot = try? element.snapshot(), snapshot.isHittable
+            else { continue }
+            let frame = snapshot.frame
+            guard frame.width > 0, frame.height > 0, frame.midY < top,
                   frame.midY >= window.minY, frame.midY <= window.maxY
             else { continue }
             candidates.append((element, frame))
         }
-        return candidates.sorted { $0.frame.minY < $1.frame.minY }.map { $0.element }
+        return candidates.sorted { $0.frame.minY < $1.frame.minY }
     }
 
     /// 一次 scan 同時攞 hittable match 同任何 match 嘅 frame。
@@ -97,27 +113,18 @@ final class OvernightTourTests: XCTestCase {
         for query in [app.buttons.matching(predicate),
                       app.staticTexts.matching(predicate),
                       app.textFields.matching(predicate)] {
-            // GH340：hittable 用 predicate 喺 query 層篩（見
-            // hittable()），唔逐個 match 查 isHittable snapshot；
-            // 篩到就只 snapshot 嗰啲 frame 驗中心位置。篩唔到
-            // 先掃全部 match 嘅 frame 決定碌邊個方向，掃嗰陣
-            // 一樣唔查 isHittable。snapshot() throwing，timeout
-            // 唔會記錄成 failure（GH335）。
-            var candidates: [(element: XCUIElement, frame: CGRect)] = []
-            let hittableQuery = query.matching(
-                NSPredicate(format: "isHittable == true"))
-            for element in hittableQuery.allElementsBoundByIndex {
-                guard let frame = try? element.snapshot().frame,
-                      frame.width > 0, frame.height > 0,
-                      frame.midY < top,
-                      frame.midY >= window.minY, frame.midY <= window.maxY
-                else { continue }
-                candidates.append((element, frame))
-            }
+            // GH342：isHittable 唔可以入 query predicate
+            // （Invalid key path，GH340 寫法 CI 爆），逐個
+            // match snapshot() 驗 isHittable＋中心位置
+            // （見 hittableCandidates）。篩唔到先掃全部
+            // match 嘅 frame 決定碌邊個方向。snapshot()
+            // throwing，timeout 唔會記錄成 failure（GH335）。
+            let candidates = hittableCandidates(query, window: window,
+                                                keyboardTop: top)
             if !candidates.isEmpty {
-                let sorted = candidates.sorted { $0.frame.minY < $1.frame.minY }
-                return (bottommost ? sorted.last?.element : sorted.first?.element,
-                        sorted.first?.frame)
+                return (bottommost ? candidates.last?.element
+                                   : candidates.first?.element,
+                        candidates.first?.frame)
             }
             for element in query.allElementsBoundByIndex {
                 guard let frame = try? element.snapshot().frame,
@@ -281,8 +288,8 @@ final class OvernightTourTests: XCTestCase {
                         app.swipeUp(); swipes += 1; waits = 0; wait(0.3)
                         continue
                     }
-                    // GH340：predicate 短等 hittable，唔直查
-                    // isHittable snapshot（timeout 記錄 failure）。
+                    // GH342：snapshot polling 短等 hittable（見
+                    // waitHittable），唔直查 .isHittable。
                     if waitHittable(element, timeout: 0.5) { return true }
                     // 喺 window 入面但唔 hittable：俾固定頁首／
                     // tab bar／toast／動畫遮住。短等兩圈，之後
@@ -344,19 +351,26 @@ final class OvernightTourTests: XCTestCase {
         return false
     }
 
-    /// 有界等元素 hittable。GH340：舊版 while loop 逐圈查
-    /// isHittable（每次一張 AX snapshot），CI 慢機 snapshot
-    /// timeout 會記錄成 failure，查得越密越易中（CRUD FAB
-    /// poll 25 圈實證）。predicate expectation 由 XCTest
-    /// 自己等狀態變，唔逐圈 snapshot、timeout 唔記錄
-    /// snapshot failure，caller assert 照舊硬判。
+    /// 有界等元素 hittable。GH342：GH340 改用 NSPredicate
+    /// "isHittable == true" expectation，CI 證實 isHittable
+    /// 唔係有效 predicate key path（Invalid key path）。
+    /// 改用 snapshot() polling：throwing，snapshot timeout
+    /// 唔會記錄成 failure（唔同舊版逐圈直查 .isHittable，
+    /// CRUD FAB poll 25 圈實證）；0.2 秒一圈、死線前最後
+    /// 一查唔跳過，timeout 語意同 caller assert 強度不變。
+    /// 元素未存在 snapshot() 會 throw，照等到死線。
     @discardableResult
     private func waitHittable(_ element: XCUIElement,
                               timeout: TimeInterval = 5) -> Bool {
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "isHittable == true"),
-            object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if let snapshot = try? element.snapshot(), snapshot.isHittable {
+                return true
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { return false }
+            wait(min(0.2, remaining))
+        }
     }
 
     /// 元素 value（snapshot 版，throwing 唔記錄 failure）。
@@ -366,7 +380,7 @@ final class OvernightTourTests: XCTestCase {
 
     /// 有界等掣 enable（toast／動畫／state 更新期間唔好即刻判死）。
     /// GH340：exists＋isEnabled 逐圈查係兩張 snapshot，改
-    /// predicate expectation 等（見 waitHittable）。
+    /// predicate expectation 等。
     @discardableResult
     private func waitEnabled(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
         let expectation = XCTNSPredicateExpectation(
@@ -413,8 +427,8 @@ final class OvernightTourTests: XCTestCase {
               tabBar.buttons.allElementsBoundByIndex.count > index else { return false }
         let button = tabBar.buttons.element(boundBy: index)
         // RoundC: sheet 收起動畫途中 tab bar 存在但未 hittable，
-        // 單次檢查會假 fail；等最多約 2 秒。GH340：用
-        // predicate 等，唔逐圈查 isHittable snapshot。
+        // 單次檢查會假 fail；等最多約 2 秒。GH342：用
+        // snapshot polling 等（見 waitHittable）。
         guard waitHittable(button, timeout: 2) else { return false }
         button.tap(); wait(0.6); return true
     }
@@ -436,7 +450,7 @@ final class OvernightTourTests: XCTestCase {
     private func tapHeaderButton(_ label: String) -> Bool {
         let button = app.buttons[label].firstMatch
         guard button.waitForExistence(timeout: 5) else { return false }
-        // GH340：predicate 等 hittable，唔逐圈查 snapshot。
+        // GH342：snapshot polling 等 hittable（見 waitHittable）。
         guard waitHittable(button, timeout: 5) else { return false }
         button.tap(); wait(0.5); return true
     }
@@ -604,7 +618,7 @@ final class OvernightTourTests: XCTestCase {
     private func goBack(customHeader: Bool = false) {
         dismissKeyboard()
         let back = app.navigationBars.buttons.element(boundBy: 0)
-        // GH340：snapshot frame＋predicate 等 hittable，
+        // GH342：snapshot frame＋snapshot polling 等 hittable，
         // 唔直查 exists/isHittable/frame 三張 snapshot。
         if let frame = try? back.snapshot().frame, frame.minX < 90,
            waitHittable(back, timeout: 1) {
@@ -708,9 +722,9 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapTab(0))
 
         // 版面基本盤：FAB 同頁首三個 icon 掣要撳得到、唔出畫面邊。
-        // GH340：frame 用 snapshot() throwing、hittable 用
-        // predicate 等，唔直查 .frame/.isHittable（逐粒掣
-        // 三張 snapshot，慢機 timeout 記錄 failure）。
+        // GH342：frame 用 snapshot() throwing、hittable 用
+        // snapshot polling 等，唔直查 .frame/.isHittable
+        // （逐粒掣三張 snapshot，慢機 timeout 記錄 failure）。
         let window = (try? app.windows.firstMatch.snapshot().frame) ?? .zero
         print("Overnight window size: \(window.width)x\(window.height)")
         for label in ["搜尋交易", "見圖入帳", "篩選", "新增交易"] {
@@ -743,7 +757,7 @@ final class OvernightTourTests: XCTestCase {
         // timeout 記錄 failure；等唔到就無條件再撳篩選——
         // menu 其實開咗但清除掣喺 menu fold 下面唔
         // hittable 嗰陣，再撳篩選係閂 menu，之後等足
-        // 10 秒判死。而家：predicate 等 hittable；重撳前
+        // 10 秒判死。而家：snapshot polling 等 hittable；重撳前
         // 先驗 menu 開咗未（清除／分類篩選任一存在），
         // 開咗就碌 menu 露出清除掣，唔再撳篩選閂佢；
         // 真係冇開先重撳一次。有界兩輪。
@@ -884,7 +898,7 @@ final class OvernightTourTests: XCTestCase {
 
         // 新增。
         let fab = app.buttons["addTransactionButton"]
-        // GH340：predicate 等 FAB hittable，唔直查 isHittable。
+        // GH342：snapshot polling 等 FAB hittable，唔直查 .isHittable。
         guard fab.waitForExistence(timeout: 3)
                 && waitHittable(fab, timeout: 3) else {
             XCTFail("新增交易 FAB 撳唔到"); return
@@ -911,9 +925,9 @@ final class OvernightTourTests: XCTestCase {
         // 等 sheet 收晒（編輯器標題消失＋FAB hittable）先查
         // 列表，唔好喺動畫途中查（GH339，見 waitEditorDismissed）。
         XCTAssertTrue(waitEditorDismissed("新增交易"), "儲存後編輯器冇收起")
-        // GH340：舊版 25 圈逐圈查 fab.isHittable snapshot，
-        // 慢機 snapshot timeout 記錄 failure（CRUD 實證）；
-        // predicate 等 5 秒，assert 強度不變。
+        // GH342：舊版 25 圈逐圈直查 fab.isHittable，慢機
+        // snapshot timeout 記錄 failure（CRUD 實證）；改
+        // snapshot() polling 等 5 秒，assert 強度不變。
         XCTAssertTrue(waitHittable(fab, timeout: 5),
                       "儲存後 FAB 唔 hittable（sheet 未收？）")
         XCTAssertNotNil(scrollToMerchantRow(merchant),
@@ -963,7 +977,7 @@ final class OvernightTourTests: XCTestCase {
         // 分拆完編輯器一齊閂：等標題消失＋FAB hittable 先查
         // 列表，唔靠固定秒數估動畫完（GH339）。
         XCTAssertTrue(waitEditorDismissed("編輯交易"), "分拆完編輯器冇收起")
-        // GH340：predicate 等 FAB，唔逐圈查 isHittable。
+        // GH342：snapshot polling 等 FAB，唔直查 .isHittable。
         XCTAssertTrue(waitHittable(fab, timeout: 5), "分拆完冇返到列表")
         // 列表應該有兩筆同名（各 50）。
         // 先碌到同名行 materialize，先數行數（離屏行未必入 hierarchy）。
