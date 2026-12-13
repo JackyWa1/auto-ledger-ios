@@ -553,6 +553,10 @@ struct LedgerView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            // GH333：鍵盤 toolbar 要掛喺 NavigationStack 入面先出到
+            // 「完成」掣；ContentView 外層嗰個入唔到 tab 入面，搜尋
+            // 鍵盤冇得收，之後撳篩選／月份俾鍵盤同版面捲動干擾。
+            .keyboardDismissable()
             .onAppear {
                 currentLedger = FeatureStore.currentLedger
                 if !didAutoJumpMonth {

@@ -1615,8 +1615,12 @@ private struct WishFormView: View {
                     .padding(.vertical, 12)
                     .background(Theme.background.opacity(0.95))
             }
+            // GH333：keyboardDismissable 要掛喺 NavigationStack
+            // 入面，鍵盤 toolbar（完成／Done）先出到；掛喺出面
+            // 嗰陣 toolbar 唔入 stack，鍵盤冇得收、英文版標題欄
+            // 俾鍵盤遮住填唔到，submit 一直 disable。
+            .keyboardDismissable()
         }
-        .keyboardDismissable()
         .interactiveDismissDisabled(isSubmitting)
         .onAppear {
             if nickname.isEmpty, !viewModel.isSeedMode {

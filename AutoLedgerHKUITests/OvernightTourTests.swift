@@ -32,8 +32,15 @@ final class OvernightTourTests: XCTestCase {
     }
 
     private func hittable(_ query: XCUIElementQuery) -> [XCUIElement] {
-        query.allElementsBoundByIndex
-            .filter { $0.isHittable }
+        // GH334：isHittable 喺鍵盤遮住元素嗰陣都回 true（貼上文字
+        // 「本機解析做草稿」掣中心喺鍵盤下面，tap 撳中鍵盤、解析
+        // 冇發生）。中心俾鍵盤遮住嘅元素當唔 hittable，searchText
+        // 先會收鍵盤／碌開再撳。鍵盤 toolbar「完成」中心喺鍵盤
+        // 上面，唔受影響。
+        let keyboard = app.keyboards.firstMatch
+        let keyboardTop = keyboard.exists ? keyboard.frame.minY : CGFloat.greatestFiniteMagnitude
+        return query.allElementsBoundByIndex
+            .filter { $0.isHittable && $0.frame.midY < keyboardTop }
             .sorted { $0.frame.minY < $1.frame.minY }
     }
 
@@ -53,24 +60,39 @@ final class OvernightTourTests: XCTestCase {
     /// （例如目錄搜尋欄俾之前 assert 碌走咗）會碌到越嚟越遠，
     /// 15 秒死線燒晒之後反方向 loop 俾 where 擋住永遠唔行。
     private func anyMatch(_ text: String, containing: Bool) -> XCUIElement? {
+        // GH334：同一文字可以有多個 match（目錄 Spotify 卡＋頁面
+        // 其他位），第一個 match 喺畫面上面嗰陣舊版一路碌落，
+        // 真目標喺下面永遠入唔到畫面。揀 frame 最接近畫面中心
+        // 嗰個 match 嚟決定方向。
         let predicate = NSPredicate(format: containing ? "label CONTAINS %@" : "label == %@", text)
+        let window = app.windows.firstMatch.frame
+        var best: XCUIElement? = nil
+        var bestDistance = CGFloat.greatestFiniteMagnitude
         for query in [app.buttons.matching(predicate),
                       app.staticTexts.matching(predicate),
                       app.textFields.matching(predicate)] {
-            if let element = query.allElementsBoundByIndex.first(where: { $0.exists }) {
-                return element
+            for element in query.allElementsBoundByIndex where element.exists {
+                let frame = element.frame
+                guard frame.width > 0, frame.height > 0 else { continue }
+                let distance = abs(frame.midY - window.midY)
+                if distance < bestDistance {
+                    bestDistance = distance
+                    best = element
+                }
             }
         }
-        return nil
+        return best
     }
 
     /// 有界搜尋核心：maxSwipes 0 = 只查一次唔碌；目標存在但唔
     /// hittable 就按 frame 位置碌啱方向；目標唔存在先碌上後碌落。
-    /// 總碌數上限 2*maxSwipes、15 秒死線，失敗即刻返 false 等
+    /// 總碌數上限 2*maxSwipes、30 秒死線，失敗即刻返 false 等
     /// assert 報，唔好 continueAfterFailure 之下逐行 cascade。
+    /// GH334：CI 每輪查詢要 4-5 秒，15 秒死線碌 4 下就燒晒，
+    /// 目標未入畫面已經判死（新增交易後搵商戶實證）。
     private func searchText(_ text: String, containing: Bool, maxSwipes: Int,
                             bottommost: Bool) -> XCUIElement? {
-        let deadline = Date().addingTimeInterval(15)
+        let deadline = Date().addingTimeInterval(30)
         var swipesLeft = maxSwipes * 2
         var blindSwipes = 0
         while true {
@@ -133,8 +155,14 @@ final class OvernightTourTests: XCTestCase {
         for _ in 0..<maxSwipes {
             let window = app.windows.firstMatch.frame
             let frame = element.frame
+            // GH334：安全帶底要避開鍵盤頂，唔係欄中心俾鍵盤遮住
+            // 都當入咗畫面，tap 落鍵盤度（許願標題欄實證）。
+            let keyboard = app.keyboards.firstMatch
+            let safeBottom = keyboard.exists
+                ? min(window.maxY - 70, keyboard.frame.minY - 10)
+                : window.maxY - 70
             if element.isHittable, frame.minY >= window.minY + 70,
-               frame.maxY <= window.maxY - 70 {
+               frame.maxY <= safeBottom {
                 return true
             }
             guard Date() < deadline else { break }
@@ -145,7 +173,9 @@ final class OvernightTourTests: XCTestCase {
             }
             wait(0.3)
         }
-        return element.exists && element.isHittable
+        let keyboard = app.keyboards.firstMatch
+        let keyboardTop = keyboard.exists ? keyboard.frame.minY : CGFloat.greatestFiniteMagnitude
+        return element.exists && element.isHittable && element.frame.midY < keyboardTop
     }
 
     /// 有界等掣 enable（toast／動畫／state 更新期間唔好即刻判死）。
@@ -314,17 +344,31 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapText("清除搜尋", maxSwipes: 0), "清除搜尋掣搵唔到")
         XCTAssertTrue(tapText("取消", maxSwipes: 0), "搜尋取消掣搵唔到")
 
-        // 篩選 menu：開到、清除篩選收得返。
-        XCTAssertTrue(tapText("篩選", maxSwipes: 0))
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "清除篩選"))
-            .firstMatch.waitForExistence(timeout: 3), "篩選 menu 冇開")
-        XCTAssertTrue(tapText("清除篩選", containing: true, maxSwipes: 0))
+        // 篩選 menu：開到、清除篩選收得返。搜尋嗰陣碌過版面，
+        // 頁首可能離屏，要方向感知碌返去先撳（GH333：maxSwipes 0
+        // 喺頁首離屏嗰陣永遠撳唔到，之後月份／待確認成串 cascade）。
+        // Menu 第一下可能俾鍵盤收起動畫食咗，有界重試一次。
+        let clearFilter = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "清除篩選")).firstMatch
+        var menuOpened = false
+        for _ in 0..<2 where !menuOpened {
+            XCTAssertTrue(tapText("篩選", maxSwipes: 4), "篩選掣碌唔返入畫面")
+            menuOpened = clearFilter.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(menuOpened, "篩選 menu 冇開")
+        var clearPolls = 0
+        while !(clearFilter.exists && clearFilter.isHittable) && clearPolls < 15 {
+            wait(0.2); clearPolls += 1
+        }
+        XCTAssertTrue(tapText("清除篩選", containing: true, maxSwipes: 0),
+                      "清除篩選 menu 項撳唔到")
 
-        // 月份切換：上個月之後下個月掣要 enable 返撳得。
-        XCTAssertTrue(tapText("上個月", maxSwipes: 0))
+        // 月份切換：上個月之後下個月掣要 enable 返撳得（頁首
+        // 可能離屏，方向感知碌返去，唔好 maxSwipes 0 判死）。
+        XCTAssertTrue(tapText("上個月", maxSwipes: 4))
         let nextMonth = app.buttons["下個月"].firstMatch
         XCTAssertTrue(nextMonth.exists && nextMonth.isEnabled, "去咗上個月之後下個月掣應該撳得")
-        XCTAssertTrue(tapText("下個月", maxSwipes: 0))
+        XCTAssertTrue(tapText("下個月", maxSwipes: 4))
 
         // 待確認：確認一筆，剩 2 筆「查看全部」唔再寫仲有幾多筆。
         // 種子 3 筆 FIFO 預覽頭 2 筆係的士（尋日）同網上商店（今日
@@ -336,13 +380,13 @@ final class OvernightTourTests: XCTestCase {
         assertText("查看全部", containing: false, maxSwipes: 2)
 
         // 全部移去垃圾桶：彈確認 dialog，撳取消唔應該郁到啲待確認。
-        XCTAssertTrue(tapText("全部移去垃圾桶", maxSwipes: 0))
+        XCTAssertTrue(tapText("全部移去垃圾桶", maxSwipes: 2))
         assertText("全部待確認交易會移去垃圾桶", maxSwipes: 0)
         XCTAssertTrue(tapText("取消", maxSwipes: 0, bottommost: true))
         assertText("查看全部", containing: false, maxSwipes: 2)
 
         // 待確認鉛筆：開編輯器再取消。
-        XCTAssertTrue(tapText("編輯 網上商店", maxSwipes: 0), "待確認編輯掣搵唔到")
+        XCTAssertTrue(tapText("編輯 網上商店", maxSwipes: 2), "待確認編輯掣搵唔到")
         assertText("編輯交易", maxSwipes: 0)
         dismissSheet()
 
@@ -354,29 +398,28 @@ final class OvernightTourTests: XCTestCase {
         dismissSheet() // 編輯器取消
         dismissSheet() // 待確認 sheet 關閉
 
-        // 子分頁：日曆／預算／備註（打字）／返每日。
-        XCTAssertTrue(tapText("日曆", maxSwipes: 0))
+        // 子分頁：日曆／預算／備註（打字）／返每日。子分頁列喺
+        // 頁首，碌過版面之後可能離屏，方向感知碌返去先撳。
+        XCTAssertTrue(tapText("日曆", maxSwipes: 4))
         assertText("格仔下面係嗰日支出總額", maxSwipes: 2)
-        XCTAssertTrue(tapText("預算", maxSwipes: 0))
+        XCTAssertTrue(tapText("預算", maxSwipes: 4))
         assertText("每日可用金額", maxSwipes: 6)
-        XCTAssertTrue(tapText("備註", maxSwipes: 0))
+        XCTAssertTrue(tapText("備註", maxSwipes: 4))
         let noteEditor = app.textViews.firstMatch
-        if noteEditor.waitForExistence(timeout: 3) && noteEditor.isHittable {
-            noteEditor.tap(); wait(0.3)
-            noteEditor.typeText("OvernightNote")
-            dismissKeyboard()
-            XCTAssertTrue(((noteEditor.value as? String) ?? "").contains("OvernightNote"),
-                          "每月備註打唔入字")
-        } else {
-            XCTFail("備註分頁冇 TextEditor")
-        }
-        XCTAssertTrue(tapText("每日", maxSwipes: 0))
+        XCTAssertTrue(noteEditor.waitForExistence(timeout: 3), "備註分頁冇 TextEditor")
+        XCTAssertTrue(typeIntoEditor(noteEditor, text: "OvernightNote"),
+                      "每月備註打唔入字")
+        dismissKeyboard()
+        XCTAssertTrue(tapText("每日", maxSwipes: 4))
         snap("overnight-01-ledger")
     }
 
     // MARK: - 帳目 CRUD：新增／編輯／移返待確認／分拆／垃圾桶還原＋永久刪除
 
     func testLedgerCRUDSplitAndTrashRestore() {
+        // GH334：CRUD 全段喺 CI 慢查詢之下 300 秒唔夠（未行到
+        // 分拆已經超時），同目錄／設定全行一樣放寬到 480。
+        executionTimeAllowance = 480
         XCTAssertTrue(tapTab(0))
         let merchant = "OvernightMerchant"
 
@@ -402,7 +445,7 @@ final class OvernightTourTests: XCTestCase {
         var fabPolls = 0
         while !fab.isHittable && fabPolls < 25 { wait(0.2); fabPolls += 1 }
         XCTAssertTrue(fab.isHittable, "儲存後 FAB 唔 hittable（sheet 未收？）")
-        assertText(merchant, containing: false, maxSwipes: 4)
+        assertText(merchant, containing: false, maxSwipes: 8)
 
         // 編輯加備註，儲存後重開要見返。
         XCTAssertTrue(tapText(merchant, maxSwipes: 4))
@@ -430,7 +473,7 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapText("確認 網上商店", maxSwipes: 2), "種子待確認（網上商店）確認掣搵唔到")
         wait(0.6)
         XCTAssertTrue(scrollToText("確認 \(merchant)", maxSwipes: 4), "移返待確認後待確認卡冇嗰筆")
-        XCTAssertTrue(tapText("確認 \(merchant)", maxSwipes: 0))
+        XCTAssertTrue(tapText("確認 \(merchant)", maxSwipes: 2))
 
         // 分拆：加一項變 3 行、刪返一行、餘額填入、確認分拆。
         XCTAssertTrue(tapText(merchant, maxSwipes: 4))
@@ -444,6 +487,8 @@ final class OvernightTourTests: XCTestCase {
         wait(0.8)
         // 分拆完編輯器一齊閂，列表應該有兩筆同名（各 50）。
         XCTAssertTrue(fab.waitForExistence(timeout: 3) && fab.isHittable, "分拆完冇返到列表")
+        // 先碌到同名行 materialize，先數行數（離屏行未必入 hierarchy）。
+        assertText(merchant, containing: false, maxSwipes: 4)
         let splitRows = app.staticTexts.matching(NSPredicate(format: "label == %@", merchant))
         XCTAssertGreaterThanOrEqual(splitRows.count, 2, "分拆後應該有兩筆 \(merchant)")
 
@@ -562,6 +607,10 @@ final class OvernightTourTests: XCTestCase {
     // MARK: - 戶口新增／詳情／期初結餘 + 訂閱雷達／目錄
 
     func testAccountsAndSubscriptionCatalog() {
+        // GH334：戶口＋訂閱目錄成段喺 CI 慢查詢之下 300 秒唔夠
+        // （目錄展開後 hierarchy 大、每次查詢幾秒），同設定全行
+        // 一樣放寬到 480，仍然有界。
+        executionTimeAllowance = 480
         XCTAssertTrue(tapTab(3))
         assertText("總資產淨值", maxSwipes: 0)
         // 戶口詳情 sheet（銀行）。
@@ -597,13 +646,11 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapText("香港常用訂閱目錄", containing: true, maxSwipes: 8),
                       "訂閱目錄入口搵唔到")
         let catalogSearch = app.textFields["搜尋服務…"].firstMatch
-        for _ in 0..<8 where !(catalogSearch.exists && catalogSearch.isHittable) {
-            app.swipeUp(); wait(0.3)
-        }
-        XCTAssertTrue(catalogSearch.exists && catalogSearch.isHittable,
-                      "目錄搜尋欄搵唔到")
+        // GH334：舊版盲碌上 8 下等搜尋欄 hittable，目錄展開後
+        // 每次查詢幾秒、碌到欄離屏都唔知；改方向感知碌入安全帶。
+        XCTAssertTrue(scrollIntoView(catalogSearch), "目錄搜尋欄搵唔到")
         XCTAssertTrue(tapText("音樂", maxSwipes: 2), "目錄音樂分類 chip 搵唔到")
-        assertText("Spotify", maxSwipes: 4)
+        assertText("Spotify", maxSwipes: 6)
         // 上面 assert 可能將頁碌到搜尋欄離屏；打字前將搜尋欄碌返
         // 上半屏，空狀態文字（欄＋分類 chips 下面）先入到畫面，
         // 唔好俾鍵盤／fold 遮住（GH333 476-478）。
@@ -616,12 +663,10 @@ final class OvernightTourTests: XCTestCase {
         }
         XCTAssertTrue(typeIntoField("搜尋服務…", text: "zzzznope"))
         dismissKeyboard()
-        // 空狀態文字存在性先有界等，之後方向感知碌到 hittable。
-        let emptyPredicate = NSPredicate(format: "label CONTAINS %@", "搵唔到，試吓其他關鍵字")
-        XCTAssertTrue(app.staticTexts.matching(emptyPredicate).firstMatch
-                        .waitForExistence(timeout: 5),
+        // 空狀態文字喺 fold 外未 materialize 嗰陣 waitForExistence
+        // 等唔到，直接方向感知搜尋碌到佢（GH334）。
+        XCTAssertTrue(scrollToText("搵唔到，試吓其他關鍵字", containing: true, maxSwipes: 6),
                       "目錄搜尋無結果空狀態冇出現")
-        assertText("搵唔到，試吓其他關鍵字", maxSwipes: 4)
         // 清走搜尋字再打 Spotify：用欄邊清除掣（deterministic），
         // 唔靠長按全選 menu 彈唔彈；打完驗 value。
         XCTAssertTrue(scrollIntoView(catalogField), "清搜尋前搜尋欄碌唔返入畫面")
@@ -758,15 +803,21 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(scrollToText("本機解析做草稿", containing: true, maxSwipes: 6),
                       "本機解析掣搵唔到")
         XCTAssertTrue(waitEnabled(parseButton), "填咗貼上文字後本機解析掣應該 enable")
-        XCTAssertTrue(tapText("本機解析做草稿", containing: true, maxSwipes: 0),
-                      "本機解析掣撳唔到")
-        // 解析完成訊息喺 Form 最底（草稿 section 插入貼上區上面，
-        // 訊息俾推落 fold 外）：先有界等存在，再方向感知碌到。
-        let parsedPredicate = NSPredicate(format: "label CONTAINS %@", "解析完成")
-        XCTAssertTrue(app.staticTexts.matching(parsedPredicate).firstMatch
-                        .waitForExistence(timeout: 5),
-                      "解析完成訊息冇出現")
-        assertText("解析完成", maxSwipes: 6)
+        // GH334：解析掣中心俾鍵盤遮住嗰陣 isHittable 都係 true，
+        // tap 撳中鍵盤、解析冇發生（hierarchy 冇草稿 section）。
+        // 而家 hittable() 已排除鍵盤下面嘅元素、app 亦補返鍵盤
+        // 「完成」toolbar；保險再加一次有界重撳：解析完成訊息喺
+        // Form 最底未 materialize，waitForExistence 等唔到，要用
+        // 方向感知搜尋碌到佢出現先算數，碌唔到就碌返去解析掣重撳
+        // （重複解析只係覆寫草稿，唔會入多筆）。
+        var parsed = false
+        for _ in 0..<2 where !parsed {
+            dismissKeyboard()
+            XCTAssertTrue(tapText("本機解析做草稿", containing: true, maxSwipes: 4),
+                          "本機解析掣撳唔到")
+            parsed = scrollToText("解析完成", containing: true, maxSwipes: 6)
+        }
+        XCTAssertTrue(parsed, "解析完成訊息冇出現")
         let savePendingButton = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@", "入帳（待確認）")).firstMatch
         XCTAssertTrue(scrollToText("入帳（待確認）", containing: true, maxSwipes: 6),
@@ -775,11 +826,10 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapText("入帳（待確認）", containing: true, maxSwipes: 0),
                       "入帳（待確認）掣撳唔到")
         // 入帳成功狀態訊息先證明真入咗隊列，之後先閂 sheet。
-        let queuedPredicate = NSPredicate(format: "label CONTAINS %@", "已入待確認隊列")
-        XCTAssertTrue(app.staticTexts.matching(queuedPredicate).firstMatch
-                        .waitForExistence(timeout: 5),
+        // 訊息喺 Form 最底未 materialize 嗰陣 waitForExistence
+        // 等唔到，直接用方向感知搜尋碌到佢（GH334）。
+        XCTAssertTrue(scrollToText("已入待確認隊列", containing: true, maxSwipes: 6),
                       "入帳後冇「已入待確認隊列」狀態")
-        assertText("已入待確認隊列", maxSwipes: 6)
         // sheet 冇關閉掣：由頂拖落閂，有界重試到貼上欄消失為止，
         // 唔好拖一次唔成仲喺 sheet 入面查待確認區。
         dismissKeyboard()

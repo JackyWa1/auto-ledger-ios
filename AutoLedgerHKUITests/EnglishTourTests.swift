@@ -119,12 +119,18 @@ final class EnglishTourTests: XCTestCase {
     private func enFind(_ app: XCUIApplication, _ text: String,
                         containing: Bool = true) -> XCUIElement? {
         let predicate = NSPredicate(format: containing ? "label CONTAINS %@" : "label == %@", text)
+        // GH334: isHittable stays true under the keyboard; a tap then
+        // hits keyboard keys (wishlist title field). Treat elements
+        // whose centre is under the keyboard as not hittable. The
+        // keyboard-toolbar Done button sits above it, unaffected.
+        let keyboard = app.keyboards.firstMatch
+        let keyboardTop = keyboard.exists ? keyboard.frame.minY : CGFloat.greatestFiniteMagnitude
         for query in [app.buttons.matching(predicate),
                       app.staticTexts.matching(predicate),
                       app.switches.matching(predicate),
                       app.textFields.matching(predicate)] {
             let candidates = query.allElementsBoundByIndex
-                .filter { $0.isHittable }
+                .filter { $0.isHittable && $0.frame.midY < keyboardTop }
                 .sorted { $0.frame.minY < $1.frame.minY }
             if let element = candidates.first { return element }
         }
@@ -184,8 +190,14 @@ final class EnglishTourTests: XCTestCase {
         for _ in 0..<maxSwipes {
             let window = app.windows.firstMatch.frame
             let frame = element.frame
+            // GH334: safe band must stop at the keyboard top, or the
+            // field centre stays under the keyboard and taps hit keys.
+            let keyboard = app.keyboards.firstMatch
+            let safeBottom = keyboard.exists
+                ? min(window.maxY - 70, keyboard.frame.minY - 10)
+                : window.maxY - 70
             if element.isHittable, frame.minY >= window.minY + 70,
-               frame.maxY <= window.maxY - 70 {
+               frame.maxY <= safeBottom {
                 return true
             }
             guard Date() < deadline else { break }
@@ -196,7 +208,9 @@ final class EnglishTourTests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 0.3)
         }
-        return element.exists && element.isHittable
+        let keyboard = app.keyboards.firstMatch
+        let keyboardTop = keyboard.exists ? keyboard.frame.minY : CGFloat.greatestFiniteMagnitude
+        return element.exists && element.isHittable && element.frame.midY < keyboardTop
     }
 
     /// Scroll into view, tap, type, verify the value landed; clear

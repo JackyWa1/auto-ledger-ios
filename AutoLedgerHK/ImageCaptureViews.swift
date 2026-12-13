@@ -1178,6 +1178,10 @@ struct ImageCaptureView: View {
             .scrollContentBackground(.hidden)
             .tint(Theme.accent)
         }
+        // GH333/334：貼上文字欄鍵盤以前冇「完成」toolbar（ContentView
+        // 外層嗰個入唔到 sheet），鍵盤遮住「本機解析做草稿」掣，
+        // 用戶／UI test 撳落去都係撳中鍵盤，解析永遠唔發生。
+        .keyboardDismissable()
         .navigationTitle(t("見圖入帳", "Scan to log"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
