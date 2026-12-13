@@ -241,8 +241,8 @@ final class LogicRound6LocalAIChatTests: XCTestCase {
         let transactions = [
             txn(date(2026, 11, 10), amountMinor: 10000),
             txn(date(2026, 12, 10), amountMinor: 15000),
-            txn(date(2026, 12, 1), amountMinor: 20000, direction: .income,
-                category: .salary)
+            txn(date(2026, 12, 1), amountMinor: 20000, category: .salary,
+                direction: .income)
         ]
         FeatureStore.hideBalances = true
         let budget = answer("預算用咗幾多？", transactions)
