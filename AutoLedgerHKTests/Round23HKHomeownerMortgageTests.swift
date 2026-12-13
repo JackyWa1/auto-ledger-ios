@@ -83,7 +83,10 @@ final class Round23HKHomeownerMortgageTests: XCTestCase {
             // 傢俬／家居用品係購物，唔俾業主開支搶走。
             ("傢俬店", .shopping), ("家居用品", .shopping),
             // 裸維修／律師／地產／首期唔係業主開支關鍵字。
-            ("手機維修", .other), ("律師費", .other),
+            // GH340：手機維修 Round64 起按性質歸購物（同手機
+            // 一致，見 Round64HKDailyRepairTests），唔再係
+            // 其他；呢度驗嘅係佢唔俾業主開支搶做家居。
+            ("手機維修", .shopping), ("律師費", .other),
             ("地產股", .other), ("裝修雜誌", .other),
             ("汽車首期", .other),
             ("惠康", .supermarket), ("萬寧", .shopping),
