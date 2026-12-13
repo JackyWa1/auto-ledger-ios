@@ -5985,6 +5985,48 @@ enum LocalAIAnswer {
                                                    "信用卡利息"],
                                  englishKeywords: ["annual fee"])
         }
+        // Round59：銀行窄主題——銀行收費／利息收入
+        // 問法以前認唔到主題（分類名係「其他」，跌入
+        // 其他分類總額包埋稅務強積金答非所問）；收費
+        // 支出同利息回贈收入分開計。排喺信用卡窄主
+        // 題之後、強積金之前。
+        let asksBankFee = [
+            "銀行收費", "戶口月費", "低結餘費",
+            "跨行提款費", "電匯手續費", "支票簿費",
+            "退票費", "bank fee", "bank charge"
+        ].contains { query.contains($0) }
+        if asksBankFee {
+            return TopicQuestion(labelZh: "銀行收費",
+                                 labelEn: "bank fees",
+                                 direction: .expense,
+                                 chineseKeywords: ["銀行收費",
+                                                   "戶口月費",
+                                                   "低結餘費",
+                                                   "跨行提款費",
+                                                   "電匯手續費",
+                                                   "支票簿費",
+                                                   "退票費",
+                                                   "外幣兌換差價"],
+                                 englishKeywords: ["bank fee",
+                                                   "bank charge"])
+        }
+        let asksBankInterest = [
+            "利息收入", "活期利息", "定期利息",
+            "存款利息", "銀行回贈", "開戶獎賞",
+            "interest income"
+        ].contains { query.contains($0) }
+        if asksBankInterest {
+            return TopicQuestion(labelZh: "利息收入／銀行回贈",
+                                 labelEn: "interest / bank rewards",
+                                 direction: .income,
+                                 chineseKeywords: ["利息收入",
+                                                   "活期利息",
+                                                   "定期利息",
+                                                   "存款利息",
+                                                   "銀行回贈",
+                                                   "開戶獎賞"],
+                                 englishKeywords: ["interest income"])
+        }
         if query.contains("強積金") || query.contains("積金易")
             || containsEnglish(query, "mpf") {
             return TopicQuestion(labelZh: "強積金供款", labelEn: "MPF contributions",
@@ -7269,10 +7311,17 @@ enum LocalAIAnswer {
             || query.contains("日薪") || query.contains("時薪")
             || query.contains("週薪") || query.contains("三糧")
             || query.contains("勤工獎") || query.contains("全勤獎")
-            || query.contains("職津") || query.contains("加班費") {
+            || query.contains("職津") || query.contains("加班費")
+            // Round59 sweep 修 Round58：同現金回贈窄主
+            // 題配對——現金回贈／簽賬回贈／cashback 問
+            // 法係收入方向（商戶排行分支唔好當支出查；
+            // 主題總額本身排喺前面，唔受影響）。
+            || query.contains("現金回贈") || query.contains("簽賬回贈")
+            || query.contains("簽帳回贈") || query.contains("信用卡回贈") {
             return true
         }
-        return containsAnyEnglish(query, ["income", "salary", "earn", "payroll", "bonus"])
+        return containsAnyEnglish(query, ["income", "salary", "earn", "payroll", "bonus",
+                                          "cashback"])
     }
 
     private static func isSavingsQuestion(_ query: String) -> Bool {

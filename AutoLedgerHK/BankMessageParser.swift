@@ -252,6 +252,8 @@ enum BankMessageParser {
            !isRentShorthand(lower),
            // Round58：現金回贈／簽帳簡寫入面嘅「回贈」係交易名本身，唔係推廣文案；推廣訊號少過兩組先豁免，回贈推廣照忽略。
            !isCreditCardShorthand(lower),
+           // Round59：銀行回贈／開戶獎賞／戶口月費簡寫入面嘅「回贈／獎賞」係交易名本身，唔係推廣文案；推廣訊號少過兩組先豁免，開戶獎賞推廣照忽略。
+           !isBankFeesShorthand(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -292,7 +294,8 @@ enum BankMessageParser {
         // 唔受明確完成字眼豁免，明細同時寫預算／目標同
         // 已付款／已扣賬（Round31–33 測試）會俾成條吞咗。
         if !containsAny(lower, explicitCompletedTransactionKeywords),
-           (containsAny(lower, failedTransactionKeywords)
+           ((containsAny(lower, failedTransactionKeywords)
+             && !isBankFeeCharge(lower))
             || containsAny(lower, amountDueNoticeKeywords)
             || isFutureDebitNotice(lower)
             || isPaymentDueNotice(lower)
@@ -333,7 +336,8 @@ enum BankMessageParser {
             || isSubscriptionNotice(lower)
             || isRentNotice(lower)
             || isSalaryNotice(lower)
-            || isCreditCardNotice(lower)) {
+            || isCreditCardNotice(lower)
+            || isBankFeesNotice(lower)) {
             return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
         }
 
@@ -409,6 +413,8 @@ enum BankMessageParser {
         let debt = debtKind(in: lower, merchantLower: merchantLower)
         // Round58：信用卡種類早啲判，方向／分類覆寫共用。
         let creditCard = creditCardKind(in: lower, merchantLower: merchantLower)
+        // Round59：銀行收費／FPS／入票／利息種類早啲判，方向／分類覆寫共用。
+        let bankFees = bankFeesKind(in: lower, merchantLower: merchantLower)
         let isRepaymentOrTopUp = (lower.contains("還款") || lower.contains("增值")
             || debt == .cardTransfer || debt == .balanceTransfer
             || creditCard == .repayment || creditCard == .cashAdvance)
@@ -1480,6 +1486,31 @@ enum BankMessageParser {
                 directionAmbiguous = true
             }
         }
+        // Round59：銀行方向覆寫——戶口月費低結餘費跨
+        // 行提款費電匯手續費支票簿費退票費外幣兌換差
+        // 價係支出；FPS轉數快轉帳係轉賬（唔係消費，
+        // 商戶付款／收款喺 bankFeesKind 排除）；入票
+        // 支票存入、活期定期利息、銀行回贈開戶獎賞係
+        // 收入。收費退款退回照收入；信用卡還款增值喺
+        // kind 排除，照舊轉賬唔雙重計算。
+        if let bankFees = bankFees {
+            switch bankFees {
+            case .fee:
+                if containsAny(lower, ["退款", "退回", "refund"]) {
+                    direction = .income
+                    directionAmbiguous = false
+                } else {
+                    direction = .expense
+                    directionAmbiguous = false
+                }
+            case .fpsTransfer:
+                direction = .transfer
+                directionAmbiguous = false
+            case .chequeDeposit, .interestIncome, .bankIncome:
+                direction = .income
+                directionAmbiguous = false
+            }
+        }
         // Round54：積分／里數／優惠券兌換機票酒店唔
         // 係現金支出——機票入咗支出方向詞表之後，
         // 「以積分兌換 HKD 100 機票」會俾最近方向
@@ -1982,6 +2013,13 @@ enum BankMessageParser {
         // 搶、預借現金唔俾現金購物搶）；零售商戶簽
         // 帳喺 creditCardKind 排除，照跟商戶分類。
         if creditCard != nil, !octopusTopUp {
+            category = .other
+        }
+        // Round59：銀行收費／FPS／入票／利息／回贈分
+        // 類固定「其他」（戶口月費唔俾訂閱月費搶、利
+        // 息唔俾薪金搶、入票唔俾購物搶）；FPS商戶付
+        // 款／薪金租金轉帳喺 bankFeesKind 排除。
+        if bankFees != nil, !octopusTopUp {
             category = .other
         }
         // Round54：積分兌換機票分類照舊其他，唔俾商
@@ -2912,6 +2950,14 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "refund"]) {
             return false
         }
+        // Round59：銀行收費／FPS轉帳唔係收入——裸
+        // 「低結餘費／轉數快轉帳」捷徑 fallback 唔可以
+        // 當收入；入票／利息／銀行回贈先係收入。
+        if let bankFees = bankFeesKind(in: lower),
+           bankFees == .fee || bankFees == .fpsTransfer,
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            return false
+        }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
@@ -3504,6 +3550,13 @@ enum BankMessageParser {
             return creditCard == .spending || creditCard == .fee
                 || creditCard == .installment
         }
+        // Round59：銀行收費商戶係支出商戶；FPS轉帳入
+        // 票利息回贈唔係消費商戶，捷徑 fallback 唔可
+        // 以當支出。
+        if let bankFees = bankFeesKind(
+            in: merchantLower, merchantLower: merchantLower) {
+            return bankFees == .fee
+        }
         // Round33：搬屋公司／迷你倉／租金按金商戶係支出
         // 商戶；按金退回／收到租客按金唔係消費商戶。
         if let moving = movingKind(
@@ -3777,6 +3830,16 @@ enum BankMessageParser {
         // 唔算；八達通增值照舊係。
         if let creditCard = creditCardKind(in: lower) {
             if creditCard == .repayment || creditCard == .cashAdvance {
+                return true
+            }
+            if !containsAny(lower, ["還款", "增值", "repayment"]) {
+                return false
+            }
+        }
+        // Round59：FPS轉數快轉帳係強轉賬字眼；銀行收
+        // 費利息入票回贈「轉賬成功」係外部收支，唔算。
+        if let bankFees = bankFeesKind(in: lower) {
+            if bankFees == .fpsTransfer {
                 return true
             }
             if !containsAny(lower, ["還款", "增值", "repayment"]) {
@@ -4104,6 +4167,22 @@ enum BankMessageParser {
                     ? "現金" : "銀行"
                 return ("信用卡", destination)
             case .spending, .fee, .income, .installment, .pointsTransfer:
+                if !containsAny(lower, ["還款", "repayment", "增值",
+                                        "top-up", "top up", "充值"]) {
+                    return nil
+                }
+            }
+        }
+        // Round59：FPS轉帳填來源銀行、目的地留空俾
+        // 用戶核對收款人（錢去咗外人戶口，唔好填銀行
+        // →銀行扮自己搬錢）；收費入票利息回贈係外部
+        // 收支，唔填轉賬目的地。
+        if let bankFees = bankFeesKind(
+            in: lower, merchantLower: merchant.lowercased()) {
+            switch bankFees {
+            case .fpsTransfer:
+                return ("銀行", "")
+            case .fee, .chequeDeposit, .interestIncome, .bankIncome:
                 if !containsAny(lower, ["還款", "repayment", "增值",
                                         "top-up", "top up", "充值"]) {
                     return nil
@@ -13327,7 +13406,13 @@ enum BankMessageParser {
         "逾期利息", "遲還費", "遲繳利息",
         "超額費用", "超限費", "海外簽賬手續費",
         "外幣交易手續費", "預借現金手續費",
-        "預借現金利息", "late charge", "finance fee"
+        "預借現金利息", "late charge", "finance fee",
+        // Round59 sweep 修 Round58：現金透支利息／手
+        // 續費同英文 cash advance fee/interest 係費
+        // 用支出，唔俾現金透支／cash advance 本金表
+        // 搶做轉賬（跟 Round30 debt 費用表一致）。
+        "現金透支利息", "現金透支手續費",
+        "cash advance fee", "cash advance interest"
     ]
 
     /// Round58：現金回贈／簽賬回贈／積分兌換現金
@@ -13424,6 +13509,59 @@ enum BankMessageParser {
                                "崇光", "中電", "港燈"]
         let isRetail = containsAny(merchantLower, retailMerchants)
             || containsAny(lower, retailMerchants)
+        // Round59 sweep 修 Round58：訂閱／會員年費退
+        // 款退回、品牌 annual fee／現金回贈係訂閱收
+        // 支，唔俾年費退回／annual fee／現金回贈搶
+        // 做其他；明講信用卡年費／回贈／還款／預借
+        // 現金先入呢度。健身／會籍／龕位／律師會年
+        // 費退回各跟原本分類，唔入呢度。
+        if subscriptionKind(in: lower,
+                            merchantLower: merchantLower) != nil,
+           !containsAny(lower, ["信用卡年費", "信用卡利息",
+                                "信用卡回贈", "信用卡自動還款",
+                                "預借現金", "自動還款",
+                                "全數找數"]) {
+            return nil
+        }
+        if containsAny(lower, ["健身年費", "會籍年費",
+                               "龕位年費", "律師會年費",
+                               "校友會年費", "學會年費"]),
+           !containsAny(lower, ["信用卡", "credit card"]) {
+            return nil
+        }
+        // Round59 sweep：年費／財務費用／簽帳津貼補
+        // 貼係僱主收入歸薪金，唔俾費用／簽帳表搶做
+        // 支出（salaryKind 另外認返）。
+        if containsAny(lower, ["年費津貼", "年費補貼",
+                               "財務費用津貼", "信用卡津貼",
+                               "簽帳津貼", "簽賬津貼",
+                               "還款津貼"]) {
+            return nil
+        }
+        // Round59 sweep：還款／找數／年費／財務費用
+        // ／分期回贈退款退回係銀行俾返嘅錢，收入歸
+        // 其他，唔俾還款轉賬／費用支出搶走（跟
+        // Round30 還款回贈收入一致）；明講已付款／
+        // 已扣賬賺回贈嗰陣金額係俾出去嗰筆，照舊跟
+        // 原本種類。
+        let paidEarningCashback = lower.contains("回贈")
+            && containsAny(lower, ["已付款", "付款成功",
+                                   "已扣賬", "已扣款",
+                                   "扣賬", "扣款"])
+            && !containsAny(lower, ["已入賬", "已入帳",
+                                    "退款", "退回",
+                                    "credited"])
+        if containsAny(lower, ["回贈", "退款", "退回",
+                               "refund"]),
+           !paidEarningCashback,
+           containsAny(lower, creditCardFeeKeywords
+               + creditCardRepaymentKeywords
+               + creditCardCashAdvanceKeywords
+               + creditCardInstallmentKeywords
+               + ["還款", "找數", "分期供款",
+                  "分期付款"]) {
+            return isRetail ? nil : .income
+        }
         if containsAny(lower, creditCardFeeKeywords) {
             return .fee
         }
@@ -13454,6 +13592,155 @@ enum BankMessageParser {
     ) -> ExpenseCategory? {
         creditCardKind(in: lower, merchantLower: merchantLower) != nil
             ? .other : nil
+    }
+
+    /// Round59：香港銀行收費／FPS深挖（戶口月費低
+    /// 結餘費跨行提款費電匯手續費支票簿費退票費外
+    /// 幣兌換差價、FPS轉數快轉帳、入票支票存入、
+    /// 活期定期利息、銀行回贈開戶獎賞；自動轉帳失
+    /// 敗／結餘通知錢未郁唔入帳）。以前戶口月費俾
+    /// 月費訂閱搶、低結餘費俾結餘判斷吞、退票費俾
+    /// 「退票」失敗字眼吞、入票冇商戶變待確認、銀
+    /// 行回贈開戶獎賞裸簡寫俾推廣吞、FPS轉帳冇方
+    /// 向詞變待確認。分類一律「其他」，唔開新分類；
+    /// FPS商戶付款照商戶、FPS收款照收入、薪金租
+    /// 金捐款轉帳照各自輪次。
+    private static let bankFeeKeywords = [
+        "銀行收費", "銀行手續費", "戶口月費", "帳戶月費",
+        "賬戶月費", "戶口管理費", "帳戶管理費", "低結餘費",
+        "低結餘收費", "結餘不足費", "結餘不足收費",
+        "跨行提款費", "跨行提款手續費", "櫃員機提款費",
+        "提款手續費", "電匯手續費", "電匯費", "匯款手續費",
+        "支票簿費", "支票簿收費", "支票手續費", "退票費",
+        "退票手續費", "外幣兌換差價", "兌換差價",
+        "轉賬手續費", "轉帳手續費", "轉數快手續費",
+        "fps手續費", "自動轉賬手續費", "自動轉帳手續費",
+        "bank charge", "bank fee", "service charge",
+        "account monthly fee", "monthly account fee",
+        "low balance fee", "atm withdrawal fee",
+        "telegraphic transfer fee", "cheque book fee",
+        "returned cheque fee", "fx spread"
+    ]
+
+    /// Round59：FPS轉帳本金係轉賬唔係消費；只認明
+    /// 確轉帳複合詞，唔用裸「轉數快／fps」：收款係
+    /// 收入、商戶付款係支出，各跟既有規格。
+    private static let bankFPSTransferKeywords = [
+        "轉數快轉帳", "轉數快轉賬", "轉數快轉出",
+        "fps轉帳", "fps轉賬", "fps transfer",
+        "faster payment transfer"
+    ]
+
+    /// Round59：入票／支票存入係收入歸「其他」；開
+    /// 出支票係支出方向詞唔入呢度，支票退票失敗通
+    /// 知上面已先忽略。
+    private static let bankChequeDepositKeywords = [
+        "入票", "支票存入", "存入支票", "支票入賬",
+        "支票入帳", "cheque deposit", "check deposit",
+        "cheque credited"
+    ]
+
+    /// Round59：活期／定期／存款利息係收入歸「其
+    /// 他」。唔用裸「利息」：信用卡／按揭／孖展利息
+    /// 係支出，各跟原本規格。
+    private static let bankInterestIncomeKeywords = [
+        "活期利息", "定期利息", "定期存款利息",
+        "存款利息", "儲蓄利息", "利息收入", "到期利息",
+        "interest income", "deposit interest",
+        "savings interest", "time deposit interest"
+    ]
+
+    /// Round59：銀行回贈／開戶獎賞／迎新獎賞入賬係
+    /// 銀行俾嘅錢，收入歸「其他」。唔用裸「回贈／
+    /// 獎賞」：超市餐飲信用卡回贈各跟分類。
+    private static let bankIncomeKeywords = [
+        "銀行回贈", "開戶獎賞", "開戶回贈", "迎新獎賞",
+        "迎新回贈", "戶口回贈", "存款回贈", "出糧戶口獎賞",
+        "welcome bonus", "account opening bonus"
+    ]
+
+    private static let bankFeesExpenseKeywords =
+        bankFeeKeywords + bankFPSTransferKeywords
+
+    private static let bankFeesIncomeKeywords =
+        bankChequeDepositKeywords + bankInterestIncomeKeywords
+        + bankIncomeKeywords
+
+    private static let bankFeesCategoryKeywords =
+        bankFeesExpenseKeywords + bankFeesIncomeKeywords
+
+    /// Round59：銀行訊息方向種類，全部歸「其他」。
+    private enum BankFeesKind {
+        case fee, fpsTransfer, chequeDeposit
+        case interestIncome, bankIncome
+    }
+
+    /// 判斷訊息係邊種銀行交易，唔係回 nil。次序重
+    /// 要：收費贏FPS同入票（轉數快手續費／退票費係
+    /// 費用）、利息贏回贈。FPS排除收款／商戶付款／
+    /// 零售商戶／薪金租金捐款還款增值，入票排除薪
+    /// 金租金支票（照各自收入分類）。
+    private static func bankFeesKind(
+        in lower: String, merchantLower: String = ""
+    ) -> BankFeesKind? {
+        if containsAny(lower, bankFeeKeywords) {
+            return .fee
+        }
+        if containsAny(lower, bankInterestIncomeKeywords) {
+            return .interestIncome
+        }
+        if containsAny(lower, bankIncomeKeywords) {
+            return .bankIncome
+        }
+        if containsAny(lower, bankChequeDepositKeywords) {
+            if containsAny(lower, ["薪金", "工資", "出糧",
+                                   "租金", "收租", "salary"]) {
+                return nil
+            }
+            return .chequeDeposit
+        }
+        if containsAny(lower, bankFPSTransferKeywords) {
+            if containsAny(lower, ["收到", "付款人",
+                                   "received", "薪金", "工資",
+                                   "出糧", "租金", "交租",
+                                   "捐款", "月捐", "還款",
+                                   "增值", "八達通", "octopus",
+                                   "學費", "保費", "salary"]) {
+                return nil
+            }
+            let retailMerchants = ["惠康", "百佳", "一田", "超市",
+                                   "街市", "便利店", "7-eleven",
+                                   "星巴克", "麥當勞", "大家樂",
+                                   "太興", "茶餐廳", "咖啡",
+                                   "港鐵", "九巴", "誠品",
+                                   "屈臣氏", "萬寧", "莎莎",
+                                   "ikea", "宜家", "淘寶",
+                                   "amazon", "豐澤", "hktvmall",
+                                   "崇光", "中電", "港燈"]
+            if containsAny(merchantLower, retailMerchants)
+                || containsAny(lower, retailMerchants) {
+                return nil
+            }
+            return .fpsTransfer
+        }
+        return nil
+    }
+
+    /// Round59：銀行分類一律「其他」。
+    private static func bankFeesCategory(
+        in lower: String, merchantLower: String = ""
+    ) -> ExpenseCategory? {
+        bankFeesKind(in: lower, merchantLower: merchantLower) != nil
+            ? .other : nil
+    }
+
+    /// Round59：退票費係真扣咗嘅費用，唔係支票退票
+    /// 失敗通知；有失敗／未能／支票退票字眼就唔豁
+    /// 免，照忽略。
+    private static func isBankFeeCharge(_ lower: String) -> Bool {
+        bankFeesKind(in: lower) == .fee
+            && !containsAny(lower, ["失敗", "未能", "支票退票",
+                                    "退票通知", "failed"])
     }
 
     /// Round15：薪金／僱主俾嘅收入用詞。以前得「薪金／出糧／salary」，
@@ -13677,6 +13964,8 @@ enum BankMessageParser {
         + rentIncomeKeywords
         // Round58：現金回贈年費退回係收入字眼（簽帳年費唔入呢度，looksLikeIncome 信用卡守衛先判）。
         + creditCardIncomeKeywords
+        // Round59：入票利息銀行回贈係收入字眼（收費FPS唔入呢度，looksLikeIncome 銀行守衛先判）。
+        + bankFeesIncomeKeywords
 
     private static let expenseDirectionKeywords = [
         "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
@@ -13770,6 +14059,8 @@ enum BankMessageParser {
         + rentExpenseAllKeywords
         // Round58：簽帳碌卡年費財務費用預借現金都係交易字眼（方向之後覆寫）。
         + creditCardExpenseKeywords
+        // Round59：銀行收費FPS轉帳都係交易字眼（方向之後覆寫）。
+        + bankFeesExpenseKeywords
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -14924,6 +15215,15 @@ enum BankMessageParser {
         // 貼判斷同投資預檢之前。零售商戶簽帳回贈排
         // 除喺 creditCardKind，照跟商戶表。
         if creditCardCategory(
+            in: merchantLower + " " + messageLower,
+            merchantLower: merchantLower) != nil {
+            return .other
+        }
+        // Round59：銀行預檢——戶口月費（訂閱月費）、
+        // 低結餘費（結餘）、利息收入（薪金利息）、銀
+        // 行回贈（回贈商戶）、入票一律其他，排喺津貼
+        // 判斷同投資預檢之前。
+        if bankFeesCategory(
             in: merchantLower + " " + messageLower,
             merchantLower: merchantLower) != nil {
             return .other
@@ -17865,10 +18165,22 @@ enum BankMessageParser {
     /// 還款成功／簽帳成功…）嗰陣 caller 唔適用，明
     /// 細同時寫還款成功同最低還款額照入還款嗰筆。
     private static func isCreditCardNotice(_ lower: String) -> Bool {
+        // Round59 sweep 修 Round58：還款／自動還款／
+        // 年費／回贈／預借現金通知同到期還款通知一
+        // 樣係錢未郁嘅通知（跟薪金通知修法一致），
+        // 以前裸「信用卡還款通知／年費通知／現金回
+        // 贈通知 HKD …」會提早入帳，真交易嗰陣再入
+        // 一次；已有明確完成字眼嗰陣 caller 豁免，
+        // 真入賬通知照入帳。
         containsAny(lower, ["信用額度", "可用信用額",
                             "credit limit", "截數日",
                             "結單日", "到期還款日",
                             "還款到期日", "還款日通知",
+                            "到期還款通知", "還款到期通知",
+                            "信用卡還款通知", "自動還款通知",
+                            "還款通知", "年費通知",
+                            "現金回贈通知", "回贈通知",
+                            "預借現金通知",
                             "payment due date",
                             "statement date", "最低還款",
                             "minimum payment", "積分結餘",
@@ -17882,6 +18194,31 @@ enum BankMessageParser {
     /// 略。
     private static func isCreditCardShorthand(_ lower: String) -> Bool {
         creditCardKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Round59：結餘通知／低結餘通知／自動轉帳失敗
+    /// ／收費預告係通知快照，錢未郁，唔入帳；以前
+    /// 「結餘通知 HKD 25,000」會當收入／轉賬、「自
+    /// 動轉帳失敗」有機會當支出。已有明確完成字眼
+    /// 嗰陣 caller 唔適用，明細同時寫已扣賬同結餘
+    /// 照入收費嗰筆。
+    private static func isBankFeesNotice(_ lower: String) -> Bool {
+        containsAny(lower, ["結餘通知", "低結餘通知",
+                            "結餘不足通知", "戶口結餘通知",
+                            "balance notification",
+                            "low balance alert",
+                            "自動轉賬失敗", "自動轉帳失敗",
+                            "自動轉賬未能", "自動轉帳未能",
+                            "autopay failed",
+                            "收費通知", "將會收取", "將於下月收取",
+                            "fee notice", "fee will be charged"])
+    }
+
+    /// Round59：銀行回贈／開戶獎賞簡寫入面嘅「回
+    /// 贈／獎賞」係交易名本身，唔係推廣文案；推廣
+    /// 訊號少過兩組先豁免，獎賞高達立即申請照忽略。
+    private static func isBankFeesShorthand(_ lower: String) -> Bool {
+        bankFeesKind(in: lower) != nil && promoSignalCount(lower) < 2
     }
 
     /// Round15：繳付期限通知：「薪俸稅 HKD 8,200，請於 1 月 10 日前繳付」
@@ -18030,6 +18367,8 @@ enum BankMessageParser {
         // Round33：搬屋／倉租／退按金失敗錢未郁，唔入帳。
         "搬屋失敗", "倉租失敗", "退按金失敗",
         "入賬失敗", "入帳失敗", "存入失敗", "出糧失敗", "發放失敗",
+        // Round59：入票／轉數快失敗錢未郁，唔入帳（退票費真扣賬喺 isBankFeeCharge 豁免）。
+        "入票失敗", "轉數快失敗", "fps失敗",
         "退稅失敗", "退款失敗",
         // Round24：認購／買賣／派息失敗錢未郁，唔入帳。
         "認購失敗", "買入失敗", "賣出失敗", "派息失敗", "成交失敗",
@@ -18138,6 +18477,8 @@ enum BankMessageParser {
         // Round56：租金／交租／公屋租金都係交易字眼
         // （方向之後覆寫做支出）。
         + rentExpenseAllKeywords
+        // Round59：銀行收費FPS轉帳都係交易字眼（方向之後覆寫，唔好俾純結餘判斷吞咗低結餘費）。
+        + bankFeesExpenseKeywords
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
@@ -18246,6 +18587,8 @@ enum BankMessageParser {
         // Round56：租金退款／收租係收入字眼（租金唔
         // 入呢度，looksLikeIncome 租金守衛先判）。
         + rentIncomeKeywords
+        // Round59：入票利息銀行回贈係收入字眼（收費FPS唔入呢度，looksLikeIncome 銀行守衛先判）。
+        + bankFeesIncomeKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
     private static let transactionAmountKeywords = [
@@ -18356,6 +18699,8 @@ enum BankMessageParser {
         + salaryCategoryKeywords
         // Round58：信用卡用詞貼住金額嗰陣係交易金額；還款金額標籤要贏最低還款結欠字眼。
         + creditCardCategoryKeywords
+        // Round59：銀行收費FPS入票利息用詞貼住金額嗰陣係交易金額；低結餘費金額標籤要贏結餘字眼。
+        + bankFeesCategoryKeywords
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
@@ -18668,6 +19013,9 @@ enum BankMessageParser {
         "雙糧通知", "獎金通知", "津貼通知",
         "職津通知", "日薪通知", "出糧通知",
         "人工成本通知",
+        // Round59：累計銀行收費／利息總額快照唔好揀做交易金額。
+        "累計銀行收費", "銀行收費總額", "累計利息",
+        "利息總額", "累計回贈",
         // Round58：累計簽賬／積分結餘快照唔好揀做交易金額。
         "累計簽賬", "簽賬總額", "本期簽賬",
         "積分結餘", "可用積分", "信用額度"
@@ -19996,6 +20344,21 @@ enum BankMessageParser {
         "預借現金", "現金透支", "年費退回",
         "簽帳消費",
         "碌卡消費", "刷卡消費", "信用卡消費",
-        "簽帳", "碌卡", "刷卡"
+        "簽帳", "碌卡", "刷卡",
+        // Round59：銀行收費FPS入票利息回贈簡寫，冇
+        // 商戶標籤都抽到商戶。長複合詞同位置揀較長
+        // 嗰個，唔會抽走「支票存入」剩「支票」、「轉
+        // 數快轉帳」剩「轉數快」。唔加裸「利息／回贈
+        // ／月費」：信用卡按揭利息、超市回贈、健身月
+        // 費各跟原本規格。
+        "外幣兌換差價", "跨行提款費", "電匯手續費",
+        "低結餘費", "支票簿費", "退票費",
+        "戶口月費", "帳戶月費", "銀行收費",
+        "銀行手續費", "戶口管理費",
+        "轉數快轉帳", "轉數快轉賬",
+        "入票",
+        "活期利息", "定期存款利息", "定期利息",
+        "存款利息", "利息收入",
+        "銀行回贈", "開戶獎賞", "迎新獎賞"
     ]
 }
