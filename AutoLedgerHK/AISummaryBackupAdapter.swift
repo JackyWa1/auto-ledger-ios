@@ -83,7 +83,7 @@ struct BackupExportSection: View {
     private var scopedTransactions: [LedgerTransaction] {
         switch scope {
         case .currentLedger:
-            return transactions.filter { $0.ledgerName == currentLedger }
+            return transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
         case .allLedgers:
             return transactions
         }

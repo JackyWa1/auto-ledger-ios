@@ -469,13 +469,33 @@ enum LedgerSearch {
         !tokens(query).isEmpty
     }
 
+    /// ContinuousRound8：標點唔敏感嘅第二重比對。以前
+    /// 「mcdonalds」搵唔到 "McDonald's"、「7eleven」搵唔到
+    /// 「7-Eleven」、「hm」搵唔到 "H&M"、「$342」搵唔到
+    /// 「HKD 342.50」——商戶名標點用戶好少打足。剝走標點
+    /// （保留小數點／逗號，金額「342.5」唔會變「3425」亂中）
+    /// 再比一次；原字串比對照舊行先，唔收窄現有結果。
+    static func punctuationStripped(_ value: String) -> String {
+        String(value.filter { character in
+            character.isLetter || character.isNumber
+                || character == "." || character == ","
+                || character == " "
+        })
+    }
+
     /// 每個詞都要喺欄位集合入面搵到（可以分佈喺唔同欄位，
     /// 例如「麥當勞 餐飲」商戶中一個、分類中另一個）。
     static func matches(query: String, fields: [String]) -> Bool {
         let queryTokens = tokens(query)
         if queryTokens.isEmpty { return true }
         let haystack = normalized(fields.joined(separator: " "))
-        return queryTokens.allSatisfy { haystack.contains($0) }
+        let strippedHaystack = punctuationStripped(haystack)
+        return queryTokens.allSatisfy { token in
+            if haystack.contains(token) { return true }
+            let strippedToken = punctuationStripped(token)
+            return !strippedToken.isEmpty
+                && strippedHaystack.contains(strippedToken)
+        }
     }
 
     /// 篩選等值比對同搜尋同一套 folding：匯入戶口大小寫／全形
@@ -493,24 +513,39 @@ enum LedgerSearch {
                        includeAmount: Bool) -> [String] {
         let displayedCategory = transaction.customCategoryName.isEmpty
             ? transaction.categoryRaw : transaction.customCategoryName
+        // ContinuousRound8：中英兩邊對稱＋戶口別名正規名＋商戶
+        // 中英別名。以前戶口存 "Octopus" 打「八達通」搵唔到、
+        // 商戶存 "McDonald's" 打「麥當勞」（同反過嚟）都搵唔到，
+        // 但疑似重複偵測一早認得係同一商戶。底層分類（自訂分類
+        // 背後嘅 categoryRaw）都入欄位，篩選就照舊只跟顯示分類。
         var fields = [
             transaction.merchant,
             transaction.note,
             transaction.accountName,
             DisplayNames.english(transaction.accountName),
+            DisplayNames.chinese(transaction.accountName),
+            AccountBalanceCalculator.canonicalAccountName(
+                transaction.accountName),
             transaction.destinationAccount,
             DisplayNames.english(transaction.destinationAccount),
+            DisplayNames.chinese(transaction.destinationAccount),
             displayedCategory,
             DisplayNames.english(displayedCategory),
+            DisplayNames.chinese(displayedCategory),
+            transaction.categoryRaw,
+            DisplayNames.english(transaction.categoryRaw),
             transaction.direction.label,
             // 方向英文名唔靠介面語言：中文介面打 expense 都要中。
             ["支出": "Expense", "收入": "Income", "轉帳": "Transfer"][transaction.direction.label] ?? "",
             transaction.currencyCode,
         ]
+        fields.append(contentsOf:
+            DuplicateDetector.searchAliasFields(for: transaction.merchant))
         for tag in tags {
             fields.append(tag)
             fields.append("#" + tag)
             fields.append(DisplayNames.english(tag))
+            fields.append(DisplayNames.chinese(tag))
         }
         if includeAmount {
             // 「342」「342.5」「342.50」都中：原格式＋去尾零寫法。
@@ -519,9 +554,22 @@ enum LedgerSearch {
                 currencyCode: transaction.currencyCode)
             fields.append(formatted)
             fields.append(formatted.replacingOccurrences(of: ",", with: ""))
+            // ContinuousRound8：「$342.50」／「HK$342.50」／
+            // 「342.50元」係香港人打金額嘅慣用寫法，以前得
+            // 「HKD 342.50」同裸數字中。
+            let numericText = formatted
+                .replacingOccurrences(of: transaction.currencyCode
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .uppercased() + " ", with: "")
+            fields.append("$" + numericText)
+            fields.append("HK$" + numericText)
+            fields.append(numericText + "元")
+            fields.append(numericText.replacingOccurrences(of: ",", with: "") + "元")
             let major = transaction.amountMajor
             if major == major.rounded() && major < 9_000_000_000_000_000 {
                 fields.append(String(Int(major)))
+                fields.append(String(Int(major)) + "元")
+                fields.append(String(Int(major)) + "蚊")
             }
         }
         return fields
@@ -561,8 +609,18 @@ enum LedgerFilter {
             }
             if account != all {
                 // 轉賬兩邊戶口都算：篩八達通要見到增值入八達通嗰筆。
-                if !LedgerSearch.equal(transaction.accountName, account)
-                    && !LedgerSearch.equal(transaction.destinationAccount, account) {
+                // ContinuousRound8：跟戶口身份比對——篩「現金」
+                // 要包埋存做 "Cash" 嘅交易、篩「Mox」包埋 "mox"，
+                // 同戶口頁結餘合併一致，唔好篩選總額少過結餘行。
+                // 空戶口名當現金（模型預設，結餘嗰邊都係咁計）。
+                let sourceMatches = transaction.accountName
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? AccountBalanceCalculator.matchesAccount("現金", account)
+                    : AccountBalanceCalculator.matchesAccount(
+                        transaction.accountName, account)
+                if !sourceMatches
+                    && !AccountBalanceCalculator.matchesAccount(
+                        transaction.destinationAccount, account) {
                     return false
                 }
             }
@@ -1208,7 +1266,7 @@ extension TransactionImporter {
                 continue
             }
             // 唔跨帳本合併：公司帳本嘅消費唔可以俾個人帳本同金額嗰筆食咗。
-            if existing.ledgerName != candidate.ledgerName { continue }
+            if !FeatureStore.ledgerMatches(existing.ledgerName, candidate.ledgerName) { continue }
             if existing.amountMinor != candidate.amountMinor { continue }
             if existing.currencyCode != candidate.currencyCode { continue }
             let sameDirection = existing.directionRaw == candidate.directionRaw
@@ -1424,7 +1482,7 @@ extension TransactionImporter {
                         && (hasRecurringFingerprint(generated)
                             ? !hasRecurringFingerprint(other)
                             : !isRecurringGenerated(other))
-                        && other.ledgerName == generated.ledgerName
+                        && FeatureStore.ledgerMatches(other.ledgerName, generated.ledgerName)
                         && other.directionRaw == generated.directionRaw
                         && other.merchant != BankMessageParser.unknownMerchant
                         && generated.merchant != BankMessageParser.unknownMerchant
@@ -1500,7 +1558,7 @@ extension TransactionImporter {
         if transaction.direction == .income {
             for existing in all {
                 if existing === transaction || existing.isTrashed { continue }
-                if existing.ledgerName != transaction.ledgerName { continue }
+                if !FeatureStore.ledgerMatches(existing.ledgerName, transaction.ledgerName) { continue }
                 guard existing.direction == .expense else { continue }
                 if existing.note.contains("已退款配對") { continue }
                 // 退款唔可以配未來嘅消費（容許通知時間差 30 分鐘）。
@@ -1518,7 +1576,7 @@ extension TransactionImporter {
             if transaction.note.contains("已退款配對") { return }
             for existing in all {
                 if existing === transaction || existing.isTrashed { continue }
-                if existing.ledgerName != transaction.ledgerName { continue }
+                if !FeatureStore.ledgerMatches(existing.ledgerName, transaction.ledgerName) { continue }
                 guard existing.direction == .income else { continue }
                 if existing.note.contains("退款配對") { continue }
                 guard existing.createdAt >= transaction.createdAt.addingTimeInterval(-1800)

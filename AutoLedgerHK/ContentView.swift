@@ -299,7 +299,7 @@ struct LedgerView: View {
     }
 
     private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
 
     private var pendingTransactions: [LedgerTransaction] {
@@ -386,17 +386,81 @@ struct LedgerView: View {
         return options
     }
 
-    private var dayGroups: [DayGroup] {
+    /// ContinuousRound8：篩選後嘅本月已確認交易，列表／日曆／
+    /// 摘要總額共用同一集合。以前摘要永遠係全月總額、日曆格
+    /// 永遠未篩選，篩咗分類之後三處數字互相對唔上，用戶唔知
+    /// 邊個先係篩選結果。預算分頁唔用呢個（預算要同全月實際
+    /// 支出比，篩選唔可以令預算睇落未超支）。
+    private var filteredMonthConfirmed: [LedgerTransaction] {
         // Round25：篩選／搜尋統一經 LedgerFilter（自訂分類搜得到、
         // 中英名都中、多詞／全形／重音 folding、轉賬目的地戶口）。
         // 金額可搜尋，但隱藏結餘嗰陣唔俾用金額探邊筆係邊個數。
-        let filtered = LedgerFilter.apply(
+        LedgerFilter.apply(
             monthConfirmed,
             searchText: searchText, category: filterCategory,
             account: filterAccount, directionLabel: filterDirection,
             tag: filterTag,
             tagsFor: { FeatureVisibilityPolicy.searchableTags(tags: TagStore.tags(for: $0), tagsEnabled: featureTagsEnabled) },
             includeAmount: !hideBalances)
+    }
+
+    /// 摘要行顯示嘅收入／支出：每日／日曆分頁篩選緊嗰陣跟
+    /// 篩選結果，唔好列表得返幾筆、摘要仲係全月數。
+    private var summaryIncome: Int {
+        isFiltering && (effectiveSubTab == "每日" || effectiveSubTab == "日曆")
+            ? LedgerStats.total(filteredMonthConfirmed, direction: .income)
+            : monthIncome
+    }
+
+    private var summaryExpense: Int {
+        isFiltering && (effectiveSubTab == "每日" || effectiveSubTab == "日曆")
+            ? LedgerStats.total(filteredMonthConfirmed, direction: .expense)
+            : monthExpense
+    }
+
+    /// ContinuousRound8：分類篩選選項包埋交易實際顯示緊、但
+    /// 唔喺內置／自訂清單嘅分類（刪咗自訂分類、匯入／還原帶嚟
+    /// 嘅分類名）——以前嗰啲交易搜得到但篩唔到。
+    private var filterCategoryOptions: [String] {
+        var options = ExpenseCategory.allCases.map { $0.rawValue }
+        for category in FeatureStore.customCategories
+        where !options.contains(where: { LedgerSearch.equal($0, category.name) }) {
+            options.append(category.name)
+        }
+        for transaction in ledgerTransactions {
+            let displayed = transaction.customCategoryName.isEmpty
+                ? transaction.categoryRaw : transaction.customCategoryName
+            if !displayed.isEmpty
+                && !options.contains(where: { LedgerSearch.equal($0, displayed) }) {
+                options.append(displayed)
+            }
+        }
+        if filterCategory != "全部"
+            && !options.contains(where: { LedgerSearch.equal($0, filterCategory) }) {
+            options.append(filterCategory)
+        }
+        return options
+    }
+
+    /// 標籤篩選選項同理：交易身上有、但 allTags 清單冇嘅標籤
+    /// （還原 sidecar／舊數據）都要篩得到。
+    private var filterTagOptions: [String] {
+        var options = TagStore.allTags
+        for transaction in ledgerTransactions {
+            for tag in TagStore.tags(for: transaction)
+            where !options.contains(where: { LedgerSearch.equal($0, tag) }) {
+                options.append(tag)
+            }
+        }
+        if filterTag != "全部"
+            && !options.contains(where: { LedgerSearch.equal($0, filterTag) }) {
+            options.append(filterTag)
+        }
+        return options
+    }
+
+    private var dayGroups: [DayGroup] {
+        let filtered = filteredMonthConfirmed
         // Round14：日→index 查表，唔好每筆 firstIndex 線性掃 groups
         // （一個月 5000 筆 × 31 日）。次序同舊版一致：items 跟
         // filtered 原次序，groups 最後按日倒序。
@@ -717,11 +781,9 @@ struct LedgerView: View {
                 }
                 Picker(AppLanguage.text("分類篩選", "Category Filter", code: appLanguage), selection: $filterCategory) {
                     Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
-                    ForEach(ExpenseCategory.allCases) { category in
-                        Text(category.localizedLabel).tag(category.rawValue)
-                    }
-                    ForEach(FeatureStore.customCategories) { category in
-                        Text(DisplayNames.localized(category.name)).tag(category.name)
+                    ForEach(filterCategoryOptions, id: \.self) { name in
+                        Text(ExpenseCategory(rawValue: name)?.localizedLabel
+                            ?? DisplayNames.localized(name)).tag(name)
                     }
                 }
                 // Round25：補返戶口篩選入口（狀態一直有，選單一直冇）。
@@ -735,7 +797,7 @@ struct LedgerView: View {
                 if featureTagsEnabled {
                     Picker(AppLanguage.text("標籤篩選", "Tag Filter", code: appLanguage), selection: $filterTag) {
                         Text(AppLanguage.text("全部", "All", code: appLanguage)).tag("全部")
-                        ForEach(TagStore.allTags, id: \.self) { tag in
+                        ForEach(filterTagOptions, id: \.self) { tag in
                             Text(DisplayNames.localized(tag)).tag(tag)
                         }
                     }
@@ -837,9 +899,9 @@ struct LedgerView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 8))
         return layout {
-            summaryCell(title: AppLanguage.text("收入", "Income", code: appLanguage), amount: monthIncome, color: Theme.income)
-            summaryCell(title: AppLanguage.text("支出", "Expenses", code: appLanguage), amount: monthExpense, color: Theme.expense)
-            summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: monthIncome - monthExpense, color: Theme.text)
+            summaryCell(title: AppLanguage.text("收入", "Income", code: appLanguage), amount: summaryIncome, color: Theme.income)
+            summaryCell(title: AppLanguage.text("支出", "Expenses", code: appLanguage), amount: summaryExpense, color: Theme.expense)
+            summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: summaryIncome - summaryExpense, color: Theme.text)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -884,7 +946,7 @@ struct LedgerView: View {
     @ViewBuilder
     private var content: some View {
         if effectiveSubTab == "日曆" {
-            CalendarMonthView(month: displayedMonth, transactions: monthConfirmed, onSelectDay: { date in
+            CalendarMonthView(month: displayedMonth, transactions: filteredMonthConfirmed, onSelectDay: { date in
                 subTab = "每日"
                 jumpToDay = Calendar.current.startOfDay(for: date)
             })

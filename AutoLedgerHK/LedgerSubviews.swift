@@ -218,17 +218,25 @@ struct BudgetView: View {
     }
 
     private var accountSplits: [AccountSplit] {
+        // ContinuousRound8：按戶口身份合併（「Cash」／「現金」／
+        // 「Mox」／「mox」同一行），同戶口頁結餘一致；以前原名
+        // 做 key，預算頁戶口拆分同戶口頁對唔上，空戶口仲自成一行。
         var totals: [String: Int] = [:]
+        var displayNames: [String: String] = [:]
         // Round7：同月總額同一集合（已確認、非垃圾桶），唔靠 caller 預先過濾。
         for transaction in transactions
         where transaction.direction == .expense
             && transaction.status == .confirmed
             && !transaction.isTrashed {
-            totals[transaction.accountName, default: 0] += FeatureStore.convertedMinor(for: transaction)
+            let name = AccountBalanceCalculator.canonicalAccountName(
+                transaction.accountName)
+            let key = AccountBalanceCalculator.accountIdentityKey(name)
+            if displayNames[key] == nil { displayNames[key] = name }
+            totals[key, default: 0] += FeatureStore.convertedMinor(for: transaction)
         }
         var result: [AccountSplit] = []
-        for (name, total) in totals {
-            result.append(AccountSplit(name: name, total: total))
+        for (key, total) in totals {
+            result.append(AccountSplit(name: displayNames[key] ?? key, total: total))
         }
         // 同額按戶口名排，次序穩定唔受 Dictionary 次序影響。
         result.sort {
@@ -970,6 +978,13 @@ enum TrashHelper {
         } catch {
             // 儲存失敗 rollback，下次開頁再試，唔好記憶體同磁碟唔一致。
             context.rollback()
+            return
+        }
+        // Round8：永久刪除要清標籤／收據 sidecar，唔好收據相
+        // 永遠留喺 UserDefaults（私隱＋儲存）。
+        for transaction in expired {
+            TagStore.removeTags(for: transaction)
+            ReceiptStore.remove(for: transaction)
         }
     }
 
@@ -994,12 +1009,29 @@ struct TrashView: View {
 
     /// Round6：垃圾桶還原／永久刪除以前 try? 吞咗儲存失敗，
     /// 畫面扮成功、重開 app 又變返。而家 rollback＋出訊息。
-    private func saveOrReport() {
+    @discardableResult
+    private func saveOrReport() -> Bool {
         do {
             try modelContext.save()
+            return true
         } catch {
             modelContext.rollback()
             errorText = UserFacingError.message(.save, code: appLanguage)
+            return false
+        }
+    }
+
+    /// Round8：永久刪除成功先清 sidecar；儲存失敗 rollback
+    /// 嗰陣交易仲喺度，標籤／收據唔可以先刪。
+    private func permanentlyDelete(_ targets: [LedgerTransaction]) {
+        for transaction in targets {
+            modelContext.delete(transaction)
+        }
+        if saveOrReport() {
+            for transaction in targets {
+                TagStore.removeTags(for: transaction)
+                ReceiptStore.remove(for: transaction)
+            }
         }
     }
 
@@ -1115,10 +1147,7 @@ struct TrashView: View {
         }
         .confirmationDialog(AppLanguage.text("永久刪除全部？", "Delete everything permanently?", code: appLanguage), isPresented: $showingClearConfirm) {
             Button(AppLanguage.text("全部永久刪除", "Delete all permanently", code: appLanguage), role: .destructive) {
-                for transaction in trashed {
-                    modelContext.delete(transaction)
-                }
-                saveOrReport()
+                permanentlyDelete(trashed)
             }
             Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
         } message: {
@@ -1130,8 +1159,7 @@ struct TrashView: View {
         )) {
             Button(AppLanguage.text("永久刪除", "Delete permanently", code: appLanguage), role: .destructive) {
                 if let transaction = deleteTarget {
-                    modelContext.delete(transaction)
-                    saveOrReport()
+                    permanentlyDelete([transaction])
                 }
                 deleteTarget = nil
             }

@@ -9,6 +9,11 @@ import XCTest
 /// (4) HKTVmall退回係退款收入；
 /// (5) 原價／現金回贈第二金額要待確認，原價額唔好
 /// 搶走實付額。
+/// GH327 追加：(6) Round15 泛稱薪金用詞（獎金／
+/// 雙糧／工資／月薪／出糧／基本薪金等）唔係僱主
+/// 名，冇僱主標籤跌未知商戶＋待確認，有標籤照抽
+/// 僱主；(7) FPS x 銀聯商戶標籤後面跟每日上限
+/// 子句，商戶全名照抽，唔抽剩泛稱「茶餐廳」。
 final class GH326ParserRegressionTests: XCTestCase {
 
     private var savedCustomCategories: [CustomCategory] = []
@@ -224,5 +229,117 @@ final class GH326ParserRegressionTests: XCTestCase {
             amountMinor: 6800, direction: .expense,
             merchant: "麥當勞", category: .dining,
             needsReview: false)
+    }
+
+    // MARK: - GH327 (6) 泛稱薪金用詞唔係僱主名
+
+    func testGenericSalaryPhrasesAreUnknownMerchant() {
+        // 原失敗：knownMerchants 裸簡寫抽咗泛稱做
+        // 商戶（獎金／雙糧／工資／月薪／出糧／
+        // 基本薪金），Round15 規格係未知商戶＋
+        // 待確認，分類照歸薪金、方向照收入。
+        assertParsed(
+            "年終獎金 HKD 20,000.00 已入賬",
+            amountMinor: 2000000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        assertParsed(
+            "雙糧 HKD 30,000.00 已入賬",
+            amountMinor: 3000000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        // 簡體「工资到账」正規化做工資入賬，一樣泛稱。
+        assertParsed(
+            "工资到账 HKD 28,500.00",
+            amountMinor: 2850000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        assertParsed(
+            "月薪 HKD 30,000.00 已存入戶口，結餘 HKD 45,000.00",
+            amountMinor: 3000000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        assertParsed(
+            "出糧 HKD 30,000.00",
+            amountMinor: 3000000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        // Round15 其餘泛稱薪金用詞同理。
+        assertParsed(
+            "佣金 HKD 5,000.00 已存入",
+            amountMinor: 500000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        assertParsed(
+            "交通津貼 HKD 400.00 已入賬",
+            amountMinor: 40000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        assertParsed(
+            "加班費 HKD 2,000.00 已入賬",
+            amountMinor: 200000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        assertParsed(
+            "遣散費 HKD 60,000.00 已存入戶口",
+            amountMinor: 6000000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        // 糧單實收：基本薪金係泛稱，實收金額照揀，
+        // 商戶未知＋待確認。
+        assertParsed(
+            "基本薪金 HKD 30,000.00，扣除薪俸稅 HKD 2,000.00，實收 HKD 28,000.00 已存入戶口",
+            amountMinor: 2800000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+        // 標籤抽到泛稱一樣唔算有商戶。
+        assertParsed(
+            "AlipayHK\n收款成功\n商戶：月薪\n金額：HK$30,000.00",
+            amountMinor: 3000000, direction: .income,
+            merchant: "未知商戶", category: .salary,
+            needsReview: true)
+    }
+
+    func testEmployerLabelStillExtractsEmployer() {
+        // Control：有僱主標籤照抽僱主名，唔使待確認，
+        // 唔俾泛稱薪金字眼搶走。
+        assertParsed(
+            "工資入賬 HKD 28,500.00，僱主：ABC有限公司",
+            amountMinor: 2850000, direction: .income,
+            merchant: "ABC有限公司", category: .salary,
+            needsReview: false)
+        assertParsed(
+            "僱主：ABC有限公司\n基本薪金 HKD 30,000.00，扣除強積金供款 HKD 1,500.00，實收 HKD 28,500.00 已存入戶口",
+            amountMinor: 2850000, direction: .income,
+            merchant: "ABC有限公司", category: .salary,
+            needsReview: false)
+    }
+
+    // MARK: - GH327 (7) FPS 商戶標籤＋每日上限子句
+
+    func testFPSUnionPayMerchantWithDailyLimitClause() {
+        // 原失敗（ParserRound5FPSUnionPayTests:128）：
+        // 商戶抽剩泛稱「茶餐廳」，預期全名金華茶餐廳，
+        // 金額揀交易額唔揀每日上限額。
+        assertParsed(
+            "轉數快x銀聯二維碼付款成功 HKD 128.00，商戶：金華茶餐廳，每日上限 HK$10,000",
+            amountMinor: 12800, direction: .expense,
+            merchant: "金華茶餐廳", category: .dining)
+        // 收款人標籤跟上限子句同理。
+        assertParsed(
+            "轉數快x銀聯二維碼付款成功 HKD 128.00，收款人：金華茶餐廳，每日上限 HK$10,000",
+            amountMinor: 12800, direction: .expense,
+            merchant: "金華茶餐廳", category: .dining)
+        // Control：冇上限子句照舊全名；英文多詞商戶
+        // 名跟上限子句唔俾無空格標籤 pattern 截剩
+        // 第一截。
+        assertParsed(
+            "轉數快x銀聯二維碼支付成功 HKD 128.00，商戶：金華茶餐廳",
+            amountMinor: 12800, direction: .expense,
+            merchant: "金華茶餐廳", category: .dining)
+        assertParsed(
+            "Mastercard簽賬 HKD 500.00，商戶：Apple Store，每日上限 HK$10,000",
+            amountMinor: 50000, direction: .expense,
+            merchant: "Apple Store")
     }
 }

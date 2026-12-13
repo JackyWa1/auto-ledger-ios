@@ -1,0 +1,924 @@
+import Foundation
+#if canImport(AVFoundation)
+import AVFoundation
+#endif
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - Continuous round 8：收據 OCR／見圖／語音入帳純邏輯
+//
+// 以前 OCR 金額／幣別／日期／轉賬偵測同語音商戶名都係 View 入面嘅
+// private func，冇測試覆蓋，邊界情況逐個中招：
+// (1) 點式日期「2026.12.13」俾金額 regex 拎做 $2026.12；
+// (2) 「$59.5」一位小數讀做 $59；全形數字「＄１２３．４５」完全唔認；
+// (3) 退款收據「-59.00」當正數支出；
+// (4) 幣別用子字串對：「EUROPEAN BAKERY」中 EUR；
+// (5) 日期拎第一個（到期日／有效期都照拎）、未來年份照入、
+//     「03:30 PM」讀做凌晨 3:30、營業時間當交易時間；
+// (6) 轉賬收款人「收款人：陳大文」拎下一行、「收款人 / 賬戶 LIAN」
+//     商戶名連「賬戶」一齊入；
+// (7) 商戶名盲拎第一行（地址／電話／「收據」都照入）；
+// (8) 語音英文金額（sixty dollars）解唔到、商戶名剩「lunch dollars」、
+//     出糧／退款語音一律當支出。
+// 呢度抽做純函數俾 CaptureViews／ImageCaptureViews 用，逐項有回歸測試。
+
+enum ReceiptOCRTextParser {
+
+    struct Amount: Equatable {
+        /// 正規化後嘅金額 token（半形、逗號千分位、小數點），
+        /// 直接餵 SplitCalculator.parseAmountMinor。
+        var token: String
+        /// 負數／括號負數／退款標籤：係退款，唔係支出。
+        var isRefund: Bool
+    }
+
+    /// 全形數字／標點轉半形，OCR 喺中文收據好常見
+    /// （「＄１２３．４５」「總計：１００」）。
+    static func normalizingFullWidth(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            if (0xFF01...0xFF5E).contains(scalar.value),
+               let converted = UnicodeScalar(scalar.value - 0xFEE0) {
+                result.unicodeScalars.append(converted)
+            } else if scalar.value == 0x3000 {
+                result.append(" ")
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
+    // MARK: 轉賬偵測
+
+    /// 見到轉賬關鍵字判轉賬；收款人／Payee 後面嗰個名做對方名。
+    /// 支援「收款人：陳大文」「收款人 / 賬戶 LIAN J」「Payee: John Chan」
+    /// 同收款人獨佔一行、名喺下一行。
+    static func detectTransfer(from text: String) -> (isTransfer: Bool, counterparty: String?) {
+        let normalized = normalizingFullWidth(text)
+        let lower = normalized.lowercased()
+        let zhKeywords = ["轉賬", "轉帳", "转账", "即時轉賬", "轉數快", "收款人", "付款人"]
+        let enKeywords = ["fund transfer", "payee", "payer", "fps transfer"]
+        guard zhKeywords.contains(where: { normalized.contains($0) })
+                || enKeywords.contains(where: { lower.contains($0) }) else {
+            return (false, nil)
+        }
+        let lines = normalized.components(separatedBy: .newlines)
+        for (index, line) in lines.enumerated() {
+            let lineLower = line.lowercased()
+            let marker: String?
+            if line.contains("收款人") {
+                marker = "收款人"
+            } else if lineLower.contains("payee") {
+                marker = "payee"
+            } else {
+                marker = nil
+            }
+            guard let marker = marker else { continue }
+            guard let markerRange = line.range(
+                of: marker, options: marker == "payee" ? .caseInsensitive : [])
+            else { continue }
+            let after = String(line[markerRange.upperBound...])
+            if let name = cleanedCounterparty(after) {
+                return (true, name)
+            }
+            if index + 1 < lines.count,
+               let name = cleanedCounterparty(lines[index + 1], isNextLine: true) {
+                return (true, name)
+            }
+            return (true, nil)
+        }
+        return (true, nil)
+    }
+
+    /// 清走分隔符同「賬戶／帳戶／戶口／account」呢啲標籤字，
+    /// 剩低有字母先算名；尾隨長串戶口號碼斬走。
+    private static func cleanedCounterparty(_ raw: String, isNextLine: Bool = false) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 冒號／斜線分隔：「：陳大文」「/ 賬戶 LIAN」。
+        while let first = text.first, ":：/／-—·・ ".contains(first) {
+            text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        let labelWords = ["賬戶", "帳戶", "账户", "戶口", "戶名", "名稱", "name", "account", "a/c"]
+        var stripped = true
+        while stripped {
+            stripped = false
+            for word in labelWords {
+                let hasPrefix = text.lowercased().hasPrefix(word)
+                // 英文標籤要有詞界，唔好將「Namely」斬做「ly」。
+                let boundaryOK: Bool
+                if word.allSatisfy({ $0.isASCII }), text.count > word.count {
+                    let next = text[text.index(text.startIndex, offsetBy: word.count)]
+                    boundaryOK = !next.isLetter
+                } else {
+                    boundaryOK = true
+                }
+                if hasPrefix && boundaryOK {
+                    text = String(text.dropFirst(word.count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: " :：/／-—·・"))
+                    stripped = true
+                }
+            }
+        }
+        // 下一行如果係另一個標籤行（金額／日期／付款人…）唔係名。
+        if isNextLine {
+            let labelStarts = ["付款人", "轉賬", "轉帳", "金額", "日期", "時間", "參考", "編號",
+                               "payer", "amount", "date", "reference"]
+            let lower = text.lowercased()
+            if labelStarts.contains(where: { text.hasPrefix($0) || lower.hasPrefix($0) }) {
+                return nil
+            }
+        }
+        // 尾隨 6 位以上數字串係戶口號碼，唔係名一部分。
+        if let regex = try? NSRegularExpression(pattern: "\\s*[0-9][0-9 -]{5,}$") {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        guard !text.isEmpty, text.contains(where: { $0.isLetter }) else { return nil }
+        return String(text.prefix(60))
+    }
+
+    // MARK: 商戶名候選
+
+    /// 喺 OCR 行入面揀最似商戶名嗰行：跳過地址／電話／網址／日期／
+    /// 金額標籤／「收據」「歡迎光臨」呢啲罐頭行，唔再盲拎第一行。
+    static func merchantCandidate(lines: [String]) -> String? {
+        let skipContains = ["地址", "address", "電話", "tel", "熱線", "hotline",
+                            "www.", "http", ".com", ".hk", "收據編號", "發票",
+                            "歡迎", "謝謝", "多謝", "thank", "welcome",
+                            "總計", "合計", "合共", "小計", "應付", "金額",
+                            "total", "subtotal", "amount due", "找續", "change"]
+        let skipExact: Set<String> = ["收據", "receipt", "invoice", "單據", "付款收據"]
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.count >= 2 else { continue }
+            let lower = line.lowercased()
+            if skipExact.contains(lower) { continue }
+            if skipContains.contains(where: { lower.contains($0) }) { continue }
+            // 純數字／標點／日期時間行唔係商戶。
+            guard line.contains(where: { $0.isLetter }) else { continue }
+            let digitCount = line.filter { $0.isNumber }.count
+            if digitCount > 0, Double(digitCount) / Double(line.count) > 0.5 { continue }
+            if extractDate(from: line) != nil, line.count <= 20 { continue }
+            return String(line.prefix(60))
+        }
+        return nil
+    }
+
+    // MARK: 金額抽取
+
+    // 標籤分三級：總額級（總計／實付／TOTAL DUE）行先，
+    // 應付／TOTAL 次之，普通「金額」最後。以前一律揀最大，
+    // 小計 100、折扣後總計 90 會入 100。
+    private static let tier1Labels = ["轉賬金額", "轉帳金額", "转账金额", "交易金額",
+                                      "總計", "总计", "合計", "合共", "應付總額", "应付总额",
+                                      "實付", "实付", "付款總額", "退款金額", "退款總額",
+                                      "grand total", "total due", "amount due", "balance due",
+                                      "total amount", "refund amount", "refund total"]
+    private static let tier2Labels = ["應付", "应付", "總額", "总额", "總數", "总数", "total"]
+    private static let tier3Labels = ["金額", "金额", "amount", "付款", "payment"]
+    private static let ignoreLineKeywords = ["參考編號", "編號", "賬戶", "帳戶", "账户",
+                                             "轉賬編號", "電話", "卡號", "熱線", "reference",
+                                             "account no", "card no", "tel"]
+    private static let fallbackIgnoreKeywords = ["小計", "小计", "稅項", "稅", "服務費", "折扣",
+                                                 "找續", "優惠", "積分", "實收", "收款", "餘額",
+                                                 "subtotal", "tax", "vat", "service charge",
+                                                 "discount", "change", "points", "balance",
+                                                 "cash tendered", "qty", "quantity"]
+
+    static func extractAmount(from text: String, currencyCode: String = "HKD") -> Amount? {
+        let normalized = normalizingFullWidth(text)
+        let lines = normalized.components(separatedBy: .newlines)
+        for labels in [tier1Labels, tier2Labels, tier3Labels] {
+            var lastFound: Amount? = nil
+            for line in lines {
+                let lower = line.lowercased()
+                if ignoreLineKeywords.contains(where: { lower.contains($0) }) { continue }
+                // 小計行唔好俾 tier2「total」食中（SUBTOTAL）。
+                let isSubtotalLine = lower.contains("小計") || lower.contains("小计")
+                    || lower.contains("subtotal")
+                for label in labels {
+                    let isEnglish = label.allSatisfy { $0.isASCII }
+                    let searchText = isEnglish ? lower : line
+                    guard let labelRange = searchText.range(of: label) else { continue }
+                    if isSubtotalLine, label == "total" { continue }
+                    var afterLabel = String(line[labelRange.upperBound...])
+                    // 「總計 100 找續 20」：找續／實收之後唔係總額。
+                    for cut in ["找續", "實收", "收款", "change", "cash"] {
+                        if let cutRange = afterLabel.lowercased().range(of: cut) {
+                            afterLabel = String(afterLabel[..<cutRange.lowerBound])
+                        }
+                    }
+                    if let found = amountNumber(in: afterLabel,
+                                                allowPlainInteger: lineHasCurrencyMarker(line),
+                                                currencyCode: currencyCode) {
+                        var amount = found
+                        if line.contains("退款") || lower.contains("refund") {
+                            amount.isRefund = true
+                        }
+                        lastFound = amount
+                    }
+                }
+            }
+            if let lastFound = lastFound { return lastFound }
+        }
+        // 後備：全篇似金額格式嘅數字揀最大，忽略小計／稅／折扣等行。
+        var largest: Amount? = nil
+        var largestValue = 0.0
+        for line in lines {
+            let lower = line.lowercased()
+            if ignoreLineKeywords.contains(where: { lower.contains($0) }) { continue }
+            if fallbackIgnoreKeywords.contains(where: { lower.contains($0) }) { continue }
+            if let found = amountNumber(in: line,
+                                        allowPlainInteger: lineHasCurrencyMarker(line),
+                                        currencyCode: currencyCode),
+               let value = amountValue(found.token), value > largestValue {
+                largestValue = value
+                var amount = found
+                if line.contains("退款") || lower.contains("refund") {
+                    amount.isRefund = true
+                }
+                largest = amount
+            }
+        }
+        return largest
+    }
+
+    private static let currencyMarkers = ["HKD", "HK$", "$", "¥", "€", "£", "₩", "원", "฿",
+                                          "KRW", "THB", "TWD", "NT$", "SGD", "S$", "AUD", "A$",
+                                          "MOP", "台幣", "港幣", "美元", "日圓", "韓元", "泰銖",
+                                          "人民幣", "歐元", "英鎊", "澳門幣", "元"]
+
+    private static func lineHasCurrencyMarker(_ line: String) -> Bool {
+        currencyMarkers.contains(where: { line.contains($0) })
+    }
+
+    /// 搵似金額嘅數字。守衛：
+    /// - 日期／時間碎片（2026.12.13、12:30、2026/12/11）唔當金額，
+    ///   小數 token 都要守（以前淨係守純整數，點式日期中招）；
+    /// - 百分比（10.00%）唔當金額；
+    /// - 長串純數字（參考編號）唔當金額；
+    /// - 一位小數（59.5）係金額，唔好截做 59；
+    /// - EUR 歐洲格式 1.234,56／12,34 轉返小數點寫法；
+    /// - 金額上限同 Gemini 路徑一致（minor ≤ 一萬億）。
+    private static func amountNumber(
+        in text: String,
+        allowPlainInteger: Bool,
+        currencyCode: String
+    ) -> Amount? {
+        var pattern = "[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]+\\.[0-9]{1,2}"
+        if currencyCode.uppercased() == "EUR" {
+            pattern = "[0-9]{1,3}(?:\\.[0-9]{3})+,[0-9]{1,2}(?![0-9])|[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]+,[0-9]{1,2}(?![0-9])|[0-9]+\\.[0-9]{1,2}"
+        }
+        if allowPlainInteger {
+            pattern += "|[0-9]+"
+        }
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var best: Amount? = nil
+        var bestValue = 0.0
+        for match in regex.matches(in: text, range: range) {
+            guard let matchRange = Range(match.range, in: text) else { continue }
+            var token = String(text[matchRange])
+            // EUR 逗號小數：1.234,56 → 1234.56；12,34 → 12.34。
+            if currencyCode.uppercased() == "EUR", token.contains(","),
+               !token.contains(".") || token.range(of: ",")!.lowerBound > token.range(of: ".")!.lowerBound {
+                if token.contains(".") {
+                    token = token.replacingOccurrences(of: ".", with: "")
+                }
+                token = token.replacingOccurrences(of: ",", with: ".")
+            }
+            let isPlainInteger = !token.contains(",") && !token.contains(".")
+            if isPlainInteger, token.count > 7 { continue }
+            if isDateOrTimeFragment(around: matchRange, in: text) { continue }
+            // 百分比唔係金額。
+            if matchRange.upperBound < text.endIndex, text[matchRange.upperBound] == "%" {
+                continue
+            }
+            guard let value = amountValue(token), value > 0 else { continue }
+            let minorApprox = value * ((currencyCode.uppercased() == "JPY"
+                || currencyCode.uppercased() == "KRW") ? 1 : 100)
+            guard minorApprox <= 1_000_000_000_000 else { continue }
+            if value > bestValue {
+                bestValue = value
+                best = Amount(token: token,
+                              isRefund: isNegativeToken(around: matchRange, in: text))
+            }
+        }
+        return best
+    }
+
+    /// token 前面（跳過空格同貨幣符號）係「-／−／(」或者後面係「)」，
+    /// 係會計負數（退款），唔好當正數支出。
+    private static func isNegativeToken(around range: Range<String.Index>, in text: String) -> Bool {
+        var index = range.lowerBound
+        while index > text.startIndex {
+            let before = text[text.index(before: index)]
+            if before == " " || before == "$" || before == "¥" || before == "€"
+                || before == "£" || before == "₩" || before == "฿" {
+                index = text.index(before: index)
+                continue
+            }
+            if before == "-" || before == "−" || before == "(" { return true }
+            break
+        }
+        if range.upperBound < text.endIndex, text[range.upperBound] == ")" {
+            return true
+        }
+        return false
+    }
+
+    private static func isDateOrTimeFragment(around range: Range<String.Index>, in text: String) -> Bool {
+        if range.lowerBound > text.startIndex {
+            let before = text[text.index(before: range.lowerBound)]
+            if before == "/" || before == "-" || before == ":" || before == "月"
+                || before == "." || before.isNumber {
+                // 「-59.00」嘅負號唔係日期分隔：負號前面係空格／行首／貨幣符號
+                // 先算負數；「2026-12」嘅連字號前面係數字，先係日期。
+                if before == "-" {
+                    let dashIndex = text.index(before: range.lowerBound)
+                    if dashIndex == text.startIndex { return false }
+                    let beforeDash = text[text.index(before: dashIndex)]
+                    return beforeDash.isNumber
+                }
+                return true
+            }
+        }
+        if range.upperBound < text.endIndex {
+            let after = text[range.upperBound]
+            if after == "/" || after == ":" || after == "年" || after == "月" || after == "日" {
+                return true
+            }
+            if after == "-" {
+                let afterDash = text.index(after: range.upperBound)
+                if afterDash < text.endIndex, text[afterDash].isNumber { return true }
+            }
+            if after == "." {
+                // 「2026.12.13」小數 token 後面仲有「.13」係日期；
+                // 「$50.」句號後面冇數字唔算。
+                let afterDot = text.index(after: range.upperBound)
+                if afterDot < text.endIndex, text[afterDot].isNumber { return true }
+            }
+            if after.isNumber { return true }
+        }
+        return false
+    }
+
+    private static func amountValue(_ token: String) -> Double? {
+        Double(token.replacingOccurrences(of: ",", with: ""))
+    }
+
+    // MARK: 幣別偵測
+
+    /// ISO 代碼用成個 token 對（唔用子字串：「EUROPE」唔係 EUR、
+    /// 「AUDI」唔係 AUD）；符號／中文名行先，NT$／S$／A$ 唔好俾
+    /// 通用「$」搶走。認唔出預設 HKD（香港情境）。
+    static func detectCurrency(from text: String) -> String {
+        let normalized = normalizingFullWidth(text)
+        let upper = normalized.uppercased()
+        if upper.contains("NT$") || normalized.contains("新台幣") || normalized.contains("台幣")
+            || normalized.contains("臺幣") { return "TWD" }
+        if upper.contains("HK$") || normalized.contains("港幣") || normalized.contains("港元") {
+            return "HKD"
+        }
+        if upper.contains("US$") || normalized.contains("美元") || normalized.contains("美金") {
+            return "USD"
+        }
+        if upper.contains("S$") || normalized.contains("新加坡") || normalized.contains("坡幣") {
+            return "SGD"
+        }
+        if normalized.contains("澳門") { return "MOP" }
+        if upper.contains("A$") || normalized.contains("澳元") || normalized.contains("澳幣") {
+            return "AUD"
+        }
+        if normalized.contains("人民幣") || normalized.contains("人仔") { return "CNY" }
+        if normalized.contains("日圓") || normalized.contains("日元") || normalized.contains("円") {
+            return "JPY"
+        }
+        if normalized.contains("韓元") || normalized.contains("韓圜") || normalized.contains("₩")
+            || normalized.contains("원") { return "KRW" }
+        if normalized.contains("泰銖") || normalized.contains("泰幣") || normalized.contains("฿") {
+            return "THB"
+        }
+        if normalized.contains("歐元") || normalized.contains("€") { return "EUR" }
+        if normalized.contains("英鎊") || normalized.contains("£") { return "GBP" }
+        let known: Set<String> = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP",
+                                  "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
+                                  "PHP", "IDR", "VND", "INR", "AED"]
+        let tokens = upper.components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty }
+        for token in tokens {
+            if token == "RMB" { return "CNY" }
+            if known.contains(token) { return token }
+        }
+        if normalized.contains("¥") { return "JPY" }
+        if normalized.contains("$") { return "HKD" }
+        return "HKD"
+    }
+
+    // MARK: 日期抽取
+
+    /// 搵交易日期：跳過到期／有效／還款／生日嗰啲日期，驗證真係存在
+    /// （2 月 30 日拒絕），範圍 2000 年至未來 7 日（誤讀年份唔入帳）。
+    /// 時間優先拎日期同一行嗰個；AM/PM／上午下午正確換算；
+    /// 營業時間範圍（09:00-22:00）唔當交易時間。
+    static func extractDate(from text: String, now: Date = Date()) -> Date? {
+        let normalized = normalizingFullWidth(text)
+        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})|([0-9]{1,2})[-/]([0-9]{1,2})[-/](20[0-9]{2})|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})日"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsText = normalized as NSString
+        let skipKeywords = ["到期", "還款", "繳費限期", "付款限期", "有效", "生日", "出生",
+                            "due", "expiry", "expire", "valid", "birth"]
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
+        for match in regex.matches(in: normalized,
+                                   range: NSRange(location: 0, length: nsText.length)) {
+            let contextStart = max(0, match.range.location - 24)
+            let rawContext = nsText.substring(
+                with: NSRange(location: contextStart,
+                              length: match.range.location - contextStart))
+            let context = (rawContext.components(
+                separatedBy: CharacterSet(charactersIn: "，。;；\n")).last ?? "").lowercased()
+            if skipKeywords.contains(where: { context.contains($0) }) { continue }
+            func group(_ index: Int) -> Int? {
+                let range = match.range(at: index)
+                guard range.location != NSNotFound else { return nil }
+                return Int(nsText.substring(with: range))
+            }
+            let year: Int?
+            let month: Int?
+            let day: Int?
+            if let y = group(1) {
+                year = y; month = group(2); day = group(3)
+            } else if let y = group(6) {
+                day = group(4); month = group(5); year = y
+            } else {
+                year = group(7); month = group(8); day = group(9)
+            }
+            guard let year = year, let month = month, let day = day,
+                  (1...12).contains(month), (1...31).contains(day) else { continue }
+            var components = DateComponents()
+            components.year = year
+            components.month = month
+            components.day = day
+            components.hour = 12
+            guard let baseDate = calendar.date(from: components) else { continue }
+            let roundtrip = calendar.dateComponents([.year, .month, .day], from: baseDate)
+            guard roundtrip.year == year, roundtrip.month == month,
+                  roundtrip.day == day else { continue }
+            guard baseDate >= Date(timeIntervalSince1970: 946_684_800),
+                  baseDate <= now.addingTimeInterval(7 * 86_400) else { continue }
+            // 時間：同一行優先，冇先睇全篇（跳過營業時間範圍）。
+            let lineRange = nsText.lineRange(for: match.range)
+            let sameLine = nsText.substring(with: lineRange)
+            if let time = extractTime(from: sameLine)
+                ?? extractTime(from: normalized) {
+                var dated = calendar.dateComponents([.year, .month, .day], from: baseDate)
+                dated.hour = time.hour
+                dated.minute = time.minute
+                if let withTime = calendar.date(from: dated) {
+                    return withTime
+                }
+            }
+            // 冇時間：用正午，唔好用午夜令日期喺時區換算時漂移一日。
+            return baseDate
+        }
+        return nil
+    }
+
+    private static func extractTime(from text: String) -> (hour: Int, minute: Int)? {
+        let pattern = #"(上午|下午|am|pm)?\s*([0-9]{1,2}):([0-5][0-9])(?::[0-5][0-9])?\s*(am|pm|上午|下午)?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern,
+                                                   options: .caseInsensitive) else { return nil }
+        let nsText = text as NSString
+        for match in regex.matches(in: text,
+                                   range: NSRange(location: 0, length: nsText.length)) {
+            // 營業時間範圍「09:00-22:00」第一個時間唔係交易時間；
+            // 範圍第二個時間前面係「-」一樣跳過。
+            let afterIndex = match.range.location + match.range.length
+            if afterIndex < nsText.length {
+                let after = nsText.substring(with: NSRange(location: afterIndex, length: 1))
+                if after == "-" || after == "~" || after == "–" { continue }
+            }
+            if match.range.location > 0 {
+                let before = nsText.substring(
+                    with: NSRange(location: match.range.location - 1, length: 1))
+                if before == "-" || before == "~" || before == "–" { continue }
+            }
+            let contextStart = max(0, match.range.location - 12)
+            let context = nsText.substring(
+                with: NSRange(location: contextStart,
+                              length: match.range.location - contextStart))
+            if context.contains("營業") || context.lowercased().contains("opening") {
+                continue
+            }
+            func groupText(_ index: Int) -> String? {
+                let range = match.range(at: index)
+                guard range.location != NSNotFound else { return nil }
+                return nsText.substring(with: range)
+            }
+            guard let hourText = groupText(2), var hour = Int(hourText),
+                  let minuteText = groupText(3), let minute = Int(minuteText),
+                  (0...23).contains(hour) else { continue }
+            let meridiem = (groupText(1) ?? groupText(4) ?? "").lowercased()
+            if meridiem == "下午" || meridiem == "pm" {
+                if hour < 12 { hour += 12 }
+            } else if meridiem == "上午" || meridiem == "am" {
+                if hour == 12 { hour = 0 }
+            }
+            return (hour, minute)
+        }
+        return nil
+    }
+}
+
+// MARK: - 語音入帳解析
+
+enum VoiceEntryParser {
+
+    /// 方向：出糧／退款／收入語音唔再一律當支出；
+    /// 「轉賬俾…／transfer to…」判轉賬（目的地留空俾用戶改）。
+    static func direction(from transcript: String) -> TransactionDirection {
+        let lower = transcript.lowercased()
+        let incomeKeywords = ["退款", "退錢", "退回", "出糧", "薪金", "工資", "收入",
+                              "收到錢", "收錢", "入賬", "refund", "salary", "income"]
+        if incomeKeywords.contains(where: { lower.contains($0) }) {
+            return .income
+        }
+        if transcript.contains("轉賬俾") || transcript.contains("轉帳俾")
+            || transcript.contains("轉數快俾") || lower.contains("transfer to") {
+            return .transfer
+        }
+        return .expense
+    }
+
+    /// 金額：中文／阿拉伯金額經 BankMessageParser；英文講法
+    /// （sixty dollars／twelve dollars fifty cents／fifty cents）
+    /// 喺度補。含有 dollar／cent／buck 嗰陣英文解析行先，
+    /// 唔好俾裸阿拉伯數字拎走「12 dollars 50 cents」嘅 12 就算。
+    static func amountMinor(from transcript: String) -> Int? {
+        let lower = transcript.lowercased()
+        if lower.contains("dollar") || lower.contains("cent") || lower.contains("buck") {
+            if let english = englishAmountMinor(from: lower) {
+                return english
+            }
+        }
+        return BankMessageParser.parseChineseAmount(transcript)
+    }
+
+    private static let ones: [String: Int] = [
+        "a": 1, "an": 1, "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+        "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+        "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+        "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+        "nineteen": 19
+    ]
+    private static let tens: [String: Int] = [
+        "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+        "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90
+    ]
+
+    /// 英文數字詞序列嘅值（one hundred and twenty／sixty five／
+    /// two thousand）。唔係數字詞回 nil。
+    private static func englishNumberValue(_ words: [String]) -> Int? {
+        guard !words.isEmpty else { return nil }
+        var total = 0
+        var current = 0
+        var sawNumber = false
+        for word in words {
+            if word == "and" { continue }
+            if let value = ones[word] {
+                current += value
+                sawNumber = true
+            } else if let value = tens[word] {
+                current += value
+                sawNumber = true
+            } else if word == "hundred" {
+                current = max(current, 1) * 100
+                sawNumber = true
+            } else if word == "thousand" {
+                total += max(current, 1) * 1000
+                current = 0
+                sawNumber = true
+            } else {
+                return nil
+            }
+        }
+        guard sawNumber else { return nil }
+        return total + current
+    }
+
+    private static func englishAmountMinor(from lower: String) -> Int? {
+        // 阿拉伯數字寫法：12 dollars 50 cents／12.50 dollars／50 cents。
+        let arabicPattern = #"([0-9]+(?:\.[0-9]{1,2})?)\s*(?:dollars?|bucks?)(?:\s*(?:and\s*)?([0-9]{1,2})\s*cents?)?|([0-9]{1,2})\s*cents?"#
+        if let regex = try? NSRegularExpression(pattern: arabicPattern),
+           let match = regex.firstMatch(
+               in: lower, range: NSRange(location: 0, length: (lower as NSString).length)) {
+            let nsText = lower as NSString
+            func group(_ index: Int) -> String? {
+                let range = match.range(at: index)
+                guard range.location != NSNotFound else { return nil }
+                return nsText.substring(with: range)
+            }
+            if let dollarsText = group(1), let dollars = Double(dollarsText) {
+                var minor = Int((dollars * 100).rounded())
+                if let centsText = group(2), let cents = Int(centsText), cents < 100 {
+                    minor += cents
+                }
+                return minor > 0 ? minor : nil
+            }
+            if let centsText = group(3), let cents = Int(centsText), cents > 0 {
+                return cents
+            }
+        }
+        // 數字詞寫法：sixty five dollars (and) fifty cents。
+        let words = lower
+            .components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty }
+        guard let unitIndex = words.firstIndex(where: {
+            $0 == "dollar" || $0 == "dollars" || $0 == "buck" || $0 == "bucks"
+                || $0 == "cent" || $0 == "cents"
+        }) else { return nil }
+        // unit 前面連續嘅數字詞（最多 6 個）係金額。
+        var start = unitIndex
+        while start > 0, unitIndex - start < 6 {
+            let word = words[start - 1]
+            if ones[word] != nil || tens[word] != nil
+                || word == "hundred" || word == "thousand" || word == "and" {
+                start -= 1
+            } else {
+                break
+            }
+        }
+        guard start < unitIndex,
+              let value = englishNumberValue(Array(words[start..<unitIndex])) else {
+            return nil
+        }
+        let unit = words[unitIndex]
+        if unit == "cent" || unit == "cents" {
+            return value > 0 && value < 100 ? value : nil
+        }
+        var minor = value * 100
+        // 後面可選「(and) fifty cents」。
+        var cursor = unitIndex + 1
+        if cursor < words.count, words[cursor] == "and" { cursor += 1 }
+        var centsEnd = cursor
+        while centsEnd < words.count, centsEnd - cursor < 3 {
+            let word = words[centsEnd]
+            if ones[word] != nil || tens[word] != nil {
+                centsEnd += 1
+            } else {
+                break
+            }
+        }
+        if centsEnd > cursor, centsEnd < words.count,
+           words[centsEnd] == "cent" || words[centsEnd] == "cents",
+           let cents = englishNumberValue(Array(words[cursor..<centsEnd])),
+           cents < 100 {
+            minor += cents
+        }
+        return minor > 0 ? minor : nil
+    }
+
+    /// 由逐字稿抽商戶名：刪走金額部分（中文／阿拉伯／英文講法），
+    /// 剩低 trim 完就係商戶名；剩低係空或者只剩數字用 fallback。
+    /// 裸金額 pattern 要有數字黐住單位，「百佳」「萬寧」「十字牌」
+    /// 呢啲單字單位商戶名唔會誤刪；「7-11」入面嘅數字唔刪。
+    static func merchantName(from transcript: String, fallback: String) -> String {
+        var cleaned = transcript
+        cleaned = removingMatches(
+            pattern: "[一二兩三四五六七八九零壹貳參肆伍陸柒捌玖十拾百佰千仟萬億廿卅點幾]+[蚊元圓毫仙角毛分](?:半)?|半[蚊元圓]",
+            from: cleaned)
+        cleaned = removingMatches(
+            pattern: "(?:[一二兩三四五六七八九零壹貳參肆伍陸柒捌玖]+[十拾百佰千仟萬億廿卅][一二兩三四五六七八九零壹貳參肆伍陸柒捌玖十拾百佰千仟萬億廿卅]*|[十拾百佰千仟萬億廿卅][一二兩三四五六七八九零壹貳參肆伍陸柒捌玖]+)",
+            from: cleaned)
+        cleaned = removingMatches(
+            pattern: "\\$\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:蚊|元|圓|毫|仙|HKD|HK\\$)",
+            from: cleaned)
+        // 英文金額講法連單位一齊刪，唔好剩「lunch dollars」。
+        let numberWords = "a|an|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|and"
+        cleaned = removingMatches(
+            pattern: "(?i)(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?(?:(?:\(numberWords))[ -]+)+(?:cents?))?|(?:(?:\(numberWords))[ -]+)+(?:cents?)|[0-9]+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?[0-9]{1,2}\\s*cents?)?|[0-9]{1,2}\\s*cents?",
+            from: cleaned)
+        // 「paid sixty dollars for lunch」刪完剩「paid for lunch」，
+        // 動詞前綴一齊清走。
+        cleaned = removingMatches(pattern: "(?i)^\\s*(?:paid|spent)\\s+(?:for\\s+)?", from: cleaned)
+        cleaned = removingBareNumbers(from: cleaned)
+        let trimmed = cleaned
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "，,。"))
+        if trimmed.isEmpty || trimmed.allSatisfy({ $0.isNumber }) {
+            return fallback
+        }
+        return trimmed
+    }
+
+    private static func removingMatches(pattern: String, from text: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range,
+                                              withTemplate: "")
+    }
+
+    /// 刪走剩低嘅純阿拉伯數字（「食飯 60」嘅 60），但唔刪連字符
+    /// 商戶名入面嘅數字（「7-11」），亦唔刪黐住英文字母嘅數字。
+    private static func removingBareNumbers(from text: String) -> String {
+        guard let regex = try? NSRegularExpression(
+            pattern: "[0-9][0-9,]*(?:\\.[0-9]{1,2})?") else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var result = ""
+        var cursor = text.startIndex
+        for match in regex.matches(in: text, range: range) {
+            guard let matchRange = Range(match.range, in: text) else { continue }
+            let beforeOK = matchRange.lowerBound == text.startIndex
+                || !isAsciiLetterOrHyphen(text[text.index(before: matchRange.lowerBound)])
+            let afterOK = matchRange.upperBound == text.endIndex
+                || !isAsciiLetterOrHyphen(text[matchRange.upperBound])
+            result += text[cursor..<matchRange.lowerBound]
+            if !(beforeOK && afterOK) {
+                result += text[matchRange]
+            }
+            cursor = matchRange.upperBound
+        }
+        result += text[cursor...]
+        return result
+    }
+
+    private static func isAsciiLetterOrHyphen(_ character: Character) -> Bool {
+        character == "-" || ("a" <= character && character <= "z")
+            || ("A" <= character && character <= "Z")
+    }
+}
+
+// MARK: - 入帳去重守衛（雙擊／重掃同一張）
+
+/// 入帳成功後記住嗰筆嘅簽名；欄位冇改過就唔俾再入同一筆
+/// （以前 OCR／語音入帳掣入完照撳得，雙擊就兩筆）。
+/// 用戶改咗任何欄位（真係第二筆）簽名唔同，照入得。
+struct CaptureSaveGuard: Equatable {
+    private(set) var savedSignature: String? = nil
+
+    static func signature(merchant: String, amountMinor: Int, currencyCode: String,
+                          date: Date, direction: TransactionDirection) -> String {
+        let minute = Int(date.timeIntervalSince1970 / 60)
+        return [merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                String(amountMinor), currencyCode.uppercased(),
+                String(minute), direction.rawValue].joined(separator: "|")
+    }
+
+    func alreadySaved(_ signature: String) -> Bool {
+        savedSignature == signature
+    }
+
+    mutating func markSaved(_ signature: String) {
+        savedSignature = signature
+    }
+
+    mutating func reset() {
+        savedSignature = nil
+    }
+}
+
+// MARK: - 收據相片尺寸／儲存政策
+
+/// 相片儲存上限：以前縮圖 renderer 冇 set scale=1，@3x 機
+/// 「1600」變 4800px，儲存同上傳都爆大；編輯頁更加存原圖入
+/// UserDefaults（ProRAW 幾十 MB）。而家統一：像素總量封頂
+/// （長收據唔會因為最長邊封頂壓到睇唔清），JPEG byte 封頂。
+enum CaptureImagePolicy {
+    static let maxPixels = 3_000_000
+    static let maxDimension = 6_000
+    static let maxStoredBytes = 1_500_000
+    static let qualitySteps: [Double] = [0.8, 0.65, 0.5, 0.35]
+
+    static func targetSize(width: Int, height: Int) -> (width: Int, height: Int) {
+        guard width > 0, height > 0 else { return (0, 0) }
+        let pixelScale = (Double(maxPixels) / Double(width * height)).squareRoot()
+        let dimensionScale = Double(maxDimension) / Double(max(width, height))
+        let scale = min(1.0, pixelScale, dimensionScale)
+        if scale >= 1.0 { return (width, height) }
+        return (max(1, Int((Double(width) * scale).rounded())),
+                max(1, Int((Double(height) * scale).rounded())))
+    }
+
+    static func isAcceptableByteCount(_ count: Int) -> Bool {
+        count > 0 && count <= maxStoredBytes
+    }
+}
+
+#if canImport(UIKit)
+enum ReceiptImageProcessor {
+    /// 縮到政策尺寸（renderer scale=1，真像素唔係 point）、
+    /// 修正方向、JPEG 逐級降質到 byte 封頂；仲超就再縮一半。
+    static func jpegData(from image: UIImage) -> Data? {
+        // image.size 係 point（已計 orientation）；乘 scale 先係像素。
+        let pixelWidth = Int((image.size.width * image.scale).rounded())
+        let pixelHeight = Int((image.size.height * image.scale).rounded())
+        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+        var target = CaptureImagePolicy.targetSize(width: pixelWidth, height: pixelHeight)
+        for _ in 0..<3 {
+            let targetSize = CGSize(width: target.width, height: target.height)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+            let resized = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            var smallest: Data? = nil
+            for quality in CaptureImagePolicy.qualitySteps {
+                guard let data = resized.jpegData(compressionQuality: CGFloat(quality))
+                else { continue }
+                if CaptureImagePolicy.isAcceptableByteCount(data.count) {
+                    return data
+                }
+                smallest = data
+            }
+            if target.width <= 400 || target.height <= 400 {
+                return smallest
+            }
+            target = (max(1, target.width / 2), max(1, target.height / 2))
+        }
+        return nil
+    }
+}
+#endif
+
+// MARK: - Gemini vision 回覆分類（錯誤標籤）
+
+/// 以前所有失敗（冇網絡／401／429 配額／500／內容被擋／空回覆）
+/// 一律講「可能冇網絡或者服務忙」，用戶唔知下一步做乜。
+/// 而家分開類，View 按類俾 zh/en 訊息。
+enum GeminiVisionResponseParser {
+    enum Outcome: Equatable {
+        case success(String)
+        case httpError(Int)
+        case blocked
+        case empty
+        case malformed
+    }
+
+    static func parse(data: Data, statusCode: Int) -> Outcome {
+        guard statusCode == 200 else { return .httpError(statusCode) }
+        guard data.count <= 1_048_576,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return .malformed }
+        if let feedback = json["promptFeedback"] as? [String: Any],
+           feedback["blockReason"] != nil {
+            return .blocked
+        }
+        guard let candidates = json["candidates"] as? [[String: Any]],
+              let first = candidates.first else {
+            return .empty
+        }
+        if let finishReason = first["finishReason"] as? String,
+           ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"].contains(finishReason) {
+            return .blocked
+        }
+        guard let content = first["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]] else {
+            return .empty
+        }
+        let text = parts.compactMap { $0["text"] as? String }.joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? .empty : .success(text)
+    }
+}
+
+extension ReceiptDraftFields {
+    /// Gemini 回咗 JSON 但乜欄位都冇（merchant/amount 都 null）：
+    /// 唔好標籤做「辨識完成」，要當辨識失敗俾用戶手填／重試。
+    var isEmptyDraft: Bool {
+        merchant.isEmpty && amountMinor == nil && category == nil
+            && date == nil && accountName == nil
+    }
+}
+
+// MARK: - 相機權限流程
+
+enum CameraPermissionAction: Equatable {
+    /// 已授權或者未問過（系統會彈授權框）：照開相機。
+    case presentCamera
+    /// 已拒絕／受限制：唔好開黑屏相機，講明去設定開或者揀相。
+    case showDeniedMessage
+}
+
+#if canImport(AVFoundation)
+extension CameraPermissionAction {
+    static func action(for status: AVAuthorizationStatus) -> CameraPermissionAction {
+        switch status {
+        case .authorized, .notDetermined:
+            return .presentCamera
+        case .denied, .restricted:
+            return .showDeniedMessage
+        @unknown default:
+            return .showDeniedMessage
+        }
+    }
+}
+#endif

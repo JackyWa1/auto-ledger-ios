@@ -216,7 +216,7 @@ struct AIChatView: View {
     // Round8：AI 對話只計目前帳本（同統計頁 AI 一致）；以前計晒所有
     // 帳本，切咗帳本答案都係舊帳本加埋嘅數。
     private var transactions: [LedgerTransaction] {
-        allTransactions.filter { $0.ledgerName == currentLedger }
+        allTransactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
     @State private var didAskInitial = false
     @ObservedObject private var store = AIChatStore.shared

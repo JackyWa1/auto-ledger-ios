@@ -222,9 +222,11 @@ final class Round57HKSalaryTests: XCTestCase {
         let cases: [(String, Int, String, ExpenseCategory, TransactionDirection)] = [
             ("薪金 HKD 30,000.00 已入賬",
              3000000, "未知商戶", .salary, .income),
-            // 裸出糧簡寫預設收入，唔係轉賬待確認。
+            // 裸出糧簡寫預設收入，唔係轉賬；GH327：
+            // 出糧係泛稱唔係僱主名，商戶未知＋待確認
+            // （跟 Round15 規格）。
             ("出糧 HKD 30,000.00",
-             3000000, "出糧", .salary, .income),
+             3000000, "未知商戶", .salary, .income),
             // 薪金轉賬成功係僱主出糧，唔係自己戶口轉
             // 賬。
             ("薪金 HKD 30,000.00 轉賬成功",
@@ -252,9 +254,10 @@ final class Round57HKSalaryTests: XCTestCase {
             // 金嗰筆，唔揀供款。
             ("薪金 HKD 30,000.00 已入賬，強積金供款 HKD 1,500.00",
              3000000, "未知商戶", .salary, .income),
-            // 糧單實收贏底薪加班費（Round15 規格）。
+            // 糧單實收贏底薪加班費（Round15 規格）；
+            // GH327：基本薪金／加班費係泛稱，商戶未知。
             ("基本薪金 HKD 28,000.00，加班費 HKD 2,000.00，實收 HKD 30,000.00 已入賬",
-             3000000, "基本薪金", .salary, .income),
+             3000000, "未知商戶", .salary, .income),
             // 轉賬俾個人、備註裸薪金照舊轉賬（跟租金
             // 規格）。
             ("轉賬成功 HKD 30,000.00，收款人：陳大文，備註：薪金",
@@ -317,7 +320,8 @@ final class Round57HKSalaryTests: XCTestCase {
         case .transaction(let parsed):
             XCTAssertEqual(parsed.amountMinor, 3000000)
             XCTAssertEqual(parsed.direction, .income)
-            XCTAssertEqual(parsed.merchant, "薪金")
+            // GH325/GH327：薪金係泛稱唔係僱主名。
+            XCTAssertEqual(parsed.merchant, "未知商戶")
             XCTAssertEqual(parsed.category, .salary)
         }
     }

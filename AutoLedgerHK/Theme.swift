@@ -378,8 +378,11 @@ enum LedgerFormat {
 
 enum LedgerStats {
     /// 多帳本隔離：只留指定帳本嘅交易（統計／預測／預算共用同一規則）。
+    /// ContinuousRound8：按帳本身份比對——大小寫／全形／空白變體
+    /// （備份合併、舊數據）係同一帳本，exact 相等會令嗰啲交易
+    /// 喺統計／預算通知入面消失，但帳目頁又睇得到，兩邊對唔上。
     static func inLedger(_ transactions: [LedgerTransaction], ledgerName: String) -> [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == ledgerName }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, ledgerName) }
     }
 
     static func confirmed(_ transactions: [LedgerTransaction], in month: Date) -> [LedgerTransaction] {

@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import PhotosUI
+import AVFoundation
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -69,6 +70,23 @@ enum DuplicateDetector {
         "hkbn": "香港寬頻", "kmb": "九巴", "citybus": "城巴",
         "uber": "uber", "deliveroo": "deliveroo", "keeta": "keeta"
     ]
+
+    /// ContinuousRound8：搜尋用商戶別名字段。疑似重複一早認得
+    /// "McDonald's" 同「麥當勞」係同一商戶，但帳目搜尋以前
+    /// 打邊邊都搵唔到另一邊。回傳 canonical 名＋所有對應
+    /// alias key（英文 descriptor 寫法），俾 LedgerSearch 入欄位。
+    static func searchAliasFields(for merchant: String) -> [String] {
+        let normalized = normalizedMerchant(merchant)
+        guard !normalized.isEmpty else { return [] }
+        let canonical = canonicalMerchant(normalized)
+        var fields = [canonical]
+        for (alias, target) in merchantAliases
+        where target == canonical || alias == normalized {
+            fields.append(alias)
+            fields.append(target)
+        }
+        return fields
+    }
 
     static func canonicalMerchant(_ normalized: String) -> String {
         if let hit = merchantAliases[normalized] { return hit }
@@ -156,6 +174,9 @@ enum DuplicateDetector {
 
     /// 用一筆現有交易做基準搵疑似重複：排除自己（同一 object / 同 fingerprint），
     /// 貨幣同方向都要相同。
+    /// ContinuousRound8：多帳本隔離——同一筆消費有意記入個人
+    /// 同家庭兩個帳本，以前互相出「疑似重複」badge（呼叫方傳
+    /// 全表入嚟），用戶以為入多咗。只同同一帳本嘅交易比。
     static func suspectedDuplicates(
         of transaction: LedgerTransaction,
         in transactions: [LedgerTransaction]
@@ -168,7 +189,11 @@ enum DuplicateDetector {
             currencyCode: transaction.currencyCode,
             direction: transaction.direction,
             in: transactions
-        ).filter { $0 !== transaction }
+        ).filter {
+            $0 !== transaction
+                && FeatureStore.ledgerMatches($0.ledgerName,
+                                              transaction.ledgerName)
+        }
     }
 
     static func hasSuspectedDuplicate(
@@ -198,6 +223,9 @@ enum DuplicateDetector {
             var amountMinor: Int
             var currencyCode: String
             var directionRaw: String
+            // ContinuousRound8：分組包帳本身份，唔同帳本同商戶
+            // 同金額唔互相計疑似重複（同 suspectedDuplicates(of:) 一致）。
+            var ledgerKey: String
         }
         struct Triple: Hashable {
             var amountMinor: Int
@@ -214,7 +242,9 @@ enum DuplicateDetector {
                 merchant: canonicalMerchant(normalized),
                 amountMinor: transaction.amountMinor,
                 currencyCode: transaction.currencyCode.uppercased(),
-                directionRaw: transaction.direction.rawValue
+                directionRaw: transaction.direction.rawValue,
+                ledgerKey: FeatureStore.ledgerIdentityKey(
+                    transaction.ledgerName)
             )
         }
 
@@ -363,7 +393,8 @@ enum ReceiptMatcher {
             guard candidate.status == .confirmed else { return false }
             // Round10：唔跨帳本配對——草稿入帳去當前帳本，貼相去另一個
             // 帳本嘅交易用戶喺列表又睇唔到帳本名，好易貼錯。
-            if let ledgerName = ledgerName, candidate.ledgerName != ledgerName { return false }
+            if let ledgerName = ledgerName,
+               !FeatureStore.ledgerMatches(candidate.ledgerName, ledgerName) { return false }
             guard candidate.amountMinor == amountMinor,
                   candidate.currencyCode.uppercased() == currencyCode.uppercased() else { return false }
             guard abs(candidate.createdAt.timeIntervalSince(date)) <= 3 * 86_400 else { return false }
@@ -452,12 +483,20 @@ enum GeminiReceiptParser {
                 maxLength: 120) {
                 fields.merchant = merchant
             }
-            fields.currencyCode = normalizeCurrency(stringValue(
+            let rawCurrency = stringValue(
                 value(forKeys: ["currency", "currency_code", "currencyCode"], in: object),
-                maxLength: 32))
-            let amount = amountMinor(
-                from: value(forKeys: ["amount", "total", "total_amount", "totalAmount", "price", "paid"], in: object),
-                currencyCode: fields.currencyCode)
+                maxLength: 32)
+            fields.currencyCode = normalizeCurrency(rawCurrency)
+            let rawAmount = value(
+                forKeys: ["amount", "total", "total_amount", "totalAmount", "price", "paid"],
+                in: object)
+            // Round8：currency 欄缺失但 amount 帶貨幣標記（"NT$350"）嗰陣
+            // 用標記推斷幣別，唔好靜靜雞當港幣（貴四倍）。
+            if rawCurrency == nil, let amountText = rawAmount as? String,
+               let inferred = currencyFromAmountMarker(amountText) {
+                fields.currencyCode = inferred
+            }
+            let amount = amountMinor(from: rawAmount, currencyCode: fields.currencyCode)
             fields.amountMinor = amount?.minor
             fields.direction = directionValue(
                 stringValue(value(forKeys: ["direction", "type"], in: object), maxLength: 32))
@@ -641,6 +680,30 @@ enum GeminiReceiptParser {
         return "HKD"
     }
 
+    /// amount 字串入面嘅貨幣標記推斷幣別（currency 欄缺失嗰陣用）。
+    private static func currencyFromAmountMarker(_ text: String) -> String? {
+        let upper = text.uppercased()
+        if upper.contains("NT$") || text.contains("台幣") || text.contains("新台幣") { return "TWD" }
+        if upper.contains("HK$") || text.contains("港幣") || text.contains("港元") { return "HKD" }
+        if upper.contains("US$") || text.contains("美元") { return "USD" }
+        if upper.contains("S$") { return "SGD" }
+        if upper.contains("A$") || text.contains("澳元") { return "AUD" }
+        if text.contains("澳門") { return "MOP" }
+        if text.contains("人民幣") { return "CNY" }
+        if text.contains("日圓") || text.contains("日元") || text.contains("円") { return "JPY" }
+        if text.contains("韓元") || text.contains("₩") { return "KRW" }
+        if text.contains("泰銖") || text.contains("฿") { return "THB" }
+        if text.contains("€") { return "EUR" }
+        if text.contains("£") { return "GBP" }
+        let tokens = upper.components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty }
+        for token in tokens where knownCurrencies.contains(token) {
+            return token
+        }
+        if text.contains("¥") { return "JPY" }
+        return nil
+    }
+
     /// 金額解析。負數當退款（回絕對值＋impliedDirection=.income），
     /// 唔再當冇金額；bool 唔係金額（JSON true 以前會變 HK$1.00）。
     private static func amountMinor(
@@ -651,6 +714,19 @@ enum GeminiReceiptParser {
             if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
             let text = number.stringValue
             let isNegative = text.hasPrefix("-")
+            // Round8：數字金額小數位同字串路徑一致——59.005 唔好
+            // 四捨五入做 59.01，JPY/KRW 有非零小數唔好入帳。
+            let unsigned = isNegative ? String(text.dropFirst()) : text
+            if !unsigned.contains("e"), !unsigned.contains("E"),
+               let dotIndex = unsigned.firstIndex(of: ".") {
+                let fraction = unsigned[unsigned.index(after: dotIndex)...]
+                let code = currencyCode.uppercased()
+                if code == "JPY" || code == "KRW" {
+                    guard fraction.allSatisfy({ $0 == "0" }) else { return nil }
+                } else {
+                    guard fraction.count <= 2 else { return nil }
+                }
+            }
             // 統一經 parseAmountMinor：超大數字（1e30）唔 crash、
             // KRW／JPY 零小數位同其他入帳路徑一致。
             guard let minor = SplitCalculator.parseAmountMinor(
@@ -1002,6 +1078,8 @@ struct ImageCaptureView: View {
     @State private var draftDestinationAccount = ""
 
     // 貼上文字後備（未解鎖／辨識失敗嗰陣用），預設收埋
+    // Round8：揀相／辨識競態代號，慢嗰張唔好覆蓋新嗰張。
+    @State private var loadGeneration = 0
     @State private var showPasteForm = false
     @State private var pastedText = ""
     @State private var showMoreFields = false
@@ -1039,7 +1117,7 @@ struct ImageCaptureView: View {
             date: draftDate,
             currencyCode: currencyCode,
             direction: direction,
-            in: transactions.filter { $0.ledgerName == FeatureStore.currentLedger }
+            in: transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, FeatureStore.currentLedger) }
         ).count
     }
 
@@ -1153,7 +1231,16 @@ struct ImageCaptureView: View {
             #if canImport(UIKit)
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button {
-                    showCamera = true
+                    // Round8：相機權限已拒絕就唔好開黑屏相機，
+                    // 講明去設定開或者改用揀相。
+                    if CameraPermissionAction.action(
+                        for: AVCaptureDevice.authorizationStatus(for: .video))
+                        == .showDeniedMessage {
+                        errorMessage = t("冇相機權限，影唔到相。請去系統設定開啟相機權限，或者用上面揀相片。",
+                                         "No camera permission. Enable camera access in System Settings, or choose a photo above instead.")
+                    } else {
+                        showCamera = true
+                    }
                 } label: {
                     Label(t("影相", "Take a photo"), systemImage: "camera")
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -1381,18 +1468,25 @@ struct ImageCaptureView: View {
 
     @MainActor
     private func loadPickedPhoto(_ item: PhotosPickerItem) async {
+        loadGeneration += 1
+        let generation = loadGeneration
         // 超大原檔（例如 ProRAW／超長截圖）唔好成份解碼塞爆記憶體。
         guard let data = try? await item.loadTransferable(type: Data.self),
               data.count <= 64 * 1024 * 1024,
               let image = UIImage(data: data) else {
-            errorMessage = t("讀唔到相片，請揀過另一張。", "Couldn't read that photo — please choose another one.")
+            if generation == loadGeneration {
+                errorMessage = t("讀唔到相片，請揀過另一張。", "Couldn't read that photo — please choose another one.")
+            }
             return
         }
+        // load 期間用戶揀咗另一張：呢張作廢。
+        guard generation == loadGeneration else { return }
         await handlePickedImage(image)
     }
 
     @MainActor
     private func handlePickedImage(_ image: UIImage) async {
+        loadGeneration += 1
         errorMessage = ""
         statusMessage = ""
         guard let jpeg = Self.downscaledJPEGData(from: image) else {
@@ -1413,22 +1507,11 @@ struct ImageCaptureView: View {
         }
     }
 
-    /// 縮到最長邊 1600px、JPEG 0.8：上傳快啲，儲存又唔會太大張，
-    /// 收據文字仍然睇得清。順便修正相片方向（renderer 會跟 orientation 畫）。
+    /// 縮圖＋JPEG byte 封頂經 CaptureImagePolicy／ReceiptImageProcessor
+    /// （renderer scale=1 真像素、長收據按像素總量縮、修正方向）。
+    /// 以前 renderer 冇 set scale，@3x 機「1600」變 4800px 儲存爆大。
     private static func downscaledJPEGData(from image: UIImage) -> Data? {
-        let maxDimension: CGFloat = 1600
-        let size = image.size
-        guard size.width > 0, size.height > 0 else { return nil }
-        let scale = min(1.0, maxDimension / max(size.width, size.height))
-        if scale >= 1.0 {
-            return image.jpegData(compressionQuality: 0.8)
-        }
-        let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-        return resized.jpegData(compressionQuality: 0.8)
+        ReceiptImageProcessor.jpegData(from: image)
     }
 
     // MARK: - Gemini vision（經 relay，格式跟 AIChatView.geminiAnswer）
@@ -1440,41 +1523,71 @@ struct ImageCaptureView: View {
             return
         }
         guard let jpeg = imageJPEGData else { return }
+        let generation = loadGeneration
         isRecognizing = true
         errorMessage = ""
         statusMessage = ""
-        defer { isRecognizing = false }
+        defer { if generation == loadGeneration { isRecognizing = false } }
 
-        guard let replyText = await Self.geminiVisionReply(jpegData: jpeg) else {
-            if !hasDraft {
-                resetDraftFields(noteText: t("見圖入帳（手填）", "From photo (filled in manually)"))
-                hasDraft = true
+        let outcome = await Self.geminiVisionReply(jpegData: jpeg)
+        // 辨識期間用戶換咗相：舊結果作廢，唔好套落新相度。
+        guard generation == loadGeneration, imageJPEGData == jpeg else { return }
+        switch outcome {
+        case .success(let replyText):
+            guard let fields = GeminiReceiptParser.parse(replyText),
+                  !fields.isEmptyDraft else {
+                // Gemini 回咗但乜都抽唔到：唔好標籤做「辨識完成」。
+                openManualDraftIfNeeded()
+                errorMessage = t("Gemini 睇唔清呢張相，抽唔到商戶同金額。相片已保留，可以影清楚啲再撳「重新辨識」，或者手填下面欄位。",
+                                 "Gemini couldn't make out a merchant or amount from this photo. The photo is kept — try a clearer photo and tap Recognise again, or fill in the fields below.")
+                showPasteForm = true
+                return
             }
-            errorMessage = t("Gemini 辨識唔到（可能冇網絡或者服務忙）。相片已保留，可以手填下面欄位、撳「重新辨識」，或者貼上文字解析。",
-                             "Gemini couldn't read the image (network or service issue). The photo is kept — fill in the fields below, tap Recognise again, or parse pasted text.")
+            applyDraft(fields)
+            statusMessage = t("辨識完成，請核對商戶、金額、幣別、分類、戶口同日期先入帳。",
+                              "Recognition done — please check the merchant, amount, currency, category, account and date before saving.")
+        case .blocked:
+            openManualDraftIfNeeded()
+            errorMessage = t("呢張相俾辨識服務擋咗，冇辨識到。相片已保留，可以裁剪到淨係收據部分再試，或者手填下面欄位。",
+                             "The recognition service blocked this image, so nothing was read. The photo is kept — try cropping to just the receipt, or fill in the fields below.")
             showPasteForm = true
-            return
-        }
-        guard let fields = GeminiReceiptParser.parse(replyText) else {
-            if !hasDraft {
-                resetDraftFields(noteText: t("見圖入帳（手填）", "From photo (filled in manually)"))
-                hasDraft = true
+        case .httpError(let statusCode):
+            openManualDraftIfNeeded()
+            if statusCode == 0 {
+                errorMessage = t("冇網絡或者連接逾時，相片冇上傳成功。相片已保留，連返網再撳「重新辨識」，或者手填下面欄位。",
+                                 "No network or the connection timed out, so the photo wasn't uploaded. The photo is kept — reconnect and tap Recognise again, or fill in the fields below.")
+            } else if statusCode == 429 {
+                errorMessage = t("Gemini 配額／流量暫時用滿，辨識唔到。相片已保留，遲啲再撳「重新辨識」，或者手填下面欄位。",
+                                 "Gemini quota / rate limit reached, so the image wasn't read. The photo is kept — tap Recognise again later, or fill in the fields below.")
+            } else if statusCode == 401 || statusCode == 403 {
+                errorMessage = t("辨識服務授權失敗，冇上傳成功。相片已保留，可以手填下面欄位，或者貼上文字解析。",
+                                 "Recognition service authorisation failed, so nothing was read. The photo is kept — fill in the fields below, or parse pasted text instead.")
+            } else {
+                errorMessage = t("Gemini 服務暫時出錯（\(statusCode)），辨識唔到。相片已保留，可以撳「重新辨識」，或者手填下面欄位。",
+                                 "Gemini service error (\(statusCode)) — the image wasn't read. The photo is kept — tap Recognise again, or fill in the fields below.")
             }
-            errorMessage = t("Gemini 回覆解析唔到。相片已保留，可以手填下面欄位，或者撳「重新辨識」。",
-                             "Couldn't parse Gemini's reply. The photo is kept — fill in the fields below, or tap Recognise again.")
-            return
+            showPasteForm = true
+        case .empty, .malformed:
+            openManualDraftIfNeeded()
+            errorMessage = t("Gemini 冇回覆到可用結果。相片已保留，可以撳「重新辨識」，或者手填下面欄位。",
+                             "Gemini returned no usable result. The photo is kept — tap Recognise again, or fill in the fields below.")
+            showPasteForm = true
         }
-        applyDraft(fields)
-        statusMessage = t("辨識完成，請核對商戶、金額、幣別、分類、戶口同日期先入帳。",
-                          "Recognition done — please check the merchant, amount, currency, category, account and date before saving.")
+    }
+
+    private func openManualDraftIfNeeded() {
+        if !hasDraft {
+            resetDraftFields(noteText: t("見圖入帳（手填）", "From photo (filled in manually)"))
+            hasDraft = true
+        }
     }
 
     /// 同 AIChatView.geminiAnswer 一樣經 RelayConfig 轉發：
     /// POST {contents:[{parts:[{text},{inline_data:{mime_type,data}}]}]}，
     /// header X-Relay-Secret，回覆 candidates[0].content.parts[].text。
     /// 任何失敗回 nil。絕對唔好將 secret 或者解出嚟嘅網址寫入 log。
-    private static func geminiVisionReply(jpegData: Data) async -> String? {
-        guard let url = RelayConfig.relayURL, let secret = RelayConfig.relaySecret else { return nil }
+    private static func geminiVisionReply(jpegData: Data) async -> GeminiVisionResponseParser.Outcome {
+        guard let url = RelayConfig.relayURL, let secret = RelayConfig.relaySecret else { return .malformed }
         let categoryList = ExpenseCategory.allCases.map { $0.rawValue }.joined(separator: "、")
         let prompt = "你係香港記帳助手。睇呢張收據／付款截圖，抽取一筆交易資料，只回一個 JSON object，唔好加任何解釋或者 markdown 圍欄。格式："
             + "{\"merchant\":\"商戶名\",\"amount\":123.45,\"currency\":\"HKD\",\"category\":\"餐飲\",\"date\":\"2026-12-12 13:30\",\"account\":\"信用卡\"}。"
@@ -1495,7 +1608,7 @@ struct ImageCaptureView: View {
             ],
             "generationConfig": ["maxOutputTokens": 512, "temperature": 0]
         ]
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return .malformed }
         var request = URLRequest(url: url)
         // 圖片辨識慢過純文字對話（嗰邊 15 秒），呢度俾 30 秒。
         request.timeoutInterval = 30
@@ -1505,19 +1618,12 @@ struct ImageCaptureView: View {
         request.httpBody = bodyData
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            // 回覆只係一小段 JSON：超大 body 係異常，唔好成份 parse。
-            guard data.count <= 1_048_576,
-                  let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else { return nil }
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let candidates = json["candidates"] as? [[String: Any]],
-                  let firstCandidate = candidates.first,
-                  let content = firstCandidate["content"] as? [String: Any],
-                  let parts = content["parts"] as? [[String: Any]] else { return nil }
-            let text = parts.compactMap { $0["text"] as? String }.joined()
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            return GeminiVisionResponseParser.parse(data: data, statusCode: statusCode)
         } catch {
-            return nil
+            // 網絡層失敗（冇網／逾時）：用 0 做 httpError，
+            // View 會標籤做服務出錯並保留相片俾手填／重試。
+            return .httpError(0)
         }
     }
 
@@ -1657,7 +1763,7 @@ struct ImageCaptureView: View {
         // 草稿開住期間交易可能俾人刪咗／改咗狀態：貼之前再驗一次。
         guard !match.isTrashed, match.status == .confirmed,
               match.direction == .expense,
-              match.ledgerName == FeatureStore.currentLedger else {
+              FeatureStore.ledgerMatches(match.ledgerName, FeatureStore.currentLedger) else {
             errorMessage = t("呢筆交易已經唔可以配對，請重新揀過。",
                              "That transaction can no longer be matched — please choose again.")
             return
@@ -1665,7 +1771,9 @@ struct ImageCaptureView: View {
         let replacing = match.receiptPhotoData != nil
         match.receiptPhotoData = jpeg
         let label = t("收據相已配對", "Receipt photo attached")
-        if !match.note.contains(label) {
+        // 中英標籤都 check，轉咗語言再貼相唔好重複加標籤。
+        if !match.note.contains("收據相已配對"),
+           !match.note.contains("Receipt photo attached") {
             match.note = match.note.isEmpty ? label : match.note + "・" + label
         }
         do {

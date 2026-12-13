@@ -302,12 +302,18 @@ enum SplitCalculator {
     }
 
     static func totalMinor(parts: [Part]) -> Int {
-        parts.reduce(0) { $0 + $1.amountMinor }
+        // Round8：各項金額各自合法都可以加到溢出（貼上超大數）；
+        // 飽和加法，唔好喺 validation 計數嗰陣 crash。
+        parts.reduce(0) { sum, part in
+            let (next, overflow) = sum.addingReportingOverflow(part.amountMinor)
+            return overflow ? (part.amountMinor >= 0 ? Int.max : Int.min) : next
+        }
     }
 
     /// 仲差幾多先啱總額：正數 = 未填夠，負數 = 超出。
     static func remainingMinor(totalMinor: Int, parts: [Part]) -> Int {
-        totalMinor - self.totalMinor(parts: parts)
+        let (next, overflow) = totalMinor.subtractingReportingOverflow(self.totalMinor(parts: parts))
+        return overflow ? (totalMinor >= 0 ? Int.max : Int.min) : next
     }
 
     static func isValid(totalMinor: Int, parts: [Part], currencyCode: String = FeatureStore.displayCurrency) -> Bool {
@@ -351,39 +357,185 @@ enum SplitCalculator {
         return (0..<count).map { index in base + (index < abs(remainder) ? step : 0) }
     }
 
+    /// 貨幣小數位（本 app 慣例：JPY／KRW 零位，其餘兩位）。
+    static func fractionDigits(currencyCode: String) -> Int {
+        let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return (code == "JPY" || code == "KRW") ? 0 : 2
+    }
+
+    /// 全形數字／小數點／逗號正規化（貼上「１，２３４．５０」都入到）。
+    private static func normalizingFullWidthAmount(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        for character in text {
+            switch character {
+            case "０": result.append("0")
+            case "１": result.append("1")
+            case "２": result.append("2")
+            case "３": result.append("3")
+            case "４": result.append("4")
+            case "５": result.append("5")
+            case "６": result.append("6")
+            case "７": result.append("7")
+            case "８": result.append("8")
+            case "９": result.append("9")
+            case "．", "。": result.append(".")
+            case "，": result.append(",")
+            case "＋": result.append("+")
+            case "－", "−": result.append("-")
+            case "\u{3000}": result.append(" ")
+            default: result.append(character)
+            }
+        }
+        return result
+    }
+
     /// 用戶輸入文字 → minor units（JPY／KRW 無小數，THB 同其餘 2 位小數）。唔合法回 nil。
     /// Round13：阿拉伯數字解唔到嗰陣 fallback 中文金額（「三百五」「一百二十蚊」
     /// 「千二」「60蚊」），手動入帳／預算／分帳欄打中文都入到；負數唔 fallback。
+    /// Round8：統一用 Decimal 精確捨入（以前 Double：2.675 入分拆／AA 變 267、
+    /// 編輯器 Decimal 變 268，同一金額兩個答案）；千分位逗號要啱組
+    /// （「12,34」以前靜靜雞變 1234、「,5」變 5）；「12abc」「12.34.56」
+    /// 唔可以俾中文 fallback 食前綴當啱數。
     static func parseAmountMinor(_ text: String, currencyCode: String) -> Int? {
-        let cleaned = text
-            .replacingOccurrences(of: ",", with: "")
+        let trimmed = normalizingFullWidthAmount(text)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let code = currencyCode.uppercased()
-        // "inf"／超長數字 Double 會變 inf 或超出 Int，Int() 轉換會 crash，擋喺呢度。
-        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite, value > 0 else {
-            guard !cleaned.hasPrefix("-"),
-                  let chineseMinor = BankMessageParser.parseChineseAmount(text) else { return nil }
-            // parseChineseAmount 回傳係兩位小數嘅 minor；JPY／KRW 無小數要除返 100。
-            if code == "JPY" || code == "KRW" {
-                let minor = (chineseMinor + 50) / 100
-                return minor > 0 ? minor : nil
-            }
-            return chineseMinor
+        let exponent = fractionDigits(currencyCode: currencyCode)
+        // 負數一律唔收（包括「負三百蚊」——中文 parser 會搵到入面嘅正數）。
+        if trimmed.hasPrefix("-") || trimmed.hasPrefix("負") || trimmed.hasPrefix("负") {
+            return nil
         }
-        let multiplier = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
-        let scaled = (value * multiplier).rounded()
-        guard scaled.isFinite, scaled < 9_000_000_000_000_000_000.0 else { return nil }
-        let minor = Int(scaled)
-        return minor > 0 ? minor : nil
+        let unsigned = trimmed.hasPrefix("+") ? String(trimmed.dropFirst()) : trimmed
+        // 千分位：有逗號就要係 1,234 / 12,345,678.90 呢種組法。
+        let mantissaText = String(unsigned.prefix(while: { $0 != "e" && $0 != "E" }))
+        if mantissaText.contains(",") {
+            let pieces = mantissaText.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+            let integerPart = pieces.first.map(String.init) ?? ""
+            let groups = integerPart.split(separator: ",", omittingEmptySubsequences: false)
+            let groupingOK = groups.count > 1
+                && (1...3).contains(groups[0].count)
+                && groups.dropFirst().allSatisfy { $0.count == 3 }
+                && groups.allSatisfy { $0.allSatisfy { $0.isNumber && $0.isASCII } }
+            if !groupingOK { return nil }
+        }
+        let cleaned = unsigned.replacingOccurrences(of: ",", with: "")
+        let numericPattern = "^[0-9]+(\\.[0-9]*)?([eE][+-]?[0-9]+)?$|^\\.[0-9]+([eE][+-]?[0-9]+)?$"
+        if cleaned.range(of: numericPattern, options: .regularExpression) != nil {
+            // 超長數字串 Decimal 都可能溢出／變 NaN，長度先封頂
+            // （1e3 呢種短寫法唔受影響）。
+            guard cleaned.count <= 40,
+                  let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")),
+                  value > 0, !value.isNaN else { return nil }
+            var scaled = value
+            for _ in 0..<exponent { scaled *= 10 }
+            var rounded = Decimal()
+            NSDecimalRound(&rounded, &scaled, 0, .plain)
+            guard !rounded.isNaN, rounded > 0, rounded <= Decimal(Int.max) else { return nil }
+            let minor = NSDecimalNumber(decimal: rounded).intValue
+            return minor > 0 ? minor : nil
+        }
+        // 似數字但寫法壞咗（12abc／12.34.56／1,2,3／inf／nan）：
+        // 唔好 fallback 中文 parser 食前綴，寧願叫用戶改。
+        let looksNumeric = trimmed.contains(where: { $0.isNumber && $0.isASCII })
+            && trimmed.allSatisfy { ($0.isNumber && $0.isASCII) || $0.isLetter && $0.isASCII
+                || ",.+-".contains($0) }
+        if looksNumeric { return nil }
+        guard let chineseMinor = BankMessageParser.parseChineseAmount(text) else { return nil }
+        // parseChineseAmount 回傳係兩位小數嘅 minor；JPY／KRW 無小數要除返 100。
+        if exponent == 0 {
+            // 唔用 (x + 50) / 100：x 近 Int.max 嗰陣加法溢出 crash。
+            let minor = chineseMinor / 100 + (chineseMinor % 100 >= 50 ? 1 : 0)
+            return minor > 0 ? minor : nil
+        }
+        return chineseMinor > 0 ? chineseMinor : nil
     }
 
-    /// minor units → 輸入框文字。
+    /// minor units → 輸入框文字。Round8：整數運算砌字串，
+    /// 以前經 Double，超大金額（>2^53）尾數會走樣、來回轉換唔等值。
     static func amountText(amountMinor: Int, currencyCode: String) -> String {
-        let code = currencyCode.uppercased()
-        if code == "JPY" || code == "KRW" {
+        if fractionDigits(currencyCode: currencyCode) == 0 {
             return String(amountMinor)
         }
-        return String(format: "%.2f", Double(amountMinor) / 100.0)
+        let sign = amountMinor < 0 ? "-" : ""
+        let magnitude = amountMinor.magnitude
+        let fraction = magnitude % 100
+        return sign + String(magnitude / 100) + "." + (fraction < 10 ? "0" : "") + String(fraction)
+    }
+
+    /// 切換貨幣嗰陣保留「數字本身」再按新貨幣小數位重寫輸入框：
+    /// HKD 100.50 → JPY「101」、JPY 100 → HKD「100.00」。
+    /// 同小數位（HKD→USD）或者金額唔合法就回 nil，唔郁用戶輸入。
+    static func convertedAmountText(_ text: String, from sourceCode: String, to targetCode: String) -> String? {
+        let sourceDigits = fractionDigits(currencyCode: sourceCode)
+        let targetDigits = fractionDigits(currencyCode: targetCode)
+        guard sourceDigits != targetDigits,
+              let minor = parseAmountMinor(text, currencyCode: sourceCode) else { return nil }
+        if targetDigits == 0 {
+            let rounded = minor / 100 + (minor % 100 >= 50 ? 1 : 0)
+            return amountText(amountMinor: rounded, currencyCode: targetCode)
+        }
+        let (scaled, overflow) = minor.multipliedReportingOverflow(by: 100)
+        guard !overflow else { return nil }
+        return amountText(amountMinor: scaled, currencyCode: targetCode)
+    }
+
+    /// 按比例分一筆 minor 總額（原檔港幣／回贈）俾各部分：
+    /// 最大餘數法，總和必等於 total、每份 >= 0（total >= 0 嗰陣）。
+    /// 以前逐份 round、最後一份補齊：hkdMinor=1 分三份會出負數份。
+    static func proportionalShares(total: Int, partMinors: [Int], totalMinor: Int) -> [Int] {
+        guard !partMinors.isEmpty else { return [] }
+        guard total > 0, totalMinor > 0 else {
+            return Array(repeating: 0, count: partMinors.count)
+        }
+        var floors: [Int] = []
+        var remainders: [Decimal] = []
+        for part in partMinors {
+            let raw = Decimal(total) * Decimal(max(part, 0)) / Decimal(totalMinor)
+            var floorValue = Decimal()
+            var rawCopy = raw
+            NSDecimalRound(&floorValue, &rawCopy, 0, .down)
+            let floorInt = floorValue > Decimal(Int.max) ? total : NSDecimalNumber(decimal: floorValue).intValue
+            floors.append(min(max(floorInt, 0), total))
+            remainders.append(raw - floorValue)
+        }
+        let floorsTotal = floors.reduce(0) { sum, value in
+            let (next, overflow) = sum.addingReportingOverflow(value)
+            return overflow ? Int.max : next
+        }
+        var leftover = total - floorsTotal
+        let order = partMinors.indices.sorted {
+            remainders[$0] == remainders[$1] ? $0 < $1 : remainders[$0] > remainders[$1]
+        }
+        // 正常最大餘數法 leftover < 份數；parts 加埋唔等於 totalMinor
+        // 嘅異常呼叫唔可以逐 1 派到天荒地老，成嚿俾第一份。
+        if leftover > order.count, let first = order.first {
+            floors[first] += leftover
+            leftover = 0
+        }
+        var cursor = 0
+        while leftover > 0 && !order.isEmpty {
+            floors[order[cursor % order.count]] += 1
+            leftover -= 1
+            cursor += 1
+        }
+        // Decimal 除法尾差令 floors 加埋超 total 嗰陣（理論上唔會），
+        // 由最後一份扣返，總和點都等於 total、唔出負數。
+        while leftover < 0 {
+            guard let index = floors.lastIndex(where: { $0 > 0 }) else { break }
+            let deduction = min(floors[index], -leftover)
+            floors[index] -= deduction
+            leftover += deduction
+        }
+        return floors
+    }
+
+    /// AA 人數輸入：全形數字（「２」）同前後空格都接受，範圍外回 nil。
+    static func parsePeople(_ text: String) -> Int? {
+        let normalized = normalizingFullWidthAmount(text)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let people = Int(normalized),
+              (2...maxAAPeople).contains(people) else { return nil }
+        return people
     }
 
     // MARK: AA 分帳
@@ -639,25 +791,23 @@ struct SplitTransactionView: View {
             errorText = validationError
             return
         }
-        // 原交易有原檔港幣金額（hkdMinor）就按比例分俾各項，最後一項補齊餘數，
-        // 各項 hkdMinor 加埋必等於原值，總數唔會走樣。
-        var hkdShares: [Int] = []
-        if transaction.hkdMinor > 0 && transaction.amountMinor > 0 {
-            var assigned = 0
-            for (index, part) in finalParts.enumerated() {
-                if index == finalParts.count - 1 {
-                    hkdShares.append(transaction.hkdMinor - assigned)
-                } else {
-                    let share = Int((Double(transaction.hkdMinor) * Double(part.amountMinor) / Double(transaction.amountMinor)).rounded())
-                    hkdShares.append(share)
-                    assigned += share
-                }
-            }
-        }
+        // 原交易有原檔港幣金額（hkdMinor）／回贈就按比例分俾各項，
+        // 最大餘數法總和必等於原值、唔出負數份（Round8）。
+        let partMinors = finalParts.map(\.amountMinor)
+        let hkdShares = transaction.hkdMinor > 0
+            ? SplitCalculator.proportionalShares(total: transaction.hkdMinor, partMinors: partMinors, totalMinor: transaction.amountMinor)
+            : []
+        let cashbackShares = transaction.cashbackMinor > 0
+            ? SplitCalculator.proportionalShares(total: transaction.cashbackMinor, partMinors: partMinors, totalMinor: transaction.amountMinor)
+            : []
 
         let splitNote = AppLanguage.text("分拆自 ", "Split from ")
             + transaction.merchant + " "
             + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        // Round8：分拆出處寫入備註，splitInfo 只保留原 AA 資料——
+        // 以前 splitNote 寫入 splitInfo，普通分拆件件都出現喺 AA 分帳紀錄。
+        let pieceNote = transaction.note.isEmpty ? splitNote : transaction.note + "・" + splitNote
+        var pieces: [LedgerTransaction] = []
         for (index, part) in finalParts.enumerated() {
             let piece = LedgerTransaction(
                 createdAt: transaction.createdAt,
@@ -670,29 +820,47 @@ struct SplitTransactionView: View {
                 sender: transaction.sender,
                 rawMessage: nil,
                 fingerprint: "split-" + UUID().uuidString,
-                needsReview: false,
+                needsReview: transaction.needsReview,
                 source: transaction.source,
                 // Round10：保留原狀態——分拆待確認交易唔可以未確認就入結餘。
                 status: transaction.status,
                 accountName: transaction.accountName,
-                note: transaction.note,
+                note: pieceNote,
                 tags: transaction.tags
             )
             piece.destinationAccount = transaction.destinationAccount
             piece.ledgerName = transaction.ledgerName
             piece.customCategoryName = part.category == transaction.category ? transaction.customCategoryName : ""
-            piece.splitInfo = splitNote
+            piece.splitInfo = transaction.splitInfo
             if index < hkdShares.count {
                 piece.hkdMinor = hkdShares[index]
             }
+            if index < cashbackShares.count {
+                piece.cashbackMinor = cashbackShares[index]
+            }
             modelContext.insert(piece)
+            pieces.append(piece)
         }
+        // 標籤／收據 sidecar 以 fingerprint 做 key，新件唔繼承就會唔見晒。
+        let inheritedTags = TagStore.tags(for: transaction)
+        let inheritedReceipt = ReceiptStore.data(for: transaction)
         modelContext.delete(transaction)
         do {
             try modelContext.save()
         } catch {
+            // Round8：儲存失敗要 rollback——以前 insert 咗嘅件留低，
+            // 用戶再撳確認分拆會再 insert 一套，成功嗰陣金額雙計。
+            modelContext.rollback()
             errorText = AppLanguage.text("儲存失敗，請再試一次。", "Save failed — please try again.")
             return
+        }
+        if !inheritedTags.isEmpty {
+            for piece in pieces {
+                TagStore.setTags(inheritedTags, for: piece)
+            }
+        }
+        if let inheritedReceipt, let firstPiece = pieces.first {
+            ReceiptStore.save(inheritedReceipt, for: firstPiece)
         }
         onDone?()
         dismiss()
@@ -956,16 +1124,21 @@ enum CardRepaymentHelper {
             // （截數窗口包到未來嗰陣都一樣；到嗰日先計）。
             && transaction.createdAt <= reference
             // 多帳本隔離：其他帳本同名卡嘅交易唔入今期結欠。
-            && transaction.ledgerName == (ledgerName ?? FeatureStore.currentLedger) {
+            && FeatureStore.ledgerMatches(transaction.ledgerName, ledgerName ?? FeatureStore.currentLedger) {
             let converted = FeatureStore.convertedMinor(for: transaction)
-            let source = AccountBalanceCalculator.canonicalAccountName(transaction.accountName)
+            // 空來源戶口當現金（同結餘計算一致）。
+            let source = transaction.accountName
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "現金" : transaction.accountName
             let destinationRaw = transaction.destinationAccount
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let destination = destinationRaw.isEmpty
-                ? "" : AccountBalanceCalculator.canonicalAccountName(destinationRaw)
+            let destination = destinationRaw
             let inStatementWindow = transaction.createdAt >= startInclusive
                 && transaction.createdAt < endExclusive
-            if inStatementWindow && source == cardName {
+            // ContinuousRound8：卡規則名「mox」同交易戶口「Mox」
+            // 係同一張卡，exact 相等會漏計結欠／還款。
+            if inStatementWindow
+                && AccountBalanceCalculator.matchesAccount(source, cardName) {
                 switch transaction.direction {
                 case .expense:
                     owed += converted
@@ -975,13 +1148,14 @@ enum CardRepaymentHelper {
                 case .transfer:
                     // 由卡轉出（增值八達通／提現去銀行）都係要還嘅錢；
                     // 目的地空嘅舊轉賬唔肯定係轉出定還款誤判，唔計。
-                    if !destination.isEmpty && destination != cardName {
+                    if !destination.isEmpty
+                        && !AccountBalanceCalculator.matchesAccount(destination, cardName) {
                         owed += converted
                     }
                 }
             } else if transaction.direction == .transfer
-                && destination == cardName
-                && source != cardName
+                && AccountBalanceCalculator.matchesAccount(destination, cardName)
+                && !AccountBalanceCalculator.matchesAccount(source, cardName)
                 && transaction.createdAt >= endExclusive
                 && transaction.createdAt <= reference {
                 // 截數後已還（部分／全額／手動記錄）扣減剩餘結欠。

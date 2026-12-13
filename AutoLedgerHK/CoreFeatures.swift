@@ -61,11 +61,12 @@ enum CashbackHelper {
         if let last4 = transaction.cardLast4, !last4.isEmpty {
             rule = FeatureStore.cardRules.first { $0.last4 == last4 && !$0.last4.isEmpty }
             if rule == nil, let accountName = FeatureStore.accountName(forCardLast4: last4) {
-                rule = FeatureStore.cardRules.first { $0.name == accountName }
+                rule = FeatureStore.cardRules.first { AccountBalanceCalculator.matchesAccount($0.name, accountName) }
             }
         }
         if rule == nil {
-            rule = FeatureStore.cardRules.first { $0.name == transaction.accountName }
+            // ContinuousRound8：卡名大小寫變體（規則「mox」／交易「Mox」）都要對到回贈。
+            rule = FeatureStore.cardRules.first { AccountBalanceCalculator.matchesAccount($0.name, transaction.accountName) }
         }
         guard let cardRule = rule, cardRule.cashbackPercent > 0,
               cardRule.cashbackPercent.isFinite else { return 0 }
@@ -474,12 +475,50 @@ enum FeatureStore {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// trim、去空、去重（保留原次序）；全部空就返預設「個人」。
+    /// ContinuousRound8：帳本身份 key。LedgersView 新增嗰陣一早
+    /// 大小寫唔敏感去重（「Family」／「family」唔俾加第二個），
+    /// 但備份還原／currentLedger setter／normalizedLedgers 以前
+    /// 只 exact 去重——屋企人部機帳本叫「family」、自己叫
+    /// 「Family」，合併完變兩個帳本，交易入咗另一個就喺帳目／
+    /// 統計／戶口全部睇唔到。全形（Ｆａｍｉｌｙ）、重音、內部
+    /// 連續空白同樣係同一帳本。顯示名保留第一次出現嗰個寫法。
+    static func ledgerIdentityKey(_ name: String) -> String {
+        normalizedLedgerName(name)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive,
+                               .widthInsensitive], locale: nil)
+    }
+
+    /// 兩個帳本名係咪同一帳本（身份比對，唔係字串相等）。
+    /// 空名唔係任何帳本，唔可以同空名「相等」令無帳本交易
+    /// 亂入目前帳本。
+    static func ledgerMatches(_ lhs: String, _ rhs: String) -> Bool {
+        // 快路徑：絕大部份交易帳本名同清單寫法 exact 相同，
+        // 唔使逐筆 folding（列表／統計逐筆 call）。
+        if lhs == rhs {
+            return !normalizedLedgerName(lhs).isEmpty
+        }
+        let left = ledgerIdentityKey(lhs)
+        return !left.isEmpty && left == ledgerIdentityKey(rhs)
+    }
+
+    /// 喺清單入面搵返同一帳本嘅顯示寫法（冇就 nil）。
+    static func canonicalLedgerName(_ name: String,
+                                    among ledgers: [String]) -> String? {
+        ledgers.first { ledgerMatches($0, name) }
+    }
+
+    /// trim、去空、按身份去重（保留第一次出現嘅寫法同次序）；
+    /// 全部空就返預設「個人」。
     static func normalizedLedgers(_ names: [String]) -> [String] {
         var result: [String] = []
+        var seenKeys: Set<String> = []
         for name in names {
             let trimmed = normalizedLedgerName(name)
-            if !trimmed.isEmpty && !result.contains(trimmed) {
+            let key = ledgerIdentityKey(trimmed)
+            if !key.isEmpty && seenKeys.insert(key).inserted {
                 result.append(trimmed)
             }
         }
@@ -504,12 +543,14 @@ enum FeatureStore {
         get {
             let stored = normalizedLedgerName(defaults.string(forKey: "currentLedger") ?? "")
             let available = ledgers
-            if available.contains(stored) {
-                // 儲存值帶空白就寫返 trim 版，@AppStorage 版面先對得上交易。
-                if defaults.string(forKey: "currentLedger") != stored {
-                    defaults.set(stored, forKey: "currentLedger")
+            // ContinuousRound8：按身份對返清單寫法——儲存值係
+            // 「family」／「 Family 」、清單係「Family」都係同一
+            // 帳本，寫返清單寫法，@AppStorage 版面先對得上交易。
+            if let canonical = canonicalLedgerName(stored, among: available) {
+                if defaults.string(forKey: "currentLedger") != canonical {
+                    defaults.set(canonical, forKey: "currentLedger")
                 }
-                return stored
+                return canonical
             }
             // Round17：幽靈帳本修復——目前帳本唔喺清單入面（刪咗帳本、
             // 還原舊備份、defaults 損壞）嗰陣，以前所有版面空白、
@@ -521,10 +562,14 @@ enum FeatureStore {
         set {
             let name = normalizedLedgerName(newValue)
             guard !name.isEmpty else { return }
-            // 切去未入清單嘅帳本就自動補入清單，唔好製造幽靈帳本。
-            if !ledgers.contains(name) {
-                ledgers = ledgers + [name]
+            // ContinuousRound8：清單已有同一帳本嘅另一種寫法就
+            // 用返清單寫法，唔好加多個大小寫變體帳本出嚟。
+            if let canonical = canonicalLedgerName(name, among: ledgers) {
+                defaults.set(canonical, forKey: "currentLedger")
+                return
             }
+            // 切去未入清單嘅帳本就自動補入清單，唔好製造幽靈帳本。
+            ledgers = ledgers + [name]
             defaults.set(name, forKey: "currentLedger")
         }
     }
@@ -737,12 +782,46 @@ enum AccountBalanceCalculator {
             .filter { !$0.isEmpty }.joined(separator: " ")
         if trimmed.isEmpty { return "現金" }
         if presetAccounts.contains(trimmed) { return trimmed }
-        let key = trimmed.lowercased()
+        // ContinuousRound8：全形／重音寫法（Ｃａｓｈ／ＰａｙＭｅ）
+        // 以前 lowercased 認唔到別名，變多個戶口分開計。
+        let key = trimmed.folding(
+            options: [.caseInsensitive, .diacriticInsensitive,
+                      .widthInsensitive], locale: nil)
         if let alias = aliases[key] { return alias }
-        if let preset = presetAccounts.first(where: { $0.lowercased() == key }) {
+        if let preset = presetAccounts.first(where: {
+            $0.folding(options: [.caseInsensitive, .diacriticInsensitive,
+                                 .widthInsensitive], locale: nil) == key
+        }) {
             return preset
         }
         return trimmed
+    }
+
+    /// ContinuousRound8：戶口身份 key。自訂戶口以前原樣保留
+    /// 大小寫做 dict key：「Mox」／「mox」／「ＭＯＸ」／「HSBC」／
+    /// 「hsbc」喺結餘／期初／卡結欠分開計，但搜尋／戶口篩選
+    /// （LedgerSearch.equal 有 folding）又當同一戶口——篩出嚟
+    /// 嘅交易總額同戶口頁邊一行都對唔上。身份一律 folding，
+    /// 顯示名保留 knownAccounts／第一次出現嘅寫法。
+    static func accountIdentityKey(_ raw: String) -> String {
+        canonicalAccountName(raw).folding(
+            options: [.caseInsensitive, .diacriticInsensitive,
+                      .widthInsensitive], locale: nil)
+    }
+
+    /// 兩個戶口名係咪同一戶口（別名＋大小寫／全形／重音 folding）。
+    /// 空目的地唔係現金戶口：呼叫方要先分開處理空字串，
+    /// 呢度空對空都唔當相等，免轉賬目的地誤配。
+    static func matchesAccount(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs {
+            return !lhs.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty
+        }
+        if lhs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || rhs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        return accountIdentityKey(lhs) == accountIdentityKey(rhs)
     }
 
     static func balances(
@@ -751,25 +830,38 @@ enum AccountBalanceCalculator {
         knownAccounts: [String] = [],
         referenceDate: Date = Date()
     ) -> [Balance] {
+        // ContinuousRound8：totals 以身份 key 入帳，顯示名另表
+        // 登記。登記優先序：knownAccounts（preset＋自訂清單，
+        // 用戶自己入嘅寫法）＞期初 key（排序後第一個，唔受
+        // Dictionary 次序影響）＞交易第一次出現嘅寫法。
         var totals: [String: Int] = [:]
+        var displayNames: [String: String] = [:]
+        func register(_ raw: String) -> String {
+            let name = canonicalAccountName(raw)
+            let key = accountIdentityKey(name)
+            if displayNames[key] == nil { displayNames[key] = name }
+            return key
+        }
+        for account in knownAccounts {
+            let key = register(account)
+            if totals[key] == nil { totals[key] = 0 }
+        }
         // 期初：同一戶口唔同寫法嘅 key 先以港幣加總、換算一次，
         // 唔好逐個 key 換算再加（捨入會差一仙）。
         var openingHKD: [String: Int] = [:]
-        for (account, opening) in openingBalances {
-            openingHKD[canonicalAccountName(account), default: 0] += opening
+        for account in openingBalances.keys.sorted() {
+            let key = register(account)
+            openingHKD[key, default: 0] += openingBalances[account] ?? 0
         }
-        for (account, opening) in openingHKD {
-            totals[account] = FeatureStore.convertedMinor(amountMinor: opening, currencyCode: "HKD")
-        }
-        for account in knownAccounts {
-            let name = canonicalAccountName(account)
-            if totals[name] == nil { totals[name] = 0 }
+        for (key, opening) in openingHKD {
+            totals[key, default: 0] += FeatureStore.convertedMinor(
+                amountMinor: opening, currencyCode: "HKD")
         }
         for transaction in transactions
         where transaction.status == .confirmed && !transaction.isTrashed
             && transaction.createdAt <= referenceDate {
             let converted = FeatureStore.convertedMinor(for: transaction)
-            let source = canonicalAccountName(transaction.accountName)
+            let source = register(transaction.accountName)
             switch transaction.direction {
             case .income:
                 totals[source, default: 0] += converted
@@ -782,7 +874,7 @@ enum AccountBalanceCalculator {
                     // 未指定目的地 = 錢離開咗已追蹤戶口（轉俾人／外部還款）。
                     totals[source, default: 0] -= converted
                 } else {
-                    let destination = canonicalAccountName(destinationRaw)
+                    let destination = register(destinationRaw)
                     if destination != source {
                         totals[source, default: 0] -= converted
                         totals[destination, default: 0] += converted
@@ -793,7 +885,8 @@ enum AccountBalanceCalculator {
             }
         }
         return totals
-            .map { Balance(name: $0.key, balanceMinor: $0.value) }
+            .map { Balance(name: displayNames[$0.key] ?? $0.key,
+                           balanceMinor: $0.value) }
             .sorted {
                 if $0.balanceMinor != $1.balanceMinor {
                     return $0.balanceMinor > $1.balanceMinor
@@ -808,9 +901,13 @@ enum AccountBalanceCalculator {
         forAccount account: String,
         openingBalances: [String: Int] = FeatureStore.openingBalances
     ) -> Int {
-        let name = canonicalAccountName(account)
+        // ContinuousRound8：大小寫／全形變體 key 一齊加總，
+        // 同 balances() 身份合併一致。
+        // 空 key 當現金（同 balances() register 一致），所以用
+        // 身份 key 直接比，唔用 matchesAccount 嘅空字串守衛。
+        let key = accountIdentityKey(account)
         return openingBalances.reduce(0) {
-            canonicalAccountName($1.key) == name ? $0 + $1.value : $0
+            accountIdentityKey($1.key) == key ? $0 + $1.value : $0
         }
     }
 
@@ -820,7 +917,8 @@ enum AccountBalanceCalculator {
         _ openingBalances: [String: Int], account: String, minor: Int
     ) -> [String: Int] {
         let name = canonicalAccountName(account)
-        var result = openingBalances.filter { canonicalAccountName($0.key) != name }
+        let key = accountIdentityKey(account)
+        var result = openingBalances.filter { accountIdentityKey($0.key) != key }
         result[name] = minor
         return result
     }
@@ -1071,13 +1169,39 @@ enum DisplayNames {
     /// Round25：唔理介面語言都俾英文名——搜尋要中英兩邊都搵到
     /// （英文介面打「餐飲」、中文介面打 "Dining" 都應該中）。
     static func english(_ value: String) -> String {
-        let map = [
+        let map = Self.englishMap
+        return map[value] ?? value
+    }
+
+    /// ContinuousRound8：反向中英對照。戶口／分類存咗英文寫法
+    /// （匯入嘅 "Octopus"／"Dining"）嗰陣，以前搜尋欄位得英文，
+    /// 打「八達通」／「餐飲」搵唔到；存中文嗰陣就兩邊都中，
+    /// 行為唔對稱。大小寫／全形唔敏感咁對返中文名。
+    static func chinese(_ value: String) -> String {
+        let key = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive,
+                               .widthInsensitive], locale: nil)
+        return chineseByFoldedEnglish[key] ?? value
+    }
+
+    /// 反向對照表只起一次：搜尋逐筆交易 call chinese()，
+    /// 唔可以每次掃成個 map 再逐個 folding。
+    private static let chineseByFoldedEnglish: [String: String] = {
+        var result: [String: String] = [:]
+        for (zh, en) in englishMap {
+            let key = en.folding(
+                options: [.caseInsensitive, .diacriticInsensitive,
+                          .widthInsensitive], locale: nil)
+            if result[key] == nil { result[key] = zh }
+        }
+        return result
+    }()
+
+    private static let englishMap: [String: String] = [
             "現金":"Cash","八達通":"Octopus","信用卡":"Credit Card","銀行":"Bank","儲蓄戶口":"Savings Account","恒生信用卡":"Hang Seng Credit Card",
             "日常":"Daily","工作":"Work","朋友":"Friends","健康":"Health","固定支出":"Fixed Expenses","旅行":"Travel","貓咪":"Cats","出差":"Business Trip","公司":"Company",
             "個人":"Personal","學生":"Student","雙人":"Duo","基本":"Basic","標準":"Standard","高級":"Premium","個人／家庭共享":"Individual / Family Sharing","個人（年費平均）":"Individual (yearly avg.)","家庭（年費平均）":"Family (yearly avg.)","升級":"Upgrade","每月賬單":"Monthly bill","每兩個月賬單":"Bimonthly bill","每兩個月":"Every 2 months","全月通":"Monthly Pass","40日40程":"40 Days / 40 Trips","30日月票":"30-Day Pass","月票":"Monthly Pass","約":"approx.","中電":"CLP","港燈":"HK Electric","煤氣公司":"Towngas","水務署":"Water Supplies Dept","HKT 網上行":"HKT Netvigator","港鐵全月通":"MTR Monthly Pass","港鐵都會票":"MTR City Saver","九巴月票":"KMB Monthly Pass","香港電車月票":"Tram Monthly Pass","天星小輪月票":"Star Ferry Monthly Pass","健身":"Fitness","電訊":"Telecom","起":"from","家庭":"Family","未知商戶":"Unknown Merchant","餐飲":"Dining","交通":"Transport","超市":"Supermarket","便利店":"Convenience","購物":"Shopping","娛樂":"Entertainment","醫療":"Medical","家居水電":"Home & Utilities","教育":"Education","雜費":"Miscellaneous","服飾":"Clothing","訂閱":"Subscriptions","社交":"Social","美容":"Beauty","薪金":"Salary","其他":"Other"
-        ]
-        return map[value] ?? value
-    }
+    ]
 }
 
 // MARK: - 本機通知
@@ -2453,6 +2577,20 @@ enum BackupHelper {
             && byFingerprint[transaction.fingerprint] == nil {
             byFingerprint[transaction.fingerprint] = transaction
         }
+        // ContinuousRound8：帳本清單先按身份去重計好，插入交易
+        // 嗰陣對返同一帳本嘅顯示寫法——備份「family」合併入
+        // 本地「Family」唔好變第二個帳本，交易亦唔好入咗
+        // 清單冇嘅寫法變孤兒。覆寫模式以備份清單為準。
+        let backupLedgerNames = backup.ledgers
+            + backup.transactions.map { $0.ledgerName }
+        // 全部空名就保持空清單（覆寫模式唔清走現有帳本清單），
+        // normalizedLedgers 嘅「個人」fallback 唔可以用喺呢度。
+        let backupLedgers = backupLedgerNames.allSatisfy {
+            FeatureStore.normalizedLedgerName($0).isEmpty
+        } ? [] : FeatureStore.normalizedLedgers(backupLedgerNames)
+        let ledgerDisplayNames = mode == .merge
+            ? FeatureStore.normalizedLedgers(FeatureStore.ledgers + backupLedgers)
+            : backupLedgers
         var inserted = 0
         var updated = 0
         for item in backup.transactions {
@@ -2508,8 +2646,13 @@ enum BackupHelper {
             )
             // Round17：交易所屬帳本名要 trim（以前原樣入庫，
             // 「 家庭 」嘅交易入咗清單冇嘅帳本變孤兒）；空名當「個人」。
+            // ContinuousRound8：再對返同一帳本嘅顯示寫法
+            // （大小寫／全形變體合併，見 ledgerDisplayNames）。
             let itemLedger = FeatureStore.normalizedLedgerName(item.ledgerName)
-            transaction.ledgerName = itemLedger.isEmpty ? "個人" : itemLedger
+            transaction.ledgerName = itemLedger.isEmpty
+                ? "個人"
+                : (FeatureStore.canonicalLedgerName(
+                    itemLedger, among: ledgerDisplayNames) ?? itemLedger)
             transaction.customCategoryName = item.customCategoryName
             transaction.splitInfo = item.splitInfo
             transaction.cashbackMinor = min(FeatureStore.maxConvertedMinor, max(0, item.cashbackMinor))
@@ -2537,15 +2680,8 @@ enum BackupHelper {
             context.rollback()
             return UserFacingError.message(.restoreSave)
         }
-        // Round8：帳本名先正規化（trim、去空、去重）；備份交易所屬帳本
-        // 一定要入到帳本清單，唔係還原咗嘅交易會變孤兒、邊版都睇唔到。
-        var backupLedgers: [String] = []
-        for name in backup.ledgers + backup.transactions.map({ $0.ledgerName }) {
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !backupLedgers.contains(trimmed) {
-                backupLedgers.append(trimmed)
-            }
-        }
+        // Round8：backupLedgers 已喺插入交易之前按身份去重計好
+        // （見上）；備份交易所屬帳本一定要入到帳本清單。
         switch mode {
         case .overwrite:
             FeatureStore.openingBalances = backup.openingBalances
@@ -2557,7 +2693,8 @@ enum BackupHelper {
                 FeatureStore.ledgers = backupLedgers
                 // 目前帳本唔喺新清單入面就切去第一個，唔好指向唔存在嘅帳本
                 // （帳目頁會空白、新交易入咗幽靈帳本）。
-                if !backupLedgers.contains(FeatureStore.currentLedger) {
+                if FeatureStore.canonicalLedgerName(
+                    FeatureStore.currentLedger, among: backupLedgers) == nil {
                     FeatureStore.currentLedger = backupLedgers[0]
                 }
             }
@@ -2572,8 +2709,11 @@ enum BackupHelper {
             var openingBalances = FeatureStore.openingBalances
             for (account, balance) in backup.openingBalances {
                 let name = AccountBalanceCalculator.canonicalAccountName(account)
+                // ContinuousRound8：大小寫變體（本地「Mox」／備份
+                // 「mox」）係同一戶口，唔可以兩個 key 雙計期初。
                 let exists = openingBalances.keys.contains {
-                    AccountBalanceCalculator.canonicalAccountName($0) == name
+                    AccountBalanceCalculator.accountIdentityKey($0)
+                        == AccountBalanceCalculator.accountIdentityKey(account)
                 }
                 if !exists {
                     openingBalances[name] = balance
@@ -2603,13 +2743,14 @@ enum BackupHelper {
             FeatureStore.savingsGoals = savingsGoals
             // 帳本取兩邊 union（保留原有次序，新帳本追加喺後面；
             // backupLedgers 已包埋交易所屬帳本）。
-            var ledgers = FeatureStore.ledgers
-            for ledger in backupLedgers where !ledgers.contains(ledger) {
-                ledgers.append(ledger)
-            }
-            FeatureStore.ledgers = ledgers
+            // ContinuousRound8：union 按帳本身份去重，保留本地寫法。
+            FeatureStore.ledgers = FeatureStore.normalizedLedgers(
+                FeatureStore.ledgers + backupLedgers)
             var accounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
-            for account in backup.customAccounts ?? [] where !accounts.contains(account) {
+            for account in backup.customAccounts ?? []
+            where !accounts.contains(where: {
+                AccountBalanceCalculator.matchesAccount($0, account)
+            }) {
                 accounts.append(account)
             }
             UserDefaults.standard.set(accounts, forKey: "customAccounts")
@@ -9025,7 +9166,7 @@ enum LocalAIAnswer {
             if let account = matchedAccount {
                 let matches = scoped.filter {
                     $0.direction == direction
-                        && AccountBalanceCalculator.canonicalAccountName($0.accountName) == account
+                        && AccountBalanceCalculator.matchesAccount($0.accountName, account)
                         && (category == nil || $0.category == category)
                 }
                 let total = matches.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }

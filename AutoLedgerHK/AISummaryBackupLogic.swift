@@ -328,14 +328,10 @@ enum BackupExportPlanner {
             let current = currentLedger.trimmingCharacters(in: .whitespacesAndNewlines)
             return [current.isEmpty ? "個人" : current]
         case .allLedgers:
-            var result: [String] = []
-            for name in storedLedgers + transactionLedgerNames {
-                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && !result.contains(trimmed) {
-                    result.append(trimmed)
-                }
-            }
-            return result.isEmpty ? ["個人"] : result
+            // ContinuousRound8：按帳本身份去重（大小寫／全形變體
+            // 係同一帳本），同 FeatureStore.normalizedLedgers 一致。
+            return FeatureStore.normalizedLedgers(
+                storedLedgers + transactionLedgerNames)
         }
     }
 }

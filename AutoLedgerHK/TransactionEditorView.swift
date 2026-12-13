@@ -53,6 +53,32 @@ enum TagStore {
         }
     }
 
+    /// Round8：標籤輸入正規化。以前只切半形逗號、唔剝「#」——
+    /// 打「#旅行，日本、美食」會變一個叫「#旅行，日本、美食」嘅標籤，
+    /// 顯示嗰陣仲加多個「#」變「##」。分隔符同 AA 名單一致：
+    /// , ，、; ；換行；去重唔分大小寫，保留第一次寫法。
+    static func normalizedTags(from input: String, existing: [String] = []) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in existing {
+            let tag = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tag.isEmpty && seen.insert(tag.lowercased()).inserted {
+                result.append(tag)
+            }
+        }
+        let parts = input.components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
+        for part in parts {
+            var tag = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            while tag.hasPrefix("#") || tag.hasPrefix("＃") {
+                tag = String(tag.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !tag.isEmpty && seen.insert(tag.lowercased()).inserted {
+                result.append(tag)
+            }
+        }
+        return result
+    }
+
     static func tags(for transaction: LedgerTransaction) -> [String] {
         map[transaction.fingerprint] ?? []
     }
@@ -108,8 +134,10 @@ enum TagStore {
     }
 }
 
-// MARK: - 收據相片儲存（LedgerTransaction 數據層未有 receiptPhotoData 欄位，
-// 用 UserDefaults 以 fingerprint 做 key 存 JPEG 資料，唔改 model 欄位定義。）
+// MARK: - 收據相片儲存（舊版 UserDefaults sidecar，只保留讀取／清除
+// 做遷移：新相一律縮圖後存 LedgerTransaction.receiptPhotoData。
+// 以前編輯頁存原圖入 UserDefaults，ProRAW 幾十 MB 塞爆 defaults，
+// 見圖入帳貼嘅相（model 欄位）喺編輯頁又睇唔到。）
 
 enum ReceiptStore {
     private static func key(for transaction: LedgerTransaction) -> String {
@@ -161,6 +189,8 @@ struct TransactionEditorView: View {
     @State private var receiptItem: PhotosPickerItem? = nil
     @State private var receiptImage: UIImage? = nil
     @State private var receiptData: Data? = nil
+    @State private var receiptError = ""
+    @State private var receiptLoadGeneration = 0
     // Round21：儲存失敗訊息（以前 try? 吞咗照 dismiss，扮儲存咗）。
     @State private var saveError = ""
 
@@ -189,7 +219,9 @@ struct TransactionEditorView: View {
             }
             _customCategoryName = State(initialValue: transaction.customCategoryName)
             _tags = State(initialValue: TagStore.tags(for: transaction))
-            let storedReceipt = ReceiptStore.data(for: transaction)
+            // model 欄位（見圖入帳貼嘅相）優先，舊 UserDefaults 後備。
+            let storedReceipt = transaction.receiptPhotoData
+                ?? ReceiptStore.data(for: transaction)
             _receiptData = State(initialValue: storedReceipt)
             _receiptImage = State(initialValue: storedReceipt.flatMap { UIImage(data: $0) })
         } else {
@@ -236,53 +268,35 @@ struct TransactionEditorView: View {
         // options.contains 線性掃（戶口多嗰陣 O(N×A)），次序／結果不變。
         var seen = Set(options)
         // v4.1.11：匯入／自訂戶口都要揀到（customAccounts + 交易出現過嘅戶口）。
+        // Round8：空／全空格戶口名唔入選項——以前會出空白行，
+        // 轉入戶口 picker 仲會有兩個 tag ""（外部＋空戶口）撞 id。
         for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
-        where seen.insert(name).inserted {
+        where !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && seen.insert(name).inserted {
             options.append(name)
         }
         for item in allTransactions {
-            if seen.insert(item.accountName).inserted {
+            if !item.accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               seen.insert(item.accountName).inserted {
                 options.append(item.accountName)
             }
-            if !item.destinationAccount.isEmpty,
+            if !item.destinationAccount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                seen.insert(item.destinationAccount).inserted {
                 options.append(item.destinationAccount)
             }
         }
-        if seen.insert(accountName).inserted {
+        if !accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           seen.insert(accountName).inserted {
             options.append(accountName)
         }
         return options
     }
 
     private var amountMinor: Int? {
-        // 保留 Decimal 精確捨入（2.675 -> 268，Double 會變 267），
-        // 但貼上 inf／超長數字要擋：超出 Int 範圍回 nil，唔好 intValue 溢出亂值。
-        let cleaned = amountText.replacingOccurrences(of: ",", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let code = currencyCode.uppercased()
-        guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")),
-              value > 0 else {
-            // Round13：打中文金額（「三百五」「一百二十蚊」）都入到，同其他金額欄一致。
-            guard !cleaned.hasPrefix("-"),
-                  let chineseMinor = BankMessageParser.parseChineseAmount(amountText) else {
-                return nil
-            }
-            if code == "JPY" || code == "KRW" {
-                let minor = (chineseMinor + 50) / 100
-                return minor > 0 ? minor : nil
-            }
-            return chineseMinor
-        }
-        let exponent = (code == "JPY" || code == "KRW") ? 0 : 2
-        var scaled = value
-        for _ in 0..<exponent {
-            scaled *= 10
-        }
-        var rounded = Decimal()
-        NSDecimalRound(&rounded, &scaled, 0, .plain)
-        guard rounded > 0, rounded <= Decimal(Int.max) else { return nil }
-        return NSDecimalNumber(decimal: rounded).intValue
+        // Round8：同分拆／AA／其他金額欄共用 SplitCalculator
+        // （Decimal 精確捨入、千分位組法、中文金額 fallback），
+        // 唔再自己一套解析出唔同答案。
+        SplitCalculator.parseAmountMinor(amountText, currencyCode: currencyCode)
     }
 
     private var suggestedTags: [String] {
@@ -290,13 +304,7 @@ struct TransactionEditorView: View {
     }
 
     private func addTagsFromInput() {
-        let parts = tagInput.components(separatedBy: ",")
-        for part in parts {
-            let tag = part.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !tag.isEmpty && !tags.contains(tag) {
-                tags.append(tag)
-            }
-        }
+        tags = TagStore.normalizedTags(from: tagInput, existing: tags)
         tagInput = ""
     }
 
@@ -305,9 +313,41 @@ struct TransactionEditorView: View {
         note.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Round8：轉俾自己先係非法；目的地空＝轉出至外部，
+    /// 來源都係空嗰陣唔可以當撞名擋儲存。掣灰／訊息／save 共用。
+    static func isSelfTransfer(direction: TransactionDirection,
+                               source: String, destination: String) -> Bool {
+        direction == .transfer && !destination.isEmpty && destination == source
+    }
+
+    private var isSelfTransfer: Bool {
+        Self.isSelfTransfer(direction: direction, source: accountName,
+                            destination: destinationAccount)
+    }
+
     /// 轉入戶口選項：排除已經揀咗嘅轉出戶口，唔可以揀返同一個。
     private var destinationAccountOptions: [String] {
         accountOptions.filter { $0 != accountName }
+    }
+
+    private var amountField: some View {
+        TextField("0.00", text: $amountText)
+            .keyboardType(.decimalPad)
+            .accessibilityLabel(AppLanguage.text("金額", "Amount", code: appLanguage))
+            .multilineTextAlignment(.trailing)
+            // Round13：固定 130pt 喺 AX 字級／細屏會擠壓
+            // 「金額」標籤同貨幣 picker，改上限可縮。
+            .frame(minWidth: 90, maxWidth: 150)
+    }
+
+    private var currencyPicker: some View {
+        Picker(AppLanguage.text("貨幣", "Currency", code: appLanguage), selection: $currencyCode) {
+            ForEach(currencyOptions, id: \.self) { code in
+                Text(code).tag(code)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
     }
 
     var body: some View {
@@ -322,23 +362,34 @@ struct TransactionEditorView: View {
 
                     Section {
                         DatePicker(AppLanguage.text("日期", "Date", code: appLanguage), selection: $date)
-                        HStack {
-                            Text(AppLanguage.text("金額", "Amount", code: appLanguage))
-                            Spacer()
-                            TextField("0.00", text: $amountText)
-                                .keyboardType(.decimalPad)
-                                .accessibilityLabel(AppLanguage.text("金額", "Amount", code: appLanguage))
-                                .multilineTextAlignment(.trailing)
-                                // Round13：固定 130pt 喺 AX 字級／細屏會擠壓
-                                // 「金額」標籤同貨幣 picker，改上限可縮。
-                                .frame(maxWidth: 150)
-                            Picker(AppLanguage.text("貨幣", "Currency", code: appLanguage), selection: $currencyCode) {
-                                ForEach(currencyOptions, id: \.self) { code in
-                                    Text(code).tag(code)
+                        // Round8：375pt＋AX 字級嗰陣標籤＋金額框＋貨幣
+                        // picker 一行唔夠位會擠壓截斷，唔夠就分兩行。
+                        ViewThatFits(in: .horizontal) {
+                            HStack {
+                                Text(AppLanguage.text("金額", "Amount", code: appLanguage))
+                                    .lineLimit(1)
+                                Spacer()
+                                amountField
+                                currencyPicker
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(AppLanguage.text("金額", "Amount", code: appLanguage))
+                                HStack {
+                                    amountField
+                                    Spacer()
+                                    currencyPicker
                                 }
                             }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
+                        }
+                        if let existing = transaction {
+                            // Round8：講明狀態——編輯待確認儲存只改內容，
+                            // 唔會確認入帳；以前冇任何提示，用戶以為儲存=確認。
+                            Text(existing.status == .pending
+                                 ? AppLanguage.text("狀態：待確認（儲存只改內容，唔會確認入帳）", "Status: Pending (saving edits only — it won't confirm the transaction)", code: appLanguage)
+                                 : AppLanguage.text("狀態：已確認", "Status: Confirmed", code: appLanguage))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Button {
                             showingCategoryGrid = true
@@ -350,6 +401,8 @@ struct TransactionEditorView: View {
                                 CategoryIconView(category: category, customCategoryName: customCategoryName, size: 28)
                                 Text(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))
                                     .foregroundStyle(Theme.secondaryText)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.trailing)
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondaryText)
@@ -358,15 +411,27 @@ struct TransactionEditorView: View {
                         }
                         .accessibilityLabel(AppLanguage.text("分類，\(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))", "Category, \(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))", code: appLanguage))
                         .accessibilityHint(AppLanguage.text("撳入去揀分類", "Choose a category", code: appLanguage))
-                        if !FeatureStore.customCategories.isEmpty {
+                        if !FeatureStore.customCategories.isEmpty || !customCategoryName.isEmpty {
                             Picker(AppLanguage.text("自訂分類", "Custom Category", code: appLanguage), selection: $customCategoryName) {
                                 Text(AppLanguage.text("（用內置分類）", "(Use built-in category)", code: appLanguage)).tag("")
+                                // Round8：自訂分類已刪除／改名嗰陣，舊名
+                                // 都要顯示到（以前 picker 空白、儲存照保留舊名）。
+                                if !customCategoryName.isEmpty,
+                                   !FeatureStore.customCategories.contains(where: { $0.name == customCategoryName }) {
+                                    Text(AppLanguage.text("（已刪除分類）", "(Deleted category) ", code: appLanguage) + DisplayNames.localized(customCategoryName))
+                                        .tag(customCategoryName)
+                                }
                                 ForEach(FeatureStore.customCategories) { custom in
                                     Text(DisplayNames.localized(custom.name)).tag(custom.name)
                                 }
                             }
                         }
                         Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $accountName) {
+                            // Round8：匯入交易戶口可以係空，顯示「未指定」
+                            // 而唔係空白行；揀返真戶口先改值。
+                            if accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(AppLanguage.text("（未指定）", "(Unspecified)", code: appLanguage)).tag(accountName)
+                            }
                             ForEach(accountOptions, id: \.self) { account in
                                 Text(DisplayNames.localized(account)).tag(account)
                             }
@@ -374,6 +439,11 @@ struct TransactionEditorView: View {
                         if direction == .transfer {
                             Picker(AppLanguage.text("轉入戶口", "Transfer to", code: appLanguage), selection: $destinationAccount) {
                                 Text(AppLanguage.text("（轉出至外部／未指定）", "(Out to external / unspecified)", code: appLanguage)).tag("")
+                                // Round8：改轉出戶口撞正轉入嗰陣，現值要
+                                // 顯示到（儲存已擋＋有訊息），唔好 picker 空白。
+                                if !destinationAccount.isEmpty && destinationAccount == accountName {
+                                    Text(DisplayNames.localized(destinationAccount)).tag(destinationAccount)
+                                }
                                 ForEach(destinationAccountOptions, id: \.self) { account in
                                     Text(DisplayNames.localized(account)).tag(account)
                                 }
@@ -428,6 +498,12 @@ struct TransactionEditorView: View {
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
+                        if !receiptError.isEmpty {
+                            Text(receiptError)
+                                .font(.caption)
+                                .foregroundStyle(Theme.expense)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .listRowBackground(Theme.card)
 
@@ -454,13 +530,13 @@ struct TransactionEditorView: View {
                         // 3.30:1、on 轉賬藍 2.85:1；黑字分別 12.05／
                         // 6.37／7.36:1，同上面方向揀選器一致用黑字。
                         .foregroundStyle(.black)
-                        .disabled(amountMinor == nil || (direction == .transfer && !destinationAccount.isEmpty && destinationAccount == accountName))
+                        .disabled(amountMinor == nil || isSelfTransfer)
                         // Round21：儲存掣灰咗要講明點解，唔好俾用戶估。
                         if amountMinor == nil {
                             Text(AppLanguage.text("填大過 0 嘅金額先儲存到。", "Enter an amount greater than 0 to save.", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
-                        } else if direction == .transfer && !destinationAccount.isEmpty && destinationAccount == accountName {
+                        } else if isSelfTransfer {
                             Text(AppLanguage.text("轉入戶口唔可以同轉出戶口一樣，請揀過另一個戶口。", "The destination account can't be the same as the source — please choose a different account.", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
@@ -493,6 +569,12 @@ struct TransactionEditorView: View {
                             Button(AppLanguage.text("移去垃圾桶", "Move to Trash", code: appLanguage), role: .destructive) {
                                 showingDeleteConfirm = true
                             }
+                            // Round8：移返待確認／分拆用已儲存內容，
+                            // 未撳儲存嘅修改唔會帶過去，講明先。
+                            Text(AppLanguage.text("移返待確認／分拆會用已儲存嘅內容；未儲存嘅修改唔會保留，請先撳儲存。", "Move back to Pending / Split use the saved transaction — unsaved edits won't be kept, so save first.", code: appLanguage))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .listRowBackground(Theme.card)
                     }
@@ -515,13 +597,33 @@ struct TransactionEditorView: View {
             .sheet(isPresented: $showingCategoryGrid) {
                 CategoryGridView(selected: $category, customSelected: $customCategoryName)
             }
+            .onChange(of: currencyCode) { oldCode, newCode in
+                // Round8：HKD 100.50 切 JPY 以前文字唔變、儲存靜靜雞
+                // 四捨五入做 101 而用戶唔知；而家即刻按新小數位重寫。
+                if let converted = SplitCalculator.convertedAmountText(amountText, from: oldCode, to: newCode) {
+                    amountText = converted
+                }
+            }
             .onChange(of: receiptItem) { _, newValue in
-                Task {
-                    if let data = try? await newValue?.loadTransferable(type: Data.self),
-                       let image = UIImage(data: data) {
-                        receiptImage = image
-                        receiptData = data
+                guard let newValue = newValue else { return }
+                receiptLoadGeneration += 1
+                let generation = receiptLoadGeneration
+                Task { @MainActor in
+                    // 縮圖＋byte 封頂先存，唔好原圖塞爆儲存；
+                    // 讀唔到要出訊息，唔好靜靜雞保留舊相扮換咗。
+                    guard let data = try? await newValue.loadTransferable(type: Data.self),
+                          data.count <= 64 * 1024 * 1024,
+                          let image = UIImage(data: data),
+                          let jpeg = ReceiptImageProcessor.jpegData(from: image) else {
+                        if generation == receiptLoadGeneration {
+                            receiptError = AppLanguage.text("讀唔到呢張相，收據相冇更換。請揀過另一張。", "Couldn't read that photo — the receipt photo was not changed. Please choose another one.", code: appLanguage)
+                        }
+                        return
                     }
+                    guard generation == receiptLoadGeneration else { return }
+                    receiptError = ""
+                    receiptData = jpeg
+                    receiptImage = UIImage(data: jpeg)
                 }
             }
             .confirmationDialog(AppLanguage.text("移去垃圾桶？", "Move to Trash?", code: appLanguage), isPresented: $showingDeleteConfirm) {
@@ -556,6 +658,8 @@ struct TransactionEditorView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("#" + DisplayNames.localized(tag))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
                         Image(systemName: "xmark")
                             .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .font(.caption2)
@@ -580,6 +684,8 @@ struct TransactionEditorView: View {
                     tags.append(tag)
                 } label: {
                     Text("#" + DisplayNames.localized(tag))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
                         .font(.caption)
                         .padding(.horizontal, 10)
                         .frame(minHeight: 44)
@@ -634,11 +740,19 @@ struct TransactionEditorView: View {
             return
         }
         let trimmedMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalMerchant = trimmedMerchant.isEmpty ? category.rawValue : trimmedMerchant
+        // Round8：冇填商戶嗰陣用緊自訂分類就用自訂名做說明，
+        // 唔好顯示返底層內置分類名同用戶揀嘅唔同。
+        let finalMerchant = trimmedMerchant.isEmpty
+            ? (customCategoryName.isEmpty ? category.rawValue : customCategoryName)
+            : trimmedMerchant
         let savedNote = finalNote
         // Round10：轉俾自己冇意思又會令結餘靜靜雞唔郁，儲存嗰陣擋走
         // （改戶口之後目的地可能同來源撞名，picker 排除咗都擋唔到舊 state）。
-        if direction == .transfer && destinationAccount == accountName {
+        // Round8：目的地空＝轉出至外部，唔係「同來源一樣」——
+        // 以前來源戶口都係空嗰陣兩邊相等，儲存掣冇灰但撳落去
+        // 靜靜雞冇反應。只擋非空而且撞名。
+        if isSelfTransfer {
+            saveError = AppLanguage.text("轉入戶口唔可以同轉出戶口一樣，請揀過另一個戶口。", "The destination account can't be the same as the source — please choose a different account.", code: appLanguage)
             return
         }
         let savedDestination = direction == .transfer ? destinationAccount : ""
@@ -662,9 +776,11 @@ struct TransactionEditorView: View {
             existing.note = savedNote
             existing.destinationAccount = savedDestination
             existing.customCategoryName = customCategoryName
-            if direction == .expense && existing.status == .confirmed {
-                existing.cashbackMinor = CashbackHelper.cashbackMinor(for: existing)
-            }
+            // Round8：方向改走支出（收入／轉帳）要清回贈——以前
+            // 留住舊 cashbackMinor，回贈總數照計一筆唔係支出嘅交易。
+            // 待確認支出都重算，確認嗰陣再算一次結果一致。
+            existing.cashbackMinor = direction == .expense
+                ? CashbackHelper.cashbackMinor(for: existing) : 0
             // Round21：標籤／收據係 UserDefaults sidecar，context
             // save 成功先寫（見下面），失敗 rollback 先至真係冇改過。
         } else {
@@ -690,6 +806,9 @@ struct TransactionEditorView: View {
             modelContext.insert(newTransaction)
             savedTransaction = newTransaction
         }
+        // 收據相存 model 欄位（跟交易一齊 save／rollback），
+        // 唔再寫 UserDefaults sidecar。
+        savedTransaction?.receiptPhotoData = receiptData
         do {
             try modelContext.save()
         } catch {
@@ -703,14 +822,15 @@ struct TransactionEditorView: View {
         saveError = ""
         if let savedTransaction {
             TagStore.setTags(tags, for: savedTransaction)
-            if let data = receiptData {
-                ReceiptStore.save(data, for: savedTransaction)
-            } else if transaction != nil {
-                ReceiptStore.remove(for: savedTransaction)
-            }
+            // 舊 sidecar 清走，避免同 model 欄位雙份儲存／舊相復活。
+            ReceiptStore.remove(for: savedTransaction)
         }
-        let learnedCategory = customCategoryName.isEmpty ? category.rawValue : customCategoryName
-        FeatureStore.learn(merchant: finalMerchant, categoryRaw: learnedCategory, accountName: accountName)
+        // Round8：只學用戶真係填嘅商戶、而且唔係轉帳——以前冇填
+        // 商戶會學「餐飲→餐飲」、轉帳對手會學做消費分類，污染規則。
+        if !trimmedMerchant.isEmpty && direction != .transfer {
+            let learnedCategory = customCategoryName.isEmpty ? category.rawValue : customCategoryName
+            FeatureStore.learn(merchant: finalMerchant, categoryRaw: learnedCategory, accountName: accountName)
+        }
         // Round9：手動新增／編輯以前唔 check 預算／異常，
         // 手動入大額跨預算永遠唔彈。異常 fingerprint 去重，
         // 編輯同一筆唔會重彈；預算靠 alerted 狀態去重。

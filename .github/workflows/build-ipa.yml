@@ -302,6 +302,23 @@ jobs:
           zip -r AutoLedgerHK-unsigned.ipa Payload
           ls -lh AutoLedgerHK-unsigned.ipa
 
+      - name: Verify display name and app icons in IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/AutoLedgerHK.app"
+          NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist")
+          echo "CFBundleDisplayName=$NAME"
+          test "$NAME" = "Meowneys"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$APP_PATH/Info.plist"
+          ls "$APP_PATH" | grep -E '^AppIcon' || true
+          for icon in AppIcon20x20@2x.png AppIcon20x20@3x.png AppIcon29x29@2x.png AppIcon29x29@3x.png AppIcon40x40@2x.png AppIcon40x40@3x.png AppIcon60x60@2x.png AppIcon60x60@3x.png Assets.car; do
+            test -f "$APP_PATH/$icon" || { echo "::error::missing $icon"; exit 1; }
+          done
+          for plist in "$APP_PATH"/PlugIns/*.appex/Info.plist "$APP_PATH"/Watch/*.app/Info.plist; do
+            [ -f "$plist" ] || continue
+            echo "$plist: $(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$plist")"
+          done
+
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:

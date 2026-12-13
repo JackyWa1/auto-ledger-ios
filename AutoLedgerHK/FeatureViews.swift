@@ -872,7 +872,7 @@ struct CardRulesView: View {
 
     // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
 
     // v4.1.4：回贈按逐筆交易原貨幣換算做顯示貨幣先加總，唔再當全部係港幣。
@@ -982,7 +982,7 @@ struct CardRulesView: View {
     private func monthSpend(cardName: String) -> Int {
         let month = LedgerFormat.month(byAdding: 0, to: Date())
         return ledgerTransactions
-            .filter { $0.accountName == cardName && $0.status == .confirmed && $0.direction == .expense && LedgerFormat.isSameMonth($0.createdAt, as: month) }
+            .filter { AccountBalanceCalculator.matchesAccount($0.accountName, cardName) && $0.status == .confirmed && $0.direction == .expense && LedgerFormat.isSameMonth($0.createdAt, as: month) }
             .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
     }
 
@@ -1023,11 +1023,24 @@ struct SplitBillView: View {
 
     // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
 
     private var splits: [LedgerTransaction] {
         ledgerTransactions.filter { !$0.splitInfo.isEmpty }
+    }
+
+    // Round8：付款戶口要包括自訂戶口（同編輯器一致），
+    // 以前 AA 用自訂戶口俾錢只能揀預設、扣錯結餘。
+    private var accountOptions: [String] {
+        var options = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
+        var seen = Set(options)
+        for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+        where !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && seen.insert(name).inserted {
+            options.append(name)
+        }
+        return options
     }
 
     var body: some View {
@@ -1045,7 +1058,7 @@ struct SplitBillView: View {
                     }
                 }
                 Picker(AppLanguage.text("付款戶口", "Paid from", code: appLanguage), selection: $accountName) {
-                    ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
+                    ForEach(accountOptions, id: \.self) { name in
                         Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
@@ -1083,8 +1096,7 @@ struct SplitBillView: View {
         guard let totalMinor = SplitCalculator.parseAmountMinor(totalText, currencyCode: "HKD") else { return }
         // Round17：人數唔再靜靜雞 max(…,2)——打錯「0」「abc」「9999」
         // 以前會當 2 人或者開超大陣列入錯帳，而家講明俾用戶改。
-        guard let people = Int(peopleText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              (2...SplitCalculator.maxAAPeople).contains(people),
+        guard let people = SplitCalculator.parsePeople(peopleText),
               let split = SplitCalculator.aaSplit(totalMinor: totalMinor, people: people) else {
             message = AppLanguage.text(
                 "人數要係 2 至 \(SplitCalculator.maxAAPeople) 之間（包括你）。",
@@ -1117,9 +1129,12 @@ struct SplitBillView: View {
             source: .manual,
             status: .confirmed,
             accountName: accountName,
-            note: "AA 分帳"
+            // Round8：備註跟入帳嗰陣嘅語言，英文介面唔好寫中文備註。
+            note: AppLanguage.text("AA 分帳", "Split bill", code: appLanguage)
         )
         transaction.ledgerName = FeatureStore.currentLedger
+        // Round8：信用卡俾 AA 都要有回贈，同手動支出一致。
+        transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
         // v4.1.4：分帳總額以港幣輸入，換算做顯示貨幣先儲存；
         // 注意：splitInfo 存唔遮嘅金額（顯示嗰陣先經 maskedText 遮），唔好將「****」寫入資料。
         let displayTotal = LedgerFormat.display(FeatureStore.convertedMinor(amountMinor: totalMinor, currencyCode: "HKD"))
@@ -1289,7 +1304,7 @@ struct CurrencyView: View {
 
     // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
 
     var body: some View {
@@ -1376,7 +1391,7 @@ struct BackupView: View {
 
     // v4.1.6：備份只包目前帳本嘅交易，唔包其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
 
     var body: some View {
@@ -1506,7 +1521,7 @@ struct LedgersView: View {
 
     private func transactionCount(in ledger: String) -> Int {
         allTransactions.filter {
-            FeatureStore.normalizedLedgerName($0.ledgerName) == ledger
+            FeatureStore.ledgerMatches($0.ledgerName, ledger)
         }.count
     }
 

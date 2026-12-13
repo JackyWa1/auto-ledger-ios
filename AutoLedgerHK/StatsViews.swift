@@ -33,7 +33,7 @@ struct StatsView: View {
 
     // v4.1.6：統計只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
     private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
 
     private var monthConfirmed: [LedgerTransaction] {
@@ -972,7 +972,7 @@ struct AIInsightsView: View {
 
     // AI 洞察只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
     private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
 
     private var currentMonthConfirmed: [LedgerTransaction] {
@@ -1740,7 +1740,7 @@ struct AccountsView: View {
 
     // v4.1.6：戶口結餘只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
     private var ledgerTransactions: [LedgerTransaction] {
-        transactions.filter { $0.ledgerName == currentLedger }
+        transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
 
     private struct AccountBalance: Identifiable {
@@ -1972,9 +1972,13 @@ struct AccountsView: View {
             .sheet(item: $selectedAccount) { account in
                 AccountDetailSheet(accountName: account.name, balance: account.balance,
                                    transactions: ledgerTransactions.filter {
-                                       AccountBalanceCalculator.canonicalAccountName($0.accountName) == account.name
-                                           || (!$0.destinationAccount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                               && AccountBalanceCalculator.canonicalAccountName($0.destinationAccount) == account.name)
+                                       // ContinuousRound8：大小寫變體戶口
+                                       // 交易都要入詳情，唔好結餘包咗、
+                                       // 詳情列表又冇嗰啲交易。
+                                       AccountBalanceCalculator.matchesAccount(
+                                           $0.accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                               ? "現金" : $0.accountName, account.name)
+                                           || AccountBalanceCalculator.matchesAccount($0.destinationAccount, account.name)
                                    })
                     .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
             }
@@ -1999,7 +2003,10 @@ struct AccountsView: View {
             newAccountName = ""
             return
         }
-        if !customAccounts.contains(name) {
+        // ContinuousRound8：「Mox」已存在就唔好再加「mox」做第二行。
+        if !customAccounts.contains(where: {
+            AccountBalanceCalculator.matchesAccount($0, name)
+        }) {
             customAccounts.append(name)
             UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
         }
@@ -2022,6 +2029,10 @@ struct AccountDetailSheet: View {
     /// 以前全部顯示正數，轉出同轉入分唔到。
     private func signedMinor(for transaction: LedgerTransaction) -> Int {
         let converted = FeatureStore.convertedMinor(for: transaction)
+        // 空來源戶口當現金（同結餘計算一致）；空目的地就唔係現金。
+        let sourceName = transaction.accountName
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "現金" : transaction.accountName
         switch transaction.direction {
         case .income:
             return converted
@@ -2030,14 +2041,12 @@ struct AccountDetailSheet: View {
         case .transfer:
             let destination = transaction.destinationAccount
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !destination.isEmpty
-                && AccountBalanceCalculator.canonicalAccountName(destination) == accountName
-                && AccountBalanceCalculator.canonicalAccountName(transaction.accountName) != accountName {
+            if AccountBalanceCalculator.matchesAccount(destination, accountName)
+                && !AccountBalanceCalculator.matchesAccount(sourceName, accountName) {
                 return converted
             }
-            if AccountBalanceCalculator.canonicalAccountName(transaction.accountName) == accountName
-                && (destination.isEmpty
-                    || AccountBalanceCalculator.canonicalAccountName(destination) != accountName) {
+            if AccountBalanceCalculator.matchesAccount(sourceName, accountName)
+                && !AccountBalanceCalculator.matchesAccount(destination, accountName) {
                 return -converted
             }
             return 0
