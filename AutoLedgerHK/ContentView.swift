@@ -234,6 +234,7 @@ struct ContentView: View {
 
 struct LedgerView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
@@ -317,7 +318,7 @@ struct LedgerView: View {
         let figures = WidgetSnapshot.figures(transactions: transactions)
         // Round18：語言都要入簽名——轉英文模式 widget／Watch
         // 標籤要即刻跟，唔好等下一次數字變。
-        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(figures.monthExpenseMinor)|\(figures.recentMerchant)|\(figures.recentExpenseMinor)|\(UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
+        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(figures.monthExpenseMinor)|\(figures.weekExpenseMinor)|\(figures.pendingItems.map(\$0.fingerprint).joined(separator: ","))|\(figures.categories.map { "\(\$0.name):\(\$0.minor)" }.joined(separator: ","))|\(figures.recentItems.map { "\(\$0.merchant):\(\$0.minor)" }.joined(separator: ","))|\(UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
     }
 
     private var monthConfirmed: [LedgerTransaction] {
@@ -495,10 +496,25 @@ struct LedgerView: View {
                         }
                     }
                 }
+                WidgetSnapshot.applyQueuedWidgetActions()
+                if UserDefaults(suiteName: "group.com.wong.autoledger")?.bool(forKey: "widgetOpenAdd") == true {
+                    UserDefaults(suiteName: "group.com.wong.autoledger")?.set(false, forKey: "widgetOpenAdd")
+                    showingAdd = true
+                }
                 TrashHelper.purgeExpired(context: modelContext)
                 RecurringGenerator.generateDue(context: modelContext)
                 NotificationHelper.refreshCardReminders()
                 WidgetSnapshot.update(transactions: transactions)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    WidgetSnapshot.applyQueuedWidgetActions()
+                    if UserDefaults(suiteName: "group.com.wong.autoledger")?.bool(forKey: "widgetOpenAdd") == true {
+                        UserDefaults(suiteName: "group.com.wong.autoledger")?.set(false, forKey: "widgetOpenAdd")
+                        showingAdd = true
+                    }
+                    WidgetSnapshot.update(transactions: transactions)
+                }
             }
             .onChange(of: monthOffset) { _, _ in
                 jumpToDay = nil

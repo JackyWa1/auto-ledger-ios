@@ -12,44 +12,110 @@ enum WidgetSnapshot {
     /// Round10：今日支出／待確認純計算（可測）。今日要有上界——
     /// 以前只 check >= 今日零時，聽日（未來日期）嘅支出都計入今日，
     /// 同 LocalAI「今日支出」對唔上；待確認要排除垃圾桶。
+    struct PendingItem: Codable {
+        var fingerprint: String
+        var merchant: String
+        var minor: Int
+        var direction: String
+        var date: Double
+        var category: String
+        var categoryEn: String
+    }
+    struct RecentItem: Codable {
+        var merchant: String
+        var minor: Int
+        var date: Double
+        var category: String
+        var categoryEn: String
+        var direction: String
+    }
+    struct CategoryItem: Codable {
+        var name: String
+        var nameEn: String
+        var minor: Int
+    }
+
     static func figures(
         transactions: [LedgerTransaction],
         reference: Date = Date(),
         calendar: Calendar = .current
-    ) -> (todayExpenseMinor: Int, pendingCount: Int, monthExpenseMinor: Int, recentMerchant: String, recentExpenseMinor: Int) {
+    ) -> (todayExpenseMinor: Int, pendingCount: Int, monthExpenseMinor: Int, recentMerchant: String, recentExpenseMinor: Int,
+          weekExpenseMinor: Int, pendingItems: [PendingItem], recentItems: [RecentItem], categories: [CategoryItem]) {
         let today = calendar.startOfDay(for: reference)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today
-        // Round8：只計目前帳本（同帳目／統計／戶口頁一致）。
-        // Round18：單次掃描——widgetSignature 每次 body render 都計，
-        // 以前 filter 三次掃晒全部交易。
         var todayExpense = 0
         var pending = 0
         var monthExpense = 0
+        var weekExpense = 0
         var recentMerchant = ""
         var recentExpense = 0
         var recentDate = Date.distantPast
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? today
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? tomorrow
+        let week = calendar.dateInterval(of: .weekOfYear, for: reference)
+        let weekStart = week?.start ?? today
+        let weekEnd = week?.end ?? tomorrow
+        var pendingTx: [LedgerTransaction] = []
+        var recentTx: [LedgerTransaction] = []
+        var catTotals: [String: Int] = [:]
         for transaction in transactions
         where transaction.ledgerName == FeatureStore.currentLedger && !transaction.isTrashed {
             if transaction.status == .pending {
                 pending += 1
-            } else if transaction.status == .confirmed && transaction.direction == .expense {
-                let converted = FeatureStore.convertedMinor(for: transaction)
-                if transaction.createdAt >= today && transaction.createdAt < tomorrow {
-                    todayExpense += converted
+                pendingTx.append(transaction)
+            } else if transaction.status == .confirmed {
+                if transaction.createdAt <= reference {
+                    recentTx.append(transaction)
                 }
-                if transaction.createdAt >= monthStart && transaction.createdAt < nextMonth {
-                    monthExpense += converted
-                }
-                if transaction.createdAt <= reference && transaction.createdAt > recentDate {
-                    recentDate = transaction.createdAt
-                    recentMerchant = String(transaction.merchant.prefix(24))
-                    recentExpense = converted
+                if transaction.direction == .expense {
+                    let converted = FeatureStore.convertedMinor(for: transaction)
+                    if transaction.createdAt >= today && transaction.createdAt < tomorrow {
+                        todayExpense += converted
+                    }
+                    if transaction.createdAt >= weekStart && transaction.createdAt < weekEnd {
+                        weekExpense += converted
+                    }
+                    if transaction.createdAt >= monthStart && transaction.createdAt < nextMonth {
+                        monthExpense += converted
+                        let cat = transaction.customCategoryName.isEmpty
+                            ? transaction.categoryRaw : transaction.customCategoryName
+                        catTotals[cat, default: 0] += converted
+                    }
+                    if transaction.createdAt <= reference && transaction.createdAt > recentDate {
+                        recentDate = transaction.createdAt
+                        recentMerchant = String(transaction.merchant.prefix(24))
+                        recentExpense = converted
+                    }
                 }
             }
         }
-        return (todayExpense, pending, monthExpense, recentMerchant, recentExpense)
+        let pendingItems = PendingQueue.ordered(pendingTx).map { tx in
+            PendingItem(fingerprint: tx.fingerprint,
+                        merchant: String(tx.merchant.prefix(24)),
+                        minor: FeatureStore.convertedMinor(for: tx),
+                        direction: tx.directionRaw,
+                        date: tx.createdAt.timeIntervalSince1970,
+                        category: tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName,
+                        categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName))
+        }
+        let recentItems = recentTx.sorted { $0.createdAt > $1.createdAt }.prefix(3).map { tx in
+            RecentItem(merchant: String(tx.merchant.prefix(24)),
+                       minor: FeatureStore.convertedMinor(for: tx),
+                       date: tx.createdAt.timeIntervalSince1970,
+                       category: tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName,
+                       categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName),
+                       direction: tx.directionRaw)
+        }
+        let sortedCats = catTotals.sorted { $0.value > $1.value }
+        var categories = sortedCats.prefix(3).map {
+            CategoryItem(name: $0.key, nameEn: DisplayNames.english($0.key), minor: $0.value)
+        }
+        let othersMinor = sortedCats.dropFirst(3).reduce(0) { $0 + $1.value }
+        if othersMinor > 0 {
+            categories.append(CategoryItem(name: "其他", nameEn: "Others", minor: othersMinor))
+        }
+        return (todayExpense, pending, monthExpense, recentMerchant, recentExpense,
+                weekExpense, pendingItems, recentItems, categories)
     }
 
     /// Round18：快照係邊一日嘅「今日支出」。以前快照冇日期，用家
@@ -89,7 +155,11 @@ enum WidgetSnapshot {
             ("widgetMonthExpenseMinor", figures.monthExpenseMinor),
             ("widgetBudgetMinor", budgetMinor),
             ("widgetRecentMerchant", figures.recentMerchant),
-            ("widgetRecentExpenseMinor", figures.recentExpenseMinor)
+            ("widgetRecentExpenseMinor", figures.recentExpenseMinor),
+            ("widgetWeekExpenseMinor", figures.weekExpenseMinor),
+            ("widgetPendingItemsJSON", Self.json(figures.pendingItems)),
+            ("widgetRecentItemsJSON", Self.json(figures.recentItems)),
+            ("widgetCategoriesJSON", Self.json(figures.categories))
         ]
         if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
             for (key, value) in values { defaults.set(value, forKey: key) }
@@ -101,12 +171,59 @@ enum WidgetSnapshot {
         PhoneWatchSession.shared.pushSnapshot(todayExpenseMinor: todayExpense, pendingCount: pending)
     }
 
+    private static func json<T: Encodable>(_ value: T) -> String {
+        guard let data = try? JSONEncoder().encode(value),
+              let text = String(data: data, encoding: .utf8) else { return "[]" }
+        return text
+    }
+
+    /// Widget 互動掣排隊動作：Widget extension 掂唔到 store（簽名剝走
+    /// App Group 等）嗰陣，確認／忽略先寫入 group defaults 排隊，
+    /// app 一開／返前景就喺度真正套用，唔會唔見。正常情況 Widget
+    /// 直接寫共用 store，呢度冇嘢做。
+    @MainActor
+    static func applyQueuedWidgetActions() {
+        guard let defaults = UserDefaults(suiteName: "group.com.wong.autoledger"),
+              let raw = defaults.string(forKey: "widgetQueuedActionsJSON"),
+              let data = raw.data(using: .utf8),
+              let actions = try? JSONDecoder().decode([QueuedAction].self, from: data),
+              !actions.isEmpty else { return }
+        let context = SharedModelContainer.shared.mainContext
+        var changed = false
+        for action in actions {
+            let fingerprint = action.fingerprint
+            let descriptor = FetchDescriptor<LedgerTransaction>(
+                predicate: #Predicate { $0.fingerprint == fingerprint }
+            )
+            guard let tx = (try? context.fetch(descriptor))?.first,
+                  tx.status == .pending, !tx.isTrashed else { continue }
+            if action.action == "confirm" {
+                tx.status = .confirmed
+                tx.needsReview = false
+                let learned = tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName
+                FeatureStore.learn(merchant: tx.merchant, categoryRaw: learned, accountName: tx.accountName)
+                tx.cashbackMinor = CashbackHelper.cashbackMinor(for: tx)
+            } else if action.action == "ignore" {
+                tx.moveToTrash()
+            } else { continue }
+            changed = true
+        }
+        if changed { try? context.save() }
+        defaults.removeObject(forKey: "widgetQueuedActionsJSON")
+    }
+
+    struct QueuedAction: Codable {
+        var action: String
+        var fingerprint: String
+    }
+
     /// Round18：背景入帳（捷徑 App Intent、Watch 快速記帳）之後即刻
     /// 刷新快照。以前只有 ContentView onAppear／onChange 先 update，
     /// app 冇開過嘅話 widget 待確認數同今日支出一直係舊數。
     @MainActor
     static func refreshFromStore() {
         let context = SharedModelContainer.shared.mainContext
+        applyQueuedWidgetActions()
         let transactions = (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
         update(transactions: transactions)
     }

@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.88"
-    CURRENT_PROJECT_VERSION: "93"
+    MARKETING_VERSION: "4.1.89"
+    CURRENT_PROJECT_VERSION: "94"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -99,6 +99,14 @@ targets:
     platform: watchOS
     sources:
       - AutoLedgerWatch
+    dependencies:
+      - target: AutoLedgerWatchWidget
+        embed: true
+    entitlements:
+      path: AutoLedgerWatch/AutoLedgerWatch.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.wong.autoledger.watch
     info:
       path: AutoLedgerWatch/Info.plist
       properties:
@@ -110,6 +118,30 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.wong.autoledger.watchkitapp
         GENERATE_INFOPLIST_FILE: YES
         SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "4"
+
+  AutoLedgerWatchWidget:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - AutoLedgerWatchWidget
+    info:
+      path: AutoLedgerWatchWidget/Info.plist
+      properties:
+        CFBundleDisplayName: "Meowneys"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: AutoLedgerWatchWidget/AutoLedgerWatchWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.wong.autoledger.watch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wong.autoledger.watchkitapp.widget
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
         TARGETED_DEVICE_FAMILY: "4"
 
   AutoLedgerHKTests:
@@ -145,7 +177,31 @@ schemes:
     build:
       targets:
         AutoLedgerHK: all
-        AutoLedgerHKTests: [test]
+        AutoLedgerWatchWidget:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - AutoLedgerWatchWidget
+    info:
+      path: AutoLedgerWatchWidget/Info.plist
+      properties:
+        CFBundleDisplayName: "Meowneys"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: AutoLedgerWatchWidget/AutoLedgerWatchWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.wong.autoledger.watch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wong.autoledger.watchkitapp.widget
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "4"
+
+  AutoLedgerHKTests: [test]
         AutoLedgerHKUITests: [test]
     test:
       targets:

@@ -280,10 +280,11 @@ final class LedgerTransaction {
 /// App UI 同 App Intent 共用同一個 SwiftData store。
 /// App Intent 喺背景執行嗰陣，靠呢個 singleton 寫入同一個資料庫。
 enum SharedModelContainer {
+    static let appGroupID = "group.com.wong.autoledger"
+
     static let shared: ModelContainer = {
         do {
             #if DEBUG
-            // UI 截圖測試：in-memory store + 示範資料，唔掂真資料。
             if UITestSupport.isEnabled {
                 let container = try ModelContainer(
                     for: LedgerTransaction.self,
@@ -295,11 +296,58 @@ enum SharedModelContainer {
                 return container
             }
             #endif
+            // Widget 互動確認要同 app 共用 store：搬去 App Group。
+            // 舊 store 喺 app sandbox，第一次搬要 copy 過去，唔好唔見資料。
+            // App Group 唔可用（簽名剝走 entitlement）就退返舊位置，
+            // app 照常運作，Widget 動作改行排隊套用。
+            if let groupURL = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
+                if migrateLegacyStoreIfNeeded(to: groupURL),
+                   let container = try? ModelContainer(
+                    for: LedgerTransaction.self,
+                    configurations: ModelConfiguration(
+                        groupContainer: .identifier(appGroupID))
+                ) {
+                    return container
+                }
+            }
             return try ModelContainer(for: LedgerTransaction.self)
         } catch {
             fatalError("無法建立 SwiftData 資料庫：\(error)")
         }
     }()
+
+    /// true = group store 可用（已搬／冇舊資料）；false = 有舊資料但搬唔到，唔好開空 group 資料庫。
+    private static func migrateLegacyStoreIfNeeded(to groupURL: URL) -> Bool {
+        let fm = FileManager.default
+        let groupSupport = groupURL.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let groupStore = groupSupport.appendingPathComponent("default.store")
+        if fm.fileExists(atPath: groupStore.path) { return true }
+        guard let appSupport = try? fm.url(for: .applicationSupportDirectory,
+                                           in: .userDomainMask,
+                                           appropriateFor: nil, create: false) else { return true }
+        let legacyStore = appSupport.appendingPathComponent("default.store")
+        guard fm.fileExists(atPath: legacyStore.path) else { return true }
+        do {
+            try fm.createDirectory(at: groupSupport, withIntermediateDirectories: true)
+            for suffix in ["", "-wal", "-shm"] {
+                let src = URL(fileURLWithPath: legacyStore.path + suffix)
+                let dst = URL(fileURLWithPath: groupStore.path + suffix)
+                if fm.fileExists(atPath: src.path) {
+                    try? fm.removeItem(at: dst)
+                    try fm.copyItem(at: src, to: dst)
+                }
+            }
+        } catch {
+            // 搬唔到：刪走搬到一半嘅 group store，退返舊位置開，
+            // 資料唔會唔見，下次啟動再試搬。
+            for suffix in ["", "-wal", "-shm"] {
+                try? fm.removeItem(at: URL(fileURLWithPath: groupStore.path + suffix))
+            }
+            return false
+        }
+        return fm.fileExists(atPath: groupStore.path)
+    }
 }
 
 // MARK: - 匯入邏輯（去重 + 入帳）

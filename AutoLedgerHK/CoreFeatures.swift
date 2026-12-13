@@ -8221,7 +8221,10 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
             "widgetHideBalances": FeatureStore.hideBalances,
             "widgetDisplayCurrency": FeatureStore.displayCurrency,
             "widgetSnapshotDay": Calendar.current.startOfDay(for: Date()).timeIntervalSince1970,
-            "widgetLanguage": AppLanguage.isEnglish ? "en" : "zh-Hant"
+            "widgetLanguage": AppLanguage.isEnglish ? "en" : "zh-Hant",
+            "widgetWeekExpenseMinor": UserDefaults.standard.integer(forKey: "widgetWeekExpenseMinor"),
+            "widgetMonthExpenseMinor": UserDefaults.standard.integer(forKey: "widgetMonthExpenseMinor"),
+            "widgetBudgetMinor": UserDefaults.standard.integer(forKey: "widgetBudgetMinor")
         ]
         lock.lock()
         pendingContext = context

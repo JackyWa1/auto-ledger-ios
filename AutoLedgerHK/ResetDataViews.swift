@@ -40,7 +40,11 @@ enum DataResetter {
         "widgetDisplayCurrency", "widgetHideBalances",
         "widgetSnapshotDay", "widgetLanguage",
         "widgetMonthExpenseMinor", "widgetBudgetMinor",
-        "widgetRecentMerchant", "widgetRecentExpenseMinor"
+        "widgetRecentMerchant", "widgetRecentExpenseMinor",
+        "widgetWeekExpenseMinor", "widgetPendingItemsJSON",
+        "widgetRecentItemsJSON", "widgetCategoriesJSON",
+        "widgetQueuedActionsJSON", "widgetPage", "widgetPendingIndex",
+        "widgetOpenAdd"
     ]
 
     static let resetPrefixes = ["monthlyNote-", "receiptPhoto-", "budgetAlerted-"]
@@ -84,6 +88,14 @@ enum DataResetter {
             groupDefaults.set(0, forKey: "widgetBudgetMinor")
             groupDefaults.set("", forKey: "widgetRecentMerchant")
             groupDefaults.set(0, forKey: "widgetRecentExpenseMinor")
+            groupDefaults.set(0, forKey: "widgetWeekExpenseMinor")
+            groupDefaults.set("[]", forKey: "widgetPendingItemsJSON")
+            groupDefaults.set("[]", forKey: "widgetRecentItemsJSON")
+            groupDefaults.set("[]", forKey: "widgetCategoriesJSON")
+            groupDefaults.removeObject(forKey: "widgetQueuedActionsJSON")
+            groupDefaults.set(0, forKey: "widgetPage")
+            groupDefaults.set(0, forKey: "widgetPendingIndex")
+            groupDefaults.set(false, forKey: "widgetOpenAdd")
         }
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()

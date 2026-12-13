@@ -1,5 +1,8 @@
 import SwiftUI
 import WatchConnectivity
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 @main
 struct AutoLedgerWatchApp: App {
@@ -12,7 +15,11 @@ struct AutoLedgerWatchApp: App {
 
 struct WatchContentView: View {
     @State private var todayExpenseMinor = 0
+    @State private var weekExpenseMinor = 0
+    @State private var monthExpenseMinor = 0
+    @State private var budgetMinor = 0
     @State private var pendingCount = 0
+    @State private var showingQuickAdd = false
     // Round8：跟 iPhone 嘅隱藏結餘同顯示貨幣，唔再永遠顯示真金額。
     @State private var hideBalances = false
     @State private var displayCurrency = "HKD"
@@ -39,7 +46,8 @@ struct WatchContentView: View {
         return code.isEmpty ? "HKD" : code
     }
 
-    private var expenseText: String {
+    private var expenseText: String { money(todayExpenseMinor) }
+    private func money(_ minor: Int) -> String {
         if hideBalances { return "****" }
         // Round18：同 widget 一樣加千分位、貨幣代碼正規化
         // （以前 JPY 顯示「JPY 12800」、細階 jpy 會當兩位小數）。
@@ -51,51 +59,109 @@ struct WatchContentView: View {
         formatter.maximumFractionDigits = zeroDecimal ? 0 : 2
         let divisor = zeroDecimal ? 1.0 : 100.0
         let text = formatter.string(
-            from: NSNumber(value: Double(todayExpenseMinor) / divisor)) ?? "0"
-        return code + " " + text
+            from: NSNumber(value: Double(minor) / divisor)) ?? "0"
+        return (code == "HKD" ? "HK$" : code + " ") + text
+    }
+
+    private var cream: Color { Color(red: 245.0/255, green: 239.0/255, blue: 232.0/255) }
+    private var blue: Color { Color(red: 0, green: 153.0/255, blue: 1) }
+    private var budgetFraction: Double {
+        guard budgetMinor > 0 else { return 0 }
+        return min(1, max(0, Double(monthExpenseMinor) / Double(budgetMinor)))
+    }
+
+    private func statBox(_ label: String, _ minor: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.system(size: 10)).foregroundStyle(cream.opacity(0.62)).lineLimit(1)
+            Text(money(minor)).font(.system(size: 14, weight: .bold))
+                .foregroundStyle(cream).lineLimit(1).minimumScaleFactor(0.65)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.10), lineWidth: 1))
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Meowneys", systemImage: "wallet.pass.fill")
-                    .foregroundStyle(Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0))
-                Text(t("今日支出", "Today's spending"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(expenseText)
-                    .font(.title3)
-                    .fontWeight(.bold)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                Text(isEnglish
-                     ? "Pending: \(pendingCount)"
-                     : "待確認 " + String(pendingCount) + " 筆")
-                    .font(.caption)
-                    .foregroundStyle(pendingCount > 0 ? .orange : .secondary)
-                // Round18：金額欄標明貨幣——入嘅係顯示貨幣，
-                // 傳去 iPhone 會用返嗰隻貨幣入帳，唔再寫死港幣。
-                TextField(t("金額（\(currencyCode)）", "Amount (\(currencyCode))"),
-                          text: $amountText)
-                Button(t("快速記支出", "Quick expense")) {
-                    sendExpense()
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 5) {
+                    Image(systemName: "pawprint.fill")
+                        .font(.system(size: 11)).foregroundStyle(blue)
+                        .frame(width: 20, height: 20)
+                        .background(blue.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                    Text("Meowneys").font(.system(size: 13, weight: .bold)).foregroundStyle(cream)
+                    Spacer()
+                    if pendingCount > 0 {
+                        Text(t("待確認 \(pendingCount)", "Pending \(pendingCount)"))
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color(red: 1, green: 179.0/255, blue: 64.0/255))
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.16), in: Capsule())
+                            .overlay(Capsule().stroke(Color.orange.opacity(0.35), lineWidth: 1))
+                    }
                 }
-                .disabled(isSending)
+                Text(t("今日支出", "TODAY'S SPENDING"))
+                    .font(.system(size: 10)).foregroundStyle(cream.opacity(0.62))
+                Text(expenseText)
+                    .font(.system(size: 27, weight: .heavy)).foregroundStyle(cream)
+                    .lineLimit(1).minimumScaleFactor(0.55)
+                HStack(spacing: 6) {
+                    statBox(t("本週", "This Week"), weekExpenseMinor)
+                    statBox(t("本月", "This Month"), monthExpenseMinor)
+                }
+                if budgetMinor > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.18))
+                            Capsule().fill(budgetFraction >= 1 ? Color.orange : blue)
+                                .frame(width: max(6, geo.size.width * budgetFraction))
+                        }
+                    }.frame(height: 6)
+                    HStack {
+                        Text(t("本月預算", "Budget"))
+                        Spacer()
+                        Text("\(Int((budgetFraction * 100).rounded()))% · "
+                             + t("剩 ", "Left ") + money(max(0, budgetMinor - monthExpenseMinor)))
+                            .fontWeight(.bold).foregroundStyle(cream)
+                    }.font(.system(size: 10.5)).foregroundStyle(cream.opacity(0.62))
+                }
+                if showingQuickAdd {
+                    TextField(t("金額（\(currencyCode)）", "Amount (\(currencyCode))"),
+                              text: $amountText)
+                    Button(t("快速記支出", "Quick expense")) { sendExpense() }
+                        .disabled(isSending)
+                } else {
+                    Button {
+                        showingQuickAdd = true
+                    } label: {
+                        Text(t("＋ 快速記帳", "+ Quick Add"))
+                            .font(.system(size: 14, weight: .bold)).foregroundStyle(blue)
+                            .frame(maxWidth: .infinity).frame(height: 34)
+                            .background(blue.opacity(0.16), in: Capsule())
+                            .overlay(Capsule().stroke(blue.opacity(0.45), lineWidth: 1))
+                    }.buttonStyle(.plain)
+                }
                 if !message.isEmpty {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(Color(red: 0.0, green: 153.0 / 255.0, blue: 1.0))
+                    Text(message).font(.caption).foregroundStyle(blue)
                 }
             }
-            .padding()
+            .padding(.horizontal, 4)
         }
+        .background(LinearGradient(
+            colors: [Color(red: 36.0/255, green: 26.0/255, blue: 22.0/255),
+                     Color(red: 34.0/255, green: 63.0/255, blue: 87.0/255)],
+            startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
         .onAppear {
-            WatchSessionHelper.shared.activate { expense, pending, hide, currency, english in
-                todayExpenseMinor = expense
-                pendingCount = pending
-                hideBalances = hide
-                displayCurrency = currency
-                isEnglish = english
+            WatchSessionHelper.shared.activate { snap in
+                todayExpenseMinor = snap.today
+                weekExpenseMinor = snap.week
+                monthExpenseMinor = snap.month
+                budgetMinor = snap.budget
+                pendingCount = snap.pending
+                hideBalances = snap.hide
+                displayCurrency = snap.currency
+                isEnglish = snap.english
             }
         }
     }
@@ -160,9 +226,13 @@ enum WatchSendResult {
 
 final class WatchSessionHelper: NSObject, WCSessionDelegate {
     static let shared = WatchSessionHelper()
-    private var onUpdate: ((Int, Int, Bool, String, Bool) -> Void)? = nil
+    struct Snapshot {
+        var today = 0, week = 0, month = 0, budget = 0, pending = 0
+        var hide = false, currency = "HKD", english = false
+    }
+    private var onUpdate: ((Snapshot) -> Void)? = nil
 
-    func activate(onUpdate: @escaping (Int, Int, Bool, String, Bool) -> Void) {
+    func activate(onUpdate: @escaping (Snapshot) -> Void) {
         self.onUpdate = onUpdate
         guard WCSession.isSupported() else { return }
         WCSession.default.delegate = self
@@ -207,24 +277,40 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
     }
 
     private func deliver(context: [String: Any]) {
-        var expense = context["widgetTodayExpenseMinor"] as? Int ?? 0
-        // Round18：快照唔係今日就唔好將尋日支出當今日顯示
-        // （同 widget／WidgetSnapshot.displayedTodayExpenseMinor 一致）。
+        var snap = Snapshot()
+        let cal = Calendar.current
         let snapshotDay = context["widgetSnapshotDay"] as? Double
-        if let snapshotDay = snapshotDay, snapshotDay > 0,
-           Calendar.current.isDate(Date(timeIntervalSince1970: snapshotDay),
-                                   inSameDayAs: Date()) {
-            // 今日快照，照用
-        } else {
-            expense = 0
+        let snapDate = snapshotDay.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        if snapDate.map({ cal.isDateInToday($0) }) == true {
+            snap.today = max(0, context["widgetTodayExpenseMinor"] as? Int ?? 0)
         }
-        let pending = max(0, context["widgetPendingCount"] as? Int ?? 0)
-        let hide = context["widgetHideBalances"] as? Bool ?? false
-        let currency = context["widgetDisplayCurrency"] as? String ?? "HKD"
-        let english = (context["widgetLanguage"] as? String) == "en"
-        DispatchQueue.main.async {
-            self.onUpdate?(expense, pending, hide, currency, english)
+        if let d = snapDate, cal.isDate(d, equalTo: Date(), toGranularity: .weekOfYear) {
+            snap.week = max(0, context["widgetWeekExpenseMinor"] as? Int ?? 0)
         }
+        if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
+            snap.month = max(0, context["widgetMonthExpenseMinor"] as? Int ?? 0)
+        }
+        snap.budget = max(0, context["widgetBudgetMinor"] as? Int ?? 0)
+        snap.pending = max(0, context["widgetPendingCount"] as? Int ?? 0)
+        snap.hide = context["widgetHideBalances"] as? Bool ?? false
+        snap.currency = context["widgetDisplayCurrency"] as? String ?? "HKD"
+        snap.english = (context["widgetLanguage"] as? String) == "en"
+        // 寫去 Watch App Group 俾錶面 complication 讀。
+        if let d = UserDefaults(suiteName: "group.com.wong.autoledger.watch") {
+            d.set(snap.today, forKey: "widgetTodayExpenseMinor")
+            d.set(snap.week, forKey: "widgetWeekExpenseMinor")
+            d.set(snap.month, forKey: "widgetMonthExpenseMinor")
+            d.set(snap.budget, forKey: "widgetBudgetMinor")
+            d.set(snap.pending, forKey: "widgetPendingCount")
+            d.set(snap.hide, forKey: "widgetHideBalances")
+            d.set(snap.currency, forKey: "widgetDisplayCurrency")
+            d.set(snap.english ? "en" : "zh-Hant", forKey: "widgetLanguage")
+            d.set(cal.startOfDay(for: Date()).timeIntervalSince1970, forKey: "widgetSnapshotDay")
+        }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+        DispatchQueue.main.async { self.onUpdate?(snap) }
     }
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
