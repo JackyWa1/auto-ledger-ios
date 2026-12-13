@@ -56,13 +56,16 @@ final class OvernightTourTests: XCTestCase {
         // GH342：GH340 改用 NSPredicate "isHittable == true"
         // 喺 query 層篩，CI 證實 isHittable 唔係 query
         // predicate 嘅有效 key path（Invalid key path），
-        // 查詢即刻爆。改返逐個 match 用 snapshot() 一次過
-        // 攞 isHittable＋frame（throwing，timeout 唔記錄
-        // failure，唔同直查 .isHittable／.frame 兩張
-        // snapshot）；query 本身已用 label／identifier 篩
-        // 窄，match 數目細。半截露喺邊緣嘅元素就算有
-        // hittable point 都唔揀（GH339），等搜尋碌到佢
-        // 完整入畫面先撳，強度不減。
+        // 查詢即刻爆。GH344：改用 snapshot.isHittable 又
+        // compile 爆——XCUIElementSnapshot 根本冇
+        // isHittable，呢個 property 只喺 XCUIElement 上面。
+        // 而家逐個 match：snapshot() throwing 攞 frame
+        // 篩中心位置（window 入面＋鍵盤上面，timeout 唔
+        // 記錄 failure），位置合格先直查 element.isHittable；
+        // query 本身已用 label／identifier 篩窄，match
+        // 數目細。半截露喺邊緣嘅元素就算有 hittable
+        // point 都唔揀（GH339），等搜尋碌到佢完整入
+        // 畫面先撳，強度不減。
         let top = knownKeyboardTop ?? keyboardTop()
         guard let window = try? app.windows.firstMatch.snapshot().frame else {
             return []
@@ -72,20 +75,22 @@ final class OvernightTourTests: XCTestCase {
     }
 
     /// query 入面真係 hittable 嘅 match（中心喺 window 入面、
-    /// 唔俾鍵盤遮住），按 frame.minY 排序。GH342：isHittable
-    /// 唔可以入 NSPredicate（Invalid key path），逐個 match
-    /// snapshot() 一次過驗 isHittable＋frame，throwing
-    /// timeout 唔記錄 failure（GH335）。
+    /// 唔俾鍵盤遮住），按 frame.minY 排序。GH342／GH344：
+    /// isHittable 唔可以入 NSPredicate（Invalid key path），
+    /// XCUIElementSnapshot 亦冇 isHittable（compile 爆），
+    /// 只可以直查 element.isHittable。逐個 match 先
+    /// snapshot() throwing 驗 frame 中心位置（timeout 唔
+    /// 記錄 failure，GH335），位置合格先查 isHittable，
+    /// 唔合格嘅 match 唔使俾多一次查詢。
     private func hittableCandidates(_ query: XCUIElementQuery,
                                     window: CGRect, keyboardTop top: CGFloat)
         -> [(element: XCUIElement, frame: CGRect)] {
         var candidates: [(element: XCUIElement, frame: CGRect)] = []
         for element in query.allElementsBoundByIndex {
-            guard let snapshot = try? element.snapshot(), snapshot.isHittable
-            else { continue }
-            let frame = snapshot.frame
-            guard frame.width > 0, frame.height > 0, frame.midY < top,
-                  frame.midY >= window.minY, frame.midY <= window.maxY
+            guard let frame = try? element.snapshot().frame,
+                  frame.width > 0, frame.height > 0, frame.midY < top,
+                  frame.midY >= window.minY, frame.midY <= window.maxY,
+                  element.isHittable
             else { continue }
             candidates.append((element, frame))
         }
@@ -113,10 +118,11 @@ final class OvernightTourTests: XCTestCase {
         for query in [app.buttons.matching(predicate),
                       app.staticTexts.matching(predicate),
                       app.textFields.matching(predicate)] {
-            // GH342：isHittable 唔可以入 query predicate
-            // （Invalid key path，GH340 寫法 CI 爆），逐個
-            // match snapshot() 驗 isHittable＋中心位置
-            // （見 hittableCandidates）。篩唔到先掃全部
+            // GH342／GH344：isHittable 唔可以入 query
+            // predicate（Invalid key path），snapshot 亦冇
+            // isHittable，逐個 match snapshot() 驗中心位置
+            // ＋直查 element.isHittable（見
+            // hittableCandidates）。篩唔到先掃全部
             // match 嘅 frame 決定碌邊個方向。snapshot()
             // throwing，timeout 唔會記錄成 failure（GH335）。
             let candidates = hittableCandidates(query, window: window,
@@ -354,17 +360,21 @@ final class OvernightTourTests: XCTestCase {
     /// 有界等元素 hittable。GH342：GH340 改用 NSPredicate
     /// "isHittable == true" expectation，CI 證實 isHittable
     /// 唔係有效 predicate key path（Invalid key path）。
-    /// 改用 snapshot() polling：throwing，snapshot timeout
-    /// 唔會記錄成 failure（唔同舊版逐圈直查 .isHittable，
-    /// CRUD FAB poll 25 圈實證）；0.2 秒一圈、死線前最後
-    /// 一查唔跳過，timeout 語意同 caller assert 強度不變。
-    /// 元素未存在 snapshot() 會 throw，照等到死線。
+    /// GH344：snapshot.isHittable 又 compile 爆——
+    /// XCUIElementSnapshot 冇 isHittable，只喺
+    /// XCUIElement 上面。改用 polling：每圈先 snapshot()
+    /// throwing 確認元素存在兼 hierarchy 有反應（timeout
+    /// 唔記錄 failure，元素未存在照等），先直查
+    /// element.isHittable，唔好喺 snapshot timeout 嗰陣
+    /// 再直查累積記錄 failure（CRUD FAB poll 25 圈
+    /// 實證）。0.2 秒一圈、死線前最後一查唔跳過，
+    /// timeout 語意同 caller assert 強度不變。
     @discardableResult
     private func waitHittable(_ element: XCUIElement,
                               timeout: TimeInterval = 5) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
-            if let snapshot = try? element.snapshot(), snapshot.isHittable {
+            if (try? element.snapshot()) != nil, element.isHittable {
                 return true
             }
             let remaining = deadline.timeIntervalSinceNow
