@@ -406,7 +406,7 @@ final class ScreenshotTourTests: XCTestCase {
         }
 
         // MARK: 編輯自己新增嗰筆 + 分拆入口
-        if tapIfExists("UITestMerchant", maxSwipes: 8) {
+        if tapIfExists("UITestMerchant", containing: true, maxSwipes: 8) { // GH341：交易行 combine label 含商戶名，exact 搵唔到
             snap("07-edit-transaction")
             // 分拆／移去垃圾桶喺編輯器最底 section。
             if scrollToText("分拆交易", maxSwipes: 6) {
@@ -421,7 +421,7 @@ final class ScreenshotTourTests: XCTestCase {
         }
 
         // MARK: 左掃刪除自己新增嗰筆
-        let addedRow = app.staticTexts["UITestMerchant"].firstMatch
+        let addedRow = app.descendants(matching: .any).matching(identifier: "transactionRow-UITestMerchant").firstMatch // GH341：見上
         if addedRow.exists && addedRow.isHittable {
             addedRow.swipeLeft()
             wait(0.5)
@@ -429,7 +429,7 @@ final class ScreenshotTourTests: XCTestCase {
             let deleted = tapIfExists("Delete", maxSwipes: 0) || tapIfExists("刪除", maxSwipes: 0)
             if !deleted {
                 // 掃唔出刪除掣就經編輯器移去垃圾桶（dialog 確認掣喺最底）。
-                if tapIfExists("UITestMerchant", maxSwipes: 0),
+                if tapIfExists("UITestMerchant", containing: true, maxSwipes: 0),
                    tapIfExists("移去垃圾桶", maxSwipes: 6) {
                     tapIfExists("移去垃圾桶", maxSwipes: 0, bottommost: true)
                 }

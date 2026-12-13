@@ -1168,6 +1168,11 @@ struct LedgerView: View {
                                 // 商戶／詳情／金額仲要分三站讀。合併成一個 button。
                                 .accessibilityElement(children: .combine)
                                 .accessibilityAddTraits(.isButton)
+                                // GH341：combine 之後 label 係「商戶, 分類・
+                                // 戶口・時間, 金額」，UI test 用 exact 商戶名
+                                // 永遠搵唔到行（盲碌燒晒碌數 cascade）。
+                                // 俾穩定 identifier，VoiceOver label 不變。
+                                .accessibilityIdentifier("transactionRow-\(transaction.merchant)")
                                 .accessibilityHint(AppLanguage.text("撳入去編輯呢筆交易", "Edits this transaction", code: appLanguage))
                                 .listRowBackground(Theme.card)
                                 .listRowInsets(EdgeInsets(top: 4, leading: Theme.pageMargin, bottom: 4, trailing: Theme.pageMargin))

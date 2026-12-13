@@ -480,10 +480,10 @@ final class OvernightTourTests: XCTestCase {
     /// 係種子待確認，必須真係確認晒先准撳 merchant，唔弱化
     /// 原本逐筆確認的士／網上商店嘅覆蓋。
     /// GH339：舊版寫死次序「先確認的士、再確認網上商店、
-    /// 之後 merchant 喺預覽」——但種子待確認係今日固定鐘點
-    /// （網上商店 11:00、快餐店 14:00）、merchant 係開 test
-    /// 嗰陣嘅時間，FIFO 次序跟 CI 幾點跑變；定期規則到期
-    /// 產生嘅待確認亦會插隊。次序唔啱嗰陣寫死嘅確認掣根本
+    /// 之後 merchant 喺預覽」——種子待確認 GH341 起用相對
+    /// 時間（的士 26 小時前／網上商店 2 小時前／快餐店
+    /// 1 小時前），merchant 永遠排最後；但定期規則到期
+    /// 產生嘅待確認仍可能插隊。次序唔啱嗰陣寫死嘅確認掣根本
     /// 唔喺頭 2 筆預覽，tapText 燒晒碌數之後成串 cascade。
     /// 而家每圈碌返待確認區、撳最頂嗰粒非 merchant 確認掣、
     /// 等粒掣真係消失（撳中 toast 就下一圈重撳，唔當確認咗），
@@ -524,6 +524,64 @@ final class OvernightTourTests: XCTestCase {
             }
         }
         return false
+    }
+
+    /// GH341：帳目交易行 accessibility combine 之後 label
+    /// 係「商戶, 分類・戶口・時間, 金額」，exact 商戶名
+    /// staticText 根本唔存在——舊版 assertText/tapText
+    /// exact 搵行永遠搵唔到，searchText 盲碌燒晒碌數同
+    /// 30 秒死線，編輯／備註／儲存／移返待確認成串
+    /// cascade。行有穩定 identifier
+    /// （transactionRow-<商戶>），用 identifier 查。
+    /// 行日期係今日（新增／分拆／還原都係今日組），
+    /// 日子組倒序＋待確認喺頂，行永遠喺列表頭段：
+    /// 先向下碌返頂（有界 8 下），再向上碌搵（有界
+    /// 8 下），每下都查 hittable，唔盲等死線。
+    private func merchantRowQuery(_ merchant: String) -> XCUIElementQuery {
+        app.descendants(matching: .any)
+            .matching(identifier: "transactionRow-\(merchant)")
+    }
+
+    @discardableResult
+    private func scrollToMerchantRow(_ merchant: String) -> XCUIElement? {
+        let query = merchantRowQuery(merchant)
+        guard let window = try? app.windows.firstMatch.snapshot().frame else {
+            return hittable(query).first
+        }
+        var blindDowns = 0
+        for _ in 0..<16 {
+            if let row = hittable(query).first { return row }
+            // 行已 materialize 就按 frame 位置碌啱方向；
+            // 未 materialize（lazy row 離屏）先向下碌返
+            // 頂（行喺頭段），碌到頂都冇先向上碌搵。
+            let frames = query.allElementsBoundByIndex.compactMap {
+                try? $0.snapshot().frame
+            }.filter { $0.width > 0 && $0.height > 0 }
+            if let frame = frames.min(by: {
+                abs($0.midY - window.midY) < abs($1.midY - window.midY)
+            }) {
+                if frame.midY > window.maxY - 60 {
+                    app.swipeUp()
+                } else if frame.midY < window.minY + 60 {
+                    app.swipeDown()
+                } else {
+                    // 喺畫面入面但俾頁首／FAB 遮住。
+                    dragAwayFromObscuredEdge(frame: frame, window: window)
+                }
+            } else if blindDowns < 8 {
+                app.swipeDown(); blindDowns += 1
+            } else {
+                app.swipeUp()
+            }
+            wait(0.3)
+        }
+        return hittable(query).first
+    }
+
+    @discardableResult
+    private func tapMerchantRow(_ merchant: String) -> Bool {
+        guard let row = scrollToMerchantRow(merchant) else { return false }
+        row.tap(); wait(0.5); return true
     }
 
     private func drag(fromX: CGFloat, fromY: CGFloat, toX: CGFloat, toY: CGFloat) {
@@ -668,7 +726,7 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapText("搜尋交易", maxSwipes: 0))
         XCTAssertTrue(typeIntoField("搜尋商戶、備註、戶口、分類、標籤、金額", text: "茶餐廳"))
         dismissKeyboard()
-        assertText("茶餐廳", containing: false, maxSwipes: 2)
+        assertText("茶餐廳", containing: true, maxSwipes: 2)
         XCTAssertTrue(tapText("清除搜尋", maxSwipes: 0), "清除搜尋掣搵唔到")
         XCTAssertTrue(tapText("取消", maxSwipes: 0), "搜尋取消掣搵唔到")
         // GH340：等搜尋欄收起動畫真係完先撳篩選——欄未收晒
@@ -743,8 +801,8 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(tapHeaderButton("下個月"), "下個月掣撳唔到")
 
         // 待確認：確認一筆，剩 2 筆「查看全部」唔再寫仲有幾多筆。
-        // 種子 3 筆 FIFO 預覽頭 2 筆係的士（尋日）同網上商店（今日
-        // 11:00），快餐店（今日 14:00）唔喺預覽，確認掣根本唔存在
+        // 種子 3 筆 FIFO 預覽頭 2 筆係的士（26 小時前）同網上商店
+        // （2 小時前），快餐店（1 小時前）唔喺預覽，確認掣根本唔存在
         // （GH333 前舊 assert 寫死快餐店，deterministic fail）。
         // GH335：搜尋碌落過去，List 捲動位置唔會自己返頂；
         // 先碌返頂令待確認區入畫面，先撳確認掣（377-390）。
@@ -858,17 +916,18 @@ final class OvernightTourTests: XCTestCase {
         // predicate 等 5 秒，assert 強度不變。
         XCTAssertTrue(waitHittable(fab, timeout: 5),
                       "儲存後 FAB 唔 hittable（sheet 未收？）")
-        assertText(merchant, containing: false, maxSwipes: 8)
+        XCTAssertNotNil(scrollToMerchantRow(merchant),
+                        "新增後帳目列表搵唔到 \(merchant) 行")
 
         // 編輯加備註，儲存後重開要見返。
-        XCTAssertTrue(tapText(merchant, maxSwipes: 4))
+        XCTAssertTrue(tapMerchantRow(merchant), "商戶行撳唔到（編輯）")
         XCTAssertTrue(app.staticTexts["編輯交易"].firstMatch.waitForExistence(timeout: 5),
                       "編輯交易編輯器冇出現")
         XCTAssertTrue(typeIntoField("備註", text: "OvernightNote"), "備註打唔入")
         dismissKeyboard()
         XCTAssertTrue(tapText("儲存", maxSwipes: 6), "編輯儲存掣撳唔到")
         XCTAssertTrue(waitEditorDismissed("編輯交易"), "編輯儲存後編輯器冇收起")
-        XCTAssertTrue(tapText(merchant, maxSwipes: 4))
+        XCTAssertTrue(tapMerchantRow(merchant), "商戶行撳唔到（重開）")
         XCTAssertTrue(app.staticTexts["編輯交易"].firstMatch.waitForExistence(timeout: 5),
                       "重開編輯器冇出現")
         // Form 欄位離屏嗰陣未必 materialize，先碌到備註欄先驗值。
@@ -879,8 +938,9 @@ final class OvernightTourTests: XCTestCase {
                       "編輯後備註冇儲存到")
 
         // 移返待確認，再喺待確認卡確認返。種子已有 3 筆待確認，
-        // 預覽只出頭 2 筆（FIFO）；merchant 排第幾跟 CI 幾點跑
-        // 同有冇定期產生插隊變，唔寫死次序，逐筆確認排前面嘅
+        // 預覽只出頭 2 筆（FIFO）；merchant 日期係新增嗰陣、
+        // 種子係相對時間，排最後，但定期產生仍可能插隊，
+        // 唔寫死次序，逐筆確認排前面嘅
         // 直到 merchant 掣出現（GH339，見 confirmPendingThroughFIFO）。
         // 的士／網上商店必須真係確認晒先准撳 merchant，覆蓋不減。
         XCTAssertTrue(tapText("移返待確認", maxSwipes: 6), "移返待確認掣撳唔到")
@@ -890,7 +950,7 @@ final class OvernightTourTests: XCTestCase {
                       "移返待確認後確認唔到 \(merchant)（FIFO 預覽／種子待確認）")
 
         // 分拆：加一項變 3 行、刪返一行、餘額填入、確認分拆。
-        XCTAssertTrue(tapText(merchant, maxSwipes: 4))
+        XCTAssertTrue(tapMerchantRow(merchant), "商戶行撳唔到（分拆前）")
         XCTAssertTrue(app.staticTexts["編輯交易"].firstMatch.waitForExistence(timeout: 5),
                       "分拆前編輯器冇出現")
         XCTAssertTrue(tapText("分拆交易", maxSwipes: 6))
@@ -907,14 +967,14 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(waitHittable(fab, timeout: 5), "分拆完冇返到列表")
         // 列表應該有兩筆同名（各 50）。
         // 先碌到同名行 materialize，先數行數（離屏行未必入 hierarchy）。
-        assertText(merchant, containing: false, maxSwipes: 4)
-        let splitRows = app.staticTexts.matching(NSPredicate(format: "label == %@", merchant))
+        XCTAssertNotNil(scrollToMerchantRow(merchant),
+                        "分拆後帳目列表搵唔到 \(merchant) 行")
+        let splitRows = merchantRowQuery(merchant)
         XCTAssertGreaterThanOrEqual(splitRows.allElementsBoundByIndex.count, 2,
                                     "分拆後應該有兩筆 \(merchant)")
 
         // 左掃刪一筆入垃圾桶。
-        XCTAssertTrue(scrollToText(merchant, containing: false, maxSwipes: 4))
-        let row = hittable(app.staticTexts.matching(NSPredicate(format: "label == %@", merchant))).first
+        let row = scrollToMerchantRow(merchant)
         XCTAssertNotNil(row)
         row?.swipeLeft(); wait(0.6)
         XCTAssertTrue(tapText("Delete", maxSwipes: 0) || tapText("刪除", maxSwipes: 0),
@@ -930,12 +990,11 @@ final class OvernightTourTests: XCTestCase {
         assertText("垃圾桶係空嘅", maxSwipes: 2)
         goBack()
         XCTAssertTrue(tapTab(0))
-        assertText(merchant, containing: false, maxSwipes: 4)
+        XCTAssertNotNil(scrollToMerchantRow(merchant),
+                        "還原後帳目列表搵唔到 \(merchant) 行")
 
         // 再刪一次，垃圾桶永久刪除：先取消（仲喺度），再確認（冇咗）。
-        XCTAssertTrue(scrollToText(merchant, containing: false, maxSwipes: 4))
-        hittable(app.staticTexts.matching(NSPredicate(format: "label == %@", merchant)))
-            .first?.swipeLeft()
+        scrollToMerchantRow(merchant)?.swipeLeft()
         wait(0.6)
         XCTAssertTrue(tapText("Delete", maxSwipes: 0) || tapText("刪除", maxSwipes: 0))
         wait(0.6)

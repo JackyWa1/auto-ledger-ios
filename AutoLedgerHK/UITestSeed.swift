@@ -443,14 +443,23 @@ enum UITestSupport {
         add(daysAgo(15, hour: 15), 1234.50, .expense, "百貨公司", .shopping, "恒生信用卡", note: "未到期卡結欠")
 
         // MARK: 待確認隊列（3 筆，捷徑自動匯入）
+        // GH341：用相對「幾多個鐘前」唔用今日固定鐘點——
+        // CI 朝早跑嗰陣 11:00／14:00 係未來時間，FIFO 次序
+        // 跟跑 test 嘅鐘點變，CRUD 新增嗰筆排第幾唔定。
+        // 相對時間次序永遠 的士（26 小時前）→ 網上商店
+        // （2 小時前）→ 快餐店（1 小時前），預覽頭 2 筆不變，
+        // test 新增嗰筆永遠排最後。
 
-        add(daysAgo(0, hour: 14), 66, .expense, "快餐店", .dining, "PayMe",
+        func hoursAgo(_ hours: Int) -> Date {
+            calendar.date(byAdding: .hour, value: -hours, to: now) ?? now
+        }
+        add(hoursAgo(1), 66, .expense, "快餐店", .dining, "PayMe",
             status: .pending, source: .shortcut, sender: "PayMe",
             rawMessage: "PayMe 付款 HKD 66.00 快餐店")
-        add(daysAgo(1, hour: 22), 84, .expense, "的士", .transport, "現金",
+        add(hoursAgo(26), 84, .expense, "的士", .transport, "現金",
             status: .pending, source: .shortcut, needsReview: true, sender: "Mox",
             rawMessage: "Mox 卡消費 HKD 84.00 的士")
-        add(daysAgo(0, hour: 11), 459, .expense, "網上商店", .other, "信用卡",
+        add(hoursAgo(2), 459, .expense, "網上商店", .other, "信用卡",
             status: .pending, source: .shortcut, aiSuggested: "購物",
             needsReview: true, sender: "HSBC",
             rawMessage: "信用卡尾號 1234 消費 HKD 459.00 網上商店")

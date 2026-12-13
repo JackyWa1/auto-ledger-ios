@@ -1851,7 +1851,17 @@ enum BankMessageParser {
         // 財務費用其他、學生貸款還款教育），唔俾「利息」
         // 收入、保險家居、稅務字眼搶走。零售商戶優先同
         // 按揭／裝修／車貸排除喺 debtKind 入面處理。
+        // GH341：信用卡還款順帶提主題開支（婚宴訂金／嬰兒
+        // 車／裝修訂金／退休金／緊急援助金）嗰陣，方向係
+        // 轉賬但分類跟返主題（Round25–29 規格），唔俾還
+        // 卡數「其他」蓋走上面啱啱定好嘅主題分類；冇主題
+        // 嘅還卡數照舊其他。貸款供款／財務費用唔入守衛。
+        let repaymentTopicCategory = wedding != nil || baby != nil
+            || renovation != nil || retirement != nil
+            || emergencyFund != nil
         if debt != nil,
+           !(repaymentTopicCategory
+             && (debt == .cardTransfer || debt == .balanceTransfer)),
            let debtCat = debtCategory(
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
@@ -2209,7 +2219,11 @@ enum BankMessageParser {
         // 費用唔俾年費訂閱搶、現金回贈唔俾回贈商戶
         // 搶、預借現金唔俾現金購物搶）；零售商戶簽
         // 帳喺 creditCardKind 排除，照跟商戶分類。
-        if creditCard != nil, !octopusTopUp {
+        // GH341：還款順帶提主題開支嗰陣分類跟返主題
+        // （見上面 debt 守衛），唔俾呢度再蓋做其他；
+        // 年費／回贈／預借現金／簽賬照舊其他。
+        if creditCard != nil, !octopusTopUp,
+           !(repaymentTopicCategory && creditCard == .repayment) {
             category = .other
         }
         // Round59：銀行收費／FPS／入票／利息／回贈分
@@ -15919,7 +15933,21 @@ enum BankMessageParser {
                 bestKnown = known
             }
         }
-        return bestKnown
+        return bestKnown.map(canonicalMerchantName)
+    }
+
+    /// GH341：後加輪次嘅長複合詞（Round42 婚禮攝影費、
+    /// Round59 定期存款利息）入咗 knownMerchants 之後，
+    /// 同位置揀較長會搶走早期輪次定好嘅商戶名（Round25
+    /// 婚禮攝影、Round24 定期存款）。抽取結果一律正規化
+    /// 返早期商戶名，分類／學習規則唔分裂做兩個商戶；
+    /// 全文關鍵字判斷唔受影響（訊息原文照舊有長複合詞）。
+    private static func canonicalMerchantName(_ name: String) -> String {
+        switch name {
+        case "婚禮攝影費", "婚禮攝影費收入": return "婚禮攝影"
+        case "定期存款利息", "定期存款利息收入": return "定期存款"
+        default: return name
+        }
     }
 
     /// GH325：泛稱字眼唔係商戶名（見 extractMerchant
@@ -16064,7 +16092,9 @@ enum BankMessageParser {
                       "到期", "繳付", "下期"]
         if banned.contains(where: { lower.contains($0) }) { return nil }
         if text.range(of: #"[0-9]{4,}"#, options: .regularExpression) != nil { return nil }
-        return text
+        // GH341：標籤抽到長複合詞一樣正規化（見
+        // canonicalMerchantName）。
+        return canonicalMerchantName(text)
     }
 
     // MARK: - 卡尾號
