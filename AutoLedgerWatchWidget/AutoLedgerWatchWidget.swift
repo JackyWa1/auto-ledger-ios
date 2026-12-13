@@ -1,6 +1,35 @@
 import SwiftUI
 import WidgetKit
 
+// 簽名工具（AltStore／萬能簽等）會將 App Group 改寫成
+// group.com.wong.autoledger.<TEAMID>，並記錄喺 Info.plist ALTAppGroups；
+// 寫死原名就會讀唔到共用資料（Widget 顯示 0）。運行時解析：
+// ALTAppGroups → embedded.mobileprovision 授權 groups → 原名。
+func resolvedAppGroupID(requested: String) -> String {
+    var candidates: [String] = []
+    func add(_ s: String) { if s.hasPrefix("group."), !candidates.contains(s) { candidates.append(s) } }
+    if let alt = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] { alt.forEach(add) }
+    if let alt = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? String { add(alt) }
+    if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+       let data = try? Data(contentsOf: url),
+       let text = String(data: data, encoding: .isoLatin1),
+       let start = text.range(of: "<?xml"), let end = text.range(of: "</plist>"),
+       let plistData = String(text[start.lowerBound..<end.upperBound]).data(using: .utf8),
+       let obj = try? PropertyListSerialization.propertyList(from: plistData, format: nil),
+       let dict = obj as? [String: Any],
+       let ents = dict["Entitlements"] as? [String: Any],
+       let groups = ents["com.apple.security.application-groups"] as? [String] {
+        groups.forEach(add)
+    }
+    // 優先揀同 requested 同源（改寫版係 requested + .TEAMID），
+    // 避免揀錯 watch group；再驗證 container 真係開到。
+    let matching = candidates.filter { ($0 == requested || $0.hasPrefix(requested + ".")) && !$0.hasPrefix(requested + ".watch") }
+    for id in matching + candidates {
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) != nil { return id }
+    }
+    return matching.first ?? requested
+}
+
 // Apple Watch 錶面 complication：圓形今日支出、長方形今日＋本週＋預算。
 struct WatchEntry: TimelineEntry {
     var date: Date
@@ -44,7 +73,7 @@ struct WatchProvider: TimelineProvider {
         var e = WatchEntry(date: Date(), todayMinor: 0, weekMinor: 0, monthMinor: 0,
                            budgetMinor: 0, pendingCount: 0, hideBalances: false,
                            currency: "HKD", isEnglish: false)
-        guard let d = UserDefaults(suiteName: "group.com.wong.autoledger.watch") else { return e }
+        guard let d = UserDefaults(suiteName: resolvedAppGroupID(requested: "group.com.wong.autoledger.watch")) else { return e }
         let cal = Calendar.current
         let day = d.object(forKey: "widgetSnapshotDay") as? Double
         let snap = day.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }

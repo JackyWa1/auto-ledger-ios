@@ -161,7 +161,7 @@ enum WidgetSnapshot {
             ("widgetRecentItemsJSON", Self.json(figures.recentItems)),
             ("widgetCategoriesJSON", Self.json(figures.categories))
         ]
-        if let defaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
+        if let defaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
             for (key, value) in values { defaults.set(value, forKey: key) }
         }
         for (key, value) in values { UserDefaults.standard.set(value, forKey: key) }
@@ -183,7 +183,7 @@ enum WidgetSnapshot {
     /// 直接寫共用 store，呢度冇嘢做。
     @MainActor
     static func applyQueuedWidgetActions() {
-        guard let defaults = UserDefaults(suiteName: "group.com.wong.autoledger"),
+        guard let defaults = UserDefaults(suiteName: SharedModelContainer.appGroupID),
               let raw = defaults.string(forKey: "widgetQueuedActionsJSON"),
               let data = raw.data(using: .utf8),
               let actions = try? JSONDecoder().decode([QueuedAction].self, from: data),

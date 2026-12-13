@@ -72,7 +72,7 @@ enum DataResetter {
         }
         try context.save()
         clearDefaults(defaults)
-        if let groupDefaults = UserDefaults(suiteName: "group.com.wong.autoledger") {
+        if let groupDefaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
             groupDefaults.set(0, forKey: "widgetTodayExpenseMinor")
             groupDefaults.set(0, forKey: "widgetPendingCount")
             groupDefaults.set("HKD", forKey: "widgetDisplayCurrency")

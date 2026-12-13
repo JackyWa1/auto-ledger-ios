@@ -9,7 +9,37 @@ import SwiftData
 // 唔使開 app；store 掂唔到就排隊，app 開嗰陣套用）。
 // 鎖屏：圓形／長方形。
 
-private let appGroupID = "group.com.wong.autoledger"
+private let appGroupID = resolvedAppGroupID(requested: "group.com.wong.autoledger")
+
+// 簽名工具（AltStore／萬能簽等）會將 App Group 改寫成
+// group.com.wong.autoledger.<TEAMID>，並記錄喺 Info.plist ALTAppGroups；
+// 寫死原名就會讀唔到共用資料（Widget 顯示 0）。運行時解析：
+// ALTAppGroups → embedded.mobileprovision 授權 groups → 原名。
+func resolvedAppGroupID(requested: String) -> String {
+    var candidates: [String] = []
+    func add(_ s: String) { if s.hasPrefix("group."), !candidates.contains(s) { candidates.append(s) } }
+    if let alt = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] { alt.forEach(add) }
+    if let alt = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? String { add(alt) }
+    if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+       let data = try? Data(contentsOf: url),
+       let text = String(data: data, encoding: .isoLatin1),
+       let start = text.range(of: "<?xml"), let end = text.range(of: "</plist>"),
+       let plistData = String(text[start.lowerBound..<end.upperBound]).data(using: .utf8),
+       let obj = try? PropertyListSerialization.propertyList(from: plistData, format: nil),
+       let dict = obj as? [String: Any],
+       let ents = dict["Entitlements"] as? [String: Any],
+       let groups = ents["com.apple.security.application-groups"] as? [String] {
+        groups.forEach(add)
+    }
+    // 優先揀同 requested 同源（改寫版係 requested + .TEAMID），
+    // 避免揀錯 watch group；再驗證 container 真係開到。
+    let matching = candidates.filter { ($0 == requested || $0.hasPrefix(requested + ".")) && !$0.hasPrefix(requested + ".watch") }
+    for id in matching + candidates {
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) != nil { return id }
+    }
+    return matching.first ?? requested
+}
+
 
 struct PendingItem: Codable {
     var fingerprint: String

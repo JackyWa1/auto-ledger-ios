@@ -497,8 +497,8 @@ struct LedgerView: View {
                     }
                 }
                 WidgetSnapshot.applyQueuedWidgetActions()
-                if UserDefaults(suiteName: "group.com.wong.autoledger")?.bool(forKey: "widgetOpenAdd") == true {
-                    UserDefaults(suiteName: "group.com.wong.autoledger")?.set(false, forKey: "widgetOpenAdd")
+                if UserDefaults(suiteName: SharedModelContainer.appGroupID)?.bool(forKey: "widgetOpenAdd") == true {
+                    UserDefaults(suiteName: SharedModelContainer.appGroupID)?.set(false, forKey: "widgetOpenAdd")
                     showingAdd = true
                 }
                 TrashHelper.purgeExpired(context: modelContext)
@@ -509,8 +509,8 @@ struct LedgerView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     WidgetSnapshot.applyQueuedWidgetActions()
-                    if UserDefaults(suiteName: "group.com.wong.autoledger")?.bool(forKey: "widgetOpenAdd") == true {
-                        UserDefaults(suiteName: "group.com.wong.autoledger")?.set(false, forKey: "widgetOpenAdd")
+                    if UserDefaults(suiteName: SharedModelContainer.appGroupID)?.bool(forKey: "widgetOpenAdd") == true {
+                        UserDefaults(suiteName: SharedModelContainer.appGroupID)?.set(false, forKey: "widgetOpenAdd")
                         showingAdd = true
                     }
                     WidgetSnapshot.update(transactions: transactions)
