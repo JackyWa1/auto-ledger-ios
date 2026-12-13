@@ -3494,6 +3494,15 @@ enum BankMessageParser {
            !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
+        // GH336：平台佣金／平台抽佣係 gig 營運開支、
+        // 寄賣佣金係副業開支，裸「佣金」收入詞唔可以
+        // 將捷徑 fallback title 當收入（同平台抽佣
+        // 既有規格一致）；佣金退款先係收入。
+        if containsAny(lower, ["平台佣金", "平台抽佣",
+                               "寄賣佣金"]),
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
+            return false
+        }
         // Round58：信用卡年費利息簽帳還款預借現金唔
         // 係收入——裸「信用卡利息」有「利息」字眼，
         // 捷徑 fallback 唔可以當收入；現金回贈／年
@@ -7273,6 +7282,10 @@ enum BankMessageParser {
         "院舍月費退款", "院舍費退款", "院舍退款",
         "暫託費退款", "暫託服務退款", "社區照顧券退款",
         "護老費退款", "長者照顧費退款",
+        // GH336：護老院／安老院／老人院退款同院舍費
+        // 退款一樣係錢返嚟，跟返醫療，唔係供應商收入。
+        "護老院退款", "安老院退款", "老人院退款",
+        "護老退款",
         "care home deposit refund", "residential care refund",
         "respite care refund"
     ]
@@ -7345,12 +7358,19 @@ enum BankMessageParser {
         }
         // 院舍／護理機構收到月費入賬係供應商收入，唔係
         // 自己俾護老費；有付款字眼先當護老開支。
+        // GH336：退款入賬唔係供應商收入——以前「護老院
+        // 退款 HKD 1,000 已入賬」俾呢度排除做 nil，冇
+        // 護老方向覆寫，初始方向打和＋已知消費商戶判
+        // 支出，退款變支出。退款複合詞上面已判收入，
+        // 其餘退款寫法留返下面判開支種類，parse 退款
+        // 覆寫再拗返收入。
         if containsAny(lower, elderlyCareExpenseKeywords),
            containsAny(lower, ["已入賬", "已入帳", "收到",
                                "收款", "收入", "credited",
                                "received"]),
            !containsAny(lower, ["已付款", "付款成功", "已扣賬",
-                                "已扣款", "轉賬成功"]) {
+                                "已扣款", "轉賬成功"]),
+           !containsAny(lower, ["退款", "退回", "refund"]) {
             return nil
         }
         if containsAny(lower, elderlyCareExpenseKeywords) {
@@ -14354,6 +14374,16 @@ enum BankMessageParser {
                                "薪金貸款", "出糧貸款",
                                "貸款", "證券佣金",
                                "股票佣金", "地產佣金",
+                               // GH336：平台佣金／平台抽佣係
+                               // gig 營運開支（雜費）、寄賣佣金
+                               // 係副業開支（雜費），唔係自己收
+                               // 佣金收入——以前 salaryKeywords
+                               // 裸「佣金」經 salaryCategory 預檢
+                               // 搶先過 Round21 gig 預檢，分類
+                               // 變薪金。同證券／地產佣金一樣
+                               // 喺度排除，交返 gig／副業判斷。
+                               "平台佣金", "平台抽佣",
+                               "寄賣佣金",
                                "股票", "基金認購", "新股",
                                "保費", "捐款", "月捐",
                                "慈善", "租金", "交租",
@@ -15843,7 +15873,30 @@ enum BankMessageParser {
         var bestLocation = Int.max
         for known in knownMerchants
         where !genericMerchantPhrases.contains(known) {
-            let range = nsLower.range(of: known.lowercased())
+            var range = nsLower.range(of: known.lowercased())
+            // GH336：「生果金」係長者福利金（薪金收入），
+            // 唔係買生果——以前 knownMerchants 裸「生果」
+            // 子字串中咗「生果金」頭兩個字，抽到商戶
+            // 「生果」，Round19 規格要跌未知商戶＋待確認。
+            // 生果後面緊貼「金」嗰個出現唔算，繼續搵下
+            // 一個獨立「生果」（買餸簡寫照抽）。
+            while known == "生果", range.location != NSNotFound {
+                let after = range.location + range.length
+                guard after < nsLower.length,
+                      nsLower.substring(
+                        with: NSRange(location: after, length: 1)) == "金"
+                else { break }
+                let nextStart = after
+                guard nextStart < nsLower.length else {
+                    range = NSRange(location: NSNotFound, length: 0)
+                    break
+                }
+                range = nsLower.range(
+                    of: known.lowercased(),
+                    range: NSRange(
+                        location: nextStart,
+                        length: nsLower.length - nextStart))
+            }
             if range.location != NSNotFound
                 && (range.location < bestLocation
                     || (range.location == bestLocation
@@ -21794,8 +21847,14 @@ enum BankMessageParser {
         "音樂節費", "校際比賽費", "陸運會", "水運會",
         "模擬試", "公開試", "文憑試", "暑期課程",
         "幼小銜接", "補習費", "家教會", "校友會",
-        "開學津貼", "學童津貼", "書簿津貼", "車船津貼",
-        "學生資助", "獎學金", "助學金",
+        "開學津貼", "學童津貼", "車船津貼",
+        "學生資助", "助學金",
+        // GH336：「書簿津貼／獎學金」唔入 knownMerchants
+        // ——Round20 規格係泛稱收入名唔係商戶，裸訊息
+        // 「獎學金／書簿津貼 HKD … 已入賬」要跌未知商
+        // 戶＋待確認（分類方向照跟薪金關鍵字）；Round38
+        // sweep 加咗入表之後抽到做商戶，唔使核對。有
+        // 「商戶：」標籤照抽標籤名，唔受影響。
         // Round38：喪禮開支／收到帛金／殮葬費津貼簡
         // 寫，冇商戶標籤都抽到商戶，方向唔肯定嗰陣開
         // 支當支出、收到帛金津貼當收入（預算／報價／
