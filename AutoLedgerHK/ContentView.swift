@@ -318,7 +318,7 @@ struct LedgerView: View {
         let figures = WidgetSnapshot.figures(transactions: transactions)
         // Round18：語言都要入簽名——轉英文模式 widget／Watch
         // 標籤要即刻跟，唔好等下一次數字變。
-        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(figures.monthExpenseMinor)|\(figures.weekExpenseMinor)|\(figures.pendingItems.map(\$0.fingerprint).joined(separator: ","))|\(figures.categories.map { "\(\$0.name):\(\$0.minor)" }.joined(separator: ","))|\(figures.recentItems.map { "\(\$0.merchant):\(\$0.minor)" }.joined(separator: ","))|\(UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
+        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(figures.monthExpenseMinor)|\(figures.weekExpenseMinor)|\(figures.pendingItems.map { $0.fingerprint }.joined(separator: ","))|\(figures.categories.map { "\($0.name):\($0.minor)" }.joined(separator: ","))|\(figures.recentItems.map { "\($0.merchant):\($0.minor)" }.joined(separator: ","))|\(UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
     }
 
     private var monthConfirmed: [LedgerTransaction] {
