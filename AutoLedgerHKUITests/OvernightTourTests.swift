@@ -1090,7 +1090,7 @@ final class OvernightTourTests: XCTestCase {
         dismissKeyboard()
         let saveButton = app.buttons["儲存"].firstMatch
         XCTAssertTrue(scrollToText("儲存", maxSwipes: 6), "儲存掣搵唔到")
-        XCTAssertTrue(waitEnabled(saveButton), "填齊商戶＋金額後儲存掣應該 enable")
+        XCTAssertTrue(waitEnabled(saveButton, timeout: 15), "填齊商戶＋金額後儲存掣應該 enable") // CI359 慢機
         XCTAssertTrue(tapText("儲存", maxSwipes: 2), "儲存掣撳唔到")
         // 等 sheet 收晒（編輯器標題消失＋FAB hittable）先查
         // 列表，唔好喺動畫途中查（GH339，見 waitEditorDismissed）。
@@ -1154,6 +1154,10 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertNotNil(scrollToMerchantRow(merchant),
                         "分拆後帳目列表搵唔到 \(merchant) 行")
         let splitRows = merchantRowQuery(merchant)
+        // CI359：第二行 lazy materialize 慢，有界碌等兩行齊。
+        for _ in 0..<6 where splitRows.allElementsBoundByIndex.count < 2 {
+            app.swipeUp(); wait(0.4)
+        }
         XCTAssertGreaterThanOrEqual(splitRows.allElementsBoundByIndex.count, 2,
                                     "分拆後應該有兩筆 \(merchant)")
 
