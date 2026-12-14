@@ -27,6 +27,15 @@ enum OnboardingPolicy {
     static func shouldRequestNotificationsOnLaunch(hasCompleted: Bool) -> Bool {
         hasCompleted
     }
+
+    /// Overnight round12：完成標記由 true 變 false 只會係重置
+    /// 資料（當新用家）。ContentView 嘅 didEvaluateOnboarding
+    /// 喺同一個 session 已經用咗，唔另外處理嘅話引導頁要
+    /// 等下次開 app 先出，同「重置後當新用家」講法唔符。
+    /// 解鎖狀態先彈（鎖定畫面之上唔彈引導頁）。
+    static func shouldShowAfterCompletionCleared(isUnlocked: Bool) -> Bool {
+        isUnlocked
+    }
 }
 
 /// 帳目每日列表空狀態分類。以前所有情況共用一句
@@ -75,8 +84,8 @@ struct OnboardingView: View {
                             .fontWeight(.bold)
                             .foregroundStyle(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(t("銀行／支付通知自動入帳，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。",
-                               "Bank and payment notifications log themselves — you tap ✓ to confirm. All data stays on your iPhone and is never uploaded."))
+                        Text(t("銀行／支付通知自動入帳，你撳 ✓ 先正式入帳。帳目資料儲喺你部 iPhone；只有你主動用 Gemini、許願等連網功能嗰陣，先會傳送該功能需要嘅資料。",
+                               "Bank and payment notifications log themselves — you tap ✓ to confirm. Your ledger is stored on your iPhone; data is only sent when you choose to use online features such as Gemini or Wishlist, and only what that feature needs."))
                             .font(.subheadline)
                             .foregroundStyle(Theme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)

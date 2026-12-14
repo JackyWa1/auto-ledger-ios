@@ -47,8 +47,22 @@ enum AICategorySuggester {
     /// Round6 AI audit：同一商戶同時匯入多筆唔好逐筆 call
     /// Gemini 燒 quota；問過嘅建議今次 session 內重用（仍然
     /// 只係待確認建議，用戶確認先學習，唔會自動入帳）。
-    @MainActor private static var inFlightMerchants: Set<String> = []
-    @MainActor private static var suggestionCache: [String: ExpenseCategory] = [:]
+    // Overnight round12：internal 而唔係 private，俾測試驗證
+    // 重置真係清走 session 記憶（商戶名唔好留喺記憶體）。
+    @MainActor static var inFlightMerchants: Set<String> = []
+    @MainActor static var suggestionCache: [String: ExpenseCategory] = [:]
+    @MainActor private static var sessionGeneration = 0
+
+    /// 重置資料嗰陣清走 session 記憶：商戶→分類建議快取同
+    /// 進行中名單一齊清，generation 加一令重置前飛緊嘅請求
+    /// 返嚟嗰陣唔可以再寫入快取、亦唔可以掂已刪除嘅交易
+    /// （以前重置完快取照用，學過嘅商戶分類即刻復活）。
+    @MainActor
+    static func resetSessionState() {
+        sessionGeneration += 1
+        suggestionCache.removeAll()
+        inFlightMerchants.removeAll()
+    }
 
     /// 匯入之後喺背景問 AI 建議分類，返嚟嗰陣如果筆交易仲係待確認、
     /// 而且用戶未改過分類，就將建議寫入分類（仍然待確認，等用戶確認）。
@@ -71,8 +85,12 @@ enum AICategorySuggester {
         }
         guard !inFlightMerchants.contains(merchantKey) else { return }
         inFlightMerchants.insert(merchantKey)
+        let generation = sessionGeneration
         Task {
             let suggested = await suggestCategory(for: merchant)
+            // Overnight round12：期間重置過就成個結果棄掉，
+            // 唔好清走重置後新請求嘅 in-flight 標記。
+            guard generation == sessionGeneration else { return }
             inFlightMerchants.remove(merchantKey)
             guard let suggested = suggested else { return }
             // Round7：請求期間用戶關咗自動分類／鎖返 Gemini，

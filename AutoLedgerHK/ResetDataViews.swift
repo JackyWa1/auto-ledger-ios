@@ -55,8 +55,14 @@ enum DataResetter {
     static let resetPrefixes = ["monthlyNote-", "receiptPhoto-", "budgetAlerted-"]
 
     static func isConfirmationValid(_ text: String) -> Bool {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value == "清空" || value.uppercased() == "RESET"
+        // Overnight round12：全形「ＲＥＳＥＴ」／「ｒｅｓｅｔ」
+        // （中文輸入法好易打到）以前唔認，用戶打啱都撳唔到掣。
+        // width＋case folding 後先比較；「清空」唔受影響。
+        let value = text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.widthInsensitive, .caseInsensitive],
+                     locale: nil)
+        return value == "清空" || value == "reset"
     }
 
     static func clearDefaults(_ defaults: UserDefaults = .standard) {
@@ -115,6 +121,13 @@ enum DataResetter {
         // Round8：AI 對話歷史同暫存匯出檔（備份 JSON／CSV，入面係全部
         // 交易）一齊清，唔好重置完仲喺機入面留一份。
         AIChatStore.shared.reset()
+        // Overnight round12：session 記憶一齊清——AI 分類建議
+        // 快取（商戶名）、FeatureStore／TagStore 解碼快取、
+        // URL 快取（許願列表等網絡回覆）唔好重置完仲留喺機。
+        AICategorySuggester.resetSessionState()
+        FeatureStore.clearLoadCache()
+        TagStore.clearMapCache()
+        URLCache.shared.removeAllCachedResponses()
         for name in ["auto-ledger-backup.json", "auto-ledger-transactions.csv"] {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try? FileManager.default.removeItem(at: url)

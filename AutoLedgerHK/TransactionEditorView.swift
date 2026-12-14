@@ -8,8 +8,46 @@ import UIKit
 // 唔改 model 欄位定義。日後數據層加咗 tags 欄位，可以直接改用佢。）
 
 enum TagStore {
+    /// Overnight round11：標籤身份同搜尋／篩選同一套 folding
+    /// （大小寫／全形／重音唔分，頭尾空白同開頭「#」唔算）。
+    /// 以前寫入／刪除用 exact 相等：allTags 可以同時有
+    /// 「Travel」同「travel」、「#旅行」同「旅行」，管理頁刪
+    /// 一個另一個照出喺建議同篩選入面，計數又同篩選對唔上。
+    static func cleanedTag(_ raw: String) -> String {
+        var tag = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while tag.hasPrefix("#") || tag.hasPrefix("＃") {
+            tag = String(tag.dropFirst())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return tag
+    }
+
+    /// 清洗＋按身份去重（保留第一次寫法同次序），空標籤剔走。
+    static func cleanedTags(_ tags: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in tags {
+            let tag = cleanedTag(raw)
+            if !tag.isEmpty
+                && seen.insert(LedgerSearch.normalized(tag)).inserted {
+                result.append(tag)
+            }
+        }
+        return result
+    }
+
+    static func sameTag(_ lhs: String, _ rhs: String) -> Bool {
+        LedgerSearch.equal(cleanedTag(lhs), cleanedTag(rhs))
+            && !cleanedTag(lhs).isEmpty
+    }
+
     static var allTags: [String] {
-        get { UserDefaults.standard.stringArray(forKey: "allTags") ?? [] }
+        // 讀嗰陣清洗：舊數據／還原帶嚟嘅重複變體唔好令
+        // 建議 chips 同管理頁 ForEach 出重複 id。
+        get {
+            cleanedTags(
+                UserDefaults.standard.stringArray(forKey: "allTags") ?? [])
+        }
         set { UserDefaults.standard.set(newValue, forKey: "allTags") }
     }
 
@@ -53,49 +91,73 @@ enum TagStore {
         }
     }
 
+    /// Overnight round12：重置資料嗰陣清走標籤 map 解碼快取
+    /// （同 FeatureStore.clearLoadCache 同一理由：唔留已刪
+    /// 數據嘅記憶體副本）。
+    static func clearMapCache() {
+        mapCacheLock.lock()
+        mapCache = nil
+        mapCacheLock.unlock()
+    }
+
     /// Round8：標籤輸入正規化。以前只切半形逗號、唔剝「#」——
     /// 打「#旅行，日本、美食」會變一個叫「#旅行，日本、美食」嘅標籤，
     /// 顯示嗰陣仲加多個「#」變「##」。分隔符同 AA 名單一致：
     /// , ，、; ；換行；去重唔分大小寫，保留第一次寫法。
     static func normalizedTags(from input: String, existing: [String] = []) -> [String] {
-        var result: [String] = []
-        var seen = Set<String>()
-        for raw in existing {
-            let tag = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !tag.isEmpty && seen.insert(tag.lowercased()).inserted {
-                result.append(tag)
-            }
-        }
+        // Overnight round11：existing 同新輸入同一套清洗／身份
+        // 去重（以前 existing 唔剝「#」、去重只 lowercased，
+        // 「Ｔravel」同「Travel」會變兩個標籤）。
+        var result = cleanedTags(existing)
         let parts = input.components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
-        for part in parts {
-            var tag = part.trimmingCharacters(in: .whitespacesAndNewlines)
-            while tag.hasPrefix("#") || tag.hasPrefix("＃") {
-                tag = String(tag.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if !tag.isEmpty && seen.insert(tag.lowercased()).inserted {
-                result.append(tag)
-            }
+        for tag in cleanedTags(parts)
+        where !result.contains(where: { sameTag($0, tag) }) {
+            result.append(tag)
         }
         return result
     }
 
     static func tags(for transaction: LedgerTransaction) -> [String] {
-        map[transaction.fingerprint] ?? []
+        // 讀嗰陣清洗（還原 sidecar 可以帶重複／「#」前綴／空字串）。
+        cleanedTags(map[transaction.fingerprint] ?? [])
     }
 
     static func setTags(_ tags: [String], for transaction: LedgerTransaction) {
+        let cleaned = cleanedTags(tags)
         var current = map
-        if tags.isEmpty {
+        if cleaned.isEmpty {
             current.removeValue(forKey: transaction.fingerprint)
         } else {
-            current[transaction.fingerprint] = tags
+            current[transaction.fingerprint] = cleaned
         }
         map = current
         var all = allTags
-        for tag in tags where !all.contains(tag) {
+        for tag in cleaned
+        where !all.contains(where: { sameTag($0, tag) }) {
             all.append(tag)
         }
         allTags = all
+    }
+
+    /// 管理頁刪標籤：一次過更新 map（以前逐筆 setTags 重寫成個
+    /// map，O(N × map)），而且按身份刪——變體寫法一齊走，唔好
+    /// 刪完仲喺建議／篩選選項度出現。allTags 同步剔走。
+    static func deleteTag(_ tag: String, fingerprints: [String]) {
+        let target = cleanedTag(tag)
+        guard !target.isEmpty else { return }
+        var current = map
+        for fingerprint in fingerprints {
+            guard let existing = current[fingerprint] else { continue }
+            let kept = cleanedTags(existing)
+                .filter { !sameTag($0, target) }
+            if kept.isEmpty {
+                current.removeValue(forKey: fingerprint)
+            } else {
+                current[fingerprint] = kept
+            }
+        }
+        map = current
+        allTags = allTags.filter { !sameTag($0, target) }
     }
 
     static func removeTags(for transaction: LedgerTransaction) {
@@ -126,18 +188,20 @@ enum TagStore {
                                   extraAllTags: [String]) {
         var current = map
         var all = allTags
-        for tag in extraAllTags where !all.contains(tag) {
+        for tag in cleanedTags(extraAllTags)
+        where !all.contains(where: { sameTag($0, tag) }) {
             all.append(tag)
         }
         for (fingerprint, tags) in restored {
-            var merged = current[fingerprint] ?? []
-            for tag in tags where !merged.contains(tag) {
-                merged.append(tag)
-            }
+            // Overnight round11：union 按身份去重＋清洗，備份入面
+            // 「#旅行」／「travel」變體唔好同現有標籤疊成兩個。
+            let merged = cleanedTags(
+                (current[fingerprint] ?? []) + tags)
             if !merged.isEmpty {
                 current[fingerprint] = merged
             }
-            for tag in tags where !all.contains(tag) {
+            for tag in merged
+            where !all.contains(where: { sameTag($0, tag) }) {
                 all.append(tag)
             }
         }
@@ -312,7 +376,11 @@ struct TransactionEditorView: View {
     }
 
     private var suggestedTags: [String] {
-        TagStore.allTags.filter { !tags.contains($0) }
+        // 按身份排除：已揀「travel」唔好再建議「Travel」，
+        // 撳落去會變同一標籤兩個寫法。
+        TagStore.allTags.filter { suggestion in
+            !tags.contains(where: { TagStore.sameTag($0, suggestion) })
+        }
     }
 
     private func addTagsFromInput() {
@@ -524,7 +592,7 @@ struct TransactionEditorView: View {
                                 receiptItem = nil
                             }
                         } else {
-                            Text(AppLanguage.text("收據相片只儲喺部機，唔會上傳。", "Receipt photos stay on this device and are never uploaded.", code: appLanguage))
+                            Text(AppLanguage.text("喺呢度附上嘅收據相片只儲喺部機，唔會上傳。", "Receipt photos attached here stay on this device and are not uploaded.", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }

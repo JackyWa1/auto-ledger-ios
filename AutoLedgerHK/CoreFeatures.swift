@@ -213,6 +213,16 @@ enum FeatureStore {
         return decoded
     }
 
+    /// Overnight round12：重置資料嗰陣清走解碼快取。快取以
+    /// Data 驗證、唔會讀到舊值，但入面仲留住自訂分類／商戶
+    /// 學習等已刪除數據嘅記憶體副本，清走先算真係清空。
+    static func clearLoadCache() {
+        loadCacheLock.lock()
+        loadCache.removeAll()
+        mergedRatesCache = nil
+        loadCacheLock.unlock()
+    }
+
     static func save<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) {
             defaults.set(data, forKey: key)
@@ -294,12 +304,14 @@ enum FeatureStore {
     }
 
     static func recordTags(_ tags: String) {
-        let newTags = tags.components(separatedBy: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        // Overnight round11：同 TagStore 同一套清洗／分隔符／
+        // 身份去重（以前只切半形逗號、exact 去重，「#旅行，日本」
+        // 會入一個怪標籤入 allTags，建議同篩選都對唔上）。
+        let newTags = TagStore.normalizedTags(from: tags)
         if newTags.isEmpty { return }
-        var existing = allTags
-        for tag in newTags where !existing.contains(tag) {
+        var existing = TagStore.cleanedTags(allTags)
+        for tag in newTags
+        where !existing.contains(where: { TagStore.sameTag($0, tag) }) {
             existing.append(tag)
         }
         allTags = existing.sorted()
@@ -2667,9 +2679,9 @@ enum BackupHelper {
     /// 編碼（備份 tags 欄、CSV 標籤欄、transaction.tags 欄共用）；
     /// 解碼先試 JSON，唔係先按舊分隔符 split，舊檔照讀。
     static func encodeTags(_ tags: [String]) -> String {
-        let cleaned = tags
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        // Overnight round11：同 TagStore 同一清洗／身份去重，
+        // 匯出唔好帶「#旅行」＋「旅行」兩個變體出去。
+        let cleaned = TagStore.cleanedTags(tags)
         if cleaned.isEmpty { return "" }
         guard let data = try? JSONEncoder().encode(cleaned),
               let text = String(data: data, encoding: .utf8) else {
@@ -2684,23 +2696,15 @@ enum BackupHelper {
         if trimmed.hasPrefix("["),
            let data = trimmed.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            return decoded
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
+            return TagStore.cleanedTags(decoded)
         }
-        return text.components(separatedBy: legacySeparator)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        return TagStore.cleanedTags(
+            text.components(separatedBy: legacySeparator))
     }
 
     static func mergedTags(for transaction: LedgerTransaction) -> [String] {
-        var result: [String] = []
-        let fieldTags = decodeTags(transaction.tags)
-        for tag in TagStore.tags(for: transaction) + fieldTags
-        where !tag.isEmpty && !result.contains(tag) {
-            result.append(tag)
-        }
-        return result
+        TagStore.cleanedTags(
+            TagStore.tags(for: transaction) + decodeTags(transaction.tags))
     }
 
     /// 每月備註現況：UserDefaults monthlyNote-yyyy-MM，空備註唔匯出

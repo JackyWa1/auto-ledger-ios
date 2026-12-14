@@ -489,7 +489,7 @@ Text(t("付款方式第 \(pair.offset + 1) 名：\(DisplayNames.localized(pair.e
 .lineLimit(2)
 .fixedSize(horizontal: false, vertical: true)
 }
-Text(t("共 \(transactions.count) 筆交易（包括待確認，唔包垃圾桶；CSV 包全部帳本，帳本欄有寫明）。資料只儲喺部機，建議定期匯出 CSV 備份。", "\(transactions.count) transactions in total (including pending, excluding Trash; the CSV covers all ledgers — see the ledger column). Data is stored only on this device — export a CSV backup regularly."))
+Text(t("共 \(transactions.count) 筆交易（包括待確認，唔包垃圾桶；CSV 包全部帳本，帳本欄有寫明）。帳目資料儲喺部機，建議定期匯出 CSV 備份。", "\(transactions.count) transactions in total (including pending, excluding Trash; the CSV covers all ledgers — see the ledger column). Your ledger is stored on this device — export a CSV backup regularly."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(3)
@@ -531,10 +531,10 @@ Text("Meowneys " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as
 .lineLimit(1)
 .minimumScaleFactor(0.8)
 }
-Text(t("Meowneys：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。所有資料只儲喺你部 iPhone，唔會上傳。", "Meowneys: bank messages enter the pending queue via iOS Shortcut automations — tap ✓ to confirm them into your ledger. All data stays on your iPhone and is never uploaded."))
+Text(t("Meowneys：銀行訊息經 iOS 捷徑自動化入待確認隊列，你撳 ✓ 先正式入帳。帳目資料儲喺你部 iPhone；只有你主動用 Gemini、許願等連網功能嗰陣，先會傳送該功能需要嘅資料。", "Meowneys: bank messages enter the pending queue via iOS Shortcut automations — tap ✓ to confirm them into your ledger. Your ledger is stored on your iPhone; data is only sent when you choose to use online features such as Gemini or Wishlist, and only what that feature needs."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
-.lineLimit(4)
+// Overnight round12：私隱文案加長咗，唔好 lineLimit 截斷英文版。
 .fixedSize(horizontal: false, vertical: true)
 }
 .listRowBackground(Theme.card)
@@ -967,7 +967,7 @@ Label(t("只會處理設定好之後新收到嘅訊息，舊訊息唔會自動�
 Label(t("銀行 app 嘅 push 通知唔等於 SMS，呢個自動化只睇到「訊息」app 入面嘅訊息。", "A bank app's push notifications are not SMS — this automation only sees messages in the Messages app."), systemImage: "bell.slash")
 Label(t("驗證碼同推廣訊息會被忽略；自動匯入嘅交易會先入待確認隊列。", "Verification codes and promotional messages are ignored; auto-imported transactions go to the pending queue first."), systemImage: "checkmark.shield")
 Label(t("唔好雙重觸發：同一筆消費如果同時有銀行 SMS、銀行 app 通知同錢包點卡，開晒幾個自動化可能會入兩筆。app 會盡量合併重複，但唔保證合得晒——每張卡／每個 app 只揀一個主要觸發（例如用咗錢包點卡嗰張卡，就唔好再將佢銀行 app 加入通知自動化）。", "Avoid double triggers: if one purchase produces a bank SMS, a bank-app notification and a wallet card tap, enabling several automations may record it twice. The app tries to merge duplicates but can't guarantee it — pick one primary trigger per card / app (e.g. for a card already covered by the wallet tap automation, don't also add its bank app to the notifications automation)."), systemImage: "exclamationmark.triangle.fill")
-Label(t("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", "All data is stored only on your iPhone and is never uploaded to any server."), systemImage: "lock.fill")
+Label(t("銀行訊息原文只儲喺你部 iPhone，自動記帳本身唔會上傳去任何伺服器（AI 自動分類開咗兼解鎖 Gemini 嗰陣，只會傳商戶名去建議分類）。", "The original bank messages stay on your iPhone — auto-logging itself uploads nothing to any server. (With AI auto-classification on and Gemini unlocked, only the merchant name is sent to suggest a category.)"), systemImage: "lock.fill")
 }
 .listRowBackground(Theme.card)
 
@@ -1215,7 +1215,7 @@ struct ShortcutSetupView: View {
                         Label(t("iOS 27 自動化會同步去你其他裝置，但去到嗰邊預設係關閉嘅；換機或者同步之後，要喺「捷徑 → 資料庫 → 自動化」重新開返，同埋確認「執行前確認」係關。", "On iOS 27 automations sync to your other devices but arrive switched off; after switching phones or syncing, turn them back on under \"Shortcuts → Library → Automation\" and check \"Confirm Before Run\" is off."), systemImage: "arrow.triangle.2.circlepath")
                         Label(t("銀行 SMS 亦可以用「訊息」自動化加「匯入銀行訊息」動作，詳情睇設定指南。", "Bank SMS can also use a \"Messages\" automation with the \"Import Bank Message\" action — see the setup guide for details."), systemImage: "message.fill")
 Label(t("唔好雙重觸發：同一筆 Apple Pay／拍卡消費，錢包點卡同銀行 app 通知（甚至銀行 SMS）可以同時觸發，開晒可能會入兩筆。app 會盡量合併重複，但商戶名寫法唔同／時間差太遠就未必合得晒。每張卡／每個 app 只揀一個主要觸發：用咗錢包點卡，就將嗰間銀行 app 由通知自動化名單移除（或者唔用點卡、淨用通知）；八達通增值同理，唔好通知同點卡一齊開。入咗重複嗰陣，喺待確認撳 ✕ 掉走多嗰筆就得。", "Avoid double triggers: one Apple Pay / card-tap purchase can fire both the wallet tap and the bank-app notification (or even a bank SMS) automations, and enabling all of them may record it twice. The app tries to merge duplicates, but different merchant spellings or a long time gap can defeat it. Pick one primary trigger per card / app: if you use the wallet tap automation, remove that bank's app from the notifications automation (or skip the tap and use notifications only); same for Octopus top-ups — don't enable both. If a duplicate does get in, tap ✕ on the extra pending item to discard it."), systemImage: "exclamationmark.triangle.fill")
-                        Label(t("所有資料只儲喺你部 iPhone，唔會上傳去任何伺服器。", "All data is stored only on your iPhone and is never uploaded to any server."), systemImage: "lock.fill")
+                        Label(t("銀行訊息原文只儲喺你部 iPhone，自動記帳本身唔會上傳去任何伺服器（AI 自動分類開咗兼解鎖 Gemini 嗰陣，只會傳商戶名去建議分類）。", "The original bank messages stay on your iPhone — auto-logging itself uploads nothing to any server. (With AI auto-classification on and Gemini unlocked, only the merchant name is sent to suggest a category.)"), systemImage: "lock.fill")
                     }
                     .listRowBackground(Theme.card)
                 }

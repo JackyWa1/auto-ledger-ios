@@ -14,17 +14,52 @@ import SwiftData
 /// Round7 統計審核：同 LedgerStats.total 一致，待確認／垃圾桶
 /// 喺呢度都排除，唔靠 caller 預先過濾——caller 傳錯成個 fetch
 /// 結果嗰陣，日曆每日總額唔可以同月總額對唔上。
+
+/// Overnight round11：日曆格幾何抽純函數。以前 firstWeekdayOffset
+/// 用傳入嗰日嘅 weekday，唔係月頭——caller 而家傳月頭所以冇事，
+/// 但傳月中任何一日成個 grid 就會錯位，日期同星期欄對唔上。
+/// 而家一律由月頭計，傳邊日入嚟都同一格。
+enum CalendarGrid {
+    static func daysInMonth(month: Date,
+                            calendar: Calendar = .current) -> Int {
+        calendar.range(of: .day, in: .month, for: month)?.count ?? 30
+    }
+
+    /// 星期一做第一欄，月頭之前要留幾多空格（0...6）。
+    static func firstWeekdayOffset(month: Date,
+                                   calendar: Calendar = .current) -> Int {
+        let components = calendar.dateComponents([.year, .month], from: month)
+        let first = calendar.date(from: components) ?? month
+        let weekday = calendar.component(.weekday, from: first)
+        return (weekday + 5) % 7
+    }
+
+    static func date(day: Int, month: Date,
+                     calendar: Calendar = .current) -> Date {
+        let components = calendar.dateComponents([.year, .month], from: month)
+        let first = calendar.date(from: components) ?? month
+        return calendar.date(byAdding: .day, value: day - 1, to: first) ?? first
+    }
+}
+
 enum DailyExpenseTotals {
     static func totalsByDay(
         transactions: [LedgerTransaction],
+        month: Date? = nil,
         calendar: Calendar = .current
     ) -> [Int: Int] {
         var totals: [Int: Int] = [:]
         // Round7：同月總額同一集合（已確認、非垃圾桶），唔靠 caller 預先過濾。
+        // Overnight round11：月份都唔靠 caller——key 只係 day-of-month，
+        // caller 傳錯成個 fetch 結果嗰陣，上個月同日支出會疊入今個月格仔，
+        // 逐格加埋同月總額對唔上。俾咗 month 就喺度擋走其他月份。
         for transaction in transactions
         where transaction.direction == .expense
             && transaction.status == .confirmed
-            && !transaction.isTrashed {
+            && !transaction.isTrashed
+            && (month == nil
+                || calendar.isDate(transaction.createdAt,
+                                   equalTo: month!, toGranularity: .month)) {
             let day = calendar.component(.day, from: transaction.createdAt)
             totals[day] = FeatureStore.saturatingAddMinor(
                 totals[day, default: 0],
@@ -49,13 +84,11 @@ struct CalendarMonthView: View {
     @ScaledMetric(relativeTo: .subheadline) private var dayCircleSize: CGFloat = 28
 
     private var daysInMonth: Int {
-        Calendar.current.range(of: .day, in: .month, for: month)?.count ?? 30
+        CalendarGrid.daysInMonth(month: month)
     }
 
     private var firstWeekdayOffset: Int {
-        // 星期一做第一欄
-        let weekday = Calendar.current.component(.weekday, from: month)
-        return (weekday + 5) % 7
+        CalendarGrid.firstWeekdayOffset(month: month)
     }
 
     private func isToday(_ day: Int) -> Bool {
@@ -66,7 +99,7 @@ struct CalendarMonthView: View {
 
     var body: some View {
         // PerfRound4：全月每日總額計一次，31 格查表，唔好每格掃全表。
-        let dailyTotals = DailyExpenseTotals.totalsByDay(transactions: transactions)
+        let dailyTotals = DailyExpenseTotals.totalsByDay(transactions: transactions, month: month)
         return ScrollView {
             VStack(spacing: 12) {
                 HStack(spacing: 0) {
@@ -98,7 +131,7 @@ struct CalendarMonthView: View {
     private func dayCell(_ day: Int, total: Int) -> some View {
         // PerfRound4：isToday 以前每格計 4 次（字重／字色／底色／a11y），計一次。
         let today = isToday(day)
-        let date = Calendar.current.date(byAdding: .day, value: day - 1, to: LedgerFormat.startOfMonth(month)) ?? month
+        let date = CalendarGrid.date(day: day, month: month)
         return Button {
             onSelectDay?(date)
         } label: {
@@ -136,7 +169,7 @@ struct CalendarMonthView: View {
     }
 
     private func calendarDayAccessibilityLabel(day: Int, total: Int, isToday: Bool) -> String {
-        let date = Calendar.current.date(byAdding: .day, value: day - 1, to: LedgerFormat.startOfMonth(month)) ?? month
+        let date = CalendarGrid.date(day: day, month: month)
         // Round7：跟「日期格式」設定（以前硬寫跟語言格式）。
         _ = dateFormatSetting
         var parts = [LedgerFormat.dateText(date)]
@@ -234,7 +267,7 @@ struct BudgetView: View {
     }
 
     private var daysInMonth: Int {
-        Calendar.current.range(of: .day, in: .month, for: month)?.count ?? 30
+        CalendarGrid.daysInMonth(month: month)
     }
 
     // 今個月剩低日數：睇緊今個月就由今日計起，未來月份就成個月，過去月份就 0 日。
@@ -477,7 +510,7 @@ struct BudgetView: View {
     private var dailyTrendCard: some View {
         // PerfRound4：每日總額＋最高一日一遍計好傳俾每條 bar；
         // 以前每條 bar 掃全表一次、計 max 又掃 31 次（約 1000×N）。
-        let dailyTotals = DailyExpenseTotals.totalsByDay(transactions: transactions)
+        let dailyTotals = DailyExpenseTotals.totalsByDay(transactions: transactions, month: month)
         // 同舊版一樣：只計本月 1...daysInMonth 嘅日子、最低 0。
         let maxDailyExpense = max(0, (1...daysInMonth).map { dailyTotals[$0] ?? 0 }.max() ?? 0)
         return VStack(alignment: .leading, spacing: 10) {

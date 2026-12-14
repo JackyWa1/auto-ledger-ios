@@ -635,14 +635,26 @@ enum LedgerSearch {
             == normalized(rhs.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    /// 畫面顯示緊嘅分類名：自訂名 trim 完唔空先用自訂。
+    /// Overnight round11：還原／匯入帶嚟全空格 customCategoryName
+    /// 嗰陣，以前顯示分類變空白，分類篩選揀邊個都唔中嗰筆，
+    /// 篩選選單仲多一行空白選項。搜尋／篩選／選項共用呢度。
+    static func displayedCategory(customCategoryName: String,
+                                  categoryRaw: String) -> String {
+        let custom = customCategoryName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? categoryRaw : custom
+    }
+
     /// 一筆交易可搜尋欄位。分類用顯示嗰個（自訂優先）＋中英兩名，
     /// 戶口連轉賬目的地，標籤連「#標籤」寫法。金額只喺冇隱藏
     /// 結餘嗰陣先入欄位——隱藏緊嗰陣用金額搜尋會洩露邊筆係邊個數。
     static func fields(for transaction: LedgerTransaction,
                        tags: [String],
                        includeAmount: Bool) -> [String] {
-        let displayedCategory = transaction.customCategoryName.isEmpty
-            ? transaction.categoryRaw : transaction.customCategoryName
+        let displayedCategory = displayedCategory(
+            customCategoryName: transaction.customCategoryName,
+            categoryRaw: transaction.categoryRaw)
         // ContinuousRound8：中英兩邊對稱＋戶口別名正規名＋商戶
         // 中英別名。以前戶口存 "Octopus" 打「八達通」搵唔到、
         // 商戶存 "McDonald's" 打「麥當勞」（同反過嚟）都搵唔到，
@@ -656,19 +668,32 @@ enum LedgerSearch {
             DisplayNames.chinese(transaction.accountName),
             AccountBalanceCalculator.canonicalAccountName(
                 transaction.accountName),
-            transaction.destinationAccount,
-            DisplayNames.english(transaction.destinationAccount),
-            DisplayNames.chinese(transaction.destinationAccount),
             displayedCategory,
             DisplayNames.english(displayedCategory),
             DisplayNames.chinese(displayedCategory),
             transaction.categoryRaw,
             DisplayNames.english(transaction.categoryRaw),
+            DisplayNames.chinese(transaction.categoryRaw),
             transaction.direction.label,
             // 方向英文名唔靠介面語言：中文介面打 expense 都要中。
             ["支出": "Expense", "收入": "Income", "轉帳": "Transfer"][transaction.direction.label] ?? "",
             transaction.currencyCode,
         ]
+        // Overnight round11：目的地戶口只係轉賬先有意思（round10
+        // 結餘／戶口詳情已跟方向）。支出／收入留低嘅舊目的地
+        // （匯入／還原／改方向）以前搜目的地戶口名都中，同戶口頁
+        // 對唔上——嗰筆根本唔屬於嗰個戶口。
+        // 目的地空 = 轉出外部，唔入欄位：canonicalAccountName("")
+        // 係現金，入咗會令轉出外部搜「現金」都中。
+        if transaction.direction == .transfer,
+           !transaction.destinationAccount
+               .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            fields.append(transaction.destinationAccount)
+            fields.append(DisplayNames.english(transaction.destinationAccount))
+            fields.append(DisplayNames.chinese(transaction.destinationAccount))
+            fields.append(AccountBalanceCalculator.canonicalAccountName(
+                transaction.destinationAccount))
+        }
         fields.append(contentsOf:
             DuplicateDetector.searchAliasFields(for: transaction.merchant))
         for tag in tags {
@@ -733,8 +758,9 @@ enum LedgerFilter {
             if category != all {
                 // 跟畫面顯示嘅分類（自訂優先）：以前 raw 同自訂任一
                 // 中都算，一筆顯示「寵物」嘅交易篩「其他」都會出。
-                let displayed = transaction.customCategoryName.isEmpty
-                    ? transaction.categoryRaw : transaction.customCategoryName
+                let displayed = LedgerSearch.displayedCategory(
+                    customCategoryName: transaction.customCategoryName,
+                    categoryRaw: transaction.categoryRaw)
                 if !LedgerSearch.equal(displayed, category) { return false }
             }
             if account != all {
@@ -748,9 +774,17 @@ enum LedgerFilter {
                     ? AccountBalanceCalculator.matchesAccount("現金", account)
                     : AccountBalanceCalculator.matchesAccount(
                         transaction.accountName, account)
-                if !sourceMatches
-                    && !AccountBalanceCalculator.matchesAccount(
-                        transaction.destinationAccount, account) {
+                // Overnight round11：目的地只計轉賬（同搜尋欄位、
+                // round10 戶口歸屬一致）；支出留低嘅舊目的地唔可以
+                // 令嗰筆出現喺目的地戶口嘅篩選結果入面。
+                // 目的地空 = 外部，唔當現金（matchesAccount("") 會
+                // canonical 做現金，篩現金會包埋轉出外部嗰啲）。
+                let destinationMatches = transaction.direction == .transfer
+                    && !transaction.destinationAccount
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && AccountBalanceCalculator.matchesAccount(
+                        transaction.destinationAccount, account)
+                if !sourceMatches && !destinationMatches {
                     return false
                 }
             }

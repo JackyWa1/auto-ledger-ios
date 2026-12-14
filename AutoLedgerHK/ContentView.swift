@@ -165,6 +165,16 @@ struct ContentView: View {
         .onChange(of: pendingDeepLinkDestination) { _, _ in
             consumePendingDeepLink()
         }
+        .onChange(of: hasCompletedOnboarding) { _, completed in
+            // Overnight round12：重置資料清走完成標記之後，
+            // 同一個 session 即刻當新用家再出引導頁（以前要
+            // 等下次開 app）。標記完成（true）唔做嘢。
+            if !completed
+                && OnboardingPolicy.shouldShowAfterCompletionCleared(isUnlocked: unlocked) {
+                didEvaluateOnboarding = true
+                showingOnboarding = true
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if AppLockPolicy.shouldRelock(faceIDEnabled: FeatureStore.faceIDEnabled,
                                           isBackground: phase == .background) {
@@ -454,8 +464,14 @@ struct LedgerView: View {
             options.append(name)
         }
         for transaction in ledgerTransactions {
-            for name in [transaction.accountName, transaction.destinationAccount]
-            where !name.isEmpty
+            // Overnight round11：目的地只計轉賬——支出留低嘅舊
+            // 目的地唔好變篩選選項（篩落去一筆都冇，見 LedgerFilter）。
+            var names = [transaction.accountName]
+            if transaction.direction == .transfer {
+                names.append(transaction.destinationAccount)
+            }
+            for name in names
+            where !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !options.contains(where: { LedgerSearch.equal($0, name) }) {
                 options.append(name)
             }
@@ -509,8 +525,9 @@ struct LedgerView: View {
             options.append(category.name)
         }
         for transaction in ledgerTransactions {
-            let displayed = transaction.customCategoryName.isEmpty
-                ? transaction.categoryRaw : transaction.customCategoryName
+            let displayed = LedgerSearch.displayedCategory(
+                customCategoryName: transaction.customCategoryName,
+                categoryRaw: transaction.categoryRaw)
             if !displayed.isEmpty
                 && !options.contains(where: { LedgerSearch.equal($0, displayed) }) {
                 options.append(displayed)
@@ -1010,7 +1027,7 @@ struct LedgerView: View {
         return layout {
             summaryCell(title: AppLanguage.text("收入", "Income", code: appLanguage), amount: summaryIncome, color: Theme.income)
             summaryCell(title: AppLanguage.text("支出", "Expenses", code: appLanguage), amount: summaryExpense, color: Theme.expense)
-            summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: summaryIncome - summaryExpense, color: Theme.text)
+            summaryCell(title: AppLanguage.text("總計", "Net", code: appLanguage), amount: FeatureStore.saturatingSubtractMinor(summaryIncome, summaryExpense), color: Theme.text)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

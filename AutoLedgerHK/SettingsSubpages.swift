@@ -282,6 +282,10 @@ struct AIPrivacyView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
+                    Text(t("傳送內容講清楚：問帳目問題嗰陣，除咗問題本身，仲會附上本機計好嘅答案同近 6 個月帳目摘要（逐月總額、分類排行、卡結欠／還款日）；見圖入帳解鎖後會傳收據相片去 Gemini 辨識；AI 自動分類只傳商戶名。原始銀行訊息、卡號同銀行戶口結餘唔會傳送。", "Exactly what is sent: for ledger questions, your question plus the on-device answer and a summary of the last 6 months (monthly totals, category ranking, card balances and due dates); receipt recognition, once unlocked, sends the receipt photo to Gemini; AI auto-classification sends only the merchant name. Original bank messages, card numbers and bank account balances are never sent."))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(16)
             }
@@ -442,18 +446,21 @@ struct TagsManagementView: View {
     @State private var tags: [String] = []
 
     private func tagCount(_ tag: String) -> Int {
+        // Overnight round11：按標籤身份計（同篩選一致），
+        // 以前 exact 相等，變體寫法嗰啲筆數唔入，顯示筆數
+        // 同撳篩選出嚟嘅筆數對唔上。
         var count = 0
-        for transaction in transactions where TagStore.tags(for: transaction).contains(tag) {
+        for transaction in transactions
+        where TagStore.tags(for: transaction)
+            .contains(where: { TagStore.sameTag($0, tag) }) {
             count += 1
         }
         return count
     }
 
     private func deleteTag(_ tag: String) {
-        for transaction in transactions where TagStore.tags(for: transaction).contains(tag) {
-            TagStore.setTags(TagStore.tags(for: transaction).filter { $0 != tag }, for: transaction)
-        }
-        TagStore.allTags = TagStore.allTags.filter { $0 != tag }
+        TagStore.deleteTag(
+            tag, fingerprints: transactions.map { $0.fingerprint })
         tags = TagStore.allTags
     }
 
@@ -481,8 +488,12 @@ struct TagsManagementView: View {
                     }
                 }
                 .onDelete { offsets in
-                    for index in offsets {
-                        deleteTag(tags[index])
+                    // Overnight round11：先拎晒要刪嘅名先刪——
+                    // deleteTag 會更新 tags，多選刪除嗰陣逐個
+                    // 用舊 index 拎新 array 會刪錯標籤甚至越界。
+                    let names = offsets.map { tags[$0] }
+                    for name in names {
+                        deleteTag(name)
                     }
                 }
             }
