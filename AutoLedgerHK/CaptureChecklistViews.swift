@@ -36,10 +36,12 @@ enum RecordSuccessToast: Equatable {
                 amountMinor: transaction.amountMinor,
                 currencyCode: transaction.currencyCode
             )
+        // Overnight round17：空白商戶唔好出「HK$68.00・」尾巴。
+        let merchant = NotificationHelper.displayMerchant(transaction.merchant)
         if transaction.status == .pending {
-            return .pending(merchant: transaction.merchant, amountText: amountText)
+            return .pending(merchant: merchant, amountText: amountText)
         }
-        return .recorded(merchant: transaction.merchant, amountText: amountText)
+        return .recorded(merchant: merchant, amountText: amountText)
     }
 
     var title: String {
@@ -1080,7 +1082,30 @@ enum CardRepaymentHelper {
     static func markPaid(rule: CardRule, dueDate: Date, calendar: Calendar = .current) {
         var keys = paidCycleKeys
         keys.insert(paidCycleKey(rule: rule, dueDate: dueDate, calendar: calendar))
-        paidCycleKeys = keys
+        // Overnight round17：順手清走一年前嘅已還週期，唔好
+        // UserDefaults 無限增長（catch-up／訂閱隱藏 key 早已
+        // 有清理，呢度一直漏咗）。以今次還款日做參考，啱啱
+        // 標記嗰期永遠保留；相關還款日只睇上月逾期窗口，
+        // 一年前嘅 key 已經冇去重用途。
+        paidCycleKeys = prunedPaidCycleKeys(keys, reference: dueDate, calendar: calendar)
+    }
+
+    /// key 尾段係還款日 yyyy-MM-dd；過咗 400 日嘅清走。
+    /// 解析唔到／未來日期保留（寧願唔重彈已還提醒）。
+    static func prunedPaidCycleKeys(_ keys: Set<String>, reference: Date, calendar: Calendar = .current) -> Set<String> {
+        let cutoff = calendar.date(byAdding: .day, value: -400,
+                                   to: calendar.startOfDay(for: reference)) ?? reference
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return keys.filter { key in
+            guard let last = key.split(separator: "|").last,
+                  let date = formatter.date(from: String(last)) else {
+                return true
+            }
+            return date >= cutoff
+        }
     }
 
     // MARK: Catch-up 補排去重（identifier 集合）
@@ -1407,7 +1432,7 @@ struct CardRepaymentBannerView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .confirmationDialog(
             pendingRule.map { rule in
-                AppLanguage.text("標記 \(rule.name) 已還款？", "Mark \(DisplayNames.localized(rule.name)) as paid?")
+                AppLanguage.text("標記 \(NotificationHelper.displayCardName(rule.name)) 已還款？", "Mark \(NotificationHelper.displayCardName(rule.name)) as paid?")
             } ?? "",
             isPresented: Binding(
                 get: { pendingRule != nil },
@@ -1457,7 +1482,7 @@ struct CardRepaymentBannerView: View {
             .font(.subheadline.weight(.bold))
             .frame(minWidth: 52, minHeight: 44)
             // Round16：多張卡時「已還」掣要講明邊張卡。
-            .accessibilityLabel(AppLanguage.text("標記 \(DisplayNames.localized(item.rule.name)) 已還款", "Mark \(DisplayNames.localized(item.rule.name)) as paid"))
+            .accessibilityLabel(AppLanguage.text("標記 \(NotificationHelper.displayCardName(item.rule.name)) 已還款", "Mark \(NotificationHelper.displayCardName(item.rule.name)) as paid"))
             .buttonStyle(.bordered)
             .tint(Theme.accent)
         }
@@ -1487,7 +1512,7 @@ struct CardRepaymentBannerView: View {
         } else {
             when = AppLanguage.text("仲有 \(item.daysUntil) 日", "in \(item.daysUntil)d")
         }
-        return DisplayNames.localized(item.rule.name) + AppLanguage.text("・", " · ")
+        return NotificationHelper.displayCardName(item.rule.name) + AppLanguage.text("・", " · ")
             + AppLanguage.text("結欠 ", "Balance ")
             + FeatureStore.maskedBalanceText(item.balanceMinor)
             + "・" + formatter.string(from: item.dueDate)
@@ -1620,7 +1645,7 @@ struct CardRepaymentReminderView: View {
         let options = Array(Set([7, 3, 1, 0] + selected)).sorted(by: >)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(DisplayNames.localized(rule.name))
+                Text(NotificationHelper.displayCardName(rule.name))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
@@ -1672,8 +1697,8 @@ struct CardRepaymentReminderView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(AppLanguage.text(
-                            "提前 \(days) 日提醒\(DisplayNames.localized(rule.name))",
-                            "Remind \(days) day(s) before \(DisplayNames.localized(rule.name)) due"))
+                            "提前 \(days) 日提醒\(NotificationHelper.displayCardName(rule.name))",
+                            "Remind \(days) day(s) before \(NotificationHelper.displayCardName(rule.name)) due"))
                         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
                     }
                 }
@@ -1940,6 +1965,9 @@ struct CaptureChecklistView: View {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         notificationDenied = settings.authorizationStatus == .denied
         NotificationHelper.lastKnownAuthorizationDenied = notificationDenied
+        // Overnight round17：未決定一樣彈唔到，唔好消耗去重 marker。
+        NotificationHelper.lastKnownAuthorizationUnavailable =
+            !NotificationHelper.canDeliverImmediately(status: settings.authorizationStatus)
         switch settings.authorizationStatus {
         case .authorized, .provisional, .ephemeral:
             notificationAuthorized = true

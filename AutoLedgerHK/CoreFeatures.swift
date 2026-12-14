@@ -1434,8 +1434,12 @@ enum UserFacingError {
 /// Preset values are stored in Chinese for compatibility; translate only for display.
 enum DisplayNames {
     static func localized(_ value: String) -> String {
-        guard AppLanguage.isEnglish else { return value }
-        return english(value)
+        // Overnight round17：還原／匯入嘅 padded 名（" 信用卡 "）
+        // 以前對唔到英文 map，通知／banner 出返中文 padded 名；
+        // 顯示前 trim，未知自訂名都唔好帶住頭尾空白。
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard AppLanguage.isEnglish else { return trimmed }
+        return english(trimmed)
     }
 
     /// Round25：唔理介面語言都俾英文名——搜尋要中英兩邊都搵到
@@ -1526,21 +1530,38 @@ enum NotificationHelper {
     // 將佢當唔安全 static mutable state 警告／報錯。
     nonisolated(unsafe) static var lastKnownAuthorizationDenied = false
 
+    /// Overnight round17：最近一次已知系統授權係咪「而家彈唔到」
+    /// （被拒、未決定或者未知狀態）。未決定嗰陣即時通知同
+    /// catch-up 補排一樣送唔到，唔可以消耗去重 marker——
+    /// 以前只擋 denied，用戶未答授權框／未被問過嗰陣彈嘅
+    /// 預算／異常／卡補排會靜靜消失，開返授權都唔再提醒。
+    /// 預設 false（未查過就照舊行為，唔擋通知）。
+    nonisolated(unsafe) static var lastKnownAuthorizationUnavailable = false
+
     /// 只可以喺用家睇得到嘅場合呼叫（開 app／引導頁關閉／設定頁開掣）；
     /// App Intent 背景擷取唔可以呼叫呢度彈授權框（見 notifyCapture）。
     static func requestAuthorization(completion: ((Bool) -> Void)? = nil) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
             lastKnownAuthorizationDenied = !granted
+            lastKnownAuthorizationUnavailable = !granted
             if let completion {
                 DispatchQueue.main.async { completion(granted) }
+            }
+            if granted {
+                // Overnight round17：授權啱啱批咗即刻重排卡提醒。
+                // 設定頁開掣嗰陣 refresh 同授權框同時出發，refresh
+                // 見到未決定會跳過 catch-up（唔消耗 marker）；冇呢步
+                // 要等下次開 app 先補排到，用戶以為開咗都冇提醒。
+                DispatchQueue.main.async { refreshCardReminders() }
             }
         }
     }
 
-    /// 擷取通知可唔可以排：只有系統已授權（包括 provisional／ephemeral）
-    /// 先排。未決定（notDetermined）／被拒／未知狀態一律唔排、唔彈授權框——
-    /// 授權只喺開 app、引導頁或者設定頁開掣嗰陣要求。
-    static func canScheduleCaptureNotification(status: UNAuthorizationStatus) -> Bool {
+    /// 而家排即時／補排通知送唔送到：只有系統已授權
+    /// （包括 provisional／ephemeral）先送到。未決定／被拒／
+    /// 未知狀態一律送唔到，唔可以消耗去重 marker。
+    /// 未來日期嘅 calendar 提醒唔受影響（開返授權就送達）。
+    static func canDeliverImmediately(status: UNAuthorizationStatus) -> Bool {
         switch status {
         case .authorized, .provisional, .ephemeral:
             return true
@@ -1551,10 +1572,19 @@ enum NotificationHelper {
         }
     }
 
+    /// 擷取通知可唔可以排：同 canDeliverImmediately 一樣，
+    /// 未決定／被拒唔排、唔彈授權框——授權只喺開 app、
+    /// 引導頁或者設定頁開掣嗰陣要求。
+    static func canScheduleCaptureNotification(status: UNAuthorizationStatus) -> Bool {
+        canDeliverImmediately(status: status)
+    }
+
     static func isAuthorizationDenied() async -> Bool {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         let denied = settings.authorizationStatus == .denied
         lastKnownAuthorizationDenied = denied
+        lastKnownAuthorizationUnavailable = !canDeliverImmediately(
+            status: settings.authorizationStatus)
         return denied
     }
 
@@ -1588,18 +1618,42 @@ enum NotificationHelper {
         }
     }
 
+    /// 通知入面嘅商戶名：trim 頭尾空白，空白商戶（捷徑／還原
+    /// 寫入）用「未知商戶」頂上，唔好出「支出 HK$68.00・」。
+    static func displayMerchant(_ merchant: String) -> String {
+        let trimmed = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty
+            ? AppLanguage.text("未知商戶", "Unknown merchant")
+            : trimmed
+    }
+
+    /// 卡名顯示（通知／banner／設定行共用）：跟語言、trim，
+    /// 空白卡名用「信用卡／Credit card」頂上。
+    static func displayCardName(_ cardName: String) -> String {
+        let localized = DisplayNames.localized(cardName)
+        return localized.isEmpty
+            ? AppLanguage.text("信用卡", "Credit card")
+            : localized
+    }
+
     /// 卡提醒內文（純文字，可測）：英文單數唔寫「1 day(s)」。
+    /// Overnight round17：卡名 trim，空白卡名（還原／舊數據）
+    /// 用「信用卡／Credit card」頂上，唔好出「 仲有 1 日…」。
     static func cardReminderBody(cardName: String, isStatement: Bool, daysBeforeDue: Int) -> String {
+        let trimmed = cardName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty
+            ? AppLanguage.text("信用卡", "Credit card")
+            : trimmed
         if isStatement {
-            return cardName + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance.")
+            return name + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance.")
         }
         if daysBeforeDue <= 0 {
-            return cardName + AppLanguage.text(" 今日還款到期，記得還款。", " payment is due today. Don't forget to pay.")
+            return name + AppLanguage.text(" 今日還款到期，記得還款。", " payment is due today. Don't forget to pay.")
         }
         if daysBeforeDue == 1 {
-            return cardName + AppLanguage.text(" 仲有 1 日還款到期，記得還款。", " payment is due in 1 day. Don't forget to pay.")
+            return name + AppLanguage.text(" 仲有 1 日還款到期，記得還款。", " payment is due in 1 day. Don't forget to pay.")
         }
-        return cardName + AppLanguage.text(" 仲有 \(daysBeforeDue) 日還款到期，記得還款。", " payment is due in \(daysBeforeDue) days. Don't forget to pay.")
+        return name + AppLanguage.text(" 仲有 \(daysBeforeDue) 日還款到期，記得還款。", " payment is due in \(daysBeforeDue) days. Don't forget to pay.")
     }
 
     static func notify(title: String, body: String, identifier: String) {
@@ -1626,7 +1680,7 @@ enum NotificationHelper {
             : (formatted.hasPrefix("HKD ")
                 ? "HK$" + String(formatted.dropFirst("HKD ".count))
                 : formatted)
-        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + transaction.merchant
+        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + displayMerchant(transaction.merchant)
         if transaction.status == .confirmed {
             let title = transaction.direction == .transfer
                 ? AppLanguage.text("轉賬已入帳", "Transfer recorded")
@@ -1701,8 +1755,13 @@ enum NotificationHelper {
         // 再按最新計劃重排，避免 stale 通知。狀態喺 callback 入面先讀，
         // 連續 refresh 嗰陣後到嘅 callback 讀到最新狀態，唔會用舊計劃覆蓋。
         center.getNotificationSettings { settings in
-            let authorizationDenied = settings.authorizationStatus == .denied
-            lastKnownAuthorizationDenied = authorizationDenied
+            // Overnight round17：未決定同被拒一樣，而家彈唔到
+            // catch-up，唔排唔消耗 marker（見
+            // lastKnownAuthorizationUnavailable）。
+            let authorizationUnavailable = !canDeliverImmediately(
+                status: settings.authorizationStatus)
+            lastKnownAuthorizationDenied = settings.authorizationStatus == .denied
+            lastKnownAuthorizationUnavailable = authorizationUnavailable
             center.getPendingNotificationRequests { requests in
                 let stale = requests.map(\.identifier).filter { isCardReminderIdentifier($0) }
                 if !stale.isEmpty {
@@ -1720,7 +1779,8 @@ enum NotificationHelper {
                             // Round6：授權被拒嗰陣唔排 catch-up、唔消耗
                             // marker；用戶開返通知後下次 refresh 補排得返。
                             // 未來 calendar 提醒照排，開返授權就送達。
-                            if authorizationDenied && item.isCatchUp { continue }
+                            // Round17：未決定（授權框未答）同理。
+                            if authorizationUnavailable && item.isCatchUp { continue }
                             desired.append((card: card, item: item))
                         }
                     }
@@ -1854,7 +1914,8 @@ enum NotificationHelper {
         if !FeatureStore.notificationsEnabled { return }
         // Round6：明知系統授權被拒就唔消耗去重 marker（見
         // lastKnownAuthorizationDenied），開返通知後仲提醒到。
-        if lastKnownAuthorizationDenied { return }
+        // Round17：未決定／未知狀態一樣彈唔到，一樣唔消耗。
+        if lastKnownAuthorizationDenied || lastKnownAuthorizationUnavailable { return }
         // v4.1.6：異常提醒唔再只睇 HKD，任何貨幣都先換算做港幣先同門檻比。
         let anomalyNotified = UserDefaults.standard.stringArray(forKey: anomalyNotifiedKey) ?? []
         if isAnomalousExpense(newTransaction) && !anomalyNotified.contains(newTransaction.fingerprint) {
@@ -1867,7 +1928,7 @@ enum NotificationHelper {
                                              currencyCode: newTransaction.currencyCode)
             notify(
                 title: AppLanguage.text("異常消費提醒", "Unusual spending alert"),
-                body: newTransaction.merchant + AppLanguage.text(" 支出 ", " spent ") + (FeatureStore.hideBalances ? "****" : LedgerFormat.hkd(amountHKDMinor)) + AppLanguage.text("，請核對。", " — please check."),
+                body: displayMerchant(newTransaction.merchant) + AppLanguage.text(" 支出 ", " spent ") + (FeatureStore.hideBalances ? "****" : LedgerFormat.hkd(amountHKDMinor)) + AppLanguage.text("，請核對。", " — please check."),
                 identifier: "anomaly-" + newTransaction.fingerprint
             )
         }
@@ -1876,6 +1937,13 @@ enum NotificationHelper {
         if !FeatureVisibilityPolicy.budgetAlertsAllowed(
             budgetEnabled: FeatureStore.featureBudgetEnabled,
             overBudgetAlertsEnabled: FeatureStore.overBudgetAlertsEnabled) { return }
+        // Overnight round17：預算提醒講緊今個月，觸發交易唔係
+        // 今個月（確認上月待確認、編輯舊交易、未來日期）就唔好
+        // 彈兼消耗今月 marker——嗰筆冇改變今月總額，彈出嚟
+        // 只會令人以為啱啱嗰筆令佢超支。異常提醒喺上面，
+        // 唔受呢個月份閘門影響。
+        let month = LedgerFormat.month(byAdding: 0, to: Date())
+        guard LedgerFormat.isSameMonth(newTransaction.createdAt, as: month) else { return }
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         let hasMonthlyBudget = budgetHKD > 0 && budgetHKD.isFinite
         // Round3：分類預算同總預算獨立——冇設總預算都要查分類。
@@ -1883,7 +1951,6 @@ enum NotificationHelper {
         if !hasMonthlyBudget && categoryBudgets.isEmpty { return }
         let descriptor = FetchDescriptor<LedgerTransaction>()
         guard let all = try? context.fetch(descriptor) else { return }
-        let month = LedgerFormat.month(byAdding: 0, to: Date())
         // Round9：預算計交易所屬帳本，唔係目前顯示緊嘅帳本——
         // 確認／編輯其他帳本交易嗰陣，唔好攞目前帳本總額誤報／漏報。
         let ledgerName = newTransaction.ledgerName.isEmpty
@@ -2185,8 +2252,12 @@ enum RecurringGenerator {
                     accountName: rule.accountName.isEmpty ? "信用卡" : rule.accountName,
                     note: "定期交易自動產生"
                 )
-                if builtinCategory == nil, !rule.categoryRaw.isEmpty {
-                    transaction.customCategoryName = rule.categoryRaw
+                // Round16：規則分類全空格（還原）唔當自訂分類，
+                // padded 名 trim 先存，同顯示／篩選對返。
+                let ruleCustomCategory = LedgerSearch
+                    .normalizedCustomCategoryName(rule.categoryRaw)
+                if builtinCategory == nil, !ruleCustomCategory.isEmpty {
+                    transaction.customCategoryName = ruleCustomCategory
                 }
                 // 定期交易入目前帳本，唔好跌返去預設「個人」帳本唔見咗。
                 transaction.ledgerName = FeatureStore.currentLedger
@@ -2959,7 +3030,10 @@ enum BackupHelper {
             ? "個人"
             : (FeatureStore.canonicalLedgerName(
                 itemLedger, among: ledgerDisplayNames) ?? itemLedger))
-        assign(\.customCategoryName, item.customCategoryName)
+        // Round16：自訂分類名同帳本名一樣 trim 先入庫，全空格
+        // 當冇自訂分類，唔好還原完顯示空白分類。
+        assign(\.customCategoryName,
+               LedgerSearch.normalizedCustomCategoryName(item.customCategoryName))
         assign(\.splitInfo, item.splitInfo)
         assign(\.cashbackMinor,
                min(FeatureStore.maxConvertedMinor, max(0, item.cashbackMinor)))
@@ -3090,7 +3164,7 @@ enum BackupHelper {
                 ? "個人"
                 : (FeatureStore.canonicalLedgerName(
                     itemLedger, among: ledgerDisplayNames) ?? itemLedger)
-            transaction.customCategoryName = item.customCategoryName
+            transaction.customCategoryName = LedgerSearch.normalizedCustomCategoryName(item.customCategoryName)
             transaction.splitInfo = item.splitInfo
             transaction.cashbackMinor = min(FeatureStore.maxConvertedMinor, max(0, item.cashbackMinor))
             transaction.tags = item.tags
@@ -9912,8 +9986,14 @@ enum LocalAIAnswer {
         }
         if let custom = matchedCustomCategory(in: query) {
             let direction: TransactionDirection = asksIncome ? .income : .expense
+            // Round16：交易自訂名 padded（還原／匯入）以前 exact
+            // match 唔中清單名，問嗰個分類答 0；兩邊 trim 先比。
+            let customName = LedgerSearch.normalizedCustomCategoryName(custom.name)
             let total = scoped
-                .filter { $0.customCategoryName == custom.name && $0.direction == direction }
+                .filter {
+                    LedgerSearch.normalizedCustomCategoryName($0.customCategoryName)
+                        == customName && $0.direction == direction
+                }
                 .reduce(0) {
                     FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
                 }
@@ -10006,7 +10086,8 @@ enum LocalAIAnswer {
             .map { transaction -> [String: Any] in
                 return [
                     "date": isoFormatter.string(from: transaction.createdAt),
-                    "category": transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName,
+                    // Round16：全空格自訂名以前俾 AI 摘要空白分類。
+                    "category": transaction.displayedCategoryName,
                     "merchant": transaction.merchant,
                     "amountMinor": transaction.amountMinor,
                     "currencyCode": transaction.currencyCode,

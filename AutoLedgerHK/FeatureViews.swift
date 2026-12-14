@@ -131,8 +131,9 @@ enum WidgetSnapshot {
                     }
                     if transaction.createdAt >= monthStart && transaction.createdAt < nextMonth {
                         monthExpense = FeatureStore.saturatingAddMinor(monthExpense, converted)
-                        let cat = transaction.customCategoryName.isEmpty
-                            ? transaction.categoryRaw : transaction.customCategoryName
+                        // Round16：全空格自訂名以前喺 widget donut
+                        // 出一行空白分類，同 app 篩選對唔上。
+                        let cat = transaction.displayedCategoryName
                         catTotals[cat] = FeatureStore.saturatingAddMinor(
                             catTotals[cat, default: 0], converted)
                     }
@@ -150,8 +151,8 @@ enum WidgetSnapshot {
                         minor: FeatureStore.convertedMinor(for: tx),
                         direction: tx.directionRaw,
                         date: tx.createdAt.timeIntervalSince1970,
-                        category: tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName,
-                        categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName),
+                        category: tx.displayedCategoryName,
+                        categoryEn: DisplayNames.english(tx.displayedCategoryName),
                         needsReview: tx.needsReview)
         }
         // recentTx 已係 top-3 排序好（見上），直接 map。
@@ -159,8 +160,8 @@ enum WidgetSnapshot {
             RecentItem(merchant: String(tx.merchant.prefix(24)),
                        minor: FeatureStore.convertedMinor(for: tx),
                        date: tx.createdAt.timeIntervalSince1970,
-                       category: tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName,
-                       categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName),
+                       category: tx.displayedCategoryName,
+                       categoryEn: DisplayNames.english(tx.displayedCategoryName),
                        direction: tx.directionRaw)
         }
         // 同額用名稱定序，唔係 dictionary 排序令分類次序／顏色每次跳。
@@ -339,7 +340,7 @@ enum WidgetSnapshot {
                     tx.status = .confirmed
                     tx.needsReview = false
                 }
-                let learned = tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName
+                let learned = tx.displayedCategoryName
                 FeatureStore.learn(merchant: tx.merchant, categoryRaw: learned, accountName: tx.accountName)
                 tx.cashbackMinor = CashbackHelper.cashbackMinor(for: tx)
                 confirmedForAlerts.append(tx)
@@ -1094,7 +1095,9 @@ struct CardRulesView: View {
                 TextField(AppLanguage.text("回贈率 %，例如 2", "Cashback %, e.g. 2", code: appLanguage), text: $cashbackText)
                     .keyboardType(.decimalPad)
                 Button(AppLanguage.text("新增並設定提醒", "Add Card & Set Reminder", code: appLanguage)) { addCard() }
-                    .disabled(name.isEmpty)
+                    // Overnight round17：全空白卡名以前撳得到，
+                    // 提醒／banner 出空白名又配對唔到戶口。
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .listRowBackground(Theme.card)
         }
@@ -1112,7 +1115,9 @@ struct CardRulesView: View {
     private func addCard() {
         let parsedCashback = Double(cashbackText) ?? 0
         cards.append(CardRule(
-            name: name,
+            // Overnight round17：padded 卡名（" 信用卡 "）配對唔到
+            // 戶口、英文介面又譯唔到，存入前 trim。
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             statementDay: min(max(Int(statementText) ?? 1, 1), 28),
             dueDay: min(max(Int(dueText) ?? 21, 1), 28),
             cashbackPercent: parsedCashback.isFinite && parsedCashback > 0 ? parsedCashback : 0

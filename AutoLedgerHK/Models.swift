@@ -341,6 +341,18 @@ final class LedgerTransaction {
         ExpenseCategory(rawValue: categoryRaw) ?? .other
     }
 
+    /// 畫面／學習／摘要用嘅分類名（自訂優先）。
+    /// Overnight round16：round11 只修咗搜尋／篩選，行標籤、
+    /// 待確認 chip、widget 分類、AI 摘要、商戶學習仲用緊
+    /// `customCategoryName.isEmpty ? categoryRaw : custom`，
+    /// 全空格自訂名（還原／匯入）嗰陣顯示空白、學習規則
+    /// 俾 learn() 嘅空分類守衛成條丟棄。全 app 統一經呢度。
+    var displayedCategoryName: String {
+        LedgerSearch.displayedCategory(
+            customCategoryName: customCategoryName,
+            categoryRaw: categoryRaw)
+    }
+
     var source: TransactionSource {
         TransactionSource(rawValue: sourceRaw) ?? .manual
     }
@@ -641,9 +653,17 @@ enum LedgerSearch {
     /// 篩選選單仲多一行空白選項。搜尋／篩選／選項共用呢度。
     static func displayedCategory(customCategoryName: String,
                                   categoryRaw: String) -> String {
-        let custom = customCategoryName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let custom = normalizedCustomCategoryName(customCategoryName)
         return custom.isEmpty ? categoryRaw : custom
+    }
+
+    /// 寫入前正規化自訂分類名：trim 前後空白，全空格當冇自訂
+    /// 分類（round16：編輯儲存／備份還原／合併／定期產生
+    /// 以前原樣寫入，全空格名一路留喺庫入面顯示空白）。
+    /// 自訂分類建立嗰陣本身有 trim，padded 名只嚟自還原／
+    /// 匯入，trim 唔會改到用戶真名。
+    static func normalizedCustomCategoryName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 一筆交易可搜尋欄位。分類用顯示嗰個（自訂優先）＋中英兩名，
@@ -1631,8 +1651,12 @@ extension TransactionImporter {
                     && BankMessageParser.isRealMerchantName(candidate.merchant) {
                     existing.merchant = candidate.merchant
                     existing.categoryRaw = candidate.categoryRaw
-                    if !candidate.customCategoryName.isEmpty {
-                        existing.customCategoryName = candidate.customCategoryName
+                    // Round16：candidate 全空格自訂名唔可以蓋走
+                    // existing 好地地嘅自訂分類；padded 名 trim 先存。
+                    let candidateCustom = LedgerSearch
+                        .normalizedCustomCategoryName(candidate.customCategoryName)
+                    if !candidateCustom.isEmpty {
+                        existing.customCategoryName = candidateCustom
                     }
                     merchantUpgraded = true
                 } else if !BankMessageParser.isRealMerchantName(existing.merchant)

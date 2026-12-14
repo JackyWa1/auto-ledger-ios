@@ -1785,8 +1785,11 @@ enum SubscriptionReminderLogic {
     }
 
     static func reminderKey(rule: RecurringRule, date: Date, isExpiry: Bool, calendar: Calendar = .current) -> String {
+        // Overnight round17：padded 貨幣（" hkd "，還原／匯入）
+        // 以前同 "HKD" 係唔同 key，隱藏咗嘅提醒會重現。
         rule.id + "|" + (isExpiry ? "expiry" : "due") + "|" + dayKey(date, calendar: calendar)
-            + "|" + String(rule.amountMinor) + "|" + rule.currencyCode.uppercased()
+            + "|" + String(rule.amountMinor) + "|"
+            + rule.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
     }
 
     /// Round9 之前嘅 key 格式，淨係用嚟認返用戶已經隱藏咗嘅提醒。
@@ -1830,7 +1833,9 @@ enum SubscriptionReminderLogic {
                       calendar: Calendar = .current) -> [Item] {
         var result: [Item] = []
         for rule in rules where rule.enabled && rule.isExpenseRule
-            && rule.frequencyRaw.lowercased() != "daily" {
+            // Overnight round17：padded " Daily " 以前認唔到，
+            // 每日規則照日日 nag（direction 早已 trim，頻率漏咗）。
+            && rule.frequencyRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "daily" {
             let dueDate = SubscriptionDueDate.nextDueDate(for: rule, from: reference, calendar: calendar)
             let dueDays = SubscriptionDueDate.daysUntil(dueDate, from: reference, calendar: calendar)
             let expiry = expiryDate(rule.id)

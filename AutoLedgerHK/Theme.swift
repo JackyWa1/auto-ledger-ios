@@ -662,9 +662,15 @@ struct CategoryIconView: View {
         size * min(max(iconScale, 1), 1.5)
     }
 
+    // Round16：padded 自訂名（還原／匯入）以前 exact match 唔到
+    // 清單，跌返內置覆寫圖示／顏色，同顯示名對唔上；trim 先查。
+    private var trimmedCustomCategoryName: String {
+        LedgerSearch.normalizedCustomCategoryName(customCategoryName)
+    }
+
     private var customIcon: String? {
-        if !customCategoryName.isEmpty {
-            if let custom = FeatureStore.customCategories.first(where: { $0.name == customCategoryName }) {
+        if !trimmedCustomCategoryName.isEmpty {
+            if let custom = FeatureStore.customCategories.first(where: { $0.name == trimmedCustomCategoryName }) {
                 return custom.icon
             }
         }
@@ -675,8 +681,8 @@ struct CategoryIconView: View {
     }
 
     private var iconColor: Color {
-        if !customCategoryName.isEmpty {
-            if let custom = FeatureStore.customCategories.first(where: { $0.name == customCategoryName }) {
+        if !trimmedCustomCategoryName.isEmpty {
+            if let custom = FeatureStore.customCategories.first(where: { $0.name == trimmedCustomCategoryName }) {
                 return Color(hex: custom.colorHex)
             }
         }

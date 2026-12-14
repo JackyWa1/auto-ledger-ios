@@ -293,7 +293,7 @@ struct TransactionEditorView: View {
                 _note = State(initialValue: transaction.note)
                 _destinationAccount = State(initialValue: transaction.destinationAccount)
             }
-            _customCategoryName = State(initialValue: transaction.customCategoryName)
+            _customCategoryName = State(initialValue: LedgerSearch.normalizedCustomCategoryName(transaction.customCategoryName))
             _tags = State(initialValue: TagStore.tags(for: transaction))
             // model 欄位（見圖入帳貼嘅相）優先，舊 UserDefaults 後備。
             let storedReceipt = transaction.receiptPhotoData
@@ -314,6 +314,20 @@ struct TransactionEditorView: View {
             _receiptData = State(initialValue: nil)
             _receiptImage = State(initialValue: nil)
         }
+    }
+
+    /// Round16：自訂分類名正規化（trim、全空格當冇）＋顯示名。
+    /// 以前全空格自訂名令分類行／VoiceOver 讀空白、picker 出
+    /// 「（已刪除分類）   」、冇填商戶嗰陣商戶名變全空格、
+    /// 學習規則俾 learn() 成條丟棄、儲存仲原樣寫返入庫。
+    private var normalizedCustomCategoryName: String {
+        LedgerSearch.normalizedCustomCategoryName(customCategoryName)
+    }
+
+    private var displayedCategoryName: String {
+        LedgerSearch.displayedCategory(
+            customCategoryName: customCategoryName,
+            categoryRaw: category.rawValue)
     }
 
     // note 開頭「轉入：XXX」拆做（轉入戶口，剩低備註），「・」係分隔符。
@@ -497,7 +511,7 @@ struct TransactionEditorView: View {
                                     .foregroundStyle(Theme.text)
                                 Spacer()
                                 CategoryIconView(category: category, customCategoryName: customCategoryName, size: 28)
-                                Text(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))
+                                Text(DisplayNames.localized(displayedCategoryName))
                                     .foregroundStyle(Theme.secondaryText)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.trailing)
@@ -507,20 +521,30 @@ struct TransactionEditorView: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                        .accessibilityLabel(AppLanguage.text("分類，\(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))", "Category, \(customCategoryName.isEmpty ? category.localizedLabel : DisplayNames.localized(customCategoryName))", code: appLanguage))
+                        .accessibilityLabel(AppLanguage.text("分類，\(DisplayNames.localized(displayedCategoryName))", "Category, \(DisplayNames.localized(displayedCategoryName))", code: appLanguage))
                         .accessibilityHint(AppLanguage.text("撳入去揀分類", "Choose a category", code: appLanguage))
-                        if !FeatureStore.customCategories.isEmpty || !customCategoryName.isEmpty {
+                        if !FeatureStore.customCategories.isEmpty || !normalizedCustomCategoryName.isEmpty {
                             Picker(AppLanguage.text("自訂分類", "Custom Category", code: appLanguage), selection: $customCategoryName) {
                                 Text(AppLanguage.text("（用內置分類）", "(Use built-in category)", code: appLanguage)).tag("")
                                 // Round8：自訂分類已刪除／改名嗰陣，舊名
                                 // 都要顯示到（以前 picker 空白、儲存照保留舊名）。
-                                if !customCategoryName.isEmpty,
-                                   !FeatureStore.customCategories.contains(where: { $0.name == customCategoryName }) {
-                                    Text(AppLanguage.text("（已刪除分類）", "(Deleted category) ", code: appLanguage) + DisplayNames.localized(customCategoryName))
+                                if !normalizedCustomCategoryName.isEmpty,
+                                   !FeatureStore.customCategories.contains(where: {
+                                       LedgerSearch.normalizedCustomCategoryName($0.name)
+                                           == normalizedCustomCategoryName
+                                   }) {
+                                    Text(AppLanguage.text("（已刪除分類）", "(Deleted category) ", code: appLanguage) + DisplayNames.localized(normalizedCustomCategoryName))
                                         .tag(customCategoryName)
                                 }
-                                ForEach(FeatureStore.customCategories) { custom in
-                                    Text(DisplayNames.localized(custom.name)).tag(custom.name)
+                                // Round16：清單名 padded 都用 trim 後做 tag，
+                                // 同正規化咗嘅 selection 對返；全空格名
+                                // 唔出空白選項（tag 會同內置嗰行撞）。
+                                ForEach(FeatureStore.customCategories.filter {
+                                    !LedgerSearch.normalizedCustomCategoryName($0.name).isEmpty
+                                }) { custom in
+                                    Text(DisplayNames.localized(
+                                        LedgerSearch.normalizedCustomCategoryName(custom.name)))
+                                        .tag(LedgerSearch.normalizedCustomCategoryName(custom.name))
                                 }
                             }
                         }
@@ -859,7 +883,7 @@ struct TransactionEditorView: View {
         // Round8：冇填商戶嗰陣用緊自訂分類就用自訂名做說明，
         // 唔好顯示返底層內置分類名同用戶揀嘅唔同。
         let finalMerchant = trimmedMerchant.isEmpty
-            ? (customCategoryName.isEmpty ? category.rawValue : customCategoryName)
+            ? displayedCategoryName
             : trimmedMerchant
         let savedNote = finalNote
         // Round10：轉俾自己冇意思又會令結餘靜靜雞唔郁，儲存嗰陣擋走
@@ -891,7 +915,7 @@ struct TransactionEditorView: View {
             existing.accountName = accountName
             existing.note = savedNote
             existing.destinationAccount = savedDestination
-            existing.customCategoryName = customCategoryName
+            existing.customCategoryName = normalizedCustomCategoryName
             // Round8：方向改走支出（收入／轉帳）要清回贈——以前
             // 留住舊 cashbackMinor，回贈總數照計一筆唔係支出嘅交易。
             // 待確認支出都重算，確認嗰陣再算一次結果一致。
@@ -920,7 +944,7 @@ struct TransactionEditorView: View {
                 note: savedNote
             )
             newTransaction.ledgerName = FeatureStore.currentLedger
-            newTransaction.customCategoryName = customCategoryName
+            newTransaction.customCategoryName = normalizedCustomCategoryName
             newTransaction.destinationAccount = savedDestination
             if direction == .expense {
                 newTransaction.cashbackMinor = CashbackHelper.cashbackMinor(for: newTransaction)
@@ -950,7 +974,7 @@ struct TransactionEditorView: View {
         // Round8：只學用戶真係填嘅商戶、而且唔係轉帳——以前冇填
         // 商戶會學「餐飲→餐飲」、轉帳對手會學做消費分類，污染規則。
         if !trimmedMerchant.isEmpty && direction != .transfer {
-            let learnedCategory = customCategoryName.isEmpty ? category.rawValue : customCategoryName
+            let learnedCategory = displayedCategoryName
             FeatureStore.learn(merchant: finalMerchant, categoryRaw: learnedCategory, accountName: accountName)
         }
         // Round9：手動新增／編輯以前唔 check 預算／異常，
@@ -971,6 +995,13 @@ struct CategoryGridView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @Binding var selected: ExpenseCategory
     var customSelected: Binding<String>? = nil
+
+    /// Round16：全空格自訂名當冇揀自訂分類，內置分類照出
+    /// selected 高亮／trait（以前兩邊都唔係 selected）。
+    private var hasCustomSelection: Bool {
+        !LedgerSearch.normalizedCustomCategoryName(
+            customSelected?.wrappedValue ?? "").isEmpty
+    }
 
     // 自訂分類 icon 如果係單個 emoji 就直接顯示文字，唔係就當 SF Symbol 顯示。
     private func isEmojiIcon(_ icon: String) -> Bool {
@@ -995,7 +1026,7 @@ struct CategoryGridView: View {
                                     VStack(spacing: 6) {
                                         CategoryIconView(category: category, size: 52, showBackground: false)
                                             .background(
-                                                selected == category && (customSelected?.wrappedValue ?? "").isEmpty
+                                                selected == category && !hasCustomSelection
                                                     ? Theme.categoryColor(category).opacity(0.35)
                                                     : Theme.card
                                             )
@@ -1003,7 +1034,7 @@ struct CategoryGridView: View {
                                             .overlay(
                                                 Circle()
                                                     .stroke(
-                                                        selected == category && (customSelected?.wrappedValue ?? "").isEmpty ? Theme.categoryColor(category) : Color.clear,
+                                                        selected == category && !hasCustomSelection ? Theme.categoryColor(category) : Color.clear,
                                                         lineWidth: 2
                                                     )
                                             )
@@ -1017,7 +1048,7 @@ struct CategoryGridView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityAddTraits(selected == category && (customSelected?.wrappedValue ?? "").isEmpty ? [.isButton, .isSelected] : [.isButton])
+                                .accessibilityAddTraits(selected == category && !hasCustomSelection ? [.isButton, .isSelected] : [.isButton])
                             }
                         }
                         if !FeatureStore.customCategories.isEmpty {
@@ -1027,9 +1058,12 @@ struct CategoryGridView: View {
                             // A11y Round4：AX 字級 4 欄每格約 75pt（375pt），
                         // 分類名 caption 兩行都截斷；AX 改 2 欄。
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 16) {
-                                ForEach(FeatureStore.customCategories) { custom in
+                                ForEach(FeatureStore.customCategories.filter {
+                                    !LedgerSearch.normalizedCustomCategoryName($0.name).isEmpty
+                                }) { custom in
                                     Button {
-                                        customSelected?.wrappedValue = custom.name
+                                        customSelected?.wrappedValue =
+                                            LedgerSearch.normalizedCustomCategoryName(custom.name)
                                         dismiss()
                                     } label: {
                                         VStack(spacing: 6) {
@@ -1038,7 +1072,7 @@ struct CategoryGridView: View {
                                                     .font(.title3)
                                                     .frame(width: 52, height: 52)
                                                     .background(
-                                                        (customSelected?.wrappedValue ?? "") == custom.name
+                                                        LedgerSearch.normalizedCustomCategoryName(customSelected?.wrappedValue ?? "") == LedgerSearch.normalizedCustomCategoryName(custom.name)
                                                             ? Theme.accent.opacity(0.35)
                                                             : Theme.card
                                                     )
@@ -1050,13 +1084,14 @@ struct CategoryGridView: View {
                                                     .foregroundStyle(Theme.accent)
                                                     .frame(width: 52, height: 52)
                                                     .background(
-                                                        (customSelected?.wrappedValue ?? "") == custom.name
+                                                        LedgerSearch.normalizedCustomCategoryName(customSelected?.wrappedValue ?? "") == LedgerSearch.normalizedCustomCategoryName(custom.name)
                                                             ? Theme.accent.opacity(0.35)
                                                             : Theme.card
                                                     )
                                                     .clipShape(Circle())
                                             }
-                                            Text(DisplayNames.localized(custom.name))
+                                            Text(DisplayNames.localized(
+                                                LedgerSearch.normalizedCustomCategoryName(custom.name)))
                                                 .font(.caption)
                                                 .foregroundStyle(Theme.text)
                                                 .lineLimit(2)
@@ -1068,7 +1103,7 @@ struct CategoryGridView: View {
                                     .buttonStyle(.plain)
                                     // A11y Round4：自訂分類以前冇 selected trait，
                                     // VoiceOver 唔知揀緊邊個（內置分類一直有）。
-                                    .accessibilityAddTraits((customSelected?.wrappedValue ?? "") == custom.name ? [.isButton, .isSelected] : [.isButton])
+                                    .accessibilityAddTraits(LedgerSearch.normalizedCustomCategoryName(customSelected?.wrappedValue ?? "") == LedgerSearch.normalizedCustomCategoryName(custom.name) ? [.isButton, .isSelected] : [.isButton])
                                 }
                             }
                         }

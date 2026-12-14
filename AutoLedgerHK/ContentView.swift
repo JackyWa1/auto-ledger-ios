@@ -690,6 +690,11 @@ struct LedgerView: View {
                         UserDefaults(suiteName: SharedModelContainer.appGroupID)?.set(false, forKey: "widgetOpenAdd")
                         showingAdd = true
                     }
+                    // Overnight round17：返前景都要重排卡提醒——
+                    // app 留喺記憶體過夜入咗提醒窗口、或者去 iOS
+                    // 設定開返通知權限返嚟，onAppear 唔會再行，
+                    // catch-up 補排同授權旗標更新以前要等下次冷啟動。
+                    NotificationHelper.refreshCardReminders()
                     WidgetSnapshot.update(transactions: transactions)
                 }
             }
@@ -1437,7 +1442,8 @@ struct LedgerView: View {
     }
 
     private func learnConfirmed(_ transaction: LedgerTransaction) {
-        let learnedCategory = transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName
+        // Round16：全空格自訂名以前令 learn() 成條規則丟棄。
+        let learnedCategory = transaction.displayedCategoryName
         FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)
     }
 
@@ -1552,7 +1558,7 @@ struct TransactionRowView: View {
 
     private var detailText: String {
         TransactionDetailPolicy.parts(
-            category: DisplayNames.localized(transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName),
+            category: DisplayNames.localized(transaction.displayedCategoryName),
             account: DisplayNames.localized(transaction.accountName),
             timeText: LedgerFormat.timeText(transaction.createdAt),
             showTime: showTransactionTime,

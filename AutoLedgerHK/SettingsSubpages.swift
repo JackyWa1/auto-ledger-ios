@@ -58,7 +58,12 @@ struct PaymentCaptureView: View {
                         case .send:
                             NotificationHelper.notify(
                                 title: AppLanguage.text("已記錄待確認", "Recorded — pending confirmation", code: appLanguage),
-                                body: AppLanguage.text("支出 HK$68.00・測試商戶", "Expense HK$68.00 · Test merchant", code: appLanguage),
+                                // Overnight round17：隱藏結餘開住嗰陣
+                                // 測試通知都遮金額，同真擷取一致，
+                                // 唔好鎖屏留住金額樣式俾人誤會。
+                                body: FeatureStore.hideBalances
+                                    ? AppLanguage.text("支出 ****・測試商戶", "Expense **** · Test merchant", code: appLanguage)
+                                    : AppLanguage.text("支出 HK$68.00・測試商戶", "Expense HK$68.00 · Test merchant", code: appLanguage),
                                 identifier: "capture-test")
                             testFeedback = AppLanguage.text(
                                 "已送出測試通知。如果睇唔到 banner，拉落通知中心睇下。",

@@ -1038,7 +1038,7 @@ struct PendingTransactionsView: View {
                 ChipView(
                     // A11y Round4：英文模式以前直接出中文 categoryRaw，
                     // 自訂分類名亦俾內置分類蓋住；同交易行 detail 一致。
-                    text: DisplayNames.localized(transaction.customCategoryName.isEmpty ? transaction.categoryRaw : transaction.customCategoryName),
+                    text: DisplayNames.localized(transaction.displayedCategoryName),
                     systemImage: transaction.category.systemImageName,
                     color: Theme.categoryColor(transaction.category)
                 )
