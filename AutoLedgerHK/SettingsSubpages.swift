@@ -270,6 +270,15 @@ struct GeneralSettingsView: View {
         .task {
             notificationDenied = await NotificationHelper.isAuthorizationDenied()
         }
+        .onAppear {
+            // Overnight round47：defaults 入面係變體寫法
+            // （"EN"／"Light"／"slash_ymd"）嗰陣 Picker tag
+            // 對唔上會空白；入頁即寫返正規值，顯示同實際
+            // 行為一致。真怪值跌返預設 tag，一樣唔空白。
+            appLanguage = SettingsValuePolicy.canonicalLanguage(appLanguage)
+            appearance = SettingsValuePolicy.canonicalAppearance(appearance)
+            dateFormat = SettingsValuePolicy.canonicalDateFormat(dateFormat)
+        }
     }
 }
 

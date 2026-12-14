@@ -1217,7 +1217,12 @@ final class HKOvernightLogicTests: XCTestCase {
         XCTAssertEqual(summary.averageExpenseMinor, 1000000)
         XCTAssertEqual(summary.recurringMonthlyMinor, 17800)
         XCTAssertEqual(summary.currentExpenseMinor, 200000)
-        // 預測支出 = max（過去平均， 今月已支 + 定期）= $10,000。
+        // Overnight round45：兩條規則都係 1 號到期（legacy
+        // dayOfMonth=1、冇 nextDate），12 月 15 號今期已經
+        // 到期，今個月未扣定期 = 0，唔再將每月等值 $178
+        // 加落已支雙重計算。
+        XCTAssertEqual(summary.remainingRecurringExpenseMinor, 0)
+        // 預測支出 = max（過去平均， 今月已支 + 未扣定期）= $10,000。
         XCTAssertEqual(summary.predictedExpenseMinor, 1000000)
         XCTAssertEqual(summary.predictedBalanceMinor, 2000000)
 
@@ -1227,12 +1232,14 @@ final class HKOvernightLogicTests: XCTestCase {
         let overspent = ForecastCalculator.summary(
             transactions: transactions, recurringRules: rules,
             ledgerName: "個人", referenceDate: date(2026, 12, 15))
-        XCTAssertEqual(overspent.predictedExpenseMinor, 1517800)
-        XCTAssertEqual(overspent.predictedBalanceMinor, 1482200)
+        XCTAssertEqual(overspent.predictedExpenseMinor, 1500000)
+        XCTAssertEqual(overspent.predictedBalanceMinor, 1500000)
     }
 
     func testRound3ForecastEmptyAndZeroMonths() {
-        // 冇交易：平均 0，預測支出得定期，結餘負數。
+        // 冇交易：平均 0。年費 legacy 規則 12 月 1 號到期，
+        // 12 月 15 號今期已到期、未扣 = 0（round45 現金流
+        // 口徑，唔再每個月攤 $100 入預測），預測支出 0。
         var yearly = RecurringRule(merchant: "年費保險", amountMinor: 120000)
         yearly.frequencyRaw = "yearly"
         let empty = ForecastCalculator.summary(
@@ -1240,8 +1247,10 @@ final class HKOvernightLogicTests: XCTestCase {
             ledgerName: "個人", referenceDate: date(2026, 12, 15))
         XCTAssertEqual(empty.averageIncomeMinor, 0)
         XCTAssertEqual(empty.averageExpenseMinor, 0)
-        XCTAssertEqual(empty.predictedExpenseMinor, 10000)
-        XCTAssertEqual(empty.predictedBalanceMinor, -10000)
+        XCTAssertEqual(empty.recurringMonthlyMinor, 10000)
+        XCTAssertEqual(empty.remainingRecurringExpenseMinor, 0)
+        XCTAssertEqual(empty.predictedExpenseMinor, 0)
+        XCTAssertEqual(empty.predictedBalanceMinor, 0)
         // 得一個月有支出 $3,000：照除 3 個月平均 $1,000。
         let oneMonth = ForecastCalculator.summary(
             transactions: [txn(date(2026, 11, 16), amountMinor: 300000,

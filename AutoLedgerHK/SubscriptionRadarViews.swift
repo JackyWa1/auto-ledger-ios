@@ -1064,11 +1064,110 @@ enum SubscriptionDueDate {
     static func monthlyTotalMinor(rules: [RecurringRule]) -> Int {
         // Overnight round9：規則數量／金額異常（損壞備份）嗰陣
         // 逐條 += 可以溢出 crash 訂閱頁／LocalAI／預測。
-        rules.filter { $0.enabled && $0.isExpenseRule }
+        // Overnight round45：金額 <= 0 嘅規則產生器一律跳過，
+        // 以前負數規則照入每月等值，訂閱總額俾佢拉低甚至變負，
+        // 同實際會扣嘅錢對唔上。總額同產生器同一把尺。
+        rules.filter { $0.enabled && $0.isExpenseRule && $0.amountMinor > 0 }
             .reduce(0) {
                 FeatureStore.saturatingAddMinor(
                     $0, monthlyEquivalentMinor(for: $1))
             }
+    }
+
+    /// Overnight round45：今個月仲未到期嘅定期金額（現金流口徑，
+    /// 顯示貨幣 minor units）。預測以前將「每月等值」成份加落
+    /// 今月已支上面：今個月已經扣咗嗰期雙重計算，年費又每個月
+    /// 攤分入預測（Part C C7，round34 記錄未修）。而家逐條規則
+    /// 由下次到期日起，數今個月內仲有幾多期未到期，逐期全額計
+    /// （年費到期嗰個月計全額、唔到期嗰個月計 0；daily／weekly
+    /// 計埋月內每一期）。到期日已過嗰期產生器已經出咗待確認
+    /// 交易，唔喺度重覆計（待確認本身唔入預測已支，同其他
+    /// 待確認一致）。legacy 冇 nextDate 嘅 monthly／bimonthly／
+    /// yearly 靠 lastGeneratedMonth 判斷今期產生咗未／今個月
+    /// 係咪到期月，同 RecurringGenerator 同一把尺。
+    static func remainingThisMonthMinor(
+        rules: [RecurringRule],
+        direction: TransactionDirection,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Int {
+        let today = calendar.startOfDay(for: referenceDate)
+        let monthComponents = calendar.dateComponents(
+            [.year, .month], from: referenceDate)
+        guard let year = monthComponents.year,
+              let month = monthComponents.month,
+              let monthStart = calendar.date(from: monthComponents),
+              let nextMonthStart = calendar.date(
+                byAdding: .month, value: 1, to: monthStart)
+        else { return 0 }
+        var total = 0
+        for rule in rules where rule.enabled
+            && rule.amountMinor > 0
+            && rule.normalizedDirection == direction {
+            if rule.nextDate == nil,
+               legacyRuleNotDueThisMonth(
+                   rule, year: year, month: month) {
+                continue
+            }
+            var due = nextDueDate(
+                for: rule, from: referenceDate, calendar: calendar)
+            // nextDueDate 保證 >= 今日；異常日曆回退嗰陣唔好
+            // 將已到期嗰期當未扣重覆計。
+            guard due >= today else { continue }
+            let converted = FeatureStore.convertedMinor(
+                amountMinor: rule.amountMinor,
+                currencyCode: rule.currencyCode)
+            var iterations = 0
+            while due < nextMonthStart && iterations < 400 {
+                total = FeatureStore.saturatingAddMinor(total, converted)
+                let next = advancedDate(
+                    from: due,
+                    frequencyRaw: rule.normalizedFrequencyRaw,
+                    anchorDay: anchorDay(for: rule, calendar: calendar),
+                    calendar: calendar)
+                guard next > due else { break }
+                due = next
+                iterations += 1
+            }
+        }
+        return total
+    }
+
+    /// legacy 冇 nextDate 規則：今期已經產生咗、或者今個月
+    /// 根本唔係到期月（bimonthly 隔月），回 true 唔計入
+    /// 今個月未扣。冇 lastGeneratedMonth（新規則）當今期未產生，
+    /// 跟 nextDueDate 嘅今個月到期日計，同產生器一致。
+    private static func legacyRuleNotDueThisMonth(
+        _ rule: RecurringRule, year: Int, month: Int
+    ) -> Bool {
+        let last = rule.lastGeneratedMonth
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch rule.normalizedFrequencyRaw {
+        case "yearly":
+            // yearly legacy lastGeneratedMonth 存年份。
+            if let lastYear = Int(last), last.count == 4 {
+                return lastYear >= year
+            }
+            return false
+        case "daily", "weekly":
+            return false
+        default:
+            // monthly／bimonthly／未知頻率（產生器當 monthly）。
+            let parts = last.split(separator: "-")
+            guard parts.count == 2,
+                  let lastYear = Int(parts[0]),
+                  let lastMonth = Int(parts[1]),
+                  (1...12).contains(lastMonth) else { return false }
+            let monthDiff = (year - lastYear) * 12 + (month - lastMonth)
+            if monthDiff <= 0 { return true }
+            // bimonthly 到期月係上次產生之後每兩個月，
+            // 奇數月差嗰個月唔到期（產生器由 last+2 開始行）。
+            if rule.normalizedFrequencyRaw == "bimonthly",
+               monthDiff % 2 != 0 {
+                return true
+            }
+            return false
+        }
     }
 
     /// Overnight round9：定期產生器用——到期日異常舊嗰陣跳去

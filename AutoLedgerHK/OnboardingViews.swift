@@ -18,7 +18,10 @@ enum OnboardingPolicy {
     /// 顯示引導頁嘅條件：未完成過 + 一筆交易都冇。
     /// 有資料（舊用家升級／已開始用）永遠唔彈。
     static func shouldShow(hasCompleted: Bool, transactionCount: Int) -> Bool {
-        !hasCompleted && transactionCount == 0
+        // Overnight round47 fuzz2：負數 count（損壞狀態）當零
+        // 處理，唔好跌去「已有資料」分支靜靜標記完成、永遠
+        // 唔出引導頁。
+        !hasCompleted && transactionCount <= 0
     }
 
     /// 開 app 嗰陣可唔可以即刻請求通知授權：完成咗引導
@@ -148,8 +151,12 @@ struct OnboardingView: View {
                         // Overnight round35：關閉引導頁之後會請求通知
                         // 授權，以前成頁冇提通知，用戶唔知個系統彈窗
                         // 點解出現、通知有咩用，好易直接拒絕。
-                        Text(t("撳「完成」之後，iOS 會問你允唔允許通知：允許咗，交易入待確認、預算同還款到期嗰陣先會提醒你。唔允許都用到，之後可以喺「設定 → 一般」再開。",
-                               "After you tap Done, iOS will ask about notifications: allowing them lets Meowneys remind you about pending transactions, budgets and card due dates. The app works without them, and you can turn them on later in Settings → General."))
+                        // Overnight round47：跳過／下拉關閉一樣會
+                        // 請求授權（sheet onDismiss），文案唔好淨
+                        // 講「撳完成」，唔係跳過嘅用戶照樣俾彈窗
+                        // 嚇親。
+                        Text(t("關閉呢頁之後，iOS 會問你允唔允許通知：允許咗，交易入待確認、預算同還款到期嗰陣先會提醒你。唔允許都用到，之後可以喺「設定 → 一般」再開。",
+                               "After you close this page, iOS will ask about notifications: allowing them lets Meowneys remind you about pending transactions, budgets and card due dates. The app works without them, and you can turn them on later in Settings → General."))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)

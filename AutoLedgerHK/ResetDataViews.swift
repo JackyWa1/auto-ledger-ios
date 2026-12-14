@@ -58,10 +58,25 @@ enum DataResetter {
     static let resetPrefixes = ["monthlyNote-", "receiptPhoto-", "budgetAlerted-"]
 
     static func isConfirmationValid(_ text: String) -> Bool {
+        // Overnight round47 fuzz2：貼上嘅確認字可能夾不可見
+        // 字元（BOM／零寬／雙向控制，複製自網頁／訊息常見），
+        // 睇落係 RESET 但以前永遠撳唔到掣；剝走不可見字元
+        // 先比較（確認係防手滑，唔係保安閘門，剝走唔弱化）。
+        // 超長貼上（成段文字）直接拒，唔好每次打字都對成
+        // 段嘢做 folding。清 空／reset please 照舊拒。
+        guard text.unicodeScalars.count <= 64 else { return false }
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
+            "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
+            "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}"
+        ]
+        let cleaned = String(String.UnicodeScalarView(
+            text.unicodeScalars.filter { !invisible.contains($0) }))
         // Overnight round12：全形「ＲＥＳＥＴ」／「ｒｅｓｅｔ」
         // （中文輸入法好易打到）以前唔認，用戶打啱都撳唔到掣。
         // width＋case folding 後先比較；「清空」唔受影響。
-        let value = text
+        let value = cleaned
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.widthInsensitive, .caseInsensitive],
                      locale: nil)

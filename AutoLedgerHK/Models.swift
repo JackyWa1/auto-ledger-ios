@@ -931,7 +931,19 @@ enum LedgerSearch {
     static func displayedCategory(customCategoryName: String,
                                   categoryRaw: String) -> String {
         let custom = normalizedCustomCategoryName(customCategoryName)
-        return custom.isEmpty ? categoryRaw : custom
+        if !custom.isEmpty { return custom }
+        // Overnight round45：categoryRaw 本身空／全空格／淨
+        // 零寬字元（損壞備份）嗰陣以前顯示空白分類，統計
+        // 歸「其他」但行標籤係空，兩邊對唔上。實質空白就
+        // 顯示返歸屬嗰個內置分類名（.other）。
+        let raw = categoryRaw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if strippingInvisibleFormatCharacters(raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty {
+            return ExpenseCategory.other.rawValue
+        }
+        return categoryRaw
     }
 
     /// 寫入前正規化自訂分類名：trim 前後空白，全空格當冇自訂
@@ -940,7 +952,19 @@ enum LedgerSearch {
     /// 自訂分類建立嗰陣本身有 trim，padded 名只嚟自還原／
     /// 匯入，trim 唔會改到用戶真名。
     static func normalizedCustomCategoryName(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round45：淨零寬／格式字元嘅自訂名同全空格
+        // 一樣當冇自訂分類（round42 戶口／帳本修咗，分類漏咗）
+        // ——以前顯示一個睇唔到嘅分類名、學習規則又入唔到。
+        // 有實質內容就原樣保留，emoji ZWJ／變體選擇符唔剝，
+        // 免得組合 emoji 散開。
+        if strippingInvisibleFormatCharacters(trimmed)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty {
+            return ""
+        }
+        return trimmed
     }
 
     /// 一筆交易可搜尋欄位。分類用顯示嗰個（自訂優先）＋中英兩名，

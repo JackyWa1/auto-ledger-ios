@@ -20,6 +20,64 @@ import SwiftUI
 // 5. AI 自動分類：in-flight 請求返嚟嗰陣唔再查開關，用戶中途
 //    關咗都照套用建議。
 
+/// Overnight round47 fuzz2：設定字串值正規化。備份／舊版／
+/// 手改 defaults 寫入 "LIGHT"、" light "、"en-US"、"zh_Hant"、
+/// "slash_ymd" 呢類變體嗰陣，以前全部認唔到：外觀跌返深色、
+/// 英文系統揀咗繁中都出英文、日期格式跌返預設，設定頁
+/// Picker 仲因為 tag 對唔上變空白。認得嘅變體一律正規化做
+/// Picker tag 寫法；真怪值先跌返預設（語言 system／外觀
+/// dark／日期 default，同以前 default 分支一致）。
+enum SettingsValuePolicy {
+    private static func normalized(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+    }
+
+    /// "system" / "zh-Hant" / "en"（Picker tag 寫法）。
+    static func canonicalLanguage(_ raw: String) -> String {
+        let value = normalized(raw)
+        if value == "en" || value.hasPrefix("en-")
+            || value == "english" {
+            return "en"
+        }
+        if value == "zh" || value.hasPrefix("zh-")
+            || value == "繁體中文" || value == "简体中文"
+            || value == "繁体中文" {
+            return "zh-Hant"
+        }
+        // "system"／"跟隨系統"／空／怪值一律跟系統。
+        return "system"
+    }
+
+    /// "dark" / "light" / "system"。
+    static func canonicalAppearance(_ raw: String) -> String {
+        switch normalized(raw) {
+        case "light": return "light"
+        case "system": return "system"
+        default: return "dark"
+        }
+    }
+
+    /// 備份白名單用：變體認得先套用，真怪值唔好覆寫現有設定。
+    static func isRecognizedAppearance(_ raw: String) -> Bool {
+        ["dark", "light", "system"].contains(normalized(raw))
+    }
+
+    static func isRecognizedDateFormat(_ raw: String) -> Bool {
+        ["default", "slash-ymd", "slash-dmy"].contains(normalized(raw))
+    }
+
+    /// "default" / "slash-ymd" / "slash-dmy"。
+    static func canonicalDateFormat(_ raw: String) -> String {
+        switch normalized(raw) {
+        case "slash-ymd": return "slash-ymd"
+        case "slash-dmy": return "slash-dmy"
+        default: return "default"
+        }
+    }
+}
+
 /// 外觀設定 → 系統介面 scheme。內容本身永遠深色（見 modifier），
 /// 呢度只決定鍵盤／彈窗／選單等系統介面深淺，同設定頁文案一致。
 enum AppearancePolicy {
@@ -27,7 +85,9 @@ enum AppearancePolicy {
     /// 唔係——舊資料／備份寫咗怪值嗰陣，預設係 dark（app 主題），
     /// 同 ContentView 以前 default 分支一致）。
     static func preferredSchemeName(appearance: String) -> String? {
-        switch appearance {
+        // Overnight round47：大小寫／空白變體（"LIGHT"）認返，
+        // 唔好靜靜雞跌深色；真怪值先當預設 dark。
+        switch SettingsValuePolicy.canonicalAppearance(appearance) {
         case "light": return "light"
         case "system": return nil
         default: return "dark"
@@ -70,7 +130,8 @@ enum DateDisplayPolicy {
     static func format(dateFormat: String, isEnglish: Bool, showTime: Bool)
         -> (pattern: String, localeID: String) {
         let base: (pattern: String, localeID: String)
-        switch dateFormat {
+        // Overnight round47："slash_ymd"／" SLASH-YMD " 變體認返。
+        switch SettingsValuePolicy.canonicalDateFormat(dateFormat) {
         case "slash-ymd":
             base = ("yyyy/MM/dd", "en_US_POSIX")
         case "slash-dmy":

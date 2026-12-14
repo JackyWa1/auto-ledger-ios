@@ -32,10 +32,25 @@ extension FeatureStore {
         // 貨幣代碼（半形／全形）或貨幣符號 + Unicode 數字，
         // 或者數字 + 元／蚊／圓／三字代碼。裸數字（筆數、日期）
         // 照舊唔遮，唔好將「共 3 筆」遮爛。
-        let number = "\\p{Nd}[\\p{Nd},，]*(?:[.．]\\p{Nd}+)?"
-        let pattern = "(?:HK\\$|NT\\$|US\\$|[A-Z]{3}|[Ａ-Ｚ]{3}|\\$|¥|￥|£|€|₩|฿) ?"
+        // Overnight round47 fuzz2：splitInfo 可以由備份還原
+        // 帶入任意寫法，以前漏遮——lowercase 貨幣碼
+        // （hkd 128／128 hkd）、中文貨幣名（128港幣／港幣128／
+        // 128美元）、円後綴、全形＄（＄128／HK＄128）、碼後
+        // 負號（HKD-128）、歐式小數逗號（EUR 1.000,00 只遮到
+        // ,00 之前，仙位漏出）。lowercase 只認已知貨幣碼清單，
+        // 唔好將 "Dec 12" 呢類英文日期當金額遮爛；裸數字／
+        // 日期照舊唔遮。
+        let number = "\\p{Nd}(?:[\\p{Nd},，.．]*\\p{Nd})?"
+        let knownCodes = "(?i:hkd|usd|jpy|cny|rmb|eur|gbp|krw|thb|aud|cad|sgd|twd|mop|nzd|chf|myr|php|idr|vnd|inr|aed)"
+        let chineseCurrency = "(?:港幣|港元|美元|日圓|人民幣|英鎊|歐元|澳元|加元|紐元|新加坡元|台幣|泰銖|韓元|円)"
+        let pattern = "(?:HK[\\$＄]|NT[\\$＄]|US[\\$＄]|[A-Z]{3}|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
+            + knownCodes + "|" + chineseCurrency
+            + "|[\\$＄¥￥£€₩฿]) ?-? ?"
             + number
-            + "|" + number + " ?(?:元|蚊|圓|[A-Z]{3}(?![A-Z])|[Ａ-Ｚ]{3})"
+            + "|" + number + " ?(?:"
+            + chineseCurrency
+            + "|元|蚊|圓|円|[\\$＄¥￥£€₩฿]|[A-Z]{3}(?![A-Z])|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
+            + knownCodes + "(?![A-Za-z]))"
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
             // 遮罩 regex 唔可用嗰陣寧願成段遮，唔好原文出街。
             return "****"

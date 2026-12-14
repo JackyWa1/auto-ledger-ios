@@ -641,8 +641,12 @@ final class Round8StatsYearSimulationTests: XCTestCase {
                            "\(month) 月今月收入")
             XCTAssertEqual(summary.currentExpenseMinor, currentExpense,
                            "\(month) 月今月支出")
+            // Overnight round45：規則 1 號到期、參考日 15 號，
+            // 今個月未扣定期 = 0，預測唔再加每月等值。
+            XCTAssertEqual(summary.remainingRecurringExpenseMinor, 0,
+                           "\(month) 月未扣定期")
             XCTAssertEqual(summary.predictedExpenseMinor,
-                           max(averageExpense, currentExpense + 17_800),
+                           max(averageExpense, currentExpense),
                            "\(month) 月預測支出")
             XCTAssertEqual(summary.predictedBalanceMinor,
                            max(averageIncome, currentIncome)
@@ -656,8 +660,9 @@ final class Round8StatsYearSimulationTests: XCTestCase {
             ledgerName: "個人", referenceDate: date(2026, 12, 15))
         XCTAssertEqual(december.averageExpenseMinor, 2_056_593)
         XCTAssertEqual(december.averageIncomeMinor, 3_200_000)
-        XCTAssertEqual(december.predictedExpenseMinor, 2_084_990)
-        XCTAssertEqual(december.predictedBalanceMinor, 4_800_000 - 2_084_990)
+        // round45：今月已支 2,067,190，未扣定期 0。
+        XCTAssertEqual(december.predictedExpenseMinor, 2_067_190)
+        XCTAssertEqual(december.predictedBalanceMinor, 4_800_000 - 2_067_190)
     }
 
     // MARK: - 每週慳錢卡（全年抽樣）

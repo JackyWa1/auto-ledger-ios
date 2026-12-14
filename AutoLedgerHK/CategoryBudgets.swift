@@ -24,11 +24,60 @@ enum CategoryBudgetStore {
         ExpenseCategory.allCases.filter { $0 != .salary }
     }
 
+    /// 分類 key 身份解析：canonical rawValue、簡體／全形／
+    /// 空白／零寬變體（LedgerSearch identity 同搜尋同一把尺）、
+    /// 英文顯示名都認得，統一返 canonical rawValue。
+    /// Overnight round45：以前 exact key 先留低，備份／手改
+    /// JSON 寫「餐饮」／「 Dining 」／「餐飲\u{200B}」嘅分類
+    /// 預算還原嗰陣靜靜消失，提醒同統計卡都冇咗嗰類。
+    static func canonicalCategoryRaw(_ raw: String) -> String? {
+        let key = LedgerSearch.identityKey(raw)
+        guard !key.isEmpty else { return nil }
+        for category in budgetableCategories
+        where LedgerSearch.identityKey(category.rawValue) == key {
+            return category.rawValue
+        }
+        let englishAliases: [String: ExpenseCategory] = [
+            "dining": .dining, "transport": .transport,
+            "supermarket": .supermarket,
+            "convenience": .convenience, "shopping": .shopping,
+            "entertainment": .entertainment,
+            "medical": .medical,
+            "home & utilities": .home, "home": .home,
+            "education": .education,
+            "miscellaneous": .misc, "misc": .misc,
+            "clothing": .clothing,
+            "subscriptions": .subscription,
+            "subscription": .subscription,
+            "social": .social, "beauty": .beauty,
+            "other": .other
+        ]
+        return englishAliases[key]?.rawValue
+    }
+
     /// 消毒：只留可設預算分類、有限正數、封頂；其餘丟棄。
+    /// 同一分類多個寫法並存嗰陣 canonical 寫法優先、其餘按
+    /// key 排序先到先得，結果唔受 Dictionary 次序影響。
     static func sanitized(_ budgets: [String: Double]) -> [String: Double] {
-        let allowed = Set(budgetableCategories.map { $0.rawValue })
         var result: [String: Double] = [:]
-        for (raw, value) in budgets where allowed.contains(raw) {
+        // canonical 解析逐 key 計一次，唔好喺 sort comparator
+        // 入面重覆 folding（損壞備份 key 數量異常嗰陣好貴）。
+        let resolved: [(raw: String, canonical: String, value: Double)] =
+            budgets.compactMap { raw, value in
+                canonicalCategoryRaw(raw).map {
+                    (raw: raw, canonical: $0, value: value)
+                }
+            }
+        let ordered = resolved.sorted { lhs, rhs in
+            let lhsExact = lhs.canonical == lhs.raw
+            let rhsExact = rhs.canonical == rhs.raw
+            if lhsExact != rhsExact { return lhsExact }
+            return lhs.raw < rhs.raw
+        }
+        for entry in ordered {
+            let canonical = entry.canonical
+            let value = entry.value
+            guard result[canonical] == nil else { continue }
             guard value.isFinite, value > 0 else { continue }
             // Overnight round34：預算以仙為單位。0.004 以前留低
             // 但 texts 出「0.00」、再儲存就消失，configuredCount
@@ -36,7 +85,7 @@ enum CategoryBudgetStore {
             // 消毒即四捨五入到仙，唔夠一仙當未設定。
             let cents = (min(value, maxHKD) * 100.0).rounded()
             guard cents >= 1 else { continue }
-            result[raw] = cents / 100.0
+            result[canonical] = cents / 100.0
         }
         return result
     }
@@ -128,12 +177,21 @@ enum CategoryBudgetStore {
     static func statuses(totalsByRaw: [String: Int],
                          budgets: [String: Double],
                          convert: (Int) -> Int) -> [Status] {
+        // totalsByRaw 嘅 key 變體（簡體／英文／空白）歸返
+        // canonical 再加總，同 sanitized 同一把尺，唔好預算
+        // 認得嗰類、已花嗰邊就當 0。
+        var canonicalTotals: [String: Int] = [:]
+        for (raw, total) in totalsByRaw {
+            guard let canonical = canonicalCategoryRaw(raw) else { continue }
+            canonicalTotals[canonical] = FeatureStore.saturatingAddMinor(
+                canonicalTotals[canonical, default: 0], total)
+        }
         var result: [Status] = []
         for (raw, hkd) in sanitized(budgets) {
             guard let category = ExpenseCategory(rawValue: raw) else { continue }
             let budgetDisplayMinor = convert(budgetMinor(hkd: hkd))
             guard budgetDisplayMinor > 0 else { continue }
-            let spent = totalsByRaw[raw] ?? 0
+            let spent = canonicalTotals[raw] ?? 0
             // 同總預算提醒同一判定（80% / 100%），唔另寫一套。
             let level = NotificationHelper.budgetAlertLevel(
                 expenseMinor: spent,

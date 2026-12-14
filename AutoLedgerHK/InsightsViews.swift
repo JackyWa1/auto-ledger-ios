@@ -1481,7 +1481,12 @@ enum WeeklySavingsCalculator {
 
         var thisWeek = 0
         var lastWeek = 0
+        // Overnight round45：分類按身份合併（簡體／大小寫／
+        // 零寬變體係同一類，同商戶排名／搜尋同一把尺）——
+        // 以前 exact 名分組，「餐飲」同「餐饮」各計一半，
+        // top 分類俾第二名搶走。顯示名保留第一個乾淨寫法。
         var categoryTotals: [String: Int] = [:]
+        var categoryDisplayNames: [String: String] = [:]
         var subscriptionMonth = 0
         var subscriptionCount = 0
         var monthExpense = 0
@@ -1495,11 +1500,25 @@ enum WeeklySavingsCalculator {
             // Overnight round22：飽和加法，損壞大額數據唔 crash。
             if date >= thisWeekStart, date < tomorrowStart {
                 thisWeek = FeatureStore.saturatingAddMinor(thisWeek, minor)
-                let custom = transaction.customCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = custom.isEmpty ? transaction.categoryRaw : custom
-                categoryTotals[name, default: 0] =
+                let displayed = transaction.displayedCategoryName
+                let key = LedgerSearch.identityKey(displayed)
+                // 顯示名實質空白（categoryRaw 空／淨零寬字元）
+                // 歸返內置分類名，唔好 top 分類出個睇唔到嘅名。
+                let effectiveKey = key.isEmpty
+                    ? LedgerSearch.identityKey(
+                        transaction.category.rawValue)
+                    : key
+                if categoryDisplayNames[effectiveKey] == nil {
+                    let clean = LedgerSearch
+                        .strippingInvisibleFormatCharacters(displayed)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    categoryDisplayNames[effectiveKey] = clean.isEmpty
+                        ? transaction.category.rawValue
+                        : clean
+                }
+                categoryTotals[effectiveKey, default: 0] =
                     FeatureStore.saturatingAddMinor(
-                        categoryTotals[name, default: 0], minor)
+                        categoryTotals[effectiveKey, default: 0], minor)
             }
             if date >= lastWeekStart, date < thisWeekStart {
                 lastWeek = FeatureStore.saturatingAddMinor(lastWeek, minor)
@@ -1507,7 +1526,18 @@ enum WeeklySavingsCalculator {
             if date >= monthStart, date < nextMonthStart {
                 monthExpense = FeatureStore.saturatingAddMinor(
                     monthExpense, minor)
-                if transaction.categoryRaw == ExpenseCategory.subscription.rawValue {
+                // 分類身份判定：categoryRaw 寫法變體（「 訂閱 」／
+                // 「订阅」／"Subscriptions"，備份還原）以前 exact
+                // 比對唔中，訂閱總額靜靜少計；同分類總額嘅
+                // 內置分類歸屬一致，唔睇自訂顯示名。
+                if transaction.category == .subscription
+                    || LedgerSearch.equal(
+                        transaction.categoryRaw,
+                        ExpenseCategory.subscription.rawValue)
+                    || LedgerSearch.equal(
+                        transaction.categoryRaw, "Subscriptions")
+                    || LedgerSearch.equal(
+                        transaction.categoryRaw, "Subscription") {
                     subscriptionMonth = FeatureStore.saturatingAddMinor(
                         subscriptionMonth, minor)
                     subscriptionCount += 1
@@ -1516,14 +1546,22 @@ enum WeeklySavingsCalculator {
         }
 
         // Round 8：同額按分類名排，唔受 Dictionary 次序影響（同分類排行一致）。
-        let top = categoryTotals.sorted {
-            if $0.value != $1.value { return $0.value > $1.value }
-            return $0.key < $1.key
-        }.first
+        // Overnight round45：全週淨退款（分類總額全部 <= 0）
+        // 冇「使最多分類」——以前揀最唔負嗰類，建議句仲會
+        // 計出負數除負數嘅「佔四成以上」。
+        let top = categoryTotals
+            .filter { $0.value > 0 }
+            .sorted {
+                if $0.value != $1.value { return $0.value > $1.value }
+                return (categoryDisplayNames[$0.key] ?? $0.key)
+                    < (categoryDisplayNames[$1.key] ?? $1.key)
+            }.first
         return WeeklySavingsSummary(
             thisWeekExpenseMinor: thisWeek,
             lastWeekExpenseMinor: lastWeek,
-            topCategoryName: top?.key,
+            topCategoryName: top.flatMap {
+                categoryDisplayNames[$0.key]
+            },
             topCategoryMinor: top?.value ?? 0,
             subscriptionMonthMinor: subscriptionMonth,
             subscriptionMonthCount: subscriptionCount,

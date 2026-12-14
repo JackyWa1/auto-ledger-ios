@@ -384,8 +384,11 @@ enum FeatureStore {
 
     static var appLanguage: String {
         get {
-            let stored = defaults.string(forKey: "appLanguage") ?? "system"
-            return stored == "跟隨系統" ? "system" : stored
+            // Overnight round47：變體（"EN"／"en-US"／"zh_Hant"／
+            // "跟隨系統"）正規化做 Picker tag 寫法先回傳，唔好
+            // 非 view 消費者同設定頁各睇一個版本。
+            SettingsValuePolicy.canonicalLanguage(
+                defaults.string(forKey: "appLanguage") ?? "system")
         }
         set { defaults.set(newValue, forKey: "appLanguage") }
     }
@@ -562,9 +565,15 @@ enum FeatureStore {
         // 唔使逐筆 folding（列表／統計逐筆 call）。
         if lhs == rhs {
             // Round8：唔好逐筆 trim 砌新字串先知係咪空名。
-            return lhs.unicodeScalars.contains {
-                !CharacterSet.whitespacesAndNewlines.contains($0)
-            }
+            // Overnight round48 audit：淨不可見格式字元唔係
+            // whitespace，以前快路徑當有實質內容——兩個淨零寬
+            // 帳本名「相等」，同上面空名約定打架（round42 修咗
+            // matchesAccount，呢度漏咗）。剝走先判斷。
+            return LedgerSearch
+                .strippingInvisibleFormatCharacters(lhs)
+                .unicodeScalars.contains {
+                    !CharacterSet.whitespacesAndNewlines.contains($0)
+                }
         }
         let left = ledgerIdentityKey(lhs)
         return !left.isEmpty && left == ledgerIdentityKey(rhs)
@@ -592,6 +601,10 @@ enum FeatureStore {
         var result: [String] = []
         var seenKeys: Set<String> = []
         for name in names {
+            // Overnight round46：帳本清單封頂 200——損壞備份
+            // 幾萬個帳本名以前成份入清單，帳本切換 UI 同逐名
+            // 身份 folding 一齊卡死。正常用戶遠低過上限。
+            if result.count >= 200 { break }
             let trimmed = normalizedLedgerName(name)
             let key = ledgerIdentityKey(trimmed)
             if !key.isEmpty && seenKeys.insert(key).inserted {
@@ -738,7 +751,10 @@ enum FeatureStore {
     static var anomalyThresholdHKD: Double {
         get {
             let value = defaults.double(forKey: "anomalyThresholdHKD")
-            return value > 0 ? value : 5000
+            // Overnight round47 fuzz2：inf 以前過到 >0 檢查，
+            // 異常提醒永遠唔觸發（同 autoConfirm 嘅 isFinite
+            // 守衛不一致）；NaN／負數／inf 一律跌返預設 5000。
+            return value > 0 && value.isFinite ? value : 5000
         }
         set { defaults.set(newValue, forKey: "anomalyThresholdHKD") }
     }
@@ -1424,14 +1440,23 @@ enum OpeningBalanceParser {
 
 // MARK: - 現金流預測（純邏輯）
 
-/// 預測：過去 3 個月平均收入／支出（冇交易嘅月份當 0，照除 3），
-/// 加每月定期支出等值（年費攤分做每月，唔當月費）推算今個月。
+/// 預測：過去 3 個月平均收入／支出（冇交易嘅月份當 0，照除 3）
+/// 做底，今個月已確認金額加今個月仲未到期嘅定期全額做另一邊，
+/// 取較大嗰邊推算月尾。recurringMonthlyMinor 仍然係每月等值
+/// （年費攤分，顯示用）；預測本身用 remainingRecurring*Minor
+/// 現金流口徑——Overnight round45 以前將每月等值成份加落已支，
+/// 今個月扣咗嗰期雙重計算、年費唔到期嗰個月都攤入預測，
+/// 定期收入又完全唔計，月尾結餘兩邊都偏。
 /// 金額全部係顯示貨幣 minor units；只計指定帳本嘅已確認交易。
 enum ForecastCalculator {
     struct Summary: Equatable {
         var averageIncomeMinor: Int
         var averageExpenseMinor: Int
         var recurringMonthlyMinor: Int
+        /// 今個月仲未到期嘅定期支出全額（逐期計，唔攤分）。
+        var remainingRecurringExpenseMinor: Int = 0
+        /// 今個月仲未到期嘅定期收入全額（例如未出糧）。
+        var remainingRecurringIncomeMinor: Int = 0
         var currentIncomeMinor: Int
         var currentExpenseMinor: Int
         var predictedExpenseMinor: Int
@@ -1460,19 +1485,30 @@ enum ForecastCalculator {
             FeatureStore.saturatingAddMinor($0, $1)
         } / max(expenseSamples.count, 1)
         let recurringTotal = SubscriptionDueDate.monthlyTotalMinor(rules: recurringRules)
+        let remainingExpense = SubscriptionDueDate.remainingThisMonthMinor(
+            rules: recurringRules, direction: .expense,
+            referenceDate: referenceDate)
+        let remainingIncome = SubscriptionDueDate.remainingThisMonthMinor(
+            rules: recurringRules, direction: .income,
+            referenceDate: referenceDate)
         let currentMonth = LedgerFormat.month(byAdding: 0, to: referenceDate)
         let current = LedgerStats.confirmed(ledgerTransactions, in: currentMonth)
         let currentExpense = LedgerStats.total(current, direction: .expense)
         let currentIncome = LedgerStats.total(current, direction: .income)
         let predictedExpense = max(
             averageExpense,
-            FeatureStore.saturatingAddMinor(currentExpense, recurringTotal))
+            FeatureStore.saturatingAddMinor(currentExpense, remainingExpense))
+        let predictedIncome = max(
+            averageIncome,
+            FeatureStore.saturatingAddMinor(currentIncome, remainingIncome))
         let predictedBalance = FeatureStore.saturatingSubtractMinor(
-            max(averageIncome, currentIncome), predictedExpense)
+            predictedIncome, predictedExpense)
         return Summary(
             averageIncomeMinor: averageIncome,
             averageExpenseMinor: averageExpense,
             recurringMonthlyMinor: recurringTotal,
+            remainingRecurringExpenseMinor: remainingExpense,
+            remainingRecurringIncomeMinor: remainingIncome,
             currentIncomeMinor: currentIncome,
             currentExpenseMinor: currentExpense,
             predictedExpenseMinor: predictedExpense,
@@ -1486,9 +1522,15 @@ enum ForecastCalculator {
 enum AppLanguage {
     /// "system" / "跟隨系統" / 空字串 = 跟系統語言（英文系統用英文，其餘用中文）。
     static func isEnglish(code: String) -> Bool {
-        if code == "en" { return true }
-        if code == "zh-Hant" { return false }
-        return Locale.current.language.languageCode?.identifier == "en"
+        // Overnight round47：@AppStorage 原始值直入呢度，變體
+        // （"EN"／" zh-Hant "）以前認唔到跌去系統語言——英文
+        // 系統揀繁中都出英文。正規化先判；system／怪值跟系統。
+        switch SettingsValuePolicy.canonicalLanguage(code) {
+        case "en": return true
+        case "zh-Hant": return false
+        default:
+            return Locale.current.language.languageCode?.identifier == "en"
+        }
     }
 
     static var isEnglish: Bool {
@@ -2804,15 +2846,23 @@ struct BackupPreferences: Codable, Equatable {
         }
         if let hideBalances = hideBalances { FeatureStore.hideBalances = hideBalances }
         if let dateFormat = dateFormat,
-           ["default", "slash-ymd", "slash-dmy"].contains(dateFormat) {
-            FeatureStore.dateFormat = dateFormat
+           SettingsValuePolicy.isRecognizedDateFormat(dateFormat) {
+            // Overnight round47：變體（"slash_ymd"／" SLASH-DMY "）
+            // 正規化照套用，同 displayCurrency 一致；以前靜靜
+            // 丟棄，還原完日期格式無啦啦唔跟備份。真怪值照舊
+            // 白名單丟棄，唔好覆寫現有設定做 default。
+            FeatureStore.dateFormat =
+                SettingsValuePolicy.canonicalDateFormat(dateFormat)
         }
         if let showTransactionTime = showTransactionTime {
             FeatureStore.showTransactionTime = showTransactionTime
         }
         if let appearance = appearance,
-           ["dark", "light", "system"].contains(appearance) {
-            FeatureStore.appearance = appearance
+           SettingsValuePolicy.isRecognizedAppearance(appearance) {
+            // Overnight round47：同上，"Light" 變體照套用，
+            // 真怪值白名單丟棄保留現有外觀。
+            FeatureStore.appearance =
+                SettingsValuePolicy.canonicalAppearance(appearance)
         }
         if let notificationsEnabled = notificationsEnabled {
             FeatureStore.notificationsEnabled = notificationsEnabled
@@ -3132,6 +3182,9 @@ enum BackupHelper {
         var result: [CustomCategory] = []
         var seen: Set<String> = []
         for category in categories {
+            // Overnight round46：清單封頂，損壞備份幾萬項唔好
+            // 成份入 UserDefaults 同設定頁（下同）。
+            if result.count >= 2000 { break }
             let name = LedgerSearch.normalizedCustomCategoryName(
                 category.name)
             guard !name.isEmpty, seen.insert(name).inserted else {
@@ -3155,6 +3208,7 @@ enum BackupHelper {
         var result: [String] = []
         var seen: Set<String> = []
         for account in accounts {
+            if result.count >= 2000 { break }
             let name = account
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             // 淨不可見字元嘅名實質空白，唔好 canonical 做
@@ -3189,6 +3243,7 @@ enum BackupHelper {
         var result: [String: Int] = [:]
         var seen: Set<String> = []
         for account in balances.keys.sorted() {
+            if result.count >= 2000 { break }
             guard let balance = balances[account],
                   !account.trimmingCharacters(
                       in: .whitespacesAndNewlines).isEmpty
@@ -3214,6 +3269,7 @@ enum BackupHelper {
         var result: [T] = []
         var seen: Set<String> = []
         for var item in items {
+            if result.count >= 2000 { break }
             var itemID = item[keyPath: id]
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if itemID.isEmpty {
@@ -3251,9 +3307,16 @@ enum BackupHelper {
         // 清空，先發現揀錯檔已經太遲。真備份（任何版本）
         // 匯出嗰陣一定有 version 同 transactions 兩欄，冇就
         // 當唔係備份檔拒絕，唔還原任何數據。
+        // Overnight round46：version 要係整數，唔係淨係有欄
+        // 就得——{"version":null,"transactions":[]} 以前
+        // decodeIfPresent 跌返預設 1，照樣解做空備份，覆寫
+        // 還原清走全部設定；true／"4" 同理係損壞檔。
         guard let object = try? JSONSerialization.jsonObject(with: data),
               let dictionary = object as? [String: Any],
-              dictionary["version"] != nil,
+              let versionNumber = dictionary["version"] as? NSNumber,
+              CFGetTypeID(versionNumber) != CFBooleanGetTypeID(),
+              versionNumber.doubleValue
+                == versionNumber.doubleValue.rounded(),
               dictionary["transactions"] is [Any] else {
             return nil
         }
@@ -3262,17 +3325,59 @@ enum BackupHelper {
                                     .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
+        // Overnight round46：日期容忍其他工具／手改備份嘅
+        // 寫法——淨日期「2026-12-01」、冇時區時間（當香港
+        // 時間）、epoch 秒數以前成份備份解碼失敗。寬鬆
+        // 解析要回讀年月日，唔俾 2026-02-31 變 3 月 3 號。
+        let fallbackFormatters: [DateFormatter] = [
+            "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm", "yyyy-MM-dd"
+        ].map { format in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
+            formatter.dateFormat = format
+            formatter.isLenient = false
+            return formatter
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
-            let text = try container.decode(String.self)
-            if let date = fractional.date(from: text)
-                ?? plain.date(from: text) {
-                return date
+            if let text = try? container.decode(String.self) {
+                if let date = fractional.date(from: text)
+                    ?? plain.date(from: text) {
+                    return date
+                }
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = TimeZone(
+                    identifier: "Asia/Hong_Kong") ?? .current
+                let numbers = text.components(
+                    separatedBy: CharacterSet.decimalDigits.inverted)
+                    .filter { !$0.isEmpty }.compactMap { Int($0) }
+                for formatter in fallbackFormatters {
+                    guard let date = formatter.date(from: text)
+                    else { continue }
+                    let components = calendar.dateComponents(
+                        [.year, .month, .day], from: date)
+                    if numbers.count >= 3,
+                       components.year == numbers[0],
+                       components.month == numbers[1],
+                       components.day == numbers[2] {
+                        return date
+                    }
+                }
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "Invalid ISO8601 date: " + text)
             }
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Invalid ISO8601 date: " + text)
+            let seconds = try container.decode(Double.self)
+            guard seconds.isFinite, seconds >= 0,
+                  seconds <= 4_102_444_800 else {
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "Invalid epoch date")
+            }
+            return Date(timeIntervalSince1970: seconds)
         }
         return try? decoder.decode(LedgerBackupFile.self, from: data)
     }
@@ -3284,6 +3389,39 @@ enum BackupHelper {
     /// 數值做有限／非負驗證，唔俾損壞備份寫入 inf／負預算。
     static func applyRestoredSettings(_ backup: LedgerBackupFile,
                                       mode: BackupRestoreMode) {
+        // Overnight round46：設定清單／對應表封頂——損壞
+        // 備份可以帶幾十萬個信任商戶／學習規則／訂閱 key，
+        // 以前成份寫入 UserDefaults，之後每次讀取／比對都
+        // 跟住慢。按 key 排序截斷，結果唔跟 Dictionary
+        // 迭代次序隨機；正常用戶遠低過上限。
+        var backup = backup
+        func cappedList(_ list: [String]?, _ limit: Int) -> [String]? {
+            list.map { Array($0.prefix(limit)) }
+        }
+        func cappedDict<V>(_ dict: [String: V]?,
+                           _ limit: Int) -> [String: V]? {
+            guard let dict = dict, dict.count > limit else { return dict }
+            return Dictionary(uniqueKeysWithValues:
+                dict.keys.sorted().prefix(limit).map { ($0, dict[$0]!) })
+        }
+        backup.learnedMerchantMap = cappedDict(
+            backup.learnedMerchantMap, 20_000)
+        backup.cardAccountMap = cappedDict(backup.cardAccountMap, 5_000)
+        backup.monthlyNotes = cappedDict(backup.monthlyNotes, 2_400)
+        backup.trustedMerchants = cappedList(backup.trustedMerchants, 5_000)
+        backup.exchangeRates = cappedDict(backup.exchangeRates, 500)
+        backup.subscriptionIgnoredKeys = cappedList(
+            backup.subscriptionIgnoredKeys, 5_000)
+        backup.subscriptionHiddenReminderKeys = cappedList(
+            backup.subscriptionHiddenReminderKeys, 5_000)
+        backup.subscriptionExpiryDates = cappedDict(
+            backup.subscriptionExpiryDates, 5_000)
+        backup.cardRemindDays = cappedDict(backup.cardRemindDays, 1_000)
+        backup.cardRemindDaysList = cappedDict(
+            backup.cardRemindDaysList, 1_000)
+        backup.cardPaidCycles = cappedList(backup.cardPaidCycles, 5_000)
+        backup.recurringRuleFrequency = cappedDict(
+            backup.recurringRuleFrequency, 1_000)
         let defaults = UserDefaults.standard
         func validAmount(_ value: Double?) -> Double? {
             guard let value = value, value.isFinite, value >= 0 else { return nil }
@@ -3843,8 +3981,9 @@ enum BackupHelper {
                 })
             TagStore.clearTags(forFingerprints: backupFingerprints)
         }
-        TagStore.applyRestoredTags(restoredTags,
-                                   extraAllTags: backup.allTags ?? [])
+        TagStore.applyRestoredTags(
+            restoredTags,
+            extraAllTags: Array((backup.allTags ?? []).prefix(5_000)))
         // 交易已喺套用設定之前 save 成功（見上），呢度唔使再 save。
         // Round9：還原會覆寫／合併卡規則，以前冇 refresh——
         // overwrite 刪走嘅卡仲有 pending 還款提醒、新增嘅卡又冇提醒，
@@ -3873,6 +4012,12 @@ enum BackupHelper {
 // MARK: - CSV / 月結單匯入
 
 enum StatementImporter {
+    /// Overnight round46：CSV／PDF 匯入檔案大小上限，同
+    /// 備份還原一致。以前揀咩檔都成份讀入記憶體再切行
+    /// 解析——揀錯幾百 MB 檔（或者損壞檔）會 OOM／長時間
+    /// 卡死，備份嗰邊 round27 已封頂，CSV 呢邊漏咗。
+    static let maxImportDataBytes = 48 * 1024 * 1024
+
     /// Round7：檔案文字解碼。香港銀行舊 CSV 好多係 Big5、
     /// 內地平台係 GB18030，以前淨係試 UTF-8／UTF-16，Big5 檔
     /// 直接報「讀唔到檔案」。UTF-16 淨係有 BOM 先試，唔好將
@@ -3898,6 +4043,11 @@ enum StatementImporter {
 
     @MainActor
     static func importCSV(text: String, context: ModelContext, ledgerName: String) -> String {
+        if text.utf8.count > maxImportDataBytes {
+            return AppLanguage.text(
+                "檔案太大（超過 48MB），唔似正常月結單，冇匯入任何數據。請揀返銀行／Ching 匯出嘅 CSV 或者文字型 PDF。",
+                "This file is too large (over 48 MB) and does not look like a normal statement, so nothing was imported. Please choose a bank / Ching CSV export or a text-based PDF.")
+        }
         var cleanText = text
         if cleanText.hasPrefix("\u{FEFF}") { cleanText = String(cleanText.dropFirst()) }
         let lines = splitCSVRecords(cleanText).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -4063,7 +4213,9 @@ enum StatementImporter {
                 category: resolvedCategory,
                 cardLast4: parsed.cardLast4,
                 sender: parsed.sender,
-                rawMessage: line,
+                // Overnight round46：原始行封頂，同備份還原
+                // rawMessage 上限一致，唔好一欄幾 MB 入庫。
+                rawMessage: ImportFieldCap.capped(line, 4000),
                 fingerprint: fingerprint,
                 needsReview: parsed.needsReview,
                 source: parsed.source,
@@ -4324,7 +4476,11 @@ enum StatementImporter {
         let semicolonCount = countOutsideQuotes(";")
         if tabCount > commaCount && tabCount >= semicolonCount {
             return "\t"
-        } else if semicolonCount >= 2 && semicolonCount > commaCount {
+        } else if semicolonCount >= 1 && semicolonCount > commaCount {
+            // Overnight round46：兩欄分號檔（Date;Amount）
+            // 得一個分號，以前要求 >=2 跌去空白切，成份檔
+            // 匯入 0 筆。分號多過逗號先揀分號，逗號檔商戶
+            // 名入面嘅分號唔會搶。
             return ";"
         } else if commaCount > 0 {
             return ","
@@ -4868,7 +5024,11 @@ enum StatementImporter {
             guard numbers.count >= 2 else { return true }
             return numbers[0] == day && yearMatches(numbers[1])
         }
-        if format == "yyyyMMdd" {
+        // Overnight round46：八位純數字唔俾排前面嘅
+        // yyyy-MM-dd 寬鬆解析食咗（20260231 變 3 月 3 號），
+        // 一律按 yyyyMMdd 回讀驗證。
+        if format == "yyyyMMdd"
+            || (field.count == 8 && field.allSatisfy({ $0.isNumber })) {
             guard field.count == 8,
                   let tokenYear = Int(field.prefix(4)),
                   let tokenMonth = Int(field.dropFirst(4).prefix(2)),
@@ -5041,37 +5201,47 @@ enum StatementImporter {
         let reviewText = textField(header.needsReview).lowercased()
         return ParsedLine(
             date: date,
-            merchant: trimmedMerchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant,
+            merchant: trimmedMerchant.isEmpty
+                ? AppLanguage.text("月結單交易", "Statement transaction")
+                : ImportFieldCap.capped(merchant, 500),
             amountMinor: minor,
             currencyCode: detectedCurrency,
             direction: finalDirection,
             hkdMinor: hkdMinor,
-            accountName: accountName.isEmpty ? "銀行" : accountName,
+            accountName: accountName.isEmpty
+                ? "銀行" : ImportFieldCap.capped(accountName, 200),
             note: header.note != nil
-                ? textField(header.note, preservingPadding: true)
+                ? ImportFieldCap.capped(
+                    textField(header.note, preservingPadding: true), 4000)
                 : "月結單匯入",
             status: (statusText == "已確認" || statusText == "confirmed")
                 ? .confirmed : .pending,
-            categoryName: textField(header.category),
-            customCategoryName: textField(header.customCategory),
+            categoryName: ImportFieldCap.capped(
+                textField(header.category), 200),
+            customCategoryName: ImportFieldCap.capped(
+                textField(header.customCategory), 200),
             // Overnight round10：非轉賬唔存目的地舊值（同
             // Ching CSV 一致），唔好令戶口詳情／篩選誤認歸屬。
             destinationAccount: finalDirection == .transfer
-                ? textField(header.destination) : "",
+                ? ImportFieldCap.capped(textField(header.destination), 200)
+                : "",
             // 標籤欄：新匯出係 JSON array（標籤含 ";"／"," 都唔
             // 拆爛），舊匯出／Ching 用 ";" 分隔，decodeTags 兩邊
             // 都讀；入庫統一 JSON 編碼。
-            tags: BackupHelper.encodeTags(BackupHelper.decodeTags(
-                textField(header.tags), legacySeparator: ";")),
+            tags: BackupHelper.encodeTags(Array(BackupHelper.decodeTags(
+                textField(header.tags), legacySeparator: ";").prefix(100))),
             cashbackMinor: cashbackMinor,
-            sender: senderText.isEmpty ? nil : senderText,
+            sender: senderText.isEmpty
+                ? nil : ImportFieldCap.capped(senderText, 200),
             needsReview: reviewText == "是" || reviewText == "yes"
                 || reviewText == "true",
-            cardLast4: cardText.isEmpty ? nil : cardText,
-            splitInfo: textField(header.splitInfo,
-                                 preservingPadding: true),
-            ledgerName: textField(header.ledger),
-            fingerprint: textField(header.fingerprint),
+            cardLast4: cardText.isEmpty
+                ? nil : ImportFieldCap.capped(cardText, 32),
+            splitInfo: ImportFieldCap.capped(
+                textField(header.splitInfo, preservingPadding: true), 4000),
+            ledgerName: ImportFieldCap.capped(textField(header.ledger), 200),
+            fingerprint: ImportFieldCap.capped(
+                textField(header.fingerprint), 512),
             source: sourceValue(from: textField(header.source)),
             isTrashed: ["是", "yes", "true", "1"].contains(
                 textField(header.trashed).lowercased())
@@ -5140,7 +5310,9 @@ enum StatementImporter {
         let minor = amountMinor(for: finalAmount.value, currencyCode: detectedCurrency)
         return ParsedLine(
             date: finalDate,
-            merchant: merchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant,
+            merchant: merchant.isEmpty
+                ? AppLanguage.text("月結單交易", "Statement transaction")
+                : ImportFieldCap.capped(merchant, 500),
             amountMinor: minor,
             currencyCode: detectedCurrency,
             direction: finalDirection,

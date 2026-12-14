@@ -25,11 +25,25 @@ enum CSVFieldGuard {
         }
     }
 
-    /// 略過空白同單引號串之後，係咪公式符號開頭。
+    /// Overnight round46：不可見／控制字元前綴（BOM、零寬、
+    /// 雙向控制、軟連字號、C0 控制）Excel／Sheets 有機會
+    /// 剝走之後照行公式，守衛要同空白一樣略過先判斷；
+    /// 以前「\u{FEFF}=SUM」「\u{200B}=SUM」匯出唔加引號。
+    static func isInvisiblePrefix(_ character: Character) -> Bool {
+        character.unicodeScalars.allSatisfy { scalar in
+            scalar.value <= 0x1F || scalar.value == 0x7F
+                || scalar.value == 0x00AD || scalar.value == 0x180E
+                || (0x200B...0x200F).contains(scalar.value)
+                || scalar.value == 0x2060 || scalar.value == 0xFEFF
+        }
+    }
+
+    /// 略過空白、不可見前綴同單引號串之後，係咪公式符號開頭。
     static func isFormulaLike(_ value: String) -> Bool {
         var rest = value[...]
         while let first = rest.first,
-              isWhitespace(first) || first == "'" {
+              isWhitespace(first) || isInvisiblePrefix(first)
+                || first == "'" {
             rest = rest.dropFirst()
         }
         guard let first = rest.first else { return false }
@@ -75,10 +89,45 @@ enum AmountTextNormalizer {
             case 0xFF0E: result.append(".") // ．
             case 0xFF0D: result.append("-") // －
             case 0xFF0B: result.append("+") // ＋
+            // Overnight round46：全形英文字母／＄／括號、數學
+            // 減號、全形空格（PDF 抽文／內地平台常見）以前認
+            // 唔到貨幣標記，成行跳過；轉返半形先解析。
+            case 0xFF21...0xFF3A: // Ａ-Ｚ
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0xFF21 + 0x41)!))
+            case 0xFF41...0xFF5A: // ａ-ｚ
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0xFF41 + 0x61)!))
+            case 0xFF04: result.append("$") // ＄
+            case 0xFF08: result.append("(") // （
+            case 0xFF09: result.append(")") // ）
+            case 0x2212: result.append("-") // −
+            case 0x3000: result.append(" ") // 全形空格
             default: result.unicodeScalars.append(scalar)
             }
         }
-        return decimalCommaNormalized(result)
+        return decimalCommaNormalized(groupedThousandsNormalized(result))
+    }
+
+    /// Overnight round46：空格／NBSP／窄空格／撇號千分位
+    /// （「1 234,50」歐洲寫法、「1'234.50」瑞士寫法）以前
+    /// 小數逗號正規化只睇第一個數字串「1」，之後呼叫方剔走
+    /// 空格同逗號變 123450，大 100 倍；撇號寫法 Ching 仲
+    /// 成行跳過。千分位組法要求每組三位，先轉做無分隔
+    /// 寫法（小數逗號一併轉小數點）先交俾呼叫方。
+    static func groupedThousandsNormalized(_ text: String) -> String {
+        let pattern = "[0-9]{1,3}([ '\u{00A0}\u{202F}\u{2009}]"
+            + "[0-9]{3})+([.,][0-9]{1,2})?(?![0-9.,])"
+        guard let range = text.range(
+            of: pattern, options: .regularExpression) else {
+            return text
+        }
+        var token = String(text[range])
+        for separator in [" ", "\u{00A0}", "\u{202F}", "\u{2009}", "'"] {
+            token = token.replacingOccurrences(of: separator, with: "")
+        }
+        token = token.replacingOccurrences(of: ",", with: ".")
+        return text.replacingCharacters(in: range, with: token)
     }
 
     /// 將文字入面第一個數字串嘅小數逗號轉做小數點
@@ -108,6 +157,16 @@ enum AmountTextNormalizer {
                                   range: converted.startIndex
                                       ..< converted.lastIndex(of: ".")!)
         return text.replacingCharacters(in: range, with: converted)
+    }
+}
+
+/// Overnight round46：匯入欄位長度上限，同備份還原
+/// sanitizedBackupItem 一致。以前 CSV 一欄幾 MB 商戶名／
+/// 備註原樣入庫，列表渲染同搜尋跟住卡死；截斷保留大部
+/// 份內容，正常交易遠低過上限。
+enum ImportFieldCap {
+    static func capped(_ value: String, _ limit: Int) -> String {
+        value.count <= limit ? value : String(value.prefix(limit))
     }
 }
 
@@ -1728,6 +1787,12 @@ enum ChingCSVImporter {
     /// Round7：連壞行數一齊回傳，預覽／完成訊息要報俾用戶知
     /// 有幾行因為日期／金額格式唔啱而略過，唔好靜靜雞唔見。
     static func parseDetailed(text: String) -> (rows: [ChingCSVRow], skippedCount: Int) {
+        // Overnight round46：同月結單匯入／備份還原同一
+        // 48MB 上限，損壞／揀錯嘅巨檔唔好成份切行入記憶體。
+        // UI 嗰邊揀檔嗰陣已先擋並出訊息，呢度係兜底。
+        guard text.utf8.count <= StatementImporter.maxImportDataBytes else {
+            return (rows: [], skippedCount: 0)
+        }
         var clean = text
         if clean.hasPrefix("\u{FEFF}") {
             clean = String(clean.dropFirst())
@@ -1887,11 +1952,11 @@ enum ChingCSVImporter {
                 amountMinor: amountMinor,
                 currencyCode: currencyCode,
                 hkdMinor: hkdMinor,
-                categoryName: categoryName,
-                accountName: accountName,
-                destinationAccount: destination,
-                merchant: merchant,
-                note: note,
+                categoryName: ImportFieldCap.capped(categoryName, 200),
+                accountName: ImportFieldCap.capped(accountName, 200),
+                destinationAccount: ImportFieldCap.capped(destination, 200),
+                merchant: ImportFieldCap.capped(merchant, 500),
+                note: ImportFieldCap.capped(note, 4000),
                 fingerprint: fingerprint,
                 legacyFingerprint: legacyFingerprint,
                 previousFingerprint: previousFingerprint
@@ -2278,7 +2343,13 @@ enum ChingCSVImporter {
         // （冇時區）、dd-MM-yyyy、yyyy.MM.dd 變體，同月結單
         // 匯入認到嘅寫法對齊，唔好同一種日期喺 Ching 流程
         // 變壞行、月結單流程入到。
-        let formats = ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd",
+        // Overnight round46：月份名格式行先（同月結單匯入
+        // 一致，唔俾 yyyy-MM-dd 將「02-Dec-26」食錯日），
+        // 補 yyyy年M月d日／dd.MM.yyyy／yyyyMMdd——以前同一
+        // 種日期月結單流程入到、Ching 流程變壞行。
+        let formats = ["dd-MMM-yyyy", "d MMM yyyy", "dd MMM yyyy",
+                       "MMM d, yyyy", "dd-MMM-yy", "d MMM yy",
+                       "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd",
                        "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss",
                        "yyyy-MM-dd'T'HH:mm:ss.SSS",
                        "yyyy-MM-dd'T'HH:mm:ssXXXXX",
@@ -2286,7 +2357,9 @@ enum ChingCSVImporter {
                        "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd",
                        "yyyy.MM.dd HH:mm", "yyyy.MM.dd",
                        "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm", "dd/MM/yyyy",
-                       "dd-MM-yyyy HH:mm", "dd-MM-yyyy"]
+                       "dd-MM-yyyy HH:mm", "dd-MM-yyyy",
+                       "dd.MM.yyyy HH:mm", "dd.MM.yyyy",
+                       "yyyy年M月d日 HH:mm", "yyyy年M月d日", "yyyyMMdd"]
         return formats.map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -2313,22 +2386,56 @@ enum ChingCSVImporter {
                 let datePart = trimmed
                     .split(whereSeparator: { $0 == " " || $0 == "T" })
                     .first.map(String.init) ?? trimmed
-                let parts = datePart.split(whereSeparator: {
-                    $0 == "-" || $0 == "/" || $0 == "."
-                }).compactMap { Int($0) }
+                // Overnight round46：數字組抽取涵蓋年月日／
+                // 月份名／yyyyMMdd 寫法，回讀驗證唔好淨係認
+                // -／／. 分隔——「2026年2月31日」寬鬆解析變
+                // 3 月 3 號要擋、「31-Feb-2026」同理。
+                // 月份名寫法日期本身有空格（「Dec 2, 2026」），
+                // 數字組要由成個欄位抽，唔可以淨睇第一截。
+                let numbers = (format.contains("MMM") ? trimmed : datePart)
+                    .components(
+                        separatedBy: CharacterSet.decimalDigits.inverted)
+                    .filter { !$0.isEmpty }.compactMap { Int($0) }
                 // 帶時區嘅 ISO 日期唔做回讀驗證：UTC 日期同
                 // 香港日期可以差一日（凌晨交易），驗證會誤殺。
-                if parts.count == 3 && !format.contains("XXXXX") {
-                    let expected: (year: Int, month: Int, day: Int)
-                    if format.hasPrefix("yyyy") {
-                        expected = (parts[0], parts[1], parts[2])
-                    } else {
-                        expected = (parts[2], parts[1], parts[0])
-                    }
-                    if components.year != expected.year
-                        || components.month != expected.month
-                        || components.day != expected.day {
-                        continue
+                if !format.contains("XXXXX") {
+                    if format.contains("MMM") {
+                        // 「01-Dec-2026」／「Dec 1, 2026」數字組
+                        // 都係 [日, 年]。
+                        guard numbers.count >= 2,
+                              numbers[0] == components.day,
+                              (format.contains("yyyy")
+                                  ? numbers[1] == components.year
+                                  : numbers[1] == (components.year ?? 0) % 100)
+                        else { continue }
+                    } else if format == "yyyyMMdd"
+                                || (numbers.count == 1
+                                    && datePart.count == 8
+                                    && datePart.allSatisfy({ $0.isNumber })) {
+                        // 八位純數字唔俾 yyyy-MM-dd 寬鬆解析
+                        // 食咗（20260231 變 3 月 3 號），一律
+                        // 按 yyyyMMdd 回讀驗證。
+                        guard datePart.count == 8,
+                              let tokenYear = Int(datePart.prefix(4)),
+                              let tokenMonth = Int(
+                                  datePart.dropFirst(4).prefix(2)),
+                              let tokenDay = Int(datePart.suffix(2)),
+                              tokenYear == components.year,
+                              tokenMonth == components.month,
+                              tokenDay == components.day
+                        else { continue }
+                    } else if numbers.count == 3 {
+                        let expected: (year: Int, month: Int, day: Int)
+                        if format.hasPrefix("yyyy") {
+                            expected = (numbers[0], numbers[1], numbers[2])
+                        } else {
+                            expected = (numbers[2], numbers[1], numbers[0])
+                        }
+                        if components.year != expected.year
+                            || components.month != expected.month
+                            || components.day != expected.day {
+                            continue
+                        }
                     }
                 }
                 return date

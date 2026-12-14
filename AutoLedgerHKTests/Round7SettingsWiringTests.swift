@@ -15,7 +15,8 @@ final class Round7SettingsWiringTests: XCTestCase {
         XCTAssertNil(AppearancePolicy.preferredSchemeName(appearance: "system"))
         // 怪值（舊備份／損壞 defaults）當預設深色，同以前 root 一致。
         XCTAssertEqual(AppearancePolicy.preferredSchemeName(appearance: ""), "dark")
-        XCTAssertEqual(AppearancePolicy.preferredSchemeName(appearance: "LIGHT"), "dark")
+        // Overnight round47：大小寫變體認返（以前跌深色）。
+        XCTAssertEqual(AppearancePolicy.preferredSchemeName(appearance: "LIGHT"), "light")
         XCTAssertEqual(AppearancePolicy.preferredScheme(appearance: "light"), .light)
         XCTAssertEqual(AppearancePolicy.preferredScheme(appearance: "dark"), .dark)
         XCTAssertNil(AppearancePolicy.preferredScheme(appearance: "system"))

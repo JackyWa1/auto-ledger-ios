@@ -133,6 +133,12 @@ final class OvernightRound42AccountsLedgersBalancesTransferFuzzTests:
             ["家庭"])
         XCTAssertTrue(FeatureStore.ledgerMatches(
             "\u{200B}个人", "個人"))
+        // Overnight round48 audit：淨不可見字元帳本名同自己
+        // 都唔相等（空名唔係任何帳本），快路徑以前漏咗。
+        XCTAssertFalse(FeatureStore.ledgerMatches(
+            "\u{200B}", "\u{200B}"))
+        XCTAssertFalse(FeatureStore.ledgerMatches(
+            "\u{FEFF}", "個人"))
     }
 
     func testOpeningBalanceParserCapAndDoubleMarking() {

@@ -1188,12 +1188,19 @@ struct AIInsightsView: View {
             if ledgerTransactions.isEmpty {
                 return t("未有任何交易。去「帳目」撳 + 新增，或者喺設定設定自動記帳捷徑，呢度就會開始分析你嘅消費喵。", "No transactions yet. Add one with + on the Ledger tab, or set up the auto-logging Shortcut in Settings, and this page will start analysing your spending.")
             }
+            // Overnight round45：揀舊月份嗰陣呢兩句以前照寫
+            // 「今個月」（round34 修咗升幅句同支出格，漏咗
+            // 零支出同總結句），月份名跟揀緊嗰個月。
+            let periodWord = aiMonthOffset == 0
+                ? t("今個月", "this month") : monthLabel
             if ledgerTransactions.contains(where: { $0.status == .pending }) {
-                return t("今個月仲未有已確認支出，確認待確認交易之後，呢度會自動分析你嘅消費喵。", "No confirmed spending yet this month. Confirm pending transactions and this page will analyse your spending.")
+                return periodWord + t("仲未有已確認支出，確認待確認交易之後，呢度會自動分析你嘅消費喵。", " has no confirmed spending yet. Confirm pending transactions and this page will analyse your spending.")
             }
-            return t("今個月仲未有已確認支出，入咗帳之後呢度會自動分析你嘅消費喵。", "No confirmed spending yet this month. Once you log some, this page will analyse your spending.")
+            return periodWord + t("仲未有已確認支出，入咗帳之後呢度會自動分析你嘅消費喵。", " has no confirmed spending yet. Once you log some, this page will analyse your spending.")
         }
-        return t("今個月支出 ", "Spending this month is ") + FeatureStore.maskedBalanceText(currentMonthExpenseMinor) + t("，撳下面嘅問題即刻有答案喵。", ". Tap a question below for an instant answer.")
+        let periodWord = aiMonthOffset == 0
+            ? t("今個月", "this month") : monthLabel
+        return periodWord + t("支出 ", " spending is ") + FeatureStore.maskedBalanceText(currentMonthExpenseMinor) + t("，撳下面嘅問題即刻有答案喵。", ". Tap a question below for an instant answer.")
     }
 
     // 預設問題：顯示跟語言，問嗰陣用中文原句（本機問答引擎認中文分支）。
@@ -1422,7 +1429,13 @@ struct AIInsightsView: View {
     private func askPreset(_ question: (zh: String, en: String)) {
         chipQuestion = question.zh
         let answer: String
-        if question.zh.hasPrefix("照現在") {
+        if question.zh.hasPrefix("照現在"), aiMonthOffset != 0 {
+            // Overnight round45：揀緊舊月份嗰陣 dailyAverage
+            // 係嗰個月全月平均，乘返日數只係還原嗰個月總額，
+            // 以前照寫「按目前速度推算月尾」，將已完結月份
+            // 講成預測。舊月份直接報嗰個月實際總額。
+            answer = monthLabel + t("實際支出 ", " actual spending was ") + FeatureStore.maskedBalanceText(currentMonthExpenseMinor) + t("，嗰個月已經完結，唔使推算。想睇今個月推算，撳返去今個月再問。", ". That month is already over, so there is nothing to project. Switch back to this month for a projection.")
+        } else if question.zh.hasPrefix("照現在") {
             // Overnight round25：dailyAverage 可以飽和到
             // Int.max（損壞備份大額交易），直接乘日數
             // overflow crash。經 saturatingInt 夾返。

@@ -1399,8 +1399,9 @@ struct ForecastView: View {
 
     private var forecastLines: [String] {
         var lines: [String] = []
-        // 純邏輯喺 ForecastCalculator：過去 3 個月平均 + 定期每月等值
-        // （yearly ÷12 攤分，唔當月費），只計目前帳本。
+        // 純邏輯喺 ForecastCalculator：過去 3 個月平均做底，
+        // 今月已支加今個月未到期定期全額（round45，唔再將
+        // 每月等值成份加落已支雙重計算），只計目前帳本。
         let summary = ForecastCalculator.summary(
             transactions: transactions,
             recurringRules: FeatureStore.recurringRules,
@@ -1411,6 +1412,9 @@ struct ForecastView: View {
         lines.append(AppLanguage.text("過去 3 個月平均支出：", "Average expenses (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.averageExpenseMinor))
         lines.append(AppLanguage.text("每月定期支出合計：", "Monthly recurring expenses: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.recurringMonthlyMinor))
         lines.append(AppLanguage.text("今個月已支出：", "Spent so far this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.currentExpenseMinor))
+        if summary.remainingRecurringExpenseMinor > 0 {
+            lines.append(AppLanguage.text("今個月仲有定期支出未扣：", "Recurring expenses still due this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.remainingRecurringExpenseMinor))
+        }
         lines.append(AppLanguage.text("預測今個月總支出約：", "Predicted total spending this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.predictedExpenseMinor))
         lines.append(AppLanguage.text("預測月尾結餘約：", "Predicted end-of-month balance: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.predictedBalanceMinor))
         if summary.predictedBalanceMinor < 0 {
@@ -2119,6 +2123,19 @@ struct StatementImportView: View {
                 if accessing {
                     url.stopAccessingSecurityScopedResource()
                 }
+            }
+            // Overnight round46：讀入記憶體之前先查檔案大小，
+            // 揀錯幾百 MB 檔唔好成份讀入先發現唔啱（備份
+            // 還原 round27 已封頂，CSV／PDF 匯入漏咗）。
+            let fileSize = (try? url.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize
+            if let fileSize = fileSize,
+               fileSize > StatementImporter.maxImportDataBytes {
+                message = AppLanguage.text(
+                    "檔案太大（超過 48MB），唔似正常月結單，冇匯入任何數據。請揀返銀行／Ching 匯出嘅 CSV 或者文字型 PDF。",
+                    "This file is too large (over 48 MB) and does not look like a normal statement, so nothing was imported. Please choose a bank / Ching CSV export or a text-based PDF.",
+                    code: appLanguage)
+                return
             }
             // v4.1.13：冇副檔名都認到 PDF（睇 %PDF 檔頭），唔靠 pathExtension。
             let fileData = try? Data(contentsOf: url)

@@ -208,9 +208,21 @@ enum TagStore {
                                   extraAllTags: [String]) {
         var current = map
         var all = allTags
-        for tag in cleanedTags(extraAllTags)
-        where !all.contains(where: { sameTag($0, tag) }) {
+        // Overnight round46：身份 Set 查表，唔好逐個標籤
+        // 線性掃 allTags——損壞備份帶幾萬個標籤嗰陣係
+        // O(n²) 卡死還原。allTags 本身封頂 10000。
+        var allIdentities = Set(all.map {
+            LedgerSearch.normalized(cleanedTag($0))
+        })
+        func appendToAll(_ tag: String) {
+            guard all.count < 10_000,
+                  allIdentities.insert(
+                      LedgerSearch.normalized(cleanedTag(tag))).inserted
+            else { return }
             all.append(tag)
+        }
+        for tag in cleanedTags(extraAllTags) {
+            appendToAll(tag)
         }
         for (fingerprint, tags) in restored {
             // Overnight round11：union 按身份去重＋清洗，備份入面
@@ -220,9 +232,8 @@ enum TagStore {
             if !merged.isEmpty {
                 current[fingerprint] = merged
             }
-            for tag in merged
-            where !all.contains(where: { sameTag($0, tag) }) {
-                all.append(tag)
+            for tag in merged {
+                appendToAll(tag)
             }
         }
         map = current
