@@ -353,7 +353,15 @@ struct TransactionEditorView: View {
             _direction = State(initialValue: transaction.direction)
             _date = State(initialValue: transaction.createdAt)
             _amountText = State(initialValue: Self.amountText(transaction))
-            _currencyCode = State(initialValue: transaction.currencyCode)
+            // Overnight round94 fuzz5：匯入貨幣代碼寫法變體
+            // （「hkd／ HKD ／ＨＫＤ」）以前原樣做 picker
+            // selection，同清單 HKD 唔同身份出多一行、儲存
+            // 寫返變體。入編輯頁先正規化，空值當 HKD。
+            let normalizedCurrency = CurrencyMinorUnits
+                .normalizedCode(transaction.currencyCode)
+            _currencyCode = State(
+                initialValue: normalizedCurrency.isEmpty
+                    ? "HKD" : normalizedCurrency)
             _category = State(initialValue: transaction.category)
             _accountName = State(initialValue: transaction.accountName)
             _merchant = State(initialValue: transaction.merchant)

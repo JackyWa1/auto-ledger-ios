@@ -647,6 +647,22 @@ enum SnapshotStore {
         return ambiguous ? nil : bestIndex
     }
 
+    /// Round95 fuzz6：快照過時身份判定。store 開得到、
+    /// fingerprint 查到交易、但冇一筆係待確認近日期
+    /// match（已經喺 app 確認／忽略／改咗日期，快照
+    /// 未刷新）嗰陣，成個動作唔做。以前照樂觀移除＋
+    /// 待確認數再扣一次＋總額再加一次，仲排隊俾 app
+    /// 重複學習／回贈／通知；忽略嗰邊 app 守衛擋返
+    /// 入垃圾桶，但 widget 數字已經扣錯。store 掂唔
+    /// 到（排隊後備）或者查唔到任何交易（清洗等值要
+    /// app 全表掃）照舊排隊，唔受影響。
+    static func shouldAbortStaleAction(
+        storeOpened: Bool, matchCount: Int,
+        hasPendingMatch: Bool
+    ) -> Bool {
+        storeOpened && matchCount > 0 && !hasPendingMatch
+    }
+
     /// Round83 fuzz5：hideBalances 型別變體 fail-closed。
     /// 以前 bool(forKey:)：損壞 defaults 寫字串 "true"／
     /// 數字嗰陣行為跟橋接估，估錯就喺鎖屏 widget 露
@@ -1311,6 +1327,12 @@ enum WidgetActionPerformer {
                 matchedTx = nearest
             }
             if action == "confirm", let tx = matchedTx, tx.needsReview {
+                return
+            }
+            // Round95 fuzz6：見 shouldAbortStaleAction。
+            if SnapshotStore.shouldAbortStaleAction(
+                storeOpened: true, matchCount: matches.count,
+                hasPendingMatch: matchedTx != nil) {
                 return
             }
         }

@@ -67,6 +67,33 @@ enum WidgetSnapshot {
             == mondayWeekStart(containing: rhs, calendar: calendar)
     }
 
+    /// Round95 fuzz6：待確認快照身份（同 widget
+    /// sanitizedPending 一把尺：清洗後 fingerprint＋
+    /// 四捨五入秒）。淨不可見／空白 fingerprint、壞日期
+    /// （widget isValidItemDate 範圍外）以前照佔頭 100
+    /// 個位，去到 widget 先俾清洗丟棄，下一筆入唔到、
+    /// badge 有數但清單少筆；同身份重複行一樣佔位。
+    /// 回 nil = 唔入快照（pendingCount 照報全數）。
+    static func pendingSnapshotIdentity(
+        fingerprint: String, date: Double
+    ) -> String? {
+        let cleaned = cleanedQueuedFingerprint(fingerprint)
+        guard !cleaned.isEmpty, cleaned.count <= 512,
+              date.isFinite,
+              date > -2_208_988_800,
+              date < 253_402_300_800 else { return nil }
+        return cleaned + "|" + String(date.rounded())
+    }
+
+    /// Round95 fuzz6：快照總額 Double 累計後先夾返 Int
+    /// （同 LedgerStats.doubleTotal round78 一把尺）。
+    /// 以前飽和 Int 逐筆加係次序依賴：大量封頂額＋一筆
+    /// 同額退款，退款排尾總額少成筆 cap、排頭飽和
+    /// Int.max，widget 同統計頁對唔上。
+    static func snapshotTotalMinor(_ doubleTotal: Double) -> Int {
+        FeatureStore.saturatingInt(fromDouble: doubleTotal)
+    }
+
     static func figures(
         transactions: [LedgerTransaction],
         reference: Date = Date(),
@@ -75,10 +102,11 @@ enum WidgetSnapshot {
           weekExpenseMinor: Int, pendingItems: [PendingItem], recentItems: [RecentItem], categories: [CategoryItem]) {
         let today = calendar.startOfDay(for: reference)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today
-        var todayExpense = 0
+        // Round95 fuzz6：Double 累計（見 snapshotTotalMinor）。
+        var todayExpense = 0.0
         var pending = 0
-        var monthExpense = 0
-        var weekExpense = 0
+        var monthExpense = 0.0
+        var weekExpense = 0.0
         var recentMerchant = ""
         var recentExpense = 0
         var recentDate = Date.distantPast
@@ -103,7 +131,7 @@ enum WidgetSnapshot {
         // 「餐饮／餐飲／Dining／餐飲+零寬」喺 widget donut
         // 出幾行同一分類，佔比拆散同 app 統計對唔上。
         // key 用身份、顯示名優先 canonical 內置名。
-        var catTotals: [String: (name: String, total: Int)] = [:]
+        var catTotals: [String: (name: String, total: Double)] = [:]
         // 帳本名用 ledgerMatches 身份比對（大小寫／全形／空白變體
         // 同一帳本），同全 app 一致——以前 exact match，備份合併入嚟
         // 嘅「family 」交易統計頁計到、Widget 全部 0。
@@ -131,15 +159,14 @@ enum WidgetSnapshot {
                 }
                 if transaction.direction == .expense {
                     let converted = FeatureStore.convertedMinor(for: transaction)
-                    // Round8：總額飽和加法，損壞大額數據唔 crash。
                     if transaction.createdAt >= today && transaction.createdAt < tomorrow {
-                        todayExpense = FeatureStore.saturatingAddMinor(todayExpense, converted)
+                        todayExpense += Double(converted)
                     }
                     if transaction.createdAt >= weekStart && transaction.createdAt < weekEnd {
-                        weekExpense = FeatureStore.saturatingAddMinor(weekExpense, converted)
+                        weekExpense += Double(converted)
                     }
                     if transaction.createdAt >= monthStart && transaction.createdAt < nextMonth {
-                        monthExpense = FeatureStore.saturatingAddMinor(monthExpense, converted)
+                        monthExpense += Double(converted)
                         // Round16：全空格自訂名以前喺 widget donut
                         // 出一行空白分類，同 app 篩選對唔上。
                         let cat = transaction.displayedCategoryName
@@ -147,9 +174,7 @@ enum WidgetSnapshot {
                         let display = CategoryBudgetStore
                             .canonicalCategoryRaw(cat) ?? cat
                         if var existing = catTotals[identity] {
-                            existing.total = FeatureStore
-                                .saturatingAddMinor(
-                                    existing.total, converted)
+                            existing.total += Double(converted)
                             // canonical 名贏變體寫法，顯示穩定。
                             if CategoryBudgetStore
                                 .canonicalCategoryRaw(existing.name)
@@ -160,7 +185,7 @@ enum WidgetSnapshot {
                             }
                             catTotals[identity] = existing
                         } else {
-                            catTotals[identity] = (display, converted)
+                            catTotals[identity] = (display, Double(converted))
                         }
                     }
                     if transaction.createdAt <= reference && transaction.createdAt > recentDate {
@@ -186,10 +211,15 @@ enum WidgetSnapshot {
         // 快照 JSON／簽名 encode。(3) 空／超長
         // fingerprint 嗰筆唔佔頭 100 個位，俾下一筆
         // 入到 widget（pendingCount 照報全數）。
+        var seenPendingIdentities: Set<String> = []
         let pendingItems = PendingQueue.ordered(pendingTx)
-            .filter {
-                !$0.fingerprint.isEmpty
-                    && $0.fingerprint.count <= 512
+            .filter { tx in
+                // Round95 fuzz6：見 pendingSnapshotIdentity。
+                guard let identity = Self.pendingSnapshotIdentity(
+                    fingerprint: tx.fingerprint,
+                    date: tx.createdAt.timeIntervalSince1970)
+                else { return false }
+                return seenPendingIdentities.insert(identity).inserted
             }
             .prefix(Self.maxPendingSnapshotItems).map { tx in
             PendingItem(fingerprint: tx.fingerprint,
@@ -225,11 +255,10 @@ enum WidgetSnapshot {
                          nameEn: String(
                              DisplayNames.english($0.name)
                                  .prefix(60)),
-                         minor: $0.total)
+                         minor: Self.snapshotTotalMinor($0.total))
         }
-        let othersMinor = sortedCats.dropFirst(3).reduce(0) {
-            FeatureStore.saturatingAddMinor($0, $1.total)
-        }
+        let othersMinor = Self.snapshotTotalMinor(
+            sortedCats.dropFirst(3).reduce(0.0) { $0 + $1.total })
         if othersMinor > 0 {
             // 「其他」本身入咗頭 3 名嗰陣要合併，唔好出兩行同名分類。
             if let i = categories.firstIndex(where: {
@@ -243,8 +272,11 @@ enum WidgetSnapshot {
                 categories.append(CategoryItem(name: "其他", nameEn: "Others", minor: othersMinor))
             }
         }
-        return (todayExpense, pending, monthExpense, recentMerchant, recentExpense,
-                weekExpense, pendingItems, recentItems, categories)
+        return (Self.snapshotTotalMinor(todayExpense), pending,
+                Self.snapshotTotalMinor(monthExpense),
+                recentMerchant, recentExpense,
+                Self.snapshotTotalMinor(weekExpense),
+                pendingItems, recentItems, categories)
     }
 
     /// Round18：快照係邊一日嘅「今日支出」。以前快照冇日期，用家

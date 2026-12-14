@@ -140,16 +140,22 @@ struct RecurringRule: Codable, Identifiable, Equatable {
         // 原樣帶入嗰陣交易方向 getter 同 CSV 對唔上，
         // 薪金規則生支出交易）；debit／付款／扣賬／
         // 提款明確支出，存入明確收入。
+        // Overnight round93 fuzz7：In／Out 以前認唔到——
+        // 備份 directionRaw「in」跌支出（收入翻轉）、
+        // Ching Type「In／Out」計壞行、月結單 Direction
+        // 「Out」跌返金額正負估變收入。括號限定寫法
+        // （收入（退款）壓走括號變「收入退款」）同理。
         switch compact {
         case "expense", "expenses", "spending", "outflow", "outflows",
-             "debit", "debits", "dr",
+             "debit", "debits", "dr", "out",
              "支出", "消費", "消费", "開支", "开支",
-             "付款", "扣賬", "扣帳", "提款", "支取":
+             "付款", "扣賬", "扣帳", "提款", "支取",
+             "支出退款":
             return .expense
         case "income", "incomes", "inflow", "inflows",
-             "credit", "credits", "cr",
+             "credit", "credits", "cr", "in",
              "收入", "收款", "入賬", "入帳", "進賬", "進帳",
-             "存入", "存款":
+             "存入", "存款", "收入退款":
             return .income
         case "transfer", "transfers", "轉帳", "轉賬", "转账", "轉帐":
             return .transfer
@@ -671,15 +677,27 @@ enum FeatureStore {
                raw.unicodeScalars.allSatisfy({
                    $0.value >= 65 && $0.value <= 90
                }) {
-                return raw
+                // Round95 fuzz6：唔支援嘅三字母代碼（XXX，
+                // 損壞 defaults／手寫設定）以前快路徑原樣
+                // 回傳——換算匯率跌 1.0 當港幣金額、app
+                // 標 XXX、widget 白名單跌 HKD、Watch
+                // context 驗證（sanitized != 原碼）成份拒，
+                // Watch 永遠唔更新。同備份還原／widget／
+                // Watch 白名單一把尺：冇匯率跌 HKD。
+                return fallbackExchangeRates[raw] != nil
+                    ? raw : "HKD"
             }
             let stored = ChingCSVImporter
                 .normalizedCurrencyCode(raw)
-            return stored.isEmpty ? "HKD" : stored
+            return fallbackExchangeRates[stored] != nil
+                ? stored : "HKD"
         }
         set {
+            let normalized = ChingCSVImporter
+                .normalizedCurrencyCode(newValue)
             defaults.set(
-                ChingCSVImporter.normalizedCurrencyCode(newValue),
+                fallbackExchangeRates[normalized] != nil
+                    ? normalized : "HKD",
                 forKey: "displayCurrency")
         }
     }
@@ -2744,11 +2762,46 @@ enum NotificationHelper {
         return Int(seconds)
     }
 
+    /// Round95 fuzz6：穩定 hash（FNV-1a 64-bit，唔用
+    /// Swift Hasher——嗰個每 process 隨機 seed，重試砌
+    /// 唔返同一身份）。
+    static func stableHashHex(_ value: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in value.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(hash, radix: 16)
+    }
+
+    /// Round95 fuzz6：通知 identifier 入面嘅 fingerprint
+    /// 部分。正常 fingerprint（hash／UUID）原樣，舊
+    /// identifier 不變；超長（備份還原幾千字）／夾空白
+    /// 換行雙向控制嘅以前原樣砌入 identifier，系統可能
+    /// 拒收成條通知、清理／路由前綴亦對唔上。而家用
+    /// 穩定 hash 代替，同一筆重試砌返同一 identifier。
+    static func identifierComponent(
+        fingerprint: String
+    ) -> String {
+        let unsafe = fingerprint.unicodeScalars.contains {
+            CharacterSet.whitespacesAndNewlines.contains($0)
+                || CharacterSet.controlCharacters.contains($0)
+                || (0x200B...0x200F).contains($0.value)
+                || (0x202A...0x202E).contains($0.value)
+                || (0x2066...0x2069).contains($0.value)
+                || $0.value == 0xFEFF || $0.value == 0x00AD
+        }
+        guard fingerprint.count > 128 || unsafe else {
+            return fingerprint
+        }
+        return "fp-" + stableHashHex(fingerprint)
+    }
+
     static func captureNotificationIdentifier(
         fingerprint: String, createdAt: Date
     ) -> String {
-        "capture-" + fingerprint + "-"
-            + String(clampedEpochSeconds(createdAt))
+        "capture-" + identifierComponent(fingerprint: fingerprint)
+            + "-" + String(clampedEpochSeconds(createdAt))
     }
 
     /// Round24：異常提醒去重身份同上——以前淨係 fingerprint，
@@ -2757,7 +2810,11 @@ enum NotificationHelper {
     static func anomalyIdentity(
         fingerprint: String, createdAt: Date
     ) -> String {
-        fingerprint + "|" + String(clampedEpochSeconds(createdAt))
+        // Round95 fuzz6：同 capture identifier 一把尺
+        // （超長／不安全 fingerprint 用穩定 hash，唔好
+        // marker 同 identifier 各自膨脹）。
+        identifierComponent(fingerprint: fingerprint)
+            + "|" + String(clampedEpochSeconds(createdAt))
     }
 
     private static func makeCaptureRequest(transaction: LedgerTransaction, title: String, body: String) -> UNNotificationRequest {
@@ -4567,7 +4624,75 @@ enum BackupHelper {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             if let text = try? container.decode(String.self) {
-                if let date = fractional.date(from: text)
+                // Overnight round93 fuzz7：ISO8601DateFormatter
+                // 對溢出日期好寬鬆——「2026-02-30T00:00:00Z」
+                // 靜靜雞變 3 月 2 號、「24:00」變翌日、
+                // 「+08:60」照收，交易月份／統計全錯；淨日期
+                // 路徑一早有回讀驗證拒絕，ISO 路徑漏咗。
+                // 接受 ISO 解析之前先驗年月日時分秒同
+                // 時區偏移係真曆法值，唔合格跌去下面
+                // fallback（回讀驗證同樣拒絕）再 throw。
+                func isoComponentsAreReal(_ text: String) -> Bool {
+                    let trimmed = text.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    let pattern = "^([0-9]{4})-([0-9]{2})-([0-9]{2})"
+                        + "[T ]([0-9]{2}):([0-9]{2})"
+                        + "(?::([0-9]{2})(?:\\.[0-9]+)?)?"
+                        + "(Z|[+-][0-9]{2}:?[0-9]{2})?$"
+                    guard let regex = try? NSRegularExpression(
+                            pattern: pattern),
+                          let match = regex.firstMatch(
+                            in: trimmed,
+                            range: NSRange(
+                                trimmed.startIndex...,
+                                in: trimmed)) else {
+                        return true
+                    }
+                    func group(_ index: Int) -> Int? {
+                        let range = match.range(at: index)
+                        guard range.location != NSNotFound,
+                              let swiftRange = Range(
+                                range, in: trimmed) else {
+                            return nil
+                        }
+                        return Int(trimmed[swiftRange])
+                    }
+                    guard let year = group(1), let month = group(2),
+                          let day = group(3), let hour = group(4),
+                          let minute = group(5) else {
+                        return false
+                    }
+                    let second = group(6) ?? 0
+                    guard (1...12).contains(month), day >= 1,
+                          hour <= 23, minute <= 59,
+                          second <= 59 else {
+                        return false
+                    }
+                    let leap = year % 4 == 0
+                        && (year % 100 != 0 || year % 400 == 0)
+                    let daysInMonth = [31, leap ? 29 : 28, 31, 30,
+                                       31, 30, 31, 31, 30, 31, 30,
+                                       31][month - 1]
+                    guard day <= daysInMonth else { return false }
+                    let offsetRange = match.range(at: 7)
+                    if offsetRange.location != NSNotFound,
+                       let swiftRange = Range(
+                        offsetRange, in: trimmed) {
+                        let offset = trimmed[swiftRange]
+                            .filter { $0.isNumber }
+                        if offset.count == 4 {
+                            let offsetHour = Int(offset.prefix(2)) ?? 99
+                            let offsetMinute = Int(offset.suffix(2)) ?? 99
+                            guard offsetHour <= 14,
+                                  offsetMinute <= 59 else {
+                                return false
+                            }
+                        }
+                    }
+                    return true
+                }
+                if isoComponentsAreReal(text),
+                   let date = fractional.date(from: text)
                     ?? plain.date(from: text) {
                     return date
                 }
@@ -5269,7 +5394,13 @@ enum BackupHelper {
             // 係同一戶口，唔可以兩個 key 一齊入變雙計。
             var openingBalances = normalizedOpeningBalances(
                 FeatureStore.openingBalances)
-            for (account, balance) in backup.openingBalances
+            // Overnight round93 fuzz7：合併以前直接迭代備份
+            // 原始 dict——同一戶口別名重複（Cash＋現金）
+            // 邊個贏跟 Dictionary 次序隨機，同覆寫模式
+            // （經 normalizedOpeningBalances 排序）揀唔同
+            // 值。先正規化去重，兩邊同一把尺。
+            for (account, balance) in normalizedOpeningBalances(
+                backup.openingBalances)
             where !account.trimmingCharacters(
                 in: .whitespacesAndNewlines).isEmpty {
                 let name = AccountBalanceCalculator.canonicalAccountName(account)
@@ -6524,26 +6655,34 @@ enum StatementImporter {
                 !$0.isWhitespace && $0 != "." && $0 != "。"
                     && $0 != "-" && $0 != "_" && $0 != "/"
             }
+        // Overnight round93 fuzz7：Direction「Out」以前
+        // 認唔到，金額正數跌做收入（支出翻轉）；In／Out
+        // 同括號限定（收入（退款）→「收入退款」，括號
+        // 要一併壓走先對得上）補齊，同 canonicalDirection
+        // 同一把尺。
+        let compact = lower.filter {
+            $0 != "(" && $0 != ")" && $0 != "（" && $0 != "）"
+        }
         let expenseWords: Set<String> = [
             "dr", "debit", "withdrawal", "withdrawals",
             "purchase", "purchases", "expense", "expenses",
-            "moneyout", "借方", "借", "支出", "提款", "提取",
-            "支取", "扣款", "出賬", "出帳"
+            "moneyout", "out", "借方", "借", "支出", "提款", "提取",
+            "支取", "扣款", "出賬", "出帳", "支出退款"
         ]
         let incomeWords: Set<String> = [
             "cr", "credit", "deposit", "deposits", "refund",
-            "refunds", "income", "incomes", "moneyin",
+            "refunds", "income", "incomes", "moneyin", "in",
             "貸方", "贷方", "貸", "贷", "收入", "存款", "存入",
-            "入款", "入賬", "入帳"
+            "入款", "入賬", "入帳", "收入退款"
         ]
-        if expenseWords.contains(lower) { return .expense }
-        if incomeWords.contains(lower) { return .income }
+        if expenseWords.contains(compact) { return .expense }
+        if incomeWords.contains(compact) { return .income }
         // Round7：自己匯出嘅方向欄寫「轉帳」，以前認唔到跌做
         // 收入（金額正數），轉賬再匯入變收入。
         let transferWords: Set<String> = [
             "transfer", "transfers", "轉賬", "轉帳", "转帐", "转账"
         ]
-        if transferWords.contains(lower) { return .transfer }
+        if transferWords.contains(compact) { return .transfer }
         return nil
     }
 
@@ -12837,6 +12976,14 @@ struct WatchExpensePayload: Equatable {
         }
         guard let amountMinor = payload["watchExpenseMinor"] as? Int,
               amountMinor > 0, amountMinor <= maxAmountMinor else { return nil }
+        // Round95 fuzz6：貨幣欄存在但型別唔啱（數字／
+        // Bool）以前 as? String 失敗靜靜當 HKD——Watch
+        // 畫面係 JPY 嗰陣金額差成廿倍。缺欄（舊版）先
+        // 當 HKD；型別錯成份拒，Watch 保留金額重試。
+        if let currencyValue = payload["watchCurrency"],
+           !(currencyValue is String) {
+            return nil
+        }
         // Round55 fuzz3：貨幣變體（全形「ＪＰＹ」／零寬夾雜）
         // 以前認唔到靜靜當 HKD 入帳，金額差成廿倍；用
         // CurrencyMinorUnits.normalizedCode 同全 app 同一把尺。
@@ -12864,9 +13011,27 @@ struct WatchExpensePayload: Equatable {
         // 重試入兩次。認得係 UUID 就 canonical 做大階
         // uuidString；非 UUID ID 大小寫照舊分開（可能係
         // 真係唔同 ID）。
-        let canonicalID = validID
-            ? (UUID(uuidString: rawID)?.uuidString ?? rawID)
-            : UUID().uuidString
+        // Round95 fuzz6：ID 存在但唔合格（太長／有符號／
+        // 型別唔啱）以前每次俾新 UUID——回覆唔見咗重試
+        // 就入第二筆，防重失效。而家用穩定 hash 砌
+        // deterministic ID，同一 payload 重試對得返
+        // 自己；真係冇 ID（舊版／空字串）先俾新 UUID，
+        // 唔好唔同筆共用同一空 ID 互相食咗。
+        let canonicalID: String
+        if validID {
+            canonicalID = UUID(uuidString: rawID)?.uuidString
+                ?? rawID
+        } else if rawID.isEmpty,
+                  payload["watchExpenseID"] == nil
+                    || payload["watchExpenseID"] is String {
+            canonicalID = UUID().uuidString
+        } else {
+            canonicalID = "id-" + NotificationHelper
+                .stableHashHex(rawID.isEmpty
+                    ? String(describing:
+                        payload["watchExpenseID"] ?? "")
+                    : rawID)
+        }
         let fingerprint = "watch-" + canonicalID
         return WatchExpensePayload(amountMinor: amountMinor, currencyCode: currencyCode,
                                    merchant: merchant, fingerprint: fingerprint)
@@ -12885,6 +13050,30 @@ struct WatchExpensePayload: Equatable {
         let derived = base + "-" + String(amountMinor)
             + "-" + currencyCode.lowercased()
         return [base, derived, derived + "-2", derived + "-3"]
+    }
+
+    /// Round95 fuzz6：同 ID 同額同幣但商戶唔同嘅候選
+    /// （round90 商戶身份之後嘅漏網）。以前得 base＋
+    /// derived＋-2＋-3 四個位：第五個唔同商戶全部候選
+    /// 俾人佔晒又唔係重試，handle 回 ok:false，Watch
+    /// 保留金額點重試都入唔到。而家後面加商戶身份
+    /// hash 衍生候選（舊候選次序不變，舊筆照對得返），
+    /// 同一商戶重試砌返同一組、對得返自己。
+    static func candidateFingerprints(
+        base: String, amountMinor: Int, currencyCode: String,
+        merchant: String
+    ) -> [String] {
+        var candidates = candidateFingerprints(
+            base: base, amountMinor: amountMinor,
+            currencyCode: currencyCode)
+        let merchantDerived = candidates[1] + "-m"
+            + NotificationHelper.stableHashHex(
+                LedgerSearch.identityKey(merchant))
+        candidates.append(merchantDerived)
+        for suffix in 2...8 {
+            candidates.append(merchantDerived + "-\(suffix)")
+        }
+        return candidates
     }
 
     /// Round90 fuzz6：同 ID 嗰筆係咪真・重試。以前淨比
@@ -13026,7 +13215,8 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
                 .candidateFingerprints(
                     base: expense.fingerprint,
                     amountMinor: expense.amountMinor,
-                    currencyCode: expense.currencyCode) {
+                    currencyCode: expense.currencyCode,
+                    merchant: expense.merchant) {
                 let descriptor = FetchDescriptor<LedgerTransaction>(
                     predicate: #Predicate {
                         $0.fingerprint == candidate

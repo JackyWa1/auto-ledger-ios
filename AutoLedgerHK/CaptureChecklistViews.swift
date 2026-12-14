@@ -493,9 +493,28 @@ enum SplitCalculator {
             case "，": result.append(",")
             case "＋": result.append("+")
             case "－", "−": result.append("-")
-            case "\u{3000}", "\u{00A0}", "\u{2009}", "\u{202F}":
-                result.append(" ")
-            default: result.append(character)
+            // Overnight round94 fuzz5：全形貨幣符號／字母
+            // （「＄60／￥60／ＨＫＤ６０」）以前唔正規化，
+            // ＄／￥ 跌落中文 fallback 唔理欄位幣別照入數，
+            // ＨＫＤ 就成筆拒絕。轉返半形俾標記身份把關。
+            case "＄": result.append("$")
+            case "￥": result.append("¥")
+            case "￡": result.append("£")
+            default:
+                if let scalar = character.unicodeScalars.first,
+                   character.unicodeScalars.count == 1,
+                   (0xFF21...0xFF3A).contains(scalar.value)
+                    || (0xFF41...0xFF5A).contains(scalar.value),
+                   let converted = UnicodeScalar(scalar.value - 0xFEE0) {
+                    result.unicodeScalars.append(converted)
+                } else if character == "\u{3000}"
+                            || character == "\u{00A0}"
+                            || character == "\u{2009}"
+                            || character == "\u{202F}" {
+                    result.append(" ")
+                } else {
+                    result.append(character)
+                }
             }
         }
         return result
@@ -539,15 +558,41 @@ enum SplitCalculator {
             ("IDR", ["IDR"]), ("VND", ["VND"]), ("INR", ["INR"]),
             ("AED", ["AED"]), ("KWD", ["KWD"]), ("BHD", ["BHD"]),
             ("OMR", ["OMR"]),
-            ("港幣", ["HKD"]), ("港元", ["HKD"]), ("美元", ["USD"]),
-            ("人民幣", ["CNY"]), ("日圓", ["JPY"]), ("日元", ["JPY"]),
-            ("韓元", ["KRW"]), ("泰銖", ["THB"]), ("歐元", ["EUR"]),
+            ("港幣", ["HKD"]), ("港元", ["HKD"]), ("港紙", ["HKD"]),
+            ("美元", ["USD"]), ("美金", ["USD"]),
+            ("人民幣", ["CNY"]), ("人仔", ["CNY"]),
+            ("日圓", ["JPY"]), ("日元", ["JPY"]),
+            ("韓元", ["KRW"]), ("韓圜", ["KRW"]),
+            ("泰銖", ["THB"]), ("泰幣", ["THB"]), ("歐元", ["EUR"]),
             ("英鎊", ["GBP"]), ("新台幣", ["TWD"]), ("台幣", ["TWD"]),
-            ("澳門幣", ["MOP"]), ("澳元", ["AUD"]), ("加元", ["CAD"]),
+            ("臺幣", ["TWD"]), ("新加坡幣", ["SGD"]), ("坡幣", ["SGD"]),
+            ("澳門幣", ["MOP"]), ("澳元", ["AUD"]), ("澳幣", ["AUD"]),
+            ("加元", ["CAD"]),
+            // Overnight round94 fuzz5：披索／盧比／越南盾符號
+            // 同 RM／Rp 別名以前金額欄認唔到——₱60 貼入 HKD
+            // 欄跌落中文 fallback 靜靜雞當港幣，RM60 就連
+            // MYR 欄都拒絕（收據／Gemini 路徑 round82 已認）。
+            ("RM", ["MYR"]), ("RP", ["IDR"]),
             ("$", ["HKD", "USD", "SGD", "AUD", "CAD", "TWD", "NZD", "MOP"]),
             ("¥", ["JPY", "CNY"]), ("€", ["EUR"]), ("£", ["GBP"]),
-            ("₩", ["KRW"]), ("฿", ["THB"])
+            ("₩", ["KRW"]), ("฿", ["THB"]), ("₱", ["PHP"]),
+            ("₹", ["INR"]), ("₫", ["VND"])
         ]
+        // Overnight round94 fuzz5：「60港幣正／60美元正」尾隨
+        // 正／整令後綴標記對唔上，以前跌落中文 fallback
+        // 唔理欄位幣別照入數。標記後面嘅正／整先剝走，
+        // 俾下面標記身份把關（唔相符照拒絕）。
+        if unsigned.hasSuffix("正") || unsigned.hasSuffix("整") {
+            let withoutSuffix = String(unsigned.dropLast())
+            let chineseMarkers = markerCurrencies
+                .map { $0.0 }
+                .filter { $0.contains(where: { !$0.isASCII }) }
+            if chineseMarkers.contains(where: {
+                withoutSuffix.hasSuffix($0)
+            }) {
+                unsigned = withoutSuffix
+            }
+        }
         for (marker, currencies) in markerCurrencies {
             let upperUnsigned = unsigned.uppercased()
             let hasMarker = upperUnsigned.hasPrefix(marker)

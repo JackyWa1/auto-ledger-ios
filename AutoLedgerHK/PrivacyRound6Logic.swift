@@ -103,9 +103,18 @@ enum DeepLinkPolicy {
     /// 繞過測試通知唔跳頁。identifier 只用嚟對前綴，摺疊
     /// 唔影響 fingerprint 本身嘅身份用途。
     static func normalizedToken(_ value: String) -> String {
-        LedgerSearch.strippingInvisibleFormatCharacters(value)
-            .folding(options: [.widthInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round95 fuzz6：內部空白（NBSP／thin space 夾喺
+        // "capture\u{00A0}-…"／"pend\u{00A0}ing" 中間）以前
+        // trim 唔走，前綴／目的地對唔上——撳通知冇反應、
+        // 前景分開關同金額通知清理一齊漏。呢啲 token／
+        // identifier 前綴本身唔會有空白，一律剝走（同
+        // CurrencyMinorUnits.normalizedCode 一把尺）。
+        String(String.UnicodeScalarView(
+            LedgerSearch.strippingInvisibleFormatCharacters(value)
+                .folding(options: [.widthInsensitive], locale: nil)
+                .unicodeScalars.filter {
+                    !CharacterSet.whitespacesAndNewlines.contains($0)
+                }))
             .lowercased()
     }
 

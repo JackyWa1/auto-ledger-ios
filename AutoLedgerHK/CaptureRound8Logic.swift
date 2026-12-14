@@ -157,14 +157,26 @@ enum ReceiptOCRTextParser {
                             "sales receipt", "customer copy",
                             "merchant copy", "duplicate copy",
                             "顧客副本", "客戶副本", "商戶副本",
-                            "收據副本", "副本", "重印"]
+                            "收據副本", "副本", "重印",
+                            // Overnight round94 fuzz5：單號／收銀／
+                            // 枱號行以前當商戶名（排第一行嗰陣
+                            // 成筆商戶名變「INVOICE NO: 678」）。
+                            "收銀員", "枱號", "桌號", "單號",
+                            "訂單編號", "receipt no", "invoice no",
+                            "order no", "order #"]
         // Overnight round63：英文標籤字唔可以用裸子字串——
         // 「HOTEL ABC／STELLA BAKERY」含 tel、「TOTAL FITNESS」
         // 含 total，以前成行俾跳過，商戶名跌落下一行地址／罐頭。
         // 呢啲字要成個詞出現、而且行入面有數字／冒號（標籤行
         // 特徵）先跳過；冇數字嘅品牌名照收。
         let skipLabelWords = ["address", "tel", "total", "subtotal",
-                              "amount due", "change"]
+                              "amount due", "change",
+                              // Overnight round94 fuzz5：標籤行
+                              // （TABLE 12／CASHIER: AMY／BRANCH:
+                              // CENTRAL）要有數字／冒號先跳過，
+                              // 冇數字嘅品牌名照收。
+                              "receipt", "invoice", "order", "table",
+                              "cashier", "branch"]
         let skipExact: Set<String> = ["收據", "receipt", "invoice", "單據", "付款收據"]
         for rawLine in lines {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -351,12 +363,16 @@ enum ReceiptOCRTextParser {
         // 「1 234.50」「1'234.50」）以前只食尾段 234.50；
         // lookbehind 擋住由長數字串中間切入（「2026 123」唔好
         // 切做 026 123）。
+        // Overnight round94 fuzz5：省略整數位嘅小數
+        // （「TOTAL .50／$.50」）以前 pattern 要整數位先
+        // 食，成筆抽唔到金額；補返 leading-dot 寫法。
         var pattern = "(?<![0-9.,])[0-9]{1,3}(?:[ '\u{2019}][0-9]{3})+(?:\\."
             + fractionPattern + ")?"
             + "|(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\\." + fractionPattern
             + ")?|(?<![0-9.,])[0-9]+\\." + fractionPattern
+            + "|(?<![0-9.,])\\." + fractionPattern
         if currencyCode.uppercased() == "EUR" {
-            pattern = "(?<![0-9.,])[0-9]{1,3}(?:[ '\u{2019}][0-9]{3})+(?:[.,][0-9]{1,2})?|(?<![0-9.,])[0-9]{1,3}(?:\\.[0-9]{3})+,[0-9]{1,2}(?![0-9])|(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|(?<![0-9.,])[0-9]+,[0-9]{1,2}(?![0-9])|(?<![0-9.,])[0-9]+\\.[0-9]{1,2}"
+            pattern = "(?<![0-9.,])[0-9]{1,3}(?:[ '\u{2019}][0-9]{3})+(?:[.,][0-9]{1,2})?|(?<![0-9.,])[0-9]{1,3}(?:\\.[0-9]{3})+,[0-9]{1,2}(?![0-9])|(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|(?<![0-9.,])[0-9]+,[0-9]{1,2}(?![0-9])|(?<![0-9.,])[0-9]+\\.[0-9]{1,2}|(?<![0-9.,])\\.[0-9]{1,2}"
         }
         if allowPlainInteger {
             pattern += "|(?<![0-9.,])[0-9]+"
@@ -385,14 +401,33 @@ enum ReceiptOCRTextParser {
             // Overnight round82 fuzz4：純整數跟件數單位
             // （「總數 3件／TOTAL 3 items」）係數量唔係金額，
             // 標籤行容許純整數之後唔好入錯做 $3。
-            if isPlainInteger {
+            // Overnight round94 fuzz5：人數／時間／重量單位
+            // （「總計 3人／TOTAL 2 hrs／TOTAL 80 kg」）以前
+            // 照入做金額；小數跟單位（2.5 kg）一樣唔係金額。
+            // 英文單位要成個詞，唔好誤傷「80 lunch」。
+            do {
                 let tail = text[matchRange.upperBound...]
                     .trimmingCharacters(in: .whitespaces)
                     .lowercased()
-                if tail.hasPrefix("件") || tail.hasPrefix("項")
-                    || tail.hasPrefix("個") || tail.hasPrefix("items")
-                    || tail.hasPrefix("item") || tail.hasPrefix("qty")
-                    || tail.hasPrefix("points") || tail.hasPrefix("pcs") {
+                let chineseUnits = ["件", "項", "個", "人", "位", "張",
+                                    "盒", "包", "瓶", "罐", "杯", "份",
+                                    "套", "雙", "對", "隻", "條", "本",
+                                    "名", "小時", "分鐘", "公斤", "公升"]
+                let englishUnits = ["items", "item", "qty", "points",
+                                    "pcs", "pax", "guests", "guest",
+                                    "people", "persons", "person",
+                                    "hrs", "hr", "hours", "hour",
+                                    "mins", "min", "minutes", "minute",
+                                    "kg", "g", "ml", "l", "litres",
+                                    "liters", "litre", "liter"]
+                // 「80人仔」係港幣俗稱，唔係 80 個人。
+                if !tail.hasPrefix("人仔"),
+                   chineseUnits.contains(where: { tail.hasPrefix($0) })
+                    || englishUnits.contains(where: { unit in
+                        tail == unit || tail.hasPrefix(unit + " ")
+                            || tail.hasPrefix(unit + ",")
+                            || tail.hasPrefix(unit + ")")
+                    }) {
                     continue
                 }
             }
@@ -437,6 +472,19 @@ enum ReceiptOCRTextParser {
         }
         if range.upperBound < text.endIndex, text[range.upperBound] == ")" {
             return true
+        }
+        // Overnight round94 fuzz5：會計尾隨負號
+        // （「TOTAL 80.00-」）以前當正數支出，方向反轉；
+        // Gemini 路徑 round82 已認，OCR 漏咗。負號後面
+        // 黐住數字係範圍（80-90）唔算。
+        if range.upperBound < text.endIndex,
+           text[range.upperBound] == "-"
+            || text[range.upperBound] == "−" {
+            let afterDash = text.index(after: range.upperBound)
+            if afterDash >= text.endIndex
+                || !text[afterDash].isNumber {
+                return true
+            }
         }
         return false
     }
@@ -584,7 +632,11 @@ enum ReceiptOCRTextParser {
         // Overnight round82 fuzz4：英文月名日期（15 Dec 2026／
         // Dec 15, 2026，香港收據好常見）同「15號」寫法以前
         // 抽唔到日期，草稿跌返今日入錯日。
-        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})|([0-9]{1,2})[-/]([0-9]{1,2})[-/](20[0-9]{2})|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})[日號]|([0-9]{1,2})[ -](jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[ ,]+(20[0-9]{2})|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]* ([0-9]{1,2}),? (20[0-9]{2})"#
+        // Overnight round94 fuzz5：序數日（15th Dec 2026）、
+        // 月名縮寫點（Dec. 15, 2026）、連字號分隔
+        // （15-Dec-2026）同冇「日」尾（2026年12月15）
+        // 以前抽唔到日期跌返今日。
+        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})|([0-9]{1,2})[-/]([0-9]{1,2})[-/](20[0-9]{2})|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})[日號]?|([0-9]{1,2})(?:st|nd|rd|th)?[ -](jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ ,-]+(20[0-9]{2})|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? ([0-9]{1,2})(?:st|nd|rd|th)?,? (20[0-9]{2})"#
         guard let regex = try? NSRegularExpression(
             pattern: pattern, options: .caseInsensitive) else { return nil }
         let nsText = normalized as NSString
@@ -696,7 +748,9 @@ enum ReceiptOCRTextParser {
         // Overnight round63：中文時段詞補齊（早上／中午／晚上／
         // 夜晚／凌晨）——以前「晚上8:30」讀做朝早 8:30。
         // Overnight round82 fuzz4：「午夜12:30」以前讀做中午。
-        let pattern = #"(午夜|凌晨|早上|上午|中午|下午|晚上|夜晚|am|pm)?\s*([0-9]{1,2}):([0-5][0-9])(?::[0-5][0-9])?\s*(am|pm|午夜|凌晨|早上|上午|中午|下午|晚上|夜晚)?"#
+        // Overnight round94 fuzz5：「3:30 p.m.」點分隔寫法
+        // 以前 meridiem 對唔上，讀做凌晨 3:30。
+        let pattern = #"(午夜|凌晨|早上|上午|中午|下午|晚上|夜晚|a\.m\.|p\.m\.|am|pm)?\s*([0-9]{1,2}):([0-5][0-9])(?::[0-5][0-9])?\s*(a\.m\.|p\.m\.|am|pm|午夜|凌晨|早上|上午|中午|下午|晚上|夜晚)?"#
         guard let regex = try? NSRegularExpression(pattern: pattern,
                                                    options: .caseInsensitive) else { return nil }
         let nsText = text as NSString
@@ -754,7 +808,8 @@ enum ReceiptOCRTextParser {
             guard let hourText = groupText(2), var hour = Int(hourText),
                   let minuteText = groupText(3), let minute = Int(minuteText),
                   (0...23).contains(hour) else { continue }
-            let meridiem = (groupText(1) ?? groupText(4) ?? "").lowercased()
+            let meridiem = (groupText(1) ?? groupText(4) ?? "")
+                .lowercased().replacingOccurrences(of: ".", with: "")
             if meridiem == "下午" || meridiem == "晚上" || meridiem == "夜晚"
                 || meridiem == "中午" || meridiem == "pm" {
                 if hour < 12 { hour += 12 }
@@ -790,7 +845,13 @@ enum VoiceEntryParser {
         if lower.contains("tax refund") || lower.contains("tax rebate")
             || lower.contains("refund of income tax")
             || transcript.contains("退稅")
-            || transcript.contains("退税") {
+            || transcript.contains("退税")
+            // Overnight round94 fuzz5：轉賬手續費退款係收入，
+            // 以前俾下面 transfer fee 支出判斷搶走。
+            || lower.contains("transfer fee refund")
+            || lower.contains("refund of transfer fee")
+            || transcript.contains("轉賬手續費退款")
+            || transcript.contains("退回轉賬手續費") {
             return .income
         }
         let expensePhrases = ["income tax", "salary tax", "non-refundable",
@@ -809,7 +870,15 @@ enum VoiceEntryParser {
                               // 不接受退款）以前俾退款判收入。
                               "non-transferable", "non transferable",
                               "not transferable", "退款政策",
-                              "不接受退款", "無退款", "冇退款"]
+                              "不接受退款", "無退款", "冇退款",
+                              // Overnight round94 fuzz5：俾出去嘅
+                              // 花紅／利息係支出，以前 bonus／
+                              // 花紅一律判收入，方向反轉。
+                              "paid bonus", "paying bonus",
+                              "bonus to staff", "interest paid",
+                              "paid interest", "dividend tax",
+                              "俾花紅", "派花紅", "出花紅俾",
+                              "利息支出", "俾利息", "股息稅"]
         if expensePhrases.contains(where: { lower.contains($0) }) {
             return .expense
         }
@@ -818,7 +887,17 @@ enum VoiceEntryParser {
         let receivedPhrases = ["received payment", "received money",
                                "got paid", "bonus", "收到款", "收到退款",
                                "收到人工", "花紅", "回贈", "利息收入",
-                               "收到利息"]
+                               "收到利息",
+                               // Overnight round94 fuzz5：收到利息／
+                               // 股息／回贈／報銷英文講法以前一律
+                               // 當支出。
+                               "interest received", "received interest",
+                               "dividend received", "received dividend",
+                               "cashback received", "received cashback",
+                               "reimbursement received",
+                               "received reimbursement",
+                               "收到股息", "股息收入", "收到報銷",
+                               "報銷到賬"]
         if receivedPhrases.contains(where: { lower.contains($0) }) {
             return .income
         }

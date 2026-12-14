@@ -1944,7 +1944,7 @@ enum ChingCSVImporter {
         // 分號分隔都要認到，唔好跌去月結單匯入變待確認＋
         // 分類對應全失。
         return candidates.contains { line in
-            [",", "\t", ";", "|"].contains { delimiter in
+            ([",", "\t", ";", "|"] as [Character]).contains { delimiter in
                 let fields = normalizedHeaderFields(
                     line, delimiter: delimiter)
                 return fields.contains("date") && fields.contains("type")
@@ -2062,6 +2062,10 @@ enum ChingCSVImporter {
             // 尾隨標點「Income.」、複數）以前認唔到計壞行
             // 跳過，收入／轉賬成筆唔見。清洗同方向正規化
             // 同一把尺；真未知寫法照舊計壞行唔估。
+            // Overnight round93 fuzz7：Type「In／Out」同
+            // 括號限定（收入（退款））以前認唔到計壞行，
+            // 成筆唔見；補齊同 canonicalDirection／月結單
+            // directionHint 同一把尺（括號壓走先對）。
             let typeKey = LedgerSearch
                 .strippingInvisibleFormatCharacters(field(typeCol))
                 .folding(options: [.widthInsensitive], locale: nil)
@@ -2069,17 +2073,20 @@ enum ChingCSVImporter {
                 .filter {
                     !$0.isWhitespace && $0 != "." && $0 != "。"
                         && $0 != "-" && $0 != "_" && $0 != "/"
+                        && $0 != "(" && $0 != ")"
+                        && $0 != "（" && $0 != "）"
                 }
             switch typeKey {
-            case "income", "incomes", "收入", "credit", "cr",
-                 "refund", "refunds", "退款",
+            case "income", "incomes", "收入", "credit", "cr", "in",
+                 "refund", "refunds", "退款", "收入退款",
                  "deposit", "deposits", "存入", "存款":
                 direction = .income
             case "transfer", "transfers", "轉賬", "轉帳",
                  "转帐", "转账", "轉入", "转入", "轉出", "转出":
                 direction = .transfer
-            case "expense", "expenses", "支出", "debit", "dr",
-                 "withdrawal", "withdrawals", "提款", "支取", "":
+            case "expense", "expenses", "支出", "debit", "dr", "out",
+                 "withdrawal", "withdrawals", "提款", "支取",
+                 "支出退款", "":
                 direction = .expense
             default:
                 skippedCount += 1
