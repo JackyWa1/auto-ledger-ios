@@ -93,7 +93,10 @@ struct WatchEntry: TimelineEntry {
     }
     func money(_ minor: Int) -> String {
         if hideBalances { return "****" }
-        let code = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        // Overnight round14：空貨幣代碼當 HKD（同 app／Watch app／
+        // iPhone widget 一致）；以前出「 123」冇貨幣符號。
+        let stored = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let code = stored.isEmpty ? "HKD" : stored
         let f = NumberFormatter(); f.numberStyle = .decimal
         f.minimumFractionDigits = 0; f.maximumFractionDigits = 0
         // Overnight round2：除數跟 CurrencyMinorUnits copy

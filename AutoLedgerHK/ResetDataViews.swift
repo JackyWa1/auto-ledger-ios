@@ -117,7 +117,9 @@ enum DataResetter {
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
         #endif
-        PhoneWatchSession.shared.pushSnapshot(todayExpenseMinor: 0, pendingCount: 0)
+        PhoneWatchSession.shared.pushSnapshot(
+            todayExpenseMinor: 0, pendingCount: 0,
+            weekExpenseMinor: 0, monthExpenseMinor: 0, budgetMinor: 0)
         // Round8：AI 對話歷史同暫存匯出檔（備份 JSON／CSV，入面係全部
         // 交易）一齊清，唔好重置完仲喺機入面留一份。
         AIChatStore.shared.reset()

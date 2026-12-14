@@ -407,10 +407,17 @@ struct LedgerView: View {
     /// 交易筆數變嗰陣更新——確認待確認、編輯金額、開隱藏結餘、
     /// 轉顯示貨幣筆數都唔變，widget 繼續顯示舊數（甚至未遮罩金額）。
     private var widgetSignature: String {
-        let figures = WidgetSnapshot.figures(transactions: transactions)
         // Round18：語言都要入簽名——轉英文模式 widget／Watch
         // 標籤要即刻跟，唔好等下一次數字變。
-        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(figures.monthExpenseMinor)|\(figures.weekExpenseMinor)|\(figures.pendingItems.map { $0.fingerprint }.joined(separator: ","))|\(figures.categories.map { "\($0.name):\($0.minor)" }.joined(separator: ","))|\(figures.recentItems.map { "\($0.merchant):\($0.minor)" }.joined(separator: ","))|\(UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))|\(featureBudgetEnabled)|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
+        // Overnight round14：簽名算法搬去 WidgetSnapshot.signature
+        // （可測），待確認／最近／分類全欄位入簽名，編輯待確認
+        // 金額／商戶／請核對標記先會觸發快照刷新。
+        WidgetSnapshot.signature(
+            transactions: transactions,
+            hideBalances: hideBalances,
+            displayCurrency: displayCurrency,
+            currentLedger: currentLedger,
+            appLanguage: appLanguage)
     }
 
     private var monthConfirmed: [LedgerTransaction] {

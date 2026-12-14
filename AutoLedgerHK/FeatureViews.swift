@@ -203,6 +203,41 @@ enum WidgetSnapshot {
         return calendar.isDate(snapshotDate, inSameDayAs: reference) ? snapshotMinor : 0
     }
 
+    /// Widget／Watch 快照嘅預算 minor（唯一算法，update 同
+    /// signature 共用，唔好兩邊計出唔同數）。
+    /// Round7：共用預算換算（四捨五入），widget 預算先同 app 內一致。
+    /// Overnight round3：預算功能關咗寫 0，Widget 預算條收起，
+    /// 唔好關咗開關主畫面照出預算 %／剩額。
+    static func currentBudgetMinor() -> Int {
+        FeatureVisibilityPolicy.widgetBudgetMinor(
+            budgetEnabled: FeatureStore.featureBudgetEnabled,
+            budgetMinor: FeatureStore.budgetDisplayMinor(
+                hkd: UserDefaults.standard.double(forKey: "monthlyBudgetHKD")))
+    }
+
+    /// Overnight round14：快照簽名（ContentView onChange 用）。
+    /// 以前簽名只包待確認 fingerprint 同最近商戶：金額、喺 app
+    /// 編輯待確認嘅金額／商戶／分類／日期／方向／「請核對」標記，
+    /// fingerprint 唔變，簽名唔變，快照唔刷新——widget 繼續顯示
+    /// 舊金額俾用家確認，實際入帳係新金額；標咗請核對都照出
+    /// 確認掣。最近交易改分類／日期／方向一樣唔觸發。而家成份
+    /// 待確認／最近／分類 JSON 入簽名（同快照寫入同一份編碼），
+    /// 預算用換算後 minor（改匯率、冇交易嗰陣預算條都要跟）。
+    static func signature(
+        transactions: [LedgerTransaction],
+        hideBalances: Bool,
+        displayCurrency: String,
+        currentLedger: String,
+        appLanguage: String
+    ) -> String {
+        let figures = figures(transactions: transactions)
+        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)"
+            + "|\(figures.monthExpenseMinor)|\(figures.weekExpenseMinor)"
+            + "|\(json(figures.pendingItems))|\(json(figures.recentItems))"
+            + "|\(json(figures.categories))|\(currentBudgetMinor())"
+            + "|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
+    }
+
     static func update(transactions: [LedgerTransaction]) {
         let figures = figures(transactions: transactions)
         let todayExpense = figures.todayExpenseMinor
@@ -211,13 +246,7 @@ enum WidgetSnapshot {
         // 讀 app 嘅 standard defaults，冇語言就永遠中文標籤。
         let snapshotDay = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
-        let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
-        // Round7：共用預算換算（四捨五入），widget 預算先同 app 內一致。
-        // Overnight round3：預算功能關咗寫 0，Widget 預算條收起，
-        // 唔好關咗開關主畫面照出預算 %／剩額。
-        let budgetMinor = FeatureVisibilityPolicy.widgetBudgetMinor(
-            budgetEnabled: FeatureStore.featureBudgetEnabled,
-            budgetMinor: FeatureStore.budgetDisplayMinor(hkd: budgetHKD))
+        let budgetMinor = currentBudgetMinor()
         let values: [(String, Any)] = [
             ("widgetTodayExpenseMinor", todayExpense),
             ("widgetPendingCount", pending),
@@ -246,7 +275,14 @@ enum WidgetSnapshot {
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
         #endif
-        PhoneWatchSession.shared.pushSnapshot(todayExpenseMinor: todayExpense, pendingCount: pending)
+        // Overnight round14：本週／本月／預算顯式傳入，唔好俾
+        // pushSnapshot 偷讀 standard defaults 嘅舊快照值——
+        // 呼叫次序一改（未寫 standard 先推）Watch 就收到上一份數。
+        PhoneWatchSession.shared.pushSnapshot(
+            todayExpenseMinor: todayExpense, pendingCount: pending,
+            weekExpenseMinor: figures.weekExpenseMinor,
+            monthExpenseMinor: figures.monthExpenseMinor,
+            budgetMinor: budgetMinor)
     }
 
     private static func json<T: Encodable>(_ value: T) -> String {

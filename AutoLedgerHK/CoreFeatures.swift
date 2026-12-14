@@ -1517,7 +1517,14 @@ enum NotificationHelper {
     /// 預算／異常去重 marker 唔可以喺明知彈唔到嗰陣消耗咗：
     /// 用戶之後去 iOS 設定開返通知，同一月／同一筆要仲提醒到。
     /// 預設 false（未查過就照舊行為，唔擋通知）。
-    static var lastKnownAuthorizationDenied = false
+    // Overnight round13 編譯風險審計：全 app 唯一未標隔離嘅
+    // stored static var（其餘快取 Round15 已標 nonisolated(unsafe)）。
+    // 寫入點包括通知授權 completion（背景 queue）、讀取點喺
+    // 主線程同測試，@MainActor 會整爛現有 call site；Bool
+    // 讀寫本身原子性足夠，標 nonisolated(unsafe) 同其他
+    // static 快取一致，唔俾 Swift 6 concurrency checking
+    // 將佢當唔安全 static mutable state 警告／報錯。
+    nonisolated(unsafe) static var lastKnownAuthorizationDenied = false
 
     /// 只可以喺用家睇得到嘅場合呼叫（開 app／引導頁關閉／設定頁開掣）；
     /// App Intent 背景擷取唔可以呼叫呢度彈授權框（見 notifyCapture）。
@@ -10122,11 +10129,17 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
         }
     }
 
-    func pushSnapshot(todayExpenseMinor: Int, pendingCount: Int) {
+    func pushSnapshot(todayExpenseMinor: Int, pendingCount: Int,
+                      weekExpenseMinor: Int, monthExpenseMinor: Int,
+                      budgetMinor: Int) {
         // Round8：Watch 都要跟隱藏結餘同顯示貨幣，唔可以淨係推金額
         // （以前 Watch 永遠顯示真金額，仲假設港幣兩位小數）。
         // Round18：加快照日同語言，Watch 跨午夜唔好顯示尋日支出、
         // 英文模式唔好出中文標籤。
+        // Overnight round14：本週／本月／預算由 caller 顯式傳入，
+        // 以前喺度偷讀 standard defaults 嘅 widget 快照值，靠
+        // caller 先寫 standard 先推嘅次序先啱；重置嗰陣靠
+        // clearDefaults 刪走先讀到 0。次序一變 Watch 就收到舊數。
         let context: [String: Any] = [
             "widgetTodayExpenseMinor": todayExpenseMinor,
             "widgetPendingCount": pendingCount,
@@ -10134,9 +10147,9 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
             "widgetDisplayCurrency": FeatureStore.displayCurrency,
             "widgetSnapshotDay": Calendar.current.startOfDay(for: Date()).timeIntervalSince1970,
             "widgetLanguage": AppLanguage.isEnglish ? "en" : "zh-Hant",
-            "widgetWeekExpenseMinor": UserDefaults.standard.integer(forKey: "widgetWeekExpenseMinor"),
-            "widgetMonthExpenseMinor": UserDefaults.standard.integer(forKey: "widgetMonthExpenseMinor"),
-            "widgetBudgetMinor": UserDefaults.standard.integer(forKey: "widgetBudgetMinor")
+            "widgetWeekExpenseMinor": weekExpenseMinor,
+            "widgetMonthExpenseMinor": monthExpenseMinor,
+            "widgetBudgetMinor": budgetMinor
         ]
         lock.lock()
         pendingContext = context

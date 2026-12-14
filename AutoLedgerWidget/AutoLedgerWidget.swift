@@ -153,6 +153,16 @@ struct LedgerEntry: TimelineEntry {
     }
 }
 
+/// Overnight round14：飽和加法（同 app FeatureStore.saturatingAddMinor
+/// 同一約定，widget target 冇共用 code）。快照總額喺 app 嗰邊係
+/// 飽和加法，損壞大額數據可以去到 Int.max；樂觀更新以前用普通
+/// `+ item.minor`，確認一筆就會 overflow crash 個 widget extension。
+func saturatingAddMinor(_ lhs: Int, _ rhs: Int) -> Int {
+    let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+    guard overflow else { return sum }
+    return rhs > 0 ? Int.max : Int.min
+}
+
 enum SnapshotStore {
     static var defaults: UserDefaults? { UserDefaults(suiteName: appGroupID) }
 
@@ -229,27 +239,27 @@ enum SnapshotStore {
             let cal = Calendar.current
             let itemDate = Date(timeIntervalSince1970: item.date)
             if cal.isDateInToday(itemDate) {
-                d.set(d.integer(forKey: "widgetTodayExpenseMinor") + item.minor,
+                d.set(saturatingAddMinor(d.integer(forKey: "widgetTodayExpenseMinor"), item.minor),
                       forKey: "widgetTodayExpenseMinor")
             }
             if isSameMondayWeek(itemDate, Date(), calendar: cal) {
-                d.set(d.integer(forKey: "widgetWeekExpenseMinor") + item.minor,
+                d.set(saturatingAddMinor(d.integer(forKey: "widgetWeekExpenseMinor"), item.minor),
                       forKey: "widgetWeekExpenseMinor")
             }
             if cal.isDate(itemDate, equalTo: Date(), toGranularity: .month) {
-                d.set(d.integer(forKey: "widgetMonthExpenseMinor") + item.minor,
+                d.set(saturatingAddMinor(d.integer(forKey: "widgetMonthExpenseMinor"), item.minor),
                       forKey: "widgetMonthExpenseMinor")
                 var cats = decode([CategoryItem].self, key: "widgetCategoriesJSON") ?? []
                 if let i = cats.firstIndex(where: { $0.name == item.category }) {
-                    cats[i].minor += item.minor
+                    cats[i].minor = saturatingAddMinor(cats[i].minor, item.minor)
                 } else if cats.count < 4 {
                     cats.append(CategoryItem(name: item.category, nameEn: item.categoryEn, minor: item.minor))
                 } else if let i = cats.firstIndex(where: { $0.name == "其他" }) {
                     // 快照分類係頭 3 名＋「其他」聚合：唔入頭 3 嘅分類
                     // 要加落「其他」，唔係分類總和會細過本月支出、% 計錯。
-                    cats[i].minor += item.minor
+                    cats[i].minor = saturatingAddMinor(cats[i].minor, item.minor)
                 } else {
-                    cats[cats.count - 1].minor += item.minor
+                    cats[cats.count - 1].minor = saturatingAddMinor(cats[cats.count - 1].minor, item.minor)
                 }
                 encode(cats.sorted {
                     $0.minor != $1.minor ? $0.minor > $1.minor : $0.name < $1.name
@@ -775,7 +785,7 @@ struct LedgerWidgetView: View {
 
     // 第3頁：分類圖表
     private var categoryPage: some View {
-        let total = max(1, entry.categories.reduce(0) { $0 + $1.minor })
+        let total = max(1, entry.categories.reduce(0) { saturatingAddMinor($0, $1.minor) })
         return HStack(spacing: 12) {
             ZStack {
                 if entry.categories.isEmpty || entry.hideBalances {
@@ -783,10 +793,10 @@ struct LedgerWidgetView: View {
                     Circle().stroke(Color.white.opacity(0.15), lineWidth: 11)
                 } else {
                     ForEach(Array(entry.categories.enumerated()), id: \.offset) { index, cat in
-                        let start = entry.categories.prefix(index).reduce(0) { $0 + $1.minor }
+                        let start = entry.categories.prefix(index).reduce(0) { saturatingAddMinor($0, $1.minor) }
                         Circle()
                             .trim(from: CGFloat(start) / CGFloat(total),
-                                  to: CGFloat(start + cat.minor) / CGFloat(total))
+                                  to: CGFloat(saturatingAddMinor(start, cat.minor)) / CGFloat(total))
                             .stroke(WT.categoryColors[index % WT.categoryColors.count],
                                     style: StrokeStyle(lineWidth: 11))
                             .rotationEffect(.degrees(-90))
