@@ -6,10 +6,27 @@ import WidgetKit
 // CurrencyMinorUnits 為準，改嗰邊要同步改呢度：JPY／KRW／
 // VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位。
 private enum CurrencyMinorUnits {
-    static func exponent(for currencyCode: String) -> Int {
-        switch currencyCode
+    /// Round55 fuzz3：貨幣代碼變體（全形／零寬夾雜）同
+    /// app CurrencyMinorUnits.normalizedCode 同一把尺。
+    static func normalizedCode(_ currencyCode: String) -> String {
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
+            "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
+            "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
+            "\u{00AD}"
+        ]
+        return String(String.UnicodeScalarView(
+            currencyCode.unicodeScalars.filter {
+                !invisible.contains($0)
+            }))
+            .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased() {
+            .uppercased()
+    }
+
+    static func exponent(for currencyCode: String) -> Int {
+        switch normalizedCode(currencyCode) {
         case "JPY", "KRW", "VND", "IDR":
             return 0
         case "KWD", "BHD", "OMR":
@@ -89,7 +106,10 @@ struct WatchEntry: TimelineEntry {
     var isPlaceholder: Bool = false
     var budgetPercent: Int {
         guard budgetMinor > 0 else { return 0 }
-        return Int((min(1, Double(monthMinor) / Double(budgetMinor)) * 100).rounded())
+        // Round55 fuzz3：負本月金額（損壞快照）以前出負
+        // 百分比，夾返 0...100。
+        return Int((min(1, max(0, Double(monthMinor)
+            / Double(budgetMinor))) * 100).rounded())
     }
     func money(_ minor: Int) -> String {
         if hideBalances { return "****" }
@@ -97,7 +117,7 @@ struct WatchEntry: TimelineEntry {
         // iPhone widget 一致）；以前出「 123」冇貨幣符號。
         // Round43 fuzz：代碼要係 3 個英文字母，損壞快照嘅
         // 超長代碼唔好將金額擠出 complication。
-        let stored = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let stored = CurrencyMinorUnits.normalizedCode(currency)
         let code = stored.count == 3
             && stored.allSatisfy({ $0.isLetter && $0.isASCII })
             ? stored : "HKD"
@@ -170,7 +190,10 @@ struct WatchProvider: TimelineProvider {
                              max(0, d.integer(forKey: "widgetPendingCount")))
         e.hideBalances = d.bool(forKey: "widgetHideBalances")
         e.currency = d.string(forKey: "widgetDisplayCurrency") ?? "HKD"
-        e.isEnglish = d.string(forKey: "widgetLanguage") == "en"
+        // Round55 fuzz3：語言變體（"EN"／" en "）唔好跌返中文。
+        e.isEnglish = (d.string(forKey: "widgetLanguage") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "en"
         return e
     }
 }

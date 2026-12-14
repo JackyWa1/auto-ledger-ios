@@ -74,8 +74,12 @@ enum AICategorySuggester {
         guard shouldSuggest(merchant: transaction.merchant, category: category, direction: transaction.direction) else { return }
         let originalCategoryRaw = transaction.categoryRaw
         let merchant = transaction.merchant
-        let merchantKey = merchant
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Overnight round54：cache key 用消毒後商戶名——
+        // 以前零寬／全形／引號變體各算一個商戶，逐個
+        // call Gemini 燒 quota（prompt 送出嘅其實一樣）。
+        let merchantKey = (sanitizedMerchant(merchant)
+            .applyingTransform(.fullwidthToHalfwidth, reverse: false)
+            ?? sanitizedMerchant(merchant)).lowercased()
         if let cached = suggestionCache[merchantKey] {
             transaction.categoryRaw = cached.rawValue
             transaction.aiSuggestedCategoryRaw = cached.rawValue
@@ -131,14 +135,23 @@ enum AICategorySuggester {
                     // 驗證，影響有限，但唔好留口）。
                     && !(0x200B...0x200F).contains($0.value)
                     && !(0x202A...0x202E).contains($0.value)
-                    && !(0x2060...0x2064).contains($0.value)
+                    && !(0x2060...0x2069).contains($0.value)
                     && $0.value != 0xFEFF
+                    && $0.value != 0x00AD
+                    && $0.value != 0x061C
+                    && $0.value != 0x180E
+                    && $0.value != 0x2028
+                    && $0.value != 0x2029
                     && $0 != "「" && $0 != "」"
             }
             .map { Character($0) }
-        return String(String(cleaned)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .prefix(60))
+        // Overnight round54：scalar 封頂——grapheme 計數
+        // 俾 combining mark 疊字繞過（60 個字可以疊到
+        // 幾千 scalar 原封送去雲端）。
+        return String(String.UnicodeScalarView(
+            String(cleaned)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .unicodeScalars.prefix(60)))
     }
 
     /// 分類 prompt（純文字，可測）：只含消毒後商戶名＋分類清單。
@@ -178,9 +191,15 @@ enum AICategorySuggester {
                 let candidates = json["candidates"] as? [[String: Any]],
                 let firstCandidate = candidates.first,
                 let content = firstCandidate["content"] as? [String: Any],
-                let parts = content["parts"] as? [[String: Any]],
-                let firstPart = parts.first,
-                let text = firstPart["text"] as? String else { return nil }
+                let parts = content["parts"] as? [[String: Any]] else {
+                return nil
+            }
+            // Overnight round54：同對話回覆一致拼齊全部
+            // parts——以前淨攞第一段，分類名拆做兩段
+            // （「餐」＋「飲」）就認唔出，或者第一段係
+            // 否定前綴、第二段先係分類都驗唔到。
+            let text = parts.compactMap { $0["text"] as? String }.joined()
+            guard !text.isEmpty else { return nil }
             return parseSuggestion(text)
         } catch {
             return nil
@@ -194,6 +213,10 @@ enum AICategorySuggester {
             .trimmingCharacters(in: CharacterSet(charactersIn: "。、；,.!！"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed == "未知" { return nil }
+        // Overnight round54：回覆封頂——prompt 叫佢淨回
+        // 分類名，長篇回覆入面夾一個分類名（「唔關餐飲
+        // 事…」）以前照當建議。超過 24 字當未知。
+        if trimmed.count > 24 { return nil }
         if let exact = ExpenseCategory(rawValue: trimmed), suggestableCategories.contains(exact) {
             return exact
         }
@@ -205,7 +228,20 @@ enum AICategorySuggester {
             // 購物」入面嘅分類名一樣係排除緊，唔可以當建議。
             || trimmed.contains("唔好") || trimmed.contains("不要")
             || trimmed.contains("唔建議") || trimmed.contains("不建議")
-            || trimmed.contains("排除") || trimmed.contains("唔揀") {
+            || trimmed.contains("排除") || trimmed.contains("唔揀")
+            // Overnight round54：補否定變體＋簡體——
+            // 「唔適合餐飲／不應選交通／別選購物／餐飲
+            // 除外／不建议美容／not dining」以前入面個
+            // 分類名照當建議寫入交易。
+            || trimmed.contains("唔適合") || trimmed.contains("不適合")
+            || trimmed.contains("唔啱") || trimmed.contains("不應")
+            || trimmed.contains("唔應該") || trimmed.contains("別選")
+            || trimmed.contains("勿選") || trimmed.contains("除外")
+            || trimmed.contains("以外") || trimmed.contains("不建议")
+            || trimmed.contains("唔關") || trimmed.contains("不关")
+            || trimmed.lowercased().contains("not ")
+            || trimmed.lowercased().contains("never")
+            || trimmed.lowercased().contains("avoid") {
             return nil
         }
         let found = suggestableCategories.filter { trimmed.contains($0.rawValue) }

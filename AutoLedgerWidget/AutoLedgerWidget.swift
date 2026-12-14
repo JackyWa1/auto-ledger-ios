@@ -8,10 +8,28 @@ import SwiftData
 // CurrencyMinorUnits 為準，改嗰邊要同步改呢度：JPY／KRW／
 // VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位。
 private enum CurrencyMinorUnits {
-    static func exponent(for currencyCode: String) -> Int {
-        switch currencyCode
+    /// Round55 fuzz3：貨幣代碼變體（全形／零寬夾雜）同
+    /// app CurrencyMinorUnits.normalizedCode 同一把尺，
+    /// 唔好 JPY 變體當兩位小數顯示差 100 倍。
+    static func normalizedCode(_ currencyCode: String) -> String {
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
+            "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
+            "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
+            "\u{00AD}"
+        ]
+        return String(String.UnicodeScalarView(
+            currencyCode.unicodeScalars.filter {
+                !invisible.contains($0)
+            }))
+            .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased() {
+            .uppercased()
+    }
+
+    static func exponent(for currencyCode: String) -> Int {
+        switch normalizedCode(currencyCode) {
         case "JPY", "KRW", "VND", "IDR":
             return 0
         case "KWD", "BHD", "OMR":
@@ -214,10 +232,142 @@ enum SnapshotStore {
 
     static var defaults: UserDefaults? { UserDefaults(suiteName: appGroupID) }
 
-    static func decode<T: Decodable>(_ type: T.Type, key: String) -> T? {
+    /// Round55 fuzz3：逐筆容錯解碼。一筆損壞（型別錯／
+    /// 缺欄位／1e400 溢出數字）以前令成份清單 JSON 解碼
+    /// 失敗——待確認 badge 有數、清單頁話「冇待確認」，
+    /// 全部筆一齊唔見。而家壞筆跳過、好筆照顯示。
+    /// 超長原始字串（損壞 defaults）直接拒，唔好喺
+    /// widget extension 入面解幾 MB JSON 俾系統殺。
+    private struct FailableDecodable<T: Decodable>: Decodable {
+        var value: T?
+        init(from decoder: Decoder) throws {
+            value = try? T(from: decoder)
+        }
+    }
+
+    static func decodeList<T: Decodable>(
+        _ type: T.Type, key: String
+    ) -> [T] {
         guard let raw = defaults?.string(forKey: key),
-              let data = raw.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+              raw.count <= 2_000_000,
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(
+                  [FailableDecodable<T>].self, from: data)
+        else { return [] }
+        return decoded.compactMap { $0.value }
+    }
+
+    // MARK: Round55 fuzz3 快照項目清洗
+    // 快照係跨 process defaults 數據，損壞／舊版寫入可以
+    // 有方向變體、淨不可見商戶、負金額、非有限日期、
+    // 重複分類。顯示同樂觀更新之前一律清洗，唔好俾
+    // 用家照住錯方向／錯金額撳確認。
+
+    static func normalizedDirection(_ raw: String) -> String {
+        let normalized = raw
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return normalized == "income" || normalized == "transfer"
+            ? normalized : "expense"
+    }
+
+    /// 淨不可見／空白商戶回空字串，view 會出「未知商戶」；
+    /// 有實質內容原樣保留（emoji ZWJ 唔拆）。
+    static func sanitizedName(_ raw: String) -> String {
+        let substantive = raw.unicodeScalars.contains { scalar in
+            !CharacterSet.whitespacesAndNewlines.contains(scalar)
+                && !(0x200B...0x200F).contains(scalar.value)
+                && !(0x202A...0x202E).contains(scalar.value)
+                && !(0x2060...0x2064).contains(scalar.value)
+                && !(0x2066...0x2069).contains(scalar.value)
+                && !(0xFE00...0xFE0F).contains(scalar.value)
+                && scalar.value != 0xFEFF
+                && scalar.value != 0x00AD
+        }
+        return substantive
+            ? raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+    }
+
+    /// 日期要有限兼喺合理範圍（1970 前交易容許，9999 年
+    /// 後唔容許）：NaN 日期以前令最近清單排序 comparator
+    /// 唔一致、待確認掣永遠 match 唔到（abs(NaN) 比較
+    /// 永遠 false），嗰筆喺 widget 死咗。
+    static func isValidItemDate(_ date: Double) -> Bool {
+        date.isFinite && date > -2_208_988_800
+            && date < 253_402_300_800
+    }
+
+    static func sanitizedPending(
+        _ items: [PendingItem]
+    ) -> [PendingItem] {
+        items.compactMap { item in
+            guard isValidItemDate(item.date),
+                  !item.fingerprint.isEmpty else { return nil }
+            var cleaned = item
+            cleaned.merchant = sanitizedName(item.merchant)
+            cleaned.minor = max(0, item.minor)
+            cleaned.direction = normalizedDirection(item.direction)
+            cleaned.category = sanitizedName(item.category)
+            cleaned.categoryEn = sanitizedName(item.categoryEn)
+            if cleaned.category.isEmpty { cleaned.category = "其他" }
+            if cleaned.categoryEn.isEmpty {
+                cleaned.categoryEn = cleaned.category
+            }
+            return cleaned
+        }
+    }
+
+    static func sanitizedRecent(
+        _ items: [RecentItem]
+    ) -> [RecentItem] {
+        items.compactMap { item in
+            guard isValidItemDate(item.date) else { return nil }
+            var cleaned = item
+            cleaned.merchant = sanitizedName(item.merchant)
+            cleaned.minor = max(0, item.minor)
+            cleaned.direction = normalizedDirection(item.direction)
+            cleaned.category = sanitizedName(item.category)
+            cleaned.categoryEn = sanitizedName(item.categoryEn)
+            if cleaned.category.isEmpty { cleaned.category = "其他" }
+            if cleaned.categoryEn.isEmpty {
+                cleaned.categoryEn = cleaned.category
+            }
+            return cleaned
+        }
+    }
+
+    /// 分類：濾零／負數、合併同名（donut 唔好出兩行同名）、
+    /// 按金額倒序、最多 4 行；淨不可見名當「其他」合併，
+    /// 英文名空白用返中文名（英文介面唔好出空白行）。
+    static func normalizedCategories(
+        _ items: [CategoryItem]
+    ) -> [CategoryItem] {
+        var merged: [String: CategoryItem] = [:]
+        var order: [String] = []
+        for item in items where item.minor > 0 {
+            var cleaned = item
+            cleaned.name = sanitizedName(item.name)
+            if cleaned.name.isEmpty { cleaned.name = "其他" }
+            cleaned.nameEn = sanitizedName(item.nameEn)
+            if cleaned.nameEn.isEmpty {
+                cleaned.nameEn = cleaned.name == "其他"
+                    ? "Others" : cleaned.name
+            }
+            if var existing = merged[cleaned.name] {
+                existing.minor = saturatingAddMinor(
+                    existing.minor, cleaned.minor)
+                merged[cleaned.name] = existing
+            } else {
+                merged[cleaned.name] = cleaned
+                order.append(cleaned.name)
+            }
+        }
+        return Array(order.compactMap { merged[$0] }.sorted {
+            $0.minor != $1.minor ? $0.minor > $1.minor
+                : $0.name < $1.name
+        }.prefix(4))
     }
     static func encode<T: Encodable>(_ value: T, key: String) {
         guard let data = try? JSONEncoder().encode(value),
@@ -245,7 +395,7 @@ enum SnapshotStore {
             }
             if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
                 month = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
-                categories = decode([CategoryItem].self, key: "widgetCategoriesJSON") ?? []
+                categories = decodeList(CategoryItem.self, key: "widgetCategoriesJSON")
             }
             // Round43 fuzz：快照係跨 process 嘅 defaults 數據，
             // 損壞／舊版寫入可以有超大數同超長清單。顯示層
@@ -258,24 +408,30 @@ enum SnapshotStore {
             pending = min(999_999,
                           max(0, d.integer(forKey: "widgetPendingCount")))
             budget = max(0, d.integer(forKey: "widgetBudgetMinor"))
+            // Round55 fuzz3：清單項目逐筆清洗（方向變體／
+            // 不可見商戶／負金額／壞日期／重複分類，見上）。
             pendingItems = Array(
-                (decode([PendingItem].self,
-                        key: "widgetPendingItemsJSON") ?? [])
-                    .prefix(100))
+                sanitizedPending(decodeList(
+                    PendingItem.self,
+                    key: "widgetPendingItemsJSON")).prefix(100))
             recentItems = Array(
-                (decode([RecentItem].self,
-                        key: "widgetRecentItemsJSON") ?? [])
+                sanitizedRecent(decodeList(
+                    RecentItem.self,
+                    key: "widgetRecentItemsJSON"))
                     .sorted { $0.date > $1.date }
                     .prefix(3))
-            categories = Array(
-                categories.filter { $0.minor > 0 }.prefix(4))
-            let stored = (d.string(forKey: "widgetDisplayCurrency") ?? "HKD")
-                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            categories = normalizedCategories(categories)
+            let stored = CurrencyMinorUnits.normalizedCode(
+                d.string(forKey: "widgetDisplayCurrency") ?? "HKD")
             currency = stored.count == 3
                 && stored.allSatisfy({ $0.isLetter && $0.isASCII })
                 ? stored : "HKD"
             hide = d.bool(forKey: "widgetHideBalances")
-            english = d.string(forKey: "widgetLanguage") == "en"
+            // Round55 fuzz3：語言變體（"EN"／" en "）以前
+            // 跌返中文標籤，同金額貨幣唔一致。
+            english = (d.string(forKey: "widgetLanguage") ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() == "en"
             page = min(3, max(0, d.integer(forKey: "widgetPage")))
             pendingIndex = max(0, d.integer(forKey: "widgetPendingIndex"))
         }
@@ -292,9 +448,14 @@ enum SnapshotStore {
     /// 只移除第一筆同 fingerprint 嘅：萬一有重複 fingerprint 嘅另一筆
     /// 仲喺待確認，唔可以一次過喺 widget 收埋晒但 app 仲有。
     @discardableResult
-    static func applyOptimistic(action: String, item: PendingItem) -> Bool {
+    static func applyOptimistic(action: String, item rawItem: PendingItem) -> Bool {
         guard let d = defaults else { return false }
-        var items = decode([PendingItem].self, key: "widgetPendingItemsJSON") ?? []
+        // Round55 fuzz3：樂觀更新用嘅方向／金額同顯示同一
+        // 把清洗（方向變體以前唔加總額、負金額以前扣總額）。
+        var item = rawItem
+        item.direction = normalizedDirection(rawItem.direction)
+        item.minor = max(0, rawItem.minor)
+        var items = decodeList(PendingItem.self, key: "widgetPendingItemsJSON")
         // Round24：移除撳嗰一筆（fingerprint＋日期），唔係第一筆
         // 同 fingerprint 嗰筆——日期唔同總額歸屬（今日／本週）會錯。
         guard let removeIndex = items.firstIndex(where: {
@@ -355,7 +516,12 @@ enum SnapshotStore {
             if cal.isDate(itemDate, equalTo: Date(), toGranularity: .month) {
                 d.set(saturatingAddMinor(d.integer(forKey: "widgetMonthExpenseMinor"), item.minor),
                       forKey: "widgetMonthExpenseMinor")
-                var cats = decode([CategoryItem].self, key: "widgetCategoriesJSON") ?? []
+                // Round55 fuzz3：分類先正規化（合併同名／
+                // 濾負數／封頂 4 行），損壞清單以前可以有
+                // 幾百行，確認一次就原樣寫返去越滾越大。
+                var cats = normalizedCategories(
+                    decodeList(CategoryItem.self,
+                               key: "widgetCategoriesJSON"))
                 if let i = cats.firstIndex(where: { $0.name == item.category }) {
                     cats[i].minor = saturatingAddMinor(cats[i].minor, item.minor)
                 } else if cats.count < 4 {
@@ -367,13 +533,14 @@ enum SnapshotStore {
                 } else {
                     cats[cats.count - 1].minor = saturatingAddMinor(cats[cats.count - 1].minor, item.minor)
                 }
-                encode(cats.sorted {
-                    $0.minor != $1.minor ? $0.minor > $1.minor : $0.name < $1.name
-                }, key: "widgetCategoriesJSON")
+                encode(normalizedCategories(cats),
+                       key: "widgetCategoriesJSON")
             }
         }
         if action == "confirm" {
-            var recent = decode([RecentItem].self, key: "widgetRecentItemsJSON") ?? []
+            var recent = sanitizedRecent(
+                decodeList(RecentItem.self,
+                           key: "widgetRecentItemsJSON"))
             // 跟日期插入，唔係一律放最前：確認一筆舊待確認唔應該
             // 變成「最近」第一筆、擠走真係新啲嘅交易。
             recent.append(RecentItem(merchant: item.merchant, minor: item.minor, date: item.date,
@@ -386,8 +553,15 @@ enum SnapshotStore {
     }
 
     static func queue(action: String, fingerprint: String, date: Double) {
-        var actions = decode([QueuedAction].self, key: "widgetQueuedActionsJSON") ?? []
+        // Round55 fuzz3：逐筆容錯＋封頂（同 app 套用上限
+        // 1000 一致，保留最新嗰批，唔好新動作俾損壞
+        // 舊 queue 擠走）。
+        var actions = decodeList(QueuedAction.self,
+                                 key: "widgetQueuedActionsJSON")
         actions.append(QueuedAction(action: action, fingerprint: fingerprint, date: date))
+        if actions.count > 1000 {
+            actions.removeFirst(actions.count - 1000)
+        }
         encode(actions, key: "widgetQueuedActionsJSON")
     }
 }
@@ -453,9 +627,14 @@ enum WidgetActionPerformer {
         // 照得，用戶主動掉棄冇入錯帳風險）。要喺 app 逐筆核對，
         // 同批次確認排除 needsReview 一致。
         if action == "confirm" && item.requiresReview { return }
-        // 先喺快照「認領」呢筆：連撳第二次會喺度停，唔會重複扣數／加總額。
-        guard SnapshotStore.applyOptimistic(action: action, item: item) else { return }
-        var done = false
+        guard action == "confirm" || action == "ignore" else { return }
+        // Round55 fuzz3：認領之前先預檢 store。快照過時
+        // （快照話唔使核對、store 已經標咗「請核對」）嗰陣
+        // 以前照樂觀移除待確認＋加總額，先至發現直接寫唔俾
+        // 確認、排隊嗰邊 app 又跳過——widget 數字虛增、嗰筆
+        // 喺 widget 唔見咗但 app 仲係待確認。而家預檢見到
+        // needsReview 就成個動作唔做（唔認領、唔排隊），等
+        // app 刷新快照出返「請喺 app 核對」。
         // 只開已經存在嘅 group store：app 未將舊 store 搬入 App Group
         // 之前喺度開 ModelContainer 會建立一個空 store，app 之後見到
         // group store 存在就唔搬舊資料，舊帳會俾空資料庫遮住。
@@ -465,34 +644,44 @@ enum WidgetActionPerformer {
             .map { FileManager.default.fileExists(
                 atPath: $0.appendingPathComponent("Library/Application Support/default.store").path) }
             ?? false
+        var storeContainer: ModelContainer? = nil
+        var storeContext: ModelContext? = nil
+        var matchedTx: LedgerTransaction? = nil
         if groupStoreExists,
            let container = try? ModelContainer(
                for: LedgerTransaction.self,
                configurations: ModelConfiguration(groupContainer: .identifier(appGroupID))) {
+            storeContainer = container
             let context = ModelContext(container)
+            storeContext = context
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint })
             // Round24：同 fingerprint 多筆嗰陣用日期對啱待確認嗰筆。
-            // 快照過時（快照話唔使核對、store 已經標咗請核對）嗰陣
-            // 直接寫都唔俾確認，排隊嗰邊 app 亦有同一守衛。
             let matches = (try? context.fetch(descriptor)) ?? []
-            if let tx = matches.first(where: {
+            matchedTx = matches.first(where: {
                 $0.statusRaw == "pending" && !$0.isTrashed
                     && abs($0.createdAt.timeIntervalSince1970 - item.date) <= 1
-            }) {
-                if action == "confirm" {
-                    if !tx.needsReview {
-                        tx.statusRaw = "confirmed"
-                        tx.needsReview = false
-                        done = (try? context.save()) != nil
-                    }
-                } else {
-                    tx.isTrashed = true
-                    tx.trashedAt = Date()
-                    done = (try? context.save()) != nil
-                }
+            })
+            if action == "confirm", let tx = matchedTx, tx.needsReview {
+                return
             }
         }
+        // 先喺快照「認領」呢筆：連撳第二次會喺度停，唔會重複扣數／加總額。
+        guard SnapshotStore.applyOptimistic(action: action, item: item) else { return }
+        var done = false
+        if let context = storeContext, let tx = matchedTx {
+            if action == "confirm" {
+                tx.statusRaw = "confirmed"
+                tx.needsReview = false
+                done = (try? context.save()) != nil
+            } else {
+                tx.isTrashed = true
+                tx.trashedAt = Date()
+                done = (try? context.save()) != nil
+            }
+        }
+        // container 要活到 save 完（context 唔 retain 佢）。
+        _ = storeContainer
         // 確認成功都要排隊俾 app 補做 widget 做唔到嘅事：商戶分類學習、
         // 回贈計算、預算／異常通知（嗰啲資料喺 app 嘅 defaults，widget
         // 讀唔到）。app 套用嗰陣見到已確認會只補做呢啲，唔會重複入帳。
@@ -584,10 +773,12 @@ struct WidgetAddIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         SnapshotStore.lock.lock()
         defer { SnapshotStore.lock.unlock() }
-        SnapshotStore.defaults?.set(true, forKey: "widgetOpenAdd")
         // Round31：連時間戳，app 嗰邊過期唔彈記帳 sheet。
+        // Round55 fuzz3：時間戳寫先、旗寫後，app 嗰邊
+        // 唔好喺兩次寫入之間讀到舊時間戳當過期清旗。
         SnapshotStore.defaults?.set(Date().timeIntervalSince1970,
                                     forKey: "widgetOpenAddAt")
+        SnapshotStore.defaults?.set(true, forKey: "widgetOpenAdd")
         return .result()
     }
 }
@@ -698,7 +889,9 @@ struct LedgerWidgetView: View {
         if entry.hideBalances { return "****" }
         let code = entry.displayCurrency.uppercased()
         let major = Double(minor) / CurrencyMinorUnits.divisor(for: code)
-        if major >= 10000 {
+        // Round55 fuzz3：負大額（損壞快照）以前唔入 k 格式，
+        // 成串數字擠爆 widget 格。
+        if abs(major) >= 10000 {
             return symbol + String(format: "%.1fk", major / 1000)
         }
         return money(minor, decimals: false)

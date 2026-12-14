@@ -1767,7 +1767,15 @@ final class ForegroundNotificationDelegate: NSObject, UNUserNotificationCenterDe
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        // Round55 fuzz3：以前無條件 banner＋sound——用戶喺
+        // app 關咗通知總開關之後，之前排咗嘅卡提醒到時喺
+        // 前景照彈照響；provisional（靜默授權）亦俾 banner
+        // ＋sound 繞過靜默約定。而家總開關關閉／provisional
+        // 只入通知中心列表，唔彈唔響。
+        let settings = await center.notificationSettings()
+        return NotificationHelper.foregroundPresentationOptions(
+            notificationsEnabled: FeatureStore.notificationsEnabled,
+            status: settings.authorizationStatus)
     }
 
     /// Round31：撳通知要去對應頁（待確認通知開待確認列表、
@@ -1787,10 +1795,14 @@ final class ForegroundNotificationDelegate: NSObject, UNUserNotificationCenterDe
             userInfoDestination: request.content
                 .userInfo["meowneysDestination"] as? String)
         else { return }
-        UserDefaults.standard.set(destination,
-                                  forKey: "pendingDeepLinkDestination")
+        // Round55 fuzz3：時間戳寫先、目的地寫後。以前次序
+        // 相反，ContentView 嘅 @AppStorage onChange 若喺兩次
+        // 寫入之間觸發，會讀到舊時間戳（0／過期）將啱啱撳嘅
+        // 通知目的地當過期清走，撳完冇反應。
         UserDefaults.standard.set(Date().timeIntervalSince1970,
                                   forKey: "pendingDeepLinkAt")
+        UserDefaults.standard.set(destination,
+                                  forKey: "pendingDeepLinkDestination")
     }
 }
 
@@ -1899,6 +1911,19 @@ enum NotificationHelper {
         canDeliverImmediately(status: status)
     }
 
+    /// Round55 fuzz3：前景收到通知點呈現（純邏輯，可測）。
+    /// 總開關關閉或者 provisional 靜默授權：只入列表，
+    /// 唔彈 banner、唔響；其餘已授權狀態照舊彈＋響。
+    static func foregroundPresentationOptions(
+        notificationsEnabled: Bool,
+        status: UNAuthorizationStatus
+    ) -> UNNotificationPresentationOptions {
+        guard notificationsEnabled, status != .provisional else {
+            return [.list]
+        }
+        return [.banner, .list, .sound]
+    }
+
     static func isAuthorizationDenied() async -> Bool {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         let denied = settings.authorizationStatus == .denied
@@ -1921,10 +1946,14 @@ enum NotificationHelper {
     /// 用戶開「隱藏結餘」嗰陣要清走，唔係鎖屏通知中心仲留住舊金額；
     /// 卡提醒內文冇金額，唔清。
     static func isAmountBearingIdentifier(_ identifier: String) -> Bool {
-        identifier.hasPrefix("capture-")
-            || identifier.hasPrefix("anomaly-")
-            || identifier.hasPrefix("budgetAlerted-")
-            || identifier.hasPrefix("record-success-")
+        // Round55 fuzz3：identifier 變體（大小寫／padded／
+        // 全形）以前對唔上前綴，開「隱藏結餘」嗰陣清唔走
+        // 已送達嘅金額通知，鎖屏仲留住舊金額。
+        let normalized = DeepLinkPolicy.normalizedToken(identifier)
+        return normalized.hasPrefix("capture-")
+            || normalized.hasPrefix("anomaly-")
+            || normalized.hasPrefix("budgetalerted-")
+            || normalized.hasPrefix("record-success-")
     }
 
     static func clearDeliveredAmountNotifications() {
@@ -1940,30 +1969,52 @@ enum NotificationHelper {
 
     /// 通知入面嘅商戶名：trim 頭尾空白，空白商戶（捷徑／還原
     /// 寫入）用「未知商戶」頂上，唔好出「支出 HK$68.00・」。
+    /// Round55 fuzz3：通知顯示名清洗。淨不可見字元嘅商戶／
+    /// 卡名以前 trim 完唔空，通知出「支出 HK$68.00・」後面
+    /// 睇唔到名；商戶名夾換行／雙向控制字元仲可以喺通知
+    /// 內文偽造多一行（例如假金額行）。而家：剝雙向控制、
+    /// 換行等空白摺做一個空格，實質空白回 nil 俾 caller
+    /// 用 fallback 名。ZWJ／變體選擇符保留（emoji 商戶名
+    /// 唔拆散）。
+    static func sanitizedDisplayName(_ raw: String) -> String? {
+        let withoutBidi = String(String.UnicodeScalarView(
+            raw.unicodeScalars.filter { scalar in
+                !(0x202A...0x202E).contains(scalar.value)
+                    && !(0x2066...0x2069).contains(scalar.value)
+                    && scalar.value != 0x200E
+                    && scalar.value != 0x200F
+            }))
+        let collapsed = withoutBidi
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let substantive = LedgerSearch
+            .strippingInvisibleFormatCharacters(collapsed)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return substantive.isEmpty ? nil : collapsed
+    }
+
     static func displayMerchant(_ merchant: String) -> String {
-        let trimmed = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty
-            ? AppLanguage.text("未知商戶", "Unknown merchant")
-            : trimmed
+        sanitizedDisplayName(merchant)
+            ?? AppLanguage.text("未知商戶", "Unknown merchant")
     }
 
     /// 卡名顯示（通知／banner／設定行共用）：跟語言、trim，
     /// 空白卡名用「信用卡／Credit card」頂上。
     static func displayCardName(_ cardName: String) -> String {
         let localized = DisplayNames.localized(cardName)
-        return localized.isEmpty
-            ? AppLanguage.text("信用卡", "Credit card")
-            : localized
+        return sanitizedDisplayName(localized)
+            ?? AppLanguage.text("信用卡", "Credit card")
     }
 
     /// 卡提醒內文（純文字，可測）：英文單數唔寫「1 day(s)」。
     /// Overnight round17：卡名 trim，空白卡名（還原／舊數據）
     /// 用「信用卡／Credit card」頂上，唔好出「 仲有 1 日…」。
     static func cardReminderBody(cardName: String, isStatement: Bool, daysBeforeDue: Int) -> String {
-        let trimmed = cardName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = trimmed.isEmpty
-            ? AppLanguage.text("信用卡", "Credit card")
-            : trimmed
+        // Round55 fuzz3：同 displayCardName 同一把尺（淨
+        // 不可見／夾換行嘅卡名唔好原樣入通知內文）。
+        let name = sanitizedDisplayName(cardName)
+            ?? AppLanguage.text("信用卡", "Credit card")
         if isStatement {
             return name + AppLanguage.text(" 今日截數，留意今期結欠。", " statement closes today — check this month's balance.")
         }
@@ -1979,14 +2030,16 @@ enum NotificationHelper {
     /// Round31：通知分組（通知中心摺埋同類，唔好擷取／預算／
     /// 卡提醒溝埋一堆）＋撳入目的地解析（純邏輯，可測）。
     static func threadIdentifier(for identifier: String) -> String {
-        if identifier.hasPrefix("capture-")
-            || identifier.hasPrefix("record-success-") {
+        // Round55 fuzz3：identifier 變體同目的地／清理同一把尺。
+        let normalized = DeepLinkPolicy.normalizedToken(identifier)
+        if normalized.hasPrefix("capture-")
+            || normalized.hasPrefix("record-success-") {
             return "meowneys-capture"
         }
-        if identifier.hasPrefix("budgetAlerted-") {
+        if normalized.hasPrefix("budgetalerted-") {
             return "meowneys-budget"
         }
-        if identifier.hasPrefix("anomaly-") { return "meowneys-anomaly" }
+        if normalized.hasPrefix("anomaly-") { return "meowneys-anomaly" }
         if isCardReminderIdentifier(identifier) { return "meowneys-card" }
         return "meowneys-general"
     }
@@ -1997,8 +2050,12 @@ enum NotificationHelper {
         identifier: String, destination: String?
     ) -> String? {
         if let destination {
-            return DeepLinkPolicy.allowedHosts.contains(destination)
-                ? destination : nil
+            // Round55 fuzz3：caller 傳 " Pending "／全形寫法
+            // 以前跌做唔跳頁，同 notificationDestination 嘅
+            // 正規化唔一致；" none " 變體照舊唔跳。
+            let normalized = DeepLinkPolicy.normalizedToken(destination)
+            return DeepLinkPolicy.allowedHosts.contains(normalized)
+                ? normalized : nil
         }
         return DeepLinkPolicy.notificationDestination(
             identifier: identifier, userInfoDestination: nil)
@@ -2071,11 +2128,24 @@ enum NotificationHelper {
     /// 以前淨係 fingerprint，新通知會取代通知中心入面舊嗰條、
     /// 唔再彈 banner，用戶以為冇擷取到。加交易時間（秒）做
     /// 身份；同一事件重觸發俾 fingerprint 去重擋住，唔會重彈。
+    /// Round55 fuzz3：交易日期異常極端（損壞還原寫入
+    /// 1e19 秒之類）以前 `Int(timeIntervalSince1970)`
+    /// 直接 overflow crash，擷取／異常檢查成個 process
+    /// 死。夾入 Int 範圍先砌 identifier／去重身份；
+    /// 正常日期完全不變。
+    static func clampedEpochSeconds(_ date: Date) -> Int {
+        let seconds = date.timeIntervalSince1970
+        guard seconds.isFinite else { return 0 }
+        if seconds >= Double(Int.max) { return Int.max }
+        if seconds <= Double(Int.min) { return Int.min }
+        return Int(seconds)
+    }
+
     static func captureNotificationIdentifier(
         fingerprint: String, createdAt: Date
     ) -> String {
         "capture-" + fingerprint + "-"
-            + String(Int(createdAt.timeIntervalSince1970))
+            + String(clampedEpochSeconds(createdAt))
     }
 
     /// Round24：異常提醒去重身份同上——以前淨係 fingerprint，
@@ -2084,7 +2154,7 @@ enum NotificationHelper {
     static func anomalyIdentity(
         fingerprint: String, createdAt: Date
     ) -> String {
-        fingerprint + "|" + String(Int(createdAt.timeIntervalSince1970))
+        fingerprint + "|" + String(clampedEpochSeconds(createdAt))
     }
 
     private static func makeCaptureRequest(transaction: LedgerTransaction, title: String, body: String) -> UNNotificationRequest {
@@ -2123,7 +2193,9 @@ enum NotificationHelper {
 
     /// 卡提醒 identifier 前綴（pending／delivered 清理共用，純邏輯可測）。
     static func isCardReminderIdentifier(_ identifier: String) -> Bool {
-        identifier.hasPrefix("card-due-") || identifier.hasPrefix("card-statement-")
+        let normalized = DeepLinkPolicy.normalizedToken(identifier)
+        return normalized.hasPrefix("card-due-")
+            || normalized.hasPrefix("card-statement-")
     }
 
     /// 已送達但唔再有效嘅卡提醒（已還／已刪卡／總開關關閉／週期已過）：
@@ -11121,23 +11193,41 @@ struct WatchExpensePayload: Equatable {
         // Round43 fuzz：WCSession payload 係 plist 型別，Bool
         // 到 phone 係 NSNumber(bool)，`as? Int` 會成功 cast
         // 做 1——損壞／偽造 payload 傳 true 就入到一仙支出。
-        // NSNumber bool 嘅 objCType 係 "c"，Watch 傳嘅 Int
-        // 係 "q"，用呢個分；Double／String 本身 cast 唔到
-        // Int，照舊拒。
-        if let number = payload["watchExpenseMinor"] as? NSNumber,
-           String(cString: number.objCType) == "c" {
-            return nil
+        // Round55 fuzz3：實測 Double 68.0／Float／
+        // NSDecimalNumber 嘅 `as? Int` 一樣成功 cast（得
+        // 68.5 先 nil），round43 以為 Double cast 唔到係
+        // 錯嘅。而家 objCType 白名單只收整數型別（Watch
+        // 傳 Int 係 "q"；"c" 係 Bool／Int8 一律拒），
+        // Double／Float／Decimal／Bool 全部拒，唔靜靜
+        // 將浮點金額截做整數入帳。
+        if let number = payload["watchExpenseMinor"] as? NSNumber {
+            let integerTypes: Set<String> = [
+                "s", "i", "l", "q", "S", "I", "L", "Q"
+            ]
+            guard integerTypes.contains(
+                String(cString: number.objCType)) else { return nil }
         }
         guard let amountMinor = payload["watchExpenseMinor"] as? Int,
               amountMinor > 0, amountMinor <= maxAmountMinor else { return nil }
-        let rawCurrency = (payload["watchCurrency"] as? String ?? "HKD")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
+        // Round55 fuzz3：貨幣變體（全形「ＪＰＹ」／零寬夾雜）
+        // 以前認唔到靜靜當 HKD 入帳，金額差成廿倍；用
+        // CurrencyMinorUnits.normalizedCode 同全 app 同一把尺。
+        let rawCurrency = CurrencyMinorUnits.normalizedCode(
+            payload["watchCurrency"] as? String ?? "HKD")
         let currencyCode = supportedCurrencies.contains(rawCurrency) ? rawCurrency : "HKD"
-        let rawMerchant = (payload["watchMerchant"] as? String ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let merchant = rawMerchant.isEmpty ? "Apple Watch" : String(rawMerchant.prefix(60))
-        let rawID = (payload["watchExpenseID"] as? String ?? "")
+        // Round55 fuzz3：淨不可見商戶以前原樣入帳（睇唔到
+        // 名嘅待確認），夾換行／雙向控制亦原樣存；同通知
+        // 顯示名同一把清洗，實質空白用返 "Apple Watch"。
+        let merchant = NotificationHelper.sanitizedDisplayName(
+            payload["watchMerchant"] as? String ?? "")
+            .map { String($0.prefix(60)) } ?? "Apple Watch"
+        // Round55 fuzz3：ID 夾零寬／全形（複製貼上常見）
+        // 以前驗證失敗，每次重試都俾新 UUID 做 fingerprint，
+        // phone 防重失效、同一筆入兩次。而家先剝不可見＋
+        // 全形摺疊，同一 ID 每次砌出同一 fingerprint。
+        let rawID = LedgerSearch.strippingInvisibleFormatCharacters(
+            payload["watchExpenseID"] as? String ?? "")
+            .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let validID = !rawID.isEmpty && rawID.count <= 64
             && rawID.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }

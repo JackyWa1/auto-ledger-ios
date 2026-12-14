@@ -19,6 +19,8 @@ struct StatsView: View {
     @AppStorage("featureBudgetEnabled") private var featureBudgetEnabled = true
     // Round31：summary／categories 深連結重置統計頁去今個月。
     @AppStorage("deepLinkResetStats") private var deepLinkResetStats = false
+    // Round55 fuzz3：reset 旗寫入時間（過期唔重置）。
+    @AppStorage("deepLinkResetStatsAt") private var deepLinkResetStatsAt: Double = 0
     @State private var editingTransaction: LedgerTransaction? = nil
     @State private var selectedMerchant: String? = nil
     @State private var showingMerchantSheet = false
@@ -345,7 +347,10 @@ struct StatsView: View {
     /// 停喺舊月份／收入方向，數字同 widget 對唔上。
     private func consumeDeepLinkResetStats() {
         guard deepLinkResetStats else { return }
+        let storedAt = deepLinkResetStatsAt
         deepLinkResetStats = false
+        deepLinkResetStatsAt = 0
+        guard DeepLinkPolicy.isFresh(storedAt: storedAt) else { return }
         periodOffset = 0
         dayShift = 0
         granularity = "月"

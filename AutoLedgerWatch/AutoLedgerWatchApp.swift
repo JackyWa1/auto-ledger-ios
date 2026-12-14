@@ -9,10 +9,27 @@ import WidgetKit
 // CurrencyMinorUnits 為準，改嗰邊要同步改呢度：JPY／KRW／
 // VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位。
 private enum CurrencyMinorUnits {
-    static func exponent(for currencyCode: String) -> Int {
-        switch currencyCode
+    /// Round55 fuzz3：貨幣代碼變體（全形／零寬夾雜）同
+    /// app CurrencyMinorUnits.normalizedCode 同一把尺。
+    static func normalizedCode(_ currencyCode: String) -> String {
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
+            "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
+            "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
+            "\u{00AD}"
+        ]
+        return String(String.UnicodeScalarView(
+            currencyCode.unicodeScalars.filter {
+                !invisible.contains($0)
+            }))
+            .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased() {
+            .uppercased()
+    }
+
+    static func exponent(for currencyCode: String) -> Int {
+        switch normalizedCode(currencyCode) {
         case "JPY", "KRW", "VND", "IDR":
             return 0
         case "KWD", "BHD", "OMR":
@@ -68,7 +85,21 @@ func resolvedAppGroupID(requested: String) -> String {
 /// 科學記數／正負號、逗號要係正確千分位分組、唔經 Double。
 enum WatchAmountParser {
     static func minorUnits(text: String, currencyCode: String) -> Int? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round55 fuzz3：全形數字／小數點／逗號（中文輸入
+        // 法／手寫辨識好易出「１２３．５」）以前一律拒，
+        // 用家照畫面入啱都入唔到；零寬字元夾雜一樣。
+        // 先剝不可見＋全形摺疊，之後驗證規則不變。
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
+            "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
+            "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
+            "\u{00AD}"
+        ]
+        let folded = String(String.UnicodeScalarView(
+            text.unicodeScalars.filter { !invisible.contains($0) }))
+            .folding(options: [.widthInsensitive], locale: nil)
+        let trimmed = folded.trimmingCharacters(in: .whitespacesAndNewlines)
         // Round43 fuzz：封頂金額最多 13 位數字＋逗號＋
         // 小數點＋3 位小數，24 字元綽綽有餘；貼上超長
         // 字串唔好逐字掃晒先拒。
@@ -88,10 +119,17 @@ enum WatchAmountParser {
             else { return nil }
         }
         // 整數部分：可空（.5），逗號要正確分組。
+        // Round55 fuzz3：空格千分位「1 234.50」同逗號同一
+        // 把尺（同 app 金額欄 round52 一致）；逗號空格混用
+        // 或者分組唔啱（「12 34」）照舊拒，唔食前綴入錯數。
         var integerDigits = integerPart
-        if integerPart.contains(",") {
-            let groups = integerPart.split(separator: ",",
-                                           omittingEmptySubsequences: false)
+        let hasComma = integerPart.contains(",")
+        let hasSpace = integerPart.contains(" ")
+        if hasComma && hasSpace { return nil }
+        if hasComma || hasSpace {
+            let groups = integerPart.split(
+                separator: hasComma ? "," : " ",
+                omittingEmptySubsequences: false)
             guard let first = groups.first,
                   (1...3).contains(first.count),
                   groups.dropFirst().allSatisfy({ $0.count == 3 })
@@ -427,12 +465,37 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
     /// Round43 fuzz：貨幣代碼要係 3 個英文字母先用，唔係
     /// 當 HKD——損壞快照嘅超長代碼會將金額擠出錶面。
     static func sanitizedCurrency(_ raw: String?) -> String {
-        let code = (raw ?? "HKD")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
+        // Round55 fuzz3：全形／零寬貨幣變體先正規化，
+        // 唔好「ＪＰＹ」跌做 HKD 顯示兼入帳。
+        let code = CurrencyMinorUnits.normalizedCode(raw ?? "HKD")
         return code.count == 3
             && code.allSatisfy({ $0.isLetter && $0.isASCII })
             ? code : "HKD"
+    }
+
+    /// Round55 fuzz3：語言變體（"EN"／" en "）以前跌返
+    /// 中文標籤。
+    static func isEnglishValue(_ raw: String?) -> Bool {
+        (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "en"
+    }
+
+    /// Round55 fuzz3：context 金額型別清洗。Bool 以前
+    /// `as? Int` cast 做 1（待確認數／金額無啦啦變 1），
+    /// Double 123.0 以前 cast 唔到變 0 洗走金額。而家：
+    /// Bool 拒（當 0）、整數值 NSNumber（Int／Double
+    /// 整數）照收、非整數／字串當 0。
+    static func contextInt(_ raw: Any?) -> Int {
+        guard let number = raw as? NSNumber,
+              String(cString: number.objCType) != "c" else {
+            return 0
+        }
+        let value = number.doubleValue
+        guard value.isFinite,
+              value == value.rounded(),
+              value >= Double(Int.min), value < Double(Int.max)
+        else { return 0 }
+        return Int(value)
     }
 
     func activate(onUpdate: @escaping (Snapshot) -> Void) {
@@ -473,7 +536,8 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         snap.hide = d.bool(forKey: "widgetHideBalances")
         snap.currency = Self.sanitizedCurrency(
             d.string(forKey: "widgetDisplayCurrency"))
-        snap.english = d.string(forKey: "widgetLanguage") == "en"
+        snap.english = Self.isEnglishValue(
+            d.string(forKey: "widgetLanguage"))
         return snap
     }
 
@@ -494,6 +558,15 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             "watchExpenseID": expenseID
         ]
         guard WCSession.isSupported() else {
+            DispatchQueue.main.async { completion(.failed) }
+            return
+        }
+        // Round55 fuzz3：iPhone 未裝 companion app 嗰陣
+        // transferUserInfo 永遠送唔到，以前照報「已排隊」
+        // 清走金額欄，筆帳靜靜唔見。明確失敗保留金額。
+        if WCSession.default.activationState == .activated,
+           !WCSession.default.isReachable,
+           !WCSession.default.isCompanionAppInstalled {
             DispatchQueue.main.async { completion(.failed) }
             return
         }
@@ -546,21 +619,22 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         else { return }
         let snapDate: Date? = Date(timeIntervalSince1970: snapshotDay)
         if snapDate.map({ cal.isDateInToday($0) }) == true {
-            snap.today = max(0, context["widgetTodayExpenseMinor"] as? Int ?? 0)
+            snap.today = max(0, Self.contextInt(context["widgetTodayExpenseMinor"]))
         }
         if let d = snapDate, isSameMondayWeek(d, Date(), calendar: cal) {
-            snap.week = max(0, context["widgetWeekExpenseMinor"] as? Int ?? 0)
+            snap.week = max(0, Self.contextInt(context["widgetWeekExpenseMinor"]))
         }
         if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
-            snap.month = max(0, context["widgetMonthExpenseMinor"] as? Int ?? 0)
+            snap.month = max(0, Self.contextInt(context["widgetMonthExpenseMinor"]))
         }
-        snap.budget = max(0, context["widgetBudgetMinor"] as? Int ?? 0)
+        snap.budget = max(0, Self.contextInt(context["widgetBudgetMinor"]))
         snap.pending = min(999_999,
-                           max(0, context["widgetPendingCount"] as? Int ?? 0))
+                           max(0, Self.contextInt(context["widgetPendingCount"])))
         snap.hide = context["widgetHideBalances"] as? Bool ?? false
         snap.currency = Self.sanitizedCurrency(
             context["widgetDisplayCurrency"] as? String)
-        snap.english = (context["widgetLanguage"] as? String) == "en"
+        snap.english = Self.isEnglishValue(
+            context["widgetLanguage"] as? String)
         // 寫去 Watch App Group 俾錶面 complication 讀。
         if let d = UserDefaults(suiteName: resolvedAppGroupID(requested: "group.com.wong.autoledger.watch")) {
             d.set(snap.today, forKey: "widgetTodayExpenseMinor")

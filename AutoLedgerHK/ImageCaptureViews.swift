@@ -21,6 +21,17 @@ import UIKit
 enum DuplicateDetector {
     /// 商戶名正規化：細階、去音標、淨係留字母／數字（中文字係 letter，保留）。
     /// 「7-Eleven 」同「7 eleven」會變做同一個 key。
+    /// Round53 fuzz3：未知商戶身份判斷。以前 trim 後 exact
+    /// 比「未知商戶」：「未知商户」簡體／「未知商戶\u{200B}」
+    /// 夾零寬／英文「Unknown merchant」全部當真商戶，
+    /// 兩筆未知同金額互相出疑似重複 badge、收據配對排名
+    /// 亦當已知商戶。正規化後比對，寫法變體一律認未知。
+    static func isUnknownMerchant(_ merchant: String) -> Bool {
+        let key = normalizedMerchant(merchant)
+        return key == normalizedMerchant(BankMessageParser.unknownMerchant)
+            || key == "unknownmerchant" || key == "unknown"
+    }
+
     static func normalizedMerchant(_ merchant: String) -> String {
         // Round37：跟 LedgerSearch 同一套 folding（簡體→繁體、
         // 異體統一）——以前呢度只做 case／diacritic／width，
@@ -185,7 +196,7 @@ enum DuplicateDetector {
         // Round10：「未知商戶」唔係商戶證據——兩筆未知同金額唔應該
         // 互相出疑似重複 badge（同空商戶一致，乜都唔回）。
         guard !normalized.isEmpty, amountMinor > 0,
-              merchant.trimmingCharacters(in: .whitespacesAndNewlines) != BankMessageParser.unknownMerchant
+              !isUnknownMerchant(merchant)
         else { return [] }
         let key = canonicalMerchant(normalized)
         var seenFingerprints: Set<String> = []
@@ -195,14 +206,14 @@ enum DuplicateDetector {
                candidate.fingerprint == excludingFingerprint { return false }
             guard candidate.amountMinor == amountMinor else { return false }
             if let currencyCode = currencyCode,
-               candidate.currencyCode.uppercased() != currencyCode.uppercased() { return false }
+               CurrencyMinorUnits.normalizedCode(candidate.currencyCode)
+                   != CurrencyMinorUnits.normalizedCode(currencyCode) { return false }
             if let direction = direction,
                candidate.direction != direction { return false }
             // Round14：日期窗（平）行先，商戶正規化（貴：folding＋
             // canonical 查表）行後——同金額但相隔好耐嘅交易唔使正規化。
             guard abs(candidate.createdAt.timeIntervalSince(date)) <= 86_400 else { return false }
-            guard candidate.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-                    != BankMessageParser.unknownMerchant,
+            guard !isUnknownMerchant(candidate.merchant),
                   canonicalMerchant(normalizedMerchant(candidate.merchant)) == key
             else { return false }
             // 同 fingerprint 重複出現（匯入異常／query 重複）只計一次，
@@ -275,13 +286,12 @@ enum DuplicateDetector {
         func groupKey(for transaction: LedgerTransaction) -> GroupKey? {
             let normalized = normalizedMerchant(transaction.merchant)
             guard !normalized.isEmpty, transaction.amountMinor > 0,
-                  transaction.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-                    != BankMessageParser.unknownMerchant
+                  !isUnknownMerchant(transaction.merchant)
             else { return nil }
             return GroupKey(
                 merchant: canonicalMerchant(normalized),
                 amountMinor: transaction.amountMinor,
-                currencyCode: transaction.currencyCode.uppercased(),
+                currencyCode: CurrencyMinorUnits.normalizedCode(transaction.currencyCode),
                 directionRaw: transaction.direction.rawValue,
                 ledgerKey: FeatureStore.ledgerIdentityKey(
                     transaction.ledgerName)
@@ -311,7 +321,7 @@ enum DuplicateDetector {
             guard wantedAmounts.contains(candidate.amountMinor) else { continue }
             let triple = Triple(
                 amountMinor: candidate.amountMinor,
-                currencyCode: candidate.currencyCode.uppercased(),
+                currencyCode: CurrencyMinorUnits.normalizedCode(candidate.currencyCode),
                 directionRaw: candidate.direction.rawValue
             )
             guard wantedTriples.contains(triple),
@@ -425,7 +435,7 @@ enum ReceiptMatcher {
         guard amountMinor > 0 else { return [] }
         let draftKey = DuplicateDetector.normalizedMerchant(merchant)
         let merchantUnknown = draftKey.isEmpty
-            || merchant.trimmingCharacters(in: .whitespacesAndNewlines) == BankMessageParser.unknownMerchant
+            || DuplicateDetector.isUnknownMerchant(merchant)
         let candidates = transactions.filter { candidate in
             if candidate.isTrashed { return false }
             // 收據係消費憑證：退款收入／轉賬唔列做可貼相嘅交易。
@@ -436,10 +446,11 @@ enum ReceiptMatcher {
             if let ledgerName = ledgerName,
                !FeatureStore.ledgerMatches(candidate.ledgerName, ledgerName) { return false }
             guard candidate.amountMinor == amountMinor,
-                  candidate.currencyCode.uppercased() == currencyCode.uppercased() else { return false }
+                  CurrencyMinorUnits.normalizedCode(candidate.currencyCode)
+                      == CurrencyMinorUnits.normalizedCode(currencyCode) else { return false }
             guard abs(candidate.createdAt.timeIntervalSince(date)) <= 3 * 86_400 else { return false }
             if merchantUnknown { return true }
-            if candidate.merchant.trimmingCharacters(in: .whitespacesAndNewlines) == BankMessageParser.unknownMerchant {
+            if DuplicateDetector.isUnknownMerchant(candidate.merchant) {
                 return true
             }
             return DuplicateDetector.merchantsSimilar(merchant, candidate.merchant)
@@ -452,8 +463,7 @@ enum ReceiptMatcher {
             if merchantUnknown { return 1 }
             if !draftKey.isEmpty,
                DuplicateDetector.normalizedMerchant(candidate.merchant) == draftKey { return 0 }
-            if candidate.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-                == BankMessageParser.unknownMerchant { return 2 }
+            if DuplicateDetector.isUnknownMerchant(candidate.merchant) { return 2 }
             return 1
         }
         let sorted = candidates.sorted { first, second in

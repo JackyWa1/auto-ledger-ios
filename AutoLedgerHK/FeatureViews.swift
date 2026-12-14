@@ -311,7 +311,11 @@ enum WidgetSnapshot {
     static func queuedWidgetConfirmAllowed(
         status: TransactionStatus, needsReview: Bool
     ) -> Bool {
-        !(status == .pending && needsReview)
+        // Round53 fuzz3：已確認但仲標住「請核對」嗰筆都唔
+        // 補做學習／回贈——以前只擋 pending+review，舊排隊
+        // 確認會學咗未核對嘅商戶規則。widget 直接寫 store
+        // 確認嗰啲會清走標記，照補做唔受影響。
+        !needsReview
     }
 
     /// Round24：排隊動作身份。fingerprint 唔再係唯一身份——
@@ -325,13 +329,43 @@ enum WidgetSnapshot {
         _ matches: [LedgerTransaction], actionDate: Double?
     ) -> LedgerTransaction? {
         let live = matches.filter { !$0.isTrashed }
-        if let actionDate, actionDate > 0 {
+        if let actionDate {
+            // Round55 fuzz3：日期存在但損壞（NaN／負數／0／
+            // inf）以前跌返「冇日期」嘅唯一 match 後備，
+            // 一筆損壞排隊動作照確認／忽略唯一嗰筆——
+            // 身份對唔上就唔可以估。得真正冇日期（舊版
+            // 排隊）先用唯一 match 後備。
+            guard actionDate.isFinite, actionDate > 0 else {
+                return nil
+            }
             let exact = live.filter {
                 abs($0.createdAt.timeIntervalSince1970 - actionDate) <= 1
             }
             return exact.count == 1 ? exact[0] : nil
         }
         return live.count == 1 ? live[0] : nil
+    }
+
+    /// Round55 fuzz3：排隊動作名正規化（大小寫／padded／
+    /// 全形）。以前 "Confirm"／" confirm " 對唔上就跳過，
+    /// 跟住成份 queue 清走，widget 嗰下確認靜靜唔見咗
+    /// （快照已經樂觀移除咗嗰筆）。認唔到嘅動作回 nil，
+    /// 照舊跳過唔估。
+    static func normalizedQueuedAction(_ raw: String) -> String? {
+        let normalized = DeepLinkPolicy.normalizedToken(raw)
+        return normalized == "confirm" || normalized == "ignore"
+            ? normalized : nil
+    }
+
+    /// Round55 fuzz3：逐筆容錯解碼。一筆損壞（型別錯／
+    /// 缺欄位／1e400 溢出數字）以前令成份 queue JSON
+    /// 解碼失敗，全部排隊確認／忽略一齊唔見；widget
+    /// 快照清單同一問題（嗰邊有同一份 wrapper）。
+    struct FailableDecodable<T: Decodable>: Decodable {
+        var value: T?
+        init(from decoder: Decoder) throws {
+            value = try? T(from: decoder)
+        }
     }
 
     /// Widget 互動掣排隊動作：Widget extension 掂唔到 store（簽名剝走
@@ -343,8 +377,19 @@ enum WidgetSnapshot {
         guard let defaults = UserDefaults(suiteName: SharedModelContainer.appGroupID),
               let raw = defaults.string(forKey: "widgetQueuedActionsJSON"),
               let data = raw.data(using: .utf8),
-              let actions = try? JSONDecoder().decode([QueuedAction].self, from: data),
-              !actions.isEmpty else { return }
+              // Round55 fuzz3：逐筆容錯（見 FailableDecodable）
+              // ＋封頂 1000 筆（快照待確認上限 100，正常
+              // queue 唔會多過幾百；損壞超長 queue 唔好
+              // 逐筆 fetch 拖死開 app）。
+              let decoded = try? JSONDecoder().decode(
+                  [FailableDecodable<QueuedAction>].self, from: data)
+        else { return }
+        let actions = Array(decoded.compactMap { $0.value }.prefix(1000))
+        guard !actions.isEmpty else {
+            // 全部都係損壞筆：清走唔好每次開 app 重試。
+            defaults.removeObject(forKey: "widgetQueuedActionsJSON")
+            return
+        }
         let context = SharedModelContainer.shared.mainContext
         var changed = false
         var confirmedForAlerts: [LedgerTransaction] = []
@@ -356,8 +401,15 @@ enum WidgetSnapshot {
         // store 又排隊補做）只套用一次，唔好重複學習／重複
         // 預算檢查。身份跟 Round24：動作＋fingerprint＋日期。
         var seenActions: Set<String> = []
+        // Round55 fuzz3：同一筆交易嘅同一動作只套用一次，
+        // 以 match 到嘅交易身份為準——以前用排隊日期字串
+        // 去重，日期差 0.4 秒嘅兩筆排隊（都 match 同一
+        // 交易）會重複學習／重複預算檢查。
+        var appliedIdentities: Set<String> = []
         for action in actions {
-            let actionKey = action.action + "|" + action.fingerprint
+            guard let actionName = Self.normalizedQueuedAction(
+                action.action) else { continue }
+            let actionKey = actionName + "|" + action.fingerprint
                 + "|" + String(action.date ?? 0)
             guard seenActions.insert(actionKey).inserted else { continue }
             let fingerprint = action.fingerprint
@@ -370,7 +422,11 @@ enum WidgetSnapshot {
             let matches = (try? context.fetch(descriptor)) ?? []
             guard let tx = Self.queuedWidgetMatch(
                 matches, actionDate: action.date) else { continue }
-            if action.action == "confirm" {
+            let identity = actionName + "|" + tx.fingerprint
+                + "|" + String(tx.createdAt.timeIntervalSince1970)
+            guard appliedIdentities.insert(identity).inserted
+            else { continue }
+            if actionName == "confirm" {
                 // OvernightD：「請核對」嘅待確認唔俾 widget 確認，
                 // 連學習／回贈／預算通知都唔補做，留返 app 逐筆核對。
                 guard Self.queuedWidgetConfirmAllowed(
@@ -393,7 +449,7 @@ enum WidgetSnapshot {
                 }
                 tx.cashbackMinor = CashbackHelper.cashbackMinor(for: tx)
                 confirmedForAlerts.append(tx)
-            } else if action.action == "ignore" {
+            } else if actionName == "ignore" {
                 // 已確認嘅唔可以俾舊嘅忽略動作掉去垃圾桶。
                 guard tx.status == .pending else { continue }
                 tx.moveToTrash()

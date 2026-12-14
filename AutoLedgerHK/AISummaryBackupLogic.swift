@@ -23,7 +23,12 @@ enum AITokenCap {
         var cjk = 0
         var other = 0
         for scalar in text.unicodeScalars {
-            if isCJK(scalar) {
+            // Overnight round54：非 ASCII 一律當 1 token／
+            // scalar——以前 emoji／阿拉伯文／泰文／
+            // combining mark 全部當 4 字元 1 token，
+            // 商戶名夾大量 emoji 嗰陣嚴重低估，prompt
+            // 實際 token 可以爆上限幾倍。寧估多唔估少。
+            if isCJK(scalar) || !scalar.isASCII {
                 cjk += 1
             } else {
                 other += 1
@@ -292,8 +297,20 @@ enum AISummaryContextBuilder {
                 // 入 prompt，可以夾帶睇唔到嘅指示文字。
                 || (0x200B...0x200F).contains(scalar.value)
                 || (0x202A...0x202E).contains(scalar.value)
-                || (0x2060...0x2064).contains(scalar.value)
-                || scalar.value == 0xFEFF {
+                || (0x2060...0x2069).contains(scalar.value)
+                || scalar.value == 0xFEFF
+                // Overnight round54：補 bidi isolate／
+                // Arabic letter mark／soft hyphen，同埋
+                // NBSP／thin space／全形空格——以前唔當
+                // 空格壓縮，名稱可以夾睇唔到嘅分隔扮
+                // 另一行指示。
+                || scalar.value == 0x00AD
+                || scalar.value == 0x061C
+                || scalar.value == 0x180E
+                || scalar.value == 0x00A0
+                || scalar.value == 0x2009
+                || scalar.value == 0x202F
+                || scalar.value == 0x3000 {
                 return " "
             }
             return Character(scalar)
@@ -301,10 +318,15 @@ enum AISummaryContextBuilder {
         let collapsed = String(spaced)
             .split(separator: " ", omittingEmptySubsequences: true)
             .joined(separator: " ")
-        if collapsed.count > maxNameLength {
-            return String(collapsed.prefix(maxNameLength)) + "…"
+        // Overnight round54：scalar 都要封頂——combining
+        // mark 疊字令 grapheme 數細但 scalar 幾千，
+        // 以前原封入 prompt。
+        let scalarCapped = String(String.UnicodeScalarView(
+            collapsed.unicodeScalars.prefix(maxNameLength * 2)))
+        if scalarCapped.count > maxNameLength {
+            return String(scalarCapped.prefix(maxNameLength)) + "…"
         }
-        return collapsed
+        return scalarCapped
     }
 
     private static func startOfMonth(_ date: Date, calendar: Calendar) -> Date {
@@ -373,13 +395,19 @@ enum BackupReminderPolicy {
                        thresholdDays: Int = BackupReminderPolicy.thresholdDays)
         -> BackupReminderStatus {
         guard let lastBackup = lastBackup else { return .never }
+        // Overnight round54：門檻異常（0／負數）以前
+        // 日日出提醒；lastBackup 異常遠（損壞 defaults）
+        // dateComponents 都唔可信，當從未備份提醒。
+        let threshold = min(max(thresholdDays, 1), 3650)
+        guard lastBackup.timeIntervalSince1970
+                < 253_402_300_800 else { return .never }
         let days = calendar.dateComponents(
             [.day],
             from: calendar.startOfDay(for: lastBackup),
             to: calendar.startOfDay(for: now)).day ?? 0
         // 未來日期（改過系統時間／還原舊機設定）當今日，唔好出負日數。
         let daysAgo = max(days, 0)
-        return daysAgo >= thresholdDays ? .due(daysAgo: daysAgo) : .ok(daysAgo: daysAgo)
+        return daysAgo >= threshold ? .due(daysAgo: daysAgo) : .ok(daysAgo: daysAgo)
     }
 }
 
@@ -400,7 +428,10 @@ enum BackupExportRecord {
     static func lastBackup(defaults: UserDefaults = .standard)
         -> (date: Date, scope: BackupExportScope?)? {
         let epoch = defaults.double(forKey: lastBackupAtKey)
-        guard epoch > 0, epoch.isFinite else { return nil }
+        // Overnight round54：天文數字 epoch 以前照回傳，
+        // UI 日期格式化出怪年份、提醒永遠唔到期。
+        guard epoch > 0, epoch.isFinite,
+              epoch < 253_402_300_800 else { return nil }
         let scope = defaults.string(forKey: lastBackupScopeKey)
             .flatMap(BackupExportScope.init(rawValue:))
         return (date: Date(timeIntervalSince1970: epoch), scope: scope)

@@ -89,6 +89,21 @@ enum DeepLinkPolicy {
     /// 列表。userInfo 目的地（新通知寫入）優先，冇就按
     /// identifier 前綴推斷（更新前已送達嘅舊通知都去得啱）；
     /// 測試通知唔跳頁。回傳一律白名單內目的地或者 nil。
+    /// Round55 fuzz3：目的地／identifier 變體正規化（剝不可見
+    /// 格式字元＋全形摺疊＋trim＋小寫，同 round51／52 其他
+    /// raw 值同一把尺）。以前 userInfo 寫 " Pending "／
+    /// "ＰＥＮＤＩＮＧ" 認唔到跌返 identifier 推斷（可能去錯
+    /// 頁），哨兵 " none " 更加繞過 round43 嘅「唔跳」約定
+    /// 照跳去待確認；" capture-test "／"CAPTURE-TEST" 亦
+    /// 繞過測試通知唔跳頁。identifier 只用嚟對前綴，摺疊
+    /// 唔影響 fingerprint 本身嘅身份用途。
+    static func normalizedToken(_ value: String) -> String {
+        LedgerSearch.strippingInvisibleFormatCharacters(value)
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
     static func notificationDestination(
         identifier: String, userInfoDestination: String?
     ) -> String? {
@@ -96,18 +111,22 @@ enum DeepLinkPolicy {
         // 誤寫咗目的地都唔跟；明確指定 "none"（失敗 toast
         // 嘅哨兵值，同 resolvedDestination 同一約定）係
         // 「唔跳」，唔可以跌返去 identifier 推斷跳頁。
-        if identifier == "capture-test" { return nil }
-        if userInfoDestination == "none" { return nil }
-        if let userInfoDestination,
-           allowedHosts.contains(userInfoDestination) {
-            return userInfoDestination
+        // Round55 fuzz3：兩邊都先正規化先比較（見上）。
+        let normalizedIdentifier = normalizedToken(identifier)
+        if normalizedIdentifier == "capture-test" { return nil }
+        if let userInfoDestination {
+            let normalized = normalizedToken(userInfoDestination)
+            if normalized == "none" { return nil }
+            if allowedHosts.contains(normalized) {
+                return normalized
+            }
         }
-        if identifier.hasPrefix("capture-") { return "pending" }
-        if identifier.hasPrefix("record-success-") { return "recent" }
-        if identifier.hasPrefix("anomaly-") { return "recent" }
-        if identifier.hasPrefix("budgetAlerted-") { return "summary" }
-        if identifier.hasPrefix("card-due-")
-            || identifier.hasPrefix("card-statement-") {
+        if normalizedIdentifier.hasPrefix("capture-") { return "pending" }
+        if normalizedIdentifier.hasPrefix("record-success-") { return "recent" }
+        if normalizedIdentifier.hasPrefix("anomaly-") { return "recent" }
+        if normalizedIdentifier.hasPrefix("budgetalerted-") { return "summary" }
+        if normalizedIdentifier.hasPrefix("card-due-")
+            || normalizedIdentifier.hasPrefix("card-statement-") {
             return "accounts"
         }
         return nil

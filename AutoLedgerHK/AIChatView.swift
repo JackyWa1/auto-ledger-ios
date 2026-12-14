@@ -43,10 +43,20 @@ final class AIChatStore: ObservableObject {
     // 問緊嗰陣嘅本機後備答案，取消／逾時即刻用佢入答案解鎖 UI。
     var pendingFallback: (generation: Int, text: String, languageCode: String, geminiUnlocked: Bool, isLedger: Bool)? = nil
 
+    /// Overnight round54：對話歷史封頂——以前成個 session
+    /// 無上限增長（chips／貼上長問題逐次 append），長用
+    /// 之後 scroll 同記憶體一齊拖慢。保留最近 200 則。
+    func trimHistory() {
+        if messages.count > 200 {
+            messages.removeFirst(messages.count - 200)
+        }
+    }
+
     // 唯一入答案嘅入口（主線程）。generation 對唔上或者已經唔係諗緊就唔做嘢。
     func finish(generation gen: Int, answer: String, source: AIAnswerSource) {
         guard gen == generation, isThinking else { return }
         messages.append(ChatMessage(isUser: false, text: answer, source: source))
+        trimHistory()
         lastAnswerSource = source
         isThinking = false
         askTask = nil
@@ -62,8 +72,21 @@ final class AIChatStore: ObservableObject {
     // v4.1.10 AI 一版過：預設問題本機即答，直接入對話串。
     func appendLocal(question: String, answer: String) {
         if isThinking { return }
-        messages.append(ChatMessage(isUser: true, text: question))
-        messages.append(ChatMessage(isUser: false, text: answer, source: .local))
+        // Overnight round54：同 ask() 一致封頂——以前貼上
+        // 幾萬字問題經 appendLocal 原封入氣泡同歷史。
+        // 用 scalar 封頂，唔俾 combining mark 疊字繞過
+        // grapheme 計數（一個字可以疊幾百個附加符號）。
+        let cappedQuestion = String(String.UnicodeScalarView(
+            question.unicodeScalars.prefix(2000)))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cappedQuestion.isEmpty { return }
+        messages.append(ChatMessage(isUser: true, text: cappedQuestion))
+        messages.append(ChatMessage(
+            isUser: false,
+            text: String(String.UnicodeScalarView(
+                answer.unicodeScalars.prefix(20000))),
+            source: .local))
+        trimHistory()
         lastAnswerSource = .local
     }
 
@@ -549,31 +572,44 @@ struct AIChatView: View {
         // 可能嚟自銀行訊息）入 prompt 前剝走零寬／雙向／
         // 控制字元，同摘要名稱消毒一致，唔好夾帶睇唔到嘅
         // 指示文字。換行保留（本機答案本身係段落）。
-        func sanitized(_ text: String) -> String {
+        func sanitized(_ text: String, maxScalars: Int) -> String {
+            // Overnight round54：補 bidi isolate（2066–2069）、
+            // Arabic letter mark（061C）、soft hyphen（00AD）、
+            // 行／段分隔（2028／2029，唔喺 controlCharacters
+            // 入面，以前可以夾假行）；「」同雙引號一齊剝走，
+            // 商戶名／問題唔可以扮完結引文另起指示。
+            // scalar 封頂防 combining mark 疊字繞過字數上限。
             String(text.unicodeScalars.filter { scalar in
                 !(0x200B...0x200F).contains(scalar.value)
                     && !(0x202A...0x202E).contains(scalar.value)
-                    && !(0x2060...0x2064).contains(scalar.value)
+                    && !(0x2060...0x2069).contains(scalar.value)
                     && scalar.value != 0xFEFF
+                    && scalar.value != 0x00AD
+                    && scalar.value != 0x061C
+                    && scalar.value != 0x180E
+                    && scalar.value != 0x2028
+                    && scalar.value != 0x2029
+                    && scalar != "\u{300C}" && scalar != "\u{300D}"
+                    && scalar != "\""
                     && (scalar.value == 0x0A
                         || !CharacterSet.controlCharacters.contains(scalar))
-            }.map { Character($0) })
+            }.prefix(maxScalars).map { Character($0) })
         }
-        let cappedQuestion = sanitized(String(question.prefix(500)))
+        let cappedQuestion = sanitized(question, maxScalars: 500)
         if isLedger {
             func build(local: String, summary: String) -> String {
                 let summaryBlock = summary.isEmpty ? "" : AppLanguage.text(
-                    "另外附上本機計好嘅近6個月摘要（逐月總額、子分類排行、信用卡結欠同還款日），只可以喺同問題有關嗰陣引用入面嘅數字，唔好將6個月合計當成今個月單月數：\n" + summary + "\n",
-                    "Also attached is an on-device summary of the last 6 months (monthly totals, subcategory ranking, credit card balances and due dates). Only cite its figures when relevant, and never present a 6-month total as a single-month figure:\n" + summary + "\n",
+                    "另外附上本機計好嘅近6個月摘要（逐月總額、子分類排行、信用卡結欠同還款日），只可以喺同問題有關嗰陣引用入面嘅數字，唔好將6個月合計當成今個月單月數：\n" + sanitized(summary, maxScalars: 4000) + "\n",
+                    "Also attached is an on-device summary of the last 6 months (monthly totals, subcategory ranking, credit card balances and due dates). Only cite its figures when relevant, and never present a 6-month total as a single-month figure:\n" + sanitized(summary, maxScalars: 4000) + "\n",
                     code: languageCode)
                 return nowNote + AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + cappedQuestion + "」。本機計好嘅數據：" + local + "。" + summaryBlock + "請用自然語氣覆述同畀一句建議，金額照抄（例如 10,050 唔可以寫成 0,050），數字只可以用上面本機數據同摘要入面出現過嘅，唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + cappedQuestion + "\". Data calculated on-device: " + local + ". " + summaryBlock + "Restate it in a natural tone and give one suggestion. Copy amounts verbatim (e.g. 10,050 must never become 0,050). Only use figures that appear in the on-device data and summary above. Do not invent new figures.", code: languageCode)
             }
-            var prompt = build(local: sanitized(String(localAnswer.prefix(2000))), summary: summaryContext)
+            var prompt = build(local: sanitized(localAnswer, maxScalars: 2000), summary: summaryContext)
             if AITokenCap.estimatedTokens(prompt) > AITokenCap.promptMaxTokens {
-                prompt = build(local: sanitized(String(localAnswer.prefix(2000))), summary: "")
+                prompt = build(local: sanitized(localAnswer, maxScalars: 2000), summary: "")
             }
             if AITokenCap.estimatedTokens(prompt) > AITokenCap.promptMaxTokens {
-                prompt = build(local: sanitized(String(localAnswer.prefix(800))), summary: "")
+                prompt = build(local: sanitized(localAnswer, maxScalars: 800), summary: "")
             }
             return prompt
         }
@@ -591,6 +627,29 @@ struct AIChatView: View {
         // 答案）——Apple Intelligence 冇輸出 token 上限，
         // 無上限文字逐個數字同本機逐個對係 O(n×m)。
         if aiText.count > 6000 { return false }
+        // Overnight round54：不可見格式字元（零寬／雙向
+        // override／isolate／soft hyphen…）以前照顯示——
+        // 「5\u{200B}00」抽做 5 同 0，睇落係 500；bidi
+        // override 仲可以將數字視覺次序調轉。本機答案
+        // 永遠唔用，出現即拒絕。
+        if aiText.unicodeScalars.contains(where: { scalar in
+            (0x200B...0x200F).contains(scalar.value)
+                || (0x202A...0x202E).contains(scalar.value)
+                || (0x2060...0x2069).contains(scalar.value)
+                || scalar.value == 0xFEFF
+                || scalar.value == 0x00AD
+                || scalar.value == 0x061C
+                || scalar.value == 0x180E
+        }) { return false }
+        // Overnight round54：貨幣互換——以前抽數器唔睇
+        // 貨幣，AI 將「HKD 500」寫成「USD 500」數字啱就
+        // 過關。AI 明寫嘅貨幣（ISO／HK$ 類符號／港幣等
+        // 中文名）必須喺本機答案出現過（等價寫法互認）；
+        // 冇寫貨幣（淨數字／蚊／$）照舊放行。
+        if !Self.explicitCurrencies(in: aiText)
+            .isSubset(of: Self.explicitCurrencies(in: localAnswer)) {
+            return false
+        }
         // 科學記數法（1e3／2.5E4）本機答案永遠唔會用；以前
         // 抽數器將佢拆做 1 同 3 兩個數，本機啱啱有 1 同 3
         // 就俾「1000」呢個作數過關。出現即拒絕。
@@ -626,7 +685,29 @@ struct AIChatView: View {
             #"\(\s*(?:HKD|USD|JPY|CNY|EUR|GBP|SGD|AUD|HK\$|US\$|\$|¥|€|£)\s*[0-9]"#,
             #"\([0-9][0-9,]*\.[0-9]{2}\)"#,
             #"百分之\s*[0-9]|[0-9]\s*(?:個)?百分點"#,
-            #"[0-9]\s*‰"#
+            #"[0-9]\s*‰"#,
+            // Overnight round54：
+            // - 淨括號會計負數「(500)」以前抽做正數（舊
+            //   pattern 只認 (HKD 500)／(500.00)）。
+            #"\([0-9][0-9,]*(?:\.[0-9]+)?\)"#,
+            // - 尾隨負號「500-」會計寫法抽做正數；日期
+            //   「2026-12」負號後有數字，唔中。
+            #"[0-9]\s*[-−](?=\s|$|[，。；：、,.!?])"#,
+            // - 十六／二進制「0x1F4」抽做 0、1、4；指數
+            //   「5^2／5×10」抽做底數同指數。
+            #"(?<![0-9A-Za-z])0[xX][0-9A-Fa-f]|(?<![0-9A-Za-z])0[bB][01]"#,
+            #"[0-9]\s*[\^×]\s*[0-9]"#,
+            // - 不規則分組「5_00／5'00」抽做 5 同 0；
+            //   NBSP／thin space 千分位「5\u{00A0}000」
+            //   \s 未必認得，逐個列明。
+            #"[0-9][_'’][0-9]{1,2}\b"#,
+            "[0-9][\u{00A0}\u{2009}\u{202F}][0-9]",
+            // - 仙／角／毫單位換算：「50 cents／50¢／
+            //   50仙／5角」抽做 50／5，同本機元金額互換。
+            #"(?i)[0-9]\s*(?:cents?|¢|仙|角|毫)"#,
+            // - 數字＋英文量級：「5 hundred／5.5 thousand／
+            //   5 dozen」以前只抽到 5／5.5。
+            #"(?i)[0-9](?:\.[0-9]+)?\s*(?:hundred|thousand|million|billion|dozen)\b"#
         ]
         if bypassPatterns.contains(where: {
             aiText.range(of: $0, options: .regularExpression) != nil
@@ -662,15 +743,21 @@ struct AIChatView: View {
         // 以前成個抽唔到）同 〇／圓。「大陸／參加」呢啲單字
         // 唔中：要跟拾佰仟、或者成串跟貨幣單位、或者兩字
         // 以上先算金額式寫法；誤中都只係跌返本機答案。
-        let pattern = "[零〇一二兩三四五六七八九十百千萬億點廿卅"
-            + "壹貳叁參肆伍陸柒捌玖拾佰仟]+(蚊|元|圓|港幣|美元|%)"
-            + "|[一二兩三四五六七八九十廿卅壹貳叁參肆伍陸柒捌玖]"
-            + "[百千萬億佰仟]"
+        // Overnight round54：補簡體（万／亿／两／块，
+        // 「两万块」以前成個抽唔到）、角／毫（「五角」
+        // 以前冇數字當冇作數）、港式俚語（五舊水＝500、
+        // 一皮＝10000、一球＝100萬；誤中只跌返本機）。
+        let pattern = "[零〇一二兩两三四五六七八九十百千萬万億亿點廿卅"
+            + "壹貳叁參肆伍陸柒捌玖拾佰仟]+(蚊|元|圓|块|港幣|美元|%|角|毫)"
+            + "|[一二兩两三四五六七八九十廿卅壹貳叁參肆伍陸柒捌玖]"
+            + "[百千萬万億亿佰仟]"
+            + "|[一二兩两三四五六七八九十]+(舊水|嚿水|皮嘢|皮|球)"
+            + "|[0-9]\\s*(舊水|嚿水)"
             // Overnight round25：「五十／廿五」冇百千萬億又冇
             // 貨幣單位，以前抽唔到當冇作數；「幾百／上千／
             // 成萬」同理。兩位以上中文數字後面跟日期／量詞
             // （十二月、二十日、三個…）唔算金額，照放行。
-            + "|[零〇一二兩三四五六七八九十廿卅壹貳叁肆伍陸柒捌玖]{2,}"
+            + "|[零〇一二兩两三四五六七八九十廿卅壹貳叁肆伍陸柒捌玖]{2,}"
             + "(?![月日號年點分秒個筆次人歲天週])"
             + "|幾[十百千萬億]|[上成][百千萬億]"
             // Overnight round38：「5蚊半」係 5.5，抽數器只抽
@@ -716,11 +803,56 @@ struct AIChatView: View {
             // Overnight round38：補 5百／5十（以前只認千萬億，
             // 「5百蚊」抽做 5，本機有 5 就俾 500 作數過關）。
             "[0-9](?:\\.[0-9]+)?\\s*[kK]\\b",
-            "[0-9]\\s*[十百千萬億]"
+            // Overnight round54：簡體量級（5万／5亿）同
+            // dozen／half／couple 寫法（a dozen＝12、
+            // half a thousand＝500、a couple hundred）。
+            "[0-9]\\s*[十百千萬万億亿]",
+            "\\b" + numberWord + "(?:[\\s-]+" + numberWord + ")?"
+                + "[\\s-]+(?:dozen|cents?)\\b",
+            "\\ba[\\s-]+dozen\\b",
+            "\\bhalf[\\s-]+(?:a[\\s-]+)?"
+                + "(?:hundred|thousand|million|billion)\\b",
+            "\\ba[\\s-]+couple[\\s-]+(?:of[\\s-]+)?"
+                + "(?:hundred|thousand|million|billion)\\b"
         ]
         return patterns.contains {
             lowered.range(of: $0, options: .regularExpression) != nil
         }
+    }
+
+    /// 文字入面明寫嘅貨幣（正規化做 ISO code）。
+    /// HK$／港幣同 HKD 等價互認；淨「$／¥」太含糊唔計，
+    /// 唔好因為符號含糊誤殺啱數答案。
+    private static func explicitCurrencies(in text: String) -> Set<String> {
+        // 全形字母（ＵＳＤ）摺返半形先認，唔好俾全形繞過。
+        let upper = (text.applyingTransform(
+            .fullwidthToHalfwidth, reverse: false) ?? text).uppercased()
+        var found: Set<String> = []
+        let codes = ["HKD", "USD", "JPY", "KRW", "CNY", "EUR",
+                     "GBP", "THB", "TWD", "SGD", "AUD", "CAD",
+                     "MOP", "NZD", "CHF", "MYR", "PHP", "IDR",
+                     "VND", "INR", "AED", "KWD", "BHD", "OMR"]
+        for code in codes
+        where upper.range(
+            of: "\\b" + code + "\\b",
+            options: .regularExpression) != nil {
+            found.insert(code)
+        }
+        let aliases: [(String, String)] = [
+            ("HK$", "HKD"), ("US$", "USD"), ("NT$", "TWD"),
+            ("S$", "SGD"), ("A$", "AUD"), ("C$", "CAD"),
+            ("NZ$", "NZD"), ("港幣", "HKD"), ("港元", "HKD"),
+            ("美元", "USD"), ("美金", "USD"), ("日圓", "JPY"),
+            ("日元", "JPY"), ("人民幣", "CNY"), ("歐元", "EUR"),
+            ("英鎊", "GBP"), ("韓元", "KRW"), ("韓圓", "KRW"),
+            ("泰銖", "THB"), ("新台幣", "TWD"), ("台幣", "TWD"),
+            ("澳門幣", "MOP"), ("澳元", "AUD"), ("加元", "CAD"),
+            ("新加坡元", "SGD"), ("坡幣", "SGD")
+        ]
+        for (alias, code) in aliases where upper.contains(alias) {
+            found.insert(code)
+        }
+        return found
     }
 
     // 由文字抽出全部十進制數字（金額／百分比／筆數），忽略千分位逗號。
@@ -734,7 +866,10 @@ struct AIChatView: View {
         let fullWidth: [Character: Character] = [
             "０": "0", "１": "1", "２": "2", "３": "3", "４": "4",
             "５": "5", "６": "6", "７": "7", "８": "8", "９": "9",
-            "．": ".", "％": "%", "－": "-"
+            "．": ".", "％": "%", "－": "-",
+            // Overnight round54：全形逗號千分位「５，０００」
+            // 以前抽做 5 同 000。
+            "，": ","
         ]
         cleaned = String(cleaned.map { fullWidth[$0] ?? $0 })
         // Overnight round9：Unicode 負號（− U+2212）同 en dash

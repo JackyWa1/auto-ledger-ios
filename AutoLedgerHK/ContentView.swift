@@ -267,20 +267,30 @@ struct ContentView: View {
         else { return }
         selectedTab = tab
         if DeepLinkPolicy.opensPendingList(for: destination) {
-            UserDefaults.standard.set(true, forKey: "deepLinkOpenPending")
             // Round43 fuzz：連時間戳一齊寫。以前呢支旗冇
             // 過期：其他 sheet 開住保留旗，用家喺 sheet 入面
             // 停好耐先閂，待確認列表隔好耐先無啦啦彈出嚟，
             // 同 widgetOpenAdd 嘅 15 分鐘新鮮度唔一致。
+            // Round55 fuzz3：時間戳寫先、旗寫後（同上）。
             UserDefaults.standard.set(Date().timeIntervalSince1970,
                                       forKey: "deepLinkOpenPendingAt")
+            UserDefaults.standard.set(true, forKey: "deepLinkOpenPending")
         }
         // Round31：summary／categories／recent 要同時重置
         // 對應頁去今個月，唔好淨切 tab 停喺舊月份。
+        // Round55 fuzz3：reset 旗以前冇時間戳、冇過期——
+        // 目的地消費咗但對應頁未建立／app 俾系統殺咗，
+        // 隔日開 app 嗰頁 onAppear 會無啦啦重置月份／
+        // 清搜尋。而家同 openPending 一致 15 分鐘過期，
+        // 時間戳寫先、旗寫後。
         if DeepLinkPolicy.resetsStats(for: destination) {
+            UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                      forKey: "deepLinkResetStatsAt")
             UserDefaults.standard.set(true, forKey: "deepLinkResetStats")
         }
         if DeepLinkPolicy.resetsLedger(for: destination) {
+            UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                      forKey: "deepLinkResetLedgerAt")
             UserDefaults.standard.set(true, forKey: "deepLinkResetLedger")
         }
     }
@@ -375,6 +385,8 @@ struct LedgerView: View {
     @AppStorage("deepLinkOpenPendingAt") private var deepLinkOpenPendingAt: Double = 0
     // Round31：recent 深連結重置帳目頁去今個月（見 ContentView）。
     @AppStorage("deepLinkResetLedger") private var deepLinkResetLedger = false
+    // Round55 fuzz3：reset 旗寫入時間（過期唔重置）。
+    @AppStorage("deepLinkResetLedgerAt") private var deepLinkResetLedgerAt: Double = 0
     // Round31：引導未完成唔消費 widget 記帳旗（同引導 sheet 撞）。
     @AppStorage(OnboardingPolicy.completedKey)
     private var hasCompletedOnboarding = false
@@ -839,7 +851,10 @@ struct LedgerView: View {
     /// 最近交易先真係見得到（以前停喺舊月份／搜尋結果）。
     private func consumeDeepLinkResetLedger() {
         guard deepLinkResetLedger else { return }
+        let storedAt = deepLinkResetLedgerAt
         deepLinkResetLedger = false
+        deepLinkResetLedgerAt = 0
+        guard DeepLinkPolicy.isFresh(storedAt: storedAt) else { return }
         didAutoJumpMonth = true
         monthOffset = 0
         subTab = "每日"

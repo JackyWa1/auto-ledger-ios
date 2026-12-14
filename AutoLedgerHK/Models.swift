@@ -815,7 +815,10 @@ enum LedgerSearch {
         "厕": "廁", "阳": "陽", "阴": "陰", "云": "雲", "风": "風",
         "气": "氣", "温": "溫", "热": "熱", "凉": "涼", "湿": "濕",
         "净": "淨", "脏": "髒", "旧": "舊", "坏": "壞", "贵": "貴",
-        "贱": "賤", "长": "長", "轻": "輕", "难": "難", "简": "簡"
+        "贱": "賤", "长": "長", "轻": "輕", "难": "難", "简": "簡",
+        // Round53 fuzz3：錢包／帳單／收據／證據簡體字以前
+        // 唔 folding，錢包證據同商戶身份都認唔出簡體寫法。
+        "钱": "錢", "帐": "帳", "据": "據", "证": "證"
     ]
 
     /// Overnight round42：不可見格式字元（零寬空格／連接符、
@@ -1184,7 +1187,11 @@ enum CaptureFingerprintWindow {
     ) -> Bool {
         if existingIsTrashed {
             let reference = existingTrashedAt ?? existingCreatedAt
-            return abs(now.timeIntervalSince(reference)) <= window
+            // Round53 fuzz3：trashedAt 喺未來（時鐘撥快／還原
+            // 壞資料）以前 abs 差大過窗就唔擋，用戶啱啱忽略
+            // 嗰筆即刻俾重觸發復活。未來 reference 一律當
+            // 啱啱掉咗咁擋，窗由 reference 起計。
+            return now.timeIntervalSince(reference) <= window
         }
         return abs(candidateCreatedAt.timeIntervalSince(existingCreatedAt)) <= window
     }
@@ -1560,7 +1567,11 @@ extension TransactionImporter {
         merchant: String?, name: String?,
         title: String?, subtitle: String?, app: String?
     ) -> String {
-        let appKey = app?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Round53 fuzz3：身份比對跟 LedgerSearch（全形／簡繁／
+        // 不可見字元 folding）。以前淨係 lowercased：「ＭＯＸ」
+        // 「支付宝」「AlipayHK」Title 直接變商戶名入帳，仲
+        // needsReview 都唔標；淨零寬字元嘅候選亦當真商戶。
+        let appKey = app.map { LedgerSearch.identityKey($0) }
         // 明確商戶／名稱欄位信任用家接駁（759、7-11 呢類數字商戶名都收）；
         // Title／Subtitle 先要擋金額樣候選。
         let candidates: [(value: String?, explicit: Bool)] = [
@@ -1569,7 +1580,8 @@ extension TransactionImporter {
         for candidate in candidates {
             guard let raw = candidate.value?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty else { continue }
-            let key = raw.lowercased()
+            let key = LedgerSearch.identityKey(raw)
+            if key.isEmpty { continue }
             if let appKey = appKey, !appKey.isEmpty, key == appKey { continue }
             if nonMerchantShortcutNames.contains(key) { continue }
             if !candidate.explicit,
@@ -1584,24 +1596,43 @@ extension TransactionImporter {
     }
 
     private static let nonMerchantShortcutNames: Set<String> = [
-        "銀包", "wallet", "apple pay", "apple 銀包", "apple wallet",
-        "八達通", "octopus", "mox", "hsbc", "匯豐", "匯豐銀行",
+        "銀包", "wallet", "apple pay", "applepay", "apple 銀包", "apple wallet",
+        "八達通", "octopus", "octopus card", "mox", "mox bank",
+        "hsbc", "hsbc hk", "匯豐", "匯豐銀行",
         "hang seng", "恒生", "恒生銀行", "bochk", "中銀", "中銀香港",
         "standard chartered", "渣打", "渣打銀行", "dbs", "星展", "星展銀行",
-        "za bank", "眾安", "眾安銀行", "wechat", "微信", "alipay", "支付寶",
-        "payme", "信用卡", "credit card", "debit card", "銀行", "bank"
+        "za bank", "眾安", "眾安銀行", "wechat", "wechat pay", "微信",
+        "alipay", "alipayhk", "支付寶", "payme", "payme by hsbc",
+        "信用卡", "credit card", "debit card", "銀行", "bank"
     ]
 
     private static func cleaned(_ value: String?) -> String? {
         guard let value = value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        // Round53 fuzz3：淨不可見字元嘅欄位當冇填——以前當
+        // 有內容，Title 淨零寬會令 combined 非空行 parser
+        // 路徑、商戶變睇唔到嘅名、指紋種子亦唔同。
+        if LedgerSearch.strippingInvisibleFormatCharacters(trimmed)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+        return trimmed
     }
 
     static func parseShortcutDate(_ text: String?) -> Date? {
         guard let text = text else { return nil }
+        let trimmedText = text.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        // Round53 fuzz3：年份封頂同其他日期入口一致——壞日期
+        // 變數（9999 年）以前照入未來交易，待確認排序／
+        // fingerprint 窗／merge 窗全部圍住未來日期轉。
+        func plausibleYear(_ date: Date) -> Bool {
+            let year = Calendar.current.component(.year, from: date)
+            return (1900...2200).contains(year)
+        }
         let isoFormatter = ISO8601DateFormatter()
-        if let parsed = isoFormatter.date(from: text) {
+        if let parsed = isoFormatter.date(from: trimmedText),
+           plausibleYear(parsed) {
             return parsed
         }
         // Round7：捷徑日期變數轉文字常見冇時區嘅 ISO（2026-12-13T01:00:00）
@@ -1622,12 +1653,25 @@ extension TransactionImporter {
             "yyyy/MM/dd",
             "dd/MM/yyyy"
         ]
+        // Round53 fuzz3：DateFormatter 會將唔存在嘅日期滾去
+        // 下個月（2026-02-31 → 3 月 3 日、13/13/2026 →
+        // 下一年 1 月），交易日期靜靜雞錯。parse 完用同一
+        // format 寫返出嚟，數字組逐個對（容忍前導零差異）；
+        // 對唔上當 parse 唔到，caller 用而家時間好過錯日期。
+        func numberGroups(_ value: String) -> [Int] {
+            value.split(whereSeparator: { !$0.isNumber })
+                .compactMap { Int($0) }
+        }
         for format in formats {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone.current
             formatter.dateFormat = format
-            if let parsed = formatter.date(from: text) {
+            formatter.isLenient = false
+            if let parsed = formatter.date(from: trimmedText),
+               plausibleYear(parsed),
+               numberGroups(formatter.string(from: parsed))
+                   == numberGroups(trimmedText) {
                 return parsed
             }
         }
@@ -1787,12 +1831,19 @@ extension TransactionImporter {
     /// 合併後帶備註標記嘅 keeper 唔可以再食同日第二筆同額扣款。
     @MainActor
     static func mergeDuplicateIfNeeded(context: ModelContext, candidate: LedgerTransaction) -> ImportOutcome? {
-        // 用金額＋貨幣＋時間窗做 predicate 搜尋，唔好拎最新 50 筆再逐筆
+        // Round53 fuzz3：零／負金額（損壞匯入／規則）唔合併——
+        // 以前 legacy／跨來源／八達通路徑冇金額下限，零元
+        // candidate 可以合併入同商戶零元紀錄兼升級狀態。
+        guard candidate.amountMinor > 0 else { return nil }
+        // 用金額＋時間窗做 predicate 搜尋，唔好拎最新 50 筆再逐筆
         // 篩——忙嗰陣配對嗰筆會俾 50 筆更新嘅紀錄擠走，合併唔到變重複入帳。
         // 時間窗係 ±30 分鐘同 candidate 嗰個曆日嘅聯集：通知路徑用
         // ±30 分鐘，訂閱路徑要睇到同日任何時間嗰筆。
+        // Round53：predicate 唔再 exact 比貨幣——「hkd」／
+        // 「ＨＫＤ」／padded 寫法嘅舊紀錄以前 fetch 唔到，
+        // 同一筆雙通知合併唔到變重複；貨幣改喺 loop 入面用
+        // normalizedCode 比（金額 exact 已經夠窄）。
         let amountMinor = candidate.amountMinor
-        let currencyCode = candidate.currencyCode
         let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: candidate.createdAt)
         let nextDayStart = calendar.date(byAdding: .day, value: 1, to: dayStart)
@@ -1802,7 +1853,6 @@ extension TransactionImporter {
         let descriptor = FetchDescriptor<LedgerTransaction>(
             predicate: #Predicate {
                 $0.amountMinor == amountMinor
-                    && $0.currencyCode == currencyCode
                     && $0.createdAt >= windowStart
                     && $0.createdAt <= windowEnd
             },
@@ -1827,14 +1877,19 @@ extension TransactionImporter {
         }
         // 錢包證據：sender／商戶／戶口／原文任何一處提到錢包點卡。
         func hasWalletEvidence(_ transaction: LedgerTransaction) -> Bool {
-            let haystack = [
+            // Round53 fuzz3：haystack 跟 LedgerSearch folding
+            // ——「ＷＡＬＬＥＴ」全形／「wal\u{200B}let」零寬／
+            // 簡體「钱包」以前認唔出錢包證據，Wallet＋銀行
+            // 雙通知合併唔到變重複待確認。
+            let haystack = LedgerSearch.normalized([
                 transaction.sender ?? "",
                 transaction.merchant,
                 transaction.accountName,
                 transaction.rawMessage ?? ""
-            ].joined(separator: " ").lowercased()
+            ].joined(separator: " "))
             return haystack.contains("wallet")
                 || haystack.contains("apple pay")
+                || haystack.contains("applepay")
                 || haystack.contains("銀包")
                 || haystack.contains("錢包")
         }
@@ -1844,8 +1899,12 @@ extension TransactionImporter {
         // 八達通增值證據：商戶／sender／戶口／目的地／原文齊埋判斷，
         // 舊紀錄（方向誤判支出、目的地未填）都認得出。
         func isOctopusTopUpRecord(_ transaction: LedgerTransaction) -> Bool {
+            // Round53 fuzz3：目的地身份 folding——「八達通 」
+            // padded／「八达通」簡體／夾零寬以前認唔出係
+            // 肯定轉賬，俾跨來源路徑當唔肯定轉賬同支出合併。
             if transaction.direction == .transfer
-                && transaction.destinationAccount == "八達通" {
+                && LedgerSearch.identityKey(transaction.destinationAccount)
+                    == LedgerSearch.identityKey("八達通") {
                 return true
             }
             let evidenceText = [
@@ -1862,8 +1921,15 @@ extension TransactionImporter {
             // 八達通增值係肯定轉賬，唔係唔肯定轉賬：唔可以俾
             // 跨來源路徑將佢同同金額支出（例如 Foodpanda）合併。
             if isOctopusTopUpRecord(transaction) { return false }
-            let raw = transaction.rawMessage ?? ""
-            let strongWording = ["轉賬成功", "轉帳成功", "轉入", "還款", "增值"]
+            // Round53 fuzz3：原文 folding 先比——簡體「转入／
+            // 还款／增值」同英文強轉賬字眼以前認唔出，真轉賬
+            // 俾當唔肯定轉賬同同金額支出合併食咗。
+            let raw = LedgerSearch.normalized(transaction.rawMessage ?? "")
+            let strongWording = [
+                "轉賬成功", "轉帳成功", "轉入", "還款", "增值",
+                "transfer successful", "transfer success",
+                "repayment", "top-up successful", "top up successful"
+            ]
             return !strongWording.contains { raw.contains($0) }
         }
         for existing in recent.filter({ !$0.isTrashed }) {
@@ -1882,14 +1948,21 @@ extension TransactionImporter {
             // 唔跨帳本合併：公司帳本嘅消費唔可以俾個人帳本同金額嗰筆食咗。
             if !FeatureStore.ledgerMatches(existing.ledgerName, candidate.ledgerName) { continue }
             if existing.amountMinor != candidate.amountMinor { continue }
-            if existing.currencyCode != candidate.currencyCode { continue }
+            if CurrencyMinorUnits.normalizedCode(existing.currencyCode)
+                != CurrencyMinorUnits.normalizedCode(candidate.currencyCode) { continue }
             let sameDirection = existing.directionRaw == candidate.directionRaw
             let expenseTransferPair = (existing.direction == .expense && candidate.direction == .transfer)
                 || (existing.direction == .transfer && candidate.direction == .expense)
             if !sameDirection && !expenseTransferPair { continue }
             let interval = abs(existing.createdAt.timeIntervalSince(candidate.createdAt))
-            let unknownMerchant = existing.merchant == BankMessageParser.unknownMerchant
-                || candidate.merchant == BankMessageParser.unknownMerchant
+            // Round53 fuzz3：未知／佔位商戶用 isRealMerchantName
+            // 身份判斷，唔再 exact 比「未知商戶」——padded／
+            // 簡體／夾零寬嘅未知寫法以前當已知商戶，similarKnown
+            // 成立，兩筆未知消費跨來源合併食一筆。
+            let existingRealMerchant =
+                BankMessageParser.isRealMerchantName(existing.merchant)
+            let candidateRealMerchant =
+                BankMessageParser.isRealMerchantName(candidate.merchant)
             // 商戶證據：商戶相近（包括中英 alias，例如麥當勞對
             // MCDONALD'S HK），或者一邊係未知／卡名／付款方式名
             // （例如「未知商戶」「信用卡」「OCTOPUS」）商戶證據唔完整。
@@ -1897,11 +1970,11 @@ extension TransactionImporter {
             // 同一 sender／同一張卡／原文寫住同一金額都唔可以合併——
             // 嗰啲係兩筆真消費。純粹「其中一方係未知商戶」亦唔夠，
             // 仲要下面至少一項強證據，防兩筆未知商戶消費被食一筆。
-            let similarKnownMerchant = !unknownMerchant
+            let similarKnownMerchant = existingRealMerchant
+                && candidateRealMerchant
                 && DuplicateDetector.merchantsSimilar(existing.merchant, candidate.merchant)
-            let unknownOrCardMerchant = unknownMerchant
-                || !BankMessageParser.isRealMerchantName(existing.merchant)
-                || !BankMessageParser.isRealMerchantName(candidate.merchant)
+            let unknownOrCardMerchant = !existingRealMerchant
+                || !candidateRealMerchant
             let merchantEvidence = similarKnownMerchant || unknownOrCardMerchant
             // 訂閱路徑（見上面 (4)）：恰好一邊係真・自動產生
             // （recurring- 指紋）＋同曆日＋同方向＋商戶真係相近
@@ -1922,10 +1995,15 @@ extension TransactionImporter {
             if interval > 1800 && !subscriptionMerge { continue }
             // sender 正規化（trim＋小寫）：「 Mox 」同「mox」係同一來源，
             // 唔可以因為空白／大小寫就當跨來源合併食咗真重複消費。
+            // Round53 fuzz3：跟 LedgerSearch identity——「ＭＯＸ」
+            // 全形／「mo\u{200B}x」零寬／「恒生银行」簡體以前
+            // 同「Mox」／「恒生銀行」當唔同 sender，同一來源
+            // 真重複消費俾跨來源路徑食咗；淨零寬 sender 以前
+            // 亦當有 sender 同另一邊唔同。
             func normalizedSender(_ transaction: LedgerTransaction) -> String? {
-                let key = transaction.sender?
-                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                return (key?.isEmpty ?? true) ? nil : key
+                guard let sender = transaction.sender else { return nil }
+                let key = LedgerSearch.identityKey(sender)
+                return key.isEmpty ? nil : key
             }
             let existingSender = normalizedSender(existing)
             let candidateSender = normalizedSender(candidate)
@@ -1946,11 +2024,18 @@ extension TransactionImporter {
             //   sender 唔計：同一 app 連發兩筆，一筆認唔出商戶一筆
             //   認得出，較似兩筆真消費）。
             // 同商戶同金額同卡尾號本身唔再係證據。
-            let merchantsDiffer = existing.merchant.lowercased() != candidate.merchant.lowercased()
+            // Round53 fuzz3：寫法唔同要用正規化商戶比——
+            // 「麥當勞」對「麥當勞\u{200B}」／全形標點變體
+            // 正規化後相同，唔係 alias 證據；以前 lowercased
+            // raw 唔同就當兩個管道，冇 sender 嗰陣真重複
+            // 消費俾 legacy 路徑合併食咗。麥當勞對
+            // MCDONALD'S 正規化後仍然唔同，照計證據。
+            let merchantsDiffer =
+                DuplicateDetector.normalizedMerchant(existing.merchant)
+                != DuplicateDetector.normalizedMerchant(candidate.merchant)
             let aliasSpellingEvidence = similarKnownMerchant && merchantsDiffer && !sameSender
             let complementaryMerchantEvidence = unknownOrCardMerchant
-                && BankMessageParser.isRealMerchantName(existing.merchant)
-                    != BankMessageParser.isRealMerchantName(candidate.merchant)
+                && existingRealMerchant != candidateRealMerchant
                 && !sameSender
             // Round37：兩邊都唔係真商戶（未知＋未知、卡名＋未知）
             // 嗰陣，「sender 唔同」本身唔係同一筆嘅證據——支付寶
@@ -1960,10 +2045,22 @@ extension TransactionImporter {
             // 或者得一邊有錢包點卡證據（Wallet 未知＋銀行未知
             // 先係經典同一筆雙通知）。八達通增值路徑唔受影響
             // （兩邊增值證據本身夠強），訂閱路徑一早要真商戶相近。
-            let bothNonRealMerchant = !BankMessageParser.isRealMerchantName(existing.merchant)
-                && !BankMessageParser.isRealMerchantName(candidate.merchant)
-            let sameCardEvidence = existing.cardLast4 != nil
-                && existing.cardLast4 == candidate.cardLast4
+            let bothNonRealMerchant = !existingRealMerchant
+                && !candidateRealMerchant
+            // Round53 fuzz3：卡尾號身份比——舊紀錄「１２３４」
+            // 全形／「••1234」遮罩／padded 同「1234」係同一
+            // 張卡，以前 exact 對唔上，未知＋未知同卡雙通知
+            // 合併唔到。抽 ASCII／全形數字尾四位先比。
+            func normalizedCardLast4(_ value: String?) -> String? {
+                guard let value = value else { return nil }
+                let digits = LedgerSearch.normalized(value)
+                    .filter { $0.isNumber && $0.isASCII }
+                guard digits.count >= 4 else { return nil }
+                return String(digits.suffix(4))
+            }
+            let existingCard = normalizedCardLast4(existing.cardLast4)
+            let sameCardEvidence = existingCard != nil
+                && existingCard == normalizedCardLast4(candidate.cardLast4)
             let nonRealMerchantEvidenceOK = !bothNonRealMerchant
                 || sameCardEvidence || exactlyOneWalletSide
             let legacyMerge = interval <= 600 && sameDirection && merchantEvidence
@@ -2003,13 +2100,20 @@ extension TransactionImporter {
                     existing.categoryRaw = ExpenseCategory.transport.rawValue
                     existing.directionRaw = TransactionDirection.transfer.rawValue
                     existing.destinationAccount = "八達通"
+                    // Round53 fuzz3：資金戶口身份比——padded／
+                    // 簡體「八达通」／淨零寬戶口以前當資金來源，
+                    // 合併後變八達通轉去八達通自己／睇唔到戶口。
                     let fundingAccount = [existing.accountName, candidate.accountName]
-                        .first { $0 != "八達通" && $0 != "現金" && !$0.isEmpty }
+                        .first {
+                            let key = LedgerSearch.identityKey($0)
+                            return !key.isEmpty
+                                && key != LedgerSearch.identityKey("八達通")
+                                && key != LedgerSearch.identityKey("現金")
+                        }
                     existing.accountName = fundingAccount ?? "信用卡"
                     merchantUpgraded = true
                     directionUpgraded = true
-                } else if !BankMessageParser.isRealMerchantName(existing.merchant)
-                    && BankMessageParser.isRealMerchantName(candidate.merchant) {
+                } else if !existingRealMerchant && candidateRealMerchant {
                     existing.merchant = candidate.merchant
                     existing.categoryRaw = candidate.categoryRaw
                     // Round16：candidate 全空格自訂名唔可以蓋走
@@ -2020,8 +2124,9 @@ extension TransactionImporter {
                         existing.customCategoryName = candidateCustom
                     }
                     merchantUpgraded = true
-                } else if !BankMessageParser.isRealMerchantName(existing.merchant)
-                    && candidate.merchant != BankMessageParser.unknownMerchant
+                } else if !existingRealMerchant
+                    && LedgerSearch.identityKey(candidate.merchant)
+                        != LedgerSearch.identityKey(BankMessageParser.unknownMerchant)
                     && candidate.merchant.count > existing.merchant.count {
                     // 兩邊都唔係真商戶名（例如 OCTOPUS 對八達通）：留較長嗰個。
                     existing.merchant = candidate.merchant
@@ -2147,14 +2252,14 @@ extension TransactionImporter {
         var changed = false
         for generated in generatedRecords where !generated.isTrashed && generated.amountMinor > 0 {
             let amountMinor = generated.amountMinor
-            let currencyCode = generated.currencyCode
             let dayStart = calendar.startOfDay(for: generated.createdAt)
             let nextDayStart = calendar.date(byAdding: .day, value: 1, to: dayStart)
                 ?? generated.createdAt.addingTimeInterval(86_400)
+            // Round53 fuzz3：貨幣唔入 predicate exact 比，
+            // filter 入面用 normalizedCode（同 merge 一致）。
             let sameDayDescriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate {
                     $0.amountMinor == amountMinor
-                        && $0.currencyCode == currencyCode
                         && $0.createdAt >= dayStart
                         && $0.createdAt < nextDayStart
                 }
@@ -2172,15 +2277,23 @@ extension TransactionImporter {
                             ? !hasRecurringFingerprint(other)
                             : !isRecurringGenerated(other))
                         && FeatureStore.ledgerMatches(other.ledgerName, generated.ledgerName)
+                        && CurrencyMinorUnits.normalizedCode(other.currencyCode)
+                            == CurrencyMinorUnits.normalizedCode(generated.currencyCode)
                         && other.directionRaw == generated.directionRaw
-                        && other.merchant != BankMessageParser.unknownMerchant
-                        && generated.merchant != BankMessageParser.unknownMerchant
+                        // Round53 fuzz3：未知／佔位商戶身份判斷，
+                        // padded／簡體未知寫法唔再當真商戶配對。
+                        && BankMessageParser.isRealMerchantName(other.merchant)
+                        && BankMessageParser.isRealMerchantName(generated.merchant)
                         && DuplicateDetector.merchantsSimilar(other.merchant, generated.merchant)
                         && !(other.status == .confirmed && generated.status == .confirmed)
                 }
                 .min {
-                    abs($0.createdAt.timeIntervalSince(generated.createdAt))
-                        < abs($1.createdAt.timeIntervalSince(generated.createdAt))
+                    let firstInterval = abs($0.createdAt.timeIntervalSince(generated.createdAt))
+                    let secondInterval = abs($1.createdAt.timeIntervalSince(generated.createdAt))
+                    if firstInterval != secondInterval {
+                        return firstInterval < secondInterval
+                    }
+                    return $0.fingerprint < $1.fingerprint
                 }
             guard let counterpart = counterpart else { continue }
             // 已確認贏；同狀態保留銀行嗰筆。
@@ -2200,8 +2313,13 @@ extension TransactionImporter {
                 // 保留自動產生嗰筆嗰陣，時間用返銀行扣款時間。
                 keeper.createdAt = counterpart.createdAt
             }
-            if !loser.needsReview {
-                keeper.needsReview = false
+            // Round53 fuzz3：唔再因為 loser 冇標記就清走
+            // keeper 嘅「請核對」——keeper 標記可能係金額
+            // 欄位唔一致嗰種，清掃合併唔代表疑點解咗
+            // （同 round37 MergeConfirmPolicy 同一道理，
+            // 清掃路徑漏咗）。keeper 本身冇標記就照舊冇。
+            if loser.needsReview {
+                keeper.needsReview = true
             }
             if !keeper.note.contains("定期交易自動產生") {
                 keeper.note = keeper.note.isEmpty
@@ -2234,14 +2352,17 @@ extension TransactionImporter {
     @MainActor
     static func applyRefundMatching(context: ModelContext, transaction: LedgerTransaction) {
         guard transaction.direction == .income || transaction.direction == .expense else { return }
+        // Round53 fuzz3：零／負金額唔配對，免得損壞紀錄
+        // 互相標「已退款配對」污染備註兼擋住真配對。
+        guard transaction.amountMinor > 0 else { return }
         guard BankMessageParser.isRealMerchantName(transaction.merchant) else { return }
-        // 用金額＋貨幣做 predicate，唔好拎最新 200 筆再篩——配對嗰筆
-        // 會俾更新嘅紀錄擠走。
+        // 用金額做 predicate，唔好拎最新 200 筆再篩——配對嗰筆
+        // 會俾更新嘅紀錄擠走。貨幣改 normalizedCode 比
+        // （Round53：hkd／全形寫法以前 fetch 唔到配唔到）。
         let amountMinor = transaction.amountMinor
-        let currencyCode = transaction.currencyCode
         let descriptor = FetchDescriptor<LedgerTransaction>(
             predicate: #Predicate {
-                $0.amountMinor == amountMinor && $0.currencyCode == currencyCode
+                $0.amountMinor == amountMinor
             },
             sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
         )
@@ -2266,6 +2387,8 @@ extension TransactionImporter {
             for existing in all {
                 if existing === transaction || existing.isTrashed { continue }
                 if !FeatureStore.ledgerMatches(existing.ledgerName, transaction.ledgerName) { continue }
+                if CurrencyMinorUnits.normalizedCode(existing.currencyCode)
+                    != CurrencyMinorUnits.normalizedCode(transaction.currencyCode) { continue }
                 guard existing.direction == .expense else { continue }
                 if existing.note.contains("已退款配對") { continue }
                 // 退款唔可以配未來嘅消費（容許通知時間差 30 分鐘）。
@@ -2284,6 +2407,8 @@ extension TransactionImporter {
             for existing in all {
                 if existing === transaction || existing.isTrashed { continue }
                 if !FeatureStore.ledgerMatches(existing.ledgerName, transaction.ledgerName) { continue }
+                if CurrencyMinorUnits.normalizedCode(existing.currencyCode)
+                    != CurrencyMinorUnits.normalizedCode(transaction.currencyCode) { continue }
                 guard existing.direction == .income else { continue }
                 if existing.note.contains("退款配對") { continue }
                 guard existing.createdAt >= transaction.createdAt.addingTimeInterval(-1800)

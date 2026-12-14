@@ -3033,8 +3033,13 @@ enum BankMessageParser {
         // Round65：簡體同繁體同一條訊息要同一個 fingerprint，
         // 唔好簡繁各入一次帳；全形亦一併正規化，同 parse()
         // 入面用正規化訊息計嘅 fingerprint 對齊。
+        // Round53 fuzz3：再剝不可見格式字元——同一通知黐住
+        // 零寬／BOM（由網頁／其他 app 轉貼常見）以前 fingerprint
+        // 唔同，exact 去重擋唔住，同一 sender merge 又唔合，
+        // 直接入多一筆待確認。冇不可見字元嘅訊息 hash 不變。
         let normalized = normalizingSimplifiedChinese(
-                normalizingFullWidth(message))
+                normalizingFullWidth(
+                    LedgerSearch.strippingInvisibleFormatCharacters(message)))
             .lowercased()
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
@@ -5425,10 +5430,14 @@ enum BankMessageParser {
 
     /// 由卡或票證字串抽尾四位數字（例如 "八達通 •••• 1234"）。
     static func cardLast4(fromCardText cardText: String) -> String? {
-        if let extracted = extractCardLast4(from: cardText) {
+        // Round53 fuzz3：全形數字先摺半形——以前 filter isNumber
+        // 照收「１２３４」原樣存，merge 同卡證據同半形「1234」
+        // exact 對唔上，未知＋未知同一張卡都合併唔到變重複。
+        let folded = normalizingFullWidth(cardText)
+        if let extracted = extractCardLast4(from: folded) {
             return extracted
         }
-        let digits = cardText.filter { $0.isNumber }
+        let digits = folded.filter { $0.isNumber && $0.isASCII }
         guard digits.count >= 4 else { return nil }
         return String(digits.suffix(4))
     }
@@ -17326,17 +17335,54 @@ enum BankMessageParser {
     /// 商戶名係咪真名（唔係「未知商戶」／付款方式本身／OCR 佔位名）。
     /// v4.1.7：AI 自動商家分類只會問真名商戶——冇名就冇得問。
     static func isRealMerchantName(_ merchant: String) -> Bool {
-        let name = normalizingSimplifiedChinese(merchant)
+        // Round53 fuzz3：身份比對跟 LedgerSearch 同一把尺
+        // （剝不可見格式字元＋全形／簡繁／大小寫 folding）。
+        // 以前淨係簡繁＋trim：「未知商戶\u{200B}」唔等於
+        // 「未知商戶」變真商戶，round37 未知＋未知收緊俾佢
+        // 繞過，兩筆未知消費跨來源照合併食一筆；「ＭＯＸ」／
+        // 「ＷＡＬＬＥＴ」全形付款方式名同樣變真商戶。
+        let name = LedgerSearch.normalized(merchant)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { return false }
-        if name == unknownMerchant { return false }
-        if name == "收據消費" || name == "銀行轉賬" { return false }
-        let lower = name.lowercased()
-        if containsAny(lower, paymentMethodWords) { return false }
+        if name == LedgerSearch.normalized(unknownMerchant) { return false }
+        // 英文介面佔位名（CaptureViews fallback／Gemini 草稿）
+        // 同中文佔位名一樣唔係真商戶，唔好俾合併當商戶證據。
+        if name == "收據消費" || name == "銀行轉賬" || name == "語音入帳"
+            || name == "unknown merchant" || name == "unknown"
+            || name == "receipt purchase" || name == "bank transfer"
+            || name == "voice entry" { return false }
+        // ASCII 付款方式字要成個 token 先算：以前 substring
+        // 比對令「Moxie」（真商戶）含 mox、「Wallette」含
+        // wallet 都判非真名，合併嗰陣俾未知嗰邊當互補證據
+        // 食咗、AI 分類又唔問。中文付款字照舊 contains
+        // （「學生八達通」唔係商戶名，現有期望不變）。
+        let tokens = name.split(whereSeparator: {
+            !($0.isLetter || $0.isNumber)
+        }).map(String.init)
+        // 連寫付款方式 descriptor（WECHATPAY／ALIPAYHK／
+        // APPLEPAY）token 化之後對唔上單字表，逐個認。
+        let joinedPaymentTokens: Set<String> = [
+            "wechatpay", "alipayhk", "applepay", "octopuscard",
+            "joyyoucard", "moxbank"
+        ]
+        if tokens.contains(where: { joinedPaymentTokens.contains($0) }) {
+            return false
+        }
+        for word in paymentMethodWords {
+            if word.allSatisfy({ $0.isASCII }) {
+                if word.contains(" ") {
+                    if name.contains(word) { return false }
+                } else if tokens.contains(word) {
+                    return false
+                }
+            } else if name.contains(word) {
+                return false
+            }
+        }
         // 卡名／戶口名商戶（「信用卡」「銀行」「現金」）都唔係真商戶名，
         // 合併嗰陣要俾真名嗰邊升級，AI 分類都唔使問。
         let accountNameWords = ["信用卡", "銀行", "現金", "credit card", "debit card"]
-        if accountNameWords.contains(where: { lower.contains($0) }) { return false }
+        if accountNameWords.contains(where: { name.contains($0) }) { return false }
         return true
     }
 

@@ -63,10 +63,12 @@ struct AutoLedgerHKApp: App {
                 // 忽略；合格先記低目的地，ContentView 消費切頁
                 // （鎖定緊保留，解鎖先切）。
                 guard let destination = DeepLinkPolicy.destination(for: url) else { return }
-                UserDefaults.standard.set(destination, forKey: "pendingDeepLinkDestination")
                 // Round31：連時間戳一齊寫，過期唔跳頁（見 DeepLinkPolicy.isFresh）。
+                // Round55 fuzz3：時間戳寫先、目的地寫後，唔好
+                // onChange 喺兩次寫入之間讀到舊時間戳當過期。
                 UserDefaults.standard.set(Date().timeIntervalSince1970,
                                           forKey: "pendingDeepLinkAt")
+                UserDefaults.standard.set(destination, forKey: "pendingDeepLinkDestination")
             }
             .alert(
                 AppLanguage.text("資料庫復原", "Database recovery"),

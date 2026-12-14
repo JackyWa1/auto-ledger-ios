@@ -49,6 +49,8 @@ enum DataResetter {
         "pendingDeepLinkAt", "deepLinkOpenPending",
         "deepLinkOpenPendingAt",
         "deepLinkResetStats", "deepLinkResetLedger",
+        // Round55 fuzz3：reset 旗時間戳一齊清。
+        "deepLinkResetStatsAt", "deepLinkResetLedgerAt",
         // Round6：上次備份紀錄都要清——重置完仲話「上次備份 X 日前」
         // 會令用戶以為新數據有備份，唔再產生新備份。
         BackupExportRecord.lastBackupAtKey,
