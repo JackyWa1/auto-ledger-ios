@@ -387,7 +387,8 @@ struct BudgetView: View {
         let share = monthExpense > 0 ? Double(split.total) / Double(monthExpense) : 0
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(split.name)
+                // Overnight round3：英文模式本地化戶口名。
+                Text(DisplayNames.localized(split.name))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer()
@@ -845,6 +846,8 @@ struct PendingTransactionsView: View {
     let transactions: [LedgerTransaction]
 
     @AppStorage("appLanguage") private var appLanguage = "system"
+    // Overnight round3：跟隱藏結餘即時遮 rawMessage 數字。
+    @AppStorage("hideBalances") private var hideBalances = false
     @State private var editingTransaction: LedgerTransaction? = nil
 
     private var pending: [LedgerTransaction] {
@@ -936,7 +939,8 @@ struct PendingTransactionsView: View {
                 Spacer()
             }
             if let raw = transaction.rawMessage, !raw.isEmpty {
-                Text(raw)
+                Text(FeatureStore.maskedRawMessageText(
+                    raw, hideBalances: hideBalances))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(3)

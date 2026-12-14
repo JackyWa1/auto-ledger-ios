@@ -309,9 +309,24 @@ enum BudgetCalculator {
         let dayOfMonth = calendar.component(.day, from: referenceDate)
         let remainingDays = max(1, daysInMonth - dayOfMonth + 1)
         let remaining = monthlyBudgetMinor - monthSpentMinor
-        let weekly = daysInMonth > 0
-            ? Int((Double(monthlyBudgetMinor) * 7.0 / Double(daysInMonth)).rounded())
-            : 0
+        // Overnight round5 (Part C C8)：週預算逐日按嗰日所屬月份
+        // 日數攤分（月預算 ÷ 該月日數 × 7 日加總）。以前成週用
+        // 今日月份日數：跨月嗰週（例如 1/29 週一至 2/4）分子
+        // weekSpent 包 1 月日子，分母用 2 月 28 日，兩邊唔同月，
+        // 週預算系統性偏高／偏低。週內同一月份嗰陣同舊公式等值。
+        let weekStart = TrendCalculator.mondayOfWeek(
+            containing: referenceDate, calendar: calendar)
+        var weeklyExact = 0.0
+        for offset in 0..<7 {
+            guard let day = calendar.date(
+                byAdding: .day, value: offset, to: weekStart) else { continue }
+            let monthDays = calendar.range(
+                of: .day, in: .month, for: day)?.count ?? daysInMonth
+            if monthDays > 0 {
+                weeklyExact += Double(monthlyBudgetMinor) / Double(monthDays)
+            }
+        }
+        let weekly = Int(weeklyExact.rounded())
         let daily = Int((Double(remaining) / Double(remainingDays)).rounded())
         return Result(
             monthlyBudgetMinor: monthlyBudgetMinor,
@@ -1054,7 +1069,7 @@ enum MerchantRankingCalculator {
                 merchant: entry.merchant,
                 totalMinor: entry.total,
                 count: entry.count,
-                share: grandTotal > 0 ? Double(entry.total) / Double(grandTotal) : 0,
+                share: grandTotal > 0 ? min(max(Double(entry.total) / Double(grandTotal), 0), 1) : 0,
                 transactions: (grouped[entry.key] ?? []).sorted { $0.createdAt > $1.createdAt }
             )
         }
@@ -1238,13 +1253,15 @@ struct MerchantRankingCardView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                     }
-                    // 進度條：同第一名比較；隱藏結餘時條照顯示比例，金額已遮罩。
+                    // 進度條：同第一名比較。Overnight round5 (Part C
+                    // C10)：隱藏結餘時比例都係洩露，條歸零、佔比遮罩
+                    // （同分類行一致），唔再「條照顯示比例」。
                     GeometryReader { geometry in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Theme.cardLight)
                             Capsule()
                                 .fill(Theme.accent)
-                                .frame(width: geometry.size.width * CGFloat(min(1, max(0, progress))))
+                                .frame(width: hideBalances ? 0 : geometry.size.width * CGFloat(min(1, max(0, progress))))
                         }
                     }
                     .frame(height: 6)
@@ -1271,7 +1288,10 @@ struct MerchantRankingCardView: View {
     }
 
     private func shareText(_ entry: MerchantRankEntry) -> String {
-        String(format: "%.1f%%", entry.share * 100)
+        // C10 隱藏結餘遮佔比（頒獎台／排名列／VoiceOver 共用）；
+        // C14 負數商戶總額令 share 超出 0...1，顯示夾返。
+        if hideBalances { return "****" }
+        return String(format: "%.1f%%", min(max(entry.share, 0), 1) * 100)
     }
 
     /// 頭像：商戶名首字（grapheme），底色由名稱穩定 hash 出嚟，同一商戶永遠同色。
@@ -1554,6 +1574,8 @@ struct WeeklySavingsCardView: View {
     }
 
     private func changeText(summary: WeeklySavingsSummary) -> String {
+        // C10：隱藏結餘時變化 % 同方向色都洩露今週使多／少幾多。
+        if hideBalances { return "****" }
         guard let ratio = summary.weekChangeRatio else {
             return summary.thisWeekExpenseMinor > 0
                 ? AppLanguage.text("上週冇支出", "No spend last week")
@@ -1564,6 +1586,7 @@ struct WeeklySavingsCardView: View {
     }
 
     private func changeColor(summary: WeeklySavingsSummary) -> Color {
+        if hideBalances { return Theme.secondaryText }
         guard let ratio = summary.weekChangeRatio else { return Theme.secondaryText }
         if ratio > 0.005 { return Theme.expense }
         if ratio < -0.005 { return Theme.income }
@@ -1595,14 +1618,14 @@ struct WeeklySavingsCardView: View {
                 "No spending recorded this week yet — keep logging for sharper tips."
             )
         }
-        if let ratio = summary.weekChangeRatio, ratio > 0.2, let topName = summary.topCategoryName {
+        if !hideBalances, let ratio = summary.weekChangeRatio, ratio > 0.2, let topName = summary.topCategoryName {
             let over = thisWeek - lastWeek
             return AppLanguage.text(
                 "今週比上週多使咗 \(FeatureStore.maskedBalanceText(over))，主要係「\(topName)」。下週試下將「\(topName)」壓返去上週水平，已經慳到呢筆。",
                 "You spent \(FeatureStore.maskedBalanceText(over)) more than last week, mostly on \(DisplayNames.localized(topName)). Bringing \(DisplayNames.localized(topName)) back to last week's level next week saves that amount."
             )
         }
-        if summary.monthExpenseMinor > 0,
+        if !hideBalances, summary.monthExpenseMinor > 0,
            summary.subscriptionMonthMinor > 0,
            Double(summary.subscriptionMonthMinor) / Double(summary.monthExpenseMinor) > 0.1 {
             return AppLanguage.text(
@@ -1610,7 +1633,7 @@ struct WeeklySavingsCardView: View {
                 "Subscriptions are over 10% of this month's spending (\(FeatureStore.maskedBalanceText(summary.subscriptionMonthMinor))). Worth checking for ones you no longer use."
             )
         }
-        if let topName = summary.topCategoryName,
+        if !hideBalances, let topName = summary.topCategoryName,
            thisWeek > 0,
            Double(summary.topCategoryMinor) / Double(thisWeek) > 0.4 {
             return AppLanguage.text(
@@ -1618,7 +1641,7 @@ struct WeeklySavingsCardView: View {
                 "\(DisplayNames.localized(topName)) is over 40% of this week's spending — capping that one category will help most."
             )
         }
-        if let ratio = summary.weekChangeRatio, ratio < -0.05 {
+        if !hideBalances, let ratio = summary.weekChangeRatio, ratio < -0.05 {
             return AppLanguage.text(
                 "今週比上週慳咗，方向正確。將慳到嘅錢撥去儲蓄目標，唔好俾佢慢慢使返出去。",
                 "Spending is down versus last week — move the difference into savings before it drifts away."
@@ -1701,8 +1724,8 @@ struct BudgetDayWeekMonthCardView: View {
                     spentMinor: result.weekSpentMinor,
                     budgetMinor: result.weeklyBudgetMinor,
                     formula: AppLanguage.text(
-                        "週預算 = 月預算 × 7 ÷ 本月 \(result.daysInMonth) 日；已花計週一至今日",
-                        "Weekly = monthly × 7 ÷ \(result.daysInMonth) days; spent counts Mon–today"
+                        "週預算 = 本週 7 日逐日按所屬月份日數攤分月預算；已花計週一至今日",
+                        "Weekly = monthly budget spread over this week's 7 days by each day's month length; spent counts Mon–today"
                     )
                 )
                 budgetRow(
@@ -1734,13 +1757,19 @@ struct BudgetDayWeekMonthCardView: View {
     }
 
     private func budgetRow(title: String, spentMinor: Int, budgetMinor: Int, formula: String) -> some View {
-        let fraction = BudgetCalculator.progressFraction(spentMinor: spentMinor, budgetMinor: budgetMinor)
-        let percentText = budgetMinor > 0
-            ? String(format: "%.0f%%", Double(spentMinor) / Double(budgetMinor) * 100)
-            : "—"
-        let barColor: Color = budgetMinor <= 0 || spentMinor >= budgetMinor
-            ? Theme.expense
-            : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income)
+        // C10：hideBalances 以前宣告咗冇用，%／進度條／顏色
+        // （≥80% 橙、超支紅）照洩露預算使用比例。
+        let fraction = hideBalances ? 0
+            : BudgetCalculator.progressFraction(spentMinor: spentMinor, budgetMinor: budgetMinor)
+        let percentText = hideBalances ? "****"
+            : (budgetMinor > 0
+                ? String(format: "%.0f%%", Double(spentMinor) / Double(budgetMinor) * 100)
+                : "—")
+        let barColor: Color = hideBalances
+            ? Theme.accent
+            : (budgetMinor <= 0 || spentMinor >= budgetMinor
+                ? Theme.expense
+                : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income))
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(title)

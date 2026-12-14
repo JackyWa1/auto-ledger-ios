@@ -2454,10 +2454,46 @@ enum BankMessageParser {
             for candidate in candidates where candidate.currencyCode == "HKD" && candidate.range != best.range {
                 let start = max(0, candidate.range.location - 20)
                 let before = nsMessage.substring(with: NSRange(location: start, length: candidate.range.location - start)).lowercased()
-                if containsAny(before, ["折合", "約", "等值", "equivalent", "approx", "converted"])
+                // Overnight round4 A8：裸「約」唔算折合標籤
+                // （合約／預約／約定入面嘅約以前會將合約金額
+                // 當折合港幣存入 hkdMinor）；要約等值／大約／
+                // 約合或者「約」貼住金額先算。比例亦要合理：
+                // 同匯率表估算差太遠（打錯一位數）唔好靜默
+                // 存入，標待確認俾用戶核對。
+                // 裸「約」要獨立企喺金額前面（前一字係標點／
+                // 空格／開頭）先算，合約／預約／簽約嗰啲複合
+                // 詞尾嘅約唔算。
+                let trimmedBefore = before.trimmingCharacters(
+                    in: .whitespaces)
+                let bareYue: Bool = {
+                    guard trimmedBefore.hasSuffix("約") else {
+                        return false
+                    }
+                    guard let last = trimmedBefore.dropLast().last
+                    else { return true }
+                    return "（(，,、：: ".contains(last)
+                }()
+                let approxLabel = containsAny(before, [
+                        "折合", "等值", "約等值", "大約", "約合",
+                        "equivalent", "approx", "converted"])
+                    || bareYue
+                if approxLabel
                     && !containsAny(before, ["結餘", "餘額", "balance", "手續費", "fee"]) {
-                    equivalentHKDMinor = candidate.amountMinor
-                    equivalentRange = candidate.range
+                    let estimate = FeatureStore.hkdEquivalent(
+                        amountMinor: best.amountMinor,
+                        currencyCode: best.currencyCode)
+                    if estimate > 0,
+                       Double(candidate.amountMinor)
+                           < Double(estimate) * 0.4
+                           || Double(candidate.amountMinor)
+                           > Double(estimate) * 2.5 {
+                        reviewReasons.append(AppLanguage.text(
+                            "折合港幣金額同匯率估算差太遠，請核對",
+                            "Converted HKD amount looks off versus the exchange-rate estimate — please check"))
+                    } else {
+                        equivalentHKDMinor = candidate.amountMinor
+                        equivalentRange = candidate.range
+                    }
                     break
                 }
             }
@@ -2626,7 +2662,9 @@ enum BankMessageParser {
         // 「联／维／闪」唔喺逐字表，靠詞組先認到
         // FPS x 銀聯二維碼同銀聯卡訊息。
         ("银联", "銀聯"), ("二维码", "二維碼"),
-        ("云闪付", "雲閃付"), ("转数快", "轉數快")
+        ("云闪付", "雲閃付"), ("转数快", "轉數快"),
+        // Overnight round4 A6：花呗／借呗簡體，呗唔喺逐字表。
+        ("花呗", "花唄"), ("借呗", "借唄")
     ]
 
     /// 無歧義簡體字 → 繁體字逐字表（每項啱啱兩個字：簡體＋
@@ -5245,7 +5283,7 @@ enum BankMessageParser {
         let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|KRW|THB|CNY|RMB|人民幣|韓元|韓圜|泰銖|泰幣|EUR|GBP|£|€|¥|￥|円|₩|원|฿|บาท|TWD|NT\$|新台幣|台幣|SGD|S\$|新加坡元|坡幣|AUD|A\$|澳門幣|澳門元|MOP|澳元|澳幣|CAD|C\$|加元|加幣|NZD|NZ\$|紐元|紐幣|CHF|瑞士法郎|MYR|馬幣|(?<![A-Za-z])RM|PHP|₱|披索|IDR|印尼盾|(?<![A-Za-z])Rp|VND|₫|越南盾|INR|₹|盧比|AED|迪拉姆|(?<![A-Za-z])SEK(?![A-Za-z])|(?<![A-Za-z])NOK(?![A-Za-z])|(?<![A-Za-z])DKK(?![A-Za-z])|(?<![A-Za-z])PLN(?![A-Za-z])|(?<![A-Za-z])CZK(?![A-Za-z])|(?<![A-Za-z])HUF(?![A-Za-z])|(?<![A-Za-z])TRY(?![A-Za-z])|(?<![A-Za-z])ZAR(?![A-Za-z])|(?<![A-Za-z])MXN(?![A-Za-z])|(?<![A-Za-z])BRL(?![A-Za-z])|(?<![A-Za-z])SAR(?![A-Za-z])|(?<![A-Za-z])QAR(?![A-Za-z])|(?<![A-Za-z])LKR(?![A-Za-z])|(?<![A-Za-z])PKR(?![A-Za-z])|(?<![A-Za-z])BDT(?![A-Za-z])|(?<![A-Za-z])MMK(?![A-Za-z])|(?<![A-Za-z])KHR(?![A-Za-z])|(?<![A-Za-z])BND(?![A-Za-z])|(?<![A-Za-z])KWD(?![A-Za-z])|(?<![A-Za-z])BHD(?![A-Za-z])|(?<![A-Za-z])OMR(?![A-Za-z])|\$)\s*(?:[^\p{L}\p{N}\s.,]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])"#
         // 格式 B：金額在前，例如 342.50港元 / 1,200日圓 / 88元 / 123.45 港元
         // 前面唔可以係數字／逗號，避免畸形「1,23港元」由 23 開始誤讀。
-        let patternB = #"(?<![0-9,.])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s.,]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|원|泰銖|泰幣|บาท|美元|歐元|英鎊|新台幣|台幣|新加坡元|坡幣|澳門幣|澳門元|澳元|澳幣|加元|加幣|紐元|紐幣|瑞士法郎|馬幣|披索|印尼盾|越南盾|盧比|迪拉姆|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|(?<![A-Za-z])SEK(?![A-Za-z])|(?<![A-Za-z])NOK(?![A-Za-z])|(?<![A-Za-z])DKK(?![A-Za-z])|(?<![A-Za-z])PLN(?![A-Za-z])|(?<![A-Za-z])CZK(?![A-Za-z])|(?<![A-Za-z])HUF(?![A-Za-z])|(?<![A-Za-z])TRY(?![A-Za-z])|(?<![A-Za-z])ZAR(?![A-Za-z])|(?<![A-Za-z])MXN(?![A-Za-z])|(?<![A-Za-z])BRL(?![A-Za-z])|(?<![A-Za-z])SAR(?![A-Za-z])|(?<![A-Za-z])QAR(?![A-Za-z])|(?<![A-Za-z])LKR(?![A-Za-z])|(?<![A-Za-z])PKR(?![A-Za-z])|(?<![A-Za-z])BDT(?![A-Za-z])|(?<![A-Za-z])MMK(?![A-Za-z])|(?<![A-Za-z])KHR(?![A-Za-z])|(?<![A-Za-z])BND(?![A-Za-z])|(?<![A-Za-z])KWD(?![A-Za-z])|(?<![A-Za-z])BHD(?![A-Za-z])|(?<![A-Za-z])OMR(?![A-Za-z])|元)"#
+        let patternB = #"(?<![0-9,.])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s.,]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|원|泰銖|泰幣|บาท|美元|歐元|英鎊|新台幣|台幣|新加坡元|坡幣|澳門幣|澳門元|澳元|澳幣|加元|加幣|紐元|紐幣|瑞士法郎|馬幣|披索|印尼盾|越南盾|盧比|迪拉姆|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|(?<![A-Za-z])SEK(?![A-Za-z])|(?<![A-Za-z])NOK(?![A-Za-z])|(?<![A-Za-z])DKK(?![A-Za-z])|(?<![A-Za-z])PLN(?![A-Za-z])|(?<![A-Za-z])CZK(?![A-Za-z])|(?<![A-Za-z])HUF(?![A-Za-z])|(?<![A-Za-z])TRY(?![A-Za-z])|(?<![A-Za-z])ZAR(?![A-Za-z])|(?<![A-Za-z])MXN(?![A-Za-z])|(?<![A-Za-z])BRL(?![A-Za-z])|(?<![A-Za-z])SAR(?![A-Za-z])|(?<![A-Za-z])QAR(?![A-Za-z])|(?<![A-Za-z])LKR(?![A-Za-z])|(?<![A-Za-z])PKR(?![A-Za-z])|(?<![A-Za-z])BDT(?![A-Za-z])|(?<![A-Za-z])MMK(?![A-Za-z])|(?<![A-Za-z])KHR(?![A-Za-z])|(?<![A-Za-z])BND(?![A-Za-z])|(?<![A-Za-z])KWD(?![A-Za-z])|(?<![A-Za-z])BHD(?![A-Za-z])|(?<![A-Za-z])OMR(?![A-Za-z])|HK\$|US\$|NT\$|(?<![A-Za-z])RM(?![A-Za-z])|(?<![A-Za-z])Rp(?![A-Za-z])|蚊(?!子)|元)"#
 
         // Parser round9 格式 C：3 位小數貨幣 KWD／BHD／
         // OMR（「KWD 12.345」／「12.345 OMR」）。格式
@@ -5324,16 +5362,45 @@ enum BankMessageParser {
             else { continue }
             let amountToken = nsMessage.substring(
                 with: match.range(at: amountGroup))
-            let currencyCode: String
-            let ambiguous: Bool
+            var currencyCode: String
+            var ambiguous: Bool
             if let currencyGroup {
                 let currencyToken = nsMessage.substring(
                     with: match.range(at: currencyGroup))
                 (currencyCode, ambiguous) =
                     normalizeCurrency(currencyToken)
+                // Overnight round4 A13：¥／￥ 本身有歧義，但
+                // 訊息寫明人民幣／日圓結算就跟語境定，唔好
+                // 一律當日圓再標待確認（深圳商戶 ¥910 人民幣
+                // 結算以前入 JPY）。兩邊語境都有就保持歧義。
+                if currencyToken == "¥" || currencyToken == "￥" {
+                    let context = (nsMessage as String).lowercased()
+                    let cnyContext = containsAny(context, [
+                        "人民幣", "rmb", "cny", "內地", "内地"])
+                    let jpyContext = containsAny(context, [
+                        "日圓", "日元", "jpy", "日本", "東京",
+                        "大阪", "京都"])
+                    if cnyContext && !jpyContext {
+                        currencyCode = "CNY"
+                        ambiguous = false
+                    }
+                    if jpyContext && !cnyContext {
+                        ambiguous = false
+                    }
+                }
             } else {
                 currencyCode = fixedCurrencyCode ?? "HKD"
                 ambiguous = false
+            }
+            // Overnight round4 A11：零小數貨幣（JPY／KRW／
+            // VND／IDR）帶非零小數（JPY 12,800.50）以前靜靜
+            // 四捨五入入帳；金額照入但標歧義待確認，唔好
+            // 靜默改數，亦唔好成筆唔見。
+            if CurrencyMinorUnits.exponent(for: currencyCode) == 0,
+               let dot = amountToken.firstIndex(of: "."),
+               amountToken[amountToken.index(after: dot)...]
+                   .contains(where: { $0 != "0" }) {
+                ambiguous = true
             }
             guard let amountMinor = minorUnits(
                 amountToken: amountToken,
@@ -5601,6 +5668,18 @@ enum BankMessageParser {
             // Round25：酒席每圍／每席價係單價，唔係俾咗嘅錢。
             (hasWeddingDepositLabel
                 ? ["每圍", "每席", "圍價", "席價"]
+                : [], -40),
+            // Overnight round4 A14：手續費／服務費貼住嘅金額
+            // 係費用分拆，唔係主交易額——「外幣簽賬手續費
+            // HKD 2，簽賬 HKD 100」以前手續費行先兼有簽賬
+            // 字眼加分，贏咗主簽賬額。淨係得手續費一個金額
+            // 嗰陣扣完分仍然 > 0，照入帳。英文用複合詞／
+            // 前置空格，唔好俾 coffee 入面嘅 fee 誤中。
+            (containsAny(fullLower, ["簽賬", "簽帳", "消費",
+                                     "spent", "charged",
+                                     "purchase"])
+                ? ["手續費", "服務費", "handling fee",
+                   "service fee", "transaction fee", " fee "]
                 : [], -40)
         ]
         var nearestLabel: (distance: Int, delta: Int)? = nil
@@ -5732,6 +5811,10 @@ enum BankMessageParser {
             // ¥／￥（全形）可以係日圓或者人民幣，預設日圓但標記待確認。
             // Round16：以前 pattern 冇 ￥，「簽賬 ￥12,800」成條搵唔到金額。
             return ("JPY", true)
+        case "蚊":
+            // Overnight round4 A12：「100蚊」廣東話簡寫，
+            // 香港情境預設港幣但標記待確認（同「元」一致）。
+            return ("HKD", true)
         case "元":
             // 「元」可以係港元／人民幣，香港情境預設港幣但標記待確認。
             return ("HKD", true)
@@ -16092,14 +16175,30 @@ enum BankMessageParser {
         return cleanedLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 係咪有 4-8 位獨立數字碼（一段連續數字啱啱 4-8 位，例如 OTP 123456；9 位或以上唔計）。
+    /// 係咪有獨立數字碼（OTP）。Overnight round3：除咗一段連續
+    /// 4-9 位（9 位碼以前漏咗），空格／連字號分組嘅碼都計
+    /// （「1 2 3 4 5 6」「123-456」「123 456」總位數 4-9）——
+    /// 以前分組碼每組得 1-3 位，OTP 守衛俾繞過，授權訊息當
+    /// 已付款入帳。日期形（2026-12-15／15-12-2026）唔計，
+    /// 唔好因為訊息有到期日就誤判有碼；10 位以上（電話／
+    /// 戶口號碼）唔計。Caller 仲要 OTP 字眼＋（冇交易字眼
+    /// 或者授權字眼兼冇完成字眼）先忽略，呢度唔會單獨吞交易。
     private static func containsStandaloneCode(_ text: String) -> Bool {
-        guard let regex = try? NSRegularExpression(pattern: "[0-9]+", options: []) else { return false }
-        let range = NSRange(location: 0, length: (text as NSString).length)
+        guard let regex = try? NSRegularExpression(
+            pattern: "[0-9]+(?:[ -][0-9]+)*", options: [])
+        else { return false }
+        let nsText = text as NSString
+        let range = NSRange(location: 0, length: nsText.length)
         for match in regex.matches(in: text, range: range) {
-            if match.range.length >= 4 && match.range.length <= 8 {
-                return true
+            let groups = nsText.substring(with: match.range)
+                .components(separatedBy: CharacterSet(charactersIn: " -"))
+            let totalDigits = groups.reduce(0) { $0 + $1.count }
+            guard totalDigits >= 4 && totalDigits <= 9 else { continue }
+            if groups.count == 3,
+               groups[0].count == 4 || groups[2].count == 4 {
+                continue // 日期形，唔係碼
             }
+            return true
         }
         return false
     }
@@ -18158,7 +18257,8 @@ enum BankMessageParser {
     }
 
     private static let otpKeywords = [
-        "驗證碼", "一次性密碼", "保安編碼", "動態密碼", "otp",
+        "驗證碼", "認證碼", "安全碼", "動態口令", "授權碼",
+        "一次性密碼", "保安編碼", "動態密碼", "otp",
         "one-time password", "one time password", "verification code"
     ]
 
@@ -18192,7 +18292,12 @@ enum BankMessageParser {
                                    "存入", "入賬", "入帳", "發放", "出糧", "供款",
                                    // Round21：尾款／平台結算將於下週收到／
                                    // 結算，錢未到唔可以提早當收入。
-                                   "收到", "收款", "結算"])
+                                   "收到", "收款", "結算",
+                                   // Overnight round4 A10：股息／退款
+                                   // 將於…派發／退回錢未到，以前提早
+                                   // 當收入入帳。完成字眼 caller 豁免。
+                                   "派發", "派息", "退回", "退款",
+                                   "派送", "發還"])
     }
 
     /// Round21：營運開支簡寫（商業登記費／廣告費／推廣費／平台
@@ -18294,6 +18399,13 @@ enum BankMessageParser {
             "待兌現支票", "待清算", "待領取款項", "款項待領取",
             "紅包待領取", "待領取紅包", "待付款", "付款待處理",
             "付款處理中", "交易處理中", "轉賬處理中", "轉帳處理中",
+            // Overnight round3：待處理／待確認變體以前漏咗，
+            // 「退款待處理／待退款／轉賬待處理／付款待確認」當
+            // 已完成入帳，錢真郁嗰陣再入一次雙重計算。完成
+            // 字眼（已入賬／退款成功…）喺上面已放行，唔受影響。
+            "退款待處理", "待退款", "轉賬待處理", "轉帳待處理",
+            "付款待確認", "待確認付款", "提現待處理", "入賬待處理",
+            "入帳待處理", "待轉賬", "待轉帳",
             "pending receipt", "receipt pending", "pending credit",
             "credit pending", "awaiting receipt", "pending incoming",
             "incoming payment pending", "pending funds", "funds pending",
@@ -18398,7 +18510,12 @@ enum BankMessageParser {
             // 泛稱主體要夾住下面嘅設立／取消等生命週期字眼先算，
             // 「自動轉賬繳費：中電已扣賬」完成字眼上面已放行，
             // 裸「自動轉賬 HKD …」冇生命週期字眼唔入呢度。
-            "自動轉賬", "直接扣賬", "直接付款", "autopay", "direct debit"
+            "自動轉賬", "直接扣賬", "直接付款", "autopay", "direct debit",
+            // Overnight round4 A7：自動增值／充值設定同 eDDA
+            // 設定一樣，金額係每次增值額唔係已郁嘅錢；真增值
+            // 成功／已增值完成字眼上面已放行。
+            "自動增值", "自動充值", "auto-reload", "auto reload",
+            "auto top-up", "auto top up"
         ])
         guard subject else { return false }
         let lifecycle = containsAny(lower, [
@@ -18439,7 +18556,11 @@ enum BankMessageParser {
             "atome", "klarna", "afterpay", "clearpay", "paylater",
             "pay later", "先買後付", "先享後付", "先消費後付款",
             "bnpl", "buy now pay later", "buy-now-pay-later",
-            "hoolah", "splitit"
+            "hoolah", "splitit",
+            // Overnight round4 A6：花唄／借唄額度批核同 BNPL
+            // 批核一樣，批咗額度唔係消費；真付款／還款／退款
+            // 完成字眼下面照放行。
+            "花唄", "借唄"
         ])
         guard subject else { return false }
         if containsAny(lower, [
@@ -18534,6 +18655,7 @@ enum BankMessageParser {
             "拒付處理中", "拒付申請", "爭議處理中",
             "已提交拒付", "提交拒付申請", "拒付爭議",
             "退款處理中", "部分退款處理中", "退款申請已提交",
+            "退款待處理", "待退款",
             "兌現處理中", "兌現申請", "提現處理中",
             "reversal pending", "chargeback pending",
             "chargeback under review", "chargeback filed",
@@ -18636,6 +18758,24 @@ enum BankMessageParser {
                                "訂單已提交", "掛單中",
                                "order submitted", "pending order"]),
            !containsAny(lower, ["已成交", "成交金額", "部分成交"]) {
+            return true
+        }
+        // Overnight round4：基金贖回／認購申請已提交、定期
+        // 存款將於…到期，錢未郁，以前提早當支出／收入入帳，
+        // 真入賬嗰陣再入一次。完成字眼 caller 豁免。
+        if containsAny(lower, ["贖回申請", "贖回處理中",
+                               "認購申請", "申購申請",
+                               "redemption request",
+                               "subscription request"]),
+           !containsAny(lower, ["已入賬", "已入帳", "贖回成功",
+                                "已贖回"]) {
+            return true
+        }
+        if containsAny(lower, ["定期存款", "定期"]),
+           containsAny(lower, ["將於", "將會"]),
+           lower.contains("到期"),
+           !containsAny(lower, ["已入賬", "已入帳", "已存入",
+                                "本息已", "到期本金已"]) {
             return true
         }
         if containsAny(lower, ["派息預告", "股息預告", "除淨日",
@@ -19321,6 +19461,7 @@ enum BankMessageParser {
                                    // 俾 insuranceKind nil 擋住。
                                    "投保申請審批中", "投保申請審批",
                                    "索償申請審批中", "索償申請審批",
+                                   "索償申請已提交", "理賠申請已提交",
                                    "理賠審批中", "理賠申請審批",
                                    "申請審批中", "核保審批"])
         else { return false }
@@ -19331,6 +19472,7 @@ enum BankMessageParser {
                                "投保申請審批", "投保申請中",
                                "核保審批", "核保中",
                                "索償申請審批", "索償申請中",
+                               "索償申請已提交", "理賠申請已提交",
                                "理賠申請審批", "理賠審批中",
                                "申請審批中",
                                "保費未繳", "保費未付",
@@ -20983,7 +21125,15 @@ enum BankMessageParser {
                             "statement date", "最低還款",
                             "minimum payment", "積分結餘",
                             "可用積分", "積分到期",
-                            "年費豁免", "annual fee waived"])
+                            "年費豁免", "annual fee waived",
+                            // Overnight round4 A9：利息／手續費
+                            // 等豁免同年費豁免一樣錢冇郁，以前
+                            // 當支出入帳。唔入上面 GH325 排除表：
+                            // 真簽賬順帶提豁免照入簽賬嗰筆。
+                            "利息豁免", "手續費豁免", "遲還費豁免",
+                            "財務費豁免", "已獲豁免", "獲豁免",
+                            "interest waived", "fee waived",
+                            "charges waived"])
     }
 
     /// Round58：現金回贈／簽帳簡寫入面嘅「回贈」

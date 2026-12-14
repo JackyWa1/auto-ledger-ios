@@ -558,7 +558,8 @@ final class Round12HKMonthEndToEndTests: XCTestCase {
             transactions: transactions, referenceDate: date(2026, 11, 30),
             calendar: calendar)
         XCTAssertEqual(budget.monthlyBudgetMinor, 600000)
-        XCTAssertEqual(budget.weeklyBudgetMinor, 140000) // 6,000 × 7 ÷ 30
+        // round5 逐日攤分：嗰週 11/30–12/6 = 1 日÷30 + 6 日÷31。
+        XCTAssertEqual(budget.weeklyBudgetMinor, 136129)
         XCTAssertEqual(budget.monthSpentMinor, 586466)
         XCTAssertEqual(budget.weekSpentMinor, 6200)     // 今週由今日（星期一）起
         XCTAssertEqual(budget.todaySpentMinor, 6200)

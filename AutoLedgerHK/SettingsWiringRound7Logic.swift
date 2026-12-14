@@ -145,6 +145,45 @@ enum FeatureVisibilityPolicy {
     static func searchableTags(tags: [String], tagsEnabled: Bool) -> [String] {
         tagsEnabled ? tags : []
     }
+
+    /// Overnight round3：Widget 預算條以前唔理預算開關，快照
+    /// 照寫 budgetMinor，關咗預算主畫面照出 %／剩額。關咗就
+    /// 寫 0，Widget 嗰邊 budgetMinor > 0 先出條，自動隱藏。
+    static func widgetBudgetMinor(budgetEnabled: Bool,
+                                  budgetMinor: Int) -> Int {
+        budgetEnabled ? budgetMinor : 0
+    }
+
+    /// Overnight round3：AI 洞察預算卡／% 以前唔理預算開關。
+    /// 關咗回 0，卡顯示「未設定」、進度條同超支提示一齊收起，
+    /// 同統計頁分類預算卡一致。
+    static func aiBudgetDisplayMinor(budgetEnabled: Bool,
+                                     budgetMinor: Int) -> Int {
+        budgetEnabled ? budgetMinor : 0
+    }
+}
+
+/// Overnight round3：測試通知掣唔可以俾假訊號。以前擷取通知
+/// 關咗照彈「已記錄待確認」（用戶以為擷取通知開住）、總開關
+/// 關咗撳落冇反應冇解釋、系統授權被拒但擷取開關關咗嗰陣
+/// 警告唔出。判定次序：總開關 → 擷取開關 → 系統授權，
+/// 邊樣擋住就講邊樣，全部通先真送。
+enum TestNotificationPolicy {
+    enum Outcome: Equatable {
+        case send
+        case masterOff
+        case captureOff
+        case authorizationDenied
+    }
+
+    static func outcome(masterEnabled: Bool,
+                        captureEnabled: Bool,
+                        authorized: Bool) -> Outcome {
+        if !masterEnabled { return .masterOff }
+        if !captureEnabled { return .captureOff }
+        if !authorized { return .authorizationDenied }
+        return .send
+    }
 }
 
 /// AI 自動分類建議套用閘門：請求出發前查過開關唔夠——用戶

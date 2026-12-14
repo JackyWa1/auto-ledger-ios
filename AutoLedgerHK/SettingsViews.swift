@@ -20,10 +20,32 @@ extension FeatureStore {
     /// 數字金額先用 maskedBalanceText 處理，呢度只係補返已經拼成字串嘅情況。
     static func maskedText(_ text: String) -> String {
         if !hideBalances { return text }
-        let pattern = "(HKD|USD|JPY|KRW|THB|CNY|EUR|GBP) [0-9,]+(\\.[0-9]{2})?"
+        // Overnight round3：補返 HK$／$／¥ 等寫法（以前 HK$ 遮唔到）。
+        let pattern = "(HK\\$|NT\\$|MOP|RMB|HKD|USD|JPY|KRW|THB|CNY|EUR|GBP|AUD|SGD|\\$|¥|£|€) ?[0-9][0-9,]*(\\.[0-9]+)?"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "****")
+    }
+
+    /// Overnight round3：原始訊息顯示遮罩。hideBalances 開咗嗰陣，
+    /// 待確認卡／編輯頁嘅 rawMessage 以前原文照出，入面金額／
+    /// 結餘／卡尾號俾隱藏結餘繞過。呢度將所有數字串（金額、
+    /// 結餘、卡號、日期、驗證碼）一律換 ****，商戶等文字保留；
+    /// 關咗隱藏就原文照出，唔影響核對。
+    static func maskedRawMessageText(_ text: String) -> String {
+        maskedRawMessageText(text, hideBalances: hideBalances)
+    }
+
+    static func maskedRawMessageText(_ text: String,
+                                     hideBalances: Bool) -> String {
+        if !hideBalances { return text }
+        let pattern = "[0-9][0-9,]*(\\.[0-9]+)?"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return text
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(
+            in: text, range: range, withTemplate: "****")
     }
 
     static func displayColor(for category: ExpenseCategory) -> Color {
@@ -78,7 +100,12 @@ enum CSVExporter {
                 $0.createdAt >= lastStart && $0.createdAt < thisStart
             }
         case .last30Days:
-            let start = calendar.date(byAdding: .day, value: -30, to: now) ?? now
+            // Overnight round5 (Part C C13)：「最近30日」係 30 個
+            // 曆日連今日，以前由而家時刻減 30 日，30 日前朝早嘅
+            // 交易下晝匯出會跌出範圍。
+            let start = calendar.date(
+                byAdding: .day, value: -29,
+                to: calendar.startOfDay(for: now)) ?? now
             let end = calendar.date(
                 byAdding: .day, value: 1,
                 to: calendar.startOfDay(for: now)) ?? now
@@ -156,8 +183,10 @@ enum CSVExporter {
                 transaction.splitInfo,
                 transaction.customCategoryName,
                 transaction.destinationAccount,
-                BackupHelper.mergedTags(for: transaction)
-                    .joined(separator: ";"),
+                // Overnight round5 (Part C C11)：JSON 編碼，標籤
+                // 含 ";"／"," 匯入唔拆爛（舊 ";" 格式匯入照讀）。
+                BackupHelper.encodeTags(
+                    BackupHelper.mergedTags(for: transaction)),
                 formatMinor(transaction.cashbackMinor, divisor: divisor),
                 // Round7：負港幣金額（退款調整）以前俾 >0 判斷
                 // 靜靜雞變空欄；非零就出。

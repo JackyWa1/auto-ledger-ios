@@ -699,14 +699,15 @@ extension FullFeatureLogicTests {
 extension FullFeatureLogicTests {
 
     func testBudgetLeapFebruaryLastDay() {
-        // 2024 閏年 2 月 29 日：剩 1 日，週預算 = 月預算 × 7 ÷ 29。
+        // 2024 閏年 2 月 29 日：剩 1 日。Overnight round5 (Part C
+        // C8)：週預算逐日攤分，嗰週 2/26–3/3 = 4 日÷29 + 3 日÷31。
         let result = BudgetCalculator.calculate(
             monthlyBudgetMinor: 290000, monthSpentMinor: 261000,
             weekSpentMinor: 0, todaySpentMinor: 0,
             referenceDate: date(2024, 2, 29), calendar: calendar)
         XCTAssertEqual(result.daysInMonth, 29)
         XCTAssertEqual(result.remainingDaysIncludingToday, 1)
-        XCTAssertEqual(result.weeklyBudgetMinor, 70000)
+        XCTAssertEqual(result.weeklyBudgetMinor, 68065)
         XCTAssertEqual(result.remainingMinor, 29000)
         XCTAssertEqual(result.dailyBudgetMinor, 29000)
         XCTAssertFalse(result.isOverBudget)
@@ -714,13 +715,15 @@ extension FullFeatureLogicTests {
     }
 
     func testBudgetNonLeapFebruaryFirstDay() {
+        // 2026-02-01 星期日，嗰週 1/26–2/1 = 6 日÷31 + 1 日÷28
+        // （round5 逐日攤分，唔再成週用 2 月日數）。
         let result = BudgetCalculator.calculate(
             monthlyBudgetMinor: 280000, monthSpentMinor: 0,
             weekSpentMinor: 0, todaySpentMinor: 0,
             referenceDate: date(2026, 2, 1), calendar: calendar)
         XCTAssertEqual(result.daysInMonth, 28)
         XCTAssertEqual(result.remainingDaysIncludingToday, 28)
-        XCTAssertEqual(result.weeklyBudgetMinor, 70000)
+        XCTAssertEqual(result.weeklyBudgetMinor, 64194)
         XCTAssertEqual(result.dailyBudgetMinor, 10000)
     }
 

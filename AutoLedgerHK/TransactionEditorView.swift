@@ -521,7 +521,9 @@ struct TransactionEditorView: View {
 
                     if let existing = transaction, let raw = existing.rawMessage, !raw.isEmpty {
                         Section(AppLanguage.text("原始訊息", "Original message", code: appLanguage)) {
-                            Text(raw)
+                            // Overnight round3：隱藏結餘開咗遮原文數字，
+                            // 唔好俾 rawMessage 繞過（金額欄本身係編輯用，照出）。
+                            Text(FeatureStore.maskedRawMessageText(raw))
                                 .font(.footnote)
                                 .foregroundStyle(Theme.secondaryText)
                         }

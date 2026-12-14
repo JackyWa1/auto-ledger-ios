@@ -370,7 +370,10 @@ final class ImportExportRound7Tests: XCTestCase {
         XCTAssertEqual(importedTricky?.sender, "Mox")
         XCTAssertEqual(importedTricky?.needsReview, true)
         XCTAssertEqual(importedTricky?.cashbackMinor, 128)
-        XCTAssertEqual(importedTricky?.tags, "屋企,超市")
+        // Overnight round5 (Part C C11)：tags 欄改 JSON 編碼，
+        // 標籤含逗號／分號都唔拆爛；解碼後要同原標籤一致。
+        XCTAssertEqual(importedTricky.map { BackupHelper.decodeTags($0.tags) },
+                       ["屋企", "超市"])
         XCTAssertEqual(importedTricky.map { ymd($0.createdAt) },
                        [2026, 12, 2])
 

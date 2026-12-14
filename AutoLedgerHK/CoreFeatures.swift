@@ -38,6 +38,18 @@ struct RecurringRule: Codable, Identifiable, Equatable {
     /// 冇呢欄就推唔返 3 月 31／閏年 2 月 29，日子永久漂移做 28。
     /// 舊 JSON／舊備份冇呢欄照解碼（nil = 由 nextDate／dayOfMonth 推斷）。
     var anchorDay: Int? = nil
+
+    /// Overnight round5 (Part C C12)：備份／手改 JSON 可能寫
+    /// "Expense"／" Income "，以前 monthlyTotal 同提醒用 exact
+    /// "expense" 判斷，呢啲規則唔計入訂閱總額；產生器又將認唔到
+    /// 嘅 direction 一律當支出，"Income" 規則會生支出交易。
+    /// 統一正規化：trim＋小寫；認唔到先跌返支出（舊行為）。
+    var normalizedDirection: TransactionDirection {
+        TransactionDirection(rawValue: directionRaw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()) ?? .expense
+    }
+    var isExpenseRule: Bool { normalizedDirection == .expense }
 }
 
 struct CardRule: Codable, Identifiable, Equatable {
@@ -637,7 +649,22 @@ enum FeatureStore {
     // 匯率：1 單位外幣 = 幾多港幣（離線預設，可更新/手改）
     static var exchangeRates: [String: Double] {
         get {
-            return load([String: Double].self, key: "exchangeRates") ?? fallbackExchangeRates
+            // Overnight round5 (Part C C11)：儲存表可能係部份表
+            // （合併還原一份只有部份貨幣嘅備份、舊版只存更新過
+            // 嘅貨幣）。以前成份回傳部份表，貨幣頁缺欄顯示
+            // 0.0000、備份再匯出又將部份表傳開去。改為 fallback
+            // 做底、儲存值覆蓋，永遠回完整表；備份匯出讀嘅係
+            // 原始儲存值（load），唔受影響。
+            guard let stored = load([String: Double].self,
+                                    key: "exchangeRates") else {
+                return fallbackExchangeRates
+            }
+            var merged = fallbackExchangeRates
+            for (code, rate) in stored where rate > 0 && rate.isFinite {
+                merged[code.trimmingCharacters(
+                    in: .whitespacesAndNewlines).uppercased()] = rate
+            }
+            return merged
         }
         set { save(newValue, key: "exchangeRates") }
     }
@@ -894,7 +921,16 @@ enum AccountBalanceCalculator {
         var openingHKD: [String: Int] = [:]
         for account in openingBalances.keys.sorted() {
             let key = register(account)
-            openingHKD[key, default: 0] += openingBalances[account] ?? 0
+            // Overnight round5 (Part C C11)：損壞備份兩個 alias
+            // key 各 Int.max，以前 += 直接溢出 crash 戶口頁。
+            // 逐個封頂再飽和加總（同 maxConvertedMinor 一致）。
+            let capped = min(FeatureStore.maxConvertedMinor,
+                             max(-FeatureStore.maxConvertedMinor,
+                                 openingBalances[account] ?? 0))
+            openingHKD[key] = min(
+                FeatureStore.maxConvertedMinor,
+                max(-FeatureStore.maxConvertedMinor,
+                    (openingHKD[key] ?? 0) + capped))
         }
         for (key, opening) in openingHKD {
             totals[key, default: 0] += FeatureStore.convertedMinor(
@@ -949,8 +985,13 @@ enum AccountBalanceCalculator {
         // 空 key 當現金（同 balances() register 一致），所以用
         // 身份 key 直接比，唔用 matchesAccount 嘅空字串守衛。
         let key = accountIdentityKey(account)
-        return openingBalances.reduce(0) {
-            accountIdentityKey($1.key) == key ? $0 + $1.value : $0
+        // 同 balances() 一樣封頂飽和，損壞備份唔可以溢出 crash。
+        return openingBalances.reduce(0) { sum, entry in
+            guard accountIdentityKey(entry.key) == key else { return sum }
+            let capped = min(FeatureStore.maxConvertedMinor,
+                             max(-FeatureStore.maxConvertedMinor, entry.value))
+            return min(FeatureStore.maxConvertedMinor,
+                       max(-FeatureStore.maxConvertedMinor, sum + capped))
         }
     }
 
@@ -1919,7 +1960,7 @@ enum RecurringGenerator {
                     createdAt: candidateDate(due: period.due, now: now, calendar: calendar),
                     amountMinor: rule.amountMinor,
                     currencyCode: rule.currencyCode,
-                    direction: TransactionDirection(rawValue: rule.directionRaw) ?? .expense,
+                    direction: rule.normalizedDirection,
                     merchant: rule.merchant,
                     // 自訂分類（電訊／寵物等）唔係內置 rawValue：
                     // 以前一律跌做「訂閱」唔見咗用戶揀嘅分類。
@@ -2370,7 +2411,7 @@ enum BackupHelper {
                 // Round23：UI 標籤存喺 TagStore sidecar，唔係
                 // transaction.tags 欄（嗰欄通常係空）。兩邊 union
                 // 先匯出，唔係還原完標籤全部唔見晒。
-                tags: BackupHelper.mergedTags(for: transaction).joined(separator: ","),
+                tags: BackupHelper.encodeTags(BackupHelper.mergedTags(for: transaction)),
                 destinationAccount: transaction.destinationAccount,
                 hkdMinor: transaction.hkdMinor,
                 isTrashed: transaction.isTrashed,
@@ -2420,11 +2461,41 @@ enum BackupHelper {
 
     /// 交易標籤 union：TagStore sidecar（UI 實際儲存）+ 交易 tags 欄
     /// （舊數據／匯入），trim、去空、去重，保留次序。
+    /// Overnight round5 (Part C C11)：標籤本身可以含逗號／分號
+    /// （「出差,公司」），以前備份用 ","、CSV 用 ";" 直接 join，
+    /// 還原／匯入 split 會拆爛做兩個標籤。改用 JSON array 字串
+    /// 編碼（備份 tags 欄、CSV 標籤欄、transaction.tags 欄共用）；
+    /// 解碼先試 JSON，唔係先按舊分隔符 split，舊檔照讀。
+    static func encodeTags(_ tags: [String]) -> String {
+        let cleaned = tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if cleaned.isEmpty { return "" }
+        guard let data = try? JSONEncoder().encode(cleaned),
+              let text = String(data: data, encoding: .utf8) else {
+            return cleaned.joined(separator: ",")
+        }
+        return text
+    }
+
+    static func decodeTags(_ text: String,
+                           legacySeparator: String = ",") -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["),
+           let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            return decoded
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        return text.components(separatedBy: legacySeparator)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
     static func mergedTags(for transaction: LedgerTransaction) -> [String] {
         var result: [String] = []
-        let fieldTags = transaction.tags
-            .components(separatedBy: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let fieldTags = decodeTags(transaction.tags)
         for tag in TagStore.tags(for: transaction) + fieldTags
         where !tag.isEmpty && !result.contains(tag) {
             result.append(tag)
@@ -2917,10 +2988,7 @@ enum BackupHelper {
         applyRestoredSettings(backup, mode: mode)
         var restoredTags: [String: [String]] = [:]
         for item in backup.transactions {
-            let tags = item.tags
-                .components(separatedBy: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
+            let tags = BackupHelper.decodeTags(item.tags)
             // Round64：空指紋交易還原時攞咗新 UUID，標籤冇得對應，
             // 唔好用空 key 寫入 sidecar 污染其他交易。
             if !tags.isEmpty,
@@ -3115,10 +3183,7 @@ enum StatementImporter {
             // 標籤收集（連重複行都收集）：原交易可能係銀行訊息
             // 入帳冇標籤，CSV 有標籤嗰陣 union 入去，唔好因為
             // 去重跳過就唔見。save 成功先寫 sidecar。
-            let rowTags = parsed.tags
-                .components(separatedBy: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
+            let rowTags = BackupHelper.decodeTags(parsed.tags)
             if !rowTags.isEmpty {
                 let tagKey = duplicateFingerprint ?? fingerprint
                 var merged = importedTags[tagKey] ?? []
@@ -3937,9 +4002,16 @@ enum StatementImporter {
             var value = fields[index]
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             // Round7：匯出防公式注入前置單引號再匯入剝返。
-            if value.hasPrefix("'"), value.count > 1,
-               "=+-@".contains(value.dropFirst().first!) {
-                value = String(value.dropFirst())
+            // Overnight round5 (Part C C13)：匯出係引號加喺最前，
+            // 原欄以空白／tab＋公式符號開頭嗰陣變 "'\t=SUM"，
+            // 以前淨睇第二個字元剝唔到，商戶名多個引號。
+            if value.hasPrefix("'"), value.count > 1 {
+                let rest = value.dropFirst()
+                if let firstMeaningful = rest.first(where: {
+                    $0 != " " && $0 != "\t"
+                }), "=+-@".contains(firstMeaningful) {
+                    value = String(rest)
+                }
             }
             return value
         }
@@ -4049,13 +4121,11 @@ enum StatementImporter {
             categoryName: textField(header.category),
             customCategoryName: textField(header.customCategory),
             destinationAccount: textField(header.destination),
-            // 匯出標籤用 ";" 分隔（避 CSV 逗號），交易 tags 欄
-            // 用 "," 分隔，入庫前換返。
-            tags: textField(header.tags)
-                .components(separatedBy: ";")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-                .joined(separator: ","),
+            // 標籤欄：新匯出係 JSON array（標籤含 ";"／"," 都唔
+            // 拆爛），舊匯出／Ching 用 ";" 分隔，decodeTags 兩邊
+            // 都讀；入庫統一 JSON 編碼。
+            tags: BackupHelper.encodeTags(BackupHelper.decodeTags(
+                textField(header.tags), legacySeparator: ";")),
             cashbackMinor: cashbackMinor,
             sender: senderText.isEmpty ? nil : senderText,
             needsReview: reviewText == "是" || reviewText == "yes"
@@ -9308,7 +9378,7 @@ enum LocalAIAnswer {
         // 停用同收入規則唔計），唔好將年費當月費。
         if isSubscriptionQuestion(query) {
             let monthlyRuleTotal = SubscriptionDueDate.monthlyTotalMinor(rules: FeatureStore.recurringRules)
-            let ruleCount = FeatureStore.recurringRules.filter { $0.enabled && $0.directionRaw == "expense" }.count
+            let ruleCount = FeatureStore.recurringRules.filter { $0.enabled && $0.isExpenseRule }.count
             let subscriptionSpent = scoped
                 .filter { $0.category == .subscription && $0.direction == .expense }
                 .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }

@@ -983,7 +983,8 @@ enum SubscriptionDueDate {
     }
 
     /// 每月等值（顯示貨幣 minor units）：yearly ÷12、bimonthly ÷2、
-    /// weekly ×52÷12、daily ×30。
+    /// weekly ×52÷12、daily ×365÷12（Overnight round5 Part C
+    /// C12：以前 ×30，一年少計 5 日，約差 1.4%）。
     static func monthlyEquivalentMinor(for rule: RecurringRule) -> Int {
         let converted = FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
         switch rule.frequencyRaw.lowercased() {
@@ -994,14 +995,14 @@ enum SubscriptionDueDate {
         case "weekly":
             return Int((Double(converted) * 52.0 / 12.0).rounded())
         case "daily":
-            return converted * 30
+            return Int((Double(converted) * 365.0 / 12.0).rounded())
         default:
             return converted
         }
     }
 
     static func monthlyTotalMinor(rules: [RecurringRule]) -> Int {
-        rules.filter { $0.enabled && $0.directionRaw == "expense" }
+        rules.filter { $0.enabled && $0.isExpenseRule }
             .reduce(0) { $0 + monthlyEquivalentMinor(for: $1) }
     }
 }
@@ -1769,7 +1770,7 @@ enum SubscriptionReminderLogic {
                       reference: Date = Date(),
                       calendar: Calendar = .current) -> [Item] {
         var result: [Item] = []
-        for rule in rules where rule.enabled && rule.directionRaw == "expense"
+        for rule in rules where rule.enabled && rule.isExpenseRule
             && rule.frequencyRaw.lowercased() != "daily" {
             let dueDate = SubscriptionDueDate.nextDueDate(for: rule, from: reference, calendar: calendar)
             let dueDays = SubscriptionDueDate.daysUntil(dueDate, from: reference, calendar: calendar)
@@ -2004,7 +2005,7 @@ struct SubscriptionRadarView: View {
 
     private var summaryCard: some View {
         let monthlyTotal = SubscriptionDueDate.monthlyTotalMinor(rules: rules)
-        let enabledCount = rules.filter { $0.enabled && $0.directionRaw == "expense" }.count
+        let enabledCount = rules.filter { $0.enabled && $0.isExpenseRule }.count
         return VStack(alignment: .leading, spacing: 6) {
             Text(t("訂閱每月共", "Subscriptions per month"))
                 .font(.caption)

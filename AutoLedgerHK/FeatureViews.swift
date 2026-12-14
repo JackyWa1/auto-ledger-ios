@@ -195,7 +195,11 @@ enum WidgetSnapshot {
         let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         // Round7：共用預算換算（四捨五入），widget 預算先同 app 內一致。
-        let budgetMinor = FeatureStore.budgetDisplayMinor(hkd: budgetHKD)
+        // Overnight round3：預算功能關咗寫 0，Widget 預算條收起，
+        // 唔好關咗開關主畫面照出預算 %／剩額。
+        let budgetMinor = FeatureVisibilityPolicy.widgetBudgetMinor(
+            budgetEnabled: FeatureStore.featureBudgetEnabled,
+            budgetMinor: FeatureStore.budgetDisplayMinor(hkd: budgetHKD))
         let values: [(String, Any)] = [
             ("widgetTodayExpenseMinor", todayExpense),
             ("widgetPendingCount", pending),
@@ -390,7 +394,7 @@ struct FeatureCenterView: View {
                         Label(AppLanguage.text("自訂分類", "Custom Categories", code: appLanguage), systemImage: "square.grid.2x2.fill")
                     }
                     NavigationLink { SecurityView() } label: {
-                        Label(AppLanguage.text("Face ID 鎖", "Face ID Lock", code: appLanguage), systemImage: "faceid")
+                        Label(AppLanguage.text("生物辨識鎖", "Biometric Lock", code: appLanguage), systemImage: "lock.shield.fill")
                     }
                 }
                 .listRowBackground(Theme.card)
@@ -674,7 +678,8 @@ struct MerchantRuleEditSheet: View {
                     Section(AppLanguage.text("分類", "Category", code: appLanguage)) {
                         Picker(AppLanguage.text("分類", "Category", code: appLanguage), selection: $categoryRaw) {
                             ForEach(categoryOptions, id: \.self) { option in
-                                Text(option).tag(option)
+                                // Overnight round3：顯示名本地化，tag 保留原始值。
+                                Text(DisplayNames.localized(option)).tag(option)
                             }
                         }
                     }
@@ -682,7 +687,7 @@ struct MerchantRuleEditSheet: View {
                     Section(AppLanguage.text("戶口", "Account", code: appLanguage)) {
                         Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $account) {
                             ForEach(accountOptions, id: \.self) { option in
-                                Text(option).tag(option)
+                                Text(DisplayNames.localized(option)).tag(option)
                             }
                         }
                     }
@@ -1796,16 +1801,16 @@ extension Color {
     }
 }
 
-// MARK: - Face ID
+// MARK: - 生物辨識鎖（Face ID / Touch ID，儲存 key 沿用 faceIDEnabled）
 
 struct SecurityView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var enabled = false
 
     var body: some View {
-        featureForm(title: AppLanguage.text("Face ID 鎖", "Face ID Lock", code: appLanguage)) {
+        featureForm(title: AppLanguage.text("生物辨識鎖", "Biometric Lock", code: appLanguage)) {
             Section {
-                Toggle(AppLanguage.text("開 app 需要 Face ID / 密碼", "Require Face ID / passcode to open the app", code: appLanguage), isOn: $enabled)
+                Toggle(AppLanguage.text("開 app 需要生物辨識（Face ID / Touch ID）/ 密碼", "Require biometrics (Face ID / Touch ID) / passcode to open the app", code: appLanguage), isOn: $enabled)
                     .onChange(of: enabled) { _, newValue in
                         FeatureStore.faceIDEnabled = newValue
                     }

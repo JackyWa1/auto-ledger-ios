@@ -305,7 +305,11 @@ struct StatsView: View {
                         breakdownCard(snap)
                         // Round3：分類預算係每月預算，只喺月粒度＋支出顯示；
                         // 未設定任何分類預算就唔出卡（卡內部判斷）。
-                        if granularity == "月" && direction == .expense && FeatureVisibilityPolicy.showsCategoryBudgetCard(budgetEnabled: featureBudgetEnabled) {
+                        // Overnight round5 (Part C C8)：預算係現行一份，
+                        // 冇歷史版本；舊月份支出對現行預算計 % 會誤導
+                        // （上年 12 月用今年先 set 嘅預算判斷超支），
+                        // 所以只喺今個月（periodOffset == 0）顯示。
+                        if granularity == "月" && periodOffset == 0 && direction == .expense && FeatureVisibilityPolicy.showsCategoryBudgetCard(budgetEnabled: featureBudgetEnabled) {
                             CategoryBudgetStatsCard(totals: snap.categoryTotals,
                                                     periodLabel: periodSelectorLabel)
                         }
@@ -627,7 +631,8 @@ struct StatsView: View {
                                 .foregroundStyle(Theme.text)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
-                            Text(String(format: "%.1f%%", percent * 100.0))
+                            // C10 隱藏結餘遮佔比；C14 負數總額夾 0...100%。
+                            Text(hideBalances ? "****" : String(format: "%.1f%%", min(max(percent, 0), 1) * 100.0))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                                 .lineLimit(1)
@@ -705,7 +710,7 @@ struct StatsView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(hideBalances ? "****" : String(format: "%.0f%%", percent * 100.0))
+                Text(hideBalances ? "****" : String(format: "%.0f%%", min(max(percent, 0), 1) * 100.0))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(1)
@@ -881,10 +886,22 @@ private struct StatsChartCardView: View {
 
     private func stackedBar(_ bar: StatsView.MonthBar, isSelected: Bool) -> some View {
         let chartHeight: CGFloat = 150
+        // C10：隱藏結餘時柱高／疊色段比例照畫等於洩露邊期使多
+        // 幾多；改全部等高佔位柱（仍可撳揀期，金額已遮罩）。
+        // 同一個 VStack 入面用條件分支，唔好 early return 另一種
+        // view type（some View opaque type 唔容許）。
         let barHeight = chartHeight * CGFloat(bar.total) / CGFloat(maxBarTotal)
         return VStack(spacing: 0) {
             Spacer(minLength: 0)
-            if bar.total > 0 {
+            if hideBalances {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Theme.cardLight)
+                    .frame(width: 34, height: 24)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
+                    )
+            } else if bar.total > 0 {
                 VStack(spacing: 0) {
                     ForEach(bar.segments.reversed()) { segment in
                         Rectangle()
@@ -970,6 +987,8 @@ struct AIInsightsView: View {
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("currentLedger") private var currentLedger = "個人"
+    // Overnight round3：預算功能開關——關咗 AI 預算卡要收起。
+    @AppStorage("featureBudgetEnabled") private var featureBudgetEnabled = true
     // v4.1.8：本機 AI 免費入頁唔使密碼；Gemini 解鎖狀態只影響 badge／ask bar／自動分類。
     @ObservedObject private var pinGate = AIPinGate.shared
     @State private var askText = ""
@@ -1039,8 +1058,12 @@ struct AIInsightsView: View {
 
     private var budgetDisplayMinor: Int {
         // Round7：共用四捨五入算法，同預算頁／LocalAI／widget 一致。
-        FeatureStore.budgetDisplayMinor(
-            hkd: UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))
+        // Overnight round3：預算功能關咗回 0，AI 預算卡／%／
+        // 進度條／超支提示一齊收起（以前關咗照出）。
+        FeatureVisibilityPolicy.aiBudgetDisplayMinor(
+            budgetEnabled: featureBudgetEnabled,
+            budgetMinor: FeatureStore.budgetDisplayMinor(
+                hkd: UserDefaults.standard.double(forKey: "monthlyBudgetHKD")))
     }
 
     private var budgetProgress: Double {
@@ -1072,7 +1095,8 @@ struct AIInsightsView: View {
     }
 
     private var alertText: String? {
-        if budgetDisplayMinor > 0 && currentMonthExpenseMinor > budgetDisplayMinor {
+        // C10：隱藏結餘時「已超支」本身都洩露預算狀態，跳過。
+        if !hideBalances && budgetDisplayMinor > 0 && currentMonthExpenseMinor > budgetDisplayMinor {
             return t("今個月已超支 ", "Over budget by ") + FeatureStore.maskedBalanceText(currentMonthExpenseMinor - budgetDisplayMinor) + t("，要留意喵。", " this month — watch out.")
         }
         if subscriptionMonthlyMinor > 0 {
@@ -1113,7 +1137,10 @@ struct AIInsightsView: View {
 
     private var observationText: String {
         if let increase = biggestCategoryIncrease, previousMonthExpenseMinor > 0 {
-            return t("主子提示：今個月「", "Heads up: \"") + increase.category.localizedLabel + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), increase.percent)
+            // C10：隱藏結餘時唔出升幅 %（金額已遮罩）。
+            let percentSuffix = hideBalances ? t("喵～", ".")
+                : String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), increase.percent)
+            return t("主子提示：今個月「", "Heads up: \"") + increase.category.localizedLabel + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + percentSuffix
         }
         if currentMonthExpenseMinor == 0 {
             // Round19：以前一律叫人「確認待確認交易」，但首次使用
@@ -1284,9 +1311,9 @@ struct AIInsightsView: View {
             : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return LazyVGrid(columns: columns, spacing: 10) {
             statCard(title: t("本月支出", "Spending this month"), value: FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
-            statCard(title: t("對比上月", "Vs last month"), value: previousMonthExpenseMinor > 0 ? String(format: "%+.1f%%", monthChangePercent) : t("冇紀錄", "No data"))
+            statCard(title: t("對比上月", "Vs last month"), value: hideBalances ? "****" : (previousMonthExpenseMinor > 0 ? String(format: "%+.1f%%", monthChangePercent) : t("冇紀錄", "No data")))
             statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
-            statCard(title: t("預算使用", "Budget used"), value: budgetDisplayMinor > 0 ? String(format: "%.0f%%", Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set"))
+            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set")))
         }
     }
 
@@ -1514,15 +1541,19 @@ struct AIInsightsView: View {
 
     private var heroSubtitle: String {
         var parts: [String] = []
-        if previousMonthExpenseMinor > 0 {
+        if previousMonthExpenseMinor > 0 && !hideBalances {
             let sign = monthChangePercent >= 0 ? "+" : ""
             parts.append(t("比上個月 ", "vs last month ") + sign + String(format: "%.1f%%", monthChangePercent) + t("（上個月 ", " (last month ") + FeatureStore.maskedBalanceText(previousMonthExpenseMinor) + "）")
         } else {
             parts.append(t("上個月支出 ", "Last month ") + FeatureStore.maskedBalanceText(previousMonthExpenseMinor))
         }
         if budgetDisplayMinor > 0 {
-            let usedPercent = Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0
-            parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + String(format: t("・用咗 %.0f%%", " · %.0f%% used"), usedPercent))
+            if hideBalances {
+                parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor))
+            } else {
+                let usedPercent = Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0
+                parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + String(format: t("・用咗 %.0f%%", " · %.0f%% used"), usedPercent))
+            }
         }
         return parts.joined(separator: " · ")
     }
@@ -1593,7 +1624,7 @@ struct AIInsightsView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(String(format: "%.0f%%", share * 100.0) + " · " + FeatureStore.maskedBalanceText(item.total))
+                Text((hideBalances ? "****" : String(format: "%.0f%%", min(max(share, 0), 1) * 100.0)) + " · " + FeatureStore.maskedBalanceText(item.total))
                     .font(.caption2)
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(1)
@@ -1605,7 +1636,7 @@ struct AIInsightsView: View {
                         .fill(Theme.cardLight)
                     Capsule()
                         .fill(Theme.categoryColor(item.category))
-                        .frame(width: geometry.size.width * min(max(share, 0), 1))
+                        .frame(width: hideBalances ? 0 : geometry.size.width * min(max(share, 0), 1))
                 }
             }
             .frame(height: 6)
@@ -2261,7 +2292,9 @@ struct OpeningBalanceRow: View {
 
     var body: some View {
         HStack {
-            Text(accountName)
+            // Overnight round3：英文模式唔好出原始中文戶口名
+            // （以前得 accessibilityLabel 有本地化）。
+            Text(DisplayNames.localized(accountName))
                 .foregroundStyle(Theme.text)
             Spacer()
             TextField("0.00", text: $text)

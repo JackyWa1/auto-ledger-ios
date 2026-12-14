@@ -1658,9 +1658,15 @@ enum ChingCSVImporter {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 // Round7：匯出防公式注入加嘅前置單引號（'=SUM…）
                 // 再匯入嗰陣剝返，唔好商戶名多咗個引號。
-                if value.hasPrefix("'"), value.count > 1,
-                   "=+-@".contains(value.dropFirst().first!) {
-                    value = String(value.dropFirst())
+                // Overnight round5 (Part C C13)：引號後係空白／
+                // tab 先到公式符號（"'\t=SUM"）都要剝。
+                if value.hasPrefix("'"), value.count > 1 {
+                    let rest = value.dropFirst()
+                    if let firstMeaningful = rest.first(where: {
+                        $0 != " " && $0 != "\t"
+                    }), "=+-@".contains(firstMeaningful) {
+                        value = String(rest)
+                    }
                 }
                 return value
             }

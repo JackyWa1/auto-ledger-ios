@@ -26,6 +26,59 @@ enum AppLockPolicy {
     static func unlockedAfterUnavailablePolicy() -> Bool {
         false
     }
+
+    /// Overnight round3：部機生物辨識種類。以前鎖定畫面／設定
+    /// 寫死 Face ID，Touch ID 機（例如 iPhone Duo）文案同圖示
+    /// 同部機唔符。驗證本身用 .deviceOwnerAuthentication 一直
+    /// 冇問題，呢度只係俾顯示跟返 biometryType。
+    enum BiometryKind: Equatable {
+        case faceID
+        case touchID
+        case none
+
+        var symbolName: String {
+            switch self {
+            case .faceID: return "faceid"
+            case .touchID: return "touchid"
+            case .none: return "lock.fill"
+            }
+        }
+
+        var zhName: String {
+            switch self {
+            case .faceID: return "Face ID"
+            case .touchID: return "Touch ID"
+            case .none: return "生物辨識"
+            }
+        }
+
+        var enName: String {
+            switch self {
+            case .faceID: return "Face ID"
+            case .touchID: return "Touch ID"
+            case .none: return "Biometrics"
+            }
+        }
+    }
+
+    static func biometryKind(_ type: LABiometryType) -> BiometryKind {
+        switch type {
+        case .faceID: return .faceID
+        case .touchID: return .touchID
+        default: return .none
+        }
+    }
+
+    /// 探測部機生物辨識種類（canEvaluatePolicy 之後 biometryType
+    /// 先有效）。只探測、唔彈驗證框；冇生物辨識就回 .none，
+    /// 顯示用中性「生物辨識／密碼」。
+    static func currentBiometryKind() -> BiometryKind {
+        let context = LAContext()
+        var error: NSError? = nil
+        _ = context.canEvaluatePolicy(
+            .deviceOwnerAuthenticationWithBiometrics, error: &error)
+        return biometryKind(context.biometryType)
+    }
 }
 
 struct ContentView: View {
@@ -133,7 +186,7 @@ struct ContentView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         Spacer(minLength: 24)
-                        Image(systemName: "faceid")
+                        Image(systemName: AppLockPolicy.currentBiometryKind().symbolName)
                             .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                     .font(.system(size: lockIconSize))
                     .foregroundStyle(Theme.accent)
@@ -150,7 +203,10 @@ struct ContentView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                 }
-                Button(AppLanguage.text("用 Face ID / 密碼解鎖", "Unlock with Face ID / Passcode")) {
+                Button(AppLanguage.text(
+                    "用 \(AppLockPolicy.currentBiometryKind().zhName) / 密碼解鎖",
+                    "Unlock with \(AppLockPolicy.currentBiometryKind().enName) / Passcode",
+                    code: appLanguage)) {
                     authenticate()
                 }
                 .font(.headline)
@@ -344,7 +400,7 @@ struct LedgerView: View {
         let figures = WidgetSnapshot.figures(transactions: transactions)
         // Round18：語言都要入簽名——轉英文模式 widget／Watch
         // 標籤要即刻跟，唔好等下一次數字變。
-        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(figures.monthExpenseMinor)|\(figures.weekExpenseMinor)|\(figures.pendingItems.map { $0.fingerprint }.joined(separator: ","))|\(figures.categories.map { "\($0.name):\($0.minor)" }.joined(separator: ","))|\(figures.recentItems.map { "\($0.merchant):\($0.minor)" }.joined(separator: ","))|\(UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
+        return "\(figures.todayExpenseMinor)|\(figures.pendingCount)|\(figures.monthExpenseMinor)|\(figures.weekExpenseMinor)|\(figures.pendingItems.map { $0.fingerprint }.joined(separator: ","))|\(figures.categories.map { "\($0.name):\($0.minor)" }.joined(separator: ","))|\(figures.recentItems.map { "\($0.merchant):\($0.minor)" }.joined(separator: ","))|\(UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))|\(featureBudgetEnabled)|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
     }
 
     private var monthConfirmed: [LedgerTransaction] {

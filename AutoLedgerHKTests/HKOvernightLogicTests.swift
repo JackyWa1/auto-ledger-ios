@@ -495,8 +495,9 @@ final class HKOvernightLogicTests: XCTestCase {
             for: rule("年費保險", 120000, "yearly")), 10000)
         XCTAssertEqual(SubscriptionDueDate.monthlyEquivalentMinor(
             for: rule("週票", 7000, "weekly")), 30333)
+        // Overnight round5 (Part C C12)：daily ×365÷12，唔再 ×30。
         XCTAssertEqual(SubscriptionDueDate.monthlyEquivalentMinor(
-            for: rule("日票", 1000, "daily")), 30000)
+            for: rule("日票", 1000, "daily")), 30417)
         XCTAssertEqual(SubscriptionDueDate.monthlyEquivalentMinor(
             for: rule("Netflix", 7800, "monthly")), 7800)
         let rules = [

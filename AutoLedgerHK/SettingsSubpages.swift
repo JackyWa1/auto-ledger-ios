@@ -23,8 +23,11 @@ struct PaymentCaptureView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     // 擷取時通知預設開；同 FeatureStore.captureNotificationsEnabled 同一個 key。
     @AppStorage("captureNotificationsEnabled") private var captureNotificationsEnabled = true
+    // Overnight round3：測試掣要知總開關狀態，唔好靜默冇反應。
+    @AppStorage("notificationsEnabled") private var notificationsEnabled = true
     @State private var showingShortcutSetup = false
     @State private var notificationDenied = false
+    @State private var testFeedback = ""
 
     var body: some View {
         settingsList(title: AppLanguage.text("付款擷取", "Payment Capture", code: appLanguage)) {
@@ -44,18 +47,49 @@ struct PaymentCaptureView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 Button(AppLanguage.text("測試通知", "Test notification", code: appLanguage)) {
+                    // Overnight round3：邊樣擋住就講邊樣，唔俾假訊號——
+                    // 擷取／總開關關咗唔送、講明原因；授權被拒照講。
                     NotificationHelper.requestAuthorization { granted in
                         notificationDenied = !granted
-                        if granted {
+                        switch TestNotificationPolicy.outcome(
+                            masterEnabled: notificationsEnabled,
+                            captureEnabled: captureNotificationsEnabled,
+                            authorized: granted) {
+                        case .send:
                             NotificationHelper.notify(
                                 title: AppLanguage.text("已記錄待確認", "Recorded — pending confirmation", code: appLanguage),
                                 body: AppLanguage.text("支出 HK$68.00・測試商戶", "Expense HK$68.00 · Test merchant", code: appLanguage),
                                 identifier: "capture-test")
+                            testFeedback = AppLanguage.text(
+                                "已送出測試通知。如果睇唔到 banner，拉落通知中心睇下。",
+                                "Test notification sent. If no banner appears, check Notification Centre.",
+                                code: appLanguage)
+                        case .masterOff:
+                            testFeedback = AppLanguage.text(
+                                "「一般」入面嘅「啟用通知」總開關關咗，測試通知冇送出，擷取通知亦唔會彈。開返總開關再試。",
+                                "The master \"Enable notifications\" switch in General is off, so no test (or capture) notification was sent. Turn it on and try again.",
+                                code: appLanguage)
+                        case .captureOff:
+                            testFeedback = AppLanguage.text(
+                                "「擷取時通知」關咗，測試通知冇送出——真擷取嗰陣亦唔會彈。開返上面個掣再試。",
+                                "\"Notify on capture\" is off, so no test notification was sent — real captures won't notify either. Turn the switch above on and try again.",
+                                code: appLanguage)
+                        case .authorizationDenied:
+                            testFeedback = AppLanguage.text(
+                                "iOS 系統通知權限已被拒絕，測試通知送唔出。去 iOS 設定開啟通知再試。",
+                                "iOS notification permission is denied, so the test notification can't be shown. Enable notifications in iOS Settings and try again.",
+                                code: appLanguage)
                         }
                     }
                 }
                 .frame(minHeight: 44)
-                if captureNotificationsEnabled && notificationDenied {
+                if !testFeedback.isEmpty {
+                    Text(testFeedback)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if notificationDenied {
                     Text(AppLanguage.text("iOS 系統通知權限已被拒絕，通知暫時彈唔到。", "iOS notification permission is denied, so notifications can't be shown.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.expense)
@@ -386,11 +420,11 @@ struct FeatureSwitchesView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 Toggle(AppLanguage.text("預算", "Budget", code: appLanguage), isOn: $featureBudgetEnabled)
-                Text(AppLanguage.text("關咗會隱藏帳目嘅預算分頁、統計嘅分類預算卡，超支通知亦唔再彈。", "When off, the Budget tab, the category budget card in Stats, and over-budget notifications are hidden."))
+                Text(AppLanguage.text("關咗會隱藏帳目嘅預算分頁、統計嘅分類預算卡、AI 洞察嘅預算卡同 Widget 預算條，超支通知亦唔再彈。", "When off, the Budget tab, the category budget card in Stats, the budget card in AI Insights, the Widget budget bar, and over-budget notifications are hidden."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 Toggle(AppLanguage.text("訂閱", "Subscriptions", code: appLanguage), isOn: $featureSubscriptionsEnabled)
-                Text(AppLanguage.text("關咗會隱藏帳目嘅訂閱分頁、每日頁嘅扣款提醒同設定嘅定期交易入口。", "When off, the Subscriptions tab, the charge reminder banner, and the recurring entry in Settings are hidden."))
+                Text(AppLanguage.text("關咗會隱藏帳目嘅訂閱分頁、每日頁嘅扣款提醒同設定嘅定期交易入口；已設定嘅定期交易照常到期產生待確認，要停產生請喺訂閱頁逐條停用規則。", "When off, the Subscriptions tab, the charge reminder banner, and the recurring entry in Settings are hidden. Existing recurring rules still generate pending transactions when due — to stop them, disable each rule in Subscriptions."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
