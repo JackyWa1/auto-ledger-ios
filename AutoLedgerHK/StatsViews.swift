@@ -1966,6 +1966,12 @@ struct AccountsView: View {
                     .background(Theme.background)
                     .navigationTitle(AppLanguage.text("新增戶口", "Add account", code: appLanguage))
                     .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) {
+                        Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
+                            addAccount(); showingAddAccount = false
+                        }.font(.headline)
+                        .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    } }
                 }
                 .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
             }
@@ -2120,6 +2126,14 @@ struct AccountDetailSheet: View {
             .background(Theme.background)
             .navigationTitle(accountName)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
+                    if let minor = OpeningBalanceParser.parseMinor(openingText) {
+                        FeatureStore.openingBalances = AccountBalanceCalculator.updatedOpeningBalances(FeatureStore.openingBalances, account: accountName, minor: minor)
+                    }
+                    dismiss()
+                }.font(.headline)
+            } }
             .onAppear {
                 let opening = AccountBalanceCalculator.openingMinor(forAccount: accountName)
                 openingText = String(format: "%.2f", Double(opening) / 100.0)
@@ -2180,6 +2194,18 @@ struct OpeningBalancesSheet: View {
             .background(Theme.background)
             .navigationTitle(AppLanguage.text("期初結餘", "Opening balances", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
+                    var balances = FeatureStore.openingBalances
+                    for name in accountNames {
+                        if let minor = OpeningBalanceParser.parseMinor(texts[name] ?? "") {
+                            balances = AccountBalanceCalculator.updatedOpeningBalances(balances, account: name, minor: minor)
+                        }
+                    }
+                    FeatureStore.openingBalances = balances
+                    dismiss()
+                }.font(.headline)
+            } }
             .onAppear {
                 for name in accountNames {
                     let opening = AccountBalanceCalculator.openingMinor(forAccount: name)

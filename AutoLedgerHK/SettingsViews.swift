@@ -626,7 +626,15 @@ struct CustomCategoryEditor: View {
                 Theme.background.ignoresSafeArea()
                 VStack(spacing: 0) {
                 MeowneyHeader(title: t("編輯分類", "Edit category"), showBack: true, onBack: { dismiss() }) {
-                    EmptyView()
+                    Button(t("儲存", "Save")) {
+                        let trimmed = name.trimmingCharacters(in: .whitespaces)
+                        if !trimmed.isEmpty {
+                            onSave(CustomCategory(name: trimmed, icon: effectiveIcon, colorHex: colorHex))
+                            dismiss()
+                        }
+                    }
+                    .font(.headline)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)

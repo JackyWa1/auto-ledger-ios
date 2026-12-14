@@ -625,9 +625,17 @@ struct SplitTransactionView: View {
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 12) {
+                    header
+                    Spacer(minLength: 8)
+                    Button(AppLanguage.text("確認", "Confirm")) { save() }
+                        .font(.headline)
+                        .disabled(validationError != nil)
+                }
+                .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    header
                     ForEach($rows) { $row in
                         rowCard(row: $row)
                     }
@@ -685,6 +693,7 @@ struct SplitTransactionView: View {
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
             }
         }
         .keyboardDismissable()

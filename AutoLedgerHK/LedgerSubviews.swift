@@ -498,6 +498,14 @@ struct BudgetView: View {
             }
             .navigationTitle(AppLanguage.text("設定預算", "Set budget", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
+                    if let minor = SplitCalculator.parseAmountMinor(budgetText, currencyCode: "HKD") {
+                        budgetHKD = Double(minor) / 100.0
+                    }
+                    showingEditor = false
+                }.font(.headline)
+            } }
         }
         .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
@@ -791,6 +799,11 @@ struct SubscriptionListView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) { showingAddRule = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("儲存", "Save", code: appLanguage)) { saveNewRule() }
+                        .font(.headline)
+                        .disabled(newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || SplitCalculator.parseAmountMinor(newAmountText, currencyCode: "HKD") == nil)
                 }
             }
         }
