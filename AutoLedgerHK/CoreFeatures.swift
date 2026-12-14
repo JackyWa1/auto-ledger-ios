@@ -1206,6 +1206,19 @@ enum DisplayNames {
 
 // MARK: - 本機通知
 
+/// v4.1.126：前景通知 delegate。冇 delegate 嗰陣，app 開住
+/// （前景）收到本機通知 iOS 唔會彈 banner，用家會以為冇通知。
+/// 設定喺 AutoLedgerHKApp.init，成個 app 共用一個。
+final class ForegroundNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = ForegroundNotificationDelegate()
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+}
+
 enum NotificationHelper {
     /// Round6：系統授權被拒之後，requestAuthorization 唔會再彈窗，
     /// UI 要改為帶用戶去 iOS 設定，唔可以撳完冇反應扮已開啟。
@@ -1358,14 +1371,12 @@ enum NotificationHelper {
         guard FeatureStore.notificationsEnabled && FeatureStore.captureNotificationsEnabled else { return }
         let (title, body) = captureNotificationText(transaction: transaction)
         let request = makeCaptureRequest(transaction: transaction, title: title, body: body)
-        UNUserNotificationCenter.current().getNotificationSettings { settings in
-            lastKnownAuthorizationDenied = settings.authorizationStatus == .denied
-            guard canScheduleCaptureNotification(status: settings.authorizationStatus) else {
-                // 未授權：唔排、唔彈授權框；設定頁／核對頁會提示點開。
-                return
-            }
-            UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
-        }
+        // v4.1.126 修復：唔好先 async getNotificationSettings 先 add。
+        // App Intent perform() 一 return，系統可以即刻 suspend／kill
+        // 背景 process，callback 未行到通知就冇咗（真機擷取唔彈）。
+        // 直接 add：未授權嗰陣 iOS 會靜靜拒絕，唔會彈授權框；
+        // 已授權就即刻入系統通知中心，process 死都照彈。
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
     private static func makeCaptureRequest(transaction: LedgerTransaction, title: String, body: String) -> UNNotificationRequest {

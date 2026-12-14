@@ -43,6 +43,18 @@ struct PaymentCaptureView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
+                Button(AppLanguage.text("測試通知", "Test notification", code: appLanguage)) {
+                    NotificationHelper.requestAuthorization { granted in
+                        notificationDenied = !granted
+                        if granted {
+                            NotificationHelper.notify(
+                                title: AppLanguage.text("已記錄待確認", "Recorded — pending confirmation", code: appLanguage),
+                                body: AppLanguage.text("支出 HK$68.00・測試商戶", "Expense HK$68.00 · Test merchant", code: appLanguage),
+                                identifier: "capture-test")
+                        }
+                    }
+                }
+                .frame(minHeight: 44)
                 if captureNotificationsEnabled && notificationDenied {
                     Text(AppLanguage.text("iOS 系統通知權限已被拒絕，通知暫時彈唔到。", "iOS notification permission is denied, so notifications can't be shown.", code: appLanguage))
                         .font(.caption)

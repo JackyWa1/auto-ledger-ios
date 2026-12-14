@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UserNotifications
 
 @main
 struct AutoLedgerHKApp: App {
@@ -8,6 +9,8 @@ struct AutoLedgerHKApp: App {
     @AppStorage("faceIDEnabled") private var faceIDEnabled = false
 
     init() {
+        // v4.1.126：前景都彈 banner（冇 delegate 前景唔顯示）。
+        UNUserNotificationCenter.current().delegate = ForegroundNotificationDelegate.shared
         #if DEBUG
         if UITestSupport.isEnabled {
             // 截圖測試：固定設定，唔彈通知授權框遮住畫面。

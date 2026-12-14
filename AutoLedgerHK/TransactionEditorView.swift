@@ -382,10 +382,10 @@ struct TransactionEditorView: View {
                             }
                         }
                         if let existing = transaction {
-                            // Round8：講明狀態——編輯待確認儲存只改內容，
-                            // 唔會確認入帳；以前冇任何提示，用戶以為儲存=確認。
+                            // v4.1.126（Wong）：入得嚟編輯待確認就係想入帳，
+                            // 儲存即確認入帳，唔使再撳多步。
                             Text(existing.status == .pending
-                                 ? AppLanguage.text("狀態：待確認（儲存只改內容，唔會確認入帳）", "Status: Pending (saving edits only — it won't confirm the transaction)", code: appLanguage)
+                                 ? AppLanguage.text("狀態：待確認（撳右上角「確認入帳」即儲存並入帳）", "Status: Pending (tap Confirm at top right to save and book it)", code: appLanguage)
                                  : AppLanguage.text("狀態：已確認", "Status: Confirmed", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
@@ -520,7 +520,9 @@ struct TransactionEditorView: View {
                         Button {
                             save()
                         } label: {
-                            Text(AppLanguage.text("儲存", "Save", code: appLanguage))
+                            Text(transaction?.status == .pending
+                                 ? AppLanguage.text("確認入帳", "Confirm & Book", code: appLanguage)
+                                 : AppLanguage.text("儲存", "Save", code: appLanguage))
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
@@ -571,7 +573,7 @@ struct TransactionEditorView: View {
                             }
                             // Round8：移返待確認／分拆用已儲存內容，
                             // 未撳儲存嘅修改唔會帶過去，講明先。
-                            Text(AppLanguage.text("移返待確認／分拆會用已儲存嘅內容；未儲存嘅修改唔會保留，請先撳儲存。", "Move back to Pending / Split use the saved transaction — unsaved edits won't be kept, so save first.", code: appLanguage))
+                            Text(AppLanguage.text("移返待確認／分拆會用已儲存嘅內容；未儲存嘅修改唔會保留。", "Move back to Pending / Split use the saved transaction — unsaved edits won't be kept.", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -587,6 +589,20 @@ struct TransactionEditorView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) { dismiss() }
+                }
+                // v4.1.126（Wong）：頂欄凍結（navigation bar 唔跟內容碌），
+                // 右上角確認掣碌到落底都撳到；待確認儲存即入帳。
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        save()
+                    } label: {
+                        Text(transaction?.status == .pending
+                             ? AppLanguage.text("確認入帳", "Confirm", code: appLanguage)
+                             : AppLanguage.text("儲存", "Save", code: appLanguage))
+                            .font(.headline)
+                    }
+                    .disabled(amountMinor == nil || isSelfTransfer)
+                    .accessibilityIdentifier("editorConfirmButton")
                 }
             }
             .sheet(isPresented: $showingSplit) {
@@ -781,6 +797,12 @@ struct TransactionEditorView: View {
             // 待確認支出都重算，確認嗰陣再算一次結果一致。
             existing.cashbackMinor = direction == .expense
                 ? CashbackHelper.cashbackMinor(for: existing) : 0
+            // v4.1.126（Wong）：待確認編輯儲存即確認入帳，
+            // 同逐筆確認一致清 needsReview；save 失敗 rollback 返待確認。
+            if existing.status == .pending {
+                existing.status = .confirmed
+                existing.needsReview = false
+            }
             // Round21：標籤／收據係 UserDefaults sidecar，context
             // save 成功先寫（見下面），失敗 rollback 先至真係冇改過。
         } else {
