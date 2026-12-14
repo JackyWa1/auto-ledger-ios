@@ -364,15 +364,23 @@ final class OvernightTourTests: XCTestCase {
         // GH346：predicate expectation 等 focus，慢機每次都要
         // capture debug description（17-30 秒），金額欄 tap
         // 三次都確認唔到 focus、typeText 根本冇試就判死
-        // （run347 CRUD 金額打唔入）。改 snapshot polling
-        // hasKeyboardFocus（throwing，timeout 唔記錄
-        // failure）；鍵盤真係彈咗出嚟亦當 focus 成功，
-        // caller 之後驗 value 入唔入到，強度不減。
+        // （run347 CRUD 金額打唔入）。改 polling 等 focus；
+        // 鍵盤真係彈咗出嚟亦當 focus 成功，caller 之後驗
+        // value 入唔入到，強度不減。
+        // GH349：hasKeyboardFocus 同 isHittable 一樣只喺
+        // XCUIElement 上面，XCUIElementSnapshot 冇呢個
+        // member，snapshot().hasKeyboardFocus compile 爆
+        // （GH344 翻版）。predicate "hasKeyboardFocus ==
+        // true" 係有效 key path（ScreenshotTour 一直用緊），
+        // 但 expectation 慢機問題如上，唔用返。而家同
+        // waitHittable 一致：先 snapshot() throwing 確認
+        // hierarchy 有反應（timeout 唔記錄 failure），先
+        // 直查 element.hasKeyboardFocus。
         for _ in 0..<3 {
             element.tap()
             let deadline = Date().addingTimeInterval(5)
             while Date() < deadline {
-                if (try? element.snapshot())?.hasKeyboardFocus == true {
+                if (try? element.snapshot()) != nil, element.hasKeyboardFocus {
                     return true
                 }
                 wait(0.3)
