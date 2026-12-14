@@ -175,7 +175,9 @@ final class OvernightRound9AIRecurringTests: XCTestCase {
         daily.nextDate = date(2026, 12, 12)
         let dailyDue = SubscriptionDueDate.nextDueDate(
             for: daily, from: date(2026, 12, 13), calendar: calendar)
-        XCTAssertEqual(calendar.component(.day, from: dailyDue), 14)
+        // Round75 fuzz4：daily 今日就係到期日，以前跳去聽日
+        // （14 號），同 monthly「今日到期保留今日」打架。
+        XCTAssertEqual(calendar.component(.day, from: dailyDue), 13)
     }
 
     // MARK: - 雷達金額極端值

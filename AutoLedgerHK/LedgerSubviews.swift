@@ -960,6 +960,12 @@ struct SubscriptionListView: View {
         // anchor 保留 29–31 號，推下期唔漂移做 28。
         rule.nextDate = Calendar.current.startOfDay(for: newNextDate)
         rule.anchorDay = min(max(Calendar.current.component(.day, from: newNextDate), 1), 31)
+        // Round75 fuzz4：「下次日期」揀咗過去日子以前原樣
+        // 儲存，產生器即刻倒返中間期數（揀幾年前就倒 cap
+        // 期數）入待確認。訂閱草稿 round62 已滾前，呢個入口
+        // 漏咗；跟 anchor 滾去今日或未來第一期，今日到期
+        // 照保留今日。
+        rule.nextDate = SubscriptionDueDate.nextDueDate(for: rule)
         rules.append(rule)
         RecurringFrequencyStore.setFrequency(newFrequency, for: rule)
         FeatureStore.recurringRules = rules

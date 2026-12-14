@@ -1093,10 +1093,14 @@ struct RecurringRulesView: View {
         guard !LedgerSearch.strippingInvisibleFormatCharacters(merchant)
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
+        // Round75 fuzz4：「28號」／「每月28日」貼上以前 Int()
+        // 認唔到跌做 1 號，扣款日靜靜雞錯。抽第一組數字。
         let dayTextFolded = dayText.folding(
             options: [.widthInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let day = min(max(Int(dayTextFolded) ?? 1, 1), 28)
+        let dayDigits = dayTextFolded.components(
+            separatedBy: CharacterSet.decimalDigits.inverted)
+            .first { !$0.isEmpty } ?? ""
+        let day = min(max(Int(dayDigits) ?? 1, 1), 28)
         var newRule = RecurringRule(
             merchant: merchant.trimmingCharacters(in: .whitespacesAndNewlines),
             amountMinor: amountMinor,

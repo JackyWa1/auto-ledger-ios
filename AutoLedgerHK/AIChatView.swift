@@ -55,7 +55,12 @@ final class AIChatStore: ObservableObject {
     // 唯一入答案嘅入口（主線程）。generation 對唔上或者已經唔係諗緊就唔做嘢。
     func finish(generation gen: Int, answer: String, source: AIAnswerSource) {
         guard gen == generation, isThinking else { return }
-        messages.append(ChatMessage(isUser: false, text: answer, source: source))
+        // Overnight round74：入答案唯一入口封頂（scalar）——
+        // 以前 appendLocal 有封頂、finish 冇，一般問題嘅
+        // Gemini 長回覆（body 上限 1MB）可以成份入氣泡。
+        let cappedAnswer = String(String.UnicodeScalarView(
+            answer.unicodeScalars.prefix(20000)))
+        messages.append(ChatMessage(isUser: false, text: cappedAnswer, source: source))
         trimHistory()
         lastAnswerSource = source
         isThinking = false
@@ -95,7 +100,11 @@ final class AIChatStore: ObservableObject {
     func ask(question: String, transactions: [LedgerTransaction], languageCode: String, geminiUnlocked: Bool, localOverride: String? = nil, forceLedger: Bool = false) {
         // Overnight round25：貼上超長文字封頂先入對話／
         // 本機掃描，唔好成段幾萬字塞爆氣泡同關鍵字掃描。
-        let trimmed = String(question.prefix(2000))
+        // Overnight round74：scalar 封頂（同 appendLocal
+        // 一致）——grapheme 封頂俾 combining mark 疊字
+        // 繞過，幾萬 scalar 原封入氣泡同本機掃描。
+        let trimmed = String(String.UnicodeScalarView(
+            question.unicodeScalars.prefix(2000)))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || isThinking { return }
         messages.append(ChatMessage(isUser: true, text: trimmed))
@@ -407,7 +416,9 @@ struct AIChatView: View {
     // 離開對話頁亦唔會取消請求（背景問功能保留）。
     @MainActor
     private func ask(_ question: String) {
-        let trimmed = String(question.prefix(2000))
+        // Overnight round74：scalar 封頂，同 store.ask 一致。
+        let trimmed = String(String.UnicodeScalarView(
+            question.unicodeScalars.prefix(2000)))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || store.isThinking { return }
         store.messages.append(ChatMessage(isUser: true, text: trimmed))
@@ -547,7 +558,12 @@ struct AIChatView: View {
             let text = parts.compactMap { $0["text"] as? String }.joined()
             guard !text.isEmpty else { return nil }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            // Overnight round74：同 Apple Intelligence 一致
+            // 封頂——以前記帳問題有 numbersMatch 擋超長，
+            // 一般問題冇驗證，1MB body 嘅回覆成份入氣泡。
+            guard !trimmed.isEmpty, trimmed.count <= 6000,
+                  trimmed.unicodeScalars.count <= 12000 else { return nil }
+            return trimmed
         } catch {
             return nil
         }
@@ -627,6 +643,10 @@ struct AIChatView: View {
         // 答案）——Apple Intelligence 冇輸出 token 上限，
         // 無上限文字逐個數字同本機逐個對係 O(n×m)。
         if aiText.count > 6000 { return false }
+        // Overnight round74：scalar 都要封頂——combining
+        // mark 疊字令 grapheme 數細但 scalar 幾十萬，
+        // 逐個 regex 掃描拖慢 UI。
+        if aiText.unicodeScalars.count > 12000 { return false }
         // Overnight round54：不可見格式字元（零寬／雙向
         // override／isolate／soft hyphen…）以前照顯示——
         // 「5\u{200B}00」抽做 5 同 0，睇落係 500；bidi
@@ -704,10 +724,28 @@ struct AIChatView: View {
             "[0-9][\u{00A0}\u{2009}\u{202F}][0-9]",
             // - 仙／角／毫單位換算：「50 cents／50¢／
             //   50仙／5角」抽做 50／5，同本機元金額互換。
-            #"(?i)[0-9]\s*(?:cents?|¢|仙|角|毫)"#,
+            #"(?i)[0-9]\s*(?:cents?|¢|仙|角|毫|毛)"#,
             // - 數字＋英文量級：「5 hundred／5.5 thousand／
             //   5 dozen」以前只抽到 5／5.5。
-            #"(?i)[0-9](?:\.[0-9]+)?\s*(?:hundred|thousand|million|billion|dozen)\b"#
+            #"(?i)[0-9](?:\.[0-9]+)?\s*(?:hundred|thousand|million|billion|dozen)\b"#,
+            // Overnight round74：
+            // - 算式「250+250／250*2／1000÷2／1⁄2」以前
+            //   抽做兩個本機有嘅數，合計／商係作數照過。
+            #"[0-9]\s*[+*÷⁄∕]\s*[0-9]"#,
+            #"[0-9]\s*[xX]\s*[0-9]"#,
+            // - 空格拆數字「5 0 0」、多小數點「5.0.0」、
+            //   中點／句號小數「500·50／500。50」。
+            #"[0-9](?:\s[0-9]){2,}\b"#,
+            #"[0-9]\.[0-9]+\.[0-9]"#,
+            "[0-9][\u{00B7}\u{3002}\u{2024}][0-9]",
+            // - 量級縮寫「5m／5bn／5mn／5w（萬）」以前
+            //   只抽到 5；方括號會計負數「[500]」、
+            //   借貸標記「500 DR／500 CR」抽做正數。
+            #"(?i)[0-9](?:\.[0-9]+)?\s*(?:bn|mn|m|w)\b"#,
+            #"\[[0-9][0-9,]*(?:\.[0-9]+)?\]"#,
+            #"(?i)[0-9]\s*(?:CR|DR)\b"#,
+            // - 字母 O 扮零「5OO／1O,OOO」抽做 5／1。
+            #"[0-9][Oo]+(?![a-z])|[Oo][0-9]"#
         ]
         if bypassPatterns.contains(where: {
             aiText.range(of: $0, options: .regularExpression) != nil
@@ -748,7 +786,7 @@ struct AIChatView: View {
         // 以前冇數字當冇作數）、港式俚語（五舊水＝500、
         // 一皮＝10000、一球＝100萬；誤中只跌返本機）。
         let pattern = "[零〇一二兩两三四五六七八九十百千萬万億亿點廿卅"
-            + "壹貳叁參肆伍陸柒捌玖拾佰仟]+(蚊|元|圓|块|港幣|美元|%|角|毫)"
+            + "壹貳叁參肆伍陸柒捌玖拾佰仟]+(蚊|元|圓|块|港幣|美元|%|角|毫|毛)"
             + "|[一二兩两三四五六七八九十廿卅壹貳叁參肆伍陸柒捌玖]"
             + "[百千萬万億亿佰仟]"
             + "|[一二兩两三四五六七八九十]+(舊水|嚿水|皮嘢|皮|球)"
@@ -813,7 +851,13 @@ struct AIChatView: View {
             "\\bhalf[\\s-]+(?:a[\\s-]+)?"
                 + "(?:hundred|thousand|million|billion)\\b",
             "\\ba[\\s-]+couple[\\s-]+(?:of[\\s-]+)?"
-                + "(?:hundred|thousand|million|billion)\\b"
+                + "(?:hundred|thousand|million|billion)\\b",
+            // Overnight round74：逐位拼數字「five zero
+            // zero」、俚語「a fiver／a tenner」、羅馬
+            // 數字金額「D dollars」以前成個抽唔到。
+            "\\b" + numberWord + "(?:[\\s-]+" + numberWord + "){2,}\\b",
+            "\\b(?:a[\\s-]+)?(?:fiver|tenner)\\b",
+            "\\b[ivxlcdm]+[\\s-]+(?:dollars?|hkd|usd)\\b"
         ]
         return patterns.contains {
             lowered.range(of: $0, options: .regularExpression) != nil
@@ -847,8 +891,36 @@ struct AIChatView: View {
             ("英鎊", "GBP"), ("韓元", "KRW"), ("韓圓", "KRW"),
             ("泰銖", "THB"), ("新台幣", "TWD"), ("台幣", "TWD"),
             ("澳門幣", "MOP"), ("澳元", "AUD"), ("加元", "CAD"),
-            ("新加坡元", "SGD"), ("坡幣", "SGD")
+            ("新加坡元", "SGD"), ("坡幣", "SGD"),
+            // Overnight round74：無歧義貨幣符號＋英文／
+            // 中文別名——以前「€500／500 yen／500日幣」
+            // 本機係 HKD 500 都照過（淨 $／¥ 含糊照舊
+            // 唔計）。
+            ("€", "EUR"), ("£", "GBP"), ("₩", "KRW"),
+            ("฿", "THB"), ("₹", "INR"), ("₱", "PHP"),
+            ("₫", "VND"), ("日幣", "JPY"), ("韓幣", "KRW"),
+            ("泰幣", "THB"), ("澳幣", "AUD"), ("加幣", "CAD"),
+            ("紐幣", "NZD"), ("瑞郎", "CHF"), ("馬幣", "MYR"),
+            ("令吉", "MYR"), ("盧比", "INR"), ("披索", "PHP"),
+            ("越南盾", "VND"), ("印尼盾", "IDR"),
+            ("HK DOLLARS", "HKD"), ("HONG KONG DOLLARS", "HKD"),
+            ("US DOLLARS", "USD"), ("JAPANESE YEN", "JPY")
         ]
+        let wordAliases: [(String, String)] = [
+            ("yen", "JPY"), ("won", "KRW"), ("baht", "THB"),
+            ("ringgit", "MYR"), ("rupee", "INR"),
+            ("rupees", "INR"), ("peso", "PHP"),
+            ("pesos", "PHP"), ("dong", "VND"),
+            ("franc", "CHF"), ("francs", "CHF"),
+            ("dirham", "AED"), ("dirhams", "AED"),
+            ("dinar", "KWD"), ("dinars", "KWD")
+        ]
+        for (alias, code) in wordAliases
+        where upper.range(
+            of: "\\b" + alias.uppercased() + "\\b",
+            options: .regularExpression) != nil {
+            found.insert(code)
+        }
         for (alias, code) in aliases where upper.contains(alias) {
             found.insert(code)
         }
@@ -881,6 +953,15 @@ struct AIChatView: View {
             // Overnight round38：em dash 喺數字前面同 en dash
             // 一樣當負號（「—500」以前抽做 +500）。
             .replacingOccurrences(of: "\u{2014}", with: "-")
+            // Overnight round74：其他連字號變體（U+2010／
+            // U+2011 不換行連字號／small hyphen 等）喺
+            // 數字前面一樣當負號——以前「\u{2011}500」
+            // 抽做 +500。
+            .replacingOccurrences(of: "\u{2010}", with: "-")
+            .replacingOccurrences(of: "\u{2011}", with: "-")
+            .replacingOccurrences(of: "\u{2043}", with: "-")
+            .replacingOccurrences(of: "\u{FE58}", with: "-")
+            .replacingOccurrences(of: "\u{FE63}", with: "-")
         var numbers: [(value: Double, isPercent: Bool)] = []
         // 百分比寫法「50 percent／50 per cent」同「50%」等價，
         // 一樣標 isPercent，唔好俾百分比同金額互換過關。
@@ -895,7 +976,7 @@ struct AIChatView: View {
         let currency = "(?:HKD|USD|JPY|KRW|CNY|EUR|GBP|THB|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|KWD|BHD|OMR|HK\\$|US\\$|NT\\$|S\\$|A\\$|C\\$|NZ\\$|\\$|¥|€|£|₩|฿|₹|₱|₫)"
         let pattern = "(-|minus|negative|負)?\\s*(?:"
             + currency + ")?\\s*(-)?\\s*([0-9]+(?:\\.[0-9]+)?)"
-            + "(\\s*(?:%|percent|per[- ]cent|pct|pc\\b))?"
+            + "(\\s*(?:%|percent|per[- ]cent|pct|pc\\b|p\\.c\\.))?"
         guard let regex = try? NSRegularExpression(
             pattern: pattern, options: .caseInsensitive) else { return [] }
         let range = NSRange(cleaned.startIndex..., in: cleaned)

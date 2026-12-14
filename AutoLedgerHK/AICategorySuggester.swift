@@ -143,15 +143,36 @@ enum AICategorySuggester {
                     && $0.value != 0x2028
                     && $0.value != 0x2029
                     && $0 != "「" && $0 != "」"
+                    // Overnight round74：其他引號一齊剝走，
+                    // cache key 同 prompt 寫法一致。
+                    && $0 != "『" && $0 != "』"
+                    && $0 != "《" && $0 != "》"
+                    && $0 != "\"" && $0 != "'"
             }
             .map { Character($0) }
+        // Overnight round74：Unicode 空格（NBSP／en／em／
+        // thin／全形等）以前原封入 prompt，cache key 亦
+        // 當唔同商戶逐個 call Gemini；統一做普通空格
+        // 兼壓縮連續空格，NFC 正規化令 composed／
+        // decomposed 寫法（Café）當同一商戶。
+        let spaced = String(cleaned).unicodeScalars.map { scalar -> Character in
+            if (0x2000...0x200A).contains(scalar.value)
+                || scalar.value == 0x00A0 || scalar.value == 0x202F
+                || scalar.value == 0x205F || scalar.value == 0x3000
+                || scalar.value == 0x1680 {
+                return " "
+            }
+            return Character(scalar)
+        }
+        let collapsed = String(spaced)
+            .split(separator: " ", omittingEmptySubsequences: true)
+            .joined(separator: " ")
+            .precomposedStringWithCanonicalMapping
         // Overnight round54：scalar 封頂——grapheme 計數
         // 俾 combining mark 疊字繞過（60 個字可以疊到
         // 幾千 scalar 原封送去雲端）。
         return String(String.UnicodeScalarView(
-            String(cleaned)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .unicodeScalars.prefix(60)))
+            collapsed.unicodeScalars.prefix(60)))
     }
 
     /// 分類 prompt（純文字，可測）：只含消毒後商戶名＋分類清單。
@@ -210,13 +231,17 @@ enum AICategorySuggester {
     /// 只包含一個清單入面嘅分類名（例如「餐飲。」）。多過一個／一個都冇就當未知。
     static func parseSuggestion(_ text: String) -> ExpenseCategory? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "。、；,.!！"))
+            .trimmingCharacters(in: CharacterSet(
+                charactersIn: "。、；,.!！？?：:「」『』\"\"''"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed == "未知" { return nil }
         // Overnight round54：回覆封頂——prompt 叫佢淨回
         // 分類名，長篇回覆入面夾一個分類名（「唔關餐飲
         // 事…」）以前照當建議。超過 24 字當未知。
         if trimmed.count > 24 { return nil }
+        // Overnight round74：scalar 封頂，combining 疊字
+        // 唔可以扮短回覆。
+        if trimmed.unicodeScalars.count > 96 { return nil }
         if let exact = ExpenseCategory(rawValue: trimmed), suggestableCategories.contains(exact) {
             return exact
         }
@@ -239,12 +264,66 @@ enum AICategorySuggester {
             || trimmed.contains("勿選") || trimmed.contains("除外")
             || trimmed.contains("以外") || trimmed.contains("不建议")
             || trimmed.contains("唔關") || trimmed.contains("不关")
+            // Overnight round74：並非／唔屬／無關／唔推薦／
+            // 切勿／簡體不适合／唔肯定／未知夾分類名，以前
+            // 入面個分類名照當建議寫入交易。
+            || trimmed.contains("並非") || trimmed.contains("并非")
+            || trimmed.contains("唔屬") || trimmed.contains("不属")
+            || trimmed.contains("無關") || trimmed.contains("无关")
+            || trimmed.contains("唔推薦") || trimmed.contains("不推薦")
+            || trimmed.contains("不推荐") || trimmed.contains("切勿")
+            || trimmed.contains("勿揀") || trimmed.contains("勿选")
+            || trimmed.contains("別揀") || trimmed.contains("不适合")
+            || trimmed.contains("唔合適") || trimmed.contains("不合適")
+            || trimmed.contains("唔肯定") || trimmed.contains("不肯定")
+            || trimmed.contains("唔確定") || trimmed.contains("不确定")
+            || trimmed.contains("唔清楚") || trimmed.contains("不清楚")
+            || trimmed.contains("可能係") || trimmed.contains("可能是")
+            || trimmed.contains("未知")
+            || trimmed.lowercased().contains("non-")
+            || trimmed.lowercased().hasPrefix("no ")
             || trimmed.lowercased().contains("not ")
             || trimmed.lowercased().contains("never")
             || trimmed.lowercased().contains("avoid") {
             return nil
         }
-        let found = suggestableCategories.filter { trimmed.contains($0.rawValue) }
+        var found = Set(suggestableCategories.filter {
+            trimmed.contains($0.rawValue)
+        })
+        // Overnight round74：簡體／英文分類名以前認唔出
+        // 當未知，白白浪費一次 Gemini call。別名只喺
+        // 否定檢查之後先配對，唔會繞過排除句。
+        let chineseAliases: [(String, ExpenseCategory)] = [
+            ("餐饮", .dining), ("购物", .shopping),
+            ("娱乐", .entertainment), ("医疗", .medical),
+            ("家居水电", .home), ("杂费", .misc),
+            ("服装", .clothing), ("订阅", .subscription)
+        ]
+        for (alias, category) in chineseAliases
+        where trimmed.contains(alias) {
+            found.insert(category)
+        }
+        let englishAliases: [(String, ExpenseCategory)] = [
+            ("dining", .dining), ("transport", .transport),
+            ("transportation", .transport),
+            ("supermarket", .supermarket),
+            ("convenience", .convenience),
+            ("shopping", .shopping),
+            ("entertainment", .entertainment),
+            ("medical", .medical), ("home", .home),
+            ("utilities", .home), ("education", .education),
+            ("misc", .misc), ("miscellaneous", .misc),
+            ("clothing", .clothing),
+            ("subscription", .subscription),
+            ("social", .social), ("beauty", .beauty)
+        ]
+        let lowered = trimmed.lowercased()
+        for (alias, category) in englishAliases
+        where lowered.range(
+            of: "\\b" + alias + "\\b",
+            options: .regularExpression) != nil {
+            found.insert(category)
+        }
         if found.count == 1 { return found.first }
         return nil
     }

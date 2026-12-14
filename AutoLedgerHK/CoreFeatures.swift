@@ -62,26 +62,40 @@ struct RecurringRule: Codable, Identifiable, Equatable {
         // Round62 fuzz3：尾隨標點（"monthly."／"每月。"）、
         // 數字寫法（每2個月）、「月付／年付」以前認唔到跌
         // monthly——年付規則月月產生。compact 剝標點再對照。
+        // Round75 fuzz4：「12 months／every 12 months／1 year」
+        // 以前一樣跌 monthly（年費月月產生）、「monthly:」／
+        // 「（每月）」括號冒號寫法認唔到；一併補 once a …／
+        // per annum／every other month／每一年。
         let compact = cleaned.filter {
             !$0.isWhitespace && $0 != "-" && $0 != "_"
                 && $0 != "." && $0 != "。" && $0 != "/" && $0 != "／"
+                && $0 != ":" && $0 != "：" && $0 != ";" && $0 != "；"
+                && $0 != "," && $0 != "，" && $0 != "(" && $0 != ")"
+                && $0 != "（" && $0 != "）"
         }
         switch compact {
-        case "daily", "day", "everyday", "每日", "每天", "日日":
+        case "daily", "day", "everyday", "perday", "onceaday",
+             "每日", "每天", "日日":
             return "daily"
-        case "weekly", "week", "everyweek", "每週", "每星期", "每礼拜", "每禮拜",
+        case "weekly", "week", "everyweek", "perweek", "onceaweek",
+             "每週", "每星期", "每礼拜", "每禮拜",
              "週付", "周付", "每1星期", "每一星期":
             return "weekly"
-        case "monthly", "month", "everymonth", "permonth", "每月", "每个月", "每個月",
-             "月付", "月費", "月费", "每1個月", "每一個月", "每1个月", "每一个月":
+        case "monthly", "month", "everymonth", "permonth", "onceamonth",
+             "1month", "every1month", "每月", "每个月", "每個月",
+             "月付", "月費", "月费", "每1個月", "每一個月", "每1个月", "每一个月",
+             "月月":
             return "monthly"
         case "bimonthly", "every2months", "everytwomonths", "2months",
+             "everyothermonth",
              "每兩個月", "每两个月", "每两個月", "雙月", "双月", "隔月",
              "每2個月", "每2个月", "每二個月", "每兩月", "每两月":
             return "bimonthly"
         case "yearly", "annual", "annually", "year", "everyyear", "peryear",
+             "perannum", "onceayear", "1year", "every1year",
+             "12months", "every12months",
              "每年", "年費", "年费", "年付", "每12個月", "每12个月",
-             "每年一次", "一年一次":
+             "每年一次", "一年一次", "每一年", "每1年", "年年":
             return "yearly"
         default:
             return cleaned
@@ -97,15 +111,23 @@ struct RecurringRule: Codable, Identifiable, Equatable {
             .lowercased()
         // Round62：尾隨標點／複數／「開支」以前認唔到跌支出，
         // 「incomes」薪金規則生支出交易。
+        // Round75 fuzz4：「transfers」以前跌支出（轉賬規則生
+        // 支出交易）、「income:」冒號寫法認唔到；補 outflow／
+        // inflow／spending 同標點剝除（同頻率同一把尺）。
         let compact = cleaned.filter {
-            $0 != "." && $0 != "。" && !$0.isWhitespace
+            !$0.isWhitespace && $0 != "-" && $0 != "_"
+                && $0 != "." && $0 != "。" && $0 != "/" && $0 != "／"
+                && $0 != ":" && $0 != "：" && $0 != ";" && $0 != "；"
+                && $0 != "," && $0 != "，" && $0 != "(" && $0 != ")"
+                && $0 != "（" && $0 != "）"
         }
         switch compact {
-        case "expense", "expenses", "支出", "消費", "消费", "開支", "开支":
+        case "expense", "expenses", "spending", "outflow", "outflows",
+             "支出", "消費", "消费", "開支", "开支":
             return .expense
-        case "income", "incomes", "收入":
+        case "income", "incomes", "inflow", "inflows", "收入":
             return .income
-        case "transfer", "轉帳", "轉賬", "转账", "轉帐":
+        case "transfer", "transfers", "轉帳", "轉賬", "转账", "轉帐":
             return .transfer
         default:
             return nil
@@ -211,19 +233,154 @@ extension RecurringRule {
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
-        merchant = try container.decodeIfPresent(String.self, forKey: .merchant) ?? ""
-        amountMinor = try container.decodeIfPresent(Int.self, forKey: .amountMinor) ?? 0
-        currencyCode = try container.decodeIfPresent(String.self, forKey: .currencyCode) ?? "HKD"
-        directionRaw = try container.decodeIfPresent(String.self, forKey: .directionRaw) ?? "expense"
-        categoryRaw = try container.decodeIfPresent(String.self, forKey: .categoryRaw) ?? "訂閱"
-        accountName = try container.decodeIfPresent(String.self, forKey: .accountName) ?? "信用卡"
-        dayOfMonth = try container.decodeIfPresent(Int.self, forKey: .dayOfMonth) ?? 1
-        lastGeneratedMonth = try container.decodeIfPresent(String.self, forKey: .lastGeneratedMonth) ?? ""
-        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        frequencyRaw = try container.decodeIfPresent(String.self, forKey: .frequencyRaw) ?? "monthly"
-        nextDate = try container.decodeIfPresent(Date.self, forKey: .nextDate)
-        anchorDay = try container.decodeIfPresent(Int.self, forKey: .anchorDay)
+        // Round75 fuzz4：其他工具／手改 JSON 將欄位寫成另一種
+        // 型別（amountMinor "9800"／9800.0、enabled "false"／0、
+        // dayOfMonth "15"、lastGeneratedMonth 202612、nextDate
+        // ISO 字串入 UserDefaults）以前一欄型別唔啱成個 array
+        // 解碼失敗，全部定期規則消失／成份備份拒絕。同 round59／69
+        // 交易金額一致：整數值寫法照收，非整數／垃圾型別照舊
+        // throw，唔估數。
+        func present(_ key: CodingKeys) -> Bool {
+            container.contains(key)
+                && !((try? container.decodeNil(forKey: key)) ?? false)
+        }
+        func corrupted(_ key: CodingKeys) -> DecodingError {
+            DecodingError.dataCorruptedError(
+                forKey: key, in: container,
+                debugDescription: "Invalid RecurringRule field type")
+        }
+        func stringValue(
+            _ key: CodingKeys, default fallback: String
+        ) throws -> String {
+            guard present(key) else { return fallback }
+            if let value = (try? container.decodeIfPresent(
+                String.self, forKey: key)) ?? nil { return value }
+            if let value = (try? container.decodeIfPresent(
+                Int.self, forKey: key)) ?? nil { return String(value) }
+            if let value = (try? container.decodeIfPresent(
+                Double.self, forKey: key)) ?? nil,
+               value.isFinite, value == value.rounded(),
+               value >= Double(Int.min), value < Double(Int.max) {
+                return String(Int(value))
+            }
+            throw corrupted(key)
+        }
+        func intValue(
+            _ key: CodingKeys, default fallback: Int
+        ) throws -> Int {
+            guard present(key) else { return fallback }
+            if let value = (try? container.decodeIfPresent(
+                Int.self, forKey: key)) ?? nil { return value }
+            if let value = (try? container.decodeIfPresent(
+                Double.self, forKey: key)) ?? nil,
+               value.isFinite, value == value.rounded(),
+               value >= Double(Int.min), value < Double(Int.max) {
+                return Int(value)
+            }
+            if let text = (try? container.decodeIfPresent(
+                String.self, forKey: key)) ?? nil {
+                let cleaned = LedgerSearch
+                    .strippingInvisibleFormatCharacters(text)
+                    .folding(options: [.widthInsensitive], locale: nil)
+                    .filter { !$0.isWhitespace && $0 != "," && $0 != "，" }
+                if let value = Int(cleaned) { return value }
+                if let value = Double(cleaned), value.isFinite,
+                   value == value.rounded(),
+                   value >= Double(Int.min), value < Double(Int.max) {
+                    return Int(value)
+                }
+            }
+            throw corrupted(key)
+        }
+        func boolValue(
+            _ key: CodingKeys, default fallback: Bool
+        ) throws -> Bool {
+            guard present(key) else { return fallback }
+            if let value = (try? container.decodeIfPresent(
+                Bool.self, forKey: key)) ?? nil { return value }
+            if let value = (try? container.decodeIfPresent(
+                Int.self, forKey: key)) ?? nil {
+                if value == 0 { return false }
+                if value == 1 { return true }
+                throw corrupted(key)
+            }
+            if let text = (try? container.decodeIfPresent(
+                String.self, forKey: key)) ?? nil {
+                let cleaned = LedgerSearch
+                    .strippingInvisibleFormatCharacters(text)
+                    .folding(options: [.widthInsensitive], locale: nil)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                switch cleaned {
+                case "true", "yes", "on", "1", "啟用", "启用", "開", "开":
+                    return true
+                case "false", "no", "off", "0", "停用", "關", "关":
+                    return false
+                default:
+                    throw corrupted(key)
+                }
+            }
+            throw corrupted(key)
+        }
+        id = try stringValue(.id, default: UUID().uuidString)
+        merchant = try stringValue(.merchant, default: "")
+        amountMinor = try intValue(.amountMinor, default: 0)
+        currencyCode = try stringValue(.currencyCode, default: "HKD")
+        directionRaw = try stringValue(.directionRaw, default: "expense")
+        categoryRaw = try stringValue(.categoryRaw, default: "訂閱")
+        accountName = try stringValue(.accountName, default: "信用卡")
+        dayOfMonth = try intValue(.dayOfMonth, default: 1)
+        lastGeneratedMonth = try stringValue(
+            .lastGeneratedMonth, default: "")
+        enabled = try boolValue(.enabled, default: true)
+        frequencyRaw = try stringValue(.frequencyRaw, default: "monthly")
+        if present(.nextDate) {
+            if let value = (try? container.decodeIfPresent(
+                Date.self, forKey: .nextDate)) ?? nil {
+                nextDate = value
+            } else if let text = (try? container.decodeIfPresent(
+                String.self, forKey: .nextDate)) ?? nil {
+                let trimmed = text.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                let fractional = ISO8601DateFormatter()
+                fractional.formatOptions = [
+                    .withInternetDateTime, .withFractionalSeconds]
+                let plain = ISO8601DateFormatter()
+                plain.formatOptions = [.withInternetDateTime]
+                if let date = fractional.date(from: trimmed)
+                    ?? plain.date(from: trimmed) {
+                    nextDate = date
+                } else if trimmed.count >= 10,
+                          let epoch = Double(trimmed), epoch.isFinite {
+                    // epoch 秒／毫秒字串（10 位以上先認，唔同
+                    // yyyyMMdd 八位日期混淆）。
+                    let seconds = epoch >= 100_000_000_000
+                        ? epoch / 1000 : epoch
+                    guard seconds >= 0, seconds <= 4_102_444_800 else {
+                        throw corrupted(.nextDate)
+                    }
+                    nextDate = Date(timeIntervalSince1970: seconds)
+                } else {
+                    let formatter = DateFormatter()
+                    formatter.locale = Locale(identifier: "en_US_POSIX")
+                    formatter.timeZone = TimeZone(
+                        identifier: "Asia/Hong_Kong")
+                    formatter.dateFormat = "yyyy-MM-dd"
+                    formatter.isLenient = false
+                    guard let date = formatter.date(from: trimmed),
+                          formatter.string(from: date) == trimmed else {
+                        throw corrupted(.nextDate)
+                    }
+                    nextDate = date
+                }
+            } else {
+                throw corrupted(.nextDate)
+            }
+        } else {
+            nextDate = nil
+        }
+        anchorDay = present(.anchorDay)
+            ? try intValue(.anchorDay, default: 1) : nil
     }
 }
 
@@ -2751,11 +2908,10 @@ enum RecurringGenerator {
                 // Round51：padded「 2026 」／月格式「2026-12」
                 // （頻率由月改年留低）以前 count != 4 當冇記錄，
                 // 今年嗰期再產生一次（指紋擋插入但規則照推進）。
-                let legacyYearText = rule.lastGeneratedMonth
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if let lastYear = Int(legacyYearText.prefix(4)),
-                   legacyYearText.count >= 4,
-                   (1900...2200).contains(lastYear) {
+                // Round75：全形「２０２６」／「2026/12」同樣認
+                // （同 remainingThisMonth 共用一把尺）。
+                if let lastYear = SubscriptionDueDate
+                    .parseLastGeneratedYear(rule.lastGeneratedMonth) {
                     if lastYear >= currentYear { continue }
                     startYear = max(lastYear + 1, currentYear - (cap - 1))
                 }
@@ -2907,16 +3063,9 @@ enum RecurringGenerator {
     private static func parseMonthKey(_ key: String) -> (year: Int, month: Int)? {
         // Round51：padded「 2026-12 」以前 Int(" 2026") 失敗
         // 當新規則，漏期補唔返、今期又可能重覆產生。
-        let parts = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "-")
-        // Overnight round9：年份要封頂——損壞備份寫
-        // "999999999999999-01" 嗰陣 addMonths 嘅 year * 12
-        // 直接 overflow crash。合法 lastGeneratedMonth 只會
-        // 係 app 用緊嘅年份，1900–2200 之外當冇記錄。
-        guard parts.count == 2, let year = Int(parts[0]), let month = Int(parts[1]),
-              (1900...2200).contains(year),
-              (1...12).contains(month) else { return nil }
-        return (year: year, month: month)
+        // Round75：同 remainingThisMonth 共用解析（全形／
+        // 斜線／202612／2026-12-15 寫法以前當新規則）。
+        SubscriptionDueDate.parseLastGeneratedMonth(key)
     }
 
     private static func addMonths(
@@ -6066,6 +6215,29 @@ enum LocalAIAnswer {
 
     private static func containsAnyEnglish(_ query: String, _ keywords: [String]) -> Bool {
         keywords.contains { containsEnglish(query, $0) }
+    }
+
+    /// Overnight round74：問題正規化先做關鍵字掃描——
+    /// 零寬／雙向字元夾喺「今\u{200B}個月」以前令
+    /// contains 全部對唔上，記帳問題跌入一般模式
+    /// （冇摘要、冇數字驗證）或者俾公開用戶當無關
+    /// 拒絕；全形英文（ｈｏｗ ｍｕｃｈ）一樣認唔到。
+    /// scalar 封頂防 combining 疊字繞過 grapheme 上限。
+    static func normalizedQuery(_ question: String) -> String {
+        let capped = String(String.UnicodeScalarView(
+            question.unicodeScalars.prefix(2000)))
+        let stripped = String(capped.unicodeScalars.filter { scalar in
+            !(0x200B...0x200F).contains(scalar.value)
+                && !(0x202A...0x202E).contains(scalar.value)
+                && !(0x2060...0x2069).contains(scalar.value)
+                && scalar.value != 0xFEFF
+                && scalar.value != 0x00AD
+                && scalar.value != 0x061C
+                && scalar.value != 0x180E
+        }.map { Character($0) })
+        return (stripped.applyingTransform(
+            .fullwidthToHalfwidth, reverse: false) ?? stripped)
+            .lowercased()
     }
 
     /// v4.1.6：問題入面提到嘅內置分類（中文名或英文關鍵字），冇就回 nil。
@@ -10947,7 +11119,8 @@ enum LocalAIAnswer {
         // Overnight round25：問題長度封頂先做關鍵字／regex
         // 掃描——貼上幾萬字以前成段逐個關鍵字掃，UI 窒。
         // 正常問題遠短過 2000 字，行為不變。
-        let query = String(question.prefix(2000)).lowercased()
+        // Overnight round74：正規化（零寬／全形／scalar）。
+        let query = normalizedQuery(question)
         if isComparisonQuestion(query) { return true }
         if isNetAssetsQuestion(query) { return true }
         // Round10：戶口結餘／欠款問題係記帳問題（自訂戶口名呢度認唔到，
@@ -11000,12 +11173,31 @@ enum LocalAIAnswer {
             || containsAnyEnglish(query, ["spend", "spent", "expense", "income"])) {
             return true
         }
+        // Overnight round74：簡體記帳問法（「这个月花了
+        // 多少钱／余额多少／待确认几笔」）以前認唔到，
+        // 跌入一般模式冇摘要冇數字驗證，或者俾公開
+        // 用戶當無關問題拒絕。入記帳模式先至答得準；
+        // 本機答案分支未逐句認簡體，靠摘要＋驗證兜底。
+        if query.contains("多少钱") || query.contains("花了多少")
+            || query.contains("用了多少") || query.contains("消费了")
+            || query.contains("这个月") || query.contains("上个月")
+            || query.contains("余额") || query.contains("还款")
+            || query.contains("预算") || query.contains("待确认")
+            || query.contains("订阅") || query.contains("餐饮")
+            || query.contains("购物") || query.contains("娱乐")
+            || query.contains("医疗") || query.contains("杂费")
+            || query.contains("记账") || query.contains("账目")
+            || query.contains("欠了多少") || query.contains("信用卡欠") {
+            return true
+        }
         return false
     }
 
     /// Round 5：`now` 可注入，俾測試用固定日期（預設而家，caller 唔使改）。
     static func answer(question: String, transactions: [LedgerTransaction], now: Date = Date()) -> String {
-        let query = String(question.prefix(2000)).lowercased()
+        // Overnight round74：同 isLedgerQuestion 同一把
+        // 正規化尺，零寬／全形問題唔好跌入總額分支。
+        let query = normalizedQuery(question)
         let en = AppLanguage.isEnglish
         let monthOffset = query.contains("上個月") || query.contains("last month") ? -1 : 0
         let month = LedgerFormat.month(byAdding: monthOffset, to: now)

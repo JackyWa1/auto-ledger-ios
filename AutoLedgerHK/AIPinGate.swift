@@ -126,7 +126,11 @@ enum AIPinStore {
         // 而且唔加計數，免得鎖定期被無限延長。
         guard !isLocked else { return false }
         // Round14：constant-time 比較，唔俾 timing 逐字估 hash。
-        let candidate = Array(sha256Hex(input + presetSalt).utf8)
+        // Overnight round74：超長 input 唔成份 hash
+        // （PIN pad 上限 6 位，>128 byte 永遠唔係啱密碼，
+        // 照計一次失敗）；以前貼上幾 MB 文字逐次 hash。
+        let candidateInput = input.utf8.count <= 128 ? input : ""
+        let candidate = Array(sha256Hex(candidateInput + presetSalt).utf8)
         let expected = Array(presetHash.utf8)
         var diff: UInt8 = candidate.count == expected.count ? 0 : 1
         for index in 0 ..< min(candidate.count, expected.count) {

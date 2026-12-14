@@ -202,15 +202,19 @@ enum AISummaryContextBuilder {
                 if card.daysUntilDue < 0 {
                     // Overnight round25：-Int.min 直接 overflow
                     // crash（損壞數據餵入純邏輯嗰陣）。
-                    let overdueDays = card.daysUntilDue == Int.min
-                        ? Int.max : -card.daysUntilDue
+                    // Overnight round74：顯示封頂 3650 日，
+                    // 天文數字唔入 prompt 俾 AI 引用。
+                    let overdueDays = min(
+                        card.daysUntilDue == Int.min
+                            ? Int.max : -card.daysUntilDue, 3650)
                     dueText = t("已逾期 \(overdueDays) 日",
                                 "overdue by \(overdueDays) day(s)")
                 } else if card.daysUntilDue == 0 {
                     dueText = t("今日到期", "due today")
                 } else {
-                    dueText = t("仲有 \(card.daysUntilDue) 日到期",
-                                "due in \(card.daysUntilDue) day(s)")
+                    let daysLeft = min(card.daysUntilDue, 3650)
+                    dueText = t("仲有 \(daysLeft) 日到期",
+                                "due in \(daysLeft) day(s)")
                 }
                 lines.append(Line(
                     text: sanitizedName(card.name)
@@ -310,7 +314,13 @@ enum AISummaryContextBuilder {
                 || scalar.value == 0x00A0
                 || scalar.value == 0x2009
                 || scalar.value == 0x202F
-                || scalar.value == 0x3000 {
+                || scalar.value == 0x3000
+                // Overnight round74：補齊其餘 Unicode 空格
+                // （en／em／hair space、medium math、
+                // ogham）——以前唔當空格壓縮。
+                || (0x2000...0x200A).contains(scalar.value)
+                || scalar.value == 0x205F
+                || scalar.value == 0x1680 {
                 return " "
             }
             return Character(scalar)

@@ -202,6 +202,17 @@ enum BankMessageParser {
         if isGigCharityCarHomeNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係投資／平台／慈善／汽車／家居狀態通知，未有實際交易，已忽略", "Looks like an investment / platform / charity / car / home status notice — ignored")), .failedOrDue)
         }
+        // Overnight round73 (j) 飲食零售／美容健身娛樂／跨境
+        // 匯款／小生意／儲值會籍未郁錢通知：菜單價目、訂座
+        // 提醒人均消費、排隊叫號預計消費、門票即將開售票價、
+        // 匯款申請待審批、客戶承諾付款未收到、套票剩餘堂數
+        // 價值。以前當支出／轉賬靜默入帳，真俾錢／真匯出／
+        // 真收款嗰陣雙重計算。守衛自己認完成字眼放行，
+        // completed control（訂座按金已扣除夾提醒、月費已
+        // 扣除夾下月將扣除、儲值卡充值成功夾積分到期）唔吞。
+        if isDiningRetailBusinessNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係餐飲零售／娛樂／匯款／生意狀態通知，未有實際交易，已忽略", "Looks like a dining / retail / entertainment / remittance / business status notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -390,6 +401,19 @@ enum BankMessageParser {
         // Round34 修括號：以前 && 優先過 ||，通知判斷完全
         // 唔受明確完成字眼豁免，明細同時寫預算／目標同
         // 已付款／已扣賬（Round31–33 測試）會俾成條吞咗。
+        // Overnight round73：「已扣除／充值成功」入咗明確
+        // 完成表之後，唔可以連失敗通知都豁免——「付款失敗
+        // 手續費 HKD 50 已扣除」跟 round30 CT08 設計鎖定
+        // 照舊忽略（isBankFeeCharge 排除失敗）；冇其他完成
+        // 字眼嗰陣失敗字眼贏，訂座按金／月費已扣除夾未來
+        // 扣賬冇失敗字眼，照常入帳唔受影響。
+        if containsAny(lower, failedTransactionKeywords),
+           !isBankFeeCharge(lower),
+           !containsAny(lower, explicitCompletedTransactionKeywords
+               .filter { !["已扣除", "充值成功", "已充值"]
+                   .contains($0) }) {
+            return (.ignored(reason: AppLanguage.text("似係失敗／應繳通知，未有實際交易，已忽略", "Looks like a failed-payment / amount-due notice — ignored")), .failedOrDue)
+        }
         if !containsAny(lower, explicitCompletedTransactionKeywords),
            ((containsAny(lower, failedTransactionKeywords)
              && !isBankFeeCharge(lower))
@@ -484,7 +508,13 @@ enum BankMessageParser {
         // 跌穿 -40，但同一訊息明講還款成功／已入信用卡
         // 戶口係真還款，唔可以當純結餘吞咗；有明確完成
         // 字眼就照常解析（應繳通知本身冇完成字眼，照忽略）。
+        // Overnight round73：「儲值卡充值 HKD 300 成功，餘額
+        // HKD 552」金額夾喺充值同成功中間，唔中 explicit
+        // completed 嘅「充值成功」，以前當純結餘吞走真充值。
+        let hasTopUpSuccess = containsAny(lower, ["充值", "增值"])
+            && lower.contains("成功")
         if !containsAny(lower, explicitCompletedTransactionKeywords),
+           !hasTopUpSuccess,
            (!hasTransactionKeyword && best.score < 0)
             || (best.score < -40 && (hasRealBalanceWording || !hasTransactionKeyword)) {
             return (.ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored")), .balanceOnly)
@@ -1871,6 +1901,91 @@ enum BankMessageParser {
            containsAny(lower, ["已轉賬", "已轉帳", "已付款",
                                "付款成功", "已扣賬", "已扣除"]) {
             direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round73：小生意俾出去嘅錢俾「已轉賬成功」
+        // 拗做自己戶口轉賬（供應商貨款／會計服務費／印刷費／
+        // 版權授權費轉賬俾外人係支出）；員工薪金已發放至員工
+        // 係僱主支出，唔係自己收薪金（薪金發放至你的戶口冇
+        // 「員工薪金」複合詞，照舊收入）；客戶退款退回客戶
+        // 戶口係錢出，唔係自己收到退款（退回你的戶口照舊
+        // 收入）；轉贈儲值額俾朋友係禮物支出，唔係轉賬
+        // （收到轉贈冇「俾」字眼，唔入呢度）。
+        if containsAny(lower, ["供應商貨款", "供应商货款",
+                               "會計服務費", "会计服务费",
+                               "印刷費", "印刷费",
+                               "版權授權費", "版权授权费"]),
+           containsAny(lower, ["已轉賬", "已轉帳",
+                               "轉賬成功", "轉帳成功"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if lower.contains("員工薪金") || lower.contains("员工薪金"),
+           containsAny(lower, ["已發放", "發放至", "发放至"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["客戶退款", "客户退款",
+                               "退回客戶戶口", "退回客户户口",
+                               "退回客戶帳戶", "退回客户账户",
+                               "退回客戶賬戶"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if lower.contains("轉贈") || lower.contains("转赠"),
+           containsAny(lower, ["俾", "給", "给"]),
+           !containsAny(lower, ["收到", "已收到"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round73：儲值卡／預付卡充值同八達通／
+        // 錢包增值一樣係自己錢搬去儲值戶口（轉賬），以前
+        // 俾咖啡店／超市商戶種類拗做支出，真消費嗰陣再入
+        // 一次雙重計算；儲值卡消費冇充值字眼，照舊支出。
+        // 銀行本票購買係錢轉做本票，唔係消費；自己外幣
+        // 戶口存入由港幣戶口轉入係自己戶口之間轉賬，唔係
+        // 收入（客戶款項轉入有客戶／發票字眼，唔入呢度）；
+        // 匯款已成功匯出夾預計到賬以前俾到賬字眼拗做
+        // 收入，匯出係轉賬（收到匯款照舊收入）。
+        if containsAny(lower, ["儲值卡充值", "储值卡充值",
+                               "儲值卡增值", "储值卡增值",
+                               "預付卡充值", "预付卡充值"]),
+           containsAny(lower, ["成功", "已扣賬", "已扣款",
+                               "已付款", "已由"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["銀行本票", "银行本票",
+                               "本票購買", "本票购买",
+                               "購買本票", "购买本票"]),
+           containsAny(lower, ["已扣除", "已扣賬", "已扣款",
+                               "購買", "购买"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if lower.contains("戶口存入") || lower.contains("户口存入")
+            || lower.contains("帳戶存入") || lower.contains("账户存入"),
+           containsAny(lower, ["戶口轉入", "户口转入",
+                               "帳戶轉入", "账户转入",
+                               "賬戶轉入"]),
+           !containsAny(lower, ["客戶", "客户", "發票",
+                                "发票", "收款"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if lower.contains("匯款") || lower.contains("汇款"),
+           containsAny(lower, ["已成功匯出", "已成功汇出",
+                               "已匯出", "已汇出",
+                               "成功匯出", "成功汇出",
+                               // Overnight round73：匯款處理中
+                               // 但已從戶口扣除，方向係轉賬出，
+                               // 唔係消費支出。
+                               "戶口扣除", "户口扣除",
+                               "帳戶扣除", "账户扣除"]),
+           !containsAny(lower, ["收到匯款", "收到汇款",
+                                "收到海外匯款", "收到内地匯款",
+                                "收到內地匯款"]) {
+            direction = .transfer
             directionAmbiguous = false
         }
         // Parser round9：PPS／EPS／ATM 繳費渠道完成
@@ -6048,6 +6163,14 @@ enum BankMessageParser {
                 && !containsAny(fullLower, ["積分", "里數",
                                             "優惠券", "禮券"])
                 ? ["扣除", "扣賬", "扣款"] : [], 40),
+            // Overnight round73：海外簽賬揀咗港幣結算（DCC），
+            // 入帳係港幣結算額，唔係外幣原額（JPY 45,800
+            // 夾港幣結算 HKD 2,410.60 以前揀咗日圓腿）。
+            (containsAny(fullLower, ["港幣結算", "港币结算",
+                                     "以港幣結算", "hkd settlement",
+                                     "settled in hkd"])
+                ? ["港幣結算", "港币结算", "以港幣結算",
+                   "hkd settlement", "settled in hkd"] : [], 40),
             (["扣除", "扣減", "平台抽佣", "抽佣", "折扣", "優惠金額",
                    "deduction", "deducted", "discount"], -40),
             (hasNetPayLabel
@@ -19395,6 +19518,9 @@ enum BankMessageParser {
             "支付成功", "已支付", "成功收取", "已成功收取",
             "已收取", "已入賬", "已入帳", "已退回", "已退款",
             "退款成功", "已存入", "正式簽賬", "正式扣賬",
+            // Overnight round73：儲值卡充值／增值成功夾積分
+            // 將於年底到期，係真充值唔係續期到期提醒。
+            "充值成功", "已充值", "增值成功", "已增值",
             "payment successful", "paid successfully",
             "charged to your", "has been charged",
             "charged successfully", "successfully charged",
@@ -19402,7 +19528,10 @@ enum BankMessageParser {
             "出價成功", "投得", "auction won",
             "refund credited", "has been credited",
             "credited to your", "refund issued"
-        ]) {
+            // Overnight round73：「儲值卡充值 HKD 300 成功」
+            // 金額夾喺充值同成功中間，唔中「充值成功」子串。
+        ]) || (containsAny(lower, ["充值", "增值"])
+               && lower.contains("成功")) {
             return false
         }
         // (a) 未來先收費／續期試用到期提醒。
@@ -19499,6 +19628,11 @@ enum BankMessageParser {
         if containsAny(lower, [
             "付款成功", "已付款", "已成功付款", "成功付款",
             "已扣賬", "已扣款", "已扣除", "扣賬成功",
+            // Overnight round73：匯款處理中但款項已從戶口
+            // 扣除，錢已經出咗要入帳；淨係處理中預計到賬
+            // （冇扣除字眼）照舊忽略，唔雙重計算。
+            "戶口扣除", "户口扣除", "帳戶扣除", "账户扣除",
+            "賬戶扣除", "戶口扣賬", "帳戶扣賬",
             "交易成功", "消費成功", "簽賬成功", "已簽賬",
             "支付成功", "已支付", "繳費成功", "繳付成功",
             "已繳費", "已繳付", "還款成功", "已還款",
@@ -19795,13 +19929,99 @@ enum BankMessageParser {
             return true
         }
         // (f) 預約確認、到場／完成服務後先俾錢。
+        // Overnight round73：「請到場時付款」夾「時」唔中
+        // 「到場付款」，課堂預約確認當支出入帳，補寫法。
         if containsAny(lower, ["預約已確認", "预约已确认",
                                "預約確認", "booking confirmed",
                                "appointment confirmed"]),
            containsAny(lower, ["到場時繳付", "到场时缴付",
-                               "到場付款", "完成服務後付款",
+                               "到場付款", "到場時付款",
+                               "到场时付款", "完成服務後付款",
                                "完成服务后付款", "服務後付款",
                                "pay at", "payable on"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Overnight round73：飲食零售／美容健身娛樂／跨境匯款／
+    /// 小生意專業服務／儲值會籍未郁錢通知——菜單價目、訂座
+    /// 提醒人均消費、排隊叫號預計消費、門票即將開售票價、
+    /// 匯款申請待審批、客戶承諾付款尚未收到、套票剩餘堂數
+    /// 價值。以前當支出／轉賬靜默入帳，真俾錢／真匯出／真
+    /// 收款嗰陣雙重計算。守衛自己認完成字眼放行（已扣除／
+    /// 付款成功／充值成功／已成功匯出／已入賬…），裸「已
+    /// 預訂／已提交／承諾」唔算完成，control 唔會俾吞。
+    private static func isDiningRetailBusinessNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, [
+            "付款成功", "已付款", "已成功付款", "成功付款",
+            "已扣賬", "已扣款", "已扣除", "扣除成功",
+            "交易成功", "支付成功", "已支付", "消費成功",
+            "繳費成功", "繳付成功", "已繳費", "已繳付",
+            "已入賬", "已入帳", "已存入", "已退回", "已退款",
+            "退款成功", "已到賬", "已到帳", "充值成功",
+            "已充值", "增值成功", "已增值", "已成功匯出",
+            "已匯出", "轉賬成功", "轉帳成功", "已轉賬",
+            "已轉帳", "已收款", "收款成功",
+            "payment successful", "paid successfully",
+            "has been credited", "credited to your",
+            "was credited", "has been debited",
+            "was debited", "has been paid",
+            "payment completed"
+        ]) {
+            return false
+        }
+        // (a) 菜單／價目更新、歡迎訂座，套餐價唔係消費。
+        if containsAny(lower, ["菜單更新", "菜單", "餐牌",
+                               "價目表", "价目表", "menu update"]),
+           containsAny(lower, ["歡迎訂座", "欢迎订座",
+                               "二人套餐", "套餐價", "套餐价",
+                               "訂座", "订座"]) {
+            return true
+        }
+        // (b) 訂座提醒／排隊叫號，人均／預計消費未俾。
+        if containsAny(lower, ["訂座提醒", "订座提醒",
+                               "排隊叫號", "排队叫号",
+                               "前面仲有", "前面还有"]),
+           containsAny(lower, ["人均消費", "人均消费",
+                               "預計消費", "预计消费",
+                               "消費約", "消费约", "已預訂",
+                               "已预订"]) {
+            return true
+        }
+        // (c) 門票即將開售，票價唔係已買票。
+        if containsAny(lower, ["即將開售", "即将开售",
+                               "開售提醒", "开售提醒",
+                               "即將公開發售", "即将公开发售"]),
+           containsAny(lower, ["票價", "票价", "門票",
+                               "门票", "敬請留意"]) {
+            return true
+        }
+        // (d) 匯款申請已提交待審批，錢未出。
+        if containsAny(lower, ["匯款申請", "汇款申请",
+                               "remittance application"]),
+           containsAny(lower, ["待銀行審批", "待银行审批",
+                               "待審批", "待审批", "審批中",
+                               "审批中", "已提交"]) {
+            return true
+        }
+        // (e) 客戶承諾付款但尚未收到，唔係收入／轉賬。
+        if containsAny(lower, ["承諾下星期付款", "承诺下星期付款",
+                               "承諾付款", "承诺付款",
+                               "答應付款", "答应付款"]),
+           containsAny(lower, ["尚未收到", "尚未收到款",
+                               "未收到", "尚未入賬",
+                               "尚未入帐"]) {
+            return true
+        }
+        // (f) 套票剩餘堂數／次數價值，堂一早俾咗錢。
+        if containsAny(lower, ["剩餘堂數", "剩余堂数",
+                               "剩餘次數", "剩余次数",
+                               "套票剩餘", "套票剩余"]),
+           containsAny(lower, ["價值", "价值", "仲有",
+                               "还有", "通知"]) {
             return true
         }
         return false
@@ -22558,7 +22778,13 @@ enum BankMessageParser {
         // Overnight round65：「已扣除成功」同已扣賬一樣係
         // 明確完成（月捐已扣除成功夾下期將扣除，唔好俾
         // 未來扣賬判斷成條吞咗）。
-        "已扣除成功", "扣除成功",
+        // Overnight round73：裸「已扣除」一樣係完成（訂座
+        // 按金／健身月費已扣除夾下月將扣除，以前俾未來
+        // 扣賬判斷吞走）；「充值成功／已充值」同增值成功
+        // 一樣係完成（儲值卡充值成功夾積分到期／餘額，
+        // 以前俾訂閱到期／純結餘判斷吞走）。
+        "已扣除成功", "扣除成功", "已扣除",
+        "充值成功", "已充值",
         // Round31：已捐款／捐款成功係明確完成，勸捐通知／
         // 推廣判斷唔可以吞咗真捐款確認。
         "已捐款", "捐款成功", "月捐成功", "已月捐",
