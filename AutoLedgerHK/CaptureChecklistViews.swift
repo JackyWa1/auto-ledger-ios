@@ -90,9 +90,13 @@ enum RecordSuccessToast: Equatable {
         NotificationHelper.notify(title: title, body: message, identifier: identifier)
     }
 
-    /// 由一筆交易直接彈「記錄成功」通知，identifier 用 fingerprint 去重。
+    /// 由一筆交易直接彈「記錄成功」通知。Round24：identifier
+    /// 用 fingerprint＋交易時間——同 fingerprint 嘅新交易唔好
+    /// 取代舊通知唔彈（同擷取通知同一約定）。
     static func notify(transaction: LedgerTransaction) {
-        from(transaction).notify(identifier: "record-success-" + transaction.fingerprint)
+        from(transaction).notify(
+            identifier: "record-success-" + transaction.fingerprint
+                + "-" + String(Int(transaction.createdAt.timeIntervalSince1970)))
     }
 }
 
@@ -200,8 +204,11 @@ enum DailyTotals {
         var count: Int
 
         var id: Date { date }
-        /// 收入 − 支出（轉帳唔計）。
-        var netMinor: Int { incomeMinor - expenseMinor }
+        /// 收入 − 支出（轉帳唔計）。Overnight round26：飽和減法，
+        /// 同全 app 總額一致，損壞極端值唔好 overflow crash。
+        var netMinor: Int {
+            FeatureStore.saturatingSubtractMinor(incomeMinor, expenseMinor)
+        }
     }
 
     /// 按日分組，最新嗰日排先。
@@ -211,10 +218,18 @@ enum DailyTotals {
             let day = calendar.startOfDay(for: transaction.createdAt)
             var total = grouped[day] ?? DayTotal(date: day, expenseMinor: 0, incomeMinor: 0, transferMinor: 0, count: 0)
             let amount = FeatureStore.convertedMinor(for: transaction)
+            // Overnight round26：飽和加法（以前普通 +=，同日夠多
+            // 損壞大額交易會 overflow crash；其他總額一早飽和）。
             switch transaction.direction {
-            case .expense: total.expenseMinor += amount
-            case .income: total.incomeMinor += amount
-            case .transfer: total.transferMinor += amount
+            case .expense:
+                total.expenseMinor = FeatureStore.saturatingAddMinor(
+                    total.expenseMinor, amount)
+            case .income:
+                total.incomeMinor = FeatureStore.saturatingAddMinor(
+                    total.incomeMinor, amount)
+            case .transfer:
+                total.transferMinor = FeatureStore.saturatingAddMinor(
+                    total.transferMinor, amount)
             }
             total.count += 1
             grouped[day] = total

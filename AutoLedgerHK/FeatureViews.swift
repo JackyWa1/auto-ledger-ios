@@ -9,6 +9,9 @@ import WidgetKit
 // MARK: - Widget 快照
 
 enum WidgetSnapshot {
+    /// Overnight round27：快照待確認清單上限（見 figures）。
+    static let maxPendingSnapshotItems = 100
+
     /// Round10：今日支出／待確認純計算（可測）。今日要有上界——
     /// 以前只 check >= 今日零時，聽日（未來日期）嘅支出都計入今日，
     /// 同 LocalAI「今日支出」對唔上；待確認要排除垃圾桶。
@@ -145,7 +148,15 @@ enum WidgetSnapshot {
                 }
             }
         }
-        let pendingItems = PendingQueue.ordered(pendingTx).map { tx in
+        // Overnight round27（10k 效能／完整性）：快照待確認清單
+        // 封頂頭 100 筆（FIFO 最舊先，同 widget 逐筆確認次序
+        // 一致）。以前 10k 待確認就成份 JSON 寫入 App Group
+        // defaults，widgetSignature 每次 body 求值仲要成份
+        // encode 一次做簽名——defaults 膨脹＋主畫面卡頓。
+        // pendingCount 照報全數；widget 確認晒頭 100 筆之後
+        // 開 app 刷新快照會補返下一批。
+        let pendingItems = PendingQueue.ordered(pendingTx)
+            .prefix(Self.maxPendingSnapshotItems).map { tx in
             PendingItem(fingerprint: tx.fingerprint,
                         merchant: String(tx.merchant.prefix(24)),
                         minor: FeatureStore.convertedMinor(for: tx),
@@ -303,6 +314,26 @@ enum WidgetSnapshot {
         !(status == .pending && needsReview)
     }
 
+    /// Round24：排隊動作身份。fingerprint 唔再係唯一身份——
+    /// 24 小時窗外相同文字真重複消費、split 第一件繼承指紋，
+    /// 同 fingerprint 可以有多筆。Widget 而家連交易日期一齊排隊，
+    /// 套用嗰陣要對啱嗰一筆：以前揀「第一筆 pending」，Widget
+    /// 直接確認咗 A 之後排隊補學習／回贈，開 app 會揀中另一筆
+    /// 同 fingerprint 嘅 pending B 一齊確認埋。舊排隊（冇日期）
+    /// 只喺得一筆非垃圾桶 match 嗰陣先套用，多筆就唔估、跳過。
+    static func queuedWidgetMatch(
+        _ matches: [LedgerTransaction], actionDate: Double?
+    ) -> LedgerTransaction? {
+        let live = matches.filter { !$0.isTrashed }
+        if let actionDate, actionDate > 0 {
+            let exact = live.filter {
+                abs($0.createdAt.timeIntervalSince1970 - actionDate) <= 1
+            }
+            return exact.count == 1 ? exact[0] : nil
+        }
+        return live.count == 1 ? live[0] : nil
+    }
+
     /// Widget 互動掣排隊動作：Widget extension 掂唔到 store（簽名剝走
     /// App Group 等）嗰陣，確認／忽略先寫入 group defaults 排隊，
     /// app 一開／返前景就喺度真正套用，唔會唔見。正常情況 Widget
@@ -322,12 +353,12 @@ enum WidgetSnapshot {
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
             )
-            // OvernightD：同 fingerprint 可以有多筆（24 小時窗外相同
-            // 文字真重複消費、split 第一件繼承原指紋），要揀待確認
-            // 嗰筆，唔好 .first 揀中舊嘅已確認嗰筆套用錯。
+            // Round24：用 fingerprint＋日期對啱嗰一筆（見
+            // queuedWidgetMatch），唔好揀第一筆 pending 將同
+            // fingerprint 嘅另一筆一齊確認／忽略。
             let matches = (try? context.fetch(descriptor)) ?? []
-            guard let tx = matches.first(where: { $0.status == .pending && !$0.isTrashed })
-                    ?? matches.first(where: { !$0.isTrashed }) else { continue }
+            guard let tx = Self.queuedWidgetMatch(
+                matches, actionDate: action.date) else { continue }
             if action.action == "confirm" {
                 // OvernightD：「請核對」嘅待確認唔俾 widget 確認，
                 // 連學習／回贈／預算通知都唔補做，留返 app 逐筆核對。
@@ -340,8 +371,13 @@ enum WidgetSnapshot {
                     tx.status = .confirmed
                     tx.needsReview = false
                 }
-                let learned = tx.displayedCategoryName
-                FeatureStore.learn(merchant: tx.merchant, categoryRaw: learned, accountName: tx.accountName)
+                // Round24：轉賬唔學商戶規則（同編輯器一致）——
+                // 八達通增值學咗「八達通→交通|信用卡」，之後八達通
+                // 消費會入錯戶口。
+                if ConfirmLearningPolicy.shouldLearn(direction: tx.direction) {
+                    let learned = tx.displayedCategoryName
+                    FeatureStore.learn(merchant: tx.merchant, categoryRaw: learned, accountName: tx.accountName)
+                }
                 tx.cashbackMinor = CashbackHelper.cashbackMinor(for: tx)
                 confirmedForAlerts.append(tx)
             } else if action.action == "ignore" {
@@ -368,6 +404,9 @@ enum WidgetSnapshot {
     struct QueuedAction: Codable {
         var action: String
         var fingerprint: String
+        // Round24：交易日期（epoch 秒），同 fingerprint 一齊做身份；
+        // Optional 兼容舊排隊 JSON（冇日期就只喺唯一 match 先套用）。
+        var date: Double? = nil
     }
 
     /// Round18：背景入帳（捷徑 App Intent、Watch 快速記帳）之後即刻
@@ -479,6 +518,7 @@ struct AutoConfirmView: View {
     @State private var thresholdText = ""
     @State private var trustedText = ""
     @State private var trusted: [String] = []
+    @State private var thresholdFeedback = ""
 
     var body: some View {
         featureForm(title: AppLanguage.text("自動確認規則", "Auto-Confirm Rules", code: appLanguage)) {
@@ -497,8 +537,32 @@ struct AutoConfirmView: View {
                 }
                 Button(AppLanguage.text("儲存門檻", "Save Threshold", code: appLanguage)) {
                     // 經 parseAmountMinor 擋 inf／超長數字，唔俾門檻變無限大。
-                    let minor = SplitCalculator.parseAmountMinor(thresholdText, currencyCode: "HKD") ?? 0
-                    FeatureStore.autoConfirmThresholdHKD = Double(minor) / 100.0
+                    // Round24：打錯字唔可以靜靜雞變 0 關閉——講明冇儲存。
+                    let trimmed = thresholdText
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed == "0" || trimmed.isEmpty {
+                        FeatureStore.autoConfirmThresholdHKD = 0
+                        thresholdText = "0"
+                        thresholdFeedback = AppLanguage.text(
+                            "已關閉細額自動確認。", "Small-amount auto-confirm is off.", code: appLanguage)
+                    } else if let minor = SplitCalculator.parseAmountMinor(
+                        thresholdText, currencyCode: "HKD") {
+                        FeatureStore.autoConfirmThresholdHKD = Double(minor) / 100.0
+                        thresholdText = FeatureStore.autoConfirmThresholdText(
+                            FeatureStore.autoConfirmThresholdHKD)
+                        thresholdFeedback = AppLanguage.text(
+                            "已儲存門檻。", "Threshold saved.", code: appLanguage)
+                    } else {
+                        thresholdFeedback = AppLanguage.text(
+                            "門檻唔係有效金額，冇儲存（原本門檻不變）。",
+                            "That threshold is not a valid amount — not saved (previous threshold unchanged).",
+                            code: appLanguage)
+                    }
+                }
+                if !thresholdFeedback.isEmpty {
+                    Text(thresholdFeedback)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
                 }
             }
             .listRowBackground(Theme.card)
@@ -513,8 +577,9 @@ struct AutoConfirmView: View {
                 HStack {
                     TextField(AppLanguage.text("商戶名，例如 港鐵", "Merchant name, e.g. MTR", code: appLanguage), text: $trustedText)
                     Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
-                        let name = trustedText.trimmingCharacters(in: .whitespaces)
-                        if !name.isEmpty && !trusted.contains(name) {
+                        // Round24：大小寫變體去重、「未知商戶」唔入清單。
+                        if let name = FeatureStore.normalizedTrustedMerchant(
+                            trustedText, existing: trusted) {
                             trusted.append(name)
                             FeatureStore.trustedMerchants = trusted
                         }
@@ -525,7 +590,7 @@ struct AutoConfirmView: View {
             .listRowBackground(Theme.card)
         }
         .onAppear {
-            thresholdText = String(format: "%.0f", FeatureStore.autoConfirmThresholdHKD)
+            thresholdText = FeatureStore.autoConfirmThresholdText(FeatureStore.autoConfirmThresholdHKD)
             trusted = FeatureStore.trustedMerchants
         }
     }
@@ -881,7 +946,7 @@ struct RecurringRulesView: View {
     }
 
     private func cycleLabel(_ rule: RecurringRule) -> String {
-        switch rule.frequencyRaw.lowercased() {
+        switch rule.normalizedFrequencyRaw {
         case "bimonthly": return AppLanguage.text("每兩個月", "Every 2 months, day", code: appLanguage)
         case "yearly": return AppLanguage.text("每年", "Yearly, day", code: appLanguage)
         case "weekly": return AppLanguage.text("每週", "Weekly, day", code: appLanguage)
@@ -1001,7 +1066,13 @@ struct CardRulesView: View {
 
     // v4.1.4：回贈按逐筆交易原貨幣換算做顯示貨幣先加總，唔再當全部係港幣。
     private var totalCashback: Int {
-        ledgerTransactions.filter { $0.status == .confirmed }.reduce(0) { $0 + FeatureStore.convertedMinor(amountMinor: $1.cashbackMinor, currencyCode: $1.currencyCode) }
+        // Overnight round22：飽和加法（round8 剩餘 += 聚合）。
+        ledgerTransactions.filter { $0.status == .confirmed }.reduce(0) {
+            FeatureStore.saturatingAddMinor(
+                $0, FeatureStore.convertedMinor(
+                    amountMinor: $1.cashbackMinor,
+                    currencyCode: $1.currencyCode))
+        }
     }
 
     var body: some View {
@@ -1109,7 +1180,10 @@ struct CardRulesView: View {
         let month = LedgerFormat.month(byAdding: 0, to: Date())
         return ledgerTransactions
             .filter { AccountBalanceCalculator.matchesAccount($0.accountName, cardName) && $0.status == .confirmed && $0.direction == .expense && LedgerFormat.isSameMonth($0.createdAt, as: month) }
-            .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+            .reduce(0) {
+                FeatureStore.saturatingAddMinor(
+                    $0, FeatureStore.convertedMinor(for: $1))
+            }
     }
 
     private func addCard() {
@@ -1626,6 +1700,16 @@ struct BackupView: View {
                 message = UserFacingError.message(.fileRead, code: appLanguage)
                 return
             }
+            // Overnight round27：太大嘅檔即刻拒絕，唔好成份
+            // 留喺 pendingRestoreData 等用戶揀模式嗰陣佔住記憶體
+            // （BackupHelper.restore 嗰邊有同一上限兜底）。
+            guard data.count <= BackupHelper.maxBackupDataBytes else {
+                message = AppLanguage.text(
+                    "備份檔太大（超過 48MB），唔似正常 Meowneys 備份，冇還原任何數據。",
+                    "This backup file is too large (over 48 MB) and does not look like a normal Meowneys backup, so nothing was restored.",
+                    code: appLanguage)
+                return
+            }
             // v4.1.6：唔喺呢度直接還原，先存起等用戶喺確認對話揀「合併」定「覆寫」。
             pendingRestoreData = data
             showingRestoreChoice = true
@@ -1730,7 +1814,12 @@ struct LedgersView: View {
                         if name.isEmpty {
                             message = AppLanguage.text("帳本名唔可以係空白。", "Ledger name cannot be blank.", code: appLanguage)
                         } else if ledgers.contains(where: {
-                            $0.lowercased() == name.lowercased()
+                            // Overnight round26：按帳本身份去重（全形／
+                            // 簡繁／連續空白），以前只 lowercased，
+                            // 「Ｆａｍｉｌｙ」／「个人」加得入本地清單，
+                            // 寫入 defaults 嗰陣俾 normalizedLedgers
+                            // 靜靜雞丟棄，用戶以為加咗、重開又唔見。
+                            FeatureStore.ledgerMatches($0, name)
                         }) {
                             message = AppLanguage.text(
                                 "已經有「\(name)」帳本，唔使重複加。",
@@ -1739,6 +1828,8 @@ struct LedgersView: View {
                         } else {
                             ledgers.append(name)
                             FeatureStore.ledgers = ledgers
+                            // 顯示返正規化後清單，同 defaults 一致。
+                            ledgers = FeatureStore.ledgers
                             message = ""
                         }
                         newName = ""

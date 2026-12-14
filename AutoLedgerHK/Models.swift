@@ -416,40 +416,193 @@ final class LedgerTransaction {
 enum SharedModelContainer {
     static let appGroupID = resolvedAppGroupID(requested: "group.com.wong.autoledger")
 
-    static let shared: ModelContainer = {
-        do {
-            #if DEBUG
-            if UITestSupport.isEnabled {
-                let container = try ModelContainer(
-                    for: LedgerTransaction.self,
-                    configurations: ModelConfiguration(isStoredInMemoryOnly: true)
-                )
-                MainActor.assumeIsolated {
-                    UITestSupport.seed(into: container)
-                }
+    /// Overnight round27：資料庫開唔到嗰陣嘅復原通知（App 頂層
+    /// 彈俾用戶睇）。nil = 正常開到。以前開唔到就 fatalError，
+    /// 用戶每次開 app 都即刻 crash、帳目永遠攞唔返；group store
+    /// 損壞嗰陣仲會靜靜雞退去 sandbox 開一份空庫，兩邊數據
+    /// 分叉。而家：損壞 store 先隔離（改名保留，唔刪除）再開
+    /// 新庫，連新庫都開唔到先退去記憶體模式，點都入到 app
+    /// 還原備份，唔 crash loop。
+    private(set) static var recoveryNotice: String? = nil
+
+    /// 而家用緊邊個 store 檔（記憶體模式 nil）。重置資料嗰陣
+    /// 要知邊份係現行庫，先清得走另一邊嘅舊副本／隔離檔，
+    /// 唔好刪錯開緊嗰份。
+    private(set) static var activeStoreURL: URL? = nil
+
+    static let shared: ModelContainer = makeShared()
+
+    private static func makeShared() -> ModelContainer {
+        #if DEBUG
+        if UITestSupport.isEnabled,
+           let container = try? ModelContainer(
+            for: LedgerTransaction.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)) {
+            MainActor.assumeIsolated {
+                UITestSupport.seed(into: container)
+            }
+            return container
+        }
+        #endif
+        // Widget 互動確認要同 app 共用 store：搬去 App Group。
+        // 舊 store 喺 app sandbox，第一次搬要 copy 過去，唔好唔見資料。
+        // App Group 唔可用（簽名剝走 entitlement）就退返舊位置，
+        // app 照常運作，Widget 動作改行排隊套用。
+        if let groupURL = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID),
+           migrateLegacyStoreIfNeeded(to: groupURL) {
+            let groupStore = groupURL
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
+                .appendingPathComponent("default.store")
+            if let container = groupContainer() {
+                activeStoreURL = groupStore
                 return container
             }
-            #endif
-            // Widget 互動確認要同 app 共用 store：搬去 App Group。
-            // 舊 store 喺 app sandbox，第一次搬要 copy 過去，唔好唔見資料。
-            // App Group 唔可用（簽名剝走 entitlement）就退返舊位置，
-            // app 照常運作，Widget 動作改行排隊套用。
-            if let groupURL = FileManager.default
-                .containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
-                if migrateLegacyStoreIfNeeded(to: groupURL),
-                   let container = try? ModelContainer(
-                    for: LedgerTransaction.self,
-                    configurations: ModelConfiguration(
-                        groupContainer: .identifier(appGroupID))
-                ) {
+            // group store 存在但開唔到（損壞／schema 遷移失敗）：
+            // 唔好退去 sandbox 開空庫分叉數據。隔離損壞檔
+            // （保留原檔俾日後搶救），喺 group 開新庫。
+            if quarantineStoreFiles(at: groupStore) != nil {
+                // 通知喺隔離成功嗰刻就定好：就算新 group 庫都
+                // 開唔到、要退去 sandbox，都唔好靜靜雞當冇事。
+                recoveryNotice = AppLanguage.text(
+                    "原本嘅帳目資料庫損壞咗，開唔到。損壞檔案已保留喺裝置入面（冇刪除），而家用緊一個新資料庫——請用備份檔還原帳目。",
+                    "Your ledger database was damaged and could not be opened. The damaged file has been kept on this device (not deleted) and a new database is in use — please restore your ledger from a backup file.")
+                if let container = groupContainer() {
+                    activeStoreURL = groupStore
                     return container
                 }
             }
-            return try ModelContainer(for: LedgerTransaction.self)
-        } catch {
-            fatalError("無法建立 SwiftData 資料庫：\(error)")
         }
-    }()
+        if let container = try? ModelContainer(for: LedgerTransaction.self) {
+            activeStoreURL = legacyStoreURL()
+            return container
+        }
+        // sandbox store 都開唔到：同樣隔離再開新庫。
+        if let legacyStore = legacyStoreURL(),
+           quarantineStoreFiles(at: legacyStore) != nil,
+           let container = try? ModelContainer(for: LedgerTransaction.self) {
+            activeStoreURL = legacyStore
+            recoveryNotice = AppLanguage.text(
+                "原本嘅帳目資料庫損壞咗，開唔到。損壞檔案已保留喺裝置入面（冇刪除），而家用緊一個新資料庫——請用備份檔還原帳目。",
+                "Your ledger database was damaged and could not be opened. The damaged file has been kept on this device (not deleted) and a new database is in use — please restore your ledger from a backup file.")
+            return container
+        }
+        // 最後防線：記憶體模式。入到 app、還原到備份（還原結果
+        // 關 app 會唔見，要講明）；點都好過 crash loop 入唔到。
+        recoveryNotice = AppLanguage.text(
+            "帳目資料庫開唔到，而家用緊臨時模式——新入嘅帳關閉 app 後會唔見。請先匯出／還原備份，並重新開機再試。",
+            "The ledger database could not be opened, so temporary mode is in use — entries made now will be lost when the app closes. Please export or restore a backup, then restart the device and try again.")
+        if let container = try? ModelContainer(
+            for: LedgerTransaction.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)) {
+            return container
+        }
+        // 記憶體模式都開唔到代表 SwiftData 本身不可用，冇任何
+        // 可行後備；重試一次（瞬時失敗）先至放棄。
+        return try! ModelContainer(
+            for: LedgerTransaction.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    }
+
+    private static func groupContainer() -> ModelContainer? {
+        try? ModelContainer(
+            for: LedgerTransaction.self,
+            configurations: ModelConfiguration(
+                groupContainer: .identifier(appGroupID)))
+    }
+
+    private static func legacyStoreURL() -> URL? {
+        guard let appSupport = try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: false) else { return nil }
+        return appSupport.appendingPathComponent("default.store")
+    }
+
+    /// Overnight round27：隔離損壞 store。主檔連 -wal／-shm
+    /// 一齊改名做 `default.store.corrupt-<epoch>`（保留原檔，
+    /// 唔刪除，俾日後搶救／支援跟進）；sidecar 先搬、主檔
+    /// 最後搬，中途失敗就搬返原位、回 nil（唔好留低半套
+    /// 令新庫配舊 wal）。主檔唔存在回 nil。internal 俾測試。
+    @discardableResult
+    static func quarantineStoreFiles(
+        at storeURL: URL,
+        fileManager fm: FileManager = .default,
+        now: Date = Date()
+    ) -> URL? {
+        guard fm.fileExists(atPath: storeURL.path) else { return nil }
+        var base = storeURL.path + ".corrupt-\(Int(now.timeIntervalSince1970))"
+        var attempt = 1
+        while fm.fileExists(atPath: base) {
+            attempt += 1
+            base = storeURL.path + ".corrupt-\(Int(now.timeIntervalSince1970))-\(attempt)"
+        }
+        var moved: [(from: URL, to: URL)] = []
+        for suffix in ["-wal", "-shm", ""] {
+            let src = URL(fileURLWithPath: storeURL.path + suffix)
+            guard fm.fileExists(atPath: src.path) else { continue }
+            let dst = URL(fileURLWithPath: base + suffix)
+            do {
+                try fm.moveItem(at: src, to: dst)
+                moved.append((src, dst))
+            } catch {
+                for pair in moved.reversed() {
+                    try? fm.moveItem(at: pair.to, to: pair.from)
+                }
+                return nil
+            }
+        }
+        return URL(fileURLWithPath: base)
+    }
+
+    /// 呢個檔名係咪 store 相關檔案（主檔／sidecar／隔離檔／
+    /// 遷移暫存檔）。重置清理同測試共用。
+    static func isStoreFileName(_ name: String) -> Bool {
+        name == "default.store"
+            || name.hasPrefix("default.store-")
+            || name.hasPrefix("default.store.corrupt-")
+            || name.hasPrefix("default.store.migrating")
+            || name.hasSuffix(".migrating")
+                && name.hasPrefix("default.store")
+    }
+
+    /// Overnight round27：清走非現行 store 副本。搬去 App
+    /// Group 之後舊 sandbox store 原檔一直留喺度、損壞隔離
+    /// 檔又保留成份舊帳——重置資料只刪現行庫嘅行，呢啲
+    /// 副本入面嘅全部舊交易仲喺裝置入面，同「永久清空」
+    /// 承諾唔符。現行 store（連 sidecar）保留唔掂，其餘
+    /// store 檔全部刪。internal 俾測試用暫存目錄驗證。
+    static func purgeStaleStoreFiles(
+        in directories: [URL],
+        keeping activeStore: URL?,
+        fileManager fm: FileManager = .default
+    ) {
+        let keepPaths: Set<String> = activeStore.map { store in
+            Set(["", "-wal", "-shm"].map { store.path + $0 })
+        } ?? []
+        for directory in directories {
+            guard let names = try? fm.contentsOfDirectory(
+                atPath: directory.path) else { continue }
+            for name in names where isStoreFileName(name) {
+                let url = directory.appendingPathComponent(name)
+                if keepPaths.contains(url.path) { continue }
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    /// 重置資料用：group＋sandbox 兩個位置一齊清（現行庫保留）。
+    static func purgeStaleStoreFiles() {
+        var directories: [URL] = []
+        if let groupURL = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
+            directories.append(groupURL.appendingPathComponent(
+                "Library/Application Support", isDirectory: true))
+        }
+        if let legacyStore = legacyStoreURL() {
+            directories.append(legacyStore.deletingLastPathComponent())
+        }
+        purgeStaleStoreFiles(in: directories, keeping: activeStoreURL)
+    }
 
     /// true = group store 可用（已搬／冇舊資料）；false = 有舊資料但搬唔到，唔好開空 group 資料庫。
     private static func migrateLegacyStoreIfNeeded(to groupURL: URL) -> Bool {
@@ -558,6 +711,16 @@ enum ImportOutcome: Equatable {
 /// 補登舊日期嘅捷徑交易一入嚟就沉底。隊列改 FIFO：最舊行先，
 /// 同一時間用 fingerprint 做 deterministic tie-break；
 /// 順手擋走已確認／垃圾桶，唔靠呼叫方篩得啱。
+/// Round24：確認嗰陣學唔學商戶規則。轉賬對手唔可以學做
+/// 消費分類／戶口（編輯器一早有呢個守衛，待確認逐筆／批次／
+/// Widget 確認以前冇：確認八達通增值會學「八達通→交通|信用卡」，
+/// 之後八達通消費入錯戶口）。收入照學（糧／退款商戶分類有用）。
+enum ConfirmLearningPolicy {
+    static func shouldLearn(direction: TransactionDirection) -> Bool {
+        direction != .transfer
+    }
+}
+
 enum PendingQueue {
     static func ordered(_ transactions: [LedgerTransaction]) -> [LedgerTransaction] {
         transactions
@@ -585,10 +748,57 @@ enum PendingQueue {
 /// 訂閱目錄搜尋又各自一套 lowercased().contains，行為唔一致。
 /// 統一：case／diacritic／width folding + 空白分詞逐個 AND 比對。
 enum LedgerSearch {
+    /// Overnight round26：簡體／異體字 folding。case／diacritic／
+    /// width folding 唔處理簡繁——打「现金／银行／转账／麦当劳／
+    /// 餐饮」搵唔到存做繁體嘅戶口／方向／商戶／分類，香港慣用
+    /// 寫法「轉賬」亦同方向標籤「轉帳」對唔上。呢度加一張常用
+    /// 財務／生活字對照（簡體→繁體，賬→帳、臺→台等異體統一），
+    /// 只用喺搜尋／身份比對，唔改儲存同顯示名。歧義字（干／
+    /// 发／里／面）唔入表，免合併唔同意思嘅標籤。
+    private static let simplifiedToTraditional: [Character: Character] = [
+        "现": "現", "银": "銀", "账": "帳", "賬": "帳", "转": "轉",
+        "麦": "麥", "当": "當", "劳": "勞", "饮": "飲", "购": "購",
+        "娱": "娛", "乐": "樂", "医": "醫", "疗": "療", "学": "學",
+        "习": "習", "费": "費", "订": "訂", "阅": "閱", "个": "個",
+        "户": "戶", "储": "儲", "达": "達", "宝": "寶", "贷": "貸",
+        "还": "還", "汇": "匯", "币": "幣", "韩": "韓", "国": "國",
+        "湾": "灣", "臺": "台", "饭": "飯", "厅": "廳", "馆": "館",
+        "场": "場", "饰": "飾", "杂": "雜", "电": "電", "险": "險",
+        "运": "運", "动": "動", "游": "遊", "机": "機", "话": "話",
+        "网": "網", "络": "絡", "宽": "寬", "频": "頻", "卫": "衛",
+        "纸": "紙", "药": "藥", "宠": "寵", "猫": "貓", "儿": "兒",
+        "书": "書", "报": "報", "软": "軟", "戏": "戲", "视": "視",
+        "会": "會", "员": "員", "优": "優", "卖": "賣", "递": "遞",
+        "丰": "豐", "邮": "郵", "记": "記", "录": "錄", "单": "單",
+        "结": "結", "余": "餘", "额": "額", "奖": "獎", "红": "紅",
+        "补": "補", "贴": "貼", "欧": "歐", "镑": "鎊", "门": "門",
+        "东": "東", "亚": "亞", "农": "農", "业": "業", "货": "貨",
+        "债": "債", "马": "馬", "来": "來", "宾": "賓", "么": "麼",
+        "这": "這", "们": "們", "为": "為", "与": "與", "对": "對",
+        "时": "時", "间": "間", "过": "過", "进": "進", "远": "遠",
+        "选": "選", "择": "擇", "买": "買", "读": "讀", "说": "說",
+        "语": "語", "认": "認", "识": "識", "谢": "謝", "请": "請",
+        "问": "問", "题": "題", "点": "點", "开": "開", "关": "關",
+        "闻": "聞", "听": "聽", "见": "見", "观": "觀", "览": "覽",
+        "觉": "覺", "梦": "夢", "欢": "歡", "庆": "慶", "节": "節",
+        "礼": "禮", "诞": "誕", "圣": "聖", "车": "車", "铁": "鐵",
+        "线": "線", "桥": "橋", "岛": "島", "区": "區", "县": "縣",
+        "镇": "鎮", "乡": "鄉", "楼": "樓", "层": "層", "厨": "廚",
+        "厕": "廁", "阳": "陽", "阴": "陰", "云": "雲", "风": "風",
+        "气": "氣", "温": "溫", "热": "熱", "凉": "涼", "湿": "濕",
+        "净": "淨", "脏": "髒", "旧": "舊", "坏": "壞", "贵": "貴",
+        "贱": "賤", "长": "長", "轻": "輕", "难": "難", "简": "簡"
+    ]
+
     static func normalized(_ value: String) -> String {
-        value.folding(
+        let folded = value.folding(
             options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
             locale: nil)
+        // 冇簡體／異體字就原樣回，唔使逐字砌新字串。
+        guard folded.contains(where: {
+            simplifiedToTraditional[$0] != nil
+        }) else { return folded }
+        return String(folded.map { simplifiedToTraditional[$0] ?? $0 })
     }
 
     /// 查詢分詞：空白（連全形空格、換行）分隔；標籤慣用嘅
@@ -628,7 +838,15 @@ enum LedgerSearch {
     /// 每個詞都要喺欄位集合入面搵到（可以分佈喺唔同欄位，
     /// 例如「麥當勞 餐飲」商戶中一個、分類中另一個）。
     static func matches(query: String, fields: [String]) -> Bool {
-        let queryTokens = tokens(query)
+        matches(tokens: tokens(query), fields: fields)
+    }
+
+    /// Overnight round27：token 預算版。LedgerFilter 逐筆 call
+    /// matches(query:) 嗰陣，以前每筆都重新分詞＋folding 查詢
+    /// 字串（10k 筆搜尋 = 10k 次同一查詢正規化）。呼叫方計
+    /// 一次 tokens 傳入，結果同 matches(query:) 完全一致。
+    static func matches(tokens queryTokens: [String],
+                        fields: [String]) -> Bool {
         if queryTokens.isEmpty { return true }
         let haystack = normalized(fields.joined(separator: " "))
         let strippedHaystack = punctuationStripped(haystack)
@@ -638,6 +856,12 @@ enum LedgerSearch {
             return !strippedToken.isEmpty
                 && strippedHaystack.contains(strippedToken)
         }
+    }
+
+    /// 等值比對嘅身份 key（trim＋folding）。篩選嗰陣目標值
+    /// 計一次，逐筆只計自己嗰邊，唔好兩邊都逐筆 folding。
+    static func identityKey(_ value: String) -> String {
+        normalized(value.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// 篩選等值比對同搜尋同一套 folding：匯入戶口大小寫／全形
@@ -774,14 +998,23 @@ enum LedgerFilter {
                       tag: String,
                       tagsFor: (LedgerTransaction) -> [String],
                       includeAmount: Bool) -> [LedgerTransaction] {
-        transactions.filter { transaction in
-            if category != all {
+        // Overnight round27（10k 效能）：查詢 token、分類／標籤
+        // 身份 key 全部計一次。以前逐筆重新分詞查詢、兩邊一齊
+        // folding、tagsFor 仲 call 兩次（標籤篩選＋搜尋欄位）。
+        let queryTokens = LedgerSearch.tokens(searchText)
+        let categoryKey = category == all
+            ? nil : LedgerSearch.identityKey(category)
+        let tagKey = tag == all ? nil : LedgerSearch.identityKey(tag)
+        return transactions.filter { transaction in
+            if let categoryKey {
                 // 跟畫面顯示嘅分類（自訂優先）：以前 raw 同自訂任一
                 // 中都算，一筆顯示「寵物」嘅交易篩「其他」都會出。
                 let displayed = LedgerSearch.displayedCategory(
                     customCategoryName: transaction.customCategoryName,
                     categoryRaw: transaction.categoryRaw)
-                if !LedgerSearch.equal(displayed, category) { return false }
+                if LedgerSearch.identityKey(displayed) != categoryKey {
+                    return false
+                }
             }
             if account != all {
                 // 轉賬兩邊戶口都算：篩八達通要見到增值入八達通嗰筆。
@@ -811,15 +1044,25 @@ enum LedgerFilter {
             if directionLabel != all && transaction.direction.label != directionLabel {
                 return false
             }
-            if tag != all
-                && !tagsFor(transaction).contains(where: { LedgerSearch.equal($0, tag) }) {
+            // 標籤只攞一次，標籤篩選同搜尋欄位共用。
+            var cachedTags: [String]? = nil
+            func tags() -> [String] {
+                if let cachedTags { return cachedTags }
+                let value = tagsFor(transaction)
+                cachedTags = value
+                return value
+            }
+            if let tagKey,
+               !tags().contains(where: {
+                   LedgerSearch.identityKey($0) == tagKey
+               }) {
                 return false
             }
-            if LedgerSearch.isActive(searchText)
+            if !queryTokens.isEmpty
                 && !LedgerSearch.matches(
-                    query: searchText,
+                    tokens: queryTokens,
                     fields: LedgerSearch.fields(
-                        for: transaction, tags: tagsFor(transaction),
+                        for: transaction, tags: tags(),
                         includeAmount: includeAmount)) {
                 return false
             }

@@ -49,6 +49,24 @@ struct PaymentCaptureView: View {
                 Button(AppLanguage.text("測試通知", "Test notification", code: appLanguage)) {
                     // Overnight round3：邊樣擋住就講邊樣，唔俾假訊號——
                     // 擷取／總開關關咗唔送、講明原因；授權被拒照講。
+                    // Round24：開關關咗就唔好先彈系統授權框——
+                    // 用戶撳測試只係想知點解冇通知，唔係想授權。
+                    let switchOutcome = TestNotificationPolicy.outcome(
+                        masterEnabled: notificationsEnabled,
+                        captureEnabled: captureNotificationsEnabled,
+                        authorized: true)
+                    if switchOutcome != .send {
+                        testFeedback = switchOutcome == .masterOff
+                            ? AppLanguage.text(
+                                "「一般」入面嘅「啟用通知」總開關關咗，測試通知冇送出，擷取通知亦唔會彈。開返總開關再試。",
+                                "The master \"Enable notifications\" switch in General is off, so no test (or capture) notification was sent. Turn it on and try again.",
+                                code: appLanguage)
+                            : AppLanguage.text(
+                                "「擷取時通知」關咗，測試通知冇送出——真擷取嗰陣亦唔會彈。開返上面個掣再試。",
+                                "\"Notify on capture\" is off, so no test notification was sent — real captures won't notify either. Turn the switch above on and try again.",
+                                code: appLanguage)
+                        return
+                    }
                     NotificationHelper.requestAuthorization { granted in
                         notificationDenied = !granted
                         switch TestNotificationPolicy.outcome(
@@ -433,7 +451,7 @@ struct FeatureSwitchesView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 Toggle(AppLanguage.text("訂閱", "Subscriptions", code: appLanguage), isOn: $featureSubscriptionsEnabled)
-                Text(AppLanguage.text("關咗會隱藏帳目嘅訂閱分頁、每日頁嘅扣款提醒同設定嘅定期交易入口；已設定嘅定期交易照常到期產生待確認，要停產生請喺訂閱頁逐條停用規則。", "When off, the Subscriptions tab, the charge reminder banner, and the recurring entry in Settings are hidden. Existing recurring rules still generate pending transactions when due — to stop them, disable each rule in Subscriptions."))
+                Text(AppLanguage.text("關咗會隱藏帳目嘅訂閱分頁、每日頁嘅扣款提醒同設定嘅定期交易入口；已設定嘅定期交易照常到期產生待確認；要停產生，先開返呢個掣，再喺訂閱頁逐條停用規則。", "When off, the Subscriptions tab, the charge reminder banner, and the recurring entry in Settings are hidden. Existing recurring rules still generate pending transactions when due — to stop them, turn this switch back on, then disable each rule in Subscriptions."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }

@@ -75,15 +75,32 @@ enum DuplicateDetector {
     /// "McDonald's" 同「麥當勞」係同一商戶，但帳目搜尋以前
     /// 打邊邊都搵唔到另一邊。回傳 canonical 名＋所有對應
     /// alias key（英文 descriptor 寫法），俾 LedgerSearch 入欄位。
+    /// Overnight round27（10k 效能）：canonical → alias 欄位
+    /// 反查表只起一次。以前搜尋逐筆掃成張 alias 表（~80 條）
+    /// 先知邊啲 alias 對應呢個商戶，10k 筆搜尋即係 80 萬次
+    /// 無謂比對。欄位集合同舊版一致（canonical＋所有對應
+    /// alias＋target，去重；次序唔影響搜尋）。
+    private static let aliasFieldsByCanonical: [String: [String]] = {
+        var map: [String: [String]] = [:]
+        for (alias, target) in merchantAliases {
+            var fields = map[target] ?? [target]
+            if !fields.contains(alias) { fields.append(alias) }
+            map[target] = fields
+        }
+        return map
+    }()
+
     static func searchAliasFields(for merchant: String) -> [String] {
         let normalized = normalizedMerchant(merchant)
         guard !normalized.isEmpty else { return [] }
         let canonical = canonicalMerchant(normalized)
-        var fields = [canonical]
-        for (alias, target) in merchantAliases
-        where target == canonical || alias == normalized {
-            fields.append(alias)
-            fields.append(target)
+        var fields = aliasFieldsByCanonical[canonical] ?? [canonical]
+        // 舊版仲會包 alias == normalized 嗰條（canonical 經
+        // 後綴剝走／hutchison 特例得出嗰陣，嗰條 alias 嘅
+        // target 未必等於 canonical）。
+        if let target = merchantAliases[normalized] {
+            if !fields.contains(normalized) { fields.append(normalized) }
+            if !fields.contains(target) { fields.append(target) }
         }
         return fields
     }

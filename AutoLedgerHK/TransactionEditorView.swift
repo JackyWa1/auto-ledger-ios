@@ -19,7 +19,12 @@ enum TagStore {
             tag = String(tag.dropFirst())
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return tag
+        // Overnight round26：內部連續空白／全形空格壓做一個空格，
+        // 同戶口／帳本身份一致——「business  trip」同
+        // 「business trip」以前係兩個標籤，篩選揀一個漏另一個。
+        return tag.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
     }
 
     /// 清洗＋按身份去重（保留第一次寫法同次序），空標籤剔走。
@@ -109,7 +114,9 @@ enum TagStore {
         // 去重（以前 existing 唔剝「#」、去重只 lowercased，
         // 「Ｔravel」同「Travel」會變兩個標籤）。
         var result = cleanedTags(existing)
-        let parts = input.components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
+        // Overnight round26：tab 都係分隔符（試算表貼上常見），
+        // 以前成串「旅行\t日本」變一個標籤。
+        let parts = input.components(separatedBy: CharacterSet(charactersIn: ",，、;；\n\t"))
         for tag in cleanedTags(parts)
         where !result.contains(where: { sameTag($0, tag) }) {
             result.append(tag)

@@ -70,7 +70,10 @@ final class AIChatStore: ObservableObject {
     // v4.1.10：ask 入口搬入 store，AI 一版過同舊對話頁共用。
     // 全程主線程開波，本機答案同步計，網絡 async，背景問＋紅點保留。
     func ask(question: String, transactions: [LedgerTransaction], languageCode: String, geminiUnlocked: Bool, localOverride: String? = nil, forceLedger: Bool = false) {
-        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round25：貼上超長文字封頂先入對話／
+        // 本機掃描，唔好成段幾萬字塞爆氣泡同關鍵字掃描。
+        let trimmed = String(question.prefix(2000))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || isThinking { return }
         messages.append(ChatMessage(isUser: true, text: trimmed))
         isThinking = true
@@ -381,7 +384,8 @@ struct AIChatView: View {
     // 離開對話頁亦唔會取消請求（背景問功能保留）。
     @MainActor
     private func ask(_ question: String) {
-        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(question.prefix(2000))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || store.isThinking { return }
         store.messages.append(ChatMessage(isUser: true, text: trimmed))
         input = ""
@@ -579,6 +583,10 @@ struct AIChatView: View {
         if aiText.range(of: #"[0-9][eE][+-]?[0-9]"#,
                         options: .regularExpression) != nil { return false }
         if Self.containsChineseNumeralAmount(aiText) { return false }
+        // Overnight round25：英文拼寫金額（five hundred
+        // dollars／fifty percent）同縮寫（5k／5千）以前
+        // 抽唔到／抽錯數，作數照過關。
+        if Self.containsSpelledOutAmount(aiText) { return false }
         let aiNumbers = Self.extractNumbers(from: aiText)
         if aiNumbers.isEmpty { return true }
         let localNumbers = Self.extractNumbers(from: localAnswer)
@@ -603,7 +611,50 @@ struct AIChatView: View {
         // 都只係跌返本機答案，唔會顯示錯數。
         let pattern = "[零一二兩三四五六七八九十百千萬億點廿卅]+(蚊|元|港幣|美元|%)"
             + "|[一二兩三四五六七八九十廿卅][百千萬億]"
+            // Overnight round25：「五十／廿五」冇百千萬億又冇
+            // 貨幣單位，以前抽唔到當冇作數；「幾百／上千／
+            // 成萬」同理。兩位以上中文數字後面跟日期／量詞
+            // （十二月、二十日、三個…）唔算金額，照放行。
+            + "|[零一二兩三四五六七八九十廿卅]{2,}"
+            + "(?![月日號年點分秒個筆次人歲天週])"
+            + "|幾[十百千萬億]|[上成][百千萬億]"
         return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// 英文拼寫金額／縮寫金額：本機答案一律阿拉伯數字，
+    /// 出現即係 AI 自己作數，拒絕跌返本機答案。「one
+    /// suggestion」呢類冇金額單位嘅數字詞唔入。
+    private static func containsSpelledOutAmount(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        let numberWord = "(?:zero|one|two|three|four|five|six|seven|eight|nine"
+            + "|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen"
+            + "|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty"
+            + "|sixty|seventy|eighty|ninety)"
+        let patterns = [
+            // five hundred / twenty thousand / a million
+            "\\b" + numberWord + "(?:[\\s-]+(?:and[\\s-]+)?" + numberWord + ")?"
+                + "[\\s-]+(?:hundred|thousand|million|billion)\\b",
+            "\\ba[\\s-]+(?:hundred|thousand|million|billion)\\b",
+            // fifty dollars / twenty-five percent / ten HKD
+            "\\b" + numberWord + "(?:[\\s-]+" + numberWord + ")?"
+                + "[\\s-]+(?:dollars?|hkd|usd|percent|per\\s+cent)\\b",
+            // twenty five（兩詞數字，本機一律阿拉伯數字）
+            "\\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+                + "[\\s-]+(?:one|two|three|four|five|six|seven|eight|nine)\\b",
+            // bare fifty / hundred（冇單位都係金額式寫法；
+            // 誤中只係跌返本機答案）
+            "\\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+                + "|hundred|thousand|million|billion)\\b",
+            // hundreds/thousands of dollars
+            "\\b(?:hundreds|thousands|millions|billions)\\s+of"
+                + "\\s+(?:dollars?|hkd|usd)\\b",
+            // 5k / 0.5k / 5千 / 5萬（抽數器只抽到 5／0.5）
+            "[0-9](?:\\.[0-9]+)?\\s*[kK]\\b",
+            "[0-9]\\s*[千萬億]"
+        ]
+        return patterns.contains {
+            lowered.range(of: $0, options: .regularExpression) != nil
+        }
     }
 
     // 由文字抽出全部十進制數字（金額／百分比／筆數），忽略千分位逗號。

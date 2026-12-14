@@ -19,10 +19,27 @@ extension FeatureStore {
     /// 隱藏結餘開咗就將入面嘅貨幣金額全部換成「****」，其餘文字保留。
     /// 數字金額先用 maskedBalanceText 處理，呢度只係補返已經拼成字串嘅情況。
     static func maskedText(_ text: String) -> String {
+        maskedText(text, hideBalances: hideBalances)
+    }
+
+    static func maskedText(_ text: String, hideBalances: Bool) -> String {
         if !hideBalances { return text }
         // Overnight round3：補返 HK$／$／¥ 等寫法（以前 HK$ 遮唔到）。
-        let pattern = "(HK\\$|NT\\$|MOP|RMB|HKD|USD|JPY|KRW|THB|CNY|EUR|GBP|AUD|SGD|\\$|¥|£|€) ?[0-9][0-9,]*(\\.[0-9]+)?"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        // Overnight round27：貨幣清單以前漏 TWD／CAD／NZD／CHF
+        // 等顯示貨幣，splitInfo 用嗰啲貨幣寫就原額照出；全形
+        // 字母／數字（ＨＫＤ １２８．００，銀行訊息常見）、
+        // 金額在前（128.00 HKD／128元）一樣漏。改為：任意三字
+        // 貨幣代碼（半形／全形）或貨幣符號 + Unicode 數字，
+        // 或者數字 + 元／蚊／圓／三字代碼。裸數字（筆數、日期）
+        // 照舊唔遮，唔好將「共 3 筆」遮爛。
+        let number = "\\p{Nd}[\\p{Nd},，]*(?:[.．]\\p{Nd}+)?"
+        let pattern = "(?:HK\\$|NT\\$|US\\$|[A-Z]{3}|[Ａ-Ｚ]{3}|\\$|¥|￥|£|€|₩|฿) ?"
+            + number
+            + "|" + number + " ?(?:元|蚊|圓|[A-Z]{3}(?![A-Z])|[Ａ-Ｚ]{3})"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            // 遮罩 regex 唔可用嗰陣寧願成段遮，唔好原文出街。
+            return "****"
+        }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "****")
     }
@@ -39,9 +56,18 @@ extension FeatureStore {
     static func maskedRawMessageText(_ text: String,
                                      hideBalances: Bool) -> String {
         if !hideBalances { return text }
-        let pattern = "[0-9][0-9,]*(\\.[0-9]+)?"
+        // Overnight round27：以前只認 ASCII 數字——全形數字
+        // （１２８．００、結餘 ５，０００，銀行訊息常見寫法）
+        // 同中文數字金額（港幣一百二十八元）全部繞過遮罩。
+        // 改認所有 Unicode 十進位數字＋全形分隔符；中文數字
+        // 只遮帶元／蚊／圓／円後綴嘅金額串，唔好遮爛「一田」
+        // 呢類商戶名。
+        let pattern = "\\p{Nd}[\\p{Nd},，]*(?:[.．]\\p{Nd}+)?"
+            + "|[零一二三四五六七八九十拾百佰千仟萬万億亿兩两]+"
+            + "(?=\\s*(?:元|蚊|圓|円))"
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return text
+            // 遮罩 regex 唔可用嗰陣寧願成段遮，唔好原文出街。
+            return "****"
         }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.stringByReplacingMatches(

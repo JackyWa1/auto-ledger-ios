@@ -683,7 +683,7 @@ enum RecurringFrequencyStore {
     }
 
     static func frequency(for rule: RecurringRule) -> String {
-        switch rule.frequencyRaw.lowercased() {
+        switch rule.normalizedFrequencyRaw {
         case "daily": return "每日"
         case "weekly": return "每週"
         case "monthly": return "每月"

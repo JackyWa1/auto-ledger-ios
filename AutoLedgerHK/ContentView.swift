@@ -1442,6 +1442,9 @@ struct LedgerView: View {
     }
 
     private func learnConfirmed(_ transaction: LedgerTransaction) {
+        // Round24：轉賬唔學（見 ConfirmLearningPolicy）。
+        guard ConfirmLearningPolicy.shouldLearn(
+            direction: transaction.direction) else { return }
         // Round16：全空格自訂名以前令 learn() 成條規則丟棄。
         let learnedCategory = transaction.displayedCategoryName
         FeatureStore.learn(merchant: transaction.merchant, categoryRaw: learnedCategory, accountName: transaction.accountName)

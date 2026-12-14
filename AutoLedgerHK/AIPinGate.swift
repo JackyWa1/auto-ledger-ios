@@ -95,6 +95,14 @@ enum AIPinStore {
             // lockRemainingSeconds 嘅 Int() 轉換 crash。
             guard value > 0, value.isFinite,
                   value < 253_402_300_800 else { return nil }
+            // Overnight round25：鎖定本身只係 60 秒。lockedUntil
+            // 遠過而家一小時以上（改過系統時間／損壞 defaults）
+            // 以前顯示封頂 3600 秒但實際鎖到天荒地老，入啱
+            // 密碼都解唔到。異常未來值當冇鎖定——改系統時間
+            // 本身已經可以繞過 epoch 鎖定，唔會弱化保安。
+            guard value <= Date().timeIntervalSince1970 + 3600 else {
+                return nil
+            }
             return Date(timeIntervalSince1970: value)
         }
         set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: lockedUntilKey) }

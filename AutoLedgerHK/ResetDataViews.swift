@@ -82,6 +82,10 @@ enum DataResetter {
             context.delete(transaction)
         }
         try context.save()
+        // Overnight round27：舊 sandbox store 副本（搬去 App
+        // Group 之後留低）同損壞隔離檔入面仲有成份舊帳，
+        // 重置要一齊刪，唔好「清空」完仲留一份喺裝置。
+        SharedModelContainer.purgeStaleStoreFiles()
         clearDefaults(defaults)
         if let groupDefaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
             groupDefaults.set(0, forKey: "widgetTodayExpenseMinor")

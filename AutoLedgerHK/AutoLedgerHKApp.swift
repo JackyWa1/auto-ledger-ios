@@ -7,6 +7,12 @@ struct AutoLedgerHKApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("faceIDEnabled") private var faceIDEnabled = false
+    // Overnight round27：資料庫損壞復原通知只彈一次（開 app
+    // 嗰陣 SharedModelContainer 已經決定好條復原路）。
+    @State private var showRecoveryNotice: Bool = {
+        _ = SharedModelContainer.shared
+        return SharedModelContainer.recoveryNotice != nil
+    }()
 
     init() {
         // v4.1.126：前景都彈 banner（冇 delegate 前景唔顯示）。
@@ -58,6 +64,14 @@ struct AutoLedgerHKApp: App {
                 // （鎖定緊保留，解鎖先切）。
                 guard let destination = DeepLinkPolicy.destination(for: url) else { return }
                 UserDefaults.standard.set(destination, forKey: "pendingDeepLinkDestination")
+            }
+            .alert(
+                AppLanguage.text("資料庫復原", "Database recovery"),
+                isPresented: $showRecoveryNotice
+            ) {
+                Button(AppLanguage.text("知道", "OK"), role: .cancel) {}
+            } message: {
+                Text(SharedModelContainer.recoveryNotice ?? "")
             }
         }
         // 同 App Intent 共用同一個 store，背景匯入嘅交易會即刻喺 UI 見到。

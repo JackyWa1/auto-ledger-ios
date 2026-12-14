@@ -2951,8 +2951,15 @@ enum BankMessageParser {
         // 開頭小數點一齊拎，嚴格驗證亦容許「.50」格式。
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
+        // Overnight round21：VND／IDR 點千分位（1.500.000）
+        // 數字串要連埋啲點一齊拎，唔好拎到「1.500」截段；
+        // 嚴格驗證嗰陣每組啱啱 3 位先當千分位。
+        let isDotThousandsCurrency = currencyCode == "VND"
+            || currencyCode == "IDR"
         guard let runRegex = try? NSRegularExpression(
-            pattern: "[0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?|\\.[0-9]+",
+            pattern: isDotThousandsCurrency
+                ? "[0-9]+(?:[.,][0-9]+)*|\\.[0-9]+"
+                : "[0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?|\\.[0-9]+",
             options: []),
             let runMatch = runRegex.firstMatch(in: text, range: fullRange) else { return nil }
         // 數字串前面緊貼逗號（「HKD ,50」）或者多一個小數點
@@ -2990,7 +2997,10 @@ enum BankMessageParser {
         let decimalPlaces = CurrencyMinorUnits
             .exponent(for: currencyCode) == 3 ? "1,3" : "1,2"
         guard let strictRegex = try? NSRegularExpression(
-            pattern: "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)"
+            pattern: (isDotThousandsCurrency
+                ? "[0-9]{1,3}(?:\\.[0-9]{3})+|"
+                : "")
+                + "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)"
                 + "(?:\\.[0-9]{" + decimalPlaces + "})?"
                 + "|\\.[0-9]{" + decimalPlaces + "}",
             options: []),
@@ -5309,6 +5319,16 @@ enum BankMessageParser {
         // 括號金額喺下面過濾走，唔好將原價括號當退款。
         let patternF = #"[\(（]\s*[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{1,2}|[0-9]+\.[0-9]{1,2}|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])\s*[\)）]"#
 
+        // Overnight round21 格式 G：越南盾／印尼盾本地寫法用
+        // 點做千分位（「VND 1.500.000」河內酒店、「Rp 250.000」），
+        // 格式 A 只容許逗號千分位＋1-2 位小數，呢啲金額以前
+        // 成條搵唔到被忽略。只俾 VND／IDR（零小數、點千分位
+        // 係官方格式）；JPY／KRW／港幣點係小數點，唔放寬，
+        // 「JPY 12.800」唔可以讀做 12800。金額在前（G2）一樣。
+        let patternG = #"(VND|IDR|₫|越南盾|印尼盾|(?<![A-Za-z])Rp)\s*(?:[^\p{L}\p{N}\s.,]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:\.[0-9]{3})+)(?![0-9])(?!,[0-9])(?!\.[0-9])"#
+        let patternG2 = #"(?<![0-9,.])([0-9]{1,3}(?:\.[0-9]{3})+)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(VND|IDR|₫|越南盾|印尼盾|(?<![A-Za-z])Rp(?![A-Za-z]))"#
+        collect(pattern: patternG, currencyGroup: 1, amountGroup: 2, in: nsMessage, into: &candidates)
+        collect(pattern: patternG2, currencyGroup: 2, amountGroup: 1, in: nsMessage, into: &candidates)
         collect(pattern: patternC, currencyGroup: 1, amountGroup: 2, in: nsMessage, into: &candidates)
         collect(pattern: patternC2, currencyGroup: 2, amountGroup: 1, in: nsMessage, into: &candidates)
         collect(pattern: patternA, currencyGroup: 1, amountGroup: 2, in: nsMessage, into: &candidates)
@@ -5396,7 +5416,16 @@ enum BankMessageParser {
             // VND／IDR）帶非零小數（JPY 12,800.50）以前靜靜
             // 四捨五入入帳；金額照入但標歧義待確認，唔好
             // 靜默改數，亦唔好成筆唔見。
+            // Overnight round21：VND／IDR 點千分位（1.500.000）
+            // 啲點唔係小數點，唔標歧義；真小數（VND 100.50）
+            // 照舊標待確認。
+            let isDotThousands = (currencyCode == "VND"
+                    || currencyCode == "IDR")
+                && amountToken.range(
+                    of: "^[0-9]{1,3}(\\.[0-9]{3})+$",
+                    options: .regularExpression) != nil
             if CurrencyMinorUnits.exponent(for: currencyCode) == 0,
+               !isDotThousands,
                let dot = amountToken.firstIndex(of: "."),
                amountToken[amountToken.index(after: dot)...]
                    .contains(where: { $0 != "0" }) {
@@ -5825,6 +5854,14 @@ enum BankMessageParser {
 
     private static func minorUnits(amountToken: String, currencyCode: String) -> Int? {
         var cleaned = amountToken.replacingOccurrences(of: ",", with: "")
+        // Overnight round21：VND／IDR 點千分位（1.500.000）
+        // 啲點係千分位唔係小數點，成串剝走先俾 Decimal；
+        // 單點小數（VND 100.50）唔符合每組 3 位，照舊當小數。
+        if currencyCode == "VND" || currencyCode == "IDR",
+           cleaned.range(of: "^[0-9]{1,3}(\\.[0-9]{3})+$",
+                         options: .regularExpression) != nil {
+            cleaned = cleaned.replacingOccurrences(of: ".", with: "")
+        }
         // Overnight Part A A1：子單位金額「.50」補返開頭 0
         // 先俾 Decimal，唔靠 Decimal(string:) 對開頭小數點
         // 嘅寬容程度。

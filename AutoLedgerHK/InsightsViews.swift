@@ -203,7 +203,8 @@ enum TrendCalculator {
                     high = mid - 1
                 }
             }
-            totals[low] += entry.minor
+            totals[low] = FeatureStore.saturatingAddMinor(
+                totals[low], entry.minor)
             counts[low] += 1
         }
 
@@ -244,8 +245,16 @@ enum TrendCalculator {
     }
 
     static func summary(of buckets: [TrendBucket]) -> TrendSummary {
-        let total = buckets.reduce(0) { $0 + $1.totalMinor }
-        let average = buckets.isEmpty ? 0 : Int((Double(total) / Double(buckets.count)).rounded())
+        let total = buckets.reduce(0) {
+            FeatureStore.saturatingAddMinor($0, $1.totalMinor)
+        }
+        // Overnight round22：total 飽和到 Int.max 嗰陣
+        // Double(total) 係 2^63，Int() overflow crash，
+        // 經 saturatingInt 夾返。
+        let average = buckets.isEmpty
+            ? 0
+            : FeatureStore.saturatingInt(
+                fromDouble: Double(total) / Double(buckets.count))
         // Round 8：同額取最早嗰個 bucket（舊註解寫全零回最後一個，同實際行為不符）。
         var maxBucket: TrendBucket? = nil
         for bucket in buckets {
@@ -308,7 +317,8 @@ enum BudgetCalculator {
         let daysInMonth = calendar.range(of: .day, in: .month, for: referenceDate)?.count ?? 30
         let dayOfMonth = calendar.component(.day, from: referenceDate)
         let remainingDays = max(1, daysInMonth - dayOfMonth + 1)
-        let remaining = monthlyBudgetMinor - monthSpentMinor
+        let remaining = FeatureStore.saturatingSubtractMinor(
+            monthlyBudgetMinor, monthSpentMinor)
         // Overnight round5 (Part C C8)：週預算逐日按嗰日所屬月份
         // 日數攤分（月預算 ÷ 該月日數 × 7 日加總）。以前成週用
         // 今日月份日數：跨月嗰週（例如 1/29 週一至 2/4）分子
@@ -326,8 +336,12 @@ enum BudgetCalculator {
                 weeklyExact += Double(monthlyBudgetMinor) / Double(monthDays)
             }
         }
-        let weekly = Int(weeklyExact.rounded())
-        let daily = Int((Double(remaining) / Double(remainingDays)).rounded())
+        // Overnight round22：極端預算／已花令 weeklyExact／
+        // daily 超出 Int 範圍嗰陣 Int() crash；經
+        // saturatingInt 夾返（正常預算不變）。
+        let weekly = FeatureStore.saturatingInt(fromDouble: weeklyExact)
+        let daily = FeatureStore.saturatingInt(
+            fromDouble: Double(remaining) / Double(remainingDays))
         return Result(
             monthlyBudgetMinor: monthlyBudgetMinor,
             weeklyBudgetMinor: weekly,
@@ -368,14 +382,16 @@ enum BudgetCalculator {
                   !transaction.isTrashed,
                   transaction.direction == .expense else { continue }
             let minor = FeatureStore.convertedMinor(for: transaction)
+            // Overnight round22：飽和加法（同 LedgerStats 一致），
+            // 損壞備份大量封頂額交易唔好 overflow crash 預算卡。
             if transaction.createdAt >= monthStart, transaction.createdAt < nextMonthStart {
-                monthSpent += minor
+                monthSpent = FeatureStore.saturatingAddMinor(monthSpent, minor)
             }
             if transaction.createdAt >= weekStart, transaction.createdAt < tomorrowStart {
-                weekSpent += minor
+                weekSpent = FeatureStore.saturatingAddMinor(weekSpent, minor)
             }
             if transaction.createdAt >= todayStart, transaction.createdAt < tomorrowStart {
-                todaySpent += minor
+                todaySpent = FeatureStore.saturatingAddMinor(todaySpent, minor)
             }
         }
 
@@ -1003,9 +1019,16 @@ struct MerchantRankEntry: Identifiable {
 /// 手動「Netflix」、匯入「 netflix 」係同一商戶，唔可以拆成三名。
 /// 顯示名取最常見嘅寫法；同頻優先有小寫字母嘅寫法，再按字典序，結果穩定。
 enum MerchantRankingCalculator {
-    /// 合併 key：trim + 小寫。空名回空字串，顯示嗰陣先換做「未命名商戶」。
+    /// 合併 key：trim + 同搜尋同一套 folding。空名回空字串，
+    /// 顯示嗰陣先換做「未命名商戶」。
+    /// Overnight round26：以前只 lowercased——全形「ＮＥＴＦＬＩＸ」、
+    /// 重音「Café／Cafe」、簡繁「麦当劳／麥當勞」、內部連續空白
+    /// 全部拆成唔同商戶，排行榜同搜尋結果對唔上。
     static func merchantKey(_ merchant: String) -> String {
-        merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        LedgerSearch.normalized(
+            merchant.components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " "))
     }
 
     static func ranking(
@@ -1026,11 +1049,14 @@ enum MerchantRankingCalculator {
                   !transaction.isTrashed,
                   transaction.direction == direction else { continue }
             let name = transaction.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = name.lowercased()
+            let key = merchantKey(name)
             grouped[key, default: []].append(transaction)
             let converted = FeatureStore.convertedMinor(for: transaction)
-            totals[key, default: 0] += converted
-            grandTotal += converted
+            // Overnight round26：飽和加法，同其他總額一致。
+            totals[key] = FeatureStore.saturatingAddMinor(
+                totals[key, default: 0], converted)
+            grandTotal = FeatureStore.saturatingAddMinor(
+                grandTotal, converted)
             if !name.isEmpty {
                 variants[key, default: [:]][name, default: 0] += 1
             }
@@ -1419,7 +1445,9 @@ struct WeeklySavingsSummary: Equatable {
     /// 今週比上週變化比例；上週零支出時 nil。
     var weekChangeRatio: Double? {
         guard lastWeekExpenseMinor > 0 else { return nil }
-        return Double(thisWeekExpenseMinor - lastWeekExpenseMinor) / Double(lastWeekExpenseMinor)
+        return Double(FeatureStore.saturatingSubtractMinor(
+            thisWeekExpenseMinor, lastWeekExpenseMinor))
+            / Double(lastWeekExpenseMinor)
     }
 }
 
@@ -1450,19 +1478,24 @@ enum WeeklySavingsCalculator {
                   transaction.direction == .expense else { continue }
             let minor = FeatureStore.convertedMinor(for: transaction)
             let date = transaction.createdAt
+            // Overnight round22：飽和加法，損壞大額數據唔 crash。
             if date >= thisWeekStart, date < tomorrowStart {
-                thisWeek += minor
+                thisWeek = FeatureStore.saturatingAddMinor(thisWeek, minor)
                 let custom = transaction.customCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let name = custom.isEmpty ? transaction.categoryRaw : custom
-                categoryTotals[name, default: 0] += minor
+                categoryTotals[name, default: 0] =
+                    FeatureStore.saturatingAddMinor(
+                        categoryTotals[name, default: 0], minor)
             }
             if date >= lastWeekStart, date < thisWeekStart {
-                lastWeek += minor
+                lastWeek = FeatureStore.saturatingAddMinor(lastWeek, minor)
             }
             if date >= monthStart, date < nextMonthStart {
-                monthExpense += minor
+                monthExpense = FeatureStore.saturatingAddMinor(
+                    monthExpense, minor)
                 if transaction.categoryRaw == ExpenseCategory.subscription.rawValue {
-                    subscriptionMonth += minor
+                    subscriptionMonth = FeatureStore.saturatingAddMinor(
+                        subscriptionMonth, minor)
                     subscriptionCount += 1
                 }
             }

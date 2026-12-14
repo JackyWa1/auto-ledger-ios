@@ -420,6 +420,47 @@ enum LedgerStats {
         return result
     }
 
+    /// Overnight round22：分類佔比整數百分比（最大餘數法）。
+    /// 以前逐行獨立四捨五入，三個各佔 1/3 嘅分類出 33+33+33
+    /// =99%、其他組合出 101%，同總額對唔上（fuzz 20,000 組
+    /// 約 35% 加唔到 100）。全部非負兼總和等於 grandTotal
+    /// 嗰陣保證加埋 100；有負數分類（退款相抵）就跌返逐行
+    /// 夾 0...100，唔扮加得埋。餘數同分嗰陣大額行先、
+    /// 再按原次序，結果穩定。
+    static func categorySharePercents(
+        totals: [Int], grandTotal: Int
+    ) -> [Int] {
+        guard grandTotal > 0, !totals.isEmpty else {
+            return totals.map { _ in 0 }
+        }
+        let sum = totals.reduce(0) {
+            FeatureStore.saturatingAddMinor($0, $1)
+        }
+        guard sum == grandTotal, totals.allSatisfy({ $0 >= 0 }) else {
+            return totals.map {
+                Int((min(max(Double($0) / Double(grandTotal), 0), 1)
+                    * 100).rounded())
+            }
+        }
+        let exact = totals.map { Double($0) / Double(grandTotal) * 100 }
+        var percents = exact.map { Int($0) }
+        var remaining = 100 - percents.reduce(0, +)
+        let order = totals.indices.sorted {
+            let leftRemainder = exact[$0] - Double(percents[$0])
+            let rightRemainder = exact[$1] - Double(percents[$1])
+            if leftRemainder != rightRemainder {
+                return leftRemainder > rightRemainder
+            }
+            if totals[$0] != totals[$1] { return totals[$0] > totals[$1] }
+            return $0 < $1
+        }
+        for index in order where remaining > 0 {
+            percents[index] += 1
+            remaining -= 1
+        }
+        return percents
+    }
+
     /// Round 8：統計快取簽名（FNV-1a，確定性，唔受 fetch 次序影響）。
     /// 舊快取 key 只睇交易筆數＋金額總和：改分類／商戶／日期／方向／狀態
     /// 但金額不變嗰陣，統計頁會繼續顯示舊快取。呢度涵蓋所有影響統計嘅欄位，

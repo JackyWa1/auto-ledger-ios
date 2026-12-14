@@ -115,6 +115,10 @@ struct CategoryItem: Codable {
 struct QueuedAction: Codable {
     var action: String
     var fingerprint: String
+    // Round24：交易日期同 fingerprint 一齊做身份（同 app
+    // WidgetSnapshot.QueuedAction 同步；同 fingerprint 多筆
+    // 嗰陣 app 先對得啱嗰一筆，唔會確認埋另一筆 pending）。
+    var date: Double? = nil
 }
 
 struct LedgerEntry: TimelineEntry {
@@ -141,7 +145,15 @@ struct LedgerEntry: TimelineEntry {
     var budgetPercent: Int { Int((budgetFraction * 100).rounded()) }
     var budgetLeftMinor: Int { max(0, budgetMinor - monthExpenseMinor) }
     var dailyAverageMinor: Int {
-        monthExpenseMinor / max(1, Calendar.current.component(.day, from: date))
+        // Overnight round22：同 app DailyAverageCalculator 一致
+        // 四捨五入（以前整數除法截尾）。Double(Int.max) 係
+        // 2^63，monthExpenseMinor 飽和嗰陣 Int(Double) crash，
+        // 要先比較再回 Int.max。
+        let days = max(1, Calendar.current.component(.day, from: date))
+        let average = (Double(monthExpenseMinor) / Double(days)).rounded()
+        if average >= Double(Int.max) { return Int.max }
+        if average <= Double(Int.min) { return Int.min }
+        return Int(average)
     }
     var currentPending: PendingItem? {
         guard !pendingItems.isEmpty else { return nil }
@@ -161,6 +173,36 @@ func saturatingAddMinor(_ lhs: Int, _ rhs: Int) -> Int {
     let (sum, overflow) = lhs.addingReportingOverflow(rhs)
     guard overflow else { return sum }
     return rhs > 0 ? Int.max : Int.min
+}
+
+/// Overnight round22：分類佔比整數百分比（最大餘數法，同 app
+/// LedgerStats.categorySharePercents 一致；widget target 冇共用
+/// code）。逐行獨立四捨五入三個 1/3 出 33+33+33=99%。
+func categorySharePercents(minors: [Int]) -> [Int] {
+    let total = minors.reduce(0) { saturatingAddMinor($0, $1) }
+    guard total > 0, !minors.isEmpty else { return minors.map { _ in 0 } }
+    guard minors.allSatisfy({ $0 >= 0 }) else {
+        return minors.map {
+            Int((min(max(Double($0) / Double(total), 0), 1) * 100).rounded())
+        }
+    }
+    let exact = minors.map { Double($0) / Double(total) * 100 }
+    var percents = exact.map { Int($0) }
+    var remaining = 100 - percents.reduce(0, +)
+    let order = minors.indices.sorted {
+        let leftRemainder = exact[$0] - Double(percents[$0])
+        let rightRemainder = exact[$1] - Double(percents[$1])
+        if leftRemainder != rightRemainder {
+            return leftRemainder > rightRemainder
+        }
+        if minors[$0] != minors[$1] { return minors[$0] > minors[$1] }
+        return $0 < $1
+    }
+    for index in order where remaining > 0 {
+        percents[index] += 1
+        remaining -= 1
+    }
+    return percents
 }
 
 enum SnapshotStore {
@@ -227,11 +269,49 @@ enum SnapshotStore {
     static func applyOptimistic(action: String, item: PendingItem) -> Bool {
         guard let d = defaults else { return false }
         var items = decode([PendingItem].self, key: "widgetPendingItemsJSON") ?? []
-        guard let removeIndex = items.firstIndex(where: { $0.fingerprint == item.fingerprint }) else {
+        // Round24：移除撳嗰一筆（fingerprint＋日期），唔係第一筆
+        // 同 fingerprint 嗰筆——日期唔同總額歸屬（今日／本週）會錯。
+        guard let removeIndex = items.firstIndex(where: {
+            $0.fingerprint == item.fingerprint && abs($0.date - item.date) <= 1
+        }) else {
             return false
         }
         items.remove(at: removeIndex)
         encode(items, key: "widgetPendingItemsJSON")
+        // Overnight round22：快照唔係今日寫嘅（過咗午夜未開
+        // app）就要先按日／週／月界歸零過期 bucket 再推進
+        // snapshotDay——以前直接加落尋日嘅今日總額，currentEntry
+        // 又因為 snapshotDay 唔係今日將今日遮做 0，啱啱確認嗰筆
+        // 喺 widget 完全唔見；跨月確認仲會加落上個月分類。
+        // 同 currentEntry 遮罩規則一致：唔同日今日歸零、唔同
+        // 星期一制週本週歸零、唔同月本月＋分類歸零。
+        let normalizeCalendar = Calendar.current
+        let normalizeNow = Date()
+        let snapshotDayValue = d.object(forKey: "widgetSnapshotDay") as? Double
+        let snapshotDate = snapshotDayValue.flatMap {
+            $0 > 0 ? Date(timeIntervalSince1970: $0) : nil
+        }
+        if snapshotDate.map({
+            normalizeCalendar.isDateInToday($0)
+        }) != true {
+            d.set(0, forKey: "widgetTodayExpenseMinor")
+            if snapshotDate.map({
+                isSameMondayWeek($0, normalizeNow,
+                                 calendar: normalizeCalendar)
+            }) != true {
+                d.set(0, forKey: "widgetWeekExpenseMinor")
+            }
+            if snapshotDate.map({
+                normalizeCalendar.isDate(
+                    $0, equalTo: normalizeNow, toGranularity: .month)
+            }) != true {
+                d.set(0, forKey: "widgetMonthExpenseMinor")
+                encode([CategoryItem](), key: "widgetCategoriesJSON")
+            }
+            d.set(normalizeCalendar.startOfDay(for: normalizeNow)
+                    .timeIntervalSince1970,
+                  forKey: "widgetSnapshotDay")
+        }
         d.set(max(0, d.integer(forKey: "widgetPendingCount") - 1), forKey: "widgetPendingCount")
         let idx = d.integer(forKey: "widgetPendingIndex")
         if idx >= items.count { d.set(max(0, items.count - 1), forKey: "widgetPendingIndex") }
@@ -279,9 +359,9 @@ enum SnapshotStore {
         return true
     }
 
-    static func queue(action: String, fingerprint: String) {
+    static func queue(action: String, fingerprint: String, date: Double) {
         var actions = decode([QueuedAction].self, key: "widgetQueuedActionsJSON") ?? []
-        actions.append(QueuedAction(action: action, fingerprint: fingerprint))
+        actions.append(QueuedAction(action: action, fingerprint: fingerprint, date: date))
         encode(actions, key: "widgetQueuedActionsJSON")
     }
 }
@@ -334,9 +414,13 @@ final class LedgerTransaction {
 
 enum WidgetActionPerformer {
     /// 直接寫共用 store 確認／忽略；掂唔到 store 就排隊等 app 套用。
-    static func perform(action: String, fingerprint: String) {
+    static func perform(action: String, fingerprint: String, date: Double) {
         let entry = SnapshotStore.currentEntry()
-        guard let item = entry.pendingItems.first(where: { $0.fingerprint == fingerprint }) else { return }
+        // Round24：fingerprint＋日期先係身份（同 fingerprint 可以
+        // 有多筆 pending，撳第二筆唔可以處理第一筆）。
+        guard let item = entry.pendingItems.first(where: {
+            $0.fingerprint == fingerprint && abs($0.date - date) <= 1
+        }) else { return }
         // OvernightD：標咗「請核對」嘅交易唔俾 widget 確認（忽略
         // 照得，用戶主動掉棄冇入錯帳風險）。要喺 app 逐筆核對，
         // 同批次確認排除 needsReview 一致。
@@ -360,12 +444,14 @@ enum WidgetActionPerformer {
             let context = ModelContext(container)
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint })
-            // OvernightD：同 fingerprint 可以有多筆（24 小時窗外相同
-            // 文字真重複消費、split 第一件繼承原指紋），揀待確認嗰筆。
+            // Round24：同 fingerprint 多筆嗰陣用日期對啱待確認嗰筆。
             // 快照過時（快照話唔使核對、store 已經標咗請核對）嗰陣
             // 直接寫都唔俾確認，排隊嗰邊 app 亦有同一守衛。
             let matches = (try? context.fetch(descriptor)) ?? []
-            if let tx = matches.first(where: { $0.statusRaw == "pending" && !$0.isTrashed }) {
+            if let tx = matches.first(where: {
+                $0.statusRaw == "pending" && !$0.isTrashed
+                    && abs($0.createdAt.timeIntervalSince1970 - item.date) <= 1
+            }) {
                 if action == "confirm" {
                     if !tx.needsReview {
                         tx.statusRaw = "confirmed"
@@ -384,7 +470,7 @@ enum WidgetActionPerformer {
         // 讀唔到）。app 套用嗰陣見到已確認會只補做呢啲，唔會重複入帳。
         // 直接寫唔到 store 嗰陣，排隊就係唯一入帳途徑，一樣要排。
         if !done || action == "confirm" {
-            SnapshotStore.queue(action: action, fingerprint: fingerprint)
+            SnapshotStore.queue(action: action, fingerprint: fingerprint, date: item.date)
         }
         WidgetCenter.shared.reloadAllTimelines()
     }
@@ -426,10 +512,14 @@ struct WidgetConfirmIntent: AppIntent {
     static var title: LocalizedStringResource = "Confirm Pending Transaction"
     static var isDiscoverable: Bool = false
     @Parameter(title: "Fingerprint") var fingerprint: String
-    init() { fingerprint = "" }
-    init(fingerprint: String) { self.fingerprint = fingerprint }
+    @Parameter(title: "Date") var date: Double
+    init() { fingerprint = ""; date = 0 }
+    init(fingerprint: String, date: Double) {
+        self.fingerprint = fingerprint
+        self.date = date
+    }
     func perform() async throws -> some IntentResult {
-        WidgetActionPerformer.perform(action: "confirm", fingerprint: fingerprint)
+        WidgetActionPerformer.perform(action: "confirm", fingerprint: fingerprint, date: date)
         return .result()
     }
 }
@@ -438,10 +528,14 @@ struct WidgetIgnoreIntent: AppIntent {
     static var title: LocalizedStringResource = "Ignore Pending Transaction"
     static var isDiscoverable: Bool = false
     @Parameter(title: "Fingerprint") var fingerprint: String
-    init() { fingerprint = "" }
-    init(fingerprint: String) { self.fingerprint = fingerprint }
+    @Parameter(title: "Date") var date: Double
+    init() { fingerprint = ""; date = 0 }
+    init(fingerprint: String, date: Double) {
+        self.fingerprint = fingerprint
+        self.date = date
+    }
     func perform() async throws -> some IntentResult {
-        WidgetActionPerformer.perform(action: "ignore", fingerprint: fingerprint)
+        WidgetActionPerformer.perform(action: "ignore", fingerprint: fingerprint, date: date)
         return .result()
     }
 }
@@ -746,7 +840,7 @@ struct LedgerWidgetView: View {
                             .accessibilityLabel(t("呢筆要請核對，請開 app 逐筆確認",
                                                   "This item needs review — open the app to confirm it"))
                     } else {
-                        Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint)) {
+                        Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint, date: item.date)) {
                             Text(t("✓ 確認", "✓ Confirm"))
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(Color(red: 52.0/255, green: 199.0/255, blue: 89.0/255))
@@ -759,7 +853,7 @@ struct LedgerWidgetView: View {
                             .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))",
                                                   "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor))"))
                     }
-                    Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint)) {
+                    Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint, date: item.date)) {
                         Text(t("× 忽略", "× Ignore"))
                             .font(.system(size: 13, weight: .bold)).foregroundStyle(WT.cream)
                             .frame(maxWidth: .infinity).frame(height: 36)
@@ -786,6 +880,9 @@ struct LedgerWidgetView: View {
     // 第3頁：分類圖表
     private var categoryPage: some View {
         let total = max(1, entry.categories.reduce(0) { saturatingAddMinor($0, $1.minor) })
+        // Overnight round22：佔比最大餘數法加埋 100%。
+        let sharePercents = categorySharePercents(
+            minors: entry.categories.map { $0.minor })
         return HStack(spacing: 12) {
             ZStack {
                 if entry.categories.isEmpty || entry.hideBalances {
@@ -821,7 +918,7 @@ struct LedgerWidgetView: View {
                             Text(moneyShort(cat.minor))
                                 .font(.system(size: 11.5, weight: .bold)).foregroundStyle(WT.cream)
                             Text(entry.hideBalances ? "****"
-                                 : "\(Int((Double(cat.minor) / Double(total) * 100).rounded()))%")
+                                 : "\(sharePercents[index])%")
                                 .font(.system(size: 11)).foregroundStyle(WT.muted)
                                 .frame(width: 34, alignment: .trailing)
                         }
@@ -830,7 +927,7 @@ struct LedgerWidgetView: View {
                         .accessibilityLabel((entry.isEnglish ? cat.nameEn : cat.name)
                             + " " + moneyShort(cat.minor) + " "
                             + (entry.hideBalances ? "****"
-                               : "\(Int((Double(cat.minor) / Double(total) * 100).rounded()))%"))
+                               : "\(sharePercents[index])%"))
                     }
                 }
             }

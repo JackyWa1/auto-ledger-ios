@@ -204,7 +204,10 @@ struct StatsView: View {
         var colors: [ExpenseCategory: Color] = [:]
         for bar in bars {
             for segment in bar.segments where segment.total > 0 {
-                legendTotals[segment.category, default: 0] += segment.total
+                legendTotals[segment.category, default: 0] =
+                    FeatureStore.saturatingAddMinor(
+                        legendTotals[segment.category, default: 0],
+                        segment.total)
                 if colors[segment.category] == nil {
                     colors[segment.category] = segmentColor(segment.category)
                 }
@@ -563,8 +566,15 @@ struct StatsView: View {
                     Text(AppLanguage.text("呢段期間未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records in this period.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 } else {
-                    ForEach(snapshot.categoryTotals) { item in
-                        breakdownRow(item, snapshot: snapshot)
+                    // Overnight round22：佔比用最大餘數法加埋 100%
+                    // （見 LedgerStats.categorySharePercents）。
+                    let sharePercents = LedgerStats.categorySharePercents(
+                        totals: snapshot.categoryTotals.map { $0.total },
+                        grandTotal: snapshot.grandTotal)
+                    ForEach(Array(snapshot.categoryTotals.enumerated()),
+                            id: \.element.id) { index, item in
+                        breakdownRow(item, snapshot: snapshot,
+                                     sharePercent: sharePercents[index])
                     }
                 }
             }
@@ -692,7 +702,7 @@ struct StatsView: View {
     }
 
     // v4.1.10：分類行照 Ching 款——色點＋logo＋名＋金額＋%＋›，下面幼進度條用分類色。
-    private func breakdownRow(_ item: LedgerStats.CategoryTotal, snapshot: Snapshot) -> some View {
+    private func breakdownRow(_ item: LedgerStats.CategoryTotal, snapshot: Snapshot, sharePercent: Int) -> some View {
         let percent = snapshot.grandTotal > 0 ? Double(item.total) / Double(snapshot.grandTotal) : 0
         let rowColor = snapshot.segmentColors[item.category] ?? segmentColor(item.category)
         return VStack(spacing: 8) {
@@ -710,7 +720,7 @@ struct StatsView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(hideBalances ? "****" : String(format: "%.0f%%", min(max(percent, 0), 1) * 100.0))
+                Text(hideBalances ? "****" : "\(sharePercent)%")
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(1)
@@ -977,7 +987,11 @@ enum DailyAverageCalculator {
             total = FeatureStore.saturatingAddMinor(
                 total, FeatureStore.convertedMinor(for: transaction))
         }
-        return Int((Double(total) / Double(elapsed)).rounded())
+        // Overnight round22：total 飽和到 Int.max 嗰陣
+        // Double(total) 係 2^63，Int() 直接 overflow crash；
+        // 經 saturatingInt 夾返（正常金額不變）。
+        return FeatureStore.saturatingInt(
+            fromDouble: Double(total) / Double(elapsed))
     }
 }
 
@@ -1029,7 +1043,9 @@ struct AIInsightsView: View {
         if previousMonthExpenseMinor <= 0 {
             return 0
         }
-        return Double(currentMonthExpenseMinor - previousMonthExpenseMinor) / Double(previousMonthExpenseMinor) * 100.0
+        return Double(FeatureStore.saturatingSubtractMinor(
+            currentMonthExpenseMinor, previousMonthExpenseMinor))
+            / Double(previousMonthExpenseMinor) * 100.0
     }
 
     private var dailyAverageMinor: Int {
@@ -1098,7 +1114,7 @@ struct AIInsightsView: View {
     private var alertText: String? {
         // C10：隱藏結餘時「已超支」本身都洩露預算狀態，跳過。
         if !hideBalances && budgetDisplayMinor > 0 && currentMonthExpenseMinor > budgetDisplayMinor {
-            return t("今個月已超支 ", "Over budget by ") + FeatureStore.maskedBalanceText(currentMonthExpenseMinor - budgetDisplayMinor) + t("，要留意喵。", " this month — watch out.")
+            return t("今個月已超支 ", "Over budget by ") + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(currentMonthExpenseMinor, budgetDisplayMinor)) + t("，要留意喵。", " this month — watch out.")
         }
         if subscriptionMonthlyMinor > 0 {
             return t("訂閱每月約 ", "Subscriptions cost about ") + FeatureStore.maskedBalanceText(subscriptionMonthlyMinor) + t("，記得定期檢查有冇唔用嘅訂閱喵。", " per month — review unused subscriptions regularly.")
@@ -1383,7 +1399,12 @@ struct AIInsightsView: View {
         chipQuestion = question.zh
         let answer: String
         if question.zh.hasPrefix("照現在") {
-            let projected = dailyAverageMinor * daysInSelectedMonth
+            // Overnight round25：dailyAverage 可以飽和到
+            // Int.max（損壞備份大額交易），直接乘日數
+            // overflow crash。經 saturatingInt 夾返。
+            let projected = FeatureStore.saturatingInt(
+                fromDouble: Double(dailyAverageMinor)
+                    * Double(daysInSelectedMonth))
             answer = t("按目前速度推算，月尾大約會用到 ", "At the current pace, month-end spending will be about ") + FeatureStore.maskedBalanceText(projected) + t("。呢個係用已記錄消費按日平均直線推出嘅粗略估計。", ". This is a rough straight-line projection from recorded spending.")
         } else {
             answer = LocalAIAnswer.answer(question: question.zh, transactions: ledgerTransactions)
@@ -1562,7 +1583,7 @@ struct AIInsightsView: View {
     private var statsRow: some View {
         HStack(spacing: 12) {
             statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
-            statCard(title: t("預算仲剩", "Budget left"), value: budgetDisplayMinor > 0 ? FeatureStore.maskedBalanceText(max(budgetDisplayMinor - currentMonthExpenseMinor, 0)) : t("未設定", "Not set"))
+            statCard(title: t("預算仲剩", "Budget left"), value: budgetDisplayMinor > 0 ? FeatureStore.maskedBalanceText(max(FeatureStore.saturatingSubtractMinor(budgetDisplayMinor, currentMonthExpenseMinor), 0)) : t("未設定", "Not set"))
         }
     }
 

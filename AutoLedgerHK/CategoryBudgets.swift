@@ -109,7 +109,10 @@ enum CategoryBudgetStore {
                 ? Double(spentMinor) / Double(budgetDisplayMinor) * 100.0
                 : 0
         }
-        var remainingMinor: Int { budgetDisplayMinor - spentMinor }
+        var remainingMinor: Int {
+            FeatureStore.saturatingSubtractMinor(
+                budgetDisplayMinor, spentMinor)
+        }
     }
 
     /// totalsByRaw：分類 rawValue → 本月支出（顯示貨幣 minor）。
@@ -228,7 +231,10 @@ struct CategoryBudgetStatsCard: View {
     private var statuses: [CategoryBudgetStore.Status] {
         var totalsByRaw: [String: Int] = [:]
         for item in totals {
-            totalsByRaw[item.category.rawValue, default: 0] += item.total
+            totalsByRaw[item.category.rawValue, default: 0] =
+                FeatureStore.saturatingAddMinor(
+                    totalsByRaw[item.category.rawValue, default: 0],
+                    item.total)
         }
         return CategoryBudgetStore.statuses(
             totalsByRaw: totalsByRaw,
@@ -265,7 +271,8 @@ struct CategoryBudgetStatsCard: View {
         switch status.level {
         case 2:
             return t("已超支 ", "Over by ")
-                + FeatureStore.maskedBalanceText(-status.remainingMinor)
+                + FeatureStore.maskedBalanceText(
+                    LedgerFormat.magnitudeMinor(status.remainingMinor))
         case 1:
             return t("接近上限・仲剩 ", "Near limit · ")
                 + FeatureStore.maskedBalanceText(status.remainingMinor)

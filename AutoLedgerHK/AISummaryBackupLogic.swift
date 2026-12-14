@@ -195,8 +195,12 @@ enum AISummaryContextBuilder {
             for (index, card) in owedCards.enumerated() {
                 let dueText: String
                 if card.daysUntilDue < 0 {
-                    dueText = t("已逾期 \(-card.daysUntilDue) 日",
-                                "overdue by \(-card.daysUntilDue) day(s)")
+                    // Overnight round25：-Int.min 直接 overflow
+                    // crash（損壞數據餵入純邏輯嗰陣）。
+                    let overdueDays = card.daysUntilDue == Int.min
+                        ? Int.max : -card.daysUntilDue
+                    dueText = t("已逾期 \(overdueDays) 日",
+                                "overdue by \(overdueDays) day(s)")
                 } else if card.daysUntilDue == 0 {
                     dueText = t("今日到期", "due today")
                 } else {
@@ -217,7 +221,11 @@ enum AISummaryContextBuilder {
         // 冇就淨分類名。
         var subcategoryTotals: [String: (total: Int, count: Int)] = [:]
         for entry in scoped where entry.direction == .expense {
-            let category = sanitizedName(entry.category)
+            // Overnight round25：分類名空（損壞數據）以前出
+            // 一行冇名嘅排行，Gemini 唔知係乜分類。
+            let rawCategory = sanitizedName(entry.category)
+            let category = rawCategory.isEmpty
+                ? t("其他", "Other") : rawCategory
             let subcategory = sanitizedName(entry.subcategory)
             let key = subcategory.isEmpty ? category : category + "/" + subcategory
             var bucket = subcategoryTotals[key] ?? (total: 0, count: 0)
@@ -277,7 +285,15 @@ enum AISummaryContextBuilder {
     static func sanitizedName(_ raw: String) -> String {
         let spaced = raw.unicodeScalars.map { scalar -> Character in
             if CharacterSet.controlCharacters.contains(scalar)
-                || CharacterSet.newlines.contains(scalar) {
+                || CharacterSet.newlines.contains(scalar)
+                // Overnight round25：零寬／雙向控制字元
+                // （U+200B–200F、202A–202E、2060–2064、FEFF）
+                // 唔喺 controlCharacters 入面，以前原封不動
+                // 入 prompt，可以夾帶睇唔到嘅指示文字。
+                || (0x200B...0x200F).contains(scalar.value)
+                || (0x202A...0x202E).contains(scalar.value)
+                || (0x2060...0x2064).contains(scalar.value)
+                || scalar.value == 0xFEFF {
                 return " "
             }
             return Character(scalar)

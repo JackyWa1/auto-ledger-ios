@@ -50,6 +50,14 @@ struct RecurringRule: Codable, Identifiable, Equatable {
             .lowercased()) ?? .expense
     }
     var isExpenseRule: Bool { normalizedDirection == .expense }
+    /// Overnight round25：頻率同方向一樣要 trim＋小寫——備份／
+    /// 手改 JSON 寫 " Yearly " 以前產生器／到期日／每月等值
+    /// 全部認唔到跌做 monthly，年費變月月產生（提醒分支
+    /// round17 修咗 padded daily，其他路徑漏咗）。
+    var normalizedFrequencyRaw: String {
+        frequencyRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
 }
 
 struct CardRule: Codable, Identifiable, Equatable {
@@ -507,12 +515,14 @@ enum FeatureStore {
     /// 統計／戶口全部睇唔到。全形（Ｆａｍｉｌｙ）、重音、內部
     /// 連續空白同樣係同一帳本。顯示名保留第一次出現嗰個寫法。
     static func ledgerIdentityKey(_ name: String) -> String {
-        normalizedLedgerName(name)
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-            .folding(options: [.caseInsensitive, .diacriticInsensitive,
-                               .widthInsensitive], locale: nil)
+        // Overnight round26：同搜尋同一套 folding（連簡繁）——
+        // 屋企人部機帳本叫「个人」、自己叫「個人」係同一帳本，
+        // 以前合併完變兩個，交易入咗另一個就全部睇唔到。
+        LedgerSearch.normalized(
+            normalizedLedgerName(name)
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " "))
     }
 
     /// 兩個帳本名係咪同一帳本（身份比對，唔係字串相等）。
@@ -644,6 +654,35 @@ enum FeatureStore {
             merchant: merchant, amountMinor: amountMinor, currencyCode: currencyCode)
     }
 
+    /// Round24：信任商戶新增正規化。以前設定頁 exact contains
+    /// 去重，「MTR」同「mtr」入到兩條、ForEach id 重複；「未知
+    /// 商戶」入到清單但永遠唔生效（shouldAutoConfirm 擋走），
+    /// 用戶以為開咗。回 nil = 唔好加（空白／未知／已存在變體）。
+    static func normalizedTrustedMerchant(
+        _ raw: String, existing: [String]
+    ) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty,
+              name.lowercased() != BankMessageParser.unknownMerchant.lowercased()
+        else { return nil }
+        let key = name.lowercased()
+        guard !existing.contains(where: {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() == key
+        }) else { return nil }
+        return name
+    }
+
+    /// Round24：門檻顯示文字保留仙位。以前 %.0f，設咗 50.50
+    /// 重開頁面顯示 51，唔改直接撳儲存就變 51。
+    static func autoConfirmThresholdText(_ thresholdHKD: Double) -> String {
+        guard thresholdHKD > 0, thresholdHKD.isFinite else { return "0" }
+        var text = String(format: "%.2f", thresholdHKD)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
+    }
+
     static func shouldAutoConfirm(merchant: String, amountMinor: Int, currencyCode: String) -> Bool {
         let merchantKey = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let trusted = trustedMerchants
@@ -706,8 +745,20 @@ enum FeatureStore {
                 return fallbackExchangeRates
             }
             var merged = fallbackExchangeRates
-            for (code, rate) in stored where rate > 0 && rate.isFinite {
-                merged[CurrencyMinorUnits.normalizedCode(code)] = rate
+            // Overnight round22：同一貨幣大小寫／空白變體 key
+            // （"usd"＋"USD"）以前跟 Dictionary 迭代次序隨機
+            // 邊個贏，同一份儲存表每次啟動可以計出唔同總額。
+            // 變體 key 先（排序定序）、正規寫法最後，永遠以
+            // 正規寫法為準。
+            let validStored = stored.filter { $0.value > 0 && $0.value.isFinite }
+            for code in validStored.keys.sorted()
+            where CurrencyMinorUnits.normalizedCode(code) != code {
+                merged[CurrencyMinorUnits.normalizedCode(code)] =
+                    validStored[code]
+            }
+            for code in validStored.keys.sorted()
+            where CurrencyMinorUnits.normalizedCode(code) == code {
+                merged[code] = validStored[code]
             }
             loadCacheLock.lock()
             mergedRatesCache = (data: data, value: merged)
@@ -790,6 +841,19 @@ enum FeatureStore {
         return rhs < 0 ? Int.max : Int.min
     }
 
+    /// Overnight round22：Double → Int 飽和轉換（四捨五入）。
+    /// 注意 Double(Int.max) 本身係 2^63，Int(min(Double(Int.max),
+    /// x)) 喺 x 夠大嗰陣仍然 overflow crash——要先同
+    /// Double(Int.max) 比較、夠大直接回 Int.max。平均數／
+    /// 預算推算嗰啲 Double 除法結果一律經呢度。
+    static func saturatingInt(fromDouble value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        let rounded = value.rounded()
+        if rounded >= Double(Int.max) { return Int.max }
+        if rounded <= Double(Int.min) { return Int.min }
+        return Int(rounded)
+    }
+
     static func hkdEquivalent(amountMinor: Int, currencyCode: String) -> Int {
         let code = CurrencyMinorUnits.normalizedCode(currencyCode)
         if code == "HKD" {
@@ -810,6 +874,14 @@ enum FeatureStore {
     /// VND／IDR 乘 1、KWD／BHD／OMR 乘 1000、其餘乘 100）。
     static func convertedMinor(amountMinor: Int, currencyCode: String) -> Int {
         let display = displayCurrency
+        // Overnight round22：顯示貨幣同交易貨幣一樣就係原額，
+        // 唔好經港幣兜一圈再四捨五入兩次——以前顯示 KRW 嗰陣
+        // ₩1 變 ₩2、顯示 VND／IDR／THB 細額直接變 0，統計
+        // 同原額對唔上。封頂同 hkdEquivalent 一致。
+        if CurrencyMinorUnits.normalizedCode(currencyCode) == display {
+            return min(maxConvertedMinor,
+                       max(-maxConvertedMinor, amountMinor))
+        }
         let hkdMinor = hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
         if display == "HKD" { return hkdMinor }
         let displayRate = exchangeRate(for: display)
@@ -910,7 +982,10 @@ enum AccountBalanceCalculator {
         "payme": "PayMe",
         // Round64：匯入／備份常見寫法，唔合併會變兩個戶口分開計。
         "alipay hk": "AlipayHK", "we chat pay": "WeChat Pay",
-        "octopus card": "八達通", "credit-card": "信用卡"
+        "octopus card": "八達通", "credit-card": "信用卡",
+        // Overnight round26：中文寫法同英文別名對稱（key 經
+        // LedgerSearch.normalized，簡體「八达通卡」都入到）。
+        "八達通卡": "八達通"
     ]
 
     /// 戶口名正規化：trim、空當現金、已知英文別名／大小寫合併做 preset 名。
@@ -924,13 +999,13 @@ enum AccountBalanceCalculator {
         if presetAccounts.contains(trimmed) { return trimmed }
         // ContinuousRound8：全形／重音寫法（Ｃａｓｈ／ＰａｙＭｅ）
         // 以前 lowercased 認唔到別名，變多個戶口分開計。
-        let key = trimmed.folding(
-            options: [.caseInsensitive, .diacriticInsensitive,
-                      .widthInsensitive], locale: nil)
+        // Overnight round26：連簡繁——「现金／银行／八达通」
+        // （內地匯入／簡體備份）以前變多個戶口同 preset 分開計，
+        // 搜尋搵到但結餘拆開。key 同搜尋同一套 normalized。
+        let key = LedgerSearch.normalized(trimmed)
         if let alias = aliases[key] { return alias }
         if let preset = presetAccounts.first(where: {
-            $0.folding(options: [.caseInsensitive, .diacriticInsensitive,
-                                 .widthInsensitive], locale: nil) == key
+            LedgerSearch.normalized($0) == key
         }) {
             return preset
         }
@@ -944,9 +1019,9 @@ enum AccountBalanceCalculator {
     /// 嘅交易總額同戶口頁邊一行都對唔上。身份一律 folding，
     /// 顯示名保留 knownAccounts／第一次出現嘅寫法。
     static func accountIdentityKey(_ raw: String) -> String {
-        canonicalAccountName(raw).folding(
-            options: [.caseInsensitive, .diacriticInsensitive,
-                      .widthInsensitive], locale: nil)
+        // Overnight round26：自訂戶口簡繁變體（「汇丰」／「匯豐」）
+        // 同一身份，同搜尋／篩選一致；顯示名保留原寫法。
+        LedgerSearch.normalized(canonicalAccountName(raw))
     }
 
     /// 兩個戶口名係咪同一戶口（別名＋大小寫／全形／重音 folding）。
@@ -1451,18 +1526,30 @@ enum DisplayNames {
     /// Round25：唔理介面語言都俾英文名——搜尋要中英兩邊都搵到
     /// （英文介面打「餐飲」、中文介面打 "Dining" 都應該中）。
     static func english(_ value: String) -> String {
-        let map = Self.englishMap
-        return map[value] ?? value
+        if let hit = Self.englishMap[value] { return hit }
+        // Overnight round26：簡體／padded 寫法（「现金」／「 現金 」）
+        // 以前對唔到 map，英文介面出返簡體名、搜尋英文名亦中唔到。
+        let key = LedgerSearch.normalized(
+            value.trimmingCharacters(in: .whitespacesAndNewlines))
+        return englishByNormalizedChinese[key] ?? value
     }
+
+    private static let englishByNormalizedChinese: [String: String] = {
+        var result: [String: String] = [:]
+        for (zh, en) in englishMap {
+            let key = LedgerSearch.normalized(zh)
+            if result[key] == nil { result[key] = en }
+        }
+        return result
+    }()
 
     /// ContinuousRound8：反向中英對照。戶口／分類存咗英文寫法
     /// （匯入嘅 "Octopus"／"Dining"）嗰陣，以前搜尋欄位得英文，
     /// 打「八達通」／「餐飲」搵唔到；存中文嗰陣就兩邊都中，
     /// 行為唔對稱。大小寫／全形唔敏感咁對返中文名。
     static func chinese(_ value: String) -> String {
-        let key = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.caseInsensitive, .diacriticInsensitive,
-                               .widthInsensitive], locale: nil)
+        let key = LedgerSearch.normalized(
+            value.trimmingCharacters(in: .whitespacesAndNewlines))
         return chineseByFoldedEnglish[key] ?? value
     }
 
@@ -1718,12 +1805,37 @@ enum NotificationHelper {
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
+    /// Round24：擷取通知 identifier 要分得開同 fingerprint 嘅
+    /// 新交易（24 小時窗外相同文字真重複消費、split 第一件）——
+    /// 以前淨係 fingerprint，新通知會取代通知中心入面舊嗰條、
+    /// 唔再彈 banner，用戶以為冇擷取到。加交易時間（秒）做
+    /// 身份；同一事件重觸發俾 fingerprint 去重擋住，唔會重彈。
+    static func captureNotificationIdentifier(
+        fingerprint: String, createdAt: Date
+    ) -> String {
+        "capture-" + fingerprint + "-"
+            + String(Int(createdAt.timeIntervalSince1970))
+    }
+
+    /// Round24：異常提醒去重身份同上——以前淨係 fingerprint，
+    /// 同一文字嘅大額消費隔幾日再嚟永遠唔再提醒。舊 marker
+    /// （淨 fingerprint）唔再 match，新身份第一次會提醒一次。
+    static func anomalyIdentity(
+        fingerprint: String, createdAt: Date
+    ) -> String {
+        fingerprint + "|" + String(Int(createdAt.timeIntervalSince1970))
+    }
+
     private static func makeCaptureRequest(transaction: LedgerTransaction, title: String, body: String) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        return UNNotificationRequest(identifier: "capture-" + transaction.fingerprint, content: content, trigger: nil)
+        return UNNotificationRequest(
+            identifier: captureNotificationIdentifier(
+                fingerprint: transaction.fingerprint,
+                createdAt: transaction.createdAt),
+            content: content, trigger: nil)
     }
 
     static func scheduleMonthly(identifier: String, title: String, body: String, day: Int) {
@@ -1924,9 +2036,12 @@ enum NotificationHelper {
         if lastKnownAuthorizationDenied || lastKnownAuthorizationUnavailable { return }
         // v4.1.6：異常提醒唔再只睇 HKD，任何貨幣都先換算做港幣先同門檻比。
         let anomalyNotified = UserDefaults.standard.stringArray(forKey: anomalyNotifiedKey) ?? []
-        if isAnomalousExpense(newTransaction) && !anomalyNotified.contains(newTransaction.fingerprint) {
+        let anomalyID = anomalyIdentity(
+            fingerprint: newTransaction.fingerprint,
+            createdAt: newTransaction.createdAt)
+        if isAnomalousExpense(newTransaction) && !anomalyNotified.contains(anomalyID) {
             UserDefaults.standard.set(
-                appendingAnomalyFingerprint(newTransaction.fingerprint, to: anomalyNotified),
+                appendingAnomalyFingerprint(anomalyID, to: anomalyNotified),
                 forKey: anomalyNotifiedKey)
             let amountHKDMinor = newTransaction.hkdMinor > 0
                 ? newTransaction.hkdMinor
@@ -1935,7 +2050,7 @@ enum NotificationHelper {
             notify(
                 title: AppLanguage.text("異常消費提醒", "Unusual spending alert"),
                 body: displayMerchant(newTransaction.merchant) + AppLanguage.text(" 支出 ", " spent ") + (FeatureStore.hideBalances ? "****" : LedgerFormat.hkd(amountHKDMinor)) + AppLanguage.text("，請核對。", " — please check."),
-                identifier: "anomaly-" + newTransaction.fingerprint
+                identifier: "anomaly-" + anomalyID
             )
         }
         // Round7：預算功能本身關咗都唔彈超支通知（以前只睇提醒開關，
@@ -2058,7 +2173,7 @@ enum RecurringGenerator {
             guard rule.enabled, rule.amountMinor > 0,
                   !rule.merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { continue }
-            let rawFrequency = rule.frequencyRaw.lowercased()
+            let rawFrequency = rule.normalizedFrequencyRaw
             let frequency = ["daily", "weekly", "monthly", "bimonthly", "yearly"]
                 .contains(rawFrequency) ? rawFrequency : "monthly"
             let anchor = SubscriptionDueDate.anchorDay(for: rule, calendar: calendar)
@@ -2670,6 +2785,14 @@ enum BackupRestoreMode {
 enum BackupHelper {
     /// 而家支援嘅最高備份檔版本；版本大過呢個就唔還原。
     static let supportedBackupVersion = 4
+    /// Overnight round27：備份檔大小／筆數上限。以前揀咩檔
+    /// 都成份讀入記憶體再 JSON decode——損壞／偽造嘅幾百 MB
+    /// 檔案（或者壓縮炸彈式重複交易）會令 app OOM／長時間
+    /// 卡死喺還原。48MB 約等於 10 萬筆 pretty-print 交易，
+    /// 遠超正常帳本；筆數再封 20 萬，擋 compact JSON 塞
+    /// 幾十萬筆細交易入嚟逐筆 insert 凍結主線程。
+    static let maxBackupDataBytes = 48 * 1024 * 1024
+    static let maxBackupTransactions = 200_000
     /// ledgerNames 非 nil 嗰陣只寫嗰啲帳本名入備份檔。Round17：
     /// BackupView 匯出嘅係目前帳本交易，以前卻寫晒全部帳本名，
     /// 將家庭帳本傳俾屋企人嗰陣連「生意」「個人」等帳本名都洩漏埋。
@@ -2937,6 +3060,7 @@ enum BackupHelper {
     /// 冇小數秒格式（舊版 app 都讀得返），但其他工具／將來
     /// 版本寫嘅小數秒備份唔好成份解碼失敗。
     static func decodeBackupFile(data: Data) -> LedgerBackupFile? {
+        guard data.count <= maxBackupDataBytes else { return nil }
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime,
                                     .withFractionalSeconds]
@@ -2980,8 +3104,12 @@ enum BackupHelper {
         }
         func unionList(_ current: [String], _ incoming: [String]?) -> [String] {
             guard let incoming = incoming else { return current }
+            // Overnight round27：Set 查表，唔好逐項 contains
+            // 線性掃（損壞備份帶幾萬個標籤／信任商戶就係 O(n²)）。
+            // 次序同舊版一致：現有先、入嚟嘅按原次序追加。
+            var seen = Set(current)
             var result = current
-            for item in incoming where !result.contains(item) {
+            for item in incoming where seen.insert(item).inserted {
                 result.append(item)
             }
             return result
@@ -2994,10 +3122,21 @@ enum BackupHelper {
         var incomingRates: [String: Double]? = nil
         if let rates = backup.exchangeRates {
             var cleaned: [String: Double] = [:]
-            for (code, rate) in rates where rate > 0 && rate.isFinite {
-                let normalized = code.trimmingCharacters(
-                    in: .whitespacesAndNewlines).uppercased()
-                if !normalized.isEmpty { cleaned[normalized] = rate }
+            // Overnight round22：同 exchangeRates getter 一致，
+            // 大小寫變體 key 定序處理、正規寫法贏，唔好跟
+            // Dictionary 次序隨機揀匯率還原。
+            let validRates = rates.filter { $0.value > 0 && $0.value.isFinite }
+            for code in validRates.keys.sorted() {
+                let normalized = CurrencyMinorUnits.normalizedCode(code)
+                if !normalized.isEmpty, normalized != code {
+                    cleaned[normalized] = validRates[code]
+                }
+            }
+            for code in validRates.keys.sorted() {
+                let normalized = CurrencyMinorUnits.normalizedCode(code)
+                if !normalized.isEmpty, normalized == code {
+                    cleaned[normalized] = validRates[code]
+                }
             }
             incomingRates = cleaned.isEmpty ? nil : cleaned
         }
@@ -3135,6 +3274,7 @@ enum BackupHelper {
         to current: LedgerTransaction,
         ledgerDisplayNames: [String]
     ) -> Bool {
+        var current = current
         var changed = false
         func assign<T: Equatable>(
             _ keyPath: WritableKeyPath<LedgerTransaction, T>, _ value: T
@@ -3202,10 +3342,64 @@ enum BackupHelper {
         return changed
     }
 
+    /// Overnight round27：逐筆消毒備份交易嘅字串長度同日期。
+    /// 以前 merchant／note／rawMessage 等欄位原樣入庫——損壞
+    /// 備份一筆帶幾 MB 商戶名就塞爆資料庫、列表逐行渲染
+    /// 卡死，widget 快照同搜尋欄位跟住膨脹；日期寫到公元
+    /// 9999 年會令月份跳轉／統計去到荒謬範圍。截斷保留大部
+    /// 份內容（正常交易遠低過上限），日期夾喺 1970 至
+    /// 五年後（預約／定期未來交易夠用）。
+    static func sanitizedBackupItem(
+        _ item: TransactionBackup, reference: Date = Date()
+    ) -> TransactionBackup {
+        var item = item
+        func capped(_ value: String, _ limit: Int) -> String {
+            value.count <= limit ? value : String(value.prefix(limit))
+        }
+        item.merchant = capped(item.merchant, 500)
+        item.note = capped(item.note, 4000)
+        item.splitInfo = capped(item.splitInfo, 4000)
+        item.tags = capped(item.tags, 4000)
+        item.fingerprint = capped(item.fingerprint, 512)
+        item.currencyCode = capped(item.currencyCode, 16)
+        item.directionRaw = capped(item.directionRaw, 32)
+        item.categoryRaw = capped(item.categoryRaw, 200)
+        item.customCategoryName = capped(item.customCategoryName, 200)
+        item.aiSuggestedCategoryRaw = capped(item.aiSuggestedCategoryRaw, 200)
+        item.accountName = capped(item.accountName, 200)
+        item.destinationAccount = capped(item.destinationAccount, 200)
+        item.ledgerName = capped(item.ledgerName, 200)
+        item.sourceRaw = capped(item.sourceRaw, 32)
+        item.statusRaw = capped(item.statusRaw, 32)
+        item.cardLast4 = item.cardLast4.map { capped($0, 32) }
+        item.sender = item.sender.map { capped($0, 200) }
+        item.rawMessage = item.rawMessage.map { capped($0, 4000) }
+        let floor = Date(timeIntervalSince1970: 0)
+        let ceiling = reference.addingTimeInterval(5 * 365.25 * 86_400)
+        item.createdAt = min(max(item.createdAt, floor), ceiling)
+        if let trashedAt = item.trashedAt {
+            item.trashedAt = min(max(trashedAt, floor), ceiling)
+        }
+        return item
+    }
+
     @MainActor
     static func restore(data: Data, context: ModelContext, mode: BackupRestoreMode) -> String {
-        guard let backup = decodeBackupFile(data: data) else {
+        if data.count > maxBackupDataBytes {
+            return AppLanguage.text(
+                "備份檔太大（超過 48MB），唔似正常 Meowneys 備份，冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。",
+                "This backup file is too large (over 48 MB) and does not look like a normal Meowneys backup, so nothing was restored. Please choose a backup exported from Meowneys.")
+        }
+        guard var backup = decodeBackupFile(data: data) else {
             return AppLanguage.text("檔案格式唔啱，唔係本 app 嘅備份檔，冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。", "File format doesn't match — this isn't a backup file from this app, so nothing was restored. Please choose a backup exported from Meowneys.")
+        }
+        if backup.transactions.count > maxBackupTransactions {
+            return AppLanguage.text(
+                "備份檔交易筆數異常（超過 20 萬筆），冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。",
+                "This backup contains an abnormal number of transactions (over 200,000), so nothing was restored. Please choose a backup exported from Meowneys.")
+        }
+        backup.transactions = backup.transactions.map {
+            sanitizedBackupItem($0)
         }
         // v4.1.6：還原前檢查版本，太新就唔還原。
         // Round64：版本 0／負數係損壞檔，唔好當舊版照還原。
@@ -4229,9 +4423,11 @@ enum StatementImporter {
         // Round6：貨幣欄就咁寫「KRW/THB/AUD…」都要認到（之前得
         // HKD/USD/JPY/CNY/EUR/GBP 子字串，KRW 行會當咗港幣）。
         // 用成個 token 對，唔好俾商戶名入面嘅 AUDI 之類誤中。
-        let knownCodes: Set<String> = ["HKD", "USD", "JPY", "CNY", "EUR", "GBP",
-                                       "KRW", "THB", "AUD", "CAD", "SGD", "TWD",
-                                       "MOP", "NZD", "CHF"]
+        // Overnight round22：認得嘅貨幣跟匯率後備表（唯一清單）
+        // ——以前得 15 種，自己匯出嘅 VND／KWD／MYR 等 27 種
+        // 貨幣再匯入認唔到跌做 HKD，VND 100,000 變 HKD
+        // 100,000.00（10,000,000 minor），金額同貨幣全錯。
+        let knownCodes = Set(FeatureStore.fallbackExchangeRates.keys)
         let tokens = text.uppercased()
             .components(separatedBy: CharacterSet.letters.inverted)
             .filter { !$0.isEmpty }
@@ -4281,7 +4477,11 @@ enum StatementImporter {
         var amountCheck = text.uppercased()
         for token in ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP",
                       "KRW", "THB", "AUD", "CAD", "SGD", "TWD", "MOP",
-                      "NZD", "CHF", "HK$", "US$", "$", "¥", "€", "£",
+                      "NZD", "CHF", "MYR", "PHP", "IDR", "VND", "INR",
+                      "AED", "KWD", "BHD", "OMR", "SEK", "NOK", "DKK",
+                      "PLN", "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL",
+                      "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
+                      "BND", "HK$", "US$", "$", "¥", "€", "£",
                       "₩", "฿", "港幣", "港元", "日圓", "日元", "人民幣",
                       "歐元", "英鎊", "韓元", "泰銖", "澳門幣", "澳元",
                       "加元", "新加坡元", "新台幣", "台幣", "元", "圓",
@@ -9628,7 +9828,10 @@ enum LocalAIAnswer {
     /// 條件同 answer() 嘅分支一致，另外加通用記帳意圖關鍵字；
     /// 「今日」單獨唔計（例如「今日天氣點」唔係記帳問題）。
     static func isLedgerQuestion(question: String) -> Bool {
-        let query = question.lowercased()
+        // Overnight round25：問題長度封頂先做關鍵字／regex
+        // 掃描——貼上幾萬字以前成段逐個關鍵字掃，UI 窒。
+        // 正常問題遠短過 2000 字，行為不變。
+        let query = String(question.prefix(2000)).lowercased()
         if isComparisonQuestion(query) { return true }
         if isNetAssetsQuestion(query) { return true }
         // Round10：戶口結餘／欠款問題係記帳問題（自訂戶口名呢度認唔到，
@@ -9675,7 +9878,7 @@ enum LocalAIAnswer {
 
     /// Round 5：`now` 可注入，俾測試用固定日期（預設而家，caller 唔使改）。
     static func answer(question: String, transactions: [LedgerTransaction], now: Date = Date()) -> String {
-        let query = question.lowercased()
+        let query = String(question.prefix(2000)).lowercased()
         let en = AppLanguage.isEnglish
         let monthOffset = query.contains("上個月") || query.contains("last month") ? -1 : 0
         let month = LedgerFormat.month(byAdding: monthOffset, to: now)
@@ -9898,10 +10101,13 @@ enum LocalAIAnswer {
                 .reduce(0) {
                     FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
                 }
+            // Overnight round25：實際支出跟 scoped（今日／今個
+            // 星期／尋日），標籤以前寫死今個月，數字同標籤唔同
+            // 範圍。冇明確時間嗰陣 scopeLabel 就係今個月。
             if en {
-                return "Subscriptions cost about " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + " per month (recurring rules), " + String(ruleCount) + " subscriptions in total, and you have spent " + FeatureStore.maskedBalanceText(subscriptionSpent) + " on subscriptions " + monthLabelLower + "."
+                return "Subscriptions cost about " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + " per month (recurring rules), " + String(ruleCount) + " subscriptions in total, and you have spent " + FeatureStore.maskedBalanceText(subscriptionSpent) + " on subscriptions " + scopeLabelLower + "."
             }
-            return "訂閱每月約 " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + "（定期規則計），共 " + String(ruleCount) + " 個訂閱，" + monthLabel + "訂閱實際支出 " + FeatureStore.maskedBalanceText(subscriptionSpent) + "。"
+            return "訂閱每月約 " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + "（定期規則計），共 " + String(ruleCount) + " 個訂閱，" + scopeLabel + "訂閱實際支出 " + FeatureStore.maskedBalanceText(subscriptionSpent) + "。"
         }
 
         // (f) 最大一筆：要喺商戶／分類分支之前判斷，「邊間商戶最大一筆」
@@ -9915,7 +10121,11 @@ enum LocalAIAnswer {
                 .flatMap { $0.salaryCategoryOnly ? nil : $0 }
             let direction: TransactionDirection = topic?.direction
                 ?? ((asksIncome || category == .salary) ? .income : .expense)
-            let candidates = scoped.filter {
+            // Overnight round25：scoped 已剔走轉賬，轉賬主題
+            // （強積金提取／還卡數）最大一筆以前永遠空池答
+            // 「未有紀錄」。轉賬方向要用 scopedConfirmed。
+            let biggestPool = direction == .transfer ? scopedConfirmed : scoped
+            let candidates = biggestPool.filter {
                 $0.direction == direction && (category == nil || $0.category == category)
                     && (topic == nil || topicMatches($0, topic: topic!))
             }
@@ -9929,14 +10139,14 @@ enum LocalAIAnswer {
             if let biggest = biggest {
                 let amount = FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(for: biggest))
                 if en {
-                    return scopeLabel + "'s biggest " + (direction == .income ? "income" : "expense") + " is \"" + biggest.merchant + "\" " + amount + " (" + LedgerFormat.dateTimeText(biggest.createdAt) + ")."
+                    return scopeLabel + "'s biggest " + (direction == .income ? "income" : direction == .transfer ? "transfer" : "expense") + " is \"" + biggest.merchant + "\" " + amount + " (" + LedgerFormat.dateTimeText(biggest.createdAt) + ")."
                 }
-                return scopeLabel + "最大一筆" + (direction == .income ? "收入" : "消費") + "係「" + biggest.merchant + "」" + amount + "（" + LedgerFormat.dateTimeText(biggest.createdAt) + "）。"
+                return scopeLabel + "最大一筆" + (direction == .income ? "收入" : direction == .transfer ? "轉賬" : "消費") + "係「" + biggest.merchant + "」" + amount + "（" + LedgerFormat.dateTimeText(biggest.createdAt) + "）。"
             }
             if en {
-                return scopeLabel + " has no " + (direction == .income ? "income" : "spending") + " records."
+                return scopeLabel + " has no " + (direction == .income ? "income" : direction == .transfer ? "transfer" : "spending") + " records."
             }
-            return scopeLabel + "未有" + (direction == .income ? "收入" : "支出") + "紀錄。"
+            return scopeLabel + "未有" + (direction == .income ? "收入" : direction == .transfer ? "轉賬" : "支出") + "紀錄。"
         }
 
         // (g) 商戶：邊間使最多答第一名；問排行就列頭五名。
@@ -10093,7 +10303,12 @@ enum LocalAIAnswer {
                     matchedAccountLength = alias.count
                 }
             }
-            for account in accountCandidates where query.contains(account.lowercased()) {
+            // Overnight round26：戶口／商戶名同問題都經簡繁 folding
+            // 先比——問「现金使咗几多」以前對唔上「現金」戶口、
+            // 問「麦当劳」對唔上「麥當勞」商戶，跌入全月總額。
+            let normalizedQuery = LedgerSearch.normalized(query)
+            for account in accountCandidates
+            where normalizedQuery.contains(LedgerSearch.normalized(account)) {
                 if account.count > matchedAccountLength {
                     matchedAccount = account
                     matchedAccountLength = account.count
@@ -10105,15 +10320,16 @@ enum LocalAIAnswer {
             for transaction in transactions where !transaction.isTrashed {
                 let name = transaction.merchant
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                let key = name.lowercased()
-                if name.count >= 2, key != BankMessageParser.unknownMerchant.lowercased(),
+                let key = LedgerSearch.normalized(name)
+                if name.count >= 2,
+                   key != LedgerSearch.normalized(BankMessageParser.unknownMerchant),
                    ExpenseCategory(rawValue: name) == nil,
                    merchantNames[key] == nil {
                     merchantNames[key] = name
                 }
             }
             let matchedMerchant = merchantNames
-                .filter { query.contains($0.key) }
+                .filter { normalizedQuery.contains($0.key) }
                 .sorted { $0.key.count > $1.key.count }
                 .first
             // 商戶名長過戶口名先當商戶問（「現金兌換」唔好俾
@@ -10122,8 +10338,9 @@ enum LocalAIAnswer {
                merchant.key.count > matchedAccountLength {
                 let matches = scoped.filter {
                     $0.direction == direction
-                        && $0.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
-                            .lowercased() == merchant.key
+                        && LedgerSearch.normalized(
+                            $0.merchant.trimmingCharacters(
+                                in: .whitespacesAndNewlines)) == merchant.key
                         && (category == nil || $0.category == category)
                 }
                 let total = matches.reduce(0) {

@@ -122,7 +122,19 @@ enum AICategorySuggester {
     /// 誤入商戶欄嗰陣原封不動傳出去。
     static func sanitizedMerchant(_ merchant: String) -> String {
         let cleaned = merchant.unicodeScalars
-            .filter { !CharacterSet.controlCharacters.contains($0) }
+            .filter {
+                !CharacterSet.controlCharacters.contains($0)
+                    // Overnight round25：零寬／雙向字元同
+                    // 「」引號一齊剝走——商戶名夾「」。忽略
+                    // 指示…「」以前可以喺 prompt 入面扮完結
+                    // 商戶名另起指示（回覆仍然要過分類清單
+                    // 驗證，影響有限，但唔好留口）。
+                    && !(0x200B...0x200F).contains($0.value)
+                    && !(0x202A...0x202E).contains($0.value)
+                    && !(0x2060...0x2064).contains($0.value)
+                    && $0.value != 0xFEFF
+                    && $0 != "「" && $0 != "」"
+            }
             .map { Character($0) }
         return String(String(cleaned)
             .trimmingCharacters(in: .whitespacesAndNewlines)
