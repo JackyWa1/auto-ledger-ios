@@ -381,33 +381,22 @@ struct TransactionEditorView: View {
     }
 
     private var accountOptions: [String] {
-        var options = presetAccounts
-        // PerfRound4：Set 查 membership；以前 5000 筆交易逐筆
-        // options.contains 線性掃（戶口多嗰陣 O(N×A)），次序／結果不變。
-        var seen = Set(options)
-        // v4.1.11：匯入／自訂戶口都要揀到（customAccounts + 交易出現過嘅戶口）。
-        // Round8：空／全空格戶口名唔入選項——以前會出空白行，
-        // 轉入戶口 picker 仲會有兩個 tag ""（外部＋空戶口）撞 id。
-        for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
-        where !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && seen.insert(name).inserted {
-            options.append(name)
-        }
+        // v4.1.11：匯入／自訂戶口都要揀到（customAccounts +
+        // 交易出現過嘅戶口）。Overnight round42：按戶口身份
+        // 去重（現金／Cash、Mox／mox 唔再出兩行），但現值
+        // 寫法保留俾 picker tag 對位；實質空白名唔入選項。
+        var names = presetAccounts
+        names += UserDefaults.standard
+            .stringArray(forKey: "customAccounts") ?? []
         for item in allTransactions {
-            if !item.accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               seen.insert(item.accountName).inserted {
-                options.append(item.accountName)
-            }
-            if !item.destinationAccount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               seen.insert(item.destinationAccount).inserted {
-                options.append(item.destinationAccount)
-            }
+            names.append(item.accountName)
+            names.append(item.destinationAccount)
         }
-        if !accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           seen.insert(accountName).inserted {
-            options.append(accountName)
-        }
-        return options
+        names.append(accountName)
+        names.append(destinationAccount)
+        return AccountBalanceCalculator.deduplicatedAccountOptions(
+            names,
+            preservingExact: [accountName, destinationAccount])
     }
 
     private var amountMinor: Int? {
@@ -444,12 +433,12 @@ struct TransactionEditorView: View {
         // 結餘淨額零，用戶以為轉走咗）。空來源結餘當現金計，
         // 所以空→現金都係自己轉俾自己；目的地空先係轉出外部。
         guard direction == .transfer,
-              !destination.trimmingCharacters(
-                in: .whitespacesAndNewlines).isEmpty else {
+              !AccountBalanceCalculator
+                .isBlankAccountName(destination) else {
             return false
         }
-        let effectiveSource = source.trimmingCharacters(
-            in: .whitespacesAndNewlines).isEmpty ? "現金" : source
+        let effectiveSource = AccountBalanceCalculator
+            .isBlankAccountName(source) ? "現金" : source
         return AccountBalanceCalculator.matchesAccount(
             effectiveSource, destination)
     }
@@ -463,8 +452,8 @@ struct TransactionEditorView: View {
     private var destinationAccountOptions: [String] {
         // Overnight round10：別名寫法都排除，唔好俾揀 Cash
         // 轉去現金呢種自己轉俾自己；空來源當現金，一併排除。
-        let effectiveSource = accountName.trimmingCharacters(
-            in: .whitespacesAndNewlines).isEmpty ? "現金" : accountName
+        let effectiveSource = AccountBalanceCalculator
+            .isBlankAccountName(accountName) ? "現金" : accountName
         return accountOptions.filter {
             !AccountBalanceCalculator.matchesAccount($0, effectiveSource)
         }

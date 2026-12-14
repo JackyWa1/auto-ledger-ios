@@ -529,7 +529,11 @@ enum FeatureStore {
     /// 交易入咗其中一個、帳目頁睇緊另一個，成個家庭帳本「唔見咗」；
     /// 重複名仲令 Picker／ForEach 嘅 id 撞名。
     static func normalizedLedgerName(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round42：零寬／雙向控制字元唔係 whitespace，
+        // trim 唔走——「\u{200B}家庭」以前係另一個帳本、淨零寬
+        // 字元嘅名仲入到清單變睇唔到嘅帳本。寫入前剝走。
+        LedgerSearch.strippingInvisibleFormatCharacters(name)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// ContinuousRound8：帳本身份 key。LedgersView 新增嗰陣一早
@@ -1022,7 +1026,12 @@ enum AccountBalanceCalculator {
     static func canonicalAccountName(_ raw: String) -> String {
         // Round64：內部連續空白／全形空白壓做一個空格，
         // "WeChat  Pay" 同 preset 係同一戶口。
-        let trimmed = raw.components(separatedBy: .whitespacesAndNewlines)
+        // Overnight round42：先剝不可見格式字元（貼上黐住嘅
+        // 零寬空格等），「現金\u{200B}」先認得返 preset、
+        // 淨零寬字元嘅名當空（現金），唔好變睇唔到嘅戶口。
+        let trimmed = LedgerSearch
+            .strippingInvisibleFormatCharacters(raw)
+            .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }.joined(separator: " ")
         if trimmed.isEmpty { return "現金" }
         if presetAccounts.contains(trimmed) { return trimmed }
@@ -1053,19 +1062,62 @@ enum AccountBalanceCalculator {
         LedgerSearch.normalized(canonicalAccountName(raw))
     }
 
+    /// Overnight round42：戶口名係咪實質空白（空／全空格／
+    /// 淨不可見格式字元）。目的地實質空白 = 轉出外部、
+    /// 來源實質空白 = 現金，兩邊都要用同一把尺，唔好
+    /// 零寬字元目的地喺結餘當現金、喺篩選當外部。
+    static func isBlankAccountName(_ raw: String) -> Bool {
+        LedgerSearch.strippingInvisibleFormatCharacters(raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+    }
+
     /// 兩個戶口名係咪同一戶口（別名＋大小寫／全形／重音 folding）。
     /// 空目的地唔係現金戶口：呼叫方要先分開處理空字串，
     /// 呢度空對空都唔當相等，免轉賬目的地誤配。
     static func matchesAccount(_ lhs: String, _ rhs: String) -> Bool {
         if lhs == rhs {
-            return !lhs.trimmingCharacters(
-                in: .whitespacesAndNewlines).isEmpty
+            return !isBlankAccountName(lhs)
         }
-        if lhs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || rhs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if isBlankAccountName(lhs) || isBlankAccountName(rhs) {
             return false
         }
         return accountIdentityKey(lhs) == accountIdentityKey(rhs)
+    }
+
+    /// Overnight round42：戶口選項按身份去重（preset「現金」
+    /// 同匯入「Cash」／自訂「mox」同交易「Mox」以前 exact
+    /// 去重，picker／篩選選單出兩行同一戶口，揀邊行結果
+    /// 一樣但用戶以為係兩個戶口）。保留第一次出現寫法；
+    /// preservingExact 入面嘅現值寫法就算身份重複都保留，
+    /// 唔係 picker 嘅 tag 對唔上選項會變空白。實質空白
+    /// 名唔入選項（轉入 picker 會有兩個 tag "" 撞 id）。
+    static func deduplicatedAccountOptions(
+        _ names: [String],
+        preservingExact: Set<String> = []
+    ) -> [String] {
+        var result: [String] = []
+        var seenKeys: Set<String> = []
+        var seenExact: Set<String> = []
+        // 交易戶口名重複率好高，identity key 按原字串 cache，
+        // 唔好逐筆 folding（5000 筆編輯頁開啟）。
+        var keyCache: [String: String] = [:]
+        for name in names where !isBlankAccountName(name) {
+            if seenExact.contains(name) { continue }
+            let key: String
+            if let cached = keyCache[name] {
+                key = cached
+            } else {
+                key = accountIdentityKey(name)
+                keyCache[name] = key
+            }
+            if seenKeys.insert(key).inserted
+                || preservingExact.contains(name) {
+                result.append(name)
+                seenExact.insert(name)
+            }
+        }
+        return result
     }
 
     static func balances(
@@ -1129,8 +1181,7 @@ enum AccountBalanceCalculator {
                     totals[source, default: 0], converted)
             case .transfer:
                 let destinationRaw = transaction.destinationAccount
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if destinationRaw.isEmpty {
+                if isBlankAccountName(destinationRaw) {
                     // 未指定目的地 = 錢離開咗已追蹤戶口（轉俾人／外部還款）。
                     totals[source] = FeatureStore.saturatingSubtractMinor(
                         totals[source, default: 0], converted)
@@ -1248,8 +1299,7 @@ enum AccountBalanceCalculator {
     static func belongsToAccount(
         _ transaction: LedgerTransaction, account: String
     ) -> Bool {
-        let source = transaction.accountName
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let source = isBlankAccountName(transaction.accountName)
             ? "現金" : transaction.accountName
         if matchesAccount(source, account) { return true }
         return transaction.direction == .transfer
@@ -1262,8 +1312,7 @@ enum AccountBalanceCalculator {
         for transaction: LedgerTransaction, account: String
     ) -> Int {
         let converted = FeatureStore.convertedMinor(for: transaction)
-        let source = transaction.accountName
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let source = isBlankAccountName(transaction.accountName)
             ? "現金" : transaction.accountName
         let sourceMatches = matchesAccount(source, account)
         switch transaction.direction {
@@ -1295,7 +1344,8 @@ enum OpeningBalanceParser {
         // ＨＫ＄888）先 width-fold 做半形。以前全形括號負數
         // 認唔到，跌落中文金額 fallback 食咗入面個正數，
         // 欠款期初結餘靜靜雞變正資產；全形負號就回 nil 儲唔到。
-        var trimmed = text
+        var trimmed = LedgerSearch
+            .strippingInvisibleFormatCharacters(text)
             .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return 0 }
@@ -1311,14 +1361,18 @@ enum OpeningBalanceParser {
                 in: .whitespacesAndNewlines)
             if trimmed.hasPrefix("(") && trimmed.hasSuffix(")")
                 && trimmed.count >= 2 {
-                if parenSeen || negative { return nil }
+                // Overnight round42：括號已經係負數標記，前面
+                // 有任何符號（+(5) 以前照收做負數、-(5) 就拒）
+                // 都係雙重標記，唔好估用戶想要正定負。
+                if parenSeen || signSeen { return nil }
                 parenSeen = true
                 negative = true
                 trimmed = String(trimmed.dropFirst().dropLast())
                 continue
             }
             if let first = trimmed.first, "-−–+".contains(first) {
-                if signSeen { return nil }
+                // 括號入面再加符號（(+5)／(-5)）同樣雙重標記。
+                if signSeen || parenSeen { return nil }
                 signSeen = true
                 if first != "+" {
                     if negative { return nil }
@@ -1355,6 +1409,13 @@ enum OpeningBalanceParser {
             return 0
         }
         guard let minor = SplitCalculator.parseAmountMinor(trimmed, currencyCode: "HKD") else {
+            return nil
+        }
+        // Overnight round42：超過結餘封頂（maxConvertedMinor）
+        // 以前照儲存，balances() 用嗰陣夾到封頂、編輯頁顯示
+        // 封頂值，再儲存就靜靜雞截斷用戶入嘅數。入嗰陣就
+        // 拒絕出錯誤訊息，等用戶改返合理金額。
+        guard minor <= FeatureStore.maxConvertedMinor else {
             return nil
         }
         return negative ? -minor : minor
@@ -1666,14 +1727,24 @@ enum NotificationHelper {
     /// 預算／異常去重 marker 唔可以喺明知彈唔到嗰陣消耗咗：
     /// 用戶之後去 iOS 設定開返通知，同一月／同一筆要仲提醒到。
     /// 預設 false（未查過就照舊行為，唔擋通知）。
-    // Overnight round13 編譯風險審計：全 app 唯一未標隔離嘅
-    // stored static var（其餘快取 Round15 已標 nonisolated(unsafe)）。
-    // 寫入點包括通知授權 completion（背景 queue）、讀取點喺
-    // 主線程同測試，@MainActor 會整爛現有 call site；Bool
-    // 讀寫本身原子性足夠，標 nonisolated(unsafe) 同其他
-    // static 快取一致，唔俾 Swift 6 concurrency checking
-    // 將佢當唔安全 static mutable state 警告／報錯。
-    nonisolated(unsafe) static var lastKnownAuthorizationDenied = false
+    /// Round43 fuzz：改做 UserDefaults 持久化。以前係 process
+    /// 內 static，背景 App Intent 擷取係全新 process、static
+    /// 歸零做 false——就算前景一早知授權被拒／未決定，背景
+    /// checkBudgetAndAnomaly 照樣消耗預算／異常去重 marker，
+    /// 開返授權都唔再提醒（round31 殘餘 4）。持久化之後
+    /// 背景 process 讀得返上次已知狀態；授權批咗嗰陣
+    /// request／refresh 會寫返 false。UserDefaults 讀寫
+    /// thread-safe，背景 queue 寫、主線程讀都得。
+    static var lastKnownAuthorizationDenied: Bool {
+        get {
+            UserDefaults.standard.bool(
+                forKey: "notificationAuthorizationDeniedKnown")
+        }
+        set {
+            UserDefaults.standard.set(
+                newValue, forKey: "notificationAuthorizationDeniedKnown")
+        }
+    }
 
     /// Overnight round17：最近一次已知系統授權係咪「而家彈唔到」
     /// （被拒、未決定或者未知狀態）。未決定嗰陣即時通知同
@@ -1681,7 +1752,18 @@ enum NotificationHelper {
     /// 以前只擋 denied，用戶未答授權框／未被問過嗰陣彈嘅
     /// 預算／異常／卡補排會靜靜消失，開返授權都唔再提醒。
     /// 預設 false（未查過就照舊行為，唔擋通知）。
-    nonisolated(unsafe) static var lastKnownAuthorizationUnavailable = false
+    /// Round43：同上持久化，背景 process 唔好歸零。
+    static var lastKnownAuthorizationUnavailable: Bool {
+        get {
+            UserDefaults.standard.bool(
+                forKey: "notificationAuthorizationUnavailableKnown")
+        }
+        set {
+            UserDefaults.standard.set(
+                newValue,
+                forKey: "notificationAuthorizationUnavailableKnown")
+        }
+    }
 
     /// 只可以喺用家睇得到嘅場合呼叫（開 app／引導頁關閉／設定頁開掣）；
     /// App Intent 背景擷取唔可以呼叫呢度彈授權框（見 notifyCapture）。
@@ -3075,7 +3157,10 @@ enum BackupHelper {
         for account in accounts {
             let name = account
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { continue }
+            // 淨不可見字元嘅名實質空白，唔好 canonical 做
+            // 「現金」入自訂清單。
+            guard !AccountBalanceCalculator
+                .isBlankAccountName(name) else { continue }
             // preset 戶口（連 Cash 等別名）唔入自訂清單，
             // 唔係 picker 出兩行同一戶口。
             guard !AccountBalanceCalculator.presetAccounts.contains(
@@ -3084,7 +3169,11 @@ enum BackupHelper {
                 }) else { continue }
             let key = AccountBalanceCalculator.accountIdentityKey(name)
             if seen.insert(key).inserted {
-                result.append(name)
+                // Overnight round42：存 canonical 寫法（剝不可見
+                // 字元、壓連續空白），同新增戶口路徑一致，唔好
+                // 還原完清單留住睇唔到嘅字元做顯示名。
+                result.append(AccountBalanceCalculator
+                    .canonicalAccountName(name))
             }
         }
         return result
@@ -10788,6 +10877,16 @@ struct WatchExpensePayload: Equatable {
     static let maxAmountMinor = 9_999_999_999
 
     static func parse(_ payload: [String: Any]) -> WatchExpensePayload? {
+        // Round43 fuzz：WCSession payload 係 plist 型別，Bool
+        // 到 phone 係 NSNumber(bool)，`as? Int` 會成功 cast
+        // 做 1——損壞／偽造 payload 傳 true 就入到一仙支出。
+        // NSNumber bool 嘅 objCType 係 "c"，Watch 傳嘅 Int
+        // 係 "q"，用呢個分；Double／String 本身 cast 唔到
+        // Int，照舊拒。
+        if let number = payload["watchExpenseMinor"] as? NSNumber,
+           String(cString: number.objCType) == "c" {
+            return nil
+        }
         guard let amountMinor = payload["watchExpenseMinor"] as? Int,
               amountMinor > 0, amountMinor <= maxAmountMinor else { return nil }
         let rawCurrency = (payload["watchCurrency"] as? String ?? "HKD")

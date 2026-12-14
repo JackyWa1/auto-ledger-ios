@@ -95,8 +95,12 @@ struct WatchEntry: TimelineEntry {
         if hideBalances { return "****" }
         // Overnight round14：空貨幣代碼當 HKD（同 app／Watch app／
         // iPhone widget 一致）；以前出「 123」冇貨幣符號。
+        // Round43 fuzz：代碼要係 3 個英文字母，損壞快照嘅
+        // 超長代碼唔好將金額擠出 complication。
         let stored = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let code = stored.isEmpty ? "HKD" : stored
+        let code = stored.count == 3
+            && stored.allSatisfy({ $0.isLetter && $0.isASCII })
+            ? stored : "HKD"
         let f = NumberFormatter(); f.numberStyle = .decimal
         f.minimumFractionDigits = 0; f.maximumFractionDigits = 0
         // Overnight round2：除數跟 CurrencyMinorUnits copy
@@ -162,7 +166,8 @@ struct WatchProvider: TimelineProvider {
             e.monthMinor = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
         }
         e.budgetMinor = max(0, d.integer(forKey: "widgetBudgetMinor"))
-        e.pendingCount = max(0, d.integer(forKey: "widgetPendingCount"))
+        e.pendingCount = min(999_999,
+                             max(0, d.integer(forKey: "widgetPendingCount")))
         e.hideBalances = d.bool(forKey: "widgetHideBalances")
         e.currency = d.string(forKey: "widgetDisplayCurrency") ?? "HKD"
         e.isEnglish = d.string(forKey: "widgetLanguage") == "en"

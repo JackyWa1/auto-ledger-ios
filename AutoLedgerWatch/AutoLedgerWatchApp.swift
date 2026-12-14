@@ -69,7 +69,10 @@ func resolvedAppGroupID(requested: String) -> String {
 enum WatchAmountParser {
     static func minorUnits(text: String, currencyCode: String) -> Int? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        // Round43 fuzz：封頂金額最多 13 位數字＋逗號＋
+        // 小數點＋3 位小數，24 字元綽綽有餘；貼上超長
+        // 字串唔好逐字掃晒先拒。
+        guard !trimmed.isEmpty, trimmed.count <= 24 else { return nil }
         let exponent = CurrencyMinorUnits.exponent(for: currencyCode)
         let parts = trimmed.split(separator: ".",
                                   omittingEmptySubsequences: false)
@@ -399,6 +402,20 @@ enum WatchSendResult {
     case failed
 }
 
+/// Round43 fuzz：sendMessage 嘅 reply／error／timeout 三條
+/// 路邊條先到邊條贏，completion 只可以叫一次。
+private final class WatchSendOnceGate {
+    private let lock = NSLock()
+    private var finished = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if finished { return false }
+        finished = true
+        return true
+    }
+}
+
 final class WatchSessionHelper: NSObject, WCSessionDelegate {
     static let shared = WatchSessionHelper()
     struct Snapshot {
@@ -406,6 +423,17 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         var hide = false, currency = "HKD", english = false
     }
     private var onUpdate: ((Snapshot) -> Void)? = nil
+
+    /// Round43 fuzz：貨幣代碼要係 3 個英文字母先用，唔係
+    /// 當 HKD——損壞快照嘅超長代碼會將金額擠出錶面。
+    static func sanitizedCurrency(_ raw: String?) -> String {
+        let code = (raw ?? "HKD")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        return code.count == 3
+            && code.allSatisfy({ $0.isLetter && $0.isASCII })
+            ? code : "HKD"
+    }
 
     func activate(onUpdate: @escaping (Snapshot) -> Void) {
         self.onUpdate = onUpdate
@@ -440,9 +468,11 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             snap.month = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
         }
         snap.budget = max(0, d.integer(forKey: "widgetBudgetMinor"))
-        snap.pending = max(0, d.integer(forKey: "widgetPendingCount"))
+        snap.pending = min(999_999,
+                           max(0, d.integer(forKey: "widgetPendingCount")))
         snap.hide = d.bool(forKey: "widgetHideBalances")
-        snap.currency = d.string(forKey: "widgetDisplayCurrency") ?? "HKD"
+        snap.currency = Self.sanitizedCurrency(
+            d.string(forKey: "widgetDisplayCurrency"))
         snap.english = d.string(forKey: "widgetLanguage") == "en"
         return snap
     }
@@ -467,20 +497,33 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             DispatchQueue.main.async { completion(.failed) }
             return
         }
+        // Round43 fuzz（round31 殘餘 3）：以前 sendMessage
+        // 冇 timeout，reply 同 error 都唔嚟嗰陣 isSending
+        // 永遠 true、快速記帳掣停用要重開 Watch app。
+        // 而家 10 秒冇回音就轉排隊（同一 expenseID，
+        // phone 靠 ID 防重，遲到嘅 reply 唔會入第二筆），
+        // completion 經 once-gate 只叫一次。
+        let gate = WatchSendOnceGate()
+        let finish: (WatchSendResult) -> Void = { result in
+            guard gate.claim() else { return }
+            if result == .queued {
+                // 即時傳送失敗／逾時就轉排隊（transferUserInfo
+                // 會持久保存，iPhone 返嚟自動送），唔好唔見筆帳。
+                WCSession.default.transferUserInfo(payload)
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
         if WCSession.default.isReachable {
             WCSession.default.sendMessage(payload, replyHandler: { reply in
-                DispatchQueue.main.async {
-                    completion((reply["ok"] as? Bool) == true ? .confirmed : .failed)
-                }
+                finish((reply["ok"] as? Bool) == true ? .confirmed : .failed)
             }, errorHandler: { _ in
-                // 即時傳送失敗就轉排隊（transferUserInfo 會持久保存，
-                // iPhone 返嚟自動送），唔好直接唔見咗筆帳。
-                WCSession.default.transferUserInfo(payload)
-                DispatchQueue.main.async { completion(.queued) }
+                finish(.queued)
             })
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+                finish(.queued)
+            }
         } else {
-            WCSession.default.transferUserInfo(payload)
-            DispatchQueue.main.async { completion(.queued) }
+            finish(.queued)
         }
     }
 
@@ -491,7 +534,17 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         var snap = Snapshot()
         let cal = Calendar.current
         let snapshotDay = context["widgetSnapshotDay"] as? Double
-        let snapDate = snapshotDay.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        // Round43 fuzz：冇有效快照日（缺 key／0／NaN／
+        // 未來好遠）嘅 context 係損壞或者唔完整——以前照
+        // 套用兼寫入 group（金額全歸零、snapshotDay 改
+        // 今日），complication 本來啱嘅數字俾一份壞
+        // context 洗走。phone 正常推嘅 context 一定有
+        // 今日零時嘅 snapshotDay，冇就成份唔要。
+        guard let snapshotDay, snapshotDay > 0,
+              snapshotDay.isFinite,
+              snapshotDay <= Date().timeIntervalSince1970 + 86_400
+        else { return }
+        let snapDate: Date? = Date(timeIntervalSince1970: snapshotDay)
         if snapDate.map({ cal.isDateInToday($0) }) == true {
             snap.today = max(0, context["widgetTodayExpenseMinor"] as? Int ?? 0)
         }
@@ -502,11 +555,11 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             snap.month = max(0, context["widgetMonthExpenseMinor"] as? Int ?? 0)
         }
         snap.budget = max(0, context["widgetBudgetMinor"] as? Int ?? 0)
-        snap.pending = max(0, context["widgetPendingCount"] as? Int ?? 0)
+        snap.pending = min(999_999,
+                           max(0, context["widgetPendingCount"] as? Int ?? 0))
         snap.hide = context["widgetHideBalances"] as? Bool ?? false
-        let rawCurrency = (context["widgetDisplayCurrency"] as? String ?? "HKD")
-            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        snap.currency = rawCurrency.isEmpty ? "HKD" : rawCurrency
+        snap.currency = Self.sanitizedCurrency(
+            context["widgetDisplayCurrency"] as? String)
         snap.english = (context["widgetLanguage"] as? String) == "en"
         // 寫去 Watch App Group 俾錶面 complication 讀。
         if let d = UserDefaults(suiteName: resolvedAppGroupID(requested: "group.com.wong.autoledger.watch")) {

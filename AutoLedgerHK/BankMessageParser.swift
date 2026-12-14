@@ -158,6 +158,16 @@ enum BankMessageParser {
         if isTransactionLifecycleNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係交易作廢／凍結解除／處理中通知，未有實際交易，已忽略", "Looks like a void / hold-release / pending lifecycle notice — ignored")), .failedOrDue)
         }
+        // Overnight round41 (f) 旅遊／網購／訂閱／退款爭議
+        // 生命週期：行程提醒、入住先收費、訂單發貨簽收、
+        // 出價、訂閱續期試用提醒同取消、退款處理中／被拒、
+        // 爭議申請調查中，錢未郁或者一早郁咗（發貨簽收係
+        // 已付款訂單嘅物流狀態），以前當支出／收入靜默入帳，
+        // 真扣賬／真退款嗰陣雙重計算。守衛自己認完成字眼
+        // 放行，completed control 唔會俾吞。
+        if isCommerceLifecycleNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係行程／訂單／訂閱／退款爭議狀態通知，未有實際交易，已忽略", "Looks like a travel / order / subscription / refund-dispute status notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -1650,6 +1660,23 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Overnight round41：酒店／租車按金已退回係收入，
+        // 金額夾喺按金同已退回中間（「酒店按金 HKD 2,000
+        // 已退回你的信用卡」）唔中按金已退回連寫詞，
+        // travelKind 又排除酒店按金，之前俾娛樂種類覆寫
+        // 做支出靜默入帳。未退回／將退回喺入口已忽略。
+        if containsAny(lower, ["按金", "押金", "deposit"]),
+           containsAny(lower, ["已退回", "已退還", "退回你的",
+                               "退回您的", "已退回你的",
+                               "deposit refunded",
+                               "deposit has been refunded",
+                               "deposit returned"]),
+           !containsAny(lower, ["預授權", "授權凍結",
+                                "pre-authorization",
+                                "preauthorization"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
         // CI 修復：FPS 商戶付款（轉數快付款＋收款人：
         // 商戶）係支出，唔俾「收款人」標籤入面嘅收款
         // 字眼經供應商收入判斷拗做收入。
@@ -1692,6 +1719,7 @@ enum BankMessageParser {
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, travelExpenseKeywords),
            !containsAny(lower, ["已付款", "付款成功",
+                                "已成功付款", "已扣除",
                                 "已扣賬", "已扣款"]) {
             direction = .transfer
             directionAmbiguous = true
@@ -1703,6 +1731,7 @@ enum BankMessageParser {
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, subscriptionExpenseKeywords),
            !containsAny(lower, ["已付款", "付款成功",
+                                "已成功付款", "已扣除",
                                 "已扣賬", "已扣款"]) {
             direction = .transfer
             directionAmbiguous = true
@@ -1714,6 +1743,7 @@ enum BankMessageParser {
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, rentExpenseKeywords),
            !containsAny(lower, ["已付款", "付款成功",
+                                "已成功付款", "已扣除",
                                 "已扣賬", "已扣款"]) {
             direction = .transfer
             directionAmbiguous = true
@@ -1726,9 +1756,24 @@ enum BankMessageParser {
            containsAny(lower, salaryIncomeKeywords
                + ["薪金", "工資", "花紅", "出糧"]),
            !containsAny(lower, ["已付款", "付款成功",
+                                "已成功付款", "已扣除",
                                 "已扣賬", "已扣款"]) {
             direction = .transfer
             directionAmbiguous = true
+        }
+        // Overnight round41：里數／積分兌換機票嘅稅費附加費
+        // 係真金白銀俾嘅現金（「里數兌換機票稅費 HKD 890
+        // 已扣除」），唔係積分兌換本身；travelKind 排除兌換、
+        // 最近方向詞又打和，以前跌做轉賬＋待確認。明講稅費
+        // ＋已扣除／已付款先拗做支出，純積分兌換照舊轉賬。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           containsAny(lower, ["稅費", "稅款", "附加費",
+                               "機場稅", "燃油附加費"]),
+           containsAny(lower, ["已扣除", "已付款", "付款成功",
+                               "已成功付款", "已扣賬", "已扣款"]) {
+            direction = .expense
+            directionAmbiguous = false
         }
         // CI 修復（方向守衛）：最近方向詞明確係支出（唔係打和）、
         // 而且遠處真係有收入詞嗰陣，分類覆寫唔可以淨係因為全句
@@ -2424,6 +2469,7 @@ enum BankMessageParser {
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, travelExpenseKeywords),
            !containsAny(lower, ["已付款", "付款成功",
+                                "已成功付款", "已扣除",
                                 "已扣賬", "已扣款"]) {
             category = .other
         }
@@ -2433,6 +2479,7 @@ enum BankMessageParser {
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, subscriptionExpenseKeywords),
            !containsAny(lower, ["已付款", "付款成功",
+                                "已成功付款", "已扣除",
                                 "已扣賬", "已扣款"]) {
             category = .other
         }
@@ -2443,6 +2490,7 @@ enum BankMessageParser {
                                "優惠券兌換", "禮券兌換"]),
            containsAny(lower, rentExpenseKeywords),
            !containsAny(lower, ["已付款", "付款成功",
+                                "已成功付款", "已扣除",
                                 "已扣賬", "已扣款"]) {
             category = .other
         }
@@ -2453,6 +2501,7 @@ enum BankMessageParser {
            containsAny(lower, salaryIncomeKeywords
                + ["薪金", "工資", "花紅", "出糧"]),
            !containsAny(lower, ["已付款", "付款成功",
+                                "已成功付款", "已扣除",
                                 "已扣賬", "已扣款"]) {
             category = .other
         }
@@ -16092,6 +16141,13 @@ enum BankMessageParser {
             // 常用詞（简体已缴纳成功正規化做已繳納成功），以前
             // 成個 parser 冇呢個詞，方向跌做轉賬待確認。
             "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "繳納", "開出支票",
+            // Overnight round41：「已從信用卡扣除／購買成功／
+            // 已成功收取／App 內購買」以前冇支出方向詞，商戶
+            // 又唔喺分類表（選位費／貴賓室通行證／里數稅費／
+            // 首月月費）嗰陣跌做轉賬＋待確認。還款已扣除由
+            // 還款覆寫照做轉賬，唔受影響。
+            "已扣除", "扣除", "購買成功", "已購買", "內購買",
+            "成功收取", "已成功收取",
             "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal",
             "approved", "authorised", "authorized", "車費", "支付成功", "txn of", "transaction of",
             // Parser round9：英文付款標籤係支出方向
@@ -18890,11 +18946,17 @@ enum BankMessageParser {
     private static func isChargebackRedebit(_ lower: String) -> Bool {
         (containsAny(lower, [
             "拒付撤銷", "拒付被撤銷", "爭議失敗", "拒付失敗重新扣賬",
+            // Overnight round41：商戶勝訴／爭議調查完成商戶
+            // 勝訴都係 representment；「已重新從信用卡扣除」
+            // 金額夾喺重新同扣除中間，唔中重新扣賬連寫詞，
+            // 以前跌做轉賬＋待確認。
+            "商戶勝訴", "商户胜诉", "dispute resolved in merchant",
             "chargeback reversal", "chargeback reversed",
             "representment"
         ]) && containsAny(lower, [
             "重新扣賬", "重新扣款", "再扣賬", "再扣款", "已扣賬",
-            "已扣款", "扣賬成功", "debited", "re-debited",
+            "已扣款", "扣賬成功", "已重新", "重新從", "重新从",
+            "扣除", "debited", "re-debited",
             "redebited", "charged again"
         ])) || (containsAny(lower, [
             "重新扣賬", "重新扣款"
@@ -18977,6 +19039,114 @@ enum BankMessageParser {
             return false
         }
         return true
+    }
+
+    /// Overnight round41：旅遊／網購／訂閱／退款爭議狀態
+    /// 通知，錢未郁或者一早郁咗，唔係今次交易：
+    /// (a) 未來先收費——入住時收取／將於…收取／will be
+    /// charged、訂閱將於…續期／即將續期／will renew、試用
+    /// 結束後將收取、會籍域名即將到期續費；
+    /// (b) 物流狀態——訂單已發貨／包裹已簽收已送達／
+    /// shipped／delivered 係已付款訂單嘅後續狀態，金額
+    /// 係原訂單總額，入帳就同付款嗰筆雙重計算；
+    /// (c) 未成交——買家出價／offer、訂單已取消未扣款、
+    /// 訂閱已取消不再收費、未能收取／could not charge；
+    /// (d) 退款爭議未完成——退款（金額夾中間）處理中／
+    /// 正在處理／待確認／申請已收到／被拒絕、refund being
+    /// processed／approved allow days／will be refunded、
+    /// 爭議申請已收到調查中／dispute under review／
+    /// provisional credit 處理中、叫你提出爭議。
+    /// 真完成字眼（已付款／已扣除／購買成功／已退回／
+    /// 已入賬／charged to／credited…）放行照常解析：
+    /// 發貨同時寫已付款、取消訂閱同時扣最後一期、
+    /// 退款處理完成已退回都唔吞。裸「已收到／approved／
+    /// 已確認」唔算完成（收到申請／批核退款／確認預訂
+    /// 都未郁錢）。
+    private static func isCommerceLifecycleNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, [
+            "付款成功", "已付款", "已成功付款", "成功付款",
+            "已扣賬", "已扣款", "已扣除",
+            "交易成功", "消費成功", "購買成功", "已購買",
+            "支付成功", "已支付", "成功收取", "已成功收取",
+            "已收取", "已入賬", "已入帳", "已退回", "已退款",
+            "退款成功", "已存入", "正式簽賬", "正式扣賬",
+            "payment successful", "paid successfully",
+            "charged to your", "has been charged",
+            "charged successfully", "successfully charged",
+            "purchased successfully", "billed to your",
+            "出價成功", "投得", "auction won",
+            "refund credited", "has been credited",
+            "credited to your", "refund issued"
+        ]) {
+            return false
+        }
+        // (a) 未來先收費／續期試用到期提醒。
+        if containsAny(lower, [
+            "入住時收取", "入住時付款", "將收取", "將會收取",
+            "will be charged", "will renew", "renew on",
+            "即將續期", "將自動續期", "自動續期，年費",
+            "自動續期，月費", "續期提醒", "試用期結束後將",
+            "免費試用將於", "試用將於", "trial ends",
+            "free trial ends", "即將到期", "將於下月到期",
+            "将于明日到期", "將於明日到期", "會籍將於",
+            "請盡快續期", "免費取消期限"
+        ]) || (lower.contains("將於")
+               && containsAny(lower, ["收取", "續期", "續訂",
+                                      "到期", "出發"]))
+            || (lower.contains("will be")
+                && containsAny(lower, ["charged", "refunded"])) {
+            return true
+        }
+        // (b) 物流狀態／行程提醒：原訂單一早俾咗錢。
+        if containsAny(lower, [
+            "已發貨", "已发货", "包裹已簽收", "包裹已签收",
+            "已簽收", "已签收", "包裹已送達", "包裹已送达",
+            "has been shipped", "has been delivered",
+            "package has been delivered", "order has shipped",
+            "航班將於明日出發", "航班将于明日出发",
+            "航班將於", "flight departs tomorrow",
+            "departs tomorrow", "祝旅途愉快", "have a great trip"
+        ]) {
+            return true
+        }
+        // (c) 未成交／取消冇扣款／出價／收費失敗。
+        if containsAny(lower, [
+            "訂單已取消", "订单已取消", "未有扣款", "未有收取",
+            "沒有扣款", "没有扣款", "訂閱已取消", "已取消訂閱",
+            "不會再收取", "不会再收取", "subscription has been cancelled",
+            "subscription cancelled", "no further charge",
+            "買家出價", "买家出价", "出價", "出价",
+            "accept or decline", "未能收取", "未能成功收取",
+            "could not charge", "unable to charge",
+            "% off", "shop now", "free shipping over"
+        ]) || (lower.contains("offered")
+               && containsAny(lower, ["accept", "decline"])) {
+            return true
+        }
+        // (d) 退款／爭議未完成：處理中、待確認、申請
+        // 已收到、被拒、批核咗但未入賬、調查中。
+        if containsAny(lower, [
+            "退款", "退貨", "refund", "爭議", "dispute",
+            "chargeback", "provisional credit", "臨時退款"
+        ]), containsAny(lower, [
+            "處理中", "处理中", "正在處理", "正在处理",
+            "待確認", "待确认", "申請已收到", "申请已收到",
+            "申請已提交", "申请已提交", "已拒絕", "已拒绝",
+            "拒絕退款", "拒绝退款", "被拒絕", "被拒绝",
+            "調查需時", "调查需时", "調查中", "调查中",
+            "尚未退回", "尚未有結果", "尚未有结果",
+            "預計", "预计", "將於", "将于", "will be refunded",
+            "being processed", "under review", "allow 14 days",
+            "allow 7 days", "allow 5 days", "please allow",
+            "investigation may take", "pending investigation",
+            "提出爭議", "提出争议", "received your dispute",
+            "dispute for"
+        ]) {
+            return true
+        }
+        return false
     }
 
     /// Round22：牌費／車保續保／違泊定額罰款通知書係未俾嘅錢，

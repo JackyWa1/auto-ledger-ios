@@ -92,11 +92,16 @@ enum DeepLinkPolicy {
     static func notificationDestination(
         identifier: String, userInfoDestination: String?
     ) -> String? {
+        // Round43 fuzz：測試通知永遠唔跳頁——就算 userInfo
+        // 誤寫咗目的地都唔跟；明確指定 "none"（失敗 toast
+        // 嘅哨兵值，同 resolvedDestination 同一約定）係
+        // 「唔跳」，唔可以跌返去 identifier 推斷跳頁。
+        if identifier == "capture-test" { return nil }
+        if userInfoDestination == "none" { return nil }
         if let userInfoDestination,
            allowedHosts.contains(userInfoDestination) {
             return userInfoDestination
         }
-        if identifier == "capture-test" { return nil }
         if identifier.hasPrefix("capture-") { return "pending" }
         if identifier.hasPrefix("record-success-") { return "recent" }
         if identifier.hasPrefix("anomaly-") { return "recent" }

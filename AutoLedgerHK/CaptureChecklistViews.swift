@@ -1292,8 +1292,8 @@ enum CardRepaymentHelper {
             && FeatureStore.ledgerMatches(transaction.ledgerName, targetLedger) {
             let converted = FeatureStore.convertedMinor(for: transaction)
             // 空來源戶口當現金（同結餘計算一致）。
-            let source = transaction.accountName
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let source = AccountBalanceCalculator
+                .isBlankAccountName(transaction.accountName)
                 ? "現金" : transaction.accountName
             let destinationRaw = transaction.destinationAccount
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1313,7 +1313,8 @@ enum CardRepaymentHelper {
                 case .transfer:
                     // 由卡轉出（增值八達通／提現去銀行）都係要還嘅錢；
                     // 目的地空嘅舊轉賬唔肯定係轉出定還款誤判，唔計。
-                    if !destination.isEmpty
+                    if !AccountBalanceCalculator
+                        .isBlankAccountName(destination)
                         && !AccountBalanceCalculator.matchesAccount(destination, cardName) {
                         owed = FeatureStore.saturatingAddMinor(owed, converted)
                     }

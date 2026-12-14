@@ -1792,7 +1792,10 @@ struct LedgersView: View {
                     var blocked: [String] = []
                     var deletable: [String] = []
                     for name in removed {
-                        if name == "個人" {
+                        // Overnight round42：預設帳本守衛按身份比，
+                        // 唔好 exact——清單寫法係簡體「个人」
+                        // （簡體備份還原）嗰陣以前刪得走預設帳本。
+                        if FeatureStore.ledgerMatches(name, "個人") {
                             blocked.append(AppLanguage.text(
                                 "「個人」係預設帳本，唔可以刪。",
                                 "\"Personal\" is the default ledger and cannot be deleted.",

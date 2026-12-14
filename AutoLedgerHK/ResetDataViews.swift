@@ -47,6 +47,7 @@ enum DataResetter {
         "widgetQueuedActionsJSON", "widgetPage", "widgetPendingIndex",
         "widgetOpenAdd", "widgetOpenAddAt", "pendingDeepLinkDestination",
         "pendingDeepLinkAt", "deepLinkOpenPending",
+        "deepLinkOpenPendingAt",
         "deepLinkResetStats", "deepLinkResetLedger",
         // Round6：上次備份紀錄都要清——重置完仲話「上次備份 X 日前」
         // 會令用戶以為新數據有備份，唔再產生新備份。

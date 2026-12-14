@@ -247,13 +247,33 @@ enum SnapshotStore {
                 month = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
                 categories = decode([CategoryItem].self, key: "widgetCategoriesJSON") ?? []
             }
-            pending = max(0, d.integer(forKey: "widgetPendingCount"))
+            // Round43 fuzz：快照係跨 process 嘅 defaults 數據，
+            // 損壞／舊版寫入可以有超大數同超長清單。顯示層
+            // 夾返合理範圍：待確認數封頂（badge 唔好出
+            // 19 位數）、待確認清單跟 app 寫入上限 100 筆、
+            // 最近 3 筆按日期倒序、分類最多 4 行兼唔出
+            // 零／負數行（donut trim 負分數會畫錯）、貨幣
+            // 代碼要係 3 個英文字母先用，唔係當 HKD
+            // （超長代碼會將金額擠出 widget）。
+            pending = min(999_999,
+                          max(0, d.integer(forKey: "widgetPendingCount")))
             budget = max(0, d.integer(forKey: "widgetBudgetMinor"))
-            pendingItems = decode([PendingItem].self, key: "widgetPendingItemsJSON") ?? []
-            recentItems = decode([RecentItem].self, key: "widgetRecentItemsJSON") ?? []
+            pendingItems = Array(
+                (decode([PendingItem].self,
+                        key: "widgetPendingItemsJSON") ?? [])
+                    .prefix(100))
+            recentItems = Array(
+                (decode([RecentItem].self,
+                        key: "widgetRecentItemsJSON") ?? [])
+                    .sorted { $0.date > $1.date }
+                    .prefix(3))
+            categories = Array(
+                categories.filter { $0.minor > 0 }.prefix(4))
             let stored = (d.string(forKey: "widgetDisplayCurrency") ?? "HKD")
                 .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            currency = stored.isEmpty ? "HKD" : stored
+            currency = stored.count == 3
+                && stored.allSatisfy({ $0.isLetter && $0.isASCII })
+                ? stored : "HKD"
             hide = d.bool(forKey: "widgetHideBalances")
             english = d.string(forKey: "widgetLanguage") == "en"
             page = min(3, max(0, d.integer(forKey: "widgetPage")))
@@ -498,7 +518,11 @@ struct WidgetPageIntent: AppIntent {
         let d = SnapshotStore.defaults
         let page = min(3, max(0, d?.integer(forKey: "widgetPage") ?? 0))
         // 循環切換：最後一頁再撳右返第一頁，唔好有撳咗冇反應嘅箭咀。
-        d?.set(((page + delta) % 4 + 4) % 4, forKey: "widgetPage")
+        // Round43 fuzz：delta 係 intent 參數，先 mod 4 再加——
+        // 以前 page + delta，delta = Int.max（捷徑／損壞
+        // 參數）直接 overflow crash 個 widget extension。
+        let step = ((delta % 4) + 4) % 4
+        d?.set((page + step) % 4, forKey: "widgetPage")
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }

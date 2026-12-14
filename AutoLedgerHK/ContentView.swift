@@ -268,6 +268,12 @@ struct ContentView: View {
         selectedTab = tab
         if DeepLinkPolicy.opensPendingList(for: destination) {
             UserDefaults.standard.set(true, forKey: "deepLinkOpenPending")
+            // Round43 fuzz：連時間戳一齊寫。以前呢支旗冇
+            // 過期：其他 sheet 開住保留旗，用家喺 sheet 入面
+            // 停好耐先閂，待確認列表隔好耐先無啦啦彈出嚟，
+            // 同 widgetOpenAdd 嘅 15 分鐘新鮮度唔一致。
+            UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                      forKey: "deepLinkOpenPendingAt")
         }
         // Round31：summary／categories／recent 要同時重置
         // 對應頁去今個月，唔好淨切 tab 停喺舊月份。
@@ -365,6 +371,8 @@ struct LedgerView: View {
     @State private var successToast: RecordSuccessToast? = nil
     @State private var showingPending = false
     @AppStorage("deepLinkOpenPending") private var deepLinkOpenPending = false
+    // Round43 fuzz：deepLinkOpenPending 嘅寫入時間（過期唔彈）。
+    @AppStorage("deepLinkOpenPendingAt") private var deepLinkOpenPendingAt: Double = 0
     // Round31：recent 深連結重置帳目頁去今個月（見 ContentView）。
     @AppStorage("deepLinkResetLedger") private var deepLinkResetLedger = false
     // Round31：引導未完成唔消費 widget 記帳旗（同引導 sheet 撞）。
@@ -512,29 +520,28 @@ struct LedgerView: View {
     /// Round25：戶口篩選選項。以前 filterAccount 有狀態、有套用、
     /// 有清除，但篩選選單根本冇戶口 Picker——永遠係「全部」。
     private var filterAccountOptions: [String] {
-        var options = AccountBalanceCalculator.presetAccounts
-        for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
-        where !options.contains(where: { LedgerSearch.equal($0, name) }) {
-            options.append(name)
-        }
+        // Overnight round42：按戶口身份去重，同篩選配對
+        // （matchesAccount）同一把尺——以前用 LedgerSearch
+        // .equal，preset「現金」同匯入「Cash」出兩行，
+        // 篩邊行結果都一樣。現行篩選寫法保留俾 picker 對位。
+        var names = AccountBalanceCalculator.presetAccounts
+        names += UserDefaults.standard
+            .stringArray(forKey: "customAccounts") ?? []
         for transaction in ledgerTransactions {
+            names.append(transaction.accountName)
             // Overnight round11：目的地只計轉賬——支出留低嘅舊
             // 目的地唔好變篩選選項（篩落去一筆都冇，見 LedgerFilter）。
-            var names = [transaction.accountName]
             if transaction.direction == .transfer {
                 names.append(transaction.destinationAccount)
             }
-            for name in names
-            where !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !options.contains(where: { LedgerSearch.equal($0, name) }) {
-                options.append(name)
-            }
         }
-        if filterAccount != "全部"
-            && !options.contains(where: { LedgerSearch.equal($0, filterAccount) }) {
-            options.append(filterAccount)
+        if filterAccount != "全部" {
+            names.append(filterAccount)
         }
-        return options
+        return AccountBalanceCalculator.deduplicatedAccountOptions(
+            names,
+            preservingExact: filterAccount == "全部"
+                ? [] : [filterAccount])
     }
 
     /// ContinuousRound8：篩選後嘅本月已確認交易，列表／日曆／
@@ -807,11 +814,24 @@ struct LedgerView: View {
     /// Widget 深連結 meowneys://pending：開待確認列表。
     /// Round31：其他 sheet 開住嗰陣保留旗，等 sheet 閂咗
     /// （onDismiss）先開，唔好俾系統掉棄又清旗。
+    /// Round43 fuzz：(1) 待確認列表本身已經開住嗰陣撳通知
+    /// ／widget，目的地已經達到，要即刻清旗——以前旗保留
+    /// 到下一次其他 sheet 閂先消費，列表會遲好耐先再彈；
+    /// (2) 旗過咗 15 分鐘（sheet 開住好耐）清走唔彈，
+    /// 同 widgetOpenAdd 一致。冇時間戳（舊版留低）當過期。
     private func consumeDeepLinkOpenPending() {
-        guard deepLinkOpenPending, !showingPending,
-              !showingAdd, !showingImageCapture,
+        guard deepLinkOpenPending else { return }
+        if showingPending {
+            deepLinkOpenPending = false
+            deepLinkOpenPendingAt = 0
+            return
+        }
+        guard !showingAdd, !showingImageCapture,
               editingTransaction == nil else { return }
+        let storedAt = deepLinkOpenPendingAt
         deepLinkOpenPending = false
+        deepLinkOpenPendingAt = 0
+        guard DeepLinkPolicy.isFresh(storedAt: storedAt) else { return }
         showingPending = true
     }
 

@@ -814,10 +814,39 @@ enum LedgerSearch {
         "贱": "賤", "长": "長", "轻": "輕", "难": "難", "简": "簡"
     ]
 
+    /// Overnight round42：不可見格式字元（零寬空格／連接符、
+    /// 雙向控制、word joiner、BOM、soft hyphen、變體選擇符）。
+    /// 由網頁／月結單貼上嘅戶口／帳本名好易黐住呢啲字元：
+    /// 「現金\u{200B}」以前同「現金」係兩個戶口，結餘拆開、
+    /// 自己轉俾自己守衛都繞得過；淨係零寬字元嘅名仲會變
+    /// 一個睇唔到嘅戶口／帳本。身份／搜尋比對一律剝走，
+    /// 儲存同顯示名唔改（canonical 寫入嗰邊另行清理）。
+    static func isInvisibleFormatScalar(_ scalar: Unicode.Scalar) -> Bool {
+        (0x200B...0x200F).contains(scalar.value)
+            || (0x202A...0x202E).contains(scalar.value)
+            || (0x2060...0x2064).contains(scalar.value)
+            || (0x2066...0x2069).contains(scalar.value)
+            || (0xFE00...0xFE0F).contains(scalar.value)
+            || scalar.value == 0xFEFF
+            || scalar.value == 0x00AD
+    }
+
+    static func strippingInvisibleFormatCharacters(
+        _ value: String
+    ) -> String {
+        guard value.unicodeScalars.contains(where: {
+            isInvisibleFormatScalar($0)
+        }) else { return value }
+        return String(String.UnicodeScalarView(
+            value.unicodeScalars.filter {
+                !isInvisibleFormatScalar($0)
+            }))
+    }
+
     static func normalized(_ value: String) -> String {
-        let folded = value.folding(
+        let folded = strippingInvisibleFormatCharacters(value.folding(
             options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-            locale: nil)
+            locale: nil))
         // 冇簡體／異體字就原樣回，唔使逐字砌新字串。
         guard folded.contains(where: {
             simplifiedToTraditional[$0] != nil
@@ -954,8 +983,8 @@ enum LedgerSearch {
         // 目的地空 = 轉出外部，唔入欄位：canonicalAccountName("")
         // 係現金，入咗會令轉出外部搜「現金」都中。
         if transaction.direction == .transfer,
-           !transaction.destinationAccount
-               .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+           !AccountBalanceCalculator.isBlankAccountName(
+               transaction.destinationAccount) {
             fields.append(transaction.destinationAccount)
             fields.append(DisplayNames.english(transaction.destinationAccount))
             fields.append(DisplayNames.chinese(transaction.destinationAccount))
@@ -1046,8 +1075,8 @@ enum LedgerFilter {
                 // 要包埋存做 "Cash" 嘅交易、篩「Mox」包埋 "mox"，
                 // 同戶口頁結餘合併一致，唔好篩選總額少過結餘行。
                 // 空戶口名當現金（模型預設，結餘嗰邊都係咁計）。
-                let sourceMatches = transaction.accountName
-                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let sourceMatches = AccountBalanceCalculator
+                    .isBlankAccountName(transaction.accountName)
                     ? AccountBalanceCalculator.matchesAccount("現金", account)
                     : AccountBalanceCalculator.matchesAccount(
                         transaction.accountName, account)
@@ -1057,8 +1086,8 @@ enum LedgerFilter {
                 // 目的地空 = 外部，唔當現金（matchesAccount("") 會
                 // canonical 做現金，篩現金會包埋轉出外部嗰啲）。
                 let destinationMatches = transaction.direction == .transfer
-                    && !transaction.destinationAccount
-                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !AccountBalanceCalculator.isBlankAccountName(
+                        transaction.destinationAccount)
                     && AccountBalanceCalculator.matchesAccount(
                         transaction.destinationAccount, account)
                 if !sourceMatches && !destinationMatches {
