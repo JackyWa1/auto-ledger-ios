@@ -486,10 +486,10 @@ enum BankMessageParser {
         // （Mox 通知寫法）都唔可以變支出，否則會同八達通 app 嘅
         // 增值轉賬重複入一筆 Octopus -100 待確認支出。
         let octopusTopUp = isOctopusTopUp(merchant: merchant, message: message)
-        if octopusTopUp
-            && (merchant == unknownMerchant
-                || merchant.lowercased().contains("octopus")
-                || merchant.contains("八達通")) {
+        // CI355：「去旅行／去健身／掃墓八達通增值」抽到
+        // 嘅去向詞唔係商戶，增值交易商戶一律八達通
+        // （學生八達通增值既有規格一樣）。
+        if octopusTopUp {
             merchant = "八達通"
         }
         let strongTransfer = hasStrongTransferWording(message)
@@ -1760,6 +1760,42 @@ enum BankMessageParser {
            !containsAny(lower, ["已入賬", "已入帳", "入賬", "入帳",
                                 "收到", "退款", "退回", "credited"]) {
             direction = .expense
+            directionAmbiguous = false
+        }
+        // CI355：便利店代繳／生活服務／街坊維修退款係
+        // 收入跟返原分類，唔俾「代繳／維修」轉賬字眼
+        // 拗做轉賬（便利店代繳電費退款／手機維修退款）。
+        if (conveniencePharmacyCategory(
+                merchantLower: merchantLower, in: lower) != nil
+            || lifeServiceCategory(
+                merchantLower: merchantLower, in: lower) != nil
+            || dailyRepairCategory(
+                merchantLower: merchantLower, in: lower) != nil),
+           containsAny(lower, ["退款", "退回", "refund"]),
+           !containsAny(lower, ["退款費", "退貨費"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        // CI355：BNPL 分期還款真扣賬係支出（Atome已批
+        // 核後首期還款已扣賬），唔係信用卡還款轉賬；
+        // 批核通知本身喺入口已忽略。
+        if containsAny(lower, ["atome", "klarna", "afterpay",
+                               "clearpay", "paylater",
+                               "pay later", "先買後付",
+                               "先享後付", "bnpl", "hoolah"]),
+           containsAny(lower, ["還款", "分期", "instalment",
+                               "installment", "repayment"]),
+           containsAny(lower, ["已扣賬", "已扣款", "扣賬成功",
+                               "還款成功", "已還款",
+                               "付款成功", "已付款"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // CI355：按金已退回係真收入（酒店按金已退回），
+        // 唔俾酒店／按金支出字眼拗做支出。
+        if containsAny(lower, ["按金已退回", "已退按金",
+                               "退按金成功", "按金退回成功"]) {
+            direction = .income
             directionAmbiguous = false
         }
         if directionAmbiguous {
@@ -3329,26 +3365,26 @@ enum BankMessageParser {
             case .voucherIncome, .walletIncome:
                 return true
             case .topUp, .withdraw, .friendTransfer, .fee:
-                return containsAny(lower, ["退款", "退回", "refund"])
+                return containsAny(lower, ["退款", "退回", "回贈", "refund"])
             }
         }
         // Round62：便利店代繳／點數卡／藥房配藥／藥妝
         // 開支唔係收入，退款先係收入。
         if conveniencePharmacyCategory(
             merchantLower: lower, in: lower) != nil {
-            return containsAny(lower, ["退款", "退回", "refund"])
+            return containsAny(lower, ["退款", "退回", "回贈", "refund"])
         }
         // Round63：洗衣／寄件／家居維修開支唔係收入，
         // 退款先係收入。
         if lifeServiceCategory(
             merchantLower: lower, in: lower) != nil {
-            return containsAny(lower, ["退款", "退回", "refund"])
+            return containsAny(lower, ["退款", "退回", "回贈", "refund"])
         }
         // Round64：修鞋改衫／維修／曬相開支唔係收
         // 入，退款先係收入。
         if dailyRepairCategory(
             merchantLower: lower, in: lower) != nil {
-            return containsAny(lower, ["退款", "退回", "refund"])
+            return containsAny(lower, ["退款", "退回", "回贈", "refund"])
         }
         // Round24：投資費用／買賣本金唔係收入——「證券佣金」
         // 有「佣金」、「孖展利息」有「利息」、新股退款有「退款」，
@@ -3361,21 +3397,21 @@ enum BankMessageParser {
         // 訂金」捷徑 fallback 唔可以當收入；禮金收入／收到
         // 人情／訂金退款先係收入。
         if weddingKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round26：育兒開支唔係收入——裸「陪月費／託嬰費／
         // 奶粉」捷徑 fallback 唔可以當收入；生育津貼／新生
         // 嬰兒獎勵金／退款先係收入。
         if babyKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round27：裝修開支唔係收入——裸「裝修訂金／泥水費／
         // 室內設計費」捷徑 fallback 唔可以當收入；裝修津貼／
         // 資助／退款先係收入。
         if renovationKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round28：退休供款保費／歡送宴／強積金提取唔係
@@ -3384,7 +3420,7 @@ enum BankMessageParser {
         // 派發／退款先係收入。
         if let retirement = retirementKind(in: lower),
            retirement != .income, retirement != .otherIncome,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round29：緊急基金存入／提取／捐款唔係收入——裸
@@ -3393,7 +3429,7 @@ enum BankMessageParser {
         // 利息／退款先係收入。
         if let emergency = emergencyFundKind(in: lower),
            emergency != .aidIncome, emergency != .interestIncome,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round30：還卡數／貸款供款／財務費用唔係收入——
@@ -3401,21 +3437,21 @@ enum BankMessageParser {
         // fallback 唔可以當收入；朋友還錢／還款回贈／
         // 費用退款先係收入。
         if let debt = debtKind(in: lower), debt != .income,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round31：捐款／月捐／助養唔係收入——裸「公益金
         // 月捐」捷徑 fallback 唔可以當收入；收到捐款／
         // 籌款收入／捐款退款先係收入。
         if charityKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round32：入貨／檔租／副業開支唔係收入——裸
         // 「入貨成本」捷徑 fallback 唔可以當收入；副業
         // 收入／廣告收益／入貨退款先係收入。
         if sideHustleKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round35：院舍月費／社區照顧券自付額唔係收入——
@@ -3423,7 +3459,7 @@ enum BankMessageParser {
         // 按金退回／院舍費退款先係收入。排喺搬屋守衛之前，
         // 院舍按金唔俾裸「按金」判錯。
         if elderlyCareKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round36：外傭月薪／膳食津貼／長期服務金唔係
@@ -3431,7 +3467,7 @@ enum BankMessageParser {
         // fallback 唔可以當自己份糧；中介費／機票退款
         // 先係收入。
         if domesticHelperKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round37：學校雜費／學校債券／家教會費唔係
@@ -3439,14 +3475,14 @@ enum BankMessageParser {
         // 投資收入；學校債券退款／學生津貼／持續進修
         // 基金資助先係收入。
         if schoolKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round38：殯儀費／龕位費／帛金唔係收入——裸
         // 「帛金／殯儀費」捷徑 fallback 唔可以當收入；
         // 收到帛金／殯儀費退款／殮葬費津貼先係收入。
         if funeralKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round39：律師費／訴訟費／法庭罰款唔係收入——
@@ -3454,7 +3490,7 @@ enum BankMessageParser {
         // 徑 fallback 唔可以當收入；賠償金／和解金／律
         // 師費退款／保釋金退回先係收入。
         if legalKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round40：保費／續保／保險公司名唔係收入——裸
@@ -3462,14 +3498,14 @@ enum BankMessageParser {
         // 賠償／理賠／保費退款／退保金／保險代理佣金先
         // 係收入。
         if insuranceKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round41：健身月費／瑜伽堂／私人教練費唔係收入
         // ——裸「Pure Yoga／健身月費」捷徑 fallback 唔可
         // 以當收入；會籍退款／教練收入／健身津貼先係收入。
         if fitnessKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round42：工作坊費／興趣堂費／營地費唔係收入
@@ -3477,42 +3513,42 @@ enum BankMessageParser {
         // 以當收入；工作坊退款／導師收入／興趣津貼先係
         // 收入。
         if hobbyKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round43：餐費／外賣／茶餐廳開支唔係收入——裸
         // 「太興／餐費／外賣」捷徑 fallback 唔可以當收
         // 入；餐飲退款／廚師收入／餐飲津貼先係收入。
         if diningKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round44：買餸／超市街市開支唔係收入——裸
         // 「百佳／買餸／菜檔」捷徑 fallback 唔可以當收
         // 入；超市退款／超市收入／買餸津貼先係收入。
         if groceryKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round45：車費／月票／港鐵巴士開支唔係收入——
         // 裸「港鐵／車費／月票」捷徑 fallback 唔可以當收
         // 入；車費退款／交通補貼／司機收入先係收入。
         if transportKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round46：電費／寬頻／電話費開支唔係收入——
         // 裸「中電／電費／寬頻」捷徑 fallback 唔可以當
         // 收入；電費退款／電費補貼／按金退回先係收入。
         if utilitiesKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round47：購物／網購／買衫開支唔係收入——裸
         // 「崇光／網購／買衫」捷徑 fallback 唔可以當
         // 收入；購物退款／退貨／購物津貼先係收入。
         if shoppingKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round48：戲飛／演唱會門票／主題公園／課
@@ -3520,7 +3556,7 @@ enum BankMessageParser {
         // 票／課金」捷徑 fallback 唔可以當收入；戲
         // 院退款／中獎派彩／娛樂津貼先係收入。
         if entertainmentKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round49：剪髮／facial／美甲／脫毛開支唔
@@ -3528,7 +3564,7 @@ enum BankMessageParser {
         // 徑 fallback 唔可以當收入；美容退款／美容
         // 津貼先係收入。
         if beautyKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round50：睇醫生／診金／藥費／牙醫開支唔
@@ -3536,7 +3572,7 @@ enum BankMessageParser {
         // fallback 唔可以當收入；醫療退款／醫療津
         // 貼先係收入。
         if medicalKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round51：寵物開支／毛孩／貓糧／獸醫開支
@@ -3544,7 +3580,7 @@ enum BankMessageParser {
         // fallback 唔可以當收入；寵物退款／寵物津貼
         // 先係收入。
         if petKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round52：利是／聚會／派對／送禮開支唔係
@@ -3552,7 +3588,7 @@ enum BankMessageParser {
         // fallback 唔可以當收入；收利是／聚會退款
         // ／社交津貼先係收入。
         if socialKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round53：教育開支／網課／培訓費／教材費唔
@@ -3560,7 +3596,7 @@ enum BankMessageParser {
         // fallback 唔可以當收入；課程退款／教育津
         // 貼先係收入。
         if educationKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round54：旅行開支／機票／酒店／旅行團唔
@@ -3568,7 +3604,7 @@ enum BankMessageParser {
         // 徑 fallback 唔可以當收入；機票酒店退款／
         // 旅遊津貼先係收入。
         if travelKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round55：訂閱費／Netflix／iCloud／自動續
@@ -3576,14 +3612,14 @@ enum BankMessageParser {
         // fallback 唔可以當收入；訂閱退款／訂閱津貼
         // 先係收入。
         if subscriptionKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round56：租金／交租／公屋租金唔係收入——裸
         // 「租金／交租」捷徑 fallback 唔可以當收入；租
         // 金退款／收租／租金津貼先係收入。
         if rentKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round57：人工成本／薪金支出／招聘費唔係收
@@ -3609,7 +3645,7 @@ enum BankMessageParser {
         // 費退回／費用退款先係收入。
         if let creditCard = creditCardKind(in: lower),
            creditCard != .income,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round59：銀行收費／FPS轉帳唔係收入——裸
@@ -3617,21 +3653,21 @@ enum BankMessageParser {
         // 當收入；入票／利息／銀行回贈先係收入。
         if let bankFees = bankFeesKind(in: lower),
            bankFees == .fee || bankFees == .fpsTransfer,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round33：搬屋費／倉租／租金按金唔係收入——裸
         // 「地產佣金」有「佣金」薪金字眼，捷徑 fallback
         // 唔可以當收入；按金退回／收到租客按金先係收入。
         if movingKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Round34：簽證費／移民顧問費唔係收入——裸「移民
         // 顧問費」有「顧問費」自由工作字眼，捷徑 fallback
         // 唔可以當收入；簽證費退款先係收入。
         if immigrationKind(in: lower) == .expense,
-           !containsAny(lower, ["退款", "退回", "refund"]) {
+           !containsAny(lower, ["退款", "退回", "回贈", "refund"]) {
             return false
         }
         // Parser round9：結單 CR 後綴係收入、DR 後綴
@@ -3653,6 +3689,18 @@ enum BankMessageParser {
     static func isKnownExpenseMerchant(merchant: String, message: String) -> Bool {
         let lower = normalizingSimplifiedChinese(message).lowercased()
         let merchantLower = normalizingSimplifiedChinese(merchant).lowercased()
+        // CI355：回贈／退回商戶唔係消費商戶（植村秀回
+        // 贈／賀禮退回／學費回贈），退款費／退貨費先係
+        // 支出；供應商存入／到帳／轉入（場地租用存入）
+        // 係供應商收入，唔係消費商戶。
+        if containsAny(merchantLower, ["回贈", "退回"]),
+           !containsAny(merchantLower, ["回贈費", "退回費"]) {
+            return false
+        }
+        if containsAny(merchantLower, ["存入", "到帳", "到賬", "轉入"]),
+           !containsAny(merchantLower, ["緊急基金", "存入緊急"]) {
+            return false
+        }
         // Round62：便利店增值八達通係轉賬唔係消費商戶；
         // 代繳／點數卡／藥房配藥／藥妝係支出商戶，
         // 退款商戶唔係。
@@ -5878,6 +5926,7 @@ enum BankMessageParser {
         "買入港股", "買入美股", "買入etf", "購入etf",
         "買入基金", "認購基金", "申購基金", "基金認購", "基金申購",
         "月供股票", "月供基金", "股票月供", "基金月供",
+        "基金訂閱", "股票訂閱",
         "認購新股", "新股認購", "抽新股", "ipo認購", "認購ipo",
         "新股中籤", "中籤扣款", "供股付款", "供股認購",
         "買入債券", "認購債券", "債券認購", "ibond認購",
@@ -8520,11 +8569,18 @@ enum BankMessageParser {
             var searchRange = text.startIndex ..< text.endIndex
             while let range = text.range(
                 of: keyword, range: searchRange) {
+                // CI355：英文品牌緊貼中文（Sephora回贈／
+                // Netflix退款）都算字界——中文唔係英文字
+                // 母，唔可以因為 isLetter 就判唔中；campaign
+                // 入面嘅 aig 前後係英文字母照舊唔中。
                 let beforeOK = range.lowerBound == text.startIndex
-                    || !text[text.index(
-                        before: range.lowerBound)].isLetter
+                    || !(text[text.index(
+                        before: range.lowerBound)].isASCII
+                        && text[text.index(
+                            before: range.lowerBound)].isLetter)
                 let afterOK = range.upperBound == text.endIndex
-                    || !text[range.upperBound].isLetter
+                    || !(text[range.upperBound].isASCII
+                        && text[range.upperBound].isLetter)
                 if beforeOK && afterOK { return true }
                 if range.upperBound >= text.endIndex { break }
                 searchRange = range.upperBound ..< text.endIndex
@@ -8561,6 +8617,10 @@ enum BankMessageParser {
                                "card repayment",
                                "捐款", "月捐", "善款", "助養",
                                "籌款", "donation", "donate",
+                               // CI355：保險中介人考試係教育，
+                               // 唔俾「保險」搶做家居。
+                               "保險中介人考試", "保險考試",
+                               "中介人考試",
                                "保險課程", "保險學位",
                                "保險文憑", "保險教科書",
                                "保險雜誌", "保險書",
@@ -8920,6 +8980,11 @@ enum BankMessageParser {
                                "小朋友瑜伽", "青少年健身",
                                "青少年瑜伽",
                                "校隊", "陸運會", "水運會",
+                               // CI355：家教會／同學會／校友會／
+                               // 工會會費退款唔係健身會費（教育／
+                               // 社交），唔俾裸「會費退款」搶走。
+                               "家教會", "同學會", "校友會",
+                               "工會會費", "社團會費", "宗親會",
                                "持續進修基金", "物理治療",
                                "physical therapy"]
                        + fitnessSalaryKeywords) {
@@ -9096,7 +9161,7 @@ enum BankMessageParser {
         "高達模型", "釣魚用品", "釣具", "魚竿", "魚餌",
         "露營用品", "帳篷", "睡袋", "露營燈",
         "行山用品", "行山鞋", "登山鞋", "行山杖",
-        "背囊", "畫具", "顏料", "畫紙", "素描簿",
+        "畫具", "顏料", "畫紙", "素描簿",
         "陶藝用品", "陶泥", "毛冷", "編織用品",
         "刺繡用品", "盆栽", "園藝用品", "花盆",
         "黑膠唱片", "唱片", "音響器材", "耳機",
@@ -9275,6 +9340,15 @@ enum BankMessageParser {
         }
         if containsInsuranceKeyword(
                merchantLower, hobbyEntertainmentKeywords) {
+            return .entertainment
+        }
+        // CI355：未知商戶「鋼琴堂 HKD 450」全文有堂費
+        // 複合詞就係娛樂，唔俾裸「鋼琴」用品字眼搶做
+        // 購物；琴行品牌商戶買樂器照購物（下面品牌判）。
+        if containsInsuranceKeyword(
+               lower, hobbyEntertainmentKeywords),
+           !containsInsuranceKeyword(
+               merchantLower, hobbyBrandKeywords) {
             return .entertainment
         }
         if containsInsuranceKeyword(
@@ -9615,6 +9689,11 @@ enum BankMessageParser {
                                // 係一般食飯餐飲。
                                "團年飯", "開年飯", "團年宴",
                                "開年宴", "聚餐", "聚會",
+                               // CI355：reunion dinner／蜜月旅行
+                               // 係社交、買餸津貼係薪金，唔俾餐飲
+                               // 預檢搶走（酒樓蜜月旅行同理）。
+                               "reunion dinner", "reunion",
+                               "蜜月", "買餸津貼", "超市津貼",
                                "派對", "慶功宴", "慶功酒",
                                "春茗", "飯局", "請客",
                                "請食飯", "散水宴",
@@ -10001,6 +10080,9 @@ enum BankMessageParser {
                                "串燒", "壽司", "拉麵", "快餐",
                                "外賣", "咖啡", "手搖", "茶飲",
                                "奶茶", "飯堂", "小食部",
+                               // CI355：一芳水果茶係手搖餐飲，
+                               // 唔俾「水果」食材字眼搶做超市。
+                               "一芳", "水果茶",
                                "漢堡", "薄餅", "披薩",
                                "三文治", "雞蛋仔", "通粉", "布甸",
                                "布丁", "廚具", "餐具",
@@ -10768,7 +10850,7 @@ enum BankMessageParser {
     /// （育兒）、婚紗姊妹裙社交、運動鞋跑鞋購物
     /// （健身），喺 shoppingKind 排除或者唔入表。
     private static let shoppingClothingKeywords = [
-        "服飾", "買衫", "衫褲鞋襪", "衣物", "衣服",
+        "服飾", "買衫", "買鞋", "衫褲鞋襪", "衣物", "衣服",
         "上衣", "外套", "羽絨褸", "防曬衣",
         "牛仔褲", "長褲", "短褲", "西褲", "休閒褲",
         "連身裙", "長裙", "短裙", "半截裙", "恤衫",
@@ -11828,7 +11910,11 @@ enum BankMessageParser {
                                "代購收入", "團購", "寄賣",
                                "二手賣出", "副業", "股票",
                                "基金", "投資", "股息",
-                               "強積金", "訂閱", "netflix",
+                               // CI355：美容訂閱／貓糧訂閱按性質
+                               // 分，唔俾裸「訂閱」排除走；串流／
+                               // 軟件訂閱照舊唔入。
+                               "強積金", "串流訂閱", "影視訂閱",
+                               "音樂訂閱", "軟件訂閱", "netflix",
                                "spotify", "apple.com/bill",
                                "交稅", "稅款",
                                "貸款", "分期付款", "信用卡分期",
@@ -12286,6 +12372,10 @@ enum BankMessageParser {
                                // （城大動物醫療中心、動物牙科）。
                                "動物醫療", "動物牙科",
                                "動物物理治療",
+                               // CI355：貓疫苗／狗疫苗係寵物雜費，
+                               // 唔俾裸「疫苗」搶做人類醫療。
+                               "貓疫苗", "狗疫苗", "寵物疫苗",
+                               "毛孩疫苗",
                                "貓醫院", "狗醫院", "剪毛",
                                "機票", "航班", "酒店", "旅行團",
                                "健身", "瑜伽", "普拉提",
@@ -12694,7 +12784,11 @@ enum BankMessageParser {
                                "放狗收入",
                                "二手賣出", "副業", "股票",
                                "基金", "投資", "股息",
-                               "強積金", "訂閱", "netflix",
+                               // CI355：美容訂閱／貓糧訂閱按性質
+                               // 分，唔俾裸「訂閱」排除走；串流／
+                               // 軟件訂閱照舊唔入。
+                               "強積金", "串流訂閱", "影視訂閱",
+                               "音樂訂閱", "軟件訂閱", "netflix",
                                "spotify", "apple.com/bill",
                                "交稅", "稅款", "貸款",
                                "分期付款", "信用卡分期",
@@ -16106,6 +16200,12 @@ enum BankMessageParser {
         case "雅思考試費", "雅思考試", "托福考試費",
              "托福考試", "IELTS考試費", "TOEFL考試費":
             return "考試費"
+        // CI355：長複合詞正規化返早期商戶名（寵物火
+        // 化費商戶「寵物」、高鐵車票商戶「高鐵」、
+        // Netflix退款商戶「Netflix」）。
+        case "寵物火化": return "寵物"
+        case "高鐵車票": return "高鐵"
+        case "Netflix退款": return "Netflix"
         default: return name
         }
     }
@@ -16137,6 +16237,10 @@ enum BankMessageParser {
         // 「租金津貼／租金補貼」Round56 規格係商戶名，
         // 唔入呢度。
         "房屋津貼",
+        // CI355：裸膳食津貼／長期服務金係泛稱僱主收
+        // 入，唔係商戶名，跌未知商戶＋待確認（外傭膳
+        // 食津貼／外傭長期服務金係獨立條目，照抽）。
+        "膳食津貼", "長期服務金",
         // GH326：「支付寶增值 HKD 500，已由銀行戶口
         // 扣賬」係銀行→錢包轉賬，泛稱增值字眼唔係
         // 商戶名，跌做未知商戶＋待確認（跟 HKOvernight
@@ -16820,8 +16924,11 @@ enum BankMessageParser {
                               "藥房配藥", "藥房買藥",
                               "藥劑師配藥", "處方配藥"])
             || (containsAny(text, pharmacyChainKeywords + ["藥房"])
-                && containsAny(text, ["配藥", "買藥", "處方藥",
-                                      "藥費"])) {
+                && (containsAny(text, ["配藥", "處方藥", "藥費"])
+                    // CI355：「萬寧買藥妝」入面嘅「買藥」
+                    // 係買藥妝子串，唔係買藥醫療。
+                    || (text.contains("買藥")
+                        && !text.contains("買藥妝")))) {
             return .medical
         }
         // 藥妝分流：超市買照超市、藥妝鏈買照購物、
@@ -16949,6 +17056,12 @@ enum BankMessageParser {
 
     private static func classify(merchant: String, messageLower: String) -> ExpenseCategory {
         let merchantLower = merchant.lowercased()
+        // CI355：八達通增值分類係交通，唔俾電子錢包
+        // 預檢判做其他（isOctopusTopUp 已排除回贈／
+        // 津貼／手續費，嗰啲照跟原本性質）。
+        if isOctopusTopUp(merchant: merchant, message: messageLower) {
+            return .transport
+        }
         // Round64：街坊維修小服務先按性質分（修鞋改
         // 衫服飾、維修購物、曬相雜費、電器清潔家居）。
         if let repairCat = dailyRepairCategory(
@@ -17453,9 +17566,17 @@ enum BankMessageParser {
             in: merchantLower + " " + messageLower) != nil
         let merchantIsInvestmentOrUnknown = merchant == unknownMerchant
             || containsInvestmentCategoryKeyword(in: merchantLower)
+            // CI355：基金訂閱／Netflix股票商戶本身係投資
+            // 性質，唔俾訂閱商戶表搶走（股票書／課程除外）。
+            || containsAny(merchantLower, ["基金訂閱", "股票"])
             || containsAny(merchantLower, paymentMethodWords)
         if merchantIsInvestmentOrUnknown,
-           hasExplicitInvestmentKind || !isSubscriptionMerchant,
+           hasExplicitInvestmentKind || !isSubscriptionMerchant
+               || containsAny(merchantLower + " " + messageLower,
+                              ["基金訂閱", "股票"]),
+           !containsAny(merchantLower + " " + messageLower,
+                        ["股票書", "股票課程", "股票雜誌",
+                         "炒股課程", "炒股講座"]),
            containsInvestmentCategoryKeyword(
                in: merchantLower + " " + messageLower) {
             return .other
@@ -19148,7 +19269,14 @@ enum BankMessageParser {
                                    "累計賠償", "累計理賠",
                                    "預計賠償", "預計理賠",
                                    "待收賠償", "待收理賠",
-                                   "理賠申請中", "核保申請中"])
+                                   "理賠申請中", "核保申請中",
+                                   // CI355：投保／索償／理賠申請
+                                   // 審批中 guard 要自己認，唔好
+                                   // 俾 insuranceKind nil 擋住。
+                                   "投保申請審批中", "投保申請審批",
+                                   "索償申請審批中", "索償申請審批",
+                                   "理賠審批中", "理賠申請審批",
+                                   "申請審批中", "核保審批"])
         else { return false }
         if containsAny(lower, ["保險預算", "保險開支預算",
                                "保費預算", "預計保費",
@@ -19776,7 +19904,14 @@ enum BankMessageParser {
                                    // 要明列先入到通知判斷。
                                    "購物津貼待領",
                                    "購物補貼待領",
-                                   "待收購物津貼"])
+                                   "待收購物津貼",
+                                   // CI355：訂單待繳未清逾期／服飾
+                                   // 津貼待領 guard 要自己認。
+                                   "訂單待繳", "訂單未清",
+                                   "訂單逾期", "服飾津貼待領",
+                                   "網購待繳", "購物待繳",
+                                   "網購未清", "購物未清",
+                                   "網購逾期"])
         else { return false }
         if containsAny(lower, ["購物預算", "購物開支預算",
                                "網購預算", "服飾預算",
@@ -19955,7 +20090,14 @@ enum BankMessageParser {
                                    // 自己認。
                                    "理髮津貼待領",
                                    "美容津貼申請中",
-                                   "待收美容補貼"])
+                                   "待收美容補貼",
+                                   // CI355：facial／美容未清逾期
+                                   // guard 要自己認。
+                                   "facial未清", "facial逾期",
+                                   "美容未清", "剪髮未清",
+                                   "美容逾期", "剪髮逾期",
+                                   "美甲未清", "美甲逾期",
+                                   "脫毛未清", "脫毛逾期"])
         else { return false }
         if containsAny(lower, ["美容預算", "美容開支預算",
                                "剪髮預算", "facial預算",
@@ -21025,6 +21167,9 @@ enum BankMessageParser {
         "超過每日上限", "超出限額", "超過限額",
         // Round60：錢包增值充值提現失敗錢未郁，唔入帳。
         "增值失敗", "充值失敗", "提現失敗", "自動增值失敗",
+        // CI355：派利是失敗／便利店代繳失敗錢未郁。
+        "派利是失敗", "利是失敗", "代繳失敗",
+        "代繳電費失敗", "代繳水費失敗",
         "退稅失敗", "退款失敗",
         // Round66：沖正／拒付／兌現失敗錢冇返，唔入帳。
         "沖正失敗", "拒付失敗", "兌現失敗",
@@ -21146,6 +21291,11 @@ enum BankMessageParser {
 
     private static let incomeKeywords = [
         "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
+        // CI355：裸回贈／cashback 簡寫係收入（植村秀
+        // 回贈／賀禮回贈／學費回贈／現金回贈／簽賬回
+        // 贈），唔使逐個品牌入表；待領／未領／逾期回
+        // 贈通知喺 parse 通知判斷先忽略。
+        "回贈", "cashback",
         // Round58 sweep 修 Round57：人工成本／招聘費
         // 回贈係支出退回，捷徑 fallback 當收入。
         "人工成本回贈", "招聘費回贈",
@@ -22558,7 +22708,7 @@ enum BankMessageParser {
         "電飯煲", "風筒", "吸塵機", "除濕機",
         "梳化", "床褥", "衣櫃", "書枱", "餐枱",
         "地氈", "床單", "枕頭", "毛巾", "收納箱",
-        "服飾", "買衫", "衫褲鞋襪", "衣物", "衣服",
+        "服飾", "買衫", "買鞋", "衫褲鞋襪", "衣物", "衣服",
         "外套", "牛仔褲", "連身裙", "波鞋", "皮鞋",
         "高踭鞋", "手袋", "背囊", "化妝品",
         "護膚品", "香水", "口紅", "粉底", "面膜",
@@ -23129,6 +23279,19 @@ enum BankMessageParser {
         "PayPal轉帳俾朋友", "八達通銀包轉帳",
         "Tap&Go回贈", "拍住賞回贈", "BoC Pay回贈",
         "PayPal回贈", "八達通銀包回贈",
-        "交易沖正", "沖正入賬", "拒付入賬", "部分退款"
+        "交易沖正", "沖正入賬", "拒付入賬", "部分退款",
+        // CI355 Round64：街坊維修小服務簡寫冇商戶標
+        // 籤都抽到商戶（以前分類認得但抽取跌未知商
+        // 戶）；退款複合詞同位置揀較長，商戶跟返規格
+        // 保留「瑜伽退款／買衫退款」等全名。
+        "修鞋", "補鞋", "鞋匠", "改衫", "改褲",
+        "車褲腳", "車邊", "改衣", "裁縫", "修補衣服",
+        "修錶", "換錶帶", "換錶電池", "手機維修",
+        "爆mon", "換mon", "電腦維修", "平板維修",
+        "曬相", "沖曬", "證件相", "過膠",
+        "電器維修", "雪櫃維修", "清潔公司",
+        "地氈清洗", "窗簾清洗",
+        "瑜伽退款", "買衫退款", "化妝品退款",
+        "送糭退款", "送粽退款"
     ]
 }

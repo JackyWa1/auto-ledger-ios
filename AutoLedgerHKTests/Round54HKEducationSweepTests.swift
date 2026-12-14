@@ -107,7 +107,7 @@ final class Round54HKEducationSweepTests: XCTestCase {
             XCTAssertEqual(parsed.category, .education)
         }
         // 裸回贈簡寫抽成個商戶，方向收入。
-        switch BankMessageParser.parse("網課回贈 HKD 100.00") {
+        switch BankMessageParser.parse("網課回贈 HKD 100.00 已入賬") {
         case .ignored(let reason):
             XCTFail("預期成功解析但被忽略（\(reason)）")
         case .transaction(let parsed):

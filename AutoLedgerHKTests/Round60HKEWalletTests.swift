@@ -221,7 +221,12 @@ final class Round60HKEWalletTests: XCTestCase {
         for row in rows {
             let resolved = ChingCSVImporter.resolveCategory(row: row, choices: [:])
             XCTAssertEqual(resolved.category, .other, row.categoryName)
-            XCTAssertEqual(resolved.customName, "", row.categoryName)
+            // Round61 sweep 修：轉賬行 resolveCategory
+            // 固定 customName「轉賬」（見 CSVImport），
+            // 收入行先係空。
+            XCTAssertEqual(resolved.customName,
+                           row.direction == .transfer ? "轉賬" : "",
+                           row.categoryName)
         }
         // 用戶已有自訂「錢包回贈」分類：照用自訂，唔
         // 俾建議蓋過。

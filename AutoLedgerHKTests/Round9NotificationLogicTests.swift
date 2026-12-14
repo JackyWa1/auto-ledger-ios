@@ -43,8 +43,20 @@ final class Round9NotificationLogicTests: XCTestCase {
         "cardReminderCatchUpNotified", "anomalyNotifiedFingerprints"
     ]
 
+    private var savedBudgetAlertKeys: [String: Any] = [:]
+
     override func setUp() {
         super.setUp()
+        // CI355：budgetAlerted-* 去重 marker 唔清嘅話，
+        // 其他 test 同月同帳本同預算彈過超支（level 2）
+        // 會污染呢度 85% 應彈 level 1 嘅斷言。保存後
+        // 清走，tearDown 還原。
+        savedBudgetAlertKeys = UserDefaults.standard
+            .dictionaryRepresentation()
+            .filter { $0.key.hasPrefix("budgetAlerted-") }
+        for key in savedBudgetAlertKeys.keys {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         savedDefaults = [:]
         for key in touchedKeys {
             if let value = UserDefaults.standard.object(forKey: key) {
@@ -65,6 +77,13 @@ final class Round9NotificationLogicTests: XCTestCase {
     }
 
     override func tearDown() {
+        for key in UserDefaults.standard.dictionaryRepresentation().keys
+        where key.hasPrefix("budgetAlerted-") {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        for (key, value) in savedBudgetAlertKeys {
+            UserDefaults.standard.set(value, forKey: key)
+        }
         for key in touchedKeys {
             if let value = savedDefaults[key] {
                 UserDefaults.standard.set(value, forKey: key)

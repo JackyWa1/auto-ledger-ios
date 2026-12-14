@@ -3959,6 +3959,12 @@ enum LocalAIAnswer {
         var labelEn: String
         var direction: TransactionDirection
         var chineseKeywords: [String]
+        // CI355：明講種類嘅窄主題只用窄關鍵字表（表入面
+        // 已包 netflix／foodpanda 等英文商戶名，substring
+        // 配對照中）；唔好再用闊 englishKeywords，唔係問
+        // 點心會計埋 Foodpanda、問 Netflix 會計埋
+        // Spotify／iCloud，窄主題形同虛設。
+        var narrowOnly: Bool = false
         var englishKeywords: [String]
         var salaryCategoryOnly: Bool = false
         // Round60 sweep：主題配對排除字眼（花紅主題
@@ -4412,6 +4418,7 @@ enum LocalAIAnswer {
                                      "保險", "保費", "壽險",
                                      "醫保", "危疾", "車保",
                                      "火險", "人壽", "續保"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["insurance",
                                                    "premium",
                                                    "vhis", "qdap",
@@ -4457,6 +4464,11 @@ enum LocalAIAnswer {
             || query.contains("gym refund")
             || query.contains("fitness refund"))
             && !query.contains("交稅") && !query.contains("稅款")
+            // CI355：家教會／學校／同學會會費退款係
+            // 學校社交，唔俾健身「會費退款」搶走。
+            && !query.contains("家教會")
+            && !query.contains("學校")
+            && !query.contains("同學會")
         if asksFitnessRefund {
             return TopicQuestion(labelZh: "健身退款",
                                  labelEn: "gym refunds",
@@ -4583,6 +4595,7 @@ enum LocalAIAnswer {
                                      "劍擊", "跆拳道",
                                      "抱石", "越野跑",
                                      "渣馬", "賽事報名"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["gym",
                                                    "fitness",
                                                    "yoga",
@@ -4681,6 +4694,7 @@ enum LocalAIAnswer {
                                      "劇本殺", "夾公仔",
                                      "博物館門票", "展覽門票",
                                      "演奏會門票"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["hobby",
                                                    "workshop",
                                                    "piano lesson",
@@ -4818,17 +4832,22 @@ enum LocalAIAnswer {
                 narrowKeywords = ["點心", "飲茶",
                                   "添好運", "一點心",
                                   "茶樓", "酒樓"]
-            } else if query.contains("月餅")
-                || query.contains("糭")
-                || query.contains("粽")
-                || query.contains("湯圓")
-                || query.contains("年糕")
-                || query.contains("聖誕大餐")
-                || query.contains("生日蛋糕") {
-                // Round61：節日食品窄主題。
-                narrowKeywords = ["月餅", "糭", "粽",
-                                  "湯圓", "年糕", "盆菜",
-                                  "聖誕大餐", "生日蛋糕"]
+            } else if query.contains("月餅") {
+                // CI355：節日食品按單品窄主題，問月餅唔
+                // 計糭、問糭唔計月餅（以前一籃節日食品
+                // 全計，兩個問題同一個總額）。
+                narrowKeywords = ["月餅"]
+            } else if query.contains("糭")
+                || query.contains("粽") {
+                narrowKeywords = ["糭", "粽"]
+            } else if query.contains("湯圓") {
+                narrowKeywords = ["湯圓"]
+            } else if query.contains("年糕") {
+                narrowKeywords = ["年糕"]
+            } else if query.contains("聖誕大餐") {
+                narrowKeywords = ["聖誕大餐"]
+            } else if query.contains("生日蛋糕") {
+                narrowKeywords = ["生日蛋糕"]
             } else if query.contains("糖水")
                 || query.contains("甜品") {
                 narrowKeywords = ["糖水", "甜品",
@@ -4863,6 +4882,7 @@ enum LocalAIAnswer {
                                      "粉麵", "米線", "快餐",
                                      "飯堂", "早餐", "午餐",
                                      "晚餐", "宵夜", "下午茶"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["dining",
                                                    "food",
                                                    "restaurant",
@@ -5001,6 +5021,7 @@ enum LocalAIAnswer {
                                      "佳寶", "大生", "家興",
                                      "優品360", "阿信屋",
                                      "驚安之殿堂", "士多"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["grocery",
                                                    "groceries",
                                                    "supermarket",
@@ -5171,6 +5192,7 @@ enum LocalAIAnswer {
                                      "九巴", "城巴", "龍運",
                                      "天星小輪", "高鐵", "金巴",
                                      "穿梭巴士", "接駁巴士"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["transport",
                                                    "fare",
                                                    "mtr", "bus",
@@ -5319,6 +5341,7 @@ enum LocalAIAnswer {
                                      "有線寬頻", "固網電話費",
                                      "漫遊費", "數據費",
                                      "電訊費"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["utilities",
                                                    "utility",
                                                    "electricity",
@@ -5474,6 +5497,7 @@ enum LocalAIAnswer {
                                      "無印良品", "迪卡儂",
                                      "海港城", "太古廣場",
                                      "又一城", "朗豪坊"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["shopping",
                                                    "online shopping",
                                                    "hktvmall",
@@ -5625,6 +5649,7 @@ enum LocalAIAnswer {
                                      "打麻雀", "城市售票網",
                                      "紅館", "英皇戲院",
                                      "嘉禾", "百老匯院線"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["entertainment",
                                                    "concert",
                                                    "karaoke",
@@ -5781,6 +5806,7 @@ enum LocalAIAnswer {
                                      "sephora", "資生堂",
                                      "醫美", "種睫毛",
                                      "紋眉"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["beauty",
                                                    "haircut",
                                                    "facial",
@@ -5968,6 +5994,7 @@ enum LocalAIAnswer {
                                      "體檢", "驗身", "疫苗",
                                      "診所", "醫院", "藥房",
                                      "養和", "卓健", "配眼鏡"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["medical",
                                                    "doctor",
                                                    "clinic",
@@ -6135,6 +6162,7 @@ enum LocalAIAnswer {
                                      "寵物的士", "小佩",
                                      "寵物店", "愛護動物協會",
                                      "spca"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["pet",
                                                    "vet",
                                                    "petkit",
@@ -6279,6 +6307,19 @@ enum LocalAIAnswer {
                                   "派對", "飯局",
                                   "生日會", "慶功宴",
                                   "歡送會", "迎新會"]
+            } else if query.contains("送月餅")
+                || query.contains("月餅禮盒") {
+                // CI355：送禮按單品窄主題，問送月餅唔計
+                // 糭禮盒、問糭禮盒唔計送月餅。
+                narrowKeywords = ["送月餅", "月餅禮盒"]
+            } else if query.contains("糭禮盒")
+                || query.contains("粽禮盒")
+                || query.contains("送糭")
+                || query.contains("送粽") {
+                narrowKeywords = ["糭禮盒", "粽禮盒",
+                                  "送糭", "送粽"]
+            } else if query.contains("賀年禮盒") {
+                narrowKeywords = ["賀年禮盒", "賀年禮品"]
             } else if query.contains("送禮")
                 || query.contains("禮物")
                 || query.contains("賀年禮盒")
@@ -6339,6 +6380,7 @@ enum LocalAIAnswer {
                                      "慶功宴", "春茗",
                                      "喜酒", "人情費",
                                      "同學會"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["social",
                                                    "lai see",
                                                    "red packet",
@@ -6524,6 +6566,7 @@ enum LocalAIAnswer {
                                      "校服", "書簿", "校巴",
                                      "午膳費", "謝師宴",
                                      "參考書", "學習用品"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["education",
                                                    "training",
                                                    "course",
@@ -6716,6 +6759,7 @@ enum LocalAIAnswer {
                                      "agoda", "airbnb",
                                      "expedia", "trip.com",
                                      "旅行社", "航空公司"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["travel",
                                                    "flight",
                                                    "hotel",
@@ -6892,6 +6936,7 @@ enum LocalAIAnswer {
                                      "patreon", "ps plus",
                                      "game pass",
                                      "報紙訂閱", "雜誌訂閱"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["subscription",
                                                    "netflix",
                                                    "spotify",
@@ -7027,6 +7072,7 @@ enum LocalAIAnswer {
                                      "預繳租金",
                                      "續租費",
                                      "房委會租金"],
+                                 narrowOnly: narrowKeywords != nil,
                                  englishKeywords: ["rent expense",
                                                    "monthly rent",
                                                    "house rent"])
@@ -7206,6 +7252,21 @@ enum LocalAIAnswer {
         // 出糧戶口獎賞／welcome bonus 同樣係銀行
         // 利息回贈收入，問法同配對一齊補返（定期存
         // 款利息唔含「定期利息」子串，以前漏計）。
+        // CI355：明講 welcome bonus／迎新獎賞只計嗰
+        // 種，唔俾利息回贈總額答非所問。
+        let asksWelcomeBonus = query.contains("welcome bonus")
+            || query.contains("迎新獎賞")
+            || query.contains("迎新回贈")
+        if asksWelcomeBonus {
+            return TopicQuestion(labelZh: "迎新獎賞",
+                                 labelEn: "welcome bonus",
+                                 direction: .income,
+                                 chineseKeywords: ["迎新獎賞",
+                                                   "迎新回贈",
+                                                   "welcome bonus"],
+                                 narrowOnly: true,
+                                 englishKeywords: ["welcome bonus"])
+        }
         let asksBankInterest = [
             "利息收入", "活期利息", "定期利息",
             "定期存款利息", "存款利息", "儲蓄利息",
@@ -8442,6 +8503,7 @@ enum LocalAIAnswer {
         if topic.chineseKeywords.contains(where: { haystack.contains($0) }) {
             return true
         }
+        if topic.narrowOnly { return false }
         return topic.englishKeywords.contains { containsEnglish(haystack, $0) }
     }
 

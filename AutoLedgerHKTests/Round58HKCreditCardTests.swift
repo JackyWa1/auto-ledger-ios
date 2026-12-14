@@ -235,7 +235,12 @@ final class Round58HKCreditCardTests: XCTestCase {
         for row in rows {
             let resolved = ChingCSVImporter.resolveCategory(row: row, choices: [:])
             XCTAssertEqual(resolved.category, .other, row.categoryName)
-            XCTAssertEqual(resolved.customName, "", row.categoryName)
+            // CI355：轉賬行 resolveCategory 固定
+            // customName「轉賬」（ChingCSVImportTests
+            // 既有慣例），非轉賬行先係空。
+            XCTAssertEqual(resolved.customName,
+                           row.direction == .transfer ? "轉賬" : "",
+                           row.categoryName)
         }
         // 用戶已有自訂「現金回贈」分類：照用自訂，
         // 唔俾建議蓋過。

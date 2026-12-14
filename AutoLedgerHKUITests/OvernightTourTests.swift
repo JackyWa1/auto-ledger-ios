@@ -1399,8 +1399,13 @@ final class OvernightTourTests: XCTestCase {
         // 兼驗 label 文字，強度不減。
         XCTAssertTrue(tapText("分類", containing: true, maxSwipes: 8),
                       "設定入唔到「分類」")
+        // CI355：先驗真係入咗分類頁（內置分類 section
+        // 標記），慢機 tap 落空／入錯頁嗰陣即刻知，唔好
+        // 盲碌 45 秒先判死；碌數加到 20 俾長 List 到底，
+        // 斷言強度不減（label 照驗）。
+        assertText("內置分類", containing: true, maxSwipes: 2)
         let addCategory = app.buttons["addCustomCategoryButton"].firstMatch
-        XCTAssertTrue(scrollIntoView(addCategory),
+        XCTAssertTrue(scrollIntoView(addCategory, maxSwipes: 20),
                       "搵唔到文字「新增自訂分類」")
         XCTAssertTrue(((try? addCategory.snapshot())?.label ?? "")
             .contains("新增自訂分類"), "新增自訂分類掣 label 唔啱")
