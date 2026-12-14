@@ -372,7 +372,7 @@ enum FeatureStore {
         set { defaults.set(newValue, forKey: "notificationsEnabled") }
     }
 
-    /// 擷取時通知：交易入待確認嗰陣彈唔彈「已記帳待確認」通知。
+    /// 擷取時通知（預設開）：交易入待確認嗰陣彈唔彈「已記錄待確認」本機通知。
     static var captureNotificationsEnabled: Bool {
         get {
             if defaults.object(forKey: "captureNotificationsEnabled") == nil { return true }
@@ -1234,9 +1234,28 @@ enum NotificationHelper {
     /// 預設 false（未查過就照舊行為，唔擋通知）。
     static var lastKnownAuthorizationDenied = false
 
-    static func requestAuthorization() {
+    /// 只可以喺用家睇得到嘅場合呼叫（開 app／引導頁關閉／設定頁開掣）；
+    /// App Intent 背景擷取唔可以呼叫呢度彈授權框（見 notifyCapture）。
+    static func requestAuthorization(completion: ((Bool) -> Void)? = nil) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
             lastKnownAuthorizationDenied = !granted
+            if let completion {
+                DispatchQueue.main.async { completion(granted) }
+            }
+        }
+    }
+
+    /// 擷取通知可唔可以排：只有系統已授權（包括 provisional／ephemeral）
+    /// 先排。未決定（notDetermined）／被拒／未知狀態一律唔排、唔彈授權框——
+    /// 授權只喺開 app、引導頁或者設定頁開掣嗰陣要求。
+    static func canScheduleCaptureNotification(status: UNAuthorizationStatus) -> Bool {
+        switch status {
+        case .authorized, .provisional, .ephemeral:
+            return true
+        case .notDetermined, .denied:
+            return false
+        @unknown default:
+            return false
         }
     }
 
@@ -1306,9 +1325,15 @@ enum NotificationHelper {
     /// 自動確認入帳咗都照講請確認，同內文「已入帳」自相矛盾。
     static func captureNotificationText(transaction: LedgerTransaction) -> (title: String, body: String) {
         // Round8：通知會喺鎖屏顯示，隱藏結餘開咗就遮金額（同預算通知一致）。
+        // 港幣寫 HK$（例：已記錄待確認／支出 HK$68.00・麥當勞），
+        // 其他貨幣保留代碼；通知嘅 app 名同 icon 由 iOS 自動帶上。
+        let formatted = LedgerTransaction.format(
+            amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         let amountText = FeatureStore.hideBalances
             ? "****"
-            : LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+            : (formatted.hasPrefix("HKD ")
+                ? "HK$" + String(formatted.dropFirst("HKD ".count))
+                : formatted)
         let detail = transaction.direction.localizedLabel + " " + amountText + "・" + transaction.merchant
         if transaction.status == .confirmed {
             let title = transaction.direction == .transfer
@@ -1318,34 +1343,28 @@ enum NotificationHelper {
         }
         let title = transaction.direction == .transfer
             ? AppLanguage.text("轉賬，請確認", "Transfer — please confirm")
-            : AppLanguage.text("已記帳待確認", "Recorded — pending confirmation")
+            : AppLanguage.text("已記錄待確認", "Recorded — pending confirmation")
         return (title, detail)
     }
 
-    /// 交易寫入待確認隊列（或自動確認入帳）後即時彈通知。
-    /// 只喺授權狀態未決定嗰陣先 requestAuthorization，唔會重複彈授權。
+    /// 交易寫入待確認隊列（或自動確認入帳）後即時排本機通知
+    /// （trigger = nil，iOS 自動帶 Meowneys 名同 icon；唔係 push，
+    /// 唔經任何伺服器）。呼叫點包括 RecordTransactionIntent 背景擷取，
+    /// 所以呢度永遠唔 requestAuthorization：系統未授權
+    /// （未決定／被拒）就靜靜唔排，唔喺背景彈授權框。
+    /// 授權要求只喺開 app、引導頁關閉、設定頁開通知掣嗰陣做。
     static func notifyCapture(transaction: LedgerTransaction) {
-        // v4.1.7：啟用通知／擷取時通知關咗就唔彈。
+        // v4.1.7：啟用通知（總開關）／擷取時通知（預設開）關咗就唔彈。
         guard FeatureStore.notificationsEnabled && FeatureStore.captureNotificationsEnabled else { return }
         let (title, body) = captureNotificationText(transaction: transaction)
         let request = makeCaptureRequest(transaction: transaction, title: title, body: body)
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             lastKnownAuthorizationDenied = settings.authorizationStatus == .denied
-            switch authorizationAction(status: settings.authorizationStatus) {
-            case .request:
-                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
-                    lastKnownAuthorizationDenied = !granted
-                    if granted {
-                        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
-                    }
-                }
-            case .none:
-                UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
-            case .openSettings:
-                // 已被拒：add 咗都唔會送達，唔好扮彈咗；
-                // 設定頁／核對頁會提示去 iOS 設定開返。
-                break
+            guard canScheduleCaptureNotification(status: settings.authorizationStatus) else {
+                // 未授權：唔排、唔彈授權框；設定頁／核對頁會提示點開。
+                return
             }
+            UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
         }
     }
 

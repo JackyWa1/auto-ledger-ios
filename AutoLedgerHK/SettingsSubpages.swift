@@ -21,16 +21,38 @@ private func settingsList<Content: View>(title: String, @ViewBuilder content: ()
 
 struct PaymentCaptureView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
+    // 擷取時通知預設開；同 FeatureStore.captureNotificationsEnabled 同一個 key。
     @AppStorage("captureNotificationsEnabled") private var captureNotificationsEnabled = true
     @State private var showingShortcutSetup = false
+    @State private var notificationDenied = false
 
     var body: some View {
         settingsList(title: AppLanguage.text("付款擷取", "Payment Capture", code: appLanguage)) {
             Section {
                 Toggle(AppLanguage.text("擷取時通知", "Notify on capture", code: appLanguage), isOn: $captureNotificationsEnabled)
-                Text(AppLanguage.text("交易入待確認嗰陣彈「已記帳待確認」通知；轉賬會提示「轉賬，請確認」。", "Shows a \"Recorded — pending confirmation\" notification when a transaction enters the pending queue; transfers show \"Transfer — please confirm\"."))
+                    .onChange(of: captureNotificationsEnabled) { _, newValue in
+                        // 喺設定頁開掣先要求系統授權（捷徑背景擷取唔彈授權框）；
+                        // 之前拒絕咗就唔會再彈窗，改顯示下面去 iOS 設定嘅提示。
+                        if newValue {
+                            NotificationHelper.requestAuthorization { granted in
+                                notificationDenied = !granted
+                            }
+                        }
+                    }
+                Text(AppLanguage.text("交易入待確認嗰陣彈「已記錄待確認」本機通知（例：支出 HK$68.00・商戶名）；轉賬會提示「轉賬，請確認」。要同時開「一般」入面嘅「啟用通知」總開關同 iOS 系統通知權限先彈到。", "Shows a local \"Recorded — pending confirmation\" notification when a transaction enters the pending queue (e.g. Expense HK$68.00 · merchant); transfers show \"Transfer — please confirm\". Also needs the master \"Enable notifications\" switch in General and iOS notification permission.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                if captureNotificationsEnabled && notificationDenied {
+                    Text(AppLanguage.text("iOS 系統通知權限已被拒絕，通知暫時彈唔到。", "iOS notification permission is denied, so notifications can't be shown.", code: appLanguage))
+                        .font(.caption)
+                        .foregroundStyle(Theme.expense)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(AppLanguage.text("去 iOS 設定開啟通知", "Open iOS Settings to enable notifications", code: appLanguage)) {
+                        NotificationHelper.openSystemSettings()
+                    }
+                    .frame(minHeight: 44)
+                }
             }
             .listRowBackground(Theme.card)
             Section(AppLanguage.text("規則", "Rules", code: appLanguage)) {
@@ -62,6 +84,9 @@ struct PaymentCaptureView: View {
         }
         .sheet(isPresented: $showingShortcutSetup) {
             ShortcutSetupView()
+        }
+        .task {
+            notificationDenied = await NotificationHelper.isAuthorizationDenied()
         }
     }
 }

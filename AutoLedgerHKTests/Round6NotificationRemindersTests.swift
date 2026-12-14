@@ -36,7 +36,8 @@ final class Round6NotificationRemindersTests: XCTestCase {
     private var savedDefaults: [String: Any] = [:]
     private let touchedKeys = [
         "appLanguage", "hideBalances", "displayCurrency", "currentLedger",
-        "notificationsEnabled", "overBudgetAlertsEnabled", "monthlyBudgetHKD",
+        "notificationsEnabled", "captureNotificationsEnabled",
+        "overBudgetAlertsEnabled", "monthlyBudgetHKD",
         "anomalyThresholdHKD", "cardRepaymentPaidCycles", "cardRepaymentRemindDays",
         "cardRepaymentRemindDaysList", "cardReminderCatchUpNotified",
         "anomalyNotifiedFingerprints"
@@ -243,6 +244,33 @@ final class Round6NotificationRemindersTests: XCTestCase {
         XCTAssertEqual(NotificationHelper.authorizationAction(status: .authorized), .none)
         XCTAssertEqual(NotificationHelper.authorizationAction(status: .provisional), .none)
         XCTAssertEqual(NotificationHelper.authorizationAction(status: .ephemeral), .none)
+    }
+
+    /// 擷取通知（RecordTransactionIntent 背景入待確認）：只有系統已授權
+    /// 先排本機通知；未決定／被拒唔排亦唔喺 Intent 彈授權框，
+    /// 授權只喺設定頁開掣／開 app 嗰陣要求。開關預設開。
+    func testCaptureNotificationSchedulesOnlyWhenAuthorized() {
+        XCTAssertTrue(NotificationHelper.canScheduleCaptureNotification(status: .authorized))
+        XCTAssertTrue(NotificationHelper.canScheduleCaptureNotification(status: .provisional))
+        XCTAssertTrue(NotificationHelper.canScheduleCaptureNotification(status: .ephemeral))
+        XCTAssertFalse(NotificationHelper.canScheduleCaptureNotification(status: .notDetermined))
+        XCTAssertFalse(NotificationHelper.canScheduleCaptureNotification(status: .denied))
+
+        UserDefaults.standard.removeObject(forKey: "captureNotificationsEnabled")
+        XCTAssertTrue(FeatureStore.captureNotificationsEnabled, "擷取時通知預設要開")
+        FeatureStore.captureNotificationsEnabled = false
+        XCTAssertFalse(FeatureStore.captureNotificationsEnabled)
+    }
+
+    func testCaptureNotificationPendingTextHKAmountAndMerchant() {
+        let transaction = LedgerTransaction(
+            amountMinor: 6800, currencyCode: "HKD", direction: .expense,
+            merchant: "測試商戶", category: .other, fingerprint: "r6-pending-text",
+            source: .shortcut, status: .pending, accountName: "信用卡")
+        let text = NotificationHelper.captureNotificationText(transaction: transaction)
+        XCTAssertEqual(text.title, "已記錄待確認")
+        XCTAssertTrue(text.body.contains("HK$68.00"), text.body)
+        XCTAssertTrue(text.body.contains("測試商戶"), text.body)
     }
 
     @MainActor
