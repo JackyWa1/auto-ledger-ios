@@ -357,35 +357,41 @@ final class OvernightTourTests: XCTestCase {
     /// typeText 會俾 XCTest 記錄「Neither element nor any
     /// descendant has keyboard focus」硬 failure（ScreenshotTour
     /// 235 實證），唔係回 false 咁簡單。有界重撳三次，每次
-    /// 用 predicate 等 focus，攞唔到就回 false 等 caller assert。
+    /// 等鍵盤出現（caller 再驗 value），等唔到就回 false
+    /// 等 caller assert。
     @discardableResult
     private func focusField(_ element: XCUIElement) -> Bool {
         invalidateKeyboardCache()
         // GH346：predicate expectation 等 focus，慢機每次都要
         // capture debug description（17-30 秒），金額欄 tap
         // 三次都確認唔到 focus、typeText 根本冇試就判死
-        // （run347 CRUD 金額打唔入）。改 polling 等 focus；
-        // 鍵盤真係彈咗出嚟亦當 focus 成功，caller 之後驗
+        // （run347 CRUD 金額打唔入）。唔再用 predicate
+        // expectation；鍵盤真係彈咗出嚟當 focus 成功，
+        // caller 之後驗
         // value 入唔入到，強度不減。
-        // GH349：hasKeyboardFocus 同 isHittable 一樣只喺
-        // XCUIElement 上面，XCUIElementSnapshot 冇呢個
-        // member，snapshot().hasKeyboardFocus compile 爆
-        // （GH344 翻版）。predicate "hasKeyboardFocus ==
-        // true" 係有效 key path（ScreenshotTour 一直用緊），
-        // 但 expectation 慢機問題如上，唔用返。而家同
-        // waitHittable 一致：先 snapshot() throwing 確認
-        // hierarchy 有反應（timeout 唔記錄 failure），先
-        // 直查 element.hasKeyboardFocus。
+        // Compile fix：XCUIElement 冇 hasKeyboardFocus
+        // member（snapshot 都冇），直查嗰個 property
+        // compile 爆，唔好再寫。predicate
+        // "hasKeyboardFocus == true" 係有效 KVC key path
+        // （ScreenshotTour 一直用緊），但 expectation
+        // timeout 慢機 capture debug description 問題如上
+        // （GH346），唔用返。改等鍵盤真係出現：waitFor-
+        // Existence 內部 polling、timeout 唔記錄 failure，
+        // 亦唔使逐圈 snapshot 查鍵盤（冇鍵盤嗰陣 snapshot
+        // retry 好耐，見 keyboardTop cache）。caller
+        // （typeIntoField／typeIntoEditor）打完字會驗
+        // value 真係入咗，入唔到收鍵盤重撳重打，強度不減。
         for _ in 0..<3 {
             element.tap()
-            let deadline = Date().addingTimeInterval(5)
-            while Date() < deadline {
-                if (try? element.snapshot()) != nil, element.hasKeyboardFocus {
-                    return true
-                }
-                wait(0.3)
-            }
-            if keyboardTop() < CGFloat.greatestFiniteMagnitude {
+            // 鍵盤本身已經開住（上一欄打完直接撳下一欄）
+            // 嗰陣 waitForExistence 即刻 true，俾少少時間
+            // focus 轉移／鍵盤動畫定落嚟先返，唔好即刻
+            // typeText 撞「冇 keyboard focus」硬 failure。
+            wait(0.4)
+            if app.keyboards.firstMatch.waitForExistence(timeout: 4) {
+                // 鍵盤狀態啱啱變咗，keyboardTop 嘅「冇
+                // 鍵盤」cache 唔可以再用。
+                invalidateKeyboardCache()
                 return true
             }
             wait(0.3)
