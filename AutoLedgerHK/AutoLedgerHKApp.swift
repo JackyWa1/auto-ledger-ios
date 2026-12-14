@@ -64,6 +64,9 @@ struct AutoLedgerHKApp: App {
                 // （鎖定緊保留，解鎖先切）。
                 guard let destination = DeepLinkPolicy.destination(for: url) else { return }
                 UserDefaults.standard.set(destination, forKey: "pendingDeepLinkDestination")
+                // Round31：連時間戳一齊寫，過期唔跳頁（見 DeepLinkPolicy.isFresh）。
+                UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                          forKey: "pendingDeepLinkAt")
             }
             .alert(
                 AppLanguage.text("資料庫復原", "Database recovery"),

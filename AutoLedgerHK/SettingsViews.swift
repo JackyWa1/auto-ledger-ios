@@ -240,32 +240,21 @@ enum CSVExporter {
         // 當純文字。Round23：前置空白／tab 之後先係公式符號都
         // 要擋（Excel 會 trim 走空白照行公式）；淨係含 \r 冇 \n
         // 嘅欄都要加引號，唔係部份 parser 會當佢係換行斷行。
-        var value = field
-        let firstMeaningful = value.first {
-            $0 != " " && $0 != "\t"
-        }
-        // Round7：純數字（負金額「-128.00」）唔係公式，唔好加
-        // 前置引號令 Excel 當文字、再匯入又要剝。
-        let isPlainNumber = value.range(
-            of: "^[+-]?[0-9]+(\\.[0-9]+)?$",
-            options: .regularExpression) != nil
-        // Overnight round18：原欄本身以「'＋公式符號」開頭
-        // （'=SUM）都要再加一個引號——唔加嘅話匯入剝引號
-        // 嗰陣會將用戶原本個引號都剝走，商戶名靜靜雞變樣。
-        let apostropheFormula = value.hasPrefix("'")
-            && value.dropFirst().first(where: {
-                $0 != " " && $0 != "\t"
-            }).map { "=+-@".contains($0) } == true
-        if !isPlainNumber, let first = firstMeaningful,
-           "=+-@\r".contains(first) || apostropheFormula {
-            value = "'" + value
-        }
-        // Round7：首尾空白／tab 都要加引號，唔係匯入嗰邊 trim
-        // 走，商戶／備註首尾空白 round-trip 唔見。
+        // Overnight round32：防公式引號同匯入剝除共用
+        // CSVFieldGuard——以前匯出／匯入規則唔一致：「'=SUM」
+        // 匯出變「''=SUM」匯入唔剝（每 round-trip 多個引號）、
+        // 「\rhello」誤加引號、NBSP＋公式符號唔加引號俾
+        // Excel trim 走空白照行公式。
+        let value = CSVFieldGuard.guarded(field)
+        // Round7／round32：首尾空白（連 NBSP／VT／全形空格）
+        // 都要加引號，唔係匯入嗰邊 trim 走，商戶／備註首尾
+        // 空白 round-trip 唔見。
+        let hasEdgeWhitespace = value.first.map(
+            CSVFieldGuard.isWhitespace) == true
+            || value.last.map(CSVFieldGuard.isWhitespace) == true
         if value.contains(",") || value.contains("\"")
             || value.contains("\n") || value.contains("\r")
-            || value.hasPrefix(" ") || value.hasSuffix(" ")
-            || value.hasPrefix("\t") || value.hasSuffix("\t") {
+            || hasEdgeWhitespace {
             return "\"" + value.replacingOccurrences(
                 of: "\"", with: "\"\"") + "\""
         }

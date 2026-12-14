@@ -101,6 +101,8 @@ struct ContentView: View {
     @AppStorage(OnboardingPolicy.completedKey) private var hasCompletedOnboarding = false
     // Widget 深連結目的地（AutoLedgerHKApp onOpenURL 白名單驗證後寫入）。
     @AppStorage("pendingDeepLinkDestination") private var pendingDeepLinkDestination = ""
+    // Round31：深連結寫入時間，過期唔跳頁（見 DeepLinkPolicy.isFresh）。
+    @AppStorage("pendingDeepLinkAt") private var pendingDeepLinkAt: Double = 0
     @State private var showingOnboarding = false
     @State private var didEvaluateOnboarding = false
 
@@ -144,6 +146,9 @@ struct ContentView: View {
             if FeatureStore.notificationsEnabled {
                 NotificationHelper.requestAuthorization()
             }
+            // Round31：引導頁開住嗰陣到嘅深連結等閂咗先消費，
+            // 唔好同引導 sheet 撞、待確認 sheet 俾系統掉棄。
+            consumePendingDeepLink()
         }) {
             OnboardingView()
         }
@@ -239,13 +244,28 @@ struct ContentView: View {
     /// 嗰陣 onAppear 都接得返）。鎖定緊唔消費，保留目的地等
     /// 解鎖；唔合格目的地直接清走，唔好卡住之後嘅深連結。
     private func consumePendingDeepLink() {
-        guard unlocked, !pendingDeepLinkDestination.isEmpty else { return }
+        // Round31：引導頁開住唔消費（保留目的地，onDismiss
+        // 再消費）；過期目的地直接清走，唔好隔日無啦啦跳頁。
+        guard unlocked, !showingOnboarding,
+              !pendingDeepLinkDestination.isEmpty else { return }
         let destination = pendingDeepLinkDestination
+        let storedAt = pendingDeepLinkAt
         pendingDeepLinkDestination = ""
-        guard let tab = DeepLinkPolicy.tabIndex(for: destination) else { return }
+        pendingDeepLinkAt = 0
+        guard DeepLinkPolicy.isFresh(storedAt: storedAt),
+              let tab = DeepLinkPolicy.tabIndex(for: destination)
+        else { return }
         selectedTab = tab
         if DeepLinkPolicy.opensPendingList(for: destination) {
             UserDefaults.standard.set(true, forKey: "deepLinkOpenPending")
+        }
+        // Round31：summary／categories／recent 要同時重置
+        // 對應頁去今個月，唔好淨切 tab 停喺舊月份。
+        if DeepLinkPolicy.resetsStats(for: destination) {
+            UserDefaults.standard.set(true, forKey: "deepLinkResetStats")
+        }
+        if DeepLinkPolicy.resetsLedger(for: destination) {
+            UserDefaults.standard.set(true, forKey: "deepLinkResetLedger")
         }
     }
 
@@ -335,6 +355,18 @@ struct LedgerView: View {
     @State private var successToast: RecordSuccessToast? = nil
     @State private var showingPending = false
     @AppStorage("deepLinkOpenPending") private var deepLinkOpenPending = false
+    // Round31：recent 深連結重置帳目頁去今個月（見 ContentView）。
+    @AppStorage("deepLinkResetLedger") private var deepLinkResetLedger = false
+    // Round31：引導未完成唔消費 widget 記帳旗（同引導 sheet 撞）。
+    @AppStorage(OnboardingPolicy.completedKey)
+    private var hasCompletedOnboarding = false
+    // Round31：預算／匯率改咗要觸發 widget 快照簽名重算——
+    // 以前呢兩個 key 冇 @AppStorage 喺 LedgerView，改預算
+    // （預算分頁／提醒設定）或者匯率刷新之後，簽名唔重算、
+    // onChange 唔觸發，widget／Watch 預算條同換算總額停喺
+    // 舊數，要等下次開帳目頁先更新。
+    @AppStorage("monthlyBudgetHKD") private var monthlyBudgetHKD: Double = 0
+    @AppStorage("exchangeRates") private var exchangeRatesData = Data()
     @State private var showingTrashAllConfirm = false
     @State private var showingBatchConfirm = false
     @State private var editingTransaction: LedgerTransaction? = nil
@@ -412,7 +444,12 @@ struct LedgerView: View {
         // Overnight round14：簽名算法搬去 WidgetSnapshot.signature
         // （可測），待確認／最近／分類全欄位入簽名，編輯待確認
         // 金額／商戶／請核對標記先會觸發快照刷新。
-        WidgetSnapshot.signature(
+        // Round31：引用預算／匯率 @AppStorage，佢哋一變就
+        // 令 LedgerView 失效重算簽名（簽名本身包換算後預算
+        // 同總額，數真係變先觸發 update）。
+        _ = monthlyBudgetHKD
+        _ = exchangeRatesData
+        return WidgetSnapshot.signature(
             transactions: transactions,
             hideBalances: hideBalances,
             displayCurrency: displayCurrency,
@@ -673,11 +710,9 @@ struct LedgerView: View {
                     }
                 }
                 WidgetSnapshot.applyQueuedWidgetActions()
+                consumeDeepLinkResetLedger()
                 consumeDeepLinkOpenPending()
-                if UserDefaults(suiteName: SharedModelContainer.appGroupID)?.bool(forKey: "widgetOpenAdd") == true {
-                    UserDefaults(suiteName: SharedModelContainer.appGroupID)?.set(false, forKey: "widgetOpenAdd")
-                    showingAdd = true
-                }
+                consumeWidgetOpenAdd()
                 TrashHelper.purgeExpired(context: modelContext)
                 RecurringGenerator.generateDue(context: modelContext)
                 NotificationHelper.refreshCardReminders()
@@ -686,10 +721,9 @@ struct LedgerView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     WidgetSnapshot.applyQueuedWidgetActions()
-                    if UserDefaults(suiteName: SharedModelContainer.appGroupID)?.bool(forKey: "widgetOpenAdd") == true {
-                        UserDefaults(suiteName: SharedModelContainer.appGroupID)?.set(false, forKey: "widgetOpenAdd")
-                        showingAdd = true
-                    }
+                    consumeDeepLinkResetLedger()
+                    consumeDeepLinkOpenPending()
+                    consumeWidgetOpenAdd()
                     // Overnight round17：返前景都要重排卡提醒——
                     // app 留喺記憶體過夜入咗提醒窗口、或者去 iOS
                     // 設定開返通知權限返嚟，onAppear 唔會再行，
@@ -703,6 +737,13 @@ struct LedgerView: View {
             }
             .onChange(of: deepLinkOpenPending) { _, _ in
                 consumeDeepLinkOpenPending()
+            }
+            .onChange(of: deepLinkResetLedger) { _, _ in
+                consumeDeepLinkResetLedger()
+            }
+            .onChange(of: hasCompletedOnboarding) { _, completed in
+                // Round31：引導完成先消費保留咗嘅 widget 記帳旗。
+                if completed { consumeWidgetOpenAdd() }
             }
             // Round25：標籤功能關咗，標籤篩選入口會消失——生效緊嘅
             // 標籤篩選要一齊清，唔好留一個睇唔到又改唔到嘅篩選
@@ -722,28 +763,78 @@ struct LedgerView: View {
             .onChange(of: widgetSignature) { _, _ in
                 WidgetSnapshot.update(transactions: transactions)
             }
-            .sheet(isPresented: $showingAdd) {
+            // Round31：sheet 閂咗先消費保留咗嘅深連結／widget
+            // 記帳旗——以前撞 sheet 嗰陣 showingPending／
+            // showingAdd 照 set true，系統掉棄第二個 sheet，
+            // 旗又清咗，撳 widget／通知好似冇反應。
+            .sheet(isPresented: $showingAdd, onDismiss: {
+                consumeDeepLinkOpenPending()
+            }) {
                 TransactionEditorView(transaction: nil)
             }
-            .sheet(isPresented: $showingImageCapture) {
+            .sheet(isPresented: $showingImageCapture, onDismiss: {
+                consumeDeepLinkOpenPending()
+                consumeWidgetOpenAdd()
+            }) {
                 ImageCaptureView(onSaved: { successToast = .custom(AppLanguage.text("已入待確認", "Added to pending", code: appLanguage)) }, isPresentedAsSheet: true)
             }
             .recordSuccessToast($successToast)
-            .sheet(isPresented: $showingPending) {
+            .sheet(isPresented: $showingPending, onDismiss: {
+                consumeWidgetOpenAdd()
+            }) {
                 PendingTransactionsView(transactions: pendingTransactions)
             }
-            .sheet(item: $editingTransaction) { transaction in
+            .sheet(item: $editingTransaction, onDismiss: {
+                consumeDeepLinkOpenPending()
+                consumeWidgetOpenAdd()
+            }) { transaction in
                 TransactionEditorView(transaction: transaction)
             }
         }
     }
 
 
-    /// Widget 深連結 meowneys://pending：開待確認列表，旗即刻清走。
+    /// Widget 深連結 meowneys://pending：開待確認列表。
+    /// Round31：其他 sheet 開住嗰陣保留旗，等 sheet 閂咗
+    /// （onDismiss）先開，唔好俾系統掉棄又清旗。
     private func consumeDeepLinkOpenPending() {
-        guard deepLinkOpenPending else { return }
+        guard deepLinkOpenPending, !showingPending,
+              !showingAdd, !showingImageCapture,
+              editingTransaction == nil else { return }
         deepLinkOpenPending = false
         showingPending = true
+    }
+
+    /// Round31：recent 深連結——返今個月每日列表、清搜尋，
+    /// 最近交易先真係見得到（以前停喺舊月份／搜尋結果）。
+    private func consumeDeepLinkResetLedger() {
+        guard deepLinkResetLedger else { return }
+        deepLinkResetLedger = false
+        didAutoJumpMonth = true
+        monthOffset = 0
+        subTab = "每日"
+        searchText = ""
+        searchExpanded = false
+        jumpToDay = nil
+    }
+
+    /// Round31：widget「＋記帳」旗。以前淨係 bool、冇時間：
+    /// 鎖定緊撳完放棄、或者同其他 sheet 撞，旗清咗又冇開，
+    /// 或者隔日開 app 無啦啦彈記帳。而家要新鮮（15 分鐘內，
+    /// widget 連時間戳一齊寫）先開；引導未完成／其他 sheet
+    /// 開住就保留，等完成／閂 sheet 先消費。
+    private func consumeWidgetOpenAdd() {
+        guard let group = UserDefaults(
+            suiteName: SharedModelContainer.appGroupID),
+              group.bool(forKey: "widgetOpenAdd") else { return }
+        guard hasCompletedOnboarding, !showingPending,
+              !showingImageCapture, editingTransaction == nil
+        else { return }
+        let storedAt = group.double(forKey: "widgetOpenAddAt")
+        group.set(false, forKey: "widgetOpenAdd")
+        group.removeObject(forKey: "widgetOpenAddAt")
+        guard DeepLinkPolicy.isFresh(storedAt: storedAt) else { return }
+        showingAdd = true
     }
 
     // v4.1.9：緊湊頁首——logo＋搜尋／篩選一行、標題＋月份一行，

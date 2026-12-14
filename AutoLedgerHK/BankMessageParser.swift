@@ -349,6 +349,7 @@ enum BankMessageParser {
         if !containsAny(lower, explicitCompletedTransactionKeywords),
            ((containsAny(lower, failedTransactionKeywords)
              && !isBankFeeCharge(lower))
+            || isGenericFailedTransactionNotice(lower)
             || containsAny(lower, amountDueNoticeKeywords)
             || isFutureDebitNotice(lower)
             || isPaymentDueNotice(lower)
@@ -1808,6 +1809,71 @@ enum BankMessageParser {
         if containsAny(lower, ["按金已退回", "已退按金",
                                "退按金成功", "按金退回成功"]) {
             direction = .income
+            directionAmbiguous = false
+        }
+        // Overnight round30：銀行／公用事業／稅務方向覆寫。
+        // (1) 費用已扣除／自動轉賬扣款係支出，唔好因為商戶
+        // 未知跌做轉賬待確認（「自動轉賬扣款 HKD 1,250
+        // （管理費）」「戶口服務月費 HKD 60 已扣除」「逾期
+        // 稅款附加費 HKD 1,243 已扣除」）；信用卡還款／增值
+        // 已扣除照舊轉賬，唔入呢度。
+        if direction != .income,
+           containsAny(lower, ["已扣除", "自動轉賬扣款",
+                               "自動扣款", "已自動扣除"]),
+           containsAny(lower, ["月費", "附加費", "服務費",
+                               "管理費", "保費", "電費",
+                               "水費", "煤氣費", "寬頻費",
+                               "電話費", "稅款", "差餉",
+                               "地租", "年費", "手續費"]),
+           !containsAny(lower, ["還款", "增值", "充值",
+                                "退款", "退回"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // (1b) 八達通扣款係車費支出，唔係增值轉賬（「八達通
+        // 扣款 HK$0.50（轉乘優惠後）」「八達通扣款 HK$12.50，
+        // 餘額 HK$-5，請盡快增值」以前跌做轉賬待確認）。
+        if lower.contains("八達通"), lower.contains("扣款"),
+           !containsAny(lower, ["增值成功", "已增值",
+                                "自動增值成功"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // (2) 轉賬俾人（唔係俾你／俾自己戶口）係支出；
+        // 以前淨係轉數快／PayMe 寫法認到，銀行通用「你已
+        // 轉賬 HKD 800 俾阿強」跌做轉賬待確認。「你已俾
+        // HK$75 阿May」分賬寫法一樣係支出。
+        if direction != .income,
+           (containsAny(lower, ["轉賬", "轉帳"])
+            && containsAny(lower, ["俾", "畀", "予"]))
+            || containsAny(lower, ["你已俾", "你已畀"]),
+           !containsAny(lower, ["俾你", "畀你", "予你",
+                                "已俾你", "已畀你",
+                                "俾自己", "自己戶口",
+                                "本人戶口", "已存入", "收到"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // (3) 轉賬至你的戶口係收入（唔係自己轉俾自己嗰種
+        // 「你已轉賬…至你的戶口」）；以前「轉賬 HKD 1,500
+        // 至你的戶口已完成」跌做轉賬待確認。
+        if direction != .expense || directionAmbiguous,
+           containsAny(lower, ["轉賬", "轉帳", "匯款"]),
+           containsAny(lower, ["至你的戶口", "至閣下戶口",
+                               "入你的戶口", "to your account"]),
+           !containsAny(lower, ["你已轉賬", "你已轉帳",
+                                "俾自己", "自己戶口"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        // (4) 稅務局／差餉「payment received」係稅局收到
+        // 你嘅錢，唔係你收到錢（「Salaries tax HKD 31,520
+        // payment received」以前跌做轉賬待確認）。
+        if containsAny(lower, ["薪俸稅", "salaries tax",
+                               "稅務局", "inland revenue",
+                               "差餉", "rates"]),
+           lower.contains("payment received") {
+            direction = .expense
             directionAmbiguous = false
         }
         if directionAmbiguous {
@@ -15996,7 +16062,10 @@ enum BankMessageParser {
         + eWalletIncomeKeywords
 
     private static let expenseDirectionKeywords = [
-        "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "開出支票",
+        // Overnight round30：「繳納」係內地稅費／公用事業
+        // 常用詞（简体已缴纳成功正規化做已繳納成功），以前
+        // 成個 parser 冇呢個詞，方向跌做轉賬待確認。
+        "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "繳納", "開出支票",
         "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal",
         "approved", "authorised", "authorized", "車費", "支付成功", "txn of", "transaction of",
         // Parser round9：英文付款標籤係支出方向
@@ -18435,6 +18504,9 @@ enum BankMessageParser {
             "入帳處理中", "待確認收款", "收款待確認", "支票待兌現",
             "待兌現支票", "待清算", "待領取款項", "款項待領取",
             "紅包待領取", "待領取紅包", "待付款", "付款待處理",
+            // Overnight round30：「發出紅包，待對方領取」
+            // 對方未領錢未郁，以前當支出入帳兼冇待確認。
+            "待對方領取",
             "付款處理中", "交易處理中", "轉賬處理中", "轉帳處理中",
             // Overnight round3：待處理／待確認變體以前漏咗，
             // 「退款待處理／待退款／轉賬待處理／付款待確認」當
@@ -18969,12 +19041,18 @@ enum BankMessageParser {
     private static func isDebtLoanApprovalNotice(_ lower: String) -> Bool {
         containsAny(lower, ["私人貸款", "個人貸款", "稅務貸款",
                             "學生貸款", "借貸", "結餘轉戶",
-                            "personal loan", "student loan"])
+                            "personal loan", "student loan",
+                            // Overnight round30：英文通用寫法
+                            // 「Your loan application is approved.
+                            // Loan amount HKD 200,000」以前當支出
+                            // 入帳爆數（中文私人貸款批核一早擋到）。
+                            "loan application"])
             && containsAny(lower, ["已批核", "批核通知", "成功批核",
                                    "貸款批核", "已批出", "批出貸款",
                                    "貸款放款", "已放款", "放款通知",
                                    "貸款額", "loan approved",
-                                   "drawdown"])
+                                   "application approved",
+                                   "is approved", "drawdown"])
             && !containsAny(lower, ["已扣賬", "已扣款", "已還款",
                                     "還款成功", "已繳付", "付款成功",
                                     "repayment successful"])
@@ -21204,6 +21282,26 @@ enum BankMessageParser {
         ]) {
             return false
         }
+        // Overnight round30：銀行／八達通寫法一樣係已完成
+        // 消費＋推廣尾巴——「HSBC信用卡簽賬 HKD 1,288，
+        // 商戶：Apple Store，已獲回贈…條款及細則適用」
+        // 「八達通扣款 HK$0.50（轉乘優惠後）」以前成條當
+        // 推廣忽略。簽賬／扣款貼住貨幣金額、又有商戶標籤
+        // 或者已獲／優惠後字眼先豁免；門檻／登記等推廣
+        // 句式上面已經擋走。
+        let labelledPattern = #"(?:簽賬|簽帳|扣款|消費)\s*(?:hkd|hk\$|usd|us\$|cny|rmb|jpy|krw|thb|eur|gbp|twd|sgd|aud|mop|\$|港幣|港元|人民幣|日圓|韓元|泰銖)\s*[-−]?\s*(?:[0-9][0-9,]*(?:\.[0-9]{1,2})?|\.[0-9]{1,2})"#
+        if containsAny(lower, ["商戶：", "商戶:", "已獲",
+                               "已享", "優惠後", "已賺取"]),
+           let regex = try? NSRegularExpression(
+               pattern: labelledPattern,
+               options: [.caseInsensitive]),
+           regex.firstMatch(
+               in: lower,
+               range: NSRange(location: 0,
+                              length: (lower as NSString).length))
+               != nil {
+            return true
+        }
         // 商戶名容許空格（Hutchison Telecom 呢啲英文多詞名），
         // 但唔可以跨標點子句。
         let pattern = #"(?<![請須將應定])(?:於|在|喺)\s*([^\n,，。;；:：]{1,30}?)\s*(?:簽賬|簽帳|消費|碌卡|刷卡)\s*(?:hkd|hk\$|usd|us\$|cny|rmb|jpy|krw|thb|eur|gbp|twd|sgd|aud|mop|\$|港幣|港元|人民幣|日圓|韓元|泰銖)\s*[-−]?\s*(?:[0-9][0-9,]*(?:\.[0-9]{1,2})?|\.[0-9]{1,2})"#
@@ -21270,10 +21368,73 @@ enum BankMessageParser {
     /// 「管理費 HKD 2,100，請於月底前繳付」係未俾嘅賬單，唔係支出；
     /// 以前冇「應繳」兩個字就會因為「繳付」方向詞入帳。要有期限字眼
     /// ＋繳付類字眼先算，有明確完成字眼（已繳付…）嗰陣唔適用。
+    /// Overnight round30：通用賬單到期寫法一樣係未俾嘅錢——
+    /// 「港燈：電費賬單金額為 HKD 518.60，到期日…」「煤氣賬單
+    /// 已發出，金額…請準時繳費」「HKBN bill … is due on…」
+    /// 「保單將於下月續期，保費…」「保單已失效，欠繳保費…」
+    /// 「renewal premium … due on…」以前全部當支出入帳（多數
+    /// 連待確認都冇），真繳費嗰陣再入一次雙重計算。另加
+    /// 最高罰款（報稅提醒，唔係真罰款）、預估車費（未坐車）、
+    /// 結餘不足請增值（未增值）。已扣除／已繳／paid／debited
+    /// 等完成字眼豁免，真繳費確認照入；「will be debited」
+    /// 另有 amountDueNoticeKeywords 把關，唔受豁免影響。
     private static func isPaymentDueNotice(_ lower: String) -> Bool {
-        containsAny(lower, ["請於", "須於", "繳付期限", "最後繳付日期",
-                            "please pay by", "payment is due"])
-            && containsAny(lower, ["繳付", "繳稅", "繳費", "付款", "pay"])
+        if containsAny(lower, ["已扣除", "已收取", "已繳", "已付",
+                               "繳納成功", "自動扣除", "已成功繳付",
+                               "has been paid", "paid via", " paid",
+                               "debited", "autopay successful",
+                               "payment received", "已存入",
+                               "已入賬", "已入帳"]) {
+            return false
+        }
+        if containsAny(lower, ["請於", "須於", "繳付期限", "最後繳付日期",
+                               "please pay by", "payment is due"]),
+           containsAny(lower, ["繳付", "繳稅", "繳費", "繳納",
+                               "付款", "pay"]) {
+            return true
+        }
+        let billWording = containsAny(lower, [
+            "賬單", "帳單", "bill", "renewal premium",
+            "rates and government rent"])
+        let dueWording = containsAny(lower, [
+            "到期日", "到期繳款", "到期前繳", "請準時繳",
+            "請繳付", "請盡快繳付", "欠繳", "due on",
+            "is due", "due 20"])
+        if billWording && dueWording {
+            return true
+        }
+        if containsAny(lower, ["保單", "premium", "policy"]),
+           containsAny(lower, ["續期", "續保", "已失效",
+                               "即將到期", "due on",
+                               "請確保戶口結餘充足"]) {
+            return true
+        }
+        if containsAny(lower, [
+            "欠繳", "最高罰款", "maximum penalty",
+            "預估車費", "預計車費", "estimated fare"]) {
+            return true
+        }
+        // 全形逗號正規化做半形，唔好用連逗號嘅 phrase 對。
+        return lower.contains("結餘不足")
+            && containsAny(lower, ["請增值", "請充值"])
+    }
+
+    /// Overnight round30：金額夾喺動詞同「失敗」中間嘅寫法
+    /// （「轉數快轉賬 HK$10,000.00 失敗，戶口結餘不足」）
+    /// 唔中 failedTransactionKeywords 嘅連寫複合詞，以前當
+    /// 轉賬入帳兼冇待確認。交易動詞＋失敗、冇明確完成字眼
+    /// （caller 豁免）就係錢未郁；失敗手續費真收費唔入呢度。
+    private static func isGenericFailedTransactionNotice(
+        _ lower: String
+    ) -> Bool {
+        containsAny(lower, ["失敗", "failed"])
+            && containsAny(lower, ["轉賬", "轉帳", "付款",
+                                   "扣款", "扣賬", "交易",
+                                   "繳費", "繳付", "增值",
+                                   "充值", "transfer",
+                                   "payment"])
+            && !containsAny(lower, ["手續費", "失敗費",
+                                    "收費", "fee"])
     }
 
     /// 釣魚／詐騙判斷：點擊連結類字眼，或者凍結／驗證戶口＋連結／登入。
@@ -21390,6 +21551,8 @@ enum BankMessageParser {
         "付款成功", "已付款", "已扣賬", "已扣款", "交易成功", "消費成功",
         "簽賬成功", "已簽賬", "轉賬成功", "轉帳成功", "已入賬", "已入帳",
         "已繳付", "繳付成功", "繳費成功", "已繳費", "已繳稅", "繳稅成功", "扣賬成功",
+        // Overnight round30：已繳納成功同已繳付一樣係明確完成。
+        "已繳納", "繳納成功",
         "還款成功", "已還款", "已還卡數", "還卡數成功", "已清還", "清還成功",
         // Round31：已捐款／捐款成功係明確完成，勸捐通知／
         // 推廣判斷唔可以吞咗真捐款確認。

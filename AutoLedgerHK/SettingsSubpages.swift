@@ -82,7 +82,8 @@ struct PaymentCaptureView: View {
                                 body: FeatureStore.hideBalances
                                     ? AppLanguage.text("支出 ****・測試商戶", "Expense **** · Test merchant", code: appLanguage)
                                     : AppLanguage.text("支出 HK$68.00・測試商戶", "Expense HK$68.00 · Test merchant", code: appLanguage),
-                                identifier: "capture-test")
+                                identifier: "capture-test",
+                                destination: "none")
                             testFeedback = AppLanguage.text(
                                 "已送出測試通知。如果睇唔到 banner，拉落通知中心睇下。",
                                 "Test notification sent. If no banner appears, check Notification Centre.",

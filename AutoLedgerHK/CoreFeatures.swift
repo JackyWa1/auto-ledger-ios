@@ -1586,6 +1586,29 @@ final class ForegroundNotificationDelegate: NSObject, UNUserNotificationCenterDe
     ) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
     }
+
+    /// Round31：撳通知要去對應頁（待確認通知開待確認列表、
+    /// 預算去統計、卡提醒去戶口）。以前冇 didReceive，撳完
+    /// 淨係開 app 停喺上次嗰頁。目的地經白名單驗證先寫入
+    /// pendingDeepLinkDestination，ContentView 解鎖後消費
+    /// （鎖定緊保留，唔會喺鎖定畫面之上跳頁）。
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier
+                == UNNotificationDefaultActionIdentifier else { return }
+        let request = response.notification.request
+        guard let destination = DeepLinkPolicy.notificationDestination(
+            identifier: request.identifier,
+            userInfoDestination: request.content
+                .userInfo["meowneysDestination"] as? String)
+        else { return }
+        UserDefaults.standard.set(destination,
+                                  forKey: "pendingDeepLinkDestination")
+        UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                  forKey: "pendingDeepLinkAt")
+    }
 }
 
 enum NotificationHelper {
@@ -1749,13 +1772,47 @@ enum NotificationHelper {
         return name + AppLanguage.text(" 仲有 \(daysBeforeDue) 日還款到期，記得還款。", " payment is due in \(daysBeforeDue) days. Don't forget to pay.")
     }
 
-    static func notify(title: String, body: String, identifier: String) {
+    /// Round31：通知分組（通知中心摺埋同類，唔好擷取／預算／
+    /// 卡提醒溝埋一堆）＋撳入目的地解析（純邏輯，可測）。
+    static func threadIdentifier(for identifier: String) -> String {
+        if identifier.hasPrefix("capture-")
+            || identifier.hasPrefix("record-success-") {
+            return "meowneys-capture"
+        }
+        if identifier.hasPrefix("budgetAlerted-") {
+            return "meowneys-budget"
+        }
+        if identifier.hasPrefix("anomaly-") { return "meowneys-anomaly" }
+        if isCardReminderIdentifier(identifier) { return "meowneys-card" }
+        return "meowneys-general"
+    }
+
+    /// caller 指定目的地優先；指定咗但唔喺白名單（例如失敗
+    /// toast 傳 "none"）就唔跳頁，唔好跌返去 identifier 推斷。
+    static func resolvedDestination(
+        identifier: String, destination: String?
+    ) -> String? {
+        if let destination {
+            return DeepLinkPolicy.allowedHosts.contains(destination)
+                ? destination : nil
+        }
+        return DeepLinkPolicy.notificationDestination(
+            identifier: identifier, userInfoDestination: nil)
+    }
+
+    static func notify(title: String, body: String, identifier: String,
+                       destination: String? = nil) {
         // Round9：總開關喺呢度兜底，唔靠每個 caller 記得 check。
         guard FeatureStore.notificationsEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+        content.threadIdentifier = threadIdentifier(for: identifier)
+        if let resolved = resolvedDestination(
+            identifier: identifier, destination: destination) {
+            content.userInfo = ["meowneysDestination": resolved]
+        }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
@@ -1831,6 +1888,11 @@ enum NotificationHelper {
         content.title = title
         content.body = body
         content.sound = .default
+        content.threadIdentifier = threadIdentifier(for: "capture-")
+        // Round31：待確認撳入開待確認列表；已自動確認入帳
+        // 撳入去帳目最近，唔好開一個冇嗰筆嘅待確認列表。
+        content.userInfo = ["meowneysDestination":
+            transaction.status == .pending ? "pending" : "recent"]
         return UNNotificationRequest(
             identifier: captureNotificationIdentifier(
                 fingerprint: transaction.fingerprint,
@@ -1943,6 +2005,9 @@ enum NotificationHelper {
                 for (card, item) in desired {
                     let content = UNMutableNotificationContent()
                     content.sound = .default
+                    content.threadIdentifier = threadIdentifier(
+                        for: item.identifier)
+                    content.userInfo = ["meowneysDestination": "accounts"]
                     // Round6：卡名跟介面語言（英文介面唔再出「信用卡」），
                     // 內文經 cardReminderBody（單數 day、實際剩餘日數）。
                     content.title = item.isStatement
@@ -3061,6 +3126,19 @@ enum BackupHelper {
     /// 版本寫嘅小數秒備份唔好成份解碼失敗。
     static func decodeBackupFile(data: Data) -> LedgerBackupFile? {
         guard data.count <= maxBackupDataBytes else { return nil }
+        // Overnight round32：LedgerBackupFile 全部欄位都係
+        // decodeIfPresent＋預設值，任意 JSON object（例如揀錯
+        // 咗第二個 app 嘅設定檔 {"hello":"world"}）都解碼做
+        // 空備份——覆寫還原會將期初結餘／自訂分類／規則全部
+        // 清空，先發現揀錯檔已經太遲。真備份（任何版本）
+        // 匯出嗰陣一定有 version 同 transactions 兩欄，冇就
+        // 當唔係備份檔拒絕，唔還原任何數據。
+        guard let object = try? JSONSerialization.jsonObject(with: data),
+              let dictionary = object as? [String: Any],
+              dictionary["version"] != nil,
+              dictionary["transactions"] is [Any] else {
+            return nil
+        }
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime,
                                     .withFractionalSeconds]
@@ -3713,6 +3791,10 @@ enum StatementImporter {
         // 「Statement Date,2026-12-31」呢啲資料行誤認做 header）。
         var header: CSVHeader? = nil
         var headerIsWhitespace = false
+        // Overnight round32：分隔符跟 header 定，數據行唔好
+        // 逐行估——tab／分號檔商戶名有兩個逗號，以前逐行
+        // 計數會揀咗逗號做分隔符，成行欄位錯位變壞行。
+        var headerDelimiter: Character? = nil
         var startIndex = 0
         for index in 0..<min(lines.count, 10) {
             let fields = splitCSVLine(lines[index])
@@ -3725,6 +3807,8 @@ enum StatementImporter {
                 headerIsWhitespace = !lines[index].contains(",")
                     && !lines[index].contains("\t")
                     && !lines[index].contains(";")
+                headerDelimiter = headerIsWhitespace
+                    ? nil : detectedDelimiter(in: lines[index])
                 startIndex = index + 1
                 break
             }
@@ -3758,7 +3842,8 @@ enum StatementImporter {
         var importedTags: [String: [String]] = [:]
         var importedLedgerNames: [String] = []
         for line in lines[startIndex...] {
-            let fields = splitCSVLine(line)
+            let fields = splitCSVLine(
+                line, forcedDelimiter: headerDelimiter)
             if fields.count < 2 { skipped += 1; continue }
             // PDF 內文可能每頁重複 header 行，見到就略過。日期欄係真日期
             // 嘅係資料行，唔可以因為商戶名有「amount/type」字眼就跳過。
@@ -3804,7 +3889,12 @@ enum StatementImporter {
             // 匯出再匯入同一部機唔會全數重複，狀態改咗（待確認→
             // 已確認）再匯出匯入都撞得返。指紋欄唔合格（空白／
             // 超長／有空白字元）就當冇，跌返月結單指紋。
-            let statementFingerprintValue = statementFingerprint(fields: fields)
+            // Overnight round32：v2 指紋欄位加長度前綴防「|」
+            // 移位碰撞；舊版指紋一齊查，升級後再入同一檔
+            // 唔會重複。parts 只計一次出兩個指紋。
+            let statementFingerprints = statementFingerprints(fields: fields)
+            let statementFingerprintValue = statementFingerprints.current
+            let previousStatementFingerprint = statementFingerprints.legacy
             let legacyFingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
             let exportedFingerprint = sanitizedExportedFingerprint(parsed.fingerprint)
             let fingerprint = exportedFingerprint ?? statementFingerprintValue
@@ -3813,10 +3903,11 @@ enum StatementImporter {
             var duplicateFingerprint: String? = nil
             if (remainingFingerprints[fingerprint] ?? 0) > 0 {
                 duplicateFingerprint = fingerprint
-            } else if exportedFingerprint != nil,
-                      (remainingFingerprints[statementFingerprintValue] ?? 0) > 0 {
+            } else if (remainingFingerprints[statementFingerprintValue] ?? 0) > 0 {
                 // 指紋欄俾人改過／舊版匯入用月結單指紋入咗庫。
                 duplicateFingerprint = statementFingerprintValue
+            } else if (remainingFingerprints[previousStatementFingerprint] ?? 0) > 0 {
+                duplicateFingerprint = previousStatementFingerprint
             } else if (remainingFingerprints[legacyFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = legacyFingerprint
             }
@@ -4024,7 +4115,9 @@ enum StatementImporter {
         return formatter
     }()
 
-    private static func statementFingerprint(fields: [String]) -> String {
+    private static func statementFingerprints(
+        fields: [String]
+    ) -> (current: String, legacy: String) {
         var parts = fields.map { field -> String in
             let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
             if let date = dateValue(from: trimmed) {
@@ -4043,7 +4136,18 @@ enum StatementImporter {
                 .joined(separator: " ")
         }
         while parts.last == "" { parts.removeLast() }
-        return BankMessageParser.fingerprint(for: "statement|" + parts.joined(separator: "|"))
+        // Overnight round32：欄位加長度前綴，商戶／備註含
+        // 「|」唔會移位同另一筆撞指紋（「a|b」+「c」vs
+        // 「a」+「b|c」以前同指紋，第二筆俾當重複唔見）；
+        // legacy 係舊版 join 指紋，去重查舊庫用。
+        let canonical = parts
+            .map { String($0.count) + ":" + $0 }
+            .joined(separator: "|")
+        return (
+            current: BankMessageParser.fingerprint(
+                for: "statement-v2|" + canonical),
+            legacy: BankMessageParser.fingerprint(
+                for: "statement|" + parts.joined(separator: "|")))
     }
 
     /// 成個欄位係咪純金額寫法（貨幣標記／DR/CR／千分位以外冇其他文字），
@@ -4051,7 +4155,7 @@ enum StatementImporter {
     private static func isAmountLikeField(_ field: String) -> Bool {
         var text = field.uppercased()
         for token in ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP", "KRW",
-                      "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "HK$", "US$",
+                      "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "HK$", "US$", "NT$",
                       "$", "¥", "DR", "CR", ",", " ", "(", ")"] {
             text = text.replacingOccurrences(of: token, with: "")
         }
@@ -4063,7 +4167,10 @@ enum StatementImporter {
     /// Round7：分隔符按引號外出現次數揀（逗號／tab／分號）——
     /// tab 檔商戶名有逗號以前會俾逗號切散；分號分隔（歐洲銀行）
     /// 以前成行當空白切。引號淨係欄首先特殊，欄中吋號照字面。
-    private static func splitCSVLine(_ line: String) -> [String] {
+    /// Overnight round32：由 header 行定分隔符，數據行跟
+    /// header，唔逐行估（商戶名逗號多過 tab 嗰陣逐行估
+    /// 會揀錯分隔符成行錯位）。
+    private static func detectedDelimiter(in line: String) -> Character? {
         func countOutsideQuotes(_ delimiter: Character) -> Int {
             var count = 0
             var inQuotes = false
@@ -4097,19 +4204,23 @@ enum StatementImporter {
         let commaCount = countOutsideQuotes(",")
         let tabCount = countOutsideQuotes("\t")
         let semicolonCount = countOutsideQuotes(";")
-        let delimiter: Character?
         if tabCount > commaCount && tabCount >= semicolonCount {
-            delimiter = "\t"
+            return "\t"
         } else if semicolonCount >= 2 && semicolonCount > commaCount {
-            delimiter = ";"
+            return ";"
         } else if commaCount > 0 {
-            delimiter = ","
+            return ","
         } else if tabCount > 0 {
-            delimiter = "\t"
-        } else {
-            delimiter = nil
+            return "\t"
         }
-        guard let delimiter = delimiter else {
+        return nil
+    }
+
+    private static func splitCSVLine(
+        _ line: String, forcedDelimiter: Character? = nil
+    ) -> [String] {
+        guard let delimiter = forcedDelimiter
+                ?? detectedDelimiter(in: line) else {
             return line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
         }
         // Overnight round18：引號入面嘅首尾空白係內容，唔 trim
@@ -4417,7 +4528,8 @@ enum StatementImporter {
         if lower.contains("澳元") || lower.contains("澳幣") { return "AUD" }
         if lower.contains("加元") || lower.contains("加幣") { return "CAD" }
         if lower.contains("新加坡元") || lower.contains("坡幣") || lower.contains("星幣") { return "SGD" }
-        if lower.contains("新台幣") || lower.contains("台幣") { return "TWD" }
+        if lower.contains("新台幣") || lower.contains("台幣")
+            || lower.contains("nt$") { return "TWD" }
         if lower.contains("紐元") || lower.contains("紐幣") { return "NZD" }
         if lower.contains("瑞士法郎") { return "CHF" }
         // Round6：貨幣欄就咁寫「KRW/THB/AUD…」都要認到（之前得
@@ -4444,7 +4556,10 @@ enum StatementImporter {
     /// 連續 8 位以上純數字（戶口號／參考編號）唔當金額，回 nil。
     /// 回傳已帶正負號嘅數值、有冇貨幣標記、有冇小數兩位。
     private static func amountValue(from field: String) -> (value: Double, hasCurrencyMarker: Bool, hasTwoDecimals: Bool, directionHint: TransactionDirection?)? {
-        var text = field.trimmingCharacters(in: .whitespaces)
+        // Overnight round32：全形數字／歐洲小數逗號正規化
+        // （「128,50」以前變 12850 大 100 倍）。
+        var text = AmountTextNormalizer.normalized(
+            field.trimmingCharacters(in: .whitespaces))
         if text.isEmpty { return nil }
         // Round6：匯豐等金額欄寫「128.00 DR／30,000.00 CR」，DR/CR
         // 係方向，唔剝走會當正數收入。尾隨負號「128.00-」同樣係支出。
@@ -4481,7 +4596,7 @@ enum StatementImporter {
                       "AED", "KWD", "BHD", "OMR", "SEK", "NOK", "DKK",
                       "PLN", "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL",
                       "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
-                      "BND", "HK$", "US$", "$", "¥", "€", "£",
+                      "BND", "HK$", "US$", "NT$", "MOP$", "$", "¥", "€", "£",
                       "₩", "฿", "港幣", "港元", "日圓", "日元", "人民幣",
                       "歐元", "英鎊", "韓元", "泰銖", "澳門幣", "澳元",
                       "加元", "新加坡元", "新台幣", "台幣", "元", "圓",
@@ -4668,6 +4783,21 @@ enum StatementImporter {
         // 100 倍。currencyCode 嚟自 statementCurrencyCode，
         // 已正規化大寫。
         let multiplier = CurrencyMinorUnits.divisor(for: currencyCode)
+        // Overnight round32：經 Decimal 四捨五入，唔好 Double
+        // 二進制誤差食咗半仙——「1.005」Double 乘 100 係
+        // 100.4999…，以前入 100 minor，Ching 匯入（Decimal）
+        // 入 101，同一金額兩個流程差一仙。String(value) 係
+        // 最短往返表示，還原到原文小數。
+        if let decimal = Decimal(
+            string: String(abs(value)),
+            locale: Locale(identifier: "en_US_POSIX")) {
+            var scaled = decimal * Decimal(multiplier)
+            var rounded = Decimal()
+            NSDecimalRound(&rounded, &scaled, 0, .plain)
+            if rounded <= Decimal(Int.max) {
+                return NSDecimalNumber(decimal: rounded).intValue
+            }
+        }
         return Int((abs(value) * multiplier).rounded())
     }
 
@@ -4689,23 +4819,15 @@ enum StatementImporter {
             // Overnight round18：商戶／備註／分帳引號入面嘅
             // 首尾空白係用戶內容，唔 trim（自己匯出 round-trip）；
             // 其他欄照 trim 做正規化。防公式引號剝除照做。
-            var value = preservingPadding
+            let value = preservingPadding
                 ? fields[index]
                 : fields[index]
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-            // Round7：匯出防公式注入前置單引號再匯入剝返。
-            // Overnight round5 (Part C C13)：匯出係引號加喺最前，
-            // 原欄以空白／tab＋公式符號開頭嗰陣變 "'\t=SUM"，
-            // 以前淨睇第二個字元剝唔到，商戶名多個引號。
-            if value.hasPrefix("'"), value.count > 1 {
-                let rest = value.dropFirst()
-                if let firstMeaningful = rest.first(where: {
-                    $0 != " " && $0 != "\t"
-                }), "=+-@".contains(firstMeaningful) {
-                    value = String(rest)
-                }
-            }
-            return value
+            // Round7／overnight round32：匯出防公式注入前置
+            // 單引號再匯入剝返一個（共用 CSVFieldGuard，同
+            // 匯出規則一致；「''=SUM」剝到「'=SUM」，用戶
+            // 原本個引號保留，唔會每 round-trip 多一個）。
+            return CSVFieldGuard.strippingGuard(value)
         }
         var merchant = ""
         if let merchantIndex = header.merchant, merchantIndex < fields.count {

@@ -87,7 +87,17 @@ enum RecordSuccessToast: Equatable {
     /// 彈本機通知（app 喺背景／捷徑擷取嗰陣用）。通知開關關咗就唔彈。
     func notify(identifier: String = "record-success-" + UUID().uuidString) {
         guard FeatureStore.notificationsEnabled && FeatureStore.captureNotificationsEnabled else { return }
-        NotificationHelper.notify(title: title, body: message, identifier: identifier)
+        // Round31：撳通知去啱嘅頁——待確認開待確認列表、
+        // 已入帳去最近；失敗唔跳頁（"none" 唔喺白名單）。
+        let destination: String
+        switch self {
+        case .pending: destination = "pending"
+        case .recorded, .custom: destination = "recent"
+        case .failure: destination = "none"
+        }
+        NotificationHelper.notify(title: title, body: message,
+                                  identifier: identifier,
+                                  destination: destination)
     }
 
     /// 由一筆交易直接彈「記錄成功」通知。Round24：identifier

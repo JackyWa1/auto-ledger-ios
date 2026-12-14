@@ -206,6 +206,12 @@ func categorySharePercents(minors: [Int]) -> [Int] {
 }
 
 enum SnapshotStore {
+    /// Round31：intent 可能並行（連撳確認＋忽略、切頁撞確認）。
+    /// 快照係 read-modify-write，冇鎖嗰陣兩個 intent 可以同時
+    /// 「認領」同一筆，待確認數扣兩次、總額加兩次。所有改
+    /// 快照／排隊嘅 intent 共用一把遞迴鎖串行化。
+    static let lock = NSRecursiveLock()
+
     static var defaults: UserDefaults? { UserDefaults(suiteName: appGroupID) }
 
     static func decode<T: Decodable>(_ type: T.Type, key: String) -> T? {
@@ -415,6 +421,8 @@ final class LedgerTransaction {
 enum WidgetActionPerformer {
     /// 直接寫共用 store 確認／忽略；掂唔到 store 就排隊等 app 套用。
     static func perform(action: String, fingerprint: String, date: Double) {
+        SnapshotStore.lock.lock()
+        defer { SnapshotStore.lock.unlock() }
         let entry = SnapshotStore.currentEntry()
         // Round24：fingerprint＋日期先係身份（同 fingerprint 可以
         // 有多筆 pending，撳第二筆唔可以處理第一筆）。
@@ -485,6 +493,8 @@ struct WidgetPageIntent: AppIntent {
     init() { delta = 1 }
     init(delta: Int) { self.delta = delta }
     func perform() async throws -> some IntentResult {
+        SnapshotStore.lock.lock()
+        defer { SnapshotStore.lock.unlock() }
         let d = SnapshotStore.defaults
         let page = min(3, max(0, d?.integer(forKey: "widgetPage") ?? 0))
         // 循環切換：最後一頁再撳右返第一頁，唔好有撳咗冇反應嘅箭咀。
@@ -499,6 +509,8 @@ struct WidgetPendingNextIntent: AppIntent {
     static var isDiscoverable: Bool = false
     init() {}
     func perform() async throws -> some IntentResult {
+        SnapshotStore.lock.lock()
+        defer { SnapshotStore.lock.unlock() }
         let entry = SnapshotStore.currentEntry()
         guard !entry.pendingItems.isEmpty else { return .result() }
         let next = (entry.currentPendingPosition) % entry.pendingItems.count
@@ -546,7 +558,12 @@ struct WidgetAddIntent: AppIntent {
     static var openAppWhenRun: Bool = true
     init() {}
     func perform() async throws -> some IntentResult {
+        SnapshotStore.lock.lock()
+        defer { SnapshotStore.lock.unlock() }
         SnapshotStore.defaults?.set(true, forKey: "widgetOpenAdd")
+        // Round31：連時間戳，app 嗰邊過期唔彈記帳 sheet。
+        SnapshotStore.defaults?.set(Date().timeIntervalSince1970,
+                                    forKey: "widgetOpenAddAt")
         return .result()
     }
 }
@@ -790,6 +807,19 @@ struct LedgerWidgetView: View {
         }
     }
 
+    // Round31：待確認方向標籤。以前淨係商戶＋金額，收入／
+    // 轉賬同支出分唔開，用家可能當支出確認咗一筆收入。
+    private func pendingDirectionLabel(_ item: PendingItem) -> String {
+        switch item.direction {
+        case "income": return t("收入", "Income")
+        case "transfer": return t("轉賬", "Transfer")
+        default: return t("支出", "Expense")
+        }
+    }
+    private func pendingSignedMoney(_ item: PendingItem) -> String {
+        (item.direction == "income" ? "+" : "") + money(item.minor)
+    }
+
     // 第2頁：待確認逐筆確認
     private var pendingPage: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -797,8 +827,10 @@ struct LedgerWidgetView: View {
                 HStack(spacing: 6) {
                     Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
                         .font(.system(size: 15, weight: .bold)).lineLimit(1)
-                    // 確認金額要精確到仙，唔好四捨五入做整數俾用家確認。
-                    Text(money(item.minor))
+                    // 確認金額要精確到仙，唔好四捨五入做整數俾用家確認；
+                    // 方向＋收入正號一齊出，唔好同支出撈亂。
+                    Text(pendingDirectionLabel(item) + " "
+                         + pendingSignedMoney(item))
                         .font(.system(size: 15, weight: .bold))
                         .lineLimit(1).minimumScaleFactor(0.7)
                     Spacer()
@@ -814,8 +846,8 @@ struct LedgerWidgetView: View {
                     .stroke(WT.orange.opacity(0.3), lineWidth: 1))
                 .privacySensitive()
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(t("待確認：\(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))，第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
-                                      "Pending: \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor)), item \(entry.currentPendingPosition) of \(entry.pendingItems.count)"))
+                .accessibilityLabel(t("待確認：\(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))，第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
+                                      "Pending: \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item)), item \(entry.currentPendingPosition) of \(entry.pendingItems.count)"))
                 HStack(spacing: 7) {
                     Button(intent: WidgetAddIntent()) {
                         Text(t("＋ 記帳", "+ Add"))
@@ -850,8 +882,8 @@ struct LedgerWidgetView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 11)
                                     .stroke(WT.boxStroke, lineWidth: 1))
                         }.buttonStyle(.plain)
-                            .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))",
-                                                  "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor))"))
+                            .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
+                                                  "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                     }
                     Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint, date: item.date)) {
                         Text(t("× 忽略", "× Ignore"))
@@ -862,8 +894,8 @@ struct LedgerWidgetView: View {
                             .overlay(RoundedRectangle(cornerRadius: 11)
                                 .stroke(WT.boxStroke, lineWidth: 1))
                     }.buttonStyle(.plain)
-                        .accessibilityLabel(t("忽略 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))",
-                                              "Ignore \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor))"))
+                        .accessibilityLabel(t("忽略 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
+                                              "Ignore \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {

@@ -60,6 +60,70 @@ func resolvedAppGroupID(requested: String) -> String {
     return matching.first ?? requested
 }
 
+/// Round31：Watch 快速記帳金額解析（整數精確換算）。
+/// 以前 Double(amountText) 再四捨五入：JPY 入 100.5 靜靜
+/// 變 101、HKD 入 1.005 變 1.01（多咗一仙）、"5e3" 當
+/// 5000、"1,2,3" 剝逗號變 123——用家照畫面金額入，入帳
+/// 係另一個數。而家：小數位唔可以多過貨幣小數位、唔收
+/// 科學記數／正負號、逗號要係正確千分位分組、唔經 Double。
+enum WatchAmountParser {
+    static func minorUnits(text: String, currencyCode: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let exponent = CurrencyMinorUnits.exponent(for: currencyCode)
+        let parts = trimmed.split(separator: ".",
+                                  omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return nil }
+        let integerPart = String(parts[0])
+        let fractionPart = parts.count == 2 ? String(parts[1]) : ""
+        if parts.count == 2 {
+            // 有小數點就要有小數位、唔可以多過貨幣小數位
+            // （JPY／KRW 零位：100.5 直接拒，唔四捨五入）。
+            guard !fractionPart.isEmpty,
+                  fractionPart.count <= exponent,
+                  fractionPart.allSatisfy({ $0.isNumber && $0.isASCII })
+            else { return nil }
+        }
+        // 整數部分：可空（.5），逗號要正確分組。
+        var integerDigits = integerPart
+        if integerPart.contains(",") {
+            let groups = integerPart.split(separator: ",",
+                                           omittingEmptySubsequences: false)
+            guard let first = groups.first,
+                  (1...3).contains(first.count),
+                  groups.dropFirst().allSatisfy({ $0.count == 3 })
+            else { return nil }
+            integerDigits = groups.joined()
+        }
+        guard integerDigits.allSatisfy({ $0.isNumber && $0.isASCII }),
+              !integerDigits.isEmpty || !fractionPart.isEmpty
+        else { return nil }
+        // 封頂同 phone payload 上限一致，逐位累加防溢出。
+        let cap = 9_999_999_999
+        var minor = 0
+        for character in integerDigits {
+            guard let digit = character.wholeNumberValue else { return nil }
+            minor = minor * 10 + digit
+            if minor > cap { return nil }
+        }
+        for _ in 0..<exponent {
+            minor *= 10
+            if minor > cap { return nil }
+        }
+        var fractionValue = 0
+        for character in fractionPart {
+            guard let digit = character.wholeNumberValue else { return nil }
+            fractionValue = fractionValue * 10 + digit
+        }
+        for _ in fractionPart.count..<exponent {
+            fractionValue *= 10
+        }
+        minor += fractionValue
+        guard minor > 0, minor <= cap else { return nil }
+        return minor
+    }
+}
+
 @main
 struct AutoLedgerWatchApp: App {
     var body: some Scene {
@@ -266,26 +330,21 @@ struct WatchContentView: View {
     }
 
     private func sendExpense() {
-        // Round18：以前 Double(amountText) 直接 Int(amount * 100)——
-        // 「inf」／超長數字會 crash、「1,000」同前後空格入唔到、
-        // JPY／KRW 仲會乘多 100 倍再俾 phone 當港幣入帳。
-        // Overnight round2：倍數跟 CurrencyMinorUnits copy
-        // （VND／IDR ×1、KWD／BHD／OMR ×1000）。
-        let cleaned = amountText
-            .replacingOccurrences(of: ",", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round31：整數精確解析（見 WatchAmountParser）——
+        // 小數位多過貨幣小數位、科學記數、亂逗號一律拒，
+        // 唔再靜靜四捨五入入另一個金額。
         let code = currencyCode
-        let multiplier = CurrencyMinorUnits.divisor(for: code)
-        guard let amount = Double(cleaned), amount.isFinite, amount > 0 else {
+        if amountText.trimmingCharacters(
+            in: .whitespacesAndNewlines).isEmpty {
             message = t("入返金額先。", "Enter an amount first.")
             return
         }
-        let scaled = (amount * multiplier).rounded()
-        guard scaled.isFinite, scaled > 0, scaled <= 9_999_999_999 else {
-            message = t("金額唔合理，檢查吓再入。", "That amount looks wrong — check and retry.")
+        guard let amountMinor = WatchAmountParser.minorUnits(
+            text: amountText, currencyCode: code) else {
+            message = t("金額唔合理，檢查吓再入。",
+                        "That amount looks wrong — check and retry.")
             return
         }
-        let amountMinor = Int(scaled)
         if lastAttemptID.isEmpty || lastAttemptMinor != amountMinor
             || lastAttemptCurrency != code {
             lastAttemptID = UUID().uuidString

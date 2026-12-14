@@ -15,8 +15,24 @@ import Foundation
 //    overlay，唔掂 ContentView 既有鎖定邏輯。
 
 enum DeepLinkPolicy {
-    /// Widget 會射出嘅目的地（同 AutoLedgerWidget deepLink 一致）。
-    static let allowedHosts: Set<String> = ["summary", "pending", "categories", "recent"]
+    /// Widget 會射出嘅目的地（同 AutoLedgerWidget deepLink 一致）；
+    /// "accounts" 淨係通知（卡提醒）用，widget 唔會射。
+    static let allowedHosts: Set<String> = [
+        "summary", "pending", "categories", "recent", "accounts"
+    ]
+
+    /// Round31：深連結／widget 記帳旗嘅有效期。以前目的地同
+    /// widgetOpenAdd 冇時間戳：鎖定緊撳 widget、之後放棄解鎖，
+    /// 第二日正常開 app 都會無啦啦跳頁／彈記帳 sheet。15 分鐘
+    /// 足夠解鎖＋睇引導頁；冇時間戳（舊版留低）當過期，唔跳。
+    /// 容許 60 秒時鐘偏差（裝置改時間唔好即刻失效）。
+    static let freshnessWindow: TimeInterval = 900
+
+    static func isFresh(storedAt: TimeInterval, now: Date = Date()) -> Bool {
+        guard storedAt > 0 else { return false }
+        let age = now.timeIntervalSince1970 - storedAt
+        return age >= -60 && age <= freshnessWindow
+    }
 
     /// 驗證深連結，合格先回目的地 host，唔合格回 nil（靜靜忽略，
     /// 唔彈 error、唔做任何動作）。
@@ -42,6 +58,8 @@ enum DeepLinkPolicy {
             return 1
         case "pending", "recent":
             return 0
+        case "accounts":
+            return 3
         default:
             return nil
         }
@@ -50,6 +68,44 @@ enum DeepLinkPolicy {
     /// pending 目的地要喺帳目頁開埋待確認列表。
     static func opensPendingList(for destination: String) -> Bool {
         destination == "pending"
+    }
+
+    /// Round31：summary／categories 講緊今個月，統計頁要返
+    /// 今個月＋月粒度＋支出方向——以前淨係切 tab，用家之前
+    /// 睇緊舊月份／收入方向，撳 widget 落去見到嘅數同 widget
+    /// 完全對唔上，以為 widget 計錯。
+    static func resetsStats(for destination: String) -> Bool {
+        destination == "summary" || destination == "categories"
+    }
+
+    /// Round31：recent 講緊最近交易，帳目頁要返今個月每日
+    /// 列表（清搜尋），唔好停喺舊月份／搜尋結果。
+    static func resetsLedger(for destination: String) -> Bool {
+        destination == "recent"
+    }
+
+    /// Round31：撳通知去邊。以前 delegate 冇 didReceive，
+    /// 撳「已記錄待確認」淨係開 app 停喺上次嗰頁，唔開待確認
+    /// 列表。userInfo 目的地（新通知寫入）優先，冇就按
+    /// identifier 前綴推斷（更新前已送達嘅舊通知都去得啱）；
+    /// 測試通知唔跳頁。回傳一律白名單內目的地或者 nil。
+    static func notificationDestination(
+        identifier: String, userInfoDestination: String?
+    ) -> String? {
+        if let userInfoDestination,
+           allowedHosts.contains(userInfoDestination) {
+            return userInfoDestination
+        }
+        if identifier == "capture-test" { return nil }
+        if identifier.hasPrefix("capture-") { return "pending" }
+        if identifier.hasPrefix("record-success-") { return "recent" }
+        if identifier.hasPrefix("anomaly-") { return "recent" }
+        if identifier.hasPrefix("budgetAlerted-") { return "summary" }
+        if identifier.hasPrefix("card-due-")
+            || identifier.hasPrefix("card-statement-") {
+            return "accounts"
+        }
+        return nil
     }
 }
 

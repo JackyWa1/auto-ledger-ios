@@ -18,6 +18,8 @@ struct StatsView: View {
     @AppStorage("currentLedger") private var currentLedger = "個人"
     // Round7：預算功能關咗，分類預算卡都要收埋（以前只藏帳目分頁）。
     @AppStorage("featureBudgetEnabled") private var featureBudgetEnabled = true
+    // Round31：summary／categories 深連結重置統計頁去今個月。
+    @AppStorage("deepLinkResetStats") private var deepLinkResetStats = false
     @State private var editingTransaction: LedgerTransaction? = nil
     @State private var selectedMerchant: String? = nil
     @State private var showingMerchantSheet = false
@@ -337,7 +339,24 @@ struct StatsView: View {
                 periodOffset = 0
                 dayShift = 0
             }
+            .onAppear { consumeDeepLinkResetStats() }
+            .onChange(of: deepLinkResetStats) { _, _ in
+                consumeDeepLinkResetStats()
+            }
         }
+    }
+
+    /// Round31：widget summary／categories 講緊今個月支出，
+    /// 落統計頁要返今個月＋月粒度＋支出方向——以前淨切 tab，
+    /// 停喺舊月份／收入方向，數字同 widget 對唔上。
+    private func consumeDeepLinkResetStats() {
+        guard deepLinkResetStats else { return }
+        deepLinkResetStats = false
+        monthOffset = 0
+        periodOffset = 0
+        dayShift = 0
+        granularity = "月"
+        direction = .expense
     }
 
     private var directionToggle: some View {
