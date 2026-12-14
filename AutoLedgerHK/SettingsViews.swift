@@ -181,8 +181,13 @@ enum CSVExporter {
                 transaction.source.label,
                 transaction.ledgerName,
                 transaction.splitInfo,
-                transaction.customCategoryName,
-                transaction.destinationAccount,
+                // Overnight round18：自訂分類 trim／全空格當冇，
+                // 非轉賬唔好將舊目的地值匯出去再匯入變幽靈歸屬
+                // （同 Ching／月結單匯入、備份還原一致）。
+                LedgerSearch.normalizedCustomCategoryName(
+                    transaction.customCategoryName),
+                transaction.direction == .transfer
+                    ? transaction.destinationAccount : "",
                 // Overnight round5 (Part C C11)：JSON 編碼，標籤
                 // 含 ";"／"," 匯入唔拆爛（舊 ";" 格式匯入照讀）。
                 BackupHelper.encodeTags(
@@ -218,8 +223,15 @@ enum CSVExporter {
         let isPlainNumber = value.range(
             of: "^[+-]?[0-9]+(\\.[0-9]+)?$",
             options: .regularExpression) != nil
+        // Overnight round18：原欄本身以「'＋公式符號」開頭
+        // （'=SUM）都要再加一個引號——唔加嘅話匯入剝引號
+        // 嗰陣會將用戶原本個引號都剝走，商戶名靜靜雞變樣。
+        let apostropheFormula = value.hasPrefix("'")
+            && value.dropFirst().first(where: {
+                $0 != " " && $0 != "\t"
+            }).map { "=+-@".contains($0) } == true
         if !isPlainNumber, let first = firstMeaningful,
-           "=+-@\r".contains(first) {
+           "=+-@\r".contains(first) || apostropheFormula {
             value = "'" + value
         }
         // Round7：首尾空白／tab 都要加引號，唔係匯入嗰邊 trim
@@ -232,6 +244,48 @@ enum CSVExporter {
                 of: "\"", with: "\"\"") + "\""
         }
         return value
+    }
+
+    /// Overnight round18：匯出預覽 top 分類／戶口。以前分類
+    /// 淨計 categoryRaw，自訂分類交易全部塌做「其他」，
+    /// 預覽同 CSV 實際內容對唔上；戶口空白／padding 照出
+    /// 空白行。同數嗰陣按名排序，預覽次序唔好次次唔同
+    /// （Dictionary 迭代次序唔保證）。
+    static func topCategories(
+        _ transactions: [LedgerTransaction], limit: Int = 3
+    ) -> [(name: String, count: Int)] {
+        topItems(names: transactions.map { transaction in
+            let custom = LedgerSearch.normalizedCustomCategoryName(
+                transaction.customCategoryName)
+            if !custom.isEmpty { return custom }
+            let raw = transaction.categoryRaw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? "其他" : raw
+        }, limit: limit)
+    }
+
+    static func topAccounts(
+        _ transactions: [LedgerTransaction], limit: Int = 3
+    ) -> [(name: String, count: Int)] {
+        topItems(names: transactions.map { transaction in
+            let name = transaction.accountName
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? "現金" : name
+        }, limit: limit)
+    }
+
+    private static func topItems(
+        names: [String], limit: Int
+    ) -> [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for name in names { counts[name, default: 0] += 1 }
+        return counts
+            .sorted {
+                $0.value != $1.value
+                    ? $0.value > $1.value : $0.key < $1.key
+            }
+            .prefix(max(0, limit))
+            .map { (name: $0.key, count: $0.value) }
     }
 }
 
@@ -586,19 +640,13 @@ var count: Int
 }
 
 private var exportTopCategories: [ExportTopItem] {
-var counts: [String: Int] = [:]
-for transaction in exportFilteredTransactions {
-counts[transaction.categoryRaw, default: 0] += 1
-}
-return counts.sorted { $0.value > $1.value }.prefix(3).map { ExportTopItem(name: $0.key, count: $0.value) }
+CSVExporter.topCategories(exportFilteredTransactions)
+.map { ExportTopItem(name: $0.name, count: $0.count) }
 }
 
 private var exportTopAccounts: [ExportTopItem] {
-var counts: [String: Int] = [:]
-for transaction in exportFilteredTransactions {
-counts[transaction.accountName, default: 0] += 1
-}
-return counts.sorted { $0.value > $1.value }.prefix(3).map { ExportTopItem(name: $0.key, count: $0.value) }
+CSVExporter.topAccounts(exportFilteredTransactions)
+.map { ExportTopItem(name: $0.name, count: $0.count) }
 }
 
 private func makeCSVFile(transactions: [LedgerTransaction]) -> URL? {

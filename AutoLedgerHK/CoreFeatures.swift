@@ -1351,6 +1351,7 @@ enum UserFacingError {
         case save
         case importFile
         case importSave
+        case importRead
         case restoreSave
         case restoreRead
         case backupCreate
@@ -1372,6 +1373,11 @@ enum UserFacingError {
         case .importSave:
             pair = ("匯入儲存唔到，交易冇加入。請檢查手機儲存空間，再匯入一次；重複交易會自動略過。",
                     "The import couldn't be saved — no transactions were added. Check your phone's storage and import again; duplicates are skipped automatically.")
+        case .importRead:
+            // Overnight round18：讀唔到現有帳目就停低匯入，
+            // 唔好當冇交易照入令成份檔重複入帳。
+            pair = ("讀唔到現有帳目，冇匯入任何數據（怕重複入帳）。請重新開 app，再匯入一次。",
+                    "Couldn't read your current ledger, so nothing was imported (to avoid duplicate transactions). Reopen the app and import again.")
         case .restoreSave:
             // Round6：交易先 save 成功先套用設定，失敗嗰陣設定未改變。
             pair = ("還原儲存唔到：交易冇入帳，設定亦未改變。請檢查手機儲存空間，再還原一次；重複交易會自動略過。",
@@ -2695,14 +2701,19 @@ enum BackupHelper {
                     let name = FeatureStore.normalizedLedgerName(transaction.ledgerName)
                     return name.isEmpty ? "個人" : name
                 }(),
-                customCategoryName: transaction.customCategoryName,
+                // Overnight round18：自訂分類正規化、非轉賬唔帶
+                // 舊目的地值出備份（同 CSV 匯出一致）。
+                customCategoryName: LedgerSearch
+                    .normalizedCustomCategoryName(
+                        transaction.customCategoryName),
                 splitInfo: transaction.splitInfo,
                 cashbackMinor: transaction.cashbackMinor,
                 // Round23：UI 標籤存喺 TagStore sidecar，唔係
                 // transaction.tags 欄（嗰欄通常係空）。兩邊 union
                 // 先匯出，唔係還原完標籤全部唔見晒。
                 tags: BackupHelper.encodeTags(BackupHelper.mergedTags(for: transaction)),
-                destinationAccount: transaction.destinationAccount,
+                destinationAccount: transaction.direction == .transfer
+                    ? transaction.destinationAccount : "",
                 hkdMinor: transaction.hkdMinor,
                 isTrashed: transaction.isTrashed,
                 trashedAt: transaction.trashedAt,
@@ -2808,6 +2819,142 @@ enum BackupHelper {
             return false
         }
         return parts[0].allSatisfy { $0.isNumber }
+    }
+
+    /// Overnight round18：還原清單消毒。備份（尤其人手改過／
+    /// 舊版匯出）可以帶空白／padding／重複名：自訂分類清單
+    /// 以前原樣入庫，設定頁出空白行、picker 重複 id；自訂
+    /// 戶口帶 preset 別名（Cash）令戶口 picker 重複行；
+    /// 規則清單同 id 重複令定期交易生兩次、還款提醒重複。
+    /// 統一：trim、去空、按身份去重保留第一次。
+    static func normalizedCustomCategories(
+        _ categories: [CustomCategory]
+    ) -> [CustomCategory] {
+        var result: [CustomCategory] = []
+        var seen: Set<String> = []
+        for category in categories {
+            let name = LedgerSearch.normalizedCustomCategoryName(
+                category.name)
+            guard !name.isEmpty, seen.insert(name).inserted else {
+                continue
+            }
+            let icon = category.icon
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let color = category.colorHex
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(CustomCategory(
+                name: name,
+                icon: icon.isEmpty ? "🐾" : icon,
+                colorHex: color.isEmpty ? "#748695" : color))
+        }
+        return result
+    }
+
+    static func normalizedCustomAccounts(
+        _ accounts: [String]
+    ) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for account in accounts {
+            let name = account
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            // preset 戶口（連 Cash 等別名）唔入自訂清單，
+            // 唔係 picker 出兩行同一戶口。
+            guard !AccountBalanceCalculator.presetAccounts.contains(
+                where: {
+                    AccountBalanceCalculator.matchesAccount($0, name)
+                }) else { continue }
+            let key = AccountBalanceCalculator.accountIdentityKey(name)
+            if seen.insert(key).inserted {
+                result.append(name)
+            }
+        }
+        return result
+    }
+
+    /// 期初結餘：key 正規化做 canonical 戶口名、別名重複
+    /// （現金＋Cash）只留一個（以前覆寫還原原樣入庫，結餘
+    /// 雙計）、金額封頂同交易一致。key 排序先處理，邊個
+    /// 別名贏唔好跟 Dictionary 迭代次序隨機。
+    static func normalizedOpeningBalances(
+        _ balances: [String: Int]
+    ) -> [String: Int] {
+        var result: [String: Int] = [:]
+        var seen: Set<String> = []
+        for account in balances.keys.sorted() {
+            guard let balance = balances[account],
+                  !account.trimmingCharacters(
+                      in: .whitespacesAndNewlines).isEmpty
+            else { continue }
+            let name = AccountBalanceCalculator
+                .canonicalAccountName(account)
+            let key = AccountBalanceCalculator.accountIdentityKey(name)
+            guard seen.insert(key).inserted else { continue }
+            result[name] = max(-FeatureStore.maxConvertedMinor,
+                               min(FeatureStore.maxConvertedMinor,
+                                   balance))
+        }
+        return result
+    }
+
+    /// 規則清單按 id 去重保留第一次；空白 id 俾新 UUID
+    /// （唔好幾條唔同規則因為 id 都係空就塌做一條）。
+    static func normalizedRuleList<T>(
+        _ items: [T],
+        id: KeyPath<T, String>,
+        setID: (inout T, String) -> Void
+    ) -> [T] {
+        var result: [T] = []
+        var seen: Set<String> = []
+        for var item in items {
+            var itemID = item[keyPath: id]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if itemID.isEmpty {
+                itemID = UUID().uuidString
+                setID(&item, itemID)
+            } else if itemID != item[keyPath: id] {
+                setID(&item, itemID)
+            }
+            if seen.insert(itemID).inserted {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    /// 目的地戶口只對轉賬有意思（同 Ching／月結單匯入一致）：
+    /// 非轉賬帶住舊值還原，戶口詳情／篩選會誤認歸屬。
+    static func restoredDestinationAccount(
+        direction: TransactionDirection, raw: String
+    ) -> String {
+        direction == .transfer
+            ? raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+    }
+
+    /// 備份解碼：日期接受 ISO8601 有／冇小數秒。匯出維持
+    /// 冇小數秒格式（舊版 app 都讀得返），但其他工具／將來
+    /// 版本寫嘅小數秒備份唔好成份解碼失敗。
+    static func decodeBackupFile(data: Data) -> LedgerBackupFile? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime,
+                                    .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let text = try container.decode(String.self)
+            if let date = fractional.date(from: text)
+                ?? plain.date(from: text) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO8601 date: " + text)
+        }
+        return try? decoder.decode(LedgerBackupFile.self, from: data)
     }
 
     /// Round23：還原新欄位。語意同既有設定一致——
@@ -3038,7 +3185,12 @@ enum BackupHelper {
         assign(\.cashbackMinor,
                min(FeatureStore.maxConvertedMinor, max(0, item.cashbackMinor)))
         assign(\.tags, item.tags)
-        assign(\.destinationAccount, item.destinationAccount)
+        // Overnight round18：方向上面已經套用（未知值保留現值），
+        // 目的地按生效方向決定，非轉賬清走舊值。
+        assign(\.destinationAccount,
+               restoredDestinationAccount(
+                   direction: current.direction,
+                   raw: item.destinationAccount))
         assign(\.hkdMinor,
                min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0)))
         assign(\.isTrashed, item.isTrashed)
@@ -3052,9 +3204,7 @@ enum BackupHelper {
 
     @MainActor
     static func restore(data: Data, context: ModelContext, mode: BackupRestoreMode) -> String {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let backup = try? decoder.decode(LedgerBackupFile.self, from: data) else {
+        guard let backup = decodeBackupFile(data: data) else {
             return AppLanguage.text("檔案格式唔啱，唔係本 app 嘅備份檔，冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。", "File format doesn't match — this isn't a backup file from this app, so nothing was restored. Please choose a backup exported from Meowneys.")
         }
         // v4.1.6：還原前檢查版本，太新就唔還原。
@@ -3168,7 +3318,9 @@ enum BackupHelper {
             transaction.splitInfo = item.splitInfo
             transaction.cashbackMinor = min(FeatureStore.maxConvertedMinor, max(0, item.cashbackMinor))
             transaction.tags = item.tags
-            transaction.destinationAccount = item.destinationAccount
+            transaction.destinationAccount = restoredDestinationAccount(
+                direction: transaction.direction,
+                raw: item.destinationAccount)
             transaction.hkdMinor = min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0))
             transaction.isTrashed = item.isTrashed
             // Round6：isTrashed 但 trashedAt 係 nil（舊備份）以前
@@ -3195,11 +3347,17 @@ enum BackupHelper {
         // （見上）；備份交易所屬帳本一定要入到帳本清單。
         switch mode {
         case .overwrite:
-            FeatureStore.openingBalances = backup.openingBalances
-            FeatureStore.customCategories = backup.customCategories
-            FeatureStore.recurringRules = backup.recurringRules
-            FeatureStore.cardRules = backup.cardRules
-            FeatureStore.savingsGoals = backup.savingsGoals
+            // Overnight round18：覆寫都經消毒（見 sanitizers）。
+            FeatureStore.openingBalances = normalizedOpeningBalances(
+                backup.openingBalances)
+            FeatureStore.customCategories = normalizedCustomCategories(
+                backup.customCategories)
+            FeatureStore.recurringRules = normalizedRuleList(
+                backup.recurringRules, id: \.id) { $0.id = $1 }
+            FeatureStore.cardRules = normalizedRuleList(
+                backup.cardRules, id: \.id) { $0.id = $1 }
+            FeatureStore.savingsGoals = normalizedRuleList(
+                backup.savingsGoals, id: \.id) { $0.id = $1 }
             if !backupLedgers.isEmpty {
                 FeatureStore.ledgers = backupLedgers
                 // 目前帳本唔喺新清單入面就切去第一個，唔好指向唔存在嘅帳本
@@ -3211,14 +3369,19 @@ enum BackupHelper {
             }
             // 舊備份冇 customAccounts（nil）就保留現有戶口，唔清走。
             if let customAccounts = backup.customAccounts {
-                UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
+                UserDefaults.standard.set(
+                    normalizedCustomAccounts(customAccounts),
+                    forKey: "customAccounts")
             }
         case .merge:
             // 設定唔覆寫，只合併：期初結餘按戶口逐個補，已有嘅戶口唔覆寫。
             // Round10：按正規化戶口名判斷——現有「現金」同備份「Cash」
             // 係同一戶口，唔可以兩個 key 一齊入變雙計。
-            var openingBalances = FeatureStore.openingBalances
-            for (account, balance) in backup.openingBalances {
+            var openingBalances = normalizedOpeningBalances(
+                FeatureStore.openingBalances)
+            for (account, balance) in backup.openingBalances
+            where !account.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty {
                 let name = AccountBalanceCalculator.canonicalAccountName(account)
                 // ContinuousRound8：大小寫變體（本地「Mox」／備份
                 // 「mox」）係同一戶口，唔可以兩個 key 雙計期初。
@@ -3227,44 +3390,37 @@ enum BackupHelper {
                         == AccountBalanceCalculator.accountIdentityKey(account)
                 }
                 if !exists {
-                    openingBalances[name] = balance
+                    openingBalances[name] = max(
+                        -FeatureStore.maxConvertedMinor,
+                        min(FeatureStore.maxConvertedMinor, balance))
                 }
             }
             FeatureStore.openingBalances = openingBalances
-            // 自訂分類／定期規則／卡規則／儲蓄目標按 id 去重合併，已有 id 唔覆寫。
-            var customCategories = FeatureStore.customCategories
-            for item in backup.customCategories where !customCategories.contains(where: { $0.id == item.id }) {
-                customCategories.append(item)
-            }
-            FeatureStore.customCategories = customCategories
-            var recurringRules = FeatureStore.recurringRules
-            for item in backup.recurringRules where !recurringRules.contains(where: { $0.id == item.id }) {
-                recurringRules.append(item)
-            }
-            FeatureStore.recurringRules = recurringRules
-            var cardRules = FeatureStore.cardRules
-            for item in backup.cardRules where !cardRules.contains(where: { $0.id == item.id }) {
-                cardRules.append(item)
-            }
-            FeatureStore.cardRules = cardRules
-            var savingsGoals = FeatureStore.savingsGoals
-            for item in backup.savingsGoals where !savingsGoals.contains(where: { $0.id == item.id }) {
-                savingsGoals.append(item)
-            }
-            FeatureStore.savingsGoals = savingsGoals
+            // 自訂分類／定期規則／卡規則／儲蓄目標合併：現有
+            // 優先（已有 id／名唔覆寫），兩邊一齊經消毒去重，
+            // 現有清單入面嘅空白／重複一併清走。
+            FeatureStore.customCategories = normalizedCustomCategories(
+                FeatureStore.customCategories + backup.customCategories)
+            FeatureStore.recurringRules = normalizedRuleList(
+                FeatureStore.recurringRules + backup.recurringRules,
+                id: \.id) { $0.id = $1 }
+            FeatureStore.cardRules = normalizedRuleList(
+                FeatureStore.cardRules + backup.cardRules,
+                id: \.id) { $0.id = $1 }
+            FeatureStore.savingsGoals = normalizedRuleList(
+                FeatureStore.savingsGoals + backup.savingsGoals,
+                id: \.id) { $0.id = $1 }
             // 帳本取兩邊 union（保留原有次序，新帳本追加喺後面；
             // backupLedgers 已包埋交易所屬帳本）。
             // ContinuousRound8：union 按帳本身份去重，保留本地寫法。
             FeatureStore.ledgers = FeatureStore.normalizedLedgers(
                 FeatureStore.ledgers + backupLedgers)
-            var accounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
-            for account in backup.customAccounts ?? []
-            where !accounts.contains(where: {
-                AccountBalanceCalculator.matchesAccount($0, account)
-            }) {
-                accounts.append(account)
-            }
-            UserDefaults.standard.set(accounts, forKey: "customAccounts")
+            UserDefaults.standard.set(
+                normalizedCustomAccounts(
+                    (UserDefaults.standard.stringArray(
+                        forKey: "customAccounts") ?? [])
+                        + (backup.customAccounts ?? [])),
+                forKey: "customAccounts")
         }
         // Round23：補齊設定還原（商戶規則／預算／備註／匯率／
         // 提醒 sidecar／偏好），同標籤 sidecar 批量 union。
@@ -3388,8 +3544,13 @@ enum StatementImporter {
         // 指紋筆數，逐行 multiset 扣數——同一檔兩筆完全相同
         // 嘅真交易（冇結餘欄分）兩筆都入，再入同一檔兩筆都跳。
         var remainingFingerprints: [String: Int] = [:]
-        let existingTransactions =
-            (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
+        // Overnight round18：讀唔到現有交易唔可以當「冇交易」
+        // 照入——去重索引係空嘅，成份月結單會重複入帳
+        // （同備份還原 Round6、Ching 匯入一致）。
+        guard let existingTransactions = try? context.fetch(
+            FetchDescriptor<LedgerTransaction>()) else {
+            return UserFacingError.message(.importRead)
+        }
         for transaction in existingTransactions {
             remainingFingerprints[transaction.fingerprint, default: 0] += 1
         }
@@ -3513,7 +3674,11 @@ enum StatementImporter {
             // caller 揀嘅帳本（銀行月結單）。
             let parsedLedger = FeatureStore.normalizedLedgerName(parsed.ledgerName)
             if parsedLedger.isEmpty {
-                transaction.ledgerName = ledgerName
+                // caller 帳本名都正規化，padding 名唔好製造孤兒帳本。
+                let fallbackLedger = FeatureStore
+                    .normalizedLedgerName(ledgerName)
+                transaction.ledgerName = fallbackLedger.isEmpty
+                    ? "個人" : fallbackLedger
             } else {
                 transaction.ledgerName = FeatureStore.canonicalLedgerName(
                     parsedLedger, among: FeatureStore.ledgers) ?? parsedLedger
@@ -3525,7 +3690,8 @@ enum StatementImporter {
             }
             transaction.hkdMinor = parsed.hkdMinor
             transaction.destinationAccount = parsed.destinationAccount
-            transaction.customCategoryName = parsed.customCategoryName
+            transaction.customCategoryName = LedgerSearch
+                .normalizedCustomCategoryName(parsed.customCategoryName)
             transaction.splitInfo = parsed.splitInfo
             transaction.cashbackMinor = parsed.cashbackMinor
             if parsed.isTrashed {
@@ -3636,7 +3802,9 @@ enum StatementImporter {
             }
             if (char == "," || char == ";" || char == "\t") && !inQuotes {
                 atFieldStart = true
-            } else if char != " " {
+            } else if char != " " && char != "\t" {
+                // tab 之後嘅引號都係欄首引號（以前 tab 當內容，
+                // 引號入面換行會俾切開）。
                 atFieldStart = false
             }
             current.append(char)
@@ -3725,7 +3893,7 @@ enum StatementImporter {
                 if !inQuotes && char == delimiter { count += 1 }
                 if !inQuotes && (char == "," || char == ";" || char == "\t") {
                     atFieldStart = true
-                } else if char != " " {
+                } else if char != " " && char != "\t" {
                     atFieldStart = false
                 }
                 index = line.index(after: index)
@@ -3750,10 +3918,22 @@ enum StatementImporter {
         guard let delimiter = delimiter else {
             return line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
         }
+        // Overnight round18：引號入面嘅首尾空白係內容，唔 trim
+        // （以前逐欄 trim，匯出特登加引號保住嘅「 惠康 」再
+        // 匯入靜靜雞冇咗空白）；引號外空白先係格式空白。
+        // tab 之後嘅引號都係欄首引號。
         var fields: [String] = []
         var current = ""
         var inQuotes = false
         var atFieldStart = true
+        var fieldWasQuoted = false
+        var afterClosingQuote = false
+        var pendingSpaces = ""
+        func finishField() -> String {
+            fieldWasQuoted
+                ? current
+                : current.trimmingCharacters(in: .whitespaces)
+        }
         var index = line.startIndex
         while index < line.endIndex {
             let char = line[index]
@@ -3764,8 +3944,16 @@ enum StatementImporter {
                     index = line.index(after: next)
                     continue
                 }
-                if inQuotes || atFieldStart {
-                    inQuotes.toggle()
+                if inQuotes {
+                    inQuotes = false
+                    afterClosingQuote = true
+                    index = next
+                    continue
+                }
+                if atFieldStart {
+                    current = ""
+                    inQuotes = true
+                    fieldWasQuoted = true
                     atFieldStart = false
                     index = next
                     continue
@@ -3775,19 +3963,32 @@ enum StatementImporter {
                 continue
             }
             if char == delimiter && !inQuotes {
-                fields.append(current.trimmingCharacters(in: .whitespaces))
+                fields.append(finishField())
                 current = ""
                 atFieldStart = true
+                fieldWasQuoted = false
+                afterClosingQuote = false
+                pendingSpaces = ""
                 index = line.index(after: index)
                 continue
             }
-            if char != " " {
+            if afterClosingQuote && (char == " " || char == "\t") {
+                pendingSpaces.append(char)
+                index = line.index(after: index)
+                continue
+            }
+            if char != " " && char != "\t" {
                 atFieldStart = false
+                if afterClosingQuote {
+                    current += pendingSpaces
+                    pendingSpaces = ""
+                    afterClosingQuote = false
+                }
             }
             current.append(char)
             index = line.index(after: index)
         }
-        fields.append(current.trimmingCharacters(in: .whitespaces))
+        fields.append(finishField())
         return fields
     }
 
@@ -4282,10 +4483,16 @@ enum StatementImporter {
               let date = dateValue(from: fields[dateIndex]) else {
             return nil
         }
-        func textField(_ index: Int?) -> String {
+        func textField(_ index: Int?,
+                       preservingPadding: Bool = false) -> String {
             guard let index = index, index < fields.count else { return "" }
-            var value = fields[index]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // Overnight round18：商戶／備註／分帳引號入面嘅
+            // 首尾空白係用戶內容，唔 trim（自己匯出 round-trip）；
+            // 其他欄照 trim 做正規化。防公式引號剝除照做。
+            var value = preservingPadding
+                ? fields[index]
+                : fields[index]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
             // Round7：匯出防公式注入前置單引號再匯入剝返。
             // Overnight round5 (Part C C13)：匯出係引號加喺最前，
             // 原欄以空白／tab＋公式符號開頭嗰陣變 "'\t=SUM"，
@@ -4302,10 +4509,10 @@ enum StatementImporter {
         }
         var merchant = ""
         if let merchantIndex = header.merchant, merchantIndex < fields.count {
-            merchant = textField(merchantIndex)
+            merchant = textField(merchantIndex, preservingPadding: true)
         } else if header.note != nil {
             // 得備註欄做描述嘅銀行檔：備註就係商戶名。
-            merchant = textField(header.note)
+            merchant = textField(header.note, preservingPadding: true)
         } else {
             let skip = Set([header.date, header.amount, header.hkdAmount, header.debit,
                             header.credit, header.balance, header.currency,
@@ -4394,13 +4601,15 @@ enum StatementImporter {
         let reviewText = textField(header.needsReview).lowercased()
         return ParsedLine(
             date: date,
-            merchant: trimmedMerchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : trimmedMerchant,
+            merchant: trimmedMerchant.isEmpty ? AppLanguage.text("月結單交易", "Statement transaction") : merchant,
             amountMinor: minor,
             currencyCode: detectedCurrency,
             direction: finalDirection,
             hkdMinor: hkdMinor,
             accountName: accountName.isEmpty ? "銀行" : accountName,
-            note: header.note != nil ? textField(header.note) : "月結單匯入",
+            note: header.note != nil
+                ? textField(header.note, preservingPadding: true)
+                : "月結單匯入",
             status: (statusText == "已確認" || statusText == "confirmed")
                 ? .confirmed : .pending,
             categoryName: textField(header.category),
@@ -4419,7 +4628,8 @@ enum StatementImporter {
             needsReview: reviewText == "是" || reviewText == "yes"
                 || reviewText == "true",
             cardLast4: cardText.isEmpty ? nil : cardText,
-            splitInfo: textField(header.splitInfo),
+            splitInfo: textField(header.splitInfo,
+                                 preservingPadding: true),
             ledgerName: textField(header.ledger),
             fingerprint: textField(header.fingerprint),
             source: sourceValue(from: textField(header.source)),

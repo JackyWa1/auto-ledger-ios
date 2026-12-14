@@ -1652,10 +1652,17 @@ enum ChingCSVImporter {
         var skippedCount = 0
         for (offset, line) in lines.dropFirst(headerIndex + 1).enumerated() {
             let fields = splitCSVLine(line)
-            func field(_ index: Int?) -> String {
+            func field(_ index: Int?,
+                       preservingPadding: Bool = false) -> String {
                 guard let index = index, index < fields.count else { return "" }
-                var value = fields[index]
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                // Overnight round18：Description／Note 引號入面嘅
+                // 首尾空白係用戶內容，唔 trim（同自己匯出 CSV
+                // round-trip 一致）；其他欄（分類／戶口／日期）
+                // 照 trim 做正規化。
+                var value = preservingPadding
+                    ? fields[index]
+                    : fields[index]
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
                 // Round7：匯出防公式注入加嘅前置單引號（'=SUM…）
                 // 再匯入嗰陣剝返，唔好商戶名多咗個引號。
                 // Overnight round5 (Part C C13)：引號後係空白／
@@ -1687,13 +1694,15 @@ enum ChingCSVImporter {
             case "transfer", "轉賬", "轉帳": direction = .transfer
             default: direction = .expense
             }
-            let description = field(descriptionCol)
-            let note = field(noteCol)
+            let description = field(descriptionCol, preservingPadding: true)
+            let note = field(noteCol, preservingPadding: true)
             let categoryName = field(categoryCol)
             let merchant: String
-            if !description.isEmpty {
+            if !description.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty {
                 merchant = description
-            } else if !note.isEmpty {
+            } else if !note.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty {
                 merchant = note
             } else if direction == .transfer {
                 merchant = AppLanguage.text("轉賬", "Transfer")
@@ -1720,8 +1729,10 @@ enum ChingCSVImporter {
                 categoryName,
                 accountName,
                 rawDestination,
-                merchant,
-                note
+                // 指紋用 trim 版：舊版匯入存嘅係 trim 後商戶／
+                // 備註，padding 唔可以令同一檔再入變新交易。
+                merchant.trimmingCharacters(in: .whitespacesAndNewlines),
+                note.trimmingCharacters(in: .whitespacesAndNewlines)
             ].joined(separator: "|")
             let fingerprint = BankMessageParser.fingerprint(for: "ching-csv-v2|" + canonical)
             let legacyFingerprint = BankMessageParser.fingerprint(for: "ching-csv|" + line)
@@ -1881,33 +1892,13 @@ enum ChingCSVImporter {
         context: ModelContext,
         ledgerName: String
     ) -> Int {
-        // 新分類先建立（圖示攞名稱入面嘅 emoji，冇就用預設）。
-        var customCategories = FeatureStore.customCategories
-        for (name, choice) in choices where choice == .addNew {
-            if !customCategories.contains(where: { $0.name == name }) {
-                customCategories.append(CustomCategory(
-                    name: name,
-                    icon: emojiIcon(from: name),
-                    colorHex: "#748695"
-                ))
-            }
+        // Overnight round18：讀唔到現有交易唔可以當「冇交易」
+        // 照入——去重索引係空嘅，成份檔會重複入帳（同備份
+        // 還原 Round6 一致）。回 -1，UI 出儲存失敗訊息。
+        guard let existing = try? context.fetch(
+            FetchDescriptor<LedgerTransaction>()) else {
+            return -1
         }
-        FeatureStore.customCategories = customCategories
-
-        var customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
-        for name in preview.newAccounts
-        where !customAccounts.contains(where: {
-            AccountBalanceCalculator.matchesAccount($0, name)
-        }) && !AccountBalanceCalculator.presetAccounts.contains(where: {
-            AccountBalanceCalculator.matchesAccount($0, name)
-        }) {
-            customAccounts.append(name)
-        }
-        UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
-
-        // Round8：匯入當刻再查一次現有指紋。preview 係揀檔嗰陣計嘅，
-        // 之後先確認（或者唔小心確認兩次）唔可以重複入帳。
-        let existing = (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
         // Round7：同 preview 一樣 multiset 扣筆數，唔好將同一檔
         // 入面第二筆相同真交易當重複；確認兩次嗰陣庫入面筆數
         // 已經夠，照樣全部跳過。
@@ -1915,6 +1906,10 @@ enum ChingCSVImporter {
         for transaction in existing {
             remaining[transaction.fingerprint, default: 0] += 1
         }
+        // 帳本名正規化：padding 帳本名入嘅交易會變孤兒。
+        let normalizedLedger = FeatureStore.normalizedLedgerName(ledgerName)
+        let resolvedLedgerName = normalizedLedger.isEmpty
+            ? "個人" : normalizedLedger
         var inserted = 0
         for row in preview.freshRows {
             if (remaining[row.fingerprint] ?? 0) > 0 {
@@ -1942,7 +1937,7 @@ enum ChingCSVImporter {
             )
             transaction.hkdMinor = row.hkdMinor
             transaction.destinationAccount = row.destinationAccount
-            transaction.ledgerName = ledgerName
+            transaction.ledgerName = resolvedLedgerName
             transaction.customCategoryName = resolved.customName
             context.insert(transaction)
             inserted += 1
@@ -1956,6 +1951,33 @@ enum ChingCSVImporter {
             context.rollback()
             return -1
         }
+        // Overnight round18：新分類／新戶口等交易 save 成功先
+        // 寫入設定。以前 save 之前就寫，save 失敗回 -1 但
+        // 分類／戶口已經註冊咗，設定頁多咗啲冇交易用嘅名。
+        // resolveCategory 唔靠呢度先寫：addNew 選擇本身已經
+        // 回自訂名，已有自訂分類一早喺清單入面。
+        var customCategories = FeatureStore.customCategories
+        for (name, choice) in choices where choice == .addNew {
+            if !customCategories.contains(where: { $0.name == name }) {
+                customCategories.append(CustomCategory(
+                    name: name,
+                    icon: emojiIcon(from: name),
+                    colorHex: "#748695"
+                ))
+            }
+        }
+        FeatureStore.customCategories = customCategories
+
+        var customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+        for name in preview.newAccounts
+        where !customAccounts.contains(where: {
+            AccountBalanceCalculator.matchesAccount($0, name)
+        }) && !AccountBalanceCalculator.presetAccounts.contains(where: {
+            AccountBalanceCalculator.matchesAccount($0, name)
+        }) {
+            customAccounts.append(name)
+        }
+        UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
         return inserted
     }
 
@@ -2080,12 +2102,19 @@ enum ChingCSVImporter {
     /// Round7：formatter 建立好貴，大檔逐行逐格式建立會好慢；
     /// 預先建立一次重用（匯入係 @MainActor 流程，唔會並行用）。
     private static let dateFormatters: [(format: String, formatter: DateFormatter)] = {
+        // Overnight round18：補 dd/MM/yyyy 秒數、ISO 小數秒
+        // （冇時區）、dd-MM-yyyy、yyyy.MM.dd 變體，同月結單
+        // 匯入認到嘅寫法對齊，唔好同一種日期喺 Ching 流程
+        // 變壞行、月結單流程入到。
         let formats = ["yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd",
                        "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss",
+                       "yyyy-MM-dd'T'HH:mm:ss.SSS",
                        "yyyy-MM-dd'T'HH:mm:ssXXXXX",
                        "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX",
                        "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd",
-                       "dd/MM/yyyy HH:mm", "dd/MM/yyyy"]
+                       "yyyy.MM.dd HH:mm", "yyyy.MM.dd",
+                       "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm", "dd/MM/yyyy",
+                       "dd-MM-yyyy HH:mm", "dd-MM-yyyy"]
         return formats.map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -2113,7 +2142,7 @@ enum ChingCSVImporter {
                     .split(whereSeparator: { $0 == " " || $0 == "T" })
                     .first.map(String.init) ?? trimmed
                 let parts = datePart.split(whereSeparator: {
-                    $0 == "-" || $0 == "/"
+                    $0 == "-" || $0 == "/" || $0 == "."
                 }).compactMap { Int($0) }
                 // 帶時區嘅 ISO 日期唔做回讀驗證：UTC 日期同
                 // 香港日期可以差一日（凌晨交易），驗證會誤殺。
@@ -2196,11 +2225,22 @@ enum ChingCSVImporter {
     /// CSV 一行解析：引號內逗號唔切、"" 轉義、BOM 喺 parse() 已剝。
     /// Round7：同 splitCSVRecords 一樣，引號淨係欄首先特殊，
     /// 欄中吋號／引文照字面保留，之後嘅逗號照切。
+    /// Overnight round18：引號入面嘅首尾空白係內容，唔 trim
+    /// （以前逐欄 trim，匯出特登加引號保住嘅「 惠康 」再匯入
+    /// 靜靜雞冇咗空白）；引號外嘅空白先係格式空白，照剔。
     static func splitCSVLine(_ line: String) -> [String] {
         var fields: [String] = []
         var current = ""
         var inQuotes = false
         var atFieldStart = true
+        var fieldWasQuoted = false
+        var afterClosingQuote = false
+        var pendingSpaces = ""
+        func finishField() -> String {
+            fieldWasQuoted
+                ? current
+                : current.trimmingCharacters(in: .whitespaces)
+        }
         var index = line.startIndex
         while index < line.endIndex {
             let character = line[index]
@@ -2211,8 +2251,17 @@ enum ChingCSVImporter {
                     index = line.index(after: next)
                     continue
                 }
-                if inQuotes || atFieldStart {
-                    inQuotes.toggle()
+                if inQuotes {
+                    inQuotes = false
+                    afterClosingQuote = true
+                    index = next
+                    continue
+                }
+                if atFieldStart {
+                    // 開引號前嘅空白係格式空白，唔入內容。
+                    current = ""
+                    inQuotes = true
+                    fieldWasQuoted = true
                     atFieldStart = false
                     index = next
                     continue
@@ -2222,19 +2271,35 @@ enum ChingCSVImporter {
                 continue
             }
             if character == "," && !inQuotes {
-                fields.append(current.trimmingCharacters(in: .whitespaces))
+                fields.append(finishField())
                 current = ""
                 atFieldStart = true
+                fieldWasQuoted = false
+                afterClosingQuote = false
+                pendingSpaces = ""
+                index = line.index(after: index)
+                continue
+            }
+            if afterClosingQuote
+                && (character == " " || character == "\t") {
+                // 閉引號後空白：欄尾就係格式空白（丟棄），
+                // 之後仲有文字就係內容一部分（"abc" def）。
+                pendingSpaces.append(character)
                 index = line.index(after: index)
                 continue
             }
             if character != " " && character != "\t" {
                 atFieldStart = false
+                if afterClosingQuote {
+                    current += pendingSpaces
+                    pendingSpaces = ""
+                    afterClosingQuote = false
+                }
             }
             current.append(character)
             index = line.index(after: index)
         }
-        fields.append(current.trimmingCharacters(in: .whitespaces))
+        fields.append(finishField())
         return fields
     }
 }
