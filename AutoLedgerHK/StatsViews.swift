@@ -1146,13 +1146,18 @@ struct AIInsightsView: View {
         var increase: Int
         /// 上月冇／負數嗰陣百分比冇意義（以前硬寫 +100%）；nil 顯示「上個月未有」。
         var percent: Double?
+        /// Round58 fuzz4：上月嗰類係淨退款（負數）唔係「未有」，
+        /// 文案要分開，唔好講錯。
+        var previousWasNegative: Bool = false
     }
 
     private var biggestCategoryIncrease: CategoryIncrease? {
         let currentTotals = LedgerStats.categoryTotals(currentMonthConfirmed, direction: .expense)
         let previousTotals = LedgerStats.categoryTotals(previousMonthConfirmed, direction: .expense)
         var best: CategoryIncrease? = nil
-        for item in currentTotals {
+        for item in currentTotals where item.total > 0 {
+            // Round58：今月嗰類本身淨退款（負數）唔係「使多咗」，
+            // 以前負數比更負嘅上月大都當最大升幅出提示。
             var previousTotal = 0
             for previousItem in previousTotals where previousItem.category == item.category {
                 previousTotal = previousItem.total
@@ -1163,10 +1168,10 @@ struct AIInsightsView: View {
                 let percent: Double? = previousTotal > 0 ? Double(increase) / Double(previousTotal) * 100.0 : nil
                 if let existing = best {
                     if increase > existing.increase {
-                        best = CategoryIncrease(category: item.category, increase: increase, percent: percent)
+                        best = CategoryIncrease(category: item.category, increase: increase, percent: percent, previousWasNegative: previousTotal < 0)
                     }
                 } else {
-                    best = CategoryIncrease(category: item.category, increase: increase, percent: percent)
+                    best = CategoryIncrease(category: item.category, increase: increase, percent: percent, previousWasNegative: previousTotal < 0)
                 }
             }
         }
@@ -1174,13 +1179,17 @@ struct AIInsightsView: View {
     }
 
     private var observationText: String {
-        if let increase = biggestCategoryIncrease, previousMonthExpenseMinor > 0 {
+        // Round58：上月總額 <= 0（淨退款月）嗰陣分類升幅照成立，
+        // 以前成句提示俾 previousMonthExpenseMinor > 0 擋走。
+        if let increase = biggestCategoryIncrease {
             // C10：隱藏結餘時唔出升幅 %（金額已遮罩）。
             let percentSuffix: String
             if hideBalances {
                 percentSuffix = t("喵～", ".")
             } else if let percent = increase.percent {
                 percentSuffix = String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), percent)
+            } else if increase.previousWasNegative {
+                percentSuffix = t("（上個月呢類係淨退款）喵～", " (net refunds in this category last month).")
             } else {
                 percentSuffix = t("（上個月未有呢類支出）喵～", " (new category vs last month).")
             }
@@ -1308,7 +1317,10 @@ struct AIInsightsView: View {
     private var monthSelector: some View {
         HStack {
             Button {
-                aiMonthOffset -= 1
+                // Round58：夾 -1200（100 年）同 DailyAverageCalculator
+                // 同一範圍——再舊嗰陣總額跟 LedgerFormat（±12000）
+                // 行、每日平均停喺 -1200，兩邊唔同月。
+                aiMonthOffset = max(-1200, aiMonthOffset - 1)
             } label: {
                 Image(systemName: "chevron.left")
                     .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
@@ -1567,7 +1579,9 @@ struct AIInsightsView: View {
 
     private var heroCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(t("本月支出", "Spending this month"))
+            // Round58：揀舊月份標題跟月份（round34 修咗 statCard，
+            // hero／分類卡／商戶卡漏咗，舊月數據寫「本月／今個月」）。
+            Text(aiMonthOffset == 0 ? t("本月支出", "Spending this month") : monthLabel + t("支出", " spending"))
                 .font(.caption)
                 .foregroundStyle(Theme.heroCaption)
             Text(FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
@@ -1657,7 +1671,9 @@ struct AIInsightsView: View {
                 .fontWeight(.bold)
                 .foregroundStyle(Theme.secondaryText)
             if categoryTotals.isEmpty {
-                Text(t("今個月未有支出，分類佔比 0%。", "No spending this month yet — category share 0%."))
+                Text(aiMonthOffset == 0
+                    ? t("今個月未有支出，分類佔比 0%。", "No spending this month yet — category share 0%.")
+                    : monthLabel + t("未有支出，分類佔比 0%。", " had no spending — category share 0%."))
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             } else {
@@ -1710,12 +1726,15 @@ struct AIInsightsView: View {
 
     private var merchantCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(t("使最多商戶 Top 3", "Top 3 merchants"))
+            Text(aiMonthOffset == 0 ? t("使最多商戶 Top 3", "Top 3 merchants") : monthLabel + t("使最多商戶 Top 3", " top merchants"))
                 .font(.caption)
                 .fontWeight(.bold)
                 .foregroundStyle(Theme.secondaryText)
             if topMerchants.isEmpty {
-                Text(t("今個月未有商戶支出，總額 ", "No merchant spending this month, total ") + FeatureStore.maskedBalanceText(0) + "。")
+                Text((aiMonthOffset == 0
+                    ? t("今個月未有商戶支出，總額 ", "No merchant spending this month, total ")
+                    : monthLabel + t("未有商戶支出，總額 ", " had no merchant spending, total "))
+                    + FeatureStore.maskedBalanceText(0) + "。")
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             } else {

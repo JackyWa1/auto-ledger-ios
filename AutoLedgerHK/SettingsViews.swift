@@ -267,9 +267,19 @@ enum CSVExporter {
         let hasEdgeWhitespace = value.first.map(
             CSVFieldGuard.isWhitespace) == true
             || value.last.map(CSVFieldGuard.isWhitespace) == true
+        // Overnight round59：欄內控制字元／行分隔符
+        // （VT／FF／NEL／U+2028／U+2029／其他 C0）都要
+        // 加引號——部份試算表／parser 會當佢哋係換行，
+        // 冇引號嗰陣一筆交易俾切做兩行、欄位全錯位。
+        let hasControlOrLineSeparator = value.unicodeScalars
+            .contains {
+                ($0.value < 0x20 && $0.value != 0x09)
+                    || $0.value == 0x7F || $0.value == 0x85
+                    || $0.value == 0x2028 || $0.value == 0x2029
+            }
         if value.contains(",") || value.contains("\"")
             || value.contains("\n") || value.contains("\r")
-            || hasEdgeWhitespace {
+            || hasEdgeWhitespace || hasControlOrLineSeparator {
             return "\"" + value.replacingOccurrences(
                 of: "\"", with: "\"\"") + "\""
         }

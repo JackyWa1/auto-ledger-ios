@@ -1790,6 +1790,21 @@ struct BackupView: View {
                     url.stopAccessingSecurityScopedResource()
                 }
             }
+            // Overnight round59：讀入記憶體之前先查檔案
+            // 大小（同 CSV 匯入 round46 一致）——以前揀錯
+            // 幾百 MB／GB 檔成份讀入先發現太大，讀嘅過程
+            // 已經 OOM。resourceValues 查唔到先跌返讀後
+            // 檢查兜底。
+            let backupFileSize = (try? url.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize
+            if let backupFileSize = backupFileSize,
+               backupFileSize > BackupHelper.maxBackupDataBytes {
+                message = AppLanguage.text(
+                    "備份檔太大（超過 48MB），唔似正常 Meowneys 備份，冇還原任何數據。",
+                    "This backup file is too large (over 48 MB) and does not look like a normal Meowneys backup, so nothing was restored.",
+                    code: appLanguage)
+                return
+            }
             guard let data = try? Data(contentsOf: url) else {
                 message = UserFacingError.message(.fileRead, code: appLanguage)
                 return

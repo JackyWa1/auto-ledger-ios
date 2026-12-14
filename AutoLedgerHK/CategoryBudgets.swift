@@ -91,10 +91,27 @@ enum CategoryBudgetStore {
     }
 
     static func decode(_ data: Data) -> [String: Double] {
-        guard let decoded = try? JSONDecoder().decode([String: Double].self, from: data) else {
-            return [:]
+        if let decoded = try? JSONDecoder().decode([String: Double].self, from: data) {
+            return sanitized(decoded)
         }
-        return sanitized(decoded)
+        // Round58 fuzz4：一格損壞（字串／null／bool）以前成份
+        // 分類預算消失；逐格容錯，數字字串照認，壞格丟棄，
+        // 其餘分類保留。頂層唔係 object 照舊回空。
+        guard let object = try? JSONSerialization.jsonObject(with: data),
+              let dict = object as? [String: Any] else { return [:] }
+        var recovered: [String: Double] = [:]
+        for (raw, value) in dict {
+            // JSON bool 都係 NSNumber（objCType "c"），唔好當 1 元預算。
+            if let number = value as? NSNumber,
+               String(cString: number.objCType) != "c" {
+                recovered[raw] = number.doubleValue
+            } else if let text = value as? String,
+                      let parsed = Double(text.trimmingCharacters(
+                        in: .whitespacesAndNewlines)) {
+                recovered[raw] = parsed
+            }
+        }
+        return sanitized(recovered)
     }
 
     /// 而家儲存緊嘅預算；未設定過／損壞都回空 dict。
@@ -138,9 +155,23 @@ enum CategoryBudgetStore {
     /// 留空／0／唔係數字 = 唔設定嗰類。經 parseAmountMinor
     /// 擋 inf／超長數字，同每月預算同一條路。
     static func budgets(fromTexts texts: [String: String]) -> [String: Double] {
+        // Round58 fuzz4：key 變體（簡體／英文／padded，備份或
+        // 舊版寫入）以前 exact 對唔上靜靜消失，同 sanitized
+        // 同一把尺；同一分類多寫法 canonical 優先、其餘按
+        // key 排序，唔受 Dictionary 次序影響。
+        var resolved: [String: String] = [:]
+        for raw in texts.keys.sorted() {
+            guard let canonical = canonicalCategoryRaw(raw),
+                  let text = texts[raw] else { continue }
+            if raw == canonical {
+                resolved[canonical] = text
+            } else if resolved[canonical] == nil {
+                resolved[canonical] = text
+            }
+        }
         var result: [String: Double] = [:]
         for category in budgetableCategories {
-            guard let text = texts[category.rawValue],
+            guard let text = resolved[category.rawValue],
                   let minor = SplitCalculator.parseAmountMinor(text, currencyCode: "HKD")
             else { continue }
             result[category.rawValue] = Double(minor) / 100.0

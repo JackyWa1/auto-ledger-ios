@@ -255,11 +255,15 @@ enum TrendCalculator {
         }
         // Overnight round22：total 飽和到 Int.max 嗰陣
         // Double(total) 係 2^63，Int() overflow crash，
-        // 經 saturatingInt 夾返。
+        // 經 saturatingInt 夾返。Round58 fuzz4：平均唔好用飽和
+        // total 做分子——兩個 Int.max bucket 平均以前出 Int.max/2，
+        // 同佔比 round34 同一類錯；逐 bucket Double 加總先除。
         let average = buckets.isEmpty
             ? 0
             : FeatureStore.saturatingInt(
-                fromDouble: Double(total) / Double(buckets.count))
+                fromDouble: buckets.reduce(0.0) {
+                    $0 + Double($1.totalMinor)
+                } / Double(buckets.count))
         // Round 8：同額取最早嗰個 bucket（舊註解寫全零回最後一個，同實際行為不符）。
         var maxBucket: TrendBucket? = nil
         for bucket in buckets {
@@ -1055,21 +1059,28 @@ enum MerchantRankingCalculator {
         var grouped: [String: [LedgerTransaction]] = [:]
         var variants: [String: [String: Int]] = [:]
         var totals: [String: Int] = [:]
-        // Overnight round34：grandTotal 用 Double 累計——Int 飽和
+        // Overnight round34：grandTotal 用 Double——Int 飽和
         // 加法下兩個 Int.max 商戶各佔 100%（加埋 200%）。
+        // Round58：分母改入圍正額商戶總和（下面計）。
         var grandTotal = 0.0
         for transaction in transactions {
             guard transaction.status == .confirmed,
                   !transaction.isTrashed,
                   transaction.direction == direction else { continue }
-            let name = transaction.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Round58 fuzz4：顯示名剝不可見格式字元＋收合連續空白
+            // ——「Net\u{200B}flix」以前同 Netflix 合併咗，但顯示名
+            // 照帶零寬／bidi 控制字元，頒獎台同詳情標題俾佢調轉字序。
+            let name = LedgerSearch
+                .strippingInvisibleFormatCharacters(transaction.merchant)
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
             let key = merchantKey(name)
             grouped[key, default: []].append(transaction)
             let converted = FeatureStore.convertedMinor(for: transaction)
             // Overnight round26：飽和加法，同其他總額一致。
             totals[key] = FeatureStore.saturatingAddMinor(
                 totals[key, default: 0], converted)
-            grandTotal += Double(converted)
             if !name.isEmpty {
                 variants[key, default: [:]][name, default: 0] += 1
             }
@@ -1077,6 +1088,11 @@ enum MerchantRankingCalculator {
         var ranked: [(key: String, merchant: String, total: Int, count: Int)] = []
         ranked.reserveCapacity(grouped.count)
         for (key, merchantTransactions) in grouped {
+            // Round58 fuzz4：總額 <= 0（零額／負額損壞匯入）唔入
+            // 排行榜，同 categoryTotals 唔出零額行一致——以前零額
+            // 商戶照上頒獎台，負額仲拉低 grandTotal 令第一名佔比
+            // 夾到 100%／變 0%，同分類佔比對唔上。
+            guard (totals[key] ?? 0) > 0 else { continue }
             let displayName: String
             if key.isEmpty {
                 displayName = AppLanguage.text("未命名商戶", "Unnamed merchant")
@@ -1099,9 +1115,14 @@ enum MerchantRankingCalculator {
                 count: merchantTransactions.count
             ))
         }
+        // 佔比分母 = 入圍商戶正額總和（Double，飽和唔影響比例）。
+        grandTotal = ranked.reduce(0.0) { $0 + Double($1.total) }
         ranked.sort {
             if $0.total != $1.total { return $0.total > $1.total }
-            return $0.merchant < $1.merchant
+            if $0.merchant != $1.merchant { return $0.merchant < $1.merchant }
+            // Round58：真商戶叫「未命名商戶」同空名商戶同額同顯示名
+            // 嗰陣以前次序跟 Dictionary，次次開頁可能唔同；key 定序。
+            return $0.key < $1.key
         }
         return ranked.prefix(max(0, limit)).map { entry in
             MerchantRankEntry(
@@ -1530,7 +1551,11 @@ enum WeeklySavingsCalculator {
                 // 「订阅」／"Subscriptions"，備份還原）以前 exact
                 // 比對唔中，訂閱總額靜靜少計；同分類總額嘅
                 // 內置分類歸屬一致，唔睇自訂顯示名。
-                if transaction.category == .subscription
+                // Round58 fuzz4：零／負額（損壞匯入）唔計訂閱筆數
+                // 同總額——以前「訂閱 HK$0.00 · 1 筆」或者負數總額
+                // 出卡，同訂閱雷達唔出零額候選唔一致。
+                if minor > 0,
+                   transaction.category == .subscription
                     || LedgerSearch.equal(
                         transaction.categoryRaw,
                         ExpenseCategory.subscription.rawValue)
@@ -1662,6 +1687,10 @@ struct WeeklySavingsCardView: View {
         // C10：隱藏結餘時變化 % 同方向色都洩露今週使多／少幾多。
         if hideBalances { return "****" }
         guard let ratio = summary.weekChangeRatio else {
+            // Round58：上週淨退款（負數）唔係「冇支出」，講清楚。
+            if summary.lastWeekExpenseMinor < 0 {
+                return AppLanguage.text("上週淨退款", "Net refund last week")
+            }
             return summary.thisWeekExpenseMinor > 0
                 ? AppLanguage.text("上週冇支出", "No spend last week")
                 : "—"
@@ -1697,6 +1726,13 @@ struct WeeklySavingsCardView: View {
     private func suggestionText(summary: WeeklySavingsSummary) -> String {
         let thisWeek = summary.thisWeekExpenseMinor
         let lastWeek = summary.lastWeekExpenseMinor
+        if thisWeek < 0 {
+            // Round58：今週淨退款唔係「未有支出記錄」。
+            return AppLanguage.text(
+                "今週退款多過支出，係淨退款週，繼續保持記帳習慣。",
+                "Refunds outweigh spending this week — a net-refund week. Keep logging."
+            )
+        }
         if thisWeek == 0 {
             return AppLanguage.text(
                 "今週未有支出記錄，繼續保持，記得入帳先睇到準確建議。",

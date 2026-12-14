@@ -181,6 +181,18 @@ enum BankMessageParser {
         if isBankFintechNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係銀行／電子錢包狀態通知，未有實際交易，已忽略", "Looks like a bank / e-wallet status notice — ignored")), .failedOrDue)
         }
+        // Overnight round57 (h) 政府公共／醫療／教育／物業
+        // 租金／強積金薪酬未郁錢通知：津貼資格可獲未申請、
+        // 消費券將獲發將派發、補貼可領取未領、寬減上限
+        // 將抵扣、課程招生月費、租金將調整、按金佣金報價
+        // 式金額、報銷索償審核中、獎學金將發放、醫療券
+        // 制度金額、學費分期截止日。以前當收入／支出靜默
+        // 入帳，真郁錢嗰陣雙重計算。守衛自己認完成字眼
+        // 放行，completed control（批核後已存入、索償已
+        // 賠付、租金調整後已繳付）唔會俾吞。
+        if isPublicServiceNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係政府／醫療／教育／物業狀態通知，未有實際交易，已忽略", "Looks like a public-service / medical / education / property status notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -1741,6 +1753,71 @@ enum BankMessageParser {
            containsAny(lower, ["已入賬", "已入帳", "已存入",
                                "credited"]) {
             direction = .transfer
+            directionAmbiguous = false
+        }
+        // Overnight round57：援助金／寬減抵扣／索償賠付／
+        // 持續進修基金發放係外部俾嘅錢入嚟，以前俾醫療／
+        // 差餉／保險商戶種類拗做支出靜默入帳（英文 claim
+        // paid into account 一樣）。同時寫明實際繳付／
+        // 已扣賬嗰陣入帳係俾出去嗰筆，唔入呢度。
+        if containsAny(lower, ["援助金", "寬減", "索償",
+                               "持續進修基金", "insurance claim",
+                               "medical claim"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳",
+                               "已抵扣", "已賠付", "已發放",
+                               "paid into your account",
+                               "has been paid"]),
+           !containsAny(lower, ["實際繳付", "實際付款",
+                                "已扣賬", "已扣款"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        // Overnight round57：強積金供款（自願性／自僱／
+        // 英文 MPF contribution deducted）係自己錢搬入
+        // 退休戶口當轉賬，同僱員供款／基金認購一致；以前
+        // 自願性／自僱供款當支出、英文版俾 salary 拗做
+        // 收入。僱主供款存入強積金戶口照舊收入（外部俾
+        // 嘅錢）；同時寫明薪金淨額／薪金已入賬嗰陣入帳
+        // 係糧，唔入呢度（下面薪金覆寫處理）。權益轉移
+        // 去新受託人一樣係轉賬，唔係收入。
+        if (containsAny(lower, ["強積金", "mpf"])
+            && containsAny(lower, ["供款", "contribution"])
+            && containsAny(lower, ["已扣賬", "已扣款", "已扣除",
+                                   "deducted"])
+            && !containsAny(lower, ["僱主", "雇主", "employer",
+                                    "薪金淨額", "淨薪"])
+            && !(lower.contains("薪金")
+                 && containsAny(lower, ["已入賬", "已入帳",
+                                        "已存入"])))
+            || (containsAny(lower, ["強積金", "mpf"])
+                && containsAny(lower, ["權益轉移", "權益轉入",
+                                       "轉入新受託人",
+                                       "轉移至新受託人"])) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        // Overnight round57：薪金淨額已入賬（夾強積金供款
+        // 已扣除明細）入帳係糧收入，以前俾供款字眼拗做
+        // 轉賬＋待確認；學生貸款已發放存入戶口（夾每月
+        // 還款下月開始）一樣係錢入嚟，以前俾還款字眼拗
+        // 做信用卡轉賬。按揭放款照舊入口忽略，唔入呢度。
+        if (containsAny(lower, ["薪金淨額", "淨薪", "實收薪金"])
+            && containsAny(lower, ["已入賬", "已入帳", "已存入"]))
+            || (containsAny(lower, ["學生貸款", "student loan"])
+                && containsAny(lower, ["已發放", "已存入",
+                                       "已入賬", "已入帳"])) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        // Overnight round57：業主扣起按金作清潔／維修費係
+        // 俾出去嘅錢，以前俾上面按金已退回覆寫拗做收入
+        // （訊息同時寫餘額已退回但冇金額，入帳金額係扣
+        // 起嗰截）。扣除費用後餘額金額已退回嗰種入帳係
+        // 退回額（金額計分處理），唔用「扣起」寫法，唔
+        // 入呢度。
+        if containsAny(lower, ["扣起按金", "扣起押金",
+                               "沒收按金", "没收按金"]) {
+            direction = .expense
             directionAmbiguous = false
         }
         // Parser round9：PPS／EPS／ATM 繳費渠道完成
@@ -5814,7 +5891,11 @@ enum BankMessageParser {
                               "部分退款", "退款金額", "沖正金額",
                               "拒付金額", "partial refund",
                               "refund amount", "chargeback amount",
-                              "reversal amount"]
+                              "reversal amount",
+                              // Overnight round57：寬減抵扣後
+                              // 實際繳付嗰截先係俾出去嘅錢，
+                              // 唔係寬減額。
+                              "實際繳付", "實際付款", "實繳"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         // Round30：貸款還款總額標籤同按揭供款總額一樣，
@@ -5849,7 +5930,30 @@ enum BankMessageParser {
             "部分退款", "退款金額", "沖正", "拒付", "partial refund",
             "refund amount", "chargeback", "reversal"
         ])
+        // Overnight round57：按金扣除費用後餘額已退回，
+        // 入帳係退回餘額，唔係按金總額（按金標籤本身
+        // +40 會令總額贏）；貸款已發放存入夾每月還款
+        // 下月開始，入帳係貸款額，未來還款額唔加分。
+        // 兩組排喺 netPayKeywords 之前，距離相同先贏。
+        let hasDepositRefundBalance = containsAny(fullLower, [
+            "餘額", "余额"
+        ]) && containsAny(fullLower, [
+            "已退回", "已退還", "退回戶口", "退回你的"
+        ])
+        let hasFutureRepaymentLabel = containsAny(fullLower, [
+            "下月開始", "下月开始", "將於下月", "将于下月",
+            "下期開始", "starts next month"
+        ]) && containsAny(fullLower, [
+            "每月還款", "每月供款", "monthly repayment"
+        ])
         let labelGroups: [(keywords: [String], delta: Int)] = [
+            // 餘額本身俾 balanceKeywords 扣 80 分，要
+            // +120 先贏到按金總額（退回餘額唔係結餘快照）。
+            (hasDepositRefundBalance ? ["餘額", "余额"] : [], 120),
+            (hasDepositRefundBalance ? ["按金", "押金"] : [], -40),
+            (hasFutureRepaymentLabel
+                ? ["每月還款", "每月供款", "monthly repayment"]
+                : [], -40),
             (hasRefundLifecycleLabel
                 ? ["原交易", "原始交易", "原簽賬", "原消費", "原始金額",
                    "原金額", "original transaction", "original amount",
@@ -19410,6 +19514,120 @@ enum BankMessageParser {
             "自動增值額", "增值額", "自動增值", "auto-reload",
             "auto reload", "top-up amount"
         ]) {
+            return true
+        }
+        return false
+    }
+
+    /// Overnight round57：政府公共／醫療／教育／物業
+    /// 租金／強積金薪酬未郁錢通知——
+    /// (a) 津貼補貼資格／可獲／可領取未申請未領；
+    /// (b) 消費券將獲發／將派發／詳情稍後公布；
+    /// (c) 寬減上限／將抵扣、醫療券制度金額；
+    /// (d) 課程招生月費、學費分期截止日；
+    /// (e) 租金將調整（中英）；
+    /// (f) 按金／佣金報價式金額（簽約時繳付／成交後
+    /// 收取／入院到診時繳付）；
+    /// (g) 報銷／索償申請審核中、獎學金將發放（中英）。
+    /// 真完成字眼（已存入／已發放／已抵扣／已賠付／
+    /// 已繳付／paid into…）放行照常解析；裸「已批核／
+    /// 已提交／已收到／登記成功」唔算完成。
+    private static func isPublicServiceNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, [
+            "付款成功", "已付款", "已成功付款", "成功付款",
+            "已扣賬", "已扣款", "已扣除", "扣賬成功",
+            "交易成功", "支付成功", "已支付",
+            "繳費成功", "繳付成功", "已繳費", "已繳付",
+            "已入賬", "已入帳", "已存入", "已退回", "已退款",
+            "退款成功", "已到賬", "已到帳", "已領取",
+            "已發放", "已抵扣", "已賠付", "已扣減",
+            "已用於", "已收取", "已轉賬", "已轉帳",
+            "payment successful", "paid successfully",
+            "has been credited", "credited to your",
+            "was credited", "has been debited",
+            "was debited", "paid into your account",
+            "has been paid", "payment completed"
+        ]) {
+            return false
+        }
+        // (a) 津貼／補貼／援助資格、可獲、可領取。
+        if containsAny(lower, [
+            "津貼", "補貼", "援助金", "消費券", "醫療券",
+            "allowance", "subsidy", "voucher"
+        ]), containsAny(lower, [
+            "申請資格", "符合資格", "合資格", "每月可獲",
+            "可獲", "可領取", "請遞交申請", "請於下月",
+            "起領取", "eligible", "you may claim",
+            "available for collection"
+        ]) {
+            return true
+        }
+        // (b) 消費券／派發預告。
+        if containsAny(lower, [
+            "將獲發", "將派發", "將會派發", "宣布將派發",
+            "詳情稍後公布", "發放日期稍後公布",
+            "稍後公布", "will be disbursed",
+            "will be issued", "to be announced"
+        ]) {
+            return true
+        }
+        // (c) 寬減上限／將抵扣；醫療券制度金額。
+        if containsAny(lower, ["寬減", "宽减"]),
+           containsAny(lower, ["上限", "將於", "将于",
+                               "下一期", "抵扣"]) {
+            return true
+        }
+        if containsAny(lower, ["醫療券", "医疗券"]),
+           containsAny(lower, ["每年金額", "每年金额",
+                               "合資格", "可使用",
+                               "餘額", "余额"]) {
+            return true
+        }
+        // (d) 課程招生；學費分期截止日。
+        if containsAny(lower, ["招生", "現正招生", "now enrolling"]),
+           containsAny(lower, ["月費", "學費", "課程",
+                               "補習", "tuition", "course"]) {
+            return true
+        }
+        if containsAny(lower, ["學費", "tuition"]),
+           containsAny(lower, ["截止日期", "截止日",
+                               "due date", "payment deadline"]) {
+            return true
+        }
+        // (e) 租金將調整。
+        if containsAny(lower, ["租金", "月租", "rent"]),
+           containsAny(lower, ["將於下月起調整", "將調整至",
+                               "調整至", "加租至",
+                               "will increase to",
+                               "will be adjusted to"]) {
+            return true
+        }
+        // (f) 按金／佣金／診金報價式金額。
+        if containsAny(lower, [
+            "簽約時繳付", "签约时缴付", "成交後收取",
+            "成交后收取", "入院時繳付", "到診時繳付",
+            "請於入院時", "請於到診時",
+            "payable on signing", "payable upon admission"
+        ]) {
+            return true
+        }
+        // (g) 報銷／索償審核中；獎學金將發放。
+        if containsAny(lower, [
+            "報銷", "索償", "claim", "reimbursement"
+        ]), containsAny(lower, [
+            "待批核", "待審批", "審核中", "审核中",
+            "現正審核", "申請已提交", "申请已提交",
+            "under review", "being reviewed",
+            "claim received", "pending approval"
+        ]) {
+            return true
+        }
+        if containsAny(lower, ["獎學金", "奖学金", "scholarship"]),
+           containsAny(lower, ["將於", "将于", "稍後發放",
+                               "will be disbursed",
+                               "頒獎典禮", "颁奖典礼"]) {
             return true
         }
         return false

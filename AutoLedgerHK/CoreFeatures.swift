@@ -163,8 +163,12 @@ struct SavingsGoal: Codable, Identifiable, Equatable {
     }
 
     /// 仲差幾多先達標（minor units，唔會負數）。
+    /// Overnight round59：損壞備份 target=Int.max、
+    /// saved=Int.min 嗰陣普通減法 overflow crash；
+    /// 飽和減法（同 FeatureStore 總額一致）。
     var remainingMinor: Int {
-        max(targetMinor - savedMinor, 0)
+        max(FeatureStore.saturatingSubtractMinor(
+            targetMinor, savedMinor), 0)
     }
 
     var isCompleted: Bool {
@@ -1514,6 +1518,15 @@ enum ForecastCalculator {
         var predictedBalanceMinor: Int
     }
 
+    /// 樣本平均（截尾，同舊整數除法一致；Double 加總避飽和）。
+    static func averageMinor(samples: [Int]) -> Int {
+        guard !samples.isEmpty else { return 0 }
+        let mean = samples.reduce(0.0) { $0 + Double($1) }
+            / Double(samples.count)
+        return FeatureStore.saturatingInt(
+            fromDouble: mean.rounded(.towardZero))
+    }
+
     static func summary(transactions: [LedgerTransaction],
                         recurringRules: [RecurringRule],
                         ledgerName: String,
@@ -1529,12 +1542,11 @@ enum ForecastCalculator {
         }
         // Overnight round9：樣本總額本身已經飽和，三個月再加
         // 埋／加定期總額／做差額全部飽和，唔好溢出 crash。
-        let averageIncome = incomeSamples.reduce(0) {
-            FeatureStore.saturatingAddMinor($0, $1)
-        } / max(incomeSamples.count, 1)
-        let averageExpense = expenseSamples.reduce(0) {
-            FeatureStore.saturatingAddMinor($0, $1)
-        } / max(expenseSamples.count, 1)
+        // Round58 fuzz4：平均用 Double 加總先除——飽和 Int
+        // 加總做分子嗰陣，兩個 Int.max 樣本平均得 Int.max/3，
+        // 預測俾「今月已支」嗰邊壓過，口徑走樣。截尾語意不變。
+        let averageIncome = averageMinor(samples: incomeSamples)
+        let averageExpense = averageMinor(samples: expenseSamples)
         let recurringTotal = SubscriptionDueDate.monthlyTotalMinor(rules: recurringRules)
         let remainingExpense = SubscriptionDueDate.remainingThisMonthMinor(
             rules: recurringRules, direction: .expense,
@@ -2897,8 +2909,36 @@ struct TransactionBackup: Codable {
 extension TransactionBackup {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Overnight round59：其他工具／手改 JSON 將金額
+        // 寫成 12800.0（Double）以前 Int 解碼失敗成份
+        // 備份拒絕；整數值 Double 照收，非整數／超範圍
+        // 照舊拒絕，唔估數。
+        func decodeMinor(_ key: CodingKeys) throws -> Int? {
+            if let value = try? container.decodeIfPresent(
+                Int.self, forKey: key) {
+                return value
+            }
+            guard let double = try container.decodeIfPresent(
+                Double.self, forKey: key) else { return nil }
+            guard double.isFinite,
+                  double == double.rounded(),
+                  double >= Double(Int.min),
+                  double < Double(Int.max) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: key, in: container,
+                    debugDescription: "Non-integer minor amount")
+            }
+            return Int(double)
+        }
         createdAt = try container.decode(Date.self, forKey: .createdAt)
-        amountMinor = try container.decode(Int.self, forKey: .amountMinor)
+        guard let decodedAmount = try decodeMinor(.amountMinor) else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.amountMinor,
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "amountMinor missing"))
+        }
+        amountMinor = decodedAmount
         currencyCode = try container.decodeIfPresent(String.self, forKey: .currencyCode) ?? "HKD"
         directionRaw = try container.decodeIfPresent(String.self, forKey: .directionRaw) ?? "expense"
         merchant = try container.decodeIfPresent(String.self, forKey: .merchant) ?? ""
@@ -2915,10 +2955,10 @@ extension TransactionBackup {
         ledgerName = try container.decodeIfPresent(String.self, forKey: .ledgerName) ?? "個人"
         customCategoryName = try container.decodeIfPresent(String.self, forKey: .customCategoryName) ?? ""
         splitInfo = try container.decodeIfPresent(String.self, forKey: .splitInfo) ?? ""
-        cashbackMinor = try container.decodeIfPresent(Int.self, forKey: .cashbackMinor) ?? 0
+        cashbackMinor = try decodeMinor(.cashbackMinor) ?? 0
         tags = try container.decodeIfPresent(String.self, forKey: .tags) ?? ""
         destinationAccount = try container.decodeIfPresent(String.self, forKey: .destinationAccount) ?? ""
-        hkdMinor = try container.decodeIfPresent(Int.self, forKey: .hkdMinor)
+        hkdMinor = try decodeMinor(.hkdMinor)
         isTrashed = try container.decodeIfPresent(Bool.self, forKey: .isTrashed) ?? false
         trashedAt = try container.decodeIfPresent(Date.self, forKey: .trashedAt)
         aiSuggestedCategoryRaw = try container.decodeIfPresent(String.self, forKey: .aiSuggestedCategoryRaw) ?? ""
@@ -3064,8 +3104,20 @@ extension LedgerBackupFile {
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Overnight round59：exportedAt 只係資訊欄、還原
+        // 唔用——寫爛咗（其他工具格式）以前成份備份
+        // 解碼失敗，交易都還原唔到。Round23 可選設定
+        // 欄同理：一欄型別寫錯（例如 monthlyBudgetHKD
+        // 寫成字串）當冇嗰欄（還原保留現有值），唔好
+        // 成份拒絕。核心欄（transactions／規則清單等）
+        // 照舊嚴格，寫錯成份拒絕唔清設定。
+        func lossy<T: Decodable>(
+            _ type: T.Type, _ key: CodingKeys) -> T? {
+            (try? container.decodeIfPresent(type, forKey: key)) ?? nil
+        }
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        exportedAt = try container.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date(timeIntervalSince1970: 0)
+        exportedAt = lossy(Date.self, .exportedAt)
+            ?? Date(timeIntervalSince1970: 0)
         transactions = try container.decodeIfPresent([TransactionBackup].self, forKey: .transactions) ?? []
         openingBalances = try container.decodeIfPresent([String: Int].self, forKey: .openingBalances) ?? [:]
         customCategories = try container.decodeIfPresent([CustomCategory].self, forKey: .customCategories) ?? []
@@ -3074,27 +3126,27 @@ extension LedgerBackupFile {
         savingsGoals = try container.decodeIfPresent([SavingsGoal].self, forKey: .savingsGoals) ?? []
         ledgers = try container.decodeIfPresent([String].self, forKey: .ledgers) ?? []
         // 舊備份冇 customAccounts 就保持 nil，overwrite 嗰陣唔好清走現有戶口。
-        customAccounts = try container.decodeIfPresent([String].self, forKey: .customAccounts)
+        customAccounts = lossy([String].self, .customAccounts)
         // Round23：新欄位全部 decodeIfPresent，舊備份冇就 nil，
         // 還原嗰陣保留現有值，唔清走。
-        learnedMerchantMap = try container.decodeIfPresent([String: String].self, forKey: .learnedMerchantMap)
-        cardAccountMap = try container.decodeIfPresent([String: String].self, forKey: .cardAccountMap)
-        allTags = try container.decodeIfPresent([String].self, forKey: .allTags)
-        monthlyBudgetHKD = try container.decodeIfPresent(Double.self, forKey: .monthlyBudgetHKD)
-        monthlyNotes = try container.decodeIfPresent([String: String].self, forKey: .monthlyNotes)
-        trustedMerchants = try container.decodeIfPresent([String].self, forKey: .trustedMerchants)
-        autoConfirmThresholdHKD = try container.decodeIfPresent(Double.self, forKey: .autoConfirmThresholdHKD)
-        anomalyThresholdHKD = try container.decodeIfPresent(Double.self, forKey: .anomalyThresholdHKD)
-        exchangeRates = try container.decodeIfPresent([String: Double].self, forKey: .exchangeRates)
-        subscriptionIgnoredKeys = try container.decodeIfPresent([String].self, forKey: .subscriptionIgnoredKeys)
-        subscriptionHiddenReminderKeys = try container.decodeIfPresent([String].self, forKey: .subscriptionHiddenReminderKeys)
-        subscriptionExpiryDates = try container.decodeIfPresent([String: Double].self, forKey: .subscriptionExpiryDates)
-        cardRemindDays = try container.decodeIfPresent([String: Int].self, forKey: .cardRemindDays)
+        learnedMerchantMap = lossy([String: String].self, .learnedMerchantMap)
+        cardAccountMap = lossy([String: String].self, .cardAccountMap)
+        allTags = lossy([String].self, .allTags)
+        monthlyBudgetHKD = lossy(Double.self, .monthlyBudgetHKD)
+        monthlyNotes = lossy([String: String].self, .monthlyNotes)
+        trustedMerchants = lossy([String].self, .trustedMerchants)
+        autoConfirmThresholdHKD = lossy(Double.self, .autoConfirmThresholdHKD)
+        anomalyThresholdHKD = lossy(Double.self, .anomalyThresholdHKD)
+        exchangeRates = lossy([String: Double].self, .exchangeRates)
+        subscriptionIgnoredKeys = lossy([String].self, .subscriptionIgnoredKeys)
+        subscriptionHiddenReminderKeys = lossy([String].self, .subscriptionHiddenReminderKeys)
+        subscriptionExpiryDates = lossy([String: Double].self, .subscriptionExpiryDates)
+        cardRemindDays = lossy([String: Int].self, .cardRemindDays)
         // Round6：多提醒日數 sidecar，舊備份冇就 nil（fallback 舊單值）。
-        cardRemindDaysList = try container.decodeIfPresent([String: [Int]].self, forKey: .cardRemindDaysList)
-        cardPaidCycles = try container.decodeIfPresent([String].self, forKey: .cardPaidCycles)
-        recurringRuleFrequency = try container.decodeIfPresent([String: String].self, forKey: .recurringRuleFrequency)
-        preferences = try container.decodeIfPresent(BackupPreferences.self, forKey: .preferences)
+        cardRemindDaysList = lossy([String: [Int]].self, .cardRemindDaysList)
+        cardPaidCycles = lossy([String].self, .cardPaidCycles)
+        recurringRuleFrequency = lossy([String: String].self, .recurringRuleFrequency)
+        preferences = lossy(BackupPreferences.self, .preferences)
     }
 }
 
@@ -3331,10 +3383,15 @@ enum BackupHelper {
             guard !name.isEmpty, seen.insert(name).inserted else {
                 continue
             }
-            let icon = category.icon
+            // Overnight round59：icon／colorHex 封頂——損壞
+            // 備份一欄幾 MB 以前原樣入 UserDefaults，
+            // 設定頁／picker 每行渲染跟住卡。
+            let icon = String(category.icon
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let color = category.colorHex
+                .prefix(16))
+            let color = String(category.colorHex
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+                .prefix(32))
             result.append(CustomCategory(
                 name: name,
                 icon: icon.isEmpty ? "🐾" : icon,
@@ -3426,6 +3483,85 @@ enum BackupHelper {
         return result
     }
 
+    /// Overnight round59：規則／卡／目標數值同字串消毒。
+    /// 以前還原只按 id 去重——損壞備份 recurring amount
+    /// Int.max、dayOfMonth 99、goal target Int.max／
+    /// saved Int.min（remainingMinor 減法 overflow）、
+    /// card cashback 1e308、merchant 幾 MB 全部原樣
+    /// 入庫，產生器／統計／設定頁跟住出事。金額夾同
+    /// 交易一致（maxConvertedMinor），日子夾 1...31
+    /// （editor 本身夾 1...28，31 係 anchor 合法值），
+    /// 字串上限同交易欄一致。
+    static func normalizedRecurringRules(
+        _ rules: [RecurringRule]
+    ) -> [RecurringRule] {
+        normalizedRuleList(rules, id: \.id) { $0.id = $1 }
+            .map { rule in
+                var rule = rule
+                rule.merchant = ImportFieldCap.capped(
+                    rule.merchant, 500)
+                rule.amountMinor = min(
+                    FeatureStore.maxConvertedMinor,
+                    max(0, rule.amountMinor))
+                rule.currencyCode = ImportFieldCap.capped(
+                    rule.currencyCode, 16)
+                rule.directionRaw = ImportFieldCap.capped(
+                    rule.directionRaw, 32)
+                rule.categoryRaw = ImportFieldCap.capped(
+                    rule.categoryRaw, 200)
+                rule.accountName = ImportFieldCap.capped(
+                    rule.accountName, 200)
+                rule.dayOfMonth = min(max(rule.dayOfMonth, 1), 31)
+                rule.lastGeneratedMonth = ImportFieldCap.capped(
+                    rule.lastGeneratedMonth, 16)
+                rule.frequencyRaw = ImportFieldCap.capped(
+                    rule.frequencyRaw, 32)
+                if let anchorDay = rule.anchorDay {
+                    rule.anchorDay = min(max(anchorDay, 1), 31)
+                }
+                if let nextDate = rule.nextDate {
+                    let floor = Date(timeIntervalSince1970: 0)
+                    let ceiling = Date().addingTimeInterval(
+                        5 * 365.25 * 86_400)
+                    rule.nextDate = min(max(nextDate, floor), ceiling)
+                }
+                return rule
+            }
+    }
+
+    static func normalizedCardRules(
+        _ rules: [CardRule]
+    ) -> [CardRule] {
+        normalizedRuleList(rules, id: \.id) { $0.id = $1 }
+            .map { rule in
+                var rule = rule
+                rule.name = ImportFieldCap.capped(rule.name, 200)
+                rule.statementDay = min(max(rule.statementDay, 1), 31)
+                rule.dueDay = min(max(rule.dueDay, 1), 31)
+                rule.cashbackPercent = rule.cashbackPercent.isFinite
+                    ? min(max(rule.cashbackPercent, 0), 100) : 0
+                rule.last4 = ImportFieldCap.capped(rule.last4, 32)
+                return rule
+            }
+    }
+
+    static func normalizedSavingsGoals(
+        _ goals: [SavingsGoal]
+    ) -> [SavingsGoal] {
+        normalizedRuleList(goals, id: \.id) { $0.id = $1 }
+            .map { goal in
+                var goal = goal
+                goal.name = ImportFieldCap.capped(goal.name, 200)
+                goal.targetMinor = min(
+                    FeatureStore.maxConvertedMinor,
+                    max(0, goal.targetMinor))
+                goal.savedMinor = min(
+                    FeatureStore.maxConvertedMinor,
+                    max(0, goal.savedMinor))
+                return goal
+            }
+    }
+
     /// 目的地戶口只對轉賬有意思（同 Ching／月結單匯入一致）：
     /// 非轉賬帶住舊值還原，戶口詳情／篩選會誤認歸屬。
     static func restoredDestinationAccount(
@@ -3441,6 +3577,22 @@ enum BackupHelper {
     /// 版本寫嘅小數秒備份唔好成份解碼失敗。
     static func decodeBackupFile(data: Data) -> LedgerBackupFile? {
         guard data.count <= maxBackupDataBytes else { return nil }
+        // Overnight round59：備份俾 Windows 記事本／其他
+        // 工具另存做 UTF-8 BOM 或者 UTF-16 嗰陣照還原
+        // 到，唔好報格式唔啱（CSV 匯入一早認 BOM／
+        // UTF-16，備份漏咗）。轉返 UTF-8 先行下面門檻。
+        var data = data
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+            data = data.dropFirst(3)
+        } else if data.starts(with: [0xFF, 0xFE])
+                    || data.starts(with: [0xFE, 0xFF]) {
+            guard let text = String(data: data, encoding: .utf16),
+                  let utf8 = text.data(using: .utf8),
+                  utf8.count <= maxBackupDataBytes else {
+                return nil
+            }
+            data = utf8
+        }
         // Overnight round32：LedgerBackupFile 全部欄位都係
         // decodeIfPresent＋預設值，任意 JSON object（例如揀錯
         // 咗第二個 app 嘅設定檔 {"hello":"world"}）都解碼做
@@ -3563,9 +3715,61 @@ enum BackupHelper {
         backup.cardPaidCycles = cappedList(backup.cardPaidCycles, 5_000)
         backup.recurringRuleFrequency = cappedDict(
             backup.recurringRuleFrequency, 1_000)
+        // Overnight round59：round46 只封數量、冇封每項
+        // 長度——損壞備份 5000 個幾 MB 信任商戶／學習
+        // 規則 value 照樣成份寫入 UserDefaults。字串
+        // 上限同交易欄一致（商戶 500、分類／戶口 200、
+        // 備註 4000、key／指紋 512）；數值夾合理範圍
+        // （預算／門檻唔過 HK$1 兆、匯率 1e-6...1e6、
+        // 到期 epoch 1970...2100 同備份日期一致）。
+        func cappedStrings(
+            _ dict: [String: String]?,
+            keyLimit: Int, valueLimit: Int
+        ) -> [String: String]? {
+            dict.map { source in
+                Dictionary(source.map {
+                    (ImportFieldCap.capped($0.key, keyLimit),
+                     ImportFieldCap.capped($0.value, valueLimit))
+                }, uniquingKeysWith: { first, _ in first })
+            }
+        }
+        func cappedItems(
+            _ list: [String]?, _ limit: Int) -> [String]? {
+            list.map { $0.map { ImportFieldCap.capped($0, limit) } }
+        }
+        backup.learnedMerchantMap = cappedStrings(
+            backup.learnedMerchantMap, keyLimit: 500, valueLimit: 200)
+        backup.cardAccountMap = cappedStrings(
+            backup.cardAccountMap, keyLimit: 32, valueLimit: 200)
+        backup.monthlyNotes = cappedStrings(
+            backup.monthlyNotes, keyLimit: 16, valueLimit: 4000)
+        backup.trustedMerchants = cappedItems(
+            backup.trustedMerchants, 500)
+        backup.subscriptionIgnoredKeys = cappedItems(
+            backup.subscriptionIgnoredKeys, 512)
+        backup.subscriptionHiddenReminderKeys = cappedItems(
+            backup.subscriptionHiddenReminderKeys, 512)
+        backup.cardPaidCycles = cappedItems(
+            backup.cardPaidCycles, 512)
+        backup.recurringRuleFrequency = cappedStrings(
+            backup.recurringRuleFrequency, keyLimit: 200, valueLimit: 32)
+        backup.allTags = cappedItems(backup.allTags, 100)
+        if let rates = backup.exchangeRates {
+            backup.exchangeRates = rates.filter {
+                $0.value.isFinite
+                    && $0.value >= 0.000_001 && $0.value <= 1_000_000
+            }
+        }
+        if let expiry = backup.subscriptionExpiryDates {
+            backup.subscriptionExpiryDates = expiry.filter {
+                $0.value.isFinite
+                    && $0.value >= 0 && $0.value <= 4_102_444_800
+            }
+        }
         let defaults = UserDefaults.standard
         func validAmount(_ value: Double?) -> Double? {
-            guard let value = value, value.isFinite, value >= 0 else { return nil }
+            guard let value = value, value.isFinite, value >= 0,
+                  value <= 1_000_000_000_000 else { return nil }
             return value
         }
         func mergedDict<V>(_ current: [String: V],
@@ -4021,12 +4225,12 @@ enum BackupHelper {
                 backup.openingBalances)
             FeatureStore.customCategories = normalizedCustomCategories(
                 backup.customCategories)
-            FeatureStore.recurringRules = normalizedRuleList(
-                backup.recurringRules, id: \.id) { $0.id = $1 }
-            FeatureStore.cardRules = normalizedRuleList(
-                backup.cardRules, id: \.id) { $0.id = $1 }
-            FeatureStore.savingsGoals = normalizedRuleList(
-                backup.savingsGoals, id: \.id) { $0.id = $1 }
+            FeatureStore.recurringRules = normalizedRecurringRules(
+                backup.recurringRules)
+            FeatureStore.cardRules = normalizedCardRules(
+                backup.cardRules)
+            FeatureStore.savingsGoals = normalizedSavingsGoals(
+                backup.savingsGoals)
             if !backupLedgers.isEmpty {
                 FeatureStore.ledgers = backupLedgers
                 // 目前帳本唔喺新清單入面就切去第一個，唔好指向唔存在嘅帳本
@@ -4070,15 +4274,12 @@ enum BackupHelper {
             // 現有清單入面嘅空白／重複一併清走。
             FeatureStore.customCategories = normalizedCustomCategories(
                 FeatureStore.customCategories + backup.customCategories)
-            FeatureStore.recurringRules = normalizedRuleList(
-                FeatureStore.recurringRules + backup.recurringRules,
-                id: \.id) { $0.id = $1 }
-            FeatureStore.cardRules = normalizedRuleList(
-                FeatureStore.cardRules + backup.cardRules,
-                id: \.id) { $0.id = $1 }
-            FeatureStore.savingsGoals = normalizedRuleList(
-                FeatureStore.savingsGoals + backup.savingsGoals,
-                id: \.id) { $0.id = $1 }
+            FeatureStore.recurringRules = normalizedRecurringRules(
+                FeatureStore.recurringRules + backup.recurringRules)
+            FeatureStore.cardRules = normalizedCardRules(
+                FeatureStore.cardRules + backup.cardRules)
+            FeatureStore.savingsGoals = normalizedSavingsGoals(
+                FeatureStore.savingsGoals + backup.savingsGoals)
             // 帳本取兩邊 union（保留原有次序，新帳本追加喺後面；
             // backupLedgers 已包埋交易所屬帳本）。
             // ContinuousRound8：union 按帳本身份去重，保留本地寫法。
@@ -4124,7 +4325,11 @@ enum BackupHelper {
         }
         TagStore.applyRestoredTags(
             restoredTags,
-            extraAllTags: Array((backup.allTags ?? []).prefix(5_000)))
+            // Overnight round59：allTags 每項封 100 字
+            // （同 applyRestoredSettings 一致），損壞備份
+            // 幾 MB 標籤唔好入 sidecar／建議 chips。
+            extraAllTags: Array((backup.allTags ?? []).prefix(5_000))
+                .map { ImportFieldCap.capped($0, 100) })
         // 交易已喺套用設定之前 save 成功（見上），呢度唔使再 save。
         // Round9：還原會覆寫／合併卡規則，以前冇 refresh——
         // overwrite 刪走嘅卡仲有 pending 還款提醒、新增嘅卡又冇提醒，
@@ -4164,6 +4369,13 @@ enum StatementImporter {
     /// 直接報「讀唔到檔案」。UTF-16 淨係有 BOM 先試，唔好將
     /// Big5 bytes 亂解做 UTF-16 亂碼。
     static func decodeText(data: Data) -> String? {
+        // Overnight round59：UTF-32 BOM（FF FE 00 00／
+        // 00 00 FE FF）要行先——以前俾 UTF-16 分支食咗
+        // 解做夾 NUL 亂碼，成份檔匯入 0 筆又唔報錯。
+        if data.starts(with: [0xFF, 0xFE, 0x00, 0x00])
+            || data.starts(with: [0x00, 0x00, 0xFE, 0xFF]) {
+            return String(data: data, encoding: .utf32)
+        }
         if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
             return String(data: data, encoding: .utf16)
         }
@@ -4441,8 +4653,19 @@ enum StatementImporter {
             return AppLanguage.text("開唔到呢個 PDF，冇匯入任何數據。請確認檔案完整，或者改用 CSV。", "Couldn't open this PDF — nothing was imported. Make sure the file is complete, or use CSV instead.")
         }
         var text = ""
+        var extractedCount = 0
         for index in 0..<document.pageCount {
             if let page = document.page(at: index), let pageText = page.string {
+                // Overnight round59：PDF 檔本身封咗 48MB，
+                // 但壓縮文字抽出嚟可以大好多倍——以前成份
+                // 砌完先俾 importCSV 擋，砌嘅過程已經 OOM／
+                // 卡死。抽到上限就停並報太大。
+                extractedCount += pageText.count + 1
+                if extractedCount > maxImportDataBytes {
+                    return AppLanguage.text(
+                        "PDF 文字太多（超過 48MB），唔似正常月結單，冇匯入任何數據。請改用銀行／Ching 匯出嘅 CSV。",
+                        "This PDF contains too much text (over 48 MB) and does not look like a normal statement, so nothing was imported. Please use a bank / Ching CSV export instead.")
+                }
                 text += pageText + "\n"
             }
         }
@@ -4767,8 +4990,15 @@ enum StatementImporter {
         init?(from fields: [String]) {
             var amountCandidates: [(index: Int, currency: String?)] = []
             for (index, field) in fields.enumerated() {
-                let lower = field.lowercased()
-                    .replacingOccurrences(of: "\u{FEFF}", with: "")
+                // Overnight round59：全形英文字母／零寬字元
+                // header（「Ｄａｔｅ」「Amo\u{200B}unt」）
+                // 以前 contains 對唔上，成份檔跌去啟發式
+                // 解析，Debit/Credit 分欄全失。
+                let lower = LedgerSearch
+                    .strippingInvisibleFormatCharacters(field)
+                    .folding(options: [.widthInsensitive],
+                             locale: nil)
+                    .lowercased()
                     .trimmingCharacters(in: .whitespaces)
                 if lower.isEmpty { continue }
                 if lower.contains("balance") || lower.contains("結餘") || lower.contains("餘額") {
@@ -4776,17 +5006,27 @@ enum StatementImporter {
                 } else if lower.contains("dr/cr") || lower.contains("debit/credit")
                             || lower.contains("借貸") {
                     if direction == nil { direction = index }
-                } else if lower.contains("debit") || lower.contains("withdrawal")
+                } else if (lower.contains("debit") || lower.contains("withdrawal")
                             || lower.contains("提款") || lower.contains("支取")
-                            || lower.contains("借方") || lower.hasPrefix("支出") {
+                            || lower.contains("借方") || lower.hasPrefix("支出"))
+                            // Overnight round59：「Debit Card」
+                            // ／「Debit Card Last 4」係卡欄唔係
+                            // 借方金額欄——以前搶咗 debit 位，
+                            // 真 Amount 欄俾分欄優先序壓住，
+                            // 卡尾號當金額入帳。「Credit
+                            // Limit」同理唔係貸方金額。
+                            && !lower.contains("card")
+                            && !lower.contains("limit") {
                     if debit == nil {
                         debit = index
                         debitCreditCurrencyCode = StatementImporter.currencyCode(from: field)
                     }
-                } else if lower.contains("deposit") || lower.contains("存款")
+                } else if (lower.contains("deposit") || lower.contains("存款")
                             || lower.contains("存入") || lower.contains("貸方")
                             || lower.hasPrefix("收入")
-                            || (lower.contains("credit") && !lower.contains("card")) {
+                            || lower.contains("credit"))
+                            && !lower.contains("card")
+                            && !lower.contains("limit") {
                     if credit == nil {
                         credit = index
                         if debitCreditCurrencyCode == nil {
@@ -5213,11 +5453,17 @@ enum StatementImporter {
             var scaled = decimal * Decimal(multiplier)
             var rounded = Decimal()
             NSDecimalRound(&rounded, &scaled, 0, .plain)
-            if rounded <= Decimal(Int.max) {
+            if rounded <= Decimal(FeatureStore.maxConvertedMinor) {
                 return NSDecimalNumber(decimal: rounded).intValue
             }
+            // Overnight round59：三位小數貨幣（KWD）金額
+            // 接近 amountValue 上限嗰陣 minor 去到 1e15，
+            // 超過換算封頂；夾返 maxConvertedMinor，同
+            // Ching／備份一致，唔好跌落下面 Int 轉換。
+            return FeatureStore.maxConvertedMinor
         }
-        return Int((abs(value) * multiplier).rounded())
+        return min(FeatureStore.maxConvertedMinor,
+                   Int((abs(value) * multiplier).rounded()))
     }
 
     private static func parseStatementLine(fields: [String], header: CSVHeader?) -> ParsedLine? {
@@ -5333,9 +5579,11 @@ enum StatementImporter {
             guard index < fields.count else { return nil }
             return amountValue(from: fields[index])?.value
         }
+        // Overnight round59：回贈唔可以負數（備份還原一
+        // 早夾 >=0，月結單匯入漏咗）——負回贈入庫會令
+        // 回贈總數倒扣、匯出再經備份還原又變 0。
         let cashbackMinor = cashbackValue.map { value in
-            let magnitude = amountMinor(for: value, currencyCode: detectedCurrency)
-            return value < 0 ? -magnitude : magnitude
+            amountMinor(for: value, currencyCode: detectedCurrency)
         } ?? 0
         let senderText = textField(header.sender)
         let cardText = textField(header.cardLast4)

@@ -103,6 +103,14 @@ enum AmountTextNormalizer {
             case 0xFF09: result.append(")") // ）
             case 0x2212: result.append("-") // −
             case 0x3000: result.append(" ") // 全形空格
+            // Overnight round59：NBSP／窄空格／thin space
+            // （PDF 抽文／歐洲銀行常見）轉普通空格——以前
+            // 「128.50\u{00A0}DR」月結單 amountValue 認唔到
+            // DR 方向兼成欄唔合格跳過、「HK$\u{00A0}128」
+            // Ching 成行跳過。千分位組法照認普通空格，
+            // 「1\u{00A0}234,50」行為不變。
+            case 0x00A0, 0x2000...0x200A, 0x202F, 0x205F:
+                result.append(" ")
             default: result.unicodeScalars.append(scalar)
             }
         }
@@ -1746,10 +1754,22 @@ enum ChingCSVImporter {
     static func normalizedHeaderFields(
         _ line: String, delimiter: Character = ","
     ) -> [String] {
-        splitCSVLine(line, delimiter: delimiter).map {
-            $0.replacingOccurrences(of: "\u{FEFF}", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        splitCSVLine(line, delimiter: delimiter).map { field in
+            // Overnight round59：header 俾 Excel／其他工具
+            // 改過寫法都要認得——全形英文字母／括號
+            // （「Ａｍｏｕｎｔ （ＨＫＤ）」）、冇空格
+            // （「Amount(HKD)」）、零寬字元夾雜、連續空格，
+            // 以前 exact 對唔上「amount (hkd)」成份檔跌去
+            // 月結單匯入，分類／戶口對應全失。
+            let folded = LedgerSearch
+                .strippingInvisibleFormatCharacters(field)
+                .folding(options: [.widthInsensitive], locale: nil)
                 .lowercased()
+                .replacingOccurrences(of: "(", with: " (")
+            return folded
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
         }
     }
 
@@ -1969,8 +1989,18 @@ enum ChingCSVImporter {
     /// （港幣／日圓）都要認到，以前原樣存入做 currencyCode，
     /// 顯示／換算全部認唔到。空欄當 HKD（Ching 本地交易慣例）。
     static func normalizedCurrencyCode(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round59：貨幣欄封頂＋剝不可見／內部
+        // 空格——損壞檔一欄幾千字以前原樣存入做
+        // currencyCode，顯示／換算／指紋跟住膨脹（備份
+        // 還原嗰邊一早封 16，Ching 漏咗）。未知三字母
+        // 代碼照保留（round46 產品決定唔改）。
+        let trimmed = String(LedgerSearch
+            .strippingInvisibleFormatCharacters(text)
+            .folding(options: [.widthInsensitive], locale: nil)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
             .uppercased()
+            .prefix(16))
         switch trimmed {
         case "", "HK$", "HKD", "港幣", "港元", "$": return "HKD"
         case "US$", "USD", "美元", "美金": return "USD"
@@ -2331,7 +2361,13 @@ enum ChingCSVImporter {
         var rounded = Decimal()
         NSDecimalRound(&rounded, &scaled, 0, .plain)
         // 超出 Int 範圍嘅金額 intValue 會溢出亂值，寧願跳過嗰行。
-        guard rounded > 0, rounded <= Decimal(Int.max) else { return nil }
+        // Overnight round59：上限同備份還原／換算封頂一致
+        // （maxConvertedMinor）——以前 Ching 金額可以去到
+        // Int.max minor，入庫之後統計／顯示全部飽和，
+        // 同一筆經備份還原又俾夾細，兩邊唔一致。
+        guard rounded > 0,
+              rounded <= Decimal(FeatureStore.maxConvertedMinor)
+        else { return nil }
         let result = NSDecimalNumber(decimal: rounded).intValue
         return result > 0 ? result : nil
     }

@@ -398,6 +398,41 @@ enum LedgerStats {
         var id: ExpenseCategory { category }
     }
 
+    /// 分類身份解析（round58 fuzz4）：categoryRaw 變體寫法
+    /// （簡體「餐饮」／padded／零寬／英文「Dining」／「Salary」）
+    /// 以前經 transaction.category exact 比對全部跌「其他」，
+    /// 但分類預算嗰邊認得變體——預算卡已花計 0、「其他」又脹咗，
+    /// 統計同預算對唔上。統計歸屬同 CategoryBudgetStore 同一把尺
+    /// （連薪金，收入統計要用）。未知／實質空白照舊「其他」。
+    static func resolvedCategory(raw: String) -> ExpenseCategory {
+        if let exact = ExpenseCategory(rawValue: raw) { return exact }
+        let key = LedgerSearch.identityKey(raw)
+        guard !key.isEmpty else { return .other }
+        if let match = categoryIdentityMap[key] { return match }
+        return .other
+    }
+
+    private static let categoryIdentityMap: [String: ExpenseCategory] = {
+        var map: [String: ExpenseCategory] = [:]
+        for category in ExpenseCategory.allCases {
+            map[LedgerSearch.identityKey(category.rawValue)] = category
+        }
+        let aliases: [String: ExpenseCategory] = [
+            "dining": .dining, "transport": .transport,
+            "supermarket": .supermarket,
+            "convenience": .convenience, "shopping": .shopping,
+            "entertainment": .entertainment, "medical": .medical,
+            "home & utilities": .home, "home": .home,
+            "education": .education, "miscellaneous": .misc,
+            "misc": .misc, "clothing": .clothing,
+            "subscriptions": .subscription,
+            "subscription": .subscription, "social": .social,
+            "beauty": .beauty, "salary": .salary, "other": .other
+        ]
+        for (alias, category) in aliases { map[alias] = category }
+        return map
+    }()
+
     static func categoryTotals(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> [CategoryTotal] {
         var totals: [ExpenseCategory: Int] = [:]
         // Round 8：同 total() 一致，待確認唔入分類總額。
@@ -405,8 +440,9 @@ enum LedgerStats {
         where transaction.direction == direction
             && transaction.status == .confirmed
             && !transaction.isTrashed {
-            totals[transaction.category] = FeatureStore.saturatingAddMinor(
-                totals[transaction.category, default: 0],
+            let category = resolvedCategory(raw: transaction.categoryRaw)
+            totals[category] = FeatureStore.saturatingAddMinor(
+                totals[category, default: 0],
                 FeatureStore.convertedMinor(for: transaction))
         }
         var result: [CategoryTotal] = []
