@@ -22,10 +22,12 @@ enum DuplicateDetector {
     /// 商戶名正規化：細階、去音標、淨係留字母／數字（中文字係 letter，保留）。
     /// 「7-Eleven 」同「7 eleven」會變做同一個 key。
     static func normalizedMerchant(_ merchant: String) -> String {
-        let folded = merchant.folding(
-            options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive],
-            locale: Locale(identifier: "en_US_POSIX")
-        )
+        // Round37：跟 LedgerSearch 同一套 folding（簡體→繁體、
+        // 異體統一）——以前呢度只做 case／diacritic／width，
+        // 支付寶「麦当劳」同銀行「麥當勞」正規化後唔同 key，
+        // 合併／疑似重複／退款配對全部認唔出係同一商戶，
+        // 同一筆入兩次待確認都冇 badge。搜尋一早認得，呢度補返。
+        let folded = LedgerSearch.normalized(merchant)
         return String(folded.filter { $0.isLetter || $0.isNumber })
     }
 
@@ -139,7 +141,28 @@ enum DuplicateDetector {
         // NETFLIX⊂netflixcom、OK⊂ok便利店），或者短邊夠長（≥4，
         // 例如茶餐廳⊂冰室茶餐廳有限公司），或者短邊有中文字
         // （中文兩字商戶名資訊量夠，例如超市⊂百佳超市集團）。
+        // Round37：短 ASCII 名（<4）淨係開頭／結尾包含都唔夠——
+        // 「HK」係「HKTVMALL」開頭、「ON」係「AMAZON」結尾、
+        // 「GO」係「GOGOVAN」開頭，以前全部當同一商戶，合併／
+        // 退款配對會食錯筆。短 ASCII 要成立：短邊本身係 alias
+        // 表認得嘅商戶（MTR／KFC／CSL 嗰種，通常上面 canonical
+        // 已經相等），或者長邊跟住嗰個字唔係 ASCII 字母數字
+        // （「OK便利店」OK 後面係中文，係真包含）。
+        let shorterIsShortASCII = shorter.count < 4
+            && shorter.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        if shorterIsShortASCII {
+            if merchantAliases[shorter] != nil { return true }
+            if longer.hasPrefix(shorter) {
+                let next = longer.dropFirst(shorter.count).first
+                return next.map { !$0.isASCII } ?? false
+            }
+            return false
+        }
         if longer.hasPrefix(shorter) || longer.hasSuffix(shorter) { return true }
+        // Round37：純 ASCII 短邊喺長名中間出現（MART⊂SMARTONE）
+        // 多數係巧合，唔好因為夠 4 個字就當同一商戶；中文短邊
+        // 中間包含（茶餐廳⊂冰室茶餐廳）先照舊成立。
+        if shorter.allSatisfy({ $0.isASCII }) { return false }
         if shorter.count >= 4 { return true }
         return shorter.contains { $0.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF } }
     }
@@ -1253,6 +1276,16 @@ struct ImageCaptureView: View {
             guard let newItem = newItem else { return }
             Task { @MainActor in
                 await loadPickedPhoto(newItem)
+            }
+        }
+        .onChange(of: currencyCode) { oldCode, newCode in
+            // Overnight round39：同編輯頁／收據 OCR 一致，切貨幣
+            // 按新小數位重寫草稿金額——以前 JPY 45000 草稿切
+            // HKD 變 HKD 45000.00，入帳差 100 倍。辨識／貼上
+            // 套用嗰陣 amountText 之後會俾新金額覆寫，唔受影響。
+            if let converted = SplitCalculator.convertedAmountText(
+                amountText, from: oldCode, to: newCode) {
+                amountText = converted
             }
         }
         #if canImport(UIKit)

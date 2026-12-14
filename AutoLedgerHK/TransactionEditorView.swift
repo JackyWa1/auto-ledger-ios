@@ -153,7 +153,11 @@ enum TagStore {
         let target = cleanedTag(tag)
         guard !target.isEmpty else { return }
         var current = map
-        for fingerprint in fingerprints {
+        // Overnight round39：caller 只傳未入垃圾桶嘅交易指紋，
+        // 垃圾桶入面／孤兒指紋嘅標籤以前刪唔走，還原交易或者
+        // 備份 mergedTags 之後標籤又返嚟，同「由全部交易剔走」
+        // 文案唔符。map 入面所有指紋一齊清。
+        for fingerprint in Set(fingerprints).union(current.keys) {
             guard let existing = current[fingerprint] else { continue }
             let kept = cleanedTags(existing)
                 .filter { !sameTag($0, target) }
@@ -165,6 +169,15 @@ enum TagStore {
         }
         map = current
         allTags = allTags.filter { !sameTag($0, target) }
+    }
+
+    /// Overnight round39：由 model tags 欄（JSON array 或者舊逗號
+    /// 分隔）剔走一個標籤，剩低重新編碼。標籤管理刪除以前只清
+    /// sidecar，model 欄嗰份喺備份 mergedTags 度復活。
+    static func removingTag(_ tag: String, fromModelTags text: String) -> String {
+        let kept = BackupHelper.decodeTags(text)
+            .filter { !sameTag($0, tag) }
+        return BackupHelper.encodeTags(kept)
     }
 
     static func removeTags(for transaction: LedgerTransaction) {
@@ -274,6 +287,10 @@ struct TransactionEditorView: View {
     @State private var receiptData: Data? = nil
     @State private var receiptError = ""
     @State private var receiptLoadGeneration = 0
+    // Overnight round39：收據相 load 緊嗰陣唔俾儲存——以前揀完相
+    // 即撳儲存會存舊相／冇相，load 完先 set state 落已收起嘅頁，
+    // 用戶以為貼咗相其實冇。
+    @State private var receiptLoading = false
     // Round21：儲存失敗訊息（以前 try? 吞咗照 dismiss，扮儲存咗）。
     @State private var saveError = ""
 
@@ -301,7 +318,11 @@ struct TransactionEditorView: View {
                 _destinationAccount = State(initialValue: transaction.destinationAccount)
             }
             _customCategoryName = State(initialValue: LedgerSearch.normalizedCustomCategoryName(transaction.customCategoryName))
-            _tags = State(initialValue: TagStore.tags(for: transaction))
+            // Overnight round39：匯入／舊數據嘅標籤可能只喺
+            // transaction.tags 欄（sidecar 冇），以前編輯頁顯示
+            // 冇標籤，刪唔到之餘備份 mergedTags 仲會帶返出嚟。
+            // 同備份匯出同一套 union 顯示，儲存嗰陣清 model 欄。
+            _tags = State(initialValue: BackupHelper.mergedTags(for: transaction))
             // model 欄位（見圖入帳貼嘅相）優先，舊 UserDefaults 後備。
             let storedReceipt = transaction.receiptPhotoData
                 ?? ReceiptStore.data(for: transaction)
@@ -618,6 +639,11 @@ struct TransactionEditorView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                                 .accessibilityLabel(AppLanguage.text("已附上嘅收據相片", "Attached receipt photo", code: appLanguage))
                             Button(AppLanguage.text("移除收據相片", "Remove receipt photo", code: appLanguage), role: .destructive) {
+                                // Overnight round39：load 緊嗰張作廢，
+                                // 唔好移除完佢 load 完又復活。
+                                receiptLoadGeneration += 1
+                                receiptLoading = false
+                                receiptError = ""
                                 self.receiptImage = nil
                                 receiptData = nil
                                 receiptItem = nil
@@ -663,7 +689,7 @@ struct TransactionEditorView: View {
                         // 3.30:1、on 轉賬藍 2.85:1；黑字分別 12.05／
                         // 6.37／7.36:1，同上面方向揀選器一致用黑字。
                         .foregroundStyle(.black)
-                        .disabled(amountMinor == nil || isSelfTransfer)
+                        .disabled(amountMinor == nil || isSelfTransfer || receiptLoading)
                         // Round21：儲存掣灰咗要講明點解，唔好俾用戶估。
                         if amountMinor == nil {
                             Text(AppLanguage.text("填大過 0 嘅金額先儲存到。", "Enter an amount greater than 0 to save.", code: appLanguage))
@@ -732,7 +758,7 @@ struct TransactionEditorView: View {
                              : AppLanguage.text("儲存", "Save", code: appLanguage))
                             .font(.headline)
                     }
-                    .disabled(amountMinor == nil || isSelfTransfer)
+                    .disabled(amountMinor == nil || isSelfTransfer || receiptLoading)
                     .accessibilityIdentifier("editorConfirmButton")
                 }
             }
@@ -755,6 +781,7 @@ struct TransactionEditorView: View {
                 guard let newValue = newValue else { return }
                 receiptLoadGeneration += 1
                 let generation = receiptLoadGeneration
+                receiptLoading = true
                 Task { @MainActor in
                     // 縮圖＋byte 封頂先存，唔好原圖塞爆儲存；
                     // 讀唔到要出訊息，唔好靜靜雞保留舊相扮換咗。
@@ -763,11 +790,13 @@ struct TransactionEditorView: View {
                           let image = UIImage(data: data),
                           let jpeg = ReceiptImageProcessor.jpegData(from: image) else {
                         if generation == receiptLoadGeneration {
+                            receiptLoading = false
                             receiptError = AppLanguage.text("讀唔到呢張相，收據相冇更換。請揀過另一張。", "Couldn't read that photo — the receipt photo was not changed. Please choose another one.", code: appLanguage)
                         }
                         return
                     }
                     guard generation == receiptLoadGeneration else { return }
+                    receiptLoading = false
                     receiptError = ""
                     receiptData = jpeg
                     receiptImage = UIImage(data: jpeg)
@@ -923,6 +952,10 @@ struct TransactionEditorView: View {
             existing.note = savedNote
             existing.destinationAccount = savedDestination
             existing.customCategoryName = normalizedCustomCategoryName
+            // Overnight round39：標籤真相係 TagStore sidecar（下面
+            // setTags）；model tags 欄清走，唔好俾已移除嘅匯入標籤
+            // 喺備份 mergedTags 度復活。
+            existing.tags = ""
             // Round8：方向改走支出（收入／轉帳）要清回贈——以前
             // 留住舊 cashbackMinor，回贈總數照計一筆唔係支出嘅交易。
             // 待確認支出都重算，確認嗰陣再算一次結果一致。

@@ -476,25 +476,55 @@ struct FeatureSwitchesView: View {
 // MARK: - 標籤管理
 
 struct TagsManagementView: View {
+    @Environment(\.modelContext) private var modelContext
     @AppStorage("appLanguage") private var appLanguage = "system"
-    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
+    // Overnight round39：刪除要包埋垃圾桶入面嘅交易（以前 query
+    // 排除咗，刪完標籤還原交易又帶返出嚟）；計數先至只計未刪。
+    @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @State private var tags: [String] = []
+    @State private var deleteError = ""
 
     private func tagCount(_ tag: String) -> Int {
         // Overnight round11：按標籤身份計（同篩選一致），
         // 以前 exact 相等，變體寫法嗰啲筆數唔入，顯示筆數
         // 同撳篩選出嚟嘅筆數對唔上。
         var count = 0
-        for transaction in transactions
-        where TagStore.tags(for: transaction)
-            .contains(where: { TagStore.sameTag($0, tag) }) {
-            count += 1
+        for transaction in transactions where !transaction.isTrashed {
+            // 同編輯頁／備份一致計 union（sidecar + model 欄），
+            // 匯入標籤以前計數出 0 筆但篩選又篩得到。
+            if BackupHelper.mergedTags(for: transaction)
+                .contains(where: { TagStore.sameTag($0, tag) }) {
+                count += 1
+            }
         }
         return count
     }
 
     private func deleteTag(_ tag: String) {
+        // Overnight round39：model tags 欄嗰份一齊剔（包垃圾桶），
+        // save 成功先清 sidecar——以前只清 sidecar，備份
+        // mergedTags 會將已刪標籤帶返出嚟還原。
+        var changed = false
+        for transaction in transactions where !transaction.tags.isEmpty {
+            let stripped = TagStore.removingTag(
+                tag, fromModelTags: transaction.tags)
+            if stripped != transaction.tags {
+                transaction.tags = stripped
+                changed = true
+            }
+        }
+        if changed {
+            do {
+                try modelContext.save()
+            } catch {
+                modelContext.rollback()
+                deleteError = UserFacingError.message(
+                    .save, code: appLanguage)
+                return
+            }
+        }
+        deleteError = ""
         TagStore.deleteTag(
             tag, fingerprints: transactions.map { $0.fingerprint })
         tags = TagStore.allTags
@@ -538,6 +568,15 @@ struct TagsManagementView: View {
                 }
             }
             .listRowBackground(Theme.card)
+            if !deleteError.isEmpty {
+                Section {
+                    Text(deleteError)
+                        .font(.caption)
+                        .foregroundStyle(Theme.expense)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .listRowBackground(Theme.card)
+            }
         }
         .onAppear {
             tags = TagStore.allTags

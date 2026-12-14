@@ -246,8 +246,18 @@ enum FeatureStore {
         set { save(newValue, key: "learnedMerchantMap") }
     }
 
+    /// Round37：商戶學習身份 key 跟 LedgerSearch 同一套
+    /// folding（簡繁／全形／大小寫／重音）——以前淨係小寫，
+    /// 確認「麦当劳」學咗規則，之後「麥當勞」／「ＭＴＲ」
+    /// 對「MTR」查唔返，每次入待確認都要再改分類。舊儲存
+    /// key（小寫原樣）喺 learned()／removeLearned() 照認，
+    /// 唔會因為改 key 唔見舊規則。
+    static func merchantIdentityKey(_ merchant: String) -> String {
+        LedgerSearch.identityKey(merchant)
+    }
+
     static func learn(merchant: String, categoryRaw: String, accountName: String) {
-        let key = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = merchantIdentityKey(merchant)
         let category = categoryRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         let account = accountName.trimmingCharacters(in: .whitespacesAndNewlines)
         // 空分類／空戶口唔可以覆寫咗原本好地地嘅規則。
@@ -255,15 +265,26 @@ enum FeatureStore {
         // （分類／戶口互換），唔好寫入壞規則覆寫舊規則。
         if key.isEmpty || category.isEmpty || account.isEmpty
             || category.contains("|")
-            || key == BankMessageParser.unknownMerchant.lowercased() { return }
+            || key == merchantIdentityKey(BankMessageParser.unknownMerchant) { return }
         var map = learnedMap
+        // 同一商戶嘅舊寫法 key（簡體／全形）一齊清走，唔好
+        // 留低兩條規則之後查邊條跟邊條。
+        for oldKey in map.keys where oldKey != key
+            && merchantIdentityKey(oldKey) == key {
+            map.removeValue(forKey: oldKey)
+        }
         map[key] = category + "|" + account
         learnedMap = map
     }
 
     static func learned(for merchant: String) -> (categoryRaw: String, accountName: String)? {
-        let key = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard let value = learnedMap[key] else { return nil }
+        let key = merchantIdentityKey(merchant)
+        let map = learnedMap
+        // 新 key 行先；舊版小寫 key／簡體 key 做 fallback。
+        let value = map[key] ?? map.first {
+            merchantIdentityKey($0.key) == key
+        }?.value
+        guard let value = value else { return nil }
         // 只切第一個分隔符：戶口名本身有「|」都唔會令成條規則失效。
         let parts = value.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
@@ -271,10 +292,14 @@ enum FeatureStore {
     }
 
     static func removeLearned(merchant: String) {
-        let key = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = merchantIdentityKey(merchant)
         if key.isEmpty { return }
         var map = learnedMap
-        map.removeValue(forKey: key)
+        // 新舊寫法 key 一齊刪，唔好刪咗繁體嗰條、簡體嗰條
+        // 之後又查得返出嚟。
+        for oldKey in map.keys where merchantIdentityKey(oldKey) == key {
+            map.removeValue(forKey: oldKey)
+        }
         learnedMap = map
     }
 
@@ -662,13 +687,17 @@ enum FeatureStore {
         _ raw: String, existing: [String]
     ) -> String? {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round37：身份比對跟學習規則同一套 folding——
+        // 「ＭＴＲ」同「MTR」、「麦当劳」同「麥當勞」係同一
+        // 商戶，唔好入到兩條信任規則、或者加咗簡體名之後
+        // 繁體通知永遠唔自動確認。
         guard !name.isEmpty,
-              name.lowercased() != BankMessageParser.unknownMerchant.lowercased()
+              merchantIdentityKey(name)
+                != merchantIdentityKey(BankMessageParser.unknownMerchant)
         else { return nil }
-        let key = name.lowercased()
+        let key = merchantIdentityKey(name)
         guard !existing.contains(where: {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() == key
+            merchantIdentityKey($0) == key
         }) else { return nil }
         return name
     }
@@ -684,14 +713,14 @@ enum FeatureStore {
     }
 
     static func shouldAutoConfirm(merchant: String, amountMinor: Int, currencyCode: String) -> Bool {
-        let merchantKey = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let merchantKey = merchantIdentityKey(merchant)
         let trusted = trustedMerchants
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .map { merchantIdentityKey($0) }
             .filter { !$0.isEmpty }
         // Round7：「未知商戶」唔可以做信任商戶——唔係所有認唔出商戶嘅
         // 交易都會無條件自動確認，待確認隊列形同虛設。
         if !merchantKey.isEmpty,
-           merchantKey != BankMessageParser.unknownMerchant.lowercased(),
+           merchantKey != merchantIdentityKey(BankMessageParser.unknownMerchant),
            trusted.contains(merchantKey) { return true }
         let threshold = autoConfirmThresholdHKD
         guard threshold > 0, threshold.isFinite, amountMinor > 0 else { return false }
@@ -9964,6 +9993,17 @@ enum LocalAIAnswer {
         if query.contains("結餘") || query.contains("餘額")
             || containsEnglish(query, "balance") { return true }
         if query.contains("邊日") || query.contains("which day") { return true }
+        // Overnight round38：還款／欠款問題（「還款日幾時」
+        // 「我欠幾多錢」「卡數幾多」）以前冇戶口名就唔算
+        // 記帳問題，跌入一般模式——Gemini 冇摘要、冇數字
+        // 驗證咁答還款數字，未解鎖就俾人當無關問題拒絕。
+        // 摘要入面有卡結欠／還款日，入記帳模式先答得準。
+        if query.contains("還款") || query.contains("欠款")
+            || query.contains("欠幾多") || query.contains("卡數")
+            || query.contains("還卡") || query.contains("找卡數")
+            || query.contains("how much do i owe")
+            || query.contains("payment due")
+            || query.contains("due date") { return true }
         if isSubscriptionQuestion(query) { return true }
         if isPendingQuestion(query) { return true }
         if isBudgetQuestion(query) { return true }
@@ -10166,6 +10206,35 @@ enum LocalAIAnswer {
             }
             return "你嘅總結餘（淨資產）係 " + FeatureStore.maskedBalanceText(netAssets)
                 + (liabilities > 0 ? "，其中負債 " + FeatureStore.maskedBalanceText(liabilities) : "") + "。"
+        }
+
+        // (b3) Overnight round38 還款／欠款：答負債總額（負結餘
+        // 戶口合計，同淨資產分支同一套），還款日指去還款提醒
+        // （本機問答冇卡規則到期日數據，唔作日期）。觸發要窄：
+        // 「今年還卡數開支幾多」係主題總額問題，交返後面分支。
+        if query.contains("還款日") || query.contains("到期日")
+            || query.contains("欠幾多") || query.contains("欠款幾多")
+            || query.contains("卡數幾多") || query.contains("還款幾多")
+            || query.contains("幾時還")
+            || query.contains("how much do i owe")
+            || query.contains("payment due")
+            || query.contains("due date") {
+            let balances = AccountBalanceCalculator.balances(
+                transactions: transactions, referenceDate: now)
+            let liabilities = balances.filter { $0.balanceMinor < 0 }
+                .reduce(0) {
+                    FeatureStore.saturatingAddMinor(
+                        $0, FeatureStore.saturatingSubtractMinor(
+                            0, $1.balanceMinor))
+                }
+            if en {
+                return liabilities > 0
+                    ? "You currently owe " + FeatureStore.maskedBalanceText(liabilities) + " in total (negative account balances). For exact due dates, check the credit card repayment reminders."
+                    : "You have no outstanding balances right now. For due dates, check the credit card repayment reminders."
+            }
+            return liabilities > 0
+                ? "你而家合共欠款 " + FeatureStore.maskedBalanceText(liabilities) + "（負結餘戶口合計）。確實還款日請睇信用卡還款提醒。"
+                : "你而家冇未還結欠。還款日請睇信用卡還款提醒。"
         }
 
         // (c) 待確認：Round 5 修正——垃圾桶入面嘅待確認唔計（以前會計埋）。

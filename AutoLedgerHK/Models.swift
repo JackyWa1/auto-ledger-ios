@@ -721,7 +721,31 @@ enum ConfirmLearningPolicy {
     }
 }
 
+/// Round37：合併繼承已確認嘅守衛。candidate 已確認（信任商戶
+/// 自動確認）唔可以順手將標咗「請核對」嘅 existing 一齊確認兼
+/// 清走核對標記——existing 標記可能係金額欄位唔一致嗰種，商戶
+/// 升級都唔代表嗰個疑點解咗。existing 本身冇標記先可以繼承。
+enum MergeConfirmPolicy {
+    static func canInheritConfirmed(
+        existingNeedsReview: Bool,
+        candidateStatus: TransactionStatus,
+        candidateNeedsReview: Bool
+    ) -> Bool {
+        !existingNeedsReview
+            && candidateStatus == .confirmed
+            && !candidateNeedsReview
+    }
+}
+
 enum PendingQueue {
+    /// Round37：逐筆確認守衛。以前 confirmTransaction 唔查狀態，
+    /// 連撳兩次／widget 排隊同主頁同時確認／略過之後舊行再撳確認，
+    /// 已確認／已掉垃圾桶嗰筆會再學一次商戶規則、再計回贈、
+    /// 垃圾桶嗰筆仲會俾改做已確認（狀態同垃圾桶自相矛盾）。
+    static func canConfirm(status: TransactionStatus, isTrashed: Bool) -> Bool {
+        status == .pending && !isTrashed
+    }
+
     static func ordered(_ transactions: [LedgerTransaction]) -> [LedgerTransaction] {
         transactions
             .filter { $0.status == .pending && !$0.isTrashed }
@@ -1727,7 +1751,23 @@ extension TransactionImporter {
             },
             sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
         )
-        guard let recent = try? context.fetch(descriptor) else { return nil }
+        guard let fetched = try? context.fetch(descriptor) else { return nil }
+        // Round37：候選按同 candidate 嘅時間距離排（近行先），
+        // 唔好跟 fetch 嘅新至舊次序揀第一筆合格就算——同金額
+        // 同商戶有兩筆（10:00 待確認、10:29 已確認），10:02 嚟
+        // 嘅重複通知係 10:00 嗰筆嘅，舊次序會合併入 10:29 嗰筆，
+        // 10:00 嗰筆留低變重複待確認。距離相同先至待確認行先
+        // （合併入待確認唔會靜默改已確認帳目），再用 fingerprint
+        // 做穩定 tie-break。
+        let recent = fetched.sorted { first, second in
+            let firstInterval = abs(first.createdAt.timeIntervalSince(candidate.createdAt))
+            let secondInterval = abs(second.createdAt.timeIntervalSince(candidate.createdAt))
+            if firstInterval != secondInterval { return firstInterval < secondInterval }
+            let firstPending = first.status == .pending && !first.isTrashed
+            let secondPending = second.status == .pending && !second.isTrashed
+            if firstPending != secondPending { return firstPending }
+            return first.fingerprint < second.fingerprint
+        }
         // 錢包證據：sender／商戶／戶口／原文任何一處提到錢包點卡。
         func hasWalletEvidence(_ transaction: LedgerTransaction) -> Bool {
             let haystack = [
@@ -1855,7 +1895,22 @@ extension TransactionImporter {
                 && BankMessageParser.isRealMerchantName(existing.merchant)
                     != BankMessageParser.isRealMerchantName(candidate.merchant)
                 && !sameSender
+            // Round37：兩邊都唔係真商戶（未知＋未知、卡名＋未知）
+            // 嗰陣，「sender 唔同」本身唔係同一筆嘅證據——支付寶
+            // 未知消費同微信未知消費同金額、30 分鐘內係兩筆真消費，
+            // 以前跨來源路徑會食咗一筆，用戶喺待確認都發現唔到。
+            // 要再有強證據先合：同一張卡尾號（兩邊都有先計），
+            // 或者得一邊有錢包點卡證據（Wallet 未知＋銀行未知
+            // 先係經典同一筆雙通知）。八達通增值路徑唔受影響
+            // （兩邊增值證據本身夠強），訂閱路徑一早要真商戶相近。
+            let bothNonRealMerchant = !BankMessageParser.isRealMerchantName(existing.merchant)
+                && !BankMessageParser.isRealMerchantName(candidate.merchant)
+            let sameCardEvidence = existing.cardLast4 != nil
+                && existing.cardLast4 == candidate.cardLast4
+            let nonRealMerchantEvidenceOK = !bothNonRealMerchant
+                || sameCardEvidence || exactlyOneWalletSide
             let legacyMerge = interval <= 600 && sameDirection && merchantEvidence
+                && nonRealMerchantEvidenceOK
                 && (crossSource || aliasSpellingEvidence || complementaryMerchantEvidence)
             // 跨來源路徑（30 分鐘）：一定要跨來源，同一 sender 唔合併，
             // 防真重複消費被食。商戶要相近，或者一邊未知／卡名商戶。
@@ -1864,6 +1919,7 @@ extension TransactionImporter {
             let ambiguousTransferPair = expenseTransferPair
                 && (isAmbiguousTransfer(existing) || isAmbiguousTransfer(candidate))
             let crossSourceMerge = crossSource && merchantEvidence
+                && nonRealMerchantEvidenceOK
                 && (sameDirection || ambiguousTransferPair)
             // 八達通增值路徑：兩邊都有增值證據就合併，方向支出對
             // 轉賬都合併（Mox 寫「消費」嗰邊可能係舊嘅支出紀錄）。
@@ -1876,6 +1932,11 @@ extension TransactionImporter {
             let octopusTopUpMerge = octopusTopUpPair
                 && (crossSource || expenseTransferPair)
             if legacyMerge || crossSourceMerge || octopusTopUpMerge || subscriptionMerge {
+                // Round37：合併前 existing 嘅核對標記先記低——下面
+                // 商戶／方向升級會清走標記，但「繼承已確認」要跟
+                // 合併前狀態判，唔好俾升級順手繞過核對（見
+                // MergeConfirmPolicy）。
+                let existingNeedsReviewBeforeMerge = existing.needsReview
                 // 保留一筆：優先已知商戶＋支出方向；八達通增值例外，
                 // 方向以轉賬為準（信用卡 → 八達通），支出嗰邊唔搶。
                 var merchantUpgraded = false
@@ -1947,10 +2008,15 @@ extension TransactionImporter {
                 // 靠合併將 existing 升級做已確認兼清走核對標記——
                 // 自動確認而家唔會產生呢種 candidate，但舊資料／其他
                 // 路徑造出嚟嗰陣要守住，唔好俾合併變成繞過核對嘅後門。
-                if candidate.status == .confirmed && !candidate.needsReview {
+                if MergeConfirmPolicy.canInheritConfirmed(
+                    existingNeedsReview: existingNeedsReviewBeforeMerge,
+                    candidateStatus: candidate.status,
+                    candidateNeedsReview: candidate.needsReview) {
                     existing.status = .confirmed
                     existing.needsReview = false
-                } else if existing.status == .confirmed && !candidate.needsReview {
+                } else if existing.status == .confirmed
+                    && !existingNeedsReviewBeforeMerge
+                    && !candidate.needsReview {
                     existing.needsReview = false
                 }
                 // OvernightD：合併升級做已確認嗰陣補計回贈（candidate
@@ -1968,7 +2034,18 @@ extension TransactionImporter {
                 if !existing.note.contains("已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
                 }
-                try? context.save()
+                do {
+                    try context.save()
+                } catch {
+                    // Round37：合併 save 失敗唔可以照回 duplicate——
+                    // existing 嘅改動留喺 context，下一次任何 save
+                    // 會靜靜雞提交，candidate 又俾當重複丟棄，兩邊
+                    // 都唔啱。rollback 之後回 nil，caller 照入
+                    // candidate 做待確認（寧入多一筆俾用戶忽略，
+                    // 好過靜默食咗）；caller save 再失敗會照報錯。
+                    context.rollback()
+                    return nil
+                }
                 // Round9：合併可能將 pending 升級做已確認，預算總額即刻變——
                 // 以前直接 return duplicate 唔 check，跨預算嗰刻漏彈。
                 // 異常 fingerprint 去重，唔會因合併重彈。
@@ -2081,7 +2158,14 @@ extension TransactionImporter {
             changed = true
         }
         if changed {
-            try? context.save()
+            do {
+                try context.save()
+            } catch {
+                // Round37：清掃 save 失敗要 rollback，唔好將
+                // loser 掉垃圾桶／keeper 改動留喺 context 等
+                // 下一次 save 靜靜雞提交；下次開 app 再清掃。
+                context.rollback()
+            }
         }
     }
 
@@ -2104,7 +2188,18 @@ extension TransactionImporter {
             },
             sortBy: [SortDescriptor(\LedgerTransaction.createdAt, order: .reverse)]
         )
-        guard let all = try? context.fetch(descriptor) else { return }
+        guard let fetchedAll = try? context.fetch(descriptor) else { return }
+        // Round37：配對候選按時間距離排，唔好跟新至舊揀第一筆——
+        // 退款之後 20 分鐘有一筆同商戶同金額新消費嗰陣，舊次序
+        // 會將退款配去未來嗰筆（容許 +30 分鐘通知時差嘅守衛擋
+        // 唔住），真正俾退款嗰筆舊消費反而冇標記，之後仲可以
+        // 俾第二個退款再配。距離相同用 fingerprint 穩定排序。
+        let all = fetchedAll.sorted { first, second in
+            let firstInterval = abs(first.createdAt.timeIntervalSince(transaction.createdAt))
+            let secondInterval = abs(second.createdAt.timeIntervalSince(transaction.createdAt))
+            if firstInterval != secondInterval { return firstInterval < secondInterval }
+            return first.fingerprint < second.fingerprint
+        }
         func merchantsMatch(_ first: String, _ second: String) -> Bool {
             BankMessageParser.isRealMerchantName(first)
                 && BankMessageParser.isRealMerchantName(second)

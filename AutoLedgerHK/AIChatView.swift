@@ -545,7 +545,21 @@ struct AIChatView: View {
         dateFormatter.dateFormat = "yyyy-MM-dd HH:mm"
         let nowText = dateFormatter.string(from: Date())
         let nowNote = AppLanguage.text("而家係香港時間 " + nowText + "。", "Current Hong Kong date/time: " + nowText + ".", code: languageCode)
-        let cappedQuestion = String(question.prefix(500))
+        // Overnight round38：問題／本機答案（入面有商戶名，
+        // 可能嚟自銀行訊息）入 prompt 前剝走零寬／雙向／
+        // 控制字元，同摘要名稱消毒一致，唔好夾帶睇唔到嘅
+        // 指示文字。換行保留（本機答案本身係段落）。
+        func sanitized(_ text: String) -> String {
+            String(text.unicodeScalars.filter { scalar in
+                !(0x200B...0x200F).contains(scalar.value)
+                    && !(0x202A...0x202E).contains(scalar.value)
+                    && !(0x2060...0x2064).contains(scalar.value)
+                    && scalar.value != 0xFEFF
+                    && (scalar.value == 0x0A
+                        || !CharacterSet.controlCharacters.contains(scalar))
+            }.map { Character($0) })
+        }
+        let cappedQuestion = sanitized(String(question.prefix(500)))
         if isLedger {
             func build(local: String, summary: String) -> String {
                 let summaryBlock = summary.isEmpty ? "" : AppLanguage.text(
@@ -554,12 +568,12 @@ struct AIChatView: View {
                     code: languageCode)
                 return nowNote + AppLanguage.text("你係一個香港記帳助手，用繁體中文簡潔回答。用戶問題：「" + cappedQuestion + "」。本機計好嘅數據：" + local + "。" + summaryBlock + "請用自然語氣覆述同畀一句建議，金額照抄（例如 10,050 唔可以寫成 0,050），數字只可以用上面本機數據同摘要入面出現過嘅，唔好作新數字。", "You are a Hong Kong expense-tracking assistant. Answer concisely in English. User question: \"" + cappedQuestion + "\". Data calculated on-device: " + local + ". " + summaryBlock + "Restate it in a natural tone and give one suggestion. Copy amounts verbatim (e.g. 10,050 must never become 0,050). Only use figures that appear in the on-device data and summary above. Do not invent new figures.", code: languageCode)
             }
-            var prompt = build(local: String(localAnswer.prefix(2000)), summary: summaryContext)
+            var prompt = build(local: sanitized(String(localAnswer.prefix(2000))), summary: summaryContext)
             if AITokenCap.estimatedTokens(prompt) > AITokenCap.promptMaxTokens {
-                prompt = build(local: String(localAnswer.prefix(2000)), summary: "")
+                prompt = build(local: sanitized(String(localAnswer.prefix(2000))), summary: "")
             }
             if AITokenCap.estimatedTokens(prompt) > AITokenCap.promptMaxTokens {
-                prompt = build(local: String(localAnswer.prefix(800)), summary: "")
+                prompt = build(local: sanitized(String(localAnswer.prefix(800))), summary: "")
             }
             return prompt
         }
@@ -582,6 +596,41 @@ struct AIChatView: View {
         // 就俾「1000」呢個作數過關。出現即拒絕。
         if aiText.range(of: #"[0-9][eE][+-]?[0-9]"#,
                         options: .regularExpression) != nil { return false }
+        // Overnight round38：非 ASCII／全形嘅數字字元（阿拉伯-印度
+        // 數字 ٥٠٠、泰文數字、上標 ⁵⁰⁰、圈號 ⑤、分數 ½…）本機
+        // 答案永遠唔會用。以前 NSRegularExpression 嘅 \d 認到
+        // Unicode Nd，但 Double() 只認 ASCII，抽到都 parse 唔到
+        // 靜靜跳過，成個作數當冇數字過關。出現即拒絕。
+        if aiText.unicodeScalars.contains(where: { scalar in
+            guard !scalar.isASCII,
+                  !(0xFF10...0xFF19).contains(scalar.value) else {
+                return false
+            }
+            switch scalar.properties.generalCategory {
+            case .decimalNumber, .letterNumber, .otherNumber:
+                return true
+            default:
+                return false
+            }
+        }) { return false }
+        // Overnight round38：寫法繞過——千分位變體（10 050／
+        // 10'050／10_050 抽做 10 同 50）、小數點開頭（.5 抽做
+        // 5）、分數（1/2 抽做 1 同 2）、會計負數括號
+        // （(HKD 500)／(500.00) 抽做正數）、百分之／百分點
+        // （抽做普通金額同百分比互換）、千分號 ‰。本機答案
+        // 一律唔用呢啲寫法，出現即拒絕跌返本機答案。
+        let bypassPatterns = [
+            #"[0-9][\s'’_][0-9]{3}\b"#,
+            #"(?<![0-9])\.[0-9]"#,
+            #"[0-9]\s*/\s*[0-9]"#,
+            #"\(\s*(?:HKD|USD|JPY|CNY|EUR|GBP|SGD|AUD|HK\$|US\$|\$|¥|€|£)\s*[0-9]"#,
+            #"\([0-9][0-9,]*\.[0-9]{2}\)"#,
+            #"百分之\s*[0-9]|[0-9]\s*(?:個)?百分點"#,
+            #"[0-9]\s*‰"#
+        ]
+        if bypassPatterns.contains(where: {
+            aiText.range(of: $0, options: .regularExpression) != nil
+        }) { return false }
         if Self.containsChineseNumeralAmount(aiText) { return false }
         // Overnight round25：英文拼寫金額（five hundred
         // dollars／fifty percent）同縮寫（5k／5千）以前
@@ -609,15 +658,24 @@ struct AIChatView: View {
         // 數字，當冇作數過關。「十月／十二月」唔中（要數字
         // 字跟百／千／萬／億先算金額式寫法）；誤中商戶名
         // 都只係跌返本機答案，唔會顯示錯數。
-        let pattern = "[零一二兩三四五六七八九十百千萬億點廿卅]+(蚊|元|港幣|美元|%)"
-            + "|[一二兩三四五六七八九十廿卅][百千萬億]"
+        // Overnight round38：補大寫金融數字（伍佰圓／壹仟蚊，
+        // 以前成個抽唔到）同 〇／圓。「大陸／參加」呢啲單字
+        // 唔中：要跟拾佰仟、或者成串跟貨幣單位、或者兩字
+        // 以上先算金額式寫法；誤中都只係跌返本機答案。
+        let pattern = "[零〇一二兩三四五六七八九十百千萬億點廿卅"
+            + "壹貳叁參肆伍陸柒捌玖拾佰仟]+(蚊|元|圓|港幣|美元|%)"
+            + "|[一二兩三四五六七八九十廿卅壹貳叁參肆伍陸柒捌玖]"
+            + "[百千萬億佰仟]"
             // Overnight round25：「五十／廿五」冇百千萬億又冇
             // 貨幣單位，以前抽唔到當冇作數；「幾百／上千／
             // 成萬」同理。兩位以上中文數字後面跟日期／量詞
             // （十二月、二十日、三個…）唔算金額，照放行。
-            + "|[零一二兩三四五六七八九十廿卅]{2,}"
+            + "|[零〇一二兩三四五六七八九十廿卅壹貳叁肆伍陸柒捌玖]{2,}"
             + "(?![月日號年點分秒個筆次人歲天週])"
             + "|幾[十百千萬億]|[上成][百千萬億]"
+            // Overnight round38：「5蚊半」係 5.5，抽數器只抽
+            // 到 5；「半蚊」同理。本機答案唔用「半」寫金額。
+            + "|[0-9]\\s*蚊半|半[蚊元圓]"
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
@@ -648,9 +706,17 @@ struct AIChatView: View {
             // hundreds/thousands of dollars
             "\\b(?:hundreds|thousands|millions|billions)\\s+of"
                 + "\\s+(?:dollars?|hkd|usd)\\b",
+            // Overnight round38：俚語金額（five bucks／five
+            // grand／a grand／5 grand）以前抽唔到／只抽到 5。
+            "\\b" + numberWord + "(?:[\\s-]+" + numberWord + ")?"
+                + "[\\s-]+(?:bucks?|quid|grand)\\b",
+            "\\ba[\\s-]+grand\\b",
+            "[0-9](?:\\.[0-9]+)?\\s*grand\\b",
             // 5k / 0.5k / 5千 / 5萬（抽數器只抽到 5／0.5）
+            // Overnight round38：補 5百／5十（以前只認千萬億，
+            // 「5百蚊」抽做 5，本機有 5 就俾 500 作數過關）。
             "[0-9](?:\\.[0-9]+)?\\s*[kK]\\b",
-            "[0-9]\\s*[千萬億]"
+            "[0-9]\\s*[十百千萬億]"
         ]
         return patterns.contains {
             lowered.range(of: $0, options: .regularExpression) != nil
@@ -677,17 +743,33 @@ struct AIChatView: View {
         cleaned = cleaned
             .replacingOccurrences(of: "\u{2212}", with: "-")
             .replacingOccurrences(of: "\u{2013}", with: "-")
+            // Overnight round38：em dash 喺數字前面同 en dash
+            // 一樣當負號（「—500」以前抽做 +500）。
+            .replacingOccurrences(of: "\u{2014}", with: "-")
         var numbers: [(value: Double, isPercent: Bool)] = []
         // 百分比寫法「50 percent／50 per cent」同「50%」等價，
         // 一樣標 isPercent，唔好俾百分比同金額互換過關。
-        let pattern = #"(-)?(?:HKD|USD|JPY|KRW|CNY|EUR|GBP|THB|TWD|\$)?\s*(\d+(?:\.\d+)?)(\s*(?:%|percent|per cent))?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        // Overnight round38：
+        // - 貨幣清單補齊 app 認得嘅幣別同符號——以前「-SGD
+        //   500」嘅 SGD 唔喺清單，負號俾 regex 跳過抽做
+        //   +500，負數作數過關。
+        // - 負號同貨幣之間有空格（「- HKD 500」）、貨幣後
+        //   負號（「HKD -500」）、文字負號（minus／negative／
+        //   負500）以前全部抽做正數。
+        // - 百分比補 per-cent／pct／pc 寫法。
+        let currency = "(?:HKD|USD|JPY|KRW|CNY|EUR|GBP|THB|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|KWD|BHD|OMR|HK\\$|US\\$|NT\\$|S\\$|A\\$|C\\$|NZ\\$|\\$|¥|€|£|₩|฿|₹|₱|₫)"
+        let pattern = "(-|minus|negative|負)?\\s*(?:"
+            + currency + ")?\\s*(-)?\\s*([0-9]+(?:\\.[0-9]+)?)"
+            + "(\\s*(?:%|percent|per[- ]cent|pct|pc\\b))?"
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: .caseInsensitive) else { return [] }
         let range = NSRange(cleaned.startIndex..., in: cleaned)
         for match in regex.matches(in: cleaned, range: range) {
-            guard let valueRange = Range(match.range(at: 2), in: cleaned),
+            guard let valueRange = Range(match.range(at: 3), in: cleaned),
                   let value = Double(cleaned[valueRange]) else { continue }
             let negative = match.range(at: 1).location != NSNotFound
-            let isPercent = match.range(at: 3).location != NSNotFound
+                || match.range(at: 2).location != NSNotFound
+            let isPercent = match.range(at: 4).location != NSNotFound
             numbers.append((value: negative ? -value : value,
                             isPercent: isPercent))
         }

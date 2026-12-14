@@ -546,14 +546,27 @@ enum VoiceEntryParser {
     /// 「轉賬俾…／transfer to…」判轉賬（目的地留空俾用戶改）。
     static func direction(from transcript: String) -> TransactionDirection {
         let lower = transcript.lowercased()
+        // Overnight round39：含收入字眼但實際係支出嘅講法行先——
+        // 「income tax five thousand dollars」「salary tax」
+        // 「non-refundable deposit」「收入稅／薪俸稅」以前俾
+        // income／salary／refund／收入 substring 誤判做收入，
+        // 金額方向成筆反轉。
+        let expensePhrases = ["income tax", "salary tax", "non-refundable",
+                              "nonrefundable", "no refund", "收入稅",
+                              "薪俸稅", "入息稅", "不可退款", "唔可以退款"]
+        if expensePhrases.contains(where: { lower.contains($0) }) {
+            return .expense
+        }
+        // 明確轉俾人行先過收入字眼：「轉賬俾阿媽，佢收到錢」
+        // 係轉賬，唔係自己收入。
+        if transcript.contains("轉賬俾") || transcript.contains("轉帳俾")
+            || transcript.contains("轉數快俾") || lower.contains("transfer to") {
+            return .transfer
+        }
         let incomeKeywords = ["退款", "退錢", "退回", "出糧", "薪金", "工資", "收入",
                               "收到錢", "收錢", "入賬", "refund", "salary", "income"]
         if incomeKeywords.contains(where: { lower.contains($0) }) {
             return .income
-        }
-        if transcript.contains("轉賬俾") || transcript.contains("轉帳俾")
-            || transcript.contains("轉數快俾") || lower.contains("transfer to") {
-            return .transfer
         }
         return .expense
     }
@@ -606,6 +619,16 @@ enum VoiceEntryParser {
                 total += max(current, 1) * 1000
                 current = 0
                 sawNumber = true
+            } else if word == "million" {
+                // Overnight round39：「one million dollars」以前
+                // million 唔係數字詞，成句解唔到金額。
+                total += max(current, 1) * 1_000_000
+                current = 0
+                sawNumber = true
+            } else if word == "billion" {
+                total += max(current, 1) * 1_000_000_000
+                current = 0
+                sawNumber = true
             } else {
                 return nil
             }
@@ -616,7 +639,9 @@ enum VoiceEntryParser {
 
     private static func englishAmountMinor(from lower: String) -> Int? {
         // 阿拉伯數字寫法：12 dollars 50 cents／12.50 dollars／50 cents。
-        let arabicPattern = #"([0-9]+(?:\.[0-9]{1,2})?)\s*(?:dollars?|bucks?)(?:\s*(?:and\s*)?([0-9]{1,2})\s*cents?)?|([0-9]{1,2})\s*cents?"#
+        // Overnight round39：cents 唔限兩位——「150 cents」以前
+        // pattern 只食尾「50 cents」，金額靜靜雞少 100 仙。
+        let arabicPattern = #"([0-9]+(?:\.[0-9]{1,2})?)\s*(?:dollars?|bucks?)(?:\s*(?:and\s*)?([0-9]+)\s*cents?)?|([0-9]+)\s*cents?"#
         if let regex = try? NSRegularExpression(pattern: arabicPattern),
            let match = regex.firstMatch(
                in: lower, range: NSRange(location: 0, length: (lower as NSString).length)) {
@@ -627,13 +652,19 @@ enum VoiceEntryParser {
                 return nsText.substring(with: range)
             }
             if let dollarsText = group(1), let dollars = Double(dollarsText) {
+                // Overnight round39：超長數字（手動輸入貼上）以前
+                // Int(dollars * 100) 溢出 crash；封頂回 nil，
+                // 等用戶改，唔好入一筆天文數字。
+                guard dollars.isFinite, dollars <= 1e15 else { return nil }
                 var minor = Int((dollars * 100).rounded())
-                if let centsText = group(2), let cents = Int(centsText), cents < 100 {
+                if let centsText = group(2), let cents = Int(centsText),
+                   cents <= 100_000_000 {
                     minor += cents
                 }
                 return minor > 0 ? minor : nil
             }
-            if let centsText = group(3), let cents = Int(centsText), cents > 0 {
+            if let centsText = group(3), let cents = Int(centsText),
+               cents > 0, cents <= 100_000_000_000 {
                 return cents
             }
         }
@@ -650,7 +681,8 @@ enum VoiceEntryParser {
         while start > 0, unitIndex - start < 6 {
             let word = words[start - 1]
             if ones[word] != nil || tens[word] != nil
-                || word == "hundred" || word == "thousand" || word == "and" {
+                || word == "hundred" || word == "thousand"
+                || word == "million" || word == "billion" || word == "and" {
                 start -= 1
             } else {
                 break
@@ -662,16 +694,21 @@ enum VoiceEntryParser {
         }
         let unit = words[unitIndex]
         if unit == "cent" || unit == "cents" {
-            return value > 0 && value < 100 ? value : nil
+            // Overnight round39：「one hundred cents」= 100 仙，
+            // 以前 value >= 100 一律回 nil，成句入唔到帳。
+            return value > 0 ? value : nil
         }
         var minor = value * 100
         // 後面可選「(and) fifty cents」。
         var cursor = unitIndex + 1
         if cursor < words.count, words[cursor] == "and" { cursor += 1 }
         var centsEnd = cursor
-        while centsEnd < words.count, centsEnd - cursor < 3 {
+        // Overnight round39：cents 數字詞包埋 hundred（「twelve
+        // dollars one hundred cents」），唔好淨係食到 one 就停。
+        while centsEnd < words.count, centsEnd - cursor < 5 {
             let word = words[centsEnd]
-            if ones[word] != nil || tens[word] != nil {
+            if ones[word] != nil || tens[word] != nil
+                || word == "hundred" || word == "and" {
                 centsEnd += 1
             } else {
                 break
@@ -679,8 +716,7 @@ enum VoiceEntryParser {
         }
         if centsEnd > cursor, centsEnd < words.count,
            words[centsEnd] == "cent" || words[centsEnd] == "cents",
-           let cents = englishNumberValue(Array(words[cursor..<centsEnd])),
-           cents < 100 {
+           let cents = englishNumberValue(Array(words[cursor..<centsEnd])) {
             minor += cents
         }
         return minor > 0 ? minor : nil
@@ -702,9 +738,9 @@ enum VoiceEntryParser {
             pattern: "\\$\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:蚊|元|圓|毫|仙|HKD|HK\\$)",
             from: cleaned)
         // 英文金額講法連單位一齊刪，唔好剩「lunch dollars」。
-        let numberWords = "a|an|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|and"
+        let numberWords = "a|an|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|and"
         cleaned = removingMatches(
-            pattern: "(?i)(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?(?:(?:\(numberWords))[ -]+)+(?:cents?))?|(?:(?:\(numberWords))[ -]+)+(?:cents?)|[0-9]+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?[0-9]{1,2}\\s*cents?)?|[0-9]{1,2}\\s*cents?",
+            pattern: "(?i)(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?(?:(?:\(numberWords))[ -]+)+(?:cents?))?|(?:(?:\(numberWords))[ -]+)+(?:cents?)|[0-9]+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?[0-9]+\\s*cents?)?|[0-9]+\\s*cents?",
             from: cleaned)
         // 「paid sixty dollars for lunch」刪完剩「paid for lunch」，
         // 動詞前綴一齊清走。
@@ -764,26 +800,40 @@ enum VoiceEntryParser {
 /// （以前 OCR／語音入帳掣入完照撳得，雙擊就兩筆）。
 /// 用戶改咗任何欄位（真係第二筆）簽名唔同，照入得。
 struct CaptureSaveGuard: Equatable {
-    private(set) var savedSignature: String? = nil
+    // Round37：記住入過嘅全部簽名，唔好淨係記最後一筆——
+    // 入 A、改欄位入 B、改返 A 再撳入帳，舊版已經唔記得 A，
+    // 同一張收據入第二次待確認。頁面停留期間入幾多筆都擋得住
+    // （真係第二筆改日期／金額簽名就唔同，照入得）。
+    private(set) var savedSignatures: Set<String> = []
 
     static func signature(merchant: String, amountMinor: Int, currencyCode: String,
                           date: Date, direction: TransactionDirection) -> String {
         let minute = Int(date.timeIntervalSince1970 / 60)
-        return [merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                String(amountMinor), currencyCode.uppercased(),
+        // Round37：商戶用 DuplicateDetector 正規化（簡繁／全形／
+        // 標點／空白摺疊）——「麥當勞」入完改做「麦当劳 」或者
+        // 「ＭｃＤｏｎａｌｄ＇ｓ」唔應該當新一筆繞過守衛。
+        // 正規化後係空（純標點商戶名）先退返 trim＋小寫原字串，
+        // 唔好唔同標點名全部撞同一個簽名。
+        let normalized = DuplicateDetector.normalizedMerchant(merchant)
+        let merchantKey = normalized.isEmpty
+            ? merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            : normalized
+        return [merchantKey,
+                String(amountMinor),
+                currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
                 String(minute), direction.rawValue].joined(separator: "|")
     }
 
     func alreadySaved(_ signature: String) -> Bool {
-        savedSignature == signature
+        savedSignatures.contains(signature)
     }
 
     mutating func markSaved(_ signature: String) {
-        savedSignature = signature
+        savedSignatures.insert(signature)
     }
 
     mutating func reset() {
-        savedSignature = nil
+        savedSignatures.removeAll()
     }
 }
 
@@ -801,7 +851,10 @@ enum CaptureImagePolicy {
 
     static func targetSize(width: Int, height: Int) -> (width: Int, height: Int) {
         guard width > 0, height > 0 else { return (0, 0) }
-        let pixelScale = (Double(maxPixels) / Double(width * height)).squareRoot()
+        // Overnight round39：width * height 用 Int 乘，超大尺寸
+        // （損壞／偽造圖片 metadata）可以溢出 crash；用 Double 計。
+        let pixelScale = (Double(maxPixels)
+            / (Double(width) * Double(height))).squareRoot()
         let dimensionScale = Double(maxDimension) / Double(max(width, height))
         let scale = min(1.0, pixelScale, dimensionScale)
         if scale >= 1.0 { return (width, height) }
@@ -824,7 +877,7 @@ enum ReceiptImageProcessor {
         let pixelHeight = Int((image.size.height * image.scale).rounded())
         guard pixelWidth > 0, pixelHeight > 0 else { return nil }
         var target = CaptureImagePolicy.targetSize(width: pixelWidth, height: pixelHeight)
-        for _ in 0..<3 {
+        for _ in 0..<6 {
             let targetSize = CGSize(width: target.width, height: target.height)
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
@@ -842,8 +895,16 @@ enum ReceiptImageProcessor {
                 }
                 smallest = data
             }
-            if target.width <= 400 || target.height <= 400 {
-                return smallest
+            // Overnight round39：以前闊或高任何一邊 <= 400 就照回
+            // smallest，就算仲超 byte 封頂——長收據（200×3000）
+            // 嘈雜圖可以回一份 >1.5MB 嘅相，違反儲存政策。
+            // 兩邊都細先至接受；唔係繼續縮，縮到尾都超就回 nil
+            // 等 caller 出「揀過另一張」，唔好靜靜雞存大相。
+            if target.width <= 400 && target.height <= 400 {
+                return smallest.flatMap {
+                    CaptureImagePolicy.isAcceptableByteCount($0.count)
+                        ? $0 : nil
+                }
             }
             target = (max(1, target.width / 2), max(1, target.height / 2))
         }

@@ -348,7 +348,18 @@ enum WidgetSnapshot {
         let context = SharedModelContainer.shared.mainContext
         var changed = false
         var confirmedForAlerts: [LedgerTransaction] = []
+        // Round37：商戶學習等 save 成功先做（同主頁確認一致）——
+        // 以前 learn 喺 save 之前寫入 defaults，save 失敗排隊
+        // 保留重試，但學咗嘅規則已經生效，確認未入帳規則先行。
+        var pendingLearns: [(merchant: String, category: String, account: String)] = []
+        // Round37：同一排隊入面重複動作（widget 連撳／直接寫
+        // store 又排隊補做）只套用一次，唔好重複學習／重複
+        // 預算檢查。身份跟 Round24：動作＋fingerprint＋日期。
+        var seenActions: Set<String> = []
         for action in actions {
+            let actionKey = action.action + "|" + action.fingerprint
+                + "|" + String(action.date ?? 0)
+            guard seenActions.insert(actionKey).inserted else { continue }
             let fingerprint = action.fingerprint
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
@@ -375,8 +386,10 @@ enum WidgetSnapshot {
                 // 八達通增值學咗「八達通→交通|信用卡」，之後八達通
                 // 消費會入錯戶口。
                 if ConfirmLearningPolicy.shouldLearn(direction: tx.direction) {
-                    let learned = tx.displayedCategoryName
-                    FeatureStore.learn(merchant: tx.merchant, categoryRaw: learned, accountName: tx.accountName)
+                    pendingLearns.append((
+                        merchant: tx.merchant,
+                        category: tx.displayedCategoryName,
+                        account: tx.accountName))
                 }
                 tx.cashbackMinor = CashbackHelper.cashbackMinor(for: tx)
                 confirmedForAlerts.append(tx)
@@ -392,10 +405,19 @@ enum WidgetSnapshot {
                 try context.save()
             } catch {
                 // 儲存失敗保留排隊，下次開 app 再套用，唔好靜靜雞唔見。
+                // Round37：同時 rollback——唔好將確認／掉垃圾桶
+                // 改動留喺 context，等下一次任何 save 靜靜雞提交，
+                // 到時排隊重試又會再學／再通知一次。
+                context.rollback()
                 return
             }
         }
         defaults.removeObject(forKey: "widgetQueuedActionsJSON")
+        for learn in pendingLearns {
+            FeatureStore.learn(
+                merchant: learn.merchant, categoryRaw: learn.category,
+                accountName: learn.account)
+        }
         for tx in confirmedForAlerts {
             NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: tx)
         }
@@ -630,9 +652,12 @@ struct LearnedMerchantsView: View {
     private var groupedMerchants: [MerchantGroup] {
         var groups: [String: [MerchantItem]] = [:]
         for (key, value) in map {
-            let parts = value.components(separatedBy: "|")
-            let category = parts.first ?? "其他"
-            let account = parts.count > 1 ? parts[1] : ""
+            // Round37：只切第一個分隔符——戶口名本身有「|」
+            // （learned() 一早咁切），以前呢度 components 全切，
+            // 顯示／搜尋嘅戶口俾截斷成前半截。
+            let parts = value.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            let category = parts.first.map(String.init) ?? "其他"
+            let account = parts.count > 1 ? String(parts[1]) : ""
             // Round25：同帳目搜尋同一套（多詞／全形／重音 folding），
             // 而且要搜到畫面顯示嘅戶口同中英分類／戶口名——以前
             // 搜戶口（明明每行都顯示）同英文名都搵唔到。
@@ -717,9 +742,10 @@ struct LearnedMerchantsView: View {
                     ForEach(group.items, id: \.merchant) { item in
                         Button {
                             editingMerchant = item.merchant
-                            let parts = (map[item.merchant] ?? "").components(separatedBy: "|")
-                            editingCategoryRaw = parts.first ?? group.category
-                            editingAccount = parts.count > 1 ? parts[1] : "現金"
+                            let parts = (map[item.merchant] ?? "")
+                                .split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+                            editingCategoryRaw = parts.first.map(String.init) ?? group.category
+                            editingAccount = parts.count > 1 ? String(parts[1]) : "現金"
                         } label: {
                             HStack {
                                 Text(item.merchant)

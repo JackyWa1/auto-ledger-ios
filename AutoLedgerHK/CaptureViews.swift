@@ -29,6 +29,10 @@ struct ReceiptOCRView: View {
     // （揀相 A 未 load 完又揀 B，慢嗰張唔好覆蓋快嗰張）。
     @State private var saveGuard = CaptureSaveGuard()
     @State private var recognitionGeneration = 0
+    // Overnight round39：揀咗嘅收據相縮圖跟住入帳——以前 OCR
+    // 入帳唔貼相，用戶揀完相入完帳，交易冇收據憑證（見圖入帳
+    // 一早有貼，兩邊唔一致）。
+    @State private var receiptJPEGData: Data? = nil
 
     private var draftAmountMinor: Int? {
         SplitCalculator.parseAmountMinor(amountText, currencyCode: currencyCode)
@@ -153,6 +157,16 @@ struct ReceiptOCRView: View {
                 await recognize(item: newItem)
             }
         }
+        .onChange(of: currencyCode) { oldCode, newCode in
+            // Overnight round39：同編輯頁一致，切貨幣按新小數位
+            // 重寫金額——以前 JPY 45000 切 HKD 變 HKD 45000.00，
+            // 入帳差 100 倍。辨識套用嗰陣 amountText 之後會俾
+            // 偵測金額覆寫，唔受影響。
+            if let converted = SplitCalculator.convertedAmountText(
+                amountText, from: oldCode, to: newCode) {
+                amountText = converted
+            }
+        }
     }
 
     private func recognize(item: PhotosPickerItem) async {
@@ -172,6 +186,7 @@ struct ReceiptOCRView: View {
         }
         // 揀相期間用戶揀咗另一張：呢張結果作廢，唔好覆蓋新嗰張。
         guard generation == recognitionGeneration else { return }
+        receiptJPEGData = ReceiptImageProcessor.jpegData(from: image)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hant", "en-US"]
@@ -277,7 +292,8 @@ struct ReceiptOCRView: View {
             source: .manual,
             status: .pending,
             accountName: "現金",
-            note: AppLanguage.text("收據 OCR", "Receipt OCR", code: appLanguage)
+            note: AppLanguage.text("收據 OCR", "Receipt OCR", code: appLanguage),
+            receiptPhotoData: receiptJPEGData
         )
         transaction.ledgerName = FeatureStore.currentLedger
         modelContext.insert(transaction)
@@ -312,6 +328,10 @@ struct VoiceEntryView: View {
     @State private var isRecording = false
     @State private var message = ""
     @State private var recognizer = VoiceRecognizer()
+    // Overnight round39：授權係 async——撳開始之後離開頁面，
+    // 或者連撳兩次，舊 completion 以前照開錄音（咪一直開住、
+    // 頁面已經走咗）。代號對唔上就作廢。
+    @State private var recordingGeneration = 0
     // Round8：入帳去重守衛，同一句唔入兩筆（改過逐字稿先再入得）。
     @State private var saveGuard = CaptureSaveGuard()
 
@@ -358,7 +378,9 @@ struct VoiceEntryView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                     Text(transcript.isEmpty ? AppLanguage.text("（未有錄音）", "(No recording yet)", code: appLanguage) : transcript)
-                        .foregroundStyle(transcript.isEmpty ? Theme.secondaryText : .white)
+                        // Overnight round39：以前寫死白字，淺色主題
+                        // 卡底淺色嗰陣逐字稿睇唔到。
+                        .foregroundStyle(transcript.isEmpty ? Theme.secondaryText : Theme.text)
                     Button {
                         toggleRecording()
                     } label: {
@@ -426,6 +448,9 @@ struct VoiceEntryView: View {
         .onDisappear {
             // Round8：離開頁面要停錄音。以前 engine 繼續行，
             // 咪高峰一直開住，用戶唔知。
+            // Overnight round39：授權未返就離開，completion
+            // 之後唔好再開錄音。
+            recordingGeneration += 1
             recognizer.stop()
             isRecording = false
         }
@@ -433,11 +458,15 @@ struct VoiceEntryView: View {
 
     private func toggleRecording() {
         if isRecording {
+            recordingGeneration += 1
             recognizer.stop()
             isRecording = false
             return
         }
+        recordingGeneration += 1
+        let generation = recordingGeneration
         recognizer.requestPermissions { granted in
+            guard generation == recordingGeneration else { return }
             if !granted {
                 message = AppLanguage.text("冇咪高峰/語音辨識權限，請去系統設定開啟，或者手動輸入。", "No microphone / speech-recognition permission. Please enable it in System Settings, or type it in manually.", code: appLanguage)
                 return
@@ -452,6 +481,14 @@ struct VoiceEntryView: View {
                         // 唔好扮仲錄緊。
                         isRecording = false
                         message = UserFacingError.message(.recording, code: appLanguage)
+                    },
+                    onFinished: {
+                        // Overnight round39：辨識器自己完咗（講完
+                        // 停頓／到時限）以前 isRecording 照 true、
+                        // engine 照行，入帳掣一直灰，要用戶撳停止
+                        // 先入到帳。而家自動停，逐字稿照入得。
+                        isRecording = false
+                        message = AppLanguage.text("錄音完成，核對逐字稿先入帳。", "Recording finished — check the transcript before saving.", code: appLanguage)
                     })
                 isRecording = true
                 message = AppLanguage.text("錄音緊，講完撳停止。", "Recording — tap Stop when you're done.", code: appLanguage)
@@ -518,6 +555,9 @@ final class VoiceRecognizer {
     private var request: SFSpeechAudioBufferRecognitionRequest? = nil
     private var task: SFSpeechRecognitionTask? = nil
     private var tapInstalled = false
+    // Overnight round39：每次 start／stop 推進代號，舊 task 嘅
+    // 遲到 error／result 唔好停咗新一輪錄音或者覆寫逐字稿。
+    private var generation = 0
 
     func requestPermissions(completion: @escaping (Bool) -> Void) {
         SFSpeechRecognizer.requestAuthorization { status in
@@ -541,8 +581,11 @@ final class VoiceRecognizer {
 
     func start(localeIdentifier: String,
                onText: @escaping (String) -> Void,
-               onError: @escaping () -> Void) throws {
+               onError: @escaping () -> Void,
+               onFinished: @escaping () -> Void = {}) throws {
         stop()
+        generation += 1
+        let startGeneration = generation
         // 語言唔支援／辨識器唔可用嗰陣照直報錯，唔好開住 engine
         // 扮錄緊但永遠冇逐字稿。
         let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
@@ -576,16 +619,30 @@ final class VoiceRecognizer {
             throw error
         }
         task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
+            // 舊一輪嘅遲到 callback 作廢，唔好掂新一輪。
+            guard let self = self, self.generation == startGeneration else { return }
             if let result = result {
+                let text = result.bestTranscription.formattedString
+                let isFinal = result.isFinal
                 DispatchQueue.main.async {
-                    onText(result.bestTranscription.formattedString)
+                    // 排隊期間用戶停咗再開新一輪：舊逐字稿唔好
+                    // 覆寫新嗰輪，更加唔好停咗新錄音。
+                    guard self.generation == startGeneration else { return }
+                    onText(text)
+                    if isFinal {
+                        self.stop()
+                        onFinished()
+                    }
                 }
+                if isFinal { return }
             }
             if error != nil {
-                // 用戶自己撳停止觸發嘅取消唔係錯誤（stop() 已清 task）。
-                guard self?.task != nil else { return }
-                self?.stop()
+                // 用戶自己撳停止觸發嘅取消唔係錯誤（stop() 已推進
+                // 代號，上面 guard 已擋走）。
+                self.stop()
+                let stoppedGeneration = self.generation
                 DispatchQueue.main.async {
+                    guard self.generation == stoppedGeneration else { return }
                     onError()
                 }
             }
@@ -593,6 +650,7 @@ final class VoiceRecognizer {
     }
 
     func stop() {
+        generation += 1
         if audioEngine.isRunning {
             audioEngine.stop()
         }

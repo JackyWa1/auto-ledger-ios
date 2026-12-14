@@ -927,7 +927,12 @@ struct SplitTransactionView: View {
                 category: part.category,
                 cardLast4: transaction.cardLast4,
                 sender: transaction.sender,
-                rawMessage: nil,
+                // Overnight round39：原始訊息／AI 分類建議只俾第一件
+                // （同 splitInfo 一致）——以前 rawMessage 一律 nil、
+                // aiSuggestedCategoryRaw 冇複製，分拆待確認交易之後
+                // 核對唔返原文、AI 建議又唔見晒；每件都複製又會令
+                // 同一建議喺 N 筆待確認度重複出現。
+                rawMessage: index == 0 ? transaction.rawMessage : nil,
                 // OvernightD：第一件繼承原 fingerprint，同一通知再
                 // 觸發俾 exact 去重擋住，唔會成筆復活同拆件雙計。
                 fingerprint: SplitCalculator.inheritedFingerprint(
@@ -941,6 +946,14 @@ struct SplitTransactionView: View {
                 note: pieceNote,
                 tags: transaction.tags
             )
+            if index == 0 {
+                piece.aiSuggestedCategoryRaw = transaction.aiSuggestedCategoryRaw
+                // Overnight round39：model 欄收據相（編輯頁／見圖入帳
+                // 貼嘅）以前分拆就唔見——下面只搬舊 UserDefaults
+                // sidecar。成張收據係成筆消費嘅憑證，跟第一件，
+                // 唔好每件複製一份大相。
+                piece.receiptPhotoData = transaction.receiptPhotoData
+            }
             piece.destinationAccount = transaction.destinationAccount
             piece.ledgerName = transaction.ledgerName
             piece.customCategoryName = part.category == transaction.category ? transaction.customCategoryName : ""
@@ -976,6 +989,15 @@ struct SplitTransactionView: View {
         }
         if let inheritedReceipt, let firstPiece = pieces.first {
             ReceiptStore.save(inheritedReceipt, for: firstPiece)
+        }
+        // Overnight round39：第一件冇繼承原 fingerprint（recurring-
+        // 自動產生）嗰陣，原指紋嘅標籤／收據 sidecar 要清走——
+        // 以前留低做孤兒，定期交易再產生同一指紋嗰陣會無端端
+        // 繼承返舊標籤同舊收據相。
+        if let firstPiece = pieces.first,
+           firstPiece.fingerprint != transaction.fingerprint {
+            TagStore.removeTags(for: transaction)
+            ReceiptStore.remove(for: transaction)
         }
         onDone?()
         dismiss()

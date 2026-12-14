@@ -1450,10 +1450,7 @@ struct LedgerView: View {
             ) {
                 if showingTrashAllConfirm {
                     Button(AppLanguage.text("全部移去垃圾桶", "Move All to Trash", code: appLanguage), role: .destructive) {
-                        for transaction in pendingTransactions {
-                            transaction.moveToTrash()
-                        }
-                        try? modelContext.save()
+                        trashAllPending()
                     }
                 } else {
                     Button(AppLanguage.text("確認 \(batchConfirmablePending.count) 筆", "Confirm \(batchConfirmablePending.count)", code: appLanguage)) {
@@ -1552,6 +1549,12 @@ struct LedgerView: View {
     }
 
     private func confirmTransaction(_ transaction: LedgerTransaction) {
+        // Round37：連撳／widget 已確認／已略過入垃圾桶嗰筆
+        // 唔好再確認一次（再學規則、再計回贈、垃圾桶筆變
+        // 已確認）。批次確認一早有同類再篩，逐筆補返。
+        guard PendingQueue.canConfirm(
+            status: transaction.status, isTrashed: transaction.isTrashed)
+        else { return }
         prepareConfirmation(transaction)
         do {
             try modelContext.save()
@@ -1598,17 +1601,51 @@ struct LedgerView: View {
         successToast = .custom(AppLanguage.text("已確認 \(targets.count) 筆", "Confirmed \(targets.count) transactions", code: appLanguage))
     }
 
+    /// Round37：掉垃圾桶 save 失敗要 rollback＋出訊息。以前
+    /// try? 吞咗失敗，改動留喺 context，下一次任何 save 靜靜雞
+    /// 提交，用戶見到嗰筆仲喺度、之後又無端端唔見。確認路徑
+    /// 一早咁做，垃圾桶路徑補返一致。
+    private func saveTrashOrReport() {
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            successToast = .failure(UserFacingError.message(.save, code: appLanguage))
+        }
+    }
+
+    /// 全部待確認移去垃圾桶：執行嗰刻再篩一次（dialog 開住
+    /// 期間可能有筆俾 widget 確認咗，唔好連已確認嗰筆都掉）。
+    private func trashAllPending() {
+        let targets = PendingQueue.ordered(pendingTransactions)
+        guard !targets.isEmpty else { return }
+        for transaction in targets {
+            transaction.moveToTrash()
+        }
+        saveTrashOrReport()
+    }
+
     /// 刪除唔係真刪：移去垃圾桶，設定 → 已刪除待確認可以喺 3 日內還原。
+    /// 只限仍然待確認嗰筆：已確認嗰筆唔俾舊待確認行嘅略過掣掉走。
     private func trashTransaction(_ transaction: LedgerTransaction) {
+        guard PendingQueue.canConfirm(
+            status: transaction.status, isTrashed: transaction.isTrashed)
+        else { return }
         transaction.moveToTrash()
-        try? modelContext.save()
+        saveTrashOrReport()
     }
 
     private func deleteItems(_ items: [LedgerTransaction], at offsets: IndexSet) {
-        for index in offsets {
-            items[index].moveToTrash()
+        // offsets 可能超出而家 items 範圍（列表啱啱變咗）：
+        // 逐個驗界，唔好 index out of range crash。
+        var changed = false
+        for index in offsets where items.indices.contains(index) {
+            if !items[index].isTrashed {
+                items[index].moveToTrash()
+                changed = true
+            }
         }
-        try? modelContext.save()
+        if changed { saveTrashOrReport() }
     }
 }
 
