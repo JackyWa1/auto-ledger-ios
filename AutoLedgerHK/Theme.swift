@@ -412,11 +412,20 @@ enum LedgerStats {
     /// 統計同預算對唔上。統計歸屬同 CategoryBudgetStore 同一把尺
     /// （連薪金，收入統計要用）。未知／實質空白照舊「其他」。
     static func resolvedCategory(raw: String) -> ExpenseCategory {
+        categoryIdentityMatch(raw: raw) ?? .other
+    }
+
+    /// Overnight round69 fuzz5：身份認到先回分類，未知回
+    /// nil——匯入／備份正規化要用嚟分「變體寫法嘅內置
+    /// 分類」同「未知／自訂名」，未知唔可以靜靜雞改做
+    /// 「其他」食咗個名（overwrite 還原保留現值語意）。
+    static func categoryIdentityMatch(
+        raw: String
+    ) -> ExpenseCategory? {
         if let exact = ExpenseCategory(rawValue: raw) { return exact }
         let key = LedgerSearch.identityKey(raw)
-        guard !key.isEmpty else { return .other }
-        if let match = categoryIdentityMap[key] { return match }
-        return .other
+        guard !key.isEmpty else { return nil }
+        return categoryIdentityMap[key]
     }
 
     private static let categoryIdentityMap: [String: ExpenseCategory] = {

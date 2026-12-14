@@ -51,9 +51,16 @@ enum CurrencyMinorUnits {
         // Overnight round51：全形「ＨＫＤ」／零寬夾雜
         // 「HK\u{200B}D」以前認唔到貨幣，匯率跌後備約數、
         // 小數位跌兩位、雷達 amountClose 當異貨幣比。
-        return LedgerSearch.strippingInvisibleFormatCharacters(currencyCode)
+        // Round71 fuzz4：貨幣代碼唔會有內部空白——「HK\u{00A0}D」
+        // ／「J P Y」（月結單複製／手改 defaults）以前 trim 完
+        // 仲係四個字，匯率／小數位認唔到跌後備。空白一律剝走
+        // （連 NBSP／thin space，whitespacesAndNewlines 包埋）。
+        return String(LedgerSearch
+            .strippingInvisibleFormatCharacters(currencyCode)
             .folding(options: [.widthInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .unicodeScalars.filter {
+                !CharacterSet.whitespacesAndNewlines.contains($0)
+            }.map(Character.init))
             .uppercased()
     }
 

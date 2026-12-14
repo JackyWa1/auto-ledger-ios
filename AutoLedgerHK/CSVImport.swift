@@ -124,8 +124,12 @@ enum AmountTextNormalizer {
     /// 成行跳過。千分位組法要求每組三位，先轉做無分隔
     /// 寫法（小數逗號一併轉小數點）先交俾呼叫方。
     static func groupedThousandsNormalized(_ text: String) -> String {
+        // Overnight round69 fuzz5：三位小數貨幣（KWD 等）
+        // 歐洲寫法「1 234,567」小數部分三位，以前 pattern
+        // 只認一至兩位，成串唔正規化，呼叫方剔走空格逗號
+        // 變 1234567，大 1000 倍。
         let pattern = "[0-9]{1,3}([ '\u{00A0}\u{202F}\u{2009}]"
-            + "[0-9]{3})+([.,][0-9]{1,2})?(?![0-9.,])"
+            + "[0-9]{3})+([.,][0-9]{1,3})?(?![0-9.,])"
         guard let range = text.range(
             of: pattern, options: .regularExpression) else {
             return text
@@ -146,7 +150,11 @@ enum AmountTextNormalizer {
             of: "[0-9][0-9.,]*", options: .regularExpression)
         else { return text }
         let token = String(text[range])
-        let european = "^[0-9]{1,3}(\\.[0-9]{3})+,[0-9]{1,2}$"
+        // Overnight round69 fuzz5：「1.234,567」點分組已經
+        // 證明逗號係小數點，三位小數（三位小數貨幣）照轉；
+        // 以前唔轉，呼叫方剔逗號變「1.234567」細 1000 倍。
+        // 冇點分組嘅「1,234」仍然係千分位，唔受影響。
+        let european = "^[0-9]{1,3}(\\.[0-9]{3})+,[0-9]{1,3}$"
         let commaDecimal = "^[0-9]+(,[0-9]{3})*,[0-9]{1,2}$"
         let isEuropean = token.range(
             of: european, options: .regularExpression) != nil
@@ -175,6 +183,87 @@ enum AmountTextNormalizer {
 enum ImportFieldCap {
     static func capped(_ value: String, _ limit: Int) -> String {
         value.count <= limit ? value : String(value.prefix(limit))
+    }
+}
+
+/// Overnight round69 fuzz5：匯入檔案文字解碼共用（CSV
+/// decodeText、備份 decodeBackupFile）。round59 修咗
+/// UTF-32 BOM CSV，但備份 UTF-32 另存仍然俾 UTF-16
+/// 分支解做夾 NUL 亂碼（FF FE 00 00 開頭）或者成份
+/// 拒絕（00 00 FE FF）；顯式 endian 另存（UTF-32BE／
+/// UTF-16LE）通常冇 BOM，UTF-8 解碼又「成功」解做
+/// 夾 NUL 亂碼，匯入 0 筆唔報錯。正常 CSV／JSON 唔會
+/// 有 NUL byte，有就按 NUL 位置 pattern 推斷編碼。
+enum ImportTextDecoder {
+    /// BOM／NUL pattern 認到先回文字；認唔到回 nil，
+    /// 呼叫方再試 UTF-8／Big5 等既有路徑。
+    static func bomOrInferredText(from data: Data) -> String? {
+        // UTF-32 BOM 要行先過 UTF-16（FF FE 00 00 同時
+        // 符合 UTF-16LE BOM 前綴）。
+        if data.starts(with: [0xFF, 0xFE, 0x00, 0x00])
+            || data.starts(with: [0x00, 0x00, 0xFE, 0xFF]) {
+            return String(data: data, encoding: .utf32)
+        }
+        if data.starts(with: [0xFF, 0xFE])
+            || data.starts(with: [0xFE, 0xFF]) {
+            return String(data: data, encoding: .utf16)
+        }
+        guard let encoding = inferredEncoding(from: data) else {
+            return nil
+        }
+        return String(data: data, encoding: encoding)
+    }
+
+    private static func inferredEncoding(
+        from data: Data
+    ) -> String.Encoding? {
+        let sample = [UInt8](data.prefix(1024))
+        guard sample.count >= 8, sample.contains(0) else {
+            return nil
+        }
+        // UTF-32：每 4 byte 一組，BMP 字元高兩 byte 係 0。
+        let groups = sample.count / 4
+        if groups >= 2 {
+            var littleEndian32 = 0
+            var bigEndian32 = 0
+            for group in 0..<groups {
+                let base = group * 4
+                if sample[base + 2] == 0 && sample[base + 3] == 0
+                    && !(sample[base] == 0 && sample[base + 1] == 0) {
+                    littleEndian32 += 1
+                }
+                if sample[base] == 0 && sample[base + 1] == 0
+                    && !(sample[base + 2] == 0
+                         && sample[base + 3] == 0) {
+                    bigEndian32 += 1
+                }
+            }
+            if littleEndian32 * 10 >= groups * 9 {
+                return .utf32LittleEndian
+            }
+            if bigEndian32 * 10 >= groups * 9 {
+                return .utf32BigEndian
+            }
+        }
+        // UTF-16：NUL 淨係出現喺奇數位（LE，ASCII 字元
+        // 高 byte）或者偶數位（BE）。中文高 byte 非零，
+        // 唔會製造假 NUL；要求夠多 NUL 先推斷，唔好將
+        // 偶然夾一個 NUL 嘅損壞 UTF-8 檔亂解。
+        var zeroCount = 0
+        var zerosAtOdd = true
+        var zerosAtEven = true
+        for (index, byte) in sample.enumerated() where byte == 0 {
+            zeroCount += 1
+            if index % 2 == 0 {
+                zerosAtOdd = false
+            } else {
+                zerosAtEven = false
+            }
+        }
+        guard zeroCount >= 4 else { return nil }
+        if zerosAtOdd { return .utf16LittleEndian }
+        if zerosAtEven { return .utf16BigEndian }
+        return nil
     }
 }
 
@@ -1901,14 +1990,29 @@ enum ChingCSVImporter {
             // 寫法認埋；認唔到嘅非空 Type（損壞／打錯字）計
             // 壞行跳過，唔好靜靜雞當支出將收入翻轉。空 Type
             // 維持舊行為當支出（部份變體匯出支出行唔寫 Type）。
-            switch field(typeCol).lowercased() {
-            case "income", "收入", "credit", "cr", "refund", "退款",
-                 "deposit", "存入", "存款":
+            // Overnight round69 fuzz5：Type 變體（全形
+            // 「Ｉｎｃｏｍｅ」、簡體「转帐」、零寬夾雜、
+            // 尾隨標點「Income.」、複數）以前認唔到計壞行
+            // 跳過，收入／轉賬成筆唔見。清洗同方向正規化
+            // 同一把尺；真未知寫法照舊計壞行唔估。
+            let typeKey = LedgerSearch
+                .strippingInvisibleFormatCharacters(field(typeCol))
+                .folding(options: [.widthInsensitive], locale: nil)
+                .lowercased()
+                .filter {
+                    !$0.isWhitespace && $0 != "." && $0 != "。"
+                        && $0 != "-" && $0 != "_" && $0 != "/"
+                }
+            switch typeKey {
+            case "income", "incomes", "收入", "credit", "cr",
+                 "refund", "refunds", "退款",
+                 "deposit", "deposits", "存入", "存款":
                 direction = .income
-            case "transfer", "轉賬", "轉帳", "轉入", "轉出":
+            case "transfer", "transfers", "轉賬", "轉帳",
+                 "转帐", "转账", "轉入", "转入", "轉出", "转出":
                 direction = .transfer
-            case "expense", "支出", "debit", "dr",
-                 "withdrawal", "提款", "支取", "":
+            case "expense", "expenses", "支出", "debit", "dr",
+                 "withdrawal", "withdrawals", "提款", "支取", "":
                 direction = .expense
             default:
                 skippedCount += 1
@@ -2015,7 +2119,31 @@ enum ChingCSVImporter {
         case "CAD", "加元": return "CAD"
         case "SGD", "新加坡元": return "SGD"
         case "TWD", "NT$", "新台幣", "台幣": return "TWD"
-        default: return trimmed
+        // Overnight round69 fuzz5：貨幣欄帶符號尾巴／
+        // 前綴（「CNY¥」「USD$」「$USD」）以前原樣存入
+        // 做 currencyCode，換算／小數位全部認唔到；抽
+        // 已知代碼 token 認返。未知代碼照保留（round46
+        // 決定），唔亂估。
+        case "HK", "元": return "HKD"
+        case "US": return "USD"
+        case "円": return "JPY"
+        default:
+            let knownCodes: Set<String> = [
+                "HKD", "USD", "JPY", "CNY", "EUR", "GBP", "KRW",
+                "THB", "MOP", "AUD", "CAD", "SGD", "TWD", "NZD",
+                "CHF", "MYR", "PHP", "IDR", "VND", "INR", "AED",
+                "KWD", "BHD", "OMR", "SEK", "NOK", "DKK", "PLN",
+                "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL", "SAR",
+                "QAR", "LKR", "PKR", "BDT", "MMK", "KHR", "BND"
+            ]
+            let tokens = trimmed
+                .components(separatedBy: CharacterSet.letters.inverted)
+                .filter { !$0.isEmpty }
+            for token in tokens {
+                if token == "RMB" { return "CNY" }
+                if knownCodes.contains(token) { return token }
+            }
+            return trimmed
         }
     }
 
@@ -2104,9 +2232,25 @@ enum ChingCSVImporter {
         }
         var unmatchedCounts: [String: Int] = [:]
         var unmatchedOrder: [String] = []
+        // Overnight round69 fuzz5：分類身份變體（簡體
+        // 「餐饮」、英文「Dining」、padded／零寬）以前
+        // exact 對唔上，預覽逐個問用戶、預設對應去購物，
+        // 統計／預算嗰邊明明認得係餐飲。身份認到（內置／
+        // autoMap／已知自訂）就唔使問。
+        let knownCategoryIdentities = Set(
+            knownCategoryNames.map { LedgerSearch.identityKey($0) })
+        let autoMapIdentities = Set(
+            autoMap.keys.map { LedgerSearch.identityKey($0) })
         for row in fresh where row.direction != .transfer {
             let name = row.categoryName
-            if name.isEmpty || autoMap[name] != nil || knownCategoryNames.contains(name) { continue }
+            let identity = LedgerSearch.identityKey(name)
+            if name.isEmpty || autoMap[name] != nil
+                || knownCategoryNames.contains(name)
+                || autoMapIdentities.contains(identity)
+                || knownCategoryIdentities.contains(identity)
+                || LedgerStats.categoryIdentityMatch(raw: name) != nil {
+                continue
+            }
             if unmatchedCounts[name] == nil { unmatchedOrder.append(name) }
             unmatchedCounts[name, default: 0] += 1
         }
@@ -2212,6 +2356,11 @@ enum ChingCSVImporter {
         // 回自訂名，已有自訂分類一早喺清單入面。
         var customCategories = FeatureStore.customCategories
         for (name, choice) in choices where choice == .addNew {
+            // Overnight round69 fuzz5：自訂分類／戶口清單
+            // 封頂 2000，同備份還原 normalized 清單一致；
+            // 以前損壞檔幾萬個新名成份寫入 UserDefaults，
+            // 設定頁／picker 跟住卡死。
+            if customCategories.count >= 2000 { break }
             if !customCategories.contains(where: { $0.name == name }) {
                 customCategories.append(CustomCategory(
                     name: name,
@@ -2229,6 +2378,7 @@ enum ChingCSVImporter {
         }) && !AccountBalanceCalculator.presetAccounts.contains(where: {
             AccountBalanceCalculator.matchesAccount($0, name)
         }) {
+            if customAccounts.count >= 2000 { break }
             customAccounts.append(name)
         }
         UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
@@ -2251,11 +2401,24 @@ enum ChingCSVImporter {
         if let mapped = autoMap[name], let category = ExpenseCategory(rawValue: mapped) {
             return (category, "")
         }
-        if let category = ExpenseCategory(rawValue: name) {
+        // Overnight round69 fuzz5：身份變體同 preview
+        // 一致——autoMap 簡體鍵（「工资」→薪金）、內置
+        // 分類簡體／英文寫法、自訂分類變體（用返現有
+        // 自訂名寫法，唔好拆多個分類）。
+        let identity = LedgerSearch.identityKey(name)
+        for (key, mapped) in autoMap
+        where LedgerSearch.identityKey(key) == identity {
+            if let category = ExpenseCategory(rawValue: mapped) {
+                return (category, "")
+            }
+        }
+        if let category = LedgerStats.categoryIdentityMatch(raw: name) {
             return (category, "")
         }
-        if FeatureStore.customCategories.contains(where: { $0.name == name }) {
-            return (.other, name)
+        if let custom = FeatureStore.customCategories.first(where: {
+            LedgerSearch.identityKey($0.name) == identity
+        }) {
+            return (.other, custom.name)
         }
         switch choices[name] {
         case .addNew:
@@ -2317,23 +2480,68 @@ enum ChingCSVImporter {
         // 大小楷唔拘。用 uppercased 對照，drop 返原文長度。
         // Overnight round32：NT$／MOP$ 前綴以前認唔到成行
         // 跳過（台幣金額欄好常見 NT$ 寫法）。
-        let currencyTokens = ["HK$", "US$", "NT$", "MOP$", "HKD", "USD",
-                              "JPY", "CNY", "RMB", "EUR", "GBP", "KRW",
-                              "THB", "MOP", "AUD", "CAD", "SGD", "TWD",
-                              "VND", "IDR", "KWD", "BHD", "OMR", "¥",
-                              "€", "£", "₩", "฿", "$"]
-        for token in currencyTokens {
-            if cleaned.uppercased().hasPrefix(token) {
-                cleaned = String(cleaned.dropFirst(token.count))
+        // Overnight round69 fuzz5：標記貨幣同 Currency 欄
+        // 唔符（Amount 寫 US$128、Currency 寫 HKD，或者
+        // Amount (HKD) 欄寫 US$1000）以前照剝標記當欄
+        // 貨幣入帳，金額靜靜雞錯貨幣。明確標記唔符就
+        // 拒絕嗰欄（行計壞行／港幣欄跌返換算），同
+        // round63 金額欄固定幣別同一把尺；「$」歧義唔
+        // 判、「¥」認 JPY／CNY、「元」認 HKD／CNY／TWD。
+        // 中文標記前綴（「港幣128」）以前剝唔到成行跳過，
+        // 一併認埋。
+        let currencyTokens: [(token: String, codes: Set<String>?)] = [
+            ("HK$", ["HKD"]), ("US$", ["USD"]), ("NT$", ["TWD"]),
+            ("MOP$", ["MOP"]), ("HKD", ["HKD"]), ("USD", ["USD"]),
+            ("JPY", ["JPY"]), ("CNY", ["CNY"]), ("RMB", ["CNY"]),
+            ("EUR", ["EUR"]), ("GBP", ["GBP"]), ("KRW", ["KRW"]),
+            ("THB", ["THB"]), ("MOP", ["MOP"]), ("AUD", ["AUD"]),
+            ("CAD", ["CAD"]), ("SGD", ["SGD"]), ("TWD", ["TWD"]),
+            ("VND", ["VND"]), ("IDR", ["IDR"]), ("KWD", ["KWD"]),
+            ("BHD", ["BHD"]), ("OMR", ["OMR"]),
+            ("港幣", ["HKD"]), ("港元", ["HKD"]),
+            ("美元", ["USD"]), ("美金", ["USD"]),
+            ("日圓", ["JPY"]), ("日元", ["JPY"]), ("日幣", ["JPY"]),
+            ("人民幣", ["CNY"]), ("歐元", ["EUR"]),
+            ("英鎊", ["GBP"]), ("韓元", ["KRW"]),
+            ("泰銖", ["THB"]), ("澳門幣", ["MOP"]),
+            ("澳元", ["AUD"]), ("加元", ["CAD"]),
+            ("新加坡元", ["SGD"]), ("新台幣", ["TWD"]),
+            ("台幣", ["TWD"]),
+            ("¥", ["JPY", "CNY"]), ("€", ["EUR"]), ("£", ["GBP"]),
+            ("₩", ["KRW"]), ("฿", ["THB"]),
+            ("圓", ["JPY", "TWD"]), ("円", ["JPY"]),
+            ("元", ["HKD", "CNY", "TWD"]), ("$", nil)
+        ]
+        let expectedCode = currencyCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        var markerCodes: Set<String>? = nil
+        for entry in currencyTokens {
+            if cleaned.uppercased().hasPrefix(entry.token) {
+                cleaned = String(cleaned.dropFirst(entry.token.count))
+                markerCodes = entry.codes
                 break
             }
         }
-        for token in currencyTokens
-            + ["港幣", "港元", "日圓", "日元", "圓", "円", "元"] {
-            if cleaned.uppercased().hasSuffix(token) {
-                cleaned = String(cleaned.dropLast(token.count))
+        for entry in currencyTokens {
+            if cleaned.uppercased().hasSuffix(entry.token) {
+                cleaned = String(cleaned.dropLast(entry.token.count))
+                if let suffixCodes = entry.codes {
+                    // 前後標記互相矛盾（HK$128USD）都拒絕。
+                    if let prefixCodes = markerCodes,
+                       prefixCodes.isDisjoint(with: suffixCodes) {
+                        return nil
+                    }
+                    markerCodes = markerCodes.map {
+                        $0.intersection(suffixCodes)
+                    } ?? suffixCodes
+                }
                 break
             }
+        }
+        if let markerCodes = markerCodes,
+           !markerCodes.contains(expectedCode) {
+            return nil
         }
         if cleaned.hasPrefix("-") || cleaned.hasPrefix("+") {
             // 貨幣標記後嘅符號（HK$-128）先剝；標記前已經

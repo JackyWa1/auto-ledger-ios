@@ -19,12 +19,17 @@ private enum CurrencyMinorUnits {
             "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
             "\u{00AD}"
         ]
+        // Round71 fuzz4：內部空白（NBSP／thin space 夾喺
+        // 代碼中間「HK\u{00A0}D」）以前 trim 唔走，認唔到
+        // 貨幣跌 HKD／兩位小數。代碼唔會有空白，一律剝走
+        // （同 app CurrencyMinorUnits.normalizedCode 一致）。
         return String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
+                    && !CharacterSet.whitespacesAndNewlines
+                        .contains($0)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
     }
 
@@ -197,14 +202,17 @@ func saturatingAddMinor(_ lhs: Int, _ rhs: Int) -> Int {
 /// LedgerStats.categorySharePercents 一致；widget target 冇共用
 /// code）。逐行獨立四捨五入三個 1/3 出 33+33+33=99%。
 func categorySharePercents(minors: [Int]) -> [Int] {
-    let total = minors.reduce(0) { saturatingAddMinor($0, $1) }
+    // Round71 fuzz4：總額用 Double 累計——以前飽和 Int
+    // 加法，兩行 Int.max（損壞快照）總額夾做 Int.max，
+    // 每行佔比計出 100%，加埋 200%。
+    let total = minors.reduce(0.0) { $0 + Double($1) }
     guard total > 0, !minors.isEmpty else { return minors.map { _ in 0 } }
     guard minors.allSatisfy({ $0 >= 0 }) else {
         return minors.map {
-            Int((min(max(Double($0) / Double(total), 0), 1) * 100).rounded())
+            Int((min(max(Double($0) / total, 0), 1) * 100).rounded())
         }
     }
-    let exact = minors.map { Double($0) / Double(total) * 100 }
+    let exact = minors.map { Double($0) / total * 100 }
     var percents = exact.map { Int($0) }
     var remaining = 100 - percents.reduce(0, +)
     let order = minors.indices.sorted {
@@ -299,13 +307,158 @@ enum SnapshotStore {
             && date < 253_402_300_800
     }
 
+    /// Round71 fuzz4：fingerprint 清洗（剝不可見＋trim）。
+    /// 快照 fingerprint 夾空白／零寬嗰陣，intent 帶住變體
+    /// 去查 store／排隊 exact 對唔上——樂觀更新移除咗嗰筆
+    /// 加埋總額，但帳永遠入唔到。清洗後同 store 原
+    /// fingerprint 一致；淨不可見當冇身份，嗰筆唔出。
+    static func cleanedFingerprint(_ raw: String) -> String {
+        String(String.UnicodeScalarView(raw.unicodeScalars.filter {
+            !(0x200B...0x200F).contains($0.value)
+                && !(0x202A...0x202E).contains($0.value)
+                && !(0x2060...0x2064).contains($0.value)
+                && !(0x2066...0x2069).contains($0.value)
+                && !(0xFE00...0xFE0F).contains($0.value)
+                && $0.value != 0xFEFF && $0.value != 0x00AD
+        })).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Round71 fuzz4：分類身份 key（同 app identityKey／
+    /// canonicalCategoryRaw 子集：剝不可見、全形摺疊、
+    /// 小寫、常用簡體分類字、英文別名）。「餐饮／餐飲／
+    /// Dining／餐飲+零寬」以前喺 donut 出幾行同一分類，
+    /// 確認嗰陣分類金額加落「其他」唔加落嗰行。
+    static func categoryIdentityKey(_ raw: String) -> String {
+        let folded = cleanedFingerprint(raw)
+            .folding(options: [.widthInsensitive, .caseInsensitive],
+                     locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let simp: [Character: Character] = [
+            "饮": "飲", "购": "購", "娱": "娛", "乐": "樂",
+            "医": "醫", "疗": "療", "学": "學", "习": "習",
+            "费": "費", "订": "訂", "阅": "閱", "个": "個",
+            "户": "戶", "储": "儲", "达": "達", "宝": "寶",
+            "贷": "貸", "还": "還", "汇": "匯", "币": "幣",
+            "饭": "飯", "厅": "廳", "馆": "館", "场": "場",
+            "饰": "飾", "杂": "雜", "电": "電", "险": "險",
+            "运": "運", "动": "動", "游": "遊", "机": "機",
+            "话": "話", "网": "網", "络": "絡", "宽": "寬",
+            "频": "頻", "卫": "衛", "纸": "紙", "药": "藥",
+            "宠": "寵", "猫": "貓", "儿": "兒", "书": "書",
+            "报": "報", "软": "軟", "戏": "戲", "视": "視",
+            "会": "會", "员": "員", "卖": "賣", "递": "遞",
+            "丰": "豐", "邮": "郵", "记": "記", "录": "錄",
+            "单": "單", "结": "結", "余": "餘", "额": "額",
+            "奖": "獎", "红": "紅", "补": "補", "贴": "貼",
+            "门": "門", "东": "東", "亚": "亞", "农": "農",
+            "业": "業", "货": "貨", "债": "債", "马": "馬",
+            "来": "來", "宾": "賓", "么": "麼", "这": "這",
+            "们": "們", "为": "為", "与": "與", "对": "對",
+            "时": "時", "间": "間", "过": "過", "进": "進",
+            "远": "遠", "选": "選", "择": "擇", "买": "買",
+            "读": "讀", "说": "說", "语": "語", "认": "認",
+            "识": "識", "谢": "謝", "请": "請", "问": "問",
+            "题": "題", "点": "點", "开": "開", "关": "關",
+            "闻": "聞", "听": "聽", "见": "見", "观": "觀",
+            "览": "覽", "觉": "覺", "梦": "夢", "欢": "歡",
+            "庆": "慶", "节": "節", "礼": "禮", "诞": "誕",
+            "圣": "聖", "车": "車", "铁": "鐵", "线": "線",
+            "桥": "橋", "岛": "島", "区": "區", "县": "縣",
+            "镇": "鎮", "乡": "鄉", "楼": "樓", "层": "層",
+            "厨": "廚", "厕": "廁", "阳": "陽", "阴": "陰",
+            "云": "雲", "风": "風", "气": "氣", "温": "溫",
+            "热": "熱", "凉": "涼", "湿": "濕", "净": "淨",
+            "脏": "髒", "旧": "舊", "坏": "壞", "贵": "貴",
+            "贱": "賤", "长": "長", "轻": "輕", "难": "難",
+            "简": "簡", "钱": "錢", "帐": "帳", "账": "帳",
+            "賬": "帳", "转": "轉", "麦": "麥", "当": "當",
+            "劳": "勞", "现": "現", "银": "銀", "韩": "韓",
+            "国": "國", "湾": "灣", "臺": "台"
+        ]
+        let converted = String(folded.map { simp[$0] ?? $0 })
+        let aliases: [String: String] = [
+            "dining": "餐飲", "transport": "交通",
+            "supermarket": "超市", "convenience": "便利店",
+            "shopping": "購物", "entertainment": "娛樂",
+            "medical": "醫療", "home & utilities": "家居",
+            "home": "家居", "education": "教育",
+            "miscellaneous": "雜項", "misc": "雜項",
+            "clothing": "服飾", "subscriptions": "訂閱",
+            "subscription": "訂閱", "social": "社交",
+            "beauty": "美容", "other": "其他",
+            "others": "其他"
+        ]
+        return aliases[converted] ?? converted
+    }
+
+    /// Round71 fuzz4：快照 scalar 型別清洗。defaults 損壞
+    /// 寫入 Bool／小數／字串嗰陣，integer(forKey:) 會將
+    /// true 當 1（待確認數無啦啦變 1）、5.9 截做 5。
+    /// 只收非 Bool 整數值 NSNumber；其餘當 0（同 Watch
+    /// contextInt 同一把尺）。
+    static func snapshotInt(
+        _ defaults: UserDefaults, key: String
+    ) -> Int {
+        guard let number = defaults.object(forKey: key)
+                as? NSNumber,
+              String(cString: number.objCType) != "c" else {
+            return 0
+        }
+        let value = number.doubleValue
+        guard value.isFinite, value == value.rounded(),
+              value >= Double(Int.min),
+              value < Double(Int.max) else { return 0 }
+        return Int(value)
+    }
+
+    /// 快照日：Bool／字串／未來太遠一律當冇快照（金額
+    /// 遮罩歸零，唔好 Bool true 當 1970 或者未來快照
+    /// 嘅本週／本月照出）。容許 +1 日時區／改鐘差。
+    static func snapshotDate(
+        _ defaults: UserDefaults
+    ) -> Date? {
+        guard let number = defaults.object(
+                forKey: "widgetSnapshotDay") as? NSNumber,
+              String(cString: number.objCType) != "c" else {
+            return nil
+        }
+        let value = number.doubleValue
+        guard value > 0, value.isFinite,
+              value <= Date().timeIntervalSince1970 + 86_400
+        else { return nil }
+        return Date(timeIntervalSince1970: value)
+    }
+
+    /// 語言變體（en-US／en_US／english／全形／零寬）同
+    /// app canonicalLanguage 同一把尺，以前淨認 "en"，
+    /// 變體跌返中文標籤。
+    static func isEnglishValue(_ raw: String?) -> Bool {
+        let value = cleanedFingerprint(raw ?? "")
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        return value == "en" || value.hasPrefix("en-")
+            || value == "english"
+    }
+
     static func sanitizedPending(
         _ items: [PendingItem]
     ) -> [PendingItem] {
-        items.compactMap { item in
+        // Round71 fuzz4：同一身份（清洗後 fingerprint＋
+        // 日期秒）重複行只留第一行——損壞快照重複寫入
+        // 以前出兩行，確認完一行另一行仲喺度，撳第二次
+        // 排隊重複確認／待確認數扣兩次。
+        var seen: Set<String> = []
+        return items.compactMap { item in
+            let fingerprint = cleanedFingerprint(item.fingerprint)
             guard isValidItemDate(item.date),
-                  !item.fingerprint.isEmpty else { return nil }
+                  !fingerprint.isEmpty,
+                  seen.insert(fingerprint + "|"
+                      + String(Int(item.date.rounded()))).inserted
+            else { return nil }
             var cleaned = item
+            cleaned.fingerprint = fingerprint
             cleaned.merchant = sanitizedName(item.merchant)
             cleaned.minor = max(0, item.minor)
             cleaned.direction = normalizedDirection(item.direction)
@@ -355,13 +508,22 @@ enum SnapshotStore {
                 cleaned.nameEn = cleaned.name == "其他"
                     ? "Others" : cleaned.name
             }
-            if var existing = merged[cleaned.name] {
+            // Round71 fuzz4：按分類身份合併（見
+            // categoryIdentityKey），顯示名優先 canonical
+            // 寫法（身份 key 本身係內置名嗰陣用返佢）。
+            let identity = categoryIdentityKey(cleaned.name)
+            if var existing = merged[identity] {
                 existing.minor = saturatingAddMinor(
                     existing.minor, cleaned.minor)
-                merged[cleaned.name] = existing
+                if existing.name != identity,
+                   cleaned.name == identity {
+                    existing.name = cleaned.name
+                    existing.nameEn = cleaned.nameEn
+                }
+                merged[identity] = existing
             } else {
-                merged[cleaned.name] = cleaned
-                order.append(cleaned.name)
+                merged[identity] = cleaned
+                order.append(identity)
             }
         }
         return Array(order.compactMap { merged[$0] }.sorted {
@@ -383,18 +545,22 @@ enum SnapshotStore {
         var categories: [CategoryItem] = []
         var page = 0, pendingIndex = 0
         if let d = defaults {
-            let day = d.object(forKey: "widgetSnapshotDay") as? Double
-            let snapDate = day.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+            // Round71 fuzz4：scalar 型別清洗（見
+            // snapshotInt／snapshotDate）。
+            let snapDate = snapshotDate(d)
             let cal = Calendar.current
             if snapDate.map({ cal.isDateInToday($0) }) == true {
-                today = max(0, d.integer(forKey: "widgetTodayExpenseMinor"))
+                today = max(0, snapshotInt(
+                    d, key: "widgetTodayExpenseMinor"))
             }
             if let snap = snapDate,
                isSameMondayWeek(snap, Date(), calendar: cal) {
-                week = max(0, d.integer(forKey: "widgetWeekExpenseMinor"))
+                week = max(0, snapshotInt(
+                    d, key: "widgetWeekExpenseMinor"))
             }
             if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
-                month = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
+                month = max(0, snapshotInt(
+                    d, key: "widgetMonthExpenseMinor"))
                 categories = decodeList(CategoryItem.self, key: "widgetCategoriesJSON")
             }
             // Round43 fuzz：快照係跨 process 嘅 defaults 數據，
@@ -406,8 +572,9 @@ enum SnapshotStore {
             // 代碼要係 3 個英文字母先用，唔係當 HKD
             // （超長代碼會將金額擠出 widget）。
             pending = min(999_999,
-                          max(0, d.integer(forKey: "widgetPendingCount")))
-            budget = max(0, d.integer(forKey: "widgetBudgetMinor"))
+                          max(0, snapshotInt(
+                              d, key: "widgetPendingCount")))
+            budget = max(0, snapshotInt(d, key: "widgetBudgetMinor"))
             // Round55 fuzz3：清單項目逐筆清洗（方向變體／
             // 不可見商戶／負金額／壞日期／重複分類，見上）。
             pendingItems = Array(
@@ -429,11 +596,11 @@ enum SnapshotStore {
             hide = d.bool(forKey: "widgetHideBalances")
             // Round55 fuzz3：語言變體（"EN"／" en "）以前
             // 跌返中文標籤，同金額貨幣唔一致。
-            english = (d.string(forKey: "widgetLanguage") ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() == "en"
-            page = min(3, max(0, d.integer(forKey: "widgetPage")))
-            pendingIndex = max(0, d.integer(forKey: "widgetPendingIndex"))
+            english = isEnglishValue(
+                d.string(forKey: "widgetLanguage"))
+            page = min(3, max(0, snapshotInt(d, key: "widgetPage")))
+            pendingIndex = max(0, snapshotInt(
+                d, key: "widgetPendingIndex"))
         }
         return LedgerEntry(date: Date(), todayExpenseMinor: today, weekExpenseMinor: week,
                            pendingCount: pending, monthExpenseMinor: month, budgetMinor: budget,
@@ -474,10 +641,7 @@ enum SnapshotStore {
         // 星期一制週本週歸零、唔同月本月＋分類歸零。
         let normalizeCalendar = Calendar.current
         let normalizeNow = Date()
-        let snapshotDayValue = d.object(forKey: "widgetSnapshotDay") as? Double
-        let snapshotDate = snapshotDayValue.flatMap {
-            $0 > 0 ? Date(timeIntervalSince1970: $0) : nil
-        }
+        let snapshotDate = Self.snapshotDate(d)
         if snapshotDate.map({
             normalizeCalendar.isDateInToday($0)
         }) != true {
@@ -499,22 +663,22 @@ enum SnapshotStore {
                     .timeIntervalSince1970,
                   forKey: "widgetSnapshotDay")
         }
-        d.set(max(0, d.integer(forKey: "widgetPendingCount") - 1), forKey: "widgetPendingCount")
-        let idx = d.integer(forKey: "widgetPendingIndex")
+        d.set(max(0, snapshotInt(d, key: "widgetPendingCount") - 1), forKey: "widgetPendingCount")
+        let idx = snapshotInt(d, key: "widgetPendingIndex")
         if idx >= items.count { d.set(max(0, items.count - 1), forKey: "widgetPendingIndex") }
         if action == "confirm" && item.direction == "expense" {
             let cal = Calendar.current
             let itemDate = Date(timeIntervalSince1970: item.date)
             if cal.isDateInToday(itemDate) {
-                d.set(saturatingAddMinor(d.integer(forKey: "widgetTodayExpenseMinor"), item.minor),
+                d.set(saturatingAddMinor(snapshotInt(d, key: "widgetTodayExpenseMinor"), item.minor),
                       forKey: "widgetTodayExpenseMinor")
             }
             if isSameMondayWeek(itemDate, Date(), calendar: cal) {
-                d.set(saturatingAddMinor(d.integer(forKey: "widgetWeekExpenseMinor"), item.minor),
+                d.set(saturatingAddMinor(snapshotInt(d, key: "widgetWeekExpenseMinor"), item.minor),
                       forKey: "widgetWeekExpenseMinor")
             }
             if cal.isDate(itemDate, equalTo: Date(), toGranularity: .month) {
-                d.set(saturatingAddMinor(d.integer(forKey: "widgetMonthExpenseMinor"), item.minor),
+                d.set(saturatingAddMinor(snapshotInt(d, key: "widgetMonthExpenseMinor"), item.minor),
                       forKey: "widgetMonthExpenseMinor")
                 // Round55 fuzz3：分類先正規化（合併同名／
                 // 濾負數／封頂 4 行），損壞清單以前可以有
@@ -522,11 +686,16 @@ enum SnapshotStore {
                 var cats = normalizedCategories(
                     decodeList(CategoryItem.self,
                                key: "widgetCategoriesJSON"))
-                if let i = cats.firstIndex(where: { $0.name == item.category }) {
+                if let i = cats.firstIndex(where: {
+                    categoryIdentityKey($0.name)
+                        == categoryIdentityKey(item.category)
+                }) {
                     cats[i].minor = saturatingAddMinor(cats[i].minor, item.minor)
                 } else if cats.count < 4 {
                     cats.append(CategoryItem(name: item.category, nameEn: item.categoryEn, minor: item.minor))
-                } else if let i = cats.firstIndex(where: { $0.name == "其他" }) {
+                } else if let i = cats.firstIndex(where: {
+                    categoryIdentityKey($0.name) == "其他"
+                }) {
                     // 快照分類係頭 3 名＋「其他」聚合：唔入頭 3 嘅分類
                     // 要加落「其他」，唔係分類總和會細過本月支出、% 計錯。
                     cats[i].minor = saturatingAddMinor(cats[i].minor, item.minor)
@@ -558,7 +727,10 @@ enum SnapshotStore {
         // 舊 queue 擠走）。
         var actions = decodeList(QueuedAction.self,
                                  key: "widgetQueuedActionsJSON")
-        actions.append(QueuedAction(action: action, fingerprint: fingerprint, date: date))
+        actions.append(QueuedAction(
+            action: action,
+            fingerprint: cleanedFingerprint(fingerprint),
+            date: date))
         if actions.count > 1000 {
             actions.removeFirst(actions.count - 1000)
         }
@@ -614,9 +786,14 @@ final class LedgerTransaction {
 
 enum WidgetActionPerformer {
     /// 直接寫共用 store 確認／忽略；掂唔到 store 就排隊等 app 套用。
-    static func perform(action: String, fingerprint: String, date: Double) {
+    static func perform(action: String, fingerprint rawFingerprint: String, date: Double) {
         SnapshotStore.lock.lock()
         defer { SnapshotStore.lock.unlock() }
+        // Round71 fuzz4：intent 帶入嘅 fingerprint 先清洗
+        // （同 sanitizedPending 一把尺），唔好變體對唔上
+        // 清單／store 就靜靜冇反應。
+        let fingerprint = SnapshotStore.cleanedFingerprint(
+            rawFingerprint)
         let entry = SnapshotStore.currentEntry()
         // Round24：fingerprint＋日期先係身份（同 fingerprint 可以
         // 有多筆 pending，撳第二筆唔可以處理第一筆）。
@@ -705,7 +882,9 @@ struct WidgetPageIntent: AppIntent {
         SnapshotStore.lock.lock()
         defer { SnapshotStore.lock.unlock() }
         let d = SnapshotStore.defaults
-        let page = min(3, max(0, d?.integer(forKey: "widgetPage") ?? 0))
+        let page = min(3, max(0, d.map {
+            SnapshotStore.snapshotInt($0, key: "widgetPage")
+        } ?? 0))
         // 循環切換：最後一頁再撳右返第一頁，唔好有撳咗冇反應嘅箭咀。
         // Round43 fuzz：delta 係 intent 參數，先 mod 4 再加——
         // 以前 page + delta，delta = Int.max（捷徑／損壞

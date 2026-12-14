@@ -40,17 +40,33 @@ extension FeatureStore {
         // ,00 之前，仙位漏出）。lowercase 只認已知貨幣碼清單，
         // 唔好將 "Dec 12" 呢類英文日期當金額遮爛；裸數字／
         // 日期照舊唔遮。
-        let number = "\\p{Nd}(?:[\\p{Nd},，.．]*\\p{Nd})?"
+        // Overnight round70 fuzz3：新寫法以前漏遮——冒號／
+        // tab／NBSP 分隔（HKD:\t128、HKD NBSP 128）、
+        // HK $ 分開寫、RM／Rp／₹／₱ 前綴、撇號／底線／
+        // 空格千分位（1'234／1_234／1 234 只遮到頭段，
+        // 尾段照出）、Unicode 負號（−128）、英文 dollars
+        // 後綴、中文數字金額（港幣一百二十八元）、會計
+        // 尾負號（HKD128.50-）。空格千分位只認三位一組，
+        // 唔好食埋「HKD 128 共 3 筆」嘅筆數。
+        let number = "\\p{Nd}(?:[\\p{Nd},，.．'’_]*\\p{Nd})?"
+            + "(?: \\p{Nd}{3}(?:[.．]\\p{Nd}+)?)*"
         let knownCodes = "(?i:hkd|usd|jpy|cny|rmb|eur|gbp|krw|thb|aud|cad|sgd|twd|mop|nzd|chf|myr|php|idr|vnd|inr|aed)"
         let chineseCurrency = "(?:港幣|港元|美元|日圓|人民幣|英鎊|歐元|澳元|加元|紐元|新加坡元|台幣|泰銖|韓元|円)"
-        let pattern = "(?:HK[\\$＄]|NT[\\$＄]|US[\\$＄]|[A-Z]{3}|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
+        let chineseNumber = "[零一二三四五六七八九十拾百佰千仟萬万億亿兩两点點]+"
+        // 分隔符用單一字元類星號，唔好多段 \s* 疊住俾
+        // 超長空白貼上觸發 backtracking 卡住列表渲染。
+        let separator = "[\\s\\u00A0:：=\\-−]*"
+        let pattern = "(?:HK ?[\\$＄]|NT ?[\\$＄]|US ?[\\$＄]|(?i:RM|Rp)|[A-Z]{3}|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
             + knownCodes + "|" + chineseCurrency
-            + "|[\\$＄¥￥£€₩฿]) ?-? ?"
-            + number
-            + "|" + number + " ?(?:"
+            + "|[\\$＄¥￥£€₩฿₹₱₫₽])" + separator
+            + number + "-?"
+            + "|" + chineseCurrency + "[\\s\\u00A0]*" + chineseNumber
+            + "(?:元|蚊|圓|円)?"
+            + "|" + chineseNumber + "[\\s\\u00A0]*(?:元|蚊|圓|円)"
+            + "|" + number + "[\\s\\u00A0]*(?:"
             + chineseCurrency
-            + "|元|蚊|圓|円|[\\$＄¥￥£€₩฿]|[A-Z]{3}(?![A-Z])|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
-            + knownCodes + "(?![A-Za-z]))"
+            + "|元|蚊|圓|円|[\\$＄¥￥£€₩฿₹₱₫₽]|[A-Z]{3}(?![A-Z])|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
+            + knownCodes + "(?![A-Za-z])|(?i:dollars?|bucks)(?![A-Za-z]))"
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
             // 遮罩 regex 唔可用嗰陣寧願成段遮，唔好原文出街。
             return "****"
@@ -77,7 +93,13 @@ extension FeatureStore {
         // 改認所有 Unicode 十進位數字＋全形分隔符；中文數字
         // 只遮帶元／蚊／圓／円後綴嘅金額串，唔好遮爛「一田」
         // 呢類商戶名。
+        // Overnight round70 fuzz3：中文數字帶貨幣前綴但冇
+        // 後綴（港幣一百二十八 已扣賬）以前繞過遮罩；
+        // 前綴本身已經講明係金額，成串一齊遮。
         let pattern = "\\p{Nd}[\\p{Nd},，]*(?:[.．]\\p{Nd}+)?"
+            + "|(?:港幣|港元|美元|日圓|人民幣|英鎊|歐元|澳元|加元|紐元|新加坡元|台幣|泰銖|韓元)"
+            + "\\s*[零一二三四五六七八九十拾百佰千仟萬万億亿兩两点點]+"
+            + "(?:\\s*(?:元|蚊|圓|円))?"
             + "|[零一二三四五六七八九十拾百佰千仟萬万億亿兩两]+"
             + "(?=\\s*(?:元|蚊|圓|円))"
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
@@ -202,9 +224,12 @@ enum CSVExporter {
         text.reserveCapacity(256 + transactions.count * 160)
         let formatter = ISO8601DateFormatter()
         for transaction in transactions {
-            let rawCode = transaction.currencyCode
-                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let code = rawCode.isEmpty ? "HKD" : rawCode
+            // Overnight round69 fuzz5：貨幣變體（全形
+            // 「ＵＳＤ」、內部空格「US D」、符號「us$」）
+            // 以前原樣匯出，再匯入認唔到跌 HKD，金額同
+            // 貨幣全錯；匯出先正規化（未知代碼照保留）。
+            let code = ChingCSVImporter
+                .normalizedCurrencyCode(transaction.currencyCode)
             // Overnight round2：除數跟 CurrencyMinorUnits（VND／
             // IDR 零位、KWD／BHD／OMR 三位），唔再淨認 JPY／KRW。
             let divisor = Int(CurrencyMinorUnits.divisor(for: code))

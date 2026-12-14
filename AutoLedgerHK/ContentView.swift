@@ -27,6 +27,23 @@ enum AppLockPolicy {
         false
     }
 
+    /// Overnight round70 fuzz3：開鎖之前要確認部機真係
+    /// 驗證得到（有設定密碼）——以前無條件寫入開關，
+    /// 冇密碼嘅機開咗之後下次開 app fail-closed 永遠
+    /// 入唔到，要去 iOS 設定設密碼先救得返。驗證唔到
+    /// 就唔俾開，開關彈返去關。
+    static func canEnableLock(canEvaluatePolicy: Bool) -> Bool {
+        canEvaluatePolicy
+    }
+
+    /// Overnight round70 fuzz3：關鎖係敏感設定變更，
+    /// 要再驗證一次先俾關——以前撳一下就關，部機解鎖
+    /// 狀態俾人攞住嗰陣可以靜靜雞拆走個鎖。驗證失敗
+    /// ／取消就保持開住。
+    static func shouldDisableLock(authenticated: Bool) -> Bool {
+        authenticated
+    }
+
     /// Overnight round3：部機生物辨識種類。以前鎖定畫面／設定
     /// 寫死 Face ID，Touch ID 機（例如 iPhone Duo）文案同圖示
     /// 同部機唔符。驗證本身用 .deviceOwnerAuthentication 一直

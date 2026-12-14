@@ -19,12 +19,17 @@ private enum CurrencyMinorUnits {
             "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
             "\u{00AD}"
         ]
+        // Round71 fuzz4：內部空白（NBSP／thin space 夾喺
+        // 代碼中間「HK\u{00A0}D」）以前 trim 唔走，認唔到
+        // 貨幣跌 HKD／兩位小數。代碼唔會有空白，一律剝走
+        // （同 app CurrencyMinorUnits.normalizedCode 一致）。
         return String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
+                    && !CharacterSet.whitespacesAndNewlines
+                        .contains($0)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
     }
 
@@ -122,13 +127,23 @@ enum WatchAmountParser {
         // Round55 fuzz3：空格千分位「1 234.50」同逗號同一
         // 把尺（同 app 金額欄 round52 一致）；逗號空格混用
         // 或者分組唔啱（「12 34」）照舊拒，唔食前綴入錯數。
+        // Round71 fuzz4：撇號千分位「1'234.50」（瑞士
+        // 收據，同 app 金額欄 round63 一致）同 NBSP／
+        // thin／narrow／全形空格千分位以前一律拒，Watch
+        // 照畫面入啱都入唔到。分隔符只可以同一種，混用
+        // 照舊拒（唔食前綴入錯數），分組規則不變。
         var integerDigits = integerPart
-        let hasComma = integerPart.contains(",")
-        let hasSpace = integerPart.contains(" ")
-        if hasComma && hasSpace { return nil }
-        if hasComma || hasSpace {
+        let separators: [Character] = [
+            ",", " ", "'", "\u{00A0}", "\u{2009}",
+            "\u{202F}", "\u{3000}"
+        ]
+        let used = separators.filter {
+            integerPart.contains($0)
+        }
+        if used.count > 1 { return nil }
+        if let separator = used.first {
             let groups = integerPart.split(
-                separator: hasComma ? "," : " ",
+                separator: separator,
                 omittingEmptySubsequences: false)
             guard let first = groups.first,
                   (1...3).contains(first.count),
@@ -476,8 +491,60 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
     /// Round55 fuzz3：語言變體（"EN"／" en "）以前跌返
     /// 中文標籤。
     static func isEnglishValue(_ raw: String?) -> Bool {
-        (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() == "en"
+        // Round71 fuzz4：en-US／en_US／english／全形／
+        // 零寬變體同 app canonicalLanguage 同一把尺，
+        // 以前淨認 "en"，變體跌返中文標籤。
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
+            "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
+            "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
+            "\u{00AD}"
+        ]
+        let value = String(String.UnicodeScalarView(
+            (raw ?? "").unicodeScalars.filter {
+                !invisible.contains($0)
+            }))
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        return value == "en" || value.hasPrefix("en-")
+            || value == "english"
+    }
+
+    /// Round71 fuzz4：快照 scalar 型別清洗（同 widget
+    /// snapshotInt 一把尺）：Bool／小數／字串當 0，唔好
+    /// integer(forKey:) 將 true 當待確認 1 筆。
+    static func snapshotInt(
+        _ defaults: UserDefaults, key: String
+    ) -> Int {
+        guard let number = defaults.object(forKey: key)
+                as? NSNumber,
+              String(cString: number.objCType) != "c" else {
+            return 0
+        }
+        let value = number.doubleValue
+        guard value.isFinite, value == value.rounded(),
+              value >= Double(Int.min),
+              value < Double(Int.max) else { return 0 }
+        return Int(value)
+    }
+
+    /// 快照日型別清洗：Bool／字串／未來太遠當冇快照。
+    static func snapshotDate(
+        _ defaults: UserDefaults
+    ) -> Date? {
+        guard let number = defaults.object(
+                forKey: "widgetSnapshotDay") as? NSNumber,
+              String(cString: number.objCType) != "c" else {
+            return nil
+        }
+        let value = number.doubleValue
+        guard value > 0, value.isFinite,
+              value <= Date().timeIntervalSince1970 + 86_400
+        else { return nil }
+        return Date(timeIntervalSince1970: value)
     }
 
     /// Round55 fuzz3：context 金額型別清洗。Bool 以前
@@ -519,20 +586,24 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
               d.object(forKey: "widgetSnapshotDay") != nil else { return nil }
         var snap = Snapshot()
         let cal = Calendar.current
-        let day = d.object(forKey: "widgetSnapshotDay") as? Double
-        let snapDate = day.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        let snapDate = Self.snapshotDate(d)
         if snapDate.map({ cal.isDateInToday($0) }) == true {
-            snap.today = max(0, d.integer(forKey: "widgetTodayExpenseMinor"))
+            snap.today = max(0, Self.snapshotInt(
+                d, key: "widgetTodayExpenseMinor"))
         }
         if let dt = snapDate, isSameMondayWeek(dt, Date(), calendar: cal) {
-            snap.week = max(0, d.integer(forKey: "widgetWeekExpenseMinor"))
+            snap.week = max(0, Self.snapshotInt(
+                d, key: "widgetWeekExpenseMinor"))
         }
         if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
-            snap.month = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
+            snap.month = max(0, Self.snapshotInt(
+                d, key: "widgetMonthExpenseMinor"))
         }
-        snap.budget = max(0, d.integer(forKey: "widgetBudgetMinor"))
+        snap.budget = max(0, Self.snapshotInt(
+            d, key: "widgetBudgetMinor"))
         snap.pending = min(999_999,
-                           max(0, d.integer(forKey: "widgetPendingCount")))
+                           max(0, Self.snapshotInt(
+                               d, key: "widgetPendingCount")))
         snap.hide = d.bool(forKey: "widgetHideBalances")
         snap.currency = Self.sanitizedCurrency(
             d.string(forKey: "widgetDisplayCurrency"))
@@ -606,7 +677,40 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         guard !context.isEmpty else { return }
         var snap = Snapshot()
         let cal = Calendar.current
-        let snapshotDay = context["widgetSnapshotDay"] as? Double
+        // Round71 fuzz4：部分／損壞 context 守衛。phone
+        // 正常 context 一定齊 9 個 key；以前淨係驗快照日，
+        // 缺金額／hide／貨幣／語言 key 嘅 context 照套用
+        // 兼寫入 group——金額歸零、hide 跌 false 露金額、
+        // 貨幣跌 HKD，complication 啱嘅數字俾一份壞
+        // context 洗走。核心 key 缺失或者型別唔啱成份唔要。
+        let numericKeys = [
+            "widgetTodayExpenseMinor", "widgetWeekExpenseMinor",
+            "widgetMonthExpenseMinor", "widgetBudgetMinor",
+            "widgetPendingCount"
+        ]
+        for key in numericKeys {
+            guard let number = context[key] as? NSNumber,
+                  String(cString: number.objCType) != "c",
+                  number.doubleValue.isFinite,
+                  number.doubleValue
+                    == number.doubleValue.rounded()
+            else { return }
+        }
+        guard context["widgetHideBalances"] is Bool
+                || context["widgetHideBalances"] is NSNumber,
+              context["widgetDisplayCurrency"] is String,
+              context["widgetLanguage"] is String
+        else { return }
+        // 快照日型別：Bool true 以前 as? Double 可能當
+        // 1.0（1970）通過 >0 守衛，成份金額遮罩歸零再
+        // 寫入 group。只收非 Bool NSNumber。
+        let snapshotDay: Double? = {
+            guard let number = context["widgetSnapshotDay"]
+                    as? NSNumber,
+                  String(cString: number.objCType) != "c"
+            else { return nil }
+            return number.doubleValue
+        }()
         // Round43 fuzz：冇有效快照日（缺 key／0／NaN／
         // 未來好遠）嘅 context 係損壞或者唔完整——以前照
         // 套用兼寫入 group（金額全歸零、snapshotDay 改
@@ -630,7 +734,10 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         snap.budget = max(0, Self.contextInt(context["widgetBudgetMinor"]))
         snap.pending = min(999_999,
                            max(0, Self.contextInt(context["widgetPendingCount"])))
-        snap.hide = context["widgetHideBalances"] as? Bool ?? false
+        // hide 只認 Bool／非零 NSNumber；字串嗰啲上面
+        // 已經成份拒咗，唔會跌 false 露金額。
+        snap.hide = (context["widgetHideBalances"] as? NSNumber)
+            .map { $0.doubleValue != 0 } ?? false
         snap.currency = Self.sanitizedCurrency(
             context["widgetDisplayCurrency"] as? String)
         snap.english = Self.isEnglishValue(

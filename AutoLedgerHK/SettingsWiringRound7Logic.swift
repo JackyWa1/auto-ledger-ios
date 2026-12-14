@@ -29,7 +29,22 @@ import SwiftUI
 /// dark／日期 default，同以前 default 分支一致）。
 enum SettingsValuePolicy {
     private static func normalized(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round70 fuzz3：全形（ｅｎ／ｌｉｇｈｔ／
+        // ｓｌａｓｈ－ｙｍｄ，中文輸入法／手寫備份常見）同
+        // 不可見格式字元（en+零寬）以前認唔到，揀繁中出
+        // 英文、外觀跌深色、Picker 空白，同 round47 同一
+        // 類問題嘅新寫法。先剝不可見、width folding 先比。
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{00AD}", "\u{180E}", "\u{200B}", "\u{200C}",
+            "\u{200D}", "\u{200E}", "\u{200F}", "\u{202A}",
+            "\u{202B}", "\u{202C}", "\u{202D}", "\u{202E}",
+            "\u{2060}", "\u{2066}", "\u{2067}", "\u{2068}",
+            "\u{2069}", "\u{FEFF}"
+        ]
+        return String(String.UnicodeScalarView(
+            raw.unicodeScalars.filter { !invisible.contains($0) }))
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "_", with: "-")
     }
@@ -41,7 +56,12 @@ enum SettingsValuePolicy {
             || value == "english" {
             return "en"
         }
+        // Round70 fuzz3：「中文」／粵語 locale（yue-HK，香港
+        // 裝置語言寫法）以前跌跟系統，英文系統揀中文都出英文。
         if value == "zh" || value.hasPrefix("zh-")
+            || value == "yue" || value.hasPrefix("yue-")
+            || value == "cantonese"
+            || value == "中文" || value == "粵語" || value == "广东话"
             || value == "繁體中文" || value == "简体中文"
             || value == "繁体中文" {
             return "zh-Hant"
@@ -52,29 +72,62 @@ enum SettingsValuePolicy {
 
     /// "dark" / "light" / "system"。
     static func canonicalAppearance(_ raw: String) -> String {
+        // Round70 fuzz3：中文／auto 寫法（淺色／深色／
+        // 跟隨系統／auto）以前全部跌深色——揀跟隨系統
+        // 嘅備份還原完變深色，仲唔知點解。
         switch normalized(raw) {
-        case "light": return "light"
-        case "system": return "system"
+        case "light", "淺色", "浅色": return "light"
+        case "system", "auto", "跟隨系統", "跟随系统": return "system"
         default: return "dark"
         }
     }
 
     /// 備份白名單用：變體認得先套用，真怪值唔好覆寫現有設定。
     static func isRecognizedAppearance(_ raw: String) -> Bool {
-        ["dark", "light", "system"].contains(normalized(raw))
+        ["dark", "light", "system", "auto", "淺色", "浅色",
+         "深色", "跟隨系統", "跟随系统"].contains(normalized(raw))
     }
 
     static func isRecognizedDateFormat(_ raw: String) -> Bool {
-        ["default", "slash-ymd", "slash-dmy"].contains(normalized(raw))
+        ["default", "slash-ymd", "slash-dmy",
+         "yyyy/mm/dd", "dd/mm/yyyy"].contains(normalized(raw))
     }
 
     /// "default" / "slash-ymd" / "slash-dmy"。
     static func canonicalDateFormat(_ raw: String) -> String {
+        // Round70 fuzz3：手寫備份用 pattern 本身
+        // （yyyy/mm/dd）以前認唔到跌預設。
         switch normalized(raw) {
-        case "slash-ymd": return "slash-ymd"
-        case "slash-dmy": return "slash-dmy"
+        case "slash-ymd", "yyyy/mm/dd": return "slash-ymd"
+        case "slash-dmy", "dd/mm/yyyy": return "slash-dmy"
         default: return "default"
         }
+    }
+}
+
+/// Overnight round70 fuzz3：顯示貨幣 Picker 只有九個 tag，
+/// 但備份白名單認 fallbackExchangeRates 全部貨幣（AUD／
+/// SGD／MOP…）——還原一份 AUD 備份之後 Picker tag 對唔上
+/// 變空白，用戶唔知而家顯示緊邊種貨幣；defaults 寫小寫
+/// 「jpy」一樣空白。Picker 選項要包埋目前值（正規化後
+/// 係三字代碼先包，垃圾長字串唔好入 Picker 撐爆版面）。
+enum DisplayCurrencyPickerPolicy {
+    static let baseCodes = ["HKD", "USD", "JPY", "KRW", "THB",
+                            "TWD", "CNY", "EUR", "GBP"]
+
+    static func codes(current: String) -> [String] {
+        let normalized = current
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        guard normalized.count == 3,
+              normalized.unicodeScalars.allSatisfy({
+                  $0.value >= 65 && $0.value <= 90
+              }),
+              !baseCodes.contains(normalized) else {
+            return baseCodes
+        }
+        return baseCodes + [normalized]
     }
 }
 

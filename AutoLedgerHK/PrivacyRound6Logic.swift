@@ -53,7 +53,11 @@ enum DeepLinkPolicy {
     /// 3 戶口、4 設定）。summary／categories 去統計頁，
     /// pending／recent 去帳目頁；唔合格目的地回 nil。
     static func tabIndex(for destination: String) -> Int? {
-        switch destination {
+        // Round71 fuzz4：目的地變體（" Pending "／全形，損壞
+        // defaults／舊版寫入）同 notificationDestination 同一
+        // 把尺——以前呢度 exact 對唔上回 nil，ContentView
+        // 消費嗰陣成個目的地靜靜丟棄，撳通知冇反應。
+        switch normalizedToken(destination) {
         case "summary", "categories":
             return 1
         case "pending", "recent":
@@ -67,7 +71,7 @@ enum DeepLinkPolicy {
 
     /// pending 目的地要喺帳目頁開埋待確認列表。
     static func opensPendingList(for destination: String) -> Bool {
-        destination == "pending"
+        normalizedToken(destination) == "pending"
     }
 
     /// Round31：summary／categories 講緊今個月，統計頁要返
@@ -75,13 +79,14 @@ enum DeepLinkPolicy {
     /// 睇緊舊月份／收入方向，撳 widget 落去見到嘅數同 widget
     /// 完全對唔上，以為 widget 計錯。
     static func resetsStats(for destination: String) -> Bool {
-        destination == "summary" || destination == "categories"
+        let normalized = normalizedToken(destination)
+        return normalized == "summary" || normalized == "categories"
     }
 
     /// Round31：recent 講緊最近交易，帳目頁要返今個月每日
     /// 列表（清搜尋），唔好停喺舊月份／搜尋結果。
     static func resetsLedger(for destination: String) -> Bool {
-        destination == "recent"
+        normalizedToken(destination) == "recent"
     }
 
     /// Round31：撳通知去邊。以前 delegate 冇 didReceive，

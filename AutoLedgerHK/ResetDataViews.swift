@@ -67,11 +67,16 @@ enum DataResetter {
         // 超長貼上（成段文字）直接拒，唔好每次打字都對成
         // 段嘢做 folding。清 空／reset please 照舊拒。
         guard text.unicodeScalars.count <= 64 else { return false }
+        // Overnight round70 fuzz3：補 soft hyphen／Mongolian
+        // vowel separator／變體選擇符（複製自網頁排版
+        // 常見），同 round47 同一類貼上寫法。
         let invisible: Set<Unicode.Scalar> = [
+            "\u{00AD}", "\u{180E}",
             "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
             "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
             "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
-            "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}"
+            "\u{2067}", "\u{2068}", "\u{2069}",
+            "\u{FE0E}", "\u{FE0F}", "\u{FEFF}"
         ]
         let cleaned = String(String.UnicodeScalarView(
             text.unicodeScalars.filter { !invisible.contains($0) }))

@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import LocalAuthentication
 import UIKit
 #if canImport(WidgetKit)
 import WidgetKit
@@ -97,7 +98,12 @@ enum WidgetSnapshot {
         // call，5000 筆排序係最貴嗰步。排序規則不變：
         // createdAt 倒序、同時間 fingerprint 正序。
         var recentTx: [LedgerTransaction] = []
-        var catTotals: [String: Int] = [:]
+        // Round71 fuzz4：分類按身份合併（同統計頁
+        // resolvedCategory 一把尺）——以前 exact 名做 key，
+        // 「餐饮／餐飲／Dining／餐飲+零寬」喺 widget donut
+        // 出幾行同一分類，佔比拆散同 app 統計對唔上。
+        // key 用身份、顯示名優先 canonical 內置名。
+        var catTotals: [String: (name: String, total: Int)] = [:]
         // 帳本名用 ledgerMatches 身份比對（大小寫／全形／空白變體
         // 同一帳本），同全 app 一致——以前 exact match，備份合併入嚟
         // 嘅「family 」交易統計頁計到、Widget 全部 0。
@@ -137,8 +143,25 @@ enum WidgetSnapshot {
                         // Round16：全空格自訂名以前喺 widget donut
                         // 出一行空白分類，同 app 篩選對唔上。
                         let cat = transaction.displayedCategoryName
-                        catTotals[cat] = FeatureStore.saturatingAddMinor(
-                            catTotals[cat, default: 0], converted)
+                        let identity = LedgerSearch.identityKey(cat)
+                        let display = CategoryBudgetStore
+                            .canonicalCategoryRaw(cat) ?? cat
+                        if var existing = catTotals[identity] {
+                            existing.total = FeatureStore
+                                .saturatingAddMinor(
+                                    existing.total, converted)
+                            // canonical 名贏變體寫法，顯示穩定。
+                            if CategoryBudgetStore
+                                .canonicalCategoryRaw(existing.name)
+                                == nil,
+                               CategoryBudgetStore
+                                .canonicalCategoryRaw(display) != nil {
+                                existing.name = display
+                            }
+                            catTotals[identity] = existing
+                        } else {
+                            catTotals[identity] = (display, converted)
+                        }
                     }
                     if transaction.createdAt <= reference && transaction.createdAt > recentDate {
                         recentDate = transaction.createdAt
@@ -177,18 +200,22 @@ enum WidgetSnapshot {
         }
         // 同額用名稱定序，唔係 dictionary 排序令分類次序／顏色每次跳。
         // 換算後 0／負數嘅分類唔出，唔係 donut 會有 0% 行。
-        let sortedCats = catTotals.filter { $0.value > 0 }.sorted {
-            $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key
+        let sortedCats = catTotals.values.filter { $0.total > 0 }.sorted {
+            $0.total != $1.total ? $0.total > $1.total : $0.name < $1.name
         }
         var categories = sortedCats.prefix(3).map {
-            CategoryItem(name: $0.key, nameEn: DisplayNames.english($0.key), minor: $0.value)
+            CategoryItem(name: $0.name, nameEn: DisplayNames.english($0.name), minor: $0.total)
         }
         let othersMinor = sortedCats.dropFirst(3).reduce(0) {
-            FeatureStore.saturatingAddMinor($0, $1.value)
+            FeatureStore.saturatingAddMinor($0, $1.total)
         }
         if othersMinor > 0 {
             // 「其他」本身入咗頭 3 名嗰陣要合併，唔好出兩行同名分類。
-            if let i = categories.firstIndex(where: { $0.name == "其他" }) {
+            if let i = categories.firstIndex(where: {
+                LedgerSearch.identityKey($0.name)
+                    == LedgerSearch.identityKey("其他")
+                    || LedgerSearch.identityKey($0.name) == "others"
+            }) {
                 categories[i].minor = FeatureStore.saturatingAddMinor(
                     categories[i].minor, othersMinor)
             } else {
@@ -346,6 +373,17 @@ enum WidgetSnapshot {
         return live.count == 1 ? live[0] : nil
     }
 
+    /// Round71 fuzz4：排隊 fingerprint 清洗（同 widget
+    /// sanitizedPending 同一把尺）。快照 fingerprint 夾
+    /// 空白／零寬嗰陣，widget 樂觀移除咗嗰筆先排隊，
+    /// app 呢邊 exact fetch 對唔上 store 入面原 fingerprint，
+    /// 確認靜靜唔見（widget 數字加咗、帳冇入）。剝不可見
+    /// ＋trim 先查；真 fingerprint 唔會有呢啲字元。
+    static func cleanedQueuedFingerprint(_ raw: String) -> String {
+        LedgerSearch.strippingInvisibleFormatCharacters(raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Round55 fuzz3：排隊動作名正規化（大小寫／padded／
     /// 全形）。以前 "Confirm"／" confirm " 對唔上就跳過，
     /// 跟住成份 queue 清走，widget 嗰下確認靜靜唔見咗
@@ -375,8 +413,16 @@ enum WidgetSnapshot {
     @MainActor
     static func applyQueuedWidgetActions() {
         guard let defaults = UserDefaults(suiteName: SharedModelContainer.appGroupID),
-              let raw = defaults.string(forKey: "widgetQueuedActionsJSON"),
-              let data = raw.data(using: .utf8),
+              let raw = defaults.string(forKey: "widgetQueuedActionsJSON") else { return }
+        // Round71 fuzz4：同 widget decodeList 一致封頂
+        // 2MB——損壞 defaults 寫入幾 MB queue 以前每次開
+        // app 都成份 decode 一次先 prefix 1000。超限當
+        // 損壞清走，唔好每次重試。
+        guard raw.count <= 2_000_000 else {
+            defaults.removeObject(forKey: "widgetQueuedActionsJSON")
+            return
+        }
+        guard let data = raw.data(using: .utf8),
               // Round55 fuzz3：逐筆容錯（見 FailableDecodable）
               // ＋封頂 1000 筆（快照待確認上限 100，正常
               // queue 唔會多過幾百；損壞超長 queue 唔好
@@ -409,10 +455,12 @@ enum WidgetSnapshot {
         for action in actions {
             guard let actionName = Self.normalizedQueuedAction(
                 action.action) else { continue }
-            let actionKey = actionName + "|" + action.fingerprint
+            let fingerprint = Self.cleanedQueuedFingerprint(
+                action.fingerprint)
+            guard !fingerprint.isEmpty else { continue }
+            let actionKey = actionName + "|" + fingerprint
                 + "|" + String(action.date ?? 0)
             guard seenActions.insert(actionKey).inserted else { continue }
-            let fingerprint = action.fingerprint
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
             )
@@ -1607,7 +1655,11 @@ struct CurrencyView: View {
         featureForm(title: AppLanguage.text("多貨幣換算", "Multi-Currency Conversion", code: appLanguage)) {
             Section(AppLanguage.text("顯示貨幣", "Display currency", code: appLanguage)) {
                 Picker(AppLanguage.text("顯示貨幣", "Display currency", code: appLanguage), selection: $displayCurrency) {
-                    ForEach(["HKD", "USD", "JPY", "KRW", "THB", "TWD", "CNY", "EUR", "GBP"], id: \.self) { code in
+                    // Overnight round70 fuzz3：目前值唔喺九個
+                    // 基本 tag 入面（備份還原 AUD／SGD 等）
+                    // 以前 Picker 空白；包埋目前值先顯示到。
+                    ForEach(DisplayCurrencyPickerPolicy.codes(
+                        current: displayCurrency), id: \.self) { code in
                         Text(code).tag(code)
                     }
                 }
@@ -1665,7 +1717,18 @@ struct CurrencyView: View {
             }
             .listRowBackground(Theme.card)
         }
-        .onAppear { rates = FeatureStore.exchangeRates }
+        .onAppear {
+            rates = FeatureStore.exchangeRates
+            // Overnight round70 fuzz3：defaults 寫小寫／全形
+            // （jpy／ＪＰＹ）嗰陣 @AppStorage 原始值對唔上
+            // Picker tag 變空白；入頁寫返正規值（同一般
+            // 設定頁 round47 處理一致）。垃圾值唔係三字
+            // 代碼就跌返 HKD，唔好留住換算當 1.0 嘅怪碼。
+            let canonical = FeatureStore.displayCurrency
+            displayCurrency = DisplayCurrencyPickerPolicy
+                .codes(current: canonical).contains(canonical)
+                ? canonical : "HKD"
+        }
     }
 }
 
@@ -2103,21 +2166,95 @@ extension Color {
 struct SecurityView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var enabled = false
+    @State private var message = ""
+    // 彈返開關嗰陣 onChange 會再觸發，呢個旗分開
+    // 「用戶撳」同「程式還原」，唔好還原嗰陣又驗證一次。
+    @State private var reverting = false
 
     var body: some View {
         featureForm(title: AppLanguage.text("生物辨識鎖", "Biometric Lock", code: appLanguage)) {
             Section {
                 Toggle(AppLanguage.text("開 app 需要生物辨識（Face ID / Touch ID）/ 密碼", "Require biometrics (Face ID / Touch ID) / passcode to open the app", code: appLanguage), isOn: $enabled)
                     .onChange(of: enabled) { _, newValue in
-                        FeatureStore.faceIDEnabled = newValue
+                        if reverting {
+                            reverting = false
+                            return
+                        }
+                        if newValue {
+                            // Overnight round70 fuzz3：部機冇設
+                            // 定密碼就唔俾開——以前照寫入，
+                            // 下次開 app fail-closed 入唔到。
+                            let canEvaluate = LAContext()
+                                .canEvaluatePolicy(
+                                    .deviceOwnerAuthentication,
+                                    error: nil)
+                            if AppLockPolicy.canEnableLock(
+                                canEvaluatePolicy: canEvaluate) {
+                                FeatureStore.faceIDEnabled = true
+                                message = ""
+                            } else {
+                                reverting = true
+                                enabled = false
+                                message = AppLanguage.text(
+                                    "呢部機未設定密碼，開唔到生物辨識鎖。請先去 iOS 設定設定密碼，再返嚟開。",
+                                    "This device has no passcode set, so the biometric lock cannot be enabled. Set a passcode in iOS Settings first, then come back.",
+                                    code: appLanguage)
+                            }
+                        } else {
+                            // Overnight round70 fuzz3：關鎖要
+                            // 再驗證一次，唔好部機解鎖狀態
+                            // 俾人攞住就靜靜雞拆走個鎖。
+                            // 先還原開關，驗證成功先真關。
+                            reverting = true
+                            enabled = true
+                            let context = LAContext()
+                            context.evaluatePolicy(
+                                .deviceOwnerAuthentication,
+                                localizedReason: AppLanguage.text(
+                                    "驗證後關閉生物辨識鎖",
+                                    "Verify to turn off the biometric lock",
+                                    code: appLanguage)) { success, _ in
+                                DispatchQueue.main.async {
+                                    if AppLockPolicy.shouldDisableLock(
+                                        authenticated: success) {
+                                        FeatureStore.faceIDEnabled = false
+                                        reverting = true
+                                        enabled = false
+                                        message = ""
+                                    } else {
+                                        message = AppLanguage.text(
+                                            "驗證唔成功，生物辨識鎖保持開啟。",
+                                            "Verification didn't succeed — the biometric lock stays on.",
+                                            code: appLanguage)
+                                    }
+                                }
+                            }
+                        }
                     }
                 Text(AppLanguage.text("開啟之後，每次開 app 都要驗證先睇到帳目。", "Once enabled, you'll need to verify every time you open the app to see your ledger.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(Theme.expense)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .listRowBackground(Theme.card)
         }
-        .onAppear { enabled = FeatureStore.faceIDEnabled }
+        .onAppear {
+            // Overnight round72 audit：入頁載入唔係用戶撳開關，
+            // 唔好觸發 onChange 嘅開鎖驗證——以前鎖開住但部機
+            // 之後刪咗密碼嗰陣，入頁就彈返開關兼出錯誤訊息，
+            // 但 faceIDEnabled 其實仲係 true，畫面同真狀態唔一致，
+            // 用戶仲冇得經開關熄返個鎖。
+            let stored = FeatureStore.faceIDEnabled
+            if enabled != stored {
+                reverting = true
+                enabled = stored
+            }
+        }
     }
 }
 

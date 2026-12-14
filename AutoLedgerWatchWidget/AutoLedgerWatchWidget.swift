@@ -16,12 +16,17 @@ private enum CurrencyMinorUnits {
             "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
             "\u{00AD}"
         ]
+        // Round71 fuzz4：內部空白（NBSP／thin space 夾喺
+        // 代碼中間「HK\u{00A0}D」）以前 trim 唔走，認唔到
+        // 貨幣跌 HKD／兩位小數。代碼唔會有空白，一律剝走
+        // （同 app CurrencyMinorUnits.normalizedCode 一致）。
         return String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
+                    && !CharacterSet.whitespacesAndNewlines
+                        .contains($0)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
     }
 
@@ -174,26 +179,56 @@ struct WatchProvider: TimelineProvider {
                            currency: "HKD", isEnglish: false)
         guard let d = UserDefaults(suiteName: resolvedAppGroupID(requested: "group.com.wong.autoledger.watch")) else { return e }
         let cal = Calendar.current
-        let day = d.object(forKey: "widgetSnapshotDay") as? Double
-        let snap = day.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        // Round71 fuzz4：scalar 型別清洗（同 widget／
+        // Watch app 一把尺）——Bool 快照日／金額、未來
+        // 太遠快照、語言變體 en-US 以前全部跌錯分支。
+        let snap: Date? = {
+            guard let number = d.object(
+                    forKey: "widgetSnapshotDay") as? NSNumber,
+                  String(cString: number.objCType) != "c"
+            else { return nil }
+            let value = number.doubleValue
+            guard value > 0, value.isFinite,
+                  value <= Date().timeIntervalSince1970 + 86_400
+            else { return nil }
+            return Date(timeIntervalSince1970: value)
+        }()
+        func snapshotInt(_ key: String) -> Int {
+            guard let number = d.object(forKey: key)
+                    as? NSNumber,
+                  String(cString: number.objCType) != "c"
+            else { return 0 }
+            let value = number.doubleValue
+            guard value.isFinite, value == value.rounded(),
+                  value >= Double(Int.min),
+                  value < Double(Int.max) else { return 0 }
+            return Int(value)
+        }
         if snap.map({ cal.isDateInToday($0) }) == true {
-            e.todayMinor = max(0, d.integer(forKey: "widgetTodayExpenseMinor"))
+            e.todayMinor = max(0, snapshotInt("widgetTodayExpenseMinor"))
         }
         if let s = snap, isSameMondayWeek(s, Date(), calendar: cal) {
-            e.weekMinor = max(0, d.integer(forKey: "widgetWeekExpenseMinor"))
+            e.weekMinor = max(0, snapshotInt("widgetWeekExpenseMinor"))
         }
         if snap.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
-            e.monthMinor = max(0, d.integer(forKey: "widgetMonthExpenseMinor"))
+            e.monthMinor = max(0, snapshotInt("widgetMonthExpenseMinor"))
         }
-        e.budgetMinor = max(0, d.integer(forKey: "widgetBudgetMinor"))
+        e.budgetMinor = max(0, snapshotInt("widgetBudgetMinor"))
         e.pendingCount = min(999_999,
-                             max(0, d.integer(forKey: "widgetPendingCount")))
+                             max(0, snapshotInt("widgetPendingCount")))
         e.hideBalances = d.bool(forKey: "widgetHideBalances")
         e.currency = d.string(forKey: "widgetDisplayCurrency") ?? "HKD"
         // Round55 fuzz3：語言變體（"EN"／" en "）唔好跌返中文。
-        e.isEnglish = (d.string(forKey: "widgetLanguage") ?? "")
+        // Round71 fuzz4：en-US／en_US／english／全形同 app
+        // canonicalLanguage 一把尺。
+        let language = (d.string(forKey: "widgetLanguage") ?? "")
+            .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() == "en"
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        e.isEnglish = language == "en"
+            || language.hasPrefix("en-")
+            || language == "english"
         return e
     }
 }
