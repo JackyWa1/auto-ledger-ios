@@ -224,6 +224,18 @@ enum BankMessageParser {
         if isLoanPointsFamilyLegalNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係貸款／積分／家庭照顧／牌照法律狀態通知，未有實際交易，已忽略", "Looks like a loan / points / family-care / licence-legal status notice — ignored")), .failedOrDue)
         }
+        // Overnight round89 (l) 公用事業電訊／交通／政府學校／
+        // 醫療保險索償／退款爭議／跨境錢包／薪酬強積金未郁錢
+        // 通知：保險公司直接向醫院付款（用戶毋須付款）、保費
+        // 假期毋須繳付、退款申請已提出等商戶回覆、電費車費
+        // 將於下月調整、爭議款項調查進行中未有暫時存入、薪金
+        // 上調下期生效。以前當支出／收入／轉賬靜默入帳，真
+        // 郁錢嗰陣雙重計算。守衛自己認完成字眼放行，control
+        // （電費已繳付夾下期預計、索償已存入夾保單到期、退款
+        // 已退回夾爭議結案、薪金已入賬夾強積金結餘）唔吞。
+        if isUtilityTransportClaimNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係公用事業／交通／保險索償／退款爭議／薪酬狀態通知，未有實際交易，已忽略", "Looks like a utility / transport / insurance-claim / refund-dispute / salary status notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -2080,6 +2092,75 @@ enum BankMessageParser {
            !containsAny(lower, ["客戶退款", "客户退款",
                                 "退回客戶", "退回客户"]) {
             direction = .income
+            directionAmbiguous = false
+        }
+        // Overnight round89：公用事業交通／政府學校／醫療／
+        // 保險索償／退款爭議／跨境俾出去嘅方向覆寫。英文
+        // tunnel toll 已扣除以前跌做轉賬（HKeToll 前綴先認到）；
+        // 學費雜費／治療費轉賬至學校／治療中心係俾外人，唔係
+        // 自己戶口轉賬；訂金已付款夾爽約不設退款俾「退款」
+        // 拗做收入；爭議不成立暫時退款已從戶口扣除係錢出
+        // （chargeback clawback，唔係轉賬）；轉賬至內地親友
+        // 收款人媽媽係俾家人，唔係自己戶口轉賬（跨境匯款至
+        // 內地冇親友字眼跟 round65 照轉賬）；學費已扣除夾
+        // 助學金申請審批中俾申請字眼拗做收入。
+        if containsAny(lower, ["tunnel toll", "toll fee",
+                               "toll charge"]),
+           containsAny(lower, ["deducted", "debited",
+                               "has been charged", "paid"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["雜費", "杂费", "治療費", "治疗费",
+                               "學費", "学费", "診金", "诊金",
+                               "檢查費", "检查费"]),
+           containsAny(lower, ["已轉賬至學校", "已转帐至学校",
+                               "已轉帳至學校", "已轉賬至治療",
+                               "已转帐至治疗", "已轉賬至診所",
+                               "已轉賬至醫院", "已轉賬至幼稚園"]),
+           !containsAny(lower, ["收到", "已收到", "退回"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["不設退款", "不设退款",
+                               "不可退款", "no refund"]),
+           containsAny(lower, ["已付款", "付款成功",
+                               "已繳付", "已扣賬", "已扣除"]),
+           !containsAny(lower, ["已退回", "退款已", "已存入"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["爭議不成立", "争议不成立",
+                               "暫時退款", "暂时退款",
+                               "chargeback reversed",
+                               "provisional credit reversed"]),
+           containsAny(lower, ["已從", "已从", "扣除",
+                               "已扣賬", "已扣款", "reversed"]),
+           !containsAny(lower, ["暫時存入", "暂时存入"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["轉賬至內地親友", "转帐至内地亲友",
+                               "轉賬至親友", "转帐至亲友",
+                               "轉賬俾媽媽", "转帐给妈妈",
+                               "轉賬俾爸爸", "轉賬俾家人"]),
+           containsAny(lower, ["已成功", "成功", "已轉賬",
+                               "已转帐"]),
+           !containsAny(lower, ["收到", "已收到"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["學費", "学费", "診金", "诊金",
+                               "雜費", "杂费", "保費", "保费",
+                               "電費", "电费", "治療費", "治疗费"]),
+           containsAny(lower, ["已扣除", "已付款", "已繳付",
+                               "付款成功", "已扣賬"]),
+           containsAny(lower, ["申請審批中", "申请审批中",
+                               "審批中", "审批中",
+                               "申請處理中", "申请处理中"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帐",
+                                "已退回"]) {
+            direction = .expense
             directionAmbiguous = false
         }
         // Parser round9：PPS／EPS／ATM 繳費渠道完成
@@ -19560,6 +19641,11 @@ enum BankMessageParser {
         if pendingNotice {
             return !containsAny(lower, [
                 "退款已入賬", "退款已入帳", "已退款",
+                // Overnight round89 probe：「退款申請已提交，
+                // 退款 HKD 450 已退回你的戶口」已退回係真完成，
+                // 以前俾 pending 判斷吞走（申請未退回冇已退回，
+                // 照忽略）。
+                "已退回", "退回你的戶口", "退回你的户口",
                 "沖正已入賬", "拒付已入賬", "refund credited",
                 "chargeback credited", "reversal credited"
             ]) && !isChargebackRedebit(lower)
@@ -20209,6 +20295,102 @@ enum BankMessageParser {
                                "費用將調整", "费用将调整",
                                "收費將調整", "收费将调整"]),
            containsAny(lower, ["生效", "下月", "下个月"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Overnight round89：公用事業電訊／交通營運商／政府
+    /// 學校／醫療／保險索償／退款 chargeback／跨境電子錢包／
+    /// 薪酬花紅強積金未郁錢通知（corpus9）：
+    /// (a) 保險公司已直接向醫院支付＋毋須付款——錢冇經用戶
+    /// 戶口，唔係用戶支出（自己俾自付額／診金照入）；
+    /// (b) 保費假期＋毋須繳付——今期冇俾錢；
+    /// (c) 已向商戶提出退款申請＋等待回覆——退款未退回，
+    /// 以前俾「已」字拗做收入（真退回已退回戶口照入）；
+    /// (d) 電費／車費／收費將於下月調整——未繳新價（round81
+    /// 只認月費將調整／將調整至，電費將於下月調整漏咗）；
+    /// (e) 爭議款項調查進行中＋未有暫時存入——錢未郁（暫時
+    /// 存入戶口嘅 provisional credit 照入收入）；
+    /// (f) 薪金上調／薪酬調整下月下期生效——未出糧。
+    /// (a)(b)(c) 本身有完成／申請字眼，先判；(d)(e)(f) 有真
+    /// 完成字眼（已繳付／已存入／已退回／已入賬…）放行照入。
+    private static func isUtilityTransportClaimNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["直接向醫院支付", "直接向医院支付",
+                               "直接支付予醫院", "直接支付予医院",
+                               "directly to the hospital",
+                               "direct settlement"]),
+           containsAny(lower, ["毋須付款", "毋须付款",
+                               "毋須繳付", "毋须缴付",
+                               "無需付款", "无需付款",
+                               "no payment required",
+                               "保險公司", "保险公司",
+                               "insurer"]),
+           // Overnight round89 probe：直接結算夾真索償已存入
+           // 用戶戶口／自付額已付款，嗰截係用戶錢，唔可以
+           // 成條吞（金額揀邊個交返金額候選＋待確認）。
+           !containsAny(lower, ["已存入你的", "已存入戶口",
+                                "已存入户口", "已入賬", "已入帐",
+                                "自付額", "自付额"]) {
+            return true
+        }
+        if containsAny(lower, ["保費假期", "保费假期",
+                               "premium holiday"]),
+           containsAny(lower, ["毋須繳付", "毋须缴付",
+                               "毋須付款", "毋须付款",
+                               "無需繳付", "无需缴付"]) {
+            return true
+        }
+        if containsAny(lower, ["提出退款申請", "提出退款申请",
+                               "退款申請已提交", "退款申请已提交",
+                               "已申請退款", "已申请退款"]),
+           containsAny(lower, ["等待", "等候", "回覆", "回复",
+                               "處理中", "处理中", "審批中",
+                               "审批中"]),
+           !containsAny(lower, ["已退回", "已存入", "已入賬",
+                                "已入帐", "退款成功"]) {
+            return true
+        }
+        if containsAny(lower, [
+            "付款成功", "已付款", "已扣賬", "已扣款", "已扣除",
+            "繳付成功", "已繳付", "已入賬", "已入帳", "已存入",
+            "已發放", "已发放", "已退回", "轉賬成功", "已轉賬",
+            "增值成功", "已成功", "has been credited",
+            "credited to your", "payment successful",
+            "paid successfully", "debited successfully"
+        ]) {
+            return false
+        }
+        if containsAny(lower, ["電費", "电费", "車費", "车费",
+                               "收費", "收费", "月費", "月费",
+                               "費用", "费用", "票價", "票价"]),
+           containsAny(lower, ["將於下月調整", "将于下月调整",
+                               "將調整", "将调整",
+                               "下月起調整", "下月起调整",
+                               "下月調整", "下月调整"]) {
+            return true
+        }
+        if containsAny(lower, ["爭議款項", "争议款项",
+                               "爭議交易", "争议交易",
+                               "disputed transaction",
+                               "chargeback"]),
+           containsAny(lower, ["調查進行中", "调查进行中",
+                               "調查中", "调查中",
+                               "under investigation",
+                               "investigation in progress"]),
+           !containsAny(lower, ["暫時存入", "暂时存入",
+                                "已存入", "已扣除"]) {
+            return true
+        }
+        if containsAny(lower, ["薪金上調", "薪金上调",
+                               "薪酬調整", "薪酬调整",
+                               "薪金調整", "薪金调整",
+                               "salary adjustment",
+                               "salary increase"]),
+           containsAny(lower, ["下月", "下期", "將於", "将于",
+                               "生效", "next month"]) {
             return true
         }
         return false
@@ -22959,6 +23141,10 @@ enum BankMessageParser {
         "付款成功", "已付款", "已扣賬", "已扣款", "交易成功", "消費成功",
         "簽賬成功", "已簽賬", "轉賬成功", "轉帳成功", "已入賬", "已入帳",
         "已繳付", "繳付成功", "繳費成功", "已繳費", "已繳稅", "繳稅成功", "扣賬成功",
+        // Overnight round89 probe：「已成功繳付」金額／成功
+        // 夾喺已同繳付中間，唔中「已繳付」子串，電費將於
+        // 下月調整夾今期已成功繳付以前俾應繳判斷吞走。
+        "已成功繳付", "成功繳付", "已成功繳費", "成功繳費",
         // Overnight round30：已繳納成功同已繳付一樣係明確完成。
         "已繳納", "繳納成功",
         "還款成功", "已還款", "已還卡數", "還卡數成功", "已清還", "清還成功",

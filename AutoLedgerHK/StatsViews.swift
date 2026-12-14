@@ -1184,6 +1184,16 @@ struct AIInsightsView: View {
         LedgerStats.total(currentMonthConfirmed, direction: .expense)
     }
 
+    /// Round91 fuzz7：未飽和今月支出——預算使用 %／
+    /// 超支額／預算剩額以前用飽和 Int 計，真額超過
+    /// Int.max 嗰陣 % 俾夾細、剩額夾到啱啱好 0 扮未
+    /// 超支（budgetProgress round78 已跟 double，
+    /// 文字嗰幾處漏咗）。
+    private var currentMonthDoubleExpenseMinor: Double {
+        LedgerStats.doubleTotal(
+            currentMonthConfirmed, direction: .expense)
+    }
+
     private var previousMonthExpenseMinor: Int {
         LedgerStats.total(previousMonthConfirmed, direction: .expense)
     }
@@ -1268,8 +1278,8 @@ struct AIInsightsView: View {
 
     private var alertText: String? {
         // C10：隱藏結餘時「已超支」本身都洩露預算狀態，跳過。
-        if !hideBalances && budgetDisplayMinor > 0 && currentMonthExpenseMinor > budgetDisplayMinor {
-            return t("今個月已超支 ", "Over budget by ") + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(currentMonthExpenseMinor, budgetDisplayMinor)) + t("，要留意喵。", " this month — watch out.")
+        if !hideBalances && budgetDisplayMinor > 0 && currentMonthDoubleExpenseMinor > Double(budgetDisplayMinor) {
+            return t("今個月已超支 ", "Over budget by ") + FeatureStore.maskedBalanceText(FeatureStore.saturatingInt(fromDouble: currentMonthDoubleExpenseMinor - Double(budgetDisplayMinor))) + t("，要留意喵。", " this month — watch out.")
         }
         if subscriptionMonthlyMinor > 0 {
             return t("訂閱每月約 ", "Subscriptions cost about ") + FeatureStore.maskedBalanceText(subscriptionMonthlyMinor) + t("，記得定期檢查有冇唔用嘅訂閱喵。", " per month — review unused subscriptions regularly.")
@@ -1523,7 +1533,7 @@ struct AIInsightsView: View {
             statCard(title: aiMonthOffset == 0 ? t("本月支出", "Spending this month") : monthLabel + t("支出", " spending"), value: FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
             statCard(title: t("對比上月", "Vs last month"), value: hideBalances ? "****" : (previousMonthExpenseMinor > 0 ? String(format: "%+.1f%%", monthChangePercent) : t("冇紀錄", "No data")))
             statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
-            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (aiMonthOffset != 0 ? "—" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set"))))
+            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (aiMonthOffset != 0 ? "—" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", currentMonthDoubleExpenseMinor / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set"))))
         }
     }
 
@@ -1774,7 +1784,7 @@ struct AIInsightsView: View {
             if hideBalances {
                 parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor))
             } else {
-                let usedPercent = Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0
+                let usedPercent = currentMonthDoubleExpenseMinor / Double(budgetDisplayMinor) * 100.0
                 parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + String(format: t("・用咗 %.0f%%", " · %.0f%% used"), usedPercent))
             }
         }
@@ -1784,7 +1794,7 @@ struct AIInsightsView: View {
     private var statsRow: some View {
         HStack(spacing: 12) {
             statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
-            statCard(title: t("預算仲剩", "Budget left"), value: budgetDisplayMinor > 0 ? FeatureStore.maskedBalanceText(max(FeatureStore.saturatingSubtractMinor(budgetDisplayMinor, currentMonthExpenseMinor), 0)) : t("未設定", "Not set"))
+            statCard(title: t("預算仲剩", "Budget left"), value: budgetDisplayMinor > 0 ? FeatureStore.maskedBalanceText(max(FeatureStore.saturatingInt(fromDouble: Double(budgetDisplayMinor) - currentMonthDoubleExpenseMinor), 0)) : t("未設定", "Not set"))
         }
     }
 

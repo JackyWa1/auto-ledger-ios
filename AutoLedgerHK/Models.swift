@@ -1673,7 +1673,11 @@ extension TransactionImporter {
                 dateSeed = providedDate
             }
         } else {
-            let minuteBucket = Int(Date().timeIntervalSince1970 / 60)
+            // Round90 fuzz6：分鐘桶跟 createdAt 同一瞬間計。
+            // 以前再 call 一次 Date()，啱啱跨分鐘嗰陣交易日期
+            // 喺上一分鐘、指紋桶喺下一分鐘，同一事件即刻重觸發
+            // （桶又唔同）入多一筆。
+            let minuteBucket = Int(createdAt.timeIntervalSince1970 / 60)
             dateSeed = "minute-\(minuteBucket)"
             legacyDateSeed = dateSeed
         }
@@ -2137,7 +2141,12 @@ extension TransactionImporter {
                     continue
                 }
             }
-            return raw
+            // Round90 fuzz6：商戶名封頂 60（同 Watch 入帳／
+            // widget 快照同一把尺）。捷徑接錯變數將成段通知
+            // 內文傳入商戶欄嗰陣，以前成段原文變商戶名入帳，
+            // 通知／列表／學習規則全部塞爆；真商戶 descriptor
+            // 唔會長過 60。
+            return String(raw.prefix(60))
         }
         return BankMessageParser.unknownMerchant
     }
@@ -2163,7 +2172,13 @@ extension TransactionImporter {
 
     private static func cleaned(_ value: String?) -> String? {
         guard let value = value else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round90 fuzz6：捷徑欄位封頂 20,000（同 parser 上限
+        // 一致）。接錯變數傳入成份剪貼簿／訊息歷史嗰陣，
+        // 以前原文成份存入 rawMessage、指紋種子逐字 folding，
+        // 背景 App Intent 隨時俾系統殺；封頂後同一事件重觸發
+        // 截出嚟嘅種子仍然一致，去重唔受影響。
+        let trimmed = String(value.prefix(20_000))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         // Round53 fuzz3：淨不可見字元嘅欄位當冇填——以前當
         // 有內容，Title 淨零寬會令 combined 非空行 parser
         // 路徑、商戶變睇唔到嘅名、指紋種子亦唔同。
@@ -2190,6 +2205,17 @@ extension TransactionImporter {
            plausibleYear(parsed) {
             return parsed
         }
+        // Round90 fuzz6：帶毫秒嘅 ISO（捷徑日期變數轉
+        // ISO8601 文字常見 .123Z／.123+08:00）以前預設
+        // formatter 認唔到，跌落用而家時間，補登日期錯、
+        // merge 窗對唔上銀行通知。
+        isoFormatter.formatOptions = [
+            .withInternetDateTime, .withFractionalSeconds
+        ]
+        if let parsed = isoFormatter.date(from: trimmedText),
+           plausibleYear(parsed) {
+            return parsed
+        }
         // Round77 fuzz5：epoch 秒／毫秒純數字字串（捷徑日期
         // 變數轉 Unix 時間常見）以前 parse 唔到用而家時間，
         // 補登交易日期錯、merge 窗對唔上銀行通知。10 位秒、
@@ -2199,6 +2225,25 @@ extension TransactionImporter {
            (trimmedText.count == 10 || trimmedText.count == 13),
            let value = Double(trimmedText) {
             let epoch = trimmedText.count == 13 ? value / 1000 : value
+            let parsed = Date(timeIntervalSince1970: epoch)
+            if plausibleYear(parsed) { return parsed }
+        }
+        // Round90 fuzz6：epoch 秒帶小數（1797000000.5，捷徑
+        // 日期轉數字常見）以前唔係純數字 parse 唔到。整數部
+        // 10 位（秒）／13 位（毫秒）先認，同上面同一把尺，
+        // 金額／電話號碼唔會誤中。
+        let epochParts = trimmedText.split(
+            separator: ".", omittingEmptySubsequences: false)
+        if epochParts.count == 2,
+           epochParts.allSatisfy({
+               !$0.isEmpty && $0.allSatisfy {
+                   $0.isNumber && $0.isASCII
+               }
+           }),
+           epochParts[0].count == 10 || epochParts[0].count == 13,
+           let value = Double(trimmedText) {
+            let epoch = epochParts[0].count == 13
+                ? value / 1000 : value
             let parsed = Date(timeIntervalSince1970: epoch)
             if plausibleYear(parsed) { return parsed }
         }
@@ -2228,6 +2273,21 @@ extension TransactionImporter {
             "d MMM yyyy",
             "MMM d, yyyy",
             "yyyy年M月d日 HH:mm",
+            // Round90 fuzz6：香港地區捷徑日期轉文字係中文
+            // 上午／下午（2026年12月13日 下午1:46、13/12/2026
+            // 下午1:46），以前格式表只有英文 a，parse 唔到用
+            // 而家時間；英文「at」寫法同逗號寫法、帶時區後綴
+            // （+0800／+08:00）一併補。a 符號跟下面 zh_HK
+            // locale pass 先認到中文。
+            "yyyy年M月d日 a h:mm",
+            "yyyy年M月d日 a h:mm:ss",
+            "dd/MM/yyyy a h:mm",
+            "yyyy/MM/dd a h:mm",
+            "MMM d, yyyy 'at' h:mm a",
+            "d MMM yyyy, HH:mm",
+            "yyyy-MM-dd HH:mm:ss Z",
+            "yyyy-MM-dd HH:mm:ss XXX",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
             "yyyy-MM-dd",
             "yyyy/MM/dd",
             "dd/MM/yyyy"
@@ -2241,17 +2301,28 @@ extension TransactionImporter {
             value.split(whereSeparator: { !$0.isNumber })
                 .compactMap { Int($0) }
         }
-        for format in formats {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone.current
-            formatter.dateFormat = format
-            formatter.isLenient = false
-            if let parsed = formatter.date(from: trimmedText),
-               plausibleYear(parsed),
-               numberGroups(formatter.string(from: parsed))
-                   == numberGroups(trimmedText) {
-                return parsed
+        // Round90 fuzz6：en_US_POSIX 認英文月份／AM-PM，
+        // zh_HK 認中文上午／下午；兩 pass 都行同一格式表，
+        // numberGroups 守衛照舊擋滾月／滾年。中文 a 符號
+        // formatter 要「下午 1:46」有空格，捷徑文字常見
+        // 「下午1:46」冇空格，先補空格先 parse（數字組
+        // 比對照用原文，唔受影響）。
+        let formatText = trimmedText
+            .replacingOccurrences(of: "上午", with: "上午 ")
+            .replacingOccurrences(of: "下午", with: "下午 ")
+        for localeID in ["en_US_POSIX", "zh_HK"] {
+            for format in formats {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: localeID)
+                formatter.timeZone = TimeZone.current
+                formatter.dateFormat = format
+                formatter.isLenient = false
+                if let parsed = formatter.date(from: formatText),
+                   plausibleYear(parsed),
+                   numberGroups(formatter.string(from: parsed))
+                       == numberGroups(trimmedText) {
+                    return parsed
+                }
             }
         }
         return nil
@@ -2364,6 +2435,27 @@ extension TransactionImporter {
 // MARK: - 重複合併 + 退款配對
 
 extension TransactionImporter {
+    /// Round90 fuzz6：訂閱合併嘅時間條件。同曆日照舊；
+    /// 跨午夜但相隔唔過 2 小時都算同一筆——自動產生時間
+    /// 係開 app 嗰刻（23:55 開 app 產生、銀行 00:05 先
+    /// 扣款通知，或者掉轉），以前唔同曆日就唔行訂閱路徑，
+    /// 商戶寫法又相同嗰陣其他路徑都唔合，變兩筆待確認。
+    /// 2 小時窗唔會食到隔日第二筆同額扣款（嗰啲相隔
+    /// 以日計）；DST 轉鐘嗰晚曆日得 23／25 小時，
+    /// Calendar 同日判斷照舊正確，interval 用真實秒數。
+    static func isSubscriptionMergeTiming(
+        existing: Date, candidate: Date,
+        calendar: Calendar = .current
+    ) -> Bool {
+        guard existing.timeIntervalSince1970.isFinite,
+              candidate.timeIntervalSince1970.isFinite
+        else { return false }
+        if calendar.isDate(existing, inSameDayAs: candidate) {
+            return true
+        }
+        return abs(existing.timeIntervalSince(candidate)) <= 7_200
+    }
+
     /// 訂閱／定期規則自動產生嗰筆：指紋係 recurring-<rule id>-<週期>，
     /// 備註有「定期交易自動產生」。合併後保留嗰筆都會帶住備註標記，
     /// 同日再有銀行通知都認得出係同一筆訂閱扣款。
@@ -2446,8 +2538,12 @@ extension TransactionImporter {
         let dayStart = calendar.startOfDay(for: candidate.createdAt)
         let nextDayStart = calendar.date(byAdding: .day, value: 1, to: dayStart)
             ?? candidate.createdAt.addingTimeInterval(86_400)
-        let windowStart = min(dayStart, candidate.createdAt.addingTimeInterval(-1800))
-        let windowEnd = max(nextDayStart, candidate.createdAt.addingTimeInterval(1800))
+        // Round90 fuzz6：fetch 窗放寬到 ±2 小時，跨午夜
+        // 訂閱合併（isSubscriptionMergeTiming）先 fetch
+        // 得到尋日 23:xx 嗰筆；通知路徑 interval 守衛
+        // 照舊 30 分鐘，唔會因為 fetch 闊咗就合多咗。
+        let windowStart = min(dayStart, candidate.createdAt.addingTimeInterval(-7_200))
+        let windowEnd = max(nextDayStart, candidate.createdAt.addingTimeInterval(7_200))
         let descriptor = FetchDescriptor<LedgerTransaction>(
             predicate: #Predicate {
                 $0.amountMinor == amountMinor
@@ -2592,7 +2688,10 @@ extension TransactionImporter {
                 && sameDirection
                 && candidate.amountMinor > 0
                 && similarKnownMerchant
-                && calendar.isDate(existing.createdAt, inSameDayAs: candidate.createdAt)
+                && isSubscriptionMergeTiming(
+                    existing: existing.createdAt,
+                    candidate: candidate.createdAt,
+                    calendar: calendar)
             if interval > 1800 && !subscriptionMerge { continue }
             // sender 正規化（trim＋小寫）：「 Mox 」同「mox」係同一來源，
             // 唔可以因為空白／大小寫就當跨來源合併食咗真重複消費。
@@ -2861,13 +2960,22 @@ extension TransactionImporter {
             let dayStart = calendar.startOfDay(for: generated.createdAt)
             let nextDayStart = calendar.date(byAdding: .day, value: 1, to: dayStart)
                 ?? generated.createdAt.addingTimeInterval(86_400)
+            // Round90 fuzz6：清掃同 merge 一把尺——跨午夜
+            // 相隔唔過 2 小時都係同一筆（見
+            // isSubscriptionMergeTiming），fetch 窗兩邊
+            // 各放寬 2 小時，filter 再用 timing 條件收窄，
+            // 唔會掃到隔日第二筆。
+            let windowStart = min(
+                dayStart, generated.createdAt.addingTimeInterval(-7_200))
+            let windowEnd = max(
+                nextDayStart, generated.createdAt.addingTimeInterval(7_200))
             // Round53 fuzz3：貨幣唔入 predicate exact 比，
             // filter 入面用 normalizedCode（同 merge 一致）。
             let sameDayDescriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate {
                     $0.amountMinor == amountMinor
-                        && $0.createdAt >= dayStart
-                        && $0.createdAt < nextDayStart
+                        && $0.createdAt >= windowStart
+                        && $0.createdAt < windowEnd
                 }
             )
             guard let sameDay = try? context.fetch(sameDayDescriptor) else { continue }
@@ -2892,6 +3000,10 @@ extension TransactionImporter {
                         && BankMessageParser.isRealMerchantName(other.merchant)
                         && BankMessageParser.isRealMerchantName(generated.merchant)
                         && DuplicateDetector.merchantsSimilar(other.merchant, generated.merchant)
+                        && isSubscriptionMergeTiming(
+                            existing: other.createdAt,
+                            candidate: generated.createdAt,
+                            calendar: calendar)
                         && !(other.status == .confirmed && generated.status == .confirmed)
                 }
                 .min {

@@ -138,18 +138,27 @@ enum SubscriptionRadar {
             ["autopay"], ["auto", "pay"], ["direct", "debit"],
             ["pos", "purchase"], ["credit", "card", "purchase"]
         ]
-        for prefix in descriptorPrefixes
-        where collapsed.count > prefix.count
-            && Array(collapsed.prefix(prefix.count)) == prefix {
-            collapsed.removeFirst(prefix.count)
-            break
+        // Round91 fuzz7：描述詞可以疊加（「POS purchase
+        // autopay Netflix」／「Autopay direct debit
+        // Netflix」）以前只剝第一組，剩低嗰組令同一商戶
+        // 分組串唔埋；逐組剝到冇為止（淨返商戶本身先停）。
+        var strippedPrefix = true
+        while strippedPrefix {
+            strippedPrefix = false
+            for prefix in descriptorPrefixes
+            where collapsed.count > prefix.count
+                && Array(collapsed.prefix(prefix.count)) == prefix {
+                collapsed.removeFirst(prefix.count)
+                strippedPrefix = true
+                break
+            }
         }
         let chineseDescriptors: Set<String> = [
             "自動轉賬", "自動轉帳", "自動扣賬", "自動扣帳",
             "自動付款", "信用卡簽賬", "信用卡簽帳"
         ]
-        if collapsed.count > 1,
-           chineseDescriptors.contains(collapsed[0]) {
+        while collapsed.count > 1,
+              chineseDescriptors.contains(collapsed[0]) {
             collapsed.removeFirst()
         }
         while collapsed.count > 1,
@@ -160,11 +169,28 @@ enum SubscriptionRadar {
                     && last.allSatisfy { $0.isNumber && $0.isASCII }) {
             collapsed.removeLast()
         }
+        // Round91 fuzz7：「Netflix ref ABC123」每月參考
+        // 編號唔同以前串唔成鏈（純數字 ≥6 位 round75
+        // 已剝，字母數字混合要帶 ref 標籤先剝，唔好誤剝
+        // 商戶名本身嘅型號 token）。
+        while collapsed.count > 2,
+              ["ref", "reference", "參考編號", "編號"]
+                .contains(collapsed[collapsed.count - 2]) {
+            collapsed.removeLast(2)
+        }
         var joined = collapsed.joined(separator: " ")
         // 中文描述詞黐住商戶名冇空格（「自動轉賬中電」）。
         for prefix in chineseDescriptors
         where joined.hasPrefix(prefix) && joined.count > prefix.count {
             joined = String(joined.dropFirst(prefix.count))
+                .trimmingCharacters(in: .whitespaces)
+            break
+        }
+        // Round91 fuzz7：中文描述詞喺後面黐住（「中電
+        // 自動轉賬」）以前同「中電」分兩組串唔埋。
+        for suffix in chineseDescriptors
+        where joined.hasSuffix(suffix) && joined.count > suffix.count {
+            joined = String(joined.dropLast(suffix.count))
                 .trimmingCharacters(in: .whitespaces)
             break
         }
@@ -252,9 +278,14 @@ enum SubscriptionRadar {
         // 月月同額轉賬誤報訂閱。
         if ["八達通", "支付寶", "未知商戶", "轉數快"].contains(
             where: { normalized.hasPrefix($0) }) { return true }
+        // Round91 fuzz7：「FPS transfer」／「Bank transfer
+        // rent」／「Unknown payment」以前唔係通用名，月月
+        // 同額轉賬照串鏈誤報訂閱（exact 通用名 round75
+        // 已擋，帶後綴嗰種漏咗）。
         let genericPrefixes = [
             "octopus", "alipay", "alipayhk", "payme", "pay me",
-            "wechat pay", "wechatpay", "unknown merchant"
+            "wechat pay", "wechatpay", "unknown merchant",
+            "unknown", "fps", "bank transfer"
         ]
         return genericPrefixes.contains {
             normalized == $0 || normalized.hasPrefix($0 + " ")
@@ -712,12 +743,14 @@ enum SubscriptionRadar {
                 let subscriptionCategories: Set<String> = [
                     // Round51：簡體「电讯／通讯」摺疊後係「電讯／通讯」
                     // （讯 唔喺簡繁表），post-normalization 寫法都要認。
-                    "訂閱", "電訊", "通訊", "電讯", "通讯",
+                    "訂閱", "訂閱服務", "電訊", "通訊", "電讯", "通讯",
                     "subscription", "subscriptions",
                     "telecom", "telecommunications", "communication", "communications"
                 ]
                 let billCategories: Set<String> = [
-                    "家居水電", "utilities", "home & utilities", "utility bills"
+                    "家居水電", "家居水電費", "水電煤",
+                    "utilities", "utility", "home & utilities",
+                    "utility bills"
                 ]
                 if loweredCategories.contains(where: { subscriptionCategories.contains($0) }) {
                     score += 20
@@ -731,7 +764,8 @@ enum SubscriptionRadar {
                     reasons.append(.knownMerchant)
                 }
                 let dailyCategories: Set<String> = [
-                    "餐飲", "超市", "交通", "便利店",
+                    "餐飲", "飲食", "外食", "超市", "交通", "交通費",
+                    "便利店",
                     "dining", "food", "restaurants", "groceries", "supermarket",
                     "transport", "transportation", "convenience", "convenience store"
                 ]
@@ -1451,6 +1485,23 @@ enum SubscriptionDueDate {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Int {
+        FeatureStore.saturatingInt(fromDouble:
+            remainingThisMonthDoubleMinor(
+                rules: rules, direction: direction,
+                referenceDate: referenceDate,
+                calendar: calendar))
+    }
+
+    /// Round91 fuzz7：未飽和版——預測將未到期定期加落
+    /// 今月已支嗰陣，飽和 Int 先加再同平均比大小，真額
+    /// 超過 Int.max 嗰陣預測俾夾細（同 round78 統計／
+    /// 預算 Double 累計同一類，預測漏咗）。
+    static func remainingThisMonthDoubleMinor(
+        rules: [RecurringRule],
+        direction: TransactionDirection,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Double {
         let today = calendar.startOfDay(for: referenceDate)
         let monthComponents = calendar.dateComponents(
             [.year, .month], from: referenceDate)
@@ -1460,7 +1511,7 @@ enum SubscriptionDueDate {
               let nextMonthStart = calendar.date(
                 byAdding: .month, value: 1, to: monthStart)
         else { return 0 }
-        var total = 0
+        var total = 0.0
         for rule in rules where rule.enabled
             && rule.amountMinor > 0
             && rule.normalizedDirection == direction {
@@ -1479,7 +1530,7 @@ enum SubscriptionDueDate {
                 currencyCode: rule.currencyCode)
             var iterations = 0
             while due < nextMonthStart && iterations < 400 {
-                total = FeatureStore.saturatingAddMinor(total, converted)
+                total += Double(converted)
                 let next = advancedDate(
                     from: due,
                     frequencyRaw: rule.normalizedFrequencyRaw,

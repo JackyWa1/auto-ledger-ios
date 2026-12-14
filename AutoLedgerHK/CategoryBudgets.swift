@@ -31,28 +31,15 @@ enum CategoryBudgetStore {
     /// JSON 寫「餐饮」／「 Dining 」／「餐飲\u{200B}」嘅分類
     /// 預算還原嗰陣靜靜消失，提醒同統計卡都冇咗嗰類。
     static func canonicalCategoryRaw(_ raw: String) -> String? {
-        let key = LedgerSearch.identityKey(raw)
-        guard !key.isEmpty else { return nil }
-        for category in budgetableCategories
-        where LedgerSearch.identityKey(category.rawValue) == key {
-            return category.rawValue
-        }
-        let englishAliases: [String: ExpenseCategory] = [
-            "dining": .dining, "transport": .transport,
-            "supermarket": .supermarket,
-            "convenience": .convenience, "shopping": .shopping,
-            "entertainment": .entertainment,
-            "medical": .medical,
-            "home & utilities": .home, "home": .home,
-            "education": .education,
-            "miscellaneous": .misc, "misc": .misc,
-            "clothing": .clothing,
-            "subscriptions": .subscription,
-            "subscription": .subscription,
-            "social": .social, "beauty": .beauty,
-            "other": .other
-        ]
-        return englishAliases[key]?.rawValue
+        // Round91 fuzz7：同統計分類身份同一把尺（共用
+        // LedgerStats.categoryIdentityMatch）——以前呢度
+        // 自帶一份英文別名表，utilities／transportation／
+        // 飲食統計認得、預算唔認（或者調轉），預算卡已花
+        // 同分類總額對唔上。薪金係收入唔設預算，照擋。
+        guard let category = LedgerStats
+            .categoryIdentityMatch(raw: raw),
+              category != .salary else { return nil }
+        return category.rawValue
     }
 
     /// 消毒：只留可設預算分類、有限正數、封頂；其餘丟棄。

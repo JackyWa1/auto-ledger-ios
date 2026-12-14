@@ -440,11 +440,37 @@ enum LedgerStats {
     /// nil——匯入／備份正規化要用嚟分「變體寫法嘅內置
     /// 分類」同「未知／自訂名」，未知唔可以靜靜雞改做
     /// 「其他」食咗個名（overwrite 還原保留現值語意）。
+    /// Round91 fuzz7：分類身份 key 再收合內部連續空白、
+    /// 剝首尾標點／符號——「home  &  utilities」／
+    /// 「Dining.」／「（餐飲）」／「餐飲🍜」（其他 app
+    /// 匯出／手改備份）以前 identityKey 原樣保留，統計
+    /// 跌「其他」、分類預算嗰邊又認唔到，兩邊對唔上。
+    /// 只用喺分類身份，唔郁 LedgerSearch 全域身份
+    /// （帳本／商戶名標點可能係身份一部分）。
+    static func categoryIdentityKey(_ raw: String) -> String {
+        let collapsed = LedgerSearch.identityKey(raw)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        // trimmingCharacters 剝唔走 emoji（grapheme 判定），
+        // 逐 scalar 剝首尾標點／符號／空白。
+        let trimSet = CharacterSet.punctuationCharacters
+            .union(.symbols).union(.whitespacesAndNewlines)
+        var scalars = Array(collapsed.unicodeScalars)
+        while let first = scalars.first, trimSet.contains(first) {
+            scalars.removeFirst()
+        }
+        while let last = scalars.last, trimSet.contains(last) {
+            scalars.removeLast()
+        }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
     static func categoryIdentityMatch(
         raw: String
     ) -> ExpenseCategory? {
         if let exact = ExpenseCategory(rawValue: raw) { return exact }
-        let key = LedgerSearch.identityKey(raw)
+        let key = categoryIdentityKey(raw)
         guard !key.isEmpty else { return nil }
         return categoryIdentityMap[key]
     }
@@ -454,17 +480,42 @@ enum LedgerStats {
         for category in ExpenseCategory.allCases {
             map[LedgerSearch.identityKey(category.rawValue)] = category
         }
+        // Round91 fuzz7：別名跟 CSV autoMap／AI 分類建議／
+        // LocalAI 關鍵字同一把尺——「飲食」CSV 一早自動對
+        // 餐飲，但備份原樣帶入嗰陣統計跌「其他」；
+        // transportation／utilities AI 建議認得、統計唔認；
+        // 工資／月薪等薪金同義詞 CSV 自動對薪金、統計唔認，
+        // 收入分類拆兩邊。家居／health 呢類含糊名唔加
+        // （CSV 要問用戶，唔估）。
         let aliases: [String: ExpenseCategory] = [
-            "dining": .dining, "transport": .transport,
+            "dining": .dining, "food": .dining,
+            "food & drink": .dining, "food and drink": .dining,
+            "飲食": .dining, "外食": .dining, "餐費": .dining,
+            "transport": .transport,
+            "transportation": .transport, "交通費": .transport,
             "supermarket": .supermarket,
+            "groceries": .supermarket, "grocery": .supermarket,
             "convenience": .convenience, "shopping": .shopping,
             "entertainment": .entertainment, "medical": .medical,
-            "home & utilities": .home, "home": .home,
-            "education": .education, "miscellaneous": .misc,
-            "misc": .misc, "clothing": .clothing,
+            "healthcare": .medical, "醫療保健": .medical,
+            "home & utilities": .home, "home&utilities": .home,
+            "home and utilities": .home, "home": .home,
+            "utilities": .home, "utility": .home,
+            "水電煤": .home, "家居水電費": .home,
+            "education": .education, "教育學習": .education,
+            "miscellaneous": .misc,
+            "misc": .misc, "雜項": .misc,
+            "clothing": .clothing, "clothes": .clothing,
+            "服裝": .clothing,
             "subscriptions": .subscription,
-            "subscription": .subscription, "social": .social,
-            "beauty": .beauty, "salary": .salary, "other": .other
+            "subscription": .subscription, "訂閱服務": .subscription,
+            "social": .social, "社交應酬": .social,
+            "beauty": .beauty, "美容護膚": .beauty,
+            "salary": .salary, "payroll": .salary,
+            "工資": .salary, "月薪": .salary, "薪酬": .salary,
+            "花紅": .salary, "雙糧": .salary, "獎金": .salary,
+            "佣金": .salary, "薪金收入": .salary,
+            "other": .other, "其他支出": .other
         ]
         for (alias, category) in aliases { map[alias] = category }
         return map

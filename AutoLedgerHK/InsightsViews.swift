@@ -330,7 +330,24 @@ enum BudgetCalculator {
         var daysInMonth: Int
         /// 剩餘日數，連今日在內（最少 1）。
         var remainingDaysIncludingToday: Int
+        /// Round91 fuzz7：未飽和已花（percent／進度用）。
+        /// Round78 只將 double 本月已花用喺剩額／日預算，
+        /// 冇存入 Result——卡面三行 percent 用飽和 Int
+        /// 除預算，已花真額 >Int.max 嗰陣 percent 俾夾細
+        /// 好多倍，同剩額嗰邊對唔上。
+        var doubleMonthSpentMinor: Double? = nil
+        var doubleWeekSpentMinor: Double? = nil
+        var doubleTodaySpentMinor: Double? = nil
 
+        var effectiveDoubleMonthSpent: Double {
+            doubleMonthSpentMinor ?? Double(monthSpentMinor)
+        }
+        var effectiveDoubleWeekSpent: Double {
+            doubleWeekSpentMinor ?? Double(weekSpentMinor)
+        }
+        var effectiveDoubleTodaySpent: Double {
+            doubleTodaySpentMinor ?? Double(todaySpentMinor)
+        }
         var isOverBudget: Bool { remainingMinor < 0 }
         var hasBudget: Bool { monthlyBudgetMinor > 0 }
     }
@@ -345,7 +362,11 @@ enum BudgetCalculator {
         calendar: Calendar = .current,
         // Round78 fuzz6：交易版傳未飽和本月已花——已花真額
         // 超過 Int.max 嗰陣剩額／日預算跟飽和值計會少扣一大截。
-        doubleMonthSpentMinor: Double? = nil
+        doubleMonthSpentMinor: Double? = nil,
+        // Round91 fuzz7：週／今日未飽和已花一齊傳，存入
+        // Result 俾卡面 percent 用（理由見 Result）。
+        doubleWeekSpentMinor: Double? = nil,
+        doubleTodaySpentMinor: Double? = nil
     ) -> Result {
         // Overnight round34：負月預算（損壞 defaults／備份）以前
         // 計出負週／日預算兼 remaining 更負；冇預算就係 0。
@@ -392,7 +413,10 @@ enum BudgetCalculator {
             todaySpentMinor: todaySpentMinor,
             remainingMinor: remaining,
             daysInMonth: daysInMonth,
-            remainingDaysIncludingToday: remainingDays
+            remainingDaysIncludingToday: remainingDays,
+            doubleMonthSpentMinor: doubleMonthSpentMinor,
+            doubleWeekSpentMinor: doubleWeekSpentMinor,
+            doubleTodaySpentMinor: doubleTodaySpentMinor
         )
     }
 
@@ -444,14 +468,30 @@ enum BudgetCalculator {
             todaySpentMinor: FeatureStore.saturatingInt(fromDouble: todaySpent),
             referenceDate: referenceDate,
             calendar: calendar,
-            doubleMonthSpentMinor: monthSpent
+            doubleMonthSpentMinor: monthSpent,
+            doubleWeekSpentMinor: weekSpent,
+            doubleTodaySpentMinor: todaySpent
         )
     }
 
     /// 進度比例（0...1 夾好俾進度條用；預算 ≤ 0 時回 0）。
     static func progressFraction(spentMinor: Int, budgetMinor: Int) -> Double {
-        guard budgetMinor > 0 else { return 0 }
-        return min(1.0, max(0.0, Double(spentMinor) / Double(budgetMinor)))
+        progressFraction(
+            doubleSpentMinor: Double(spentMinor),
+            budgetMinor: budgetMinor)
+    }
+
+    /// Round91 fuzz7：未飽和已花版——飽和 Int 除預算
+    /// 嗰陣 percent／進度俾夾細（進度條本身夾 1 睇唔出，
+    /// percent 文字同 80% 顏色門檻要跟真額）。
+    static func progressFraction(
+        doubleSpentMinor: Double, budgetMinor: Int
+    ) -> Double {
+        guard budgetMinor > 0, doubleSpentMinor.isFinite else {
+            return 0
+        }
+        return min(1.0, max(
+            0.0, doubleSpentMinor / Double(budgetMinor)))
     }
 }
 
@@ -1628,15 +1668,14 @@ enum WeeklySavingsCalculator {
                 // Round58 fuzz4：零／負額（損壞匯入）唔計訂閱筆數
                 // 同總額——以前「訂閱 HK$0.00 · 1 筆」或者負數總額
                 // 出卡，同訂閱雷達唔出零額候選唔一致。
+                // Round91 fuzz7：同統計分類身份同一把尺——
+                // 「訂閱服務」／「Subscription.」以前呢度三個
+                // exact 變體認唔到，訂閱總額少計，但分類
+                // 總額嗰邊歸訂閱，兩張卡對唔上。
                 if minor > 0,
-                   transaction.category == .subscription
-                    || LedgerSearch.equal(
-                        transaction.categoryRaw,
-                        ExpenseCategory.subscription.rawValue)
-                    || LedgerSearch.equal(
-                        transaction.categoryRaw, "Subscriptions")
-                    || LedgerSearch.equal(
-                        transaction.categoryRaw, "Subscription") {
+                   LedgerStats.categoryIdentityMatch(
+                       raw: transaction.categoryRaw)
+                       == .subscription {
                     subscriptionMonth += doubleMinor
                     subscriptionCount += 1
                 }
@@ -1937,6 +1976,7 @@ struct BudgetDayWeekMonthCardView: View {
                 budgetRow(
                     title: AppLanguage.text("今日", "Today"),
                     spentMinor: result.todaySpentMinor,
+                    doubleSpentMinor: result.effectiveDoubleTodaySpent,
                     budgetMinor: result.dailyBudgetMinor,
                     formula: AppLanguage.text(
                         "日預算 =（月預算 − 本月已花）÷ 剩餘 \(result.remainingDaysIncludingToday) 日（連今日）",
@@ -1946,6 +1986,7 @@ struct BudgetDayWeekMonthCardView: View {
                 budgetRow(
                     title: AppLanguage.text("本週", "This week"),
                     spentMinor: result.weekSpentMinor,
+                    doubleSpentMinor: result.effectiveDoubleWeekSpent,
                     budgetMinor: result.weeklyBudgetMinor,
                     formula: AppLanguage.text(
                         "週預算 = 本週 7 日逐日按所屬月份日數攤分月預算；已花計週一至今日",
@@ -1955,6 +1996,7 @@ struct BudgetDayWeekMonthCardView: View {
                 budgetRow(
                     title: AppLanguage.text("本月", "This month"),
                     spentMinor: result.monthSpentMinor,
+                    doubleSpentMinor: result.effectiveDoubleMonthSpent,
                     budgetMinor: result.monthlyBudgetMinor,
                     formula: AppLanguage.text(
                         "月預算 = 設定嘅每月預算（港幣換算做顯示貨幣）",
@@ -1983,23 +2025,26 @@ struct BudgetDayWeekMonthCardView: View {
         }
     }
 
-    private func budgetRow(title: String, spentMinor: Int, budgetMinor: Int, formula: String) -> some View {
+    private func budgetRow(title: String, spentMinor: Int, doubleSpentMinor: Double, budgetMinor: Int, formula: String) -> some View {
         // C10：hideBalances 以前宣告咗冇用，%／進度條／顏色
         // （≥80% 橙、超支紅）照洩露預算使用比例。
         // Round78 fuzz6：日預算負數（已超支）嗰陣
         // progressFraction 回 0，條空咗但顏色紅——睇落似
         // 未用。負預算即係爆晒，條填滿。
+        // Round91 fuzz7：percent／進度／超支色跟未飽和
+        // 已花——飽和 Int 除預算 percent 俾夾細好多倍。
         let fraction = hideBalances ? 0
             : (budgetMinor < 0 ? 1.0
                 : BudgetCalculator.progressFraction(
-                    spentMinor: spentMinor, budgetMinor: budgetMinor))
+                    doubleSpentMinor: doubleSpentMinor,
+                    budgetMinor: budgetMinor))
         let percentText = hideBalances ? "****"
             : (budgetMinor > 0
-                ? String(format: "%.0f%%", Double(spentMinor) / Double(budgetMinor) * 100)
+                ? String(format: "%.0f%%", doubleSpentMinor / Double(budgetMinor) * 100)
                 : "—")
         let barColor: Color = hideBalances
             ? Theme.accent
-            : (budgetMinor <= 0 || spentMinor >= budgetMinor
+            : (budgetMinor <= 0 || doubleSpentMinor >= Double(budgetMinor)
                 ? Theme.expense
                 : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income))
         return VStack(alignment: .leading, spacing: 6) {

@@ -73,29 +73,43 @@ struct RecurringRule: Codable, Identifiable, Equatable {
                 && $0 != "," && $0 != "，" && $0 != "(" && $0 != ")"
                 && $0 != "（" && $0 != "）"
         }
+        // Round91 fuzz7：「每週一次／每日一次／每兩個月
+        // 一次」以前認唔到跌 monthly（週費變月費產生、
+        // 每月等值唔乘 52/12）；once per …／each …／
+        // 按週／按月／週繳／月繳同理。隔日／隔週冇對應
+        // 頻率，照舊跌 monthly（產品決定，唔估）。
         switch compact {
         case "daily", "day", "everyday", "perday", "onceaday",
-             "每日", "每天", "日日":
+             "onceperday", "eachday",
+             "每日", "每天", "日日", "每日一次", "每天一次",
+             "每一天", "按日", "日繳", "日付":
             return "daily"
         case "weekly", "week", "everyweek", "perweek", "onceaweek",
+             "onceperweek", "eachweek",
              "每週", "每星期", "每礼拜", "每禮拜",
-             "週付", "周付", "每1星期", "每一星期":
+             "週付", "周付", "每1星期", "每一星期",
+             "每週一次", "每周一次", "每星期一次",
+             "按週", "按周", "週繳", "周繳":
             return "weekly"
         case "monthly", "month", "everymonth", "permonth", "onceamonth",
+             "oncepermonth", "eachmonth",
              "1month", "every1month", "每月", "每个月", "每個月",
              "月付", "月費", "月费", "每1個月", "每一個月", "每1个月", "每一个月",
-             "月月":
+             "月月", "每月一次", "每個月一次", "按月", "月繳":
             return "monthly"
         case "bimonthly", "every2months", "everytwomonths", "2months",
-             "everyothermonth",
+             "everyothermonth", "onceper2months",
              "每兩個月", "每两个月", "每两個月", "雙月", "双月", "隔月",
-             "每2個月", "每2个月", "每二個月", "每兩月", "每两月":
+             "每2個月", "每2个月", "每二個月", "每兩月", "每两月",
+             "每兩個月一次", "每兩月一次":
             return "bimonthly"
         case "yearly", "annual", "annually", "year", "everyyear", "peryear",
-             "perannum", "onceayear", "1year", "every1year",
+             "perannum", "onceayear", "onceperyear", "eachyear",
+             "1year", "every1year",
              "12months", "every12months",
              "每年", "年費", "年费", "年付", "每12個月", "每12个月",
-             "每年一次", "一年一次", "每一年", "每1年", "年年":
+             "每年一次", "一年一次", "每一年", "每1年", "年年",
+             "每一年一次", "按年", "年繳":
             return "yearly"
         default:
             return cleaned
@@ -121,11 +135,21 @@ struct RecurringRule: Codable, Identifiable, Equatable {
                 && $0 != "," && $0 != "，" && $0 != "(" && $0 != ")"
                 && $0 != "（" && $0 != "）"
         }
+        // Round91 fuzz7：credit／收款／入賬以前跌支出
+        // （CSV Type 一早認 credit=收入，directionRaw
+        // 原樣帶入嗰陣交易方向 getter 同 CSV 對唔上，
+        // 薪金規則生支出交易）；debit／付款／扣賬／
+        // 提款明確支出，存入明確收入。
         switch compact {
         case "expense", "expenses", "spending", "outflow", "outflows",
-             "支出", "消費", "消费", "開支", "开支":
+             "debit", "debits", "dr",
+             "支出", "消費", "消费", "開支", "开支",
+             "付款", "扣賬", "扣帳", "提款", "支取":
             return .expense
-        case "income", "incomes", "inflow", "inflows", "收入":
+        case "income", "incomes", "inflow", "inflows",
+             "credit", "credits", "cr",
+             "收入", "收款", "入賬", "入帳", "進賬", "進帳",
+             "存入", "存款":
             return .income
         case "transfer", "transfers", "轉帳", "轉賬", "转账", "轉帐":
             return .transfer
@@ -1022,6 +1046,10 @@ enum FeatureStore {
     }
 
     static func shouldAutoConfirm(merchant: String, amountMinor: Int, currencyCode: String) -> Bool {
+        // Round90 fuzz6：零／負金額唔自動確認——以前信任
+        // 商戶路徑冇金額下限，損壞匯入／接錯變數嘅 0 元
+        // 支出都靜靜入帳（門檻路徑一早有 amountMinor > 0）。
+        guard amountMinor > 0 else { return false }
         let merchantKey = merchantIdentityKey(merchant)
         let trusted = trustedMerchants
             .map { merchantIdentityKey($0) }
@@ -1032,11 +1060,26 @@ enum FeatureStore {
            merchantKey != merchantIdentityKey(BankMessageParser.unknownMerchant),
            trusted.contains(merchantKey) { return true }
         let threshold = autoConfirmThresholdHKD
-        guard threshold > 0, threshold.isFinite, amountMinor > 0 else { return false }
+        guard threshold > 0, threshold.isFinite else { return false }
+        // Round90 fuzz6：唔識嘅貨幣代碼（損壞備份 XXX 之類）
+        // 匯率跌落 1.0 佔位，門檻比較等於估——估細咗就
+        // 靜靜自動確認一筆實際大額。貨幣唔喺匯率表（後備
+        // ＋用戶儲存）入面就唔行門檻路徑，入待確認俾用戶睇；
+        // 信任商戶路徑唔受影響（用戶自己揀嘅商戶）。
+        let code = CurrencyMinorUnits.normalizedCode(currencyCode)
+        guard code == "HKD" || exchangeRates[code] != nil
+        else { return false }
         // 門檻以港幣計：外幣先折合港幣先比較（同異常提醒一致），
         // 唔再係外幣細額永遠入待確認。啱啱等於門檻都自動確認。
+        // Round90 fuzz6：門檻由 minor/100 存入 Double，
+        // 0.29*100 = 28.999…，啱啱 HK$0.29 以前俾浮點
+        // 誤差擋走唔自動確認（19.99／1.15 同理）。加相對
+        // epsilon 容忍表示誤差，唔用 rounded() 免得
+        // sub-cent 門檻（0.006）俾 round 上一仙放行。
         let hkdMinor = hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
-        return Double(hkdMinor) <= threshold * 100.0
+        let thresholdMinor = threshold * 100.0
+        return Double(hkdMinor)
+            <= thresholdMinor + max(1e-9, thresholdMinor * 1e-12)
     }
 
     // 異常消費門檻（港幣元，預設 5000）
@@ -1235,7 +1278,16 @@ enum FeatureStore {
     /// v4.1.11：一筆交易嘅顯示貨幣金額。匯入交易有原檔港幣金額（hkdMinor > 0）
     /// 就用佢做基準，唔用匯率表重算，總數先同原檔一仙不差。
     static func convertedMinor(for transaction: LedgerTransaction) -> Int {
-        if transaction.hkdMinor > 0 {
+        // Round91 fuzz7：負額退款（amountMinor 負、原檔
+        // hkdMinor 同樣負，CSV 退款行）以前 hkdMinor > 0
+        // 唔成立，跌返匯率估算，統計同原檔差一截（正額
+        // 嗰邊一仙不差、退款嗰邊估算）。符號對得上先信
+        // 原檔；符號相反／原額零係損壞數據，照舊唔信
+        // （同雷達 hkdMinor 守衛同一把尺）。
+        if transaction.amountMinor != 0,
+           transaction.hkdMinor != 0,
+           (transaction.amountMinor > 0)
+               == (transaction.hkdMinor > 0) {
             return convertedMinor(amountMinor: transaction.hkdMinor, currencyCode: "HKD")
         }
         return convertedMinor(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
@@ -1977,11 +2029,35 @@ enum ForecastCalculator {
 
     /// 樣本平均（截尾，同舊整數除法一致；Double 加總避飽和）。
     static func averageMinor(samples: [Int]) -> Int {
-        guard !samples.isEmpty else { return 0 }
-        let mean = samples.reduce(0.0) { $0 + Double($1) }
-            / Double(samples.count)
-        return FeatureStore.saturatingInt(
-            fromDouble: mean.rounded(.towardZero))
+        averageMinor(doubleSamples: samples.map { Double($0) })
+    }
+
+    /// Round91 fuzz7：未飽和樣本平均——每月總額本身
+    /// 飽和咗先入樣本嗰陣，三個月真額各 2×Int.max，
+    /// 平均俾夾到 Int.max，預測同月尾結餘跟住錯
+    /// （round58 修咗樣本加總，樣本本身漏咗）。
+    static func averageMinor(doubleSamples: [Double]) -> Int {
+        FeatureStore.saturatingInt(
+            fromDouble: doubleAverageMinor(
+                doubleSamples: doubleSamples))
+    }
+
+    static func doubleAverageMinor(
+        doubleSamples: [Double]
+    ) -> Double {
+        guard !doubleSamples.isEmpty else { return 0 }
+        let mean = doubleSamples.reduce(0.0, +)
+            / Double(doubleSamples.count)
+        return mean.isFinite ? mean.rounded(.towardZero) : 0
+    }
+
+    /// 預測嗰邊取較大：平均 vs 今月已計＋未到期定期，
+    /// 全程未飽和 Double 先比（飽和 Int 比大小嗰陣
+    /// 兩邊都 Int.max 就揀錯邊、結餘差額俾夾走）。
+    static func doublePredictedMinor(
+        average: Double, current: Double, remaining: Double
+    ) -> Double {
+        max(average, current + remaining)
     }
 
     static func summary(transactions: [LedgerTransaction],
@@ -1989,50 +2065,66 @@ enum ForecastCalculator {
                         ledgerName: String,
                         referenceDate: Date = Date()) -> Summary {
         let ledgerTransactions = LedgerStats.inLedger(transactions, ledgerName: ledgerName)
-        var incomeSamples: [Int] = []
-        var expenseSamples: [Int] = []
+        // Round91 fuzz7：樣本／今月／未到期定期全程
+        // 未飽和 Double——以前每月總額先飽和 Int 再入
+        // 樣本平均、預測兩邊飽和先比大小、結餘飽和先
+        // 做差額，真額超過 Int.max 嗰陣平均／預測／
+        // 結餘全部俾夾細（round78 統計／預算已修，
+        // 預測漏咗）。顯示欄先 saturatingInt 夾返。
+        var incomeSamples: [Double] = []
+        var expenseSamples: [Double] = []
         for offset in [-3, -2, -1] {
             let month = LedgerFormat.month(byAdding: offset, to: referenceDate)
             let confirmed = LedgerStats.confirmed(ledgerTransactions, in: month)
-            incomeSamples.append(LedgerStats.total(confirmed, direction: .income))
-            expenseSamples.append(LedgerStats.total(confirmed, direction: .expense))
+            incomeSamples.append(LedgerStats.doubleTotal(confirmed, direction: .income))
+            expenseSamples.append(LedgerStats.doubleTotal(confirmed, direction: .expense))
         }
-        // Overnight round9：樣本總額本身已經飽和，三個月再加
-        // 埋／加定期總額／做差額全部飽和，唔好溢出 crash。
-        // Round58 fuzz4：平均用 Double 加總先除——飽和 Int
-        // 加總做分子嗰陣，兩個 Int.max 樣本平均得 Int.max/3，
-        // 預測俾「今月已支」嗰邊壓過，口徑走樣。截尾語意不變。
-        let averageIncome = averageMinor(samples: incomeSamples)
-        let averageExpense = averageMinor(samples: expenseSamples)
+        let doubleAverageIncome = doubleAverageMinor(
+            doubleSamples: incomeSamples)
+        let doubleAverageExpense = doubleAverageMinor(
+            doubleSamples: expenseSamples)
         let recurringTotal = SubscriptionDueDate.monthlyTotalMinor(rules: recurringRules)
-        let remainingExpense = SubscriptionDueDate.remainingThisMonthMinor(
-            rules: recurringRules, direction: .expense,
-            referenceDate: referenceDate)
-        let remainingIncome = SubscriptionDueDate.remainingThisMonthMinor(
-            rules: recurringRules, direction: .income,
-            referenceDate: referenceDate)
+        let doubleRemainingExpense = SubscriptionDueDate
+            .remainingThisMonthDoubleMinor(
+                rules: recurringRules, direction: .expense,
+                referenceDate: referenceDate)
+        let doubleRemainingIncome = SubscriptionDueDate
+            .remainingThisMonthDoubleMinor(
+                rules: recurringRules, direction: .income,
+                referenceDate: referenceDate)
         let currentMonth = LedgerFormat.month(byAdding: 0, to: referenceDate)
         let current = LedgerStats.confirmed(ledgerTransactions, in: currentMonth)
-        let currentExpense = LedgerStats.total(current, direction: .expense)
-        let currentIncome = LedgerStats.total(current, direction: .income)
-        let predictedExpense = max(
-            averageExpense,
-            FeatureStore.saturatingAddMinor(currentExpense, remainingExpense))
-        let predictedIncome = max(
-            averageIncome,
-            FeatureStore.saturatingAddMinor(currentIncome, remainingIncome))
-        let predictedBalance = FeatureStore.saturatingSubtractMinor(
-            predictedIncome, predictedExpense)
+        let doubleCurrentExpense = LedgerStats.doubleTotal(
+            current, direction: .expense)
+        let doubleCurrentIncome = LedgerStats.doubleTotal(
+            current, direction: .income)
+        let doublePredictedExpense = doublePredictedMinor(
+            average: doubleAverageExpense,
+            current: doubleCurrentExpense,
+            remaining: doubleRemainingExpense)
+        let doublePredictedIncome = doublePredictedMinor(
+            average: doubleAverageIncome,
+            current: doubleCurrentIncome,
+            remaining: doubleRemainingIncome)
         return Summary(
-            averageIncomeMinor: averageIncome,
-            averageExpenseMinor: averageExpense,
+            averageIncomeMinor: FeatureStore.saturatingInt(
+                fromDouble: doubleAverageIncome),
+            averageExpenseMinor: FeatureStore.saturatingInt(
+                fromDouble: doubleAverageExpense),
             recurringMonthlyMinor: recurringTotal,
-            remainingRecurringExpenseMinor: remainingExpense,
-            remainingRecurringIncomeMinor: remainingIncome,
-            currentIncomeMinor: currentIncome,
-            currentExpenseMinor: currentExpense,
-            predictedExpenseMinor: predictedExpense,
-            predictedBalanceMinor: predictedBalance
+            remainingRecurringExpenseMinor: FeatureStore
+                .saturatingInt(fromDouble: doubleRemainingExpense),
+            remainingRecurringIncomeMinor: FeatureStore
+                .saturatingInt(fromDouble: doubleRemainingIncome),
+            currentIncomeMinor: FeatureStore.saturatingInt(
+                fromDouble: doubleCurrentIncome),
+            currentExpenseMinor: FeatureStore.saturatingInt(
+                fromDouble: doubleCurrentExpense),
+            predictedExpenseMinor: FeatureStore.saturatingInt(
+                fromDouble: doublePredictedExpense),
+            predictedBalanceMinor: FeatureStore.saturatingInt(
+                fromDouble: doublePredictedIncome
+                    - doublePredictedExpense)
         )
     }
 }
@@ -12794,6 +12886,27 @@ struct WatchExpensePayload: Equatable {
             + "-" + currencyCode.lowercased()
         return [base, derived, derived + "-2", derived + "-3"]
     }
+
+    /// Round90 fuzz6：同 ID 嗰筆係咪真・重試。以前淨比
+    /// 金額＋貨幣——同 ID 同額但商戶唔同（ID 碰撞／Watch
+    /// 改咗商戶再傳）都回 duplicate 成功，第二筆靜靜唔見。
+    /// 商戶身份（identity folding，簡繁／大小寫／零寬）
+    /// 都要對得上先係重試；對唔上就用衍生 fingerprint
+    /// 入新一筆，重試嗰陣逐個候選對返自己商戶。
+    static func isRetryMatch(
+        existingAmountMinor: Int,
+        existingCurrencyCode: String,
+        existingMerchant: String,
+        amountMinor: Int,
+        currencyCode: String,
+        merchant: String
+    ) -> Bool {
+        existingAmountMinor == amountMinor
+            && CurrencyMinorUnits.normalizedCode(
+                existingCurrencyCode) == currencyCode
+            && LedgerSearch.identityKey(existingMerchant)
+                == LedgerSearch.identityKey(merchant)
+    }
 }
 
 #if canImport(WatchConnectivity)
@@ -12926,10 +13039,13 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
                     break
                 }
                 if existing.contains(where: {
-                    $0.amountMinor == expense.amountMinor
-                        && CurrencyMinorUnits.normalizedCode(
-                            $0.currencyCode)
-                            == expense.currencyCode
+                    WatchExpensePayload.isRetryMatch(
+                        existingAmountMinor: $0.amountMinor,
+                        existingCurrencyCode: $0.currencyCode,
+                        existingMerchant: $0.merchant,
+                        amountMinor: expense.amountMinor,
+                        currencyCode: expense.currencyCode,
+                        merchant: expense.merchant)
                 }) {
                     reply?(["ok": true, "duplicate": true])
                     return

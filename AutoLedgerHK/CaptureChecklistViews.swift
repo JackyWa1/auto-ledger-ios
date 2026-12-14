@@ -100,13 +100,28 @@ enum RecordSuccessToast: Equatable {
                                   destination: destination)
     }
 
+    /// Round90 fuzz6：通知 identifier 身份（純邏輯，可測）。
+    /// 以前 Int(timeIntervalSince1970) 直轉，損壞還原嘅
+    /// 極端日期（1e19 秒）overflow crash——round55 修咗
+    /// 擷取／異常 identifier 夾值，呢度漏咗。跟返
+    /// NotificationHelper.clampedEpochSeconds 同一把尺，
+    /// 正常日期 identifier 不變。
+    static func notificationIdentifier(
+        fingerprint: String, createdAt: Date
+    ) -> String {
+        "record-success-" + fingerprint + "-"
+            + String(NotificationHelper
+                .clampedEpochSeconds(createdAt))
+    }
+
     /// 由一筆交易直接彈「記錄成功」通知。Round24：identifier
     /// 用 fingerprint＋交易時間——同 fingerprint 嘅新交易唔好
     /// 取代舊通知唔彈（同擷取通知同一約定）。
     static func notify(transaction: LedgerTransaction) {
         from(transaction).notify(
-            identifier: "record-success-" + transaction.fingerprint
-                + "-" + String(Int(transaction.createdAt.timeIntervalSince1970)))
+            identifier: notificationIdentifier(
+                fingerprint: transaction.fingerprint,
+                createdAt: transaction.createdAt))
     }
 }
 
