@@ -1106,19 +1106,41 @@ struct CaptureSaveGuard: Equatable {
 
     static func signature(merchant: String, amountMinor: Int, currencyCode: String,
                           date: Date, direction: TransactionDirection) -> String {
-        let minute = Int(date.timeIntervalSince1970 / 60)
+        // Round66 fuzz4：負時間（1970 前收據日期）Int 截斷向零，
+        // -30 秒同 +30 秒同一個 minute bucket 撞簽名；改 floor。
+        // NaN／inf 日期以前 Int() 直接 crash，封頂處理。
+        let epoch = date.timeIntervalSince1970
+        let minute = epoch.isFinite
+            ? Int(min(max((epoch / 60).rounded(.down),
+                          -9_000_000_000_000_000),
+                      9_000_000_000_000_000)) : 0
         // Round37：商戶用 DuplicateDetector 正規化（簡繁／全形／
         // 標點／空白摺疊）——「麥當勞」入完改做「麦当劳 」或者
         // 「ＭｃＤｏｎａｌｄ＇ｓ」唔應該當新一筆繞過守衛。
         // 正規化後係空（純標點商戶名）先退返 trim＋小寫原字串，
         // 唔好唔同標點名全部撞同一個簽名。
         let normalized = DuplicateDetector.normalizedMerchant(merchant)
-        let merchantKey = normalized.isEmpty
-            ? merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            : normalized
+        // Round66 fuzz4：商戶 alias canonical——「麥當勞」入完
+        // 改做「McDonald's」以前簽名唔同，同一張收據入第二次；
+        // 空商戶同入帳時補嘅佔位名（收據消費／銀行轉賬／語音
+        // 入帳）係同一筆，簽名要一致，唔好補名就繞過守衛。
+        let placeholderKeys: Set<String> = [
+            "收據消費", "receiptpurchase", "銀行轉賬", "banktransfer",
+            "語音入帳", "voiceentry", "未知商戶", "unknownmerchant"
+        ]
+        let merchantKey: String
+        if normalized.isEmpty {
+            merchantKey = merchant
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        } else if placeholderKeys.contains(normalized) {
+            merchantKey = ""
+        } else {
+            merchantKey = DuplicateDetector.canonicalMerchant(normalized)
+        }
         return [merchantKey,
                 String(amountMinor),
-                currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                // 全形／零寬貨幣寫法同正規碼同一簽名。
+                CurrencyMinorUnits.normalizedCode(currencyCode),
                 String(minute), direction.rawValue].joined(separator: "|")
     }
 

@@ -1440,13 +1440,25 @@ extension TransactionImporter {
         // 避免同一商戶同一金額嘅重複消費（例如日日搭港鐵）被永久去重，
         // 同一分鐘內重複觸發就仍然會擋住。
         let dateSeed: String
+        let legacyDateSeed: String
         if let providedDate = dateText {
-            dateSeed = providedDate
+            // Round66 fuzz4：同一時刻唔同寫法（ISO 對 dd/MM/yyyy）
+            // 以前指紋唔同，同一事件換個日期格式重觸發入多一筆
+            // （round53 記錄嘅殘餘）。parse 到就用 epoch 秒做種子；
+            // 舊種子（原字串）照計 legacy 指紋俾 insertPending
+            // 一齊查，升級前已入帳嗰筆照擋得住重觸發。
+            legacyDateSeed = providedDate
+            if let parsedDate = parseShortcutDate(providedDate) {
+                dateSeed = "epoch-\(Int(parsedDate.timeIntervalSince1970))"
+            } else {
+                dateSeed = providedDate
+            }
         } else {
             let minuteBucket = Int(Date().timeIntervalSince1970 / 60)
             dateSeed = "minute-\(minuteBucket)"
+            legacyDateSeed = dateSeed
         }
-        let fingerprintSeed = [
+        let seedFields = [
             amountText ?? "",
             merchantText ?? "",
             cardText ?? "",
@@ -1454,10 +1466,16 @@ extension TransactionImporter {
             appText ?? "",
             titleText ?? "",
             subtitleText ?? "",
-            bodyText ?? "",
-            dateSeed
-        ].joined(separator: "|")
-        let fingerprint = BankMessageParser.fingerprint(for: fingerprintSeed)
+            bodyText ?? ""
+        ]
+        // Round66 fuzz4：欄位用 "|" 直駁有邊界碰撞——Title="A|B"
+        // Body="C" 同 Title="A" Body="B|C" 種子一模一樣，後者
+        // 係另一筆通知都會俾 exact 去重擋走。新種子逐欄加長度
+        // 前綴，舊種子計 legacy 指紋一齊查（見 insertPending）。
+        let fingerprint = BankMessageParser.fingerprint(
+            for: shortcutFingerprintSeed(fields: seedFields, dateSeed: dateSeed))
+        let legacyFingerprint = BankMessageParser.fingerprint(
+            for: (seedFields + [legacyDateSeed]).joined(separator: "|"))
 
         // 1. 通知文字解析到交易：用 parser 結果，商戶／戶口可以用捷徑欄位補強。
         if !combined.isEmpty {
@@ -1521,6 +1539,7 @@ extension TransactionImporter {
                     sender: appText,
                     rawMessage: combined,
                     fingerprint: fingerprint,
+                    legacyFingerprint: legacyFingerprint,
                     needsReview: parsed.needsReview || fieldMismatch
                         || finalMerchant == BankMessageParser.unknownMerchant,
                     accountName: finalAccount,
@@ -1610,11 +1629,100 @@ extension TransactionImporter {
             sender: appText,
             rawMessage: rawParts.isEmpty ? nil : rawParts.joined(separator: "\n"),
             fingerprint: fingerprint,
+            legacyFingerprint: legacyFingerprint,
             needsReview: finalMerchant == BankMessageParser.unknownMerchant,
             accountName: transferPair?.source
                 ?? BankMessageParser.inferAccountName(sender: appText, message: accountSeed),
             destinationAccount: transferPair?.destination ?? ""
         )
+    }
+
+    /// Round66 fuzz4：捷徑指紋種子逐欄長度前綴，欄位入面有
+    /// "|" 都唔會同另一種欄位切分撞種子。
+    static func shortcutFingerprintSeed(fields: [String], dateSeed: String) -> String {
+        (fields + [dateSeed])
+            .map { "\($0.count):\($0)" }
+            .joined(separator: "|")
+    }
+
+    /// Round66 fuzz4：sender 別名身份。同一來源唔同寫法
+    /// （Mox 對 Mox Bank、HSBC 對匯豐銀行、Wallet 對銀包、
+    /// PayMe 對 PayMe by HSBC）以前當跨來源，同一 app 連發
+    /// 兩筆真重複消費俾跨來源路徑合併食咗。先 identity
+    /// folding＋剝空白標點，再查別名表；表外原樣回。
+    static func canonicalSenderKey(_ sender: String?) -> String? {
+        guard let sender = sender else { return nil }
+        let folded = LedgerSearch.identityKey(sender)
+        let compact = String(folded.filter { $0.isLetter || $0.isNumber })
+        if compact.isEmpty { return nil }
+        return senderAliases[compact] ?? compact
+    }
+
+    private static let senderAliases: [String: String] = [
+        "mox": "mox", "moxbank": "mox",
+        "hsbc": "hsbc", "hsbchk": "hsbc", "hsbcbank": "hsbc",
+        "匯豐": "hsbc", "匯豐銀行": "hsbc",
+        "hangseng": "hangseng", "hangsengbank": "hangseng",
+        "恒生": "hangseng", "恒生銀行": "hangseng",
+        "bochk": "bochk", "bankofchina": "bochk",
+        "bankofchinahk": "bochk", "中銀": "bochk", "中銀香港": "bochk",
+        "standardchartered": "scb", "渣打": "scb", "渣打銀行": "scb",
+        "dbs": "dbs", "dbsbank": "dbs", "星展": "dbs", "星展銀行": "dbs",
+        "zabank": "zabank", "眾安": "zabank", "眾安銀行": "zabank",
+        "wallet": "wallet", "applewallet": "wallet",
+        "applepay": "wallet", "銀包": "wallet", "錢包": "wallet",
+        "payme": "payme", "paymebyhsbc": "payme",
+        "alipayhk": "alipayhk", "支付寶香港": "alipayhk",
+        "wechat": "wechatpay", "wechatpay": "wechatpay",
+        "微信": "wechatpay", "微信支付": "wechatpay",
+        "octopus": "octopus", "octopuscard": "octopus",
+        "八達通": "octopus", "八達通卡": "octopus"
+    ]
+
+    /// Round66 fuzz4：錢包證據要成詞——商戶名「Wallette／
+    /// MyWallet」含 wallet 子串以前當錢包點卡證據，冇 sender
+    /// 嗰陣同銀行通知當跨來源合併。英文 wallet／apple pay
+    /// 要詞界（前後唔係英文字母），中文銀包／錢包照 contains。
+    static func hasWalletEvidenceText(_ text: String) -> Bool {
+        let haystack = LedgerSearch.normalized(text)
+        if haystack.contains("銀包") || haystack.contains("錢包") {
+            return true
+        }
+        let chars = Array(haystack)
+        func containsWord(_ word: String) -> Bool {
+            let needle = Array(word)
+            guard needle.count <= chars.count else { return false }
+            for start in 0...(chars.count - needle.count) {
+                guard Array(chars[start..<(start + needle.count)]) == needle
+                else { continue }
+                let beforeOK = start == 0
+                    || !(chars[start - 1].isASCII && chars[start - 1].isLetter)
+                let end = start + needle.count
+                let afterOK = end == chars.count
+                    || !(chars[end].isASCII && chars[end].isLetter)
+                if beforeOK && afterOK { return true }
+            }
+            return false
+        }
+        return containsWord("wallet")
+            || containsWord("apple pay")
+            || containsWord("applepay")
+    }
+
+    /// Round66 fuzz4：系統備註標記要成段先算——用戶備註入面
+    /// 寫「唔係定期交易自動產生嗰種／未已退款配對」以前
+    /// contains 就中，嗰筆俾當自動產生／已配對，合併清掃
+    /// 食錯、退款配對又俾擋。標記一律以「・」分段附加，
+    /// 逐段 trim 後等值（或「標記：」開頭）先算。
+    static func noteHasMarker(_ note: String, _ marker: String) -> Bool {
+        note.components(separatedBy: CharacterSet(charactersIn: "・;；\n"))
+            .contains { segment in
+                let trimmed = segment
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed == marker
+                    || trimmed.hasPrefix(marker + "：")
+                    || trimmed.hasPrefix(marker + ":")
+            }
     }
 
     /// Round7：捷徑欄位補商戶。次序：商戶 > 名稱 > Title > Subtitle，
@@ -1643,11 +1751,34 @@ extension TransactionImporter {
             if key.isEmpty { continue }
             if let appKey = appKey, !appKey.isEmpty, key == appKey { continue }
             if nonMerchantShortcutNames.contains(key) { continue }
-            if !candidate.explicit,
-               BankMessageParser.parseAmountString(raw) != nil,
-               raw.rangeOfCharacter(from: .letters) == nil
-                || key.contains("hk$") || key.contains("hkd") || key.hasPrefix("$") {
+            // Round66 fuzz4：以前運算子優先次序令 explicit 欄位
+            // 完全唔受檢——商戶欄接錯變數傳入「HK$68」照變商戶名
+            // 入帳；Title「HK$68 麥當勞」又因為含 hk$ 成行跳過，
+            // 商戶明明喺度。改：帶貨幣標記嘅純金額樣候選任何欄位
+            // 都跳（759 呢類裸數字商戶名照收）；非 explicit 欄位
+            // 嘅裸金額樣（無字母）照舊跳；金額＋商戶名照收原樣。
+            let hasCurrencyMarker = key.contains("hk$") || key.contains("hkd")
+                || key.hasPrefix("$") || key.contains("港幣")
+                || key.contains("港元")
+            let amountLike = BankMessageParser.parseAmountString(raw) != nil
+                && raw.rangeOfCharacter(from: .letters) == nil
+            if amountLike && (hasCurrencyMarker || !candidate.explicit) {
                 continue
+            }
+            if hasCurrencyMarker
+                && BankMessageParser.parseAmountString(raw) != nil {
+                // 「HKD68／港幣68」呢類標記＋數字、字母淨係貨幣
+                // 代碼，parseAmountString 認到金額但有字母，上面
+                // amountLike 擋唔到。剝走貨幣字眼後冇字母先跳，
+                // 「HK$68 麥當勞」有真商戶名照收。
+                var stripped = key
+                for marker in ["hk$", "hkd", "$", "港幣", "港元"] {
+                    stripped = stripped.replacingOccurrences(
+                        of: marker, with: "")
+                }
+                if stripped.rangeOfCharacter(from: .letters) == nil {
+                    continue
+                }
             }
             return raw
         }
@@ -1749,6 +1880,7 @@ extension TransactionImporter {
         sender: String?,
         rawMessage: String?,
         fingerprint: String,
+        legacyFingerprint: String? = nil,
         needsReview: Bool,
         accountName: String,
         destinationAccount: String = "",
@@ -1758,8 +1890,13 @@ extension TransactionImporter {
         // v4.1.6：去重唔再排除垃圾桶——垃圾桶入面嘅紀錄都擋住重入。
         // OvernightD：只擋 24 小時窗內（見 CaptureFingerprintWindow）；
         // candidate 帶通知日期嗰陣同一事件重觸發差 0，照擋。
+        // Round66 fuzz4：新種子指紋同舊種子 legacy 指紋一齊查，
+        // 升級前入帳嗰筆俾同一事件重觸發照擋得住。
+        let legacy = legacyFingerprint ?? fingerprint
         let descriptor = FetchDescriptor<LedgerTransaction>(
-            predicate: #Predicate { $0.fingerprint == fingerprint }
+            predicate: #Predicate {
+                $0.fingerprint == fingerprint || $0.fingerprint == legacy
+            }
         )
         if let existing = try? context.fetch(descriptor),
            CaptureFingerprintWindow.blocksAny(existing, candidateCreatedAt: createdAt) {
@@ -1843,7 +1980,7 @@ extension TransactionImporter {
     /// 同日再有銀行通知都認得出係同一筆訂閱扣款。
     static func isRecurringGenerated(_ transaction: LedgerTransaction) -> Bool {
         transaction.fingerprint.hasPrefix("recurring-")
-            || transaction.note.contains("定期交易自動產生")
+            || noteHasMarker(transaction.note, "定期交易自動產生")
     }
 
     /// ContinuousRound7：真・自動產生嗰筆指紋係 recurring- 開頭；
@@ -1940,17 +2077,12 @@ extension TransactionImporter {
             // ——「ＷＡＬＬＥＴ」全形／「wal\u{200B}let」零寬／
             // 簡體「钱包」以前認唔出錢包證據，Wallet＋銀行
             // 雙通知合併唔到變重複待確認。
-            let haystack = LedgerSearch.normalized([
+            return hasWalletEvidenceText([
                 transaction.sender ?? "",
                 transaction.merchant,
                 transaction.accountName,
                 transaction.rawMessage ?? ""
             ].joined(separator: " "))
-            return haystack.contains("wallet")
-                || haystack.contains("apple pay")
-                || haystack.contains("applepay")
-                || haystack.contains("銀包")
-                || haystack.contains("錢包")
         }
         // 唔肯定轉賬：方向係轉賬，但原文冇強轉賬字眼（轉賬成功／
         // 轉帳成功／轉入／還款／增值）。有強字眼嘅係真轉賬，唔可以
@@ -1992,7 +2124,10 @@ extension TransactionImporter {
             return !strongWording.contains { raw.contains($0) }
         }
         for existing in recent.filter({ !$0.isTrashed }) {
-            if existing.fingerprint == candidate.fingerprint { continue }
+            // Round66 fuzz4：兩邊 fingerprint 都係空（損壞匯入）
+            // 以前當同一筆跳過，永遠合併唔到變重複；空指紋唔係身份。
+            if !existing.fingerprint.isEmpty
+                && existing.fingerprint == candidate.fingerprint { continue }
             // 兩邊都係訂閱自動產生：係兩個同商戶同金額訂閱（例如兩個
             // Apple 68 蚊計劃同日產生），任何路徑都唔可以合併食咗一個。
             // ContinuousRound7 例外：一邊只係銀行紀錄合併後備註帶
@@ -2009,7 +2144,10 @@ extension TransactionImporter {
             if existing.amountMinor != candidate.amountMinor { continue }
             if CurrencyMinorUnits.normalizedCode(existing.currencyCode)
                 != CurrencyMinorUnits.normalizedCode(candidate.currencyCode) { continue }
-            let sameDirection = existing.directionRaw == candidate.directionRaw
+            // Round66 fuzz4：directionRaw 變體（"Expense"／"支出"／
+            // padded，損壞匯入）computed direction 一樣係支出，
+            // 以前 exact raw 比唔同就唔合併。跟 enum 比。
+            let sameDirection = existing.direction == candidate.direction
             let expenseTransferPair = (existing.direction == .expense && candidate.direction == .transfer)
                 || (existing.direction == .transfer && candidate.direction == .expense)
             if !sameDirection && !expenseTransferPair { continue }
@@ -2060,9 +2198,9 @@ extension TransactionImporter {
             // 真重複消費俾跨來源路徑食咗；淨零寬 sender 以前
             // 亦當有 sender 同另一邊唔同。
             func normalizedSender(_ transaction: LedgerTransaction) -> String? {
-                guard let sender = transaction.sender else { return nil }
-                let key = LedgerSearch.identityKey(sender)
-                return key.isEmpty ? nil : key
+                // Round66 fuzz4：別名寫法（Mox Bank／匯豐銀行／
+                // 銀包）同正名同一來源，唔當跨來源。
+                canonicalSenderKey(transaction.sender)
             }
             let existingSender = normalizedSender(existing)
             let candidateSender = normalizedSender(candidate)
@@ -2245,14 +2383,14 @@ extension TransactionImporter {
                 if existing.status == .confirmed && existing.cashbackMinor == 0 {
                     existing.cashbackMinor = CashbackHelper.cashbackMinor(for: existing)
                 }
-                if subscriptionMerge && !existing.note.contains("定期交易自動產生") {
+                if subscriptionMerge && !noteHasMarker(existing.note, "定期交易自動產生") {
                     // 保留嗰筆係銀行紀錄嗰陣都帶住訂閱標記，俾清掃／
                     // 產生器重跑認得出已經合併過（OvernightD：標記本身
                     // 唔再令佢可以再食同日第二筆銀行通知）。
                     existing.note = existing.note.isEmpty
                         ? "定期交易自動產生" : existing.note + "・定期交易自動產生"
                 }
-                if !existing.note.contains("已合併重複通知") {
+                if !noteHasMarker(existing.note, "已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
                 }
                 do {
@@ -2309,6 +2447,11 @@ extension TransactionImporter {
         if generatedRecords.isEmpty { return }
         let calendar = Calendar.current
         var changed = false
+        // Round66 fuzz4：同一次清掃入面，一筆銀行紀錄只可以做
+        // 一次對手——兩個同額同商戶訂閱＋一筆銀行通知嗰陣，
+        // 第一個 generated 合併完，第二個 generated 以前會再
+        // 配返同一 keeper，將第二個訂閱都掉垃圾桶食咗。
+        var consumedCounterparts: Set<ObjectIdentifier> = []
         for generated in generatedRecords where !generated.isTrashed && generated.amountMinor > 0 {
             let amountMinor = generated.amountMinor
             let dayStart = calendar.startOfDay(for: generated.createdAt)
@@ -2327,6 +2470,7 @@ extension TransactionImporter {
             let counterpart = sameDay
                 .filter { other in
                     other !== generated
+                        && !consumedCounterparts.contains(ObjectIdentifier(other))
                         && !other.isTrashed
                         // ContinuousRound7：generated 係真・自動產生
                         // 嗰陣，合併過嘅銀行紀錄（備註標記）都係
@@ -2338,7 +2482,7 @@ extension TransactionImporter {
                         && FeatureStore.ledgerMatches(other.ledgerName, generated.ledgerName)
                         && CurrencyMinorUnits.normalizedCode(other.currencyCode)
                             == CurrencyMinorUnits.normalizedCode(generated.currencyCode)
-                        && other.directionRaw == generated.directionRaw
+                        && other.direction == generated.direction
                         // Round53 fuzz3：未知／佔位商戶身份判斷，
                         // padded／簡體未知寫法唔再當真商戶配對。
                         && BankMessageParser.isRealMerchantName(other.merchant)
@@ -2355,6 +2499,8 @@ extension TransactionImporter {
                     return $0.fingerprint < $1.fingerprint
                 }
             guard let counterpart = counterpart else { continue }
+            consumedCounterparts.insert(ObjectIdentifier(counterpart))
+            consumedCounterparts.insert(ObjectIdentifier(generated))
             // 已確認贏；同狀態保留銀行嗰筆。
             let keeper = generated.status == .confirmed && counterpart.status != .confirmed
                 ? generated : counterpart
@@ -2380,11 +2526,11 @@ extension TransactionImporter {
             if loser.needsReview {
                 keeper.needsReview = true
             }
-            if !keeper.note.contains("定期交易自動產生") {
+            if !noteHasMarker(keeper.note, "定期交易自動產生") {
                 keeper.note = keeper.note.isEmpty
                     ? "定期交易自動產生" : keeper.note + "・定期交易自動產生"
             }
-            if !keeper.note.contains("已合併重複通知") {
+            if !noteHasMarker(keeper.note, "已合併重複通知") {
                 keeper.note = keeper.note.isEmpty
                     ? "已合併重複通知" : keeper.note + "・已合併重複通知"
             }
@@ -2437,19 +2583,33 @@ extension TransactionImporter {
             if firstInterval != secondInterval { return firstInterval < secondInterval }
             return first.fingerprint < second.fingerprint
         }
+        // Round66 fuzz4：非退款收入（現金回贈／薪金／花紅／
+        // 利息）同商戶同金額以前照配退款——Hutchison 回贈
+        // +148 配咗 -148 消費，備註污染兼擋住之後真退款配對。
+        // 原文／備註有呢啲字眼嘅收入唔做退款配對（兩邊分支）。
+        func isNonRefundIncome(_ tx: LedgerTransaction) -> Bool {
+            let haystack = LedgerSearch.normalized(
+                (tx.rawMessage ?? "") + " " + tx.note + " " + tx.merchant)
+            let wording = [
+                "回贈", "現金回贈", "cashback", "薪金", "工資", "出糧",
+                "花紅", "bonus", "salary", "利息", "股息", "dividend"
+            ]
+            return wording.contains { haystack.contains($0) }
+        }
         func merchantsMatch(_ first: String, _ second: String) -> Bool {
             BankMessageParser.isRealMerchantName(first)
                 && BankMessageParser.isRealMerchantName(second)
                 && DuplicateDetector.merchantsSimilar(first, second)
         }
         if transaction.direction == .income {
+            if isNonRefundIncome(transaction) { return }
             for existing in all {
                 if existing === transaction || existing.isTrashed { continue }
                 if !FeatureStore.ledgerMatches(existing.ledgerName, transaction.ledgerName) { continue }
                 if CurrencyMinorUnits.normalizedCode(existing.currencyCode)
                     != CurrencyMinorUnits.normalizedCode(transaction.currencyCode) { continue }
                 guard existing.direction == .expense else { continue }
-                if existing.note.contains("已退款配對") { continue }
+                if noteHasMarker(existing.note, "已退款配對") { continue }
                 // 退款唔可以配未來嘅消費（容許通知時間差 30 分鐘）。
                 guard existing.createdAt <= transaction.createdAt.addingTimeInterval(1800)
                 else { continue }
@@ -2462,14 +2622,15 @@ extension TransactionImporter {
             }
         } else {
             // 消費後到：搵已入帳、未配對嘅退款補配對。
-            if transaction.note.contains("已退款配對") { return }
+            if noteHasMarker(transaction.note, "已退款配對") { return }
             for existing in all {
                 if existing === transaction || existing.isTrashed { continue }
                 if !FeatureStore.ledgerMatches(existing.ledgerName, transaction.ledgerName) { continue }
                 if CurrencyMinorUnits.normalizedCode(existing.currencyCode)
                     != CurrencyMinorUnits.normalizedCode(transaction.currencyCode) { continue }
                 guard existing.direction == .income else { continue }
-                if existing.note.contains("退款配對") { continue }
+                if isNonRefundIncome(existing) { continue }
+                if noteHasMarker(existing.note, "退款配對") { continue }
                 guard existing.createdAt >= transaction.createdAt.addingTimeInterval(-1800)
                 else { continue }
                 guard merchantsMatch(existing.merchant, transaction.merchant) else { continue }

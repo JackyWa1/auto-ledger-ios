@@ -506,12 +506,16 @@ struct StatsView: View {
     }
 
     private func movePeriod(by steps: Int) {
+        // Round67 fuzz5：下限夾 -1200 期（同 AI 月份／趨勢窗口
+        // 一致）——以前無限向舊，月份標籤俾 LedgerFormat 夾住
+        // 停喺 -12000 個月、6 支柱變同一月，撳極都唔郁。
         if granularity == "日" {
-            let combined = min(0, periodOffset * 7 + dayShift + steps * 7)
+            let combined = max(-1200 * 7,
+                min(0, periodOffset * 7 + dayShift + steps * 7))
             periodOffset = combined / 7
             dayShift = combined - periodOffset * 7
         } else {
-            periodOffset = min(0, periodOffset + steps)
+            periodOffset = max(-1200, min(0, periodOffset + steps))
         }
     }
 
@@ -522,11 +526,13 @@ struct StatsView: View {
             return
         }
         if granularity == "日" {
-            let combined = min(0, periodOffset * 7 + dayShift + index - lastIndex)
+            let combined = max(-1200 * 7,
+                min(0, periodOffset * 7 + dayShift + index - lastIndex))
             periodOffset = combined / 7
             dayShift = combined - periodOffset * 7
         } else {
-            periodOffset = min(0, periodOffset + index - lastIndex)
+            periodOffset = max(-1200,
+                min(0, periodOffset + index - lastIndex))
         }
     }
 
@@ -580,7 +586,13 @@ struct StatsView: View {
                         .foregroundStyle(direction == .expense ? Theme.expense : Theme.income)
                 }
                 if snapshot.categoryTotals.isEmpty {
-                    Text(AppLanguage.text("呢段期間未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records in this period.", code: appLanguage))
+                    // Round67 fuzz5：分類總額全零（相抵／零金額）
+                    // 唔等於冇紀錄，文案分開講。
+                    Text(periodConfirmed.contains(where: {
+                        $0.direction == direction
+                    })
+                        ? AppLanguage.text("呢段期間\(directionLabel(direction))相抵或零金額，分類總額係 0。", "\(directionLabel(direction)) in this period net to zero.", code: appLanguage)
+                        : AppLanguage.text("呢段期間未有\(directionLabel(direction))紀錄。", "No \(directionLabel(direction).lowercased()) records in this period.", code: appLanguage))
                         .foregroundStyle(Theme.secondaryText)
                 } else {
                     // Overnight round22：佔比用最大餘數法加埋 100%
@@ -768,6 +780,87 @@ struct StatsView: View {
 }
 
 
+/// 統計柱圖純數學（round67 fuzz5 抽出俾測試）。
+enum StatsChartMath {
+    /// 柱頂縮寫金額。負數以前經 LedgerFormat.display 出
+    /// "-HKD 12.00"，剝唔走貨幣前綴，柱頂闊過正數嗰邊；
+    /// 直接用 LedgerTransaction.format（"HKD -12.00"）剝前綴。
+    static func compactAmount(totalMinor: Int,
+                              displayCurrency: String) -> String {
+        if totalMinor == 0 {
+            return "0"
+        }
+        // Round7：JPY／KRW 顯示貨幣 minor 就係整數單位，唔除 100——
+        // 以前 JPY 150,000 柱頂寫 $1.50K（差 100 倍）。
+        // Overnight round2：除數跟 CurrencyMinorUnits，VND／IDR
+        // 顯示貨幣同樣唔除、KWD／BHD／OMR 除 1000。
+        let divisor = CurrencyMinorUnits.divisor(for: displayCurrency)
+        let dollars = Double(totalMinor) / divisor
+        if abs(dollars) >= 1000 {
+            var text = String(format: "$%.2fK", dollars / 1000.0)
+            if text.hasSuffix("0K") {
+                text = String(text.dropLast(2)) + "K"
+            }
+            if text.hasSuffix(".0K") {
+                text = String(text.dropLast(3)) + "K"
+            }
+            return text
+        }
+        let code = CurrencyMinorUnits.normalizedCode(displayCurrency)
+        let full = LedgerTransaction.format(
+            amountMinor: totalMinor, currencyCode: code)
+        let prefix = code + " "
+        var text = full
+        if text.hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count))
+        }
+        if text.hasSuffix(".000") {
+            text = String(text.dropLast(4))
+        } else if text.hasSuffix(".00") {
+            text = String(text.dropLast(3))
+        }
+        return text
+    }
+
+    /// 疊色段高：加埋等於柱高（最少 4pt 可見）。
+    /// 以前每段 max(比例, 2pt)：分類多／有負數分類相抵嗰陣
+    /// 段高總和超過柱高，柱頂衝出圖表、比例亦走樣。而家按
+    /// 正額段比例縮放去柱高；2pt 最小段高只喺塞得落先用。
+    static func segmentHeights(segmentTotals: [Int],
+                               barTotal: Int,
+                               barHeight: Double) -> [Double] {
+        guard barTotal > 0 else {
+            return segmentTotals.map { _ in 0 }
+        }
+        let positiveSum = segmentTotals.reduce(0.0) {
+            $0 + Double(max(0, $1))
+        }
+        guard positiveSum > 0 else {
+            return segmentTotals.map { _ in 0 }
+        }
+        let target = max(barHeight, 4)
+        let proportional = segmentTotals.map {
+            $0 > 0 ? target * Double($0) / positiveSum : 0
+        }
+        let withMinimum = proportional.map {
+            $0 > 0 ? max($0, 2) : 0
+        }
+        if withMinimum.reduce(0, +) <= target + 0.001 {
+            // 最小段高塞得落：補返差額去最大段，總和仍等於柱高。
+            var heights = withMinimum
+            let shortfall = target - heights.reduce(0, +)
+            if shortfall > 0,
+               let largest = proportional.indices.max(by: {
+                   proportional[$0] < proportional[$1]
+               }) {
+                heights[largest] += shortfall
+            }
+            return heights
+        }
+        return proportional
+    }
+}
+
 // MARK: - 統計圖表卡（v4.1.16：拖拉狀態獨立，逐幀只移位，唔重計數據）
 
 private struct StatsChartCardView: View {
@@ -878,37 +971,8 @@ private struct StatsChartCardView: View {
     }
 
     private func compactBarAmount(_ totalMinor: Int) -> String {
-        if totalMinor == 0 {
-            return "0"
-        }
-        // Round7：JPY／KRW 顯示貨幣 minor 就係整數單位，唔除 100——
-        // 以前 JPY 150,000 柱頂寫 $1.50K（差 100 倍）。
-        // Overnight round2：除數跟 CurrencyMinorUnits，VND／IDR
-        // 顯示貨幣同樣唔除、KWD／BHD／OMR 除 1000。
-        let divisor = CurrencyMinorUnits.divisor(for: displayCurrency)
-        let dollars = Double(totalMinor) / divisor
-        if abs(dollars) >= 1000 {
-            var text = String(format: "$%.2fK", dollars / 1000.0)
-            if text.hasSuffix("0K") {
-                text = String(text.dropLast(2)) + "K"
-            }
-            if text.hasSuffix(".0K") {
-                text = String(text.dropLast(3)) + "K"
-            }
-            return text
-        }
-        let full = LedgerFormat.display(totalMinor)
-        let prefix = displayCurrency + " "
-        var text = full
-        if text.hasPrefix(prefix) {
-            text = String(text.dropFirst(prefix.count))
-        }
-        if text.hasSuffix(".000") {
-            text = String(text.dropLast(4))
-        } else if text.hasSuffix(".00") {
-            text = String(text.dropLast(3))
-        }
-        return text
+        StatsChartMath.compactAmount(
+            totalMinor: totalMinor, displayCurrency: displayCurrency)
     }
 
     private func stackedBar(_ bar: StatsView.MonthBar, isSelected: Bool) -> some View {
@@ -929,18 +993,20 @@ private struct StatsChartCardView: View {
                             .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
                     )
             } else if bar.total > 0 {
+                // Round67 fuzz5：段高經 StatsChartMath 縮放，
+                // 加埋等於柱高（負數段 0、多分類唔衝出圖表）。
+                let segments = Array(bar.segments.reversed())
+                let heights = StatsChartMath.segmentHeights(
+                    segmentTotals: segments.map { $0.total },
+                    barTotal: bar.total,
+                    barHeight: Double(barHeight))
                 VStack(spacing: 0) {
-                    ForEach(bar.segments.reversed()) { segment in
+                    ForEach(Array(segments.enumerated()),
+                            id: \.element.id) { index, segment in
                         Rectangle()
                             .fill(segmentColors[segment.category] ?? Theme.categoryColor(segment.category))
-                            .frame(
-                                width: 34,
-                                // Round7：負數分類段唔畫（以前 max(...,2)
-                                // 俾負數段一條 2pt 幻影段，段高加埋唔等於柱高）。
-                                height: segment.total > 0
-                                    ? max(barHeight * CGFloat(segment.total) / CGFloat(bar.total), 2)
-                                    : 0
-                            )
+                            .frame(width: 34,
+                                   height: CGFloat(heights[index]))
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 5))
@@ -994,21 +1060,26 @@ enum DailyAverageCalculator {
             ? calendar.component(.day, from: referenceDate)
             : daysInMonth
         guard elapsed > 0 else { return 0 }
-        var total = 0
+        // Overnight round67 fuzz5：逐筆 Double 累計先除——以前
+        // 飽和 Int 總額做分子，大量封頂額交易嗰陣平均俾拉低
+        // （同 round58 趨勢／預測平均同一類，呢度漏咗）。
+        var total = 0.0
         for transaction in transactions
         where transaction.direction == .expense
             && transaction.status == .confirmed
             && !transaction.isTrashed
             && transaction.createdAt >= start
             && transaction.createdAt < end {
-            total = FeatureStore.saturatingAddMinor(
-                total, FeatureStore.convertedMinor(for: transaction))
+            total += Double(FeatureStore.convertedMinor(for: transaction))
         }
-        // Overnight round22：total 飽和到 Int.max 嗰陣
-        // Double(total) 係 2^63，Int() 直接 overflow crash；
-        // 經 saturatingInt 夾返（正常金額不變）。
+        return averageMinor(doubleTotal: total, elapsedDays: elapsed)
+    }
+
+    /// 平均純數學（抽出俾測試飽和邊界）：四捨五入、飽和夾返。
+    static func averageMinor(doubleTotal: Double, elapsedDays: Int) -> Int {
+        guard elapsedDays > 0 else { return 0 }
         return FeatureStore.saturatingInt(
-            fromDouble: Double(total) / Double(elapsed))
+            fromDouble: doubleTotal / Double(elapsedDays))
     }
 }
 
@@ -1060,8 +1131,9 @@ struct AIInsightsView: View {
         if previousMonthExpenseMinor <= 0 {
             return 0
         }
-        return Double(FeatureStore.saturatingSubtractMinor(
-            currentMonthExpenseMinor, previousMonthExpenseMinor))
+        // Round67 fuzz5：差額 Double 計，飽和減法會夾細升幅。
+        return (Double(currentMonthExpenseMinor)
+            - Double(previousMonthExpenseMinor))
             / Double(previousMonthExpenseMinor) * 100.0
     }
 
@@ -1196,7 +1268,12 @@ struct AIInsightsView: View {
             let periodWord = aiMonthOffset == 0 ? t("今個月", "this month") : monthLabel
             return t("主子提示：", "Heads up: ") + periodWord + t("「", " \"") + increase.category.localizedLabel + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + percentSuffix
         }
-        if currentMonthExpenseMinor == 0 {
+        // Round67 fuzz5：總額 0 但有支出相抵嗰陣唔好講
+        // 「未有已確認支出」——跌去下面總結句報總額。
+        if currentMonthExpenseMinor == 0,
+           !currentMonthConfirmed.contains(where: {
+               $0.direction == .expense
+           }) {
             // Round19：以前一律叫人「確認待確認交易」，但首次使用
             // 根本未有任何交易（亦未設定捷徑），講錯下一步。
             if ledgerTransactions.isEmpty {

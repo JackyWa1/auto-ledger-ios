@@ -69,9 +69,9 @@ final class OvernightRound41ParserCorpus3Tests: XCTestCase {
         assertIgnored("Airbnb：房東已接受預訂請求，總額 HKD 2,980.00 將於 24 小時內收取") // TV28
         assertIgnored("酒店：你的房間已預留，房價 HKD 1,680.00，請於入住時付款") // TV29
         assertIgnored("旅遊保險報價 HKD 420.00，立即投保，優惠期有限") // TV30
-        assertCase("携程旅行：机票 ¥2,180.00 支付成功，订单号 CT12345", .expense, "JPY", 2180) // TV31
-        assertCase("去哪儿：酒店订单 ¥1,260.00 已支付成功", .expense, "JPY", 1260) // TV32
-        assertCase("飞猪旅行：门票 ¥299.00 购买成功", .expense, "JPY", 299) // TV33
+        assertCase("携程旅行：机票 ¥2,180.00 支付成功，订单号 CT12345", .expense, "CNY", 218000) // TV31（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("去哪儿：酒店订单 ¥1,260.00 已支付成功", .expense, "CNY", 126000) // TV32（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("飞猪旅行：门票 ¥299.00 购买成功", .expense, "CNY", 29900) // TV33（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
         assertIgnored("携程：您的航班将于明日出发，票价 ¥2,180.00，祝旅途愉快") // TV34
         assertIgnored("酒店预授权冻结 ¥2,000.00 作为押金，退房后解除") // TV35
         assertCase("Cathay Pacific: Ticket HKD 4,560.00 payment successful", .expense, "HKD", 456000) // TV36
@@ -87,9 +87,9 @@ final class OvernightRound41ParserCorpus3Tests: XCTestCase {
 
     func testEcommerce() {
         assertCase("HKTVmall：訂單 HKD 486.50 付款成功，訂單編號 H123456", .expense, "HKD", 48650) // EC01
-        assertCase("淘寶：你已付款 ¥358.00，訂單已確認", .expense, "JPY", 358) // EC02
-        assertCase("拼多多：訂單 ¥89.90 支付成功", .expense, "JPY", 90) // EC03
-        assertCase("京東：訂單 ¥1,299.00 已支付成功", .expense, "JPY", 1299) // EC04
+        assertCase("淘寶：你已付款 ¥358.00，訂單已確認", .expense, "CNY", 35800) // EC02（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("拼多多：訂單 ¥89.90 支付成功", .expense, "CNY", 8990) // EC03（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("京東：訂單 ¥1,299.00 已支付成功", .expense, "CNY", 129900) // EC04（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
         assertCase("Amazon：訂單 USD 59.99 已從你的信用卡扣除", .expense, "USD", 5999) // EC05
         assertCase("eBay：你已付款 USD 120.00 購買商品", .expense, "USD", 12000) // EC06
         assertCase("Carousell：你已付款 HKD 650.00 俾賣家，交易成功", .expense, "HKD", 65000) // EC07
@@ -101,7 +101,7 @@ final class OvernightRound41ParserCorpus3Tests: XCTestCase {
         assertCase("小米香港：訂單 HKD 2,199.00 付款成功", .expense, "HKD", 219900) // EC13
         assertCase("順豐速運：運費 HKD 36.00 已成功付款", .expense, "HKD", 3600) // EC14
         assertCase("HKTVmall：運費 HKD 30.00 已扣除（訂單滿額免運費除外）", .expense, "HKD", 3000) // EC15
-        assertCase("淘寶集運運費 ¥45.00 支付成功", .expense, "JPY", 45) // EC16
+        assertCase("淘寶集運運費 ¥45.00 支付成功", .expense, "CNY", 4500) // EC16（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
         assertCase("ASOS：訂單 GBP 85.00 已從你的信用卡扣除", .expense, "GBP", 8500) // EC17
         assertCase("支付寶香港：你已付款 HKD 199.00 俾 HKTVmall", .expense, "HKD", 19900) // EC18
         assertIgnored("HKTVmall：你的訂單已發貨，訂單金額 HKD 486.50，預計明日送達") // EC19
@@ -116,10 +116,10 @@ final class OvernightRound41ParserCorpus3Tests: XCTestCase {
         assertIgnored("HKTVmall：訂單已取消，HKD 486.50 未有收取任何費用") // EC28
         assertIgnored("eBay：你嘅出價 USD 110.00 已被超越，立即加價") // EC29
         assertIgnored("順豐速運：包裹到付運費 HKD 36.00，請於取件時付款") // EC30
-        assertCase("淘宝：您已付款 ¥258.00，订单确认成功", .expense, "JPY", 258) // EC31
-        assertCase("拼多多：订单 ¥49.90 支付成功，商家已发货", .expense, "JPY", 50) // EC32
-        assertCase("京东：订单 ¥899.00 已支付，等待发货", .expense, "JPY", 899) // EC33
-        assertCase("天猫：订单 ¥1,580.00 付款成功", .expense, "JPY", 1580) // EC34
+        assertCase("淘宝：您已付款 ¥258.00，订单确认成功", .expense, "CNY", 25800) // EC31（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("拼多多：订单 ¥49.90 支付成功，商家已发货", .expense, "CNY", 4990) // EC32（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("京东：订单 ¥899.00 已支付，等待发货", .expense, "CNY", 89900) // EC33（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("天猫：订单 ¥1,580.00 付款成功", .expense, "CNY", 158000) // EC34（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
         assertIgnored("淘宝：您的包裹已签收，订单金额 ¥258.00") // EC35
         assertIgnored("拼多多：购物车商品总价 ¥49.90，立即结算") // EC36
         assertCase("Amazon: Order total USD 59.99 charged to your card", .expense, "USD", 5999) // EC37
@@ -159,9 +159,9 @@ final class OvernightRound41ParserCorpus3Tests: XCTestCase {
         assertIgnored("域名即將到期，續期費 HKD 128.00，請盡快續期") // SB26
         assertIgnored("Netflix：付款失敗，月費 HKD 93.00 未能扣除，請更新付款方式") // SB27
         assertIgnored("Spotify：我們未能收取 HKD 58.00 月費，請檢查你的付款方式") // SB28
-        assertCase("腾讯视频会员月费 ¥25.00 已自动扣除", .expense, "JPY", 25) // SB29
-        assertCase("哔哩哔哩大会员年费 ¥148.00 已支付成功", .expense, "JPY", 148) // SB30
-        assertCase("网易云音乐会员月费 ¥15.00 已扣除", .expense, "JPY", 15) // SB31
+        assertCase("腾讯视频会员月费 ¥25.00 已自动扣除", .expense, "CNY", 2500) // SB29（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("哔哩哔哩大会员年费 ¥148.00 已支付成功", .expense, "CNY", 14800) // SB30（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("网易云音乐会员月费 ¥15.00 已扣除", .expense, "CNY", 1500) // SB31（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
         assertIgnored("腾讯视频：您的会员将于明日到期，续费 ¥25.00") // SB32
         assertCase("Netflix: Your monthly fee HKD 93.00 has been charged to your card", .expense, "HKD", 9300) // SB33
         assertCase("Spotify: Premium HKD 58.00 charged successfully", .expense, "HKD", 5800) // SB34
@@ -175,7 +175,7 @@ final class OvernightRound41ParserCorpus3Tests: XCTestCase {
 
     func testRefunds() {
         assertCase("HKTVmall：退款 HKD 486.50 已退回你的信用卡戶口", .income, "HKD", 48650) // RF01
-        assertCase("淘寶：退款 ¥358.00 已退回你的支付寶帳戶", .income, "JPY", 358) // RF02
+        assertCase("淘寶：退款 ¥358.00 已退回你的支付寶帳戶", .income, "CNY", 35800) // RF02（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
         assertCase("國泰航空：機票退款 HKD 2,980.00 已存入你的銀行戶口", .income, "HKD", 298000) // RF03
         assertCase("Agoda：酒店退款 HKD 1,860.50 已退回你的信用卡", .income, "HKD", 186050) // RF04
         assertCase("Netflix：月費退款 HKD 93.00 已退回你的信用卡戶口", .income, "HKD", 9300) // RF05
@@ -198,9 +198,9 @@ final class OvernightRound41ParserCorpus3Tests: XCTestCase {
         assertIgnored("酒店：按金 HKD 2,000.00 將於退房後 7 天內退回") // RF22
         assertIgnored("點擊連結領取你的退款 HKD 486.50，逾期作廢") // RF23
         assertIgnored("你有一筆退款 HKD 999.00 待領取，立即點擊連結驗證帳戶") // RF24
-        assertCase("淘宝：退款 ¥258.00 已退回您的支付宝账户", .income, "JPY", 258) // RF25
-        assertCase("拼多多：退款 ¥49.90 已原路退回", .income, "JPY", 50) // RF26
-        assertCase("京东：退货退款 ¥899.00 已退回您的银行卡", .income, "JPY", 899) // RF27
+        assertCase("淘宝：退款 ¥258.00 已退回您的支付宝账户", .income, "CNY", 25800) // RF25（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("拼多多：退款 ¥49.90 已原路退回", .income, "CNY", 4990) // RF26（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
+        assertCase("京东：退货退款 ¥899.00 已退回您的银行卡", .income, "CNY", 89900) // RF27（round65：內地平台 ¥ 係人民幣，舊 JPY 期望更正）
         assertIgnored("淘宝：退款申请已提交，金额 ¥258.00，等待商家处理") // RF28
         assertIgnored("商家已拒绝退款，金额 ¥258.00") // RF29
         assertCase("Amazon: Refund USD 59.99 credited to your card", .income, "USD", 5999) // RF30

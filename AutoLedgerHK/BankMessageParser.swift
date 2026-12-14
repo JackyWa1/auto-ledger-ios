@@ -193,6 +193,15 @@ enum BankMessageParser {
         if isPublicServiceNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係政府／醫療／教育／物業狀態通知，未有實際交易，已忽略", "Looks like a public-service / medical / education / property status notice — ignored")), .failedOrDue)
         }
+        // Overnight round65 (i) 投資／平台收入／慈善／汽車／
+        // 寵物家居未郁錢通知：新股認購截止入場費、買賣訂單
+        // 取消／處理中、收益預估、捐款退稅證明、月捐將開始
+        // 扣除、隧道費月結單到期、預約確認到場先俾。以前當
+        // 支出／收入／轉賬靜默入帳，真郁錢嗰陣雙重計算。
+        // 守衛自己認完成字眼放行，control 唔會俾吞。
+        if isGigCharityCarHomeNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係投資／平台／慈善／汽車／家居狀態通知，未有實際交易，已忽略", "Looks like an investment / platform / charity / car / home status notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -643,7 +652,9 @@ enum BankMessageParser {
         if let wedding = wedding {
             let weddingIncomeWording = containsAny(lower, [
                 "已入賬", "已入帳", "退款", "退回", "refund", "credited"
-            ])
+            ]) || (lower.contains("已收到")
+                   && !containsAny(lower, ["已付款", "付款成功",
+                                           "已扣賬", "已繳付"]))
             if wedding == .income || weddingIncomeWording {
                 direction = .income
                 directionAmbiguous = false
@@ -1820,6 +1831,48 @@ enum BankMessageParser {
             direction = .expense
             directionAmbiguous = false
         }
+        // Overnight round65：平台／自由工作收入俾外賣／購物
+        // 商戶種類拗做支出（Deliveroo 騎手報酬、Uber Eats
+        // 送餐收入、Carousell 買家已付款、二手賣出買家已
+        // 轉賬、AdSense issued、affiliate commission paid
+        // into、創作激勵已發放）；平台服務費／佣金已扣除
+        // 係俾出去嘅費用，唔係騎手收入。真消費（叫外賣
+        // 付款成功／買嘢已扣賬）冇收入複合詞，唔入呢度。
+        if containsAny(lower, ["騎手報酬", "送餐收入", "外賣員收入",
+                               "送遞員收入", "司機收入", "送貨收入",
+                               "買家已付款", "買家已轉賬", "買家已轉帳",
+                               "創作激勵", "adsense", "affiliate commission"]),
+           containsAny(lower, ["已發放", "已入賬", "已入帳", "已存入",
+                               "已到賬", "已到帳", "已轉賬", "已轉帳",
+                               "issued to your", "paid into your",
+                               "credited"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["平台服務費", "平台佣金",
+                               "自由工作平台佣金"]),
+           containsAny(lower, ["已扣除", "中扣除", "扣除",
+                               "已扣賬", "已扣款"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round65：慈善義賣收入／交通補助已發放
+        // 係錢入嚟；教會奉獻／放生功德款／外傭人工轉賬
+        // 俾外人係支出，唔係自己戶口轉賬。捐款本身照舊
+        // 支出，唔入呢度重複處理。
+        if containsAny(lower, ["義賣收入", "交通補助", "交通津貼"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳",
+                               "已發放", "已到賬", "credited"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["教會奉獻", "放生功德款", "功德款",
+                               "香油錢", "外傭人工"]),
+           containsAny(lower, ["已轉賬", "已轉帳", "已付款",
+                               "付款成功", "已扣賬", "已扣除"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
         // Parser round9：PPS／EPS／ATM 繳費渠道完成
         // 訊息係支出（繳費靈交電費、EPS 碌卡買嘢、
         // 櫃員機交水費），唔好跌做轉賬／待確認；還款
@@ -1908,6 +1961,15 @@ enum BankMessageParser {
                                "機場稅", "燃油附加費"]),
            containsAny(lower, ["已扣除", "已付款", "付款成功",
                                "已成功付款", "已扣賬", "已扣款"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round65：積分兌換扣減購物金額＋實付
+        // 現金嗰截係真支出（入帳金額計分已揀實付額），
+        // 唔係純積分兌換轉賬。冇實付字眼照舊轉賬待確認。
+        if containsAny(lower, ["積分兌換", "里數兌換",
+                               "優惠券兌換", "禮券兌換"]),
+           lower.contains("實付") {
             direction = .expense
             directionAmbiguous = false
         }
@@ -5655,8 +5717,25 @@ enum BankMessageParser {
                 // 結算以前入 JPY）。兩邊語境都有就保持歧義。
                 if currencyToken == "¥" || currencyToken == "￥" {
                     let context = (nsMessage as String).lowercased()
+                    // Overnight round65：內地平台（淘寶／閒魚／
+                    // 小紅書／Bilibili／支付寶等）嘅 ¥ 係人民幣，
+                    // 以前一律當日圓，金額仲縮咗 100 倍入帳。
                     let cnyContext = containsAny(context, [
-                        "人民幣", "rmb", "cny", "內地", "内地"])
+                        "人民幣", "rmb", "cny", "內地", "内地",
+                        "淘寶", "淘宝", "閒魚", "闲鱼", "小紅書",
+                        "小红书", "bilibili", "嗶哩嗶哩", "哔哩哔哩",
+                        "支付寶", "支付宝", "微信支付", "拼多多",
+                        "京東", "京东", "天貓", "天猫", "抖音",
+                        "快手", "賣家貨款", "卖家货款",
+                        "携程", "攜程", "去哪儿", "去哪兒", "飞猪",
+                        "飛豬", "腾讯", "騰訊", "网易", "網易",
+                        "中国移动", "中國移動", "中国联通",
+                        "中国电信", "税务局", "稅務局",
+                        "个人所得税", "個人所得稅", "美团", "美團",
+                        "饿了么", "餓了麼", "滴滴", "12306",
+                        "中国", "中國", "深圳", "国家电网",
+                        "國家電網", "平安保险", "平安保險",
+                        "中国人寿", "中國人壽", "地铁", "地鐵"])
                     let jpyContext = containsAny(context, [
                         "日圓", "日元", "jpy", "日本", "東京",
                         "大阪", "京都"])
@@ -5961,6 +6040,14 @@ enum BankMessageParser {
                 : [], -40),
             (hasPaidTailLabel ? ["已付訂金", "已付金額", "已付按金"] : [], -40),
             (netPayKeywords, 40),
+            // Overnight round65：外幣兌換「已兌換 USD…扣除
+            // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
+            // 扣除額，唔好俾下面 -40 拗到揀咗外幣嗰截。
+            (containsAny(fullLower, ["兌換", "換匯", "唱錢",
+                                     "currency exchange"])
+                && !containsAny(fullLower, ["積分", "里數",
+                                            "優惠券", "禮券"])
+                ? ["扣除", "扣賬", "扣款"] : [], 40),
             (["扣除", "扣減", "平台抽佣", "抽佣", "折扣", "優惠金額",
                    "deduction", "deducted", "discount"], -40),
             (hasNetPayLabel
@@ -6380,6 +6467,8 @@ enum BankMessageParser {
         "開立定期存款", "存入定期存款", "定期存款存入",
         "證券戶口入金", "證券入金", "入金證券戶口",
         "轉入證券戶口", "轉入證券賬戶", "轉入證券帳戶",
+        "買入加密貨幣", "購入加密貨幣", "加密貨幣買入",
+        "買入btc", "買入eth", "買入比特幣", "買入以太幣",
         "bought shares", "buy order executed", "purchase of shares",
         "subscribed to shares", "ipo subscription"
     ]
@@ -6397,6 +6486,9 @@ enum BankMessageParser {
         "新股退款", "認購退款", "未中籤退款", "ipo退款",
         "證券戶口出金", "證券出金", "出金至銀行",
         "轉出證券戶口", "轉出證券賬戶", "轉出證券帳戶",
+        "賣出加密貨幣", "出售加密貨幣", "加密貨幣賣出",
+        "賣出btc", "賣出eth", "賣出比特幣", "賣出以太幣",
+        "債券到期贖回", "債券贖回", "贖回債券",
         "sold shares", "sell order executed", "sale of shares",
         "fund redemption", "redeemed fund", "ipo refund"
     ]
@@ -6520,6 +6612,8 @@ enum BankMessageParser {
     /// 退款等字眼決定（見 parse 婚禮覆寫）。
     private static let weddingIncomeKeywords = [
         "禮金收入", "收到禮金", "收禮金", "人情收入",
+        "收到婚禮人情", "收到結婚禮金", "收到婚宴人情",
+        "禮金已收到", "人情已收到", "已收到禮金", "已收到人情",
         "收到人情", "收人情", "結婚禮金收入", "婚禮禮金收入",
         "wedding gift received", "gift money received"
     ]
@@ -19633,6 +19727,86 @@ enum BankMessageParser {
         return false
     }
 
+    /// Overnight round65：投資／平台收入／慈善／汽車／寵物
+    /// 家居未郁錢通知——新股認購截止入場費、買賣訂單取消／
+    /// 處理中、收益預估、捐款退稅證明、月捐將開始扣除、
+    /// 隧道費月結單到期、預約確認到場先俾錢。以前當支出／
+    /// 收入／轉賬靜默入帳，真成交／真發放／真扣除嗰陣雙重
+    /// 計算。守衛自己認完成字眼放行（已成交／已扣除成功／
+    /// 已存入／已繳付…），裸「已確認／已發出／登記」唔算
+    /// 完成，completed control 唔會俾吞。
+    private static func isGigCharityCarHomeNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, [
+            "付款成功", "已付款", "已成功付款", "成功付款",
+            "已扣賬", "已扣款", "已扣除成功", "扣除成功",
+            "交易成功", "支付成功", "已支付",
+            "繳費成功", "繳付成功", "已繳費", "已繳付",
+            "已入賬", "已入帳", "已存入", "已退回", "已退款",
+            "退款成功", "已到賬", "已到帳", "已成交",
+            "成交金額", "已發放", "已賠付", "已領取",
+            "payment successful", "paid successfully",
+            "has been credited", "credited to your",
+            "was credited", "has been debited",
+            "was debited", "paid into your account",
+            "has been paid", "payment completed"
+        ]) {
+            return false
+        }
+        // (a) 新股認購截止／入場費預告。
+        if containsAny(lower, ["新股認購", "認購新股", "ipo"]),
+           containsAny(lower, ["將於", "将于", "截止", "入場費",
+                               "入场费", "即將截止", "subscription closes"]) {
+            return true
+        }
+        // (b) 買賣訂單取消／處理中／預計金額，未成交。
+        if containsAny(lower, ["買入訂單", "賣出訂單", "買入委託",
+                               "賣出委託", "buy order", "sell order"]),
+           containsAny(lower, ["已取消", "取消", "處理中", "处理中",
+                               "預計金額", "预计金额", "未成交",
+                               "cancelled", "canceled", "pending"]) {
+            return true
+        }
+        // (c) 收益預估／預計收入未結算發放。
+        if containsAny(lower, ["收益預估", "收益预估", "預估收益",
+                               "預計收入", "预计收入",
+                               "estimated earnings",
+                               "estimated revenue"]),
+           containsAny(lower, ["預估", "預計", "预估", "预计",
+                               "結算為準", "结算为准", "將於",
+                               "将于", "estimated"]) {
+            return true
+        }
+        // (d) 捐款退稅證明／月捐將開始／將扣除。
+        if containsAny(lower, ["捐款", "月捐", "donation"]),
+           containsAny(lower, ["退稅證明", "退税证明",
+                               "登記成為月捐者", "登记成为月捐者",
+                               "將於下期開始", "将于下期开始",
+                               "將於下月", "将于下月",
+                               "下月1日扣除", "下期開始"]) {
+            return true
+        }
+        // (e) 隧道費／泊車費月結單到期，未繳。
+        if containsAny(lower, ["隧道費", "隧道费", "泊車費",
+                               "停車費", "易通行"]),
+           containsAny(lower, ["月結單", "月结单", "結單金額",
+                               "到期日", "到期繳", "請繳付"]) {
+            return true
+        }
+        // (f) 預約確認、到場／完成服務後先俾錢。
+        if containsAny(lower, ["預約已確認", "预约已确认",
+                               "預約確認", "booking confirmed",
+                               "appointment confirmed"]),
+           containsAny(lower, ["到場時繳付", "到场时缴付",
+                               "到場付款", "完成服務後付款",
+                               "完成服务后付款", "服務後付款",
+                               "pay at", "payable on"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round22：牌費／車保續保／違泊定額罰款通知書係未俾嘅錢，
     /// 唔係支出；以前「定額罰款通知書 HKD 320」「車保續保通知，
     /// 保費 HKD 8,000 請繳付」會提早入帳，真俾錢嗰陣再入一次，
@@ -22381,6 +22555,10 @@ enum BankMessageParser {
         // Overnight round30：已繳納成功同已繳付一樣係明確完成。
         "已繳納", "繳納成功",
         "還款成功", "已還款", "已還卡數", "還卡數成功", "已清還", "清還成功",
+        // Overnight round65：「已扣除成功」同已扣賬一樣係
+        // 明確完成（月捐已扣除成功夾下期將扣除，唔好俾
+        // 未來扣賬判斷成條吞咗）。
+        "已扣除成功", "扣除成功",
         // Round31：已捐款／捐款成功係明確完成，勸捐通知／
         // 推廣判斷唔可以吞咗真捐款確認。
         "已捐款", "捐款成功", "月捐成功", "已月捐",

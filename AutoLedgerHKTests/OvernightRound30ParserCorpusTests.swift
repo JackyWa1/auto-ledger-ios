@@ -66,7 +66,7 @@ final class OvernightRound30ParserCorpusTests: XCTestCase {
         assertCase("數碼通：月費 HKD 248.00 已成功扣除，謝謝", .expense, "HKD", 24800)
         assertCase("香港寬頻：寬頻月費 HKD 168.00 已自動扣除", .expense, "HKD", 16800)
         assertCase("數碼通：按金 HKD 500.00 已退回你的信用卡戶口", .income, "HKD", 50000)
-        assertCase("中国移动：话费充值成功 ¥100.00，余额 ¥86.50", .expense, "JPY", 100)
+        assertCase("中国移动：话费充值成功 ¥100.00，余额 ¥86.50", .expense, "CNY", 10000) // round65：內地 ¥ 係人民幣
         assertCase("SmarTone: Your monthly fee HKD 328.00 has been debited via autopay", .expense, "HKD", 32800)
         assertIgnored("HKBN: Broadband bill HKD 188.00 is due on 2027-01-15. Please pay on time.")
         assertCase("中電：電費 HKD 642.30 已透過自動轉賬扣除", .expense, "HKD", 64230)
@@ -105,7 +105,7 @@ final class OvernightRound30ParserCorpusTests: XCTestCase {
         assertCase("差餉物業估價署：差餉 HKD 2,480.00 已成功繳付", .expense, "HKD", 248000)
         assertIgnored("差餉物業估價署：差餉及地租賬單金額 HKD 3,720.00，到期日 2027-01-31")
         assertIgnored("稅務局提醒：請於限期前提交報稅表，逾期最高罰款 HKD 10,000.00")
-        assertCase("税务局：个人所得税 ¥8,640.00 已缴纳成功", .expense, "JPY", 8640)
+        assertCase("税务局：个人所得税 ¥8,640.00 已缴纳成功", .expense, "CNY", 864000) // round65：內地 ¥ 係人民幣
         assertCase("Inland Revenue Department: Salaries tax HKD 31,520.00 payment received. Thank you.", .expense, "HKD", 3152000)
         assertCase("Rating and Valuation Department: Rates HKD 2,640.00 paid successfully", .expense, "HKD", 264000)
         assertIgnored("RVD: Your rates and government rent bill is HKD 3,960.00, due 2027-01-31")

@@ -105,10 +105,19 @@ enum CategoryBudgetStore {
             if let number = value as? NSNumber,
                String(cString: number.objCType) != "c" {
                 recovered[raw] = number.doubleValue
-            } else if let text = value as? String,
-                      let parsed = Double(text.trimmingCharacters(
-                        in: .whitespacesAndNewlines)) {
-                recovered[raw] = parsed
+            } else if let text = value as? String {
+                // Overnight round67 fuzz5：字串預算同設定頁同一把尺
+                // ——「1,000」／「HK$1,000」／全形／中文金額以前
+                // Double() 解唔到，嗰類預算靜靜消失；經
+                // parseAmountMinor（HKD）認返，幣別唔符（USD）
+                // 照舊丟棄唔亂當港幣。
+                if let parsed = Double(text.trimmingCharacters(
+                    in: .whitespacesAndNewlines)) {
+                    recovered[raw] = parsed
+                } else if let minor = SplitCalculator.parseAmountMinor(
+                    text, currencyCode: "HKD") {
+                    recovered[raw] = Double(minor) / 100.0
+                }
             }
         }
         return sanitized(recovered)
@@ -245,8 +254,17 @@ enum CategoryBudgetStore {
     /// budgetAlerted- 前綴令重置資料一齊清走。
     static func alertKey(monthKey: String, ledgerName: String,
                          categoryRaw: String, budgetHKDMinor: Int) -> String {
-        let ledgerPart = Data(ledgerName.utf8).base64EncodedString()
-        let categoryPart = Data(categoryRaw.utf8).base64EncodedString()
+        // Overnight round67 fuzz5：帳本／分類按身份入 key——
+        // 「Family」同「family 」係同一帳本（ledgerMatches），
+        // 以前 exact 入 key，換個寫法入帳就再彈一次同一提醒；
+        // 分類變體（餐饮）同 canonical 同理。
+        let ledgerPart = Data(
+            LedgerSearch.identityKey(ledgerName).utf8)
+            .base64EncodedString()
+        let categoryPart = Data(
+            (canonicalCategoryRaw(categoryRaw)
+                ?? LedgerSearch.identityKey(categoryRaw)).utf8)
+            .base64EncodedString()
         return "budgetAlerted-cat-" + monthKey + "-" + ledgerPart
             + "-" + categoryPart + "-" + String(budgetHKDMinor)
     }
@@ -364,6 +382,9 @@ struct CategoryBudgetStatsCard: View {
 
     private func statusText(_ status: CategoryBudgetStore.Status) -> String {
         switch status.level {
+        case 2 where status.remainingMinor == 0:
+            // Round67：啱啱用晒（100%）唔係超支 $0。
+            return t("啱啱用晒預算", "Budget exactly used up")
         case 2:
             return t("已超支 ", "Over by ")
                 + FeatureStore.maskedBalanceText(

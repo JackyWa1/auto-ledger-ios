@@ -2379,7 +2379,13 @@ enum NotificationHelper {
     /// 而家用月份＋帳本（base64 免分隔符撞名）＋港幣預算值，
     /// 改預算金額仍然可以再提醒（原設計）。
     static func budgetAlertKey(monthKey: String, ledgerName: String, budgetHKDMinor: Int) -> String {
-        let ledgerPart = Data(ledgerName.utf8).base64EncodedString()
+        // Overnight round67 fuzz5：帳本按身份入 key（同分類預算
+        // alertKey 一致）——「Family／family 」同一帳本，exact
+        // 入 key 會換寫法就重彈同一提醒。中文帳本名 identity
+        // 不變，舊 marker 照用；英文名更新後最多重彈一次。
+        let ledgerPart = Data(
+            LedgerSearch.identityKey(ledgerName).utf8)
+            .base64EncodedString()
         return "budgetAlerted-" + monthKey + "-" + ledgerPart + "-" + String(budgetHKDMinor)
     }
 

@@ -648,8 +648,11 @@ struct SpendingTrendCardView: View {
     }
 
     private func moveWindow(by delta: Int) {
-        // 夾住上限 0：唔俾去未來窗口。
-        let next = min(0, windowOffset + delta)
+        // 夾住上限 0：唔俾去未來窗口。Round67 fuzz5：下限夾
+        // -1200 同 TrendCalculator.windowStart 一致——以前
+        // offset 可以去到 -5000，標籤寫「之前 5000 個窗口」
+        // 但圖表停喺 -1200 嗰個窗口，兩邊對唔上。
+        let next = max(-1200, min(0, windowOffset + delta))
         guard next != windowOffset else { return }
         withAnimation(.easeInOut(duration: 0.22)) {
             windowOffset = next
@@ -687,7 +690,9 @@ struct SpendingTrendCardView: View {
                 linePath(points: points)
                     .stroke(lineColor, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                 pointDots(points: points, summary: summary)
-                if summary.totalMinor == 0 {
+                // Round67 fuzz5：總額 0 唔等於冇記錄——支出退款
+                // 相抵（+100/-100）以前照寫「未有記錄」。
+                if buckets.allSatisfy({ $0.count == 0 }) {
                     Text(AppLanguage.text("呢段期間未有記錄", "No records in this window"))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
@@ -1480,8 +1485,11 @@ struct WeeklySavingsSummary: Equatable {
     /// 今週比上週變化比例；上週零支出時 nil。
     var weekChangeRatio: Double? {
         guard lastWeekExpenseMinor > 0 else { return nil }
-        return Double(FeatureStore.saturatingSubtractMinor(
-            thisWeekExpenseMinor, lastWeekExpenseMinor))
+        // Round67 fuzz5：差額用 Double 計——飽和減法下今週
+        // Int.max、上週負大額嗰陣變化率俾夾細（同 round58
+        // 平均飽和同一類）。
+        return (Double(thisWeekExpenseMinor)
+            - Double(lastWeekExpenseMinor))
             / Double(lastWeekExpenseMinor)
     }
 }
@@ -1507,7 +1515,10 @@ enum WeeklySavingsCalculator {
         // 以前 exact 名分組，「餐飲」同「餐饮」各計一半，
         // top 分類俾第二名搶走。顯示名保留第一個乾淨寫法。
         var categoryTotals: [String: Int] = [:]
-        var categoryDisplayNames: [String: String] = [:]
+        // Round67 fuzz5：顯示名變體計頻——以前取第一筆遇到嘅
+        // 寫法，fetch 次序（日期倒序）一變，top 分類名就喺
+        // 「餐飲／餐饮」之間跳，同商戶排名取最常見寫法唔一致。
+        var categoryNameVariants: [String: [String: Int]] = [:]
         var subscriptionMonth = 0
         var subscriptionCount = 0
         var monthExpense = 0
@@ -1529,14 +1540,14 @@ enum WeeklySavingsCalculator {
                     ? LedgerSearch.identityKey(
                         transaction.category.rawValue)
                     : key
-                if categoryDisplayNames[effectiveKey] == nil {
-                    let clean = LedgerSearch
-                        .strippingInvisibleFormatCharacters(displayed)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    categoryDisplayNames[effectiveKey] = clean.isEmpty
-                        ? transaction.category.rawValue
-                        : clean
-                }
+                let clean = LedgerSearch
+                    .strippingInvisibleFormatCharacters(displayed)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let variant = clean.isEmpty
+                    ? transaction.category.rawValue
+                    : clean
+                categoryNameVariants[effectiveKey, default: [:]][
+                    variant, default: 0] += 1
                 categoryTotals[effectiveKey, default: 0] =
                     FeatureStore.saturatingAddMinor(
                         categoryTotals[effectiveKey, default: 0], minor)
@@ -1570,6 +1581,16 @@ enum WeeklySavingsCalculator {
             }
         }
 
+        // 顯示名：最常見寫法優先，同頻按字典序，唔受輸入次序影響。
+        var categoryDisplayNames: [String: String] = [:]
+        for (key, variants) in categoryNameVariants {
+            categoryDisplayNames[key] = variants.keys.sorted {
+                let lhsCount = variants[$0] ?? 0
+                let rhsCount = variants[$1] ?? 0
+                if lhsCount != rhsCount { return lhsCount > rhsCount }
+                return $0 < $1
+            }.first
+        }
         // Round 8：同額按分類名排，唔受 Dictionary 次序影響（同分類排行一致）。
         // Overnight round45：全週淨退款（分類總額全部 <= 0）
         // 冇「使最多分類」——以前揀最唔負嗰類，建議句仲會

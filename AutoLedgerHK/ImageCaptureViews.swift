@@ -202,7 +202,10 @@ enum DuplicateDetector {
         var seenFingerprints: Set<String> = []
         return transactions.filter { candidate in
             if candidate.isTrashed { return false }
+            // Round66 fuzz4：空 fingerprint 唔係身份——excluding
+            // 係空嗰陣以前排除晒所有空指紋紀錄，badge 唔出。
             if let excludingFingerprint = excludingFingerprint,
+               !excludingFingerprint.isEmpty,
                candidate.fingerprint == excludingFingerprint { return false }
             guard candidate.amountMinor == amountMinor else { return false }
             if let currencyCode = currencyCode,
@@ -219,6 +222,7 @@ enum DuplicateDetector {
             // 同 fingerprint 重複出現（匯入異常／query 重複）只計一次，
             // 唔好 badge 數目同列表重複行。放最後：唔合格嗰筆唔會擋住
             // 之後同 fingerprint 嘅合格嗰筆。
+            if candidate.fingerprint.isEmpty { return true }
             return seenFingerprints.insert(candidate.fingerprint).inserted
         }
     }
@@ -338,6 +342,14 @@ enum DuplicateDetector {
             // 滑動窗：[target-1日, target+1日] 內 fingerprint 嘅出現次數，
             // distinct 數減走自己嗰個 fingerprint（如果喺窗入面）。
             var fingerprintCounts: [String: Int] = [:]
+            // Round66 fuzz4：空 fingerprint 嘅唔同紀錄以前共用
+            // 一個 key，distinct 數少計；空指紋用 object 身份分開，
+            // target 自己嗰筆照減得返。
+            func countKey(_ tx: LedgerTransaction) -> String {
+                tx.fingerprint.isEmpty
+                    ? "empty:\(ObjectIdentifier(tx).hashValue)"
+                    : tx.fingerprint
+            }
             var left = 0
             var right = 0
             for target in sortedTargets {
@@ -345,12 +357,12 @@ enum DuplicateDetector {
                 let windowEnd = target.createdAt.addingTimeInterval(86_400)
                 while right < sortedCandidates.count,
                       sortedCandidates[right].createdAt <= windowEnd {
-                    fingerprintCounts[sortedCandidates[right].fingerprint, default: 0] += 1
+                    fingerprintCounts[countKey(sortedCandidates[right]), default: 0] += 1
                     right += 1
                 }
                 while left < right,
                       sortedCandidates[left].createdAt < windowStart {
-                    let fingerprint = sortedCandidates[left].fingerprint
+                    let fingerprint = countKey(sortedCandidates[left])
                     if let count = fingerprintCounts[fingerprint] {
                         if count <= 1 {
                             fingerprintCounts.removeValue(forKey: fingerprint)
@@ -361,7 +373,7 @@ enum DuplicateDetector {
                     left += 1
                 }
                 var count = fingerprintCounts.count
-                if fingerprintCounts[target.fingerprint] != nil { count -= 1 }
+                if fingerprintCounts[countKey(target)] != nil { count -= 1 }
                 result[ObjectIdentifier(target)] = max(0, count)
             }
         }
@@ -483,7 +495,12 @@ enum ReceiptMatcher {
         // fingerprint 做 ForEach id，重複 id 會令 SwiftUI 行為唔確定，
         // 用戶仲可能將同一張相貼兩次。
         var seenFingerprints: Set<String> = []
-        let deduped = sorted.filter { seenFingerprints.insert($0.fingerprint).inserted }
+        // Round66 fuzz4：空 fingerprint 唔係同一筆，唔好 dedup
+        // 走其他可貼相候選。
+        let deduped = sorted.filter {
+            $0.fingerprint.isEmpty
+                || seenFingerprints.insert($0.fingerprint).inserted
+        }
         return Array(deduped.prefix(5))
     }
 }

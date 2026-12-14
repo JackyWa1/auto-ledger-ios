@@ -546,13 +546,20 @@ enum LedgerStats {
         func fnv(_ fields: [String]) -> UInt64 {
             var hash: UInt64 = 0xcbf29ce484222325
             for field in fields {
+                // Overnight round67 fuzz5：欄位長度前綴。以前只加
+                // "|" 分隔，欄位本身有 "|" 嗰陣「商戶 x|y＋分類 z」
+                // 同「商戶 x＋分類 y|z」byte 串完全一樣，改咗分類
+                // 統計快取照舊唔失效。長度入 hash 先分得開邊界。
+                var length = UInt64(field.utf8.count)
+                for _ in 0..<8 {
+                    hash ^= length & 0xff
+                    hash = hash &* 0x100000001b3
+                    length >>= 8
+                }
                 for byte in field.utf8 {
                     hash ^= UInt64(byte)
                     hash = hash &* 0x100000001b3
                 }
-                // 欄位分隔，防 "ab|c" 同 "a|bc" 撞簽名。
-                hash ^= 0x7c
-                hash = hash &* 0x100000001b3
             }
             return hash
         }
