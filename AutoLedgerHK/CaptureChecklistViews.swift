@@ -408,7 +408,13 @@ enum SplitCalculator {
             .components(separatedBy: "・")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { part in
-                !part.isEmpty && !markers.contains { part == $0 }
+                // Overnight round63：標記帶冒號尾巴成段
+                // （「已退款配對：2026-12-10」）以前剝走標記剩
+                // 「：2026-12-10」做備註；成段係標記就成段丟。
+                !part.isEmpty && !markers.contains {
+                    part == $0 || part.hasPrefix($0 + "：")
+                        || part.hasPrefix($0 + ":")
+                }
             }
         // 標記可能黐住用戶文字（「買餸・定期交易自動產生」已上面
         // 分段清走；同一段入面夾住標記就逐字剝走再收尾分隔符）。
@@ -418,7 +424,10 @@ enum SplitCalculator {
         }
         return result
             .replacingOccurrences(of: "・・", with: "・")
-            .trimmingCharacters(in: CharacterSet(charactersIn: "・ \t\n"))
+            // Overnight round63：標記用；／，分隔嗰陣剝走標記
+            // 會剩尾隨分隔符（「買餸；」），一齊收尾。
+            .trimmingCharacters(
+                in: CharacterSet(charactersIn: "・；;，,、 \t\n"))
     }
 
     /// 平均分拆：除唔盡嘅餘數逐 1 minor unit 派俾頭幾項，總和必等於 totalMinor。
@@ -484,6 +493,74 @@ enum SplitCalculator {
             return nil
         }
         var unsigned = trimmed.hasPrefix("+") ? String(trimmed.dropFirst()) : trimmed
+        // Overnight round63：貼上帶貨幣標記嘅金額（「HK$60」
+        // 「US$60」「60 HKD」）以前跌落中文 fallback，唔理欄位
+        // 幣別照抽數字——US$ 貼入 HKD 欄靜靜雞當港幣。標記同
+        // 欄位幣別相符先剝走照收，唔相符回 nil 等用戶改幣別；
+        // 通用「$」只認美元系幣別、「¥」只認日圓／人民幣。
+        let targetCurrency = currencyCode
+            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let markerCurrencies: [(String, Set<String>)] = [
+            ("HK$", ["HKD"]), ("US$", ["USD"]), ("NT$", ["TWD"]),
+            ("CA$", ["CAD"]), ("NZ$", ["NZD"]), ("AU$", ["AUD"]),
+            ("S$", ["SGD"]), ("A$", ["AUD"]), ("C$", ["CAD"]),
+            ("CN¥", ["CNY"]), ("JP¥", ["JPY"]),
+            ("HKD", ["HKD"]), ("USD", ["USD"]), ("CNY", ["CNY"]),
+            ("RMB", ["CNY"]), ("JPY", ["JPY"]), ("KRW", ["KRW"]),
+            ("THB", ["THB"]), ("EUR", ["EUR"]), ("GBP", ["GBP"]),
+            ("TWD", ["TWD"]), ("SGD", ["SGD"]), ("AUD", ["AUD"]),
+            ("CAD", ["CAD"]), ("MOP", ["MOP"]), ("NZD", ["NZD"]),
+            ("CHF", ["CHF"]), ("MYR", ["MYR"]), ("PHP", ["PHP"]),
+            ("IDR", ["IDR"]), ("VND", ["VND"]), ("INR", ["INR"]),
+            ("AED", ["AED"]), ("KWD", ["KWD"]), ("BHD", ["BHD"]),
+            ("OMR", ["OMR"]),
+            ("港幣", ["HKD"]), ("港元", ["HKD"]), ("美元", ["USD"]),
+            ("人民幣", ["CNY"]), ("日圓", ["JPY"]), ("日元", ["JPY"]),
+            ("韓元", ["KRW"]), ("泰銖", ["THB"]), ("歐元", ["EUR"]),
+            ("英鎊", ["GBP"]), ("新台幣", ["TWD"]), ("台幣", ["TWD"]),
+            ("澳門幣", ["MOP"]), ("澳元", ["AUD"]), ("加元", ["CAD"]),
+            ("$", ["HKD", "USD", "SGD", "AUD", "CAD", "TWD", "NZD", "MOP"]),
+            ("¥", ["JPY", "CNY"]), ("€", ["EUR"]), ("£", ["GBP"]),
+            ("₩", ["KRW"]), ("฿", ["THB"])
+        ]
+        for (marker, currencies) in markerCurrencies {
+            let upperUnsigned = unsigned.uppercased()
+            let hasMarker = upperUnsigned.hasPrefix(marker)
+                || upperUnsigned.hasSuffix(marker)
+            guard hasMarker else { continue }
+            // 標記要黐住數字（「HKD 60／60 HKD」空格可以），
+            // 唔好將英文詞入面嘅字母當標記。
+            let stripped = unsigned
+                .replacingOccurrences(
+                    of: marker, with: "",
+                    options: [.caseInsensitive, .anchored])
+            let strippedSuffix = stripped
+                .replacingOccurrences(
+                    of: marker, with: "",
+                    options: [.caseInsensitive, .anchored, .backwards])
+            let remainder = strippedSuffix
+                .trimmingCharacters(in: .whitespaces)
+            guard remainder.contains(where: { $0.isNumber }) else {
+                continue
+            }
+            guard currencies.contains(targetCurrency) else { return nil }
+            unsigned = remainder
+            break
+        }
+        // Overnight round63：撇號千分位（瑞士收據「1'234.50」）
+        // 以前跌落中文 fallback 只食頭「1」變 $1。
+        if unsigned.range(
+            of: "^[0-9]{1,3}(['\u{2019}][0-9]{3})+(\\.[0-9]*)?$",
+            options: .regularExpression) != nil {
+            unsigned = unsigned.replacingOccurrences(of: "'", with: "")
+                .replacingOccurrences(of: "\u{2019}", with: "")
+        } else if unsigned.range(
+            of: "^[0-9]{1,3}(['\u{2019}][0-9]{3})+,[0-9]{1,2}$",
+            options: .regularExpression) != nil {
+            unsigned = unsigned.replacingOccurrences(of: "'", with: "")
+                .replacingOccurrences(of: "\u{2019}", with: "")
+                .replacingOccurrences(of: ",", with: ".")
+        }
         // Overnight round52：空格千分位（歐洲收據貼上「1 234.50」）
         // 以前跌落中文 fallback，只食頭「1」變 $1.00；分組啱先
         // 剝空格當數字，唔啱分組嘅空格寫法下面 looksNumeric 拒絕。
@@ -533,9 +610,12 @@ enum SplitCalculator {
         // 唔算 looksNumeric，跌落中文 fallback 食頭一段入錯數；
         // 純 ASCII 數字加分隔符／英文嘅寫法一律拒絕等用戶改。
         // 中文單位寫法（「60 蚊」）有非 ASCII 字，照行 fallback。
+        // Overnight round63：其他分隔符垃圾（「60~70」「(60)」
+        // 「60|70」「1'23」）以前唔算 looksNumeric，跌落中文
+        // fallback 食頭一段入錯數；一律拒絕等用戶改。
         let looksNumeric = trimmed.contains(where: { $0.isNumber && $0.isASCII })
             && trimmed.allSatisfy { ($0.isNumber && $0.isASCII) || $0.isLetter && $0.isASCII
-                || ",.+-_ /".contains($0) }
+                || ",.+-_ /'\u{2019}~–—|@#()[]:;*%!?&=".contains($0) }
         if looksNumeric { return nil }
         guard let chineseMinor = BankMessageParser.parseChineseAmount(text) else { return nil }
         // parseChineseAmount 回傳係兩位小數嘅 minor；按目標貨幣
@@ -690,7 +770,10 @@ enum SplitCalculator {
     /// splitInfo 寫「阿媽、阿爸 欠你 $X」分唔清邊個欠幾多。
     /// 分隔符：, ，、; ；/ ／換行。唔用空格分（英文名有空格）。
     static func parseSplitNames(_ text: String) -> [String] {
-        text.components(separatedBy: CharacterSet(charactersIn: ",，、;；/／\n"))
+        // Overnight round63：&／|／・／tab 都係名單分隔符
+        // （「阿媽 & 阿爸」以前當一個人，splitInfo 欠款人錯）。
+        text.components(separatedBy: CharacterSet(
+            charactersIn: ",，、;；/／&＆|｜・\n\t"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             // Overnight round52：淨不可見字元嘅「名」唔算一個人，
             // 以前會計入名單令 splitInfo 出一個睇唔到嘅欠款人、

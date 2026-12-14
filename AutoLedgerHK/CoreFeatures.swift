@@ -59,19 +59,29 @@ struct RecurringRule: Codable, Identifiable, Equatable {
             .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        let compact = cleaned.filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+        // Round62 fuzz3：尾隨標點（"monthly."／"每月。"）、
+        // 數字寫法（每2個月）、「月付／年付」以前認唔到跌
+        // monthly——年付規則月月產生。compact 剝標點再對照。
+        let compact = cleaned.filter {
+            !$0.isWhitespace && $0 != "-" && $0 != "_"
+                && $0 != "." && $0 != "。" && $0 != "/" && $0 != "／"
+        }
         switch compact {
         case "daily", "day", "everyday", "每日", "每天", "日日":
             return "daily"
-        case "weekly", "week", "everyweek", "每週", "每星期", "每礼拜", "每禮拜":
+        case "weekly", "week", "everyweek", "每週", "每星期", "每礼拜", "每禮拜",
+             "週付", "周付", "每1星期", "每一星期":
             return "weekly"
-        case "monthly", "month", "everymonth", "每月", "每个月", "每個月":
+        case "monthly", "month", "everymonth", "permonth", "每月", "每个月", "每個月",
+             "月付", "月費", "月费", "每1個月", "每一個月", "每1个月", "每一个月":
             return "monthly"
         case "bimonthly", "every2months", "everytwomonths", "2months",
-             "每兩個月", "每两个月", "每两個月", "雙月", "双月", "隔月":
+             "每兩個月", "每两个月", "每两個月", "雙月", "双月", "隔月",
+             "每2個月", "每2个月", "每二個月", "每兩月", "每两月":
             return "bimonthly"
-        case "yearly", "annual", "annually", "year", "everyyear",
-             "每年", "年費", "年费":
+        case "yearly", "annual", "annually", "year", "everyyear", "peryear",
+             "每年", "年費", "年费", "年付", "每12個月", "每12个月",
+             "每年一次", "一年一次":
             return "yearly"
         default:
             return cleaned
@@ -85,10 +95,15 @@ struct RecurringRule: Codable, Identifiable, Equatable {
             .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        switch cleaned {
-        case "expense", "支出", "消費", "消费":
+        // Round62：尾隨標點／複數／「開支」以前認唔到跌支出，
+        // 「incomes」薪金規則生支出交易。
+        let compact = cleaned.filter {
+            $0 != "." && $0 != "。" && !$0.isWhitespace
+        }
+        switch compact {
+        case "expense", "expenses", "支出", "消費", "消费", "開支", "开支":
             return .expense
-        case "income", "收入":
+        case "income", "incomes", "收入":
             return .income
         case "transfer", "轉帳", "轉賬", "转账", "轉帐":
             return .transfer
@@ -398,8 +413,11 @@ enum FeatureStore {
         let newTags = TagStore.normalizedTags(from: tags)
         if newTags.isEmpty { return }
         var existing = TagStore.cleanedTags(allTags)
+        // Overnight round61 fuzz3：allTags 封頂 10000（同
+        // applyRestoredTags／setTags 一致）。
         for tag in newTags
-        where !existing.contains(where: { TagStore.sameTag($0, tag) }) {
+        where existing.count < 10_000
+            && !existing.contains(where: { TagStore.sameTag($0, tag) }) {
             existing.append(tag)
         }
         allTags = existing.sorted()
@@ -1089,7 +1107,17 @@ enum AccountBalanceCalculator {
         "octopus card": "八達通", "credit-card": "信用卡",
         // Overnight round26：中文寫法同英文別名對稱（key 經
         // LedgerSearch.normalized，簡體「八达通卡」都入到）。
-        "八達通卡": "八達通"
+        "八達通卡": "八達通",
+        // Overnight round61 fuzz3：香港電子錢包中文產品名。
+        // parser 一早將「微信支付／支付寶」訊息映射做
+        // WeChat Pay／AlipayHK 入帳，但用戶手動新增／匯入
+        // 寫中文名嗰陣 canonical 認唔到，變多個戶口結餘
+        // 拆開、篩選揀 preset 漏咗中文名嗰啲筆。key 經
+        // normalized，簡體「支付宝香港」都入到。
+        "微信支付": "WeChat Pay", "微信": "WeChat Pay",
+        "支付寶": "AlipayHK", "支付寶香港": "AlipayHK",
+        "payme by hsbc": "PayMe",
+        "wechat-pay": "WeChat Pay", "alipay-hk": "AlipayHK"
     ]
 
     /// 戶口名正規化：trim、空當現金、已知英文別名／大小寫合併做 preset 名。
@@ -2719,13 +2747,31 @@ enum RecurringGenerator {
                 if existing.contains(where: { $0.createdAt >= periodFloor }) {
                     continue
                 }
-                let builtinCategory = ExpenseCategory(rawValue: rule.categoryRaw)
+                // Round62：分類變體（padded「 餐飲 」／英文
+                // "Dining"／簡體「餐饮」）以前 exact 對唔上，
+                // 跌做訂閱仲將「餐飲」存做自訂分類名，統計同
+                // 預算歸屬對唔上。同 CategoryBudgetStore 同一
+                // 把尺（再加薪金，收入規則要用）；真自訂名照舊。
+                let canonicalCategory = CategoryBudgetStore
+                    .canonicalCategoryRaw(rule.categoryRaw)
+                    ?? (LedgerSearch.identityKey(rule.categoryRaw)
+                            == LedgerSearch.identityKey("薪金")
+                        ? "薪金" : nil)
+                let builtinCategory = canonicalCategory.flatMap {
+                    ExpenseCategory(rawValue: $0)
+                }
+                let normalizedCurrency = CurrencyMinorUnits
+                    .normalizedCode(rule.currencyCode)
                 let transaction = LedgerTransaction(
                     createdAt: candidateDate(due: period.due, now: now, calendar: calendar),
                     amountMinor: rule.amountMinor,
-                    currencyCode: rule.currencyCode,
+                    currencyCode: normalizedCurrency.isEmpty
+                        ? "HKD" : normalizedCurrency,
                     direction: rule.normalizedDirection,
-                    merchant: rule.merchant,
+                    merchant: LedgerSearch
+                        .strippingInvisibleFormatCharacters(rule.merchant)
+                        .trimmingCharacters(
+                            in: .whitespacesAndNewlines),
                     // 自訂分類（電訊／寵物等）唔係內置 rawValue：
                     // 以前一律跌做「訂閱」唔見咗用戶揀嘅分類。
                     category: builtinCategory ?? .subscription,
@@ -3324,13 +3370,38 @@ enum BackupHelper {
     static func decodeTags(_ text: String,
                            legacySeparator: String = ",") -> [String] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("["),
-           let data = trimmed.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            return TagStore.cleanedTags(decoded)
+        // Overnight round61 fuzz3：每筆標籤封頂 100 個（同
+        // CSV 匯入 prefix(100) 一致）——損壞備份一筆帶幾千
+        // 個標籤以前全入 sidecar／篩選選項，建議 chips 同
+        // filterTagOptions 逐行 folding 卡死。
+        if trimmed.hasPrefix("[") {
+            if let data = trimmed.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode(
+                   [String].self, from: data) {
+                return Array(TagStore.cleanedTags(decoded).prefix(100))
+            }
+            // 損壞 JSON array（混咗數字／null）：以前跌落
+            // legacy 切分，變「[123」「\"旅行\"」「null」一堆
+            // 垃圾標籤入庫。拯救入面嘅字串元素，其餘丟棄。
+            if let data = trimmed.data(using: .utf8),
+               let raw = try? JSONSerialization.jsonObject(with: data),
+               let array = raw as? [Any] {
+                return Array(TagStore.cleanedTags(
+                    array.compactMap { $0 as? String }).prefix(100))
+            }
+            // 括號包住嘅 legacy 清單「[旅行,工作]」（其他
+            // app 匯出）：剝括號再按 legacy 分隔，唔好變
+            // 「[旅行」「工作]」兩個怪標籤。標籤本身含括號
+            // 嘅正常數據係 JSON 編碼，上面已解到，唔受影響。
+            if trimmed.hasSuffix("]"), trimmed.count >= 2 {
+                return Array(TagStore.cleanedTags(
+                    String(trimmed.dropFirst().dropLast())
+                        .components(separatedBy: legacySeparator))
+                    .prefix(100))
+            }
         }
-        return TagStore.cleanedTags(
-            text.components(separatedBy: legacySeparator))
+        return Array(TagStore.cleanedTags(
+            text.components(separatedBy: legacySeparator)).prefix(100))
     }
 
     static func mergedTags(for transaction: LedgerTransaction) -> [String] {

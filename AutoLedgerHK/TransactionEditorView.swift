@@ -32,7 +32,12 @@ enum TagStore {
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ""
         }
-        return collapsed
+        // Overnight round61 fuzz3：標籤名封頂 100 字（同備份
+        // 還原 allTags 每項封 100 字一致）——以前交易標籤可以
+        // 幾千字，allTags 還原嗰邊截到 100 字、交易嗰邊冇截，
+        // 篩選選項同交易標籤身份對唔上；貼上成段文字做標籤
+        // 仲會塞爆建議 chips。同一把尺截，兩邊身份一致。
+        return String(collapsed.prefix(100))
     }
 
     /// 清洗＋按身份去重（保留第一次寫法同次序），空標籤剔走。
@@ -124,12 +129,19 @@ enum TagStore {
         var result = cleanedTags(existing)
         // Overnight round26：tab 都係分隔符（試算表貼上常見），
         // 以前成串「旅行\t日本」變一個標籤。
-        let parts = input.components(separatedBy: CharacterSet(charactersIn: ",，、;；\n\t"))
+        // Overnight round63：斜線／直線／中點都係標籤分隔符
+        // （「旅行/日本」以前變一個標籤）。
+        let parts = input.components(separatedBy: CharacterSet(
+            charactersIn: ",，、;；/／|｜・\n\t"))
         for tag in cleanedTags(parts)
         where !result.contains(where: { sameTag($0, tag) }) {
             result.append(tag)
         }
-        return result
+        // Overnight round61 fuzz3：每筆交易標籤封頂 100 個
+        // （同 CSV／備份 decodeTags 一致）——編輯頁貼上幾千
+        // 個標籤以前全入 sidecar＋allTags，之後每次開編輯頁
+        // 建議篩選、帳目頁標籤選項逐個 folding 卡死。
+        return Array(result.prefix(100))
     }
 
     static func tags(for transaction: LedgerTransaction) -> [String] {
@@ -138,7 +150,11 @@ enum TagStore {
     }
 
     static func setTags(_ tags: [String], for transaction: LedgerTransaction) {
-        let cleaned = cleanedTags(tags)
+        // Overnight round61 fuzz3：同 normalizedTags／
+        // decodeTags 一致封頂 100 個；allTags 封頂 10000
+        // （同 applyRestoredTags 一致），交易標籤照存，
+        // 只係唔再入建議清單。
+        let cleaned = Array(cleanedTags(tags).prefix(100))
         var current = map
         if cleaned.isEmpty {
             current.removeValue(forKey: transaction.fingerprint)
@@ -148,7 +164,8 @@ enum TagStore {
         map = current
         var all = allTags
         for tag in cleaned
-        where !all.contains(where: { sameTag($0, tag) }) {
+        where all.count < 10_000
+            && !all.contains(where: { sameTag($0, tag) }) {
             all.append(tag)
         }
         allTags = all
@@ -393,13 +410,22 @@ struct TransactionEditorView: View {
     }
 
     // note 開頭「轉入：XXX」拆做（轉入戶口，剩低備註），「・」係分隔符。
-    private static func parseDestination(from note: String) -> (destination: String, note: String) {
+    static func parseDestination(from note: String) -> (destination: String, note: String) {
         // Overnight round52：半形冒號「轉入:現金」同目的地前後
         // 空格（「轉入： 現金 ・備註」）以前 parse 唔到／目的地
         // 帶空格，picker 對唔上 tag、儲存寫入帶空格戶口名。
-        if note.hasPrefix("轉入：") || note.hasPrefix("轉入:") {
-            let after = String(note.dropFirst(3))
-            let parts = after.components(separatedBy: "・")
+        // Overnight round63：開頭空格、簡體「转入：」、長寫法
+        // 「轉入戶口：」同；／換行分隔以前都 parse 唔到，
+        // 目的地留喺備註、轉入戶口變空，結餘計錯戶口。
+        let trimmedNote = note.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        let prefixes = ["轉入戶口：", "轉入戶口:", "轉入帳戶：", "轉入帳戶:",
+                        "轉入賬戶：", "轉入賬戶:", "转入账户：", "转入账户:",
+                        "轉入：", "轉入:", "转入：", "转入:"]
+        for prefix in prefixes where trimmedNote.hasPrefix(prefix) {
+            let after = String(trimmedNote.dropFirst(prefix.count))
+            let parts = after.components(
+                separatedBy: CharacterSet(charactersIn: "・；;\n"))
             let destination = (parts.first ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let rest = parts.dropFirst().joined(separator: "・")

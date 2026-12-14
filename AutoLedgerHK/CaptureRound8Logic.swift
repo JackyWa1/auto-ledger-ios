@@ -146,11 +146,17 @@ enum ReceiptOCRTextParser {
     /// 喺 OCR 行入面揀最似商戶名嗰行：跳過地址／電話／網址／日期／
     /// 金額標籤／「收據」「歡迎光臨」呢啲罐頭行，唔再盲拎第一行。
     static func merchantCandidate(lines: [String]) -> String? {
-        let skipContains = ["地址", "address", "電話", "tel", "熱線", "hotline",
+        let skipContains = ["地址", "電話", "熱線", "hotline",
                             "www.", "http", ".com", ".hk", "收據編號", "發票",
                             "歡迎", "謝謝", "多謝", "thank", "welcome",
-                            "總計", "合計", "合共", "小計", "應付", "金額",
-                            "total", "subtotal", "amount due", "找續", "change"]
+                            "總計", "合計", "合共", "小計", "應付", "金額", "找續"]
+        // Overnight round63：英文標籤字唔可以用裸子字串——
+        // 「HOTEL ABC／STELLA BAKERY」含 tel、「TOTAL FITNESS」
+        // 含 total，以前成行俾跳過，商戶名跌落下一行地址／罐頭。
+        // 呢啲字要成個詞出現、而且行入面有數字／冒號（標籤行
+        // 特徵）先跳過；冇數字嘅品牌名照收。
+        let skipLabelWords = ["address", "tel", "total", "subtotal",
+                              "amount due", "change"]
         let skipExact: Set<String> = ["收據", "receipt", "invoice", "單據", "付款收據"]
         for rawLine in lines {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -158,10 +164,19 @@ enum ReceiptOCRTextParser {
             let lower = line.lowercased()
             if skipExact.contains(lower) { continue }
             if skipContains.contains(where: { lower.contains($0) }) { continue }
+            let hasDigitOrColon = line.contains(where: { $0.isNumber })
+                || line.contains(":") || line.contains("：")
+            if hasDigitOrColon, skipLabelWords.contains(where: { word in
+                lower.range(of: "\\b" + word + "\\b",
+                            options: .regularExpression) != nil
+            }) { continue }
             // 純數字／標點／日期時間行唔係商戶。
             guard line.contains(where: { $0.isLetter }) else { continue }
             let digitCount = line.filter { $0.isNumber }.count
-            if digitCount > 0, Double(digitCount) / Double(line.count) > 0.5 { continue }
+            let letterCount = line.filter { $0.isLetter }.count
+            // 「7-ELEVEN」數字比例高但字母夠多，係品牌唔係編號行。
+            if digitCount > 0, letterCount < 4,
+               Double(digitCount) / Double(line.count) > 0.5 { continue }
             if extractDate(from: line) != nil, line.count <= 20 { continue }
             return String(line.prefix(60))
         }
@@ -195,8 +210,13 @@ enum ReceiptOCRTextParser {
     private static func isRefundLine(_ line: String) -> Bool {
         let lower = line.lowercased()
         let negated = ["non-refundable", "nonrefundable", "non refundable",
-                       "no refund", "no-refund", "not refundable",
-                       "不可退款", "唔可以退款", "不設退款", "恕不退款"]
+                       "no refund", "no-refund", "no refunds",
+                       "not refundable", "refunds not accepted",
+                       "refund not accepted", "not eligible for refund",
+                       "refund unavailable", "refund policy",
+                       "不可退款", "唔可以退款", "不設退款", "恕不退款",
+                       "不接受退款", "退款不適用", "退款政策", "無退款",
+                       "沒有退款", "冇退款"]
         if negated.contains(where: { lower.contains($0) }) {
             // 同一行真係有退款金額標籤先算退款（「退款金額」唔會
             // 同不可退款同時出現喺總額行；出現就以金額標籤為準）。
@@ -214,6 +234,19 @@ enum ReceiptOCRTextParser {
             for line in lines {
                 let lower = line.lowercased()
                 if ignoreLineKeywords.contains(where: { lower.contains($0) }) { continue }
+                // Overnight round63：「TOTAL SAVINGS／TOTAL TAX／
+                // TOTAL DISCOUNT／總折扣」唔係應付總額——以前排喺
+                // 真 TOTAL 後面嗰陣 lastFound 俾佢覆寫，入咗節省／
+                // 稅額做成筆消費。
+                let nonTotalPhrases = ["total savings", "total saving",
+                                       "total discount", "total tax",
+                                       "total points", "total items",
+                                       "total qty", "total quantity",
+                                       "total weight", "總節省", "總折扣",
+                                       "總稅", "總積分", "總件數"]
+                if nonTotalPhrases.contains(where: { lower.contains($0) }) {
+                    continue
+                }
                 // 小計行唔好俾 tier2「total」食中（SUBTOTAL）。
                 let isSubtotalLine = lower.contains("小計") || lower.contains("小计")
                     || lower.contains("subtotal")
@@ -291,13 +324,19 @@ enum ReceiptOCRTextParser {
         // 成筆抽唔到金額；小數位數跟 CurrencyMinorUnits。
         let fractionDigits = CurrencyMinorUnits.exponent(for: currencyCode)
         let fractionPattern = fractionDigits == 3 ? "[0-9]{1,3}" : "[0-9]{1,2}"
-        var pattern = "[0-9]{1,3}(?:,[0-9]{3})+(?:\\." + fractionPattern
-            + ")?|[0-9]+\\." + fractionPattern
+        // Overnight round63：空格／撇號千分位（歐洲／瑞士收據
+        // 「1 234.50」「1'234.50」）以前只食尾段 234.50；
+        // lookbehind 擋住由長數字串中間切入（「2026 123」唔好
+        // 切做 026 123）。
+        var pattern = "(?<![0-9.,])[0-9]{1,3}(?:[ '\u{2019}][0-9]{3})+(?:\\."
+            + fractionPattern + ")?"
+            + "|(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\\." + fractionPattern
+            + ")?|(?<![0-9.,])[0-9]+\\." + fractionPattern
         if currencyCode.uppercased() == "EUR" {
-            pattern = "[0-9]{1,3}(?:\\.[0-9]{3})+,[0-9]{1,2}(?![0-9])|[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]+,[0-9]{1,2}(?![0-9])|[0-9]+\\.[0-9]{1,2}"
+            pattern = "(?<![0-9.,])[0-9]{1,3}(?:[ '\u{2019}][0-9]{3})+(?:[.,][0-9]{1,2})?|(?<![0-9.,])[0-9]{1,3}(?:\\.[0-9]{3})+,[0-9]{1,2}(?![0-9])|(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|(?<![0-9.,])[0-9]+,[0-9]{1,2}(?![0-9])|(?<![0-9.,])[0-9]+\\.[0-9]{1,2}"
         }
         if allowPlainInteger {
-            pattern += "|[0-9]+"
+            pattern += "|(?<![0-9.,])[0-9]+"
         }
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
@@ -306,6 +345,10 @@ enum ReceiptOCRTextParser {
         for match in regex.matches(in: text, range: range) {
             guard let matchRange = Range(match.range, in: text) else { continue }
             var token = String(text[matchRange])
+            // 空格／撇號千分位剝走分隔符先計值同回傳 token。
+            token = token.replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: "'", with: "")
+                .replacingOccurrences(of: "\u{2019}", with: "")
             // EUR 逗號小數：1.234,56 → 1234.56；12,34 → 12.34。
             if currencyCode.uppercased() == "EUR", token.contains(","),
                !token.contains(".") || token.range(of: ",")!.lowerBound > token.range(of: ".")!.lowerBound {
@@ -417,6 +460,13 @@ enum ReceiptOCRTextParser {
         if upper.contains("US$") || normalized.contains("美元") || normalized.contains("美金") {
             return "USD"
         }
+        // Overnight round63：CA$ 含 A$、AU$／NZ$ 以前認唔到跌
+        // HKD、CN¥ 俾 ¥ 搶做 JPY——長標記要行先過短標記。
+        if upper.contains("CA$") || upper.contains("C$") { return "CAD" }
+        if upper.contains("NZ$") { return "NZD" }
+        if upper.contains("AU$") { return "AUD" }
+        if upper.contains("CN¥") || upper.contains("CN￥") { return "CNY" }
+        if upper.contains("JP¥") || upper.contains("JP￥") { return "JPY" }
         if upper.contains("S$") || normalized.contains("新加坡") || normalized.contains("坡幣") {
             return "SGD"
         }
@@ -507,7 +557,16 @@ enum ReceiptOCRTextParser {
             if let y = group(1) {
                 year = y; month = group(2); day = group(3)
             } else if let y = group(6) {
-                day = group(4); month = group(5); year = y
+                // Overnight round63：美式 MM/DD/YYYY（12/15/2026）
+                // 第二段 >12 嗰陣唔可能係月，交換返日月；兩段都
+                // <=12 照香港日／月慣例，唔亂估。
+                if let first = group(4), let second = group(5),
+                   second > 12, first <= 12 {
+                    month = first; day = second
+                } else {
+                    day = group(4); month = group(5)
+                }
+                year = y
             } else {
                 year = group(7); month = group(8); day = group(9)
             }
@@ -543,7 +602,9 @@ enum ReceiptOCRTextParser {
     }
 
     private static func extractTime(from text: String) -> (hour: Int, minute: Int)? {
-        let pattern = #"(上午|下午|am|pm)?\s*([0-9]{1,2}):([0-5][0-9])(?::[0-5][0-9])?\s*(am|pm|上午|下午)?"#
+        // Overnight round63：中文時段詞補齊（早上／中午／晚上／
+        // 夜晚／凌晨）——以前「晚上8:30」讀做朝早 8:30。
+        let pattern = #"(凌晨|早上|上午|中午|下午|晚上|夜晚|am|pm)?\s*([0-9]{1,2}):([0-5][0-9])(?::[0-5][0-9])?\s*(am|pm|凌晨|早上|上午|中午|下午|晚上|夜晚)?"#
         guard let regex = try? NSRegularExpression(pattern: pattern,
                                                    options: .caseInsensitive) else { return nil }
         let nsText = text as NSString
@@ -560,7 +621,13 @@ enum ReceiptOCRTextParser {
             }
             if afterIndex < nsText.length {
                 let after = nsText.substring(with: NSRange(location: afterIndex, length: 1))
-                if after == "-" || after == "~" || after == "–" { continue }
+                if after == "-" || after == "~" || after == "–" || after == "—" {
+                    continue
+                }
+                // 「09:00 to 22:00」英文營業時間範圍。
+                let tail = nsText.substring(from: afterIndex).lowercased()
+                if tail.hasPrefix("to ")
+                    || tail.hasPrefix("to\t") { continue }
             }
             var beforeIndex = match.range.location - 1
             while beforeIndex >= 0,
@@ -570,7 +637,15 @@ enum ReceiptOCRTextParser {
             if beforeIndex >= 0 {
                 let before = nsText.substring(
                     with: NSRange(location: beforeIndex, length: 1))
-                if before == "-" || before == "~" || before == "–" { continue }
+                if before == "-" || before == "~" || before == "–"
+                    || before == "—" { continue }
+                // 範圍第二個時間前面係「to」一樣跳過。
+                let headStart = max(0, beforeIndex - 2)
+                let head = nsText.substring(
+                    with: NSRange(location: headStart,
+                                  length: beforeIndex - headStart + 1))
+                    .lowercased()
+                if head.hasSuffix(" to") || head == "to" { continue }
             }
             let contextStart = max(0, match.range.location - 12)
             let context = nsText.substring(
@@ -588,9 +663,11 @@ enum ReceiptOCRTextParser {
                   let minuteText = groupText(3), let minute = Int(minuteText),
                   (0...23).contains(hour) else { continue }
             let meridiem = (groupText(1) ?? groupText(4) ?? "").lowercased()
-            if meridiem == "下午" || meridiem == "pm" {
+            if meridiem == "下午" || meridiem == "晚上" || meridiem == "夜晚"
+                || meridiem == "中午" || meridiem == "pm" {
                 if hour < 12 { hour += 12 }
-            } else if meridiem == "上午" || meridiem == "am" {
+            } else if meridiem == "上午" || meridiem == "早上"
+                        || meridiem == "凌晨" || meridiem == "am" {
                 if hour == 12 { hour = 0 }
             }
             return (hour, minute)
@@ -614,7 +691,12 @@ enum VoiceEntryParser {
         // 金額方向成筆反轉。
         // Overnight round52：退稅係真收入，要行先過 income tax
         // 支出講法（「income tax refund」以前判支出）。
-        if lower.contains("tax refund") || transcript.contains("退稅")
+        // Overnight round63：「refund of income tax／income tax
+        // rebate／tax rebate」同 tax refund 一樣係真收入，以前
+        // 俾下面 income tax 支出講法搶走。
+        if lower.contains("tax refund") || lower.contains("tax rebate")
+            || lower.contains("refund of income tax")
+            || transcript.contains("退稅")
             || transcript.contains("退税") {
             return .income
         }
@@ -623,17 +705,35 @@ enum VoiceEntryParser {
                               "no-refund", "not refundable",
                               "refundable deposit", "salary deduction",
                               "payroll deduction", "income deduction",
+                              "income protection", "income insurance",
+                              "refunds not accepted",
+                              "not eligible for refund", "refund policy",
                               "收入稅", "薪俸稅", "入息稅", "不可退款",
                               "唔可以退款", "不設退款", "扣糧", "扣薪"]
         if expensePhrases.contains(where: { lower.contains($0) }) {
             return .expense
         }
+        // Overnight round63：明確收到錢嘅講法行先過轉賬字眼
+        // （「received payment by transfer」係收入）。
+        let receivedPhrases = ["received payment", "received money",
+                               "got paid", "bonus", "收到款", "收到退款",
+                               "收到人工", "花紅", "回贈", "利息收入",
+                               "收到利息"]
+        if receivedPhrases.contains(where: { lower.contains($0) }) {
+            return .income
+        }
         // 明確轉俾人行先過收入字眼：「轉賬俾阿媽，佢收到錢」
-        // 係轉賬，唔係自己收入。
-        if transcript.contains("轉賬俾") || transcript.contains("轉帳俾")
+        // 係轉賬，唔係自己收入。Overnight round63：淨講
+        // 「轉賬一千蚊／transfer sixty dollars」都係轉賬
+        // （目的地留空俾用戶改），以前一律當支出；轉賬手續費
+        // 係支出，上面 expensePhrases 冇包，呢度排除。
+        if lower.contains("transfer fee") || transcript.contains("轉賬手續費")
+            || transcript.contains("轉帳手續費") {
+            return .expense
+        }
+        if transcript.contains("轉賬") || transcript.contains("轉帳")
             || transcript.contains("轉數快俾") || transcript.contains("轉俾")
-            || transcript.contains("過數俾") || lower.contains("transfer to")
-            || lower.contains("transfer money to") {
+            || transcript.contains("過數") || lower.contains("transfer") {
             return .transfer
         }
         let incomeKeywords = ["退款", "退錢", "退回", "出糧", "薪金", "工資", "收入",
@@ -729,6 +829,26 @@ enum VoiceEntryParser {
     }
 
     private static func englishAmountMinor(from lower: String) -> Int? {
+        // Overnight round63：「5 dollars 50」句尾裸仙位（冇講
+        // cents）係常見省略，以前只入 $5 唔見 50 仙。只認句尾，
+        // 唔好食商戶名入面嘅數字。
+        let bareCentsPattern = #"(?<![0-9.,])([0-9]+(?:\.[0-9]{1,2})?)\s*(?:dollars?|bucks?)\s+([0-9]{1,2})\s*$"#
+        if let regex = try? NSRegularExpression(pattern: bareCentsPattern),
+           let match = regex.firstMatch(
+               in: lower,
+               range: NSRange(location: 0, length: (lower as NSString).length)) {
+            let nsText = lower as NSString
+            let dollarsRange = match.range(at: 1)
+            let centsRange = match.range(at: 2)
+            if dollarsRange.location != NSNotFound,
+               centsRange.location != NSNotFound,
+               let dollars = Double(nsText.substring(with: dollarsRange)),
+               let cents = Int(nsText.substring(with: centsRange)),
+               dollars.isFinite, dollars <= 1e15 {
+                let minor = Int((dollars * 100).rounded()) + cents
+                return minor > 0 ? minor : nil
+            }
+        }
         // 阿拉伯數字寫法：12 dollars 50 cents／12.50 dollars／50 cents。
         // Overnight round39：cents 唔限兩位——「150 cents」以前
         // pattern 只食尾「50 cents」，金額靜靜雞少 100 仙。
@@ -774,6 +894,52 @@ enum VoiceEntryParser {
             $0 == "dollar" || $0 == "dollars" || $0 == "buck" || $0 == "bucks"
                 || $0 == "cent" || $0 == "cents"
         }) else { return nil }
+        // Overnight round63：「half a dollar」以前食 a 做 $1；
+        // 「one point five dollars」以前掃描停喺 point，只食
+        // five 做 $5（應係 $1.50）。point 後面逐位數字詞
+        // （point five zero = .50），唔係逐位就回 nil 等改講法。
+        if words[unitIndex].hasPrefix("dollar") || words[unitIndex].hasPrefix("buck") {
+            let beforeUnit = Array(words[..<unitIndex])
+            if beforeUnit.suffix(2) == ["half", "a"]
+                || beforeUnit.last == "half" {
+                return 50
+            }
+            if let pointIndex = beforeUnit.lastIndex(of: "point") {
+                let integerWords = Array(beforeUnit[..<pointIndex])
+                let fractionWords = Array(beforeUnit[(pointIndex + 1)...])
+                let digitWords: [String: Int] = [
+                    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+                    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9
+                ]
+                guard (1...2).contains(fractionWords.count),
+                      fractionWords.allSatisfy({ digitWords[$0] != nil })
+                else { return nil }
+                var integerStart = integerWords.count
+                while integerStart > 0,
+                      integerWords.count - integerStart < 14 {
+                    let word = integerWords[integerStart - 1]
+                    if ones[word] != nil || tens[word] != nil
+                        || word == "hundred" || word == "thousand"
+                        || word == "million" || word == "billion"
+                        || word == "and" {
+                        integerStart -= 1
+                    } else {
+                        break
+                    }
+                }
+                guard integerStart < integerWords.count,
+                      let dollars = englishNumberValue(
+                        Array(integerWords[integerStart...]))
+                else { return nil }
+                var cents = 0
+                for (offset, word) in fractionWords.enumerated() {
+                    let digit = digitWords[word] ?? 0
+                    cents += offset == 0 ? digit * 10 : digit
+                }
+                let minor = dollars * 100 + cents
+                return minor > 0 ? minor : nil
+            }
+        }
         // unit 前面連續嘅數字詞係金額。Overnight round52：
         // 以前最多 6 個詞，「one hundred twenty three thousand
         // four hundred fifty six dollars」截剩尾段變 $1,456；
@@ -822,6 +988,14 @@ enum VoiceEntryParser {
            words[centsEnd] == "cent" || words[centsEnd] == "cents",
            let cents = englishNumberValue(Array(words[cursor..<centsEnd])) {
             minor += cents
+        } else if centsEnd == words.count, centsEnd > cursor,
+                  let cents = englishNumberValue(
+                    Array(words[cursor..<centsEnd])),
+                  (1...99).contains(cents) {
+            // Overnight round63：「five dollars fifty」句尾裸
+            // 仙位（冇講 cents）以前唔見 50 仙；只認句尾兼
+            // 1–99，唔好食商戶名數字詞。
+            minor += cents
         }
         return minor > 0 ? minor : nil
     }
@@ -843,6 +1017,11 @@ enum VoiceEntryParser {
             from: cleaned)
         // 英文金額講法連單位一齊刪，唔好剩「lunch dollars」。
         let numberWords = "a|an|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|and"
+        // Overnight round63：point 小數／half a dollar／句尾裸
+        // 仙位都要連金額一齊刪，唔好剩「lunch point five」。
+        cleaned = removingMatches(
+            pattern: "(?i)(?:(?:\(numberWords))[ -]+)+point[ -]+(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)|half[ -]+(?:a[ -]+)?(?:dollars?|bucks?)|(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)[ -]+(?:(?:\(numberWords))[ -]+)*(?:\(numberWords))\\s*$|[0-9]+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)\\s+[0-9]{1,2}\\s*$",
+            from: cleaned)
         cleaned = removingMatches(
             pattern: "(?i)(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?(?:(?:\(numberWords))[ -]+)+(?:cents?))?|(?:(?:\(numberWords))[ -]+)+(?:cents?)|(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?[0-9,]+\\s*cents?)?|(?<![0-9.,])[0-9]+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?[0-9,]+\\s*cents?)?|(?<![0-9.,])[0-9,]+\\s*cents?",
             from: cleaned)
@@ -884,8 +1063,19 @@ enum VoiceEntryParser {
             guard let matchRange = Range(match.range, in: text) else { continue }
             let beforeOK = matchRange.lowerBound == text.startIndex
                 || !isAsciiLetterOrHyphen(text[text.index(before: matchRange.lowerBound)])
-            let afterOK = matchRange.upperBound == text.endIndex
+            var afterOK = matchRange.upperBound == text.endIndex
                 || !isAsciiLetterOrHyphen(text[matchRange.upperBound])
+            // Overnight round63：開頭數字黐中文係品牌名
+            // （「759商店」「7仔」），以前刪走數字剩「商店」。
+            if matchRange.lowerBound == text.startIndex,
+               matchRange.upperBound < text.endIndex {
+                let next = text[matchRange.upperBound]
+                if next.unicodeScalars.contains(where: {
+                    (0x4E00...0x9FFF).contains($0.value)
+                }) {
+                    afterOK = false
+                }
+            }
             result += text[cursor..<matchRange.lowerBound]
             if !(beforeOK && afterOK) {
                 result += text[matchRange]

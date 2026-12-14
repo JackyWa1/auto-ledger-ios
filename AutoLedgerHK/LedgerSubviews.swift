@@ -38,7 +38,14 @@ enum CalendarGrid {
                      calendar: Calendar = .current) -> Date {
         let components = calendar.dateComponents([.year, .month], from: month)
         let first = calendar.date(from: components) ?? month
-        return calendar.date(byAdding: .day, value: day - 1, to: first) ?? first
+        // Overnight round61 fuzz3：day 越界以前靜靜雞跳去
+        // 上／下個月（day 0 = 上月尾、day 32 = 下月頭），
+        // 日曆格撳落去跳咗去第二個月嘅每日列表，同格仔
+        // 顯示嘅月份對唔上。夾返入本月 1...月尾。
+        let clampedDay = max(1, min(
+            daysInMonth(month: month, calendar: calendar), day))
+        return calendar.date(
+            byAdding: .day, value: clampedDay - 1, to: first) ?? first
     }
 }
 

@@ -528,25 +528,56 @@ enum GeminiReceiptParser {
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   hasReceiptKey(object) else { continue }
             var fields = ReceiptDraftFields()
-            if let merchant = stringValue(
-                value(forKeys: ["merchant", "merchant_name", "merchantName", "store", "shop", "payee"], in: object),
-                maxLength: 120) {
-                fields.merchant = merchant
+            // Overnight round63：第一個 key 係空字串／bool／壞值
+            // 嗰陣要試埋後備 key——以前 amount="" 擋住 total=59，
+            // merchant="" 擋住 store，成筆草稿冇金額／冇商戶。
+            for key in ["merchant", "merchant_name", "merchantName",
+                        "store", "shop", "payee"] {
+                if let merchant = stringValue(object[key], maxLength: 120) {
+                    fields.merchant = merchant
+                    break
+                }
             }
-            let rawCurrency = stringValue(
-                value(forKeys: ["currency", "currency_code", "currencyCode"], in: object),
-                maxLength: 32)
+            var rawCurrency: String? = nil
+            for key in ["currency", "currency_code", "currencyCode"] {
+                if let currency = stringValue(object[key], maxLength: 32) {
+                    rawCurrency = currency
+                    break
+                }
+            }
             fields.currencyCode = normalizeCurrency(rawCurrency)
-            let rawAmount = value(
-                forKeys: ["amount", "total", "total_amount", "totalAmount", "price", "paid"],
-                in: object)
+            let amountKeys = ["amount", "total", "total_amount",
+                              "totalAmount", "price", "paid"]
+            var rawAmount: Any? = nil
+            for key in amountKeys {
+                if let candidate = object[key], !(candidate is NSNull) {
+                    rawAmount = candidate
+                    break
+                }
+            }
             // Round8：currency 欄缺失但 amount 帶貨幣標記（"NT$350"）嗰陣
             // 用標記推斷幣別，唔好靜靜雞當港幣（貴四倍）。
-            if rawCurrency == nil, let amountText = rawAmount as? String,
-               let inferred = currencyFromAmountMarker(amountText) {
-                fields.currencyCode = inferred
+            if rawCurrency == nil {
+                for key in amountKeys {
+                    if let amountText = object[key] as? String,
+                       let inferred = currencyFromAmountMarker(amountText) {
+                        fields.currencyCode = inferred
+                        break
+                    }
+                }
             }
-            let amount = amountMinor(from: rawAmount, currencyCode: fields.currencyCode)
+            var amount = amountMinor(from: rawAmount,
+                                     currencyCode: fields.currencyCode)
+            if amount == nil {
+                for key in amountKeys {
+                    if let candidate = amountMinor(
+                        from: object[key],
+                        currencyCode: fields.currencyCode) {
+                        amount = candidate
+                        break
+                    }
+                }
+            }
             fields.amountMinor = amount?.minor
             fields.direction = directionValue(
                 stringValue(value(forKeys: ["direction", "type"], in: object), maxLength: 32))
@@ -657,7 +688,13 @@ enum GeminiReceiptParser {
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         let lower = collapsed.lowercased()
-        if collapsed.isEmpty || ["null", "nil", "none", "n/a", "unknown", "未知", "未知商戶"].contains(lower) {
+        // Overnight round63：「Unknown Merchant／未知商店」變體
+        // 同純標點欄位以前照入草稿做商戶名。
+        if collapsed.isEmpty
+            || ["null", "nil", "none", "n/a", "unknown", "unknown merchant",
+                "unknown store", "merchant unknown", "no merchant",
+                "未知", "未知商戶", "未知商店", "不明"].contains(lower)
+            || !collapsed.contains(where: { $0.isLetter || $0.isNumber }) {
             return nil
         }
         return String(collapsed.prefix(maxLength))
@@ -666,6 +703,18 @@ enum GeminiReceiptParser {
     private static func directionValue(_ raw: String?) -> TransactionDirection? {
         guard let raw = raw else { return nil }
         let lower = raw.lowercased()
+        // Overnight round63：退稅係真收入要行先過 income tax
+        // 支出講法（同語音 parser 一致，Gemini 以前漏咗）；
+        // credit／debit 係銀行方向寫法，照認。
+        if lower.contains("tax refund") || lower.contains("tax rebate")
+            || lower.contains("refund of income tax")
+            || raw.contains("退稅") || raw.contains("退税") {
+            return .income
+        }
+        let trimmedLower = lower.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if trimmedLower == "credit" { return .income }
+        if trimmedLower == "debit" { return .expense }
         // Overnight round52：含 refund／income 字眼但係支出嘅
         // 講法行先（同語音 parser 一致）——「non-refundable」
         // 「refundable deposit」「income tax」以前俾 substring
@@ -673,6 +722,9 @@ enum GeminiReceiptParser {
         let expensePhrases = ["non-refundable", "nonrefundable",
                               "non refundable", "no refund", "no-refund",
                               "not refundable", "refundable deposit",
+                              "refunds not accepted",
+                              "not eligible for refund", "refund policy",
+                              "income protection", "income insurance",
                               "income tax", "salary tax",
                               "不可退款", "唔可以退款", "收入稅", "薪俸稅"]
         if expensePhrases.contains(where: { lower.contains($0) }) {
@@ -701,11 +753,17 @@ enum GeminiReceiptParser {
         // HK$／US$ 要喺 S$ 之前：US$ 入面有 S$，唔好當坡幣。
         if upper.contains("HK$") || raw.contains("港幣") || raw.contains("港元") || raw.contains("香港元") { return "HKD" }
         if upper.contains("US$") || raw.contains("美元") || raw.contains("美金") { return "USD" }
+        // Overnight round63：CA$ 含 A$ 以前俾澳元搶走、AU$／
+        // CN¥ 認唔到——長標記行先。
+        if upper.contains("CA$") { return "CAD" }
+        if upper.contains("NZ$") || raw.contains("紐元") || raw.contains("紐幣") { return "NZD" }
+        if upper.contains("AU$") { return "AUD" }
+        if upper.contains("CN¥") || upper.contains("CN￥") { return "CNY" }
+        if upper.contains("JP¥") || upper.contains("JP￥") { return "JPY" }
         if upper.contains("S$") || raw.contains("新加坡") || raw.contains("坡幣") || raw.contains("星幣") { return "SGD" }
         if raw.contains("澳門") { return "MOP" }
         if upper.contains("A$") || raw.contains("澳元") || raw.contains("澳幣") { return "AUD" }
         if upper.contains("C$") || raw.contains("加元") || raw.contains("加幣") { return "CAD" }
-        if upper.contains("NZ$") || raw.contains("紐元") || raw.contains("紐幣") { return "NZD" }
         if raw.contains("人民幣") || raw.contains("人仔") { return "CNY" }
         if raw.contains("日圓") || raw.contains("日元") || raw.contains("日幣") || raw.contains("円") { return "JPY" }
         if raw.contains("韓元") || raw.contains("韓圜") || raw.contains("韓圓") || raw.contains("韓幣") { return "KRW" }
@@ -761,6 +819,13 @@ enum GeminiReceiptParser {
         if upper.contains("NT$") || text.contains("台幣") || text.contains("新台幣") { return "TWD" }
         if upper.contains("HK$") || text.contains("港幣") || text.contains("港元") { return "HKD" }
         if upper.contains("US$") || text.contains("美元") { return "USD" }
+        // Overnight round63：CA$／NZ$／AU$／C$／CN¥ 同
+        // normalizeCurrency 一致，唔好推斷錯幣別。
+        if upper.contains("CA$") || upper.contains("C$") { return "CAD" }
+        if upper.contains("NZ$") { return "NZD" }
+        if upper.contains("AU$") { return "AUD" }
+        if upper.contains("CN¥") || upper.contains("CN￥") { return "CNY" }
+        if upper.contains("JP¥") || upper.contains("JP￥") { return "JPY" }
         if upper.contains("S$") { return "SGD" }
         if upper.contains("A$") || text.contains("澳元") { return "AUD" }
         if text.contains("澳門") { return "MOP" }
@@ -844,7 +909,8 @@ enum GeminiReceiptParser {
                 .trimmingCharacters(in: .whitespaces)
         }
         // 剝貨幣標記（長嘅行先），剩低必須係純數字寫法。
-        let markers = ["HK$", "US$", "NT$", "NZ$", "S$", "A$", "C$",
+        let markers = ["HK$", "US$", "NT$", "NZ$", "CA$", "AU$",
+                       "S$", "A$", "C$",
                        "HKD", "USD", "CNY", "RMB", "JPY", "KRW", "THB", "EUR", "GBP",
                        "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
                        "PHP", "IDR", "VND", "INR", "AED", "KWD", "BHD", "OMR",
@@ -870,8 +936,28 @@ enum GeminiReceiptParser {
                 }
             }
         }
-        text = text.replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "\u{00A0}", with: "")
+        // Overnight round63：空格只可以係千分位分組——以前
+        // 成串空格剝走，「12 34」變 1234、「60 70」變 6070
+        // 照入帳。撇號千分位（1'234.50）照收，壞分組拒絕。
+        text = text.replacingOccurrences(of: "\u{00A0}", with: " ")
+        if text.contains(" ") {
+            if matches(text, pattern: #"^[0-9]{1,3}(?: [0-9]{3})+(?:\.[0-9]{1,3})?$"#) {
+                text = text.replacingOccurrences(of: " ", with: "")
+            } else if matches(text, pattern: #"^[0-9]{1,3}(?: [0-9]{3})+,[0-9]{1,2}$"#) {
+                text = text.replacingOccurrences(of: " ", with: "")
+                    .replacingOccurrences(of: ",", with: ".")
+            } else {
+                return nil
+            }
+        }
+        if text.contains("'") || text.contains("\u{2019}") {
+            if matches(text, pattern: #"^[0-9]{1,3}(?:['’][0-9]{3})+(?:\.[0-9]{1,3})?$"#) {
+                text = text.replacingOccurrences(of: "'", with: "")
+                    .replacingOccurrences(of: "\u{2019}", with: "")
+            } else {
+                return nil
+            }
+        }
         guard !text.isEmpty, text.count <= 40 else { return nil }
         // 負號亦可能喺標記後面（「HK$-59」）；上面未拎過先拎，
         // 「--59」唔可以變負數入帳。成串唔符合下面任何合法
@@ -1086,7 +1172,16 @@ enum GeminiReceiptParser {
             // 香港寫法日／月／年（外國收據 Gemini 偶爾照抄原格式）。
             "dd/MM/yyyy HH:mm",
             "dd/MM/yyyy",
-            "dd-MM-yyyy"
+            "dd-MM-yyyy",
+            // Overnight round63：美式日期排喺香港日／月之後
+            // （12/15/2026 先認到，05/06 照日／月），英文月名
+            // 寫法（15 Dec 2026）一齊補。
+            "MM/dd/yyyy HH:mm",
+            "MM/dd/yyyy",
+            "dd MMM yyyy HH:mm",
+            "dd MMM yyyy",
+            "MMM dd, yyyy",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS"
         ]
         for format in formats {
             let formatter = DateFormatter()

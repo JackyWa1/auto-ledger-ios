@@ -818,7 +818,39 @@ enum LedgerSearch {
         "贱": "賤", "长": "長", "轻": "輕", "难": "難", "简": "簡",
         // Round53 fuzz3：錢包／帳單／收據／證據簡體字以前
         // 唔 folding，錢包證據同商戶身份都認唔出簡體寫法。
-        "钱": "錢", "帐": "帳", "据": "據", "证": "證"
+        "钱": "錢", "帐": "帳", "据": "據", "证": "證",
+        // Overnight round61 fuzz3：常用財務／工作／生活簡體字
+        // 以前唔 folding——簡體備份／匯入嘅標籤「报销／工资／
+        // 税务」、戶口「众安银行」、搜尋打「兑换／投资／通讯」
+        // 同繁體「報銷／工資／稅務／眾安銀行／兌換／投資／
+        // 通訊」係兩個身份，結餘／篩選／搜尋全部對唔上。
+        // 只入無歧義字（干／发／里／面／历／复等一簡對多繁
+        // 照舊唔入，免合併唔同意思嘅標籤）。
+        "资": "資", "销": "銷", "税": "稅", "兑": "兌", "换": "換",
+        "讯": "訊", "产": "產", "辆": "輛", "脑": "腦", "妆": "妝",
+        "护": "護", "婴": "嬰", "类": "類", "鲜": "鮮", "粮": "糧",
+        "办": "辦", "议": "議", "训": "訓", "试": "試", "课": "課",
+        "兴": "興", "钢": "鋼", "骑": "騎", "营": "營", "钓": "釣",
+        "鱼": "魚", "摄": "攝", "画": "畫", "绘": "繪", "写": "寫",
+        "译": "譯", "设": "設", "计": "計", "维": "維", "务": "務",
+        "预": "預", "润": "潤", "亏": "虧", "损": "損", "担": "擔",
+        "赔": "賠", "偿": "償", "养": "養", "伤": "傷", "积": "積",
+        "离": "離", "职": "職", "终": "終", "丧": "喪", "调": "調",
+        "绩": "績", "晋": "晉", "罚": "罰", "签": "簽", "叶": "葉",
+        "烟": "煙", "轮": "輪", "队": "隊", "领": "領", "导": "導",
+        "经": "經", "伙": "夥", "争": "爭", "竞": "競", "专": "專",
+        "术": "術", "质": "質", "环": "環", "减": "減", "续": "續",
+        "创": "創", "权": "權", "广": "廣", "应": "應", "传": "傳",
+        "艺": "藝", "体": "體", "赛": "賽", "军": "軍", "联": "聯",
+        "奥": "奧", "残": "殘", "价": "價", "凭": "憑", "条": "條",
+        "违": "違", "责": "責", "负": "負", "财": "財", "审": "審",
+        "装": "裝", "众": "眾", "赠": "贈", "满": "滿", "块": "塊",
+        "链": "鏈", "数": "數", "赁": "賃", "筑": "築",
+        "协": "協", "约": "約", "团": "團", "肤": "膚", "标": "標",
+        "评": "評", "论": "論", "讲": "講", "访": "訪", "谈": "談",
+        "验": "驗", "词": "詞", "厂": "廠", "压": "壓", "库": "庫",
+        "庙": "廟", "废": "廢", "异": "異", "弃": "棄", "归": "歸",
+        "彻": "徹", "径": "徑"
     ]
 
     /// Overnight round42：不可見格式字元（零寬空格／連接符、
@@ -1048,6 +1080,33 @@ enum LedgerSearch {
             fields.append("HK$" + numericText)
             fields.append(numericText + "元")
             fields.append(numericText.replacingOccurrences(of: ",", with: "") + "元")
+            // Overnight round61 fuzz3：金額黐住貨幣寫法以前
+            // 搵唔到——「HKD342.50／342.50HKD／342.50港幣／
+            // 港幣342.50／342.50蚊」（小數蚊以前只有整數先有
+            // 欄位）。港幣／港元只限 HKD 交易，唔好 USD 交易
+            // 搜港幣都中；「342蚊」照舊唔中 342.50（欄位係
+            // 342.50蚊，唔係 342蚊）。
+            let compactNumeric = numericText
+                .replacingOccurrences(of: ",", with: "")
+            fields.append(numericText + "蚊")
+            fields.append(compactNumeric + "蚊")
+            let code = transaction.currencyCode
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            if !code.isEmpty {
+                fields.append(code + numericText)
+                fields.append(code + compactNumeric)
+                fields.append(numericText + code)
+                fields.append(compactNumeric + code)
+            }
+            if code == "HKD" {
+                fields.append(numericText + "港幣")
+                fields.append(compactNumeric + "港幣")
+                fields.append("港幣" + numericText)
+                fields.append("港幣" + compactNumeric)
+                fields.append(numericText + "港元")
+                fields.append(compactNumeric + "港元")
+            }
             let major = transaction.amountMajor
             if major == major.rounded() && major < 9_000_000_000_000_000 {
                 fields.append(String(Int(major)))

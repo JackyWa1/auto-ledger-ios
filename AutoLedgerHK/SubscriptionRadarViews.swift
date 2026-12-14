@@ -97,7 +97,7 @@ enum SubscriptionRadar {
 
     // MARK: 商戶正規化 / 已知商戶
 
-    private static let merchantStopwords: Set<String> = ["com", "hk", "ltd", "limited", "inc", "co"]
+    private static let merchantStopwords: Set<String> = ["com", "hk", "ltd", "limited", "inc", "co", "www", "http", "https"]
 
     static func normalizedMerchant(_ merchant: String) -> String {
         // ContinuousRound7：全形英文／數字（ＮＥＴＦＬＩＸ、３ＨＫ）
@@ -196,8 +196,19 @@ enum SubscriptionRadar {
     private static func isGenericNormalizedMerchant(_ normalized: String) -> Bool {
         if normalized.isEmpty { return true }
         if genericMerchants.contains(normalized) { return true }
-        if normalized.hasPrefix("八達通") { return true }
-        return false
+        // Round62 fuzz3：通用名變體以前漏走——「WeChatPay」
+        // 一字過、「Pay Me」分開寫、「Octopus Card」、
+        // 「支付寶HK」（正規化後黐埋一 token）、「未知商戶A」
+        // 全部當真商戶串鏈，日常支付工具月月同額就誤報訂閱。
+        if ["八達通", "支付寶", "未知商戶"].contains(
+            where: { normalized.hasPrefix($0) }) { return true }
+        let genericPrefixes = [
+            "octopus", "alipay", "alipayhk", "payme", "pay me",
+            "wechat pay", "wechatpay"
+        ]
+        return genericPrefixes.contains {
+            normalized == $0 || normalized.hasPrefix($0 + " ")
+        }
     }
 
     /// 可變金額賬單（電費／煤氣／水費）：金額跟用量走，串鏈容忍要放寬，
@@ -255,7 +266,12 @@ enum SubscriptionRadar {
 
     /// 計分用港幣等值 minor units：匯入交易優先用原檔 hkdMinor。
     private static func hkdMinor(for transaction: LedgerTransaction) -> Int {
-        if transaction.hkdMinor > 0 { return transaction.hkdMinor }
+        // Round62：原額 0／負數但 hkdMinor 正數（損壞匯入）
+        // 以前用 hkdMinor 當正價證據串鏈，證據金額同計分
+        // 金額對唔上；原額唔係正數就唔信 hkdMinor。
+        if transaction.amountMinor > 0, transaction.hkdMinor > 0 {
+            return transaction.hkdMinor
+        }
         return FeatureStore.hkdEquivalent(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
     }
 
@@ -327,7 +343,8 @@ enum SubscriptionRadar {
         transactions: [LedgerTransaction],
         existingRules: [RecurringRule] = [],
         ignoredKeys: Set<String> = [],
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        referenceDate: Date? = nil
     ) -> [Candidate] {
         // Round14：每筆只正規化一次——以前 filter 入面 isGenericMerchant
         // 正規化一次，分組再正規化第二次。
@@ -343,7 +360,11 @@ enum SubscriptionRadar {
                 statusRaw: transaction.statusRaw,
                 directionRaw: transaction.directionRaw)
             && !transaction.isTrashed
-            && transaction.trashedAt == nil {
+            && transaction.trashedAt == nil
+            // Round62：負額（退款／回贈入支出方向）以前當
+            // 試用證據串鏈（previousAmount <= 正價/4 成立），
+            // 退款＋正價月月出現就誤報試用轉付費。$0 試用照入。
+            && transaction.amountMinor >= 0 {
             let key = normalizedMerchant(transaction.merchant)
             if key.isEmpty || isGenericNormalizedMerchant(key) { continue }
             groups[key, default: []].append(transaction)
@@ -497,6 +518,28 @@ enum SubscriptionRadar {
             }
 
             for chain in accepted {
+                // Round62：過期鏈以前只同「該商戶最新一筆」比，
+                // 唔同今日比——2020 年月費鏈喺 2026 年照出候選，
+                // 確認後 nextDate 停喺 2020，產生器一次倒返
+                // cap 120 期入待確認。傳入 referenceDate（生產
+                // 路徑）嗰陣，鏈尾過咗兩個週期窗（月費 80 日、
+                // 雙月 150 日、年費 790 日）當已取消唔出；鏈尾
+                // 喺未來超過一個週期窗（未來日期匯入）同樣唔出，
+                // 唔好未扣就提示確認。唔傳 referenceDate 嘅舊
+                // 呼叫／固定日期測試行為不變。
+                if let referenceDate = referenceDate,
+                   let chainLastIndex = chain.indices.last {
+                    let referenceDayNumber = calendar.dateComponents(
+                        [.day], from: referenceDay,
+                        to: calendar.startOfDay(for: referenceDate)
+                    ).day ?? 0
+                    let ageDays = referenceDayNumber
+                        - dayNumbers[chainLastIndex]
+                    if ageDays > chain.spec.maxGap * 2
+                        || ageDays < -chain.spec.maxGap {
+                        continue
+                    }
+                }
                 let txns = chain.indices.map { sorted[$0] }
                 guard let last = txns.last, txns.count >= 2,
                       let lastIndex = chain.indices.last,
@@ -651,7 +694,12 @@ enum SubscriptionRadar {
                         last.createdAt.timeIntervalSince(calendar.startOfDay(for: last.createdAt)))
 
                 let candidate = Candidate(
-                    merchant: last.merchant,
+                    // Round62：商戶名 padded／零寬夾雜以前原樣
+                    // 入候選同規則，畫面顯示怪名。
+                    merchant: LedgerSearch
+                        .strippingInvisibleFormatCharacters(last.merchant)
+                        .trimmingCharacters(
+                            in: .whitespacesAndNewlines),
                     normalizedMerchant: normalized,
                     score: score,
                     confidence: confidence,
@@ -764,7 +812,10 @@ enum SubscriptionRadar {
     }
 
     /// 確認候選 → RecurringRule（週期跟偵測結果；日子 clamp 1–28 跟現有規則慣例）。
-    static func makeRule(from candidate: Candidate, calendar: Calendar = .current) -> RecurringRule {
+    static func makeRule(
+        from candidate: Candidate, calendar: Calendar = .current,
+        referenceDate: Date? = nil
+    ) -> RecurringRule {
         let day = min(max(calendar.component(.day, from: candidate.lastDate), 1), 28)
         // Round51：候選分類／戶口 padded／淨零寬以前原樣入
         // 規則，顯示空白分類／睇唔到嘅戶口；貨幣寫法正規化。
@@ -789,6 +840,17 @@ enum SubscriptionRadar {
         rule.frequencyRaw = RecurringRule.canonicalFrequencyRaw(
             candidate.frequencyRaw)
         rule.nextDate = candidate.nextExpectedDate
+        // Round62：候選 nextExpected 已過（鏈尾舊、遲咗確認）
+        // 以前原樣入規則，產生器將中間期數逐期倒返入待確認。
+        // 生產路徑傳 referenceDate：跟 anchor 滾去未來第一期
+        // （同 resumedRule 同一哲學，唔補產生確認之前嘅期）。
+        if let referenceDate = referenceDate {
+            rule.anchorDay = min(max(
+                calendar.component(.day, from: candidate.lastDate),
+                1), 31)
+            rule.nextDate = SubscriptionDueDate.nextDueDate(
+                for: rule, from: referenceDate, calendar: calendar)
+        }
         // ContinuousRound7：保留 29–31 號 anchor，dayOfMonth clamp
         // 到 28 之後推下期唔好漂移。
         rule.anchorDay = min(max(calendar.component(.day, from: candidate.lastDate), 1), 31)
@@ -803,17 +865,29 @@ enum SubscriptionRadar {
     static func applying(
         candidate: Candidate,
         to rules: [RecurringRule],
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        referenceDate: Date? = nil
     ) -> (rules: [RecurringRule], updatedExisting: Bool) {
         // ContinuousRound7：加價同減價都係同一條規則改價。以前
         // 只認加價證據，98→88 減價確認會加多一條 88 規則，
         // 舊 98 規則照產生，之後每月兩筆。
-        let previousEvidenceAmount = candidate.evidence.dropLast().last?.amountMinor
+        let previousEvidence = candidate.evidence.dropLast().last
         // 可變金額賬單金額波動唔係改價證據，唔好用舊金額配規則。
+        // Round62：上一筆證據貨幣同候選唔同（USD 10 → HKD 78）
+        // 以前直接比 minor 數字，匯率差當改價證據，仲用候選
+        // 貨幣去配舊規則金額——改價判斷用港幣等值，配規則
+        // 用返證據自己嘅貨幣。
         let priceChanged = !isVariableBillNormalizedMerchant(candidate.normalizedMerchant)
-            && (previousEvidenceAmount.map { previous in
-            previous > 0
-                && abs(Double(candidate.amountMinor) - Double(previous)) / Double(previous) > 0.05
+            && (previousEvidence.map { previous in
+            let previousHKD = FeatureStore.hkdEquivalent(
+                amountMinor: previous.amountMinor,
+                currencyCode: previous.currencyCode)
+            let candidateHKD = FeatureStore.hkdEquivalent(
+                amountMinor: candidate.amountMinor,
+                currencyCode: candidate.currencyCode)
+            return previousHKD > 0
+                && abs(Double(candidateHKD) - Double(previousHKD))
+                    / Double(previousHKD) > 0.05
         } ?? false)
         let candidateDay = calendar.component(.day, from: candidate.lastDate)
         let matches = rules.indices.filter { index in
@@ -829,9 +903,9 @@ enum SubscriptionRadar {
             let amountMatches = amountClose(
                 rule: rule, amountMinor: candidate.amountMinor,
                 currencyCode: candidate.currencyCode, tolerance: 0.05)
-            let previousMatches = priceChanged && (previousEvidenceAmount.map {
-                amountClose(rule: rule, amountMinor: $0,
-                            currencyCode: candidate.currencyCode, tolerance: 0.05)
+            let previousMatches = priceChanged && (previousEvidence.map {
+                amountClose(rule: rule, amountMinor: $0.amountMinor,
+                            currencyCode: $0.currencyCode, tolerance: 0.05)
             } ?? false)
             guard amountMatches || previousMatches else { return false }
             // 日子接近先係同一訂閱；日子差好遠而金額接近係同商戶
@@ -872,14 +946,28 @@ enum SubscriptionRadar {
         var updated = rules
         if let index = chosenIndex {
             updated[index].amountMinor = candidate.amountMinor
-            updated[index].currencyCode = candidate.currencyCode
+            // Round62：更新路徑以前原樣寫候選貨幣（padded／
+            // 全形），makeRule 新規則路徑就有正規化，兩邊唔一致。
+            let normalizedCurrency = CurrencyMinorUnits
+                .normalizedCode(candidate.currencyCode)
+            updated[index].currencyCode = normalizedCurrency.isEmpty
+                ? "HKD" : normalizedCurrency
             updated[index].dayOfMonth = min(max(candidateDay, 1), 28)
             updated[index].anchorDay = min(max(candidateDay, 1), 31)
             updated[index].nextDate = candidate.nextExpectedDate
+            if let referenceDate = referenceDate {
+                // 同 makeRule：nextExpected 已過就滾去未來第一期，
+                // 唔好重新啟用嗰陣倒返中間期數。
+                updated[index].nextDate = SubscriptionDueDate.nextDueDate(
+                    for: updated[index], from: referenceDate,
+                    calendar: calendar)
+            }
             updated[index].enabled = true
             return (rules: updated, updatedExisting: true)
         }
-        updated.append(makeRule(from: candidate, calendar: calendar))
+        updated.append(makeRule(
+            from: candidate, calendar: calendar,
+            referenceDate: referenceDate))
         return (rules: updated, updatedExisting: false)
     }
 }
@@ -931,7 +1019,15 @@ enum SubscriptionRadarStore {
             return (try? JSONDecoder().decode([String: Double].self, from: data)) ?? [:]
         }
         set {
-            if let data = try? JSONEncoder().encode(newValue) {
+            // Round62：一條 NaN／inf／天文數字到期日以前令成個
+            // map JSON encode 失敗，全部到期日寫入靜靜消失
+            // （舊 map 留低）。寫入前逐條消毒，合法嘅照寫。
+            let sanitized = newValue.filter {
+                $0.value.isFinite
+                    && $0.value > -2_208_988_800
+                    && $0.value < 253_402_300_800
+            }
+            if let data = try? JSONEncoder().encode(sanitized) {
                 UserDefaults.standard.set(data, forKey: expiryKey)
             }
         }
@@ -1662,7 +1758,10 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
     }
 
     /// 草稿 → RecurringRule。existing 傳入時保留 lastGeneratedMonth 等未編輯欄位。
-    func makeRule(existing: RecurringRule? = nil, calendar: Calendar = .current) -> RecurringRule? {
+    func makeRule(
+        existing: RecurringRule? = nil, calendar: Calendar = .current,
+        referenceDate: Date? = nil
+    ) -> RecurringRule? {
         guard let amountMinor = amountMinor else { return nil }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if LedgerSearch.strippingInvisibleFormatCharacters(trimmedName)
@@ -1702,6 +1801,15 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
         rule.enabled = enabled
         rule.frequencyRaw = RecurringRule.canonicalFrequencyRaw(cycleRaw)
         rule.nextDate = calendar.startOfDay(for: nextDate)
+        // Round62：「下次扣款日」揀咗過去日子（例如尋日啱啱
+        // 扣完）以前原樣儲存，產生器即刻倒返中間期數入待
+        // 確認。生產路徑傳 referenceDate：啟用中規則跟 anchor
+        // 滾去今日或未來第一期；停用規則唔郁（重新啟用嗰陣
+        // resumedRule 會滾）。今日到期照保留今日。
+        if let referenceDate = referenceDate, rule.enabled {
+            rule.nextDate = SubscriptionDueDate.nextDueDate(
+                for: rule, from: referenceDate, calendar: calendar)
+        }
         return rule
     }
 }
@@ -2086,6 +2194,16 @@ enum SubscriptionReminderLogic {
     static func reminderKey(rule: RecurringRule, date: Date, isExpiry: Bool, calendar: Calendar = .current) -> String {
         // Overnight round17：padded 貨幣（" hkd "，還原／匯入）
         // 以前同 "HKD" 係唔同 key，隱藏咗嘅提醒會重現。
+        // Round62：全形「ＨＫＤ」／零寬夾雜 trim+upper 認唔到，
+        // 同 ignoreKey（round51）一樣經 normalizedCode。
+        rule.id + "|" + (isExpiry ? "expiry" : "due") + "|" + dayKey(date, calendar: calendar)
+            + "|" + String(rule.amountMinor) + "|"
+            + CurrencyMinorUnits.normalizedCode(rule.currencyCode)
+    }
+
+    /// Round62 之前嘅 key（貨幣 trim+upper 原樣）：全形貨幣
+    /// 嗰陣隱藏咗嘅提醒要照認，唔好更新後重現。
+    static func variantReminderKey(rule: RecurringRule, date: Date, isExpiry: Bool, calendar: Calendar = .current) -> String {
         rule.id + "|" + (isExpiry ? "expiry" : "due") + "|" + dayKey(date, calendar: calendar)
             + "|" + String(rule.amountMinor) + "|"
             + rule.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -2159,6 +2277,9 @@ enum SubscriptionReminderLogic {
             func visible(_ item: Item) -> Bool {
                 !hiddenKeys.contains(item.key)
                     && !hiddenKeys.contains(legacyReminderKey(rule: rule, date: item.date, calendar: calendar))
+                    && !hiddenKeys.contains(variantReminderKey(
+                        rule: rule, date: item.date,
+                        isExpiry: item.isExpiry, calendar: calendar))
             }
             var expiryItem: Item? = nil
             if let expiry = expiry, let expiryDays = expiryDays,
@@ -2181,7 +2302,11 @@ enum SubscriptionReminderLogic {
                 result.append(dueItem)
             }
         }
-        return result.sorted {
+        // Round62：重複 rule id（損壞還原）以前出兩行同 key
+        // 提醒，ForEach id 撞、✕ 隱藏一齊消失又一齊重現。
+        var seenKeys: Set<String> = []
+        let deduped = result.filter { seenKeys.insert($0.key).inserted }
+        return deduped.sorted {
             if $0.days != $1.days { return $0.days < $1.days }
             if $0.isExpiry != $1.isExpiry { return $0.isExpiry }
             if $0.rule.merchant != $1.rule.merchant {
@@ -2325,7 +2450,8 @@ struct SubscriptionRadarView: View {
         SubscriptionRadar.detect(
             transactions: transactions,
             existingRules: rules,
-            ignoredKeys: ignoredKeys
+            ignoredKeys: ignoredKeys,
+            referenceDate: Date()
         )
     }
 
@@ -2554,7 +2680,7 @@ struct SubscriptionRadarView: View {
 
     private func confirmCandidate(_ candidate: SubscriptionRadar.Candidate) {
         // 加價／恢復扣款：更新返現有規則，唔好加多一條重複產生。
-        let result = SubscriptionRadar.applying(candidate: candidate, to: FeatureStore.recurringRules)
+        let result = SubscriptionRadar.applying(candidate: candidate, to: FeatureStore.recurringRules, referenceDate: Date())
         FeatureStore.recurringRules = result.rules
         rules = result.rules
         if result.updatedExisting {
@@ -2775,7 +2901,7 @@ struct SubscriptionRadarView: View {
     private func saveDraft(_ savedDraft: SubscriptionRuleDraft) {
         var updated = FeatureStore.recurringRules
         let existing = updated.first { $0.id == savedDraft.id }
-        guard let rule = savedDraft.makeRule(existing: existing) else { return }
+        guard let rule = savedDraft.makeRule(existing: existing, referenceDate: Date()) else { return }
         if let index = updated.firstIndex(where: { $0.id == rule.id }) {
             updated[index] = rule
         } else {

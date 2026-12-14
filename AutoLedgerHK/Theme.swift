@@ -262,7 +262,14 @@ enum LedgerFormat {
         let toComponents = calendar.dateComponents([.year, .month], from: to)
         let yearDiff = (toComponents.year ?? 0) - (fromComponents.year ?? 0)
         let monthDiff = (toComponents.month ?? 0) - (fromComponents.month ?? 0)
-        return yearDiff * 12 + monthDiff
+        // Overnight round61 fuzz3：極端日期（損壞數據年份
+        // 幾億年）以前回幾百萬個月，monthOffset 跟住去到
+        // 負幾百萬、month(byAdding:) 再夾 ±12000，顯示月份
+        // 同跳月目標完全對唔上；年份再大 yearDiff * 12 仲
+        // 會溢出 crash。飽和到同 month(byAdding:) 一致嘅
+        // ±12000 個月（±1000 年）。
+        let clampedYearDiff = max(-1000, min(1000, yearDiff))
+        return max(-12000, min(12000, clampedYearDiff * 12 + monthDiff))
     }
 
     /// v4.1.5：跟語言切換。英文時顯示 December 2026，中文時顯示 12月 2026。
