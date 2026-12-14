@@ -736,6 +736,25 @@ final class OvernightTourTests: XCTestCase {
             }
             wait(0.3)
         }
+        if let row = hittable(query).first { return row }
+        // CI357/358：慢機 lazy row 一直唔 materialize，盲碌
+        // 24 圈都搵唔到（frame 全空）。用搜尋欄篩商戶名，
+        // 行即刻去列表頭段；斷言強度不減（行必須真係存在
+        // 同 hittable）。搜尋欄唔存在（唔喺帳目頁）就照舊
+        // 回 nil，唔掩蓋真 failure。
+        let searchField = app.textFields["搜尋商戶、備註、戶口、分類、標籤、金額"].firstMatch
+        guard searchField.waitForExistence(timeout: 3) else { return nil }
+        // 已篩緊同一個商戶就唔好重打（value 含商戶名）。
+        let current = ((try? searchField.snapshot())?.value as? String) ?? ""
+        if !current.contains(merchant) {
+            guard typeIntoField("搜尋商戶、備註、戶口、分類、標籤、金額",
+                                text: merchant) else { return nil }
+            dismissKeyboard()
+        }
+        for _ in 0..<8 {
+            if let row = hittable(query).first { return row }
+            app.swipeUp(); wait(0.3)
+        }
         return hittable(query).first
     }
 
