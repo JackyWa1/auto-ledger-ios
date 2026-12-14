@@ -6671,7 +6671,7 @@ enum LocalAIAnswer {
             "旅行", "旅遊", "旅費", "機票",
             "酒店費", "酒店住宿", "酒店", "住宿費",
             "旅行團", "自由行", "民宿",
-            "景點門票", "郵輪", "導遊費",
+            "景點門票", "景點", "郵輪", "導遊費",
             "國泰航空", "香港快運", "klook",
             "kkday", "agoda", "airbnb",
             "expedia", "trip.com",
@@ -7258,12 +7258,16 @@ enum LocalAIAnswer {
             || query.contains("迎新獎賞")
             || query.contains("迎新回贈")
         if asksWelcomeBonus {
+            // CI356：welcome bonus 問法只計 welcome bonus
+            // 商戶，唔包迎新獎賞嗰筆（反之亦然）。
+            let welcomeKeywords = query.contains("welcome bonus")
+                && !query.contains("迎新")
+                ? ["welcome bonus"]
+                : ["迎新獎賞", "迎新回贈"]
             return TopicQuestion(labelZh: "迎新獎賞",
                                  labelEn: "welcome bonus",
                                  direction: .income,
-                                 chineseKeywords: ["迎新獎賞",
-                                                   "迎新回贈",
-                                                   "welcome bonus"],
+                                 chineseKeywords: welcomeKeywords,
                                  narrowOnly: true,
                                  englishKeywords: ["welcome bonus"])
         }

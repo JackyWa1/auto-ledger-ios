@@ -489,8 +489,13 @@ enum BankMessageParser {
         // CI355：「去旅行／去健身／掃墓八達通增值」抽到
         // 嘅去向詞唔係商戶，增值交易商戶一律八達通
         // （學生八達通增值既有規格一樣）。
-        if octopusTopUp {
+        if octopusTopUp, merchant != "樂悠咭",
+           !lower.contains("樂悠咭增值") {
             merchant = "八達通"
+        } else if octopusTopUp, lower.contains("樂悠咭增值") {
+            // CI356：樂悠咭增值商戶保留樂悠咭（Round19/35
+            // 規格），學生八達通增值先正規化八達通。
+            merchant = "樂悠咭"
         }
         let strongTransfer = hasStrongTransferWording(message)
         if octopusTopUp {
@@ -11547,7 +11552,10 @@ enum BankMessageParser {
                                "港燈", "水務署", "英皇珠寶",
                                "健身用品", "運動鞋", "瑜伽墊",
                                "樂器", "買鋼琴", "school shoes"]
-                       + entertainmentSalaryKeywords) {
+                       + entertainmentSalaryKeywords
+                       // CI356：Netflix工資／收入係薪金，唔俾
+                       // 串流訂閱分類搶走。
+                       + subscriptionSalaryKeywords) {
             return nil
         }
         let retailMerchants = ["惠康", "百佳", "一田", "超市",
@@ -17568,12 +17576,16 @@ enum BankMessageParser {
             || containsInvestmentCategoryKeyword(in: merchantLower)
             // CI355：基金訂閱／Netflix股票商戶本身係投資
             // 性質，唔俾訂閱商戶表搶走（股票書／課程除外）。
-            || containsAny(merchantLower, ["基金訂閱", "股票"])
+            || containsAny(merchantLower, ["基金訂閱"])
+            || (merchantLower.contains("股票")
+                && !merchantLower.contains(" 股票"))
             || containsAny(merchantLower, paymentMethodWords)
         if merchantIsInvestmentOrUnknown,
            hasExplicitInvestmentKind || !isSubscriptionMerchant
                || containsAny(merchantLower + " " + messageLower,
-                              ["基金訂閱", "股票"]),
+                              ["基金訂閱"])
+               || (merchantLower.contains("股票")
+                   && !merchantLower.contains(" 股票")),
            !containsAny(merchantLower + " " + messageLower,
                         ["股票書", "股票課程", "股票雜誌",
                          "炒股課程", "炒股講座"]),
