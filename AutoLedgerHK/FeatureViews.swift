@@ -964,7 +964,7 @@ struct RecurringRulesView: View {
                     }
                 }
                 Button(AppLanguage.text("新增", "Add", code: appLanguage)) { addRule() }
-                    .disabled(merchant.isEmpty || SplitCalculator.parseAmountMinor(amountText, currencyCode: "HKD") == nil)
+                    .disabled(LedgerSearch.strippingInvisibleFormatCharacters(merchant).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || SplitCalculator.parseAmountMinor(amountText, currencyCode: "HKD") == nil)
             }
             .listRowBackground(Theme.card)
         }
@@ -984,7 +984,15 @@ struct RecurringRulesView: View {
     private func addRule() {
         // 經 parseAmountMinor 擋 inf／超長數字貼上令 Int() crash。
         guard let amountMinor = SplitCalculator.parseAmountMinor(amountText, currencyCode: "HKD") else { return }
-        let day = min(max(Int(dayText) ?? 1, 1), 28)
+        // Round51：淨零寬商戶名以前入到規則；全形日子
+        // 「２８」Int() 認唔到跌做 1 號。
+        guard !LedgerSearch.strippingInvisibleFormatCharacters(merchant)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        let dayTextFolded = dayText.folding(
+            options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let day = min(max(Int(dayTextFolded) ?? 1, 1), 28)
         var newRule = RecurringRule(
             merchant: merchant.trimmingCharacters(in: .whitespacesAndNewlines),
             amountMinor: amountMinor,

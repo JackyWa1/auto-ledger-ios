@@ -629,8 +629,21 @@ enum GeminiReceiptParser {
     /// 截長度；「null／unknown／未知」一律當冇值。
     private static func stringValue(_ value: Any?, maxLength: Int) -> String? {
         guard let text = value as? String else { return nil }
+        // Overnight round52：雙向控制／零寬字元唔係 whitespace
+        // 都唔係 controlCharacters，以前淨不可見字元嘅商戶名
+        // 照入草稿、夾 bidi 控制嘅名仲可以視覺上扮另一個名。
+        // 剝走呢啲格式字元先摺疊空白（ZWJ／變體選擇符保留，
+        // 組合 emoji 唔散開）。
+        let withoutFormatControls = String(String.UnicodeScalarView(
+            text.unicodeScalars.filter { scalar in
+                !(0x200B...0x200C).contains(scalar.value)
+                    && !(0x200E...0x200F).contains(scalar.value)
+                    && !(0x202A...0x202E).contains(scalar.value)
+                    && !(0x2066...0x2069).contains(scalar.value)
+                    && scalar.value != 0xFEFF
+            }))
         let separators = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
-        let collapsed = text.components(separatedBy: separators)
+        let collapsed = withoutFormatControls.components(separatedBy: separators)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         let lower = collapsed.lowercased()
@@ -643,6 +656,18 @@ enum GeminiReceiptParser {
     private static func directionValue(_ raw: String?) -> TransactionDirection? {
         guard let raw = raw else { return nil }
         let lower = raw.lowercased()
+        // Overnight round52：含 refund／income 字眼但係支出嘅
+        // 講法行先（同語音 parser 一致）——「non-refundable」
+        // 「refundable deposit」「income tax」以前俾 substring
+        // 判做收入，草稿方向成筆反轉。
+        let expensePhrases = ["non-refundable", "nonrefundable",
+                              "non refundable", "no refund", "no-refund",
+                              "not refundable", "refundable deposit",
+                              "income tax", "salary tax",
+                              "不可退款", "唔可以退款", "收入稅", "薪俸稅"]
+        if expensePhrases.contains(where: { lower.contains($0) }) {
+            return .expense
+        }
         if lower.contains("refund") || lower.contains("income") || raw.contains("退款")
             || raw.contains("收入") || raw.contains("入賬") {
             return .income
@@ -770,6 +795,13 @@ enum GeminiReceiptParser {
                     guard fraction.count <= exponent else { return nil }
                 }
             }
+            // Overnight round52：科學記數法以前繞過小數位檢查，
+            // 「5.9005e1」HKD 靜靜雞四捨五入做 59.01；換算做
+            // minor 之後唔係整數就拒絕，同 plain 寫法一致。
+            if unsigned.contains("e") || unsigned.contains("E") {
+                guard isExactMinorValue(unsigned, currencyCode: currencyCode)
+                else { return nil }
+            }
             // 統一經 parseAmountMinor：超大數字（1e30）唔 crash、
             // 零小數位貨幣同其他入帳路徑一致。
             guard let minor = SplitCalculator.parseAmountMinor(
@@ -789,6 +821,18 @@ enum GeminiReceiptParser {
     ) -> (minor: Int, impliedDirection: TransactionDirection?)? {
         var text = normalizingDigits(rawText)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 負號／括號負數可能喺貨幣標記前面（「-HK$59」
+        // 「(HK$59)」），剝標記之前先拎走，唔好誤拒退款金額。
+        var isNegative = false
+        if text.hasPrefix("-") || text.hasPrefix("−") {
+            isNegative = true
+            text = String(text.dropFirst())
+                .trimmingCharacters(in: .whitespaces)
+        } else if text.hasPrefix("("), text.hasSuffix(")") {
+            isNegative = true
+            text = String(text.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespaces)
+        }
         // 剝貨幣標記（長嘅行先），剩低必須係純數字寫法。
         let markers = ["HK$", "US$", "NT$", "NZ$", "S$", "A$", "C$",
                        "HKD", "USD", "CNY", "RMB", "JPY", "KRW", "THB", "EUR", "GBP",
@@ -798,20 +842,35 @@ enum GeminiReceiptParser {
                        "泰銖", "泰幣", "美元", "歐元", "英鎊", "新台幣", "台幣",
                        "澳門幣", "澳元", "加元", "新加坡元", "馬幣", "披索",
                        "$", "¥", "￥", "円", "₩", "฿", "€", "£", "₱", "₫", "₹", "元"]
-        for marker in markers {
-            text = text.replacingOccurrences(of: marker, with: "", options: .caseInsensitive)
+        // Overnight round52：貨幣標記只剝頭尾，唔可以成串
+        // replacingOccurrences——「12USD34」以前剝走中間 USD
+        // 變 1234 照入帳，「1元2」變 12。夾喺數字中間嘅標記
+        // 留低俾下面格式驗證拒絕。
+        var strippedMarker = true
+        while strippedMarker {
+            strippedMarker = false
+            text = text.trimmingCharacters(in: .whitespaces)
+            for marker in markers {
+                if text.lowercased().hasPrefix(marker.lowercased()) {
+                    text = String(text.dropFirst(marker.count))
+                    strippedMarker = true
+                } else if text.lowercased().hasSuffix(marker.lowercased()) {
+                    text = String(text.dropLast(marker.count))
+                    strippedMarker = true
+                }
+            }
         }
         text = text.replacingOccurrences(of: " ", with: "")
             .replacingOccurrences(of: "\u{00A0}", with: "")
         guard !text.isEmpty, text.count <= 40 else { return nil }
-        // 括號負數「(59.00)」係會計負數寫法，唔可以當正數支出；
-        // 成串唔符合下面任何合法格式就拒絕，唔抽走字母硬湊數字
-        // （「1e30」以前抽剩「130」、「12abc34」變 1234）。
-        var isNegative = false
-        if text.hasPrefix("-") || text.hasPrefix("−") {
+        // 負號亦可能喺標記後面（「HK$-59」）；上面未拎過先拎，
+        // 「--59」唔可以變負數入帳。成串唔符合下面任何合法
+        // 格式就拒絕，唔抽走字母硬湊數字（「1e30」以前抽剩
+        // 「130」、「12abc34」變 1234）。
+        if !isNegative, text.hasPrefix("-") || text.hasPrefix("−") {
             isNegative = true
             text = String(text.dropFirst())
-        } else if text.hasPrefix("("), text.hasSuffix(")") {
+        } else if !isNegative, text.hasPrefix("("), text.hasSuffix(")") {
             isNegative = true
             text = String(text.dropFirst().dropLast())
         }
@@ -841,10 +900,33 @@ enum GeminiReceiptParser {
                 guard fraction.count <= exponent else { return nil }
             }
         }
+        // Overnight round52：科學記數法字串同數字路徑一致，
+        // minor 唔係整數（「5.9005e1」HKD）就拒絕，唔四捨五入。
+        if isScientific {
+            guard isExactMinorValue(text, currencyCode: currencyCode)
+            else { return nil }
+        }
         guard let minor = SplitCalculator.parseAmountMinor(
             text.replacingOccurrences(of: ",", with: ""), currencyCode: currencyCode),
             minor <= maxAmountMinor else { return nil }
         return (minor, isNegative ? .income : nil)
+    }
+
+    /// 科學記數法金額換算做 minor units 之後係咪啱啱整數
+    /// （Decimal 精確計，唔經 Double）。
+    private static func isExactMinorValue(
+        _ text: String, currencyCode: String
+    ) -> Bool {
+        guard let value = Decimal(
+            string: text, locale: Locale(identifier: "en_US_POSIX")),
+            !value.isNaN else { return false }
+        var scaled = value
+        for _ in 0..<CurrencyMinorUnits.exponent(for: currencyCode) {
+            scaled *= 10
+        }
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .plain)
+        return rounded == scaled
     }
 
     private static func matches(_ text: String, pattern: String) -> Bool {

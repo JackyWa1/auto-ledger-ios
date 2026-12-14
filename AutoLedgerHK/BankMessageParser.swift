@@ -168,6 +168,19 @@ enum BankMessageParser {
         if isCommerceLifecycleNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係行程／訂單／訂閱／退款爭議狀態通知，未有實際交易，已忽略", "Looks like a travel / order / subscription / refund-dispute status notice — ignored")), .failedOrDue)
         }
+        // Overnight round49 (g) 銀行／虛擬銀行／電子錢包
+        // 未郁錢通知：支票待兌現／轉賬匯款處理中待核實、
+        // 貸款分期批核未存入、額度上限調整、收費利率
+        // 調整預告、外幣匯率報價、可疑交易封卡、交易
+        // 被拒、預定轉賬未執行、純結餘夾設定金額。
+        // 以前當收入／支出／轉賬靜默入帳，真郁錢嗰陣
+        // 雙重計算（匯率報價仲拎 7.80 當 HKD 7.80）。
+        // 守衛自己認完成字眼放行，completed control
+        // （批核後已存入、待兌現後已入賬、預定轉賬已
+        // 執行、分期首期已扣賬）唔會俾吞。
+        if isBankFintechNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係銀行／電子錢包狀態通知，未有實際交易，已忽略", "Looks like a bank / e-wallet status notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -446,7 +459,12 @@ enum BankMessageParser {
             "balance", "available", "credit limit", "outstanding",
             "amount due", "total due", "minimum payment"
         ])
-        if (!hasTransactionKeyword && best.score < 0)
+        // Overnight round49：結單應繳金額貼住「應繳」分數
+        // 跌穿 -40，但同一訊息明講還款成功／已入信用卡
+        // 戶口係真還款，唔可以當純結餘吞咗；有明確完成
+        // 字眼就照常解析（應繳通知本身冇完成字眼，照忽略）。
+        if !containsAny(lower, explicitCompletedTransactionKeywords),
+           (!hasTransactionKeyword && best.score < 0)
             || (best.score < -40 && (hasRealBalanceWording || !hasTransactionKeyword)) {
             return (.ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored")), .balanceOnly)
         }
@@ -1682,6 +1700,47 @@ enum BankMessageParser {
         // 字眼經供應商收入判斷拗做收入。
         if isFPSMerchantPayment(lower) {
             direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round49：繳費成功夾「收款機構：中電」
+        // 標籤入面嘅收款字眼以前拗做收入靜默入帳（同 FPS
+        // 商戶付款同一問題）；繳費完成係俾出去嘅錢。
+        if containsAny(lower, ["收款機構", "收款机构"]),
+           containsAny(lower, ["繳費成功", "繳付成功",
+                               "付款成功", "已繳費", "已繳付",
+                               "已付款", "已扣賬"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round49：轉賬至自己／其他銀行戶口係
+        // 自己錢搬移當轉賬；以前「Fusion Bank：轉賬至
+        // 恒生戶口已成功」俾商戶名 Fusion（超市）拗做
+        // 支出靜默入帳。轉賬俾人（俾／收款人）唔入呢度。
+        if (containsAny(lower, ["轉賬至", "轉帳至", "轉賬到",
+                                "轉帳到"])
+            // 金額夾中間寫法：「轉賬 HKD 2,500 至恒生戶口」
+            || (containsAny(lower, ["轉賬", "轉帳"])
+                && containsAny(lower, ["至", "到"])
+                && containsAny(lower, [
+                    "銀行戶口", "恒生戶口", "滙豐戶口", "匯豐戶口",
+                    "中銀戶口", "渣打戶口", "東亞戶口", "自己戶口",
+                    "本人戶口", "儲蓄戶口", "支票戶口", "活期戶口"
+                ]))),
+           containsAny(lower, ["戶口", "賬戶", "帐户", "賬號"]),
+           !containsAny(lower, ["俾", "畀", "收款人"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        // Overnight round49：定期存款到期本金返自己戶口
+        // 係自己錢搬移當轉賬（同本息總額轉賬、開立定期
+        // 轉賬一致）；以前「定期存款到期，本金已入賬」
+        // 當收入靜默入帳，同開立嗰筆轉賬雙重計算。
+        // 定期利息冇本金字眼，照舊收入。
+        if containsAny(lower, ["定期存款", "定存"]),
+           lower.contains("本金"),
+           containsAny(lower, ["已入賬", "已入帳", "已存入",
+                               "credited"]) {
+            direction = .transfer
             directionAmbiguous = false
         }
         // Parser round9：PPS／EPS／ATM 繳費渠道完成
@@ -7028,6 +7087,12 @@ enum BankMessageParser {
     /// 喺 debtKind 排除，照舊家居／交通。
     private static let debtLoanRepaymentKeywords = [
         "私人貸款還款", "私人貸款供款", "私人貸款月供",
+        // Overnight round49：「私人貸款每月還款」夾住每月
+        // 唔中連寫詞，以前跌做信用卡還款轉賬＋待確認，
+        // 供款支出統計見唔到、信用卡欠款無端端減。
+        "私人貸款每月還款", "私人貸款每月供款",
+        "個人貸款每月還款", "稅務貸款每月還款",
+        "貸款每月還款", "貸款每月供款", "每月貸款還款",
         "個人貸款還款", "個人貸款供款", "個人貸款月供",
         "稅務貸款還款", "稅務貸款供款", "稅務貸款月供",
         "學生貸款還款", "學生貸款供款", "學貸還款", "學貸供款",
@@ -19030,7 +19095,21 @@ enum BankMessageParser {
             ]) {
             return false
         }
+        // Overnight round49：「預授權凍結…結算後正式扣賬」
+        // 嘅正式扣賬係未來結算，唔係已完成；以前俾呢度
+        // 放行當支出靜默入帳，正式結算嗰陣雙重計算。
+        // 「預授權結算，正式簽賬已扣賬」冇未來字眼照放行。
         if !pendingNotice,
+           !(containsAny(lower, [
+               "結算後正式", "稍後正式", "之後正式", "將正式",
+               "後正式扣賬", "後正式簽賬", "稍後扣賬",
+               "稍後簽賬"
+           ]) && !containsAny(lower, [
+               // 「預授權解除後正式簽賬…已扣除」係已完成，
+               // 後正式只係次序唔係未來（round41 control）。
+               "已扣除", "已扣賬", "已扣款", "簽賬成功",
+               "扣賬成功"
+           ])),
            containsAny(lower, [
                "正式簽賬成功", "正式扣賬成功", "正式簽賬",
                "正式扣賬", "簽賬成功", "商戶已扣賬",
@@ -19143,6 +19222,147 @@ enum BankMessageParser {
             "investigation may take", "pending investigation",
             "提出爭議", "提出争议", "received your dispute",
             "dispute for"
+        ]) {
+            return true
+        }
+        return false
+    }
+
+    /// Overnight round49：銀行／虛擬銀行／電子錢包未郁錢
+    /// 狀態通知（corpus4 HK banks/fintech）：
+    /// (a) 處理中／待兌現／待核實／待確認收款——支票存入
+    /// 正在處理待兌現後入賬、轉數快轉賬正在處理、匯款
+    /// 處理中預計到賬、收到匯款通知待核實、朋友轉賬待
+    /// 你確認收款，錢未到／未出；
+    /// (b) 批核／額度／上限——貸款已獲批核確認後將存入、
+    /// 分期計劃已批核首期下月扣除、loan pre-approved
+    /// up to、轉賬上限已調整，金額係額度唔係交易；
+    /// (c) 收費／利率調整預告——銀行收費將於…調整、月費
+    /// 改為…，未收取；
+    /// (d) 外幣匯率報價——匯率提示／約得，唔係兌換成交；
+    /// (e) 可疑交易封卡／交易被拒——偵測到可疑交易卡片
+    /// 已封鎖、交易已被拒絕，錢冇郁；
+    /// (f) 預定轉賬未執行——scheduled transfer will be
+    /// executed；
+    /// (g) 純結餘夾設定金額——餘額為…自動增值額…，增值
+    /// 額係設定唔係已增值。
+    /// 真完成字眼（已扣賬／付款成功／已入賬／已存入／
+    /// 已成功轉出／credited…）放行照常解析；裸「已收到
+    /// 通知／已批核／已調整」唔算完成。
+    private static func isBankFintechNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, [
+            "付款成功", "已付款", "已成功付款", "成功付款",
+            "已扣賬", "已扣款", "已扣除", "扣賬成功",
+            "交易成功", "消費成功", "簽賬成功", "已簽賬",
+            "支付成功", "已支付", "繳費成功", "繳付成功",
+            "已繳費", "已繳付", "還款成功", "已還款",
+            "已入賬", "已入帳", "已存入", "已退回", "已退款",
+            "退款成功", "已到賬", "已到帳", "已領取",
+            "增值成功", "已增值", "轉賬成功", "轉帳成功",
+            "已轉賬", "已轉帳", "已成功轉出", "已成功匯出",
+            "已匯出", "已收取", "已兌現", "兌現成功",
+            "payment successful", "paid successfully",
+            "transaction successful", "has been credited",
+            "credited to your", "was credited",
+            "has been debited", "was debited",
+            "sent successfully", "successfully sent",
+            "executed and sent", "transfer completed",
+            "payment completed"
+        ]) {
+            return false
+        }
+        // (a) 處理中／待兌現／待核實／待確認收款。
+        if containsAny(lower, [
+            "支票", "轉賬", "轉帳", "匯款", "轉數快", "fps",
+            "付款", "收款", "入賬", "入帳", "cheque", "check",
+            "transfer", "remittance"
+        ]), containsAny(lower, [
+            "正在處理", "處理中", "待兌現", "待核實", "待核实",
+            "待你確認收款", "待您確認收款", "待確認收款",
+            "確認收款後", "預計稍後完成", "工作天到賬",
+            "預計2個工作天到賬", "預計兩個工作天到賬",
+            "核實後入賬", "核實後存入", "兌現後入賬",
+            "being processed", "pending verification",
+            "awaiting confirmation", "confirm to receive"
+        ]) {
+            return true
+        }
+        // (b) 批核／額度／上限調整。
+        if containsAny(lower, [
+            "貸款", "分期計劃", "分期计划", "信用額度",
+            "loan", "instalment plan", "installment plan"
+        ]), containsAny(lower, [
+            "已獲批核", "已批核", "批核後", "確認後款項將",
+            "確認後將存入", "首期下月", "首期將於",
+            "pre-approved", "preapproved", "approved up to",
+            "loan approved", "apply now"
+        ]) {
+            return true
+        }
+        if containsAny(lower, [
+            "上限已調整", "上限已調整為", "限額已調整",
+            "額度已提升", "額度已調整", "limit has been adjusted",
+            "limit adjusted", "limit increased to"
+        ]) {
+            return true
+        }
+        // (c) 收費／利率調整預告。
+        if containsAny(lower, [
+            "銀行收費", "戶口月費", "月費", "年費", "利率",
+            "收費", "bank fee", "monthly fee", "interest rate"
+        ]), containsAny(lower, [
+            "起調整", "起调整", "將於", "将于", "改為", "改为",
+            "will change", "will be adjusted", "effective from"
+        ]), containsAny(lower, [
+            "調整", "调整", "改為", "改为", "change", "adjusted"
+        ]) {
+            return true
+        }
+        // (d) 外幣匯率報價。
+        if containsAny(lower, [
+            "匯率提示", "汇率提示", "匯率報價", "汇率报价",
+            "約得", "约得", "exchange rate alert",
+            "rate quote", "indicative rate"
+        ]) {
+            return true
+        }
+        // (e) 可疑交易封卡／交易被拒。
+        if containsAny(lower, [
+            "可疑交易", "suspicious transaction",
+            "suspicious activity"
+        ]), containsAny(lower, [
+            "封鎖", "封锁", "凍結", "冻结", "blocked",
+            "frozen", "請即聯絡", "请即联系", "contact us"
+        ]) {
+            return true
+        }
+        if containsAny(lower, [
+            "交易已被拒絕", "交易被拒絕", "付款已被拒絕",
+            "已被拒絕", "已被拒绝", "transaction declined",
+            "payment declined", "card declined"
+        ]) {
+            return true
+        }
+        // (f) 預定轉賬未執行。
+        if containsAny(lower, [
+            "scheduled transfer", "scheduled payment",
+            "預定轉賬", "預定轉帳", "預約轉賬", "預約轉帳"
+        ]), containsAny(lower, [
+            "will be executed", "will be debited",
+            "will be sent", "將於", "将于", "稍後執行",
+            "稍后执行"
+        ]) {
+            return true
+        }
+        // (g) 純結餘夾設定金額。
+        if containsAny(lower, [
+            "餘額為", "餘額为", "結餘為", "結餘为",
+            "balance is", "your balance is"
+        ]), containsAny(lower, [
+            "自動增值額", "增值額", "自動增值", "auto-reload",
+            "auto reload", "top-up amount"
         ]) {
             return true
         }

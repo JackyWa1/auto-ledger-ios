@@ -683,15 +683,27 @@ enum RecurringFrequencyStore {
     }
 
     static func frequency(for rule: RecurringRule) -> String {
-        switch rule.normalizedFrequencyRaw {
-        case "daily": return "每日"
-        case "weekly": return "每週"
-        case "monthly": return "每月"
-        case "bimonthly": return "每兩個月"
-        case "yearly": return "每年"
-        default: break
+        // Round51：sidecar 值本身 padded／英文／全形變體
+        // （還原／手改）以前原樣回傳，frequencyLabel 認唔到
+        // 跌顯示每月，同實際頻率對唔上。兩邊都正規化。
+        func label(_ canonical: String) -> String? {
+            switch canonical {
+            case "daily": return "每日"
+            case "weekly": return "每週"
+            case "monthly": return "每月"
+            case "bimonthly": return "每兩個月"
+            case "yearly": return "每年"
+            default: return nil
+            }
         }
-        return map[rule.id] ?? "每月"
+        if let known = label(rule.normalizedFrequencyRaw) {
+            return known
+        }
+        if let sidecar = map[rule.id],
+           let known = label(RecurringRule.canonicalFrequencyRaw(sidecar)) {
+            return known
+        }
+        return "每月"
     }
 
     static func setFrequency(_ frequency: String, for rule: RecurringRule) {
@@ -901,7 +913,7 @@ struct SubscriptionListView: View {
                     Button(AppLanguage.text("儲存定期交易", "Save recurring transaction", code: appLanguage)) {
                         saveNewRule()
                     }
-                    .disabled(newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || SplitCalculator.parseAmountMinor(newAmountText, currencyCode: "HKD") == nil)
+                    .disabled(LedgerSearch.strippingInvisibleFormatCharacters(newMerchant).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || SplitCalculator.parseAmountMinor(newAmountText, currencyCode: "HKD") == nil)
                 }
             }
             .navigationTitle(AppLanguage.text("新增定期交易", "Add recurring transaction", code: appLanguage))
@@ -913,7 +925,7 @@ struct SubscriptionListView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AppLanguage.text("儲存", "Save", code: appLanguage)) { saveNewRule() }
                         .font(.headline)
-                        .disabled(newMerchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || SplitCalculator.parseAmountMinor(newAmountText, currencyCode: "HKD") == nil)
+                        .disabled(LedgerSearch.strippingInvisibleFormatCharacters(newMerchant).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || SplitCalculator.parseAmountMinor(newAmountText, currencyCode: "HKD") == nil)
                 }
             }
         }
@@ -924,7 +936,10 @@ struct SubscriptionListView: View {
         // 經 parseAmountMinor 擋 inf／超長數字貼上令 Int() crash。
         guard let amountMinor = SplitCalculator.parseAmountMinor(newAmountText, currencyCode: "HKD") else { return }
         let merchant = newMerchant.trimmingCharacters(in: .whitespacesAndNewlines)
-        if merchant.isEmpty { return }
+        if LedgerSearch.strippingInvisibleFormatCharacters(merchant)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return
+        }
         let day = min(max(Calendar.current.component(.day, from: newNextDate), 1), 28)
         var rule = RecurringRule(
             merchant: merchant,

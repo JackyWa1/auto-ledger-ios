@@ -48,7 +48,11 @@ enum CurrencyMinorUnits {
            currencyCode.unicodeScalars.allSatisfy({ $0.value >= 65 && $0.value <= 90 }) {
             return currencyCode
         }
-        return currencyCode
+        // Overnight round51：全形「ＨＫＤ」／零寬夾雜
+        // 「HK\u{200B}D」以前認唔到貨幣，匯率跌後備約數、
+        // 小數位跌兩位、雷達 amountClose 當異貨幣比。
+        return LedgerSearch.strippingInvisibleFormatCharacters(currencyCode)
+            .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
     }

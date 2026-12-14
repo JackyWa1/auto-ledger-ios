@@ -44,19 +44,70 @@ struct RecurringRule: Codable, Identifiable, Equatable {
     /// "expense" 判斷，呢啲規則唔計入訂閱總額；產生器又將認唔到
     /// 嘅 direction 一律當支出，"Income" 規則會生支出交易。
     /// 統一正規化：trim＋小寫；認唔到先跌返支出（舊行為）。
-    var normalizedDirection: TransactionDirection {
-        TransactionDirection(rawValue: directionRaw
+    /// Overnight round51 fuzz2：方向／頻率變體一律經呢度正規化。
+    /// 以前只 trim＋小寫，備份／手改 JSON 寫全形「ＹＥＡＲＬＹ」、
+    /// 零寬夾雜「year\u{200B}ly」、中文「每年」、同義詞
+    /// 「annual」／「bi-monthly」全部認唔到跌做 monthly——
+    /// 年費變月月產生、每月等值唔除 12；方向寫「收入」／
+    /// 全形「ＩＮＣＯＭＥ」就跌做支出，薪金規則生支出交易。
+    /// 頻率 sidecar 本身存中文（每日／每週／每月／每兩個月／
+    /// 每年），嗰種寫法入咗 frequencyRaw 都要認得，唔可以
+    /// 顯示係每年、產生器當每月。未知值回清洗後原字串，
+    /// 呼叫方照舊跌返 monthly／expense 預設。
+    static func canonicalFrequencyRaw(_ raw: String) -> String {
+        let cleaned = LedgerSearch.strippingInvisibleFormatCharacters(raw)
+            .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()) ?? .expense
+            .lowercased()
+        let compact = cleaned.filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+        switch compact {
+        case "daily", "day", "everyday", "每日", "每天", "日日":
+            return "daily"
+        case "weekly", "week", "everyweek", "每週", "每星期", "每礼拜", "每禮拜":
+            return "weekly"
+        case "monthly", "month", "everymonth", "每月", "每个月", "每個月":
+            return "monthly"
+        case "bimonthly", "every2months", "everytwomonths", "2months",
+             "每兩個月", "每两个月", "每两個月", "雙月", "双月", "隔月":
+            return "bimonthly"
+        case "yearly", "annual", "annually", "year", "everyyear",
+             "每年", "年費", "年费":
+            return "yearly"
+        default:
+            return cleaned
+        }
+    }
+
+    static func canonicalDirection(
+        _ raw: String
+    ) -> TransactionDirection? {
+        let cleaned = LedgerSearch.strippingInvisibleFormatCharacters(raw)
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch cleaned {
+        case "expense", "支出", "消費", "消费":
+            return .expense
+        case "income", "收入":
+            return .income
+        case "transfer", "轉帳", "轉賬", "转账", "轉帐":
+            return .transfer
+        default:
+            return nil
+        }
+    }
+
+    var normalizedDirection: TransactionDirection {
+        Self.canonicalDirection(directionRaw) ?? .expense
     }
     var isExpenseRule: Bool { normalizedDirection == .expense }
     /// Overnight round25：頻率同方向一樣要 trim＋小寫——備份／
     /// 手改 JSON 寫 " Yearly " 以前產生器／到期日／每月等值
     /// 全部認唔到跌做 monthly，年費變月月產生（提醒分支
     /// round17 修咗 padded daily，其他路徑漏咗）。
+    /// Round51 再補全形／零寬／中文／同義詞（見上）。
     var normalizedFrequencyRaw: String {
-        frequencyRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+        Self.canonicalFrequencyRaw(frequencyRaw)
     }
 }
 
@@ -2388,8 +2439,11 @@ enum RecurringGenerator {
 
         for index in rules.indices {
             let rule = rules[index]
+            // Round51：淨零寬／格式字元商戶名 trim 完唔空，
+            // 以前照產生一筆睇唔到商戶名嘅待確認。
             guard rule.enabled, rule.amountMinor > 0,
-                  !rule.merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  !LedgerSearch.strippingInvisibleFormatCharacters(rule.merchant)
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { continue }
             let rawFrequency = rule.normalizedFrequencyRaw
             let frequency = ["daily", "weekly", "monthly", "bimonthly", "yearly"]
@@ -2534,8 +2588,14 @@ enum RecurringGenerator {
                 let currentYear = calendar.component(.year, from: now)
                 let currentMonth = calendar.component(.month, from: now)
                 var startYear = currentYear
-                if rule.lastGeneratedMonth.count == 4,
-                   let lastYear = Int(rule.lastGeneratedMonth) {
+                // Round51：padded「 2026 」／月格式「2026-12」
+                // （頻率由月改年留低）以前 count != 4 當冇記錄，
+                // 今年嗰期再產生一次（指紋擋插入但規則照推進）。
+                let legacyYearText = rule.lastGeneratedMonth
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let lastYear = Int(legacyYearText.prefix(4)),
+                   legacyYearText.count >= 4,
+                   (1900...2200).contains(lastYear) {
                     if lastYear >= currentYear { continue }
                     startYear = max(lastYear + 1, currentYear - (cap - 1))
                 }
@@ -2588,7 +2648,13 @@ enum RecurringGenerator {
                     fingerprint: fingerprint,
                     source: .manual,
                     status: .pending,
-                    accountName: rule.accountName.isEmpty ? "信用卡" : rule.accountName,
+                    // Round51：戶口名淨零寬／空白（還原）以前原樣
+                    // 入交易，變一個睇唔到嘅戶口；同空名一樣跌信用卡。
+                    accountName: LedgerSearch.strippingInvisibleFormatCharacters(rule.accountName)
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "信用卡"
+                        : rule.accountName.trimmingCharacters(
+                            in: .whitespacesAndNewlines),
                     note: "定期交易自動產生"
                 )
                 // Round16：規則分類全空格（還原）唔當自訂分類，
@@ -2661,7 +2727,10 @@ enum RecurringGenerator {
     }
 
     private static func parseMonthKey(_ key: String) -> (year: Int, month: Int)? {
-        let parts = key.split(separator: "-")
+        // Round51：padded「 2026-12 」以前 Int(" 2026") 失敗
+        // 當新規則，漏期補唔返、今期又可能重覆產生。
+        let parts = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "-")
         // Overnight round9：年份要封頂——損壞備份寫
         // "999999999999999-01" 嗰陣 addMonths 嘅 year * 12
         // 直接 overflow crash。合法 lastGeneratedMonth 只會

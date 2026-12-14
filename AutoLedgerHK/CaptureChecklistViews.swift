@@ -355,7 +355,12 @@ enum SplitCalculator {
         if parts.contains(where: { $0.amountMinor <= 0 }) {
             return AppLanguage.text("每一項金額都要大過 0。", "Every part must be more than 0.")
         }
-        if parts.contains(where: { $0.merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        // Overnight round52：淨不可見字元嘅商戶名同空名一樣拒絕，
+        // 唔好拆出一件睇唔到名嘅交易。
+        if parts.contains(where: {
+            LedgerSearch.strippingInvisibleFormatCharacters($0.merchant)
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) {
             return AppLanguage.text("每一項都要填商戶名稱。", "Every part needs a merchant name.")
         }
         let remaining = remainingMinor(totalMinor: totalMinor, parts: parts)
@@ -454,7 +459,8 @@ enum SplitCalculator {
             case "，": result.append(",")
             case "＋": result.append("+")
             case "－", "−": result.append("-")
-            case "\u{3000}": result.append(" ")
+            case "\u{3000}", "\u{00A0}", "\u{2009}", "\u{202F}":
+                result.append(" ")
             default: result.append(character)
             }
         }
@@ -477,7 +483,21 @@ enum SplitCalculator {
         if trimmed.hasPrefix("-") || trimmed.hasPrefix("負") || trimmed.hasPrefix("负") {
             return nil
         }
-        let unsigned = trimmed.hasPrefix("+") ? String(trimmed.dropFirst()) : trimmed
+        var unsigned = trimmed.hasPrefix("+") ? String(trimmed.dropFirst()) : trimmed
+        // Overnight round52：空格千分位（歐洲收據貼上「1 234.50」）
+        // 以前跌落中文 fallback，只食頭「1」變 $1.00；分組啱先
+        // 剝空格當數字，唔啱分組嘅空格寫法下面 looksNumeric 拒絕。
+        if unsigned.range(
+            of: "^[0-9]{1,3}( [0-9]{3})+(\\.[0-9]*)?$",
+            options: .regularExpression) != nil {
+            unsigned = unsigned.replacingOccurrences(of: " ", with: "")
+        } else if unsigned.range(
+            of: "^[0-9]{1,3}( [0-9]{3})+,[0-9]{1,2}$",
+            options: .regularExpression) != nil {
+            // 歐洲寫法「1 234,50」：空格千分位＋逗號小數。
+            unsigned = unsigned.replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: ",", with: ".")
+        }
         // 千分位：有逗號就要係 1,234 / 12,345,678.90 呢種組法。
         let mantissaText = String(unsigned.prefix(while: { $0 != "e" && $0 != "E" }))
         if mantissaText.contains(",") {
@@ -508,9 +528,14 @@ enum SplitCalculator {
         }
         // 似數字但寫法壞咗（12abc／12.34.56／1,2,3／inf／nan）：
         // 唔好 fallback 中文 parser 食前綴，寧願叫用戶改。
+        // Overnight round52：空格／底線／斜線夾雜嘅數字垃圾
+        // （「1 23」「12 34」「1_234」「12/34」「60 lunch」）以前
+        // 唔算 looksNumeric，跌落中文 fallback 食頭一段入錯數；
+        // 純 ASCII 數字加分隔符／英文嘅寫法一律拒絕等用戶改。
+        // 中文單位寫法（「60 蚊」）有非 ASCII 字，照行 fallback。
         let looksNumeric = trimmed.contains(where: { $0.isNumber && $0.isASCII })
             && trimmed.allSatisfy { ($0.isNumber && $0.isASCII) || $0.isLetter && $0.isASCII
-                || ",.+-".contains($0) }
+                || ",.+-_ /".contains($0) }
         if looksNumeric { return nil }
         guard let chineseMinor = BankMessageParser.parseChineseAmount(text) else { return nil }
         // parseChineseAmount 回傳係兩位小數嘅 minor；按目標貨幣
@@ -667,7 +692,13 @@ enum SplitCalculator {
     static func parseSplitNames(_ text: String) -> [String] {
         text.components(separatedBy: CharacterSet(charactersIn: ",，、;；/／\n"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+            // Overnight round52：淨不可見字元嘅「名」唔算一個人，
+            // 以前會計入名單令 splitInfo 出一個睇唔到嘅欠款人、
+            // 仲可能觸發名數多過人數嘅錯誤。
+            .filter {
+                !LedgerSearch.strippingInvisibleFormatCharacters($0)
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
     }
 }
 
@@ -952,7 +983,10 @@ struct SplitTransactionView: View {
                 // 貼嘅）以前分拆就唔見——下面只搬舊 UserDefaults
                 // sidecar。成張收據係成筆消費嘅憑證，跟第一件，
                 // 唔好每件複製一份大相。
-                piece.receiptPhotoData = transaction.receiptPhotoData
+                // Overnight round52：損壞／超政策上限嘅舊相唔好
+                // 原樣傳俾拆件（編輯頁見唔到又刪唔走）。
+                piece.receiptPhotoData = ReceiptStore
+                    .sanitizedReceiptData(transaction.receiptPhotoData)
             }
             piece.destinationAccount = transaction.destinationAccount
             piece.ledgerName = transaction.ledgerName
@@ -987,7 +1021,9 @@ struct SplitTransactionView: View {
                 TagStore.setTags(inheritedTags, for: piece)
             }
         }
-        if let inheritedReceipt, let firstPiece = pieces.first {
+        if let inheritedReceipt = ReceiptStore
+                .sanitizedReceiptData(inheritedReceipt),
+           let firstPiece = pieces.first {
             ReceiptStore.save(inheritedReceipt, for: firstPiece)
         }
         // Overnight round39：第一件冇繼承原 fingerprint（recurring-

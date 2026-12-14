@@ -22,9 +22,17 @@ enum TagStore {
         // Overnight round26：內部連續空白／全形空格壓做一個空格，
         // 同戶口／帳本身份一致——「business  trip」同
         // 「business trip」以前係兩個標籤，篩選揀一個漏另一個。
-        return tag.components(separatedBy: .whitespacesAndNewlines)
+        let collapsed = tag.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+        // Overnight round52：淨不可見字元嘅標籤當冇標籤——以前
+        // 會變一個睇唔到嘅 chip，身份仲同其他不可見標籤撞埋。
+        // 有實質內容就原樣保留（emoji ZWJ 唔剝）。
+        if LedgerSearch.strippingInvisibleFormatCharacters(collapsed)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ""
+        }
+        return collapsed
     }
 
     /// 清洗＋按身份去重（保留第一次寫法同次序），空標籤剔走。
@@ -262,6 +270,20 @@ enum ReceiptStore {
     static func remove(for transaction: LedgerTransaction) {
         UserDefaults.standard.removeObject(forKey: key(for: transaction))
     }
+
+    /// Overnight round52：舊 sidecar／損壞備份帶嚟嘅收據相
+    /// 清洗——解唔到圖嘅 data 以前照存 model 欄，編輯頁
+    /// receiptImage 係 nil 就冇移除掣，壞相永遠清唔走；
+    /// 超 byte 政策上限嘅原圖（舊版存原圖入 defaults）重新
+    /// 縮圖先保留，縮唔到就丟棄，唔好違反儲存政策傳落去。
+    static func sanitizedReceiptData(_ data: Data?) -> Data? {
+        guard let data, !data.isEmpty,
+              let image = UIImage(data: data) else { return nil }
+        if CaptureImagePolicy.isAcceptableByteCount(data.count) {
+            return data
+        }
+        return ReceiptImageProcessor.jpegData(from: image)
+    }
 }
 
 // MARK: - 新增 / 編輯交易
@@ -335,8 +357,9 @@ struct TransactionEditorView: View {
             // 同備份匯出同一套 union 顯示，儲存嗰陣清 model 欄。
             _tags = State(initialValue: BackupHelper.mergedTags(for: transaction))
             // model 欄位（見圖入帳貼嘅相）優先，舊 UserDefaults 後備。
-            let storedReceipt = transaction.receiptPhotoData
-                ?? ReceiptStore.data(for: transaction)
+            let storedReceipt = ReceiptStore.sanitizedReceiptData(
+                transaction.receiptPhotoData
+                    ?? ReceiptStore.data(for: transaction))
             _receiptData = State(initialValue: storedReceipt)
             _receiptImage = State(initialValue: storedReceipt.flatMap { UIImage(data: $0) })
         } else {
@@ -371,11 +394,16 @@ struct TransactionEditorView: View {
 
     // note 開頭「轉入：XXX」拆做（轉入戶口，剩低備註），「・」係分隔符。
     private static func parseDestination(from note: String) -> (destination: String, note: String) {
-        if note.hasPrefix("轉入：") {
+        // Overnight round52：半形冒號「轉入:現金」同目的地前後
+        // 空格（「轉入： 現金 ・備註」）以前 parse 唔到／目的地
+        // 帶空格，picker 對唔上 tag、儲存寫入帶空格戶口名。
+        if note.hasPrefix("轉入：") || note.hasPrefix("轉入:") {
             let after = String(note.dropFirst(3))
             let parts = after.components(separatedBy: "・")
-            let destination = parts.first ?? ""
+            let destination = (parts.first ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let rest = parts.dropFirst().joined(separator: "・")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             return (destination: destination, note: rest)
         }
         return (destination: "", note: note)
@@ -915,7 +943,14 @@ struct TransactionEditorView: View {
         guard let minor = amountMinor else {
             return
         }
-        let trimmedMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round52：淨不可見字元嘅商戶名當冇填，用
+        // 分類名做說明，唔好存一筆睇唔到名、仲學埋做規則。
+        let rawTrimmedMerchant = merchant
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMerchant = LedgerSearch
+            .strippingInvisibleFormatCharacters(rawTrimmedMerchant)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "" : rawTrimmedMerchant
         // Round8：冇填商戶嗰陣用緊自訂分類就用自訂名做說明，
         // 唔好顯示返底層內置分類名同用戶揀嘅唔同。
         let finalMerchant = trimmedMerchant.isEmpty
