@@ -1110,10 +1110,15 @@ struct CaptureSaveGuard: Equatable {
         // -30 秒同 +30 秒同一個 minute bucket 撞簽名；改 floor。
         // NaN／inf 日期以前 Int() 直接 crash，封頂處理。
         let epoch = date.timeIntervalSince1970
+        // Round77 fuzz5：NaN／inf 日期以前 minute 跌 0，同
+        // 1970 年嗰分鐘嘅同商戶同金額簽名撞，入過 1970
+        // 嗰筆之後壞日期嗰筆俾守衛擋（反之亦然）。壞日期
+        // 用獨立 token，唔同任何真分鐘撞。
         let minute = epoch.isFinite
-            ? Int(min(max((epoch / 60).rounded(.down),
+            ? String(Int(min(max((epoch / 60).rounded(.down),
                           -9_000_000_000_000_000),
-                      9_000_000_000_000_000)) : 0
+                      9_000_000_000_000_000)))
+            : (epoch.isNaN ? "nan" : (epoch > 0 ? "inf" : "-inf"))
         // Round37：商戶用 DuplicateDetector 正規化（簡繁／全形／
         // 標點／空白摺疊）——「麥當勞」入完改做「麦当劳 」或者
         // 「ＭｃＤｏｎａｌｄ＇ｓ」唔應該當新一筆繞過守衛。
@@ -1126,7 +1131,10 @@ struct CaptureSaveGuard: Equatable {
         // 入帳）係同一筆，簽名要一致，唔好補名就繞過守衛。
         let placeholderKeys: Set<String> = [
             "收據消費", "receiptpurchase", "銀行轉賬", "banktransfer",
-            "語音入帳", "voiceentry", "未知商戶", "unknownmerchant"
+            "語音入帳", "voiceentry", "未知商戶", "unknownmerchant",
+            // Round77 fuzz5：未知寫法變體同空商戶同一簽名，
+            // 補名唔繞過守衛。
+            "unknown", "未知", "不明"
         ]
         let merchantKey: String
         if normalized.isEmpty {
@@ -1141,7 +1149,7 @@ struct CaptureSaveGuard: Equatable {
                 String(amountMinor),
                 // 全形／零寬貨幣寫法同正規碼同一簽名。
                 CurrencyMinorUnits.normalizedCode(currencyCode),
-                String(minute), direction.rawValue].joined(separator: "|")
+                minute, direction.rawValue].joined(separator: "|")
     }
 
     func alreadySaved(_ signature: String) -> Bool {

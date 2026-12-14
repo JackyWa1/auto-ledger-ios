@@ -168,22 +168,30 @@ enum CategoryBudgetStore {
         // 舊版寫入）以前 exact 對唔上靜靜消失，同 sanitized
         // 同一把尺；同一分類多寫法 canonical 優先、其餘按
         // key 排序，唔受 Dictionary 次序影響。
-        var resolved: [String: String] = [:]
+        // Round78 fuzz6：canonical 寫法嗰格空白／0／壞字串
+        // 嗰陣以前照霸住個位，變體寫法嗰格有真預算都靜靜
+        // 消失——同 sanitized「canonical 無效就用變體」唔
+        // 一致。候選 canonical 優先、其餘按 key 排序，揀
+        // 第一個解析到正額嘅。
+        var candidates: [String: [String]] = [:]
         for raw in texts.keys.sorted() {
             guard let canonical = canonicalCategoryRaw(raw),
                   let text = texts[raw] else { continue }
             if raw == canonical {
-                resolved[canonical] = text
-            } else if resolved[canonical] == nil {
-                resolved[canonical] = text
+                candidates[canonical, default: []].insert(text, at: 0)
+            } else {
+                candidates[canonical, default: []].append(text)
             }
         }
         var result: [String: Double] = [:]
         for category in budgetableCategories {
-            guard let text = resolved[category.rawValue],
-                  let minor = SplitCalculator.parseAmountMinor(text, currencyCode: "HKD")
-            else { continue }
-            result[category.rawValue] = Double(minor) / 100.0
+            for text in candidates[category.rawValue] ?? [] {
+                if let minor = SplitCalculator.parseAmountMinor(
+                    text, currencyCode: "HKD"), minor > 0 {
+                    result[category.rawValue] = Double(minor) / 100.0
+                    break
+                }
+            }
         }
         return sanitized(result)
     }
@@ -198,10 +206,15 @@ enum CategoryBudgetStore {
         var budgetDisplayMinor: Int
         /// 0 = 正常、1 = 用咗 80% 以上、2 = 已超支。
         var level: Int
+        /// Round78 fuzz6：未飽和已花（percent／排序用）。
+        var doubleSpentMinor: Double? = nil
         var id: ExpenseCategory { category }
+        var effectiveDoubleSpent: Double {
+            doubleSpentMinor ?? Double(spentMinor)
+        }
         var percent: Double {
             budgetDisplayMinor > 0
-                ? Double(spentMinor) / Double(budgetDisplayMinor) * 100.0
+                ? effectiveDoubleSpent / Double(budgetDisplayMinor) * 100.0
                 : 0
         }
         var remainingMinor: Int {
@@ -216,22 +229,38 @@ enum CategoryBudgetStore {
     /// 排序：用咗百分比高到低，同百分比按分類名，次序穩定。
     static func statuses(totalsByRaw: [String: Int],
                          budgets: [String: Double],
-                         convert: (Int) -> Int) -> [Status] {
+                         convert: (Int) -> Int,
+                         // Round78 fuzz6：caller 有未飽和總額就傳
+                         // 入嚟——totalsByRaw 本身飽和咗，percent
+                         // 同排序救唔返真額。
+                         doubleTotalsByRaw: [String: Double]? = nil
+    ) -> [Status] {
         // totalsByRaw 嘅 key 變體（簡體／英文／空白）歸返
         // canonical 再加總，同 sanitized 同一把尺，唔好預算
-        // 認得嗰類、已花嗰邊就當 0。
-        var canonicalTotals: [String: Int] = [:]
-        for (raw, total) in totalsByRaw {
-            guard let canonical = canonicalCategoryRaw(raw) else { continue }
-            canonicalTotals[canonical] = FeatureStore.saturatingAddMinor(
-                canonicalTotals[canonical, default: 0], total)
+        // 認得嗰類、已花嗰邊就當 0。Double 累計：飽和 Int
+        // 逐格加次序依賴（變體格排邊度已花就唔同）。
+        var canonicalTotals: [String: Double] = [:]
+        if let doubleTotalsByRaw {
+            for (raw, total) in doubleTotalsByRaw {
+                guard let canonical = canonicalCategoryRaw(raw)
+                else { continue }
+                canonicalTotals[canonical, default: 0] += total
+            }
+        } else {
+            for (raw, total) in totalsByRaw {
+                guard let canonical = canonicalCategoryRaw(raw)
+                else { continue }
+                canonicalTotals[canonical, default: 0] += Double(total)
+            }
         }
         var result: [Status] = []
         for (raw, hkd) in sanitized(budgets) {
             guard let category = ExpenseCategory(rawValue: raw) else { continue }
             let budgetDisplayMinor = convert(budgetMinor(hkd: hkd))
             guard budgetDisplayMinor > 0 else { continue }
-            let spent = canonicalTotals[raw] ?? 0
+            let doubleSpent = canonicalTotals[raw] ?? 0
+            let spent = FeatureStore.saturatingInt(
+                fromDouble: doubleSpent)
             // 同總預算提醒同一判定（80% / 100%），唔另寫一套。
             let level = NotificationHelper.budgetAlertLevel(
                 expenseMinor: spent,
@@ -240,7 +269,8 @@ enum CategoryBudgetStore {
             result.append(Status(category: category,
                                  spentMinor: spent,
                                  budgetDisplayMinor: budgetDisplayMinor,
-                                 level: level))
+                                 level: level,
+                                 doubleSpentMinor: doubleSpent))
         }
         result.sort {
             if $0.percent != $1.percent { return $0.percent > $1.percent }
@@ -343,16 +373,20 @@ struct CategoryBudgetStatsCard: View {
 
     private var statuses: [CategoryBudgetStore.Status] {
         var totalsByRaw: [String: Int] = [:]
+        var doubleTotalsByRaw: [String: Double] = [:]
         for item in totals {
             totalsByRaw[item.category.rawValue, default: 0] =
                 FeatureStore.saturatingAddMinor(
                     totalsByRaw[item.category.rawValue, default: 0],
                     item.total)
+            doubleTotalsByRaw[item.category.rawValue, default: 0] +=
+                item.effectiveDoubleTotal
         }
         return CategoryBudgetStore.statuses(
             totalsByRaw: totalsByRaw,
             budgets: CategoryBudgetStore.decode(budgetsData),
-            convert: { FeatureStore.convertedMinor(amountMinor: $0, currencyCode: "HKD") })
+            convert: { FeatureStore.convertedMinor(amountMinor: $0, currencyCode: "HKD") },
+            doubleTotalsByRaw: doubleTotalsByRaw)
     }
 
     var body: some View {
@@ -381,6 +415,12 @@ struct CategoryBudgetStatsCard: View {
     }
 
     private func statusText(_ status: CategoryBudgetStore.Status) -> String {
+        // Round78 fuzz6：隱藏結餘嗰陣「已超支 ****／接近
+        // 上限」加紅／橙色本身洩露預算狀態（% 同金額遮咗
+        // 都冇用），出中性文案。
+        if hideBalances {
+            return t("金額已隱藏", "Amounts hidden")
+        }
         switch status.level {
         case 2 where status.remainingMinor == 0:
             // Round67：啱啱用晒（100%）唔係超支 $0。
@@ -401,7 +441,7 @@ struct CategoryBudgetStatsCard: View {
     }
 
     private func statusRow(_ status: CategoryBudgetStore.Status) -> some View {
-        let color = levelColor(status.level)
+        let color = hideBalances ? Theme.accent : levelColor(status.level)
         let progress = min(max(status.percent / 100.0, 0), 1.0)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 9) {
@@ -438,7 +478,7 @@ struct CategoryBudgetStatsCard: View {
             .accessibilityHidden(true)
             Text(statusText(status))
                 .font(.caption)
-                .foregroundStyle(status.level == 0 ? Theme.secondaryText : color)
+                .foregroundStyle(hideBalances || status.level == 0 ? Theme.secondaryText : color)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)

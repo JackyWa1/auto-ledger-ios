@@ -385,24 +385,45 @@ enum LedgerStats {
         }
     }
 
-    static func total(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> Int {
-        var sum = 0
-        // Round 8：同 confirmed() 一致，待確認唔計——唔可以靠 caller 預先過濾，
-        // 有 caller 直接傳成個 fetch 結果入嚟嗰陣，pending 會被當已確認加總。
+    /// Overnight round78 fuzz6：Double 累計總額。飽和 Int
+    /// 逐筆加係次序依賴——100,000 筆封頂額（1e14）加一筆
+    /// 同額退款，退款排尾總額少咗成筆 cap、排頭就飽和
+    /// Int.max，fetch 次序（日期倒序）一變統計數字就跳。
+    /// Double 逐筆加唔受次序影響（同 round67 每日平均
+    /// 同一把尺），顯示先 saturatingInt 夾返。
+    static func doubleTotal(
+        _ transactions: [LedgerTransaction],
+        direction: TransactionDirection
+    ) -> Double {
+        var sum = 0.0
+        // Round 8：同 confirmed() 一致，待確認唔計——唔可以靠
+        // caller 預先過濾，有 caller 直接傳成個 fetch 結果
+        // 入嚟嗰陣，pending 會被當已確認加總。
         for transaction in transactions
         where transaction.direction == direction
             && transaction.status == .confirmed
             && !transaction.isTrashed {
-            sum = FeatureStore.saturatingAddMinor(
-                sum, FeatureStore.convertedMinor(for: transaction))
+            sum += Double(FeatureStore.convertedMinor(for: transaction))
         }
         return sum
+    }
+
+    static func total(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> Int {
+        FeatureStore.saturatingInt(
+            fromDouble: doubleTotal(transactions, direction: direction))
     }
 
     struct CategoryTotal: Identifiable {
         var category: ExpenseCategory
         var total: Int
+        /// Round78 fuzz6：未飽和 Double 總額（佔比／排序／
+        /// 段高用）。total 飽和咗之後兩類真額差一倍都同
+        /// Int.max，佔比出 50/50、名次跟分類名唔跟金額。
+        var doubleTotal: Double? = nil
         var id: ExpenseCategory { category }
+        var effectiveDoubleTotal: Double {
+            doubleTotal ?? Double(total)
+        }
     }
 
     /// 分類身份解析（round58 fuzz4）：categoryRaw 變體寫法
@@ -450,29 +471,63 @@ enum LedgerStats {
     }()
 
     static func categoryTotals(_ transactions: [LedgerTransaction], direction: TransactionDirection) -> [CategoryTotal] {
-        var totals: [ExpenseCategory: Int] = [:]
+        // Round78 fuzz6：Double 累計（理由見 doubleTotal）——
+        // 飽和逐筆加次序依賴，退款排邊度總額就唔同。
+        var totals: [ExpenseCategory: Double] = [:]
         // Round 8：同 total() 一致，待確認唔入分類總額。
         for transaction in transactions
         where transaction.direction == direction
             && transaction.status == .confirmed
             && !transaction.isTrashed {
             let category = resolvedCategory(raw: transaction.categoryRaw)
-            totals[category] = FeatureStore.saturatingAddMinor(
-                totals[category, default: 0],
-                FeatureStore.convertedMinor(for: transaction))
+            totals[category, default: 0] +=
+                Double(FeatureStore.convertedMinor(for: transaction))
         }
         var result: [CategoryTotal] = []
         // Round64：總額啱啱好 0（零金額／支出退款相抵）唔出分類行，
         // 唔係統計頁多一行 0% 佔位、圖例多個冇數嘅分類。
-        for (category, total) in totals where total != 0 {
-            result.append(CategoryTotal(category: category, total: total))
+        for (category, doubleTotal) in totals where doubleTotal != 0 {
+            result.append(CategoryTotal(
+                category: category,
+                total: FeatureStore.saturatingInt(fromDouble: doubleTotal),
+                doubleTotal: doubleTotal))
         }
         // 同額按分類名排，排行結果穩定，唔受 Dictionary 次序影響（Round 5）。
+        // Round78：按未飽和 Double 排——兩類都飽和 Int.max
+        // 嗰陣以前跟分類名排，真額大嗰類可能排第二。
         result.sort {
-            if $0.total != $1.total { return $0.total > $1.total }
+            if $0.effectiveDoubleTotal != $1.effectiveDoubleTotal {
+                return $0.effectiveDoubleTotal > $1.effectiveDoubleTotal
+            }
             return $0.category.rawValue < $1.category.rawValue
         }
         return result
+    }
+
+    /// Round78 fuzz6：Double 版佔比（最大餘數法）。Int 版
+    /// 入參本身已飽和嗰陣（兩類各 >Int.max）比例救唔返；
+    /// 分類總額而家帶 doubleTotal，佔比跟真額計。
+    static func categorySharePercents(
+        doubleTotals: [Double], grandDoubleTotal: Double
+    ) -> [Int] {
+        guard grandDoubleTotal > 0, grandDoubleTotal.isFinite,
+              !doubleTotals.isEmpty else {
+            return doubleTotals.map { _ in 0 }
+        }
+        let sum = doubleTotals.reduce(0.0, +)
+        // 總和同 grand 對唔上（有負數分類相抵／caller 傳錯）
+        // 跌返逐行夾 0...100，唔扮加得埋 100（同 Int 版一致）。
+        guard doubleTotals.allSatisfy({ $0 >= 0 && $0.isFinite }),
+              abs(sum - grandDoubleTotal)
+                <= max(1.0, abs(grandDoubleTotal) * 1e-9) else {
+            return doubleTotals.map {
+                Int((min(max($0 / grandDoubleTotal, 0), 1) * 100)
+                    .rounded())
+            }
+        }
+        return largestRemainderPercents(
+            exact: doubleTotals.map { $0 / grandDoubleTotal * 100 },
+            doubleTotals: doubleTotals)
     }
 
     /// Overnight round22：分類佔比整數百分比（最大餘數法）。
@@ -520,15 +575,24 @@ enum LedgerStats {
     private static func largestRemainderPercents(
         exact: [Double], totals: [Int]
     ) -> [Int] {
+        largestRemainderPercents(
+            exact: exact, doubleTotals: totals.map { Double($0) })
+    }
+
+    private static func largestRemainderPercents(
+        exact: [Double], doubleTotals: [Double]
+    ) -> [Int] {
         var percents = exact.map { Int($0) }
         var remaining = 100 - percents.reduce(0, +)
-        let order = totals.indices.sorted {
+        let order = doubleTotals.indices.sorted {
             let leftRemainder = exact[$0] - Double(percents[$0])
             let rightRemainder = exact[$1] - Double(percents[$1])
             if leftRemainder != rightRemainder {
                 return leftRemainder > rightRemainder
             }
-            if totals[$0] != totals[$1] { return totals[$0] > totals[$1] }
+            if doubleTotals[$0] != doubleTotals[$1] {
+                return doubleTotals[$0] > doubleTotals[$1]
+            }
             return $0 < $1
         }
         for index in order where remaining > 0 {

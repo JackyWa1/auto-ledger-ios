@@ -111,10 +111,50 @@ enum AmountTextNormalizer {
             // 「1\u{00A0}234,50」行為不變。
             case 0x00A0, 0x2000...0x200A, 0x202F, 0x205F:
                 result.append(" ")
+            // Overnight round79 fuzz6：其他地區數字（阿拉伯
+            // ١٢٨、波斯、泰文、天城文、孟加拉文，PDF／
+            // 外國銀行月結單）以前認唔到成行跳過；阿拉伯
+            // 小數／千分位分隔符一併轉。連字號變體做負號
+            // （「–128」en dash 以前成欄唔合格）。
+            case 0x0660...0x0669:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0660 + 0x30)!))
+            case 0x06F0...0x06F9:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x06F0 + 0x30)!))
+            case 0x0966...0x096F:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0966 + 0x30)!))
+            case 0x09E6...0x09EF:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x09E6 + 0x30)!))
+            case 0x0E50...0x0E59:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0E50 + 0x30)!))
+            case 0x066B: result.append(".")
+            case 0x066C: result.append(",")
+            case 0x2010, 0x2011, 0x2012, 0x2013, 0x2014,
+                 0x2043, 0xFE58, 0xFE63:
+                result.append("-")
             default: result.unicodeScalars.append(scalar)
             }
         }
-        return decimalCommaNormalized(groupedThousandsNormalized(result))
+        // Overnight round79 fuzz6：底線千分位「1_234.50」
+        // （程式／試算表匯出）以前成欄唔合格；只剔數字
+        // 之間嘅底線，唔郁其他文字。
+        var ununderscored = ""
+        let characters = Array(result)
+        for (index, character) in characters.enumerated() {
+            if character == "_", index > 0,
+               index + 1 < characters.count,
+               characters[index - 1].isNumber,
+               characters[index + 1].isNumber {
+                continue
+            }
+            ununderscored.append(character)
+        }
+        return decimalCommaNormalized(
+            groupedThousandsNormalized(ununderscored))
     }
 
     /// Overnight round46：空格／NBSP／窄空格／撇號千分位
@@ -1855,10 +1895,37 @@ enum ChingCSVImporter {
                 .folding(options: [.widthInsensitive], locale: nil)
                 .lowercased()
                 .replacingOccurrences(of: "(", with: " (")
-            return folded
+            let normalized = folded
                 .components(separatedBy: .whitespacesAndNewlines)
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
+            // Overnight round79 fuzz6：中文 header 嘅 Ching
+            // 匯出（繁／簡：日期／類型／金額（港幣）／
+            // 分类／账户…）以前認唔到 Ching 格式，跌去
+            // 月結單匯入變待確認、分類對應全失。對返英文
+            // canonical 欄名，parse 流程不變。
+            let chineseHeaders: [String: String] = [
+                "日期": "date", "類型": "type", "类型": "type",
+                "金額": "amount", "金额": "amount",
+                "金額 (港幣)": "amount (hkd)",
+                "金额 (港币)": "amount (hkd)",
+                "金額 (hkd)": "amount (hkd)",
+                "金额 (hkd)": "amount (hkd)",
+                "貨幣": "currency", "货币": "currency",
+                "幣別": "currency", "币别": "currency",
+                "分類": "category", "分类": "category",
+                "戶口": "account", "户口": "account",
+                "帳戶": "account", "账户": "account",
+                "賬戶": "account",
+                "轉入戶口": "to account",
+                "转入户口": "to account",
+                "轉入帳戶": "to account",
+                "转入账户": "to account",
+                "備註": "note", "备注": "note",
+                "描述": "description", "商戶": "description",
+                "商户": "description"
+            ]
+            return chineseHeaders[normalized] ?? normalized
         }
     }
 
@@ -1877,7 +1944,7 @@ enum ChingCSVImporter {
         // 分號分隔都要認到，唔好跌去月結單匯入變待確認＋
         // 分類對應全失。
         return candidates.contains { line in
-            [",", "\t", ";"].contains { delimiter in
+            [",", "\t", ";", "|"].contains { delimiter in
                 let fields = normalizedHeaderFields(
                     line, delimiter: delimiter)
                 return fields.contains("date") && fields.contains("type")
@@ -1919,7 +1986,7 @@ enum ChingCSVImporter {
         // tab／分號檔商戶名入面嘅逗號唔係欄分隔。
         var delimiter: Character = ","
         for index in 0..<min(lines.count, 10) {
-            for candidate: Character in [",", "\t", ";"] {
+            for candidate: Character in [",", "\t", ";", "|"] {
                 let fields = normalizedHeaderFields(
                     lines[index], delimiter: candidate)
                 if fields.contains("date") && fields.contains("type")
@@ -2127,6 +2194,37 @@ enum ChingCSVImporter {
         case "HK", "元": return "HKD"
         case "US": return "USD"
         case "円": return "JPY"
+        // Overnight round79 fuzz6：常見貨幣縮寫／符號／
+        // 簡體名／英文名以前原樣存入做 currencyCode，
+        // 換算同小數位全部認唔到（S$／A$／RM 係星馬澳
+        // 月結單日常寫法，港幣簡體「港币」同理）。
+        case "S$", "新加坡幣", "坡币": return "SGD"
+        case "A$", "澳幣", "澳币": return "AUD"
+        case "C$", "加幣", "加币": return "CAD"
+        case "NZ$", "紐元", "紐幣", "纽元", "纽币": return "NZD"
+        case "RM", "令吉", "馬來西亞令吉",
+             "马来西亚令吉", "馬幣", "马币": return "MYR"
+        case "₹", "盧比", "卢比", "印度盧比": return "INR"
+        case "₱", "菲律賓比索", "菲律宾比索": return "PHP"
+        case "港币": return "HKD"
+        case "人民币": return "CNY"
+        case "欧元": return "EUR"
+        case "英镑": return "GBP"
+        case "韩元", "韩圆", "韓幣", "韩币": return "KRW"
+        case "泰铢", "泰幣", "泰币": return "THB"
+        case "澳门币", "澳門元", "澳门元": return "MOP"
+        case "新台币", "台币": return "TWD"
+        case "瑞士法郎", "法郎": return "CHF"
+        case "HKDOLLAR", "HKDOLLARS": return "HKD"
+        case "USDOLLAR", "USDOLLARS": return "USD"
+        case "YEN": return "JPY"
+        case "EURO", "EUROS": return "EUR"
+        case "WON": return "KRW"
+        case "BAHT": return "THB"
+        case "RINGGIT": return "MYR"
+        case "RUPEE", "RUPEES": return "INR"
+        case "DIRHAM": return "AED"
+        case "FRANC", "FRANCS": return "CHF"
         default:
             let knownCodes: Set<String> = [
                 "HKD", "USD", "JPY", "CNY", "EUR", "GBP", "KRW",
@@ -2498,6 +2596,34 @@ enum ChingCSVImporter {
             ("CAD", ["CAD"]), ("SGD", ["SGD"]), ("TWD", ["TWD"]),
             ("VND", ["VND"]), ("IDR", ["IDR"]), ("KWD", ["KWD"]),
             ("BHD", ["BHD"]), ("OMR", ["OMR"]),
+            // Overnight round79 fuzz6：其餘匯率表貨幣代碼
+            // 做金額標記（NZD128／CHF128／MYR128…）以前
+            // 剝唔到，numeric pattern 唔合格成行跳過；
+            // S$／A$／C$／NZ$／RM／₹／₱ 同簡體名同理。
+            // 次序要喺 "$" 之前，唔好俾歧義 $ 食咗尾。
+            ("NZD", ["NZD"]), ("CHF", ["CHF"]),
+            ("MYR", ["MYR"]), ("PHP", ["PHP"]),
+            ("INR", ["INR"]), ("AED", ["AED"]),
+            ("SEK", ["SEK"]), ("NOK", ["NOK"]),
+            ("DKK", ["DKK"]), ("PLN", ["PLN"]),
+            ("CZK", ["CZK"]), ("HUF", ["HUF"]),
+            ("TRY", ["TRY"]), ("ZAR", ["ZAR"]),
+            ("MXN", ["MXN"]), ("BRL", ["BRL"]),
+            ("SAR", ["SAR"]), ("QAR", ["QAR"]),
+            ("LKR", ["LKR"]), ("PKR", ["PKR"]),
+            ("BDT", ["BDT"]), ("MMK", ["MMK"]),
+            ("KHR", ["KHR"]), ("BND", ["BND"]),
+            ("NZ$", ["NZD"]), ("S$", ["SGD"]),
+            ("A$", ["AUD"]), ("C$", ["CAD"]),
+            ("RM", ["MYR"]), ("₹", ["INR"]),
+            ("₱", ["PHP"]),
+            ("港币", ["HKD"]), ("人民币", ["CNY"]),
+            ("欧元", ["EUR"]), ("英镑", ["GBP"]),
+            ("韩元", ["KRW"]), ("泰铢", ["THB"]),
+            ("澳门币", ["MOP"]), ("新台币", ["TWD"]),
+            ("台币", ["TWD"]), ("令吉", ["MYR"]),
+            ("紐元", ["NZD"]), ("纽元", ["NZD"]),
+            ("瑞士法郎", ["CHF"]),
             ("港幣", ["HKD"]), ("港元", ["HKD"]),
             ("美元", ["USD"]), ("美金", ["USD"]),
             ("日圓", ["JPY"]), ("日元", ["JPY"]), ("日幣", ["JPY"]),
@@ -2542,6 +2668,13 @@ enum ChingCSVImporter {
         if let markerCodes = markerCodes,
            !markerCodes.contains(expectedCode) {
             return nil
+        }
+        // Overnight round79 fuzz6：「HK$(128.00)」括號喺
+        // 貨幣標記之後，以前剝完標記剩「(128.00)」唔
+        // 合格成行跳過（「(HK$128)」一早認到）。
+        if cleaned.hasPrefix("(") && cleaned.hasSuffix(")")
+            && cleaned.count > 2 {
+            cleaned = String(cleaned.dropFirst().dropLast())
         }
         if cleaned.hasPrefix("-") || cleaned.hasPrefix("+") {
             // 貨幣標記後嘅符號（HK$-128）先剝；標記前已經
@@ -2591,18 +2724,30 @@ enum ChingCSVImporter {
         // 一致，唔俾 yyyy-MM-dd 將「02-Dec-26」食錯日），
         // 補 yyyy年M月d日／dd.MM.yyyy／yyyyMMdd——以前同一
         // 種日期月結單流程入到、Ching 流程變壞行。
-        let formats = ["dd-MMM-yyyy", "d MMM yyyy", "dd MMM yyyy",
-                       "MMM d, yyyy", "dd-MMM-yy", "d MMM yy",
+        // Overnight round79 fuzz6：星期前綴／全月份名
+        // （Monday, December 1, 2026）、AM/PM 時間、
+        // 兩位年份（01/12/26）同美式 MM/dd（12/31/2026，
+        // 排 dd/MM 之後靠回讀驗證分，香港寫法優先）
+        // 以前全部計壞行跳過。
+        let formats = ["EEEE, MMMM d, yyyy", "EEE, dd MMM yyyy",
+                       "dd-MMM-yyyy", "d MMM yyyy", "dd MMM yyyy",
+                       "MMM d, yyyy", "MMMM d, yyyy",
+                       "dd-MMM-yy", "d MMM yy",
                        "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd",
+                       "yyyy-MM-dd h:mm:ss a", "yyyy-MM-dd h:mm a",
                        "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss",
                        "yyyy-MM-dd'T'HH:mm:ss.SSS",
                        "yyyy-MM-dd'T'HH:mm:ssXXXXX",
                        "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX",
                        "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd",
                        "yyyy.MM.dd HH:mm", "yyyy.MM.dd",
-                       "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm", "dd/MM/yyyy",
+                       "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm",
+                       "dd/MM/yyyy h:mm:ss a", "dd/MM/yyyy h:mm a",
+                       "dd/MM/yyyy",
                        "dd-MM-yyyy HH:mm", "dd-MM-yyyy",
                        "dd.MM.yyyy HH:mm", "dd.MM.yyyy",
+                       "dd/MM/yy", "dd-MM-yy", "dd.MM.yy",
+                       "MM/dd/yyyy", "MM/dd/yy",
                        "yyyy年M月d日 HH:mm", "yyyy年M月d日", "yyyyMMdd"]
         return formats.map { format in
             let formatter = DateFormatter()
@@ -2669,13 +2814,22 @@ enum ChingCSVImporter {
                               tokenDay == components.day
                         else { continue }
                     } else if numbers.count == 3 {
+                        // Overnight round79 fuzz6：MM/dd 寫法
+                        // 次序唔同、yy 兩位年份對年份尾兩位，
+                        // 唔好回讀驗證誤殺啱啱加嘅格式。
                         let expected: (year: Int, month: Int, day: Int)
                         if format.hasPrefix("yyyy") {
                             expected = (numbers[0], numbers[1], numbers[2])
+                        } else if format.hasPrefix("MM") {
+                            expected = (numbers[2], numbers[0], numbers[1])
                         } else {
                             expected = (numbers[2], numbers[1], numbers[0])
                         }
-                        if components.year != expected.year
+                        let expectedYear = format.contains("yyyy")
+                            ? expected.year
+                            : (components.year ?? 0) / 100 * 100
+                                + expected.year
+                        if components.year != expectedYear
                             || components.month != expected.month
                             || components.day != expected.day {
                             continue
@@ -2732,7 +2886,10 @@ enum ChingCSVImporter {
             }
             // Overnight round32：tab／分號分隔檔欄首引號一樣
             // 係 CSV 引號，唔好引號內換行俾切開。
-            if (char == "," || char == ";" || char == "\t") && !inQuotes {
+            // Overnight round79 fuzz6：直線分隔（pipe）檔
+            // 欄首引號一樣係 CSV 引號。
+            if (char == "," || char == ";" || char == "\t"
+                || char == "|") && !inQuotes {
                 atFieldStart = true
             } else if char != " " && char != "\t" {
                 atFieldStart = false

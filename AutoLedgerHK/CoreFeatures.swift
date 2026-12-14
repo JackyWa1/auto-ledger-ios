@@ -220,9 +220,16 @@ extension CustomCategory {
     enum CodingKeys: String, CodingKey { case name, icon, colorHex }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-        icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? "🐾"
-        colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex) ?? "#748695"
+        // Overnight round79 fuzz6：型別寫法唔同（name 數字
+        // 等）以前成份備份拒絕，同 RecurringRule round75
+        // 同一把尺（見 BackupFlexibleString）。
+        name = try container.decodeIfPresent(
+            BackupFlexibleString.self, forKey: .name)?.value ?? ""
+        icon = try container.decodeIfPresent(
+            BackupFlexibleString.self, forKey: .icon)?.value ?? "🐾"
+        colorHex = try container.decodeIfPresent(
+            BackupFlexibleString.self, forKey: .colorHex)?.value
+            ?? "#748695"
     }
 }
 
@@ -390,12 +397,24 @@ extension CardRule {
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-        statementDay = try container.decodeIfPresent(Int.self, forKey: .statementDay) ?? 1
-        dueDay = try container.decodeIfPresent(Int.self, forKey: .dueDay) ?? 21
-        cashbackPercent = try container.decodeIfPresent(Double.self, forKey: .cashbackPercent) ?? 0
-        last4 = try container.decodeIfPresent(String.self, forKey: .last4) ?? ""
+        // Overnight round79 fuzz6：卡規則型別變體
+        // （statementDay "15"、cashbackPercent "1.5%"、
+        // last4 1234 數字、id 數字）以前一欄唔啱成份
+        // 備份拒絕／全部卡規則消失；整數／數值寫法照
+        // 收，垃圾型別照舊 throw 唔估。
+        id = try container.decodeIfPresent(
+            BackupFlexibleString.self, forKey: .id)?.value
+            ?? UUID().uuidString
+        name = try container.decodeIfPresent(
+            BackupFlexibleString.self, forKey: .name)?.value ?? ""
+        statementDay = try container.decodeIfPresent(
+            BackupFlexibleMinor.self, forKey: .statementDay)?.value ?? 1
+        dueDay = try container.decodeIfPresent(
+            BackupFlexibleMinor.self, forKey: .dueDay)?.value ?? 21
+        cashbackPercent = try container.decodeIfPresent(
+            BackupFlexibleDouble.self, forKey: .cashbackPercent)?.value ?? 0
+        last4 = try container.decodeIfPresent(
+            BackupFlexibleString.self, forKey: .last4)?.value ?? ""
     }
 }
 
@@ -403,10 +422,17 @@ extension SavingsGoal {
     enum CodingKeys: String, CodingKey { case id, name, targetMinor, savedMinor }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-        targetMinor = try container.decodeIfPresent(Int.self, forKey: .targetMinor) ?? 0
-        savedMinor = try container.decodeIfPresent(Int.self, forKey: .savedMinor) ?? 0
+        // Overnight round79 fuzz6：儲蓄目標金額字串整數
+        // （"100000"）以前成份備份拒絕，同交易金額一致。
+        id = try container.decodeIfPresent(
+            BackupFlexibleString.self, forKey: .id)?.value
+            ?? UUID().uuidString
+        name = try container.decodeIfPresent(
+            BackupFlexibleString.self, forKey: .name)?.value ?? ""
+        targetMinor = try container.decodeIfPresent(
+            BackupFlexibleMinor.self, forKey: .targetMinor)?.value ?? 0
+        savedMinor = try container.decodeIfPresent(
+            BackupFlexibleMinor.self, forKey: .savedMinor)?.value ?? 0
     }
 }
 
@@ -2690,13 +2716,19 @@ enum NotificationHelper {
         // 每類每月每帳本每預算值只彈一次，靠 alertKey 去重。
         if !categoryBudgets.isEmpty {
             var totalsByRaw: [String: Int] = [:]
+            var doubleTotalsByRaw: [String: Double] = [:]
             for item in LedgerStats.categoryTotals(confirmed, direction: .expense) {
                 totalsByRaw[item.category.rawValue] = item.total
+                // Round78 fuzz6：未飽和總額一齊傳，percent／
+                // 排序跟真額（提醒門檻本身飽和值已夠判）。
+                doubleTotalsByRaw[item.category.rawValue] =
+                    item.effectiveDoubleTotal
             }
             let statuses = CategoryBudgetStore.statuses(
                 totalsByRaw: totalsByRaw,
                 budgets: categoryBudgets,
-                convert: { FeatureStore.convertedMinor(amountMinor: $0, currencyCode: "HKD") })
+                convert: { FeatureStore.convertedMinor(amountMinor: $0, currencyCode: "HKD") },
+                doubleTotalsByRaw: doubleTotalsByRaw)
             for status in statuses where status.level > 0 {
                 let key = CategoryBudgetStore.alertKey(
                     monthKey: LedgerFormat.monthKey(month),
@@ -3091,6 +3123,120 @@ enum RecurringGenerator {
 /// 非整數／非數字照舊 throw，成份拒絕唔估數。以前
 /// openingBalances 一格寫成字串成份備份解碼失敗，
 /// 交易都還原唔到。
+/// Overnight round79 fuzz6：備份欄位型別容錯共用
+/// （交易／卡規則／儲蓄目標／自訂分類／偏好設定）。
+/// 其他工具／手改 JSON 將 bool 寫成 "true"／1、字串
+/// 寫成數字（cardLast4 1234、fingerprint 數字）、
+/// 數值寫成字串（cashbackPercent "1.5%"、預算
+/// "1000"）以前一欄唔啱成份備份拒絕，或者成嚿偏好
+/// 設定 lossy 丟棄。認得嘅寫法照收，垃圾型別／未知
+/// bool 字串照舊 throw，唔估值（同 round59／69／75
+/// 口徑一致）。
+private struct BackupFlexibleString: Decodable {
+    var value: String
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let text = try? container.decode(String.self) {
+            value = text
+            return
+        }
+        if let int = try? container.decode(Int.self) {
+            value = String(int)
+            return
+        }
+        if let double = try? container.decode(Double.self),
+           double.isFinite, double == double.rounded(),
+           double >= Double(Int.min), double < Double(Int.max) {
+            value = String(Int(double))
+            return
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container,
+            debugDescription: "Non-string backup field")
+    }
+}
+
+private struct BackupFlexibleBool: Decodable {
+    var value: Bool
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let bool = try? container.decode(Bool.self) {
+            value = bool
+            return
+        }
+        if let int = try? container.decode(Int.self) {
+            if int == 0 { value = false; return }
+            if int == 1 { value = true; return }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Non-boolean backup field")
+        }
+        if let text = try? container.decode(String.self) {
+            let cleaned = LedgerSearch
+                .strippingInvisibleFormatCharacters(text)
+                .folding(options: [.widthInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            switch cleaned {
+            case "true", "yes", "on", "1", "是", "有",
+                 "啟用", "启用", "開", "开":
+                value = true
+                return
+            case "false", "no", "off", "0", "否", "冇", "無",
+                 "停用", "關", "关":
+                value = false
+                return
+            default:
+                break
+            }
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container,
+            debugDescription: "Non-boolean backup field")
+    }
+}
+
+private struct BackupFlexibleDouble: Decodable {
+    var value: Double
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let double = try? container.decode(Double.self),
+           double.isFinite {
+            value = double
+            return
+        }
+        if let text = try? container.decode(String.self) {
+            var cleaned = LedgerSearch
+                .strippingInvisibleFormatCharacters(text)
+                .folding(options: [.widthInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.hasSuffix("%") {
+                cleaned = String(cleaned.dropLast())
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            for prefix in ["HK$", "US$", "$"] {
+                if cleaned.uppercased().hasPrefix(prefix) {
+                    cleaned = String(cleaned.dropFirst(prefix.count))
+                    break
+                }
+            }
+            cleaned = cleaned.filter {
+                !$0.isWhitespace && $0 != "," && $0 != "，"
+            }
+            if let double = Double(cleaned), double.isFinite {
+                value = double
+                return
+            }
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container,
+            debugDescription: "Non-numeric backup field")
+    }
+}
+
 private struct BackupFlexibleMinor: Decodable {
     var value: Int
 
@@ -3213,29 +3359,53 @@ extension TransactionBackup {
                     debugDescription: "amountMinor missing"))
         }
         amountMinor = decodedAmount
-        currencyCode = try container.decodeIfPresent(String.self, forKey: .currencyCode) ?? "HKD"
-        directionRaw = try container.decodeIfPresent(String.self, forKey: .directionRaw) ?? "expense"
-        merchant = try container.decodeIfPresent(String.self, forKey: .merchant) ?? ""
-        categoryRaw = try container.decodeIfPresent(String.self, forKey: .categoryRaw) ?? "其他"
-        cardLast4 = try container.decodeIfPresent(String.self, forKey: .cardLast4)
-        sender = try container.decodeIfPresent(String.self, forKey: .sender)
-        rawMessage = try container.decodeIfPresent(String.self, forKey: .rawMessage)
-        fingerprint = try container.decodeIfPresent(String.self, forKey: .fingerprint) ?? UUID().uuidString
-        needsReview = try container.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
-        sourceRaw = try container.decodeIfPresent(String.self, forKey: .sourceRaw) ?? "manual"
-        statusRaw = try container.decodeIfPresent(String.self, forKey: .statusRaw) ?? "confirmed"
-        accountName = try container.decodeIfPresent(String.self, forKey: .accountName) ?? "現金"
-        note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
-        ledgerName = try container.decodeIfPresent(String.self, forKey: .ledgerName) ?? "個人"
-        customCategoryName = try container.decodeIfPresent(String.self, forKey: .customCategoryName) ?? ""
-        splitInfo = try container.decodeIfPresent(String.self, forKey: .splitInfo) ?? ""
+        // Overnight round79 fuzz6：字串欄寫成數字
+        // （cardLast4 1234 最常見）、bool 寫成
+        // "true"／1／「是」、tags 寫成 JSON array
+        // （["旅行"]，唔係編碼字串）以前一欄唔啱成份
+        // 備份拒絕，交易全部還原唔到。
+        func decodeText(_ key: CodingKeys) throws -> String? {
+            try container.decodeIfPresent(
+                BackupFlexibleString.self, forKey: key)?.value
+        }
+        func decodeBool(_ key: CodingKeys) throws -> Bool? {
+            try container.decodeIfPresent(
+                BackupFlexibleBool.self, forKey: key)?.value
+        }
+        currencyCode = try decodeText(.currencyCode) ?? "HKD"
+        directionRaw = try decodeText(.directionRaw) ?? "expense"
+        merchant = try decodeText(.merchant) ?? ""
+        categoryRaw = try decodeText(.categoryRaw) ?? "其他"
+        cardLast4 = try decodeText(.cardLast4)
+        sender = try decodeText(.sender)
+        rawMessage = try decodeText(.rawMessage)
+        fingerprint = try decodeText(.fingerprint)
+            ?? UUID().uuidString
+        needsReview = try decodeBool(.needsReview) ?? false
+        sourceRaw = try decodeText(.sourceRaw) ?? "manual"
+        statusRaw = try decodeText(.statusRaw) ?? "confirmed"
+        accountName = try decodeText(.accountName) ?? "現金"
+        note = try decodeText(.note) ?? ""
+        ledgerName = try decodeText(.ledgerName) ?? "個人"
+        customCategoryName = try decodeText(.customCategoryName) ?? ""
+        splitInfo = try decodeText(.splitInfo) ?? ""
         cashbackMinor = try decodeMinor(.cashbackMinor) ?? 0
-        tags = try container.decodeIfPresent(String.self, forKey: .tags) ?? ""
-        destinationAccount = try container.decodeIfPresent(String.self, forKey: .destinationAccount) ?? ""
+        if let tagText = try? decodeText(.tags) {
+            tags = tagText ?? ""
+        } else if let tagList = try container.decodeIfPresent(
+            [BackupFlexibleString].self, forKey: .tags) {
+            let values = tagList.map { $0.value }
+            tags = (try? JSONEncoder().encode(values)).flatMap {
+                String(data: $0, encoding: .utf8)
+            } ?? ""
+        } else {
+            tags = ""
+        }
+        destinationAccount = try decodeText(.destinationAccount) ?? ""
         hkdMinor = try decodeMinor(.hkdMinor)
-        isTrashed = try container.decodeIfPresent(Bool.self, forKey: .isTrashed) ?? false
+        isTrashed = try decodeBool(.isTrashed) ?? false
         trashedAt = try container.decodeIfPresent(Date.self, forKey: .trashedAt)
-        aiSuggestedCategoryRaw = try container.decodeIfPresent(String.self, forKey: .aiSuggestedCategoryRaw) ?? ""
+        aiSuggestedCategoryRaw = try decodeText(.aiSuggestedCategoryRaw) ?? ""
         receiptPhotoData = nil
     }
 }
@@ -3266,6 +3436,17 @@ struct BackupPreferences: Codable, Equatable {
     /// ／舊備份，還原唔掂；空 dict = 用戶清空咗，覆寫還原照清。
     var categoryBudgetsHKD: [String: Double]? = nil
 
+    enum CodingKeys: String, CodingKey {
+        case displayCurrency, hideBalances, dateFormat
+        case showTransactionTime, appearance
+        case notificationsEnabled, captureNotificationsEnabled
+        case overBudgetAlertsEnabled, featureTagsEnabled
+        case featureNotesEnabled, featureDailyNotesEnabled
+        case featureCalendarEnabled, featureBudgetEnabled
+        case featureSubscriptionsEnabled, aiAutoClassifyEnabled
+        case subscriptionReminderEnabled, categoryBudgetsHKD
+    }
+
     static func current() -> BackupPreferences {
         BackupPreferences(
             displayCurrency: FeatureStore.displayCurrency,
@@ -3293,8 +3474,13 @@ struct BackupPreferences: Codable, Equatable {
         // Round64：顯示貨幣做白名單＋正規化，唔俾損壞備份寫入
         // "XXX"／" jpy " 令 Picker 空白、換算當 1.0。
         if let displayCurrency = displayCurrency {
-            let code = displayCurrency
-                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            // Overnight round79 fuzz6：顯示貨幣變體
+            // （全形「ＪＰＹ」／「HK$」／「港幣」／
+            // 「S$」）以前白名單對唔上靜靜雞丟棄，還原
+            // 完顯示貨幣唔跟備份；經 Ching 正規化先查
+            // 白名單，未知代碼照舊丟棄保留現值。
+            let code = ChingCSVImporter
+                .normalizedCurrencyCode(displayCurrency)
             if FeatureStore.fallbackExchangeRates[code] != nil {
                 FeatureStore.displayCurrency = code
             }
@@ -3359,6 +3545,48 @@ struct BackupPreferences: Codable, Equatable {
     }
 }
 
+// Overnight round79 fuzz6：偏好設定一欄型別寫法唔同
+// （hideBalances "true"、categoryBudgets 值 "1000"）
+// 以前成嚿 preferences lossy 丟棄，全部偏好還原唔到。
+extension BackupPreferences {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(
+            keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) throws -> String? {
+            try container.decodeIfPresent(
+                BackupFlexibleString.self, forKey: key)?.value
+        }
+        func bool(_ key: CodingKeys) throws -> Bool? {
+            try container.decodeIfPresent(
+                BackupFlexibleBool.self, forKey: key)?.value
+        }
+        displayCurrency = try text(.displayCurrency)
+        hideBalances = try bool(.hideBalances)
+        dateFormat = try text(.dateFormat)
+        showTransactionTime = try bool(.showTransactionTime)
+        appearance = try text(.appearance)
+        notificationsEnabled = try bool(.notificationsEnabled)
+        captureNotificationsEnabled = try bool(
+            .captureNotificationsEnabled)
+        overBudgetAlertsEnabled = try bool(
+            .overBudgetAlertsEnabled)
+        featureTagsEnabled = try bool(.featureTagsEnabled)
+        featureNotesEnabled = try bool(.featureNotesEnabled)
+        featureDailyNotesEnabled = try bool(
+            .featureDailyNotesEnabled)
+        featureCalendarEnabled = try bool(.featureCalendarEnabled)
+        featureBudgetEnabled = try bool(.featureBudgetEnabled)
+        featureSubscriptionsEnabled = try bool(
+            .featureSubscriptionsEnabled)
+        aiAutoClassifyEnabled = try bool(.aiAutoClassifyEnabled)
+        subscriptionReminderEnabled = try bool(
+            .subscriptionReminderEnabled)
+        categoryBudgetsHKD = try container.decodeIfPresent(
+            [String: BackupFlexibleDouble].self,
+            forKey: .categoryBudgetsHKD)?.mapValues { $0.value }
+    }
+}
+
 extension LedgerBackupFile {
     enum CodingKeys: String, CodingKey {
         case version, exportedAt, transactions, openingBalances
@@ -3404,28 +3632,68 @@ extension LedgerBackupFile {
         recurringRules = try container.decodeIfPresent([RecurringRule].self, forKey: .recurringRules) ?? []
         cardRules = try container.decodeIfPresent([CardRule].self, forKey: .cardRules) ?? []
         savingsGoals = try container.decodeIfPresent([SavingsGoal].self, forKey: .savingsGoals) ?? []
-        ledgers = try container.decodeIfPresent([String].self, forKey: .ledgers) ?? []
+        // Overnight round79 fuzz6：清單／對應表元素型別
+        // 變體（ledgers [123]、預算 "1000"、匯率 "7.8"、
+        // 提醒日數 "3"）以前成份拒絕或者成欄 lossy
+        // 丟棄；同交易欄同一把尺。
+        ledgers = try container.decodeIfPresent(
+            [BackupFlexibleString].self, forKey: .ledgers)?
+            .map { $0.value } ?? []
         // 舊備份冇 customAccounts 就保持 nil，overwrite 嗰陣唔好清走現有戶口。
-        customAccounts = lossy([String].self, .customAccounts)
+        customAccounts = lossy(
+            [BackupFlexibleString].self, .customAccounts)?
+            .map { $0.value }
         // Round23：新欄位全部 decodeIfPresent，舊備份冇就 nil，
         // 還原嗰陣保留現有值，唔清走。
-        learnedMerchantMap = lossy([String: String].self, .learnedMerchantMap)
-        cardAccountMap = lossy([String: String].self, .cardAccountMap)
-        allTags = lossy([String].self, .allTags)
-        monthlyBudgetHKD = lossy(Double.self, .monthlyBudgetHKD)
-        monthlyNotes = lossy([String: String].self, .monthlyNotes)
-        trustedMerchants = lossy([String].self, .trustedMerchants)
-        autoConfirmThresholdHKD = lossy(Double.self, .autoConfirmThresholdHKD)
-        anomalyThresholdHKD = lossy(Double.self, .anomalyThresholdHKD)
-        exchangeRates = lossy([String: Double].self, .exchangeRates)
-        subscriptionIgnoredKeys = lossy([String].self, .subscriptionIgnoredKeys)
-        subscriptionHiddenReminderKeys = lossy([String].self, .subscriptionHiddenReminderKeys)
-        subscriptionExpiryDates = lossy([String: Double].self, .subscriptionExpiryDates)
-        cardRemindDays = lossy([String: Int].self, .cardRemindDays)
+        learnedMerchantMap = lossy(
+            [String: BackupFlexibleString].self,
+            .learnedMerchantMap)?.mapValues { $0.value }
+        cardAccountMap = lossy(
+            [String: BackupFlexibleString].self,
+            .cardAccountMap)?.mapValues { $0.value }
+        allTags = lossy([BackupFlexibleString].self, .allTags)?
+            .map { $0.value }
+        monthlyBudgetHKD = lossy(
+            BackupFlexibleDouble.self, .monthlyBudgetHKD)?.value
+        monthlyNotes = lossy(
+            [String: BackupFlexibleString].self,
+            .monthlyNotes)?.mapValues { $0.value }
+        trustedMerchants = lossy(
+            [BackupFlexibleString].self, .trustedMerchants)?
+            .map { $0.value }
+        autoConfirmThresholdHKD = lossy(
+            BackupFlexibleDouble.self,
+            .autoConfirmThresholdHKD)?.value
+        anomalyThresholdHKD = lossy(
+            BackupFlexibleDouble.self,
+            .anomalyThresholdHKD)?.value
+        exchangeRates = lossy(
+            [String: BackupFlexibleDouble].self,
+            .exchangeRates)?.mapValues { $0.value }
+        subscriptionIgnoredKeys = lossy(
+            [BackupFlexibleString].self,
+            .subscriptionIgnoredKeys)?.map { $0.value }
+        subscriptionHiddenReminderKeys = lossy(
+            [BackupFlexibleString].self,
+            .subscriptionHiddenReminderKeys)?.map { $0.value }
+        subscriptionExpiryDates = lossy(
+            [String: BackupFlexibleDouble].self,
+            .subscriptionExpiryDates)?.mapValues { $0.value }
+        cardRemindDays = lossy(
+            [String: BackupFlexibleMinor].self,
+            .cardRemindDays)?.mapValues { $0.value }
         // Round6：多提醒日數 sidecar，舊備份冇就 nil（fallback 舊單值）。
-        cardRemindDaysList = lossy([String: [Int]].self, .cardRemindDaysList)
-        cardPaidCycles = lossy([String].self, .cardPaidCycles)
-        recurringRuleFrequency = lossy([String: String].self, .recurringRuleFrequency)
+        cardRemindDaysList = lossy(
+            [String: [BackupFlexibleMinor]].self,
+            .cardRemindDaysList)?.mapValues {
+                $0.map { $0.value }
+            }
+        cardPaidCycles = lossy(
+            [BackupFlexibleString].self, .cardPaidCycles)?
+            .map { $0.value }
+        recurringRuleFrequency = lossy(
+            [String: BackupFlexibleString].self,
+            .recurringRuleFrequency)?.mapValues { $0.value }
         preferences = lossy(BackupPreferences.self, .preferences)
     }
 }
@@ -3929,7 +4197,12 @@ enum BackupHelper {
         // 寫法——淨日期「2026-12-01」、冇時區時間（當香港
         // 時間）、epoch 秒數以前成份備份解碼失敗。寬鬆
         // 解析要回讀年月日，唔俾 2026-02-31 變 3 月 3 號。
-        let fallbackFormatters: [DateFormatter] = [
+        // Overnight round79 fuzz6：香港 dd/MM/yyyy、
+        // ISO 時區前有空格、epoch 秒／毫秒寫成字串
+        // 以前成份備份解碼失敗。回讀驗證要跟格式次序
+        // （dd/MM 數字組係 [日,月,年]，唔係 [年,月,日]）。
+        let fallbackFormatters:
+            [(format: String, formatter: DateFormatter)] = [
             "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss",
             "yyyy-MM-dd HH:mm", "yyyy-MM-dd",
             // Overnight round69 fuzz5：斜線日期／冇秒數
@@ -3937,14 +4210,17 @@ enum BackupHelper {
             // 解碼失敗（Ching／月結單匯入一早認斜線）。
             "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm",
             "yyyy/MM/dd", "yyyy-MM-dd'T'HH:mmXXXXX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSS"
+            "yyyy-MM-dd'T'HH:mm:ss.SSS",
+            "yyyy-MM-dd'T'HH:mm:ss XXX",
+            "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm",
+            "dd/MM/yyyy", "dd-MM-yyyy"
         ].map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: "Asia/Hong_Kong")
             formatter.dateFormat = format
             formatter.isLenient = false
-            return formatter
+            return (format: format, formatter: formatter)
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
@@ -3967,17 +4243,37 @@ enum BackupHelper {
                     || text.range(
                         of: "[+-][0-9]{2}:?[0-9]{2}$",
                         options: .regularExpression) != nil
-                for formatter in fallbackFormatters {
+                for (format, formatter) in fallbackFormatters {
                     guard let date = formatter.date(from: text)
                     else { continue }
                     if hasTimezone { return date }
                     let components = calendar.dateComponents(
                         [.year, .month, .day], from: date)
-                    if numbers.count >= 3,
-                       components.year == numbers[0],
-                       components.month == numbers[1],
-                       components.day == numbers[2] {
-                        return date
+                    if numbers.count >= 3 {
+                        let expected = format.hasPrefix("dd")
+                            ? (numbers[2], numbers[1], numbers[0])
+                            : (numbers[0], numbers[1], numbers[2])
+                        if components.year == expected.0,
+                           components.month == expected.1,
+                           components.day == expected.2 {
+                            return date
+                        }
+                    }
+                }
+                // Overnight round79 fuzz6：epoch 寫成字串
+                // （"1767225600"／毫秒）照數字 epoch 同一
+                // 把尺；10 位以上先認，唔同 yyyyMMdd 混淆。
+                let trimmedText = text.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                if trimmedText.count >= 10,
+                   let epoch = Double(trimmedText),
+                   epoch.isFinite {
+                    let seconds = epoch >= 100_000_000_000
+                        ? epoch / 1000 : epoch
+                    if seconds >= 0,
+                       seconds <= 4_102_444_800 {
+                        return Date(
+                            timeIntervalSince1970: seconds)
                     }
                 }
                 throw DecodingError.dataCorruptedError(
@@ -4365,7 +4661,13 @@ enum BackupHelper {
         item.note = capped(item.note, 4000)
         item.splitInfo = capped(item.splitInfo, 4000)
         item.tags = capped(item.tags, 4000)
-        item.fingerprint = capped(item.fingerprint, 512)
+        // Overnight round79 fuzz6：指紋首尾空白以前原樣
+        // 入庫，同原交易（無空白）指紋對唔上，還原變
+        // 重複新增、標籤 sidecar 掛錯 key。身份欄 trim
+        // 先封頂（商戶／備註 padding 係內容，唔郁）。
+        item.fingerprint = capped(
+            item.fingerprint.trimmingCharacters(
+                in: .whitespacesAndNewlines), 512)
         // Overnight round69 fuzz5：enum／貨幣／分類變體
         // 正規化——手改／其他工具備份寫 directionRaw
         // 「Income」／「收入」、statusRaw「已確認」、
@@ -4467,10 +4769,14 @@ enum BackupHelper {
         var byFingerprint: [String: LedgerTransaction] = [:]
         // Round64：空指紋唔入索引——以前全部空指紋交易撞埋一齊，
         // 備份入面得第一筆入到，其餘靜靜雞當重複跳過。
-        for transaction in existing
-        where !transaction.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && byFingerprint[transaction.fingerprint] == nil {
-            byFingerprint[transaction.fingerprint] = transaction
+        for transaction in existing {
+            // Overnight round79 fuzz6：索引 key trim，舊庫
+            // 指紋帶空白都同備份（已 trim）對得返。
+            let key = transaction.fingerprint
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty && byFingerprint[key] == nil {
+                byFingerprint[key] = transaction
+            }
         }
         // ContinuousRound8：帳本清單先按身份去重計好，插入交易
         // 嗰陣對返同一帳本嘅顯示寫法——備份「family」合併入
@@ -4762,7 +5068,14 @@ enum StatementImporter {
         let gb18030 = String.Encoding(rawValue:
             CFStringConvertEncodingToNSStringEncoding(
                 CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-        return String(data: data, encoding: gb18030)
+        if let decoded = String(data: data, encoding: gb18030) {
+            return decoded
+        }
+        // Overnight round79 fuzz6：西歐銀行 CSV 用
+        // Windows-1252（é／£／€ 單 byte）以前 UTF-8／
+        // Big5／GB 全部解唔到就報讀唔到檔案；放最後
+        // 做 fallback，唔影響中文檔解碼次序。
+        return String(data: data, encoding: .windowsCP1252)
     }
 
     @MainActor
@@ -4799,6 +5112,7 @@ enum StatementImporter {
                 headerIsWhitespace = !lines[index].contains(",")
                     && !lines[index].contains("\t")
                     && !lines[index].contains(";")
+                    && !lines[index].contains("|")
                 headerDelimiter = headerIsWhitespace
                     ? nil : detectedDelimiter(in: lines[index])
                 startIndex = index + 1
@@ -4851,7 +5165,8 @@ enum StatementImporter {
             let parsed: ParsedLine?
             if header != nil && (headerIsWhitespace
                 || (!line.contains(",") && !line.contains("\t")
-                    && !line.contains(";"))) {
+                    && !line.contains(";")
+                    && !line.contains("|"))) {
                 var heuristicFields = headerIsWhitespace
                     ? line.components(separatedBy: .whitespaces)
                         .filter { !$0.isEmpty }
@@ -5095,7 +5410,8 @@ enum StatementImporter {
                 index = text.index(after: index)
                 continue
             }
-            if (char == "," || char == ";" || char == "\t") && !inQuotes {
+            if (char == "," || char == ";" || char == "\t"
+                || char == "|") && !inQuotes {
                 atFieldStart = true
             } else if char != " " && char != "\t" {
                 // tab 之後嘅引號都係欄首引號（以前 tab 當內容，
@@ -5202,7 +5518,8 @@ enum StatementImporter {
                     continue
                 }
                 if !inQuotes && char == delimiter { count += 1 }
-                if !inQuotes && (char == "," || char == ";" || char == "\t") {
+                if !inQuotes && (char == "," || char == ";"
+                    || char == "\t" || char == "|") {
                     atFieldStart = true
                 } else if char != " " && char != "\t" {
                     atFieldStart = false
@@ -5214,8 +5531,16 @@ enum StatementImporter {
         let commaCount = countOutsideQuotes(",")
         let tabCount = countOutsideQuotes("\t")
         let semicolonCount = countOutsideQuotes(";")
-        if tabCount > commaCount && tabCount >= semicolonCount {
+        // Overnight round79 fuzz6：直線分隔（pipe）月結單
+        // 以前跌去空白切，成份檔匯入 0 筆；pipe 多過
+        // 逗號先揀，商戶名入面嘅 pipe 唔會搶逗號檔。
+        let pipeCount = countOutsideQuotes("|")
+        if tabCount > commaCount && tabCount >= semicolonCount
+            && tabCount >= pipeCount {
             return "\t"
+        } else if pipeCount >= 1 && pipeCount > commaCount
+                    && pipeCount >= semicolonCount {
+            return "|"
         } else if semicolonCount >= 1 && semicolonCount > commaCount {
             // Overnight round46：兩欄分號檔（Date;Amount）
             // 得一個分號，以前要求 >=2 跌去空白切，成份檔
@@ -5364,7 +5689,7 @@ enum StatementImporter {
         }
 
         init?(from fields: [String]) {
-            var amountCandidates: [(index: Int, currency: String?)] = []
+            var amountCandidates: [(index: Int, currency: String?, isFeeLike: Bool)] = []
             for (index, field) in fields.enumerated() {
                 // Overnight round59：全形英文字母／零寬字元
                 // header（「Ｄａｔｅ」「Amo\u{200B}unt」）
@@ -5395,14 +5720,23 @@ enum StatementImporter {
                     || lower.contains("额度")
                     || lower.contains("評分")
                     || lower.contains("评分")
-                if lower.contains("balance") || lower.contains("結餘") || lower.contains("餘額") {
+                if lower.contains("balance") || lower.contains("結餘") || lower.contains("餘額")
+                    || lower.contains("结余") || lower.contains("余额") {
                     if balance == nil { balance = index }
                 } else if lower.contains("dr/cr") || lower.contains("debit/credit")
-                            || lower.contains("借貸") {
+                            || lower.contains("借貸") || lower.contains("借贷") {
                     if direction == nil { direction = index }
                 } else if (lower.contains("debit") || lower.contains("withdrawal")
                             || lower.contains("提款") || lower.contains("支取")
-                            || lower.contains("借方") || lower.hasPrefix("支出"))
+                            || lower.contains("借方") || lower.hasPrefix("支出")
+                            // Overnight round79 fuzz6：英式銀行
+                            // Money Out／Paid Out／Outflow 欄
+                            // 以前唔係 debit 位，金額欄搵唔到
+                            // 成份檔跳過。
+                            || lower.contains("money out")
+                            || lower.contains("paid out")
+                            || lower.contains("outflow")
+                            || lower.contains("outgoing"))
                             // Overnight round59：「Debit Card」
                             // ／「Debit Card Last 4」係卡欄唔係
                             // 借方金額欄——以前搶咗 debit 位，
@@ -5417,7 +5751,12 @@ enum StatementImporter {
                     }
                 } else if (lower.contains("deposit") || lower.contains("存款")
                             || lower.contains("存入") || lower.contains("貸方")
+                            || lower.contains("贷方")
                             || lower.hasPrefix("收入")
+                            || lower.contains("money in")
+                            || lower.contains("paid in")
+                            || lower.contains("inflow")
+                            || lower.contains("incoming")
                             || lower.contains("credit"))
                             && !lower.contains("card")
                             && !isLimitLikeColumn {
@@ -5429,9 +5768,20 @@ enum StatementImporter {
                     }
                 } else if lower.contains("date") || lower.contains("日期")
                             || lower.contains("交易日") {
+                    // Overnight round79 fuzz6：Statement／
+                    // Booking／Due Date 排喺 Transaction
+                    // Date 之前以前搶咗日期位，成份檔交易
+                    // 全部入咗月結單日／到期日。
                     let isPosting = lower.contains("posting") || lower.contains("value")
+                        || lower.contains("statement")
+                        || lower.contains("booking")
+                        || lower.contains("due")
+                        || lower.contains("expiry")
+                        || lower.contains("closing")
+                        || lower.contains("opening")
                         || lower.contains("記賬") || lower.contains("入賬")
-                        || lower.contains("結算")
+                        || lower.contains("记账") || lower.contains("入账")
+                        || lower.contains("結算") || lower.contains("结算")
                     if date == nil {
                         date = index
                         dateIsPosting = isPosting
@@ -5439,69 +5789,117 @@ enum StatementImporter {
                         date = index
                         dateIsPosting = false
                     }
-                } else if lower.contains("轉入戶口") || lower.contains("to account")
+                } else if lower.contains("轉入戶口") || lower.contains("转入户口")
+                            || lower.contains("轉入帳戶") || lower.contains("转入账户")
+                            || lower.contains("to account")
                             || lower.contains("destination") {
                     if destination == nil { destination = index }
-                } else if lower.contains("自訂分類") || lower.contains("custom category") {
+                } else if lower.contains("自訂分類") || lower.contains("自订分类")
+                            || lower.contains("自定义分类")
+                            || lower.contains("custom category") {
                     if customCategory == nil { customCategory = index }
-                } else if lower.contains("分類") || lower.contains("category") {
+                } else if lower.contains("分類") || lower.contains("分类")
+                            || lower.contains("category") {
                     if category == nil { category = index }
-                } else if lower.contains("帳本") || lower == "ledger" {
+                } else if lower.contains("帳本") || lower.contains("账本")
+                            || lower == "ledger" {
                     if ledger == nil { ledger = index }
-                } else if lower.contains("指紋") || lower == "fingerprint" {
+                } else if lower.contains("指紋") || lower.contains("指纹")
+                            || lower == "fingerprint" {
                     if fingerprint == nil { fingerprint = index }
-                } else if lower.contains("來源") || lower == "source" {
+                } else if lower.contains("來源") || lower.contains("来源")
+                            || lower == "source" {
                     if source == nil { source = index }
-                } else if lower.contains("已刪除") || lower == "trashed"
+                } else if lower.contains("已刪除") || lower.contains("已删除")
+                            || lower == "trashed"
                             || lower == "deleted" || lower == "is trashed" {
                     if trashed == nil { trashed = index }
-                } else if lower.contains("戶口") || lower.contains("帳戶")
+                } else if lower.contains("戶口") || lower.contains("户口")
+                            || lower.contains("帳戶") || lower.contains("账户")
                             || lower.contains("賬戶") || lower == "account" {
                     if account == nil { account = index }
-                } else if lower.contains("備註") || lower == "note"
+                } else if lower.contains("備註") || lower.contains("备注")
+                            || lower == "note"
                             || lower.contains("remarks") {
                     if note == nil { note = index }
-                } else if lower.contains("狀態") || lower == "status" {
+                } else if lower.contains("狀態") || lower.contains("状态")
+                            || lower == "status" {
                     if status == nil { status = index }
-                } else if lower.contains("標籤") || lower == "tags" {
+                } else if lower.contains("標籤") || lower.contains("标签")
+                            || lower == "tags" {
                     if tags == nil { tags = index }
-                } else if lower.contains("回贈") || lower.contains("cashback") {
+                } else if lower.contains("回贈") || lower.contains("回赠")
+                            || lower.contains("cashback") {
                     if cashback == nil { cashback = index }
                 } else if lower.contains("寄件人") || lower == "sender" {
                     if sender == nil { sender = index }
-                } else if lower.contains("需要核對") || lower.contains("needs review") {
+                } else if lower.contains("需要核對") || lower.contains("需要核对")
+                            || lower.contains("needs review") {
                     if needsReview == nil { needsReview = index }
-                } else if lower.contains("卡尾號") || lower.contains("card last") {
+                } else if lower.contains("卡尾號") || lower.contains("卡尾号")
+                            || lower.contains("card last") {
                     if cardLast4 == nil { cardLast4 = index }
-                } else if lower.contains("分帳") || lower == "split" {
+                } else if lower.contains("分帳") || lower.contains("分账")
+                            || lower == "split" {
                     if splitInfo == nil { splitInfo = index }
                 } else if lower.contains("merchant") || lower.contains("description")
                             || lower.contains("details") || lower.contains("particulars")
                             || lower.contains("narrative") || lower.contains("商戶")
+                            || lower.contains("商户")
                             || lower.contains("商店") || lower.contains("名稱")
+                            || lower.contains("名称")
                             || lower.contains("描述") || lower.contains("摘要")
-                            || lower.contains("詳情") || lower.contains("明細") {
+                            || lower.contains("詳情") || lower.contains("详情")
+                            || lower.contains("明細") || lower.contains("明细") {
                     if merchant == nil { merchant = index }
-                } else if (lower.contains("amount") || lower.contains("金額"))
+                } else if (lower.contains("amount") || lower.contains("金額")
+                            || lower.contains("金额"))
                             && !isLimitLikeColumn {
+                    // Overnight round79 fuzz6：Fee／Tax／
+                    // Tip Amount 排喺真 Amount 之前以前
+                    // 搶主金額位，手續費當交易金額入帳；
+                    // 標記 fee-like，有其他金額欄嗰陣唔揀
+                    // 佢，得佢一欄嗰陣照用（唔好成份跳過）。
+                    let isFeeLike = lower.contains("fee")
+                        || lower.contains("tax")
+                        || lower.contains("tip")
+                        || lower.contains("discount")
+                        || lower.contains("surcharge")
+                        || lower.contains("commission")
+                        || lower.contains("手續費")
+                        || lower.contains("手续费")
+                        || lower.contains("稅費")
+                        || lower.contains("税费")
+                        || lower.contains("小費")
+                        || lower.contains("小费")
+                        || lower.contains("折扣")
+                        || lower.contains("佣金")
                     amountCandidates.append(
-                        (index: index, currency: StatementImporter.currencyCode(from: field)))
+                        (index: index,
+                         currency: StatementImporter.currencyCode(from: field),
+                         isFeeLike: isFeeLike))
                 } else if lower.contains("currency") || lower.contains("貨幣")
-                            || lower.contains("幣別") || lower.contains("幣種") {
+                            || lower.contains("货币")
+                            || lower.contains("幣別") || lower.contains("币别")
+                            || lower.contains("幣種") || lower.contains("币种") {
                     if currency == nil { currency = index }
                 } else if lower.contains("direction") || lower.contains("方向")
                             || lower.contains("收支") || lower.contains("type")
-                            || lower.contains("類型") {
+                            || lower.contains("類型") || lower.contains("类型") {
                     if direction == nil { direction = index }
                 }
             }
             // 主金額：優先非港幣標籤嗰欄（外幣原額），港幣標籤欄做 hkdAmount；
             // 得一欄 Amount (HKD) 就佢係主金額。
-            if let primary = amountCandidates.first(where: { $0.currency != "HKD" })
-                ?? amountCandidates.first {
+            let preferredCandidates = amountCandidates.contains {
+                !$0.isFeeLike
+            } ? amountCandidates.filter { !$0.isFeeLike }
+                : amountCandidates
+            if let primary = preferredCandidates.first(where: { $0.currency != "HKD" })
+                ?? preferredCandidates.first {
                 amount = primary.index
                 amountCurrencyCode = primary.currency
-                hkdAmount = amountCandidates.first {
+                hkdAmount = preferredCandidates.first {
                     $0.index != primary.index && $0.currency == "HKD"
                 }?.index
             }
@@ -5576,22 +5974,54 @@ enum StatementImporter {
     /// ¥ → JPY、元 → HKD（要先認其他貨幣，唔好俾「元」搶走美元／日圓）。
     private static func currencyCode(from text: String) -> String? {
         let lower = text.lowercased()
-        if lower.contains("hk$") || lower.contains("港幣") || lower.contains("港元") { return "HKD" }
+        // Overnight round79 fuzz6：簡體貨幣名同 S$／
+        // A$／C$／NZ$／RM／₹／₱ 縮寫以前認唔到，金額
+        // 跌做 HKD（S$128 變港幣 128）。
+        if lower.contains("hk$") || lower.contains("港幣") || lower.contains("港币")
+            || lower.contains("港元") { return "HKD" }
         if lower.contains("us$") || lower.contains("美元") || lower.contains("美金") { return "USD" }
-        if lower.contains("日圓") || lower.contains("日元") || lower.contains("日幣") { return "JPY" }
-        if lower.contains("人民幣") || lower.contains("人仔") { return "CNY" }
-        if lower.contains("歐元") { return "EUR" }
-        if lower.contains("英鎊") { return "GBP" }
-        if lower.contains("韓元") || lower.contains("韓圓") || lower.contains("韓幣") { return "KRW" }
-        if lower.contains("泰銖") || lower.contains("泰幣") { return "THB" }
-        if lower.contains("澳門幣") || lower.contains("澳門元") { return "MOP" }
-        if lower.contains("澳元") || lower.contains("澳幣") { return "AUD" }
-        if lower.contains("加元") || lower.contains("加幣") { return "CAD" }
-        if lower.contains("新加坡元") || lower.contains("坡幣") || lower.contains("星幣") { return "SGD" }
-        if lower.contains("新台幣") || lower.contains("台幣")
-            || lower.contains("nt$") { return "TWD" }
-        if lower.contains("紐元") || lower.contains("紐幣") { return "NZD" }
+        if lower.contains("日圓") || lower.contains("日元") || lower.contains("日幣")
+            || lower.contains("日币") { return "JPY" }
+        if lower.contains("人民幣") || lower.contains("人民币")
+            || lower.contains("人仔") { return "CNY" }
+        if lower.contains("歐元") || lower.contains("欧元") { return "EUR" }
+        if lower.contains("英鎊") || lower.contains("英镑") { return "GBP" }
+        if lower.contains("韓元") || lower.contains("韩元") || lower.contains("韓圓")
+            || lower.contains("韓幣") || lower.contains("韩币") { return "KRW" }
+        if lower.contains("泰銖") || lower.contains("泰铢") || lower.contains("泰幣")
+            || lower.contains("泰币") { return "THB" }
+        if lower.contains("澳門幣") || lower.contains("澳门币") || lower.contains("澳門元")
+            || lower.contains("澳门元") { return "MOP" }
+        if lower.contains("澳元") || lower.contains("澳幣") || lower.contains("澳币")
+            || lower.contains("a$") { return "AUD" }
+        if lower.contains("加元") || lower.contains("加幣") || lower.contains("加币")
+            || lower.contains("c$") { return "CAD" }
+        if lower.contains("新加坡元") || lower.contains("坡幣") || lower.contains("坡币")
+            || lower.contains("星幣") || lower.contains("s$") { return "SGD" }
+        if lower.contains("新台幣") || lower.contains("新台币") || lower.contains("台幣")
+            || lower.contains("台币") || lower.contains("nt$") { return "TWD" }
+        if lower.contains("紐元") || lower.contains("纽元") || lower.contains("紐幣")
+            || lower.contains("纽币") || lower.contains("nz$") { return "NZD" }
         if lower.contains("瑞士法郎") { return "CHF" }
+        if lower.contains("令吉") || lower.contains("馬幣")
+            || lower.contains("马币") { return "MYR" }
+        if lower.contains("₹") || lower.contains("盧比")
+            || lower.contains("卢比") { return "INR" }
+        if lower.contains("₱") || lower.contains("菲律賓比索")
+            || lower.contains("菲律宾比索") { return "PHP" }
+        let trimmedUpper = text.trimmingCharacters(
+            in: .whitespacesAndNewlines).uppercased()
+        if trimmedUpper == "RM"
+            || (trimmedUpper.hasPrefix("RM")
+                && trimmedUpper.dropFirst(2).first.map {
+                    $0.isNumber || $0 == " "
+                } == true)
+            || (trimmedUpper.hasSuffix("RM")
+                && trimmedUpper.dropLast(2).last.map {
+                    $0.isNumber || $0 == " "
+                } == true) {
+            return "MYR"
+        }
         // Round6：貨幣欄就咁寫「KRW/THB/AUD…」都要認到（之前得
         // HKD/USD/JPY/CNY/EUR/GBP 子字串，KRW 行會當咗港幣）。
         // 用成個 token 對，唔好俾商戶名入面嘅 AUDI 之類誤中。
@@ -5663,6 +6093,17 @@ enum StatementImporter {
         if text.hasPrefix("(") && text.hasSuffix(")") {
             negative = true
             text = String(text.dropFirst().dropLast())
+        } else if text.hasSuffix(")"),
+                  let parenIndex = text.firstIndex(of: "("),
+                  text.filter({ $0 == "(" }).count == 1,
+                  !text[..<parenIndex].contains(
+                    where: { $0.isNumber }) {
+            // Overnight round79 fuzz6：「HK$(128.00)」
+            // 括號喺貨幣標記之後以前唔當負數，支出變
+            // 收入（Ching 同步修）。
+            negative = true
+            text = String(text[..<parenIndex])
+                + String(text[text.index(after: parenIndex)..<text.index(before: text.endIndex)])
         }
         if text.hasSuffix("-") && text.count > 1 {
             negative = true
@@ -5679,17 +6120,26 @@ enum StatementImporter {
                       "AED", "KWD", "BHD", "OMR", "SEK", "NOK", "DKK",
                       "PLN", "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL",
                       "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
-                      "BND", "HK$", "US$", "NT$", "MOP$", "$", "¥", "€", "£",
-                      "₩", "฿", "港幣", "港元", "日圓", "日元", "人民幣",
-                      "歐元", "英鎊", "韓元", "泰銖", "澳門幣", "澳元",
-                      "加元", "新加坡元", "新台幣", "台幣", "元", "圓",
-                      "円", ",", " ", "'"] {
+                      "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
+                      "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
+                      "₩", "฿", "₹", "₱", "港幣", "港币", "港元",
+                      "日圓", "日元", "人民幣", "人民币",
+                      "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
+                      "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
+                      "加元", "新加坡元", "新台幣", "新台币",
+                      "台幣", "台币", "令吉", "紐元", "纽元",
+                      "元", "圓", "円", ",", " ", "'"] {
             amountCheck = amountCheck.replacingOccurrences(of: token, with: "")
         }
+        // Overnight round79 fuzz6：科學記數法
+        // 「1.28E+02」（試算表匯出大／細金額）以前
+        // E 唔合格成欄跳過，抽數字仲會變 1.2802。
+        // 成欄要係合法數字寫法先收，同 Ching 一致。
         guard !amountCheck.isEmpty,
-              amountCheck.allSatisfy({ "0123456789.-+".contains($0) }),
-              amountCheck.filter({ $0 == "." }).count <= 1,
-              amountCheck.dropFirst().allSatisfy({ $0 != "-" && $0 != "+" })
+              amountCheck.range(
+                of: "^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)"
+                    + "([eE][+-]?[0-9]+)?$",
+                options: .regularExpression) != nil
         else { return nil }
         let digitsOnly = text.filter { $0.isNumber }
         let cleanedCheck = text
@@ -5700,13 +6150,18 @@ enum StatementImporter {
         if digitsOnly.count >= 8 && cleanedCheck.allSatisfy({ $0.isNumber }) {
             return nil
         }
-        let numeric = text.filter { "0123456789.-".contains($0) }
+        let numeric = amountCheck
         // 超長數字會變 inf／超出 Int 範圍，之後 Int() 轉換會 crash，喺呢度擋。
         guard let value = Double(numeric), value.isFinite, abs(value) < 1_000_000_000_000,
               numeric.contains(where: { $0.isNumber }) else { return nil }
         let hasTwoDecimals: Bool = {
-            guard let dot = numeric.lastIndex(of: ".") else { return false }
-            return numeric.distance(from: dot, to: numeric.endIndex) == 3
+            let mantissa = numeric.split(
+                whereSeparator: { $0 == "e" || $0 == "E" })
+                .first.map(String.init) ?? numeric
+            guard let dot = mantissa.lastIndex(of: ".")
+            else { return false }
+            return mantissa.distance(
+                from: dot, to: mantissa.endIndex) == 3
         }()
         return (value: negative ? -value : value, hasCurrencyMarker: hasCurrencyMarker, hasTwoDecimals: hasTwoDecimals, directionHint: hint)
     }
@@ -5771,7 +6226,11 @@ enum StatementImporter {
     /// 4. 美式 MM/dd、MM-dd 只做 fallback：12/31/2026 日／月解唔通
     ///    （31 做唔到月份）先輪到佢，兩邊都 ≤12 嗰陣永遠用香港解法。
     private static let statementDateFormats = [
+        // Overnight round79 fuzz6：星期前綴／全月份名
+        // 以前認唔到成行跳過（Ching 同步補）。
+        "EEEE, MMMM d, yyyy", "EEE, dd MMM yyyy",
         "dd-MMM-yyyy", "d MMM yyyy", "dd MMM yyyy", "MMM d, yyyy",
+        "MMMM d, yyyy",
         "dd-MMM-yy", "d MMM yy", "dd MMM yy",
         // Round7：自己匯出嘅 ISO8601（...T...Z）要認得返，
         // 唔係匯出再匯入成行俾當壞行跳過。
@@ -5780,6 +6239,13 @@ enum StatementImporter {
         "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
         "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm",
         "yyyy-MM-dd", "yyyy/MM/dd", "yyyy.MM.dd", "yyyy年M月d日", "yyyyMMdd",
+        // Overnight round79 fuzz6：dd/MM 帶時間／AM-PM
+        // 以前得日期格式，寬鬆解析食咗日期掉咗時間，
+        // 或者成行跳過；datetime 排 date-only 之前。
+        "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm",
+        "dd/MM/yyyy h:mm:ss a", "dd/MM/yyyy h:mm a",
+        "yyyy-MM-dd h:mm:ss a", "yyyy-MM-dd h:mm a",
+        "dd-MM-yyyy HH:mm", "dd.MM.yyyy HH:mm",
         "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "dd.MM.yyyy",
         "dd/MM/yy", "d/M/yy", "dd-MM-yy", "dd.MM.yy",
         "MM/dd/yyyy", "MM-dd-yyyy", "MM/dd/yy", "MM-dd-yy"

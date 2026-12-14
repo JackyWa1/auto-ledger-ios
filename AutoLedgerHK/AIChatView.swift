@@ -933,7 +933,6 @@ struct AIChatView: View {
     private static func extractNumbers(
         from text: String
     ) -> [(value: Double, isPercent: Bool)] {
-        var cleaned = text.replacingOccurrences(of: ",", with: "")
         // 全形數字正規化做半形，唔好俾「５００」繞過驗證。
         let fullWidth: [Character: Character] = [
             "０": "0", "１": "1", "２": "2", "３": "3", "４": "4",
@@ -943,7 +942,12 @@ struct AIChatView: View {
             // 以前抽做 5 同 000。
             "，": ","
         ]
-        cleaned = String(cleaned.map { fullWidth[$0] ?? $0 })
+        // Overnight round80 audit：千分位逗號要喺全形正規化
+        // 之後先剝——以前先剝 ASCII 逗號、後將「，」變
+        // 「,」，全形逗號留低，「５，０００」照抽做 5 同
+        // 000，round54 嗰條「啱數照過」測試一直唔過。
+        var cleaned = String(text.map { fullWidth[$0] ?? $0 })
+            .replacingOccurrences(of: ",", with: "")
         // Overnight round9：Unicode 負號（− U+2212）同 en dash
         // 喺數字前面正規化做 ASCII 負號——以前 AI 答「−500」
         // 抽做 +500，本機係 +500 嗰陣負數作數照過關。

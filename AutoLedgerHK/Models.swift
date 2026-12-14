@@ -183,6 +183,25 @@ enum TransactionStatus: String, Codable, CaseIterable, Identifiable {
         case .confirmed: return AppLanguage.text("已確認", "Confirmed")
         }
     }
+
+    /// Round77 fuzz5：statusRaw 寫法變體（損壞匯入／手改備份
+    /// 寫「待確認／Pending／ＰＥＮＤＩＮＧ／padded／夾零寬」）
+    /// 以前 exact rawValue 對唔上就跌 .confirmed——待確認嗰筆
+    /// 靜靜雞入帳、隊列消失，合併仲會當已確認繼承。認得嘅
+    /// 變體照認；完全認唔到先至照舊跌 confirmed（唔估）。
+    static func canonical(rawValue raw: String) -> TransactionStatus? {
+        if let exact = TransactionStatus(rawValue: raw) { return exact }
+        let compact = LedgerSearch.identityKey(raw)
+            .filter { $0.isLetter || $0.isNumber }
+        switch compact {
+        case "pending", "unconfirmed", "待確認", "未確認", "待确认", "未确认":
+            return .pending
+        case "confirmed", "已確認", "已确认":
+            return .confirmed
+        default:
+            return nil
+        }
+    }
 }
 
 enum ExpenseCategory: String, Codable, CaseIterable, Identifiable {
@@ -345,7 +364,15 @@ final class LedgerTransaction {
     }
 
     var direction: TransactionDirection {
-        TransactionDirection(rawValue: directionRaw) ?? .expense
+        // Round77 fuzz5：directionRaw 變體（「收入／Income／
+        // 轉賬／全形／padded」）以前 exact 對唔上跌 .expense
+        // ——退款收入變支出同消費合併、轉賬變支出。跟定期
+        // 規則同一把尺（RecurringRule.canonicalDirection）；
+        // 認唔到照舊跌支出。
+        if let exact = TransactionDirection(rawValue: directionRaw) {
+            return exact
+        }
+        return RecurringRule.canonicalDirection(directionRaw) ?? .expense
     }
 
     var category: ExpenseCategory {
@@ -369,7 +396,9 @@ final class LedgerTransaction {
     }
 
     var status: TransactionStatus {
-        get { TransactionStatus(rawValue: statusRaw) ?? .confirmed }
+        get {
+            TransactionStatus.canonical(rawValue: statusRaw) ?? .confirmed
+        }
         set { statusRaw = newValue.rawValue }
     }
 
@@ -761,7 +790,16 @@ enum PendingQueue {
         transactions
             .filter { $0.status == .pending && !$0.isTrashed }
             .sorted {
-                if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+                // Round77 fuzz5：NaN／inf 日期（損壞還原）同任何
+                // 日期比較都係 false，排序次序唔確定，隊列
+                // 預覽忽前忽後。有限日期行先，壞日期沉底再用
+                // fingerprint 定序。
+                let firstFinite = $0.createdAt.timeIntervalSince1970.isFinite
+                let secondFinite = $1.createdAt.timeIntervalSince1970.isFinite
+                if firstFinite != secondFinite { return firstFinite }
+                if firstFinite, $0.createdAt != $1.createdAt {
+                    return $0.createdAt < $1.createdAt
+                }
                 return $0.fingerprint < $1.fingerprint
             }
     }
@@ -1253,12 +1291,25 @@ enum CaptureFingerprintWindow {
     ) -> Bool {
         if existingIsTrashed {
             let reference = existingTrashedAt ?? existingCreatedAt
+            // Round77 fuzz5：trashedAt／createdAt 係 NaN／inf
+            // （損壞還原）嗰陣差值係 NaN，<= 窗永遠 false，
+            // 用戶啱啱忽略嗰筆俾重觸發即刻復活。壞日期當
+            // 啱啱掉咗咁擋（同未來 trashedAt 同一道理）。
+            if !reference.timeIntervalSince1970.isFinite
+                || !now.timeIntervalSince1970.isFinite {
+                return true
+            }
             // Round53 fuzz3：trashedAt 喺未來（時鐘撥快／還原
             // 壞資料）以前 abs 差大過窗就唔擋，用戶啱啱忽略
             // 嗰筆即刻俾重觸發復活。未來 reference 一律當
             // 啱啱掉咗咁擋，窗由 reference 起計。
             return now.timeIntervalSince(reference) <= window
         }
+        // 非垃圾桶壞日期：窗計唔到，寧入多一筆待確認俾
+        // 用戶忽略，都唔好永久擋住相同文字嘅真重複消費。
+        guard existingCreatedAt.timeIntervalSince1970.isFinite,
+              candidateCreatedAt.timeIntervalSince1970.isFinite
+        else { return false }
         return abs(candidateCreatedAt.timeIntervalSince(existingCreatedAt)) <= window
     }
 
@@ -1475,12 +1526,23 @@ extension TransactionImporter {
             subtitleText ?? "",
             bodyText ?? ""
         ]
+        // Round77 fuzz5：新種子欄位先正規化——同一事件重觸發
+        // 嗰陣金額寫法（68／68.00／HK$68）、商戶大小寫／簡繁／
+        // 夾零寬、App 別名（Mox／Mox Bank）、卡寫法（****1234／
+        // 1234）唔同，以前指紋唔同，同一 sender merge 又唔合，
+        // 直接入多一筆。legacy 指紋照用原欄位計，升級前嗰筆
+        // 照擋得住。
+        let normalizedSeedFields = shortcutSeedFields(
+            amount: amountText, merchant: merchantText, card: cardText,
+            name: nameText, app: appText, title: titleText,
+            subtitle: subtitleText, body: bodyText)
         // Round66 fuzz4：欄位用 "|" 直駁有邊界碰撞——Title="A|B"
         // Body="C" 同 Title="A" Body="B|C" 種子一模一樣，後者
         // 係另一筆通知都會俾 exact 去重擋走。新種子逐欄加長度
         // 前綴，舊種子計 legacy 指紋一齊查（見 insertPending）。
         let fingerprint = BankMessageParser.fingerprint(
-            for: shortcutFingerprintSeed(fields: seedFields, dateSeed: dateSeed))
+            for: shortcutFingerprintSeed(
+                fields: normalizedSeedFields, dateSeed: dateSeed))
         let legacyFingerprint = BankMessageParser.fingerprint(
             for: (seedFields + [legacyDateSeed]).joined(separator: "|"))
 
@@ -1652,6 +1714,48 @@ extension TransactionImporter {
             .joined(separator: "|")
     }
 
+    /// Round77 fuzz5：捷徑種子欄位身份正規化（見呼叫處）。
+    /// 金額認到就用 minor＋貨幣，卡認到尾四位就用尾四位，
+    /// App 用 sender 別名身份，其餘文字 identity folding＋
+    /// 空白摺疊。欄位次序同 seedFields 一致。
+    static func shortcutSeedFields(
+        amount: String?, merchant: String?, card: String?,
+        name: String?, app: String?, title: String?,
+        subtitle: String?, body: String?
+    ) -> [String] {
+        func textKey(_ value: String?) -> String {
+            guard let value = value else { return "" }
+            return LedgerSearch.identityKey(value)
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        }
+        let amountKey: String
+        if let amount = amount,
+           let parsed = BankMessageParser.parseAmountString(amount) {
+            amountKey = "\(parsed.amountMinor)|\(parsed.currencyCode)"
+        } else {
+            amountKey = textKey(amount)
+        }
+        let cardKey: String
+        if let card = card,
+           let last4 = BankMessageParser.cardLast4(fromCardText: card) {
+            cardKey = last4
+        } else {
+            cardKey = textKey(card)
+        }
+        return [
+            amountKey,
+            textKey(merchant),
+            cardKey,
+            textKey(name),
+            canonicalSenderKey(app) ?? textKey(app),
+            textKey(title),
+            textKey(subtitle),
+            textKey(body)
+        ]
+    }
+
     /// Round66 fuzz4：sender 別名身份。同一來源唔同寫法
     /// （Mox 對 Mox Bank、HSBC 對匯豐銀行、Wallet 對銀包、
     /// PayMe 對 PayMe by HSBC）以前當跨來源，同一 app 連發
@@ -1660,8 +1764,33 @@ extension TransactionImporter {
     static func canonicalSenderKey(_ sender: String?) -> String? {
         guard let sender = sender else { return nil }
         let folded = LedgerSearch.identityKey(sender)
-        let compact = String(folded.filter { $0.isLetter || $0.isNumber })
+        var compact = String(folded.filter { $0.isLetter || $0.isNumber })
         if compact.isEmpty { return nil }
+        if let hit = senderAliases[compact] { return hit }
+        // Round77 fuzz5：公司後綴寫法（Hang Seng Bank Limited／
+        // Bank of China (Hong Kong) Limited／匯豐銀行有限公司／
+        // Alipay HK／WeChat Pay HK）以前 compact 對唔上別名表，
+        // 同一來源當跨來源，真重複消費俾合併食。逐層剝後綴
+        // 再查表；剝完查唔到就回剝後嘅 compact（唔同寫法
+        // 至少收斂做同一個 key）。"hk" 後綴要剩返至少 3 字，
+        // 免得 "3HK" 變 "3" 同其他 sender 撞。
+        let suffixes = [
+            "有限公司", "limited", "corporation", "company",
+            "hongkong", "香港", "cards", "card", "bank", "ltd", "hk"
+        ]
+        var stripped = true
+        while stripped {
+            stripped = false
+            for suffix in suffixes where compact.hasSuffix(suffix) {
+                let remaining = String(compact.dropLast(suffix.count))
+                let minimum = suffix == "hk" ? 3 : 2
+                guard remaining.count >= minimum else { continue }
+                compact = remaining
+                stripped = true
+                if let hit = senderAliases[compact] { return hit }
+                break
+            }
+        }
         return senderAliases[compact] ?? compact
     }
 
@@ -1679,11 +1808,19 @@ extension TransactionImporter {
         "wallet": "wallet", "applewallet": "wallet",
         "applepay": "wallet", "銀包": "wallet", "錢包": "wallet",
         "payme": "payme", "paymebyhsbc": "payme",
-        "alipayhk": "alipayhk", "支付寶香港": "alipayhk",
+        "alipay": "alipayhk", "alipayhk": "alipayhk",
+        "支付寶": "alipayhk", "支付寶香港": "alipayhk",
         "wechat": "wechatpay", "wechatpay": "wechatpay",
         "微信": "wechatpay", "微信支付": "wechatpay",
         "octopus": "octopus", "octopuscard": "octopus",
-        "八達通": "octopus", "八達通卡": "octopus"
+        "joyyou": "octopus", "樂悠咭": "octopus",
+        "八達通": "octopus", "八達通卡": "octopus",
+        // Round77 fuzz5：全名／其他錢包寫法。
+        "thehongkongandshanghaibankingcorporation": "hsbc",
+        "standardcharteredbank": "scb",
+        "中國銀行": "bochk", "中国银行": "bochk",
+        "googlepay": "wallet", "samsungpay": "wallet",
+        "garminpay": "wallet", "za": "zabank"
     ]
 
     /// Round66 fuzz4：錢包證據要成詞——商戶名「Wallette／
@@ -1711,9 +1848,18 @@ extension TransactionImporter {
             }
             return false
         }
+        // Round77 fuzz5：Google Pay／Samsung Pay 都係錢包點卡
+        // 證據（以前只有 Apple），連字號寫法 apple-pay／
+        // google-pay 亦認。詞界照舊，Wallette 唔中。
         return containsWord("wallet")
             || containsWord("apple pay")
+            || containsWord("apple-pay")
             || containsWord("applepay")
+            || containsWord("google pay")
+            || containsWord("google-pay")
+            || containsWord("googlepay")
+            || containsWord("samsung pay")
+            || containsWord("samsung-pay")
     }
 
     /// Round66 fuzz4：系統備註標記要成段先算——用戶備註入面
@@ -1722,13 +1868,24 @@ extension TransactionImporter {
     /// 食錯、退款配對又俾擋。標記一律以「・」分段附加，
     /// 逐段 trim 後等值（或「標記：」開頭）先算。
     static func noteHasMarker(_ note: String, _ marker: String) -> Bool {
-        note.components(separatedBy: CharacterSet(charactersIn: "・;；\n"))
+        // Round77 fuzz5：標記段身份比對——簡體寫法（已退款
+        // 配对／定期交易自动产生）、夾零寬、尾隨句號
+        // （已退款配對。）以前 exact 對唔上，退款重複配對、
+        // 清掃認唔出已合併。逐段 identity folding＋剝尾隨
+        // 標點先比；用戶否定句（唔係定期交易自動產生嗰種）
+        // 成段唔等值、唔係標記開頭，照舊唔中。
+        let markerKey = LedgerSearch.identityKey(marker)
+        return note.components(
+            separatedBy: CharacterSet(charactersIn: "・;；\n"))
             .contains { segment in
-                let trimmed = segment
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed == marker
-                    || trimmed.hasPrefix(marker + "：")
-                    || trimmed.hasPrefix(marker + ":")
+                var key = LedgerSearch.identityKey(segment)
+                while let last = key.last,
+                      "。．.!！".contains(last) {
+                    key.removeLast()
+                }
+                return key == markerKey
+                    || key.hasPrefix(markerKey + "：")
+                    || key.hasPrefix(markerKey + ":")
             }
     }
 
@@ -1758,28 +1915,58 @@ extension TransactionImporter {
             if key.isEmpty { continue }
             if let appKey = appKey, !appKey.isEmpty, key == appKey { continue }
             if nonMerchantShortcutNames.contains(key) { continue }
+            // Round77 fuzz5：銀行／錢包全名寫法（Hang Seng
+            // Bank／Standard Chartered Bank／Bank of China
+            // (Hong Kong) Limited／Alipay HK）以前唔喺非商戶
+            // 表入面，Title 直接變商戶名入帳。sender 別名
+            // 身份認得嘅一律唔係商戶。
+            if let senderKey = canonicalSenderKey(raw),
+               knownSenderKeys.contains(senderKey) { continue }
             // Round66 fuzz4：以前運算子優先次序令 explicit 欄位
             // 完全唔受檢——商戶欄接錯變數傳入「HK$68」照變商戶名
             // 入帳；Title「HK$68 麥當勞」又因為含 hk$ 成行跳過，
             // 商戶明明喺度。改：帶貨幣標記嘅純金額樣候選任何欄位
             // 都跳（759 呢類裸數字商戶名照收）；非 explicit 欄位
             // 嘅裸金額樣（無字母）照舊跳；金額＋商戶名照收原樣。
-            let hasCurrencyMarker = key.contains("hk$") || key.contains("hkd")
-                || key.hasPrefix("$") || key.contains("港幣")
-                || key.contains("港元")
+            // Round77 fuzz5：外幣標記金額（US$68／USD68／¥1000／
+            // €50／68蚊）以前只有港幣標記受檢，接錯變數傳入
+            // 照變商戶名；explicit 欄位嘅小數金額（68.00）同
+            // 負金額（-68）亦唔係商戶名（759 裸整數照收）。
+            let currencyMarkers = [
+                "hk$", "us$", "nt$", "s$", "a$", "c$", "nz$",
+                "hkd", "usd", "eur", "gbp", "jpy", "cny", "rmb",
+                "twd", "sgd", "aud", "cad", "nzd", "chf", "krw",
+                "thb", "mop", "myr", "php", "vnd", "idr", "inr",
+                "¥", "￥", "€", "£", "₩", "฿", "₹", "₱", "₫",
+                "港幣", "港元", "美元", "歐元", "英鎊", "日圓",
+                "日元", "人民幣", "台幣", "澳元", "韓元", "泰銖",
+                "蚊", "元"
+            ]
+            let hasCurrencyMarker = currencyMarkers.contains {
+                key.contains($0)
+            } || key.hasPrefix("$")
+            // 淨貨幣代碼／符號（HKD／USD／港幣／¥）唔係商戶名。
+            if currencyMarkers.contains(key) || key == "$" {
+                continue
+            }
             let amountLike = BankMessageParser.parseAmountString(raw) != nil
                 && raw.rangeOfCharacter(from: .letters) == nil
-            if amountLike && (hasCurrencyMarker || !candidate.explicit) {
+            let decimalOrSignedAmount = raw.contains(".")
+                || raw.contains(",") || raw.hasPrefix("-")
+                || raw.hasPrefix("+")
+            if amountLike && (hasCurrencyMarker || !candidate.explicit
+                || decimalOrSignedAmount) {
                 continue
             }
             if hasCurrencyMarker
                 && BankMessageParser.parseAmountString(raw) != nil {
-                // 「HKD68／港幣68」呢類標記＋數字、字母淨係貨幣
-                // 代碼，parseAmountString 認到金額但有字母，上面
-                // amountLike 擋唔到。剝走貨幣字眼後冇字母先跳，
-                // 「HK$68 麥當勞」有真商戶名照收。
+                // 「HKD68／港幣68／US$68」呢類標記＋數字、字母
+                // 淨係貨幣代碼，parseAmountString 認到金額但有
+                // 字母，上面 amountLike 擋唔到。剝走貨幣字眼後
+                // 冇字母先跳，「HK$68 麥當勞」有真商戶名照收；
+                // 「元氣壽司」冇金額 parse 唔到，唔入呢度。
                 var stripped = key
-                for marker in ["hk$", "hkd", "$", "港幣", "港元"] {
+                for marker in currencyMarkers + ["$"] {
                     stripped = stripped.replacingOccurrences(
                         of: marker, with: "")
                 }
@@ -1801,6 +1988,14 @@ extension TransactionImporter {
         "za bank", "眾安", "眾安銀行", "wechat", "wechat pay", "微信",
         "alipay", "alipayhk", "支付寶", "payme", "payme by hsbc",
         "信用卡", "credit card", "debit card", "銀行", "bank"
+    ]
+
+    /// Round77 fuzz5：canonicalSenderKey 認得嘅來源身份，
+    /// 捷徑商戶候選撞中即係銀行／錢包名，唔係商戶。
+    private static let knownSenderKeys: Set<String> = [
+        "mox", "hsbc", "hangseng", "bochk", "scb", "dbs",
+        "zabank", "wallet", "payme", "alipayhk", "wechatpay",
+        "octopus"
     ]
 
     private static func cleaned(_ value: String?) -> String? {
@@ -1832,6 +2027,18 @@ extension TransactionImporter {
            plausibleYear(parsed) {
             return parsed
         }
+        // Round77 fuzz5：epoch 秒／毫秒純數字字串（捷徑日期
+        // 變數轉 Unix 時間常見）以前 parse 唔到用而家時間，
+        // 補登交易日期錯、merge 窗對唔上銀行通知。10 位秒、
+        // 13 位毫秒先認，年份照封頂，唔好將金額／電話號碼
+        // 當日期（位數唔啱就唔認）。
+        if trimmedText.allSatisfy({ $0.isNumber && $0.isASCII }),
+           (trimmedText.count == 10 || trimmedText.count == 13),
+           let value = Double(trimmedText) {
+            let epoch = trimmedText.count == 13 ? value / 1000 : value
+            let parsed = Date(timeIntervalSince1970: epoch)
+            if plausibleYear(parsed) { return parsed }
+        }
         // Round7：捷徑日期變數轉文字常見冇時區嘅 ISO（2026-12-13T01:00:00）
         // 同香港 dd/MM/yyyy，以前 parse 唔到就用而家時間，補登交易
         // 日期同待確認排序都錯晒。
@@ -1839,12 +2046,24 @@ extension TransactionImporter {
             "yyyy-MM-dd'T'HH:mm:ss.SSS",
             "yyyy-MM-dd'T'HH:mm:ss",
             "yyyy-MM-dd'T'HH:mm",
+            "yyyy-MM-dd HH:mm:ss.SSS",
             "yyyy-MM-dd HH:mm:ss",
             "yyyy-MM-dd HH:mm",
             "yyyy/MM/dd HH:mm:ss",
             "yyyy/MM/dd HH:mm",
             "dd/MM/yyyy HH:mm:ss",
             "dd/MM/yyyy HH:mm",
+            // Round77 fuzz5：12 小時制同英文月份寫法（捷徑
+            // 日期變數跟系統地區轉文字常見）以前 parse 唔到
+            // 用而家時間。
+            "dd/MM/yyyy h:mm a",
+            "yyyy/MM/dd h:mm a",
+            "d MMM yyyy HH:mm",
+            "d MMM yyyy h:mm a",
+            "MMM d, yyyy HH:mm",
+            "MMM d, yyyy h:mm a",
+            "d MMM yyyy",
+            "MMM d, yyyy",
             "yyyy年M月d日 HH:mm",
             "yyyy-MM-dd",
             "yyyy/MM/dd",
@@ -1994,7 +2213,14 @@ extension TransactionImporter {
     /// 銀行紀錄合併後只係備註帶住標記。分開兩者先分得清
     /// 「兩個同額訂閱各自產生」同「同一筆已經合併過一次」。
     static func hasRecurringFingerprint(_ transaction: LedgerTransaction) -> Bool {
-        transaction.fingerprint.hasPrefix("recurring-")
+        // Round77 fuzz5：指紋寫法變體（padded／大寫／夾零寬，
+        // 損壞匯入）以前 exact hasPrefix 認唔出係自動產生，
+        // 清掃唔掃、兩個訂閱仲可以俾 merge 路徑食一個。
+        LedgerSearch.strippingInvisibleFormatCharacters(
+            transaction.fingerprint)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .hasPrefix("recurring-")
     }
 
     /// 同一筆消費同時有點卡同通知，合併唔重複入。四條路徑：
@@ -2038,6 +2264,12 @@ extension TransactionImporter {
         // 以前 legacy／跨來源／八達通路徑冇金額下限，零元
         // candidate 可以合併入同商戶零元紀錄兼升級狀態。
         guard candidate.amountMinor > 0 else { return nil }
+        // Round77 fuzz5：candidate 日期 NaN／inf 嗰陣 interval
+        // 係 NaN，"> 1800" 比較 false，30 分鐘窗守衛俾繞過，
+        // cross-source／八達通路徑可以合併任何日期嘅同額
+        // 紀錄。壞日期唔合併，入待確認俾用戶睇。
+        guard candidate.createdAt.timeIntervalSince1970.isFinite
+        else { return nil }
         // 用金額＋時間窗做 predicate 搜尋，唔好拎最新 50 筆再逐筆
         // 篩——忙嗰陣配對嗰筆會俾 50 筆更新嘅紀錄擠走，合併唔到變重複入帳。
         // 時間窗係 ±30 分鐘同 candidate 嗰個曆日嘅聯集：通知路徑用
@@ -2159,6 +2391,8 @@ extension TransactionImporter {
                 || (existing.direction == .transfer && candidate.direction == .expense)
             if !sameDirection && !expenseTransferPair { continue }
             let interval = abs(existing.createdAt.timeIntervalSince(candidate.createdAt))
+            // Round77 fuzz5：existing 壞日期同上，唔合併。
+            if !interval.isFinite { continue }
             // Round53 fuzz3：未知／佔位商戶用 isRealMerchantName
             // 身份判斷，唔再 exact 比「未知商戶」——padded／
             // 簡體／夾零寬嘅未知寫法以前當已知商戶，similarKnown
@@ -2567,6 +2801,10 @@ extension TransactionImporter {
         // Round53 fuzz3：零／負金額唔配對，免得損壞紀錄
         // 互相標「已退款配對」污染備註兼擋住真配對。
         guard transaction.amountMinor > 0 else { return }
+        // Round77 fuzz5：壞日期唔配對，免得排序／未來守衛
+        // 比較全部 false 嗰陣亂配。
+        guard transaction.createdAt.timeIntervalSince1970.isFinite
+        else { return }
         guard BankMessageParser.isRealMerchantName(transaction.merchant) else { return }
         // 用金額做 predicate，唔好拎最新 200 筆再篩——配對嗰筆
         // 會俾更新嘅紀錄擠走。貨幣改 normalizedCode 比
@@ -2597,9 +2835,16 @@ extension TransactionImporter {
         func isNonRefundIncome(_ tx: LedgerTransaction) -> Bool {
             let haystack = LedgerSearch.normalized(
                 (tx.rawMessage ?? "") + " " + tx.note + " " + tx.merchant)
+            // Round77 fuzz5：英文／同義寫法（interest／cash
+            // back／rebate／payroll／獎金／津貼）以前漏，
+            // 銀行利息 +68 會配銀行收費 -68 當退款。
             let wording = [
-                "回贈", "現金回贈", "cashback", "薪金", "工資", "出糧",
-                "花紅", "bonus", "salary", "利息", "股息", "dividend"
+                "回贈", "現金回贈", "cashback", "cash back",
+                "cash-back", "rebate", "回扣", "薪金", "工資",
+                "出糧", "薪俸", "payroll", "wages", "花紅",
+                "獎金", "獎賞", "津貼", "補貼", "bonus",
+                "salary", "利息", "interest", "股息", "dividend",
+                "reward"
             ]
             return wording.contains { haystack.contains($0) }
         }

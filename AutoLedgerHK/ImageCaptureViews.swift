@@ -27,9 +27,19 @@ enum DuplicateDetector {
     /// 兩筆未知同金額互相出疑似重複 badge、收據配對排名
     /// 亦當已知商戶。正規化後比對，寫法變體一律認未知。
     static func isUnknownMerchant(_ merchant: String) -> Bool {
+        // Round77 fuzz5：佔位名（收據消費／銀行轉賬／語音
+        // 入帳／英文版）同未知商戶一樣唔係商戶證據——以前
+        // 兩筆收據消費同金額互相出疑似重複 badge，收據
+        // 配對排名亦當已知商戶。同 isRealMerchantName
+        // 佔位表對齊。
         let key = normalizedMerchant(merchant)
         return key == normalizedMerchant(BankMessageParser.unknownMerchant)
-            || key == "unknownmerchant" || key == "unknown"
+            || [
+                "unknownmerchant", "unknown", "未知", "不明",
+                "收據消費", "receiptpurchase",
+                "銀行轉賬", "banktransfer",
+                "語音入帳", "voiceentry", "na", "none"
+            ].contains(key)
     }
 
     static func normalizedMerchant(_ merchant: String) -> String {
@@ -81,7 +91,25 @@ enum DuplicateDetector {
         "和記電訊": "3香港", "和記電訊香港": "3香港",
         "3香港和記電訊": "3香港", "hkt": "香港電訊",
         "hkbn": "香港寬頻", "kmb": "九巴", "citybus": "城巴",
-        "uber": "uber", "deliveroo": "deliveroo", "keeta": "keeta"
+        "uber": "uber", "deliveroo": "deliveroo", "keeta": "keeta",
+        // Round77 fuzz5：常見中英 descriptor 對照以前漏——
+        // 同一筆雙通知商戶寫法唔同，疑似重複 badge 唔出、
+        // 合併 alias 證據唔成立。
+        "muji": "無印良品", "sogo": "崇光",
+        "donki": "驚安之殿堂", "dondondonki": "驚安之殿堂",
+        "唐吉訶德": "驚安之殿堂",
+        "759": "759阿信屋", "阿信屋": "759阿信屋",
+        "ok": "ok便利店", "戶戶送": "deliveroo",
+        "appleservices": "apple", "applecom": "apple",
+        "itunescom": "apple", "googleplay": "google",
+        "googleservices": "google", "spotifyab": "spotify",
+        "youtubepremium": "youtube",
+        "759store": "759阿信屋", "bestmart360": "優品360",
+        "ajiichiban": "優之良品", "japanhomecentre": "日本城",
+        "miniso": "名創優品", "matsukiyo": "松本清",
+        "shell": "蜆殼油站", "cathaypacific": "國泰航空",
+        "hktramways": "香港電車", "starferry": "天星小輪",
+        "pricerite": "實惠家居"
     ]
 
     /// ContinuousRound8：搜尋用商戶別名字段。疑似重複一早認得
@@ -128,11 +156,31 @@ enum DuplicateDetector {
             return "3香港"
         }
         // descriptor 常有尾綴 hk/limited：剝走再查一次
-        for suffix in ["hklimited", "limited", "hk"] where normalized.hasSuffix(suffix) {
-            let trimmed = String(normalized.dropLast(suffix.count))
-            if let hit = merchantAliases[trimmed] { return hit }
+        // Round77 fuzz5：中文公司／超市後綴（麥當勞有限公司／
+        // 百佳超市／惠康超級市場／麥當勞香港）以前 canonical
+        // key 唔同，疑似重複 badge 唔出。逐層剝後綴再查表；
+        // 查唔到都回剝後 key，唔同寫法收斂做同一個。剩返
+        // 少過 2 字唔剝，免得「超市」本身變空、「大集團」
+        // 變「大」亂配。
+        var key = normalized
+        let suffixes = [
+            "hklimited", "有限公司", "超級市場", "limited",
+            "corporation", "company", "holdings", "超市",
+            "集團", "公司", "香港", "inc", "ltd", "hk"
+        ]
+        var stripped = true
+        while stripped {
+            stripped = false
+            for suffix in suffixes where key.hasSuffix(suffix) {
+                let remaining = String(key.dropLast(suffix.count))
+                guard remaining.count >= 2 else { continue }
+                key = remaining
+                stripped = true
+                if let hit = merchantAliases[key] { return hit }
+                break
+            }
         }
-        return normalized
+        return key
     }
 
     /// 商戶係咪相近：正規化後相同，或者一方包含另一方（短嗰邊至少 2 個字，
@@ -162,7 +210,14 @@ enum DuplicateDetector {
         let shorterIsShortASCII = shorter.count < 4
             && shorter.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
         if shorterIsShortASCII {
-            if merchantAliases[shorter] != nil { return true }
+            // Round77 fuzz5：短 ASCII alias 喺長名中間出現
+            // （OK⊂BOOKSTORE、MTR⊂SMTRADING）以前無條件
+            // 當同一商戶，合併／退款會食錯筆；alias 要喺
+            // 開頭或者結尾先算（MTR CORPORATION／HK MTR）。
+            if merchantAliases[shorter] != nil {
+                return longer.hasPrefix(shorter)
+                    || longer.hasSuffix(shorter)
+            }
             if longer.hasPrefix(shorter) {
                 let next = longer.dropFirst(shorter.count).first
                 return next.map { !$0.isASCII } ?? false
@@ -307,7 +362,8 @@ enum DuplicateDetector {
         var wantedTriples: Set<Triple> = []
         for target in targets {
             result[ObjectIdentifier(target)] = 0
-            guard let key = groupKey(for: target) else { continue }
+            guard target.createdAt.timeIntervalSince1970.isFinite,
+                  let key = groupKey(for: target) else { continue }
             targetsByKey[key, default: []].append(target)
             wantedTriples.insert(Triple(
                 amountMinor: key.amountMinor,
@@ -319,7 +375,11 @@ enum DuplicateDetector {
 
         let wantedAmounts = Set(wantedTriples.map { $0.amountMinor })
         var candidatesByKey: [GroupKey: [LedgerTransaction]] = [:]
-        for candidate in transactions where !candidate.isTrashed {
+        // Round77 fuzz5：NaN／inf 日期候選入滑動窗排序會令
+        // 次序唔確定、計數亂；壞日期唔計疑似重複（同逐筆版
+        // abs 差比較 false 唔中一致）。
+        for candidate in transactions where !candidate.isTrashed
+            && candidate.createdAt.timeIntervalSince1970.isFinite {
             // 平嘅預篩行先：金額（Int 比較）對唔上就跳過，唔使
             // uppercased／商戶正規化；金額對上先查貨幣＋方向。
             guard wantedAmounts.contains(candidate.amountMinor) else { continue }

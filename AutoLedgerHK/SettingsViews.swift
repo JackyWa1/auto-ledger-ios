@@ -266,7 +266,11 @@ enum CSVExporter {
                     : "",
                 transaction.sender ?? "",
                 transaction.needsReview ? "是" : "否",
-                transaction.fingerprint,
+                // Overnight round79 fuzz6：指紋首尾空白匯出
+                // trim，唔好再匯入俾 sanitizedExported-
+                // Fingerprint trim 完同原交易對唔上變重複。
+                transaction.fingerprint.trimmingCharacters(
+                    in: .whitespacesAndNewlines),
                 transaction.isTrashed ? "是" : "否"
             ]
             text += "\n" + fields.map(escape).joined(separator: ",")

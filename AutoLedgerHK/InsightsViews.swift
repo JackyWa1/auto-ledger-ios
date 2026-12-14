@@ -71,8 +71,15 @@ struct TrendBucket: Identifiable, Equatable {
     var totalMinor: Int
     /// 期間交易筆數。
     var count: Int
+    /// Round78 fuzz6：未飽和 Double 總額。totalMinor 飽和
+    /// 之後兩個 bucket 真額差一倍都同 Int.max，圖表等高、
+    /// 平均／最高揀錯；比例一律跟呢個計。
+    var doubleTotalMinor: Double? = nil
 
     var id: Int { index }
+    var effectiveDoubleTotal: Double {
+        doubleTotalMinor ?? Double(totalMinor)
+    }
 }
 
 /// 趨勢窗口嘅彙總數字。
@@ -80,6 +87,11 @@ struct TrendSummary: Equatable {
     var totalMinor: Int
     /// 每個 bucket 平均（total / bucketCount，四捨五入）。
     var averageMinor: Int
+    /// Round78 fuzz6：未飽和平均（平均線比例用）。
+    var doubleAverageMinor: Double? = nil
+    var effectiveDoubleAverage: Double {
+        doubleAverageMinor ?? Double(averageMinor)
+    }
     /// 最大嗰個 bucket；同額（包括全零）取最早嗰個，結果穩定。
     var maxBucket: TrendBucket?
 }
@@ -174,7 +186,9 @@ enum TrendCalculator {
             calendar: calendar
         )
         guard count > 0 else { return [] }
-        var totals = [Int](repeating: 0, count: count)
+        // Round78 fuzz6：Double 累計——飽和 Int 逐筆加次序
+        // 依賴（封頂額加退款排邊度 bucket 總額就唔同）。
+        var totals = [Double](repeating: 0, count: count)
         var counts = [Int](repeating: 0, count: count)
 
         // PerfRound4：bucket 邊界一次過計好（count+1 個日期），
@@ -208,8 +222,7 @@ enum TrendCalculator {
                     high = mid - 1
                 }
             }
-            totals[low] = FeatureStore.saturatingAddMinor(
-                totals[low], entry.minor)
+            totals[low] += Double(entry.minor)
             counts[low] += 1
         }
 
@@ -218,8 +231,10 @@ enum TrendCalculator {
                 index: index,
                 start: boundaries[index],
                 end: boundaries[index + 1],
-                totalMinor: totals[index],
-                count: counts[index]
+                totalMinor: FeatureStore.saturatingInt(
+                    fromDouble: totals[index]),
+                count: counts[index],
+                doubleTotalMinor: totals[index]
             )
         }
     }
@@ -250,32 +265,38 @@ enum TrendCalculator {
     }
 
     static func summary(of buckets: [TrendBucket]) -> TrendSummary {
-        let total = buckets.reduce(0) {
-            FeatureStore.saturatingAddMinor($0, $1.totalMinor)
+        // Round78 fuzz6：總額／平均／最高全部跟未飽和
+        // Double——以前 total 飽和逐 bucket 加，退款 bucket
+        // 排尾同排頭總額唔同；最高同額飽和跟次序揀。
+        let doubleTotal = buckets.reduce(0.0) {
+            $0 + $1.effectiveDoubleTotal
         }
+        let total = FeatureStore.saturatingInt(fromDouble: doubleTotal)
         // Overnight round22：total 飽和到 Int.max 嗰陣
         // Double(total) 係 2^63，Int() overflow crash，
         // 經 saturatingInt 夾返。Round58 fuzz4：平均唔好用飽和
         // total 做分子——兩個 Int.max bucket 平均以前出 Int.max/2，
         // 同佔比 round34 同一類錯；逐 bucket Double 加總先除。
-        let average = buckets.isEmpty
-            ? 0
-            : FeatureStore.saturatingInt(
-                fromDouble: buckets.reduce(0.0) {
-                    $0 + Double($1.totalMinor)
-                } / Double(buckets.count))
+        let doubleAverage = buckets.isEmpty
+            ? 0.0
+            : doubleTotal / Double(buckets.count)
+        let average = FeatureStore.saturatingInt(
+            fromDouble: doubleAverage)
         // Round 8：同額取最早嗰個 bucket（舊註解寫全零回最後一個，同實際行為不符）。
         var maxBucket: TrendBucket? = nil
         for bucket in buckets {
             if let current = maxBucket {
-                if bucket.totalMinor > current.totalMinor {
+                if bucket.effectiveDoubleTotal
+                    > current.effectiveDoubleTotal {
                     maxBucket = bucket
                 }
             } else {
                 maxBucket = bucket
             }
         }
-        return TrendSummary(totalMinor: total, averageMinor: average, maxBucket: maxBucket)
+        return TrendSummary(
+            totalMinor: total, averageMinor: average,
+            doubleAverageMinor: doubleAverage, maxBucket: maxBucket)
     }
 }
 
@@ -321,7 +342,10 @@ enum BudgetCalculator {
         weekSpentMinor: Int,
         todaySpentMinor: Int,
         referenceDate: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        // Round78 fuzz6：交易版傳未飽和本月已花——已花真額
+        // 超過 Int.max 嗰陣剩額／日預算跟飽和值計會少扣一大截。
+        doubleMonthSpentMinor: Double? = nil
     ) -> Result {
         // Overnight round34：負月預算（損壞 defaults／備份）以前
         // 計出負週／日預算兼 remaining 更負；冇預算就係 0。
@@ -329,8 +353,9 @@ enum BudgetCalculator {
         let daysInMonth = calendar.range(of: .day, in: .month, for: referenceDate)?.count ?? 30
         let dayOfMonth = calendar.component(.day, from: referenceDate)
         let remainingDays = max(1, daysInMonth - dayOfMonth + 1)
-        let remaining = FeatureStore.saturatingSubtractMinor(
-            monthlyBudgetMinor, monthSpentMinor)
+        let remaining = FeatureStore.saturatingInt(
+            fromDouble: Double(monthlyBudgetMinor)
+                - (doubleMonthSpentMinor ?? Double(monthSpentMinor)))
         // Overnight round5 (Part C C8)：週預算逐日按嗰日所屬月份
         // 日數攤分（月預算 ÷ 該月日數 × 7 日加總）。以前成週用
         // 今日月份日數：跨月嗰週（例如 1/29 週一至 2/4）分子
@@ -352,8 +377,12 @@ enum BudgetCalculator {
         // daily 超出 Int 範圍嗰陣 Int() crash；經
         // saturatingInt 夾返（正常預算不變）。
         let weekly = FeatureStore.saturatingInt(fromDouble: weeklyExact)
+        // 日預算跟未飽和剩額除——remaining 飽和咗再除，
+        // 超支真額大嗰陣每日要慳返嘅數俾夾細。
         let daily = FeatureStore.saturatingInt(
-            fromDouble: Double(remaining) / Double(remainingDays))
+            fromDouble: (Double(monthlyBudgetMinor)
+                - (doubleMonthSpentMinor ?? Double(monthSpentMinor)))
+                / Double(remainingDays))
         return Result(
             monthlyBudgetMinor: monthlyBudgetMinor,
             weeklyBudgetMinor: weekly,
@@ -386,34 +415,36 @@ enum BudgetCalculator {
         let monthStart = calendar.date(from: monthComponents) ?? todayStart
         let nextMonthStart = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
 
-        var monthSpent = 0
-        var weekSpent = 0
-        var todaySpent = 0
+        // Round78 fuzz6：Double 累計——飽和 Int 逐筆加次序
+        // 依賴（封頂額＋退款排邊度已花就唔同，round22 只
+        // 防 crash 冇防次序）。顯示先 saturatingInt 夾返。
+        var monthSpent = 0.0
+        var weekSpent = 0.0
+        var todaySpent = 0.0
         for transaction in transactions {
             guard transaction.status == .confirmed,
                   !transaction.isTrashed,
                   transaction.direction == .expense else { continue }
-            let minor = FeatureStore.convertedMinor(for: transaction)
-            // Overnight round22：飽和加法（同 LedgerStats 一致），
-            // 損壞備份大量封頂額交易唔好 overflow crash 預算卡。
+            let minor = Double(FeatureStore.convertedMinor(for: transaction))
             if transaction.createdAt >= monthStart, transaction.createdAt < nextMonthStart {
-                monthSpent = FeatureStore.saturatingAddMinor(monthSpent, minor)
+                monthSpent += minor
             }
             if transaction.createdAt >= weekStart, transaction.createdAt < tomorrowStart {
-                weekSpent = FeatureStore.saturatingAddMinor(weekSpent, minor)
+                weekSpent += minor
             }
             if transaction.createdAt >= todayStart, transaction.createdAt < tomorrowStart {
-                todaySpent = FeatureStore.saturatingAddMinor(todaySpent, minor)
+                todaySpent += minor
             }
         }
 
         return calculate(
             monthlyBudgetMinor: monthlyBudgetMinor,
-            monthSpentMinor: monthSpent,
-            weekSpentMinor: weekSpent,
-            todaySpentMinor: todaySpent,
+            monthSpentMinor: FeatureStore.saturatingInt(fromDouble: monthSpent),
+            weekSpentMinor: FeatureStore.saturatingInt(fromDouble: weekSpent),
+            todaySpentMinor: FeatureStore.saturatingInt(fromDouble: todaySpent),
             referenceDate: referenceDate,
-            calendar: calendar
+            calendar: calendar,
+            doubleMonthSpentMinor: monthSpent
         )
     }
 
@@ -775,7 +806,9 @@ struct SpendingTrendCardView: View {
         let inset = chartInset
         let plotWidth = max(1, size.width - inset * 2)
         let plotHeight = max(1, size.height - chartTopPadding - chartBottomPadding)
-        let maxValue = max(1, summary.maxBucket?.totalMinor ?? 0)
+        // Round78 fuzz6：比例跟未飽和 Double——兩 bucket 都
+        // 飽和 Int.max 嗰陣以前畫到等高，真額差一倍都唔知。
+        let maxValue = max(1.0, summary.maxBucket?.effectiveDoubleTotal ?? 0)
         return buckets.enumerated().map { index, bucket in
             let x = buckets.count == 1
                 ? size.width / 2
@@ -786,7 +819,7 @@ struct SpendingTrendCardView: View {
             } else {
                 // Overnight round34：負數 bucket（退款相抵／損壞
                 // 數據）ratio 負數令點跌出圖底；夾 0...1。
-                let ratio = min(1, max(0, CGFloat(bucket.totalMinor) / CGFloat(maxValue)))
+                let ratio = min(1, max(0, CGFloat(bucket.effectiveDoubleTotal / maxValue)))
                 y = chartTopPadding + plotHeight * (1 - ratio)
             }
             return CGPoint(x: x, y: y)
@@ -798,8 +831,8 @@ struct SpendingTrendCardView: View {
         if hideBalances {
             return chartTopPadding + plotHeight / 2
         }
-        let maxValue = max(1, summary.maxBucket?.totalMinor ?? 0)
-        let ratio = min(1, max(0, CGFloat(summary.averageMinor) / CGFloat(maxValue)))
+        let maxValue = max(1.0, summary.maxBucket?.effectiveDoubleTotal ?? 0)
+        let ratio = min(1, max(0, CGFloat(summary.effectiveDoubleAverage / maxValue)))
         return chartTopPadding + plotHeight * (1 - ratio)
     }
 
@@ -1063,7 +1096,10 @@ enum MerchantRankingCalculator {
         // 而家只有入圍頭 limit 名嘅商戶先 sort 佢嘅交易俾詳情頁用。
         var grouped: [String: [LedgerTransaction]] = [:]
         var variants: [String: [String: Int]] = [:]
-        var totals: [String: Int] = [:]
+        // Round78 fuzz6：Double 累計——飽和 Int 逐筆加次序
+        // 依賴（封頂額＋退款排邊度商戶總額／名次就唔同），
+        // 兩商戶都飽和 Int.max 嗰陣佔比 50/50、名次跟名。
+        var totals: [String: Double] = [:]
         // Overnight round34：grandTotal 用 Double——Int 飽和
         // 加法下兩個 Int.max 商戶各佔 100%（加埋 200%）。
         // Round58：分母改入圍正額商戶總和（下面計）。
@@ -1083,14 +1119,12 @@ enum MerchantRankingCalculator {
             let key = merchantKey(name)
             grouped[key, default: []].append(transaction)
             let converted = FeatureStore.convertedMinor(for: transaction)
-            // Overnight round26：飽和加法，同其他總額一致。
-            totals[key] = FeatureStore.saturatingAddMinor(
-                totals[key, default: 0], converted)
+            totals[key, default: 0] += Double(converted)
             if !name.isEmpty {
                 variants[key, default: [:]][name, default: 0] += 1
             }
         }
-        var ranked: [(key: String, merchant: String, total: Int, count: Int)] = []
+        var ranked: [(key: String, merchant: String, total: Double, count: Int)] = []
         ranked.reserveCapacity(grouped.count)
         for (key, merchantTransactions) in grouped {
             // Round58 fuzz4：總額 <= 0（零額／負額損壞匯入）唔入
@@ -1120,8 +1154,8 @@ enum MerchantRankingCalculator {
                 count: merchantTransactions.count
             ))
         }
-        // 佔比分母 = 入圍商戶正額總和（Double，飽和唔影響比例）。
-        grandTotal = ranked.reduce(0.0) { $0 + Double($1.total) }
+        // 佔比分母 = 入圍商戶正額總和（未飽和 Double）。
+        grandTotal = ranked.reduce(0.0) { $0 + $1.total }
         ranked.sort {
             if $0.total != $1.total { return $0.total > $1.total }
             if $0.merchant != $1.merchant { return $0.merchant < $1.merchant }
@@ -1133,9 +1167,10 @@ enum MerchantRankingCalculator {
             MerchantRankEntry(
                 id: "merchant:" + entry.key,
                 merchant: entry.merchant,
-                totalMinor: entry.total,
+                totalMinor: FeatureStore.saturatingInt(
+                    fromDouble: entry.total),
                 count: entry.count,
-                share: grandTotal > 0 ? min(max(Double(entry.total) / grandTotal, 0), 1) : 0,
+                share: grandTotal > 0 ? min(max(entry.total / grandTotal, 0), 1) : 0,
                 transactions: (grouped[entry.key] ?? []).sorted { $0.createdAt > $1.createdAt }
             )
         }
@@ -1187,7 +1222,7 @@ struct MerchantRankingCardView: View {
                     VStack(spacing: 6) {
                         ForEach(Array(ranking.dropFirst(3).enumerated()), id: \.element.id) { offset, entry in
                             rankRow(rank: offset + 4, entry: entry,
-                                    topTotal: ranking.first?.totalMinor ?? 0)
+                                    topShare: ranking.first?.share ?? 0)
                         }
                     }
                 }
@@ -1295,8 +1330,10 @@ struct MerchantRankingCardView: View {
 
     // MARK: 排名列
 
-    private func rankRow(rank: Int, entry: MerchantRankEntry, topTotal: Int) -> some View {
-        let progress = topTotal > 0 ? Double(entry.totalMinor) / Double(topTotal) : 0
+    private func rankRow(rank: Int, entry: MerchantRankEntry, topShare: Double) -> some View {
+        // Round78 fuzz6：進度跟未飽和 share 比例——totalMinor
+        // 飽和咗之後第 4 名同第一名都 Int.max，條畫到一樣長。
+        let progress = topShare > 0 ? entry.share / topShare : 0
         return Button {
             select(entry)
         } label: {
@@ -1481,16 +1518,28 @@ struct WeeklySavingsSummary: Equatable {
     var subscriptionMonthCount: Int
     /// 今個月總支出（計訂閱佔比用）。
     var monthExpenseMinor: Int
+    /// Round78 fuzz6：未飽和今／上週總額（變化率／建議
+    /// 佔比用）。Int 欄飽和咗之後變化率俾夾細。
+    var doubleThisWeekMinor: Double? = nil
+    var doubleLastWeekMinor: Double? = nil
+    var doubleTopCategoryMinor: Double? = nil
+    var doubleSubscriptionMonthMinor: Double? = nil
+    var doubleMonthExpenseMinor: Double? = nil
+
+    var effectiveDoubleThisWeek: Double {
+        doubleThisWeekMinor ?? Double(thisWeekExpenseMinor)
+    }
+    var effectiveDoubleLastWeek: Double {
+        doubleLastWeekMinor ?? Double(lastWeekExpenseMinor)
+    }
 
     /// 今週比上週變化比例；上週零支出時 nil。
     var weekChangeRatio: Double? {
-        guard lastWeekExpenseMinor > 0 else { return nil }
-        // Round67 fuzz5：差額用 Double 計——飽和減法下今週
-        // Int.max、上週負大額嗰陣變化率俾夾細（同 round58
-        // 平均飽和同一類）。
-        return (Double(thisWeekExpenseMinor)
-            - Double(lastWeekExpenseMinor))
-            / Double(lastWeekExpenseMinor)
+        let last = effectiveDoubleLastWeek
+        guard last > 0 else { return nil }
+        // Round67 fuzz5：差額用 Double 計。Round78：分子
+        // 分母都用未飽和總額，唔好飽和咗先除。
+        return (effectiveDoubleThisWeek - last) / last
     }
 }
 
@@ -1508,56 +1557,70 @@ enum WeeklySavingsCalculator {
         let monthStart = calendar.date(from: monthComponents) ?? todayStart
         let nextMonthStart = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
 
-        var thisWeek = 0
-        var lastWeek = 0
+        // Round78 fuzz6：Double 累計——飽和 Int 逐筆加次序
+        // 依賴（封頂額＋退款排邊度今／上週總額就唔同）。
+        var thisWeek = 0.0
+        var lastWeek = 0.0
         // Overnight round45：分類按身份合併（簡體／大小寫／
         // 零寬變體係同一類，同商戶排名／搜尋同一把尺）——
         // 以前 exact 名分組，「餐飲」同「餐饮」各計一半，
         // top 分類俾第二名搶走。顯示名保留第一個乾淨寫法。
-        var categoryTotals: [String: Int] = [:]
+        var categoryTotals: [String: Double] = [:]
         // Round67 fuzz5：顯示名變體計頻——以前取第一筆遇到嘅
         // 寫法，fetch 次序（日期倒序）一變，top 分類名就喺
         // 「餐飲／餐饮」之間跳，同商戶排名取最常見寫法唔一致。
         var categoryNameVariants: [String: [String: Int]] = [:]
-        var subscriptionMonth = 0
+        var subscriptionMonth = 0.0
         var subscriptionCount = 0
-        var monthExpense = 0
+        var monthExpense = 0.0
 
         for transaction in transactions {
             guard transaction.status == .confirmed,
                   !transaction.isTrashed,
                   transaction.direction == .expense else { continue }
             let minor = FeatureStore.convertedMinor(for: transaction)
+            let doubleMinor = Double(minor)
             let date = transaction.createdAt
-            // Overnight round22：飽和加法，損壞大額數據唔 crash。
             if date >= thisWeekStart, date < tomorrowStart {
-                thisWeek = FeatureStore.saturatingAddMinor(thisWeek, minor)
-                let displayed = transaction.displayedCategoryName
+                thisWeek += doubleMinor
+                // Round78 fuzz6：冇自訂名嗰陣分類身份跟
+                // LedgerStats 同一把尺——「Dining」同「餐飲」
+                // 以前 identityKey 唔同拆兩組，top 分類俾
+                // 第二名搶走，但分類總額嗰邊一早合併咗。
+                // 有自訂名就跟自訂名身份（用戶自己嘅分類）。
+                let custom = LedgerSearch
+                    .normalizedCustomCategoryName(
+                        transaction.customCategoryName)
+                let canonical = custom.isEmpty
+                    ? LedgerStats.categoryIdentityMatch(
+                        raw: transaction.categoryRaw)
+                    : nil
+                let displayed = canonical?.rawValue
+                    ?? transaction.displayedCategoryName
                 let key = LedgerSearch.identityKey(displayed)
                 // 顯示名實質空白（categoryRaw 空／淨零寬字元）
                 // 歸返內置分類名，唔好 top 分類出個睇唔到嘅名。
                 let effectiveKey = key.isEmpty
                     ? LedgerSearch.identityKey(
-                        transaction.category.rawValue)
+                        LedgerStats.resolvedCategory(
+                            raw: transaction.categoryRaw).rawValue)
                     : key
                 let clean = LedgerSearch
                     .strippingInvisibleFormatCharacters(displayed)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let variant = clean.isEmpty
-                    ? transaction.category.rawValue
+                    ? LedgerStats.resolvedCategory(
+                        raw: transaction.categoryRaw).rawValue
                     : clean
                 categoryNameVariants[effectiveKey, default: [:]][
                     variant, default: 0] += 1
-                categoryTotals[effectiveKey, default: 0] =
-                    FeatureStore.saturatingAddMinor(
-                        categoryTotals[effectiveKey, default: 0], minor)
+                categoryTotals[effectiveKey, default: 0] += doubleMinor
             }
             if date >= lastWeekStart, date < thisWeekStart {
-                lastWeek = FeatureStore.saturatingAddMinor(lastWeek, minor)
+                lastWeek += doubleMinor
             }
             if date >= monthStart, date < nextMonthStart {
-                monthExpense = FeatureStore.saturatingAddMinor(
-                    monthExpense, minor)
+                monthExpense += doubleMinor
                 // 分類身份判定：categoryRaw 寫法變體（「 訂閱 」／
                 // 「订阅」／"Subscriptions"，備份還原）以前 exact
                 // 比對唔中，訂閱總額靜靜少計；同分類總額嘅
@@ -1574,8 +1637,7 @@ enum WeeklySavingsCalculator {
                         transaction.categoryRaw, "Subscriptions")
                     || LedgerSearch.equal(
                         transaction.categoryRaw, "Subscription") {
-                    subscriptionMonth = FeatureStore.saturatingAddMinor(
-                        subscriptionMonth, minor)
+                    subscriptionMonth += doubleMinor
                     subscriptionCount += 1
                 }
             }
@@ -1603,15 +1665,25 @@ enum WeeklySavingsCalculator {
                     < (categoryDisplayNames[$1.key] ?? $1.key)
             }.first
         return WeeklySavingsSummary(
-            thisWeekExpenseMinor: thisWeek,
-            lastWeekExpenseMinor: lastWeek,
+            thisWeekExpenseMinor: FeatureStore.saturatingInt(
+                fromDouble: thisWeek),
+            lastWeekExpenseMinor: FeatureStore.saturatingInt(
+                fromDouble: lastWeek),
             topCategoryName: top.flatMap {
                 categoryDisplayNames[$0.key]
             },
-            topCategoryMinor: top?.value ?? 0,
-            subscriptionMonthMinor: subscriptionMonth,
+            topCategoryMinor: FeatureStore.saturatingInt(
+                fromDouble: top?.value ?? 0),
+            subscriptionMonthMinor: FeatureStore.saturatingInt(
+                fromDouble: subscriptionMonth),
             subscriptionMonthCount: subscriptionCount,
-            monthExpenseMinor: monthExpense
+            monthExpenseMinor: FeatureStore.saturatingInt(
+                fromDouble: monthExpense),
+            doubleThisWeekMinor: thisWeek,
+            doubleLastWeekMinor: lastWeek,
+            doubleTopCategoryMinor: top?.value,
+            doubleSubscriptionMonthMinor: subscriptionMonth,
+            doubleMonthExpenseMinor: monthExpense
         )
     }
 }
@@ -1761,23 +1833,33 @@ struct WeeklySavingsCardView: View {
             )
         }
         if !hideBalances, let ratio = summary.weekChangeRatio, ratio > 0.2, let topName = summary.topCategoryName {
-            let over = FeatureStore.saturatingSubtractMinor(thisWeek, lastWeek)
+            let over = FeatureStore.saturatingInt(
+                fromDouble: summary.effectiveDoubleThisWeek
+                    - summary.effectiveDoubleLastWeek)
             return AppLanguage.text(
                 "今週比上週多使咗 \(FeatureStore.maskedBalanceText(over))，主要係「\(topName)」。下週試下將「\(topName)」壓返去上週水平，已經慳到呢筆。",
                 "You spent \(FeatureStore.maskedBalanceText(over)) more than last week, mostly on \(DisplayNames.localized(topName)). Bringing \(DisplayNames.localized(topName)) back to last week's level next week saves that amount."
             )
         }
-        if !hideBalances, summary.monthExpenseMinor > 0,
-           summary.subscriptionMonthMinor > 0,
-           Double(summary.subscriptionMonthMinor) / Double(summary.monthExpenseMinor) > 0.1 {
+        if !hideBalances,
+           (summary.doubleMonthExpenseMinor
+                ?? Double(summary.monthExpenseMinor)) > 0,
+           (summary.doubleSubscriptionMonthMinor
+                ?? Double(summary.subscriptionMonthMinor)) > 0,
+           (summary.doubleSubscriptionMonthMinor
+                ?? Double(summary.subscriptionMonthMinor))
+            / (summary.doubleMonthExpenseMinor
+                ?? Double(summary.monthExpenseMinor)) > 0.1 {
             return AppLanguage.text(
                 "今個月訂閱已經佔支出一成以上（\(FeatureStore.maskedBalanceText(summary.subscriptionMonthMinor))），抽時間睇下有冇唔再用嘅訂閱可以取消。",
                 "Subscriptions are over 10% of this month's spending (\(FeatureStore.maskedBalanceText(summary.subscriptionMonthMinor))). Worth checking for ones you no longer use."
             )
         }
         if !hideBalances, let topName = summary.topCategoryName,
-           thisWeek > 0,
-           Double(summary.topCategoryMinor) / Double(thisWeek) > 0.4 {
+           summary.effectiveDoubleThisWeek > 0,
+           (summary.doubleTopCategoryMinor
+                ?? Double(summary.topCategoryMinor))
+            / summary.effectiveDoubleThisWeek > 0.4 {
             return AppLanguage.text(
                 "今週「\(topName)」佔咗支出四成以上，係最值得落手嘅一環；定個上限俾佢，慳錢效果最明顯。",
                 "\(DisplayNames.localized(topName)) is over 40% of this week's spending — capping that one category will help most."
@@ -1879,14 +1961,17 @@ struct BudgetDayWeekMonthCardView: View {
                         "Monthly = your set budget (HKD converted to display currency)"
                     )
                 )
-                if result.isOverBudget {
+                // Round78 fuzz6：隱藏結餘嗰陣「已經超支 ****」
+                // 本身洩露預算狀態（同 AI alertText round34
+                // 同一把尺），成段收起。
+                if result.isOverBudget && !hideBalances {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                             .foregroundStyle(Theme.expense)
                         Text(AppLanguage.text(
-                            "本月已經超支 \(FeatureStore.maskedBalanceText(-result.remainingMinor))，日預算變負數，之後每日要慳返先追得返。",
-                            "Over budget by \(FeatureStore.maskedBalanceText(-result.remainingMinor)) this month; the daily allowance is negative until you catch up."
+                            "本月已經超支 \(FeatureStore.maskedBalanceText(LedgerFormat.magnitudeMinor(result.remainingMinor)))，日預算變負數，之後每日要慳返先追得返。",
+                            "Over budget by \(FeatureStore.maskedBalanceText(LedgerFormat.magnitudeMinor(result.remainingMinor))) this month; the daily allowance is negative until you catch up."
                         ))
                         .font(.caption)
                         .foregroundStyle(Theme.text)
@@ -1901,8 +1986,13 @@ struct BudgetDayWeekMonthCardView: View {
     private func budgetRow(title: String, spentMinor: Int, budgetMinor: Int, formula: String) -> some View {
         // C10：hideBalances 以前宣告咗冇用，%／進度條／顏色
         // （≥80% 橙、超支紅）照洩露預算使用比例。
+        // Round78 fuzz6：日預算負數（已超支）嗰陣
+        // progressFraction 回 0，條空咗但顏色紅——睇落似
+        // 未用。負預算即係爆晒，條填滿。
         let fraction = hideBalances ? 0
-            : BudgetCalculator.progressFraction(spentMinor: spentMinor, budgetMinor: budgetMinor)
+            : (budgetMinor < 0 ? 1.0
+                : BudgetCalculator.progressFraction(
+                    spentMinor: spentMinor, budgetMinor: budgetMinor))
         let percentText = hideBalances ? "****"
             : (budgetMinor > 0
                 ? String(format: "%.0f%%", Double(spentMinor) / Double(budgetMinor) * 100)

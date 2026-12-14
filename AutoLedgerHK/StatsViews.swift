@@ -140,17 +140,23 @@ struct StatsView: View {
         var isCurrent: Bool
         var segments: [LedgerStats.CategoryTotal]
         var total: Int
+        /// Round78 fuzz6：未飽和總額（柱高比例用）。
+        var doubleTotal: Double? = nil
         var id: Date { month }
+        var effectiveDoubleTotal: Double {
+            doubleTotal ?? Double(total)
+        }
     }
 
     // v4.1.16：一次計齊圖表＋分類＋商戶排名，之後拖拉／吸附動畫直接用快取。
     private struct Snapshot {
         var bars: [MonthBar]
-        var maxBarTotal: Int
+        var maxBarDoubleTotal: Double = 1
         var legendCategories: [ExpenseCategory]
         var segmentColors: [ExpenseCategory: Color]
         var categoryTotals: [LedgerStats.CategoryTotal]
         var grandTotal: Int
+        var grandDoubleTotal: Double = 0
         var merchantRanking: [MerchantTotal]
         var expenseTotal: Int
         var transfers: [LedgerTransaction]
@@ -169,6 +175,10 @@ struct StatsView: View {
         // 日期／方向／狀態，或者匯率更新，都要令快取失效。
         var transactionSignature: String
         var customCategorySignature: String
+        // Round78 fuzz6：快取要跟日走——app 開住過午夜／
+        // 月尾，periodOffset 冇變、交易簽名冇變，舊快取
+        // 嘅「今日／今月」柱同標籤停喺尋日唔失效。
+        var dayStamp: Date
     }
 
     private final class SnapshotCache {
@@ -186,23 +196,29 @@ struct StatsView: View {
             language: appLanguage,
             currency: displayCurrency,
             transactionSignature: LedgerStats.signature(transactions: transactions),
-            customCategorySignature: FeatureStore.customCategories
-                .map { $0.name + $0.colorHex + $0.icon }
-                .joined(separator: "|")
+            // Round78 fuzz6：欄位長度前綴——以前 name+color+
+            // icon 直接黐埋加「|」，改名／改色令邊界移位嗰陣
+            // 簽名可以一樣（同 round67 交易簽名同一類撞），
+            // 圖例顏色唔更新。
+            customCategorySignature: StatsChartMath
+                .lengthPrefixedSignature(fields:
+                    FeatureStore.customCategories.flatMap {
+                        [$0.name, $0.colorHex, $0.icon]
+                    }),
+            dayStamp: Calendar.current.startOfDay(for: Date())
         )
         if snapshotCache.key == key, let cached = snapshotCache.value {
             return cached
         }
         let bars = periodBars
         let confirmed = periodConfirmed
-        var legendTotals: [ExpenseCategory: Int] = [:]
+        var legendTotals: [ExpenseCategory: Double] = [:]
         var colors: [ExpenseCategory: Color] = [:]
         for bar in bars {
-            for segment in bar.segments where segment.total > 0 {
-                legendTotals[segment.category, default: 0] =
-                    FeatureStore.saturatingAddMinor(
-                        legendTotals[segment.category, default: 0],
-                        segment.total)
+            for segment in bar.segments
+            where segment.effectiveDoubleTotal > 0 {
+                legendTotals[segment.category, default: 0] +=
+                    segment.effectiveDoubleTotal
                 if colors[segment.category] == nil {
                     colors[segment.category] = segmentColor(segment.category)
                 }
@@ -214,7 +230,8 @@ struct StatsView: View {
         }
         let computed = Snapshot(
             bars: bars,
-            maxBarTotal: max(1, bars.map { $0.total }.max() ?? 1),
+            maxBarDoubleTotal: max(
+                1.0, bars.map { $0.effectiveDoubleTotal }.max() ?? 1),
             // Round 8：圖例同額按分類名排，次序穩定。
             legendCategories: legendTotals.sorted {
                 if $0.value != $1.value { return $0.value > $1.value }
@@ -223,6 +240,8 @@ struct StatsView: View {
             segmentColors: colors,
             categoryTotals: totals,
             grandTotal: LedgerStats.total(confirmed, direction: direction),
+            grandDoubleTotal: LedgerStats.doubleTotal(
+                confirmed, direction: direction),
             merchantRanking: merchantRanking,
             expenseTotal: LedgerStats.total(confirmed, direction: .expense),
             transfers: confirmed.filter { $0.direction == .transfer },
@@ -246,7 +265,7 @@ struct StatsView: View {
                 let confirmed = confirmedInRange(start: day, end: end)
                 let isToday = calendar.isDate(day, inSameDayAs: today)
                 let label = isToday ? AppLanguage.text("今日", "Today", code: appLanguage) : StatsView.dayMonthLabel(day)
-                bars.append(MonthBar(month: day, label: label, isCurrent: isToday, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction)))
+                bars.append(MonthBar(month: day, label: label, isCurrent: isToday, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction), doubleTotal: LedgerStats.doubleTotal(confirmed, direction: direction)))
             }
             return bars
         }
@@ -259,14 +278,14 @@ struct StatsView: View {
                 let confirmed = confirmedInRange(start: monday, end: end)
                 let isCurrent = calendar.isDate(monday, inSameDayAs: currentMonday)
                 let label = isCurrent ? AppLanguage.text("今周", "This week", code: appLanguage) : StatsView.dayMonthLabel(monday)
-                bars.append(MonthBar(month: monday, label: label, isCurrent: isCurrent, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction)))
+                bars.append(MonthBar(month: monday, label: label, isCurrent: isCurrent, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction), doubleTotal: LedgerStats.doubleTotal(confirmed, direction: direction)))
             }
             return bars
         }
         for offset in stride(from: periodOffset - 5, through: periodOffset, by: 1) {
             let month = LedgerFormat.month(byAdding: offset, to: Date())
             let confirmed = LedgerStats.confirmed(ledgerTransactions, in: month)
-            bars.append(MonthBar(month: month, label: LedgerFormat.shortMonthTitle(month), isCurrent: offset == 0, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction)))
+            bars.append(MonthBar(month: month, label: LedgerFormat.shortMonthTitle(month), isCurrent: offset == 0, segments: LedgerStats.categoryTotals(confirmed, direction: direction), total: LedgerStats.total(confirmed, direction: direction), doubleTotal: LedgerStats.doubleTotal(confirmed, direction: direction)))
         }
         return bars
     }
@@ -484,7 +503,7 @@ struct StatsView: View {
         StatsChartCardView(
             title: chartTitle,
             bars: snapshot.bars,
-            maxBarTotal: snapshot.maxBarTotal,
+            maxBarDoubleTotal: snapshot.maxBarDoubleTotal,
             legendCategories: snapshot.legendCategories,
             segmentColors: snapshot.segmentColors,
             hideBalances: hideBalances,
@@ -597,9 +616,13 @@ struct StatsView: View {
                 } else {
                     // Overnight round22：佔比用最大餘數法加埋 100%
                     // （見 LedgerStats.categorySharePercents）。
+                    // Round78 fuzz6：佔比跟未飽和 Double——
+                    // 兩類都飽和 Int.max 嗰陣以前出 50/50。
                     let sharePercents = LedgerStats.categorySharePercents(
-                        totals: snapshot.categoryTotals.map { $0.total },
-                        grandTotal: snapshot.grandTotal)
+                        doubleTotals: snapshot.categoryTotals.map {
+                            $0.effectiveDoubleTotal
+                        },
+                        grandDoubleTotal: snapshot.grandDoubleTotal)
                     ForEach(Array(snapshot.categoryTotals.enumerated()),
                             id: \.element.id) { index, item in
                         breakdownRow(item, snapshot: snapshot,
@@ -732,7 +755,8 @@ struct StatsView: View {
 
     // v4.1.10：分類行照 Ching 款——色點＋logo＋名＋金額＋%＋›，下面幼進度條用分類色。
     private func breakdownRow(_ item: LedgerStats.CategoryTotal, snapshot: Snapshot, sharePercent: Int) -> some View {
-        let percent = snapshot.grandTotal > 0 ? Double(item.total) / Double(snapshot.grandTotal) : 0
+        let percent = snapshot.grandDoubleTotal > 0
+            ? item.effectiveDoubleTotal / snapshot.grandDoubleTotal : 0
         let rowColor = snapshot.segmentColors[item.category] ?? segmentColor(item.category)
         return VStack(spacing: 8) {
             HStack(spacing: 9) {
@@ -797,14 +821,26 @@ enum StatsChartMath {
         let divisor = CurrencyMinorUnits.divisor(for: displayCurrency)
         let dollars = Double(totalMinor) / divisor
         if abs(dollars) >= 1000 {
-            var text = String(format: "$%.2fK", dollars / 1000.0)
-            if text.hasSuffix("0K") {
-                text = String(text.dropLast(2)) + "K"
+            // Round78 fuzz6：加 M／B 級——以前 $1,500,000
+            // 柱頂寫「$1500K」、999,999.99 四捨五入寫
+            // 「$1000K」，闊過柱又唔啱級。揀級嗰陣預留
+            // 四捨五入升級（999.995K 直接入 M）。
+            let units: [(scale: Double, suffix: String)] = [
+                (1e9, "B"), (1e6, "M"), (1e3, "K")
+            ]
+            for unit in units
+            where abs(dollars) >= unit.scale * 0.999995 {
+                var text = String(
+                    format: "$%.2f%@", dollars / unit.scale,
+                    unit.suffix)
+                if text.hasSuffix("0" + unit.suffix) {
+                    text = String(text.dropLast(2)) + unit.suffix
+                }
+                if text.hasSuffix(".0" + unit.suffix) {
+                    text = String(text.dropLast(3)) + unit.suffix
+                }
+                return text
             }
-            if text.hasSuffix(".0K") {
-                text = String(text.dropLast(3)) + "K"
-            }
-            return text
         }
         let code = CurrencyMinorUnits.normalizedCode(displayCurrency)
         let full = LedgerTransaction.format(
@@ -826,21 +862,41 @@ enum StatsChartMath {
     /// 以前每段 max(比例, 2pt)：分類多／有負數分類相抵嗰陣
     /// 段高總和超過柱高，柱頂衝出圖表、比例亦走樣。而家按
     /// 正額段比例縮放去柱高；2pt 最小段高只喺塞得落先用。
+    /// Round78 fuzz6：欄位長度前綴簽名（快取 key 用）——
+    /// 欄位本身有分隔符嗰陣邊界唔會撞。
+    static func lengthPrefixedSignature(fields: [String]) -> String {
+        fields.map { "\($0.utf8.count):\($0)" }
+            .joined(separator: "|")
+    }
+
     static func segmentHeights(segmentTotals: [Int],
                                barTotal: Int,
                                barHeight: Double) -> [Double] {
-        guard barTotal > 0 else {
-            return segmentTotals.map { _ in 0 }
+        segmentHeights(
+            doubleSegmentTotals: segmentTotals.map { Double($0) },
+            barDoubleTotal: Double(barTotal),
+            barHeight: barHeight)
+    }
+
+    /// Round78 fuzz6：Double 版段高——段總額飽和咗之後
+    /// 比例救唔返；barHeight 非有限（NaN／inf）以前出
+    /// NaN 高度俾 SwiftUI frame，而家當 4pt 最小柱。
+    static func segmentHeights(doubleSegmentTotals: [Double],
+                               barDoubleTotal: Double,
+                               barHeight: Double) -> [Double] {
+        guard barDoubleTotal > 0, barDoubleTotal.isFinite else {
+            return doubleSegmentTotals.map { _ in 0 }
         }
-        let positiveSum = segmentTotals.reduce(0.0) {
-            $0 + Double(max(0, $1))
+        let positiveSum = doubleSegmentTotals.reduce(0.0) {
+            $0 + ($1.isFinite ? max(0, $1) : 0)
         }
-        guard positiveSum > 0 else {
-            return segmentTotals.map { _ in 0 }
+        guard positiveSum > 0, positiveSum.isFinite else {
+            return doubleSegmentTotals.map { _ in 0 }
         }
-        let target = max(barHeight, 4)
-        let proportional = segmentTotals.map {
-            $0 > 0 ? target * Double($0) / positiveSum : 0
+        let target = barHeight.isFinite ? max(barHeight, 4) : 4
+        let proportional = doubleSegmentTotals.map {
+            $0 > 0 && $0.isFinite
+                ? target * $0 / positiveSum : 0
         }
         let withMinimum = proportional.map {
             $0 > 0 ? max($0, 2) : 0
@@ -866,7 +922,7 @@ enum StatsChartMath {
 private struct StatsChartCardView: View {
     var title: String
     var bars: [StatsView.MonthBar]
-    var maxBarTotal: Int
+    var maxBarDoubleTotal: Double = 1
     var legendCategories: [ExpenseCategory]
     var segmentColors: [ExpenseCategory: Color]
     var hideBalances: Bool
@@ -981,7 +1037,10 @@ private struct StatsChartCardView: View {
         // 幾多；改全部等高佔位柱（仍可撳揀期，金額已遮罩）。
         // 同一個 VStack 入面用條件分支，唔好 early return 另一種
         // view type（some View opaque type 唔容許）。
-        let barHeight = chartHeight * CGFloat(bar.total) / CGFloat(maxBarTotal)
+        // Round78 fuzz6：柱高跟未飽和 Double——兩期都飽和
+        // Int.max 嗰陣以前等高，真額差一倍都唔知。
+        let barHeight = chartHeight
+            * CGFloat(bar.effectiveDoubleTotal / maxBarDoubleTotal)
         return VStack(spacing: 0) {
             Spacer(minLength: 0)
             if hideBalances {
@@ -997,8 +1056,10 @@ private struct StatsChartCardView: View {
                 // 加埋等於柱高（負數段 0、多分類唔衝出圖表）。
                 let segments = Array(bar.segments.reversed())
                 let heights = StatsChartMath.segmentHeights(
-                    segmentTotals: segments.map { $0.total },
-                    barTotal: bar.total,
+                    doubleSegmentTotals: segments.map {
+                        $0.effectiveDoubleTotal
+                    },
+                    barDoubleTotal: bar.effectiveDoubleTotal,
                     barHeight: Double(barHeight))
                 VStack(spacing: 0) {
                     ForEach(Array(segments.enumerated()),
@@ -1128,13 +1189,14 @@ struct AIInsightsView: View {
     }
 
     private var monthChangePercent: Double {
-        if previousMonthExpenseMinor <= 0 {
-            return 0
-        }
-        // Round67 fuzz5：差額 Double 計，飽和減法會夾細升幅。
-        return (Double(currentMonthExpenseMinor)
-            - Double(previousMonthExpenseMinor))
-            / Double(previousMonthExpenseMinor) * 100.0
+        // Round78 fuzz6：分子分母都用未飽和 Double 總額——
+        // 兩月都飽和 Int.max 嗰陣以前變化率出 0%。
+        let previous = LedgerStats.doubleTotal(
+            previousMonthConfirmed, direction: .expense)
+        guard previous > 0 else { return 0 }
+        let current = LedgerStats.doubleTotal(
+            currentMonthConfirmed, direction: .expense)
+        return (current - previous) / previous * 100.0
     }
 
     private var dailyAverageMinor: Int {
@@ -1178,7 +1240,9 @@ struct AIInsightsView: View {
         if budgetDisplayMinor <= 0 {
             return 0
         }
-        return min(max(Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor), 0), 1.0)
+        return min(max(LedgerStats.doubleTotal(
+            currentMonthConfirmed, direction: .expense)
+            / Double(budgetDisplayMinor), 0), 1.0)
     }
 
     private var categoryTotals: [LedgerStats.CategoryTotal] {
@@ -1216,6 +1280,7 @@ struct AIInsightsView: View {
     private struct CategoryIncrease {
         var category: ExpenseCategory
         var increase: Int
+        var doubleIncrease: Double = 0
         /// 上月冇／負數嗰陣百分比冇意義（以前硬寫 +100%）；nil 顯示「上個月未有」。
         var percent: Double?
         /// Round58 fuzz4：上月嗰類係淨退款（負數）唔係「未有」，
@@ -1227,23 +1292,26 @@ struct AIInsightsView: View {
         let currentTotals = LedgerStats.categoryTotals(currentMonthConfirmed, direction: .expense)
         let previousTotals = LedgerStats.categoryTotals(previousMonthConfirmed, direction: .expense)
         var best: CategoryIncrease? = nil
-        for item in currentTotals where item.total > 0 {
-            // Round58：今月嗰類本身淨退款（負數）唔係「使多咗」，
-            // 以前負數比更負嘅上月大都當最大升幅出提示。
-            var previousTotal = 0
+        for item in currentTotals where item.effectiveDoubleTotal > 0 {
+            // Round58：今月嗰類本身淨退款（負數）唔係「使多咗」。
+            // Round78 fuzz6：升幅跟未飽和 Double——兩月嗰類
+            // 都飽和 Int.max 嗰陣以前升幅計做 0，提示唔出。
+            var previousTotal = 0.0
             for previousItem in previousTotals where previousItem.category == item.category {
-                previousTotal = previousItem.total
+                previousTotal = previousItem.effectiveDoubleTotal
             }
-            // Overnight round34：飽和總額減負數分類 plain 減法 overflow crash。
-            let increase = FeatureStore.saturatingSubtractMinor(item.total, previousTotal)
-            if increase > 0 {
-                let percent: Double? = previousTotal > 0 ? Double(increase) / Double(previousTotal) * 100.0 : nil
+            let doubleIncrease = item.effectiveDoubleTotal - previousTotal
+            let increase = FeatureStore.saturatingInt(
+                fromDouble: doubleIncrease)
+            if doubleIncrease > 0 {
+                let percent: Double? = previousTotal > 0
+                    ? doubleIncrease / previousTotal * 100.0 : nil
                 if let existing = best {
-                    if increase > existing.increase {
-                        best = CategoryIncrease(category: item.category, increase: increase, percent: percent, previousWasNegative: previousTotal < 0)
+                    if doubleIncrease > existing.doubleIncrease {
+                        best = CategoryIncrease(category: item.category, increase: increase, doubleIncrease: doubleIncrease, percent: percent, previousWasNegative: previousTotal < 0)
                     }
                 } else {
-                    best = CategoryIncrease(category: item.category, increase: increase, percent: percent, previousWasNegative: previousTotal < 0)
+                    best = CategoryIncrease(category: item.category, increase: increase, doubleIncrease: doubleIncrease, percent: percent, previousWasNegative: previousTotal < 0)
                 }
             }
         }
@@ -1748,9 +1816,16 @@ struct AIInsightsView: View {
                 .fontWeight(.bold)
                 .foregroundStyle(Theme.secondaryText)
             if categoryTotals.isEmpty {
-                Text(aiMonthOffset == 0
-                    ? t("今個月未有支出，分類佔比 0%。", "No spending this month yet — category share 0%.")
-                    : monthLabel + t("未有支出，分類佔比 0%。", " had no spending — category share 0%."))
+                // Round78 fuzz6：分類全零（相抵／零金額）唔係
+                // 未有支出（round67 修咗統計卡同觀察句，漏咗
+                // AI 分類卡同商戶卡）。
+                Text(currentMonthConfirmed.contains(where: {
+                        $0.direction == .expense
+                    })
+                    ? t("呢個月支出相抵或零金額，分類總額係 0。", "Spending this month nets to zero by category.")
+                    : (aiMonthOffset == 0
+                        ? t("今個月未有支出，分類佔比 0%。", "No spending this month yet — category share 0%.")
+                        : monthLabel + t("未有支出，分類佔比 0%。", " had no spending — category share 0%.")))
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             } else {
@@ -1770,7 +1845,10 @@ struct AIInsightsView: View {
     }
 
     private func categoryBarRow(_ item: LedgerStats.CategoryTotal) -> some View {
-        let share = currentMonthExpenseMinor > 0 ? Double(item.total) / Double(currentMonthExpenseMinor) : 0
+        let grandDouble = LedgerStats.doubleTotal(
+            currentMonthConfirmed, direction: .expense)
+        let share = grandDouble > 0
+            ? item.effectiveDoubleTotal / grandDouble : 0
         // Round13：以前分類名固定 64pt 闊，英文長名（Entertainment／
         // Subscription）預設字級已經截斷，AX 更嚴重，進度條亦俾
         // 右邊金額擠到得返一截。改兩行：名＋%・金額一行，條全闊一行。
@@ -1808,10 +1886,17 @@ struct AIInsightsView: View {
                 .fontWeight(.bold)
                 .foregroundStyle(Theme.secondaryText)
             if topMerchants.isEmpty {
-                Text((aiMonthOffset == 0
-                    ? t("今個月未有商戶支出，總額 ", "No merchant spending this month, total ")
-                    : monthLabel + t("未有商戶支出，總額 ", " had no merchant spending, total "))
-                    + FeatureStore.maskedBalanceText(0) + "。")
+                // Round78 fuzz6：商戶全零／淨退款俾排名擋走
+                // 唔係未有商戶支出，總額亦唔一定係 0。
+                Text(currentMonthConfirmed.contains(where: {
+                        $0.direction == .expense
+                    })
+                    ? t("呢個月商戶支出相抵或零金額，排唔到名，總額 ", "Merchant spending nets to zero this month, total ")
+                        + FeatureStore.maskedBalanceText(currentMonthExpenseMinor) + "。"
+                    : (aiMonthOffset == 0
+                        ? t("今個月未有商戶支出，總額 ", "No merchant spending this month, total ")
+                        : monthLabel + t("未有商戶支出，總額 ", " had no merchant spending, total "))
+                        + FeatureStore.maskedBalanceText(0) + "。")
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             } else {
