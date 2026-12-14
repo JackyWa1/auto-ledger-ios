@@ -895,7 +895,21 @@ enum LedgerSearch {
         "评": "評", "论": "論", "讲": "講", "访": "訪", "谈": "談",
         "验": "驗", "词": "詞", "厂": "廠", "压": "壓", "库": "庫",
         "庙": "廟", "废": "廢", "异": "異", "弃": "棄", "归": "歸",
-        "彻": "徹", "径": "徑"
+        "彻": "徹", "径": "徑",
+        // Overnight round86 fuzz4：AI 簡體問法常用字以前唔
+        // folding——「待确认几笔／多少钱」嘅确／几／笔對唔上
+        // 本機分支嘅待確認／幾多／幾筆，簡體問題入咗記帳
+        // 模式都答唔對題。只入無歧義字。
+        "确": "確", "几": "幾", "笔": "筆",
+        // Overnight round85 fuzz4：香港異體字同簡體財務字
+        // 以前唔 folding——滙豐（銀行正式寫法）同匯豐、
+        // 樂悠咭同樂悠卡、贖回／咨询／仓库／运输／闲鱼／
+        // 花呗／差饷同繁體係兩個身份，戶口結餘拆開、搜尋
+        // 搵唔到。只入無歧義字（干／发／里／面照舊唔入）。
+        "滙": "匯", "咭": "卡", "赎": "贖", "询": "詢",
+        "仓": "倉", "输": "輸", "闲": "閒", "呗": "唄",
+        "饷": "餉", "麪": "麵", "裏": "裡", "麽": "麼",
+        "牀": "床", "枱": "檯", "爱": "愛", "咨": "諮"
     ]
 
     /// Overnight round42：不可見格式字元（零寬空格／連接符、
@@ -927,10 +941,49 @@ enum LedgerSearch {
             }))
     }
 
+    /// Overnight round85 fuzz4：地區數字（阿拉伯／波斯／
+    /// 天城／孟加拉／泰文，同 CSV round79／Watch round83
+    /// 一把尺）以前搜尋／身份唔認——打「٣٤٢٫٥٠」搵唔到
+    /// 342.50、戶口名夾地區數字同 ASCII 寫法拆身份。
+    /// 阿拉伯小數／千分分隔符一齊轉做 .／,。冇呢啲字
+    /// 原樣回，唔逐筆砌新字串。
+    static func normalizingRegionalDigits(_ value: String) -> String {
+        func digitValue(_ scalar: Unicode.Scalar) -> UInt32? {
+            switch scalar.value {
+            case 0x0660...0x0669: return scalar.value - 0x0660
+            case 0x06F0...0x06F9: return scalar.value - 0x06F0
+            case 0x0966...0x096F: return scalar.value - 0x0966
+            case 0x09E6...0x09EF: return scalar.value - 0x09E6
+            case 0x0E50...0x0E59: return scalar.value - 0x0E50
+            default: return nil
+            }
+        }
+        guard value.unicodeScalars.contains(where: {
+            digitValue($0) != nil || $0.value == 0x066B
+                || $0.value == 0x066C
+        }) else { return value }
+        var result = ""
+        result.reserveCapacity(value.count)
+        for scalar in value.unicodeScalars {
+            if let digit = digitValue(scalar) {
+                result.append(Character(
+                    UnicodeScalar(0x30 + digit)!))
+            } else if scalar.value == 0x066B {
+                result.append(".")
+            } else if scalar.value == 0x066C {
+                result.append(",")
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
     static func normalized(_ value: String) -> String {
-        let folded = strippingInvisibleFormatCharacters(value.folding(
-            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-            locale: nil))
+        let folded = normalizingRegionalDigits(
+            strippingInvisibleFormatCharacters(value.folding(
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                locale: nil)))
         // 冇簡體／異體字就原樣回，唔使逐字砌新字串。
         guard folded.contains(where: {
             simplifiedToTraditional[$0] != nil
@@ -941,16 +994,27 @@ enum LedgerSearch {
     /// 查詢分詞：空白（連全形空格、換行）分隔；標籤慣用嘅
     /// 開頭「#」剝走（打 #旅行 同打旅行一樣）。
     static func tokens(_ query: String) -> [String] {
-        query
-            .components(separatedBy: .whitespacesAndNewlines)
-            .map { raw -> String in
+        // Overnight round85 fuzz4：頓號／分號／直線都係
+        // 用戶貼上多詞搜尋嘅分隔符（「麥當勞、餐飲」以前
+        // 成個 token 搵唔到）；逗號唔切，金額千分位要用。
+        // 重複 token 去重——貼上重複幾千次以前逐筆交易
+        // 逐個 token 重掃 haystack，結果唔變但卡死列表。
+        var seen: Set<String> = []
+        return query
+            .components(separatedBy: CharacterSet
+                .whitespacesAndNewlines
+                .union(CharacterSet(charactersIn: "、；;｜|")))
+            .compactMap { raw -> String? in
                 var token = raw
                 while token.hasPrefix("#") || token.hasPrefix("＃") {
                     token.removeFirst()
                 }
-                return normalized(token)
+                let normalizedToken = normalized(token)
+                guard !normalizedToken.isEmpty,
+                      seen.insert(normalizedToken).inserted
+                else { return nil }
+                return normalizedToken
             }
-            .filter { !$0.isEmpty }
     }
 
     /// 空查詢（包括淨係空格）= 冇搜尋，全部中。
@@ -989,6 +1053,16 @@ enum LedgerSearch {
         let strippedHaystack = punctuationStripped(haystack)
         return queryTokens.allSatisfy { token in
             if haystack.contains(token) { return true }
+            // Overnight round85 fuzz4：帶貨幣符號嘅 token
+            // （$1000／€342.50）唔可以用標點剝除後備——
+            // 剝走符號剩返裸金額，任何幣別都中，round85
+            // 金額標記跟幣別嘅限制俾繞過。符號要 exact 中
+            // （欄位一早有相符幣別嘅符號寫法）。
+            if token.contains(where: {
+                "$¥￥€£₩฿₹₱₫".contains($0)
+            }) {
+                return false
+            }
             let strippedToken = punctuationStripped(token)
             return !strippedToken.isEmpty
                 && strippedHaystack.contains(strippedToken)
@@ -1098,7 +1172,16 @@ enum LedgerSearch {
             fields.append(DisplayNames.chinese(transaction.destinationAccount))
             fields.append(AccountBalanceCalculator.canonicalAccountName(
                 transaction.destinationAccount))
+            fields.append(contentsOf: AccountBalanceCalculator
+                .accountSearchAliases(
+                    for: transaction.destinationAccount))
         }
+        // Overnight round85 fuzz4：銀行戶口中英全名別名
+        // （HSBC／匯豐銀行／Hang Seng Bank Limited）同
+        // 結餘身份同一把尺——存 HSBC 打「匯豐」以前搵唔到，
+        // 篩選／結餘合併咗搜尋又拆開。
+        fields.append(contentsOf: AccountBalanceCalculator
+            .accountSearchAliases(for: transaction.accountName))
         fields.append(contentsOf:
             DuplicateDetector.searchAliasFields(for: transaction.merchant))
         for tag in tags {
@@ -1117,46 +1200,91 @@ enum LedgerSearch {
             // ContinuousRound8：「$342.50」／「HK$342.50」／
             // 「342.50元」係香港人打金額嘅慣用寫法，以前得
             // 「HKD 342.50」同裸數字中。
-            let numericText = formatted
-                .replacingOccurrences(of: transaction.currencyCode
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .uppercased() + " ", with: "")
-            fields.append("$" + numericText)
-            fields.append("HK$" + numericText)
-            fields.append(numericText + "元")
-            fields.append(numericText.replacingOccurrences(of: ",", with: "") + "元")
-            // Overnight round61 fuzz3：金額黐住貨幣寫法以前
-            // 搵唔到——「HKD342.50／342.50HKD／342.50港幣／
-            // 港幣342.50／342.50蚊」（小數蚊以前只有整數先有
-            // 欄位）。港幣／港元只限 HKD 交易，唔好 USD 交易
-            // 搜港幣都中；「342蚊」照舊唔中 342.50（欄位係
-            // 342.50蚊，唔係 342蚊）。
+            // Overnight round85 fuzz4：貨幣標記要跟返交易
+            // 幣別——以前任何幣別都加 HK$／$／元／蚊欄位，
+            // JPY 1,000 搜「HK$1000／1000蚊」都中、EUR 搜
+            // 「$342」都中，同 round61 港幣只限 HKD、
+            // round82 蚊只認港幣同一把尺。貨幣代碼用
+            // normalizedCode（全形「ＨＫＤ」／夾零寬／
+            // 小寫以前 numericText 剝唔走前綴、港幣欄位
+            // 又出唔到）。外幣符號／中文名（US$／¥／€／
+            // 美元／日圓）以前搜唔到，一併補齊。
+            let code = CurrencyMinorUnits.normalizedCode(
+                transaction.currencyCode)
+            let numericText = code.isEmpty
+                ? formatted.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                : String(formatted.dropFirst(code.count + 1))
             let compactNumeric = numericText
                 .replacingOccurrences(of: ",", with: "")
-            fields.append(numericText + "蚊")
-            fields.append(compactNumeric + "蚊")
-            let code = transaction.currencyCode
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .uppercased()
+            let dollarCurrencies: Set<String> = [
+                "HKD", "USD", "SGD", "AUD", "CAD", "TWD",
+                "NZD", "MOP"
+            ]
+            if dollarCurrencies.contains(code) {
+                fields.append("$" + numericText)
+                fields.append("$" + compactNumeric)
+            }
+            // 符號標記：相符幣別先入，唔好 ¥ 中晒日圓同
+            // 人民幣以外嘅交易（¥ 本身兩幣共用，照舊兩邊入）。
+            let symbolMarkers: [String: [String]] = [
+                "HKD": ["HK$"], "USD": ["US$"], "TWD": ["NT$"],
+                "SGD": ["S$"], "AUD": ["A$", "AU$"],
+                "CAD": ["C$", "CA$"], "NZD": ["NZ$"],
+                "JPY": ["¥", "JP¥"], "CNY": ["¥", "CN¥", "RMB"],
+                "EUR": ["€"], "GBP": ["£"], "KRW": ["₩"],
+                "THB": ["฿"], "INR": ["₹"], "PHP": ["₱"],
+                "VND": ["₫"], "MYR": ["RM"]
+            ]
+            for marker in symbolMarkers[code] ?? [] {
+                fields.append(marker + numericText)
+                fields.append(marker + compactNumeric)
+            }
+            // 中文貨幣名黐住金額（港幣342.50／342.50美元）。
+            let chineseMarkers: [String: [String]] = [
+                "HKD": ["港幣", "港元"], "USD": ["美元", "美金"],
+                "JPY": ["日圓", "日元"], "CNY": ["人民幣"],
+                "EUR": ["歐元"], "GBP": ["英鎊"],
+                "KRW": ["韓元", "韓幣"], "THB": ["泰銖", "泰幣"],
+                "TWD": ["台幣", "新台幣"], "MOP": ["澳門幣"],
+                "AUD": ["澳元", "澳幣"], "CAD": ["加元", "加幣"],
+                "SGD": ["新加坡元", "坡幣"], "NZD": ["紐元"],
+                "MYR": ["馬幣", "令吉"], "PHP": ["披索"],
+                "INR": ["盧比"], "VND": ["越南盾"],
+                "IDR": ["印尼盾"], "CHF": ["瑞士法郎"]
+            ]
+            for marker in chineseMarkers[code] ?? [] {
+                fields.append(marker + numericText)
+                fields.append(marker + compactNumeric)
+                fields.append(numericText + marker)
+                fields.append(compactNumeric + marker)
+            }
+            // Overnight round61 fuzz3：金額黐住貨幣寫法
+            // （HKD342.50／342.50HKD）；「342蚊」照舊唔中
+            // 342.50（欄位係 342.50蚊，唔係 342蚊）。
+            if code == "HKD" {
+                fields.append(numericText + "蚊")
+                fields.append(compactNumeric + "蚊")
+            }
+            if ["HKD", "CNY", "TWD", "MOP"].contains(code) {
+                fields.append(numericText + "元")
+                fields.append(compactNumeric + "元")
+            }
             if !code.isEmpty {
                 fields.append(code + numericText)
                 fields.append(code + compactNumeric)
                 fields.append(numericText + code)
                 fields.append(compactNumeric + code)
             }
-            if code == "HKD" {
-                fields.append(numericText + "港幣")
-                fields.append(compactNumeric + "港幣")
-                fields.append("港幣" + numericText)
-                fields.append("港幣" + compactNumeric)
-                fields.append(numericText + "港元")
-                fields.append(compactNumeric + "港元")
-            }
             let major = transaction.amountMajor
             if major == major.rounded() && major < 9_000_000_000_000_000 {
                 fields.append(String(Int(major)))
-                fields.append(String(Int(major)) + "元")
-                fields.append(String(Int(major)) + "蚊")
+                if ["HKD", "CNY", "TWD", "MOP"].contains(code) {
+                    fields.append(String(Int(major)) + "元")
+                }
+                if code == "HKD" {
+                    fields.append(String(Int(major)) + "蚊")
+                }
             }
         }
         return fields
@@ -1168,14 +1296,39 @@ enum LedgerSearch {
 enum LedgerFilter {
     static let all = "全部"
 
+    /// Overnight round85 fuzz4：「全部」寫法變體（padded／
+    /// 全形／All／空）以前 exact 對唔上，isFiltering 當
+    /// 篩緊、apply 又逐維篩到一筆都冇——篩選狀態只要
+    /// 經還原／手改／英文介面寫法入嚟就成個列表空白。
+    /// 方向標籤同理認轉賬／Transfer／expense 變體。
+    static func isAll(_ value: String) -> Bool {
+        ["", "全部", "all"].contains(
+            LedgerSearch.identityKey(value))
+    }
+
+    static func canonicalDirectionLabel(
+        _ value: String
+    ) -> String? {
+        switch LedgerSearch.identityKey(value) {
+        case "支出", "expense", "expenses":
+            return TransactionDirection.expense.label
+        case "收入", "income", "incomes":
+            return TransactionDirection.income.label
+        case "轉帳", "轉賬", "transfer", "transfers":
+            return TransactionDirection.transfer.label
+        default:
+            return nil
+        }
+    }
+
     static func isFiltering(searchText: String,
                             category: String,
                             account: String,
                             directionLabel: String,
                             tag: String) -> Bool {
         LedgerSearch.isActive(searchText)
-            || category != all || account != all
-            || directionLabel != all || tag != all
+            || !isAll(category) || !isAll(account)
+            || !isAll(directionLabel) || !isAll(tag)
     }
 
     static func apply(_ transactions: [LedgerTransaction],
@@ -1190,9 +1343,16 @@ enum LedgerFilter {
         // 身份 key 全部計一次。以前逐筆重新分詞查詢、兩邊一齊
         // folding、tagsFor 仲 call 兩次（標籤篩選＋搜尋欄位）。
         let queryTokens = LedgerSearch.tokens(searchText)
-        let categoryKey = category == all
+        let categoryKey = isAll(category)
             ? nil : LedgerSearch.identityKey(category)
-        let tagKey = tag == all ? nil : LedgerSearch.identityKey(tag)
+        let tagKey = isAll(tag) ? nil : LedgerSearch.identityKey(tag)
+        let accountFilter = isAll(account) ? nil : account
+        // 認唔到嘅方向寫法照舊 exact 比（唔估），認得嘅
+        // 變體先正規化做 label。
+        let directionFilter = isAll(directionLabel)
+            ? nil
+            : (canonicalDirectionLabel(directionLabel)
+                ?? directionLabel)
         return transactions.filter { transaction in
             if let categoryKey {
                 // 跟畫面顯示嘅分類（自訂優先）：以前 raw 同自訂任一
@@ -1204,7 +1364,7 @@ enum LedgerFilter {
                     return false
                 }
             }
-            if account != all {
+            if let account = accountFilter {
                 // 轉賬兩邊戶口都算：篩八達通要見到增值入八達通嗰筆。
                 // ContinuousRound8：跟戶口身份比對——篩「現金」
                 // 要包埋存做 "Cash" 嘅交易、篩「Mox」包埋 "mox"，
@@ -1229,7 +1389,8 @@ enum LedgerFilter {
                     return false
                 }
             }
-            if directionLabel != all && transaction.direction.label != directionLabel {
+            if let directionFilter,
+               transaction.direction.label != directionFilter {
                 return false
             }
             // 標籤只攞一次，標籤篩選同搜尋欄位共用。
@@ -1813,7 +1974,9 @@ extension TransactionImporter {
         "wechat": "wechatpay", "wechatpay": "wechatpay",
         "微信": "wechatpay", "微信支付": "wechatpay",
         "octopus": "octopus", "octopuscard": "octopus",
-        "joyyou": "octopus", "樂悠咭": "octopus",
+        // Overnight round85：咭→卡 folding 後 key 用正規化
+        // 寫法，唔係樂悠咭 sender 身份會斷（round77）。
+        "joyyou": "octopus", "樂悠卡": "octopus",
         "八達通": "octopus", "八達通卡": "octopus",
         // Round77 fuzz5：全名／其他錢包寫法。
         "thehongkongandshanghaibankingcorporation": "hsbc",

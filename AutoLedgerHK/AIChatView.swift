@@ -605,6 +605,13 @@ struct AIChatView: View {
                     && scalar.value != 0x180E
                     && scalar.value != 0x2028
                     && scalar.value != 0x2029
+                    // Overnight round86 fuzz4：tag 字元／
+                    // 變體選擇符可以夾帶睇唔到嘅指示入
+                    // prompt，一齊剝走。
+                    && !(0xFE00...0xFE0F).contains(scalar.value)
+                    && !(0xE0100...0xE01EF).contains(scalar.value)
+                    && !(0xE0000...0xE007F).contains(scalar.value)
+                    && scalar.value != 0x034F
                     && scalar != "\u{300C}" && scalar != "\u{300D}"
                     && scalar != "\""
                     && (scalar.value == 0x0A
@@ -660,6 +667,18 @@ struct AIChatView: View {
                 || scalar.value == 0x00AD
                 || scalar.value == 0x061C
                 || scalar.value == 0x180E
+                // Overnight round86 fuzz4：變體選擇符／tag
+                // 字元／grapheme joiner／Hangul filler／
+                // braille blank 以前夾喺數字中間（「5\u{FE0F}00」
+                // 睇落 500、抽做 5 同 0）照顯示。
+                || (0xFE00...0xFE0F).contains(scalar.value)
+                || (0xE0100...0xE01EF).contains(scalar.value)
+                || (0xE0000...0xE007F).contains(scalar.value)
+                || scalar.value == 0x034F
+                || scalar.value == 0x115F || scalar.value == 0x1160
+                || scalar.value == 0x3164 || scalar.value == 0xFFA0
+                || scalar.value == 0x2800
+                || scalar.value == 0x17B4 || scalar.value == 0x17B5
         }) { return false }
         // Overnight round54：貨幣互換——以前抽數器唔睇
         // 貨幣，AI 將「HKD 500」寫成「USD 500」數字啱就
@@ -745,7 +764,20 @@ struct AIChatView: View {
             #"\[[0-9][0-9,]*(?:\.[0-9]+)?\]"#,
             #"(?i)[0-9]\s*(?:CR|DR)\b"#,
             // - 字母 O 扮零「5OO／1O,OOO」抽做 5／1。
-            #"[0-9][Oo]+(?![a-z])|[Oo][0-9]"#
+            #"[0-9][Oo]+(?![a-z])|[Oo][0-9]"#,
+            // Overnight round86 fuzz4：
+            // - 歐洲小數逗號「5,00」抽數器剝逗號變 500，
+            //   本機有 500 就俾 5.00 意思嘅作數過關；
+            //   歐洲千分點「5.000」抽做 5.0 同理。
+            //   本機答案一律 1,234.56 寫法，出現即拒絕。
+            #"[0-9],[0-9]{1,2}(?![0-9])"#,
+            #"[0-9]\.[0-9]{3}(?![0-9])"#,
+            // - 基點「50 bps／50 basis points」=0.5%，
+            //   以前抽做金額 50 同百分比／金額互換；
+            //   「5成」=50%、「八折」同理抽唔到／抽錯。
+            #"(?i)[0-9]\s*(?:bps|basis\s+points?|per\s+mille)\b"#,
+            #"[0-9]\s*成(?![本交功就])"#,
+            #"[0-9一二兩三四五六七八九十]\s*折"#
         ]
         if bypassPatterns.contains(where: {
             aiText.range(of: $0, options: .regularExpression) != nil
@@ -872,10 +904,16 @@ struct AIChatView: View {
         let upper = (text.applyingTransform(
             .fullwidthToHalfwidth, reverse: false) ?? text).uppercased()
         var found: Set<String> = []
+        // Overnight round86 fuzz4：補齊 app 認得嘅其餘
+        // 18 種貨幣——以前「SEK 500／PLN 500」本機係
+        // HKD 500 都照過（清單只有 24 種，匯率表有 42 種）。
         let codes = ["HKD", "USD", "JPY", "KRW", "CNY", "EUR",
                      "GBP", "THB", "TWD", "SGD", "AUD", "CAD",
                      "MOP", "NZD", "CHF", "MYR", "PHP", "IDR",
-                     "VND", "INR", "AED", "KWD", "BHD", "OMR"]
+                     "VND", "INR", "AED", "KWD", "BHD", "OMR",
+                     "SEK", "NOK", "DKK", "PLN", "CZK", "HUF",
+                     "TRY", "ZAR", "MXN", "BRL", "SAR", "QAR",
+                     "LKR", "PKR", "BDT", "MMK", "KHR", "BND"]
         for code in codes
         where upper.range(
             of: "\\b" + code + "\\b",
@@ -904,7 +942,19 @@ struct AIChatView: View {
             ("令吉", "MYR"), ("盧比", "INR"), ("披索", "PHP"),
             ("越南盾", "VND"), ("印尼盾", "IDR"),
             ("HK DOLLARS", "HKD"), ("HONG KONG DOLLARS", "HKD"),
-            ("US DOLLARS", "USD"), ("JAPANESE YEN", "JPY")
+            ("US DOLLARS", "USD"), ("JAPANESE YEN", "JPY"),
+            // Overnight round86 fuzz4：簡體貨幣名＋其餘
+            // 符號——以前「500人民币／500欧元／₺500」
+            // 本機 HKD 500 照過（別名表只有繁體）。
+            ("港币", "HKD"), ("人民币", "CNY"), ("欧元", "EUR"),
+            ("英镑", "GBP"), ("韩元", "KRW"), ("泰铢", "THB"),
+            ("新台币", "TWD"), ("台币", "TWD"), ("澳门币", "MOP"),
+            ("纽币", "NZD"), ("马币", "MYR"), ("卢比", "INR"),
+            ("日圆", "JPY"), ("韩币", "KRW"), ("泰币", "THB"),
+            ("澳币", "AUD"), ("加币", "CAD"),
+            ("₺", "TRY"), ("₽", "RUB"), ("₴", "UAH"),
+            ("₸", "KZT"), ("₼", "AZN"), ("₾", "GEL"),
+            ("₿", "BTC")
         ]
         let wordAliases: [(String, String)] = [
             ("yen", "JPY"), ("won", "KRW"), ("baht", "THB"),
@@ -913,7 +963,18 @@ struct AIChatView: View {
             ("pesos", "PHP"), ("dong", "VND"),
             ("franc", "CHF"), ("francs", "CHF"),
             ("dirham", "AED"), ("dirhams", "AED"),
-            ("dinar", "KWD"), ("dinars", "KWD")
+            ("dinar", "KWD"), ("dinars", "KWD"),
+            // Overnight round86 fuzz4：縮寫貨幣（成字先認，
+            // 唔好俾 normal 入面嘅 rm 誤中）。
+            ("rm", "MYR"), ("rp", "IDR"), ("rs", "INR"),
+            ("kr", "SEK"), ("zł", "PLN"), ("kč", "CZK"),
+            ("lira", "TRY"), ("ruble", "RUB"), ("rouble", "RUB"),
+            ("hryvnia", "UAH"), ("krona", "SEK"),
+            ("krone", "DKK"), ("zloty", "PLN"),
+            ("forint", "HUF"), ("rand", "ZAR"),
+            ("real", "BRL"), ("reais", "BRL"),
+            ("riyal", "SAR"), ("taka", "BDT"),
+            ("kyat", "MMK"), ("riel", "KHR")
         ]
         for (alias, code) in wordAliases
         where upper.range(
@@ -977,7 +1038,7 @@ struct AIChatView: View {
         //   負號（「HKD -500」）、文字負號（minus／negative／
         //   負500）以前全部抽做正數。
         // - 百分比補 per-cent／pct／pc 寫法。
-        let currency = "(?:HKD|USD|JPY|KRW|CNY|EUR|GBP|THB|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|KWD|BHD|OMR|HK\\$|US\\$|NT\\$|S\\$|A\\$|C\\$|NZ\\$|\\$|¥|€|£|₩|฿|₹|₱|₫)"
+        let currency = "(?:HKD|USD|JPY|KRW|CNY|EUR|GBP|THB|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|KWD|BHD|OMR|SEK|NOK|DKK|PLN|CZK|HUF|TRY|ZAR|MXN|BRL|SAR|QAR|LKR|PKR|BDT|MMK|KHR|BND|HK\\$|US\\$|NT\\$|S\\$|A\\$|C\\$|NZ\\$|\\$|¥|€|£|₩|฿|₹|₱|₫|₺|₽|₴|₸|₼|₾|₿)"
         let pattern = "(-|minus|negative|負)?\\s*(?:"
             + currency + ")?\\s*(-)?\\s*([0-9]+(?:\\.[0-9]+)?)"
             + "(\\s*(?:%|percent|per[- ]cent|pct|pc\\b|p\\.c\\.))?"

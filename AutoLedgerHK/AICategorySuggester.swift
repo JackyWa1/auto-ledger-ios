@@ -142,6 +142,13 @@ enum AICategorySuggester {
                     && $0.value != 0x180E
                     && $0.value != 0x2028
                     && $0.value != 0x2029
+                    // Overnight round86 fuzz4：tag 字元／
+                    // 變體選擇符夾帶睇唔到嘅指示入 prompt，
+                    // 同 geminiPrompt 消毒同一把尺剝走。
+                    && !(0xFE00...0xFE0F).contains($0.value)
+                    && !(0xE0100...0xE01EF).contains($0.value)
+                    && !(0xE0000...0xE007F).contains($0.value)
+                    && $0.value != 0x034F
                     && $0 != "「" && $0 != "」"
                     // Overnight round74：其他引號一齊剝走，
                     // cache key 同 prompt 寫法一致。
@@ -230,7 +237,27 @@ enum AICategorySuggester {
     /// 由 Gemini 回覆抽出分類：先試全文完全相符，唔得就睇下入面係咪
     /// 只包含一個清單入面嘅分類名（例如「餐飲。」）。多過一個／一個都冇就當未知。
     static func parseSuggestion(_ text: String) -> ExpenseCategory? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round86 fuzz4：零寬／tag 字元夾喺否定
+        // 詞中間（「唔\u{200B}係餐飲」）以前否定檢查對唔
+        // 上、分類名照中，當建議寫入交易；全形英文
+        // （Ｄｉｎｉｎｇ）就認唔出白燒一次 call。入口先
+        // 剝不可見字元＋全形摺半形，同其他 AI 入口一致。
+        let cleaned = String(text.unicodeScalars.filter { scalar in
+            !(0x200B...0x200F).contains(scalar.value)
+                && !(0x202A...0x202E).contains(scalar.value)
+                && !(0x2060...0x2069).contains(scalar.value)
+                && !(0xFE00...0xFE0F).contains(scalar.value)
+                && !(0xE0000...0xE007F).contains(scalar.value)
+                && scalar.value != 0xFEFF
+                && scalar.value != 0x00AD
+                && scalar.value != 0x061C
+                && scalar.value != 0x180E
+                && scalar.value != 0x034F
+        }.map { Character($0) })
+        let halfWidth = cleaned.applyingTransform(
+            .fullwidthToHalfwidth, reverse: false) ?? cleaned
+        let trimmed = halfWidth
+            .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(
                 charactersIn: "。、；,.!！？?：:「」『』\"\"''"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -284,7 +311,24 @@ enum AICategorySuggester {
             || trimmed.lowercased().hasPrefix("no ")
             || trimmed.lowercased().contains("not ")
             || trimmed.lowercased().contains("never")
-            || trimmed.lowercased().contains("avoid") {
+            || trimmed.lowercased().contains("avoid")
+            // Overnight round86 fuzz4：不確定／英文未知
+            // 夾分類名（「大概餐飲／unknown, dining／
+            // maybe dining」）以前照當建議；「未必係／
+            // 唔太似」同理係排除／猶豫，唔係建議。
+            || trimmed.contains("未必") || trimmed.contains("唔太似")
+            || trimmed.contains("不太像") || trimmed.contains("大概")
+            || trimmed.contains("估計") || trimmed.contains("估计")
+            || trimmed.contains("似乎") || trimmed.contains("好似")
+            || trimmed.contains("疑似") || trimmed.contains("應該係")
+            || trimmed.contains("应该是")
+            || trimmed.lowercased().contains("unknown")
+            || trimmed.lowercased().contains("unsure")
+            || trimmed.lowercased().contains("maybe")
+            || trimmed.lowercased().contains("probably")
+            || trimmed.lowercased().contains("perhaps")
+            || trimmed.lowercased().contains("likely")
+            || trimmed.lowercased().contains("not sure") {
             return nil
         }
         var found = Set(suggestableCategories.filter {

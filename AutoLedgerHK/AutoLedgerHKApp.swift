@@ -15,6 +15,15 @@ struct AutoLedgerHKApp: App {
     }()
 
     init() {
+        // Overnight round87 fuzz4：私隱 bool 變體寫法
+        // （"是"/"on"/數字）寫返真 Bool，令 @AppStorage
+        // 讀者（隱私遮蓋、列表金額、設定開關）同
+        // FeatureStore fail-closed getter 一致，唔好
+        // 一邊遮一邊出。
+        SettingsBoolPolicy.normalize(
+            defaults: .standard, key: "hideBalances")
+        SettingsBoolPolicy.normalize(
+            defaults: .standard, key: "faceIDEnabled")
         // v4.1.126：前景都彈 banner（冇 delegate 前景唔顯示）。
         UNUserNotificationCenter.current().delegate = ForegroundNotificationDelegate.shared
         #if DEBUG

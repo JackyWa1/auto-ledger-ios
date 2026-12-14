@@ -618,7 +618,15 @@ enum FeatureStore {
     }
 
     static var hideBalances: Bool {
-        get { defaults.bool(forKey: "hideBalances") }
+        // Overnight round87 fuzz4：型別變體（"是"/"on"）
+        // 以前 bool(forKey:) 回 false，開咗隱藏都照出金額；
+        // 認得照認、認唔到 fail-closed 當開住（見
+        // SettingsBoolPolicy，Widget round83 同一把尺）。
+        get {
+            SettingsBoolPolicy.value(
+                stored: defaults.object(forKey: "hideBalances"),
+                failClosed: true)
+        }
         set { defaults.set(newValue, forKey: "hideBalances") }
     }
 
@@ -628,13 +636,27 @@ enum FeatureStore {
         // 同一筆錢喺唔同畫面差 100 倍。
         get {
             // Round8：逐筆換算都讀呢度，已正規化就唔砌新字串。
-            let stored = CurrencyMinorUnits.normalizedCode(
-                defaults.string(forKey: "displayCurrency") ?? "HKD")
+            let raw = defaults.string(forKey: "displayCurrency")
+                ?? "HKD"
+            // Overnight round87 fuzz4：符號／中文寫法
+            // （HK$／港幣／S$，手寫 defaults／舊設定）
+            // 以前原樣回傳，換算認唔到跌 1.0、Picker 空白，
+            // 同備份還原 round79 嘅正規化唔一致；經同一把
+            // 尺認返。三字大寫代碼係常態，快路徑直回。
+            if raw.count == 3,
+               raw.unicodeScalars.allSatisfy({
+                   $0.value >= 65 && $0.value <= 90
+               }) {
+                return raw
+            }
+            let stored = ChingCSVImporter
+                .normalizedCurrencyCode(raw)
             return stored.isEmpty ? "HKD" : stored
         }
         set {
-            defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-                         forKey: "displayCurrency")
+            defaults.set(
+                ChingCSVImporter.normalizedCurrencyCode(newValue),
+                forKey: "displayCurrency")
         }
     }
 
@@ -791,8 +813,14 @@ enum FeatureStore {
         // Overnight round42：零寬／雙向控制字元唔係 whitespace，
         // trim 唔走——「\u{200B}家庭」以前係另一個帳本、淨零寬
         // 字元嘅名仲入到清單變睇唔到嘅帳本。寫入前剝走。
+        // Overnight round85 fuzz4：內部連續空白／換行／tab
+        // 壓做一個空格（同戶口名 canonical 一把尺）——
+        // 貼上「家庭\n帳」以前顯示名帶換行、picker 兩行，
+        // 身份又同「家庭 帳」一樣，清單寫法同交易寫法
+        // 永遠對唔上眼。
         LedgerSearch.strippingInvisibleFormatCharacters(name)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// ContinuousRound8：帳本身份 key。LedgersView 新增嗰陣一早
@@ -920,7 +948,15 @@ enum FeatureStore {
     }
 
     static var faceIDEnabled: Bool {
-        get { defaults.bool(forKey: "faceIDEnabled") }
+        // Overnight round87 fuzz4：同 hideBalances——型別
+        // 變體以前回 false，開咗鎖都唔鎖；認唔到
+        // fail-closed 當開住（驗證唔到嗰陣鎖定畫面有
+        // 密碼後備同說明，唔會入唔到）。
+        get {
+            SettingsBoolPolicy.value(
+                stored: defaults.object(forKey: "faceIDEnabled"),
+                failClosed: true)
+        }
         set { defaults.set(newValue, forKey: "faceIDEnabled") }
     }
 
@@ -1300,8 +1336,189 @@ enum AccountBalanceCalculator {
         "微信支付": "WeChat Pay", "微信": "WeChat Pay",
         "支付寶": "AlipayHK", "支付寶香港": "AlipayHK",
         "payme by hsbc": "PayMe",
-        "wechat-pay": "WeChat Pay", "alipay-hk": "AlipayHK"
+        "wechat-pay": "WeChat Pay", "alipay-hk": "AlipayHK",
+        // Overnight round85 fuzz4：preset 寫法變體以前變
+        // 多個戶口——樂悠咭（key 經咭→卡 folding）／
+        // JoyYou 同 parser 八達通入帳拆開、Pay Me／
+        // WeChat Pay HK（app 正式名）同 preset 拆開、
+        // 現金戶口／銀行戶口同泛稱 preset 拆開。
+        "樂悠卡": "八達通", "joyyou": "八達通",
+        "joy you": "八達通",
+        "pay me": "PayMe", "pay-me": "PayMe",
+        "wechat pay hk": "WeChat Pay",
+        "微信支付香港": "WeChat Pay",
+        "支付寶hk": "AlipayHK",
+        "現金戶口": "現金", "cash account": "現金",
+        "銀行戶口": "銀行", "bank account": "銀行"
     ]
+
+    /// Overnight round85 fuzz4：銀行戶口中英全名身份。
+    /// sender 身份 round77 一早認得 HSBC＝匯豐銀行＝
+    /// Hang Seng Bank Limited，但戶口身份冇——手動加
+    /// 「匯豐銀行」、匯入「HSBC」、月結單「The Hongkong
+    /// and Shanghai Banking Corporation Limited」係
+    /// 三個戶口，結餘／期初／篩選全部拆開。只認成個名
+    /// 等值（compact 後查表＋公司後綴逐層剝），唔剝
+    /// card／信用卡後綴——恒生信用卡同恒生銀行照舊係
+    /// 兩個戶口。顯示名保留用戶寫法，只合併身份。
+    private static let bankIdentityAliases: [String: String] = [
+        "hsbc": "hsbc", "匯豐": "hsbc", "匯豐銀行": "hsbc",
+        "thehongkongandshanghaibankingcorporation": "hsbc",
+        "hongkongandshanghaibankingcorporation": "hsbc",
+        "hangseng": "hangseng", "恒生": "hangseng",
+        "恒生銀行": "hangseng",
+        "bochk": "bochk", "bankofchina": "bochk",
+        "中銀": "bochk", "中銀香港": "bochk",
+        "中國銀行": "bochk", "中國銀行香港": "bochk",
+        "standardchartered": "scb", "scb": "scb",
+        "渣打": "scb", "渣打銀行": "scb",
+        "dbs": "dbs", "星展": "dbs", "星展銀行": "dbs",
+        "za": "zabank", "zabank": "zabank",
+        "眾安": "zabank", "眾安銀行": "zabank",
+        "mox": "mox", "moxbank": "mox",
+        "bankofeastasia": "bea", "bea": "bea",
+        "東亞": "bea", "東亞銀行": "bea",
+        "dahsing": "dahsing", "大新": "dahsing",
+        "大新銀行": "dahsing",
+        "chonghing": "chonghing", "創興": "chonghing",
+        "創興銀行": "chonghing",
+        "fubon": "fubon", "富邦": "fubon", "富邦銀行": "fubon",
+        "shanghaicommercial": "shacom",
+        "上海商業銀行": "shacom", "上商": "shacom",
+        "chiyu": "chiyu", "集友": "chiyu", "集友銀行": "chiyu",
+        "nanyangcommercial": "ncb", "ncb": "ncb",
+        "南洋商業銀行": "ncb",
+        "icbcasia": "icbcasia", "工銀亞洲": "icbcasia",
+        "中國工商銀行亞洲": "icbcasia",
+        "ccbasia": "ccbasia", "建銀亞洲": "ccbasia",
+        "中國建設銀行亞洲": "ccbasia",
+        "bankofcommunications": "bocom",
+        "交通銀行": "bocom", "交銀香港": "bocom",
+        "cmbwinglung": "winglung", "winglung": "winglung",
+        "招商永隆銀行": "winglung", "永隆銀行": "winglung",
+        "publicbank": "publicbank", "大眾銀行": "publicbank",
+        "ocbc": "ocbc", "華僑銀行": "ocbc",
+        "citibank": "citi", "citi": "citi", "花旗銀行": "citi",
+        "livi": "livi", "livibank": "livi",
+        "welab": "welab", "welabbank": "welab",
+        "antbank": "antbank", "螞蟻銀行": "antbank",
+        "fusionbank": "fusionbank", "富融銀行": "fusionbank",
+        "paobank": "paobank", "平安壹賬通銀行": "paobank",
+        "airstarbank": "airstar", "天星銀行": "airstar"
+    ]
+
+    /// 銀行身份 key（認唔到回 nil）。公司後綴逐層剝再
+    /// 查表；bank／銀行後綴只喺剝完查到表先算，免得
+    /// 「ABC Bank」同「ABC」亂合併。
+    private static func bankIdentityKey(
+        forCanonicalName name: String
+    ) -> String? {
+        var compact = String(LedgerSearch.identityKey(name)
+            .filter { $0.isLetter || $0.isNumber })
+        if let hit = bankIdentityAliases[compact] {
+            return hit
+        }
+        let corporateSuffixes = [
+            "有限公司", "limited", "corporation", "company",
+            "hongkong", "香港", "ltd", "hk"
+        ]
+        var stripped = true
+        while stripped {
+            stripped = false
+            for suffix in corporateSuffixes
+            where compact.hasSuffix(suffix) {
+                let remaining = String(
+                    compact.dropLast(suffix.count))
+                let minimum = suffix == "hk" ? 3 : 2
+                guard remaining.count >= minimum else {
+                    continue
+                }
+                compact = remaining
+                stripped = true
+                if let hit = bankIdentityAliases[compact] {
+                    return hit
+                }
+                break
+            }
+        }
+        for suffix in ["bank", "銀行"]
+        where compact.hasSuffix(suffix) {
+            let remaining = String(
+                compact.dropLast(suffix.count))
+            if let hit = bankIdentityAliases[remaining] {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    /// 搜尋用銀行別名欄位：存 HSBC 打「匯豐」都要中，
+    /// 同結餘身份同一把尺。認唔到回空。
+    static func accountSearchAliases(
+        for raw: String
+    ) -> [String] {
+        guard let identity = bankIdentityKey(
+            forCanonicalName: canonicalAccountName(raw))
+        else { return [] }
+        switch identity {
+        case "hsbc":
+            return ["HSBC", "匯豐", "匯豐銀行", "滙豐銀行"]
+        case "hangseng":
+            return ["Hang Seng", "Hang Seng Bank", "恒生", "恒生銀行"]
+        case "bochk":
+            return ["BOCHK", "Bank of China", "中銀", "中銀香港", "中國銀行"]
+        case "scb":
+            return ["Standard Chartered", "SCB", "渣打", "渣打銀行"]
+        case "dbs":
+            return ["DBS", "星展", "星展銀行"]
+        case "zabank":
+            return ["ZA Bank", "眾安", "眾安銀行"]
+        case "mox":
+            return ["Mox", "Mox Bank"]
+        case "bea":
+            return ["Bank of East Asia", "BEA", "東亞銀行"]
+        case "dahsing":
+            return ["Dah Sing Bank", "大新銀行"]
+        case "chonghing":
+            return ["Chong Hing Bank", "創興銀行"]
+        case "fubon":
+            return ["Fubon Bank", "富邦銀行"]
+        case "shacom":
+            return ["Shanghai Commercial Bank", "上海商業銀行"]
+        case "chiyu":
+            return ["Chiyu Bank", "集友銀行"]
+        case "ncb":
+            return ["Nanyang Commercial Bank", "南洋商業銀行"]
+        case "icbcasia":
+            return ["ICBC Asia", "工銀亞洲"]
+        case "ccbasia":
+            return ["CCB Asia", "建銀亞洲"]
+        case "bocom":
+            return ["Bank of Communications", "交通銀行", "交銀香港"]
+        case "winglung":
+            return ["CMB Wing Lung Bank", "招商永隆銀行", "永隆銀行"]
+        case "publicbank":
+            return ["Public Bank", "大眾銀行"]
+        case "ocbc":
+            return ["OCBC", "華僑銀行"]
+        case "citi":
+            return ["Citibank", "Citi", "花旗銀行"]
+        case "livi":
+            return ["livi bank", "livi"]
+        case "welab":
+            return ["WeLab Bank", "WeLab"]
+        case "antbank":
+            return ["Ant Bank", "螞蟻銀行"]
+        case "fusionbank":
+            return ["Fusion Bank", "富融銀行"]
+        case "paobank":
+            return ["PAObank", "平安壹賬通銀行"]
+        case "airstar":
+            return ["Airstar Bank", "天星銀行"]
+        default:
+            return []
+        }
+    }
 
     /// 戶口名正規化：trim、空當現金、已知英文別名／大小寫合併做 preset 名。
     /// 自訂戶口名原樣保留（只 trim），唔亂合併唔同嘅自訂戶口。
@@ -1341,7 +1558,14 @@ enum AccountBalanceCalculator {
     static func accountIdentityKey(_ raw: String) -> String {
         // Overnight round26：自訂戶口簡繁變體（「汇丰」／「匯豐」）
         // 同一身份，同搜尋／篩選一致；顯示名保留原寫法。
-        LedgerSearch.normalized(canonicalAccountName(raw))
+        let name = canonicalAccountName(raw)
+        // Overnight round85 fuzz4：銀行中英全名同一身份
+        // （HSBC／匯豐銀行／滙豐銀行有限公司），加前綴
+        // 免得同自訂戶口字面名撞 key。
+        if let bank = bankIdentityKey(forCanonicalName: name) {
+            return "\u{1}bank:" + bank
+        }
+        return LedgerSearch.normalized(name)
     }
 
     /// Overnight round42：戶口名係咪實質空白（空／全空格／
@@ -1538,6 +1762,25 @@ enum AccountBalanceCalculator {
         ).map { ($0.name, $0.balanceMinor) })
     }
 
+    /// Overnight round85 fuzz4：按戶口身份查結餘。balanceMap
+    /// 用顯示名做 key——期初寫 HSBC、交易寫匯豐銀行嗰陣
+    /// 顯示名係 HSBC，攞「匯豐銀行」查表以前查唔到回 0，
+    /// LocalAI 答錯結餘。身份比對先啱。
+    static func balanceMinor(
+        forAccount account: String,
+        transactions: [LedgerTransaction],
+        openingBalances: [String: Int] = FeatureStore.openingBalances,
+        knownAccounts: [String] = [],
+        referenceDate: Date = Date()
+    ) -> Int {
+        balances(transactions: transactions,
+                 openingBalances: openingBalances,
+                 knownAccounts: knownAccounts,
+                 referenceDate: referenceDate)
+            .first { matchesAccount($0.name, account) }?
+            .balanceMinor ?? 0
+    }
+
     static func netAssets(
         transactions: [LedgerTransaction],
         openingBalances: [String: Int] = FeatureStore.openingBalances,
@@ -1626,9 +1869,12 @@ enum OpeningBalanceParser {
         // ＨＫ＄888）先 width-fold 做半形。以前全形括號負數
         // 認唔到，跌落中文金額 fallback 食咗入面個正數，
         // 欠款期初結餘靜靜雞變正資產；全形負號就回 nil 儲唔到。
-        var trimmed = LedgerSearch
-            .strippingInvisibleFormatCharacters(text)
-            .folding(options: [.widthInsensitive], locale: nil)
+        // Overnight round85 fuzz4：地區數字（٥٬٠٠٠٫٥٠）
+        // 以前回 nil 儲唔到，同搜尋／CSV／Watch 一把尺。
+        var trimmed = LedgerSearch.normalizingRegionalDigits(
+            LedgerSearch
+                .strippingInvisibleFormatCharacters(text)
+                .folding(options: [.widthInsensitive], locale: nil))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return 0 }
         var negative = false
@@ -4015,9 +4261,12 @@ enum BackupHelper {
         var seen: Set<String> = []
         for account in balances.keys.sorted() {
             if result.count >= 2000 { break }
+            // Overnight round85 fuzz4：淨零寬字元 key 同空
+            // key 一樣跳過——以前 canonical 做現金入期初，
+            // 空 key 就跳過，同一種損壞寫法兩個結果。
             guard let balance = balances[account],
-                  !account.trimmingCharacters(
-                      in: .whitespacesAndNewlines).isEmpty
+                  !AccountBalanceCalculator
+                      .isBlankAccountName(account)
             else { continue }
             let name = AccountBalanceCalculator
                 .canonicalAccountName(account)
@@ -6700,10 +6949,44 @@ enum LocalAIAnswer {
                 && scalar.value != 0x00AD
                 && scalar.value != 0x061C
                 && scalar.value != 0x180E
+                // Overnight round86 fuzz4：變體選擇符／tag
+                // 字元／combining grapheme joiner／Hangul
+                // filler 以前夾喺「今個月」中間一樣令
+                // contains 對唔上，記帳問題跌入一般模式。
+                && !(0xFE00...0xFE0F).contains(scalar.value)
+                && !(0xE0100...0xE01EF).contains(scalar.value)
+                && !(0xE0000...0xE007F).contains(scalar.value)
+                && scalar.value != 0x034F
+                && scalar.value != 0x115F && scalar.value != 0x1160
+                && scalar.value != 0x3164 && scalar.value != 0xFFA0
+                && scalar.value != 0x17B4 && scalar.value != 0x17B5
         }.map { Character($0) })
-        return (stripped.applyingTransform(
-            .fullwidthToHalfwidth, reverse: false) ?? stripped)
-            .lowercased()
+        // Overnight round86 fuzz4（round74 殘餘）：簡體問法
+        // 以前淨係入記帳模式，本機分支逐句認繁體／粵語，
+        // 「上个月餐饮花了多少钱／余额多少／待确认几笔」
+        // 跌入今個月總額答非所問，未解鎖用戶冇 Gemini
+        // 兜底。用返搜尋同一套 LedgerSearch folding
+        // （簡繁／全形／重音／大小寫），再將簡體／普通話
+        // 問法詞組映射做本機分支認得嘅粵語寫法；商戶／
+        // 戶口／自訂分類名嗰邊同樣 folding 先比（見下），
+        // 簡體名唔會因為問題摺咗繁體就對唔上。
+        var folded = LedgerSearch.normalized(stripped)
+        for (phrase, replacement) in [
+            ("這個月", "今個月"), ("這星期", "今個星期"),
+            ("這周", "今周"), ("多少錢", "幾多錢"),
+            ("花了多少", "花咗幾多"), ("用了多少", "用咗幾多"),
+            ("消費了多少", "消費咗幾多"), ("欠了多少", "欠幾多"),
+            ("花了", "花咗"), ("用了", "用咗"),
+            ("消費了", "消費咗"), ("吃飯", "食飯"),
+            ("哪個", "邊個"), ("哪裡", "邊度"),
+            ("哪里", "邊度"), ("哪間", "邊間"),
+            ("什麼時候", "幾時"), ("幾錢", "幾多錢"),
+            ("多少", "幾多")
+        ] where folded.contains(phrase) {
+            folded = folded.replacingOccurrences(
+                of: phrase, with: replacement)
+        }
+        return folded
     }
 
     /// v4.1.6：問題入面提到嘅內置分類（中文名或英文關鍵字），冇就回 nil。
@@ -6742,9 +7025,11 @@ enum LocalAIAnswer {
         // customCategoryName == "" 嘅交易。空名唔當分類；
         // 名前後空格 trim 先配對（「 寵物 」問「寵物」要認到）。
         FeatureStore.customCategories.first { category in
-            let name = category.name
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
+            // Overnight round86 fuzz4：問題已經簡繁 folding，
+            // 自訂分類名（可能存簡體「宠物」）都要 folding
+            // 先比，唔係問簡體名反而對唔上。
+            let name = LedgerSearch.normalized(category.name
+                .trimmingCharacters(in: .whitespacesAndNewlines))
             return !name.isEmpty && query.contains(name)
         }
     }
@@ -11363,9 +11648,11 @@ enum LocalAIAnswer {
             return account
         }
         // 長名優先（「恒生信用卡」唔好俾「信用卡」搶先）。
+        // Overnight round86 fuzz4：候選戶口名同問題同一套
+        // folding（簡體戶口名／全形英文以前對唔上摺好嘅問題）。
         return candidates
             .sorted { $0.count > $1.count }
-            .first { query.contains($0.lowercased()) }
+            .first { query.contains(LedgerSearch.normalized($0)) }
     }
 
     private static func isPendingQuestion(_ query: String) -> Bool {
@@ -11429,6 +11716,13 @@ enum LocalAIAnswer {
     private static func isTopCategoryQuestion(_ query: String) -> Bool {
         if query.contains("邊個分類") || query.contains("邊度使最多") || query.contains("邊度洗最多")
             || query.contains("最大分類") { return true }
+        // Overnight round86 fuzz4：「邊樣最貴／使最多係邊樣／
+        // where did my money go」以前跌入今個月總額。
+        if query.contains("邊樣最貴") || query.contains("邊個最貴")
+            || query.contains("使最多") || query.contains("洗最多")
+            || query.contains("花最多") || query.contains("用最多")
+            || query.contains("where did my money go")
+            || query.contains("where does my money go") { return true }
         if query.contains("邊") && (query.contains("多") || query.contains("最大")) { return true }
         if query.contains("which category") || query.contains("biggest categor")
             || query.contains("largest categor") || query.contains("spent most")
@@ -11559,7 +11853,10 @@ enum LocalAIAnswer {
             return (false, nil)
         }
         if query.contains("my balance") || query.contains("account balance")
-            || query.contains("total balance") || query.contains("balance in total") {
+            || query.contains("total balance") || query.contains("balance in total")
+            // Overnight round86 fuzz4：英文通用結餘問法。
+            || query.contains("how much money do i have")
+            || query.contains("how much money have i got") {
             return (true, nil)
         }
         for word in ["結餘", "餘額"] where query.contains(word) {
@@ -11595,7 +11892,9 @@ enum LocalAIAnswer {
         // Round6：通用／未知戶口結餘都係記帳問題，唔好俾公開
         // 用戶嗰邊當無關問題拒絕、或者俾 Gemini 一般模式亂答。
         if query.contains("結餘") || query.contains("餘額")
-            || containsEnglish(query, "balance") { return true }
+            || containsEnglish(query, "balance")
+            || query.contains("how much money do i have")
+            || query.contains("how much money have i got") { return true }
         if query.contains("邊日") || query.contains("which day") { return true }
         // Overnight round38：還款／欠款問題（「還款日幾時」
         // 「我欠幾多錢」「卡數幾多」）以前冇戶口名就唔算
@@ -11621,6 +11920,13 @@ enum LocalAIAnswer {
         if matchedCustomCategory(in: query) != nil { return true }
         // 通用記帳意圖：問支出／消費／使錢（例如「今個月使咗幾多」）。
         if query.contains("使咗幾多") || query.contains("使幾多") || query.contains("用咗幾多") || query.contains("洗咗幾多") || query.contains("花咗幾多") || query.contains("支出") || query.contains("消費") || query.contains("帳目") || query.contains("ledger") { return true }
+        // Overnight round86 fuzz4：「今個月開支幾多／花費
+        // 幾多／記帳」以前冇月份＋使／花組合就唔算記帳
+        // 問題，未解鎖俾人當無關拒絕。
+        if query.contains("開支") || query.contains("花費")
+            || query.contains("記帳") || query.contains("記賬") {
+            return true
+        }
         if containsAnyEnglish(query, ["spend", "spent", "spending", "expense"]) { return true }
         // v4.1.8：今個月／呢個月／本月 × 使咗／用咗／洗咗／花咗 × 幾多。
         if (query.contains("今個月") || query.contains("呢個月") || query.contains("本月")) && (query.contains("使") || query.contains("用") || query.contains("洗") || query.contains("花")) && query.contains("幾多") { return true }
@@ -11789,7 +12095,11 @@ enum LocalAIAnswer {
             return "你嘅淨資產係 " + FeatureStore.maskedBalanceText(netAssets) + "（期初結餘加已確認交易推算）。"
         }
         if let account = matchedAccountBalanceQuestion(query, transactions: transactions) {
-            let balance = AccountBalanceCalculator.balanceMap(transactions: transactions, referenceDate: now)[account] ?? 0
+            // Overnight round85：按身份查，唔好用顯示名查表
+            // （匯豐銀行查唔到 HSBC 顯示行回 0）。
+            let balance = AccountBalanceCalculator.balanceMinor(
+                forAccount: account, transactions: transactions,
+                referenceDate: now)
             let displayName = en ? DisplayNames.localized(account) : account
             if balance < 0 {
                 if en {

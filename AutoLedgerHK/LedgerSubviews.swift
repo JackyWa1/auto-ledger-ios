@@ -216,7 +216,12 @@ enum SheetSavePolicy {
     static func accountAddOutcome(rawName: String,
                                   customAccounts: [String]) -> AccountAddOutcome {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return .empty }
+        // Overnight round85 fuzz4：淨零寬字元名以前 canonical
+        // 做現金、報「現金已經存在」，用戶唔知自己打咗咩。
+        if trimmed.isEmpty
+            || AccountBalanceCalculator.isBlankAccountName(trimmed) {
+            return .empty
+        }
         let name = AccountBalanceCalculator.canonicalAccountName(trimmed)
         if AccountBalanceCalculator.presetAccounts.contains(name) {
             return .presetDuplicate(name)

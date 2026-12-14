@@ -320,7 +320,18 @@ enum AISummaryContextBuilder {
                 // ogham）——以前唔當空格壓縮。
                 || (0x2000...0x200A).contains(scalar.value)
                 || scalar.value == 0x205F
-                || scalar.value == 0x1680 {
+                || scalar.value == 0x1680
+                // Overnight round86 fuzz4：tag 字元／變體
+                // 選擇符同引號以前原封入 prompt——分類／
+                // 卡名夾「」可以扮完結引文另起指示，
+                // tag 字元夾帶睇唔到嘅指示文字。
+                || (0xFE00...0xFE0F).contains(scalar.value)
+                || (0xE0100...0xE01EF).contains(scalar.value)
+                || (0xE0000...0xE007F).contains(scalar.value)
+                || scalar.value == 0x034F
+                || scalar == "\u{300C}" || scalar == "\u{300D}"
+                || scalar == "\u{300E}" || scalar == "\u{300F}"
+                || scalar == "\"" {
                 return " "
             }
             return Character(scalar)

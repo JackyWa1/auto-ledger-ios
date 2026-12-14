@@ -70,13 +70,19 @@ enum DataResetter {
         // Overnight round70 fuzz3：補 soft hyphen／Mongolian
         // vowel separator／變體選擇符（複製自網頁排版
         // 常見），同 round47 同一類貼上寫法。
+        // Overnight round87 fuzz4：補 Arabic letter mark／
+        // combining grapheme joiner／已棄用格式字元
+        // （206A–206F）／interlinear annotation
+        // （FFF9–FFFB），同 SettingsValuePolicy 同一把尺。
         let invisible: Set<Unicode.Scalar> = [
-            "\u{00AD}", "\u{180E}",
+            "\u{00AD}", "\u{034F}", "\u{061C}", "\u{180E}",
             "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
             "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
             "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
-            "\u{2067}", "\u{2068}", "\u{2069}",
-            "\u{FE0E}", "\u{FE0F}", "\u{FEFF}"
+            "\u{2067}", "\u{2068}", "\u{2069}", "\u{206A}",
+            "\u{206B}", "\u{206C}", "\u{206D}", "\u{206E}",
+            "\u{206F}", "\u{FE0E}", "\u{FE0F}", "\u{FEFF}",
+            "\u{FFF9}", "\u{FFFA}", "\u{FFFB}"
         ]
         let cleaned = String(String.UnicodeScalarView(
             text.unicodeScalars.filter { !invisible.contains($0) }))

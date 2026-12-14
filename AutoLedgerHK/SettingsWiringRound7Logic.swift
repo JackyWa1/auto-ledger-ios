@@ -35,11 +35,15 @@ enum SettingsValuePolicy {
         // 英文、外觀跌深色、Picker 空白，同 round47 同一
         // 類問題嘅新寫法。先剝不可見、width folding 先比。
         let invisible: Set<Unicode.Scalar> = [
-            "\u{00AD}", "\u{180E}", "\u{200B}", "\u{200C}",
+            "\u{00AD}", "\u{034F}", "\u{061C}", "\u{180E}",
+            "\u{200B}", "\u{200C}",
             "\u{200D}", "\u{200E}", "\u{200F}", "\u{202A}",
             "\u{202B}", "\u{202C}", "\u{202D}", "\u{202E}",
             "\u{2060}", "\u{2066}", "\u{2067}", "\u{2068}",
-            "\u{2069}", "\u{FEFF}"
+            "\u{2069}", "\u{206A}", "\u{206B}", "\u{206C}",
+            "\u{206D}", "\u{206E}", "\u{206F}",
+            "\u{FE0E}", "\u{FE0F}", "\u{FEFF}",
+            "\u{FFF9}", "\u{FFFA}", "\u{FFFB}"
         ]
         return String(String.UnicodeScalarView(
             raw.unicodeScalars.filter { !invisible.contains($0) }))
@@ -58,10 +62,18 @@ enum SettingsValuePolicy {
         }
         // Round70 fuzz3：「中文」／粵語 locale（yue-HK，香港
         // 裝置語言寫法）以前跌跟系統，英文系統揀中文都出英文。
+        // Overnight round87 fuzz4：廣東話（繁體寫法，round70
+        // 只認簡體广东话）／粤语／繁中／英文名 Chinese／
+        // Traditional Chinese 以前跌跟系統，英文系統揀中文
+        // 都出英文。
         if value == "zh" || value.hasPrefix("zh-")
             || value == "yue" || value.hasPrefix("yue-")
-            || value == "cantonese"
-            || value == "中文" || value == "粵語" || value == "广东话"
+            || value == "cantonese" || value == "chinese"
+            || value == "traditional chinese"
+            || value == "simplified chinese"
+            || value == "中文" || value == "粵語" || value == "粤语"
+            || value == "廣東話" || value == "广东话"
+            || value == "繁中" || value == "简体" || value == "繁體"
             || value == "繁體中文" || value == "简体中文"
             || value == "繁体中文" {
             return "zh-Hant"
@@ -70,38 +82,117 @@ enum SettingsValuePolicy {
         return "system"
     }
 
+    // Overnight round87 fuzz4：canonical 同備份白名單共用
+    // 同一組寫法，唔好兩邊各寫一份再漂移（以前加新寫法要
+    // 改兩處，漏一處就還原唔到或者 Picker 空白）。
+    // 新寫法：dark/light mode、深色／淺色模式、automatic、
+    // 跟隨系統設定、系統預設；日期 yyyy-mm-dd（ISO pattern，
+    // 手寫備份最常見）／dd-mm-yyyy／點分隔以前全部認唔到。
+    // mm/dd/yyyy 唔估——同 dd/mm 撞義，寧願跌預設。
+    private static let lightValues: Set<String> = [
+        "light", "light mode", "淺色", "浅色", "淺色模式", "浅色模式"
+    ]
+    private static let darkValues: Set<String> = [
+        "dark", "dark mode", "深色", "深色模式"
+    ]
+    private static let systemAppearanceValues: Set<String> = [
+        "system", "auto", "automatic", "跟隨系統", "跟随系统",
+        "跟隨系統設定", "跟随系统设置", "系統預設", "系统默认"
+    ]
+    private static let slashYmdValues: Set<String> = [
+        "slash-ymd", "yyyy/mm/dd", "yyyy-mm-dd", "yyyy.mm.dd"
+    ]
+    private static let slashDmyValues: Set<String> = [
+        "slash-dmy", "dd/mm/yyyy", "dd-mm-yyyy", "dd.mm.yyyy"
+    ]
+
     /// "dark" / "light" / "system"。
     static func canonicalAppearance(_ raw: String) -> String {
         // Round70 fuzz3：中文／auto 寫法（淺色／深色／
         // 跟隨系統／auto）以前全部跌深色——揀跟隨系統
         // 嘅備份還原完變深色，仲唔知點解。
-        switch normalized(raw) {
-        case "light", "淺色", "浅色": return "light"
-        case "system", "auto", "跟隨系統", "跟随系统": return "system"
-        default: return "dark"
-        }
+        let value = normalized(raw)
+        if lightValues.contains(value) { return "light" }
+        if systemAppearanceValues.contains(value) { return "system" }
+        return "dark"
     }
 
     /// 備份白名單用：變體認得先套用，真怪值唔好覆寫現有設定。
     static func isRecognizedAppearance(_ raw: String) -> Bool {
-        ["dark", "light", "system", "auto", "淺色", "浅色",
-         "深色", "跟隨系統", "跟随系统"].contains(normalized(raw))
+        let value = normalized(raw)
+        return lightValues.contains(value)
+            || darkValues.contains(value)
+            || systemAppearanceValues.contains(value)
     }
 
     static func isRecognizedDateFormat(_ raw: String) -> Bool {
-        ["default", "slash-ymd", "slash-dmy",
-         "yyyy/mm/dd", "dd/mm/yyyy"].contains(normalized(raw))
+        let value = normalized(raw)
+        return value == "default"
+            || slashYmdValues.contains(value)
+            || slashDmyValues.contains(value)
     }
 
     /// "default" / "slash-ymd" / "slash-dmy"。
     static func canonicalDateFormat(_ raw: String) -> String {
         // Round70 fuzz3：手寫備份用 pattern 本身
         // （yyyy/mm/dd）以前認唔到跌預設。
-        switch normalized(raw) {
-        case "slash-ymd", "yyyy/mm/dd": return "slash-ymd"
-        case "slash-dmy", "dd/mm/yyyy": return "slash-dmy"
-        default: return "default"
+        let value = normalized(raw)
+        if slashYmdValues.contains(value) { return "slash-ymd" }
+        if slashDmyValues.contains(value) { return "slash-dmy" }
+        return "default"
+    }
+}
+
+/// Overnight round87 fuzz4：私隱 bool 設定（隱藏結餘／
+/// 生物辨識鎖）嘅 defaults 型別變體。以前 getter 用
+/// `bool(forKey:)`：寫入字串「是」／「on」／數字字串
+/// 嗰陣回 false——用戶明明開咗隱藏／鎖，金額照出、
+/// app 唔鎖；@AppStorage Bool 讀字串一樣跌預設 false，
+/// 兩邊仲可能唔一致。Widget 嗰邊 round83 已做
+/// fail-closed，app 本體漏咗。認得嘅寫法照認；有值但
+/// 認唔到就 fail-closed（當開住）；冇 key 先係預設關。
+enum SettingsBoolPolicy {
+    static func value(stored: Any?, failClosed: Bool) -> Bool {
+        guard let stored else { return false }
+        if let number = stored as? NSNumber {
+            // Bool 同數字都橋接做 NSNumber；objCType 分：
+            // "c"/"B" 係 Bool，其餘數字非零當開。
+            let type = String(cString: number.objCType)
+            if type == "c" || type == "B" {
+                return number.boolValue
+            }
+            return number.doubleValue != 0
         }
+        if let text = stored as? String {
+            let value = text
+                .folding(options: [.widthInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            switch value {
+            case "true", "yes", "on", "1", "enabled",
+                 "是", "開", "开", "開啟", "开启":
+                return true
+            case "false", "no", "off", "0", "disabled",
+                 "否", "關", "关", "關閉", "关闭", "":
+                return false
+            default:
+                return failClosed
+            }
+        }
+        return failClosed
+    }
+
+    /// 啟動嗰陣將變體寫法寫返真 Bool，令 @AppStorage
+    /// 讀者（隱私遮蓋、列表金額、設定開關）同
+    /// FeatureStore getter 睇到同一個值。
+    static func normalize(defaults: UserDefaults, key: String) {
+        guard let stored = defaults.object(forKey: key) else { return }
+        if let number = stored as? NSNumber {
+            let type = String(cString: number.objCType)
+            if type == "c" || type == "B" { return }
+        }
+        defaults.set(value(stored: stored, failClosed: true),
+                     forKey: key)
     }
 }
 
