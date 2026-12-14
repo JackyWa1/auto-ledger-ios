@@ -343,7 +343,7 @@ PaymentCaptureView()
 Label(t("付款擷取", "Payment Capture"), systemImage: "creditcard.fill")
 }
 NavigationLink {
-PendingTransactionsView(transactions: transactions.filter { $0.status == .pending && FeatureStore.ledgerMatches($0.ledgerName, FeatureStore.currentLedger) })
+PendingTransactionsView(transactions: FeatureStore.inCurrentLedger(transactions).filter { $0.status == .pending })
 } label: {
 Label(t("待確認交易", "Pending transactions"), systemImage: "clock.badge.exclamationmark")
 }

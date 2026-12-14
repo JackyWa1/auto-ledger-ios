@@ -1701,7 +1701,13 @@ enum ChingCSVImporter {
                 merchant = categoryName.isEmpty ? AppLanguage.text("未知商戶", "Unknown merchant") : categoryName
             }
             let accountName = field(accountCol).isEmpty ? "現金" : field(accountCol)
-            let destination = field(toAccountCol)
+            // Overnight round10：目的地只對轉賬有意思。收入／
+            // 支出行帶住轉入戶口舊值（其他 app 匯出常見）以前
+            // 照存，戶口詳情／篩選會當筆交易屬於目的地戶口，
+            // 但結餘冇計。指紋照用原始欄值，舊版匯入過嘅同一
+            // 檔再匯入仍然去到重。
+            let rawDestination = field(toAccountCol)
+            let destination = direction == .transfer ? rawDestination : ""
             // Round8：指紋用正規化欄位（引號有無、128.0 vs 128.00、
             // 欄位次序唔同、日期秒數有無都撞得返），唔再用成行原文；
             // 舊原文指紋保留做 legacyFingerprint，去重一齊查。
@@ -1713,7 +1719,7 @@ enum ChingCSVImporter {
                 String(hkdMinor),
                 categoryName,
                 accountName,
-                destination,
+                rawDestination,
                 merchant,
                 note
             ].joined(separator: "|")
@@ -1810,19 +1816,32 @@ enum ChingCSVImporter {
                 }
             }
         }
+        // Overnight round10：戶口身份去重（Cash／現金／mox／Mox
+        // 係同一戶口）。以前 exact 去重，匯入會將別名寫法加做
+        // 自訂戶口，戶口 picker 出重複行、預覽報「新增戶口」
+        // 其實係 preset。保留第一次出現嘅寫法。
         var accounts: [String] = []
-        var accountSet: Set<String> = []
+        var accountIdentities: Set<String> = []
         for row in fresh {
-            if accountSet.insert(row.accountName).inserted {
+            if accountIdentities.insert(
+                AccountBalanceCalculator.accountIdentityKey(
+                    row.accountName)).inserted {
                 accounts.append(row.accountName)
             }
             if !row.destinationAccount.isEmpty
-                && accountSet.insert(row.destinationAccount).inserted {
+                && accountIdentities.insert(
+                    AccountBalanceCalculator.accountIdentityKey(
+                        row.destinationAccount)).inserted {
                 accounts.append(row.destinationAccount)
             }
         }
-        let knownAccountSet = Set(knownAccounts)
-        let newAccounts = accounts.filter { !knownAccountSet.contains($0) }
+        let knownIdentities = Set(knownAccounts.map {
+            AccountBalanceCalculator.accountIdentityKey($0)
+        })
+        let newAccounts = accounts.filter {
+            !knownIdentities.contains(
+                AccountBalanceCalculator.accountIdentityKey($0))
+        }
         var unmatchedCounts: [String: Int] = [:]
         var unmatchedOrder: [String] = []
         for row in fresh where row.direction != .transfer {
@@ -1876,7 +1895,12 @@ enum ChingCSVImporter {
         FeatureStore.customCategories = customCategories
 
         var customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
-        for name in preview.newAccounts where !customAccounts.contains(name) {
+        for name in preview.newAccounts
+        where !customAccounts.contains(where: {
+            AccountBalanceCalculator.matchesAccount($0, name)
+        }) && !AccountBalanceCalculator.presetAccounts.contains(where: {
+            AccountBalanceCalculator.matchesAccount($0, name)
+        }) {
             customAccounts.append(name)
         }
         UserDefaults.standard.set(customAccounts, forKey: "customAccounts")

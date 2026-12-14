@@ -974,7 +974,8 @@ enum DailyAverageCalculator {
             && !transaction.isTrashed
             && transaction.createdAt >= start
             && transaction.createdAt < end {
-            total += FeatureStore.convertedMinor(for: transaction)
+            total = FeatureStore.saturatingAddMinor(
+                total, FeatureStore.convertedMinor(for: transaction))
         }
         return Int((Double(total) / Double(elapsed)).rounded())
     }
@@ -1827,9 +1828,16 @@ struct AccountsView: View {
     // 六次，5000 筆嗰陣戶口頁明顯窒。
     var body: some View {
         let currentBalances = balances
-        let netAssets = currentBalances.reduce(0) { $0 + $1.balance }
-        let totalAssets = currentBalances.reduce(0) { $0 + max($1.balance, 0) }
-        let totalLiabilities = currentBalances.reduce(0) { $0 + max(-$1.balance, 0) }
+        // Overnight round10：飽和加總（同 LocalAI 一致），
+        // 損壞備份嘅 Int 極端結餘唔好令戶口頁 overflow crash。
+        let totals = AccountBalanceCalculator.totals(
+            balances: currentBalances.map {
+                AccountBalanceCalculator.Balance(
+                    name: $0.name, balanceMinor: $0.balance)
+            })
+        let netAssets = totals.netMinor
+        let totalAssets = totals.assetsMinor
+        let totalLiabilities = totals.liabilitiesMinor
         return NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
@@ -2057,10 +2065,12 @@ struct AccountsView: View {
                                        // ContinuousRound8：大小寫變體戶口
                                        // 交易都要入詳情，唔好結餘包咗、
                                        // 詳情列表又冇嗰啲交易。
-                                       AccountBalanceCalculator.matchesAccount(
-                                           $0.accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                               ? "現金" : $0.accountName, account.name)
-                                           || AccountBalanceCalculator.matchesAccount($0.destinationAccount, account.name)
+                                       // Overnight round10：收入／支出
+                                       // 只認來源，目的地舊值唔好令筆
+                                       // 交易出現喺冇計佢結餘嘅戶口。
+                                       AccountBalanceCalculator
+                                           .belongsToAccount(
+                                               $0, account: account.name)
                                    })
                     .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
             }
@@ -2123,31 +2133,12 @@ struct AccountDetailSheet: View {
     }
 
     /// Round10：呢個戶口角度嘅有號金額（轉入加、轉出／支出減、收入加），
-    /// 以前全部顯示正數，轉出同轉入分唔到。
+    /// 以前全部顯示正數，轉出同轉入分唔到。Overnight round10
+    /// 抽去 AccountBalanceCalculator 同結餘算法共用，收入／
+    /// 支出唔再俾目的地舊值誤認做呢個戶口嘅金額。
     private func signedMinor(for transaction: LedgerTransaction) -> Int {
-        let converted = FeatureStore.convertedMinor(for: transaction)
-        // 空來源戶口當現金（同結餘計算一致）；空目的地就唔係現金。
-        let sourceName = transaction.accountName
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "現金" : transaction.accountName
-        switch transaction.direction {
-        case .income:
-            return converted
-        case .expense:
-            return -converted
-        case .transfer:
-            let destination = transaction.destinationAccount
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if AccountBalanceCalculator.matchesAccount(destination, accountName)
-                && !AccountBalanceCalculator.matchesAccount(sourceName, accountName) {
-                return converted
-            }
-            if AccountBalanceCalculator.matchesAccount(sourceName, accountName)
-                && !AccountBalanceCalculator.matchesAccount(destination, accountName) {
-                return -converted
-            }
-            return 0
-        }
+        AccountBalanceCalculator.signedMinor(
+            for: transaction, account: accountName)
     }
 
     var body: some View {

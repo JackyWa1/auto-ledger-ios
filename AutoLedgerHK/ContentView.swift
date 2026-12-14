@@ -422,14 +422,16 @@ struct LedgerView: View {
         var expenseTotal: Int {
             var sum = 0
             for item in items where item.direction == .expense {
-                sum += FeatureStore.convertedMinor(for: item)
+                sum = FeatureStore.saturatingAddMinor(
+                    sum, FeatureStore.convertedMinor(for: item))
             }
             return sum
         }
         var incomeTotal: Int {
             var sum = 0
             for item in items where item.direction == .income {
-                sum += FeatureStore.convertedMinor(for: item)
+                sum = FeatureStore.saturatingAddMinor(
+                    sum, FeatureStore.convertedMinor(for: item))
             }
             return sum
         }

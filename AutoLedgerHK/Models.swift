@@ -39,10 +39,22 @@ func resolvedAppGroupID(requested: String) -> String {
 /// parser／hkdEquivalent／顯示格式共用，唔好再各寫一份。
 /// 其餘貨幣（包括 HUF／KHR／MMK，跟 parser 既有約定）兩位。
 enum CurrencyMinorUnits {
-    static func exponent(for currencyCode: String) -> Int {
-        switch currencyCode
+    /// Overnight round8 效能：已正規化嘅貨幣代碼（全大寫字母，
+    /// 絕大部份交易都係）唔使再 trim＋uppercased 砌新字串——
+    /// 呢個函數逐筆換算／逐行顯示都 call。語意不變：全大寫
+    /// 字母 trim／upper 都係原樣。
+    static func normalizedCode(_ currencyCode: String) -> String {
+        if !currencyCode.isEmpty,
+           currencyCode.unicodeScalars.allSatisfy({ $0.value >= 65 && $0.value <= 90 }) {
+            return currencyCode
+        }
+        return currencyCode
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased() {
+            .uppercased()
+    }
+
+    static func exponent(for currencyCode: String) -> Int {
+        switch normalizedCode(currencyCode) {
         case "JPY", "KRW", "VND", "IDR":
             return 0
         case "KWD", "BHD", "OMR":
@@ -59,6 +71,56 @@ enum CurrencyMinorUnits {
         case 3: return 1000.0
         default: return 100.0
         }
+    }
+}
+
+// MARK: - Formatter 快取（Overnight round8 效能）
+
+/// DateFormatter／NumberFormatter 建立好貴（locale 資料載入），
+/// 以前 LedgerFormat／LedgerTransaction.format 逐行逐格新建一個——
+/// 帳目列表每行日期＋金額、統計每格都中。改為按
+/// (locale, pattern, 時區)／(locale, 小數位) 快取重用。
+/// 時區入 key：用戶飛去第二個時區、系統時區變咗，快取唔會
+/// 繼續用舊時區出錯時間。formatter 本身唔再改設定，
+/// 用 NSLock 守住字典同 string(from:)（formatter 唔保證
+/// thread-safe，背景匯入同主畫面可以同時 format）。
+enum FormatterCache {
+    private static let lock = NSLock()
+    // lock 守住，標 nonisolated(unsafe) 同 FeatureStore.loadCache 一致。
+    private nonisolated(unsafe) static var dateFormatters: [String: DateFormatter] = [:]
+    private nonisolated(unsafe) static var numberFormatters: [String: NumberFormatter] = [:]
+
+    static func dateText(_ date: Date, localeID: String, pattern: String) -> String {
+        let timeZone = TimeZone.current
+        let key = localeID + "|" + pattern + "|" + timeZone.identifier
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = dateFormatters[key] {
+            return cached.string(from: date)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: localeID)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = pattern
+        dateFormatters[key] = formatter
+        return formatter.string(from: date)
+    }
+
+    static func decimalText(_ number: NSNumber, fractionDigits: Int) -> String? {
+        let locale = Locale.current
+        let key = locale.identifier + "|" + String(fractionDigits)
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = numberFormatters[key] {
+            return cached.string(from: number)
+        }
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = fractionDigits
+        formatter.maximumFractionDigits = fractionDigits
+        numberFormatters[key] = formatter
+        return formatter.string(from: number)
     }
 }
 
@@ -322,18 +384,15 @@ final class LedgerTransaction {
 
     static func format(amountMinor: Int, currencyCode: String) -> String {
         // Round10：貨幣代碼正規化大寫（備份入面 "jpy" 唔可以當兩位小數）。
-        let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let code = CurrencyMinorUnits.normalizedCode(currencyCode)
         // Overnight Part C C1：VND／IDR 零小數、KWD／BHD／
         // OMR 三小數，同 parser 入帳約定一致（以前 VND
         // 100,000 顯示做「VND 1,000.00」）。
         let fractionDigits = CurrencyMinorUnits.exponent(for: code)
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = fractionDigits
-        formatter.maximumFractionDigits = fractionDigits
         let divisor = CurrencyMinorUnits.divisor(for: code)
         let number = NSNumber(value: Double(amountMinor) / divisor)
-        let amountText = formatter.string(from: number) ?? "\(amountMinor)"
+        let amountText = FormatterCache.decimalText(number, fractionDigits: fractionDigits)
+            ?? "\(amountMinor)"
         return "\(code) \(amountText)"
     }
 }
@@ -393,23 +452,60 @@ enum SharedModelContainer {
         guard fm.fileExists(atPath: legacyStore.path) else { return true }
         do {
             try fm.createDirectory(at: groupSupport, withIntermediateDirectories: true)
-            for suffix in ["", "-wal", "-shm"] {
-                let src = URL(fileURLWithPath: legacyStore.path + suffix)
-                let dst = URL(fileURLWithPath: groupStore.path + suffix)
-                if fm.fileExists(atPath: src.path) {
-                    try? fm.removeItem(at: dst)
-                    try fm.copyItem(at: src, to: dst)
-                }
-            }
+            try copyLegacyStoreFiles(from: legacyStore, to: groupStore, fileManager: fm)
         } catch {
             // 搬唔到：刪走搬到一半嘅 group store，退返舊位置開，
             // 資料唔會唔見，下次啟動再試搬。
             for suffix in ["", "-wal", "-shm"] {
                 try? fm.removeItem(at: URL(fileURLWithPath: groupStore.path + suffix))
+                try? fm.removeItem(at: URL(fileURLWithPath: groupStore.path + suffix + ".migrating"))
             }
             return false
         }
         return fm.fileExists(atPath: groupStore.path)
+    }
+
+    /// Overnight round8 資料完整性：搬 store 要原子化。以往逐個
+    /// 檔案直接 copy 去目的地，中途 crash／俾系統殺 app 會留低
+    /// 半份 group store——下次啟動見到 default.store 存在就當
+    /// 搬好，開一份殘缺資料庫，舊 sandbox 嗰份完整資料永遠
+    /// 唔再理。而家先 copy 去 .migrating 暫存名、核對主檔
+    /// 大小一致，先搬 -wal／-shm，最後先搬主檔（主檔存在 =
+    /// 搬完嘅標記）；中途死咗主檔未到，下次啟動會成份重搬。
+    /// internal 俾 unit test 用暫存目錄驗證。
+    static func copyLegacyStoreFiles(
+        from legacyStore: URL, to groupStore: URL,
+        fileManager fm: FileManager = .default
+    ) throws {
+        let suffixes = ["", "-wal", "-shm"]
+        // 先清走上次搬到一半留低嘅暫存檔。
+        for suffix in suffixes {
+            try? fm.removeItem(at: URL(fileURLWithPath: groupStore.path + suffix + ".migrating"))
+        }
+        for suffix in suffixes {
+            let src = URL(fileURLWithPath: legacyStore.path + suffix)
+            guard fm.fileExists(atPath: src.path) else { continue }
+            let tmp = URL(fileURLWithPath: groupStore.path + suffix + ".migrating")
+            try fm.copyItem(at: src, to: tmp)
+            let srcSize = (try? fm.attributesOfItem(atPath: src.path)[.size] as? NSNumber)?.int64Value
+            let tmpSize = (try? fm.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value
+            guard let srcSize, let tmpSize, srcSize == tmpSize else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        // -wal／-shm 先就位，主檔最後（存在即搬完）。
+        for suffix in ["-wal", "-shm", ""] {
+            let tmp = URL(fileURLWithPath: groupStore.path + suffix + ".migrating")
+            let dst = URL(fileURLWithPath: groupStore.path + suffix)
+            if fm.fileExists(atPath: tmp.path) {
+                try? fm.removeItem(at: dst)
+                try fm.moveItem(at: tmp, to: dst)
+            } else if suffix != "" {
+                // 舊 store 冇呢個 sidecar：目的地唔好留低上次
+                // 殘留嘅 wal/shm 配新主檔，SQLite 會讀錯。
+                try? fm.removeItem(at: dst)
+            }
+        }
     }
 }
 

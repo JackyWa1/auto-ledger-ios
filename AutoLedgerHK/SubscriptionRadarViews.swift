@@ -338,7 +338,7 @@ enum SubscriptionRadar {
                                     isTrial = true
                                     deviation = Double(gap) / 100.0
                                 } else if gap >= spec.minGap && previousAmount > 0 {
-                                    let ratio = abs(Double(amount - previousAmount)) / Double(previousAmount)
+                                    let ratio = abs(Double(amount) - Double(previousAmount)) / Double(previousAmount)
                                     if ratio <= (variableBill ? 1.5 : 0.15) {
                                         deviation = ratio
                                     }
@@ -375,7 +375,7 @@ enum SubscriptionRadar {
                                             if earlierGap >= spec.minGap
                                                 && !chainIndexSet.contains(earlier)
                                                 && amounts[earlier] > 0
-                                                && abs(Double(amount - amounts[earlier])) / Double(amounts[earlier]) <= 0.05 {
+                                                && abs(Double(amount) - Double(amounts[earlier])) / Double(amounts[earlier]) <= 0.05 {
                                                 blocked = true
                                                 break
                                             }
@@ -504,7 +504,7 @@ enum SubscriptionRadar {
                     score += 25
                     reasons.append(.sameAmount)
                 } else if previousAmount > 0
-                    && abs(Double(lastAmount - previousAmount)) / Double(previousAmount) <= 0.05 {
+                    && abs(Double(lastAmount) - Double(previousAmount)) / Double(previousAmount) <= 0.05 {
                     score += 15
                     reasons.append(.similarAmount)
                 }
@@ -657,12 +657,12 @@ enum SubscriptionRadar {
     static func amountClose(rule: RecurringRule, amountMinor: Int, currencyCode: String, tolerance: Double) -> Bool {
         if rule.currencyCode.uppercased() == currencyCode.uppercased() {
             guard rule.amountMinor > 0 else { return amountMinor == rule.amountMinor }
-            return abs(Double(amountMinor - rule.amountMinor)) / Double(rule.amountMinor) <= tolerance
+            return abs(Double(amountMinor) - Double(rule.amountMinor)) / Double(rule.amountMinor) <= tolerance
         }
         let ruleAmount = FeatureStore.hkdEquivalent(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
         let amount = FeatureStore.hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
         guard ruleAmount > 0 else { return false }
-        return abs(Double(amount - ruleAmount)) / Double(ruleAmount) <= tolerance
+        return abs(Double(amount) - Double(ruleAmount)) / Double(ruleAmount) <= tolerance
     }
 
     /// 確認候選 → RecurringRule（週期跟偵測結果；日子 clamp 1–28 跟現有規則慣例）。
@@ -703,7 +703,7 @@ enum SubscriptionRadar {
         let priceChanged = !isVariableBillNormalizedMerchant(candidate.normalizedMerchant)
             && (previousEvidenceAmount.map { previous in
             previous > 0
-                && abs(Double(candidate.amountMinor - previous)) / Double(previous) > 0.05
+                && abs(Double(candidate.amountMinor) - Double(previous)) / Double(previous) > 0.05
         } ?? false)
         let candidateDay = calendar.component(.day, from: candidate.lastDate)
         let matches = rules.indices.filter { index in
@@ -806,6 +806,13 @@ enum SubscriptionRadarStore {
 
     static func expiryDate(forRuleID ruleID: String) -> Date? {
         guard let interval = expiryMap[ruleID] else { return nil }
+        // Overnight round9：損壞備份可以寫入 NaN／inf／天文
+        // 數字 epoch，Date 同 daysUntil 計出嚟嘅日數會變
+        // 垃圾甚至溢出。合法到期日一定喺合理年份範圍入面，
+        // 範圍外當冇設定到期日。
+        guard interval.isFinite,
+              interval > -2_208_988_800,      // 1900-01-01
+              interval < 253_402_300_800 else { return nil }  // 9999-12-31
         return Date(timeIntervalSince1970: interval)
     }
 
@@ -870,9 +877,16 @@ enum SubscriptionDueDate {
             let step = frequency == "daily" ? 1 : 7
             var date = calendar.startOfDay(for: rule.nextDate ?? reference)
             if date < today {
+                // Overnight round9：由今日向前計，唔好用
+                // jumps * step 由異常舊嘅 nextDate 加起
+                // （乘法溢出風險）。序列 date + k*step 入面
+                // 第一個 >= 今日嘅係 today + (step - elapsed%step)，
+                // elapsed 啱啱整除嗰陣係 today + step（今日嗰期
+                // 已經到期過，下一期先係下次到期——同舊行為一致）。
                 let elapsed = calendar.dateComponents([.day], from: date, to: today).day ?? 0
-                let jumps = elapsed / step + 1
-                date = calendar.date(byAdding: .day, value: jumps * step, to: date) ?? today
+                date = calendar.date(
+                    byAdding: .day, value: step - (elapsed % step),
+                    to: today) ?? today
             }
             return date
         case "yearly":
@@ -1002,8 +1016,53 @@ enum SubscriptionDueDate {
     }
 
     static func monthlyTotalMinor(rules: [RecurringRule]) -> Int {
+        // Overnight round9：規則數量／金額異常（損壞備份）嗰陣
+        // 逐條 += 可以溢出 crash 訂閱頁／LocalAI／預測。
         rules.filter { $0.enabled && $0.isExpenseRule }
-            .reduce(0) { $0 + monthlyEquivalentMinor(for: $1) }
+            .reduce(0) {
+                FeatureStore.saturatingAddMinor(
+                    $0, monthlyEquivalentMinor(for: $1))
+            }
+    }
+
+    /// Overnight round9：定期產生器用——到期日異常舊嗰陣跳去
+    /// 最近 cap 期範圍嘅第一期，唔好逐期行幾千年。due 已經
+    /// 喺 cap 期之內（或者未到期）就原封不動回傳；跳躍之後
+    /// 由回傳日期到今日嘅期數 <= cap + 1，產生器逐期行都
+    /// 有界。日子跟 anchorDay 夾月尾，同 advancedDate 一致。
+    static func skippingOverduePeriods(
+        from due: Date,
+        frequencyRaw: String,
+        anchorDay: Int,
+        cap: Int,
+        today: Date,
+        calendar: Calendar = .current
+    ) -> Date {
+        let start = calendar.startOfDay(for: due)
+        let todayStart = calendar.startOfDay(for: today)
+        guard start <= todayStart, cap > 0 else { return start }
+        let stepMonths: Int
+        switch frequencyRaw.lowercased() {
+        case "bimonthly": stepMonths = 2
+        case "yearly": stepMonths = 12
+        default: stepMonths = 1
+        }
+        let dueComponents = calendar.dateComponents([.year, .month], from: start)
+        let todayComponents = calendar.dateComponents([.year, .month], from: todayStart)
+        guard let dueYear = dueComponents.year, let dueMonth = dueComponents.month,
+              let todayYear = todayComponents.year,
+              let todayMonth = todayComponents.month else { return start }
+        let monthDiff = (todayYear - dueYear) * 12 + (todayMonth - dueMonth)
+        // 已過期數約 monthDiff / stepMonths；未超 cap 唔使跳。
+        guard monthDiff / stepMonths >= cap else { return start }
+        let jumpPeriods = monthDiff / stepMonths - cap + 1
+        let targetTotalMonths = dueYear * 12 + (dueMonth - 1)
+            + jumpPeriods * stepMonths
+        let targetYear = targetTotalMonths / 12
+        let targetMonth = targetTotalMonths % 12 + 1
+        return clampedDate(
+            year: targetYear, month: targetMonth,
+            day: anchorDay, calendar: calendar) ?? start
     }
 }
 

@@ -264,47 +264,29 @@ enum LedgerFormat {
 
     /// v4.1.5：跟語言切換。英文時顯示 December 2026，中文時顯示 12月 2026。
     static func monthTitle(_ month: Date) -> String {
-        let formatter = DateFormatter()
-        if AppLanguage.isEnglish {
-            formatter.locale = Locale(identifier: "en_US")
-            formatter.dateFormat = "MMMM yyyy"
-        } else {
-            formatter.locale = Locale(identifier: "zh_HK")
-            formatter.dateFormat = "M月 yyyy"
-        }
-        return formatter.string(from: month)
+        // Round8：formatter 快取（逐格新建好貴），輸出不變。
+        AppLanguage.isEnglish
+            ? FormatterCache.dateText(month, localeID: "en_US", pattern: "MMMM yyyy")
+            : FormatterCache.dateText(month, localeID: "zh_HK", pattern: "M月 yyyy")
     }
 
     static func monthKey(_ month: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM"
-        return formatter.string(from: month)
+        FormatterCache.dateText(month, localeID: "en_US_POSIX", pattern: "yyyy-MM")
     }
 
     /// v4.1.5：跟語言切換。英文時顯示 Dec，中文時顯示 12月。
     static func shortMonthTitle(_ month: Date) -> String {
-        let formatter = DateFormatter()
-        if AppLanguage.isEnglish {
-            formatter.locale = Locale(identifier: "en_US")
-            formatter.dateFormat = "MMM"
-        } else {
-            formatter.locale = Locale(identifier: "zh_HK")
-            formatter.dateFormat = "M月"
-        }
-        return formatter.string(from: month)
+        AppLanguage.isEnglish
+            ? FormatterCache.dateText(month, localeID: "en_US", pattern: "MMM")
+            : FormatterCache.dateText(month, localeID: "zh_HK", pattern: "M月")
     }
 
     /// v4.1.5：跟語言切換。英文時顯示 Friday，中文時顯示 星期五。
     static func dayTitle(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        if AppLanguage.isEnglish {
-            formatter.locale = Locale(identifier: "en_US")
-        } else {
-            formatter.locale = Locale(identifier: "zh_HK")
-        }
-        formatter.dateFormat = "EEEE"
-        return formatter.string(from: date)
+        FormatterCache.dateText(
+            date,
+            localeID: AppLanguage.isEnglish ? "en_US" : "zh_HK",
+            pattern: "EEEE")
     }
 
     /// v4.1.5：跟語言切換。英文時顯示 Dec 11, 2026 07:44。
@@ -314,10 +296,8 @@ enum LedgerFormat {
             dateFormat: FeatureStore.dateFormat,
             isEnglish: AppLanguage.isEnglish,
             showTime: FeatureStore.showTransactionTime)
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: choice.localeID)
-        formatter.dateFormat = choice.pattern
-        return formatter.string(from: date)
+        return FormatterCache.dateText(
+            date, localeID: choice.localeID, pattern: choice.pattern)
     }
 
     /// Round7：全日期（唔包時間）顯示都跟「日期格式」設定。
@@ -328,33 +308,32 @@ enum LedgerFormat {
             dateFormat: FeatureStore.dateFormat,
             isEnglish: AppLanguage.isEnglish,
             showTime: false)
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: choice.localeID)
-        formatter.dateFormat = choice.pattern
-        return formatter.string(from: date)
+        return FormatterCache.dateText(
+            date, localeID: choice.localeID, pattern: choice.pattern)
     }
 
     static func timeText(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_HK")
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
+        FormatterCache.dateText(date, localeID: "zh_HK", pattern: "HH:mm")
     }
 
     /// 港幣金額（minor units）簡短顯示，例如 $1,234.50
     static func hkd(_ amountMinor: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
         let number = NSNumber(value: Double(amountMinor) / 100.0)
-        let text = formatter.string(from: number) ?? "\(amountMinor)"
+        let text = FormatterCache.decimalText(number, fractionDigits: 2)
+            ?? "\(amountMinor)"
         return "$" + text
+    }
+
+    /// Round8 資料完整性：Int.min 取負會 overflow crash（損壞
+    /// 備份／還原嘅極端總額行到顯示層）。幅度封頂 Int.max，
+    /// 差 1 minor 只喺天文數字先出現，唔好 crash。
+    static func magnitudeMinor(_ amountMinor: Int) -> Int {
+        amountMinor == Int.min ? Int.max : abs(amountMinor)
     }
 
     static func signedHKD(_ amountMinor: Int) -> String {
         if amountMinor < 0 {
-            return "-" + hkd(-amountMinor)
+            return "-" + hkd(magnitudeMinor(amountMinor))
         }
         return hkd(amountMinor)
     }
@@ -364,7 +343,8 @@ enum LedgerFormat {
     static func display(_ amountMinor: Int) -> String {
         let code = FeatureStore.displayCurrency
         if amountMinor < 0 {
-            return "-" + LedgerTransaction.format(amountMinor: -amountMinor, currencyCode: code)
+            return "-" + LedgerTransaction.format(
+                amountMinor: magnitudeMinor(amountMinor), currencyCode: code)
         }
         return LedgerTransaction.format(amountMinor: amountMinor, currencyCode: code)
     }
@@ -403,7 +383,8 @@ enum LedgerStats {
         where transaction.direction == direction
             && transaction.status == .confirmed
             && !transaction.isTrashed {
-            sum += FeatureStore.convertedMinor(for: transaction)
+            sum = FeatureStore.saturatingAddMinor(
+                sum, FeatureStore.convertedMinor(for: transaction))
         }
         return sum
     }
@@ -421,7 +402,9 @@ enum LedgerStats {
         where transaction.direction == direction
             && transaction.status == .confirmed
             && !transaction.isTrashed {
-            totals[transaction.category, default: 0] += FeatureStore.convertedMinor(for: transaction)
+            totals[transaction.category] = FeatureStore.saturatingAddMinor(
+                totals[transaction.category, default: 0],
+                FeatureStore.convertedMinor(for: transaction))
         }
         var result: [CategoryTotal] = []
         // Round64：總額啱啱好 0（零金額／支出退款相抵）唔出分類行，

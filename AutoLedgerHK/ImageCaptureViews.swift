@@ -1132,7 +1132,7 @@ struct ImageCaptureView: View {
             date: draftDate,
             currencyCode: currencyCode,
             direction: direction,
-            in: transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, FeatureStore.currentLedger) }
+            in: FeatureStore.inCurrentLedger(transactions)
         ).count
     }
 

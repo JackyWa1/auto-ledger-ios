@@ -47,7 +47,7 @@ struct ReceiptOCRView: View {
         return DuplicateDetector.suspectedDuplicates(
             merchant: merchant, amountMinor: amountMinor, date: receiptDate,
             currencyCode: currencyCode, direction: detectedDirection,
-            in: transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, FeatureStore.currentLedger) }
+            in: FeatureStore.inCurrentLedger(transactions)
         ).count
     }
 
@@ -344,7 +344,7 @@ struct VoiceEntryView: View {
         return DuplicateDetector.suspectedDuplicates(
             merchant: parsedMerchant, amountMinor: amountMinor, date: Date(),
             currencyCode: "HKD", direction: parsedDirection,
-            in: transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, FeatureStore.currentLedger) }
+            in: FeatureStore.inCurrentLedger(transactions)
         ).count
     }
 

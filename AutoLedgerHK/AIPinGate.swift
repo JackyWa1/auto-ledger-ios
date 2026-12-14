@@ -78,21 +78,35 @@ enum AIPinStore {
     // MARK: - 入錯鎖定（5 次錯鎖 1 分鐘；計數同鎖定期限放 UserDefaults，唔係敏感資料）
 
     static var failedAttempts: Int {
-        get { UserDefaults.standard.integer(forKey: attemptsKey) }
-        set { UserDefaults.standard.set(newValue, forKey: attemptsKey) }
+        // Overnight round9：計數封喺 0...100——損壞 defaults
+        // 寫負數嗰陣，以前要錯多好多次先鎖到；寫天文數字
+        // 嗰陣 +1 仲可以溢出。
+        get { min(max(UserDefaults.standard.integer(forKey: attemptsKey), 0), 100) }
+        set {
+            UserDefaults.standard.set(
+                min(max(newValue, 0), 100), forKey: attemptsKey)
+        }
     }
 
     static var lockedUntil: Date? {
         get {
             let value = UserDefaults.standard.double(forKey: lockedUntilKey)
-            return value > 0 ? Date(timeIntervalSince1970: value) : nil
+            // NaN／inf／天文數字 epoch 當冇鎖定，唔好俾
+            // lockRemainingSeconds 嘅 Int() 轉換 crash。
+            guard value > 0, value.isFinite,
+                  value < 253_402_300_800 else { return nil }
+            return Date(timeIntervalSince1970: value)
         }
         set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: lockedUntilKey) }
     }
 
     static var lockRemainingSeconds: Int {
         guard let until = lockedUntil else { return 0 }
-        return max(0, Int(until.timeIntervalSinceNow.rounded(.up)))
+        // 鎖定本身只係 60 秒；剩餘秒數封頂一小時，異常
+        // lockedUntil 唔可以令 Int() 溢出或者顯示天文數字。
+        let remaining = until.timeIntervalSinceNow.rounded(.up)
+        guard remaining.isFinite, remaining > 0 else { return 0 }
+        return Int(min(remaining, 3600))
     }
 
     static var isLocked: Bool { lockRemainingSeconds > 0 }

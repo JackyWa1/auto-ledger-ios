@@ -26,7 +26,9 @@ enum DailyExpenseTotals {
             && transaction.status == .confirmed
             && !transaction.isTrashed {
             let day = calendar.component(.day, from: transaction.createdAt)
-            totals[day, default: 0] += FeatureStore.convertedMinor(for: transaction)
+            totals[day] = FeatureStore.saturatingAddMinor(
+                totals[day, default: 0],
+                FeatureStore.convertedMinor(for: transaction))
         }
         return totals
     }
@@ -280,7 +282,9 @@ struct BudgetView: View {
                 transaction.accountName)
             let key = AccountBalanceCalculator.accountIdentityKey(name)
             if displayNames[key] == nil { displayNames[key] = name }
-            totals[key, default: 0] += FeatureStore.convertedMinor(for: transaction)
+            totals[key] = FeatureStore.saturatingAddMinor(
+                totals[key, default: 0],
+                FeatureStore.convertedMinor(for: transaction))
         }
         var result: [AccountSplit] = []
         for (key, total) in totals {

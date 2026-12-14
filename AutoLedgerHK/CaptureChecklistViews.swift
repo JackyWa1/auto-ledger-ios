@@ -1204,6 +1204,11 @@ enum CardRepaymentHelper {
         let startInclusive = calendar.date(byAdding: .day, value: 1, to: previousStatement) ?? previousStatement
         let endExclusive = calendar.date(byAdding: .day, value: 1, to: statement) ?? statement
         let cardName = AccountBalanceCalculator.canonicalAccountName(rule.name)
+        // Round8：目標帳本讀一次，唔好逐筆重讀 currentLedger。
+        let targetLedger = ledgerName ?? FeatureStore.currentLedger
+        // Overnight round10：飽和加減，損壞備份大量封頂金額
+        // 唔好令結欠計算 overflow crash（逐筆換算封頂 1e14，
+        // 筆數夠多普通 += 照爆）。
         var owed = 0
         for transaction in transactions
         where transaction.status == .confirmed
@@ -1212,7 +1217,7 @@ enum CardRepaymentHelper {
             // （截數窗口包到未來嗰陣都一樣；到嗰日先計）。
             && transaction.createdAt <= reference
             // 多帳本隔離：其他帳本同名卡嘅交易唔入今期結欠。
-            && FeatureStore.ledgerMatches(transaction.ledgerName, ledgerName ?? FeatureStore.currentLedger) {
+            && FeatureStore.ledgerMatches(transaction.ledgerName, targetLedger) {
             let converted = FeatureStore.convertedMinor(for: transaction)
             // 空來源戶口當現金（同結餘計算一致）。
             let source = transaction.accountName
@@ -1229,16 +1234,16 @@ enum CardRepaymentHelper {
                 && AccountBalanceCalculator.matchesAccount(source, cardName) {
                 switch transaction.direction {
                 case .expense:
-                    owed += converted
+                    owed = FeatureStore.saturatingAddMinor(owed, converted)
                 case .income:
                     // 退款／回贈入卡，扣減今期結欠。
-                    owed -= converted
+                    owed = FeatureStore.saturatingSubtractMinor(owed, converted)
                 case .transfer:
                     // 由卡轉出（增值八達通／提現去銀行）都係要還嘅錢；
                     // 目的地空嘅舊轉賬唔肯定係轉出定還款誤判，唔計。
                     if !destination.isEmpty
                         && !AccountBalanceCalculator.matchesAccount(destination, cardName) {
-                        owed += converted
+                        owed = FeatureStore.saturatingAddMinor(owed, converted)
                     }
                 }
             } else if transaction.direction == .transfer
@@ -1247,10 +1252,19 @@ enum CardRepaymentHelper {
                 && transaction.createdAt >= endExclusive
                 && transaction.createdAt <= reference {
                 // 截數後已還（部分／全額／手動記錄）扣減剩餘結欠。
-                owed -= converted
+                owed = FeatureStore.saturatingSubtractMinor(owed, converted)
             }
         }
         return max(owed, 0)
+    }
+
+    /// Overnight round10：還款轉賬固定由「現金」轉出；卡規則名
+    /// 本身係現金／Cash／空（canonical 當現金）嗰陣會變自己轉
+    /// 俾自己——結餘唔郁、結欠唔減，但 banner 照標記已還收起，
+    /// 用戶以為還咗。呢種規則唔准經 banner 記錄，要改卡名先。
+    static func canRecordRepaymentTransfer(ruleName: String) -> Bool {
+        !AccountBalanceCalculator.matchesAccount(
+            AccountBalanceCalculator.canonicalAccountName(ruleName), "現金")
     }
 
     struct DueItem: Identifiable {
@@ -1483,6 +1497,13 @@ struct CardRepaymentBannerView: View {
     /// 標記已還：記錄一筆「現金 → 卡戶口」轉帳（金額 = 今期結欠，顯示貨幣），
     /// 並記低今期已還，banner 即刻收起。
     private func markPaid(rule: CardRule) {
+        guard CardRepaymentHelper.canRecordRepaymentTransfer(
+            ruleName: rule.name) else {
+            errorText = AppLanguage.text(
+                "呢張卡嘅名稱同「現金」戶口撞名，還款轉賬會變自己轉俾自己。請喺設定改返卡名再標記已還。",
+                "This card's name clashes with the Cash account, so the repayment would transfer to itself. Rename the card in Settings, then mark it paid.")
+            return
+        }
         let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
         guard balance > 0 else { return }
         let dueDate = CardRepaymentHelper.relevantDueDate(for: rule)

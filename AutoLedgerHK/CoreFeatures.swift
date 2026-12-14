@@ -326,9 +326,9 @@ enum FeatureStore {
         // 換算用大寫認到零小數位，但格式化用原字串會當兩位小數，
         // 同一筆錢喺唔同畫面差 100 倍。
         get {
-            let stored = (defaults.string(forKey: "displayCurrency") ?? "HKD")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .uppercased()
+            // Round8：逐筆換算都讀呢度，已正規化就唔砌新字串。
+            let stored = CurrencyMinorUnits.normalizedCode(
+                defaults.string(forKey: "displayCurrency") ?? "HKD")
             return stored.isEmpty ? "HKD" : stored
         }
         set {
@@ -510,7 +510,10 @@ enum FeatureStore {
         // 快路徑：絕大部份交易帳本名同清單寫法 exact 相同，
         // 唔使逐筆 folding（列表／統計逐筆 call）。
         if lhs == rhs {
-            return !normalizedLedgerName(lhs).isEmpty
+            // Round8：唔好逐筆 trim 砌新字串先知係咪空名。
+            return lhs.unicodeScalars.contains {
+                !CharacterSet.whitespacesAndNewlines.contains($0)
+            }
         }
         let left = ledgerIdentityKey(lhs)
         return !left.isEmpty && left == ledgerIdentityKey(rhs)
@@ -520,6 +523,16 @@ enum FeatureStore {
     static func canonicalLedgerName(_ name: String,
                                     among ledgers: [String]) -> String? {
         ledgers.first { ledgerMatches($0, name) }
+    }
+
+    /// Round8 效能：篩目前帳本交易。currentLedger getter 要讀
+    /// defaults＋正規化清單＋身份比對，以前寫喺 filter closure
+    /// 入面逐筆重讀（5000 筆 = 5000 次），而家讀一次。
+    static func inCurrentLedger(
+        _ transactions: [LedgerTransaction]
+    ) -> [LedgerTransaction] {
+        let current = currentLedger
+        return transactions.filter { ledgerMatches($0.ledgerName, current) }
     }
 
     /// trim、去空、按身份去重（保留第一次出現嘅寫法同次序）；
@@ -647,6 +660,14 @@ enum FeatureStore {
     }
 
     // 匯率：1 單位外幣 = 幾多港幣（離線預設，可更新/手改）
+    // Round8 效能：合併後匯率表快取。exchangeRate(for:) 逐筆
+    // 外幣換算都讀 exchangeRates，以前每次重新合併成份表
+    // （~40 條逐條 trim＋uppercased）。以原始儲存 Data 做
+    // 驗證（同 loadCache 同一招）：Data 冇變先用快取，經
+    // defaults 直接寫入（還原／測試）即刻失效，唔讀舊值。
+    private nonisolated(unsafe) static var mergedRatesCache:
+        (data: Data, value: [String: Double])? = nil
+
     static var exchangeRates: [String: Double] {
         get {
             // Overnight round5 (Part C C11)：儲存表可能係部份表
@@ -655,15 +676,30 @@ enum FeatureStore {
             // 0.0000、備份再匯出又將部份表傳開去。改為 fallback
             // 做底、儲存值覆蓋，永遠回完整表；備份匯出讀嘅係
             // 原始儲存值（load），唔受影響。
+            guard let data = defaults.data(forKey: "exchangeRates") else {
+                loadCacheLock.lock()
+                mergedRatesCache = nil
+                loadCacheLock.unlock()
+                return fallbackExchangeRates
+            }
+            loadCacheLock.lock()
+            if let cached = mergedRatesCache, cached.data == data {
+                let value = cached.value
+                loadCacheLock.unlock()
+                return value
+            }
+            loadCacheLock.unlock()
             guard let stored = load([String: Double].self,
                                     key: "exchangeRates") else {
                 return fallbackExchangeRates
             }
             var merged = fallbackExchangeRates
             for (code, rate) in stored where rate > 0 && rate.isFinite {
-                merged[code.trimmingCharacters(
-                    in: .whitespacesAndNewlines).uppercased()] = rate
+                merged[CurrencyMinorUnits.normalizedCode(code)] = rate
             }
+            loadCacheLock.lock()
+            mergedRatesCache = (data: data, value: merged)
+            loadCacheLock.unlock()
             return merged
         }
         set { save(newValue, key: "exchangeRates") }
@@ -699,7 +735,7 @@ enum FeatureStore {
     static func exchangeRate(for currencyCode: String) -> Double {
         // Round64：備份／匯入嘅貨幣代碼可能帶空白（" jpy "），
         // 唔 trim 會認唔到匯率表當 1.0，統計成倍錯。
-        let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let code = CurrencyMinorUnits.normalizedCode(currencyCode)
         if code == "HKD" { return 1.0 }
         // 儲存匯率異常（0／負數／inf）唔可以令外幣金額變 0 或者負數，用返後備匯率。
         if let stored = exchangeRates[code], stored > 0, stored.isFinite {
@@ -720,8 +756,30 @@ enum FeatureStore {
                        max(-Double(maxConvertedMinor), value.rounded())))
     }
 
+    /// Round8 資料完整性：金額總額飽和加法。逐筆換算封頂
+    /// maxConvertedMinor（1e14），但總額以前用 += 直接加——
+    /// 損壞備份還原出嚟嘅大額交易夠多（約 9 萬筆封頂額）
+    /// 就 Int overflow crash 統計／帳目頁。飽和喺 Int.max／
+    /// Int.min，正常金額結果同 += 完全一樣。
+    static func saturatingAddMinor(_ lhs: Int, _ rhs: Int) -> Int {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        guard overflow else { return sum }
+        return rhs > 0 ? Int.max : Int.min
+    }
+
+    /// Overnight round9：飽和減法（同 saturatingAddMinor 一對）。
+    /// 總額飽和咗之後再做差額／取負（比較分支 diff、負債
+    /// -balance、預算剩額）以前用普通 -／一元負號，Int.max
+    /// 減負數或者 -Int.min 直接 overflow crash。正常金額
+    /// 結果同普通減法完全一樣。
+    static func saturatingSubtractMinor(_ lhs: Int, _ rhs: Int) -> Int {
+        let (difference, overflow) = lhs.subtractingReportingOverflow(rhs)
+        guard overflow else { return difference }
+        return rhs < 0 ? Int.max : Int.min
+    }
+
     static func hkdEquivalent(amountMinor: Int, currencyCode: String) -> Int {
-        let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let code = CurrencyMinorUnits.normalizedCode(currencyCode)
         if code == "HKD" {
             return min(maxConvertedMinor, max(-maxConvertedMinor, amountMinor))
         }
@@ -739,7 +797,7 @@ enum FeatureStore {
     /// 顯示貨幣 minor 倍數跟 CurrencyMinorUnits（JPY／KRW／
     /// VND／IDR 乘 1、KWD／BHD／OMR 乘 1000、其餘乘 100）。
     static func convertedMinor(amountMinor: Int, currencyCode: String) -> Int {
-        let display = displayCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let display = displayCurrency
         let hkdMinor = hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
         if display == "HKD" { return hkdMinor }
         let displayRate = exchangeRate(for: display)
@@ -933,8 +991,13 @@ enum AccountBalanceCalculator {
                     (openingHKD[key] ?? 0) + capped))
         }
         for (key, opening) in openingHKD {
-            totals[key, default: 0] += FeatureStore.convertedMinor(
-                amountMinor: opening, currencyCode: "HKD")
+            // Overnight round9：結餘加總飽和，唔好俾損壞備份嘅
+            // 大額交易逐筆 += 溢出 crash（逐筆換算封頂 1e14，
+            // 但筆數夠多照樣爆 Int）。
+            totals[key] = FeatureStore.saturatingAddMinor(
+                totals[key, default: 0],
+                FeatureStore.convertedMinor(
+                    amountMinor: opening, currencyCode: "HKD"))
         }
         for transaction in transactions
         where transaction.status == .confirmed && !transaction.isTrashed
@@ -943,20 +1006,25 @@ enum AccountBalanceCalculator {
             let source = register(transaction.accountName)
             switch transaction.direction {
             case .income:
-                totals[source, default: 0] += converted
+                totals[source] = FeatureStore.saturatingAddMinor(
+                    totals[source, default: 0], converted)
             case .expense:
-                totals[source, default: 0] -= converted
+                totals[source] = FeatureStore.saturatingSubtractMinor(
+                    totals[source, default: 0], converted)
             case .transfer:
                 let destinationRaw = transaction.destinationAccount
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if destinationRaw.isEmpty {
                     // 未指定目的地 = 錢離開咗已追蹤戶口（轉俾人／外部還款）。
-                    totals[source, default: 0] -= converted
+                    totals[source] = FeatureStore.saturatingSubtractMinor(
+                        totals[source, default: 0], converted)
                 } else {
                     let destination = register(destinationRaw)
                     if destination != source {
-                        totals[source, default: 0] -= converted
-                        totals[destination, default: 0] += converted
+                        totals[source] = FeatureStore.saturatingSubtractMinor(
+                            totals[source, default: 0], converted)
+                        totals[destination] = FeatureStore.saturatingAddMinor(
+                            totals[destination, default: 0], converted)
                     } else if totals[source] == nil {
                         totals[source] = 0
                     }
@@ -1028,7 +1096,75 @@ enum AccountBalanceCalculator {
     ) -> Int {
         balances(transactions: transactions, openingBalances: openingBalances,
                  referenceDate: referenceDate)
-            .reduce(0) { $0 + $1.balanceMinor }
+            .reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
+    }
+
+    /// Overnight round10：戶口頁總資產／負債／淨值飽和加總。
+    /// 以前 view 自己 reduce 普通加法＋一元負號，損壞備份令
+    /// 個別結餘去到 Int 極端嗰陣戶口頁一開就 overflow crash，
+    /// 同 LocalAI 已經飽和嘅版本亦對唔上。正常數值結果不變。
+    static func totals(balances: [Balance])
+        -> (netMinor: Int, assetsMinor: Int, liabilitiesMinor: Int) {
+        var net = 0
+        var assets = 0
+        var liabilities = 0
+        for balance in balances {
+            net = FeatureStore.saturatingAddMinor(net, balance.balanceMinor)
+            if balance.balanceMinor > 0 {
+                assets = FeatureStore.saturatingAddMinor(
+                    assets, balance.balanceMinor)
+            } else if balance.balanceMinor < 0 {
+                liabilities = FeatureStore.saturatingAddMinor(
+                    liabilities,
+                    FeatureStore.saturatingSubtractMinor(
+                        0, balance.balanceMinor))
+            }
+        }
+        return (net, assets, liabilities)
+    }
+
+    /// Overnight round10：交易係咪屬於呢個戶口（詳情列表用）。
+    /// 收入／支出只認來源戶口——以前目的地欄有舊值（匯入／
+    /// 還原帶入嚟、方向改過之後未清）嗰陣，筆交易會出現喺
+    /// 目的地戶口詳情，仲顯示做嗰個戶口嘅支出／收入，但結餘
+    /// 根本冇計佢，詳情同結餘對唔上。轉賬先認來源＋目的地。
+    /// 空來源當現金（同 balances 一致）；空目的地唔係任何戶口。
+    static func belongsToAccount(
+        _ transaction: LedgerTransaction, account: String
+    ) -> Bool {
+        let source = transaction.accountName
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "現金" : transaction.accountName
+        if matchesAccount(source, account) { return true }
+        return transaction.direction == .transfer
+            && matchesAccount(transaction.destinationAccount, account)
+    }
+
+    /// 呢個戶口角度嘅有號金額（轉入加、轉出／支出減、收入加），
+    /// 同 balances() 嘅入帳方向一致；唔屬於呢個戶口回 0。
+    static func signedMinor(
+        for transaction: LedgerTransaction, account: String
+    ) -> Int {
+        let converted = FeatureStore.convertedMinor(for: transaction)
+        let source = transaction.accountName
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "現金" : transaction.accountName
+        let sourceMatches = matchesAccount(source, account)
+        switch transaction.direction {
+        case .income:
+            return sourceMatches ? converted : 0
+        case .expense:
+            return sourceMatches
+                ? FeatureStore.saturatingSubtractMinor(0, converted) : 0
+        case .transfer:
+            let destinationMatches = matchesAccount(
+                transaction.destinationAccount, account)
+            if destinationMatches && !sourceMatches { return converted }
+            if sourceMatches && !destinationMatches {
+                return FeatureStore.saturatingSubtractMinor(0, converted)
+            }
+            return 0
+        }
     }
 }
 
@@ -1039,35 +1175,66 @@ enum AccountBalanceCalculator {
 /// "(1,234.50)" 括號負數、HK$／$ 前綴、千分位逗號。
 enum OpeningBalanceParser {
     static func parseMinor(_ text: String) -> Int? {
-        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round10：全形寫法（（５，０００）／－5000／
+        // ＨＫ＄888）先 width-fold 做半形。以前全形括號負數
+        // 認唔到，跌落中文金額 fallback 食咗入面個正數，
+        // 欠款期初結餘靜靜雞變正資產；全形負號就回 nil 儲唔到。
+        var trimmed = text
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return 0 }
         var negative = false
-        if trimmed.hasPrefix("(") && trimmed.hasSuffix(")") {
-            negative = true
-            trimmed = String(trimmed.dropFirst().dropLast())
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        // Round64：負號喺貨幣標記前（"-HK$5,000"／"-$5"）都要認，
-        // 以前只認 "HK$-5,000"，貼上銀行負結餘會回 nil 儲存唔到。
         var signSeen = false
-        if let first = trimmed.first, "-−–+".contains(first) {
-            signSeen = true
-            if first != "+" { negative = true }
-            trimmed = String(trimmed.dropFirst())
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        for prefix in ["HK$", "hk$", "$"] where trimmed.hasPrefix(prefix) {
-            trimmed = String(trimmed.dropFirst(prefix.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        var parenSeen = false
+        var currencySeen = false
+        // 符號／貨幣／括號可以唔同次序出現（-HK$5、HK$-5、
+        // (HK$5)、HK$(5)），逐層剝；每種只准一次，括號負數
+        // 再加負號（(-5)／-(5)）係雙重否定，唔合法，唔好估。
+        for _ in 0..<4 {
+            trimmed = trimmed.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("(") && trimmed.hasSuffix(")")
+                && trimmed.count >= 2 {
+                if parenSeen || negative { return nil }
+                parenSeen = true
+                negative = true
+                trimmed = String(trimmed.dropFirst().dropLast())
+                continue
+            }
+            if let first = trimmed.first, "-−–+".contains(first) {
+                if signSeen { return nil }
+                signSeen = true
+                if first != "+" {
+                    if negative { return nil }
+                    negative = true
+                }
+                trimmed = String(trimmed.dropFirst())
+                continue
+            }
+            var strippedCurrency = false
+            if !currencySeen {
+                for prefix in ["HK$", "hk$", "Hk$", "hK$", "$"]
+                where trimmed.hasPrefix(prefix) {
+                    currencySeen = true
+                    strippedCurrency = true
+                    trimmed = String(trimmed.dropFirst(prefix.count))
+                    break
+                }
+            }
+            if strippedCurrency { continue }
             break
         }
-        // 雙重符號（"--5"／"-HK$-5"）唔合法，唔好靜靜雞當負數。
-        if let first = trimmed.first, "-−–+".contains(first) {
-            if signSeen { return nil }
-            if first != "+" { negative = true }
-            trimmed = String(trimmed.dropFirst())
+        trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 銀行月結單尾負號（"5,000-"）以前回 nil；而家認做負數，
+        // 但唔可以同前面嘅負號／括號疊加。
+        if trimmed.hasSuffix("-") || trimmed.hasSuffix("−") {
+            if negative || signSeen { return nil }
+            negative = true
+            trimmed = String(trimmed.dropLast())
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        // 剩低括號（"(5)-"／"5)"）唔好跌落中文金額 fallback 猜。
+        if trimmed.contains("(") || trimmed.contains(")") { return nil }
         if trimmed == "0" || trimmed == "0.0" || trimmed == "0.00" {
             return 0
         }
@@ -1107,15 +1274,24 @@ enum ForecastCalculator {
             incomeSamples.append(LedgerStats.total(confirmed, direction: .income))
             expenseSamples.append(LedgerStats.total(confirmed, direction: .expense))
         }
-        let averageIncome = incomeSamples.reduce(0, +) / max(incomeSamples.count, 1)
-        let averageExpense = expenseSamples.reduce(0, +) / max(expenseSamples.count, 1)
+        // Overnight round9：樣本總額本身已經飽和，三個月再加
+        // 埋／加定期總額／做差額全部飽和，唔好溢出 crash。
+        let averageIncome = incomeSamples.reduce(0) {
+            FeatureStore.saturatingAddMinor($0, $1)
+        } / max(incomeSamples.count, 1)
+        let averageExpense = expenseSamples.reduce(0) {
+            FeatureStore.saturatingAddMinor($0, $1)
+        } / max(expenseSamples.count, 1)
         let recurringTotal = SubscriptionDueDate.monthlyTotalMinor(rules: recurringRules)
         let currentMonth = LedgerFormat.month(byAdding: 0, to: referenceDate)
         let current = LedgerStats.confirmed(ledgerTransactions, in: currentMonth)
         let currentExpense = LedgerStats.total(current, direction: .expense)
         let currentIncome = LedgerStats.total(current, direction: .income)
-        let predictedExpense = max(averageExpense, currentExpense + recurringTotal)
-        let predictedBalance = max(averageIncome, currentIncome) - predictedExpense
+        let predictedExpense = max(
+            averageExpense,
+            FeatureStore.saturatingAddMinor(currentExpense, recurringTotal))
+        let predictedBalance = FeatureStore.saturatingSubtractMinor(
+            max(averageIncome, currentIncome), predictedExpense)
         return Summary(
             averageIncomeMinor: averageIncome,
             averageExpenseMinor: averageExpense,
@@ -1816,8 +1992,18 @@ enum RecurringGenerator {
                         let elapsed = calendar.dateComponents([.day], from: due, to: today).day ?? 0
                         let totalDue = elapsed / step + 1
                         if totalDue > cap {
+                            // Overnight round9：由今日倒數計最近
+                            // cap 期嘅第一期，唔好用
+                            // (totalDue - cap) * step——nextDate
+                            // 異常舊（損壞備份）嗰陣乘法可以溢出。
+                            // 到期日序列係 due + k*step，最後一期
+                            // 係 today - (elapsed % step)。
+                            let lastDue = calendar.date(
+                                byAdding: .day, value: -(elapsed % step),
+                                to: today) ?? today
                             due = calendar.date(
-                                byAdding: .day, value: (totalDue - cap) * step, to: due) ?? due
+                                byAdding: .day, value: -(cap - 1) * step,
+                                to: lastDue) ?? due
                         }
                         while due <= today {
                             periods.append((due: due, suffix: dayKey(due, calendar: calendar)))
@@ -1835,7 +2021,16 @@ enum RecurringGenerator {
                     finalLastGenerated = LedgerFormat.monthKey(last.due)
                 }
             } else if let nextDate = rule.nextDate {
-                var due = calendar.startOfDay(for: nextDate)
+                // Overnight round9：nextDate 異常舊（例如還原出
+                // 千年前日期）以前逐期行到 10,000 次上限就停，
+                // 產生嘅係最舊嗰批、finalNextDate 仲係過去，
+                // 之後每次開 app 再倒多 120 筆古董交易。先跳去
+                // 最近 cap 期範圍，先至逐期產生（同 daily／
+                // weekly 嘅上限哲學一致：只補最近期數）。
+                var due = SubscriptionDueDate.skippingOverduePeriods(
+                    from: calendar.startOfDay(for: nextDate),
+                    frequencyRaw: frequency, anchorDay: anchor,
+                    cap: cap, today: today, calendar: calendar)
                 var iterations = 0
                 while due <= today && iterations < 10_000 {
                     let suffix = frequency == "yearly"
@@ -2038,7 +2233,12 @@ enum RecurringGenerator {
 
     private static func parseMonthKey(_ key: String) -> (year: Int, month: Int)? {
         let parts = key.split(separator: "-")
+        // Overnight round9：年份要封頂——損壞備份寫
+        // "999999999999999-01" 嗰陣 addMonths 嘅 year * 12
+        // 直接 overflow crash。合法 lastGeneratedMonth 只會
+        // 係 app 用緊嘅年份，1900–2200 之外當冇記錄。
         guard parts.count == 2, let year = Int(parts[0]), let month = Int(parts[1]),
+              (1900...2200).contains(year),
               (1...12).contains(month) else { return nil }
         return (year: year, month: month)
     }
@@ -4120,7 +4320,10 @@ enum StatementImporter {
                 ? .confirmed : .pending,
             categoryName: textField(header.category),
             customCategoryName: textField(header.customCategory),
-            destinationAccount: textField(header.destination),
+            // Overnight round10：非轉賬唔存目的地舊值（同
+            // Ching CSV 一致），唔好令戶口詳情／篩選誤認歸屬。
+            destinationAccount: finalDirection == .transfer
+                ? textField(header.destination) : "",
             // 標籤欄：新匯出係 JSON array（標籤含 ";"／"," 都唔
             // 拆爛），舊匯出／Ching 用 ";" 分隔，decodeTags 兩邊
             // 都讀；入庫統一 JSON 編碼。
@@ -4284,7 +4487,17 @@ enum LocalAIAnswer {
 
     /// v4.1.6：問題入面提到嘅自訂分類，冇就回 nil。
     private static func matchedCustomCategory(in query: String) -> CustomCategory? {
-        FeatureStore.customCategories.first { query.contains($0.name.lowercased()) }
+        // Overnight round9：空名／全空格自訂分類（舊 JSON 缺 name
+        // 解碼做 ""、損壞備份）以前 query.contains("") 永遠真，
+        // 每條問題都當問緊嗰個分類，總額仲會計埋所有
+        // customCategoryName == "" 嘅交易。空名唔當分類；
+        // 名前後空格 trim 先配對（「 寵物 」問「寵物」要認到）。
+        FeatureStore.customCategories.first { category in
+            let name = category.name
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return !name.isEmpty && query.contains(name)
+        }
     }
 
     // MARK: - Round15 稅務／強積金／差餉主題問題
@@ -9209,7 +9422,7 @@ enum LocalAIAnswer {
             let previous = LedgerStats.confirmed(transactions, in: lastMonth).filter { $0.direction != .transfer }
             let currentExpense = LedgerStats.total(current, direction: .expense)
             let previousExpense = LedgerStats.total(previous, direction: .expense)
-            let diff = currentExpense - previousExpense
+            let diff = FeatureStore.saturatingSubtractMinor(currentExpense, previousExpense)
             var answer: String
             if diff > 0 && previousExpense > 0 {
                 // Round6：隱藏結餘嗰陣百分比都要遮（同統計頁一致），
@@ -9230,11 +9443,11 @@ enum LocalAIAnswer {
                 }
             } else if diff < 0 {
                 let percentText = FeatureStore.hideBalances ? "****"
-                    : String(format: "%.1f", Double(-diff) / Double(previousExpense) * 100.0)
+                    : String(format: "%.1f", Double(FeatureStore.saturatingSubtractMinor(0, diff)) / Double(previousExpense) * 100.0)
                 if en {
-                    answer = "This month's spending is " + FeatureStore.maskedBalanceText(currentExpense) + ", last month's was " + FeatureStore.maskedBalanceText(previousExpense) + " — down " + FeatureStore.maskedBalanceText(-diff) + " (-" + percentText + "%)."
+                    answer = "This month's spending is " + FeatureStore.maskedBalanceText(currentExpense) + ", last month's was " + FeatureStore.maskedBalanceText(previousExpense) + " — down " + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(0, diff)) + " (-" + percentText + "%)."
                 } else {
-                    answer = "今個月支出 " + FeatureStore.maskedBalanceText(currentExpense) + "，上個月 " + FeatureStore.maskedBalanceText(previousExpense) + "，少咗 " + FeatureStore.maskedBalanceText(-diff) + "（跌咗 " + percentText + "%）。"
+                    answer = "今個月支出 " + FeatureStore.maskedBalanceText(currentExpense) + "，上個月 " + FeatureStore.maskedBalanceText(previousExpense) + "，少咗 " + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(0, diff)) + "（跌咗 " + percentText + "%）。"
                 }
             } else {
                 if en {
@@ -9248,7 +9461,7 @@ enum LocalAIAnswer {
             var topIncrease: (category: ExpenseCategory, increase: Int)? = nil
             for item in currentTotals {
                 let previousTotal = previousTotals.first { $0.category == item.category }?.total ?? 0
-                let increase = item.total - previousTotal
+                let increase = FeatureStore.saturatingSubtractMinor(item.total, previousTotal)
                 if increase > 0 && (topIncrease == nil || increase > topIncrease!.increase) {
                     topIncrease = (category: item.category, increase: increase)
                 }
@@ -9269,12 +9482,15 @@ enum LocalAIAnswer {
         // 同戶口頁可以差一筆轉出外部嘅錢。
         if isNetAssetsQuestion(query) {
             let balances = AccountBalanceCalculator.balances(transactions: transactions, referenceDate: now)
-            let netAssets = balances.reduce(0) { $0 + $1.balanceMinor }
+            let netAssets = balances.reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
             if query.contains("總資產") || query.contains("total assets") {
                 let assets = balances.filter { $0.balanceMinor > 0 }
-                    .reduce(0) { $0 + $1.balanceMinor }
+                    .reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
                 let liabilities = balances.filter { $0.balanceMinor < 0 }
-                    .reduce(0) { $0 - $1.balanceMinor }
+                    .reduce(0) {
+                        FeatureStore.saturatingAddMinor(
+                            $0, FeatureStore.saturatingSubtractMinor(0, $1.balanceMinor))
+                    }
                 if en {
                     return "Total assets " + FeatureStore.maskedBalanceText(assets)
                         + ", liabilities " + FeatureStore.maskedBalanceText(liabilities)
@@ -9295,10 +9511,10 @@ enum LocalAIAnswer {
             if balance < 0 {
                 if en {
                     return displayName + " balance is " + FeatureStore.maskedBalanceText(balance)
-                        + " — you owe " + FeatureStore.maskedBalanceText(-balance) + "."
+                        + " — you owe " + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(0, balance)) + "."
                 }
                 return displayName + "結餘 " + FeatureStore.maskedBalanceText(balance)
-                    + "，即係欠款 " + FeatureStore.maskedBalanceText(-balance) + "。"
+                    + "，即係欠款 " + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(0, balance)) + "。"
             }
             if en {
                 return displayName + " balance is " + FeatureStore.maskedBalanceText(balance) + "."
@@ -9318,9 +9534,12 @@ enum LocalAIAnswer {
                 return "帳目入面冇「" + unknown + "」呢個戶口，答唔到佢嘅結餘。你可以問我淨資產，或者喺戶口頁核對戶口名。"
             }
             let balances = AccountBalanceCalculator.balances(transactions: transactions, referenceDate: now)
-            let netAssets = balances.reduce(0) { $0 + $1.balanceMinor }
+            let netAssets = balances.reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
             let liabilities = balances.filter { $0.balanceMinor < 0 }
-                .reduce(0) { $0 - $1.balanceMinor }
+                .reduce(0) {
+                    FeatureStore.saturatingAddMinor(
+                        $0, FeatureStore.saturatingSubtractMinor(0, $1.balanceMinor))
+                }
             if en {
                 return "Your total balance (net assets) is " + FeatureStore.maskedBalanceText(netAssets)
                     + (liabilities > 0 ? ", with liabilities of " + FeatureStore.maskedBalanceText(liabilities) : "") + "."
@@ -9352,7 +9571,7 @@ enum LocalAIAnswer {
             }
             let budgetDisplayMinor = FeatureStore.budgetDisplayMinor(hkd: budgetHKD)
             if isBudgetRemainingQuestion(query) {
-                let remaining = budgetDisplayMinor - expense
+                let remaining = FeatureStore.saturatingSubtractMinor(budgetDisplayMinor, expense)
                 if remaining >= 0 {
                     if en {
                         return "Budget remaining " + monthLabelLower + ": " + FeatureStore.maskedBalanceText(remaining) + " (budget " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + ", spent " + FeatureStore.maskedBalanceText(expense) + ")."
@@ -9360,9 +9579,9 @@ enum LocalAIAnswer {
                     return monthLabel + "預算仲剩 " + FeatureStore.maskedBalanceText(remaining) + "（預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已支出 " + FeatureStore.maskedBalanceText(expense) + "）。"
                 }
                 if en {
-                    return "You are over budget by " + FeatureStore.maskedBalanceText(-remaining) + " " + monthLabelLower + " (budget " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + ", spent " + FeatureStore.maskedBalanceText(expense) + ")."
+                    return "You are over budget by " + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(0, remaining)) + " " + monthLabelLower + " (budget " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + ", spent " + FeatureStore.maskedBalanceText(expense) + ")."
                 }
-                return monthLabel + "預算已超支 " + FeatureStore.maskedBalanceText(-remaining) + "（預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已支出 " + FeatureStore.maskedBalanceText(expense) + "）。"
+                return monthLabel + "預算已超支 " + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(0, remaining)) + "（預算 " + FeatureStore.maskedBalanceText(budgetDisplayMinor) + "，已支出 " + FeatureStore.maskedBalanceText(expense) + "）。"
             }
             let percent = budgetDisplayMinor > 0 ? Double(expense) / Double(budgetDisplayMinor) * 100.0 : 0
             let percentText = FeatureStore.hideBalances ? "****"
@@ -9381,7 +9600,9 @@ enum LocalAIAnswer {
             let ruleCount = FeatureStore.recurringRules.filter { $0.enabled && $0.isExpenseRule }.count
             let subscriptionSpent = scoped
                 .filter { $0.category == .subscription && $0.direction == .expense }
-                .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+                .reduce(0) {
+                    FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
+                }
             if en {
                 return "Subscriptions cost about " + FeatureStore.maskedBalanceText(monthlyRuleTotal) + " per month (recurring rules), " + String(ruleCount) + " subscriptions in total, and you have spent " + FeatureStore.maskedBalanceText(subscriptionSpent) + " on subscriptions " + monthLabelLower + "."
             }
@@ -9459,7 +9680,9 @@ enum LocalAIAnswer {
             var dailyTotals: [Date: Int] = [:]
             for transaction in scoped where transaction.direction == .expense {
                 let day = Calendar.current.startOfDay(for: transaction.createdAt)
-                dailyTotals[day, default: 0] += FeatureStore.convertedMinor(for: transaction)
+                dailyTotals[day] = FeatureStore.saturatingAddMinor(
+                    dailyTotals[day, default: 0],
+                    FeatureStore.convertedMinor(for: transaction))
             }
             let topDay = dailyTotals.sorted {
                 if $0.value != $1.value { return $0.value > $1.value }
@@ -9522,7 +9745,9 @@ enum LocalAIAnswer {
             let matches = pool.filter {
                 $0.direction == topic.direction && topicMatches($0, topic: topic)
             }
-            let total = matches.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+            let total = matches.reduce(0) {
+                FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
+            }
             if en {
                 return topicScopeEn.prefix(1).uppercased() + String(topicScopeEn.dropFirst())
                     + " " + topic.labelEn + " is "
@@ -9606,7 +9831,9 @@ enum LocalAIAnswer {
                             .lowercased() == merchant.key
                         && (category == nil || $0.category == category)
                 }
-                let total = matches.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+                let total = matches.reduce(0) {
+                    FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
+                }
                 if en {
                     return scopeLabel + " " + (direction == .income ? "income from" : "spending at")
                         + " \"" + merchant.value + "\" is "
@@ -9624,7 +9851,9 @@ enum LocalAIAnswer {
                         && AccountBalanceCalculator.matchesAccount($0.accountName, account)
                         && (category == nil || $0.category == category)
                 }
-                let total = matches.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+                let total = matches.reduce(0) {
+                    FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
+                }
                 let displayName = en ? DisplayNames.localized(account) : account
                 if en {
                     return scopeLabel + " " + (direction == .income ? "income into" : "spending on")
@@ -9662,7 +9891,9 @@ enum LocalAIAnswer {
         if let category = matchedCategory(in: query) {
             let direction: TransactionDirection = (asksIncome || category == .salary) ? .income : .expense
             let matches = scoped.filter { $0.category == category && $0.direction == direction }
-            let total = matches.reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+            let total = matches.reduce(0) {
+                FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
+            }
             if en {
                 return scopeLabel + " " + (direction == .income ? "income from" : "spending on") + " \"" + category.localizedLabel + "\" is " + FeatureStore.maskedBalanceText(total) + ", " + String(matches.count) + " transactions."
             }
@@ -9672,7 +9903,9 @@ enum LocalAIAnswer {
             let direction: TransactionDirection = asksIncome ? .income : .expense
             let total = scoped
                 .filter { $0.customCategoryName == custom.name && $0.direction == direction }
-                .reduce(0) { $0 + FeatureStore.convertedMinor(for: $1) }
+                .reduce(0) {
+                    FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
+                }
             if en {
                 return scopeLabel + " " + (direction == .income ? "income from" : "spending on") + " \"" + custom.name + "\" is " + FeatureStore.maskedBalanceText(total) + "."
             }
@@ -9709,9 +9942,9 @@ enum LocalAIAnswer {
         // (m) 收入：跟範圍（今日／今個月／上個月），連支出同結餘一齊答。
         if asksIncome {
             if en {
-                return scopeLabel + " income " + FeatureStore.maskedBalanceText(scopedIncome) + ", spending " + FeatureStore.maskedBalanceText(scopedExpense) + ", balance " + FeatureStore.maskedBalanceText(scopedIncome - scopedExpense) + "."
+                return scopeLabel + " income " + FeatureStore.maskedBalanceText(scopedIncome) + ", spending " + FeatureStore.maskedBalanceText(scopedExpense) + ", balance " + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(scopedIncome, scopedExpense)) + "."
             }
-            return scopeLabel + "收入 " + FeatureStore.maskedBalanceText(scopedIncome) + "，支出 " + FeatureStore.maskedBalanceText(scopedExpense) + "，結餘 " + FeatureStore.maskedBalanceText(scopedIncome - scopedExpense) + "。"
+            return scopeLabel + "收入 " + FeatureStore.maskedBalanceText(scopedIncome) + "，支出 " + FeatureStore.maskedBalanceText(scopedExpense) + "，結餘 " + FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(scopedIncome, scopedExpense)) + "。"
         }
 
         // (n) 儲蓄率（跟範圍：冇講時間就今個月，講咗今年／
@@ -9723,7 +9956,7 @@ enum LocalAIAnswer {
                 }
                 return scopeLabel + "未有收入紀錄，計唔到儲蓄率。"
             }
-            let rate = Double(scopedIncome - scopedExpense) / Double(scopedIncome) * 100.0
+            let rate = Double(FeatureStore.saturatingSubtractMinor(scopedIncome, scopedExpense)) / Double(scopedIncome) * 100.0
             let rateText = FeatureStore.hideBalances ? "****"
                 : String(format: "%.1f", rate)
             if en {

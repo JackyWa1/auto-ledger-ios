@@ -329,7 +329,19 @@ struct TransactionEditorView: View {
     /// 來源都係空嗰陣唔可以當撞名擋儲存。掣灰／訊息／save 共用。
     static func isSelfTransfer(direction: TransactionDirection,
                                source: String, destination: String) -> Bool {
-        direction == .transfer && !destination.isEmpty && destination == source
+        // Overnight round10：別名／大小寫／全形都係同一戶口
+        // （Cash→現金、Mox→mox 以前 exact 相等擋唔到，儲存咗
+        // 結餘淨額零，用戶以為轉走咗）。空來源結餘當現金計，
+        // 所以空→現金都係自己轉俾自己；目的地空先係轉出外部。
+        guard direction == .transfer,
+              !destination.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let effectiveSource = source.trimmingCharacters(
+            in: .whitespacesAndNewlines).isEmpty ? "現金" : source
+        return AccountBalanceCalculator.matchesAccount(
+            effectiveSource, destination)
     }
 
     private var isSelfTransfer: Bool {
@@ -339,7 +351,13 @@ struct TransactionEditorView: View {
 
     /// 轉入戶口選項：排除已經揀咗嘅轉出戶口，唔可以揀返同一個。
     private var destinationAccountOptions: [String] {
-        accountOptions.filter { $0 != accountName }
+        // Overnight round10：別名寫法都排除，唔好俾揀 Cash
+        // 轉去現金呢種自己轉俾自己；空來源當現金，一併排除。
+        let effectiveSource = accountName.trimmingCharacters(
+            in: .whitespacesAndNewlines).isEmpty ? "現金" : accountName
+        return accountOptions.filter {
+            !AccountBalanceCalculator.matchesAccount($0, effectiveSource)
+        }
     }
 
     private var amountField: some View {
@@ -453,7 +471,7 @@ struct TransactionEditorView: View {
                                 Text(AppLanguage.text("（轉出至外部／未指定）", "(Out to external / unspecified)", code: appLanguage)).tag("")
                                 // Round8：改轉出戶口撞正轉入嗰陣，現值要
                                 // 顯示到（儲存已擋＋有訊息），唔好 picker 空白。
-                                if !destinationAccount.isEmpty && destinationAccount == accountName {
+                                if isSelfTransfer {
                                     Text(DisplayNames.localized(destinationAccount)).tag(destinationAccount)
                                 }
                                 ForEach(destinationAccountOptions, id: \.self) { account in

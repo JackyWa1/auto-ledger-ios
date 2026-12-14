@@ -462,12 +462,17 @@ struct AIChatView: View {
     // URLSession 同 Apple Intelligence 都食取消；就算有嘢唔食取消，
     // UI 嗰邊有取消掣同看門狗即刻解鎖，唔會塞住畫面。
     static func withDeadline(seconds: Double, operation: @escaping () async -> String?) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
+        // Overnight round9：seconds 異常（NaN／負數／天文數字）
+        // 嗰陣 UInt64(seconds * 1e9) 直接 crash。封頂一小時，
+        // 無效值當即刻逾時回 nil（呼叫方跌返本機答案）。
+        guard seconds.isFinite, seconds > 0 else { return nil }
+        let cappedSeconds = min(seconds, 3600)
+        return await withTaskGroup(of: String?.self) { group in
             group.addTask {
                 await operation()
             }
             group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(cappedSeconds * 1_000_000_000))
                 return nil
             }
             let first = await group.next() ?? nil
@@ -500,14 +505,20 @@ struct AIChatView: View {
         request.httpBody = bodyData
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else { return nil }
+            // Overnight round9：回覆封頂 1MB（同分類建議／vision
+            // 一致），異常大 body 唔成份 parse 入記憶體。
+            guard data.count <= 1_048_576,
+                  let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else { return nil }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                 let candidates = json["candidates"] as? [[String: Any]],
                 let firstCandidate = candidates.first,
                 let content = firstCandidate["content"] as? [String: Any],
-                let parts = content["parts"] as? [[String: Any]],
-                let firstPart = parts.first,
-                let text = firstPart["text"] as? String else { return nil }
+                let parts = content["parts"] as? [[String: Any]] else { return nil }
+            // Overnight round9：Gemini 可以將回覆拆做多個 parts，
+            // 以前淨係攞第一 part，答案會無故截斷（數字驗證仲要
+            // 驗唔到後段）。全部 text parts 順序拼埋先驗證／顯示。
+            let text = parts.compactMap { $0["text"] as? String }.joined()
+            guard !text.isEmpty else { return nil }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         } catch {
@@ -558,6 +569,15 @@ struct AIChatView: View {
     // 百分比同金額互換（本機 50%、AI HKD 50 都過）、中文數字
     // 金額（「一千蚊」）完全抽唔到、全形數字抽唔到。
     static func numbersMatch(aiText: String, localAnswer: String) -> Bool {
+        // Overnight round9：超長回覆唔驗證唔顯示（跌返本機
+        // 答案）——Apple Intelligence 冇輸出 token 上限，
+        // 無上限文字逐個數字同本機逐個對係 O(n×m)。
+        if aiText.count > 6000 { return false }
+        // 科學記數法（1e3／2.5E4）本機答案永遠唔會用；以前
+        // 抽數器將佢拆做 1 同 3 兩個數，本機啱啱有 1 同 3
+        // 就俾「1000」呢個作數過關。出現即拒絕。
+        if aiText.range(of: #"[0-9][eE][+-]?[0-9]"#,
+                        options: .regularExpression) != nil { return false }
         if Self.containsChineseNumeralAmount(aiText) { return false }
         let aiNumbers = Self.extractNumbers(from: aiText)
         if aiNumbers.isEmpty { return true }
@@ -576,7 +596,13 @@ struct AIChatView: View {
     /// 「一句／一杯」呢類量詞唔入（要含千／萬／億，或者
     /// 後面跟貨幣單位）。
     private static func containsChineseNumeralAmount(_ text: String) -> Bool {
-        let pattern = "[零一二兩三四五六七八九十百千萬億點]+(蚊|元|港幣|美元|%)|[一二兩三四五六七八九][千萬億]"
+        // Overnight round9：補「五百」「十萬」「廿蚊」呢啲
+        // 冇貨幣單位／廿卅寫法——以前「使咗五百」完全抽唔到
+        // 數字，當冇作數過關。「十月／十二月」唔中（要數字
+        // 字跟百／千／萬／億先算金額式寫法）；誤中商戶名
+        // 都只係跌返本機答案，唔會顯示錯數。
+        let pattern = "[零一二兩三四五六七八九十百千萬億點廿卅]+(蚊|元|港幣|美元|%)"
+            + "|[一二兩三四五六七八九十廿卅][百千萬億]"
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
@@ -594,8 +620,16 @@ struct AIChatView: View {
             "．": ".", "％": "%", "－": "-"
         ]
         cleaned = String(cleaned.map { fullWidth[$0] ?? $0 })
+        // Overnight round9：Unicode 負號（− U+2212）同 en dash
+        // 喺數字前面正規化做 ASCII 負號——以前 AI 答「−500」
+        // 抽做 +500，本機係 +500 嗰陣負數作數照過關。
+        cleaned = cleaned
+            .replacingOccurrences(of: "\u{2212}", with: "-")
+            .replacingOccurrences(of: "\u{2013}", with: "-")
         var numbers: [(value: Double, isPercent: Bool)] = []
-        let pattern = #"(-)?(?:HKD|USD|JPY|KRW|CNY|EUR|GBP|THB|TWD|\$)?\s*(\d+(?:\.\d+)?)(\s*%)?"#
+        // 百分比寫法「50 percent／50 per cent」同「50%」等價，
+        // 一樣標 isPercent，唔好俾百分比同金額互換過關。
+        let pattern = #"(-)?(?:HKD|USD|JPY|KRW|CNY|EUR|GBP|THB|TWD|\$)?\s*(\d+(?:\.\d+)?)(\s*(?:%|percent|per cent))?"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let range = NSRange(cleaned.startIndex..., in: cleaned)
         for match in regex.matches(in: cleaned, range: range) {
@@ -620,7 +654,11 @@ struct AIChatView: View {
             do {
                 let response = try await session.respond(to: prompt)
                 let text = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                return text.isEmpty ? nil : text
+                // Overnight round9：本機模型冇輸出上限，超長
+                // 回覆當失敗跌返本機規則答案（同 numbersMatch
+                // 上限一致；一般問題唔經數字驗證都要封頂）。
+                guard !text.isEmpty, text.count <= 6000 else { return nil }
+                return text
             } catch {
                 return nil
             }

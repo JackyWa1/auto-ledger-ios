@@ -88,35 +88,53 @@ enum WidgetSnapshot {
         let weekStart = mondayWeekStart(containing: today, calendar: calendar)
         let weekEnd = calendar.date(byAdding: .day, value: 7, to: weekStart) ?? tomorrow
         var pendingTx: [LedgerTransaction] = []
+        // Round8 效能：最近 3 筆只保留 top-3（插入細陣列），
+        // 唔再收集全部已確認交易再全表排序拎頭 3——呢個函數
+        // 俾 widgetSignature 喺 ContentView 每次 body 求值都
+        // call，5000 筆排序係最貴嗰步。排序規則不變：
+        // createdAt 倒序、同時間 fingerprint 正序。
         var recentTx: [LedgerTransaction] = []
         var catTotals: [String: Int] = [:]
         // 帳本名用 ledgerMatches 身份比對（大小寫／全形／空白變體
         // 同一帳本），同全 app 一致——以前 exact match，備份合併入嚟
         // 嘅「family 」交易統計頁計到、Widget 全部 0。
+        // Round8：currentLedger 讀一次，唔好逐筆重讀 defaults。
+        let currentLedger = FeatureStore.currentLedger
         for transaction in transactions
         where FeatureStore.ledgerMatches(
-            transaction.ledgerName, FeatureStore.currentLedger)
+            transaction.ledgerName, currentLedger)
             && !transaction.isTrashed {
             if transaction.status == .pending {
                 pending += 1
                 pendingTx.append(transaction)
             } else if transaction.status == .confirmed {
                 if transaction.createdAt <= reference {
-                    recentTx.append(transaction)
+                    // 插入 top-3：搵第一個「應該排喺佢後面」嘅位置。
+                    let insertIndex = recentTx.firstIndex {
+                        transaction.createdAt != $0.createdAt
+                            ? transaction.createdAt > $0.createdAt
+                            : transaction.fingerprint < $0.fingerprint
+                    } ?? recentTx.count
+                    if insertIndex < 3 {
+                        recentTx.insert(transaction, at: insertIndex)
+                        if recentTx.count > 3 { recentTx.removeLast() }
+                    }
                 }
                 if transaction.direction == .expense {
                     let converted = FeatureStore.convertedMinor(for: transaction)
+                    // Round8：總額飽和加法，損壞大額數據唔 crash。
                     if transaction.createdAt >= today && transaction.createdAt < tomorrow {
-                        todayExpense += converted
+                        todayExpense = FeatureStore.saturatingAddMinor(todayExpense, converted)
                     }
                     if transaction.createdAt >= weekStart && transaction.createdAt < weekEnd {
-                        weekExpense += converted
+                        weekExpense = FeatureStore.saturatingAddMinor(weekExpense, converted)
                     }
                     if transaction.createdAt >= monthStart && transaction.createdAt < nextMonth {
-                        monthExpense += converted
+                        monthExpense = FeatureStore.saturatingAddMinor(monthExpense, converted)
                         let cat = transaction.customCategoryName.isEmpty
                             ? transaction.categoryRaw : transaction.customCategoryName
-                        catTotals[cat, default: 0] += converted
+                        catTotals[cat] = FeatureStore.saturatingAddMinor(
+                            catTotals[cat, default: 0], converted)
                     }
                     if transaction.createdAt <= reference && transaction.createdAt > recentDate {
                         recentDate = transaction.createdAt
@@ -136,11 +154,8 @@ enum WidgetSnapshot {
                         categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName),
                         needsReview: tx.needsReview)
         }
-        let recentItems = recentTx.sorted {
-            $0.createdAt != $1.createdAt
-                ? $0.createdAt > $1.createdAt
-                : $0.fingerprint < $1.fingerprint
-        }.prefix(3).map { tx in
+        // recentTx 已係 top-3 排序好（見上），直接 map。
+        let recentItems = recentTx.map { tx in
             RecentItem(merchant: String(tx.merchant.prefix(24)),
                        minor: FeatureStore.convertedMinor(for: tx),
                        date: tx.createdAt.timeIntervalSince1970,
@@ -156,11 +171,14 @@ enum WidgetSnapshot {
         var categories = sortedCats.prefix(3).map {
             CategoryItem(name: $0.key, nameEn: DisplayNames.english($0.key), minor: $0.value)
         }
-        let othersMinor = sortedCats.dropFirst(3).reduce(0) { $0 + $1.value }
+        let othersMinor = sortedCats.dropFirst(3).reduce(0) {
+            FeatureStore.saturatingAddMinor($0, $1.value)
+        }
         if othersMinor > 0 {
             // 「其他」本身入咗頭 3 名嗰陣要合併，唔好出兩行同名分類。
             if let i = categories.firstIndex(where: { $0.name == "其他" }) {
-                categories[i].minor += othersMinor
+                categories[i].minor = FeatureStore.saturatingAddMinor(
+                    categories[i].minor, othersMinor)
             } else {
                 categories.append(CategoryItem(name: "其他", nameEn: "Others", minor: othersMinor))
             }

@@ -78,6 +78,10 @@ enum AICategorySuggester {
             // Round7：請求期間用戶關咗自動分類／鎖返 Gemini，
             // 返嚟唔可以照套用（亦唔好入 cache 俾之後用）。
             guard FeatureStore.aiAutoClassifyEnabled, AIPinStore.isGeminiUnlocked else { return }
+            // Overnight round9：cache 封頂，唔好成個 session
+            // 無限增長（大量唔同商戶匯入）。滿咗成個清走重學，
+            // 建議本身唔係用戶數據，清走冇副作用。
+            if suggestionCache.count >= 512 { suggestionCache.removeAll() }
             suggestionCache[merchantKey] = suggested
             guard transaction.modelContext != nil else { return }
             guard AIClassifyApplyPolicy.shouldApply(
@@ -166,7 +170,12 @@ enum AICategorySuggester {
         // Round6 AI audit：否定句（「唔係餐飲」「非交通」）入面
         // 嘅分類名係排除緊嗰個，唔可以當建議寫入交易。
         if trimmed.contains("唔係") || trimmed.contains("不是")
-            || trimmed.contains("不屬") || trimmed.hasPrefix("非") {
+            || trimmed.contains("不屬") || trimmed.hasPrefix("非")
+            // Overnight round9：「唔好揀餐飲／不建議交通／排除
+            // 購物」入面嘅分類名一樣係排除緊，唔可以當建議。
+            || trimmed.contains("唔好") || trimmed.contains("不要")
+            || trimmed.contains("唔建議") || trimmed.contains("不建議")
+            || trimmed.contains("排除") || trimmed.contains("唔揀") {
             return nil
         }
         let found = suggestableCategories.filter { trimmed.contains($0.rawValue) }
