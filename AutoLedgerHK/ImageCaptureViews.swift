@@ -656,29 +656,45 @@ enum GeminiReceiptParser {
                 }
             }
             fields.amountMinor = amount?.minor
-            fields.direction = directionValue(
-                stringValue(value(forKeys: ["direction", "type"], in: object), maxLength: 32))
+            // Overnight round82 fuzz4：direction／date／account／
+            // category 第一個 key 係空／壞值嗰陣要試埋後備 key
+            // （round63 修咗 merchant／amount／currency，呢四個
+            // 漏咗——direction="" 擋住 type、date="" 擋住
+            // transaction_date，草稿方向／日期靜靜雞跌預設）。
+            for key in ["direction", "type"] {
+                if let direction = directionValue(
+                    stringValue(object[key], maxLength: 32)) {
+                    fields.direction = direction
+                    break
+                }
+            }
             if fields.direction == nil {
                 fields.direction = amount?.impliedDirection
             }
-            if let categoryText = stringValue(object["category"], maxLength: 64) {
-                fields.category = category(from: categoryText, merchant: fields.merchant)
+            for key in ["category", "category_name", "categoryName"] {
+                if let categoryText = stringValue(object[key], maxLength: 64),
+                   let category = category(from: categoryText,
+                                           merchant: fields.merchant) {
+                    fields.category = category
+                    break
+                }
             }
-            fields.date = dateValue(
-                value(forKeys: ["date", "transaction_date", "transactionDate", "datetime", "time"], in: object))
-            if let accountText = stringValue(
-                value(forKeys: ["account", "payment_method", "paymentMethod", "payment"], in: object),
-                maxLength: 60) {
-                fields.accountName = normalizeAccount(accountText)
+            for key in ["date", "transaction_date", "transactionDate",
+                        "datetime", "time"] {
+                if let date = dateValue(object[key]) {
+                    fields.date = date
+                    break
+                }
+            }
+            for key in ["account", "payment_method", "paymentMethod",
+                        "payment"] {
+                if let accountText = stringValue(object[key], maxLength: 60),
+                   let account = normalizeAccount(accountText) {
+                    fields.accountName = account
+                    break
+                }
             }
             return fields
-        }
-        return nil
-    }
-
-    private static func value(forKeys keys: [String], in object: [String: Any]) -> Any? {
-        for key in keys {
-            if let value = object[key], !(value is NSNull) { return value }
         }
         return nil
     }
@@ -687,6 +703,7 @@ enum GeminiReceiptParser {
         let keys = ["merchant", "merchant_name", "merchantName", "store", "shop", "payee",
                     "amount", "total", "total_amount", "totalAmount", "price", "paid",
                     "currency", "currency_code", "currencyCode", "category",
+                    "category_name", "categoryName",
                     "date", "transaction_date", "transactionDate", "datetime", "time",
                     "account", "payment_method", "paymentMethod", "payment",
                     "direction", "type"]
@@ -792,6 +809,11 @@ enum GeminiReceiptParser {
             in: .whitespacesAndNewlines)
         if trimmedLower == "credit" { return .income }
         if trimmedLower == "debit" { return .expense }
+        // Overnight round82 fuzz4：「credit card」係付款方式
+        // 唔係收入、「debit card」係支出；以前兩樣都回 nil
+        // 跌預設方向。
+        if lower.contains("credit card") { return .expense }
+        if trimmedLower.hasPrefix("debit") { return .expense }
         // Overnight round52：含 refund／income 字眼但係支出嘅
         // 講法行先（同語音 parser 一致）——「non-refundable」
         // 「refundable deposit」「income tax」以前俾 substring
@@ -811,6 +833,16 @@ enum GeminiReceiptParser {
             || raw.contains("收入") || raw.contains("入賬") {
             return .income
         }
+        // Overnight round82 fuzz4：direction="salary／bonus／
+        // received"以前回 nil，草稿跌預設支出（語音 parser
+        // 一早判收入，Gemini 漏咗）。
+        if lower.contains("salary") || lower.contains("wages")
+            || lower.contains("bonus") || lower.contains("received")
+            || raw.contains("出糧") || raw.contains("薪金")
+            || raw.contains("工資") || raw.contains("花紅")
+            || raw.contains("回贈") {
+            return .income
+        }
         if lower.contains("transfer") || raw.contains("轉賬") || raw.contains("轉帳") {
             return .transfer
         }
@@ -824,6 +856,17 @@ enum GeminiReceiptParser {
     private static func normalizeCurrency(_ raw: String?) -> String {
         guard let raw = raw else { return "HKD" }
         let upper = raw.uppercased()
+        // Overnight round82 fuzz4：英文幣名全寫（US dollars）
+        // 以前 token 對唔上跌 HKD。
+        if upper.contains("US DOLLAR") || upper.contains("U.S. DOLLAR") {
+            return "USD"
+        }
+        if upper.contains("HONG KONG DOLLAR") { return "HKD" }
+        if upper.contains("SINGAPORE DOLLAR") { return "SGD" }
+        if upper.contains("AUSTRALIAN DOLLAR") { return "AUD" }
+        if upper.contains("CANADIAN DOLLAR") { return "CAD" }
+        if upper.contains("NEW ZEALAND DOLLAR") { return "NZD" }
+        if upper.contains("TAIWAN DOLLAR") { return "TWD" }
         // 特定符號／名稱行先，唔好俾通用「$／¥／元」搶走：
         // NT$ 係台幣唔係港幣、S$ 係坡幣、A$ 係澳元、澳門幣唔係澳元。
         if upper.contains("NT$") || raw.contains("新台幣") || raw.contains("台幣") || raw.contains("臺幣") { return "TWD" }
@@ -893,6 +936,18 @@ enum GeminiReceiptParser {
     /// amount 字串入面嘅貨幣標記推斷幣別（currency 欄缺失嗰陣用）。
     private static func currencyFromAmountMarker(_ text: String) -> String? {
         let upper = text.uppercased()
+        // Overnight round82 fuzz4：同 normalizeCurrency 一致
+        // 認英文幣名全寫同披索／盧比／越南盾符號。
+        if upper.contains("US DOLLAR") { return "USD" }
+        if upper.contains("HONG KONG DOLLAR") { return "HKD" }
+        if upper.contains("SINGAPORE DOLLAR") { return "SGD" }
+        if upper.contains("AUSTRALIAN DOLLAR") { return "AUD" }
+        if upper.contains("CANADIAN DOLLAR") { return "CAD" }
+        if upper.contains("NEW ZEALAND DOLLAR") { return "NZD" }
+        if upper.contains("TAIWAN DOLLAR") { return "TWD" }
+        if text.contains("₱") { return "PHP" }
+        if text.contains("₹") { return "INR" }
+        if text.contains("₫") { return "VND" }
         if upper.contains("NT$") || text.contains("台幣") || text.contains("新台幣") { return "TWD" }
         if upper.contains("HK$") || text.contains("港幣") || text.contains("港元") { return "HKD" }
         if upper.contains("US$") || text.contains("美元") { return "USD" }
@@ -976,6 +1031,31 @@ enum GeminiReceiptParser {
         // 負號／括號負數可能喺貨幣標記前面（「-HK$59」
         // 「(HK$59)」），剝標記之前先拎走，唔好誤拒退款金額。
         var isNegative = false
+        var forcedDirection: TransactionDirection? = nil
+        // Overnight round82 fuzz4：銀行寫法尾巴「59.00 CR／
+        // 59.00 DR」、尾隨負號「59.00-」、金額連單位詞
+        // 「59 dollars」以前成筆金額解唔到。
+        let upperText = text.uppercased()
+        if upperText.hasSuffix(" CR") {
+            isNegative = true
+            text = String(text.dropLast(3))
+                .trimmingCharacters(in: .whitespaces)
+        } else if upperText.hasSuffix(" DR") {
+            forcedDirection = .expense
+            text = String(text.dropLast(3))
+                .trimmingCharacters(in: .whitespaces)
+        } else if text.hasSuffix("-") || text.hasSuffix("−") {
+            isNegative = true
+            text = String(text.dropLast())
+                .trimmingCharacters(in: .whitespaces)
+        }
+        for unitWord in [" dollars", " dollar", " bucks", " buck"] {
+            if text.lowercased().hasSuffix(unitWord) {
+                text = String(text.dropLast(unitWord.count))
+                    .trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
         if text.hasPrefix("-") || text.hasPrefix("−") {
             isNegative = true
             text = String(text.dropFirst())
@@ -1082,7 +1162,7 @@ enum GeminiReceiptParser {
         guard let minor = SplitCalculator.parseAmountMinor(
             text.replacingOccurrences(of: ",", with: ""), currencyCode: currencyCode),
             minor <= maxAmountMinor else { return nil }
-        return (minor, isNegative ? .income : nil)
+        return (minor, forcedDirection ?? (isNegative ? .income : nil))
     }
 
     /// 科學記數法金額換算做 minor units 之後係咪啱啱整數

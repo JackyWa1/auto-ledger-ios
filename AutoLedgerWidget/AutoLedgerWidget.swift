@@ -33,6 +33,25 @@ private enum CurrencyMinorUnits {
             .uppercased()
     }
 
+    // Round83 fuzz5：支援貨幣白名單（同 app
+    // fallbackExchangeRates key 同步，改嗰邊要同步
+    // 改三個 extension copy）。以前淨驗 3 個字母：
+    // 損壞快照寫 XXX 照出「XXX 68.00」，Watch 照
+    // XXX 入數傳返 phone 靜靜當 HKD，畫面貨幣同
+    // 入帳貨幣唔一致。未知代碼一律跌 HKD。
+    static let supportedCodes: Set<String> = [
+        "HKD", "USD", "JPY", "CNY", "EUR", "GBP", "KRW",
+        "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "NZD",
+        "CHF", "MYR", "PHP", "IDR", "VND", "INR", "AED",
+        "KWD", "BHD", "OMR", "SEK", "NOK", "DKK", "PLN",
+        "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL", "SAR",
+        "QAR", "LKR", "PKR", "BDT", "MMK", "KHR", "BND"
+    ]
+
+    static func isSupported(_ currencyCode: String) -> Bool {
+        supportedCodes.contains(normalizedCode(currencyCode))
+    }
+
     static func exponent(for currencyCode: String) -> Int {
         switch normalizedCode(currencyCode) {
         case "JPY", "KRW", "VND", "IDR":
@@ -108,7 +127,7 @@ func isSameMondayWeek(_ lhs: Date, _ rhs: Date, calendar: Calendar = .current) -
         == mondayWeekStart(containing: rhs, calendar: calendar)
 }
 
-struct PendingItem: Codable {
+struct PendingItem: Encodable {
     var fingerprint: String
     var merchant: String
     var minor: Int
@@ -121,8 +140,13 @@ struct PendingItem: Codable {
     // 等 app 刷新快照先放行，唔好俾舊快照變成繞過核對嘅後門。
     var needsReview: Bool? = nil
     var requiresReview: Bool { needsReview ?? true }
+    // Round83 fuzz5：清洗前嘅原始 fingerprint。store 入面
+    // 嗰筆可能真係帶住空白／零寬（figures 原樣寫 tx 嘅
+    // fingerprint），淨用清洗版查 store 會對唔上；performer
+    // 兩個都試。快照 JSON 本身冇呢欄，sanitizedPending 填。
+    var rawFingerprint: String? = nil
 }
-struct RecentItem: Codable {
+struct RecentItem: Encodable {
     var merchant: String
     var minor: Int
     var date: Double
@@ -130,18 +154,248 @@ struct RecentItem: Codable {
     var categoryEn: String
     var direction: String
 }
-struct CategoryItem: Codable {
+struct CategoryItem: Encodable {
     var name: String
     var nameEn: String
     var minor: Int
 }
-struct QueuedAction: Codable {
+struct QueuedAction: Encodable {
     var action: String
     var fingerprint: String
     // Round24：交易日期同 fingerprint 一齊做身份（同 app
     // WidgetSnapshot.QueuedAction 同步；同 fingerprint 多筆
     // 嗰陣 app 先對得啱嗰一筆，唔會確認埋另一筆 pending）。
     var date: Double? = nil
+}
+
+// Round83 fuzz5：快照 JSON 型別變體容錯解碼（同 round79
+// 備份型別容錯同一把尺：認得照收、垃圾先丟嗰筆）。
+// 以前一欄型別寫法唔同（minor 寫成 "6800"、needsReview
+// 寫成 "false"／1、date 寫成字串、商戶寫成數字）成筆
+// 俾 FailableDecodable 丟棄——待確認 badge 有數、清單
+// 冇嗰筆，用家永遠確認唔到。needsReview 垃圾值當要
+// 核對（唔俾 widget 確認，安全方向）；排隊 date 垃圾值
+// 用 -1 哨兵，唔跌返「冇日期」唯一 match 後備亂估。
+private struct FlexibleSnapshotInt: Decodable {
+    var value: Int
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let int = try? container.decode(Int.self) {
+            value = int
+            return
+        }
+        if let double = try? container.decode(Double.self),
+           double.isFinite, double == double.rounded(),
+           double >= Double(Int.min),
+           double < Double(Int.max) {
+            value = Int(double)
+            return
+        }
+        if let raw = try? container.decode(String.self) {
+            let text = raw
+                .folding(options: [.widthInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: ",", with: "")
+            if let int = Int(text) {
+                value = int
+                return
+            }
+            if let double = Double(text), double.isFinite,
+               double == double.rounded(),
+               double >= Double(Int.min),
+               double < Double(Int.max) {
+                value = Int(double)
+                return
+            }
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container, debugDescription: "not an integer")
+    }
+}
+
+private struct FlexibleSnapshotDouble: Decodable {
+    var value: Double
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let double = try? container.decode(Double.self),
+           double.isFinite {
+            value = double
+            return
+        }
+        if let raw = try? container.decode(String.self),
+           let double = Double(raw
+               .folding(options: [.widthInsensitive], locale: nil)
+               .trimmingCharacters(
+                   in: .whitespacesAndNewlines)),
+           double.isFinite {
+            value = double
+            return
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container, debugDescription: "not a number")
+    }
+}
+
+private struct FlexibleSnapshotString: Decodable {
+    var value: String
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let string = try? container.decode(String.self) {
+            value = string
+            return
+        }
+        if let int = try? container.decode(Int.self) {
+            value = String(int)
+            return
+        }
+        if let double = try? container.decode(Double.self),
+           double.isFinite, double == double.rounded(),
+           abs(double) < 1e15 {
+            value = String(Int(double))
+            return
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container, debugDescription: "not a string")
+    }
+}
+
+private struct FlexibleSnapshotBool: Decodable {
+    var value: Bool
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let bool = try? container.decode(Bool.self) {
+            value = bool
+            return
+        }
+        if let int = try? container.decode(Int.self),
+           int == 0 || int == 1 {
+            value = int == 1
+            return
+        }
+        if let raw = try? container.decode(String.self) {
+            let text = SnapshotStore.cleanedFingerprint(raw)
+                .folding(options: [.widthInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if ["true", "yes", "1", "是"].contains(text) {
+                value = true
+                return
+            }
+            if ["false", "no", "0", "否"].contains(text) {
+                value = false
+                return
+            }
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container, debugDescription: "not a bool")
+    }
+}
+
+extension PendingItem: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case fingerprint, merchant, minor, direction, date
+        case category, categoryEn, needsReview, rawFingerprint
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(
+            keyedBy: CodingKeys.self)
+        fingerprint = try container.decode(
+            FlexibleSnapshotString.self,
+            forKey: .fingerprint).value
+        merchant = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .merchant))??.value ?? ""
+        minor = try container.decode(
+            FlexibleSnapshotInt.self, forKey: .minor).value
+        direction = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .direction))??.value ?? "expense"
+        date = try container.decode(
+            FlexibleSnapshotDouble.self, forKey: .date).value
+        category = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .category))??.value ?? ""
+        categoryEn = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .categoryEn))??.value ?? ""
+        if container.contains(.needsReview) {
+            // 垃圾 needsReview 當要核對，唔好丟筆又唔好放行。
+            needsReview = (try? container.decode(
+                FlexibleSnapshotBool.self,
+                forKey: .needsReview))?.value ?? true
+        } else {
+            needsReview = nil
+        }
+        rawFingerprint = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .rawFingerprint))??.value
+    }
+}
+
+extension RecentItem: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case merchant, minor, date, category, categoryEn
+        case direction
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(
+            keyedBy: CodingKeys.self)
+        merchant = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .merchant))??.value ?? ""
+        minor = try container.decode(
+            FlexibleSnapshotInt.self, forKey: .minor).value
+        date = try container.decode(
+            FlexibleSnapshotDouble.self, forKey: .date).value
+        category = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .category))??.value ?? ""
+        categoryEn = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .categoryEn))??.value ?? ""
+        direction = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .direction))??.value ?? "expense"
+    }
+}
+
+extension CategoryItem: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case name, nameEn, minor
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(
+            keyedBy: CodingKeys.self)
+        name = try container.decode(
+            FlexibleSnapshotString.self, forKey: .name).value
+        nameEn = (try? container.decodeIfPresent(
+            FlexibleSnapshotString.self,
+            forKey: .nameEn))??.value ?? ""
+        minor = try container.decode(
+            FlexibleSnapshotInt.self, forKey: .minor).value
+    }
+}
+
+extension QueuedAction: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case action, fingerprint, date
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(
+            keyedBy: CodingKeys.self)
+        action = try container.decode(
+            FlexibleSnapshotString.self, forKey: .action).value
+        fingerprint = try container.decode(
+            FlexibleSnapshotString.self,
+            forKey: .fingerprint).value
+        if container.contains(.date) {
+            date = (try? container.decode(
+                FlexibleSnapshotDouble.self,
+                forKey: .date))?.value ?? -1
+        } else {
+            date = nil
+        }
+    }
 }
 
 struct LedgerEntry: TimelineEntry {
@@ -231,6 +485,53 @@ func categorySharePercents(minors: [Int]) -> [Int] {
     return percents
 }
 
+/// Round83 fuzz5：donut 段界用 Double 累計。以前飽和
+/// Int 累計（round71 修咗佔比 %、漏咗 donut 本身）：
+/// 兩行 Int.max 總額夾做 Int.max，第一段 trim 0...1
+/// 食晒成圈、第二段 1...1 唔見，但 % 出 50/50，
+/// 圖同數打架。
+func categoryDonutFractions(
+    minors: [Int]
+) -> [(start: Double, end: Double)] {
+    let total = minors.reduce(0.0) {
+        $0 + Double(max(0, $1))
+    }
+    guard total > 0 else {
+        return minors.map { _ in (start: 0, end: 0) }
+    }
+    var cumulative = 0.0
+    return minors.map { minor in
+        let start = cumulative / total
+        cumulative += Double(max(0, minor))
+        return (start: start, end: cumulative / total)
+    }
+}
+
+/// Round83 fuzz5：compact 金額加 M／B 級兼四捨五入
+/// 升級（同 app 統計柱 round78 一把尺）。以前得 k：
+/// 999,950 出「1000.0k」、一百萬出「1000.0k」，
+/// 擠爆格又難讀。major 細過一萬回 nil，caller 出
+/// 精確整數。
+func compactMajorText(major: Double, symbol: String) -> String? {
+    guard major.isFinite, abs(major) >= 10_000 else {
+        return nil
+    }
+    let units: [(divisor: Double, suffix: String)] = [
+        (1_000, "k"), (1_000_000, "M"),
+        (1_000_000_000, "B"), (1_000_000_000_000, "T"),
+        (1_000_000_000_000_000, "P"),
+        (1_000_000_000_000_000_000, "E")
+    ]
+    var index = 0
+    while index < units.count - 1,
+          abs(major) / units[index].divisor >= 999.95 {
+        index += 1
+    }
+    let value = major / units[index].divisor
+    return symbol + String(
+        format: "%.1f%@", value, units[index].suffix)
+}
+
 enum SnapshotStore {
     /// Round31：intent 可能並行（連撳確認＋忽略、切頁撞確認）。
     /// 快照係 read-modify-write，冇鎖嗰陣兩個 intent 可以同時
@@ -272,12 +573,108 @@ enum SnapshotStore {
     // 用家照住錯方向／錯金額撳確認。
 
     static func normalizedDirection(_ raw: String) -> String {
-        let normalized = raw
+        // Round83 fuzz5：跟 app canonicalDirection 同一把
+        // 尺。以前淨認 income／transfer exact：快照方向
+        // 寫「收入／轉賬／incomes／inflow／夾零寬」全部
+        // 當支出，widget 標支出、確認仲加落今日／本週／
+        // 本月支出總額。figures 而家寫 canonical rawValue，
+        // 呢度係損壞快照嘅第二道防線。
+        let compact = cleanedFingerprint(raw)
             .folding(options: [.widthInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        return normalized == "income" || normalized == "transfer"
-            ? normalized : "expense"
+            .filter {
+                !$0.isWhitespace && $0 != "-" && $0 != "_"
+                    && $0 != "." && $0 != "。" && $0 != "/"
+                    && $0 != "／" && $0 != ":" && $0 != "："
+                    && $0 != ";" && $0 != "；" && $0 != ","
+                    && $0 != "，" && $0 != "(" && $0 != ")"
+                    && $0 != "（" && $0 != "）"
+            }
+        switch compact {
+        case "income", "incomes", "inflow", "inflows", "收入":
+            return "income"
+        case "transfer", "transfers", "轉帳", "轉賬",
+             "转账", "轉帐":
+            return "transfer"
+        default:
+            return "expense"
+        }
+    }
+
+    /// Round83 fuzz5：store statusRaw 變體（round77 app
+    /// canonical 認「待確認／Pending／全形／夾零寬」，
+    /// widget 直接寫 store 以前 exact "pending" 對唔上
+    /// 就當冇嗰筆——needsReview 預檢俾繞過，樂觀更新
+    /// 加咗總額先至俾 app 排隊守衛擋返，數字虛增。
+    static func isPendingStatusRaw(_ raw: String) -> Bool {
+        let compact = cleanedFingerprint(raw)
+            .folding(options: [.widthInsensitive], locale: nil)
+            .lowercased()
+            .filter { $0.isLetter || $0.isNumber }
+        return ["pending", "unconfirmed", "待確認", "未確認",
+                "待确认", "未确认"].contains(compact)
+    }
+
+    /// Round83 fuzz5：待確認身份最近匹配。以前 first
+    /// within 1 秒：同 fingerprint 兩筆日期差 0.6 秒，
+    /// 撳第二筆會處理第一筆（金額唔同就入錯數）。
+    /// 而家揀日期距離最近嗰筆；距離打和但日期唔同
+    /// （身份真係分唔開）回 nil 唔估；同日期重複行
+    /// 拎第一行（身份完全一樣）。
+    static func pendingMatchIndex(
+        items: [PendingItem], fingerprint: String, date: Double
+    ) -> Int? {
+        guard date.isFinite else { return nil }
+        let target = cleanedFingerprint(fingerprint)
+        guard !target.isEmpty else { return nil }
+        var bestIndex: Int? = nil
+        var bestDiff = Double.greatestFiniteMagnitude
+        var bestDate = 0.0
+        var ambiguous = false
+        for (index, item) in items.enumerated()
+        where cleanedFingerprint(item.fingerprint) == target {
+            let diff = abs(item.date - date)
+            guard diff <= 1 else { continue }
+            if diff < bestDiff {
+                bestIndex = index
+                bestDiff = diff
+                bestDate = item.date
+                ambiguous = false
+            } else if diff == bestDiff, item.date != bestDate {
+                ambiguous = true
+            }
+        }
+        return ambiguous ? nil : bestIndex
+    }
+
+    /// Round83 fuzz5：hideBalances 型別變體 fail-closed。
+    /// 以前 bool(forKey:)：損壞 defaults 寫字串 "true"／
+    /// 數字嗰陣行為跟橋接估，估錯就喺鎖屏 widget 露
+    /// 金額。而家認得嘅寫法照認（Bool／NSNumber／
+    /// "true"／"false"／是／否），有值但認唔到當
+    /// 隱藏（寧願遮唔好露）；冇 key 先係 false。
+    static func snapshotBool(
+        _ defaults: UserDefaults, key: String
+    ) -> Bool {
+        guard let raw = defaults.object(forKey: key) else {
+            return false
+        }
+        if let number = raw as? NSNumber {
+            return !number.doubleValue.isFinite
+                || number.doubleValue != 0
+        }
+        if let string = raw as? String {
+            let text = cleanedFingerprint(string)
+                .folding(options: [.widthInsensitive], locale: nil)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                .lowercased()
+            if ["false", "no", "0", "否", ""].contains(text) {
+                return false
+            }
+            return true
+        }
+        return true
     }
 
     /// 淨不可見／空白商戶回空字串，view 會出「未知商戶」；
@@ -293,9 +690,23 @@ enum SnapshotStore {
                 && scalar.value != 0xFEFF
                 && scalar.value != 0x00AD
         }
-        return substantive
-            ? raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            : ""
+        guard substantive else { return "" }
+        // Round83 fuzz5：雙向控制（U+202E 等）以前原樣
+        // 出喺 widget 商戶名，可以倒轉顯示文字偽造金額；
+        // 換行／tab 摺做一個空格；超長名（損壞快照幾千
+        // 字）封頂 60，唔好塞爆 accessibility label 同
+        // 重新 encode 嘅快照。ZWJ／變體選擇符保留。
+        let stripped = String(String.UnicodeScalarView(
+            raw.unicodeScalars.filter {
+                !(0x202A...0x202E).contains($0.value)
+                    && !(0x2066...0x2069).contains($0.value)
+                    && $0.value != 0x200E && $0.value != 0x200F
+                    && $0.value != 0x061C
+            }))
+        let collapsed = stripped
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        return String(collapsed.prefix(60))
     }
 
     /// 日期要有限兼喺合理範圍（1970 前交易容許，9999 年
@@ -452,13 +863,17 @@ enum SnapshotStore {
         var seen: Set<String> = []
         return items.compactMap { item in
             let fingerprint = cleanedFingerprint(item.fingerprint)
+            // Round83 fuzz5：超長 fingerprint（損壞快照）
+            // 唔出——intent 參數／排隊 JSON 會俾佢塞爆，
+            // 真 fingerprint（hash／UUID）遠短過 512。
             guard isValidItemDate(item.date),
-                  !fingerprint.isEmpty,
+                  !fingerprint.isEmpty, fingerprint.count <= 512,
                   seen.insert(fingerprint + "|"
                       + String(Int(item.date.rounded()))).inserted
             else { return nil }
             var cleaned = item
             cleaned.fingerprint = fingerprint
+            cleaned.rawFingerprint = item.fingerprint
             cleaned.merchant = sanitizedName(item.merchant)
             cleaned.minor = max(0, item.minor)
             cleaned.direction = normalizedDirection(item.direction)
@@ -590,10 +1005,11 @@ enum SnapshotStore {
             categories = normalizedCategories(categories)
             let stored = CurrencyMinorUnits.normalizedCode(
                 d.string(forKey: "widgetDisplayCurrency") ?? "HKD")
-            currency = stored.count == 3
-                && stored.allSatisfy({ $0.isLetter && $0.isASCII })
+            currency = CurrencyMinorUnits.isSupported(stored)
                 ? stored : "HKD"
-            hide = d.bool(forKey: "widgetHideBalances")
+            // Round83 fuzz5：型別變體 fail-closed（見
+            // snapshotBool），唔好鎖屏露金額。
+            hide = snapshotBool(d, key: "widgetHideBalances")
             // Round55 fuzz3：語言變體（"EN"／" en "）以前
             // 跌返中文標籤，同金額貨幣唔一致。
             english = isEnglishValue(
@@ -625,9 +1041,15 @@ enum SnapshotStore {
         var items = decodeList(PendingItem.self, key: "widgetPendingItemsJSON")
         // Round24：移除撳嗰一筆（fingerprint＋日期），唔係第一筆
         // 同 fingerprint 嗰筆——日期唔同總額歸屬（今日／本週）會錯。
-        guard let removeIndex = items.firstIndex(where: {
-            $0.fingerprint == item.fingerprint && abs($0.date - item.date) <= 1
-        }) else {
+        // Round83 fuzz5：用清洗後 fingerprint＋最近日期
+        // 匹配。以前 exact 對原始清單：快照 fingerprint
+        // 夾零寬嗰陣 entry 嗰筆係清洗版、清單係原始版，
+        // 永遠對唔上，round71 嘅清洗修復喺呢步斷咗——
+        // 撳確認完全冇反應。同 fingerprint 日期差 <1 秒
+        // 兩筆以前拎第一筆，而家拎最近嗰筆。
+        guard let removeIndex = pendingMatchIndex(
+            items: items, fingerprint: item.fingerprint,
+            date: item.date) else {
             return false
         }
         items.remove(at: removeIndex)
@@ -722,6 +1144,12 @@ enum SnapshotStore {
     }
 
     static func queue(action: String, fingerprint: String, date: Double) {
+        // Round83 fuzz5：冇身份／超長 fingerprint 唔排隊，
+        // app 嗰邊對唔上只會靜靜丟棄，唔好塞 queue。
+        let cleaned = cleanedFingerprint(fingerprint)
+        guard !cleaned.isEmpty, cleaned.count <= 512 else {
+            return
+        }
         // Round55 fuzz3：逐筆容錯＋封頂（同 app 套用上限
         // 1000 一致，保留最新嗰批，唔好新動作俾損壞
         // 舊 queue 擠走）。
@@ -729,7 +1157,7 @@ enum SnapshotStore {
                                  key: "widgetQueuedActionsJSON")
         actions.append(QueuedAction(
             action: action,
-            fingerprint: cleanedFingerprint(fingerprint),
+            fingerprint: cleaned,
             date: date))
         if actions.count > 1000 {
             actions.removeFirst(actions.count - 1000)
@@ -797,9 +1225,14 @@ enum WidgetActionPerformer {
         let entry = SnapshotStore.currentEntry()
         // Round24：fingerprint＋日期先係身份（同 fingerprint 可以
         // 有多筆 pending，撳第二筆唔可以處理第一筆）。
-        guard let item = entry.pendingItems.first(where: {
-            $0.fingerprint == fingerprint && abs($0.date - date) <= 1
-        }) else { return }
+        // Round83 fuzz5：最近日期匹配（見
+        // pendingMatchIndex），唔好同 fingerprint
+        // 日期接近兩筆撳第二筆處理第一筆。
+        guard let itemIndex = SnapshotStore.pendingMatchIndex(
+            items: entry.pendingItems,
+            fingerprint: fingerprint, date: date)
+        else { return }
+        let item = entry.pendingItems[itemIndex]
         // OvernightD：標咗「請核對」嘅交易唔俾 widget 確認（忽略
         // 照得，用戶主動掉棄冇入錯帳風險）。要喺 app 逐筆核對，
         // 同批次確認排除 needsReview 一致。
@@ -831,14 +1264,52 @@ enum WidgetActionPerformer {
             storeContainer = container
             let context = ModelContext(container)
             storeContext = context
-            let descriptor = FetchDescriptor<LedgerTransaction>(
-                predicate: #Predicate { $0.fingerprint == fingerprint })
-            // Round24：同 fingerprint 多筆嗰陣用日期對啱待確認嗰筆。
-            let matches = (try? context.fetch(descriptor)) ?? []
-            matchedTx = matches.first(where: {
-                $0.statusRaw == "pending" && !$0.isTrashed
-                    && abs($0.createdAt.timeIntervalSince1970 - item.date) <= 1
-            })
+            // Round83 fuzz5：清洗版＋原始版 fingerprint
+            // 都試（store 嗰筆可能真係帶住空白／零寬，
+            // figures 原樣寫入）；status 用 canonical
+            // 子集（「待確認／Pending」變體以前對唔上，
+            // needsReview 預檢俾繞過）；同 fingerprint
+            // 多筆揀日期最近，距離打和分唔開就成個
+            // 動作唔做，唔好樂觀更新完先發現入錯筆。
+            var fingerprintCandidates = [fingerprint]
+            if let raw = item.rawFingerprint, raw != fingerprint {
+                fingerprintCandidates.append(raw)
+            }
+            var seenObjects: Set<ObjectIdentifier> = []
+            var matches: [LedgerTransaction] = []
+            for candidate in fingerprintCandidates {
+                let descriptor = FetchDescriptor<LedgerTransaction>(
+                    predicate: #Predicate {
+                        $0.fingerprint == candidate
+                    })
+                for tx in (try? context.fetch(descriptor)) ?? []
+                where seenObjects.insert(
+                    ObjectIdentifier(tx)).inserted {
+                    matches.append(tx)
+                }
+            }
+            let pendingMatches = matches.filter {
+                SnapshotStore.isPendingStatusRaw($0.statusRaw)
+                    && !$0.isTrashed
+                    && abs($0.createdAt.timeIntervalSince1970
+                           - item.date) <= 1
+            }
+            if let nearest = pendingMatches.min(by: {
+                abs($0.createdAt.timeIntervalSince1970 - item.date)
+                    < abs($1.createdAt.timeIntervalSince1970
+                          - item.date)
+            }) {
+                let nearestDiff = abs(
+                    nearest.createdAt.timeIntervalSince1970
+                        - item.date)
+                let ambiguous = pendingMatches.contains {
+                    $0 !== nearest
+                        && abs($0.createdAt.timeIntervalSince1970
+                               - item.date) == nearestDiff
+                }
+                if ambiguous { return }
+                matchedTx = nearest
+            }
             if action == "confirm", let tx = matchedTx, tx.needsReview {
                 return
             }
@@ -1070,8 +1541,11 @@ struct LedgerWidgetView: View {
         let major = Double(minor) / CurrencyMinorUnits.divisor(for: code)
         // Round55 fuzz3：負大額（損壞快照）以前唔入 k 格式，
         // 成串數字擠爆 widget 格。
-        if abs(major) >= 10000 {
-            return symbol + String(format: "%.1fk", major / 1000)
+        // Round83 fuzz5：M／B 級＋四捨五入升級（見
+        // compactMajorText），唔再出「1000.0k」。
+        if let compact = compactMajorText(
+            major: major, symbol: symbol) {
+            return compact
         }
         return money(minor, decimals: false)
     }
@@ -1307,7 +1781,11 @@ struct LedgerWidgetView: View {
 
     // 第3頁：分類圖表
     private var categoryPage: some View {
-        let total = max(1, entry.categories.reduce(0) { saturatingAddMinor($0, $1.minor) })
+        // Round83 fuzz5：donut 段界 Double 累計（見
+        // categoryDonutFractions），唔好飽和 Int 令
+        // 第一段食晒成圈同 % 打架。
+        let donutFractions = categoryDonutFractions(
+            minors: entry.categories.map { $0.minor })
         // Overnight round22：佔比最大餘數法加埋 100%。
         let sharePercents = categorySharePercents(
             minors: entry.categories.map { $0.minor })
@@ -1318,10 +1796,9 @@ struct LedgerWidgetView: View {
                     Circle().stroke(Color.white.opacity(0.15), lineWidth: 11)
                 } else {
                     ForEach(Array(entry.categories.enumerated()), id: \.offset) { index, cat in
-                        let start = entry.categories.prefix(index).reduce(0) { saturatingAddMinor($0, $1.minor) }
                         Circle()
-                            .trim(from: CGFloat(start) / CGFloat(total),
-                                  to: CGFloat(saturatingAddMinor(start, cat.minor)) / CGFloat(total))
+                            .trim(from: CGFloat(donutFractions[index].start),
+                                  to: CGFloat(donutFractions[index].end))
                             .stroke(WT.categoryColors[index % WT.categoryColors.count],
                                     style: StrokeStyle(lineWidth: 11))
                             .rotationEffect(.degrees(-90))

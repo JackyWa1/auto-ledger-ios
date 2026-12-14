@@ -30,6 +30,25 @@ private enum CurrencyMinorUnits {
             .uppercased()
     }
 
+    // Round83 fuzz5：支援貨幣白名單（同 app
+    // fallbackExchangeRates key 同步，改嗰邊要同步
+    // 改三個 extension copy）。以前淨驗 3 個字母：
+    // 損壞快照寫 XXX 照出「XXX 68.00」，Watch 照
+    // XXX 入數傳返 phone 靜靜當 HKD，畫面貨幣同
+    // 入帳貨幣唔一致。未知代碼一律跌 HKD。
+    static let supportedCodes: Set<String> = [
+        "HKD", "USD", "JPY", "CNY", "EUR", "GBP", "KRW",
+        "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "NZD",
+        "CHF", "MYR", "PHP", "IDR", "VND", "INR", "AED",
+        "KWD", "BHD", "OMR", "SEK", "NOK", "DKK", "PLN",
+        "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL", "SAR",
+        "QAR", "LKR", "PKR", "BDT", "MMK", "KHR", "BND"
+    ]
+
+    static func isSupported(_ currencyCode: String) -> Bool {
+        supportedCodes.contains(normalizedCode(currencyCode))
+    }
+
     static func exponent(for currencyCode: String) -> Int {
         switch normalizedCode(currencyCode) {
         case "JPY", "KRW", "VND", "IDR":
@@ -123,15 +142,36 @@ struct WatchEntry: TimelineEntry {
         // Round43 fuzz：代碼要係 3 個英文字母，損壞快照嘅
         // 超長代碼唔好將金額擠出 complication。
         let stored = CurrencyMinorUnits.normalizedCode(currency)
-        let code = stored.count == 3
-            && stored.allSatisfy({ $0.isLetter && $0.isASCII })
+        let code = CurrencyMinorUnits.isSupported(stored)
             ? stored : "HKD"
         let f = NumberFormatter(); f.numberStyle = .decimal
         f.minimumFractionDigits = 0; f.maximumFractionDigits = 0
         // Overnight round2：除數跟 CurrencyMinorUnits copy
         // （VND／IDR 除 1、KWD／BHD／OMR 除 1000）。
+        let major = Double(minor)
+            / CurrencyMinorUnits.divisor(for: code)
+        // Round83 fuzz5：損壞快照天文數字以前成串擠爆
+        // complication（minimumScaleFactor 縮到睇唔到）；
+        // 百萬級以上出 M／B compact，正常金額照精確。
+        if major.isFinite, abs(major) >= 1_000_000 {
+            let units: [(Double, String)] = [
+                (1_000_000, "M"), (1_000_000_000, "B"),
+                (1_000_000_000_000, "T"),
+                (1_000_000_000_000_000, "P"),
+                (1_000_000_000_000_000_000, "E")
+            ]
+            var index = 0
+            while index < units.count - 1,
+                  abs(major) / units[index].0 >= 999.95 {
+                index += 1
+            }
+            return (code == "HKD" ? "HK$" : code + " ")
+                + String(format: "%.1f%@",
+                         major / units[index].0,
+                         units[index].1)
+        }
         let text = f.string(from: NSNumber(
-            value: Double(minor) / CurrencyMinorUnits.divisor(for: code))) ?? "0"
+            value: major)) ?? "0"
         return (code == "HKD" ? "HK$" : code + " ") + text
     }
 }
@@ -216,12 +256,52 @@ struct WatchProvider: TimelineProvider {
         e.budgetMinor = max(0, snapshotInt("widgetBudgetMinor"))
         e.pendingCount = min(999_999,
                              max(0, snapshotInt("widgetPendingCount")))
-        e.hideBalances = d.bool(forKey: "widgetHideBalances")
+        // Round83 fuzz5：hide 型別變體 fail-closed（同
+        // widget／Watch app 一把尺），唔好錶面露金額。
+        e.hideBalances = {
+            guard let raw = d.object(
+                forKey: "widgetHideBalances") else {
+                return false
+            }
+            if let number = raw as? NSNumber {
+                return !number.doubleValue.isFinite
+                    || number.doubleValue != 0
+            }
+            if let string = raw as? String {
+                let text = string
+                    .folding(options: [.widthInsensitive],
+                             locale: nil)
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    .lowercased()
+                if ["false", "no", "0", "\u{5426}", ""]
+                    .contains(text) {
+                    return false
+                }
+                return true
+            }
+            return true
+        }()
         e.currency = d.string(forKey: "widgetDisplayCurrency") ?? "HKD"
         // Round55 fuzz3：語言變體（"EN"／" en "）唔好跌返中文。
         // Round71 fuzz4：en-US／en_US／english／全形同 app
         // canonicalLanguage 一把尺。
-        let language = (d.string(forKey: "widgetLanguage") ?? "")
+        // Round83 fuzz5：語言夾零寬以前呢度冇剝（widget／
+        // Watch app 有剝、complication 漏咗），en+零寬
+        // 跌返中文標籤。
+        let languageInvisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}",
+            "\u{200E}", "\u{200F}", "\u{202A}",
+            "\u{202B}", "\u{202C}", "\u{202D}",
+            "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}",
+            "\u{FEFF}", "\u{00AD}"
+        ]
+        let language = String(String.UnicodeScalarView(
+            (d.string(forKey: "widgetLanguage") ?? "")
+                .unicodeScalars.filter {
+                    !languageInvisible.contains($0)
+                }))
             .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()

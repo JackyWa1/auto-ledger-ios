@@ -371,9 +371,13 @@ enum SplitCalculator {
             )
         }
         if remaining < 0 {
+            // Overnight round82 fuzz4：remaining 飽和到 Int.min
+            // 嗰陣 -remaining 直接 overflow crash（原總額負數＋
+            // 各項超大）；封頂顯示，唔好喺出錯誤訊息嗰陣冧。
+            let exceedMinor = remaining == Int.min ? Int.max : -remaining
             return AppLanguage.text(
-                "各項加埋超出原總額 \(LedgerTransaction.format(amountMinor: -remaining, currencyCode: currencyCode))。",
-                "Parts exceed the total by \(LedgerTransaction.format(amountMinor: -remaining, currencyCode: currencyCode))."
+                "各項加埋超出原總額 \(LedgerTransaction.format(amountMinor: exceedMinor, currencyCode: currencyCode))。",
+                "Parts exceed the total by \(LedgerTransaction.format(amountMinor: exceedMinor, currencyCode: currencyCode))."
             )
         }
         return nil
@@ -404,28 +408,34 @@ enum SplitCalculator {
     /// 拆件嘅。用戶自己寫嘅備註內容保留。
     static func sanitizedInheritedNote(_ note: String) -> String {
         let markers = ["定期交易自動產生", "已合併重複通知", "已退款配對"]
-        let kept = note
-            .components(separatedBy: "・")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { part in
-                // Overnight round63：標記帶冒號尾巴成段
-                // （「已退款配對：2026-12-10」）以前剝走標記剩
-                // 「：2026-12-10」做備註；成段係標記就成段丟。
-                !part.isEmpty && !markers.contains {
-                    part == $0 || part.hasPrefix($0 + "：")
-                        || part.hasPrefix($0 + ":")
-                }
+        // Overnight round82 fuzz4：標記用，／；分隔兼帶冒號
+        // 尾巴（「買餸，已退款配對：2026-12-10」）以前只按
+        // 「・」分段，剝走標記剩「買餸，：日期」；標記排頭
+        // 用；分隔（「已退款配對：日期；買餸」）成段俾當標記
+        // 丟埋用戶備註。逐個標記連冒號尾巴（到下一個分隔符
+        // 為止）成段剝走，用戶文字同分隔符保留。
+        var result = note
+        for marker in markers {
+            let pattern = "(?:^|[・；;，,、\\s])?\\s*"
+                + NSRegularExpression.escapedPattern(for: marker)
+                + "(?:[:：][^・；;，,、]*)?(?=$|[・；;，,、])"
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(result.startIndex..<result.endIndex,
+                                    in: result)
+                result = regex.stringByReplacingMatches(
+                    in: result, range: range, withTemplate: "")
             }
-        // 標記可能黐住用戶文字（「買餸・定期交易自動產生」已上面
-        // 分段清走；同一段入面夾住標記就逐字剝走再收尾分隔符）。
-        var result = kept.joined(separator: "・")
+        }
+        // 標記黐住用戶文字又冇冒號尾巴（「買餸定期交易自動
+        // 產生」）上面 lookahead 唔中，逐字剝走標記本身，
+        // 唔好俾拆件當系統標記。
         for marker in markers {
             result = result.replacingOccurrences(of: marker, with: "")
         }
         return result
             .replacingOccurrences(of: "・・", with: "・")
-            // Overnight round63：標記用；／，分隔嗰陣剝走標記
-            // 會剩尾隨分隔符（「買餸；」），一齊收尾。
+            .replacingOccurrences(of: "；；", with: "；")
+            .replacingOccurrences(of: "，，", with: "，")
             .trimmingCharacters(
                 in: CharacterSet(charactersIn: "・；;，,、 \t\n"))
     }
@@ -547,6 +557,19 @@ enum SplitCalculator {
             unsigned = remainder
             break
         }
+        // Overnight round82 fuzz4：「60蚊」貼入 USD 欄、
+        // 「60元」貼入 EUR 欄以前跌落中文 fallback，靜靜雞
+        // 當欄位幣別入帳（同 round63 US$ 貼入 HKD 欄同一
+        // 問題，中文標記漏咗）。蚊只認港幣；元／圓只認
+        // 港／人民／台／澳門幣（日圓／港元上面標記已剝走，
+        // 唔會誤傷）。唔相符回 nil 等用戶改幣別。
+        if unsigned.contains("蚊"), targetCurrency != "HKD" {
+            return nil
+        }
+        if unsigned.contains("元") || unsigned.contains("圓"),
+           !["HKD", "CNY", "TWD", "MOP"].contains(targetCurrency) {
+            return nil
+        }
         // Overnight round63：撇號千分位（瑞士收據「1'234.50」）
         // 以前跌落中文 fallback 只食頭「1」變 $1。
         if unsigned.range(
@@ -574,6 +597,24 @@ enum SplitCalculator {
             // 歐洲寫法「1 234,50」：空格千分位＋逗號小數。
             unsigned = unsigned.replacingOccurrences(of: " ", with: "")
                 .replacingOccurrences(of: ",", with: ".")
+        }
+        // Overnight round82 fuzz4：EUR 欄貼歐洲寫法
+        // 「12,34／1.234,56」以前俾千分位組法拒絕（收據／
+        // Gemini 路徑一早認得，金額欄漏咗）。只限 EUR，
+        // HKD「12,34」照舊拒絕唔亂估。
+        if targetCurrency == "EUR" {
+            if unsigned.range(
+                of: "^[0-9]{1,3}(\\.[0-9]{3})+,[0-9]{1,2}$",
+                options: .regularExpression) != nil {
+                unsigned = unsigned
+                    .replacingOccurrences(of: ".", with: "")
+                    .replacingOccurrences(of: ",", with: ".")
+            } else if unsigned.range(
+                of: "^[0-9]+,[0-9]{1,2}$",
+                options: .regularExpression) != nil {
+                unsigned = unsigned
+                    .replacingOccurrences(of: ",", with: ".")
+            }
         }
         // 千分位：有逗號就要係 1,234 / 12,345,678.90 呢種組法。
         let mantissaText = String(unsigned.prefix(while: { $0 != "e" && $0 != "E" }))

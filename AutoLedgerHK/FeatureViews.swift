@@ -178,15 +178,29 @@ enum WidgetSnapshot {
         // encode 一次做簽名——defaults 膨脹＋主畫面卡頓。
         // pendingCount 照報全數；widget 確認晒頭 100 筆之後
         // 開 app 刷新快照會補返下一批。
+        // Round83 fuzz5：(1) direction 寫 canonical
+        // rawValue，唔好原樣寫 directionRaw——store 寫
+        // 「收入／轉賬」變體（round77 app 認得）以前
+        // 去到 widget 當支出，標錯方向、確認加落支出
+        // 總額。(2) 分類名封頂 60，超長自訂名唔好塞爆
+        // 快照 JSON／簽名 encode。(3) 空／超長
+        // fingerprint 嗰筆唔佔頭 100 個位，俾下一筆
+        // 入到 widget（pendingCount 照報全數）。
         let pendingItems = PendingQueue.ordered(pendingTx)
+            .filter {
+                !$0.fingerprint.isEmpty
+                    && $0.fingerprint.count <= 512
+            }
             .prefix(Self.maxPendingSnapshotItems).map { tx in
             PendingItem(fingerprint: tx.fingerprint,
                         merchant: String(tx.merchant.prefix(24)),
                         minor: FeatureStore.convertedMinor(for: tx),
-                        direction: tx.directionRaw,
+                        direction: tx.direction.rawValue,
                         date: tx.createdAt.timeIntervalSince1970,
-                        category: tx.displayedCategoryName,
-                        categoryEn: DisplayNames.english(tx.displayedCategoryName),
+                        category: String(
+                            tx.displayedCategoryName.prefix(60)),
+                        categoryEn: String(DisplayNames.english(
+                            tx.displayedCategoryName).prefix(60)),
                         needsReview: tx.needsReview)
         }
         // recentTx 已係 top-3 排序好（見上），直接 map。
@@ -194,9 +208,12 @@ enum WidgetSnapshot {
             RecentItem(merchant: String(tx.merchant.prefix(24)),
                        minor: FeatureStore.convertedMinor(for: tx),
                        date: tx.createdAt.timeIntervalSince1970,
-                       category: tx.displayedCategoryName,
-                       categoryEn: DisplayNames.english(tx.displayedCategoryName),
-                       direction: tx.directionRaw)
+                       category: String(
+                           tx.displayedCategoryName.prefix(60)),
+                       categoryEn: String(DisplayNames.english(
+                           tx.displayedCategoryName).prefix(60)),
+                       // Round83 fuzz5：canonical 方向（見上）。
+                       direction: tx.direction.rawValue)
         }
         // 同額用名稱定序，唔係 dictionary 排序令分類次序／顏色每次跳。
         // 換算後 0／負數嘅分類唔出，唔係 donut 會有 0% 行。
@@ -204,7 +221,11 @@ enum WidgetSnapshot {
             $0.total != $1.total ? $0.total > $1.total : $0.name < $1.name
         }
         var categories = sortedCats.prefix(3).map {
-            CategoryItem(name: $0.name, nameEn: DisplayNames.english($0.name), minor: $0.total)
+            CategoryItem(name: String($0.name.prefix(60)),
+                         nameEn: String(
+                             DisplayNames.english($0.name)
+                                 .prefix(60)),
+                         minor: $0.total)
         }
         let othersMinor = sortedCats.dropFirst(3).reduce(0) {
             FeatureStore.saturatingAddMinor($0, $1.total)
@@ -277,6 +298,27 @@ enum WidgetSnapshot {
             + "|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"
     }
 
+    /// Round83 fuzz5：快照 index／page 型別清洗＋兩邊
+    /// 夾值。以前 update 淨夾 index 上界、用
+    /// integer(forKey:)——損壞 defaults 寫 Bool／小數／
+    /// 負數嗰陣 index 變 1／截尾／負數留低，widget
+    /// 顯示位置同實際 index 對唔上跳過一筆；page
+    /// 損壞值亦冇人夾返（currentEntry 有夾，寫入端
+    /// 冇）。非整數 NSNumber 一律當 0。
+    static func clampedSnapshotIndex(
+        _ raw: Any?, maxValue: Int
+    ) -> Int {
+        guard let number = raw as? NSNumber,
+              String(cString: number.objCType) != "c",
+              number.doubleValue.isFinite,
+              number.doubleValue == number.doubleValue.rounded()
+        else { return 0 }
+        let value = number.doubleValue
+        if value <= 0 { return 0 }
+        if value >= Double(maxValue) { return max(0, maxValue) }
+        return Int(value)
+    }
+
     static func update(transactions: [LedgerTransaction]) {
         let figures = figures(transactions: transactions)
         let todayExpense = figures.todayExpenseMinor
@@ -306,9 +348,16 @@ enum WidgetSnapshot {
             for (key, value) in values { defaults.set(value, forKey: key) }
             // 待確認清單縮短咗（app 入面確認／忽略）就夾返 index，
             // 唔好 widget 顯示位置同實際 index 對唔上、跳過一筆。
-            let index = defaults.integer(forKey: "widgetPendingIndex")
             let maxIndex = max(0, figures.pendingItems.count - 1)
-            if index > maxIndex { defaults.set(maxIndex, forKey: "widgetPendingIndex") }
+            let index = clampedSnapshotIndex(
+                defaults.object(forKey: "widgetPendingIndex"),
+                maxValue: maxIndex)
+            defaults.set(index, forKey: "widgetPendingIndex")
+            defaults.set(
+                clampedSnapshotIndex(
+                    defaults.object(forKey: "widgetPage"),
+                    maxValue: 3),
+                forKey: "widgetPage")
         }
         for (key, value) in values { UserDefaults.standard.set(value, forKey: key) }
         #if canImport(WidgetKit)
@@ -365,10 +414,31 @@ enum WidgetSnapshot {
             guard actionDate.isFinite, actionDate > 0 else {
                 return nil
             }
+            // Round83 fuzz5：最近日期匹配。以前 1 秒內
+            // 有兩筆就回 nil——排隊日期係快照嗰筆嘅
+            // 精確日期（距離 0），另一筆差 0.6 秒都令
+            // 成個排隊確認俾丟棄，widget 樂觀更新加咗
+            // 總額但帳入唔到。而家揀距離最近；打和但
+            // 日期唔同先至唔估。
             let exact = live.filter {
                 abs($0.createdAt.timeIntervalSince1970 - actionDate) <= 1
             }
-            return exact.count == 1 ? exact[0] : nil
+            guard let nearest = exact.min(by: {
+                abs($0.createdAt.timeIntervalSince1970 - actionDate)
+                    < abs($1.createdAt.timeIntervalSince1970
+                          - actionDate)
+            }) else { return nil }
+            let nearestDiff = abs(
+                nearest.createdAt.timeIntervalSince1970 - actionDate)
+            // 同一秒同 fingerprint 兩筆（距離同日期都
+            // 一樣）身份一樣分唔開，照舊唔套用
+            // （round24 期望不變）。
+            let ambiguous = exact.contains {
+                $0 !== nearest
+                    && abs($0.createdAt.timeIntervalSince1970
+                           - actionDate) == nearestDiff
+            }
+            return ambiguous ? nil : nearest
         }
         return live.count == 1 ? live[0] : nil
     }
@@ -382,6 +452,18 @@ enum WidgetSnapshot {
     static func cleanedQueuedFingerprint(_ raw: String) -> String {
         LedgerSearch.strippingInvisibleFormatCharacters(raw)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Round83 fuzz5：兩個 fingerprint 清洗後係咪同一
+    /// 身份。store 嗰筆可能真係帶住空白／零寬（figures
+    /// 原樣寫入快照，widget 清洗後排隊），exact fetch
+    /// 清洗版對唔上原始版，排隊確認靜靜唔見。
+    static func queuedFingerprintEquivalent(
+        _ lhs: String, _ rhs: String
+    ) -> Bool {
+        let cleaned = cleanedQueuedFingerprint(lhs)
+        return !cleaned.isEmpty
+            && cleaned == cleanedQueuedFingerprint(rhs)
     }
 
     /// Round55 fuzz3：排隊動作名正規化（大小寫／padded／
@@ -430,7 +512,14 @@ enum WidgetSnapshot {
               let decoded = try? JSONDecoder().decode(
                   [FailableDecodable<QueuedAction>].self, from: data)
         else { return }
-        let actions = Array(decoded.compactMap { $0.value }.prefix(1000))
+        // Round83 fuzz5：超過 1000 筆嗰陣剩低嗰批保留
+        // 返 queue 下次開 app 再套用。以前 prefix 1000
+        // 之後成份 queue 清走，1001 筆之後嘅確認／
+        // 忽略靜靜唔見（widget 樂觀更新已經移除咗
+        // 嗰啲筆）。
+        let allActions = decoded.compactMap { $0.value }
+        let actions = Array(allActions.prefix(1000))
+        let remainingActions = Array(allActions.dropFirst(1000))
         guard !actions.isEmpty else {
             // 全部都係損壞筆：清走唔好每次開 app 重試。
             defaults.removeObject(forKey: "widgetQueuedActionsJSON")
@@ -452,6 +541,10 @@ enum WidgetSnapshot {
         // 去重，日期差 0.4 秒嘅兩筆排隊（都 match 同一
         // 交易）會重複學習／重複預算檢查。
         var appliedIdentities: Set<String> = []
+        // Round83 fuzz5：exact fetch 唔到先至全表掃一次
+        // 清洗等值（store fingerprint 帶空白／零寬），
+        // 結果 cache 住唔好逐筆重掃。
+        var fallbackTransactions: [LedgerTransaction]? = nil
         for action in actions {
             guard let actionName = Self.normalizedQueuedAction(
                 action.action) else { continue }
@@ -467,7 +560,17 @@ enum WidgetSnapshot {
             // Round24：用 fingerprint＋日期對啱嗰一筆（見
             // queuedWidgetMatch），唔好揀第一筆 pending 將同
             // fingerprint 嘅另一筆一齊確認／忽略。
-            let matches = (try? context.fetch(descriptor)) ?? []
+            var matches = (try? context.fetch(descriptor)) ?? []
+            if matches.isEmpty {
+                if fallbackTransactions == nil {
+                    fallbackTransactions = (try? context.fetch(
+                        FetchDescriptor<LedgerTransaction>())) ?? []
+                }
+                matches = (fallbackTransactions ?? []).filter {
+                    Self.queuedFingerprintEquivalent(
+                        $0.fingerprint, fingerprint)
+                }
+            }
             guard let tx = Self.queuedWidgetMatch(
                 matches, actionDate: action.date) else { continue }
             let identity = actionName + "|" + tx.fingerprint
@@ -516,7 +619,13 @@ enum WidgetSnapshot {
                 return
             }
         }
-        defaults.removeObject(forKey: "widgetQueuedActionsJSON")
+        if remainingActions.isEmpty {
+            defaults.removeObject(forKey: "widgetQueuedActionsJSON")
+        } else if let data = try? JSONEncoder().encode(
+            remainingActions),
+                  let text = String(data: data, encoding: .utf8) {
+            defaults.set(text, forKey: "widgetQueuedActionsJSON")
+        }
         for learn in pendingLearns {
             FeatureStore.learn(
                 merchant: learn.merchant, categoryRaw: learn.category,
@@ -527,7 +636,7 @@ enum WidgetSnapshot {
         }
     }
 
-    struct QueuedAction: Codable {
+    struct QueuedAction: Encodable {
         var action: String
         var fingerprint: String
         // Round24：交易日期（epoch 秒），同 fingerprint 一齊做身份；
@@ -544,6 +653,74 @@ enum WidgetSnapshot {
         applyQueuedWidgetActions()
         let transactions = (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
         update(transactions: transactions)
+    }
+}
+
+// Round83 fuzz5：排隊動作型別變體容錯解碼（同 widget
+// 快照同一把尺）。以前 date 寫成字串／fingerprint 寫成
+// 數字嗰筆成筆俾 FailableDecodable 丟棄，widget 已經
+// 樂觀移除咗嗰筆，確認靜靜唔見。date 垃圾值用 -1
+// 哨兵（queuedWidgetMatch 拒絕），唔跌返冇日期後備。
+extension WidgetSnapshot.QueuedAction: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case action, fingerprint, date
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(
+            keyedBy: CodingKeys.self)
+        action = try Self.flexibleString(
+            container, key: .action)
+        fingerprint = try Self.flexibleString(
+            container, key: .fingerprint)
+        if container.contains(.date) {
+            date = Self.flexibleDouble(container, key: .date)
+                ?? -1
+        } else {
+            date = nil
+        }
+    }
+
+    private static func flexibleString(
+        _ container: KeyedDecodingContainer<CodingKeys>,
+        key: CodingKeys
+    ) throws -> String {
+        if let string = try? container.decode(
+            String.self, forKey: key) {
+            return string
+        }
+        if let int = try? container.decode(
+            Int.self, forKey: key) {
+            return String(int)
+        }
+        if let double = try? container.decode(
+            Double.self, forKey: key),
+           double.isFinite, double == double.rounded(),
+           abs(double) < 1e15 {
+            return String(Int(double))
+        }
+        throw DecodingError.dataCorruptedError(
+            forKey: key, in: container,
+            debugDescription: "not a string")
+    }
+
+    private static func flexibleDouble(
+        _ container: KeyedDecodingContainer<CodingKeys>,
+        key: CodingKeys
+    ) -> Double? {
+        if let double = try? container.decode(
+            Double.self, forKey: key), double.isFinite {
+            return double
+        }
+        if let raw = try? container.decode(
+            String.self, forKey: key),
+           let double = Double(raw
+               .folding(options: [.widthInsensitive], locale: nil)
+               .trimmingCharacters(
+                   in: .whitespacesAndNewlines)),
+           double.isFinite {
+            return double
+        }
+        return nil
     }
 }
 

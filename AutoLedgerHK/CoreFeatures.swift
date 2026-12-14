@@ -12469,6 +12469,21 @@ struct WatchExpensePayload: Equatable {
         return WatchExpensePayload(amountMinor: amountMinor, currencyCode: currencyCode,
                                    merchant: merchant, fingerprint: fingerprint)
     }
+
+    /// Round83 fuzz5：同一 ID 但金額／貨幣唔同嘅入帳
+    /// 候選 fingerprint。以前 handle 見到同 fingerprint
+    /// 就回 duplicate 成功——ID 碰撞／損壞重試帶住
+    /// 唔同金額嗰筆靜靜唔見，Watch 仲清埋金額欄。
+    /// 而家同額同幣先係真重試（duplicate）；唔同就
+    /// 用 deterministic 衍生 fingerprint 入新一筆，
+    /// 嗰筆重試又對得返自己。
+    static func candidateFingerprints(
+        base: String, amountMinor: Int, currencyCode: String
+    ) -> [String] {
+        let derived = base + "-" + String(amountMinor)
+            + "-" + currencyCode.lowercased()
+        return [base, derived, derived + "-2", derived + "-3"]
+    }
 }
 
 #if canImport(WatchConnectivity)
@@ -12579,12 +12594,39 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
         DispatchQueue.main.async {
             let context = SharedModelContainer.shared.mainContext
             // Round18：同一 ID 重試（回覆唔見咗再撳）唔入第二筆。
-            let fingerprint = expense.fingerprint
-            let descriptor = FetchDescriptor<LedgerTransaction>(
-                predicate: #Predicate { $0.fingerprint == fingerprint }
-            )
-            if let existing = try? context.fetch(descriptor), !existing.isEmpty {
-                reply?(["ok": true, "duplicate": true])
+            // Round83 fuzz5：同 ID 同額同幣先係重試；
+            // 同 ID 唔同金額／貨幣係另一筆，用衍生
+            // fingerprint 入帳（見 candidateFingerprints），
+            // 唔好回 duplicate 靜靜丟棄。
+            var fingerprint: String? = nil
+            for candidate in WatchExpensePayload
+                .candidateFingerprints(
+                    base: expense.fingerprint,
+                    amountMinor: expense.amountMinor,
+                    currencyCode: expense.currencyCode) {
+                let descriptor = FetchDescriptor<LedgerTransaction>(
+                    predicate: #Predicate {
+                        $0.fingerprint == candidate
+                    }
+                )
+                let existing = (try? context.fetch(descriptor))
+                    ?? []
+                if existing.isEmpty {
+                    fingerprint = candidate
+                    break
+                }
+                if existing.contains(where: {
+                    $0.amountMinor == expense.amountMinor
+                        && CurrencyMinorUnits.normalizedCode(
+                            $0.currencyCode)
+                            == expense.currencyCode
+                }) {
+                    reply?(["ok": true, "duplicate": true])
+                    return
+                }
+            }
+            guard let fingerprint else {
+                reply?(["ok": false])
                 return
             }
             let transaction = LedgerTransaction(
@@ -12593,7 +12635,7 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
                 direction: .expense,
                 merchant: expense.merchant,
                 category: .other,
-                fingerprint: expense.fingerprint,
+                fingerprint: fingerprint,
                 source: .manual,
                 status: .pending,
                 accountName: "現金",

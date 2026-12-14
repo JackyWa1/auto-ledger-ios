@@ -149,7 +149,15 @@ enum ReceiptOCRTextParser {
         let skipContains = ["地址", "電話", "熱線", "hotline",
                             "www.", "http", ".com", ".hk", "收據編號", "發票",
                             "歡迎", "謝謝", "多謝", "thank", "welcome",
-                            "總計", "合計", "合共", "小計", "應付", "金額", "找續"]
+                            "總計", "合計", "合共", "小計", "應付", "金額", "找續",
+                            // Overnight round82 fuzz4：單據種類／副本行
+                            // 以前當商戶名（TAX INVOICE／CUSTOMER COPY
+                            // 排第一行嗰陣成筆商戶名錯）。
+                            "tax invoice", "official receipt",
+                            "sales receipt", "customer copy",
+                            "merchant copy", "duplicate copy",
+                            "顧客副本", "客戶副本", "商戶副本",
+                            "收據副本", "副本", "重印"]
         // Overnight round63：英文標籤字唔可以用裸子字串——
         // 「HOTEL ABC／STELLA BAKERY」含 tel、「TOTAL FITNESS」
         // 含 total，以前成行俾跳過，商戶名跌落下一行地址／罐頭。
@@ -243,7 +251,16 @@ enum ReceiptOCRTextParser {
                                        "total points", "total items",
                                        "total qty", "total quantity",
                                        "total weight", "總節省", "總折扣",
-                                       "總稅", "總積分", "總件數"]
+                                       "總稅", "總積分", "總件數",
+                                       // Overnight round82 fuzz4：
+                                       // 收款／找續總額排喺真 TOTAL
+                                       // 後面以前覆寫總額（俾咗幾多
+                                       // 當消費幾多）。
+                                       "total received", "total tendered",
+                                       "total change", "total cash",
+                                       "amount received",
+                                       "amount tendered", "總收款",
+                                       "收款總額", "總找續", "找續總額"]
                 if nonTotalPhrases.contains(where: { lower.contains($0) }) {
                     continue
                 }
@@ -262,8 +279,13 @@ enum ReceiptOCRTextParser {
                             afterLabel = String(afterLabel[..<cutRange.lowerBound])
                         }
                     }
+                    // Overnight round82 fuzz4：標籤行本身就係
+                    // 金額證據——「TOTAL 80／總計 80」冇貨幣符號
+                    // 冇小數以前成筆抽唔到金額。標籤行容許純整數
+                    // （件數跟尾喺 amountNumber 擋），後備全篇掃描
+                    // 照舊要貨幣標記，唔好拎地址門牌號碼當金額。
                     if let found = amountNumber(in: afterLabel,
-                                                allowPlainInteger: lineHasCurrencyMarker(line),
+                                                allowPlainInteger: true,
                                                 currencyCode: currencyCode) {
                         var amount = found
                         if isRefundLine(line) {
@@ -298,6 +320,7 @@ enum ReceiptOCRTextParser {
     }
 
     private static let currencyMarkers = ["HKD", "HK$", "$", "¥", "€", "£", "₩", "원", "฿",
+                                          "₱", "₹", "₫",
                                           "KRW", "THB", "TWD", "NT$", "SGD", "S$", "AUD", "A$",
                                           "MOP", "台幣", "港幣", "美元", "日圓", "韓元", "泰銖",
                                           "人民幣", "歐元", "英鎊", "澳門幣", "元"]
@@ -359,6 +382,20 @@ enum ReceiptOCRTextParser {
             }
             let isPlainInteger = !token.contains(",") && !token.contains(".")
             if isPlainInteger, token.count > 7 { continue }
+            // Overnight round82 fuzz4：純整數跟件數單位
+            // （「總數 3件／TOTAL 3 items」）係數量唔係金額，
+            // 標籤行容許純整數之後唔好入錯做 $3。
+            if isPlainInteger {
+                let tail = text[matchRange.upperBound...]
+                    .trimmingCharacters(in: .whitespaces)
+                    .lowercased()
+                if tail.hasPrefix("件") || tail.hasPrefix("項")
+                    || tail.hasPrefix("個") || tail.hasPrefix("items")
+                    || tail.hasPrefix("item") || tail.hasPrefix("qty")
+                    || tail.hasPrefix("points") || tail.hasPrefix("pcs") {
+                    continue
+                }
+            }
             if isDateOrTimeFragment(around: matchRange, in: text) { continue }
             // 百分比唔係金額（「10.00 %」空格版以前漏咗，當金額入帳）。
             var percentIndex = matchRange.upperBound
@@ -452,6 +489,17 @@ enum ReceiptOCRTextParser {
     static func detectCurrency(from text: String) -> String {
         let normalized = normalizingFullWidth(text)
         let upper = normalized.uppercased()
+        // Overnight round82 fuzz4：英文幣名全寫（US DOLLARS）
+        // 以前 token 對唔上跌 HKD，金額幣別成筆錯。
+        if upper.contains("US DOLLAR") || upper.contains("U.S. DOLLAR") {
+            return "USD"
+        }
+        if upper.contains("HONG KONG DOLLAR") { return "HKD" }
+        if upper.contains("SINGAPORE DOLLAR") { return "SGD" }
+        if upper.contains("AUSTRALIAN DOLLAR") { return "AUD" }
+        if upper.contains("CANADIAN DOLLAR") { return "CAD" }
+        if upper.contains("NEW ZEALAND DOLLAR") { return "NZD" }
+        if upper.contains("TAIWAN DOLLAR") { return "TWD" }
         if upper.contains("NT$") || normalized.contains("新台幣") || normalized.contains("台幣")
             || normalized.contains("臺幣") { return "TWD" }
         if upper.contains("HK$") || normalized.contains("港幣") || normalized.contains("港元") {
@@ -485,6 +533,17 @@ enum ReceiptOCRTextParser {
         }
         if normalized.contains("歐元") || normalized.contains("€") { return "EUR" }
         if normalized.contains("英鎊") || normalized.contains("£") { return "GBP" }
+        // Overnight round82 fuzz4：披索／盧比／越南盾符號
+        // 以前認唔到跌 HKD（Gemini 路徑一早認得，OCR 漏咗）。
+        if normalized.contains("₱") || normalized.contains("披索") {
+            return "PHP"
+        }
+        if normalized.contains("₹") || normalized.contains("盧比") {
+            return "INR"
+        }
+        if normalized.contains("₫") || normalized.contains("越南盾") {
+            return "VND"
+        }
         let known: Set<String> = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP",
                                   "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
                                   "PHP", "IDR", "VND", "INR", "AED"]
@@ -492,7 +551,22 @@ enum ReceiptOCRTextParser {
             .filter { !$0.isEmpty }
         for token in tokens {
             if token == "RMB" { return "CNY" }
+            // Overnight round82 fuzz4：RM／Rp 別名同英文幣名
+            // （EURO／YEN／WON）以前跌 HKD，同 Gemini 一致。
+            if token == "RM" { return "MYR" }
+            if token == "RP" { return "IDR" }
             if known.contains(token) { return token }
+        }
+        for token in tokens {
+            switch token {
+            case "EURO", "EUROS": return "EUR"
+            case "YEN": return "JPY"
+            case "WON": return "KRW"
+            case "BAHT": return "THB"
+            case "POUND", "POUNDS": return "GBP"
+            case "YUAN": return "CNY"
+            default: break
+            }
         }
         if normalized.contains("¥") { return "JPY" }
         if normalized.contains("$") { return "HKD" }
@@ -507,8 +581,12 @@ enum ReceiptOCRTextParser {
     /// 營業時間範圍（09:00-22:00）唔當交易時間。
     static func extractDate(from text: String, now: Date = Date()) -> Date? {
         let normalized = normalizingFullWidth(text)
-        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})|([0-9]{1,2})[-/]([0-9]{1,2})[-/](20[0-9]{2})|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})日"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        // Overnight round82 fuzz4：英文月名日期（15 Dec 2026／
+        // Dec 15, 2026，香港收據好常見）同「15號」寫法以前
+        // 抽唔到日期，草稿跌返今日入錯日。
+        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})|([0-9]{1,2})[-/]([0-9]{1,2})[-/](20[0-9]{2})|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})[日號]|([0-9]{1,2})[ -](jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[ ,]+(20[0-9]{2})|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]* ([0-9]{1,2}),? (20[0-9]{2})"#
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: .caseInsensitive) else { return nil }
         let nsText = normalized as NSString
         let skipKeywords = ["到期", "還款", "繳費限期", "付款限期", "有效", "生日", "出生",
                             "due", "expiry", "expire", "valid", "birth"]
@@ -551,6 +629,15 @@ enum ReceiptOCRTextParser {
                 guard range.location != NSNotFound else { return nil }
                 return Int(nsText.substring(with: range))
             }
+            func monthGroup(_ index: Int) -> Int? {
+                let range = match.range(at: index)
+                guard range.location != NSNotFound else { return nil }
+                let name = nsText.substring(with: range).lowercased()
+                let months = ["jan": 1, "feb": 2, "mar": 3, "apr": 4,
+                              "may": 5, "jun": 6, "jul": 7, "aug": 8,
+                              "sep": 9, "oct": 10, "nov": 11, "dec": 12]
+                return months[String(name.prefix(3))]
+            }
             let year: Int?
             let month: Int?
             let day: Int?
@@ -567,8 +654,12 @@ enum ReceiptOCRTextParser {
                     day = group(4); month = group(5)
                 }
                 year = y
+            } else if let y = group(7) {
+                year = y; month = group(8); day = group(9)
+            } else if let y = group(12) {
+                year = y; month = monthGroup(11); day = group(10)
             } else {
-                year = group(7); month = group(8); day = group(9)
+                year = group(15); month = monthGroup(13); day = group(14)
             }
             guard let year = year, let month = month, let day = day,
                   (1...12).contains(month), (1...31).contains(day) else { continue }
@@ -604,7 +695,8 @@ enum ReceiptOCRTextParser {
     private static func extractTime(from text: String) -> (hour: Int, minute: Int)? {
         // Overnight round63：中文時段詞補齊（早上／中午／晚上／
         // 夜晚／凌晨）——以前「晚上8:30」讀做朝早 8:30。
-        let pattern = #"(凌晨|早上|上午|中午|下午|晚上|夜晚|am|pm)?\s*([0-9]{1,2}):([0-5][0-9])(?::[0-5][0-9])?\s*(am|pm|凌晨|早上|上午|中午|下午|晚上|夜晚)?"#
+        // Overnight round82 fuzz4：「午夜12:30」以前讀做中午。
+        let pattern = #"(午夜|凌晨|早上|上午|中午|下午|晚上|夜晚|am|pm)?\s*([0-9]{1,2}):([0-5][0-9])(?::[0-5][0-9])?\s*(am|pm|午夜|凌晨|早上|上午|中午|下午|晚上|夜晚)?"#
         guard let regex = try? NSRegularExpression(pattern: pattern,
                                                    options: .caseInsensitive) else { return nil }
         let nsText = text as NSString
@@ -667,7 +759,8 @@ enum ReceiptOCRTextParser {
                 || meridiem == "中午" || meridiem == "pm" {
                 if hour < 12 { hour += 12 }
             } else if meridiem == "上午" || meridiem == "早上"
-                        || meridiem == "凌晨" || meridiem == "am" {
+                        || meridiem == "凌晨" || meridiem == "午夜"
+                        || meridiem == "am" {
                 if hour == 12 { hour = 0 }
             }
             return (hour, minute)
@@ -709,7 +802,14 @@ enum VoiceEntryParser {
                               "refunds not accepted",
                               "not eligible for refund", "refund policy",
                               "收入稅", "薪俸稅", "入息稅", "不可退款",
-                              "唔可以退款", "不設退款", "扣糧", "扣薪"]
+                              "唔可以退款", "不設退款", "扣糧", "扣薪",
+                              // Overnight round82 fuzz4：
+                              // non-transferable 含 transfer 以前
+                              // 判轉賬；中文退款否定（退款政策／
+                              // 不接受退款）以前俾退款判收入。
+                              "non-transferable", "non transferable",
+                              "not transferable", "退款政策",
+                              "不接受退款", "無退款", "冇退款"]
         if expensePhrases.contains(where: { lower.contains($0) }) {
             return .expense
         }
@@ -849,6 +949,26 @@ enum VoiceEntryParser {
                 return minor > 0 ? minor : nil
             }
         }
+        // Overnight round82 fuzz4：「5 dollars and a half」
+        // 以前阿拉伯 pattern 食「5 dollars」就回 500，唔見半蚊。
+        let arabicFractionPattern = #"(?<![0-9.,])([0-9]+(?:\.[0-9]{1,2})?)\s*(?:dollars?|bucks?)\s+and\s+(?:a\s+)?(half|quarter)\s*$"#
+        if let regex = try? NSRegularExpression(pattern: arabicFractionPattern),
+           let match = regex.firstMatch(
+               in: lower,
+               range: NSRange(location: 0, length: (lower as NSString).length)) {
+            let nsText = lower as NSString
+            let dollarsRange = match.range(at: 1)
+            let fractionRange = match.range(at: 2)
+            if dollarsRange.location != NSNotFound,
+               fractionRange.location != NSNotFound,
+               let dollars = Double(nsText.substring(with: dollarsRange)),
+               dollars.isFinite, dollars <= 1e15 {
+                let fraction = nsText.substring(with: fractionRange)
+                let minor = Int((dollars * 100).rounded())
+                    + (fraction == "half" ? 50 : 25)
+                return minor > 0 ? minor : nil
+            }
+        }
         // 阿拉伯數字寫法：12 dollars 50 cents／12.50 dollars／50 cents。
         // Overnight round39：cents 唔限兩位——「150 cents」以前
         // pattern 只食尾「50 cents」，金額靜靜雞少 100 仙。
@@ -901,8 +1021,64 @@ enum VoiceEntryParser {
         if words[unitIndex].hasPrefix("dollar") || words[unitIndex].hasPrefix("buck") {
             let beforeUnit = Array(words[..<unitIndex])
             if beforeUnit.suffix(2) == ["half", "a"]
-                || beforeUnit.last == "half" {
+                || beforeUnit.last == "half" && beforeUnit.count == 1 {
                 return 50
+            }
+            // Overnight round82 fuzz4：「one and a half dollars」
+            // 以前俾上面 half a 尾巴食做 50 仙、「a dollar and
+            // a half」唔見半蚊、「quarter dollar」解唔到、
+            // 「three quarters of a dollar」食 a 做 $1。分數詞
+            // 係金額一部分，唔好靜靜雞唔見／入錯。
+            if beforeUnit.suffix(3) == ["quarters", "of", "a"]
+                || beforeUnit.suffix(3) == ["quarter", "of", "a"] {
+                let head = Array(beforeUnit.dropLast(3))
+                var headStart = head.count
+                while headStart > 0, head.count - headStart < 4 {
+                    let word = head[headStart - 1]
+                    if ones[word] != nil || tens[word] != nil {
+                        headStart -= 1
+                    } else {
+                        break
+                    }
+                }
+                if headStart < head.count,
+                   let count = englishNumberValue(
+                       Array(head[headStart...])),
+                   count > 0, count <= 3 {
+                    return count * 25
+                }
+                return nil
+            }
+            if let lastWord = beforeUnit.last,
+               lastWord == "half" || lastWord == "quarter" {
+                let fractionMinor = lastWord == "half" ? 50 : 25
+                var head = Array(beforeUnit.dropLast())
+                if head.suffix(2) == ["and", "a"] {
+                    head = Array(head.dropLast(2))
+                } else if head.last == "and" || head.last == "a" {
+                    head = Array(head.dropLast())
+                }
+                var headStart = head.count
+                while headStart > 0, head.count - headStart < 14 {
+                    let word = head[headStart - 1]
+                    if ones[word] != nil || tens[word] != nil
+                        || word == "hundred" || word == "thousand"
+                        || word == "million" || word == "billion"
+                        || word == "and" {
+                        headStart -= 1
+                    } else {
+                        break
+                    }
+                }
+                if headStart == head.count {
+                    // 「lunch half dollar／quarter dollar」：
+                    // 前面冇整數部分，分數本身就係金額。
+                    return fractionMinor
+                }
+                guard let dollars = englishNumberValue(
+                    Array(head[headStart...])) else { return nil }
+                let minor = dollars * 100 + fractionMinor
+                return minor > 0 ? minor : nil
             }
             if let pointIndex = beforeUnit.lastIndex(of: "point") {
                 let integerWords = Array(beforeUnit[..<pointIndex])
@@ -927,10 +1103,17 @@ enum VoiceEntryParser {
                         break
                     }
                 }
-                guard integerStart < integerWords.count,
-                      let dollars = englishNumberValue(
-                        Array(integerWords[integerStart...]))
-                else { return nil }
+                // Overnight round82 fuzz4：「point five dollars」
+                // 整數部分係零，以前回 nil 成筆入唔到。
+                let dollars: Int
+                if integerStart == integerWords.count {
+                    dollars = 0
+                } else if let value = englishNumberValue(
+                    Array(integerWords[integerStart...])) {
+                    dollars = value
+                } else {
+                    return nil
+                }
                 var cents = 0
                 for (offset, word) in fractionWords.enumerated() {
                     let digit = digitWords[word] ?? 0
@@ -967,6 +1150,16 @@ enum VoiceEntryParser {
             return value > 0 ? value : nil
         }
         var minor = value * 100
+        // Overnight round82 fuzz4：「a dollar and a half／
+        // five dollars and a quarter」句尾分數以前唔見。
+        let tailWords = Array(words[(unitIndex + 1)...])
+        if tailWords == ["and", "a", "half"] || tailWords == ["and", "half"] {
+            return minor + 50
+        }
+        if tailWords == ["and", "a", "quarter"]
+            || tailWords == ["and", "quarter"] {
+            return minor + 25
+        }
         // 後面可選「(and) fifty cents」。
         var cursor = unitIndex + 1
         if cursor < words.count, words[cursor] == "and" { cursor += 1 }
@@ -1019,8 +1212,14 @@ enum VoiceEntryParser {
         let numberWords = "a|an|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|and"
         // Overnight round63：point 小數／half a dollar／句尾裸
         // 仙位都要連金額一齊刪，唔好剩「lunch point five」。
+        // Overnight round82 fuzz4：one and a half／quarter／
+        // three quarters of a dollar／a dollar and a half
+        // 同樣連金額刪，唔好剩「lunch one and a」做商戶名。
         cleaned = removingMatches(
-            pattern: "(?i)(?:(?:\(numberWords))[ -]+)+point[ -]+(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)|half[ -]+(?:a[ -]+)?(?:dollars?|bucks?)|(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)[ -]+(?:(?:\(numberWords))[ -]+)*(?:\(numberWords))\\s*$|[0-9]+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)\\s+[0-9]{1,2}\\s*$",
+            pattern: "(?i)(?:(?:\(numberWords))[ -]+)+quarters?[ -]+of[ -]+a[ -]+(?:dollars?|bucks?)|(?:(?:\(numberWords))[ -]+)*(?:and[ -]+)?(?:a[ -]+)?(?:half|quarter)[ -]+(?:dollars?|bucks?)|(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)[ -]+and[ -]+(?:a[ -]+)?(?:half|quarter)\\b|[0-9]+(?:\\.[0-9]{1,2})?[ -]+(?:dollars?|bucks?)[ -]+and[ -]+(?:a[ -]+)?(?:half|quarter)\\b",
+            from: cleaned)
+        cleaned = removingMatches(
+            pattern: "(?i)(?:(?:\(numberWords))[ -]+)?point[ -]+(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)|half[ -]+(?:a[ -]+)?(?:dollars?|bucks?)|(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)[ -]+(?:(?:\(numberWords))[ -]+)*(?:\(numberWords))\\s*$|[0-9]+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)\\s+[0-9]{1,2}\\s*$",
             from: cleaned)
         cleaned = removingMatches(
             pattern: "(?i)(?:(?:\(numberWords))[ -]+)+(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?(?:(?:\(numberWords))[ -]+)+(?:cents?))?|(?:(?:\(numberWords))[ -]+)+(?:cents?)|(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?[0-9,]+\\s*cents?)?|(?<![0-9.,])[0-9]+(?:\\.[0-9]{1,2})?\\s*(?:dollars?|bucks?)(?:\\s*(?:and\\s*)?[0-9,]+\\s*cents?)?|(?<![0-9.,])[0-9,]+\\s*cents?",

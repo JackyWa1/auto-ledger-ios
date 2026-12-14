@@ -33,6 +33,25 @@ private enum CurrencyMinorUnits {
             .uppercased()
     }
 
+    // Round83 fuzz5：支援貨幣白名單（同 app
+    // fallbackExchangeRates key 同步，改嗰邊要同步
+    // 改三個 extension copy）。以前淨驗 3 個字母：
+    // 損壞快照寫 XXX 照出「XXX 68.00」，Watch 照
+    // XXX 入數傳返 phone 靜靜當 HKD，畫面貨幣同
+    // 入帳貨幣唔一致。未知代碼一律跌 HKD。
+    static let supportedCodes: Set<String> = [
+        "HKD", "USD", "JPY", "CNY", "EUR", "GBP", "KRW",
+        "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "NZD",
+        "CHF", "MYR", "PHP", "IDR", "VND", "INR", "AED",
+        "KWD", "BHD", "OMR", "SEK", "NOK", "DKK", "PLN",
+        "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL", "SAR",
+        "QAR", "LKR", "PKR", "BDT", "MMK", "KHR", "BND"
+    ]
+
+    static func isSupported(_ currencyCode: String) -> Bool {
+        supportedCodes.contains(normalizedCode(currencyCode))
+    }
+
     static func exponent(for currencyCode: String) -> Int {
         switch normalizedCode(currencyCode) {
         case "JPY", "KRW", "VND", "IDR":
@@ -101,10 +120,142 @@ enum WatchAmountParser {
             "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
             "\u{00AD}"
         ]
-        let folded = String(String.UnicodeScalarView(
-            text.unicodeScalars.filter { !invisible.contains($0) }))
+        // Round83 fuzz5：地區數字（阿拉伯／波斯／天城／
+        // 孟加拉／泰文，聽寫／貼上收據常見，同 round79
+        // CSV 同一把尺）、阿拉伯小數／千分分隔符、句號
+        // 小數點、彎撇號千分位以前一律拒，照畫面入啱
+        // 都入唔到。先逐字映射做 ASCII，驗證規則不變。
+        var mapped = ""
+        for scalar in text.unicodeScalars
+        where !invisible.contains(scalar) {
+            switch scalar.value {
+            case 0x0660...0x0669:
+                mapped.append(String(scalar.value - 0x0660))
+            case 0x06F0...0x06F9:
+                mapped.append(String(scalar.value - 0x06F0))
+            case 0x0966...0x096F:
+                mapped.append(String(scalar.value - 0x0966))
+            case 0x09E6...0x09EF:
+                mapped.append(String(scalar.value - 0x09E6))
+            case 0x0E50...0x0E59:
+                mapped.append(String(scalar.value - 0x0E50))
+            case 0x066B, 0x3002:
+                mapped.append(".")
+            case 0x066C:
+                mapped.append(",")
+            case 0x2019, 0x2032:
+                mapped.append("'")
+            default:
+                mapped.unicodeScalars.append(scalar)
+            }
+        }
+        let folded = mapped
             .folding(options: [.widthInsensitive], locale: nil)
-        let trimmed = folded.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = folded.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round83 fuzz5：正號＋貨幣標記（同 app 金額欄
+        // round63 一把尺）。以前「+68／HK$68／68 HKD」
+        // 一律拒；標記同欄位幣別相符先剝走，唔相符
+        // （US$68 入 HKD 欄）照舊拒，唔靜靜當港幣。
+        if trimmed.hasPrefix("+") {
+            trimmed = String(trimmed.dropFirst())
+                .trimmingCharacters(in: .whitespaces)
+        }
+        let targetCurrency = CurrencyMinorUnits
+            .normalizedCode(currencyCode)
+        let markerCurrencies: [(String, Set<String>)] = [
+            ("HK$", ["HKD"]), ("US$", ["USD"]),
+            ("NT$", ["TWD"]), ("CA$", ["CAD"]),
+            ("NZ$", ["NZD"]), ("AU$", ["AUD"]),
+            ("S$", ["SGD"]), ("A$", ["AUD"]),
+            ("C$", ["CAD"]), ("CN\u{00A5}", ["CNY"]),
+            ("JP\u{00A5}", ["JPY"]), ("RMB", ["CNY"]),
+            ("\u{6E2F}\u{5E63}", ["HKD"]),
+            ("\u{6E2F}\u{5143}", ["HKD"]),
+            ("\u{7F8E}\u{5143}", ["USD"]),
+            ("\u{4EBA}\u{6C11}\u{5E63}", ["CNY"]),
+            ("\u{65E5}\u{5713}", ["JPY"]),
+            ("\u{65E5}\u{5143}", ["JPY"]),
+            ("\u{97D3}\u{5143}", ["KRW"]),
+            ("\u{6CF0}\u{92D6}", ["THB"]),
+            ("\u{6B50}\u{5143}", ["EUR"]),
+            ("\u{82F1}\u{938A}", ["GBP"]),
+            ("\u{65B0}\u{53F0}\u{5E63}", ["TWD"]),
+            ("\u{53F0}\u{5E63}", ["TWD"]),
+            ("\u{6FB3}\u{9580}\u{5E63}", ["MOP"]),
+            ("\u{6FB3}\u{5143}", ["AUD"]),
+            ("\u{52A0}\u{5143}", ["CAD"]),
+            ("$", ["HKD", "USD", "SGD", "AUD", "CAD",
+                   "TWD", "NZD", "MOP"]),
+            ("\u{00A5}", ["JPY", "CNY"]),
+            ("\u{20AC}", ["EUR"]), ("\u{00A3}", ["GBP"]),
+            ("\u{20A9}", ["KRW"]), ("\u{0E3F}", ["THB"])
+        ]
+        var markerChecked = false
+        for (marker, currencies) in markerCurrencies {
+            let upper = trimmed.uppercased()
+            let isPrefix = upper.hasPrefix(marker)
+            let isSuffix = upper.hasSuffix(marker)
+            guard isPrefix || isSuffix else { continue }
+            var remainder = trimmed
+            if isPrefix {
+                remainder = String(
+                    remainder.dropFirst(marker.count))
+            } else {
+                remainder = String(
+                    remainder.dropLast(marker.count))
+            }
+            remainder = remainder.trimmingCharacters(
+                in: .whitespaces)
+            guard remainder.contains(where: {
+                $0.isNumber && $0.isASCII
+            }) else { continue }
+            guard currencies.contains(targetCurrency)
+            else { return nil }
+            trimmed = remainder
+            markerChecked = true
+            break
+        }
+        if !markerChecked, targetCurrency.count == 3 {
+            // 貨幣代碼本身做標記（「HKD68／68HKD」）；
+            // 其他三字母代碼做標記而唔相符就拒。
+            let upper = trimmed.uppercased()
+            for isPrefix in [true, false] {
+                let edge = isPrefix
+                    ? String(upper.prefix(3))
+                    : String(upper.suffix(3))
+                guard edge.count == 3,
+                      edge.allSatisfy({
+                          $0.isLetter && $0.isASCII
+                      }) else { continue }
+                let remainder = (isPrefix
+                    ? String(trimmed.dropFirst(3))
+                    : String(trimmed.dropLast(3)))
+                    .trimmingCharacters(in: .whitespaces)
+                guard remainder.contains(where: {
+                    $0.isNumber && $0.isASCII
+                }) else { continue }
+                guard edge == targetCurrency else {
+                    return nil
+                }
+                trimmed = remainder
+                break
+            }
+        }
+        // Round83 fuzz5：歐洲寫法「1 234,50／1'234,50」
+        // （空格／撇號千分位＋逗號小數，同 app 金額欄
+        // 一致）以前分組驗證拒。淨係千分位分隔符存在
+        // 先至將逗號當小數點；「12,50」冇千分位照舊
+        // 拒（同 app 一把尺，唔估）。
+        if !trimmed.contains("."),
+           trimmed.filter({ $0 == "," }).count == 1,
+           trimmed.contains(where: {
+               $0 == " " || $0 == "'"
+                   || $0 == "\u{00A0}" || $0 == "\u{2009}"
+                   || $0 == "\u{202F}" || $0 == "\u{3000}"
+           }) {
+            trimmed = trimmed.replacingOccurrences(
+                of: ",", with: ".")
+        }
         // Round43 fuzz：封頂金額最多 13 位數字＋逗號＋
         // 小數點＋3 位小數，24 字元綽綽有餘；貼上超長
         // 字串唔好逐字掃晒先拒。
@@ -325,6 +476,9 @@ struct WatchContentView: View {
                 if showingQuickAdd {
                     TextField(t("金額（\(currencyCode)）", "Amount (\(currencyCode))"),
                               text: $amountText)
+                        // Round83 fuzz5：傳送中唔俾改金額欄，
+                        // 唔好成功清欄嗰陣清埋啱啱打嘅新金額。
+                        .disabled(isSending)
                         .accessibilityLabel(t("金額（\(currencyCode)）",
                                               "Amount (\(currencyCode))"))
                     Button(t("快速記支出", "Quick expense")) { sendExpense() }
@@ -408,6 +562,7 @@ struct WatchContentView: View {
             lastAttemptCurrency = code
         }
         let attemptID = lastAttemptID
+        let sentText = amountText
         isSending = true
         message = t("傳送中…", "Sending…")
         WatchSessionHelper.shared.sendExpense(
@@ -419,12 +574,12 @@ struct WatchContentView: View {
                 lastAttemptID = ""
                 // Round18：iPhone 回覆確認入咗待確認先清金額欄。
                 message = t("已傳去 iPhone 待確認。", "Sent to iPhone for review.")
-                amountText = ""
+                if amountText == sentText { amountText = "" }
             case .queued:
                 lastAttemptID = ""
                 message = t("iPhone 暫時連唔到，已排隊傳送。",
                             "iPhone unreachable — queued to send.")
-                amountText = ""
+                if amountText == sentText { amountText = "" }
             case .failed:
                 // 失敗保留金額俾用家重試，唔好扮成功。
                 message = t("傳送失敗，金額保留咗，請再試。",
@@ -483,8 +638,7 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         // Round55 fuzz3：全形／零寬貨幣變體先正規化，
         // 唔好「ＪＰＹ」跌做 HKD 顯示兼入帳。
         let code = CurrencyMinorUnits.normalizedCode(raw ?? "HKD")
-        return code.count == 3
-            && code.allSatisfy({ $0.isLetter && $0.isASCII })
+        return CurrencyMinorUnits.isSupported(code)
             ? code : "HKD"
     }
 
@@ -511,6 +665,34 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             .replacingOccurrences(of: "_", with: "-")
         return value == "en" || value.hasPrefix("en-")
             || value == "english"
+    }
+
+    /// Round83 fuzz5：context 語言要係認得嘅寫法先
+    /// 套用（en 變體／zh 變體／中文），空字串／垃圾
+    /// 成份 context 拒，唔好跌返中文洗走設定。
+    static func isRecognizedLanguage(_ raw: String) -> Bool {
+        if isEnglishValue(raw) { return true }
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}",
+            "\u{200E}", "\u{200F}", "\u{202A}",
+            "\u{202B}", "\u{202C}", "\u{202D}",
+            "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}",
+            "\u{FEFF}", "\u{00AD}"
+        ]
+        let value = String(String.UnicodeScalarView(
+            raw.unicodeScalars.filter {
+                !invisible.contains($0)
+            }))
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        return value == "zh" || value.hasPrefix("zh-")
+            || value == "chinese"
+            || value == "\u{4E2D}\u{6587}"
+            || value == "\u{7E41}\u{9AD4}"
+            || value == "\u{7B80}\u{4F53}"
     }
 
     /// Round71 fuzz4：快照 scalar 型別清洗（同 widget
@@ -565,6 +747,74 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         return Int(value)
     }
 
+    /// Round83 fuzz5：hideBalances 型別變體 fail-closed
+    /// （同 widget snapshotBool 一把尺）。以前
+    /// bool(forKey:) 估字串／數字寫法，估錯就喺錶面
+    /// 露金額；有值認唔到當隱藏，冇 key 先係 false。
+    static func snapshotBool(
+        _ defaults: UserDefaults, key: String
+    ) -> Bool {
+        guard let raw = defaults.object(forKey: key) else {
+            return false
+        }
+        if let number = raw as? NSNumber {
+            return !number.doubleValue.isFinite
+                || number.doubleValue != 0
+        }
+        if let string = raw as? String {
+            let invisible: Set<Unicode.Scalar> = [
+                "\u{200B}", "\u{200C}", "\u{200D}",
+                "\u{200E}", "\u{200F}", "\u{202A}",
+                "\u{202B}", "\u{202C}", "\u{202D}",
+                "\u{202E}", "\u{2060}", "\u{2066}",
+                "\u{2067}", "\u{2068}", "\u{2069}",
+                "\u{FEFF}", "\u{00AD}"
+            ]
+            let text = String(String.UnicodeScalarView(
+                string.unicodeScalars.filter {
+                    !invisible.contains($0)
+                }))
+                .folding(options: [.widthInsensitive],
+                         locale: nil)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                .lowercased()
+            if ["false", "no", "0", "\u{5426}", ""]
+                .contains(text) {
+                return false
+            }
+            return true
+        }
+        return true
+    }
+
+    /// Round83 fuzz5：phone 回覆 ok 型別變體。以前淨認
+    /// Bool true：回覆寫 NSNumber 1／"true" 嗰陣
+    /// phone 明明入咗帳，Watch 報失敗保留金額，
+    /// 用家重撳靠 ID 防重先冇入兩筆。
+    static func replyConfirmed(
+        _ reply: [String: Any]
+    ) -> Bool {
+        guard let raw = reply["ok"] else { return false }
+        if let number = raw as? NSNumber {
+            if String(cString: number.objCType) == "c" {
+                return number.boolValue
+            }
+            return number.doubleValue.isFinite
+                && number.doubleValue != 0
+        }
+        if let string = raw as? String {
+            let text = string
+                .folding(options: [.widthInsensitive],
+                         locale: nil)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                .lowercased()
+            return ["true", "yes", "1"].contains(text)
+        }
+        return false
+    }
+
     func activate(onUpdate: @escaping (Snapshot) -> Void) {
         self.onUpdate = onUpdate
         guard WCSession.isSupported() else { return }
@@ -604,7 +854,8 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         snap.pending = min(999_999,
                            max(0, Self.snapshotInt(
                                d, key: "widgetPendingCount")))
-        snap.hide = d.bool(forKey: "widgetHideBalances")
+        snap.hide = Self.snapshotBool(
+            d, key: "widgetHideBalances")
         snap.currency = Self.sanitizedCurrency(
             d.string(forKey: "widgetDisplayCurrency"))
         snap.english = Self.isEnglishValue(
@@ -659,7 +910,8 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         }
         if WCSession.default.isReachable {
             WCSession.default.sendMessage(payload, replyHandler: { reply in
-                finish((reply["ok"] as? Bool) == true ? .confirmed : .failed)
+                finish(Self.replyConfirmed(reply)
+                    ? .confirmed : .failed)
             }, errorHandler: { _ in
                 finish(.queued)
             })
@@ -689,17 +941,54 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             "widgetPendingCount"
         ]
         for key in numericKeys {
+            // Round83 fuzz5：負數／超 Int 範圍金額以前
+            // 照套用，contextInt 跌 0 洗走 complication
+            // 啱嘅數字兼寫入 group。phone 正常 context
+            // 金額一律 >=0 兼喺 Int 範圍，唔啱成份唔要。
             guard let number = context[key] as? NSNumber,
                   String(cString: number.objCType) != "c",
                   number.doubleValue.isFinite,
                   number.doubleValue
-                    == number.doubleValue.rounded()
+                    == number.doubleValue.rounded(),
+                  number.doubleValue >= 0,
+                  number.doubleValue < Double(Int.max)
             else { return }
         }
-        guard context["widgetHideBalances"] is Bool
-                || context["widgetHideBalances"] is NSNumber,
-              context["widgetDisplayCurrency"] is String,
-              context["widgetLanguage"] is String
+        // Round83 fuzz5：hide 認字串變體（"true"／是），
+        // 垃圾值成份拒（唔跌 false 露金額）；貨幣／
+        // 語言空字串／垃圾以前照套用，貨幣跌 HKD、
+        // 語言跌中文兼寫入 group 洗走啱嘅設定。
+        let hideValue: Bool? = {
+            if let number = context["widgetHideBalances"]
+                as? NSNumber {
+                guard number.doubleValue.isFinite
+                else { return nil }
+                return number.doubleValue != 0
+            }
+            if let string = context["widgetHideBalances"]
+                as? String {
+                let text = string
+                    .folding(options: [.widthInsensitive],
+                             locale: nil)
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    .lowercased()
+                if ["true", "yes", "1", "\u{662F}"]
+                    .contains(text) { return true }
+                if ["false", "no", "0", "\u{5426}"]
+                    .contains(text) { return false }
+            }
+            return nil
+        }()
+        guard let hideValue,
+              let currencyRaw = context[
+                  "widgetDisplayCurrency"] as? String,
+              Self.sanitizedCurrency(currencyRaw)
+                  == CurrencyMinorUnits.normalizedCode(
+                      currencyRaw),
+              let languageRaw = context["widgetLanguage"]
+                  as? String,
+              Self.isRecognizedLanguage(languageRaw)
         else { return }
         // 快照日型別：Bool true 以前 as? Double 可能當
         // 1.0（1970）通過 >0 守衛，成份金額遮罩歸零再
@@ -734,10 +1023,7 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         snap.budget = max(0, Self.contextInt(context["widgetBudgetMinor"]))
         snap.pending = min(999_999,
                            max(0, Self.contextInt(context["widgetPendingCount"])))
-        // hide 只認 Bool／非零 NSNumber；字串嗰啲上面
-        // 已經成份拒咗，唔會跌 false 露金額。
-        snap.hide = (context["widgetHideBalances"] as? NSNumber)
-            .map { $0.doubleValue != 0 } ?? false
+        snap.hide = hideValue
         snap.currency = Self.sanitizedCurrency(
             context["widgetDisplayCurrency"] as? String)
         snap.english = Self.isEnglishValue(
