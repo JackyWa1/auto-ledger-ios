@@ -1,2 +1,10 @@
 "CFBundleDisplayName" = "Meowneys";
 "CFBundleName" = "Meowneys";
+/* Overnight round35: usage descriptions were Chinese-only in
+   project.yml, so English users got Chinese permission prompts.
+   Keep these in sync with the INFOPLIST_KEY_* values there. */
+"NSCameraUsageDescription" = "Take a photo of a receipt to log it. Once Gemini is unlocked the photo is sent for recognition; while locked it stays on your device.";
+"NSPhotoLibraryUsageDescription" = "Choose a receipt photo to log it. Once Gemini is unlocked the photo is sent for recognition; while locked it stays on your device.";
+"NSMicrophoneUsageDescription" = "Voice entry, recognised on-device where possible.";
+"NSSpeechRecognitionUsageDescription" = "Voice entry, recognised on-device where possible.";
+"NSFaceIDUsageDescription" = "Unlock Meowneys and protect your ledger privacy.";

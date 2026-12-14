@@ -1,2 +1,8 @@
 "CFBundleDisplayName" = "Meowneys";
 "CFBundleName" = "Meowneys";
+/* Overnight round35：同 project.yml INFOPLIST_KEY_* 保持一致。 */
+"NSCameraUsageDescription" = "影收據入帳；解鎖 Gemini 後相片會傳去辨識，未解鎖只存喺部機。";
+"NSPhotoLibraryUsageDescription" = "揀收據相片入帳；解鎖 Gemini 後相片會傳去辨識，未解鎖只存喺部機。";
+"NSMicrophoneUsageDescription" = "語音入帳用，優先本機辨識。";
+"NSSpeechRecognitionUsageDescription" = "語音入帳用，優先本機辨識。";
+"NSFaceIDUsageDescription" = "解鎖 Meowneys，保障帳目私隱。";

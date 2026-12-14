@@ -15830,342 +15830,373 @@ enum BankMessageParser {
     /// fallback 嗰陣 title 係「月薪／花紅」更會當支出。分類／方向／
     /// 收入判斷／金額計分共用同一張表，唔好四邊唔一致。
     /// 英文 commission 唔入表：銀行月結單 COMMISSION CHARGE 係手續費支出。
-    private static let salaryKeywords = [
-        "薪金", "出糧", "月薪", "工資", "工资", "薪酬", "底薪", "基本薪金",
-        "花紅", "雙糧", "年終獎金", "獎金", "佣金", "津貼", "加班費",
-        "遣散費", "長期服務金", "代通知金",
-        // Round19：長者福利金係政府收入，同津貼一樣歸薪金分類
-        // （「長者生活津貼／照顧者津貼」靠「津貼」已中，呢度補
-        // 簡稱生果金／長生津同綜援，以前入賬跌做其他／轉賬）。
-        "生果金", "長生津", "綜援",
-        // Round20：獎學金／助學金／學生資助係收入，同津貼一樣
-        // 歸薪金分類（「書簿津貼／車船津貼」靠「津貼」已中，
-        // 呢度補冇津貼字眼嘅獎學金／助學金／學生資助，以前
-        // 入賬跌做其他）。唔加裸「學生」：學生八達通係交通、
-        // 學生宿舍係教育，唔可以一刀切當收入。
-        "獎學金", "助學金", "學生資助", "學生財務資助",
-        "scholarship", "bursary", "student financial assistance",
-        "payroll", "salary", "bonus", "allowance", "wages",
-        "net pay", "gross pay"
-    ] + freelancerIncomeKeywords
+    // Round33 compile-time：closure-append 形式（語意同原本
+    // `a + b + c` 串連完全一樣，元素／次序不變），避免長串連
+    // 表令 type checker solver timeout。加新表請加多行 append。
+    private static let salaryKeywords: [String] = {
+        var v: [String] = [
+            "薪金", "出糧", "月薪", "工資", "工资", "薪酬", "底薪", "基本薪金",
+            "花紅", "雙糧", "年終獎金", "獎金", "佣金", "津貼", "加班費",
+            "遣散費", "長期服務金", "代通知金",
+            // Round19：長者福利金係政府收入，同津貼一樣歸薪金分類
+            // （「長者生活津貼／照顧者津貼」靠「津貼」已中，呢度補
+            // 簡稱生果金／長生津同綜援，以前入賬跌做其他／轉賬）。
+            "生果金", "長生津", "綜援",
+            // Round20：獎學金／助學金／學生資助係收入，同津貼一樣
+            // 歸薪金分類（「書簿津貼／車船津貼」靠「津貼」已中，
+            // 呢度補冇津貼字眼嘅獎學金／助學金／學生資助，以前
+            // 入賬跌做其他）。唔加裸「學生」：學生八達通係交通、
+            // 學生宿舍係教育，唔可以一刀切當收入。
+            "獎學金", "助學金", "學生資助", "學生財務資助",
+            "scholarship", "bursary", "student financial assistance",
+            "payroll", "salary", "bonus", "allowance", "wages",
+            "net pay", "gross pay"
+        ]
+        v += freelancerIncomeKeywords
         // Round32：副業收入同兼職收入一樣歸薪金，分類／
         // 方向／收入判斷／金額計分共用。
-        + sideHustleIncomeKeywords
+        v += sideHustleIncomeKeywords
         // Round37：學生津貼／持續進修基金資助同獎學金
         // 一樣歸薪金，分類／方向／收入判斷共用。
-        + schoolAllowanceKeywords
+        v += schoolAllowanceKeywords
         // Round38：殮葬費津貼／恩恤金撫恤金同津貼一樣
         // 歸薪金，分類／方向／收入判斷共用。
-        + funeralAllowanceKeywords + funeralSalaryKeywords
+        v += funeralAllowanceKeywords
+        v += funeralSalaryKeywords
         // Round39：律師薪金／法律顧問收入同薪金一樣歸
         // 薪金，分類／方向／收入判斷共用。
-        + legalSalaryKeywords
+        v += legalSalaryKeywords
         // Round40：保險代理佣金／保險公司薪金同薪金一
         // 樣歸薪金，分類／方向／收入判斷共用。
-        + insuranceSalaryKeywords
+        v += insuranceSalaryKeywords
         // Round41：健身教練收入／健身津貼同薪金一樣歸
         // 薪金，分類／方向／收入判斷共用。
-        + fitnessSalaryKeywords
+        v += fitnessSalaryKeywords
         // Round42：興趣導師收入／興趣津貼同薪金一樣歸
         // 薪金，分類／方向／收入判斷共用。
-        + hobbySalaryKeywords
+        v += hobbySalaryKeywords
         // Round43：廚師侍應收入／餐飲膳食津貼同薪金一
         // 樣歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
-        + diningSalaryKeywords
+        v += diningSalaryKeywords
         // Round44：超市街市檔主收入／買餸津貼同薪金一
         // 樣歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
-        + grocerySalaryKeywords
+        v += grocerySalaryKeywords
         // Round45：交通補貼／車船津貼／司機收入同薪金
         // 一樣歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
-        + transportSalaryKeywords
+        v += transportSalaryKeywords
         // Round46：電費補貼／電費紓緩／員工薪金同薪金
         // 一樣歸薪金，分類／方向／收入判斷／金額計分
         // 共用。
-        + utilitiesSalaryKeywords
+        v += utilitiesSalaryKeywords
         // Round47：購物津貼／售貨員薪金同薪金一樣歸薪
         // 金，分類／方向／收入判斷／金額計分共用。
-        + shoppingSalaryKeywords
+        v += shoppingSalaryKeywords
         // Round48：娛樂津貼／售票員薪金同薪金一樣
         // 歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
-        + entertainmentSalaryKeywords
+        v += entertainmentSalaryKeywords
         // Round49：美容津貼／美容師薪金同薪金一樣
         // 歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
-        + beautySalaryKeywords
+        v += beautySalaryKeywords
         // Round50：醫療津貼／醫生護士薪金同薪金一
         // 樣歸薪金，分類／方向／收入判斷／金額計分
         // 共用。
-        + medicalSalaryKeywords
+        v += medicalSalaryKeywords
         // Round51：寵物津貼／獸醫薪金同薪金一樣歸
         // 薪金，分類／方向／收入判斷／金額計分共
         // 用。
-        + petSalaryKeywords
+        v += petSalaryKeywords
         // Round52：社交津貼／開工利是／活動統籌薪
         // 金同薪金一樣歸薪金，分類／方向／收入判斷
         // ／金額計分共用。
-        + socialSalaryKeywords
+        v += socialSalaryKeywords
         // Round53：教育培訓津貼／講師收入同薪金一
         // 樣歸薪金，分類／方向／收入判斷／金額計分
         // 共用。
-        + educationSalaryKeywords
+        v += educationSalaryKeywords
         // Round54：旅遊出差津貼／導遊領隊收入同薪
         // 金一樣歸薪金，分類／方向／收入判斷／金
         // 額計分共用。
-        + travelSalaryKeywords
+        v += travelSalaryKeywords
         // Round55：訂閱津貼／平台工資同薪金一樣歸
         // 薪金，分類／方向／收入判斷／金額計分共
         // 用。Round55 sweep：旅行工資佣金獎金經
         // travelSalaryKeywords 入。
-        + subscriptionSalaryKeywords
+        v += subscriptionSalaryKeywords
         // Round56：租金津貼／地產代理工資同薪金一樣
         // 歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
-        + rentSalaryKeywords
+        v += rentSalaryKeywords
         // Round57：日薪時薪三糧勤工獎職津離職補償
         // OT費同英文 overtime/severance 同薪金一樣
         // 歸薪金，分類／方向／收入判斷／金額計分共
         // 用。
-        + salaryIncomeKeywords
+        v += salaryIncomeKeywords
+        return v
+    }()
 
     /// 方向關鍵字（金額附近用）：中文加英文對應字，英文訊息例如 "charged USD 19.99" 都判斷到。
-    private static let incomeDirectionKeywords = [
-        "存入", "入賬", "入帳", "收到", "退款", "退回", "退稅", "收款", "轉入",
-        "到賬", "到帳", "到账", "tax refund",
-        // PayMe／轉數快收款寫法：「陳大文已向你付款」「俾咗你」係收入，
-        // 唔係支出（「付款」嗰個出現位置會喺 nearestDirectionDistance 跳過）。
-        "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
-        "credited", "received", "refund", "deposited",
-        // Parser round9：英文收款標籤係收入方向
-        // （Payer:／Remitter:／Received from …）。
-        "received from", "payer:", "payer：",
-        "remitter:", "remitter：",
-        // Round66：沖正／交易撤銷／拒付入賬／部分退款係
-        // 錢返嚟嘅收入方向（作廢／凍結解除入口已忽略、
-        // 拒付撤銷重新扣賬 parse 覆寫做支出）。
-        "沖正", "交易撤銷", "撤銷交易", "拒付成功", "拒付入賬",
-        "拒付已入賬", "部分退款", "chargeback credited",
-        "chargeback won", "reversal credited",
-        "transaction reversed", "partial refund"
-    ] + salaryKeywords + rentalIncomeKeywords + mortgageCashbackKeywords
-        + investmentIncomeKeywords
-        + weddingIncomeKeywords + babyIncomeKeywords
-        + renovationIncomeKeywords
+    // Round33 compile-time：closure-append 形式（語意同原本
+    // `a + b + c` 串連完全一樣，元素／次序不變），避免長串連
+    // 表令 type checker solver timeout。加新表請加多行 append。
+    private static let incomeDirectionKeywords: [String] = {
+        var v: [String] = [
+            "存入", "入賬", "入帳", "收到", "退款", "退回", "退稅", "收款", "轉入",
+            "到賬", "到帳", "到账", "tax refund",
+            // PayMe／轉數快收款寫法：「陳大文已向你付款」「俾咗你」係收入，
+            // 唔係支出（「付款」嗰個出現位置會喺 nearestDirectionDistance 跳過）。
+            "向你付款", "俾咗你", "畀咗你", "俾你", "畀你",
+            "credited", "received", "refund", "deposited",
+            // Parser round9：英文收款標籤係收入方向
+            // （Payer:／Remitter:／Received from …）。
+            "received from", "payer:", "payer：",
+            "remitter:", "remitter：",
+            // Round66：沖正／交易撤銷／拒付入賬／部分退款係
+            // 錢返嚟嘅收入方向（作廢／凍結解除入口已忽略、
+            // 拒付撤銷重新扣賬 parse 覆寫做支出）。
+            "沖正", "交易撤銷", "撤銷交易", "拒付成功", "拒付入賬",
+            "拒付已入賬", "部分退款", "chargeback credited",
+            "chargeback won", "reversal credited",
+            "transaction reversed", "partial refund"
+        ]
+        v += salaryKeywords
+        v += rentalIncomeKeywords
+        v += mortgageCashbackKeywords
+        v += investmentIncomeKeywords
+        v += weddingIncomeKeywords
+        v += babyIncomeKeywords
+        v += renovationIncomeKeywords
         // Round28：退休金／長俸／年金派發／安老按揭月入係
         // 收入方向（供款保費複合詞喺支出表，距離決勝後
         // parse 退休覆寫定方向）。
-        + retirementIncomeKeywords + retirementOtherIncomeKeywords
+        v += retirementIncomeKeywords
+        v += retirementOtherIncomeKeywords
         // Round29：緊急援助金／基金利息係收入方向（存入
         // 提取唔入呢度，parse 緊急基金覆寫定做轉賬）。
-        + emergencyAidKeywords + emergencyFundInterestKeywords
+        v += emergencyAidKeywords
+        v += emergencyFundInterestKeywords
         // Round30：朋友還錢／還款回贈係收入方向（還卡數
         // 轉賬、貸款供款支出唔入呢度，parse 債務覆寫
         // 定方向）。
-        + debtIncomeKeywords
+        v += debtIncomeKeywords
         // Round31：收到捐款／籌款收入係收入方向（捐款支出
         // 唔入呢度，parse 慈善覆寫定方向）。
-        + charityIncomeKeywords
+        v += charityIncomeKeywords
         // Round32：副業收入係收入方向（入貨檔租喺支出表，
         // 距離決勝後 parse 副業覆寫定方向）。
-        + sideHustleIncomeKeywords
+        v += sideHustleIncomeKeywords
         // Round33：按金退回係收入方向（搬屋開支喺支出表，
         // 距離決勝後 parse 搬屋覆寫定方向）。
-        + movingIncomeKeywords
+        v += movingIncomeKeywords
         // Round34：簽證費退款係收入方向（移民開支喺支出
         // 表，距離決勝後 parse 移民覆寫定方向）。
-        + immigrationIncomeKeywords
+        v += immigrationIncomeKeywords
         // Round35：院舍按金退回係收入方向（護老開支喺
         // 支出表，距離決勝後 parse 護老覆寫定方向）。
-        + elderlyCareIncomeKeywords
+        v += elderlyCareIncomeKeywords
         // Round36：外傭中介費退款係收入方向（外傭月薪喺
         // 支出表，距離決勝後 parse 外傭覆寫定方向）。
-        + domesticHelperIncomeKeywords
+        v += domesticHelperIncomeKeywords
         // Round37：學校債券退款／學生津貼係收入方向
         // （學校雜費喺支出表，距離決勝後 parse 學校
         // 覆寫定方向）。
-        + schoolRefundKeywords + schoolAllowanceKeywords
+        v += schoolRefundKeywords
+        v += schoolAllowanceKeywords
         // Round38：收到帛金／殯儀費退款／殮葬費津貼係
         // 收入方向（殯儀費喺支出表，距離決勝後 parse
         // 喪禮覆寫定方向）。
-        + funeralIncomeKeywords + funeralAllowanceKeywords
+        v += funeralIncomeKeywords
+        v += funeralAllowanceKeywords
         // Round39：賠償金／和解金／律師費退款係收入方
         // 向（律師費喺支出表，距離決勝後 parse 法律覆
         // 寫定方向）。
-        + legalIncomeKeywords
+        v += legalIncomeKeywords
         // Round40：保險賠償／理賠／保費退款係收入方向
         // （保費喺支出表，距離決勝後 parse 保險覆寫定
         // 方向）。
-        + insuranceIncomeKeywords
+        v += insuranceIncomeKeywords
         // Round41：健身會籍／堂費退款係收入方向（月費喺
         // 支出表，距離決勝後 parse 健身覆寫定方向）。
-        + fitnessIncomeKeywords
+        v += fitnessIncomeKeywords
         // Round42：工作坊／門票退款係收入方向（堂費喺
         // 支出表，距離決勝後 parse 興趣覆寫定方向）。
-        + hobbyIncomeKeywords
+        v += hobbyIncomeKeywords
         // Round43：餐飲／外賣退款係收入方向（餐費喺支
         // 出表，距離決勝後 parse 餐飲覆寫定方向）。
-        + diningIncomeKeywords
+        v += diningIncomeKeywords
         // Round44：超市／買餸退款係收入方向（買餸喺支
         // 出表，距離決勝後 parse 買餸覆寫定方向）。
-        + groceryIncomeKeywords
+        v += groceryIncomeKeywords
         // Round45：車費／月票退款係收入方向（車費喺支
         // 出表，距離決勝後 parse 交通覆寫定方向）。
-        + transportIncomeKeywords
+        v += transportIncomeKeywords
         // Round46：電費／寬頻退款係收入方向（電費喺支
         // 出表，距離決勝後 parse 水電覆寫定方向）。
-        + utilitiesIncomeKeywords
+        v += utilitiesIncomeKeywords
         // Round47：購物／退貨退款係收入方向（購物喺支
         // 出表，距離決勝後 parse 購物覆寫定方向）。
-        + shoppingIncomeKeywords
+        v += shoppingIncomeKeywords
         // Round48：戲院／演唱會退款中獎派彩係收入
         // 方向（門票喺支出表，距離決勝後 parse 娛
         // 樂覆寫定方向）。
-        + entertainmentIncomeKeywords
+        v += entertainmentIncomeKeywords
         // Round49：美容／剪髮退款回贈係收入方向
         // （剪髮喺支出表，距離決勝後 parse 美容覆
         // 寫定方向）。
-        + beautyIncomeKeywords
+        v += beautyIncomeKeywords
         // Round50：醫療／診金退款回贈係收入方向
         // （診金喺支出表，距離決勝後 parse 醫療覆
         // 寫定方向）。
-        + medicalIncomeKeywords
+        v += medicalIncomeKeywords
         // Round51：寵物／貓糧退款回贈係收入方向
         // （貓糧喺支出表，距離決勝後 parse 寵物覆
         // 寫定方向）。
-        + petIncomeKeywords
+        v += petIncomeKeywords
         // Round52：收利是／聚會退款係收入方向（利
         // 是喺支出表，距離決勝後 parse 社交覆寫定方
         // 向）。
-        + socialIncomeKeywords
+        v += socialIncomeKeywords
         // Round53：課程培訓退款係收入方向（課程費
         // 喺支出表，距離決勝後 parse 教育覆寫定方
         // 向）。
-        + educationIncomeKeywords
+        v += educationIncomeKeywords
         // Round54：機票酒店旅行團退款係收入方向
         // （機票酒店喺支出表，距離決勝後 parse 旅
         // 行覆寫定方向）。
-        + travelIncomeKeywords
+        v += travelIncomeKeywords
         // Round55：訂閱退款係收入方向（訂閱費喺支
         // 出表，距離決勝後 parse 訂閱覆寫定方向）。
-        + subscriptionIncomeKeywords
+        v += subscriptionIncomeKeywords
         // Round56：租金退款／收租係收入方向（租金喺
         // 支出表，距離決勝後 parse 租金覆寫定方向）。
-        + rentIncomeKeywords
+        v += rentIncomeKeywords
         // Round58：現金回贈年費退回係收入字眼（簽帳年費唔入呢度，looksLikeIncome 信用卡守衛先判）。
-        + creditCardIncomeKeywords
+        v += creditCardIncomeKeywords
         // Round59：入票利息銀行回贈係收入字眼（收費FPS唔入呢度，looksLikeIncome 銀行守衛先判）。
-        + bankFeesIncomeKeywords
+        v += bankFeesIncomeKeywords
         // Round60：消費券派發回贈入錢包係收入字眼（增值提現唔入呢度，looksLikeIncome 錢包守衛先判）。
-        + eWalletIncomeKeywords
+        v += eWalletIncomeKeywords
+        return v
+    }()
 
-    private static let expenseDirectionKeywords = [
-        // Overnight round30：「繳納」係內地稅費／公用事業
-        // 常用詞（简体已缴纳成功正規化做已繳納成功），以前
-        // 成個 parser 冇呢個詞，方向跌做轉賬待確認。
-        "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "繳納", "開出支票",
-        "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal",
-        "approved", "authorised", "authorized", "車費", "支付成功", "txn of", "transaction of",
-        // Parser round9：英文付款標籤係支出方向
-        // （Payee:／Beneficiary:／Sent to …）；FPS
-        // 轉賬俾人上面 bankFees 覆寫返轉賬。
-        "sent to", "payee:", "payee：",
-        "beneficiary:", "beneficiary：", "biller:",
-        "biller："
-        // Round24：投資費用係支出方向（證券佣金唔俾「佣金」薪金
-        // 收入詞搶走；打和嗰陣 parse 投資覆寫會定方向）。
-    ] + investmentFeeKeywords
+    // Round33 compile-time：closure-append 形式（語意同原本
+    // `a + b + c` 串連完全一樣，元素／次序不變），避免長串連
+    // 表令 type checker solver timeout。加新表請加多行 append。
+    private static let expenseDirectionKeywords: [String] = {
+        var v: [String] = [
+            // Overnight round30：「繳納」係內地稅費／公用事業
+            // 常用詞（简体已缴纳成功正規化做已繳納成功），以前
+            // 成個 parser 冇呢個詞，方向跌做轉賬待確認。
+            "簽賬", "消費", "付款", "扣賬", "轉出", "提款", "繳費", "繳付", "繳稅", "繳納", "開出支票",
+            "charged", "purchase", "spent", "debited", "paid", "payment", "withdrawal",
+            "approved", "authorised", "authorized", "車費", "支付成功", "txn of", "transaction of",
+            // Parser round9：英文付款標籤係支出方向
+            // （Payee:／Beneficiary:／Sent to …）；FPS
+            // 轉賬俾人上面 bankFees 覆寫返轉賬。
+            "sent to", "payee:", "payee：",
+            "beneficiary:", "beneficiary：", "biller:",
+            "biller："
+            // Round24：投資費用係支出方向（證券佣金唔俾「佣金」薪金
+            // 收入詞搶走；打和嗰陣 parse 投資覆寫會定方向）。
+        ]
+        v += investmentFeeKeywords
         // Round28：退休供款保費／歡送宴係支出方向（提取
         // 整合唔入呢度，parse 退休覆寫定做轉賬）。
-        + retirementExpenseKeywords + retirementSocialKeywords
+        v += retirementExpenseKeywords
+        v += retirementSocialKeywords
         // Round29：捐款俾緊急基金係支出方向（存入提取
         // 唔入呢度，parse 緊急基金覆寫定做轉賬）。
-        + emergencyDonationKeywords
+        v += emergencyDonationKeywords
         // Round30：貸款供款／財務費用係支出方向（還卡數
         // 唔入呢度，parse 債務覆寫定做轉賬）。
-        + debtLoanRepaymentKeywords + debtFeeKeywords
+        v += debtLoanRepaymentKeywords
+        v += debtFeeKeywords
         // Round31：捐款／月捐／助養係支出方向（收到捐款
         // 複合詞喺收入表，距離決勝後 parse 慈善覆寫定方向）。
-        + charityExpenseKeywords
+        v += charityExpenseKeywords
         // Round32：入貨／檔租係支出方向。
-        + sideHustleExpenseKeywords
+        v += sideHustleExpenseKeywords
         // Round33：搬屋費／倉租／租金按金係支出方向。
-        + movingExpenseKeywords
+        v += movingExpenseKeywords
         // Round34：簽證費／移民顧問費係支出方向。
-        + immigrationExpenseKeywords
+        v += immigrationExpenseKeywords
         // Round35：院舍月費／社區照顧券自付額係支出方向。
-        + elderlyCareExpenseKeywords
+        v += elderlyCareExpenseKeywords
         // Round36：外傭月薪／膳食津貼係支出方向（唔俾
         // 「月薪／津貼」薪金收入詞搶走）。
-        + domesticHelperExpenseKeywords
+        v += domesticHelperExpenseKeywords
         // Round37：學校雜費／學校債券係支出方向（唔俾
         // 「債券」投資、「津貼」薪金收入詞搶走）。
-        + schoolExpenseKeywords
+        v += schoolExpenseKeywords
         // Round38：殯儀費／龕位費／帛金係支出方向（唔
         // 俾「津貼」薪金收入詞搶走）。
-        + funeralExpenseKeywords
+        v += funeralExpenseKeywords
         // Round39：律師費／訴訟費／法庭罰款係支出方向
         // （唔俾「顧問費」薪金收入詞搶走）。
-        + legalExpenseKeywords
+        v += legalExpenseKeywords
         // Round40：保費／續保／壽險醫保係支出方向（唔
         // 俾「津貼／佣金」薪金收入詞搶走）。
-        + insuranceExpenseKeywords
+        v += insuranceExpenseKeywords
         // Round41：健身月費／瑜伽堂／場地租用係支出方向
         // （唔俾「津貼／佣金」薪金收入詞搶走）。
-        + fitnessExpenseKeywords
+        v += fitnessExpenseKeywords
         // Round42：工作坊費／興趣堂／營地門票係支出方
         // 向（唔俾「津貼／佣金」薪金收入詞搶走）。
-        + hobbyExpenseKeywords
+        v += hobbyExpenseKeywords
         // Round43：餐費／茶餐廳／外賣係支出方向（唔俾
         // 「津貼」薪金收入詞搶走）。
-        + diningExpenseAllKeywords
+        v += diningExpenseAllKeywords
         // Round44：買餸／超市街市係支出方向（唔俾
         // 「津貼」薪金收入詞搶走）。
-        + groceryExpenseAllKeywords
+        v += groceryExpenseAllKeywords
         // Round45：車費／港鐵巴士月票係支出方向（唔俾
         // 「津貼／補貼」薪金收入詞搶走）。
-        + transportExpenseAllKeywords
+        v += transportExpenseAllKeywords
         // Round46：電費／中電港燈寬頻電話係支出方向
         // （唔俾補貼薪金收入詞搶走）。
-        + utilitiesExpenseAllKeywords
+        v += utilitiesExpenseAllKeywords
         // Round47：購物／崇光京東網購買衫係支出方向
         // （唔俾津貼薪金收入詞搶走）。
-        + shoppingExpenseAllKeywords
+        v += shoppingExpenseAllKeywords
         // Round48：戲飛／演唱會門票主題公園課金係
         // 支出方向（唔俾津貼薪金收入詞搶走）。
-        + entertainmentExpenseAllKeywords
+        v += entertainmentExpenseAllKeywords
         // Round49：剪髮／facial／美甲脫毛係支出方
         // 向（唔俾津貼薪金收入詞搶走）。
-        + beautyExpenseAllKeywords
+        v += beautyExpenseAllKeywords
         // Round50：睇醫生／診金／藥費／牙醫係支出
         // 方向（唔俾津貼薪金收入詞搶走）。
-        + medicalExpenseAllKeywords
+        v += medicalExpenseAllKeywords
         // Round51：寵物開支／毛孩／貓糧／獸醫係支
         // 出方向（唔俾津貼薪金收入詞搶走）。
-        + petExpenseAllKeywords
+        v += petExpenseAllKeywords
         // Round52：利是／聚會／派對／送禮係支出方
         // 向（唔俾津貼薪金收入詞搶走）。
-        + socialExpenseAllKeywords
+        v += socialExpenseAllKeywords
         // Round53：教育開支／網課／培訓費係支出方
         // 向（唔俾津貼薪金收入詞搶走）。
-        + educationExpenseAllKeywords
+        v += educationExpenseAllKeywords
         // Round54：旅行開支／機票／酒店係支出方向
         // （唔俾津貼薪金收入詞搶走）。
-        + travelExpenseAllKeywords
+        v += travelExpenseAllKeywords
         // Round55：訂閱費／Netflix／iCloud 係支出
         // 方向（唔俾津貼薪金收入詞搶走）。
-        + subscriptionExpenseAllKeywords
+        v += subscriptionExpenseAllKeywords
         // Round56：租金／交租／公屋租金係支出方向
         // （唔俾津貼薪金收入詞搶走）。
-        + rentExpenseAllKeywords
+        v += rentExpenseAllKeywords
         // Round58：簽帳碌卡年費財務費用預借現金都係交易字眼（方向之後覆寫）。
-        + creditCardExpenseKeywords
+        v += creditCardExpenseKeywords
         // Round59：銀行收費FPS轉帳都係交易字眼（方向之後覆寫）。
-        + bankFeesExpenseKeywords
+        v += bankFeesExpenseKeywords
         // Round60：錢包增值提現朋友轉帳都係交易字眼（方向之後覆寫做轉賬）。
-        + eWalletTransferKeywords
+        v += eWalletTransferKeywords
+        return v
+    }()
 
     /// 用離最佳金額最近嘅方向詞決定方向。
     /// - 最近兩個方向詞距離相差少過 10 個字符，或者 80 個字符內完全冇方向詞：
@@ -16652,399 +16683,459 @@ enum BankMessageParser {
     // （健身用品店係購物，唔用裸「健身」做關鍵字）；美容／理髮 → 美容；
     // 診所／牙醫／中醫／物理治療 → 醫療。泛稱同連鎖名都入表，等方向
     // 唔肯定嗰陣 knownExpenseMerchant 都認到係消費商戶。
-    private static let merchantCategoryTable: [(ExpenseCategory, [String])] = [
+    // Round33 compile-time：closure-append 形式（語意同原本
+    // `a + b + c` 串連完全一樣，元素／次序不變），避免長串連
+    // 表令 type checker solver timeout。加新表請加多行 append。
+    private static let merchantCategoryTable: [(ExpenseCategory, [String])] = {
+        var v: [(ExpenseCategory, [String])] = []
         // Round21 自由工作營運開支（明確字眼，排喺餐飲之前）：
         // 「外賣袋／保溫袋」唔係餐飲外賣、「平台抽佣」唔係平台消費。
         // 設計費等服務費商戶名預設支出（請人做嘢）；入賬嗰陣
         // classify 收入預檢／parse 方向覆寫會拗返做薪金收入。
-        (.misc, gigBusinessExpenseKeywords
+        v.append((.misc, {
+            var k: [String] = []
+            k += gigBusinessExpenseKeywords
             // Round32：副業入貨／檔租商戶名預設雜費支出。
-            + sideHustleExpenseKeywords
+            k += sideHustleExpenseKeywords
             // Round34：移民／簽證／護照商戶名預設雜費。
-            + immigrationCategoryKeywords
+            k += immigrationCategoryKeywords
             // Round43：餐廳入貨／租金／人工／牌照商戶名
             // 預設雜費支出（classify 餐飲預檢行先按性質
             // 分，呢度係後備）。
-            + diningBusinessKeywords
+            k += diningBusinessKeywords
             // Round44：超市入貨／街市檔租／租金人工牌照
             // 商戶名預設雜費支出（classify 買餸預檢行先按
             // 性質分，呢度係後備）。
-            + groceryBusinessKeywords
+            k += groceryBusinessKeywords
             // Round45：的士車租／小巴租金／車隊租金人工
             // 商戶名預設雜費支出（classify 交通預檢行先按
             // 性質分，呢度係後備）。
-            + transportBusinessKeywords
+            k += transportBusinessKeywords
             // Round46：商舖水電／電訊公司租金人工商戶名
             // 預設雜費支出（classify 水電預檢行先按性質
             // 分，呢度係後備）。
-            + utilitiesBusinessKeywords
+            k += utilitiesBusinessKeywords
             // Round47：零售租金人工商戶名預設雜費支出
             // （classify 購物預檢行先按性質分，呢度係後
             // 備）。
-            + shoppingBusinessKeywords
+            k += shoppingBusinessKeywords
             // Round48：娛樂場所租金人工商戶名預設雜
             // 費支出（classify 娛樂預檢行先按性質
             // 分，呢度係後備）。
-            + entertainmentBusinessKeywords
+            k += entertainmentBusinessKeywords
             // Round49：美容院髮廊租金人工商戶名預設
             // 雜費支出（classify 美容預檢行先按性質
             // 分，呢度係後備）。
-            + beautyBusinessKeywords
+            k += beautyBusinessKeywords
             // Round50：診所醫院藥房租金人工商戶名預
             // 設雜費支出（classify 醫療預檢行先按性
             // 質分，呢度係後備）。
-            + medicalBusinessKeywords
+            k += medicalBusinessKeywords
             // Round51：寵物店獸醫診所租金人工商戶名
             // 預設雜費支出（classify 寵物預檢行先按性
             // 質分，呢度係後備）。
-            + petBusinessKeywords
+            k += petBusinessKeywords
             // Round52：派對聚會場地租金人工商戶名預
             // 設雜費支出（classify 社交預檢行先按性質
             // 分，呢度係後備）。
-            + socialBusinessKeywords
+            k += socialBusinessKeywords
             // Round53：培訓教育中心租金人工企業培訓商
             // 戶名預設雜費支出（classify 教育預檢行先
             // 按性質分，呢度係後備）。
-            + educationBusinessKeywords
+            k += educationBusinessKeywords
             // Round54：旅行社酒店航空公司租金人工企
             // 業出差商戶名預設雜費支出（classify 旅
             // 行預檢行先按性質分，呢度係後備）。
-            + travelBusinessKeywords
+            k += travelBusinessKeywords
             // Round55：訂閱平台串流公司租金人工商戶
             // 名預設雜費支出（classify 訂閱預檢行先按
             // 性質分，呢度係後備）。
-            + subscriptionBusinessKeywords
+            k += subscriptionBusinessKeywords
             // Round56：寫字樓商用租金商戶名預設雜費支
             // 出（classify 租金預檢行先按性質分，呢度
             // 係後備）。
-            + rentBusinessKeywords
+            k += rentBusinessKeywords
             // Round57：人工成本招聘費商戶名預設雜費支
             // 出（classify 薪金預檢行先按性質分，呢度
             // 係後備）。
-            + salaryBusinessKeywords),
-        (.dining, ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
-            // 茶餐廳／冰室
-            "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
-            // Round20：學校小食部係校園即食，歸餐飲（學校收嘅
-            // 午膳費先歸教育，見下面教育排）。
-            "小食部",
-            // 燒味／粉麵
-            "燒味", "燒臘", "燒鵝", "叉燒", "棋哥", "鏞記", "再興", "龍邦", "粉麵", "米線", "雲吞", "車仔麵", "牛腩", "麵家", "麵店", "麵館", "南記", "雲桂香", "三哥", "麥奀", "池記", "何洪記", "沾仔記", "擔擔麵", "魚蛋粉",
-            // 壽司／韓燒／火鍋
-            "壽司郎", "sushiro", "板前", "千兩", "sen-ryo", "德美", "刺身", "鮨", "日本料理", "丼", "韓燒", "韓烤", "燒肉", "燒烤", "串燒", "炑八", "喜來稀肉", "牛角", "gyu-kaku", "gyukaku", "barbecue", "bbq", "火鍋", "邊爐", "牛大人", "海底撈", "haidilao", "湊湊", "一鍋堂", "牛站", "雞煲", "涮涮鍋", "shabu", "麻辣燙",
-            // 咖啡／手搖
-            "咖啡", "coffee", "espresso", "arabica", "blue bottle", "pret a manger", "cupping room", "elephant grounds", "手搖", "茶飲", "珍珠奶茶", "奶茶", "貢茶", "gong cha", "天仁茗茶", "茗茶", "吃茶三千", "老虎堂", "tiger sugar", "鹿角巷", "the alley", "喜茶", "heytea", "奈雪", "一芳", "春水堂", "幸福堂", "迷客夏", "珍煮丹", "丸作", "bubble tea", "milk tea"]
+            k += salaryBusinessKeywords
+            return k
+        }()))
+        v.append((.dining, {
+            var k: [String] = []
+            k += ["麥當勞", "mcdonald", "kfc", "肯德基", "大家樂", "大快活", "吉野家", "美心", "譚仔", "一蘭", "元氣壽司", "爭鮮", "星巴克", "starbucks", "pacific coffee", "茶餐廳", "壽司", "拉麵", "快餐", "外賣", "foodpanda", "food panda", "deliveroo", "keeta", "uber eats", "cafe de coral", "fairwood", "maxims", "tamjai", "yoshinoya", "tsui wah", "cafe",
+                // 茶餐廳／冰室
+                "翠華", "蘭芳園", "華嫂", "冰室", "冰廳", "牛奶公司", "檀島", "餐廳", "酒樓", "飯店", "食肆", "薩莉亞", "saizeriya", "茶木", "飯堂",
+                // Round20：學校小食部係校園即食，歸餐飲（學校收嘅
+                // 午膳費先歸教育，見下面教育排）。
+                "小食部",
+                // 燒味／粉麵
+                "燒味", "燒臘", "燒鵝", "叉燒", "棋哥", "鏞記", "再興", "龍邦", "粉麵", "米線", "雲吞", "車仔麵", "牛腩", "麵家", "麵店", "麵館", "南記", "雲桂香", "三哥", "麥奀", "池記", "何洪記", "沾仔記", "擔擔麵", "魚蛋粉",
+                // 壽司／韓燒／火鍋
+                "壽司郎", "sushiro", "板前", "千兩", "sen-ryo", "德美", "刺身", "鮨", "日本料理", "丼", "韓燒", "韓烤", "燒肉", "燒烤", "串燒", "炑八", "喜來稀肉", "牛角", "gyu-kaku", "gyukaku", "barbecue", "bbq", "火鍋", "邊爐", "牛大人", "海底撈", "haidilao", "湊湊", "一鍋堂", "牛站", "雞煲", "涮涮鍋", "shabu", "麻辣燙",
+                // 咖啡／手搖
+                "咖啡", "coffee", "espresso", "arabica", "blue bottle", "pret a manger", "cupping room", "elephant grounds", "手搖", "茶飲", "珍珠奶茶", "奶茶", "貢茶", "gong cha", "天仁茗茶", "茗茶", "吃茶三千", "老虎堂", "tiger sugar", "鹿角巷", "the alley", "喜茶", "heytea", "奈雪", "一芳", "春水堂", "幸福堂", "迷客夏", "珍煮丹", "丸作", "bubble tea", "milk tea"]
             // Round43：餐飲品牌／泛稱菜式餐種商戶名預設
             // 餐飲（classify 餐飲預檢行先按性質分，呢度
             // 係後備；買餸超市／廚具購物／烹飪班教育／
             // 壽宴社交唔入呢排）。
-            + diningBrandKeywords + diningExpenseKeywords),
+            k += diningBrandKeywords
+            k += diningExpenseKeywords
+            return k
+        }()))
         // Round18 寵物服務（明確字眼，排喺交通／美容／購物／醫療之前）：
         // 「寵物美容」唔係人類美容、「動物醫院／veterinary」唔係人類醫療、
         // 「寵物的士」唔係一般交通、「貓奶粉」唔係嬰兒奶粉（超市）、
         // 「寵物玩具」唔係一般玩具購物。淨係明確寵物字眼先入呢排，
         // 裸「寵物」留返下面主排，唔搶「寵物咖啡店」嘅餐飲（餐飲排先）。
-        (.misc, ["動物醫院", "動物診所", "動物醫療", "動物牙科", "動物物理治療",
-                 "貓醫院", "狗醫院", "獸醫", "愛護動物協會", "spca",
-                 "veterinary", "animal hospital", "animal clinic",
-                 "vet clinic", "vet centre", "vet center",
-                 "creature comforts", "pets central", "pet central",
-                 "寵物美容", "寵物沖涼", "寵物剪毛", "寵物造型", "剪毛",
-                 "pet grooming", "dog grooming", "cat grooming",
-                 "寵物寄宿", "寵物寄養", "寵物酒店", "寵物託管", "寵物保姆",
-                 "寵物訓練", "狗隻訓練", "犬隻訓練", "dog training",
-                 "pet boarding", "dog boarding", "pet hotel",
-                 "pet sitting", "pet sitter", "doggy daycare",
-                 "寵物保險", "pet insurance", "寵物的士", "pet taxi", "寵物接送",
-                 "貓奶粉", "狗奶粉", "寵物奶粉",
-                 "寵物玩具", "貓玩具", "狗玩具", "寵物百貨", "寵物電器"]),
+        v.append((.misc, ["動物醫院", "動物診所", "動物醫療", "動物牙科", "動物物理治療",
+            "貓醫院", "狗醫院", "獸醫", "愛護動物協會", "spca",
+            "veterinary", "animal hospital", "animal clinic",
+            "vet clinic", "vet centre", "vet center",
+            "creature comforts", "pets central", "pet central",
+            "寵物美容", "寵物沖涼", "寵物剪毛", "寵物造型", "剪毛",
+            "pet grooming", "dog grooming", "cat grooming",
+            "寵物寄宿", "寵物寄養", "寵物酒店", "寵物託管", "寵物保姆",
+            "寵物訓練", "狗隻訓練", "犬隻訓練", "dog training",
+            "pet boarding", "dog boarding", "pet hotel",
+            "pet sitting", "pet sitter", "doggy daycare",
+            "寵物保險", "pet insurance", "寵物的士", "pet taxi", "寵物接送",
+            "貓奶粉", "狗奶粉", "寵物奶粉",
+            "寵物玩具", "貓玩具", "狗玩具", "寵物百貨", "寵物電器"]))
         // Round19 長者交通（排喺長者醫療之前）：樂悠咭係長者八達通、
         // 復康巴士係接載服務，唔好俾下面「復康」醫療字眼搶走。
-        (.transport, ["樂悠咭", "joyyou", "復康巴士", "長者乘車", "兩蚊乘車",
-                      // Round20：學生八達通係交通付款工具，商戶名
-                      // 本身就係佢嗰陣歸交通（增值上面已先判轉賬）。
-                      "學生八達通", "個人八達通", "學生乘車", "學生車費",
-                      "student octopus"]),
+        v.append((.transport, ["樂悠咭", "joyyou", "復康巴士", "長者乘車", "兩蚊乘車",
+            // Round20：學生八達通係交通付款工具，商戶名
+            // 本身就係佢嗰陣歸交通（增值上面已先判轉賬）。
+            "學生八達通", "個人八達通", "學生乘車", "學生車費",
+            "student octopus"]))
         // Round19 長者／父母照顧（明確字眼，排喺超市／購物／美容／
         // 家居之前）：護老院／陪診／平安鐘歸醫療（同父母醫療開支
         // 一齊計）；「成人尿片」唔係嬰兒尿片（超市）、「營養奶粉／
         // 安素」唔係超市奶粉、醫療類保險（住院／危疾／自願醫保）
         // 歸醫療唔歸家居一般保險。裸「護理」唔入呢排，留返主醫療
         // 排，等「美容護理中心」照歸美容。
-        (.medical, ["護老院", "安老院", "老人院", "護老中心", "安老中心",
-                    "日間護理", "長者護理", "長者日間", "陪診", "私家看護",
-                    "上門護理", "家居照顧", "長者中心", "長者健康",
-                    "平安鐘", "長者安居", "耆康", "長者膳食", "送飯服務",
-                    "成人尿片", "成人紙尿", "營養奶粉", "營養補充",
-                    "安素", "加營素", "ensure",
-                    "助聽器", "輪椅", "配眼鏡", "老花眼鏡", "驗眼",
-                    "視光中心", "住院保險", "危疾保險", "自願醫保", "vhis",
-                    "醫療保險", "癌症保險", "心臟病保險",
-                    "中風保險", "傷殘保險", "收入保障保險",
-                    "長期護理保險", "生育保險", "孕婦保險",
-                    "團體醫療保險", "health insurance",
-                    "medical insurance", "hospital insurance",
-                    "critical illness",
-                    "長者醫療券", "醫療券",
-                    "nursing home", "elderly care", "elderly health",
-                    "hearing aid", "wheelchair"]
-                    // Round35：院舍／社區照顧／暫託／認知障礙
-                    // 商戶名預設醫療，排喺家居搬屋按金之前，
-                    // 「院舍按金」唔俾裸「按金」搶做家居。
-                    + elderlyCareCategoryKeywords),
-        (.transport, ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車", "易通行", "tunnel", "toll", "parking",
-            // Round21：gig 送遞平台（俾錢叫車嗰陣）／電單車開支。
-            "lalamove", "gogox", "電單車"]
+        v.append((.medical, {
+            var k: [String] = []
+            k += ["護老院", "安老院", "老人院", "護老中心", "安老中心",
+                "日間護理", "長者護理", "長者日間", "陪診", "私家看護",
+                "上門護理", "家居照顧", "長者中心", "長者健康",
+                "平安鐘", "長者安居", "耆康", "長者膳食", "送飯服務",
+                "成人尿片", "成人紙尿", "營養奶粉", "營養補充",
+                "安素", "加營素", "ensure",
+                "助聽器", "輪椅", "配眼鏡", "老花眼鏡", "驗眼",
+                "視光中心", "住院保險", "危疾保險", "自願醫保", "vhis",
+                "醫療保險", "癌症保險", "心臟病保險",
+                "中風保險", "傷殘保險", "收入保障保險",
+                "長期護理保險", "生育保險", "孕婦保險",
+                "團體醫療保險", "health insurance",
+                "medical insurance", "hospital insurance",
+                "critical illness",
+                "長者醫療券", "醫療券",
+                "nursing home", "elderly care", "elderly health",
+                "hearing aid", "wheelchair"]
+            // Round35：院舍／社區照顧／暫託／認知障礙
+            // 商戶名預設醫療，排喺家居搬屋按金之前，
+            // 「院舍按金」唔俾裸「按金」搶做家居。
+            k += elderlyCareCategoryKeywords
+            return k
+        }()))
+        v.append((.transport, {
+            var k: [String] = []
+            k += ["港鐵", "mtr", "九巴", "城巴", "新巴", "電車", "渡輪", "天星", "的士", "uber", "小巴", "停車場", "隧道", "油站", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "airport express", "機場快綫", "停車", "泊車", "易通行", "tunnel", "toll", "parking",
+                // Round21：gig 送遞平台（俾錢叫車嗰陣）／電單車開支。
+                "lalamove", "gogox", "電單車"]
             // Round22：車主養車開支（油費／充電／車位／隧道／牌費／
             // 車保／維修驗車／罰款／租車車貸）一律交通，排喺美容／
             // 購物／家居保險之前，「汽車美容／車保」唔俾搶走。
-            + carExpenseKeywords
+            k += carExpenseKeywords
             // Round45：日常交通品牌（輕鐵嶼巴專線小巴新
             // 渡輪街渡金巴高鐵飛的穿梭巴士）商戶名預設交
             // 通（classify 交通預檢行先按性質分，呢度係後
             // 備；車費月票泛稱唔入商戶表，靠預檢同全文鏡
             // 像認，唔好俾英文 fare 子字串誤中商戶名）。
-            + transportBrandKeywords
+            k += transportBrandKeywords
             // Round54：機票航班航空公司高鐵船票／退
             // 款商戶名預設交通（classify 旅行預檢行
             // 先按性質分，呢度係後備；津貼薪金唔入呢
             // 排，歸薪金）。
-            + travelTransportKeywords
-            + travelTransportIncomeKeywords),
-        (.convenience, ["7-eleven", "7-11", "7仔", "circle k", "circlek", "ok便利店", "ok 便利店", "便利店", "vango", "van go"]),
-        (.supermarket, ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
-            // Round17 家庭買餸／嬰兒用品
-            "買餸", "奶粉", "尿片", "尿布"]
+            k += travelTransportKeywords
+            k += travelTransportIncomeKeywords
+            return k
+        }()))
+        v.append((.convenience, ["7-eleven", "7-11", "7仔", "circle k", "circlek", "ok便利店", "ok 便利店", "便利店", "vango", "van go"]))
+        v.append((.supermarket, {
+            var k: [String] = []
+            k += ["百佳", "惠康", "一田", "aeon", "759", "market place", "marketplace", "city'super", "大生", "uny", "wellcome", "parknshop", "citysuper", "yata", "donki", "best mart", "驚安之殿堂", "ds groceries", "tesco", "街市", "超市", "超級市場", "supermarket", "佳寶", "u購", "u select", "uselect", "華潤萬家", "vanguard", "優品360", "阿信屋", "雜貨", "永旺", "groceries",
+                // Round17 家庭買餸／嬰兒用品
+                "買餸", "奶粉", "尿片", "尿布"]
             // Round26：育兒消耗品歸超市（嬰兒用品店先歸購物）。
-            + babySupermarketKeywords
+            k += babySupermarketKeywords
             // Round44：買餸品牌／街市檔口商戶名預設超市
             // （classify 買餸預檢行先按性質分，呢度係後
             // 備；食材日用品泛稱唔入商戶表，靠預檢同全文
             // 鏡像認，唔好俾英文食材子字串誤中商戶名）。
-            + groceryBrandKeywords),
-        (.entertainment, ["戲院", "cinema", "cinemas", "百老匯院線", "嘉禾院線", "英皇戲院", "golden harvest", "海洋公園", "ocean park", "迪士尼", "disneyland", "klook", "kkday", "steam", "playstation", "neway",
-            // 戲院／KTV／健身（健身用品店唔中呢度，歸購物）
-            "影院", "電影院", "broadway circuit", "mcl", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "red mr", "唱k", "健身中心", "健身室", "健身會所", "健身月費", "健身年費", "fitness", "gym", "舒適堡", "go24", "體育館",
-            // Round41：健身品牌／康文署場地／賽事報名商戶
-            // 名預設娛樂（classify 健身預檢行先按性質分，
-            // 呢度係後備。裸「健身／瑜伽」唔入表：健身用
-            // 品店／瑜伽墊要歸購物，靠預檢用品先判）。
-            "pure fitness", "pure yoga", "physical fitness",
-            "anytime fitness", "24/7 fitness", "fitness first",
-            "snap fitness", "crossfit", "康文署", "smartplay",
-            "羽毛球場", "網球場", "壁球場", "游泳池",
-            "私人教練", "健身教練", "馬拉松報名", "攀石場",
-            "泰拳館", "保齡球場", "溜冰場"]
+            k += groceryBrandKeywords
+            return k
+        }()))
+        v.append((.entertainment, {
+            var k: [String] = []
+            k += ["戲院", "cinema", "cinemas", "百老匯院線", "嘉禾院線", "英皇戲院", "golden harvest", "海洋公園", "ocean park", "迪士尼", "disneyland", "klook", "kkday", "steam", "playstation", "neway",
+                // 戲院／KTV／健身（健身用品店唔中呢度，歸購物）
+                "影院", "電影院", "broadway circuit", "mcl", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "red mr", "唱k", "健身中心", "健身室", "健身會所", "健身月費", "健身年費", "fitness", "gym", "舒適堡", "go24", "體育館",
+                // Round41：健身品牌／康文署場地／賽事報名商戶
+                // 名預設娛樂（classify 健身預檢行先按性質分，
+                // 呢度係後備。裸「健身／瑜伽」唔入表：健身用
+                // 品店／瑜伽墊要歸購物，靠預檢用品先判）。
+                "pure fitness", "pure yoga", "physical fitness",
+                "anytime fitness", "24/7 fitness", "fitness first",
+                "snap fitness", "crossfit", "康文署", "smartplay",
+                "羽毛球場", "網球場", "壁球場", "游泳池",
+                "私人教練", "健身教練", "馬拉松報名", "攀石場",
+                "泰拳館", "保齡球場", "溜冰場"]
             // Round48：戲院售票場館主題公園 KTV 機
             // 舖課金商戶名預設娛樂（classify 娛樂預檢
             // 行先按性質分，呢度係後備；串流訂閱／周
             // 邊購物唔入呢排）。
-            + entertainmentBrandKeywords
-            + entertainmentExpenseKeywords
-            + entertainmentIncomeKeywords
+            k += entertainmentBrandKeywords
+            k += entertainmentExpenseKeywords
+            k += entertainmentIncomeKeywords
             // Round54：旅行開支酒店民宿旅行團景點郵
             // 輪／退款商戶名預設娛樂（classify 旅行
             // 預檢行先按性質分，呢度係後備；津貼薪金
             // 唔入呢排，歸薪金。寵物酒店排喺上面雜
             // 費、婚宴酒店靠婚禮預檢社交）。
-            + travelLeisureKeywords
-            + travelLeisureIncomeKeywords),
-        (.subscription, ["nowtv", "microsoft365", "netflix", "spotify", "disneyplus", "youtube", "apple.com/bill", "now tv", "viu premium", "openai", "microsoft 365", "adobe", "icloud",
-            // Round48：串流影視音樂商戶名預設訂閱
-            // （classify 娛樂預檢行先按性質分，呢度係
-            // 後備）。
-            "disney+", "mytvsuper", "hbo max",
-            "prime video", "apple tv+", "kkbox",
-            "joox", "串流訂閱", "影視訂閱",
-            // Round21：自由工作軟件訂閱。
-            "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱", "軟件月費"]
+            k += travelLeisureKeywords
+            k += travelLeisureIncomeKeywords
+            return k
+        }()))
+        v.append((.subscription, {
+            var k: [String] = []
+            k += ["nowtv", "microsoft365", "netflix", "spotify", "disneyplus", "youtube", "apple.com/bill", "now tv", "viu premium", "openai", "microsoft 365", "adobe", "icloud",
+                // Round48：串流影視音樂商戶名預設訂閱
+                // （classify 娛樂預檢行先按性質分，呢度係
+                // 後備）。
+                "disney+", "mytvsuper", "hbo max",
+                "prime video", "apple tv+", "kkbox",
+                "joox", "串流訂閱", "影視訂閱",
+                // Round21：自由工作軟件訂閱。
+                "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱", "軟件月費"]
             // Round55：訂閱費自動續訂影視音樂雲端軟
             // 件 AI 遊戲報紙雜誌／退款商戶名預設訂閱
             // （classify 訂閱預檢行先按性質分，呢度係
             // 後備；津貼薪金唔入呢排，歸薪金）。
-            + subscriptionExpenseKeywords
-            + subscriptionIncomeKeywords),
+            k += subscriptionExpenseKeywords
+            k += subscriptionIncomeKeywords
+            return k
+        }()))
         // Round27：裝修工程服務歸家居水電，排喺購物之前：
         // 「油漆工程／磁磚工程」唔俾下面油漆／磁磚材料
         // 購物搶走。室內設計費含「設計費」會先中上面雜費
         // 排，classify 裝修預檢會拗返做家居。
-        (.home, renovationHomeTableKeywords),
+        v.append((.home, renovationHomeTableKeywords))
         // 美容／理髮：排喺購物之前，明確寫美容／髮型嘅商戶贏個人護理鏈名。
-        (.beauty, ["美容", "美甲", "修甲", "salon", "理髮", "髮型", "髮廊", "美髮", "剪髮", "barber", "化妝品", "護膚", "facial", "脫毛", "瘦身", "水療", "足浴"]
+        v.append((.beauty, {
+            var k: [String] = []
+            k += ["美容", "美甲", "修甲", "salon", "理髮", "髮型", "髮廊", "美髮", "剪髮", "barber", "化妝品", "護膚", "facial", "脫毛", "瘦身", "水療", "足浴"]
             // Round47：化妝品護膚品香水美容院商戶名預設
             // 美容（classify 購物預檢行先按性質分，呢度
             // 係後備）。
-            + shoppingBeautyKeywords
+            k += shoppingBeautyKeywords
             // Round49：美容品牌／剪髮染髮美甲脫毛醫
             // 美／退款商戶名預設美容（classify 美容預
             // 檢行先按性質分，呢度係後備；津貼薪金唔
             // 入呢排，歸薪金）。
-            + beautyBrandKeywords
-            + beautyExpenseKeywords
-            + beautyIncomeKeywords),
+            k += beautyBrandKeywords
+            k += beautyExpenseKeywords
+            k += beautyIncomeKeywords
+            return k
+        }()))
         // Round26：童裝／嬰兒衫歸服飾，唔跌去購物／其他。
-        (.clothing, babyClothingKeywords
+        v.append((.clothing, {
+            var k: [String] = []
+            k += babyClothingKeywords
             // Round47：買衫衫褲鞋襪手袋商戶名預設服飾
             // （classify 購物預檢行先按性質分，呢度係後
             // 備）。
-            + shoppingClothingKeywords),
-        (.shopping, ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall", "watsons", "mannings", "sasa", "matsukiyo", "松本清", "japan home", "日本城", "miniso", "名創優品", "優之良品", "優衣庫", "無印良品", "applestore", "fortress", "broadway", "apple store", "amazon", "ikea", "muji", "decathlon", "taobao", "拼多多", "pinduoduo", "zalora", "zara",
-            // 電器／傢俬／運動／玩具
-            "電器", "蘇寧", "suning", "衛訊", "小米之家", "mi store", "xiaomi", "傢俬", "家具", "furniture", "宜家", "實惠", "pricerite", "家居用品", "家品", "迪卡儂", "健身用品", "運動用品", "體育用品", "運動店", "體育店", "gigasports", "sportshouse", "運動家", "馬拉松體育", "nike", "adidas", "玩具", "toys r us", "樂高", "lego", "模型店", "扭蛋", "百貨",
-            // Round31：慈善機構二手店買嘢係購物，唔係捐款。
-            "二手店", "二手商店",
-            // Round32：Carousell／旋轉拍賣裸名預設買嘢購物；
-            // 賣出收入有收入複合詞，classify 副業預檢拗薪金。
-            "carousell", "旋轉拍賣",
-            // Round21：工作器材購買歸購物（同電器一致）。
-            "攝影器材", "器材費", "相機", "鏡頭"]
+            k += shoppingClothingKeywords
+            return k
+        }()))
+        v.append((.shopping, {
+            var k: [String] = []
+            k += ["屈臣氏", "莎莎", "萬寧", "uniqlo", "豐澤", "百老匯", "淘寶", "hktvmall", "watsons", "mannings", "sasa", "matsukiyo", "松本清", "japan home", "日本城", "miniso", "名創優品", "優之良品", "優衣庫", "無印良品", "applestore", "fortress", "broadway", "apple store", "amazon", "ikea", "muji", "decathlon", "taobao", "拼多多", "pinduoduo", "zalora", "zara",
+                // 電器／傢俬／運動／玩具
+                "電器", "蘇寧", "suning", "衛訊", "小米之家", "mi store", "xiaomi", "傢俬", "家具", "furniture", "宜家", "實惠", "pricerite", "家居用品", "家品", "迪卡儂", "健身用品", "運動用品", "體育用品", "運動店", "體育店", "gigasports", "sportshouse", "運動家", "馬拉松體育", "nike", "adidas", "玩具", "toys r us", "樂高", "lego", "模型店", "扭蛋", "百貨",
+                // Round31：慈善機構二手店買嘢係購物，唔係捐款。
+                "二手店", "二手商店",
+                // Round32：Carousell／旋轉拍賣裸名預設買嘢購物；
+                // 賣出收入有收入複合詞，classify 副業預檢拗薪金。
+                "carousell", "旋轉拍賣",
+                // Round21：工作器材購買歸購物（同電器一致）。
+                "攝影器材", "器材費", "相機", "鏡頭"]
             // Round26：嬰兒車／安全座椅／母嬰用品店歸購物。
-            + babyShoppingKeywords
+            k += babyShoppingKeywords
             // Round27：窗簾燈飾／建材五金／磁磚地板潔具
             // 材料歸購物（工程服務喺上面家居排先判）。
-            + renovationShoppingKeywords
+            k += renovationShoppingKeywords
             // Round43：廚具餐具咖啡豆茶葉酒舖商戶名預設
             // 購物（classify 餐飲預檢行先，呢度係後備）。
-            + diningShoppingKeywords
+            k += diningShoppingKeywords
             // Round47：百貨商場網購電器品牌／購物泛稱／
             // 退款商戶名預設購物（classify 購物預檢行
             // 先，呢度係後備；津貼薪金唔入呢排，歸薪
             // 金）。
-            + shoppingBrandKeywords
-            + shoppingExpenseKeywords
-            + shoppingIncomeKeywords),
+            k += shoppingBrandKeywords
+            k += shoppingExpenseKeywords
+            k += shoppingIncomeKeywords
+            return k
+        }()))
         // 寵物：排喺醫療之前，寵物醫院／獸醫診所歸雜費唔歸醫療。
         // Round18 擴充：香港寵物連鎖／網店、糧食罐頭零食、貓砂尿墊、
         // 智能用品（小佩 Petkit）、常見糧食品品牌、領養／善終。
         // 唔用裸「pet／vet」做關鍵字（carpet／petrol／velvet 會誤中）。
-        (.misc, ["寵物", "q-pets", "pet shop", "petshop", "-pets", " pets", "pets ",
-                 "whiskers n paws", "whiskers & paws", "寵物國度", "寵物城",
-                 "petsorder", "pet planet", "pet store", "pet supplies",
-                 "pet food", "pet care", "pet mart", "petco", "petsmart",
-                 "貓糧", "狗糧", "貓砂", "寵物食品", "寵物用品",
-                 "貓罐頭", "狗罐頭", "主食罐", "副食罐", "貓乾糧", "狗乾糧", "濕糧",
-                 "貓條", "貓零食", "狗零食", "寵物零食", "豆腐砂", "狗尿墊",
-                 "逗貓棒", "貓抓板", "貓爬架", "貓草", "貓薄荷",
-                 "寵物驅蟲", "貓驅蟲", "狗驅蟲", "除蚤", "防蚤",
-                 "智能貓砂機", "自動餵食器", "寵物飲水機", "petkit", "小佩",
-                 "royal canin", "orijen", "acana", "ziwi", "whiskas",
-                 "pedigree", "purina", "愛肯拿", "偉嘉", "希爾思", "希爾斯",
-                 "動物領養", "寵物善終", "寵物火化"]),
-        (.medical, ["救護車", "醫院", "診所", "藥房", "牙科", "牙醫", "hospital", "clinic", "pharmacy", "healthcare", "dental",
-            // 診所／牙醫／中醫／物理治療／藥房鏈
-            "中醫", "物理治療", "physio", "physical therapy", "針灸", "跌打", "骨傷", "中藥", "藥行", "龍豐", "華潤堂", "余仁生", "位元堂", "維特健靈", "馬百良", "濟生堂", "gleneagles", "eu yan sang", "wai yuen tong", "vita green", "醫療", "醫務", "卓健", "醫思", "專科", "眼科", "皮膚科", "婦科", "兒科", "耳鼻喉", "箍牙", "植牙", "洗牙", "心理治療",
-            // Round19 長者／父母醫療：公立門診覆診、檢查、復康、
-            // 慢性病用品、牙眼耳。以前「普通科門診／急症室／覆診／
-            // 住院／驗血／身體檢查／職業治療」全部跌做其他。
-            // 「護理中心／護理員」放主排（美容排先）：美容護理歸
-            // 美容，淨護理中心先歸醫療。
-            "門診", "急症室", "覆診", "住院", "手術", "配藥", "藥物",
-            "西藥", "處方藥", "驗血", "身體檢查", "健康檢查", "體檢",
-            "磁力共振", "超聲波", "大腸鏡", "胃鏡", "心電圖",
-            "骨質密度", "職業治療", "言語治療", "復康", "護理中心",
-            "護理員", "老人科", "老年科", "骨科", "心臟科", "精神科",
-            "腫瘤科", "泌尿科", "腸胃科", "腦神經", "假牙", "杜牙根",
-            "白內障", "青光眼", "黃斑", "助行器", "拐杖", "血壓計",
-            "血糖機", "血糖試紙", "保健品", "維他命", "鈣片", "魚油",
-            "葡萄糖胺", "益生菌", "化療", "電療", "洗腎", "透析",
-            "糖尿", "血壓藥",
-            "疫苗", "衞生署", "衛生署", "醫管局", "ha go",
-            "occupational therapy", "speech therapy", "rehabilitation",
-            "health check", "blood test", "mri scan", "ct scan",
-            "ultrasound", "endoscopy", "colonoscopy", "cataract",
-            "vaccination"]
+        v.append((.misc, ["寵物", "q-pets", "pet shop", "petshop", "-pets", " pets", "pets ",
+            "whiskers n paws", "whiskers & paws", "寵物國度", "寵物城",
+            "petsorder", "pet planet", "pet store", "pet supplies",
+            "pet food", "pet care", "pet mart", "petco", "petsmart",
+            "貓糧", "狗糧", "貓砂", "寵物食品", "寵物用品",
+            "貓罐頭", "狗罐頭", "主食罐", "副食罐", "貓乾糧", "狗乾糧", "濕糧",
+            "貓條", "貓零食", "狗零食", "寵物零食", "豆腐砂", "狗尿墊",
+            "逗貓棒", "貓抓板", "貓爬架", "貓草", "貓薄荷",
+            "寵物驅蟲", "貓驅蟲", "狗驅蟲", "除蚤", "防蚤",
+            "智能貓砂機", "自動餵食器", "寵物飲水機", "petkit", "小佩",
+            "royal canin", "orijen", "acana", "ziwi", "whiskas",
+            "pedigree", "purina", "愛肯拿", "偉嘉", "希爾思", "希爾斯",
+            "動物領養", "寵物善終", "寵物火化"]))
+        v.append((.medical, {
+            var k: [String] = []
+            k += ["救護車", "醫院", "診所", "藥房", "牙科", "牙醫", "hospital", "clinic", "pharmacy", "healthcare", "dental",
+                // 診所／牙醫／中醫／物理治療／藥房鏈
+                "中醫", "物理治療", "physio", "physical therapy", "針灸", "跌打", "骨傷", "中藥", "藥行", "龍豐", "華潤堂", "余仁生", "位元堂", "維特健靈", "馬百良", "濟生堂", "gleneagles", "eu yan sang", "wai yuen tong", "vita green", "醫療", "醫務", "卓健", "醫思", "專科", "眼科", "皮膚科", "婦科", "兒科", "耳鼻喉", "箍牙", "植牙", "洗牙", "心理治療",
+                // Round19 長者／父母醫療：公立門診覆診、檢查、復康、
+                // 慢性病用品、牙眼耳。以前「普通科門診／急症室／覆診／
+                // 住院／驗血／身體檢查／職業治療」全部跌做其他。
+                // 「護理中心／護理員」放主排（美容排先）：美容護理歸
+                // 美容，淨護理中心先歸醫療。
+                "門診", "急症室", "覆診", "住院", "手術", "配藥", "藥物",
+                "西藥", "處方藥", "驗血", "身體檢查", "健康檢查", "體檢",
+                "磁力共振", "超聲波", "大腸鏡", "胃鏡", "心電圖",
+                "骨質密度", "職業治療", "言語治療", "復康", "護理中心",
+                "護理員", "老人科", "老年科", "骨科", "心臟科", "精神科",
+                "腫瘤科", "泌尿科", "腸胃科", "腦神經", "假牙", "杜牙根",
+                "白內障", "青光眼", "黃斑", "助行器", "拐杖", "血壓計",
+                "血糖機", "血糖試紙", "保健品", "維他命", "鈣片", "魚油",
+                "葡萄糖胺", "益生菌", "化療", "電療", "洗腎", "透析",
+                "糖尿", "血壓藥",
+                "疫苗", "衞生署", "衛生署", "醫管局", "ha go",
+                "occupational therapy", "speech therapy", "rehabilitation",
+                "health check", "blood test", "mri scan", "ct scan",
+                "ultrasound", "endoscopy", "colonoscopy", "cataract",
+                "vaccination"]
             // Round26：產檢／分娩／母嬰健康院歸醫療。
-            + babyMedicalKeywords
+            k += babyMedicalKeywords
             // Round50：醫療機構／睇醫生診金藥費牙醫
             // 中醫體檢疫苗／退款商戶名預設醫療
             // （classify 醫療預檢行先按性質分，呢度
             // 係後備；津貼薪金唔入呢排，歸薪金）。
-            + medicalBrandKeywords
-            + medicalExpenseKeywords
-            + medicalIncomeKeywords),
+            k += medicalBrandKeywords
+            k += medicalExpenseKeywords
+            k += medicalIncomeKeywords
+            return k
+        }()))
         // Round51：寵物品牌／毛孩貓糧獸醫寵物美容
         // 寄宿／退款商戶名預設雜費（classify 寵物預
         // 檢行先按性質分，呢度係後備；津貼薪金唔入
         // 呢排，歸薪金）。排喺餐飲之後，寵物咖啡店
         // 照歸餐飲。
-        (.misc, petBrandKeywords
-            + petExpenseKeywords
-            + petIncomeKeywords),
+        v.append((.misc, {
+            var k: [String] = []
+            k += petBrandKeywords
+            k += petExpenseKeywords
+            k += petIncomeKeywords
+            return k
+        }()))
         // Round20 學生開支：學校收嘅錢（學費／校服／書簿／校巴／
         // 午膳費／考試費／交流團／宿舍費）同補習興趣班一齊歸教育。
         // 以前小學／中學／校服／教科書／功課輔導／考試費／考評局／
         // 校巴／午膳費／學生宿舍／影印費全部跌做其他。裸「學生」
         // 唔入表（學生八達通交通、學生資助薪金、學生宿舍教育
         // 分開判），裸「班」都唔入（航班唔係興趣班）。
-        (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書簿", "校車", "托兒", "興趣班",
-            // 學校／大專
-            "小學", "中學", "幼兒園", "學院", "書院", "專上學院",
-            "職業訓練局", "副學士", "高級文憑", "學士學位",
-            "留位費", "入學申請", "申請入學", "入學註冊",
-            "學分費", "科目費", "實驗費", "學生證", "學生保險",
-            "學童保險", "學生貸款", "學貸",
-            // 校服／書簿文具／校巴午膳
-            "校服", "體育服", "校呔", "書包", "教科書", "參考書",
-            "練習簿", "作業簿", "功課簿", "默書簿", "生字簿", "書展",
-            "校巴", "保姆車", "學生接送", "午膳費", "膳食費",
-            "課後託管", "學童託管",
-            // 補習／興趣班／考試
-            "功課輔導", "功課班", "補習老師", "私人補習", "溫習班",
-            "操卷班", "呈分試", "升中面試", "面試班",
-            "英語班", "英文班", "數學班", "中文班", "普通話班",
-            "編程班", "音樂班", "鋼琴班", "小提琴班", "游泳班",
-            // Round42 sweep：兒童瑜伽／健身／攀石班係興
-            // 趣班教育（fitnessKind 已排除，呢度係後備）。
-            "兒童瑜伽班", "兒童健身班", "兒童攀石班",
-            "兒童瑜伽", "兒童健身",
-            "畫班", "舞蹈班", "芭蕾舞班", "跆拳道班", "空手道班",
-            "棋藝班", "科學班", "stem班", "電子學習", "網上學習",
-            "考試費", "考試報名", "考評局", "hkeaa", "hkdse",
-            "dse考試", "ielts", "toefl", "雅思", "托福",
-            "tutorial", "tutoring",
-            // 學校活動／大專生活
-            "課外活動", "校外活動", "交流團", "遊學團", "考察團",
-            "學校旅行", "畢業袍", "畢業相", "畢業禮", "謝師宴",
-            "迎新營", "宿營", "學會費", "學生會費",
-            "學生宿舍", "宿舍費", "宿費", "student hall", "hall fee",
-            "影印費", "列印費", "打印費", "圖書館罰款",
-            // 書店
-            "書店", "書局", "誠品", "eslite", "印書館", "bookstore", "page one", "文具"]
+        v.append((.education, {
+            var k: [String] = []
+            k += ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書簿", "校車", "托兒", "興趣班",
+                // 學校／大專
+                "小學", "中學", "幼兒園", "學院", "書院", "專上學院",
+                "職業訓練局", "副學士", "高級文憑", "學士學位",
+                "留位費", "入學申請", "申請入學", "入學註冊",
+                "學分費", "科目費", "實驗費", "學生證", "學生保險",
+                "學童保險", "學生貸款", "學貸",
+                // 校服／書簿文具／校巴午膳
+                "校服", "體育服", "校呔", "書包", "教科書", "參考書",
+                "練習簿", "作業簿", "功課簿", "默書簿", "生字簿", "書展",
+                "校巴", "保姆車", "學生接送", "午膳費", "膳食費",
+                "課後託管", "學童託管",
+                // 補習／興趣班／考試
+                "功課輔導", "功課班", "補習老師", "私人補習", "溫習班",
+                "操卷班", "呈分試", "升中面試", "面試班",
+                "英語班", "英文班", "數學班", "中文班", "普通話班",
+                "編程班", "音樂班", "鋼琴班", "小提琴班", "游泳班",
+                // Round42 sweep：兒童瑜伽／健身／攀石班係興
+                // 趣班教育（fitnessKind 已排除，呢度係後備）。
+                "兒童瑜伽班", "兒童健身班", "兒童攀石班",
+                "兒童瑜伽", "兒童健身",
+                "畫班", "舞蹈班", "芭蕾舞班", "跆拳道班", "空手道班",
+                "棋藝班", "科學班", "stem班", "電子學習", "網上學習",
+                "考試費", "考試報名", "考評局", "hkeaa", "hkdse",
+                "dse考試", "ielts", "toefl", "雅思", "托福",
+                "tutorial", "tutoring",
+                // 學校活動／大專生活
+                "課外活動", "校外活動", "交流團", "遊學團", "考察團",
+                "學校旅行", "畢業袍", "畢業相", "畢業禮", "謝師宴",
+                "迎新營", "宿營", "學會費", "學生會費",
+                "學生宿舍", "宿舍費", "宿費", "student hall", "hall fee",
+                "影印費", "列印費", "打印費", "圖書館罰款",
+                // 書店
+                "書店", "書局", "誠品", "eslite", "印書館", "bookstore", "page one", "文具"]
             // Round26：託嬰／育嬰園／playgroup 歸教育。
-            + babyEducationKeywords
+            k += babyEducationKeywords
             // Round37：學校雜費／債券／家教會／暑期班同
             // 退款商戶名預設教育（classify 學校預檢行先，
             // 呢度係後備；津貼唔入呢排，歸薪金）。
-            + schoolExpenseKeywords + schoolRefundKeywords
+            k += schoolExpenseKeywords
+            k += schoolRefundKeywords
             // Round43：烹飪班廚藝課程商戶名預設教育
             // （classify 餐飲預檢行先，呢度係後備）。
-            + diningEducationKeywords
+            k += diningEducationKeywords
             // Round53：教育開支網課培訓進修教材講座／
             // 退款商戶名預設教育（classify 教育預檢行
             // 先，呢度係後備；津貼講師收入唔入呢排，
             // 歸薪金）。
-            + educationExpenseKeywords
-            + educationIncomeKeywords),
-        (.home, ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "hong kong electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
-            // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
-            // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
-            "家用", "交租", "房租", "租屋", "供樓", "按揭", "水電煤", "家傭", "外傭", "工人姐姐",
-            // Round19 供養父母同家用一樣歸家居（父母醫療費含
-            // 醫療／覆診等字眼會先中醫療排，唔入呢度）。
-            "孝親", "供養父母", "贍養費",
-            // Round20：零用錢同家用一樣歸家居（俾仔女／收到都係）。
-            "零用錢"]
+            k += educationExpenseKeywords
+            k += educationIncomeKeywords
+            return k
+        }()))
+        v.append((.home, {
+            var k: [String] = []
+            k += ["中電", "港燈", "煤氣", "水務", "clp", "hk electric", "hong kong electric", "towngas", "water supplies", "hkbn", "香港寬頻", "香港電訊", "3香港", "3hk", "數碼通", "smartone", "property management", "電話費", "管理費", "電費", "水費", "煤氣費", "寬頻", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee",
+                // Round17 家庭開支：家用／交租／供樓／水電煤／家傭
+                // （「家用電器」含「電器」排喺購物表先，唔會中呢度）
+                "家用", "交租", "房租", "租屋", "供樓", "按揭", "水電煤", "家傭", "外傭", "工人姐姐",
+                // Round19 供養父母同家用一樣歸家居（父母醫療費含
+                // 醫療／覆診等字眼會先中醫療排，唔入呢度）。
+                "孝親", "供養父母", "贍養費",
+                // Round20：零用錢同家用一樣歸家居（俾仔女／收到都係）。
+                "零用錢"]
             // Round23：業主／按揭開支一律家居水電（供樓／按揭保險／
             // 火險／大廈維修／裝修／地產佣金／收租），排喺購物之後：
             // 傢俬／家居用品照歸購物，唔俾呢度搶走。
-            + homeownerExpenseKeywords
+            k += homeownerExpenseKeywords
             // Round26：陪月／月子中心歸家居水電（跟家傭一致）。
-            + babyHomeKeywords
+            k += babyHomeKeywords
             // Round33：搬屋／迷你倉／按金商戶名預設家居。
-            + movingCategoryKeywords
+            k += movingCategoryKeywords
             // Round36：外傭月薪／中介費／保險商戶名預設
             // 家居（classify 外傭預檢行先，呢度係後備）。
-            + domesticHelperCategoryKeywords
+            k += domesticHelperCategoryKeywords
             // Round40：一般／人壽／儲蓄／旅遊／意外／責
             // 任／勞工保險同保險品牌商戶名預設家居水電
             // （classify 保險預檢行先按性質分，呢度係後
@@ -17052,45 +17143,58 @@ enum BankMessageParser {
             // 唔可以因為商戶表「宏利」變家居保險，品牌
             // 商戶靠 classify 保險預檢同 isKnownExpenseMerchant
             // 嘅 insuranceKind 字界判斷認。
-            + ["人壽保險", "壽險", "儲蓄保險", "意外保險",
-               "旅遊保險", "責任保險", "勞工保險",
-               "僱員補償保險", "團體保險", "商舖保險"]
+            k += ["人壽保險", "壽險", "儲蓄保險", "意外保險",
+                "旅遊保險", "責任保險", "勞工保險",
+                "僱員補償保險", "團體保險", "商舖保險"]
             // Round46：水電煤寬頻電話品牌／泛稱／退款商
             // 戶名預設家居水電（classify 水電預檢行先，
             // 呢度係後備；補貼薪金唔入呢排，歸薪金）。
-            + utilitiesCategoryKeywords
+            k += utilitiesCategoryKeywords
             // Round56：住宅租金交租公屋劏房／租金退款
             // 收租商戶名預設家居水電（classify 租金預
             // 檢行先按性質分，呢度係後備；津貼薪金唔
             // 入呢排，歸薪金）。
-            + rentExpenseKeywords
-            + rentIncomeKeywords),
+            k += rentExpenseKeywords
+            k += rentIncomeKeywords
+            return k
+        }()))
         // Round17 利是／人情歸社交（同種子數據一致），以前跌做其他。
         // Round25：婚禮開支／禮金收入一律社交（預檢喺 classify
         // 行先，呢度係商戶名本身中婚禮字眼嗰陣嘅後備）。
-        (.social, ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"]
-            + weddingCategoryKeywords
+        v.append((.social, {
+            var k: [String] = []
+            k += ["利是", "紅包", "人情", "帛金", "賀禮", "滿月酒", "飲宴"]
+            k += weddingCategoryKeywords
             // Round26：滿月／百日宴歸社交（跟滿月酒一致）。
-            + babySocialKeywords
+            k += babySocialKeywords
             // Round38：殯儀費／龕位／花圈同收到帛金／退款
             // 商戶名預設社交（classify 喪禮預檢行先，呢度
             // 係後備；殮葬費津貼唔入呢排，歸薪金）。
-            + funeralExpenseKeywords + funeralIncomeKeywords
+            k += funeralExpenseKeywords
+            k += funeralIncomeKeywords
             // Round43：壽宴生日宴入伙宴商戶名預設社交
             // （classify 餐飲預檢行先，呢度係後備）。
-            + diningSocialKeywords
+            k += diningSocialKeywords
             // Round52：利是聚會派對送禮夾錢／收利是
             // 退款商戶名預設社交（classify 社交預檢行
             // 先，呢度係後備；津貼開工利是唔入呢排，
             // 歸薪金）。
-            + socialExpenseKeywords
-            + socialIncomeKeywords),
+            k += socialExpenseKeywords
+            k += socialIncomeKeywords
+            return k
+        }()))
         // Round39：律師費／訴訟費／賠償金商戶名預設其他
         // （classify 法律預檢行先，呢度係後備，排最後唔
         // 搶買樓律師費家居／移民律師費雜費／證婚律師費
         // 社交／定額罰款交通／圖書館罰款教育）。
-        (.other, legalExpenseKeywords + legalIncomeKeywords)
-    ]
+        v.append((.other, {
+            var k: [String] = []
+            k += legalExpenseKeywords
+            k += legalIncomeKeywords
+            return k
+        }()))
+        return v
+    }()
 
     /// 付款方式字：分類嗰陣要剔走，付款方式唔參與分類。
     private static let paymentMethodWords = [
@@ -18049,277 +18153,346 @@ enum BankMessageParser {
                 : haystack.replacingOccurrences(of: word, with: " ")
         }
         // 次序重要：超市／交通要喺購物之前判斷。
-        let rules: [(ExpenseCategory, [String])] = [
-            (.subscription, ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃",
-                             "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱"]
-             // Round55：訂閱費自動續訂影視音樂雲端軟
-             // 件 AI 遊戲報紙雜誌／退款全文鏡像（未知
-             // 商戶靠全文分類）；津貼排喺下面薪金，訂
-             // 閱津貼靠訂閱預檢先判薪金。
-             + subscriptionExpenseKeywords
-             + subscriptionIncomeKeywords),
+        // Round33 compile-time：closure-append 形式（語意同原本
+        // `a + b + c` 串連完全一樣，元素／次序不變），避免長串連
+        // 表令 type checker solver timeout。加新表請加多行 append。
+        let rules: [(ExpenseCategory, [String])] = {
+            var v: [(ExpenseCategory, [String])] = []
+            v.append((.subscription, {
+                var k: [String] = []
+                k += ["netflix", "spotify", "youtube premium", "icloud", "訂閱", "月費計劃",
+                    "canva", "figma", "notion", "chatgpt", "軟件訂閱", "軟體訂閱"]
+                // Round55：訂閱費自動續訂影視音樂雲端軟
+                // 件 AI 遊戲報紙雜誌／退款全文鏡像（未知
+                // 商戶靠全文分類）；津貼排喺下面薪金，訂
+                // 閱津貼靠訂閱預檢先判薪金。
+                k += subscriptionExpenseKeywords
+                k += subscriptionIncomeKeywords
+                return k
+            }()))
             // Round36：外傭全文鏡像（未知商戶靠全文分類）；
             // 排喺薪金之前，外傭月薪／膳食津貼唔會變自己
             // 收入，裸膳食津貼冇外傭字眼照歸薪金。
-            (.home, domesticHelperCategoryKeywords),
-            (.salary, salaryKeywords),
+            v.append((.home, domesticHelperCategoryKeywords))
+            v.append((.salary, salaryKeywords))
             // Round34：移民全文鏡像（未知商戶靠全文分類）；
             // 津貼排喺上面薪金，移民津貼唔會變雜費支出。
-            (.misc, immigrationCategoryKeywords),
+            v.append((.misc, immigrationCategoryKeywords))
             // Round35：護老全文鏡像（未知商戶靠全文分類）；
             // 津貼排喺上面薪金，照顧者津貼唔會變醫療支出，
             // 院舍按金排喺下面搬屋家居之前。
-            (.medical, elderlyCareCategoryKeywords),
+            v.append((.medical, elderlyCareCategoryKeywords))
             // Round21：營運開支全文鏡像（未知商戶靠全文分類）；
             // 收入字眼預檢喺上面，平台結算入賬唔會變雜費支出。
-            (.misc, gigBusinessExpenseKeywords
-             // Round47：零售租金人工全文鏡像（未知商戶靠
-             // 全文分類）。
-             + shoppingBusinessKeywords
-             // Round48：娛樂場所租金人工全文鏡像（未
-             // 知商戶靠全文分類）。
-             + entertainmentBusinessKeywords
-             // Round49：美容院髮廊租金人工全文鏡像
-             // （未知商戶靠全文分類）。
-             + beautyBusinessKeywords
-             // Round50：診所醫院藥房租金人工全文鏡
-             // 像（未知商戶靠全文分類）。
-             + medicalBusinessKeywords
-            // Round51：寵物店獸醫診所租金人工商戶名
-            // 預設雜費支出（classify 寵物預檢行先按性
-            // 質分，呢度係後備）。
-            + petBusinessKeywords
-             // Round52：派對聚會場地租金人工全文鏡像
-             // （未知商戶靠全文分類）。
-             + socialBusinessKeywords
-             // Round53：培訓教育中心租金人工企業培訓
-             // 全文鏡像（未知商戶靠全文分類）。
-             + educationBusinessKeywords
-             // Round54：旅行社酒店租金人工企業出差
-             // 全文鏡像（未知商戶靠全文分類）。
-             + travelBusinessKeywords
-             // Round57：人工成本招聘費全文鏡像（未知
-             // 商戶靠全文分類）；薪金排喺上面，人工成
-             // 本靠薪金預檢先判雜費，唔會變收入。
-             + salaryBusinessKeywords
-             // Round55：訂閱平台串流公司租金人工全文
-             // 鏡像（未知商戶靠全文分類）。
-             + subscriptionBusinessKeywords
-             // Round56：寫字樓商用租金全文鏡像（未知
-             // 商戶靠全文分類）。
-             + rentBusinessKeywords),
+            v.append((.misc, {
+                var k: [String] = []
+                k += gigBusinessExpenseKeywords
+                // Round47：零售租金人工全文鏡像（未知商戶靠
+                // 全文分類）。
+                k += shoppingBusinessKeywords
+                // Round48：娛樂場所租金人工全文鏡像（未
+                // 知商戶靠全文分類）。
+                k += entertainmentBusinessKeywords
+                // Round49：美容院髮廊租金人工全文鏡像
+                // （未知商戶靠全文分類）。
+                k += beautyBusinessKeywords
+                // Round50：診所醫院藥房租金人工全文鏡
+                // 像（未知商戶靠全文分類）。
+                k += medicalBusinessKeywords
+                // Round51：寵物店獸醫診所租金人工商戶名
+                // 預設雜費支出（classify 寵物預檢行先按性
+                // 質分，呢度係後備）。
+                k += petBusinessKeywords
+                // Round52：派對聚會場地租金人工全文鏡像
+                // （未知商戶靠全文分類）。
+                k += socialBusinessKeywords
+                // Round53：培訓教育中心租金人工企業培訓
+                // 全文鏡像（未知商戶靠全文分類）。
+                k += educationBusinessKeywords
+                // Round54：旅行社酒店租金人工企業出差
+                // 全文鏡像（未知商戶靠全文分類）。
+                k += travelBusinessKeywords
+                // Round57：人工成本招聘費全文鏡像（未知
+                // 商戶靠全文分類）；薪金排喺上面，人工成
+                // 本靠薪金預檢先判雜費，唔會變收入。
+                k += salaryBusinessKeywords
+                // Round55：訂閱平台串流公司租金人工全文
+                // 鏡像（未知商戶靠全文分類）。
+                k += subscriptionBusinessKeywords
+                // Round56：寫字樓商用租金全文鏡像（未知
+                // 商戶靠全文分類）。
+                k += rentBusinessKeywords
+                return k
+            }()))
             // Round18：明確寵物字眼排喺超市／交通／餐飲之前——
             // 「貓奶粉」唔係超市奶粉、「pet food」唔係餐飲 food、
             // 「寵物的士」唔係一般交通。裸「寵物」留返下面，唔搶餐廳訊息。
-            (.misc, ["寵物美容", "寵物沖涼", "動物醫院", "動物診所", "動物醫療",
-                     "獸醫", "愛護動物協會", "spca", "veterinary",
-                     "animal hospital", "animal clinic", "vet clinic",
-                     "pet grooming", "pet boarding", "pet hotel",
-                     "pet insurance", "寵物保險", "寵物寄宿", "寵物寄養",
-                     "寵物酒店", "寵物的士", "pet taxi",
-                     "貓糧", "狗糧", "貓砂", "貓奶粉", "狗奶粉",
-                     "寵物食品", "寵物用品", "貓罐頭", "狗罐頭",
-                     "pet food", "pet shop", "petshop", "q-pets",
-                     "whiskers n paws", "petkit", "小佩"]),
+            v.append((.misc, ["寵物美容", "寵物沖涼", "動物醫院", "動物診所", "動物醫療",
+                "獸醫", "愛護動物協會", "spca", "veterinary",
+                "animal hospital", "animal clinic", "vet clinic",
+                "pet grooming", "pet boarding", "pet hotel",
+                "pet insurance", "寵物保險", "寵物寄宿", "寵物寄養",
+                "寵物酒店", "寵物的士", "pet taxi",
+                "貓糧", "狗糧", "貓砂", "貓奶粉", "狗奶粉",
+                "寵物食品", "寵物用品", "貓罐頭", "狗罐頭",
+                "pet food", "pet shop", "petshop", "q-pets",
+                "whiskers n paws", "petkit", "小佩"]))
             // Round19：明確長者照顧字眼排喺超市／餐飲之前——
             // 「成人尿片／營養奶粉」唔係超市、「送飯服務」唔係
             // 餐飲 food、「住院保險」唔係家居一般保險（家居排喺
             // 下面）。津貼排喺上面：照顧者津貼照歸薪金收入。
-            (.medical, ["護老院", "安老院", "老人院", "日間護理",
-                        "長者護理", "陪診", "私家看護", "上門護理",
-                        "家居照顧", "長者中心", "長者健康", "平安鐘",
-                        "長者安居", "耆康", "送飯服務", "成人尿片",
-                        "成人紙尿", "營養奶粉", "營養補充", "安素",
-                        "加營素", "助聽器", "輪椅", "配眼鏡",
-                        "老花眼鏡", "住院保險", "危疾保險", "自願醫保",
-                        "醫療券", "nursing home", "elderly care",
-                        "hearing aid", "wheelchair"]),
-            (.convenience, ["7-eleven", "7-11", "7仔", "circle k", "circlek", "ok便利店", "ok 便利店", "便利店", "vango", "van go"]),
-            (.supermarket, ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]
-             + babySupermarketKeywords
-             // Round43：買餸餸菜食材全文鏡像（未知商戶靠
-             // 全文分類）；餐廳入貨靠餐飲預檢先判雜費。
-             + diningSupermarketKeywords
-             // Round44：買餸品牌／食材日用品全文鏡像（未
-             // 知商戶靠全文分類）；超市入貨靠買餸預檢先判
-             // 雜費，餐飲即食靠餐飲預檢先判餐飲。
-             + groceryBrandKeywords
-             + groceryExpenseKeywords),
-            (.transport, ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking", "lalamove", "gogox", "電單車"]
-             // Round22：養車開支全文鏡像（未知商戶靠全文分類）；
-             // 排喺餐飲／家居保險之前，車保／汽車美容唔俾搶走。
-             + carExpenseKeywords
-             // Round45：日常交通品牌／車費月票全文鏡像
-             // （未知商戶靠全文分類）；的士車租靠交通預檢
-             // 先判雜費，婚車校巴靠預檢排除跟返社交教育。
-             + transportBrandKeywords
-             + transportExpenseKeywords
-             // Round54：機票航班航空公司／退款全文
-             // 鏡像（未知商戶靠全文分類）；津貼排喺上
-             // 面薪金，旅遊津貼唔會變交通支出。
-             + travelTransportKeywords
-             + travelTransportIncomeKeywords),
-            (.dining, ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "espresso", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂", "小食部"]
-             // Round43：餐飲品牌／泛稱菜式餐種全文鏡像
-             // （未知商戶靠全文分類）；買餸超市排喺上面，
-             // 廚具購物靠餐飲預檢先判。
-             + diningBrandKeywords + diningExpenseKeywords),
+            v.append((.medical, ["護老院", "安老院", "老人院", "日間護理",
+                "長者護理", "陪診", "私家看護", "上門護理",
+                "家居照顧", "長者中心", "長者健康", "平安鐘",
+                "長者安居", "耆康", "送飯服務", "成人尿片",
+                "成人紙尿", "營養奶粉", "營養補充", "安素",
+                "加營素", "助聽器", "輪椅", "配眼鏡",
+                "老花眼鏡", "住院保險", "危疾保險", "自願醫保",
+                "醫療券", "nursing home", "elderly care",
+                "hearing aid", "wheelchair"]))
+            v.append((.convenience, ["7-eleven", "7-11", "7仔", "circle k", "circlek", "ok便利店", "ok 便利店", "便利店", "vango", "van go"]))
+            v.append((.supermarket, {
+                var k: [String] = []
+                k += ["百佳", "惠康", "超市", "超級市場", "supermarket", "marketplace", "market place", "一田", "aeon", "759", "大生", "city'super", "citysuper", "wellcome", "parknshop", "yata", "donki", "tesco", "街市", "佳寶", "優品360", "華潤萬家", "雜貨", "買餸", "奶粉", "尿片"]
+                k += babySupermarketKeywords
+                // Round43：買餸餸菜食材全文鏡像（未知商戶靠
+                // 全文分類）；餐廳入貨靠餐飲預檢先判雜費。
+                k += diningSupermarketKeywords
+                // Round44：買餸品牌／食材日用品全文鏡像（未
+                // 知商戶靠全文分類）；超市入貨靠買餸預檢先判
+                // 雜費，餐飲即食靠餐飲預檢先判餐飲。
+                k += groceryBrandKeywords
+                k += groceryExpenseKeywords
+                return k
+            }()))
+            v.append((.transport, {
+                var k: [String] = []
+                k += ["mtr", "港鐵", "八達通", "octopus", "巴士", "九巴", "城巴", "的士", "taxi", "uber", "停車", "泊車", "隧道", "油站", "加油", "petrol", "小巴", "電車", "渡輪", "天星", "kmb", "citybus", "tramways", "star ferry", "hktaxi", "shell", "易通行", "tunnel", "toll", "parking", "lalamove", "gogox", "電單車"]
+                // Round22：養車開支全文鏡像（未知商戶靠全文分類）；
+                // 排喺餐飲／家居保險之前，車保／汽車美容唔俾搶走。
+                k += carExpenseKeywords
+                // Round45：日常交通品牌／車費月票全文鏡像
+                // （未知商戶靠全文分類）；的士車租靠交通預檢
+                // 先判雜費，婚車校巴靠預檢排除跟返社交教育。
+                k += transportBrandKeywords
+                k += transportExpenseKeywords
+                // Round54：機票航班航空公司／退款全文
+                // 鏡像（未知商戶靠全文分類）；津貼排喺上
+                // 面薪金，旅遊津貼唔會變交通支出。
+                k += travelTransportKeywords
+                k += travelTransportIncomeKeywords
+                return k
+            }()))
+            v.append((.dining, {
+                var k: [String] = []
+                k += ["餐廳", "茶餐廳", "酒樓", "麥當勞", "mcdonald", "starbucks", "星巴克", "咖啡", "coffee", "espresso", "cafe", "foodpanda", "food panda", "deliveroo", "keeta", "壽司", "拉麵", "restaurant", "麵包", "bakery", "快餐", "外賣", "kfc", "pizza", "大家樂", "大快活", "美心", "food", "冰室", "冰廳", "燒味", "燒臘", "粉麵", "米線", "雲吞", "車仔麵", "壽司郎", "sushiro", "韓燒", "韓烤", "燒肉", "火鍋", "邊爐", "牛大人", "海底撈", "手搖", "茶飲", "珍珠奶茶", "貢茶", "喜茶", "飯堂", "小食部"]
+                // Round43：餐飲品牌／泛稱菜式餐種全文鏡像
+                // （未知商戶靠全文分類）；買餸超市排喺上面，
+                // 廚具購物靠餐飲預檢先判。
+                k += diningBrandKeywords
+                k += diningExpenseKeywords
+                return k
+            }()))
             // 寵物排醫療之前：寵物醫院／獸醫歸雜費（明確字眼已喺上面先判）。
-            (.misc, ["寵物", "-pets", " pets", "pets ", "petsorder",
-                     "pet store", "pet supplies", "pet care",
-                     "逗貓棒", "貓抓板", "貓爬架", "狗尿墊", "豆腐砂",
-                     "royal canin", "orijen", "whiskas", "pedigree",
-                     "purina", "動物領養"]
-             // Round51：寵物品牌／毛孩貓糧獸醫寵物美
-             // 容寄宿／退款全文鏡像（未知商戶靠全文分
-             // 類）。
-             + petBrandKeywords
-             + petExpenseKeywords
-             + petIncomeKeywords),
-            (.medical, ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental", "物理治療", "physio", "physical therapy", "針灸", "中藥", "余仁生", "位元堂", "華潤堂",
-                        // Round19：門診覆診／檢查／復康／慢性病用品。
-                        "門診", "急症室", "覆診", "住院", "手術", "配藥",
-                        "藥物", "驗血", "身體檢查", "健康檢查", "體檢",
-                        "磁力共振", "超聲波", "大腸鏡", "胃鏡", "心電圖",
-                        "職業治療", "言語治療", "復康", "護理中心",
-                        "老人科", "老年科", "假牙", "白內障", "助行器",
-                        "血壓計", "血糖試紙", "保健品", "疫苗",
-                        "衞生署", "衛生署", "醫管局",
-                        "health check", "blood test", "rehabilitation"]
-             // Round50：醫療機構／睇醫生診金藥費牙
-             // 醫中醫體檢疫苗全文鏡像（未知商戶靠全
-             // 文分類）。
-             + medicalBrandKeywords
-             + medicalExpenseKeywords
-             + medicalIncomeKeywords),
+            v.append((.misc, {
+                var k: [String] = []
+                k += ["寵物", "-pets", " pets", "pets ", "petsorder",
+                    "pet store", "pet supplies", "pet care",
+                    "逗貓棒", "貓抓板", "貓爬架", "狗尿墊", "豆腐砂",
+                    "royal canin", "orijen", "whiskas", "pedigree",
+                    "purina", "動物領養"]
+                // Round51：寵物品牌／毛孩貓糧獸醫寵物美
+                // 容寄宿／退款全文鏡像（未知商戶靠全文分
+                // 類）。
+                k += petBrandKeywords
+                k += petExpenseKeywords
+                k += petIncomeKeywords
+                return k
+            }()))
+            v.append((.medical, {
+                var k: [String] = []
+                k += ["醫院", "診所", "藥房", "醫生", "牙科", "牙醫", "clinic", "hospital", "pharmacy", "醫療", "中醫", "dental", "物理治療", "physio", "physical therapy", "針灸", "中藥", "余仁生", "位元堂", "華潤堂",
+                    // Round19：門診覆診／檢查／復康／慢性病用品。
+                    "門診", "急症室", "覆診", "住院", "手術", "配藥",
+                    "藥物", "驗血", "身體檢查", "健康檢查", "體檢",
+                    "磁力共振", "超聲波", "大腸鏡", "胃鏡", "心電圖",
+                    "職業治療", "言語治療", "復康", "護理中心",
+                    "老人科", "老年科", "假牙", "白內障", "助行器",
+                    "血壓計", "血糖試紙", "保健品", "疫苗",
+                    "衞生署", "衛生署", "醫管局",
+                    "health check", "blood test", "rehabilitation"]
+                // Round50：醫療機構／睇醫生診金藥費牙
+                // 醫中醫體檢疫苗全文鏡像（未知商戶靠全
+                // 文分類）。
+                k += medicalBrandKeywords
+                k += medicalExpenseKeywords
+                k += medicalIncomeKeywords
+                return k
+            }()))
             // Round20：學生開支全文鏡像（未知商戶靠全文分類）；
             // 津貼／獎學金排喺上面薪金，書簿津貼唔會變教育支出，
             // 學校飯堂／小食部排喺上面餐飲，學生保險排喺家居
             // 一般保險之前。
-            (.education, ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書店", "書局", "誠品", "eslite", "bookstore", "文具", "書簿", "校車", "托兒", "興趣班",
-                          "小學", "中學", "幼兒園", "學院", "書院", "專上學院",
-                          "職業訓練局", "副學士", "高級文憑", "學士學位",
-                          "留位費", "入學申請", "申請入學", "入學註冊",
-                          "學分費", "科目費", "實驗費", "學生證", "學生保險",
-                          "學童保險", "學生貸款", "學貸",
-                          "校服", "體育服", "校呔", "書包", "教科書", "參考書",
-                          "練習簿", "作業簿", "功課簿", "默書簿", "生字簿", "書展",
-                          "校巴", "保姆車", "學生接送", "午膳費", "膳食費",
-                          "課後託管", "學童託管",
-                          "功課輔導", "功課班", "補習老師", "私人補習", "溫習班",
-                          "操卷班", "呈分試", "升中面試", "面試班",
-                          "英語班", "英文班", "數學班", "中文班", "普通話班",
-                          "編程班", "音樂班", "鋼琴班", "小提琴班", "游泳班",
-                          "畫班", "舞蹈班", "芭蕾舞班", "跆拳道班", "空手道班",
-                          "棋藝班", "科學班", "stem班", "電子學習", "網上學習",
-                          "考試費", "考試報名", "考評局", "hkeaa", "hkdse",
-                          "dse考試", "ielts", "toefl", "雅思", "托福",
-                          "tutorial", "tutoring",
-                          "課外活動", "校外活動", "交流團", "遊學團", "考察團",
-                          "學校旅行", "畢業袍", "畢業相", "畢業禮", "謝師宴",
-                          "迎新營", "宿營", "學會費", "學生會費",
-                          "學生宿舍", "宿舍費", "宿費", "student hall", "hall fee",
-                          "影印費", "列印費", "打印費", "圖書館罰款"]
-             // Round37：學校全文鏡像（未知商戶靠全文分類）；
-             // 津貼排喺上面薪金，學生津貼唔會變教育支出。
-             + schoolExpenseKeywords + schoolRefundKeywords
-             // Round43：烹飪班廚藝課程全文鏡像（未知商戶
-             // 靠全文分類）。
-             + diningEducationKeywords
-             // Round53：教育開支網課培訓進修教材講座／
-             // 退款全文鏡像（未知商戶靠全文分類）；津貼
-             // 排喺上面薪金，教育津貼唔會變教育支出。
-             + educationExpenseKeywords
-             + educationIncomeKeywords),
+            v.append((.education, {
+                var k: [String] = []
+                k += ["學費", "學校", "幼稚園", "補習", "教育", "課程", "大學", "school", "tuition", "kindergarten", "書店", "書局", "誠品", "eslite", "bookstore", "文具", "書簿", "校車", "托兒", "興趣班",
+                    "小學", "中學", "幼兒園", "學院", "書院", "專上學院",
+                    "職業訓練局", "副學士", "高級文憑", "學士學位",
+                    "留位費", "入學申請", "申請入學", "入學註冊",
+                    "學分費", "科目費", "實驗費", "學生證", "學生保險",
+                    "學童保險", "學生貸款", "學貸",
+                    "校服", "體育服", "校呔", "書包", "教科書", "參考書",
+                    "練習簿", "作業簿", "功課簿", "默書簿", "生字簿", "書展",
+                    "校巴", "保姆車", "學生接送", "午膳費", "膳食費",
+                    "課後託管", "學童託管",
+                    "功課輔導", "功課班", "補習老師", "私人補習", "溫習班",
+                    "操卷班", "呈分試", "升中面試", "面試班",
+                    "英語班", "英文班", "數學班", "中文班", "普通話班",
+                    "編程班", "音樂班", "鋼琴班", "小提琴班", "游泳班",
+                    "畫班", "舞蹈班", "芭蕾舞班", "跆拳道班", "空手道班",
+                    "棋藝班", "科學班", "stem班", "電子學習", "網上學習",
+                    "考試費", "考試報名", "考評局", "hkeaa", "hkdse",
+                    "dse考試", "ielts", "toefl", "雅思", "托福",
+                    "tutorial", "tutoring",
+                    "課外活動", "校外活動", "交流團", "遊學團", "考察團",
+                    "學校旅行", "畢業袍", "畢業相", "畢業禮", "謝師宴",
+                    "迎新營", "宿營", "學會費", "學生會費",
+                    "學生宿舍", "宿舍費", "宿費", "student hall", "hall fee",
+                    "影印費", "列印費", "打印費", "圖書館罰款"]
+                // Round37：學校全文鏡像（未知商戶靠全文分類）；
+                // 津貼排喺上面薪金，學生津貼唔會變教育支出。
+                k += schoolExpenseKeywords
+                k += schoolRefundKeywords
+                // Round43：烹飪班廚藝課程全文鏡像（未知商戶
+                // 靠全文分類）。
+                k += diningEducationKeywords
+                // Round53：教育開支網課培訓進修教材講座／
+                // 退款全文鏡像（未知商戶靠全文分類）；津貼
+                // 排喺上面薪金，教育津貼唔會變教育支出。
+                k += educationExpenseKeywords
+                k += educationIncomeKeywords
+                return k
+            }()))
             // 傢俬／IKEA 歸購物（同商戶表一致），家居保險等仍歸家居水電。
             // Round23：業主開支全文鏡像（未知商戶靠全文分類）。
-            (.home, ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "hong kong electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
-             + homeownerExpenseKeywords + babyHomeKeywords
-             // Round27：裝修工程全文鏡像（未知商戶靠全文
-             // 分類）；家居排喺購物之前，油漆工程唔俾
-             // 油漆材料搶走。
-             + renovationHomeTableKeywords
-             // Round33：搬屋全文鏡像（未知商戶靠全文分類）。
-             + movingCategoryKeywords
-             // Round46：水電煤寬頻電話全文鏡像（未知商戶
-             // 靠全文分類）；商舖水電靠水電預檢先判雜費，
-             // 充電上網費津貼靠預檢排除跟返交通薪金。
-             + utilitiesCategoryKeywords
-             // Round56：住宅租金交租／租金退款收租全
-             // 文鏡像（未知商戶靠全文分類）；津貼排喺
-             // 上面薪金，租金津貼唔會變家居支出。
-             + rentExpenseKeywords
-             + rentIncomeKeywords),
+            v.append((.home, {
+                var k: [String] = []
+                k += ["中電", "港燈", "煤氣", "水務", "電費", "水費", "煤氣費", "寬頻", "broadband", "電話費", "管理費", "租金", "家居", "clp", "hk electric", "hong kong electric", "towngas", "water supplies", "hkbn", "smartone", "保險", "保費", "差餉", "地租", "地政總署", "insurance", "management fee", "家用", "交租", "房租", "供樓", "按揭", "水電煤", "家傭", "外傭", "孝親", "供養父母", "贍養費", "零用錢"]
+                k += homeownerExpenseKeywords
+                k += babyHomeKeywords
+                // Round27：裝修工程全文鏡像（未知商戶靠全文
+                // 分類）；家居排喺購物之前，油漆工程唔俾
+                // 油漆材料搶走。
+                k += renovationHomeTableKeywords
+                // Round33：搬屋全文鏡像（未知商戶靠全文分類）。
+                k += movingCategoryKeywords
+                // Round46：水電煤寬頻電話全文鏡像（未知商戶
+                // 靠全文分類）；商舖水電靠水電預檢先判雜費，
+                // 充電上網費津貼靠預檢排除跟返交通薪金。
+                k += utilitiesCategoryKeywords
+                // Round56：住宅租金交租／租金退款收租全
+                // 文鏡像（未知商戶靠全文分類）；津貼排喺
+                // 上面薪金，租金津貼唔會變家居支出。
+                k += rentExpenseKeywords
+                k += rentIncomeKeywords
+                return k
+            }()))
             // Round25：婚禮全文鏡像（未知商戶靠全文分類）。
-            (.social, ["利是", "紅包", "人情", "帛金", "賀禮"]
-                + weddingCategoryKeywords + babySocialKeywords
+            v.append((.social, {
+                var k: [String] = []
+                k += ["利是", "紅包", "人情", "帛金", "賀禮"]
+                k += weddingCategoryKeywords
+                k += babySocialKeywords
                 // Round38：喪禮全文鏡像（未知商戶靠全文
                 // 分類）；津貼排喺上面薪金，殮葬費津貼唔
                 // 會變社交支出。
-                + funeralExpenseKeywords + funeralIncomeKeywords
+                k += funeralExpenseKeywords
+                k += funeralIncomeKeywords
                 // Round43：壽宴生日宴全文鏡像（未知商戶靠
                 // 全文分類）。
-                + diningSocialKeywords
+                k += diningSocialKeywords
                 // Round52：利是聚會派對送禮夾錢／收利
                 // 是退款全文鏡像（未知商戶靠全文分
                 // 類）。
-                + socialExpenseKeywords
-                + socialIncomeKeywords),
+                k += socialExpenseKeywords
+                k += socialIncomeKeywords
+                return k
+            }()))
             // Round39：法律全文鏡像（未知商戶靠全文分
             // 類）；教育排喺上面，法律課程唔會變其他。
-            (.other, legalCategoryKeywords),
+            v.append((.other, legalCategoryKeywords))
             // Round41：健身全文鏡像（未知商戶靠全文分
             // 類）；用品購物排喺下面，瑜伽墊靠健身預檢先
             // 判購物，唔會俾呢度「瑜伽」搶做娛樂。
-            (.entertainment, ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]
-             + fitnessBrandKeywords + fitnessEntertainmentKeywords
-             // Round42：興趣活動全文鏡像（未知商戶靠全文
-             // 分類）；用品購物排喺下面，鋼琴靠興趣預檢先
-             // 判購物，唔會俾呢度「鋼琴堂」搶做娛樂。
-             + hobbyEntertainmentKeywords
-             // Round48：戲院演唱會主題公園 KTV 機舖
-             // 課金全文鏡像（未知商戶靠全文分類）；串
-             // 流訂閱排喺上面，Netflix 唔會俾呢度搶做
-             // 娛樂，周邊購物靠娛樂預檢先判。
-             + entertainmentBrandKeywords
-             + entertainmentExpenseKeywords
-             + entertainmentIncomeKeywords
-             // Round54：旅行開支酒店旅行團景點郵輪
-             // ／退款全文鏡像（未知商戶靠全文分
-             // 類）；津貼排喺上面薪金，旅遊津貼唔會
-             // 變娛樂支出。
-             + travelLeisureKeywords
-             + travelLeisureIncomeKeywords),
-            (.beauty, ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]
-             // Round47：化妝品護膚品香水全文鏡像（未知商
-             // 戶靠全文分類）。
-             + shoppingBeautyKeywords
-             // Round49：美容品牌／剪髮染髮美甲脫毛醫
-             // 美全文鏡像（未知商戶靠全文分類）。
-             + beautyBrandKeywords
-             + beautyExpenseKeywords
-             + beautyIncomeKeywords),
-            (.clothing, babyClothingKeywords
-             // Round47：買衫衫褲鞋襪手袋全文鏡像（未知商
-             // 戶靠全文分類）。
-             + shoppingClothingKeywords),
-            (.shopping, ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"]
-             + babyShoppingKeywords + renovationShoppingKeywords
-             // Round42：興趣用品全文鏡像（未知商戶靠全文
-             // 分類）；活動娛樂排喺上面，鋼琴堂靠興趣預檢
-             // 先判娛樂。
-             + hobbyBrandKeywords + hobbyShoppingKeywords
-             // Round43：廚具餐具咖啡豆全文鏡像（未知商戶
-             // 靠全文分類）；餐飲排喺上面，星巴克買咖啡
-             // 豆靠餐飲預檢先判餐飲。
-             + diningShoppingKeywords
-             // Round47：百貨商場網購電器品牌／購物泛稱／
-             // 退款全文鏡像（未知商戶靠全文分類）；服飾美
-             // 容排喺上面，買衫化妝品靠購物預檢先判。
-             + shoppingBrandKeywords
-             + shoppingExpenseKeywords
-             + shoppingIncomeKeywords)
-        ]
+            v.append((.entertainment, {
+                var k: [String] = []
+                k += ["netflix", "spotify", "戲院", "cinema", "電影", "steam", "playstation", "nintendo", "迪士尼", "海洋公園", "youtube", "apple.com/bill", "itunes", "遊戲", "影院", "電影院", "ktv店", "ktv房", " ktv", "ktv ", "卡拉ok", "karaoke", "健身中心", "健身室", "fitness", "gym", "舒適堡"]
+                k += fitnessBrandKeywords
+                k += fitnessEntertainmentKeywords
+                // Round42：興趣活動全文鏡像（未知商戶靠全文
+                // 分類）；用品購物排喺下面，鋼琴靠興趣預檢先
+                // 判購物，唔會俾呢度「鋼琴堂」搶做娛樂。
+                k += hobbyEntertainmentKeywords
+                // Round48：戲院演唱會主題公園 KTV 機舖
+                // 課金全文鏡像（未知商戶靠全文分類）；串
+                // 流訂閱排喺上面，Netflix 唔會俾呢度搶做
+                // 娛樂，周邊購物靠娛樂預檢先判。
+                k += entertainmentBrandKeywords
+                k += entertainmentExpenseKeywords
+                k += entertainmentIncomeKeywords
+                // Round54：旅行開支酒店旅行團景點郵輪
+                // ／退款全文鏡像（未知商戶靠全文分
+                // 類）；津貼排喺上面薪金，旅遊津貼唔會
+                // 變娛樂支出。
+                k += travelLeisureKeywords
+                k += travelLeisureIncomeKeywords
+                return k
+            }()))
+            v.append((.beauty, {
+                var k: [String] = []
+                k += ["美容", "美甲", "salon", "理髮", "髮型", "髮廊", "美髮", "barber", "化妝品", "護膚", "facial"]
+                // Round47：化妝品護膚品香水全文鏡像（未知商
+                // 戶靠全文分類）。
+                k += shoppingBeautyKeywords
+                // Round49：美容品牌／剪髮染髮美甲脫毛醫
+                // 美全文鏡像（未知商戶靠全文分類）。
+                k += beautyBrandKeywords
+                k += beautyExpenseKeywords
+                k += beautyIncomeKeywords
+                return k
+            }()))
+            v.append((.clothing, {
+                var k: [String] = []
+                k += babyClothingKeywords
+                // Round47：買衫衫褲鞋襪手袋全文鏡像（未知商
+                // 戶靠全文分類）。
+                k += shoppingClothingKeywords
+                return k
+            }()))
+            v.append((.shopping, {
+                var k: [String] = []
+                k += ["莎莎", "萬寧", "屈臣氏", "amazon", "taobao", "淘寶", "拼多多", "pinduoduo", "hktvmall", "hk tv mall", "zalora", "uniqlo", "zara", "購物", "百貨", "apple store", "豐澤", "百老匯", "電器", "watsons", "mannings", "sasa", "fortress", "蘇寧", "suning", "傢俬", "家具", "furniture", "ikea", "宜家", "實惠家居", "pricerite", "迪卡儂", "decathlon", "健身用品", "運動用品", "體育用品", "玩具", "樂高", "lego", "攝影器材", "器材費", "相機", "鏡頭"]
+                k += babyShoppingKeywords
+                k += renovationShoppingKeywords
+                // Round42：興趣用品全文鏡像（未知商戶靠全文
+                // 分類）；活動娛樂排喺上面，鋼琴堂靠興趣預檢
+                // 先判娛樂。
+                k += hobbyBrandKeywords
+                k += hobbyShoppingKeywords
+                // Round43：廚具餐具咖啡豆全文鏡像（未知商戶
+                // 靠全文分類）；餐飲排喺上面，星巴克買咖啡
+                // 豆靠餐飲預檢先判餐飲。
+                k += diningShoppingKeywords
+                // Round47：百貨商場網購電器品牌／購物泛稱／
+                // 退款全文鏡像（未知商戶靠全文分類）；服飾美
+                // 容排喺上面，買衫化妝品靠購物預檢先判。
+                k += shoppingBrandKeywords
+                k += shoppingExpenseKeywords
+                k += shoppingIncomeKeywords
+                return k
+            }()))
+            return v
+        }()
         for (category, keywords) in rules where containsAny(haystack, keywords) {
             return category
         }
@@ -21632,347 +21805,385 @@ enum BankMessageParser {
         return false
     }
 
-    private static let expenseKeywords = [
-        "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "購物", "繳費", "繳稅",
-        "轉出", "提款", "還款", "增值", "交易",
-        "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment", "approved",
-        // Round66：沖正／拒付／兌現係交易字眼（方向之後
-        // 覆寫，唔好俾純結餘判斷吞咗）。
-        "沖正", "拒付", "兌現", "chargeback", "reversal"
-        // Round24：投資買賣／費用都係交易字眼（買賣方向之後
-        // 覆寫做轉賬，呢度只係唔好俾純結餘判斷吞咗）。
-        // Round25：婚禮開支都係交易字眼（方向之後覆寫做支出）。
-    ] + investmentBuyKeywords + investmentSellKeywords + investmentFeeKeywords
-        + weddingExpenseKeywords + babyExpenseKeywords
-        + renovationExpenseKeywords
+    // Round33 compile-time：closure-append 形式（語意同原本
+    // `a + b + c` 串連完全一樣，元素／次序不變），避免長串連
+    // 表令 type checker solver timeout。加新表請加多行 append。
+    private static let expenseKeywords: [String] = {
+        var v: [String] = [
+            "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "購物", "繳費", "繳稅",
+            "轉出", "提款", "還款", "增值", "交易",
+            "purchase", "spent", "debited", "paid", "charged", "withdrawal", "payment", "approved",
+            // Round66：沖正／拒付／兌現係交易字眼（方向之後
+            // 覆寫，唔好俾純結餘判斷吞咗）。
+            "沖正", "拒付", "兌現", "chargeback", "reversal"
+            // Round24：投資買賣／費用都係交易字眼（買賣方向之後
+            // 覆寫做轉賬，呢度只係唔好俾純結餘判斷吞咗）。
+            // Round25：婚禮開支都係交易字眼（方向之後覆寫做支出）。
+        ]
+        v += investmentBuyKeywords
+        v += investmentSellKeywords
+        v += investmentFeeKeywords
+        v += weddingExpenseKeywords
+        v += babyExpenseKeywords
+        v += renovationExpenseKeywords
         // Round28：退休供款保費／歡送宴／提取整合都係交易
         // 字眼（方向之後覆寫，呢度只係唔好俾純結餘判斷吞咗）。
-        + retirementExpenseKeywords + retirementSocialKeywords
-        + retirementTransferKeywords
+        v += retirementExpenseKeywords
+        v += retirementSocialKeywords
+        v += retirementTransferKeywords
         // Round29：緊急基金存入／提取／捐款都係交易字眼
         // （方向之後覆寫，呢度只係唔好俾純結餘判斷吞咗）。
-        + emergencyFundDepositKeywords
-        + emergencyFundWithdrawalKeywords
-        + emergencyFundNameKeywords + emergencyDonationKeywords
+        v += emergencyFundDepositKeywords
+        v += emergencyFundWithdrawalKeywords
+        v += emergencyFundNameKeywords
+        v += emergencyDonationKeywords
         // Round30：還卡數／貸款供款／財務費用／結餘轉戶
         // 都係交易字眼（方向之後覆寫，呢度只係唔好俾
         // 純結餘判斷吞咗）。
-        + debtCardRepaymentKeywords + debtLoanRepaymentKeywords
-        + debtFeeKeywords + debtBalanceTransferKeywords
+        v += debtCardRepaymentKeywords
+        v += debtLoanRepaymentKeywords
+        v += debtFeeKeywords
+        v += debtBalanceTransferKeywords
         // Round31：捐款／月捐／助養都係交易字眼（方向之後
         // 覆寫，呢度只係唔好俾純結餘判斷吞咗）。
-        + charityExpenseKeywords
+        v += charityExpenseKeywords
         // Round32：入貨／檔租都係交易字眼（方向之後覆寫）。
-        + sideHustleExpenseKeywords
+        v += sideHustleExpenseKeywords
         // Round33：搬屋費／倉租／按金都係交易字眼。
-        + movingExpenseKeywords
+        v += movingExpenseKeywords
         // Round34：簽證費／移民顧問費都係交易字眼。
-        + immigrationExpenseKeywords
+        v += immigrationExpenseKeywords
         // Round35：院舍月費／暫託費都係交易字眼。
-        + elderlyCareExpenseKeywords
+        v += elderlyCareExpenseKeywords
         // Round36：外傭月薪／中介費都係交易字眼。
-        + domesticHelperExpenseKeywords
+        v += domesticHelperExpenseKeywords
         // Round37：學校雜費／學校債券都係交易字眼。
-        + schoolExpenseKeywords
+        v += schoolExpenseKeywords
         // Round38：殯儀費／龕位費／帛金都係交易字眼。
-        + funeralExpenseKeywords
+        v += funeralExpenseKeywords
         // Round39：律師費／訴訟費／法庭罰款都係交易字眼。
-        + legalExpenseKeywords
+        v += legalExpenseKeywords
         // Round40：保費／續保／壽險醫保都係交易字眼。
-        + insuranceExpenseKeywords
+        v += insuranceExpenseKeywords
         // Round41：健身月費／瑜伽堂／場地租用都係交易字眼。
-        + fitnessExpenseKeywords
+        v += fitnessExpenseKeywords
         // Round42：工作坊費／興趣堂／營地門票都係交易
         // 字眼。
-        + hobbyExpenseKeywords
+        v += hobbyExpenseKeywords
         // Round43：餐費／茶餐廳／外賣都係交易字眼。
-        + diningExpenseAllKeywords
+        v += diningExpenseAllKeywords
         // Round44：買餸／超市街市都係交易字眼。
-        + groceryExpenseAllKeywords
+        v += groceryExpenseAllKeywords
         // Round45：車費／港鐵巴士月票都係交易字眼。
-        + transportExpenseAllKeywords
+        v += transportExpenseAllKeywords
         // Round46：電費／中電港燈寬頻電話都係交易字
         // 眼。
-        + utilitiesExpenseAllKeywords
+        v += utilitiesExpenseAllKeywords
         // Round47：購物／崇光京東網購買衫都係交易字
         // 眼。
-        + shoppingExpenseAllKeywords
+        v += shoppingExpenseAllKeywords
         // Round48：戲飛／演唱會門票主題公園課金都
         // 係交易字眼。
-        + entertainmentExpenseAllKeywords
+        v += entertainmentExpenseAllKeywords
         // Round49：剪髮／facial／美甲脫毛都係交易
         // 字眼。
-        + beautyExpenseAllKeywords
+        v += beautyExpenseAllKeywords
         // Round50：睇醫生／診金／藥費／牙醫都係交
         // 易字眼。
-        + medicalExpenseAllKeywords
+        v += medicalExpenseAllKeywords
         // Round51：寵物開支／毛孩／貓糧／獸醫都係
         // 交易字眼。
-        + petExpenseAllKeywords
+        v += petExpenseAllKeywords
         // Round52：利是／聚會／派對／送禮都係交易
         // 字眼。
-        + socialExpenseAllKeywords
+        v += socialExpenseAllKeywords
         // Round53：教育開支／網課／培訓費都係交易
         // 字眼。
-        + educationExpenseAllKeywords
+        v += educationExpenseAllKeywords
         // Round54：旅行開支／機票／酒店都係交易字
         // 眼（方向之後覆寫做支出）。
-        + travelExpenseAllKeywords
+        v += travelExpenseAllKeywords
         // Round55：訂閱費／Netflix／iCloud 都係交
         // 易字眼（方向之後覆寫做支出）。
-        + subscriptionExpenseAllKeywords
+        v += subscriptionExpenseAllKeywords
         // Round56：租金／交租／公屋租金都係交易字眼
         // （方向之後覆寫做支出）。
-        + rentExpenseAllKeywords
+        v += rentExpenseAllKeywords
         // Round59：銀行收費FPS轉帳都係交易字眼（方向之後覆寫，唔好俾純結餘判斷吞咗低結餘費）。
-        + bankFeesExpenseKeywords
+        v += bankFeesExpenseKeywords
         // Round60：錢包增值提現朋友轉帳都係交易字眼（方向之後覆寫）。
-        + eWalletTransferKeywords
+        v += eWalletTransferKeywords
+        return v
+    }()
 
-    private static let incomeKeywords = [
-        "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
-        // CI355：裸回贈／cashback 簡寫係收入（植村秀
-        // 回贈／賀禮回贈／學費回贈／現金回贈／簽賬回
-        // 贈），唔使逐個品牌入表；待領／未領／逾期回
-        // 贈通知喺 parse 通知判斷先忽略。
-        "回贈", "cashback",
-        // Round58 sweep 修 Round57：人工成本／招聘費
-        // 回贈係支出退回，捷徑 fallback 當收入。
-        "人工成本回贈", "招聘費回贈",
-        "到賬", "到帳", "到账", "利息", "tax refund",
-        "credited", "received", "refund", "deposited",
-        // Round66：沖正／拒付入賬／部分退款係收入字眼
-        // （作廢／凍結解除／處理中 looksLikeIncome 先判）。
-        "沖正", "交易撤銷", "拒付成功", "拒付入賬", "部分退款",
-        "chargeback credited", "reversal credited",
-        "transaction reversed", "partial refund"
-    ] + salaryKeywords + rentalIncomeKeywords + mortgageCashbackKeywords
-        + investmentIncomeKeywords
-        + weddingIncomeKeywords + babyIncomeKeywords
-        + renovationIncomeKeywords
-        + retirementIncomeKeywords + retirementOtherIncomeKeywords
+    // Round33 compile-time：closure-append 形式（語意同原本
+    // `a + b + c` 串連完全一樣，元素／次序不變），避免長串連
+    // 表令 type checker solver timeout。加新表請加多行 append。
+    private static let incomeKeywords: [String] = {
+        var v: [String] = [
+            "存入", "入賬", "入帳", "收到", "收款", "退款", "退回", "退稅", "轉入",
+            // CI355：裸回贈／cashback 簡寫係收入（植村秀
+            // 回贈／賀禮回贈／學費回贈／現金回贈／簽賬回
+            // 贈），唔使逐個品牌入表；待領／未領／逾期回
+            // 贈通知喺 parse 通知判斷先忽略。
+            "回贈", "cashback",
+            // Round58 sweep 修 Round57：人工成本／招聘費
+            // 回贈係支出退回，捷徑 fallback 當收入。
+            "人工成本回贈", "招聘費回贈",
+            "到賬", "到帳", "到账", "利息", "tax refund",
+            "credited", "received", "refund", "deposited",
+            // Round66：沖正／拒付入賬／部分退款係收入字眼
+            // （作廢／凍結解除／處理中 looksLikeIncome 先判）。
+            "沖正", "交易撤銷", "拒付成功", "拒付入賬", "部分退款",
+            "chargeback credited", "reversal credited",
+            "transaction reversed", "partial refund"
+        ]
+        v += salaryKeywords
+        v += rentalIncomeKeywords
+        v += mortgageCashbackKeywords
+        v += investmentIncomeKeywords
+        v += weddingIncomeKeywords
+        v += babyIncomeKeywords
+        v += renovationIncomeKeywords
+        v += retirementIncomeKeywords
+        v += retirementOtherIncomeKeywords
         // Round29：緊急援助金／基金利息係收入字眼（存入
         // 提取唔入呢度，looksLikeIncome 緊急基金守衛先判）。
-        + emergencyAidKeywords + emergencyFundInterestKeywords
+        v += emergencyAidKeywords
+        v += emergencyFundInterestKeywords
         // Round30：朋友還錢／還款回贈係收入字眼（還卡數
         // 供款費用唔入呢度，looksLikeIncome 債務守衛先判）。
-        + debtIncomeKeywords
+        v += debtIncomeKeywords
         // Round31：收到捐款／籌款收入係收入字眼（捐款支出
         // 唔入呢度，looksLikeIncome 慈善守衛先判）。
-        + charityIncomeKeywords
+        v += charityIncomeKeywords
         // Round32：副業收入係收入字眼（入貨檔租唔入呢度，
         // looksLikeIncome 副業守衛先判）。
-        + sideHustleIncomeKeywords
+        v += sideHustleIncomeKeywords
         // Round33：按金退回係收入字眼（搬屋開支唔入呢度，
         // looksLikeIncome 搬屋守衛先判）。
-        + movingIncomeKeywords
+        v += movingIncomeKeywords
         // Round34：簽證費退款係收入字眼（移民開支唔入
         // 呢度，looksLikeIncome 移民守衛先判）。
-        + immigrationIncomeKeywords
+        v += immigrationIncomeKeywords
         // Round35：院舍按金退回係收入字眼（護老開支唔
         // 入呢度，looksLikeIncome 護老守衛先判）。
-        + elderlyCareIncomeKeywords
+        v += elderlyCareIncomeKeywords
         // Round36：外傭中介費退款係收入字眼（外傭月薪唔
         // 入呢度，looksLikeIncome 外傭守衛先判）。
-        + domesticHelperIncomeKeywords
+        v += domesticHelperIncomeKeywords
         // Round37：學校債券退款係收入字眼（學校雜費唔
         // 入呢度，looksLikeIncome 學校守衛先判；學生津
         // 貼經 salaryKeywords 入）。
-        + schoolRefundKeywords
+        v += schoolRefundKeywords
         // Round38：收到帛金／殯儀費退款係收入字眼（殯
         // 儀費唔入呢度，looksLikeIncome 喪禮守衛先判；
         // 殮葬費津貼經 salaryKeywords 入）。
-        + funeralIncomeKeywords
+        v += funeralIncomeKeywords
         // Round39：賠償金／和解金／律師費退款係收入字眼
         // （律師費唔入呢度，looksLikeIncome 法律守衛先
         // 判）。
-        + legalIncomeKeywords
+        v += legalIncomeKeywords
         // Round40：保險賠償／理賠／保費退款係收入字眼
         // （保費唔入呢度，looksLikeIncome 保險守衛先
         // 判）。
-        + insuranceIncomeKeywords
+        v += insuranceIncomeKeywords
         // Round41：健身會籍／堂費退款係收入字眼（月費唔
         // 入呢度，looksLikeIncome 健身守衛先判）。
-        + fitnessIncomeKeywords
+        v += fitnessIncomeKeywords
         // Round42：工作坊／門票退款係收入字眼（堂費唔
         // 入呢度，looksLikeIncome 興趣守衛先判）。
-        + hobbyIncomeKeywords
+        v += hobbyIncomeKeywords
         // Round43：餐飲／外賣退款係收入字眼（餐費唔入
         // 呢度，looksLikeIncome 餐飲守衛先判）。
-        + diningIncomeKeywords
+        v += diningIncomeKeywords
         // Round44：超市／買餸退款係收入字眼（買餸唔入
         // 呢度，looksLikeIncome 買餸守衛先判）。
-        + groceryIncomeKeywords
+        v += groceryIncomeKeywords
         // Round45：車費／月票退款係收入字眼（車費唔入
         // 呢度，looksLikeIncome 交通守衛先判）。
-        + transportIncomeKeywords
+        v += transportIncomeKeywords
         // Round46：電費／寬頻退款係收入字眼（電費唔入
         // 呢度，looksLikeIncome 水電守衛先判）。
-        + utilitiesIncomeKeywords
+        v += utilitiesIncomeKeywords
         // Round47：購物／退貨退款係收入字眼（購物唔入
         // 呢度，looksLikeIncome 購物守衛先判）。
-        + shoppingIncomeKeywords
+        v += shoppingIncomeKeywords
         // Round48：戲院／演唱會退款中獎派彩係收入
         // 字眼（門票唔入呢度，looksLikeIncome 娛樂
         // 守衛先判）。
-        + entertainmentIncomeKeywords
+        v += entertainmentIncomeKeywords
         // Round49：美容／剪髮退款回贈係收入字眼
         // （剪髮唔入呢度，looksLikeIncome 美容守衛
         // 先判）。
-        + beautyIncomeKeywords
+        v += beautyIncomeKeywords
         // Round50：醫療／診金退款回贈係收入字眼
         // （診金唔入呢度，looksLikeIncome 醫療守
         // 衛先判）。
-        + medicalIncomeKeywords
+        v += medicalIncomeKeywords
         // Round51：寵物／貓糧退款回贈係收入字眼
         // （貓糧喺支出表，距離決勝後 parse 寵物守
         // 衛先判）。
-        + petIncomeKeywords
+        v += petIncomeKeywords
         // Round52：收利是／聚會退款係收入字眼（利
         // 是喺支出表，距離決勝後 parse 社交守衛先
         // 判）。
-        + socialIncomeKeywords
+        v += socialIncomeKeywords
         // Round53：課程培訓退款係收入字眼（課程費
         // 喺支出表，距離決勝後 parse 教育守衛先
         // 判）。
-        + educationIncomeKeywords
+        v += educationIncomeKeywords
         // Round54：機票酒店旅行團退款係收入字眼
         // （機票酒店唔入呢度，looksLikeIncome 旅
         // 行守衛先判）。
-        + travelIncomeKeywords
+        v += travelIncomeKeywords
         // Round55：訂閱退款係收入字眼（訂閱費唔入
         // 呢度，looksLikeIncome 訂閱守衛先判）。
-        + subscriptionIncomeKeywords
+        v += subscriptionIncomeKeywords
         // Round56：租金退款／收租係收入字眼（租金唔
         // 入呢度，looksLikeIncome 租金守衛先判）。
-        + rentIncomeKeywords
+        v += rentIncomeKeywords
         // Round59：入票利息銀行回贈係收入字眼（收費FPS唔入呢度，looksLikeIncome 銀行守衛先判）。
-        + bankFeesIncomeKeywords
+        v += bankFeesIncomeKeywords
         // Round60：消費券回贈入錢包係收入字眼（增值提現唔入呢度，looksLikeIncome 錢包守衛先判）。
-        + eWalletIncomeKeywords
+        v += eWalletIncomeKeywords
+        return v
+    }()
 
     /// 金額附近出現呢啲字，代表嗰個金額係交易金額。
-    private static let transactionAmountKeywords = [
-        "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "交易金額", "金額",
-        "存入", "入賬", "入帳", "收到", "退款", "繳費", "繳付", "繳稅", "轉賬", "轉帳",
-        "供款", "保費", "學費", "差餉", "地租", "管理費", "autopay", "還款", "增值",
-        "退稅", "扣除", "扣減", "mpf", "contribution",
-        "salaries tax", "tax payment", "income tax",
-        "purchase", "spent", "debited", "paid", "charged", "credited",
-        "received", "refund", "amount", "payment",
-        // Round66：沖正／拒付／部分退款／兌現貼住金額嗰陣
-        // 係交易金額，贏結餘字眼。
-        "沖正", "拒付", "部分退款", "兌現", "chargeback",
-        "reversal", "partial refund",
-        // GH326：實付／實收／淨額貼住金額嗰陣係入帳主金額，
-        // 要贏遠處「原價」結餘扣分——油站「原價…折扣…
-        // 實付 HKD 540 已扣賬」以前主金額分數俾原價拖到
-        // ≤0，誤標「金額附近冇交易關鍵字」待確認。
-        "實付", "實收", "淨額", "net amount", "net pay"
-    ] + salaryKeywords + gigBusinessExpenseKeywords + carExpenseKeywords
-        + homeownerExpenseKeywords + investmentCategoryKeywords
-        + weddingCategoryKeywords + babyCategoryKeywords
-        + renovationCategoryKeywords
+    // Round33 compile-time：closure-append 形式（語意同原本
+    // `a + b + c` 串連完全一樣，元素／次序不變），避免長串連
+    // 表令 type checker solver timeout。加新表請加多行 append。
+    private static let transactionAmountKeywords: [String] = {
+        var v: [String] = [
+            "簽賬", "消費", "付款", "扣賬", "扣款", "支出", "交易金額", "金額",
+            "存入", "入賬", "入帳", "收到", "退款", "繳費", "繳付", "繳稅", "轉賬", "轉帳",
+            "供款", "保費", "學費", "差餉", "地租", "管理費", "autopay", "還款", "增值",
+            "退稅", "扣除", "扣減", "mpf", "contribution",
+            "salaries tax", "tax payment", "income tax",
+            "purchase", "spent", "debited", "paid", "charged", "credited",
+            "received", "refund", "amount", "payment",
+            // Round66：沖正／拒付／部分退款／兌現貼住金額嗰陣
+            // 係交易金額，贏結餘字眼。
+            "沖正", "拒付", "部分退款", "兌現", "chargeback",
+            "reversal", "partial refund",
+            // GH326：實付／實收／淨額貼住金額嗰陣係入帳主金額，
+            // 要贏遠處「原價」結餘扣分——油站「原價…折扣…
+            // 實付 HKD 540 已扣賬」以前主金額分數俾原價拖到
+            // ≤0，誤標「金額附近冇交易關鍵字」待確認。
+            "實付", "實收", "淨額", "net amount", "net pay"
+        ]
+        v += salaryKeywords
+        v += gigBusinessExpenseKeywords
+        v += carExpenseKeywords
+        v += homeownerExpenseKeywords
+        v += investmentCategoryKeywords
+        v += weddingCategoryKeywords
+        v += babyCategoryKeywords
+        v += renovationCategoryKeywords
         // Round28：退休用詞貼住金額嗰陣係交易金額；提取
         // 金額標籤要贏累算權益結餘字眼。
-        + retirementCategoryKeywords + ["提取金額", "提取總額"]
+        v += retirementCategoryKeywords
+        v += ["提取金額", "提取總額"]
         // Round29：緊急基金用詞貼住金額嗰陣係交易金額；
         // 存入／提取金額標籤要贏目標／結餘字眼。
-        + emergencyFundCategoryKeywords
+        v += emergencyFundCategoryKeywords
         // Round30：債務用詞貼住金額嗰陣係交易金額；還款
         // 總額標籤要贏尚欠結餘字眼。
-        + debtCategoryKeywords
+        v += debtCategoryKeywords
         // Round31：慈善用詞貼住金額嗰陣係交易金額；本月
         // 捐款標籤要贏累計捐款字眼。
-        + charityCategoryKeywords
+        v += charityCategoryKeywords
         // Round32：副業用詞貼住金額嗰陣係交易金額；本月
         // 副業收入標籤要贏累計／目標字眼。
-        + sideHustleCategoryKeywords
+        v += sideHustleCategoryKeywords
         // Round33：搬屋用詞貼住金額嗰陣係交易金額；實退
         // 標籤要贏按金總額／預算字眼。
-        + movingCategoryKeywords
+        v += movingCategoryKeywords
         // Round34：移民用詞貼住金額嗰陣係交易金額；實付
         // 標籤要贏預算／投資額要求字眼。
-        + immigrationCategoryKeywords
+        v += immigrationCategoryKeywords
         // Round35：護老用詞貼住金額嗰陣係交易金額；自付
         // 額標籤要贏預算／輪候字眼。
-        + elderlyCareCategoryKeywords
+        v += elderlyCareCategoryKeywords
         // Round36：外傭用詞貼住金額嗰陣係交易金額；實付
         // 標籤要贏預算／報價字眼。
-        + domesticHelperCategoryKeywords
+        v += domesticHelperCategoryKeywords
         // Round37：學校用詞貼住金額嗰陣係交易金額；實付
         // 標籤要贏預算／減免字眼。
-        + schoolCategoryKeywords
+        v += schoolCategoryKeywords
         // Round38：喪禮用詞貼住金額嗰陣係交易金額；實
         // 付標籤要贏預算／總額字眼。
-        + funeralCategoryKeywords
+        v += funeralCategoryKeywords
         // Round39：法律用詞貼住金額嗰陣係交易金額；實付
         // 標籤要贏預算／索償金額字眼。
-        + legalCategoryKeywords
+        v += legalCategoryKeywords
         // Round40：保險用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏保額／預算字眼。
-        + insuranceCategoryKeywords
+        v += insuranceCategoryKeywords
         // Round41：健身用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／會籍總額字眼。
-        + fitnessCategoryKeywords
+        v += fitnessCategoryKeywords
         // Round42：興趣用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
-        + hobbyCategoryKeywords
+        v += hobbyCategoryKeywords
         // Round43：餐飲用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
-        + diningCategoryKeywords
+        v += diningCategoryKeywords
         // Round44：買餸用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
-        + groceryCategoryKeywords
+        v += groceryCategoryKeywords
         // Round45：交通用詞／品牌貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
-        + transportCategoryKeywords
+        v += transportCategoryKeywords
         // Round46：水電煤寬頻電話用詞／品牌貼住金額嗰
         // 陣係交易金額；實付標籤要贏預算／累計開支字
         // 眼。
-        + utilitiesCategoryKeywords
+        v += utilitiesCategoryKeywords
         // Round47：購物品零售用詞／品牌貼住金額嗰陣係
         // 交易金額；實付標籤要贏預算／累計開支字眼。
-        + shoppingCategoryKeywords
+        v += shoppingCategoryKeywords
         // Round48：娛樂用詞／品牌貼住金額嗰陣係交
         // 易金額；實付標籤要贏預算／累計開支字眼。
-        + entertainmentCategoryKeywords
+        v += entertainmentCategoryKeywords
         // Round49：美容用詞／品牌貼住金額嗰陣係交
         // 易金額；實付標籤要贏預算／累計開支字眼。
-        + beautyCategoryKeywords
+        v += beautyCategoryKeywords
         // Round50：醫療用詞／機構貼住金額嗰陣係交
         // 易金額；實付標籤要贏預算／累計開支字眼。
-        + medicalCategoryKeywords
+        v += medicalCategoryKeywords
         // Round51：寵物用詞／品牌貼住金額嗰陣係交
         // 易金額；實付標籤要贏預算／累計開支字眼。
-        + petCategoryKeywords
+        v += petCategoryKeywords
         // Round52：社交用詞貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
-        + socialCategoryKeywords
+        v += socialCategoryKeywords
         // Round53：教育用詞貼住金額嗰陣係交易金
         // 額；實付標籤要贏預算／累計開支字眼。
-        + educationCategoryKeywords
+        v += educationCategoryKeywords
         // Round54：旅行用詞貼住金額嗰陣係交易金
         // 額；預算累計快照喺 balanceKeywords 扣
         // 分。
-        + travelCategoryKeywords
+        v += travelCategoryKeywords
         // Round55：訂閱用詞貼住金額嗰陣係交易金
         // 額；預算累計快照喺 balanceKeywords 扣
         // 分。
-        + subscriptionCategoryKeywords
+        v += subscriptionCategoryKeywords
         // Round56：租金用詞貼住金額嗰陣係交易金額；
         // 預算累計快照喺 balanceKeywords 扣分。
-        + rentCategoryKeywords
+        v += rentCategoryKeywords
         // Round57：人工成本招聘費用詞貼住金額嗰陣係
         // 交易金額；預算累計快照喺 balanceKeywords
         // 扣分。
-        + salaryCategoryKeywords
+        v += salaryCategoryKeywords
         // Round58：信用卡用詞貼住金額嗰陣係交易金額；還款金額標籤要贏最低還款結欠字眼。
-        + creditCardCategoryKeywords
+        v += creditCardCategoryKeywords
         // Round59：銀行收費FPS入票利息用詞貼住金額嗰陣係交易金額；低結餘費金額標籤要贏結餘字眼。
-        + bankFeesCategoryKeywords
+        v += bankFeesCategoryKeywords
         // Round60：電子錢包用詞貼住金額嗰陣係交易金額；增值金額標籤要贏錢包結餘字眼。
-        + eWalletCategoryKeywords
+        v += eWalletCategoryKeywords
+        return v
+    }()
 
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [

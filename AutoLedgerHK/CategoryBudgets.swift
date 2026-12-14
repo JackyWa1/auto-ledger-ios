@@ -30,7 +30,13 @@ enum CategoryBudgetStore {
         var result: [String: Double] = [:]
         for (raw, value) in budgets where allowed.contains(raw) {
             guard value.isFinite, value > 0 else { continue }
-            result[raw] = min(value, maxHKD)
+            // Overnight round34：預算以仙為單位。0.004 以前留低
+            // 但 texts 出「0.00」、再儲存就消失，configuredCount
+            // 又當已設定；123.456 出「123.46」儲存靜靜改數。
+            // 消毒即四捨五入到仙，唔夠一仙當未設定。
+            let cents = (min(value, maxHKD) * 100.0).rounded()
+            guard cents >= 1 else { continue }
+            result[raw] = cents / 100.0
         }
         return result
     }

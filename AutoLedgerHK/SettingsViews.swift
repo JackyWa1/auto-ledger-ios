@@ -624,9 +624,11 @@ exportURL = nil
 }
 .sheet(isPresented: $showingShortcutSetup) {
 ShortcutSetupView()
+.meowneysAppearance() // Overnight round35：跟外觀設定
 }
 .sheet(isPresented: $showingAccounts) {
 AccountsView(showsCloseButton: true)
+.meowneysAppearance() // Overnight round35：跟外觀設定
 }
 .onChange(of: transactions.count) { _, _ in
 exportURL = nil
@@ -700,8 +702,36 @@ enum CategoryEditorPalette {
     }
 }
 
+/// Overnight round35：分類儲存守衛（純邏輯，兩個分類頁共用）。
+/// 以前改名撞現有分類名會靜靜雞刪走嗰個分類、交易合併埋
+/// 一齊；改內置分類名會變成一個新自訂分類，內置分類圖示
+/// 覆寫消失、交易仲指住舊名，同「改名」講法唔符。
+enum CategorySavePolicy {
+    enum Decision: Equatable {
+        case allow
+        case duplicateName
+        case builtInRename
+    }
+
+    static func decision(oldName: String?,
+                         savedName: String,
+                         existingNames: [String],
+                         builtInNames: Set<String>) -> Decision {
+        if let oldName, builtInNames.contains(oldName), savedName != oldName {
+            return .builtInRename
+        }
+        // 改緊嗰個本身唔算重名（改圖示／顏色照存）。
+        let isDuplicate = existingNames.contains {
+            $0 != oldName && LedgerSearch.equal($0, savedName)
+        }
+        return isDuplicate ? .duplicateName : .allow
+    }
+}
+
 struct CustomCategoryEditor: View {
     var onSave: (CustomCategory) -> Void
+    /// 內置分類只可以換圖示／顏色，名稱鎖定（見 CategorySavePolicy）。
+    var nameLocked: Bool = false
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appLanguage") private var appLanguage = "system"
 
@@ -723,8 +753,9 @@ struct CustomCategoryEditor: View {
         return icon.isEmpty ? "🏷️" : icon
     }
 
-    init(initialName: String, initialIcon: String, initialColorHex: String, onSave: @escaping (CustomCategory) -> Void) {
+    init(initialName: String, initialIcon: String, initialColorHex: String, nameLocked: Bool = false, onSave: @escaping (CustomCategory) -> Void) {
         self.onSave = onSave
+        self.nameLocked = nameLocked
         _name = State(initialValue: initialName)
         _icon = State(initialValue: initialIcon)
         _colorHex = State(initialValue: initialColorHex)
@@ -751,6 +782,12 @@ struct CustomCategoryEditor: View {
                 Form {
                     Section(t("名稱", "Name")) {
                         TextField(t("分類名", "Category name"), text: $name)
+                            .disabled(nameLocked)
+                        if nameLocked {
+                            Text(t("內置分類唔可以改名，只可以換圖示同顏色。想要自己嘅名，可以新增自訂分類。", "Built-in categories can't be renamed — only their icon and colour can change. Add a custom category if you want your own name."))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                        }
                     }
                     .listRowBackground(Theme.card)
                     Section(t("自訂圖示（打 emoji 或文字，攞第一個字）", "Custom icon (type an emoji or text — first character is used)")) {
@@ -868,6 +905,7 @@ struct CategoryListView: View {
     @State private var editingName = ""
     @State private var editingIcon = "🏷️"
     @State private var editingColorHex = "2ED573"
+    @State private var saveError: String? = nil
 
     private func t(_ zh: String, _ en: String) -> String {
         AppLanguage.text(zh, en, code: appLanguage)
@@ -882,7 +920,7 @@ struct CategoryListView: View {
         ZStack {
             Theme.background.ignoresSafeArea()
             List {
-                Section(t("內置分類（撳入去改名、換圖示、改顏色）", "Built-in categories (tap to rename, change icon or colour)")) {
+                Section(t("內置分類（撳入去換圖示、改顏色）", "Built-in categories (tap to change icon or colour)")) {
                     ForEach(ExpenseCategory.allCases) { category in
                         Button {
                             openEditor(oldName: category.rawValue, name: category.rawValue, icon: FeatureStore.customOverride(for: category)?.icon ?? "🏷️", colorHex: FeatureStore.customOverride(for: category)?.colorHex ?? "2ED573")
@@ -968,9 +1006,23 @@ struct CategoryListView: View {
         .navigationTitle(t("分類", "Categories"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingEditor) {
-            CustomCategoryEditor(initialName: editingName, initialIcon: editingIcon, initialColorHex: editingColorHex) { saved in
+            CustomCategoryEditor(
+                initialName: editingName,
+                initialIcon: editingIcon,
+                initialColorHex: editingColorHex,
+                nameLocked: editingOldName.map { ExpenseCategory(rawValue: $0) != nil } ?? false
+            ) { saved in
                 saveEdited(saved)
             }
+            .meowneysAppearance() // Overnight round35：跟外觀設定
+        }
+        .alert(t("儲存唔到", "Couldn't save"), isPresented: Binding(
+            get: { saveError != nil },
+            set: { if !$0 { saveError = nil } }
+        )) {
+            Button(t("好", "OK"), role: .cancel) {}
+        } message: {
+            Text(saveError ?? "")
         }
         .onAppear {
             overrides = FeatureStore.customCategories
@@ -986,7 +1038,24 @@ struct CategoryListView: View {
     }
 
     private func saveEdited(_ saved: CustomCategory) {
-        var updated = FeatureStore.customCategories
+        // Overnight round35：重名／內置改名先擋，唔好靜靜雞
+        // 合併分類或者整唔見內置圖示覆寫（見 CategorySavePolicy）。
+        let previous = FeatureStore.customCategories
+        switch CategorySavePolicy.decision(
+            oldName: editingOldName,
+            savedName: saved.name,
+            existingNames: previous.map(\.name),
+            builtInNames: Set(ExpenseCategory.allCases.map(\.rawValue))) {
+        case .duplicateName:
+            saveError = t("已經有一個叫「\(saved.name)」嘅分類，請改另一個名。", "A category named \"\(saved.name)\" already exists. Please choose another name.")
+            return
+        case .builtInRename:
+            saveError = t("內置分類唔可以改名，只可以換圖示同顏色。", "Built-in categories can't be renamed — only their icon and colour can change.")
+            return
+        case .allow:
+            break
+        }
+        var updated = previous
         if let oldName = editingOldName {
             updated.removeAll { $0.name == oldName }
         }
@@ -995,8 +1064,14 @@ struct CategoryListView: View {
         FeatureStore.customCategories = updated
         overrides = updated
         if let oldName = editingOldName, oldName != saved.name,
-           ExpenseCategory(rawValue: oldName) == nil {
-            FeatureStore.renameCustomCategory(from: oldName, to: saved.name, context: modelContext)
+           ExpenseCategory(rawValue: oldName) == nil,
+           !FeatureStore.renameCustomCategory(from: oldName, to: saved.name, context: modelContext) {
+            // Overnight round35：同 FeatureViews 版本一致，交易
+            // 改名儲存失敗要還原分類清單＋出訊息——以前呢度
+            // 唔理回傳值，清單改咗名、交易仲係舊名，兩邊分叉。
+            FeatureStore.customCategories = previous
+            overrides = previous
+            saveError = UserFacingError.message(.save, code: appLanguage)
         }
     }
 }

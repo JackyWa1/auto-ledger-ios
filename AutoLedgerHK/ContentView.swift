@@ -177,7 +177,17 @@ struct ContentView: View {
             if !completed
                 && OnboardingPolicy.shouldShowAfterCompletionCleared(isUnlocked: unlocked) {
                 didEvaluateOnboarding = true
-                showingOnboarding = true
+                // Overnight round35：重置嘅確認對話框收起緊嗰陣
+                // 同一刻彈 sheet，SwiftUI 可能掉棄個 sheet，引導
+                // 頁要等下次開 app 先出（round12 已知未驗證）。
+                // 延遲少少等對話框收完先彈；期間標記俾人改返
+                // 完成（唔應該發生）就唔彈。
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    if !hasCompletedOnboarding && unlocked {
+                        showingOnboarding = true
+                    }
+                }
             }
         }
         .onChange(of: scenePhase) { _, phase in

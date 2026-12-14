@@ -1909,9 +1909,15 @@ struct CustomCategoriesView: View {
             .listRowBackground(Theme.card)
         }
         .sheet(isPresented: $showingEditor) {
-            CustomCategoryEditor(initialName: editingName, initialIcon: editingIcon, initialColorHex: editingColorHex) { saved in
+            CustomCategoryEditor(
+                initialName: editingName,
+                initialIcon: editingIcon,
+                initialColorHex: editingColorHex,
+                nameLocked: editingOldName.map { ExpenseCategory(rawValue: $0) != nil } ?? false
+            ) { saved in
                 saveEdited(saved)
             }
+            .meowneysAppearance() // Overnight round35：跟外觀設定
         }
         .onAppear { categories = FeatureStore.customCategories }
     }
@@ -1926,6 +1932,28 @@ struct CustomCategoriesView: View {
 
     private func saveEdited(_ saved: CustomCategory) {
         let previous = FeatureStore.customCategories
+        // Overnight round35：重名／內置改名先擋（同設定頁分類
+        // 列表共用 CategorySavePolicy），唔好靜靜雞合併分類。
+        switch CategorySavePolicy.decision(
+            oldName: editingOldName,
+            savedName: saved.name,
+            existingNames: previous.map(\.name),
+            builtInNames: Set(ExpenseCategory.allCases.map(\.rawValue))) {
+        case .duplicateName:
+            message = AppLanguage.text(
+                "已經有一個叫「\(saved.name)」嘅分類，請改另一個名。",
+                "A category named \"\(saved.name)\" already exists. Please choose another name.",
+                code: appLanguage)
+            return
+        case .builtInRename:
+            message = AppLanguage.text(
+                "內置分類唔可以改名，只可以換圖示同顏色。",
+                "Built-in categories can't be renamed — only their icon and colour can change.",
+                code: appLanguage)
+            return
+        case .allow:
+            break
+        }
         var updated = previous
         if let oldName = editingOldName {
             updated.removeAll { $0.name == oldName }

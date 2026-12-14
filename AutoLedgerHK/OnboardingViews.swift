@@ -145,6 +145,14 @@ struct OnboardingView: View {
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
+                        // Overnight round35：關閉引導頁之後會請求通知
+                        // 授權，以前成頁冇提通知，用戶唔知個系統彈窗
+                        // 點解出現、通知有咩用，好易直接拒絕。
+                        Text(t("撳「完成」之後，iOS 會問你允唔允許通知：允許咗，交易入待確認、預算同還款到期嗰陣先會提醒你。唔允許都用到，之後可以喺「設定 → 一般」再開。",
+                               "After you tap Done, iOS will ask about notifications: allowing them lets Meowneys remind you about pending transactions, budgets and card due dates. The app works without them, and you can turn them on later in Settings → General."))
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(16)
                     .readableContentWidth()
@@ -162,6 +170,7 @@ struct OnboardingView: View {
             }
             .sheet(isPresented: $showingShortcutSetup) {
                 ShortcutSetupView()
+                    .meowneysAppearance() // Overnight round35：跟外觀設定
             }
         }
         .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色

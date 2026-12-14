@@ -154,6 +154,7 @@ struct PaymentCaptureView: View {
         }
         .sheet(isPresented: $showingShortcutSetup) {
             ShortcutSetupView()
+                .meowneysAppearance() // Overnight round35：跟外觀設定
         }
         .task {
             notificationDenied = await NotificationHelper.isAuthorizationDenied()
@@ -210,9 +211,12 @@ struct GeneralSettingsView: View {
                 Toggle(AppLanguage.text("啟用通知", "Enable notifications", code: appLanguage), isOn: $notificationsEnabled)
                     .onChange(of: notificationsEnabled) { _, newValue in
                         if newValue {
-                            NotificationHelper.requestAuthorization()
-                            Task {
-                                notificationDenied = await NotificationHelper.isAuthorizationDenied()
+                            // Overnight round35：等授權結果返嚟先更新
+                            // 被拒提示——以前即刻查狀態，用戶未答
+                            // 系統彈窗就查完，撳咗「唔允許」都唔出
+                            // 去 iOS 設定嘅提示，要離開頁面再入先見。
+                            NotificationHelper.requestAuthorization { granted in
+                                notificationDenied = !granted
                             }
                         }
                         NotificationHelper.refreshCardReminders()
@@ -365,6 +369,14 @@ struct AIPrivacyView: View {
                 }
             }
             .frame(minHeight: 44)
+            .onChange(of: aiAutoClassifyEnabled) { _, newValue in
+                // Overnight round35：關閉即清 session 建議快取同
+                // 進行中請求（round12 殘餘）——以前商戶名快取留
+                // 到重置／殺 app 先走，關掣用戶以為即刻停晒。
+                if !newValue {
+                    AICategorySuggester.resetSessionState()
+                }
+            }
             Text(t("開咗之後，規則認唔出分類嘅新商戶會由 AI 建議分類（只會傳商戶名去 Google），建議喺待確認隊列等你確認先入帳。Gemini 未解鎖嗰陣唔會做自動分類。", "When on, new merchants the rules cannot classify will get an AI-suggested category (only the merchant name is sent to Google). The suggestion waits in the pending queue for you to confirm. Auto classification does not run while Gemini is locked."))
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
@@ -491,7 +503,11 @@ struct TagsManagementView: View {
     var body: some View {
         settingsList(title: AppLanguage.text("標籤", "Tags", code: appLanguage)) {
             Section {
-                Text(AppLanguage.text("標籤喺編輯交易嗰陣加入，用嚟篩選同搜尋。刪咗嘅標籤唔會再出現喺建議入面，交易本身唔受影響。", "Tags are added when editing a transaction, for filtering and search. A deleted tag won't appear in suggestions anymore; the transactions themselves are unaffected."))
+                // Overnight round35：文案同 TagStore.deleteTag 實際
+                // 行為對齊——刪除會由全部交易度剔走嗰個標籤，
+                // 以前寫「交易本身唔受影響」會誤導用戶以為淨係
+                // 刪建議，滑動刪除又冇確認，刪咗先知冇得復原。
+                Text(AppLanguage.text("標籤喺編輯交易嗰陣加入，用嚟篩選同搜尋。向左滑刪除標籤，會同時由全部交易度剔走呢個標籤（交易金額同其他內容唔受影響），而且冇得復原。", "Tags are added when editing a transaction, for filtering and search. Swiping to delete a tag also removes it from every transaction (amounts and other details are unaffected), and it cannot be undone."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }

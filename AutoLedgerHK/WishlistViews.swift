@@ -64,7 +64,18 @@ enum WishlistAPI {
     /// 唔好俾異常回覆喺 banner 塞一大段字或者偽造介面文字。
     static func sanitizedServerMessage(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let cleaned = raw
+        // Overnight round35：同 Wish.cleanedText 一致，雙向覆寫／
+        // 零寬字元一齊剝走——以前後端錯誤訊息可以夾 bidi 字元
+        // 喺 banner 偽造文字方向／介面字眼，列表文字反而有清理。
+        let stripped = String(String.UnicodeScalarView(raw.unicodeScalars.filter {
+            !(0x202A...0x202E).contains($0.value)
+                && !(0x2066...0x2069).contains($0.value)
+                && !(0x200B...0x200C).contains($0.value)
+                && !(0x200E...0x200F).contains($0.value)
+                && !(0x2060...0x2064).contains($0.value)
+                && $0.value != 0x061C && $0.value != 0xFEFF
+        }))
+        let cleaned = stripped
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
@@ -278,7 +289,18 @@ enum WishLimits {
 
     static func truncated(_ text: String, scalarLimit: Int) -> String {
         guard scalarCount(text) > scalarLimit else { return text }
-        return String(String.UnicodeScalarView(text.unicodeScalars.prefix(scalarLimit)))
+        // Overnight round35：按 grapheme 邊界截，唔好喺 scalar
+        // 中間切開組合 emoji／旗幟／膚色修飾，留低爛字元俾
+        // 表單預填暱稱。結果 scalar 數一定 ≤ 上限。
+        var result = ""
+        var used = 0
+        for character in text {
+            let width = character.unicodeScalars.count
+            if used + width > scalarLimit { break }
+            result.append(character)
+            used += width
+        }
+        return result
     }
 }
 
@@ -322,7 +344,12 @@ extension Wish: Decodable {
         // 除 id 外全部容錯：一筆資料欄位唔齊都唔好拖冧成個列表。
         // 顯示文字一律清理控制／雙向字元同截長，防異常資料塞爆 UI 或偽造文字方向。
         nickname = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .nickname)) ?? nil, limit: 100)
-        category = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .category)) ?? nil, limit: 100)
+        // Overnight round35：分類正規化做後端英文 code——後端
+        // 接受中文分類名提交（見錯誤訊息翻譯表），其他客戶端
+        // 提交嘅「新功能／報錯」以前原樣存低，app 分類篩選
+        // （比 rawValue）永遠篩唔到嗰啲許願，英文介面仲出中文。
+        category = WishCategory.normalizedCode(
+            Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .category)) ?? nil, limit: 100))
         title = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .title)) ?? nil, limit: 300)
         body = Wish.cleanedText((try? container.decodeIfPresent(String.self, forKey: .body)) ?? nil, limit: 5000, allowNewlines: true)
         likes = Wish.flexibleLikes(from: container, forKey: .likes) ?? 0
@@ -340,7 +367,11 @@ extension Wish: Decodable {
         var scalars = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars {
             switch scalar.value {
-            case 0x202A...0x202E, 0x2066...0x2069, 0x061C, 0xFEFF:
+            // Overnight round35：零寬字元（200B–200F、2060–2064）
+            // 以前漏咗，暱稱夾零寬可以扮同名／繞過肉眼檢查。
+            // ZWJ（200D）要保留，唔係組合 emoji 會散開。
+            case 0x202A...0x202E, 0x2066...0x2069, 0x061C, 0xFEFF,
+                 0x200B...0x200C, 0x200E...0x200F, 0x2060...0x2064:
                 continue
             case 0x0A where allowNewlines:
                 scalars.append(scalar)
@@ -569,8 +600,26 @@ enum WishCategory: String, CaseIterable, Identifiable {
         }
     }
 
+    /// 後端／其他客戶端可能回中文分類名或者大小寫唔同嘅 code，
+    /// 統一做 rawValue；認唔到就原樣保留（顯示照出原文）。
+    static func normalizedCode(_ rawValue: String) -> String {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "feature", "新功能":
+            return WishCategory.feature.rawValue
+        case "improvement", "改善", "改進建議", "改进建议":
+            return WishCategory.improvement.rawValue
+        case "bug", "報錯", "报 bug", "報 bug", "错误", "錯誤":
+            return WishCategory.bug.rawValue
+        case "other", "其他":
+            return WishCategory.other.rawValue
+        default:
+            return trimmed
+        }
+    }
+
     static func displayName(for rawValue: String) -> String {
-        WishCategory(rawValue: rawValue)?.label ?? rawValue
+        WishCategory(rawValue: normalizedCode(rawValue))?.label ?? rawValue
     }
 
     static func displayStatus(for rawValue: String) -> String {
@@ -827,9 +876,15 @@ final class WishlistViewModel: ObservableObject {
     /// 提交許願；成功後切去「最新」，即刻本機顯示自己嗰個再背景刷新。
     /// 本機先驗證（長度跟後端 code point 計法），唔合規唔出網絡。
     func submit(nickname: String, category: WishCategory, title: String, body: String) async throws {
-        let nickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Overnight round35：公開提交前同顯示端同一套清理——
+        // 以前只 trim，暱稱／標題夾雙向覆寫或控制字元會原封
+        // 不動公開出去，其他客戶端未必有清理。清理後先驗長度，
+        // 淨係得控制字元嘅輸入會俾下面驗證擋走，唔出網絡。
+        // 清理上限要大過驗證上限，唔係超長輸入會俾截到啱啱好
+        // 過關、靜靜雞截走用戶內容，唔係報驗證失敗。
+        let nickname = Wish.cleanedText(nickname, limit: 1_000)
+        let title = Wish.cleanedText(title, limit: 1_000)
+        let body = Wish.cleanedText(body, limit: 10_000, allowNewlines: true)
         guard !nickname.isEmpty, WishLimits.scalarCount(nickname) <= WishLimits.nickname else {
             throw WishlistError.validation(AppLanguage.text(
                 "暱稱要填，最多 \(WishLimits.nickname) 個字。",
@@ -1047,7 +1102,10 @@ struct WishlistView: View {
             await viewModel.loadIfNeeded()
         }
         .sheet(isPresented: $showingForm) {
+            // Overnight round35：sheet 根跟外觀設定（同 Round7
+            // 其他 sheet 一致），淺色／跟隨系統唔好入到表單失效。
             WishFormView(viewModel: viewModel)
+                .meowneysAppearance()
         }
     }
 

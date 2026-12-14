@@ -7,7 +7,6 @@ struct StatsView: View {
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
-    @State private var monthOffset = 0
     // v4.1.9：日／周／月粒度＋期間偏移（0 = 而家嗰段）。
     @State private var granularity = "月"
     @State private var periodOffset = 0
@@ -29,17 +28,9 @@ struct StatsView: View {
     // 統計數據快取，同一期間／方向只計一次（動畫逐幀唔重計）。
     @State private var snapshotCache = SnapshotCache()
 
-    private var displayedMonth: Date {
-        LedgerFormat.month(byAdding: monthOffset, to: Date())
-    }
-
     // v4.1.6：統計只計當前帳本（同 FeatureStore.currentLedger 共用 "currentLedger" key）。
     private var ledgerTransactions: [LedgerTransaction] {
         transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
-    }
-
-    private var monthConfirmed: [LedgerTransaction] {
-        LedgerStats.confirmed(ledgerTransactions, in: displayedMonth)
     }
 
     // v4.1.9：揀緊嗰段期間（日=7日窗、周=一星期、月=一個月）。
@@ -318,7 +309,10 @@ struct StatsView: View {
                             CategoryBudgetStatsCard(totals: snap.categoryTotals,
                                                     periodLabel: periodSelectorLabel)
                         }
-                        MerchantRankingCardView(transactions: monthConfirmed)
+                        // Overnight round34：商戶排名跟揀緊期間——
+                        // 以前永遠今個月，揀上個月分類總額係上月、
+                        // 排名係今月，兩張卡對唔上又冇標明。
+                        MerchantRankingCardView(transactions: periodConfirmed)
                     }
                     .padding(.horizontal, Theme.pageMargin)
                     .readableContentWidth()
@@ -352,7 +346,6 @@ struct StatsView: View {
     private func consumeDeepLinkResetStats() {
         guard deepLinkResetStats else { return }
         deepLinkResetStats = false
-        monthOffset = 0
         periodOffset = 0
         dayShift = 0
         granularity = "月"
@@ -980,7 +973,7 @@ enum DailyAverageCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Int {
-        let offset = min(0, monthOffset)
+        let offset = max(-1200, min(0, monthOffset)) // round34 極端 offset 防 Calendar 跌返今月
         let components = calendar.dateComponents([.year, .month], from: referenceDate)
         let thisMonthStart = calendar.date(from: components)
             ?? calendar.startOfDay(for: referenceDate)
@@ -1096,10 +1089,12 @@ struct AIInsightsView: View {
         // Round7：共用四捨五入算法，同預算頁／LocalAI／widget 一致。
         // Overnight round3：預算功能關咗回 0，AI 預算卡／%／
         // 進度條／超支提示一齊收起（以前關咗照出）。
-        FeatureVisibilityPolicy.aiBudgetDisplayMinor(
+        // Overnight round34：預算係現行一份冇歷史版本，揀舊月份
+        // 唔好用今日預算判斷舊月超支（同分類預算卡 round5 一致）。
+        aiMonthOffset == 0 ? FeatureVisibilityPolicy.aiBudgetDisplayMinor(
             budgetEnabled: featureBudgetEnabled,
             budgetMinor: FeatureStore.budgetDisplayMinor(
-                hkd: UserDefaults.standard.double(forKey: "monthlyBudgetHKD")))
+                hkd: UserDefaults.standard.double(forKey: "monthlyBudgetHKD"))) : 0
     }
 
     private var budgetProgress: Double {
@@ -1144,7 +1139,8 @@ struct AIInsightsView: View {
     private struct CategoryIncrease {
         var category: ExpenseCategory
         var increase: Int
-        var percent: Double
+        /// 上月冇／負數嗰陣百分比冇意義（以前硬寫 +100%）；nil 顯示「上個月未有」。
+        var percent: Double?
     }
 
     private var biggestCategoryIncrease: CategoryIncrease? {
@@ -1156,9 +1152,10 @@ struct AIInsightsView: View {
             for previousItem in previousTotals where previousItem.category == item.category {
                 previousTotal = previousItem.total
             }
-            let increase = item.total - previousTotal
+            // Overnight round34：飽和總額減負數分類 plain 減法 overflow crash。
+            let increase = FeatureStore.saturatingSubtractMinor(item.total, previousTotal)
             if increase > 0 {
-                let percent = previousTotal > 0 ? Double(increase) / Double(previousTotal) * 100.0 : 100.0
+                let percent: Double? = previousTotal > 0 ? Double(increase) / Double(previousTotal) * 100.0 : nil
                 if let existing = best {
                     if increase > existing.increase {
                         best = CategoryIncrease(category: item.category, increase: increase, percent: percent)
@@ -1174,9 +1171,16 @@ struct AIInsightsView: View {
     private var observationText: String {
         if let increase = biggestCategoryIncrease, previousMonthExpenseMinor > 0 {
             // C10：隱藏結餘時唔出升幅 %（金額已遮罩）。
-            let percentSuffix = hideBalances ? t("喵～", ".")
-                : String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), increase.percent)
-            return t("主子提示：今個月「", "Heads up: \"") + increase.category.localizedLabel + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + percentSuffix
+            let percentSuffix: String
+            if hideBalances {
+                percentSuffix = t("喵～", ".")
+            } else if let percent = increase.percent {
+                percentSuffix = String(format: t("（升咗 %.1f%%）喵～", " (+%.1f%%) vs last month."), percent)
+            } else {
+                percentSuffix = t("（上個月未有呢類支出）喵～", " (new category vs last month).")
+            }
+            let periodWord = aiMonthOffset == 0 ? t("今個月", "this month") : monthLabel
+            return t("主子提示：", "Heads up: ") + periodWord + t("「", " \"") + increase.category.localizedLabel + t("」比上個月多咗 ", "\" is up ") + FeatureStore.maskedBalanceText(increase.increase) + percentSuffix
         }
         if currentMonthExpenseMinor == 0 {
             // Round19：以前一律叫人「確認待確認交易」，但首次使用
@@ -1346,10 +1350,11 @@ struct AIInsightsView: View {
             ? [GridItem(.flexible(), spacing: 10)]
             : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return LazyVGrid(columns: columns, spacing: 10) {
-            statCard(title: t("本月支出", "Spending this month"), value: FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
+            // Overnight round34：揀舊月份嗰陣標籤跟月份，唔好寫「本月」。
+            statCard(title: aiMonthOffset == 0 ? t("本月支出", "Spending this month") : monthLabel + t("支出", " spending"), value: FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
             statCard(title: t("對比上月", "Vs last month"), value: hideBalances ? "****" : (previousMonthExpenseMinor > 0 ? String(format: "%+.1f%%", monthChangePercent) : t("冇紀錄", "No data")))
             statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
-            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set")))
+            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (aiMonthOffset != 0 ? "—" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", Double(currentMonthExpenseMinor) / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set"))))
         }
     }
 

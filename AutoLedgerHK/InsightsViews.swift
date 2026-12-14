@@ -111,7 +111,10 @@ enum TrendCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Date {
-        let offset = min(0, windowOffset)
+        // Overnight round34 fuzz：極端負 offset 乘 bucketCount
+        // 會 Int overflow crash；窗口最多去返 1200 個（月粒度
+        // =100 年），再舊都冇數據意義。
+        let offset = max(-1200, min(0, windowOffset))
         switch granularity {
         case .day:
             let today = calendar.startOfDay(for: referenceDate)
@@ -136,6 +139,8 @@ enum TrendCalculator {
         index: Int,
         calendar: Calendar = .current
     ) -> (start: Date, end: Date) {
+        // Overnight round34：index 極端值乘 7 overflow crash，夾住。
+        let index = max(-12000, min(12000, index))
         switch granularity {
         case .day:
             let start = calendar.date(byAdding: .day, value: index, to: windowStart) ?? windowStart
@@ -314,6 +319,9 @@ enum BudgetCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Result {
+        // Overnight round34：負月預算（損壞 defaults／備份）以前
+        // 計出負週／日預算兼 remaining 更負；冇預算就係 0。
+        let monthlyBudgetMinor = max(0, monthlyBudgetMinor)
         let daysInMonth = calendar.range(of: .day, in: .month, for: referenceDate)?.count ?? 30
         let dayOfMonth = calendar.component(.day, from: referenceDate)
         let remainingDays = max(1, daysInMonth - dayOfMonth + 1)
@@ -767,7 +775,9 @@ struct SpendingTrendCardView: View {
             if hideBalances {
                 y = chartTopPadding + plotHeight / 2
             } else {
-                let ratio = CGFloat(bucket.totalMinor) / CGFloat(maxValue)
+                // Overnight round34：負數 bucket（退款相抵／損壞
+                // 數據）ratio 負數令點跌出圖底；夾 0...1。
+                let ratio = min(1, max(0, CGFloat(bucket.totalMinor) / CGFloat(maxValue)))
                 y = chartTopPadding + plotHeight * (1 - ratio)
             }
             return CGPoint(x: x, y: y)
@@ -780,7 +790,7 @@ struct SpendingTrendCardView: View {
             return chartTopPadding + plotHeight / 2
         }
         let maxValue = max(1, summary.maxBucket?.totalMinor ?? 0)
-        let ratio = min(1, CGFloat(summary.averageMinor) / CGFloat(maxValue))
+        let ratio = min(1, max(0, CGFloat(summary.averageMinor) / CGFloat(maxValue)))
         return chartTopPadding + plotHeight * (1 - ratio)
     }
 
@@ -1001,6 +1011,10 @@ struct SpendingTrendCardView: View {
 
 /// 一個商戶嘅排名資料。
 struct MerchantRankEntry: Identifiable {
+    /// Overnight round34：id 唔可以用顯示名——空名商戶顯示
+    /// 「未命名商戶」，同真係叫「未命名商戶」嘅商戶撞 id，
+    /// ForEach／sheet 身份混亂。排名用合併 key 做 id。
+    var id: String = UUID().uuidString
     var merchant: String
     /// 總額（顯示貨幣 minor units）。
     var totalMinor: Int
@@ -1010,8 +1024,6 @@ struct MerchantRankEntry: Identifiable {
     var share: Double
     /// 呢個商戶嘅交易（新至舊），俾詳情 sheet 用。
     var transactions: [LedgerTransaction]
-
-    var id: String { merchant }
 }
 
 /// 商戶排名計算：只計已確認、未入垃圾桶、指定方向嘅交易。
@@ -1043,7 +1055,9 @@ enum MerchantRankingCalculator {
         var grouped: [String: [LedgerTransaction]] = [:]
         var variants: [String: [String: Int]] = [:]
         var totals: [String: Int] = [:]
-        var grandTotal = 0
+        // Overnight round34：grandTotal 用 Double 累計——Int 飽和
+        // 加法下兩個 Int.max 商戶各佔 100%（加埋 200%）。
+        var grandTotal = 0.0
         for transaction in transactions {
             guard transaction.status == .confirmed,
                   !transaction.isTrashed,
@@ -1055,8 +1069,7 @@ enum MerchantRankingCalculator {
             // Overnight round26：飽和加法，同其他總額一致。
             totals[key] = FeatureStore.saturatingAddMinor(
                 totals[key, default: 0], converted)
-            grandTotal = FeatureStore.saturatingAddMinor(
-                grandTotal, converted)
+            grandTotal += Double(converted)
             if !name.isEmpty {
                 variants[key, default: [:]][name, default: 0] += 1
             }
@@ -1092,10 +1105,11 @@ enum MerchantRankingCalculator {
         }
         return ranked.prefix(max(0, limit)).map { entry in
             MerchantRankEntry(
+                id: "merchant:" + entry.key,
                 merchant: entry.merchant,
                 totalMinor: entry.total,
                 count: entry.count,
-                share: grandTotal > 0 ? min(max(Double(entry.total) / Double(grandTotal), 0), 1) : 0,
+                share: grandTotal > 0 ? min(max(Double(entry.total) / grandTotal, 0), 1) : 0,
                 transactions: (grouped[entry.key] ?? []).sorted { $0.createdAt > $1.createdAt }
             )
         }
@@ -1652,7 +1666,7 @@ struct WeeklySavingsCardView: View {
             )
         }
         if !hideBalances, let ratio = summary.weekChangeRatio, ratio > 0.2, let topName = summary.topCategoryName {
-            let over = thisWeek - lastWeek
+            let over = FeatureStore.saturatingSubtractMinor(thisWeek, lastWeek)
             return AppLanguage.text(
                 "今週比上週多使咗 \(FeatureStore.maskedBalanceText(over))，主要係「\(topName)」。下週試下將「\(topName)」壓返去上週水平，已經慳到呢筆。",
                 "You spent \(FeatureStore.maskedBalanceText(over)) more than last week, mostly on \(DisplayNames.localized(topName)). Bringing \(DisplayNames.localized(topName)) back to last week's level next week saves that amount."

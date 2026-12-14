@@ -79,11 +79,20 @@ enum DataResetter {
 
     @MainActor
     static func resetAll(context: ModelContext, defaults: UserDefaults = .standard) throws {
-        let transactions = try context.fetch(FetchDescriptor<LedgerTransaction>())
-        for transaction in transactions {
-            context.delete(transaction)
+        // Overnight round35：fetch／save 失敗要 rollback——以前
+        // 刪除標記留喺 context 入面，重置報失敗之後，下一次
+        // 任何 save（例如入一筆新交易）會順手提交晒啲刪除，
+        // 用戶以為冇清到、實際遲啲無啦啦清晒。
+        do {
+            let transactions = try context.fetch(FetchDescriptor<LedgerTransaction>())
+            for transaction in transactions {
+                context.delete(transaction)
+            }
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
         }
-        try context.save()
         // Overnight round27：舊 sandbox store 副本（搬去 App
         // Group 之後留低）同損壞隔離檔入面仲有成份舊帳，
         // 重置要一齊刪，唔好「清空」完仲留一份喺裝置。
@@ -256,6 +265,9 @@ struct ResetDataView: View {
 
     @MainActor
     private func performReset() {
+        // Overnight round35：第二次重置失敗唔好仲顯示上次
+        // 「已重置」成功訊息，同錯誤 alert 自相矛盾。
+        didReset = false
         do {
             try DataResetter.resetAll(context: modelContext)
             confirmationText = ""

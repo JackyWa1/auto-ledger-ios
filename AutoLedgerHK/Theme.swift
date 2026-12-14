@@ -245,7 +245,10 @@ enum LedgerFormat {
 
     static func month(byAdding offset: Int, to date: Date) -> Date {
         let base = startOfMonth(date)
-        return Calendar.current.date(byAdding: .month, value: offset, to: base) ?? base
+        // Overnight round34：極端 offset 令 Calendar 回 nil 跌返
+        // 今個月（統計靜靜顯示錯月）；夾 ±1000 年。
+        let clamped = max(-12000, min(12000, offset))
+        return Calendar.current.date(byAdding: .month, value: clamped, to: base) ?? base
     }
 
     static func isSameMonth(_ date: Date, as month: Date) -> Bool {
@@ -433,8 +436,23 @@ enum LedgerStats {
         guard grandTotal > 0, !totals.isEmpty else {
             return totals.map { _ in 0 }
         }
-        let sum = totals.reduce(0) {
-            FeatureStore.saturatingAddMinor($0, $1)
+        // Overnight round34 fuzz：totals 兩個 Int.max 嗰陣飽和
+        // sum == grandTotal（Int.max）成立，逐行 exact=100%，
+        // 加埋 200%。用 checked add 偵測溢出；溢出嗰陣以
+        // totals 本身 Double 比例計（50/50），唔用飽和總額做分母。
+        var sum = 0
+        var sumOverflow = false
+        for value in totals {
+            let next = sum.addingReportingOverflow(value)
+            sum = next.partialValue
+            if next.overflow { sumOverflow = true }
+        }
+        if sumOverflow, totals.allSatisfy({ $0 >= 0 }) {
+            let doubleSum = totals.reduce(0.0) { $0 + Double($1) }
+            guard doubleSum > 0 else { return totals.map { _ in 0 } }
+            return largestRemainderPercents(
+                exact: totals.map { Double($0) / doubleSum * 100 },
+                totals: totals)
         }
         guard sum == grandTotal, totals.allSatisfy({ $0 >= 0 }) else {
             return totals.map {
@@ -442,7 +460,14 @@ enum LedgerStats {
                     * 100).rounded())
             }
         }
-        let exact = totals.map { Double($0) / Double(grandTotal) * 100 }
+        return largestRemainderPercents(
+            exact: totals.map { Double($0) / Double(grandTotal) * 100 },
+            totals: totals)
+    }
+
+    private static func largestRemainderPercents(
+        exact: [Double], totals: [Int]
+    ) -> [Int] {
         var percents = exact.map { Int($0) }
         var remaining = 100 - percents.reduce(0, +)
         let order = totals.indices.sorted {
