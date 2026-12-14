@@ -455,7 +455,7 @@ enum GeminiReceiptParser {
     private static let knownCurrencies: Set<String> = [
         "HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP",
         "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
-        "PHP", "IDR", "VND", "INR", "AED"
+        "PHP", "IDR", "VND", "INR", "AED", "KWD", "BHD", "OMR"
     ]
     private static let presetAccounts = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
     /// 金額上限同 BankMessageParser.minorUnits 一致：minor 超過一萬億
@@ -715,20 +715,23 @@ enum GeminiReceiptParser {
             let text = number.stringValue
             let isNegative = text.hasPrefix("-")
             // Round8：數字金額小數位同字串路徑一致——59.005 唔好
-            // 四捨五入做 59.01，JPY/KRW 有非零小數唔好入帳。
+            // 四捨五入做 59.01，零小數貨幣有非零小數唔好入帳。
+            // Overnight round2：小數位跟 CurrencyMinorUnits
+            // （VND／IDR 零位、KWD／BHD／OMR 三位），以前 VND
+            // 100000.50 會四捨五入入帳、KWD 10.125 會被拒。
             let unsigned = isNegative ? String(text.dropFirst()) : text
             if !unsigned.contains("e"), !unsigned.contains("E"),
                let dotIndex = unsigned.firstIndex(of: ".") {
                 let fraction = unsigned[unsigned.index(after: dotIndex)...]
-                let code = currencyCode.uppercased()
-                if code == "JPY" || code == "KRW" {
+                let exponent = CurrencyMinorUnits.exponent(for: currencyCode)
+                if exponent == 0 {
                     guard fraction.allSatisfy({ $0 == "0" }) else { return nil }
                 } else {
-                    guard fraction.count <= 2 else { return nil }
+                    guard fraction.count <= exponent else { return nil }
                 }
             }
             // 統一經 parseAmountMinor：超大數字（1e30）唔 crash、
-            // KRW／JPY 零小數位同其他入帳路徑一致。
+            // 零小數位貨幣同其他入帳路徑一致。
             guard let minor = SplitCalculator.parseAmountMinor(
                 isNegative ? String(text.dropFirst()) : text, currencyCode: currencyCode),
                 minor <= maxAmountMinor else { return nil }
@@ -750,7 +753,7 @@ enum GeminiReceiptParser {
         let markers = ["HK$", "US$", "NT$", "NZ$", "S$", "A$", "C$",
                        "HKD", "USD", "CNY", "RMB", "JPY", "KRW", "THB", "EUR", "GBP",
                        "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
-                       "PHP", "IDR", "VND", "INR", "AED",
+                       "PHP", "IDR", "VND", "INR", "AED", "KWD", "BHD", "OMR",
                        "港幣", "港元", "人民幣", "日圓", "日元", "韓元", "韓圜",
                        "泰銖", "泰幣", "美元", "歐元", "英鎊", "新台幣", "台幣",
                        "澳門幣", "澳元", "加元", "新加坡元", "馬幣", "披索",
@@ -780,16 +783,23 @@ enum GeminiReceiptParser {
             text = text.replacingOccurrences(of: ",", with: ".")
         }
         let isScientific = matches(text, pattern: #"^[0-9]+(?:\.[0-9]+)?[eE][+-]?[0-9]+$"#)
+        // Overnight round2：plain 格式容許到三位小數俾 KWD／
+        // BHD／OMR，之後再按 CurrencyMinorUnits 驗證實際位數
+        // ——HKD「59.005」仍然拒絕，唔會因為放寬 regex 入帳。
         let isPlain = matches(
-            text, pattern: #"^(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?$"#)
+            text, pattern: #"^(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,3})?$"#)
         guard isScientific || isPlain else { return nil }
-        // 零小數位貨幣（JPY／KRW）有小數部分只接受 .0／.00，
-        // 「¥1,200.50」唔好四捨五入做 1201 入帳。
-        let code = currencyCode.uppercased()
-        if (code == "JPY" || code == "KRW"), !isScientific,
-           let dotIndex = text.firstIndex(of: ".") {
+        // 零小數位貨幣（JPY／KRW／VND／IDR）有小數部分只接受
+        // .0／.00，「¥1,200.50」唔好四捨五入做 1201 入帳；
+        // 其餘貨幣小數位數唔可以超過該貨幣嘅 exponent。
+        if !isScientific, let dotIndex = text.firstIndex(of: ".") {
             let fraction = text[text.index(after: dotIndex)...]
-            guard fraction.allSatisfy({ $0 == "0" }) else { return nil }
+            let exponent = CurrencyMinorUnits.exponent(for: currencyCode)
+            if exponent == 0 {
+                guard fraction.allSatisfy({ $0 == "0" }) else { return nil }
+            } else {
+                guard fraction.count <= exponent else { return nil }
+            }
         }
         guard let minor = SplitCalculator.parseAmountMinor(
             text.replacingOccurrences(of: ",", with: ""), currencyCode: currencyCode),
@@ -1047,8 +1057,13 @@ enum PastedTextDateParser {
 struct ImageCaptureView: View {
     /// 入帳／貼相成功之後通知上層（例如收起 sheet）。可選。
     var onSaved: (() -> Void)? = nil
+    /// v4.1.127：sheet 呈現嗰陣自己包 NavigationStack，先有凍結頂欄
+    /// （取消左上／入帳右上）；設定推入嗰陣已經喺 stack 入面，唔好巢狀包，
+    /// 保留系統返回掣，右上入帳照出。
+    var isPresentedAsSheet = false
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("appLanguage") private var appLanguage = "system"
     @ObservedObject private var pinGate = AIPinGate.shared
     @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
@@ -1143,6 +1158,14 @@ struct ImageCaptureView: View {
     }
 
     var body: some View {
+        if isPresentedAsSheet {
+            NavigationStack { content }
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
             Form {
@@ -1184,6 +1207,25 @@ struct ImageCaptureView: View {
         .keyboardDismissable()
         .navigationTitle(t("見圖入帳", "Scan to log"))
         .navigationBarTitleDisplayMode(.inline)
+        // v4.1.127：凍結頂欄——碌到收據配對／貼上文字嗰陣，
+        // 取消同入帳都喺頂欄撳到，唔使碌返上草稿 section。
+        // 入帳掣冇草稿／金額唔啱／辨識緊就 disabled，同表單入面嗰粒一致。
+        .toolbar {
+            if isPresentedAsSheet {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("取消", "Cancel")) { dismiss() }
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button {
+                    saveNewTransaction()
+                } label: {
+                    Text(t("入帳", "Save")).font(.headline)
+                }
+                .disabled(!hasDraft || draftAmountMinor == nil || isRecognizing)
+                .accessibilityLabel(t("入帳（待確認）", "Save (pending)"))
+            }
+        }
         .onAppear {
             pinGate.refresh()
             if !pinGate.unlocked {
@@ -1406,8 +1448,8 @@ struct ImageCaptureView: View {
                             .lineLimit(1)
                     }
                     Text(LedgerFormat.dateTimeText(match.createdAt)
-                        + "・" + match.accountName
-                        + "・" + match.categoryRaw
+                        + "・" + DisplayNames.localized(match.accountName)
+                        + "・" + DisplayNames.localized(match.categoryRaw)
                         + (match.receiptPhotoData == nil
                             ? ""
                             : t("・已有收據相", "・already has a receipt photo")))

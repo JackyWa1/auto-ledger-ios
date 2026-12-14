@@ -30,6 +30,38 @@ func resolvedAppGroupID(requested: String) -> String {
     return matching.first ?? requested
 }
 
+// MARK: - 貨幣 minor units（唯一小數位定義）
+
+/// Overnight 2026-12-15 Part C C1：parser 一向用 JPY／KRW／
+/// VND／IDR 零小數、KWD／BHD／OMR 三小數，但換算／顯示
+/// 只認 JPY／KRW，VND 100,000 入帳折合少 100 倍、KWD
+/// 10.000 顯示同折合都錯。呢度做全 app 唯一小數位定義，
+/// parser／hkdEquivalent／顯示格式共用，唔好再各寫一份。
+/// 其餘貨幣（包括 HUF／KHR／MMK，跟 parser 既有約定）兩位。
+enum CurrencyMinorUnits {
+    static func exponent(for currencyCode: String) -> Int {
+        switch currencyCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() {
+        case "JPY", "KRW", "VND", "IDR":
+            return 0
+        case "KWD", "BHD", "OMR":
+            return 3
+        default:
+            return 2
+        }
+    }
+
+    /// minor → major 嘅除數（零小數 1、兩位 100、三位 1000）。
+    static func divisor(for currencyCode: String) -> Double {
+        switch exponent(for: currencyCode) {
+        case 0: return 1.0
+        case 3: return 1000.0
+        default: return 100.0
+        }
+    }
+}
+
 // MARK: - 列舉
 
 enum TransactionDirection: String, Codable, CaseIterable, Identifiable {
@@ -274,9 +306,8 @@ final class LedgerTransaction {
 
     /// 主單位金額（例如 342.50）。只用嚟顯示，唔好用嚟做精確運算。
     var amountMajor: Double {
-        let code = currencyCode.uppercased()
-        let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
-        return Double(amountMinor) / divisor
+        Double(amountMinor)
+            / CurrencyMinorUnits.divisor(for: currencyCode)
     }
 
     var formattedAmount: String {
@@ -292,12 +323,15 @@ final class LedgerTransaction {
     static func format(amountMinor: Int, currencyCode: String) -> String {
         // Round10：貨幣代碼正規化大寫（備份入面 "jpy" 唔可以當兩位小數）。
         let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let fractionDigits = (code == "JPY" || code == "KRW") ? 0 : 2
+        // Overnight Part C C1：VND／IDR 零小數、KWD／BHD／
+        // OMR 三小數，同 parser 入帳約定一致（以前 VND
+        // 100,000 顯示做「VND 1,000.00」）。
+        let fractionDigits = CurrencyMinorUnits.exponent(for: code)
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.minimumFractionDigits = fractionDigits
         formatter.maximumFractionDigits = fractionDigits
-        let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
+        let divisor = CurrencyMinorUnits.divisor(for: code)
         let number = NSNumber(value: Double(amountMinor) / divisor)
         let amountText = formatter.string(from: number) ?? "\(amountMinor)"
         return "\(code) \(amountText)"
@@ -644,6 +678,61 @@ enum LedgerFilter {
     }
 }
 
+/// OvernightD：exact fingerprint 去重嘅時間窗。
+///
+/// 以前同 fingerprint 嘅紀錄（連垃圾桶）永久擋住重入：銀行通知
+/// 唔帶時間／結餘嗰陣（例如固定格式「Mox 卡消費 HK$68.00 麥當勞」），
+/// 下星期再買同一樣嘢、通知文字一模一樣，就永遠入唔到。
+/// 而家只喺 24 小時窗內先當 exact duplicate（唔用 48 小時）：
+/// - 同一通知重複觸發／捷徑重跑／銀行延遲重送通常係幾分鐘至
+///   幾小時內，24 小時已經好寬裕；
+/// - 固定格式通知嘅真・重複消費係日日發生（港鐵車費、咖啡），
+///   隔約 24 小時再嚟一模一樣嘅文字，較可能係新一筆。48 小時
+///   窗會連續食咗第二、第三日嗰啲，先至放行。
+/// - 誤判代價唔對稱：窗太短最多入多一筆待確認（用戶睇到、
+///   忽略得），窗太長係靜默食咗真交易（用戶唔知）。寧短勿長。
+/// 垃圾桶紀錄用 trashedAt 計窗（唔係 createdAt）：用戶啱啱忽略
+/// 咗一筆，自動化即刻重觸發唔可以即刻復活；忽略咗超過 24 小時
+/// 之後相同文字再嚟，就當新交易俾佢入（或者用戶可以喺垃圾桶
+/// 3 日 purge 之前還原原本嗰筆）。
+/// 注意：捷徑路徑 candidate createdAt 係通知日期嗰陣，同一事件
+/// 重觸發嘅事件日期相同、差 0，幾耐之後重觸發都仍然擋——嗰種
+/// 係同一筆，唔係新消費，擋得啱。
+enum CaptureFingerprintWindow {
+    static let window: TimeInterval = 24 * 3600
+
+    static func blocks(
+        existingCreatedAt: Date,
+        existingTrashedAt: Date?,
+        existingIsTrashed: Bool,
+        candidateCreatedAt: Date,
+        now: Date = Date()
+    ) -> Bool {
+        if existingIsTrashed {
+            let reference = existingTrashedAt ?? existingCreatedAt
+            return abs(now.timeIntervalSince(reference)) <= window
+        }
+        return abs(candidateCreatedAt.timeIntervalSince(existingCreatedAt)) <= window
+    }
+
+    /// 一批同 fingerprint 紀錄入面，有冇任何一筆喺窗內擋住 candidate。
+    /// 窗外嘅舊紀錄唔擋，但同 fingerprint 嘅新紀錄入咗之後，
+    /// 之後嘅重觸發會俾新嗰筆擋返。
+    static func blocksAny(
+        _ existing: [LedgerTransaction],
+        candidateCreatedAt: Date,
+        now: Date = Date()
+    ) -> Bool {
+        existing.contains {
+            blocks(existingCreatedAt: $0.createdAt,
+                   existingTrashedAt: $0.trashedAt,
+                   existingIsTrashed: $0.isTrashed,
+                   candidateCreatedAt: candidateCreatedAt,
+                   now: now)
+        }
+    }
+}
+
 enum TransactionImporter {
 
     /// 解析一條銀行訊息並入帳。必須喺 MainActor 執行（SwiftData ModelContext 唔係 Sendable）。
@@ -661,10 +750,13 @@ enum TransactionImporter {
             let fingerprint = parsed.fingerprint
             // v4.1.6：去重唔再排除垃圾桶——垃圾桶入面嘅紀錄都擋住重入，
             // 避免同一訊息將已刪除嘅交易重新匯入。還原唔經匯入，唔受影響。
+            // OvernightD：但只擋 24 小時窗內（見 CaptureFingerprintWindow），
+            // 唔再永久擋住相同文字嘅真・重複消費。
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
             )
-            if let existing = try? context.fetch(descriptor), !existing.isEmpty {
+            if let existing = try? context.fetch(descriptor),
+               CaptureFingerprintWindow.blocksAny(existing, candidateCreatedAt: Date()) {
                 return .duplicate
             }
 
@@ -706,10 +798,16 @@ enum TransactionImporter {
                     finalAccount = learned.accountName
                 }
             }
+            // OvernightD：自動確認唔可以繞過「請核對」，亦只限支出——
+            // parser 標咗唔肯定、或者方向係收入／轉賬（退款／增值
+            // 判錯方向嗰種），一律入待確認俾用戶睇，信任商戶／細額
+            // 門檻都唔可以直接入帳。
             let autoConfirm = FeatureStore.shouldAutoConfirm(
                 merchant: finalMerchant,
                 amountMinor: parsed.amountMinor,
-                currencyCode: parsed.currencyCode
+                currencyCode: parsed.currencyCode,
+                needsReview: parsed.needsReview,
+                direction: finalDirection
             )
             let transaction = LedgerTransaction(
                 amountMinor: parsed.amountMinor,
@@ -730,6 +828,12 @@ enum TransactionImporter {
             transaction.ledgerName = FeatureStore.currentLedger
             transaction.customCategoryName = customName
             transaction.destinationAccount = destinationAccount
+            // OvernightD：自動確認直接入帳都要計回贈，同手動確認一致，
+            // 唔好系統性少計 auto-confirm 嗰批。商戶學習就唔做——
+            // 未經用戶核對嘅 parser 分類唔應該寫入規則污染之後嘅交易。
+            if autoConfirm {
+                transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
+            }
             if let merged = TransactionImporter.mergeDuplicateIfNeeded(context: context, candidate: transaction) {
                 return merged
             }
@@ -1075,10 +1179,13 @@ extension TransactionImporter {
     ) -> ImportOutcome {
         let context = SharedModelContainer.shared.mainContext
         // v4.1.6：去重唔再排除垃圾桶——垃圾桶入面嘅紀錄都擋住重入。
+        // OvernightD：只擋 24 小時窗內（見 CaptureFingerprintWindow）；
+        // candidate 帶通知日期嗰陣同一事件重觸發差 0，照擋。
         let descriptor = FetchDescriptor<LedgerTransaction>(
             predicate: #Predicate { $0.fingerprint == fingerprint }
         )
-        if let existing = try? context.fetch(descriptor), !existing.isEmpty {
+        if let existing = try? context.fetch(descriptor),
+           CaptureFingerprintWindow.blocksAny(existing, candidateCreatedAt: createdAt) {
             return .duplicate
         }
         var finalCategory = category
@@ -1096,10 +1203,14 @@ extension TransactionImporter {
                 finalAccount = learned.accountName
             }
         }
+        // OvernightD：同 importMessage 一致——「請核對」／非支出
+        // 唔俾信任商戶／細額門檻繞過待確認。
         let autoConfirm = FeatureStore.shouldAutoConfirm(
             merchant: merchant,
             amountMinor: amountMinor,
-            currencyCode: currencyCode
+            currencyCode: currencyCode,
+            needsReview: needsReview,
+            direction: direction
         )
         let transaction = LedgerTransaction(
             createdAt: createdAt,
@@ -1121,6 +1232,10 @@ extension TransactionImporter {
         transaction.ledgerName = FeatureStore.currentLedger
         transaction.customCategoryName = customName
         transaction.destinationAccount = destinationAccount
+        // OvernightD：自動確認計回贈（同手動確認一致），唔做商戶學習。
+        if autoConfirm {
+            transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
+        }
         if let merged = mergeDuplicateIfNeeded(context: context, candidate: transaction) {
             return merged
         }
@@ -1162,9 +1277,16 @@ extension TransactionImporter {
     }
 
     /// 同一筆消費同時有點卡同通知，合併唔重複入。四條路徑：
-    /// (1) 舊路徑：金額／貨幣／方向相同、10 分鐘內，要有商戶證據
-    ///     （商戶相近／一邊未知或卡名商戶）加至少一項強證據
-    ///     （商戶相近／同一 sender／同一卡尾號／跨 app 八達通）。
+    /// (1) 舊路徑（OvernightD 收窄）：金額／貨幣／方向相同、10 分鐘內，
+    ///     要有商戶證據，仲要有「唔同來源」證據——sender 唔同、得
+    ///     一邊有錢包證據、商戶 alias 寫法唔同（唔同通知管道先會
+    ///     寫法唔同）、或者一邊未知／卡名商戶另一邊真商戶（互補
+    ///     證據），而且唔可以係同一 sender。以前「商戶相近／同一
+    ///     sender／同一卡尾號」本身就係強證據，同一 sender 隔幾分鐘
+    ///     真・再買同一樣嘢（港鐵出入閘、幫同事買多支水）會俾食咗；
+    ///     同商戶同金額同 sender 正正係真重複消費嘅樣，唔係重複
+    ///     通知嘅證據。冇 sender 資訊又寫法完全相同嗰種，寧願入
+    ///     多一筆待確認俾用戶忽略，都唔靜默食咗真交易。
     ///     「原文同一金額字串」唔再係證據：金額本身已保證相同，
     ///     唔同商戶同金額（百佳對惠康）會俾佢食咗一筆。
     /// (2) 跨來源路徑（Apple Pay 點卡＋銀行通知）：金額／貨幣相同、
@@ -1185,8 +1307,10 @@ extension TransactionImporter {
     ///     隨時隔幾個鐘先到，30 分鐘窗一定漏（Hutchison -148 兩筆
     ///     同日待確認就係咁嚟）。回贈 +148 係收入、方向唔同，唔會俾
     ///     呢條路徑食咗；兩邊都係自動產生（兩個同額訂閱）亦唔合併。
-    /// 防重複消費被食：30 分鐘路徑一定要跨來源——同一 sender 隔
-    /// 10 分鐘以上再買同一商戶同一金額，唔合併（係真重複消費）。
+    /// 防重複消費被食：所有通知路徑都要跨來源／互補證據——同一
+    /// sender 再買同一商戶同一金額（唔理隔幾耐、10 分鐘內都計），
+    /// 唔合併（係真重複消費）。訂閱路徑只認真・自動產生指紋嗰邊，
+    /// 合併後帶備註標記嘅 keeper 唔可以再食同日第二筆同額扣款。
     @MainActor
     static func mergeDuplicateIfNeeded(context: ModelContext, candidate: LedgerTransaction) -> ImportOutcome? {
         // 用金額＋貨幣＋時間窗做 predicate 搜尋，唔好拎最新 50 筆再逐筆
@@ -1289,55 +1413,75 @@ extension TransactionImporter {
                 || !BankMessageParser.isRealMerchantName(existing.merchant)
                 || !BankMessageParser.isRealMerchantName(candidate.merchant)
             let merchantEvidence = similarKnownMerchant || unknownOrCardMerchant
-            // 訂閱路徑（見上面 (4)）：恰好一邊自動產生＋同曆日＋同方向
-            // ＋商戶真係相近（未知／卡名商戶唔夠，唔好食咗同日同額
-            // 嘅未知消費）。唔受 30 分鐘窗限制；其他路徑照舊 30 分鐘。
-            let subscriptionMerge = (existingGenerated != candidateGenerated
-                    || hasRecurringFingerprint(existing) != hasRecurringFingerprint(candidate))
+            // 訂閱路徑（見上面 (4)）：恰好一邊係真・自動產生
+            // （recurring- 指紋）＋同曆日＋同方向＋商戶真係相近
+            // （未知／卡名商戶唔夠，唔好食咗同日同額嘅未知消費）。
+            // OvernightD：以前備註帶「定期交易自動產生」標記嘅
+            // keeper 都算自動產生嗰邊，合併完之後同日再有同額同
+            // 商戶銀行通知（兩條電話線、兩個 Apple 計劃）會再俾
+            // 食，連環食第三、第四筆。而家只認真指紋嗰邊：keeper
+            // 對銀行通知唔再行訂閱路徑；產生器重跑（candidate 真
+            // 指紋對 keeper 備註標記）仍然合併，唔會變返兩筆。
+            // 唔受 30 分鐘窗限制；其他路徑照舊 30 分鐘。
+            let subscriptionMerge = hasRecurringFingerprint(existing)
+                    != hasRecurringFingerprint(candidate)
                 && sameDirection
                 && candidate.amountMinor > 0
                 && similarKnownMerchant
                 && calendar.isDate(existing.createdAt, inSameDayAs: candidate.createdAt)
             if interval > 1800 && !subscriptionMerge { continue }
-            let sameSender = existing.sender != nil && candidate.sender != nil
-                && existing.sender?.lowercased() == candidate.sender?.lowercased()
-            let bothSendersDiffer = existing.sender != nil && candidate.sender != nil
-                && existing.sender?.lowercased() != candidate.sender?.lowercased()
-            let sameCardLast4 = existing.cardLast4 != nil && candidate.cardLast4 != nil
-                && existing.cardLast4 == candidate.cardLast4
-            // 舊路徑（10 分鐘、同方向）：要有商戶證據，再加至少一項
-            // 強證據（商戶相近／同一 sender／同一卡尾號／跨 app 八達通，
-            // 例如 Mox 通知商戶係 "OCTOPUS"，八達通通知商戶係 "八達通"）。
-            let legacySendersDiffer = existing.sender?.lowercased() != candidate.sender?.lowercased()
-                && (existing.sender != nil || candidate.sender != nil)
-            let merchantsDiffer = existing.merchant.lowercased() != candidate.merchant.lowercased()
-            let octopusInvolved = [existing.merchant, candidate.merchant].contains { name in
-                let lowerName = name.lowercased()
-                return lowerName.contains("octopus") || name.contains("八達通")
-                    || name == BankMessageParser.unknownMerchant
+            // sender 正規化（trim＋小寫）：「 Mox 」同「mox」係同一來源，
+            // 唔可以因為空白／大小寫就當跨來源合併食咗真重複消費。
+            func normalizedSender(_ transaction: LedgerTransaction) -> String? {
+                let key = transaction.sender?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return (key?.isEmpty ?? true) ? nil : key
             }
-            let legacyMerge = interval <= 600 && sameDirection && merchantEvidence
-                && (similarKnownMerchant || sameSender || sameCardLast4
-                    || (legacySendersDiffer && merchantsDiffer && octopusInvolved))
-            // 跨來源路徑（30 分鐘）：一定要跨來源——sender 唔同，或者
-            // 得一邊有錢包／Apple Pay／銀包證據（另一邊係銀行通知）；
-            // 同一 sender 唔合併，防真重複消費被食。商戶要相近，
-            // 或者一邊未知／卡名商戶。方向同方向，或者支出對唔肯定
-            // 轉賬（有強轉賬字眼嘅真轉賬唔合併）。
+            let existingSender = normalizedSender(existing)
+            let candidateSender = normalizedSender(candidate)
+            let sameSender = existingSender != nil && existingSender == candidateSender
+            let bothSendersDiffer = existingSender != nil && candidateSender != nil
+                && existingSender != candidateSender
+            // 跨來源證據：sender 唔同，或者得一邊有錢包／Apple Pay／
+            // 銀包證據（另一邊係銀行通知）。同一 sender 永遠唔算。
             let exactlyOneWalletSide = hasWalletEvidence(existing) != hasWalletEvidence(candidate)
             let crossSource = !sameSender && (bothSendersDiffer || exactlyOneWalletSide)
+            // 舊路徑（10 分鐘、同方向，OvernightD 收窄）：要有商戶
+            // 證據，仲要有唔同來源／互補證據，同一 sender 一律唔合：
+            // - 跨來源（sender 唔同／一邊錢包證據）；或
+            // - 商戶 alias 寫法唔同（麥當勞對 MCDONALD'S HK——同一
+            //   管道重複消費寫法會一樣，寫法唔同先似兩個通知講同一筆，
+            //   sender 缺失嗰陣先用得，同一 sender 唔計）；或
+            // - 一邊未知／卡名商戶、另一邊真商戶（互補證據，同一
+            //   sender 唔計：同一 app 連發兩筆，一筆認唔出商戶一筆
+            //   認得出，較似兩筆真消費）。
+            // 同商戶同金額同卡尾號本身唔再係證據。
+            let merchantsDiffer = existing.merchant.lowercased() != candidate.merchant.lowercased()
+            let aliasSpellingEvidence = similarKnownMerchant && merchantsDiffer && !sameSender
+            let complementaryMerchantEvidence = unknownOrCardMerchant
+                && BankMessageParser.isRealMerchantName(existing.merchant)
+                    != BankMessageParser.isRealMerchantName(candidate.merchant)
+                && !sameSender
+            let legacyMerge = interval <= 600 && sameDirection && merchantEvidence
+                && (crossSource || aliasSpellingEvidence || complementaryMerchantEvidence)
+            // 跨來源路徑（30 分鐘）：一定要跨來源，同一 sender 唔合併，
+            // 防真重複消費被食。商戶要相近，或者一邊未知／卡名商戶。
+            // 方向同方向，或者支出對唔肯定轉賬（有強轉賬字眼嘅真
+            // 轉賬唔合併）。
             let ambiguousTransferPair = expenseTransferPair
                 && (isAmbiguousTransfer(existing) || isAmbiguousTransfer(candidate))
             let crossSourceMerge = crossSource && merchantEvidence
                 && (sameDirection || ambiguousTransferPair)
             // 八達通增值路徑：兩邊都有增值證據就合併，方向支出對
             // 轉賬都合併（Mox 寫「消費」嗰邊可能係舊嘅支出紀錄）。
-            // 一定要跨來源或者方向唔同，同一 sender 隔耐再增值
-            // 同一金額係真第二次增值，唔合併。
+            // 一定要跨來源或者方向唔同；OvernightD 移除「10 分鐘內
+            // 無條件合併」——同一 sender 隔 8 分鐘再增值同一金額
+            // （幫家人增值、自動增值後手動再增）係真第二次增值，
+            // 以前俾 interval <= 600 食咗，同註解意圖矛盾。
             let octopusTopUpPair = isOctopusTopUpRecord(existing)
                 && isOctopusTopUpRecord(candidate)
             let octopusTopUpMerge = octopusTopUpPair
-                && (crossSource || expenseTransferPair || interval <= 600)
+                && (crossSource || expenseTransferPair)
             if legacyMerge || crossSourceMerge || octopusTopUpMerge || subscriptionMerge {
                 // 保留一筆：優先已知商戶＋支出方向；八達通增值例外，
                 // 方向以轉賬為準（信用卡 → 八達通），支出嗰邊唔搶。
@@ -1402,15 +1546,25 @@ extension TransactionImporter {
                 // 狀態繼承：任何一邊已確認（例如第二個通知俾信任商戶／
                 // 金額門檻自動確認），保留嗰筆就已確認，唔使用戶再撳
                 // 一次；待確認嗰邊唔可以將已確認嗰筆拉返去待確認。
-                if candidate.status == .confirmed {
+                // OvernightD：candidate 自己標咗「請核對」嗰陣唔可以
+                // 靠合併將 existing 升級做已確認兼清走核對標記——
+                // 自動確認而家唔會產生呢種 candidate，但舊資料／其他
+                // 路徑造出嚟嗰陣要守住，唔好俾合併變成繞過核對嘅後門。
+                if candidate.status == .confirmed && !candidate.needsReview {
                     existing.status = .confirmed
                     existing.needsReview = false
                 } else if existing.status == .confirmed && !candidate.needsReview {
                     existing.needsReview = false
                 }
+                // OvernightD：合併升級做已確認嗰陣補計回贈（candidate
+                // 嗰邊計咗都會隨合併丟棄），同手動確認一致。
+                if existing.status == .confirmed && existing.cashbackMinor == 0 {
+                    existing.cashbackMinor = CashbackHelper.cashbackMinor(for: existing)
+                }
                 if subscriptionMerge && !existing.note.contains("定期交易自動產生") {
-                    // 保留嗰筆係銀行紀錄嗰陣都帶住訂閱標記：同日再有
-                    // 銀行通知重複到，訂閱路徑仍然認得出、照合併。
+                    // 保留嗰筆係銀行紀錄嗰陣都帶住訂閱標記，俾清掃／
+                    // 產生器重跑認得出已經合併過（OvernightD：標記本身
+                    // 唔再令佢可以再食同日第二筆銀行通知）。
                     existing.note = existing.note.isEmpty
                         ? "定期交易自動產生" : existing.note + "・定期交易自動產生"
                 }
@@ -1452,7 +1606,11 @@ extension TransactionImporter {
             }
         )
         guard let fetched = try? context.fetch(descriptor) else { return }
-        let generatedRecords = fetched.filter { isRecurringGenerated($0) }
+        // OvernightD：清掃只由真・自動產生（recurring- 指紋）觸發。
+        // 以前備註帶標記嘅 keeper 都係觸發者，同日第二筆同額同商戶
+        // 銀行扣款會俾清掃合併入垃圾桶（連環食）。keeper 做對手
+        // 仍然得（產生器重跑出嚟嘅真指紋 duplicate 配返 keeper）。
+        let generatedRecords = fetched.filter { hasRecurringFingerprint($0) }
         if generatedRecords.isEmpty { return }
         let calendar = Calendar.current
         var changed = false

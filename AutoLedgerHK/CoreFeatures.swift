@@ -590,6 +590,23 @@ enum FeatureStore {
         set { defaults.set(newValue, forKey: "trustedMerchants") }
     }
 
+    /// OvernightD：擷取路徑專用守衛版。parser 標咗「請核對」
+    /// （needsReview）或者方向唔係支出（收入／轉賬——退款、增值、
+    /// 還款判錯方向嗰種）一律唔自動確認，信任商戶同細額門檻都
+    /// 唔可以繞過待確認隊列。以前只睇商戶／金額，可疑解析會
+    /// 靜默直接入帳。
+    static func shouldAutoConfirm(
+        merchant: String,
+        amountMinor: Int,
+        currencyCode: String,
+        needsReview: Bool,
+        direction: TransactionDirection
+    ) -> Bool {
+        guard !needsReview, direction == .expense else { return false }
+        return shouldAutoConfirm(
+            merchant: merchant, amountMinor: amountMinor, currencyCode: currencyCode)
+    }
+
     static func shouldAutoConfirm(merchant: String, amountMinor: Int, currencyCode: String) -> Bool {
         let merchantKey = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let trusted = trustedMerchants
@@ -636,7 +653,20 @@ enum FeatureStore {
         // Round16：parser 認得但以前冇後備匯率嘅貨幣會當 1.0——
         // MYR 100 入帳變 HKD 100（實際約 185），統計成倍錯。
         "MYR": 1.85, "PHP": 0.135, "IDR": 0.00048, "VND": 0.00030,
-        "INR": 0.092, "AED": 2.12
+        "INR": 0.092, "AED": 2.12,
+        // Overnight 2026-12-15 Part C C1：parser 認得嘅其餘
+        // 21 種貨幣以前冇後備匯率，exchangeRate 跌落 ?? 1.0，
+        // KWD 10 當 HK$100（實際約 HK$255）、SEK 100 當
+        // HK$100（實際約 HK$75）。以下係約數（1 單位 = 幾多
+        // 港幣，按 USD/HKD 約 7.8 推算），離線估算用；用戶
+        // 更新／手改匯率之後以儲存值為準。BND 同 SGD 等值
+        // 掛鈎，用返 SGD 嗰個約數；MMK 用官方價約數。
+        "KWD": 25.5, "BHD": 20.7, "OMR": 20.3,
+        "SEK": 0.75, "NOK": 0.76, "DKK": 1.14, "PLN": 2.0,
+        "CZK": 0.37, "HUF": 0.022, "TRY": 0.20, "ZAR": 0.43,
+        "MXN": 0.41, "BRL": 1.44, "SAR": 2.08, "QAR": 2.14,
+        "LKR": 0.026, "PKR": 0.028, "BDT": 0.064,
+        "MMK": 0.0037, "KHR": 0.0020, "BND": 5.8
     ]
 
     static func exchangeRate(for currencyCode: String) -> Double {
@@ -648,6 +678,9 @@ enum FeatureStore {
         if let stored = exchangeRates[code], stored > 0, stored.isFinite {
             return stored
         }
+        // parser 認得嘅貨幣全部有後備約數（見上）；真係唔識
+        // 嘅代碼（損壞備份嘅 "XXX" 之類）冇合理約數可俾，
+        // 先至跌落 1.0 佔位，唔好令金額變 0 或者 crash。
         return fallbackExchangeRates[code] ?? 1.0
     }
 
@@ -666,13 +699,18 @@ enum FeatureStore {
             return min(maxConvertedMinor, max(-maxConvertedMinor, amountMinor))
         }
         let rate = exchangeRate(for: code)
-        let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
+        // Overnight Part C C1：除數跟 CurrencyMinorUnits
+        // （VND／IDR 零小數除 1、KWD／BHD／OMR 三小數
+        // 除 1000），同 parser 入帳約定一致；以前 VND／IDR
+        // 除 100 折合少 100 倍，KWD 除 100 折合多 10 倍。
+        let divisor = CurrencyMinorUnits.divisor(for: code)
         return clampedMinor(Double(amountMinor) / divisor * rate * 100.0)
     }
 
     /// v4.1.3：將一筆交易換算做用戶揀咗嘅顯示貨幣（minor units）。
     /// 先經港幣（匯率表：1 單位外幣 = 幾多港幣），再除以顯示貨幣嘅匯率。
-    /// JPY 顯示貨幣冇小數位，其餘用分。
+    /// 顯示貨幣 minor 倍數跟 CurrencyMinorUnits（JPY／KRW／
+    /// VND／IDR 乘 1、KWD／BHD／OMR 乘 1000、其餘乘 100）。
     static func convertedMinor(amountMinor: Int, currencyCode: String) -> Int {
         let display = displayCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let hkdMinor = hkdEquivalent(amountMinor: amountMinor, currencyCode: currencyCode)
@@ -680,7 +718,7 @@ enum FeatureStore {
         let displayRate = exchangeRate(for: display)
         if displayRate <= 0 { return hkdMinor }
         let displayMajor = Double(hkdMinor) / 100.0 / displayRate
-        let multiplier = (display == "JPY" || display == "KRW") ? 1.0 : 100.0
+        let multiplier = CurrencyMinorUnits.divisor(for: display)
         return clampedMinor(displayMajor * multiplier)
     }
 
@@ -715,7 +753,12 @@ enum FeatureStore {
     }
 
     static func refreshExchangeRates() async -> Bool {
-        guard let url = URL(string: "https://api.frankfurter.app/latest?from=HKD&to=USD,JPY,CNY,EUR,GBP,KRW,THB,AUD,CAD,SGD,NZD,CHF,MYR,PHP,IDR,INR") else {
+        // Overnight Part C C1：補返 frankfurter（ECB 來源）支援
+        // 嘅 SEK／NOK／DKK／PLN／CZK／HUF／TRY／ZAR／MXN／
+        // BRL，唔好永遠停喺後備約數。TWD／MOP／VND／AED／
+        // KWD 等 ECB 冇嘅貨幣唔可以加入嚟（成個請求會失敗），
+        // 繼續用後備約數／用戶手改值。
+        guard let url = URL(string: "https://api.frankfurter.app/latest?from=HKD&to=USD,JPY,CNY,EUR,GBP,KRW,THB,AUD,CAD,SGD,NZD,CHF,MYR,PHP,IDR,INR,SEK,NOK,DKK,PLN,CZK,HUF,TRY,ZAR,MXN,BRL") else {
             return false
         }
         do {
@@ -2277,8 +2320,11 @@ struct LedgerBackupFile: Codable {
     var preferences: BackupPreferences? = nil
 }
 
-/// v4.1.6：還原模式。merge = 交易去重插入、設定只合併唔覆寫；
-/// overwrite = 而家嘅行為（設定無條件覆寫）。
+/// v4.1.6：還原模式。merge = 交易去重插入＋單調同步（確認／
+/// 刪除／分帳）、設定只合併唔覆寫；overwrite = 設定無條件覆寫，
+/// 同指紋交易全欄用備份值取代（編輯／取消刪除／退回待確認都
+/// 同步），但備份以外嘅交易唔刪——單帳本備份覆寫唔可以刪走
+/// 其他帳本嘅交易。
 enum BackupRestoreMode {
     case merge
     case overwrite
@@ -2578,6 +2624,76 @@ enum BackupHelper {
         }
     }
 
+    /// 覆寫還原：同指紋交易全欄用備份值取代，回傳有冇改動。
+    /// 以前覆寫同合併一樣只做單向更新，金額／商戶／分類／日期／
+    /// 戶口／備註改咗、取消刪除、退回待確認全部唔生效，用戶以為
+    /// 還原到備份嗰刻其實冇。rawMessage／收據相片唔入備份，
+    /// 本地嗰份保留，唔俾 nil 洗走；損壞備份嘅未知 enum 值
+    /// 保留現值，唔亂估。
+    private static func applyOverwrite(
+        _ item: TransactionBackup,
+        to current: LedgerTransaction,
+        ledgerDisplayNames: [String]
+    ) -> Bool {
+        var changed = false
+        func assign<T: Equatable>(
+            _ keyPath: WritableKeyPath<LedgerTransaction, T>, _ value: T
+        ) {
+            if current[keyPath: keyPath] != value {
+                current[keyPath: keyPath] = value
+                changed = true
+            }
+        }
+        assign(\.createdAt, item.createdAt)
+        assign(\.amountMinor, item.amountMinor == Int.min
+            ? FeatureStore.maxConvertedMinor
+            : min(FeatureStore.maxConvertedMinor, abs(item.amountMinor)))
+        let cleanCurrency = item.currencyCode
+            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        assign(\.currencyCode, cleanCurrency.isEmpty ? "HKD" : cleanCurrency)
+        if TransactionDirection(rawValue: item.directionRaw) != nil {
+            assign(\.directionRaw, item.directionRaw)
+        }
+        assign(\.merchant, item.merchant)
+        if ExpenseCategory(rawValue: item.categoryRaw) != nil {
+            assign(\.categoryRaw, item.categoryRaw)
+        }
+        assign(\.cardLast4, item.cardLast4)
+        assign(\.sender, item.sender)
+        if let rawMessage = item.rawMessage {
+            assign(\.rawMessage, rawMessage as String?)
+        }
+        assign(\.needsReview, item.needsReview)
+        if TransactionSource(rawValue: item.sourceRaw) != nil {
+            assign(\.sourceRaw, item.sourceRaw)
+        }
+        if TransactionStatus(rawValue: item.statusRaw) != nil {
+            assign(\.statusRaw, item.statusRaw)
+        }
+        assign(\.accountName, item.accountName)
+        assign(\.note, item.note)
+        let itemLedger = FeatureStore.normalizedLedgerName(item.ledgerName)
+        assign(\.ledgerName, itemLedger.isEmpty
+            ? "個人"
+            : (FeatureStore.canonicalLedgerName(
+                itemLedger, among: ledgerDisplayNames) ?? itemLedger))
+        assign(\.customCategoryName, item.customCategoryName)
+        assign(\.splitInfo, item.splitInfo)
+        assign(\.cashbackMinor,
+               min(FeatureStore.maxConvertedMinor, max(0, item.cashbackMinor)))
+        assign(\.tags, item.tags)
+        assign(\.destinationAccount, item.destinationAccount)
+        assign(\.hkdMinor,
+               min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0)))
+        assign(\.isTrashed, item.isTrashed)
+        // 未刪但有 trashedAt 係矛盾狀態，清走；已刪冇時間就用
+        // 備份時間／而家，保留期唔好一還原就到期俾永久刪除。
+        assign(\.trashedAt, item.isTrashed
+            ? (item.trashedAt ?? current.trashedAt ?? Date()) : nil)
+        assign(\.aiSuggestedCategoryRaw, item.aiSuggestedCategoryRaw)
+        return changed
+    }
+
     @MainActor
     static func restore(data: Data, context: ModelContext, mode: BackupRestoreMode) -> String {
         let decoder = JSONDecoder()
@@ -2630,6 +2746,15 @@ enum BackupHelper {
                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? UUID().uuidString : item.fingerprint
             if let current = byFingerprint[itemFingerprint] {
+                if mode == .overwrite {
+                    // 覆寫：同指紋全欄同步備份編輯（見 applyOverwrite）。
+                    // 備份以外嘅交易唔刪，單帳本備份唔會誤刪其他帳本。
+                    if applyOverwrite(item, to: current,
+                                      ledgerDisplayNames: ledgerDisplayNames) {
+                        updated += 1
+                    }
+                    continue
+                }
                 // Round17 家庭共享單調同步：以前指紋撞就成筆跳過，
                 // 屋企人喺另一部機確認咗待確認、刪咗重複買餸、補咗
                 // AA 分帳資料，合併返嚟全部唔生效，共享帳本永遠係舊版。
@@ -2809,6 +2934,16 @@ enum BackupHelper {
                 restoredTags[item.fingerprint] = merged
             }
         }
+        if mode == .overwrite {
+            // 覆寫：備份交易嘅標籤用備份取代，唔做 union——
+            // 以前刪走嘅標籤還原舊備份會復活。備份以外交易嘅
+            // 標籤唔掂。
+            let backupFingerprints = Set(backup.transactions.map { $0.fingerprint }
+                .filter {
+                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                })
+            TagStore.clearTags(forFingerprints: backupFingerprints)
+        }
         TagStore.applyRestoredTags(restoredTags,
                                    extraAllTags: backup.allTags ?? [])
         // 交易已喺套用設定之前 save 成功（見上），呢度唔使再 save。
@@ -2819,11 +2954,19 @@ enum BackupHelper {
         if AppLanguage.isEnglish {
             return "Restore done: added " + String(inserted)
                 + " transactions (duplicates skipped)"
-                + (updated > 0 ? ", synced " + String(updated) + " updates (confirmed/deleted/split)" : "")
+                + (updated > 0
+                    ? (mode == .overwrite
+                        ? ", overwrote " + String(updated) + " transactions with the backup's edits"
+                        : ", synced " + String(updated) + " updates (confirmed/deleted/split)")
+                    : "")
                 + "."
         }
         return "還原完成：新增 " + String(inserted) + " 筆交易（重複嘅已略過）"
-            + (updated > 0 ? "，同步咗 " + String(updated) + " 筆更新（確認／刪除／分帳）" : "")
+            + (updated > 0
+                ? (mode == .overwrite
+                    ? "，覆寫咗 " + String(updated) + " 筆交易嘅編輯"
+                    : "，同步咗 " + String(updated) + " 筆更新（確認／刪除／分帳）")
+                : "")
             + "。"
     }
 }
@@ -2900,6 +3043,12 @@ enum StatementImporter {
         if startIndex >= lines.count {
             return AppLanguage.text("檔案得表頭，冇交易行，冇匯入任何數據。請確認揀啱月份嘅月結單再試。", "The file only has a header and no transaction rows — nothing was imported. Check you picked the right month's statement and try again.")
         }
+        // 自己匯出 CSV 嘅標籤要寫入 TagStore sidecar（UI／搜尋／
+        // 編輯器讀嗰度，唔係 transaction.tags 欄）；帳本欄出現嘅
+        // 新帳本要入帳本清單，唔係多帳本 CSV 還原塌成一個帳本。
+        // 兩樣都等 save 成功先套用，save 失敗 rollback 唔留手尾。
+        var importedTags: [String: [String]] = [:]
+        var importedLedgerNames: [String] = []
         for line in lines[startIndex...] {
             let fields = splitCSVLine(line)
             if fields.count < 2 { skipped += 1; continue }
@@ -2943,15 +3092,43 @@ enum StatementImporter {
             // 日期格式唔同都撞得返），但保留結餘欄數值去分同一日
             // 同金額嘅兩筆真交易。舊版原文指紋一併查，升級後再入
             // 舊檔唔會重複。
-            let fingerprint = statementFingerprint(fields: fields)
+            // 自己匯出嘅 CSV 有指紋欄：按身份去重兼保留原指紋入庫，
+            // 匯出再匯入同一部機唔會全數重複，狀態改咗（待確認→
+            // 已確認）再匯出匯入都撞得返。指紋欄唔合格（空白／
+            // 超長／有空白字元）就當冇，跌返月結單指紋。
+            let statementFingerprintValue = statementFingerprint(fields: fields)
             let legacyFingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
+            let exportedFingerprint = sanitizedExportedFingerprint(parsed.fingerprint)
+            let fingerprint = exportedFingerprint ?? statementFingerprintValue
+            // 去重查邊個指紋撞中，標籤就掛去嗰個指紋（舊版
+            // 月結單指紋入庫嘅交易都掛得返）。
+            var duplicateFingerprint: String? = nil
             if (remainingFingerprints[fingerprint] ?? 0) > 0 {
-                remainingFingerprints[fingerprint, default: 0] -= 1
-                duplicates += 1
-                continue
+                duplicateFingerprint = fingerprint
+            } else if exportedFingerprint != nil,
+                      (remainingFingerprints[statementFingerprintValue] ?? 0) > 0 {
+                // 指紋欄俾人改過／舊版匯入用月結單指紋入咗庫。
+                duplicateFingerprint = statementFingerprintValue
+            } else if (remainingFingerprints[legacyFingerprint] ?? 0) > 0 {
+                duplicateFingerprint = legacyFingerprint
             }
-            if (remainingFingerprints[legacyFingerprint] ?? 0) > 0 {
-                remainingFingerprints[legacyFingerprint, default: 0] -= 1
+            // 標籤收集（連重複行都收集）：原交易可能係銀行訊息
+            // 入帳冇標籤，CSV 有標籤嗰陣 union 入去，唔好因為
+            // 去重跳過就唔見。save 成功先寫 sidecar。
+            let rowTags = parsed.tags
+                .components(separatedBy: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !rowTags.isEmpty {
+                let tagKey = duplicateFingerprint ?? fingerprint
+                var merged = importedTags[tagKey] ?? []
+                for tag in rowTags where !merged.contains(tag) {
+                    merged.append(tag)
+                }
+                importedTags[tagKey] = merged
+            }
+            if let duplicateFingerprint = duplicateFingerprint {
+                remainingFingerprints[duplicateFingerprint, default: 0] -= 1
                 duplicates += 1
                 continue
             }
@@ -2975,18 +3152,36 @@ enum StatementImporter {
                 rawMessage: line,
                 fingerprint: fingerprint,
                 needsReview: parsed.needsReview,
-                source: .manual,
+                source: parsed.source,
                 status: parsed.status,
                 accountName: parsed.accountName,
                 note: parsed.note,
                 tags: parsed.tags
             )
-            transaction.ledgerName = ledgerName
+            // 帳本欄有值就入嗰個帳本（全部帳本 CSV 還原唔塌成
+            // 一個），對返清單同一帳本嘅顯示寫法；冇欄先用
+            // caller 揀嘅帳本（銀行月結單）。
+            let parsedLedger = FeatureStore.normalizedLedgerName(parsed.ledgerName)
+            if parsedLedger.isEmpty {
+                transaction.ledgerName = ledgerName
+            } else {
+                transaction.ledgerName = FeatureStore.canonicalLedgerName(
+                    parsedLedger, among: FeatureStore.ledgers) ?? parsedLedger
+                if !importedLedgerNames.contains(where: {
+                    FeatureStore.ledgerMatches($0, parsedLedger)
+                }) {
+                    importedLedgerNames.append(parsedLedger)
+                }
+            }
             transaction.hkdMinor = parsed.hkdMinor
             transaction.destinationAccount = parsed.destinationAccount
             transaction.customCategoryName = parsed.customCategoryName
             transaction.splitInfo = parsed.splitInfo
             transaction.cashbackMinor = parsed.cashbackMinor
+            if parsed.isTrashed {
+                transaction.isTrashed = true
+                transaction.trashedAt = Date()
+            }
             context.insert(transaction)
             inserted += 1
             if parsed.status == .pending { pendingInserted += 1 }
@@ -2998,6 +3193,14 @@ enum StatementImporter {
             // 已 insert 嘅行，唔好下次 save 靜靜雞一齊入晒。
             context.rollback()
             return UserFacingError.message(.importSave)
+        }
+        // save 成功先寫標籤 sidecar 同新帳本入清單（見上）。
+        if !importedTags.isEmpty {
+            TagStore.applyRestoredTags(importedTags, extraAllTags: [])
+        }
+        if !importedLedgerNames.isEmpty {
+            FeatureStore.ledgers = FeatureStore.normalizedLedgers(
+                FeatureStore.ledgers + importedLedgerNames)
         }
         // v4.1.13：檔案選擇器放寬咗（冇副檔名都揀得），揀錯檔要講清楚，
         // 唔好淨係報「新增 0 筆」令人以為匯入咗。全重複就唔當錯。
@@ -3272,6 +3475,12 @@ enum StatementImporter {
         var needsReview: Int? = nil
         var cardLast4: Int? = nil
         var splitInfo: Int? = nil
+        // 自己匯出 CSV 嘅帳本／指紋／來源／是否已刪除欄：
+        // 以前匯入全部忽略，帳本塌成一個、再匯入全數重複。
+        var ledger: Int? = nil
+        var fingerprint: Int? = nil
+        var source: Int? = nil
+        var trashed: Int? = nil
         /// 主金額欄名帶嘅貨幣（例如「Amount (JPY)」），冇貨幣欄嗰陣用。
         var amountCurrencyCode: String? = nil
         /// Debit/Credit 欄名帶嘅貨幣（例如「Debit (USD)」）。
@@ -3280,7 +3489,7 @@ enum StatementImporter {
 
         var matchedCount: Int {
             [date, merchant, amount, debit, credit, balance, currency, direction,
-             account, category, destination, note, status]
+             account, category, destination, note, status, ledger, fingerprint]
                 .compactMap { $0 }.count
         }
 
@@ -3332,6 +3541,15 @@ enum StatementImporter {
                     if customCategory == nil { customCategory = index }
                 } else if lower.contains("分類") || lower.contains("category") {
                     if category == nil { category = index }
+                } else if lower.contains("帳本") || lower == "ledger" {
+                    if ledger == nil { ledger = index }
+                } else if lower.contains("指紋") || lower == "fingerprint" {
+                    if fingerprint == nil { fingerprint = index }
+                } else if lower.contains("來源") || lower == "source" {
+                    if source == nil { source = index }
+                } else if lower.contains("已刪除") || lower == "trashed"
+                            || lower == "deleted" || lower == "is trashed" {
+                    if trashed == nil { trashed = index }
                 } else if lower.contains("戶口") || lower.contains("帳戶")
                             || lower.contains("賬戶") || lower == "account" {
                     if account == nil { account = index }
@@ -3407,6 +3625,35 @@ enum StatementImporter {
         var needsReview: Bool = false
         var cardLast4: String? = nil
         var splitInfo: String = ""
+        var ledgerName: String = ""
+        var fingerprint: String = ""
+        var source: TransactionSource = .manual
+        var isTrashed: Bool = false
+    }
+
+    /// 匯出指紋欄消毒：空白／超長／含空白字元當冇指紋欄，
+    /// 跌返月結單指紋，唔俾損壞 CSV 寫入古怪身份。
+    static func sanitizedExportedFingerprint(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 256,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        else { return nil }
+        return trimmed
+    }
+
+    /// 來源欄文字（匯出寫中文 label）對返 TransactionSource；
+    /// 認唔到／冇欄就 manual（既有行為）。
+    private static func sourceValue(from field: String) -> TransactionSource {
+        switch field.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "捷徑自動匯入", "shortcut", "shortcut auto-import":
+            return .shortcut
+        case "貼上測試", "pastetest", "paste test":
+            return .pasteTest
+        case "csv 匯入", "csvimport", "csv import":
+            return .csvImport
+        default:
+            return .manual
+        }
     }
 
     /// 由欄位文字認貨幣；認唔到回 nil（呼叫方預設 HKD）。
@@ -3663,9 +3910,14 @@ enum StatementImporter {
     }
 
     private static func amountMinor(for value: Double, currencyCode: String) -> Int {
-        // JPY／KRW 冇小數位，minor 就係原幣本身；其餘貨幣用分。
-        if currencyCode == "JPY" || currencyCode == "KRW" { return Int(abs(value).rounded()) }
-        return Int((abs(value) * 100.0).rounded())
+        // Overnight Part C C1：倍數跟 CurrencyMinorUnits
+        // （JPY／KRW／VND／IDR 零小數、KWD／BHD／OMR
+        // 三小數），月結單入帳同 parser 約定一致，唔好
+        // VND 100,000 入到 10,000,000 minor 同訊息入帳差
+        // 100 倍。currencyCode 嚟自 statementCurrencyCode，
+        // 已正規化大寫。
+        let multiplier = CurrencyMinorUnits.divisor(for: currencyCode)
+        return Int((abs(value) * multiplier).rounded())
     }
 
     private static func parseStatementLine(fields: [String], header: CSVHeader?) -> ParsedLine? {
@@ -3704,7 +3956,8 @@ enum StatementImporter {
                             header.customCategory, header.destination, header.note,
                             header.status, header.tags, header.cashback,
                             header.sender, header.needsReview, header.cardLast4,
-                            header.splitInfo].compactMap { $0 })
+                            header.splitInfo, header.ledger, header.fingerprint,
+                            header.source, header.trashed].compactMap { $0 })
             merchant = fields.enumerated()
                 .filter { !skip.contains($0.offset) && amountValue(from: $0.element) == nil }
                 .map { $0.element }
@@ -3808,7 +4061,12 @@ enum StatementImporter {
             needsReview: reviewText == "是" || reviewText == "yes"
                 || reviewText == "true",
             cardLast4: cardText.isEmpty ? nil : cardText,
-            splitInfo: textField(header.splitInfo)
+            splitInfo: textField(header.splitInfo),
+            ledgerName: textField(header.ledger),
+            fingerprint: textField(header.fingerprint),
+            source: sourceValue(from: textField(header.source)),
+            isTrashed: ["是", "yes", "true", "1"].contains(
+                textField(header.trashed).lowercased())
         )
     }
 

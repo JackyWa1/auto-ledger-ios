@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.126"
-    CURRENT_PROJECT_VERSION: "130"
+    MARKETING_VERSION: "4.1.127"
+    CURRENT_PROJECT_VERSION: "131"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -24,10 +24,18 @@ targets:
     # Round6: AutoLedgerWatch/PrivacyInfo.xcprivacy 同
     # AutoLedgerWatchWidget/PrivacyInfo.xcprivacy 同樣經各自
     # target 嘅 sources path 自動入，唔使另外加 resources。
-    # 注意：widget 深連結 meowneys:// 嘅 URL scheme 尚未註冊
-    # （GENERATE_INFOPLIST_FILE + INFOPLIST_KEY 唔支援
-    # CFBundleURLTypes 巢狀結構，要改 info properties 先得，
-    # 未經 CI 驗證唔好亂改）；app 側 onOpenURL 白名單驗證已備。
+    # Widget 深連結 meowneys:// URL scheme 經 info properties
+    # 註冊（GENERATE_INFOPLIST_FILE + INFOPLIST_KEY 唔支援
+    # CFBundleURLTypes 巢狀結構）；同 widget／watch target 一樣
+    # 由 XcodeGen 產生 Info.plist，INFOPLIST_KEY_* 照舊合併。
+    # App 側 onOpenURL 白名單驗證見 PrivacyRound6Logic。
+    info:
+      path: AutoLedgerHK/Info.plist
+      properties:
+        CFBundleURLTypes:
+          - CFBundleURLName: com.wong.autoledger
+            CFBundleURLSchemes:
+              - meowneys
     sources:
       - path: AutoLedgerHK
         excludes:

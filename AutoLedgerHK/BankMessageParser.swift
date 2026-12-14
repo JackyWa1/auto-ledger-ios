@@ -300,6 +300,13 @@ enum BankMessageParser {
            !isBankFeesShorthand(lower),
            // Round60：消費券／錢包回贈簡寫入面嘅「回贈」係交易名本身，唔係推廣文案；推廣訊號少過兩組先豁免，消費券推廣照忽略。
            !isEWalletShorthand(lower),
+           // Overnight 2026-12-15 Part A A2：真簽賬尾巴寫
+           // 「享5%現金回贈，條款及細則適用」有兩組推廣訊號
+           // （回贈＋條款），以前成條當推廣忽略，待確認都冇
+           // 得救。「於<商戶>簽賬 <貨幣金額>」係已完成消費
+           // 句式，唔係「簽賬滿…賺回贈」門檻推廣，豁免推廣
+           // 守衛照入帳；門檻／登記參加等推廣句式唔豁免。
+           !isCompletedSpendWithPromoTail(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -2901,17 +2908,38 @@ enum BankMessageParser {
         // (2) 再驗證成串必須完全符合合法格式：冇逗號嘅整數，或者
         //     1-3 位首組＋每組啱啱 3 位嘅千分位，之後可選 1-2 位小數。
         //     驗唔過成個拒絕，唔退而求其次拎後面嘅數字。
+        // Overnight Part A A1：子單位金額「.50」以前第一段
+        // 只拎到「50」，變 HK$50（100 倍）；數字串要連埋
+        // 開頭小數點一齊拎，嚴格驗證亦容許「.50」格式。
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
         guard let runRegex = try? NSRegularExpression(
-            pattern: "[0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?", options: []),
+            pattern: "[0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?|\\.[0-9]+",
+            options: []),
             let runMatch = runRegex.firstMatch(in: text, range: fullRange) else { return nil }
+        // 數字串前面緊貼逗號（「HKD ,50」）或者多一個小數點
+        // （「..50」）係畸形金額，唔好拎後半截「50」當
+        // HK$50。「HKD .50」／「$.50」數字串本身連小數點，
+        // 前面係空格／貨幣符號，唔受影響。
+        if runMatch.range.location > 0 {
+            let before = nsText.substring(
+                with: NSRange(location: runMatch.range.location - 1,
+                              length: 1))
+            let runText = nsText.substring(with: runMatch.range)
+            if before == ","
+                || (before == "." && runText.hasPrefix(".")) {
+                return nil
+            }
+        }
         // 科學記數「1e30」以前只拎到「1」變 HK$1.00：金額欄位唔應該
-        // 有科學記數，見到就成個拒絕，唔好截段誤讀。
+        // 有科學記數，見到就成個拒絕，唔好截段誤讀。數字串後面
+        // 緊貼「.數字／,數字」（「.50.60」「100..50」）同樣係
+        // 畸形，成個拒絕，唔截段拎前半截。
         let afterRun = runMatch.range.location + runMatch.range.length
         if afterRun < nsText.length {
             let suffix = nsText.substring(from: afterRun)
-            if suffix.range(of: #"^[eE][+-]?[0-9]"#, options: .regularExpression) != nil {
+            if suffix.range(of: #"^(?:[eE][+-]?[0-9]|[.,][0-9])"#,
+                            options: .regularExpression) != nil {
                 return nil
             }
         }
@@ -2919,11 +2947,15 @@ enum BankMessageParser {
         let nsToken = amountToken as NSString
         // Parser round9：3 位小數只俾 KWD／BHD／OMR，
         // 港幣「100.123」照舊成個拒絕，唔截段誤讀。
-        let decimalPlaces = ["KWD", "BHD", "OMR"]
-            .contains(currencyCode) ? "1,3" : "1,2"
+        // Overnight round2：跟 CurrencyMinorUnits 唯一定義
+        // （行為不變，唔再各寫一份清單）。
+        let decimalPlaces = CurrencyMinorUnits
+            .exponent(for: currencyCode) == 3 ? "1,3" : "1,2"
         guard let strictRegex = try? NSRegularExpression(
-            pattern: "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]{"
-                + decimalPlaces + "})?", options: []),
+            pattern: "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)"
+                + "(?:\\.[0-9]{" + decimalPlaces + "})?"
+                + "|\\.[0-9]{" + decimalPlaces + "}",
+            options: []),
             let strictMatch = strictRegex.firstMatch(
                 in: amountToken,
                 range: NSRange(location: 0, length: nsToken.length)),
@@ -5204,36 +5236,40 @@ enum BankMessageParser {
         // 格式 A：貨幣在前，例如 HKD 342.50 / HK$12.5 / $88 / ¥1,200 / 港幣 123.45。
         // 容許負號喺貨幣同金額之間（退款通知常見「HKD -59.00」／「HK$-59.00」，
         // 金額照取絕對值，方向由退款等字眼決定）；全形＄亦當港幣。
-        // 貨幣同金額之間容許一兩個符號／emoji（「HKD💰68.00」「HKD: 68」）。
+        // 貨幣同金額之間容許一兩個符號／emoji（「HKD💰68.00」「HKD: 68」），
+        // 但符號唔可以係小數點／逗號：Overnight Part A A1，
+        // 「HKD .50」以前小數點俾符號位食咗，剩「50」變
+        // HK$50（100 倍）。子單位金額「.50」要成個認做
+        // 0.50（格式 A／B／C／D／E／F 一致）。
         // 金額尾隨畸形逗號（1,23）／三位小數（100.123）唔好截斷誤讀，拒絕成個候選。
-        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|KRW|THB|CNY|RMB|人民幣|韓元|韓圜|泰銖|泰幣|EUR|GBP|£|€|¥|￥|円|₩|원|฿|บาท|TWD|NT\$|新台幣|台幣|SGD|S\$|新加坡元|坡幣|AUD|A\$|澳門幣|澳門元|MOP|澳元|澳幣|CAD|C\$|加元|加幣|NZD|NZ\$|紐元|紐幣|CHF|瑞士法郎|MYR|馬幣|(?<![A-Za-z])RM|PHP|₱|披索|IDR|印尼盾|(?<![A-Za-z])Rp|VND|₫|越南盾|INR|₹|盧比|AED|迪拉姆|(?<![A-Za-z])SEK(?![A-Za-z])|(?<![A-Za-z])NOK(?![A-Za-z])|(?<![A-Za-z])DKK(?![A-Za-z])|(?<![A-Za-z])PLN(?![A-Za-z])|(?<![A-Za-z])CZK(?![A-Za-z])|(?<![A-Za-z])HUF(?![A-Za-z])|(?<![A-Za-z])TRY(?![A-Za-z])|(?<![A-Za-z])ZAR(?![A-Za-z])|(?<![A-Za-z])MXN(?![A-Za-z])|(?<![A-Za-z])BRL(?![A-Za-z])|(?<![A-Za-z])SAR(?![A-Za-z])|(?<![A-Za-z])QAR(?![A-Za-z])|(?<![A-Za-z])LKR(?![A-Za-z])|(?<![A-Za-z])PKR(?![A-Za-z])|(?<![A-Za-z])BDT(?![A-Za-z])|(?<![A-Za-z])MMK(?![A-Za-z])|(?<![A-Za-z])KHR(?![A-Za-z])|(?<![A-Za-z])BND(?![A-Za-z])|(?<![A-Za-z])KWD(?![A-Za-z])|(?<![A-Za-z])BHD(?![A-Za-z])|(?<![A-Za-z])OMR(?![A-Za-z])|\$)\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])"#
+        let patternA = #"(HKD|HK\$|＄|港幣|港元|USD|US\$|JPY|KRW|THB|CNY|RMB|人民幣|韓元|韓圜|泰銖|泰幣|EUR|GBP|£|€|¥|￥|円|₩|원|฿|บาท|TWD|NT\$|新台幣|台幣|SGD|S\$|新加坡元|坡幣|AUD|A\$|澳門幣|澳門元|MOP|澳元|澳幣|CAD|C\$|加元|加幣|NZD|NZ\$|紐元|紐幣|CHF|瑞士法郎|MYR|馬幣|(?<![A-Za-z])RM|PHP|₱|披索|IDR|印尼盾|(?<![A-Za-z])Rp|VND|₫|越南盾|INR|₹|盧比|AED|迪拉姆|(?<![A-Za-z])SEK(?![A-Za-z])|(?<![A-Za-z])NOK(?![A-Za-z])|(?<![A-Za-z])DKK(?![A-Za-z])|(?<![A-Za-z])PLN(?![A-Za-z])|(?<![A-Za-z])CZK(?![A-Za-z])|(?<![A-Za-z])HUF(?![A-Za-z])|(?<![A-Za-z])TRY(?![A-Za-z])|(?<![A-Za-z])ZAR(?![A-Za-z])|(?<![A-Za-z])MXN(?![A-Za-z])|(?<![A-Za-z])BRL(?![A-Za-z])|(?<![A-Za-z])SAR(?![A-Za-z])|(?<![A-Za-z])QAR(?![A-Za-z])|(?<![A-Za-z])LKR(?![A-Za-z])|(?<![A-Za-z])PKR(?![A-Za-z])|(?<![A-Za-z])BDT(?![A-Za-z])|(?<![A-Za-z])MMK(?![A-Za-z])|(?<![A-Za-z])KHR(?![A-Za-z])|(?<![A-Za-z])BND(?![A-Za-z])|(?<![A-Za-z])KWD(?![A-Za-z])|(?<![A-Za-z])BHD(?![A-Za-z])|(?<![A-Za-z])OMR(?![A-Za-z])|\$)\s*(?:[^\p{L}\p{N}\s.,]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])"#
         // 格式 B：金額在前，例如 342.50港元 / 1,200日圓 / 88元 / 123.45 港元
         // 前面唔可以係數字／逗號，避免畸形「1,23港元」由 23 開始誤讀。
-        let patternB = #"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|원|泰銖|泰幣|บาท|美元|歐元|英鎊|新台幣|台幣|新加坡元|坡幣|澳門幣|澳門元|澳元|澳幣|加元|加幣|紐元|紐幣|瑞士法郎|馬幣|披索|印尼盾|越南盾|盧比|迪拉姆|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|(?<![A-Za-z])SEK(?![A-Za-z])|(?<![A-Za-z])NOK(?![A-Za-z])|(?<![A-Za-z])DKK(?![A-Za-z])|(?<![A-Za-z])PLN(?![A-Za-z])|(?<![A-Za-z])CZK(?![A-Za-z])|(?<![A-Za-z])HUF(?![A-Za-z])|(?<![A-Za-z])TRY(?![A-Za-z])|(?<![A-Za-z])ZAR(?![A-Za-z])|(?<![A-Za-z])MXN(?![A-Za-z])|(?<![A-Za-z])BRL(?![A-Za-z])|(?<![A-Za-z])SAR(?![A-Za-z])|(?<![A-Za-z])QAR(?![A-Za-z])|(?<![A-Za-z])LKR(?![A-Za-z])|(?<![A-Za-z])PKR(?![A-Za-z])|(?<![A-Za-z])BDT(?![A-Za-z])|(?<![A-Za-z])MMK(?![A-Za-z])|(?<![A-Za-z])KHR(?![A-Za-z])|(?<![A-Za-z])BND(?![A-Za-z])|(?<![A-Za-z])KWD(?![A-Za-z])|(?<![A-Za-z])BHD(?![A-Za-z])|(?<![A-Za-z])OMR(?![A-Za-z])|元)"#
+        let patternB = #"(?<![0-9,.])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?:[^\p{L}\p{N}\s.,]{1,2}\s*)?(港元|港幣|人民幣|日圓|日元|円|韓元|韓圜|원|泰銖|泰幣|บาท|美元|歐元|英鎊|新台幣|台幣|新加坡元|坡幣|澳門幣|澳門元|澳元|澳幣|加元|加幣|紐元|紐幣|瑞士法郎|馬幣|披索|印尼盾|越南盾|盧比|迪拉姆|HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|(?<![A-Za-z])SEK(?![A-Za-z])|(?<![A-Za-z])NOK(?![A-Za-z])|(?<![A-Za-z])DKK(?![A-Za-z])|(?<![A-Za-z])PLN(?![A-Za-z])|(?<![A-Za-z])CZK(?![A-Za-z])|(?<![A-Za-z])HUF(?![A-Za-z])|(?<![A-Za-z])TRY(?![A-Za-z])|(?<![A-Za-z])ZAR(?![A-Za-z])|(?<![A-Za-z])MXN(?![A-Za-z])|(?<![A-Za-z])BRL(?![A-Za-z])|(?<![A-Za-z])SAR(?![A-Za-z])|(?<![A-Za-z])QAR(?![A-Za-z])|(?<![A-Za-z])LKR(?![A-Za-z])|(?<![A-Za-z])PKR(?![A-Za-z])|(?<![A-Za-z])BDT(?![A-Za-z])|(?<![A-Za-z])MMK(?![A-Za-z])|(?<![A-Za-z])KHR(?![A-Za-z])|(?<![A-Za-z])BND(?![A-Za-z])|(?<![A-Za-z])KWD(?![A-Za-z])|(?<![A-Za-z])BHD(?![A-Za-z])|(?<![A-Za-z])OMR(?![A-Za-z])|元)"#
 
         // Parser round9 格式 C：3 位小數貨幣 KWD／BHD／
         // OMR（「KWD 12.345」／「12.345 OMR」）。格式
         // A／B 只容許 2 位小數，呢啲金額以前成條搵唔
         // 到；港幣 3 位小數照舊拒絕，唔喺度放寬。
-        let patternC = #"(?<![A-Za-z])(KWD|BHD|OMR)(?![A-Za-z])\s*(?:[^\p{L}\p{N}\s]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,3})?|[0-9]+(?:\.[0-9]{1,3})?)(?![0-9])(?!,[0-9])(?!\.[0-9])"#
-        let patternC2 = #"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,3})?|[0-9]+(?:\.[0-9]{1,3})?)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?<![A-Za-z])(KWD|BHD|OMR)(?![A-Za-z])"#
+        let patternC = #"(?<![A-Za-z])(KWD|BHD|OMR)(?![A-Za-z])\s*(?:[^\p{L}\p{N}\s.,]{1,2}\s*)?[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,3})?|[0-9]+(?:\.[0-9]{1,3})?|\.[0-9]{1,3})(?![0-9])(?!,[0-9])(?!\.[0-9])"#
+        let patternC2 = #"(?<![0-9,.])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,3})?|[0-9]+(?:\.[0-9]{1,3})?|\.[0-9]{1,3})(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(?<![A-Za-z])(KWD|BHD|OMR)(?![A-Za-z])"#
         // Parser round9 格式 D：標籤金額冇貨幣標記，
         // 只認「金額：」／「Amount:」（交易金額：都算，
         // 應繳／尚欠／最低還款金額同 Total／Balance／
         // Outstanding Amount 唔算，嗰啲係應繳／結餘
         // 通知）。假設港幣＋待確認；後面跟住貨幣
         // 代碼嗰陣由格式 A／B 處理，唔重複入候選。
-        let patternD = #"(?:(?<!應繳)(?<!尚欠)(?<!最低還款)(?<!結餘)金額|(?<!total )(?<!balance )(?<!outstanding )(?<!due )(?<![A-Za-z])amount)\s*[:：]\s*[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])(?!\s*%)(?![/-][0-9])(?!\s*(?:HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|SEK|NOK|DKK|PLN|CZK|HUF|TRY|ZAR|MXN|BRL|SAR|QAR|LKR|PKR|BDT|MMK|KHR|BND|KWD|BHD|OMR|港元|港幣|元)(?![A-Za-z]))"#
+        let patternD = #"(?:(?<!應繳)(?<!尚欠)(?<!最低還款)(?<!結餘)金額|(?<!total )(?<!balance )(?<!outstanding )(?<!due )(?<![A-Za-z])amount)\s*[:：]\s*[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])(?!\s*%)(?![/-][0-9])(?!\s*(?:HKD|USD|JPY|KRW|THB|CNY|RMB|EUR|GBP|TWD|SGD|AUD|CAD|MOP|NZD|CHF|MYR|PHP|IDR|VND|INR|AED|SEK|NOK|DKK|PLN|CZK|HUF|TRY|ZAR|MXN|BRL|SAR|QAR|LKR|PKR|BDT|MMK|KHR|BND|KWD|BHD|OMR|港元|港幣|元)(?![A-Za-z]))"#
         // Parser round9 格式 E：裸金額＋CR／DR 後綴
         // （結單寫法「25,000.00 CR」／「128.00 DR」），
         // 假設港幣＋待確認，方向由後綴定。CR／DR 要
         // 係獨立字，CREDIT／DRIVE 唔中。
-        let patternE = #"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(CR|DR)(?![A-Za-z])"#
+        let patternE = #"(?<![0-9,.])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])\s*(CR|DR)(?![A-Za-z])"#
         // Parser round9 格式 F：裸括號金額退款
         // （「退款成功（59.00）」／"refund (59.00)"），
         // 假設港幣＋待確認＋收入提示；冇退款字眼嘅
         // 括號金額喺下面過濾走，唔好將原價括號當退款。
-        let patternF = #"[\(（]\s*[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{1,2}|[0-9]+\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])\s*[\)）]"#
+        let patternF = #"[\(（]\s*[-−]?\s*([0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{1,2}|[0-9]+\.[0-9]{1,2}|\.[0-9]{1,2})(?![0-9])(?!,[0-9])(?!\.[0-9])\s*[\)）]"#
 
         collect(pattern: patternC, currencyGroup: 1, amountGroup: 2, in: nsMessage, into: &candidates)
         collect(pattern: patternC2, currencyGroup: 2, amountGroup: 1, in: nsMessage, into: &candidates)
@@ -5705,22 +5741,20 @@ enum BankMessageParser {
     }
 
     private static func minorUnits(amountToken: String, currencyCode: String) -> Int? {
-        let cleaned = amountToken.replacingOccurrences(of: ",", with: "")
+        var cleaned = amountToken.replacingOccurrences(of: ",", with: "")
+        // Overnight Part A A1：子單位金額「.50」補返開頭 0
+        // 先俾 Decimal，唔靠 Decimal(string:) 對開頭小數點
+        // 嘅寬容程度。
+        if cleaned.hasPrefix(".") { cleaned = "0" + cleaned }
         guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
         // Parser round9：日圓／韓元／越南盾／印尼盾冇
         // 小數位（以前 VND／IDR 當 100 進制，金額大咗
         // 100 倍）；科威特／巴林／阿曼第納爾里亞爾係
         // 3 位小數（1000 進制）；其餘新旅行貨幣同港幣
-        // 一樣 2 位小數。
-        let exponent: Int
-        switch currencyCode {
-        case "JPY", "KRW", "VND", "IDR":
-            exponent = 0
-        case "KWD", "BHD", "OMR":
-            exponent = 3
-        default:
-            exponent = 2
-        }
+        // 一樣 2 位小數。Overnight Part C C1 起小數位
+        // 定義搬去 CurrencyMinorUnits，換算／顯示共用
+        // 同一份，唔再各寫一份對唔上。
+        let exponent = CurrencyMinorUnits.exponent(for: currencyCode)
         var scaled = value
         for _ in 0..<exponent { scaled *= 10 }
         // 超大金額（minor units 超過一萬億，即港幣一百億以上）多數係
@@ -20958,6 +20992,50 @@ enum BankMessageParser {
     /// 略。
     private static func isCreditCardShorthand(_ lower: String) -> Bool {
         creditCardKind(in: lower) != nil && promoSignalCount(lower) < 2
+    }
+
+    /// Overnight 2026-12-15 Part A A2：已完成消費＋推廣尾巴。
+    /// 「閣下於百佳簽賬 HKD 100.00，享5%現金回贈，條款及
+    /// 細則適用」係真簽賬順帶提回贈同條款 footer，唔係推廣；
+    /// 以前回贈＋條款兩組推廣訊號就成條忽略。認「於／在／喺
+    /// <商戶> 簽賬／簽帳／消費／碌卡／刷卡 <貨幣金額>」呢個
+    /// 過去式句式先豁免推廣守衛（金額照由 amountCandidates
+    /// 抽，方向／分類照舊行）。門檻推廣（簽賬滿／消費滿）、
+    /// 命令式推廣（立即登記／參加／申請／迎新／高達／數量
+    /// 有限…）同「指定商戶」唔豁免，照舊當推廣忽略——
+    /// 「於麥當勞簽賬滿 HKD180 回贈 HKD30，須登記參加」
+    /// 唔會俾呢度放行。
+    private static func isCompletedSpendWithPromoTail(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, [
+            "簽賬滿", "簽帳滿", "消費滿", "滿額", "指定商戶",
+            "立即", "登記", "參加", "申請", "迎新", "高達",
+            "只需", "低至", "數量有限", "送完即止", "售完即止",
+            "親臨", "選購", "抽獎", "借定唔借", "還得到先好借",
+            "推廣", "廣告", "promotion", "register", "join now"
+        ]) {
+            return false
+        }
+        // 商戶名容許空格（Hutchison Telecom 呢啲英文多詞名），
+        // 但唔可以跨標點子句。
+        let pattern = #"(?<![請須將應定])(?:於|在|喺)\s*([^\n,，。;；:：]{1,30}?)\s*(?:簽賬|簽帳|消費|碌卡|刷卡)\s*(?:hkd|hk\$|usd|us\$|cny|rmb|jpy|krw|thb|eur|gbp|twd|sgd|aud|mop|\$|港幣|港元|人民幣|日圓|韓元|泰銖)\s*[-−]?\s*(?:[0-9][0-9,]*(?:\.[0-9]{1,2})?|\.[0-9]{1,2})"#
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: [.caseInsensitive]),
+            let match = regex.firstMatch(
+                in: lower,
+                range: NSRange(location: 0,
+                               length: (lower as NSString).length)),
+            match.numberOfRanges > 1 else { return false }
+        let merchant = (lower as NSString)
+            .substring(with: match.range(at: 1))
+            .trimmingCharacters(in: .whitespaces)
+        // 商戶位唔可以係泛稱／卡種字眼，唔係「於信用卡簽賬」
+        // 呢啲冇真商戶嘅推廣句式都會放行。
+        return merchant.count >= 2
+            && !containsAny(merchant, [
+                "信用卡", "指定", "商戶", "門市", "本行", "銀行"
+            ])
     }
 
     /// Round59：結餘通知／低結餘通知／自動轉帳失敗

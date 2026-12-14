@@ -347,6 +347,48 @@ enum SplitCalculator {
         return nil
     }
 
+    /// OvernightD：分拆件繼承邊個 fingerprint。第一件繼承原交易
+    /// fingerprint（recurring- 自動產生指紋除外，唔好令拆件變成
+    /// 訂閱自動產生俾清掃合併），其餘件用新 split- UUID（回 nil
+    /// 即係 caller 自己產生）。
+    ///
+    /// 以前原交易 hard delete、每件都新 UUID：同一銀行通知再
+    /// 觸發嗰陣 fingerprint 查唔到、金額拆細咗 merge 又對唔上，
+    /// 成筆重新入待確認，同拆咗嘅件雙計（split 復活）。第一件
+    /// 保留原指紋之後，exact 去重照擋得住重觸發（捷徑帶通知
+    /// 日期嗰種幾耐之後都擋；貼上訊息嗰種跟 24 小時窗）。
+    /// 標籤／收據 sidecar 以 fingerprint 做 key，第一件繼承埋
+    /// 嗰啲 sidecar，唔使搬。
+    static func inheritedFingerprint(original: String, pieceIndex: Int) -> String? {
+        guard pieceIndex == 0, !original.isEmpty,
+              !original.hasPrefix("recurring-") else { return nil }
+        return original
+    }
+
+    /// OvernightD：拆件繼承備註之前清走系統標記。以前原備註
+    /// 成份複製去每一件：「定期交易自動產生」令拆件俾當訂閱
+    /// 自動產生（清掃可能合併掉一件）、「已退款配對」令拆件
+    /// 永遠唔再配退款、「已合併重複通知」係原筆嘅合併歷史唔係
+    /// 拆件嘅。用戶自己寫嘅備註內容保留。
+    static func sanitizedInheritedNote(_ note: String) -> String {
+        let markers = ["定期交易自動產生", "已合併重複通知", "已退款配對"]
+        let kept = note
+            .components(separatedBy: "・")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { part in
+                !part.isEmpty && !markers.contains { part == $0 }
+            }
+        // 標記可能黐住用戶文字（「買餸・定期交易自動產生」已上面
+        // 分段清走；同一段入面夾住標記就逐字剝走再收尾分隔符）。
+        var result = kept.joined(separator: "・")
+        for marker in markers {
+            result = result.replacingOccurrences(of: marker, with: "")
+        }
+        return result
+            .replacingOccurrences(of: "・・", with: "・")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "・ \t\n"))
+    }
+
     /// 平均分拆：除唔盡嘅餘數逐 1 minor unit 派俾頭幾項，總和必等於 totalMinor。
     static func equalSplit(totalMinor: Int, count: Int) -> [Int] {
         guard count > 0 else { return [] }
@@ -357,10 +399,12 @@ enum SplitCalculator {
         return (0..<count).map { index in base + (index < abs(remainder) ? step : 0) }
     }
 
-    /// 貨幣小數位（本 app 慣例：JPY／KRW 零位，其餘兩位）。
+    /// 貨幣小數位：跟 CurrencyMinorUnits 唯一定義（JPY／KRW／
+    /// VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位）。
+    /// Overnight round2：以前淨認 JPY／KRW，手動入 VND 會乘多
+    /// 100 倍、KWD 會少一位小數，同 parser 入帳約定唔一致。
     static func fractionDigits(currencyCode: String) -> Int {
-        let code = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return (code == "JPY" || code == "KRW") ? 0 : 2
+        CurrencyMinorUnits.exponent(for: currencyCode)
     }
 
     /// 全形數字／小數點／逗號正規化（貼上「１，２３４．５０」都入到）。
@@ -390,7 +434,8 @@ enum SplitCalculator {
         return result
     }
 
-    /// 用戶輸入文字 → minor units（JPY／KRW 無小數，THB 同其餘 2 位小數）。唔合法回 nil。
+    /// 用戶輸入文字 → minor units（小數位跟 fractionDigits／
+    /// CurrencyMinorUnits）。唔合法回 nil。
     /// Round13：阿拉伯數字解唔到嗰陣 fallback 中文金額（「三百五」「一百二十蚊」
     /// 「千二」「60蚊」），手動入帳／預算／分帳欄打中文都入到；負數唔 fallback。
     /// Round8：統一用 Decimal 精確捨入（以前 Double：2.675 入分拆／AA 變 267、
@@ -441,11 +486,18 @@ enum SplitCalculator {
                 || ",.+-".contains($0) }
         if looksNumeric { return nil }
         guard let chineseMinor = BankMessageParser.parseChineseAmount(text) else { return nil }
-        // parseChineseAmount 回傳係兩位小數嘅 minor；JPY／KRW 無小數要除返 100。
+        // parseChineseAmount 回傳係兩位小數嘅 minor；按目標貨幣
+        // 小數位縮放：零位除返 100、三位乘 10、兩位照舊。
         if exponent == 0 {
             // 唔用 (x + 50) / 100：x 近 Int.max 嗰陣加法溢出 crash。
             let minor = chineseMinor / 100 + (chineseMinor % 100 >= 50 ? 1 : 0)
             return minor > 0 ? minor : nil
+        }
+        if exponent > 2 {
+            let (scaled, overflow) = chineseMinor
+                .multipliedReportingOverflow(by: 10)
+            guard !overflow else { return nil }
+            return scaled > 0 ? scaled : nil
         }
         return chineseMinor > 0 ? chineseMinor : nil
     }
@@ -453,13 +505,21 @@ enum SplitCalculator {
     /// minor units → 輸入框文字。Round8：整數運算砌字串，
     /// 以前經 Double，超大金額（>2^53）尾數會走樣、來回轉換唔等值。
     static func amountText(amountMinor: Int, currencyCode: String) -> String {
-        if fractionDigits(currencyCode: currencyCode) == 0 {
+        let digits = fractionDigits(currencyCode: currencyCode)
+        if digits == 0 {
             return String(amountMinor)
         }
+        // Overnight round2：三位小數（KWD／BHD／OMR）除數 1000、
+        // 小數補足三位；以前寫死 %100，KWD 10005 minor 會出
+        // 「100.05」再讀返變 100050，來回唔等值。
+        let divisor = UInt(CurrencyMinorUnits.divisor(for: currencyCode))
         let sign = amountMinor < 0 ? "-" : ""
         let magnitude = amountMinor.magnitude
-        let fraction = magnitude % 100
-        return sign + String(magnitude / 100) + "." + (fraction < 10 ? "0" : "") + String(fraction)
+        var fractionText = String(magnitude % divisor)
+        while fractionText.count < digits {
+            fractionText = "0" + fractionText
+        }
+        return sign + String(magnitude / divisor) + "." + fractionText
     }
 
     /// 切換貨幣嗰陣保留「數字本身」再按新貨幣小數位重寫輸入框：
@@ -470,11 +530,21 @@ enum SplitCalculator {
         let targetDigits = fractionDigits(currencyCode: targetCode)
         guard sourceDigits != targetDigits,
               let minor = parseAmountMinor(text, currencyCode: sourceCode) else { return nil }
-        if targetDigits == 0 {
-            let rounded = minor / 100 + (minor % 100 >= 50 ? 1 : 0)
+        // Overnight round2：按小數位差縮放（唔再假設得 0↔2）：
+        // HKD→KWD 乘 10、KWD→HKD 除 10 四捨五入、KWD→JPY 除
+        // 1000 四捨五入；舊寫法 KWD→HKD 會乘 100 變大 1000 倍。
+        let delta = targetDigits - sourceDigits
+        if delta < 0 {
+            var divisor = 1
+            for _ in 0..<(-delta) { divisor *= 10 }
+            let rounded = minor / divisor
+                + (minor % divisor >= divisor / 2 ? 1 : 0)
             return amountText(amountMinor: rounded, currencyCode: targetCode)
         }
-        let (scaled, overflow) = minor.multipliedReportingOverflow(by: 100)
+        var multiplier = 1
+        for _ in 0..<delta { multiplier *= 10 }
+        let (scaled, overflow) = minor
+            .multipliedReportingOverflow(by: multiplier)
         guard !overflow else { return nil }
         return amountText(amountMinor: scaled, currencyCode: targetCode)
     }
@@ -815,7 +885,10 @@ struct SplitTransactionView: View {
             + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
         // Round8：分拆出處寫入備註，splitInfo 只保留原 AA 資料——
         // 以前 splitNote 寫入 splitInfo，普通分拆件件都出現喺 AA 分帳紀錄。
-        let pieceNote = transaction.note.isEmpty ? splitNote : transaction.note + "・" + splitNote
+        // OvernightD：繼承備註先清系統標記（定期／合併／退款配對），
+        // 唔好令拆件俾當訂閱自動產生或者永遠唔配退款。
+        let inheritedNote = SplitCalculator.sanitizedInheritedNote(transaction.note)
+        let pieceNote = inheritedNote.isEmpty ? splitNote : inheritedNote + "・" + splitNote
         var pieces: [LedgerTransaction] = []
         for (index, part) in finalParts.enumerated() {
             let piece = LedgerTransaction(
@@ -828,7 +901,11 @@ struct SplitTransactionView: View {
                 cardLast4: transaction.cardLast4,
                 sender: transaction.sender,
                 rawMessage: nil,
-                fingerprint: "split-" + UUID().uuidString,
+                // OvernightD：第一件繼承原 fingerprint，同一通知再
+                // 觸發俾 exact 去重擋住，唔會成筆復活同拆件雙計。
+                fingerprint: SplitCalculator.inheritedFingerprint(
+                    original: transaction.fingerprint, pieceIndex: index)
+                    ?? "split-" + UUID().uuidString,
                 needsReview: transaction.needsReview,
                 source: transaction.source,
                 // Round10：保留原狀態——分拆待確認交易唔可以未確認就入結餘。
@@ -840,7 +917,9 @@ struct SplitTransactionView: View {
             piece.destinationAccount = transaction.destinationAccount
             piece.ledgerName = transaction.ledgerName
             piece.customCategoryName = part.category == transaction.category ? transaction.customCategoryName : ""
-            piece.splitInfo = transaction.splitInfo
+            // OvernightD：AA splitInfo 只俾第一件——以前每件複製
+            // 一份，AA 分帳紀錄出 N 筆同一份欠款資料。
+            piece.splitInfo = index == 0 ? transaction.splitInfo : ""
             if index < hkdShares.count {
                 piece.hkdMinor = hkdShares[index]
             }

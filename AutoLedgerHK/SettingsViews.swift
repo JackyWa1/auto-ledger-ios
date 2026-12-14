@@ -100,30 +100,46 @@ enum CSVExporter {
     /// 一直有剝 BOM，round-trip 安全）。
     /// Round7：minor units 精確格式化，唔經 Double——大金額
     /// （minor 超過 2^53）Double 會靜靜雞差幾仙，負數亦照出。
-    /// JPY／KRW divisor 1 都出兩位小數，維持既有欄格式。
+    /// 零小數貨幣（JPY／KRW／VND／IDR）divisor 1 都出兩位小數，
+    /// 維持既有欄格式（匯入嗰邊按 CurrencyMinorUnits 讀返，
+    /// 「100000.00」VND 仍然係 100000 minor，round-trip 安全）。
+    /// Overnight round2：divisor 1000（KWD／BHD／OMR 三位小數）
+    /// 小數部分要補足三位——以前 fraction 5 只補一個 0 出
+    /// 「.05」，匯入讀返會變 50 minor，差 10 倍。
     static func formatMinor(_ minor: Int, divisor: Int) -> String {
         let sign = minor < 0 ? "-" : ""
         let magnitude = minor.magnitude
-        if divisor == 1 {
+        if divisor <= 1 {
             return sign + String(magnitude) + ".00"
         }
         let major = magnitude / UInt(divisor)
         let fraction = magnitude % UInt(divisor)
-        return sign + String(major) + "."
-            + (fraction < 10 ? "0" : "") + String(fraction)
+        // divisor 係 10 嘅冪（100／1000）：小數位數 = 位數 - 1。
+        let fractionDigits = String(divisor).count - 1
+        var fractionText = String(fraction)
+        while fractionText.count < fractionDigits {
+            fractionText = "0" + fractionText
+        }
+        return sign + String(major) + "." + fractionText
     }
 
     static func csvText(transactions: [LedgerTransaction]) -> String {
         // Round7 效能：預留容量逐行 append，唔好砌 lines array
         // 再 joined（大檔多一份成份字串副本）。
-        var text = "\u{FEFF}日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源,帳本,分帳,自訂分類,轉入戶口,標籤,回贈,港幣金額,寄件人,需要核對"
+        // 指紋／是否已刪除加喺最尾（唔郁既有欄序）：冇指紋欄嗰陣
+        // 匯出再匯入同一部機，匯入指紋由成行欄位砌，同原交易
+        // 指紋永遠唔同，50 筆變 100 筆；有指紋欄就按身份去重，
+        // 狀態由待確認變已確認再匯出匯入都唔會重複。
+        var text = "\u{FEFF}日期,狀態,方向,金額,貨幣,商戶,分類,戶口,備註,卡尾號,來源,帳本,分帳,自訂分類,轉入戶口,標籤,回贈,港幣金額,寄件人,需要核對,指紋,是否已刪除"
         text.reserveCapacity(256 + transactions.count * 160)
         let formatter = ISO8601DateFormatter()
         for transaction in transactions {
             let rawCode = transaction.currencyCode
                 .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let code = rawCode.isEmpty ? "HKD" : rawCode
-            let divisor = (code == "JPY" || code == "KRW") ? 1 : 100
+            // Overnight round2：除數跟 CurrencyMinorUnits（VND／
+            // IDR 零位、KWD／BHD／OMR 三位），唔再淨認 JPY／KRW。
+            let divisor = Int(CurrencyMinorUnits.divisor(for: code))
             let fields = [
                 formatter.string(from: transaction.createdAt),
                 transaction.status.label,
@@ -149,7 +165,9 @@ enum CSVExporter {
                     ? formatMinor(transaction.hkdMinor, divisor: 100)
                     : "",
                 transaction.sender ?? "",
-                transaction.needsReview ? "是" : "否"
+                transaction.needsReview ? "是" : "否",
+                transaction.fingerprint,
+                transaction.isTrashed ? "是" : "否"
             ]
             text += "\n" + fields.map(escape).joined(separator: ",")
         }
@@ -510,7 +528,7 @@ exportURL = nil
 ShortcutSetupView()
 }
 .sheet(isPresented: $showingAccounts) {
-AccountsView()
+AccountsView(showsCloseButton: true)
 }
 .onChange(of: transactions.count) { _, _ in
 exportURL = nil
@@ -1223,7 +1241,7 @@ enum ShortcutFileHelper {
               let data = Data(base64Encoded: b64.filter { !$0.isWhitespace }) else {
             return nil
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("記錄到自動記帳-完整版.shortcut")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Meowneys.shortcut") // v4.1.127：內嵌 v2 捷徑（Wallet trigger），檔名跟返 Meowneys
         do {
             try data.write(to: url, options: [.atomic])
             return url

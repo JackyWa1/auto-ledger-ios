@@ -1975,7 +1975,9 @@ enum ChingCSVImporter {
         return "🐾"
     }
 
-    /// 金額文字 → minor units（JPY／KRW 冇小數，THB 同其餘兩位）。支援千分位逗號。
+    /// 金額文字 → minor units（小數位跟 CurrencyMinorUnits：
+    /// JPY／KRW／VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位）。
+    /// 支援千分位逗號。
     static func minorUnits(_ text: String, currencyCode: String) -> Int? {
         // Round64：金額欄帶 HK$／$／空格、或者負號（銀行寫法
         // "-128.00" 支出）都要入到；方向由 Type 欄決定，
@@ -2002,7 +2004,8 @@ enum ChingCSVImporter {
         // 大小楷唔拘。用 uppercased 對照，drop 返原文長度。
         let currencyTokens = ["HK$", "US$", "HKD", "USD", "JPY", "CNY",
                               "RMB", "EUR", "GBP", "KRW", "THB", "MOP",
-                              "AUD", "CAD", "SGD", "TWD", "¥", "€", "£",
+                              "AUD", "CAD", "SGD", "TWD", "VND", "IDR",
+                              "KWD", "BHD", "OMR", "¥", "€", "£",
                               "₩", "฿", "$"]
         for token in currencyTokens {
             if cleaned.uppercased().hasPrefix(token) {
@@ -2030,8 +2033,10 @@ enum ChingCSVImporter {
         guard let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")) else {
             return nil
         }
-        let code = currencyCode.uppercased()
-        let exponent = (code == "JPY" || code == "KRW") ? 0 : 2
+        // Overnight round2：唔再淨認 JPY／KRW——VND／IDR 零位、
+        // KWD／BHD／OMR 三位同 parser／顯示共用 CurrencyMinorUnits，
+        // 以前 VND 匯入會乘多 100 倍、KWD 會少一位小數。
+        let exponent = CurrencyMinorUnits.exponent(for: currencyCode)
         var scaled = value
         for _ in 0..<exponent { scaled *= 10 }
         var rounded = Decimal()
@@ -2317,6 +2322,21 @@ struct ChingCSVImportPreviewView: View {
             .background(Theme.background)
             .navigationTitle(t("匯入預覽", "Import preview"))
             .navigationBarTitleDisplayMode(.inline)
+            // v4.1.127：凍結頂欄確認／取消——未對應分類多嗰陣唔使
+            // 碌到列表最底先確認到；底部 actionSection 保留。
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("取消", "Cancel")) { onCancel() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        onConfirm(choices)
+                    } label: {
+                        Text(t("確認匯入", "Confirm import")).font(.headline)
+                    }
+                    .disabled(preview.freshRows.isEmpty)
+                }
+            }
             .onAppear {
                 for item in preview.unmatchedCategories where choices[item.name] == nil {
                     let suggested = ChingCSVImporter.suggestedMap[item.name] ?? "購物"

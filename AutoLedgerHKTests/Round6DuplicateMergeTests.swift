@@ -247,8 +247,9 @@ final class Round6DuplicateMergeTests: XCTestCase {
 
     @MainActor
     func testR6LegitRepeatSameMerchantSameAmount() throws {
-        // 同一 sender 隔 11 分鐘以上再買同一商戶同一金額：真重複消費，唔食。
-        for gapMinutes in [11, 20, 30, 60] {
+        // 同一 sender 再買同一商戶同一金額（OvernightD：10 分鐘內
+        // 都計）：真重複消費，唔食。
+        for gapMinutes in [1, 5, 10, 11, 20, 30, 60] {
             let existing = txn(base, merchant: "麥當勞", sender: "HSBC", cardLast4: "1234",
                 rawMessage: "HSBC 麥當勞 簽賬 HKD 68.00")
             let repeatPurchase = txn(base.addingTimeInterval(Double(gapMinutes) * 60),
@@ -258,14 +259,14 @@ final class Round6DuplicateMergeTests: XCTestCase {
                 "同一 sender 相差 \(gapMinutes) 分鐘唔應該合併")
         }
 
-        // 已知設計取捨（characterization）：同一 sender 10 分鐘內同商戶
-        // 同金額當重複通知合併；跨來源 25 分鐘內都合併（點卡＋通知延遲）。
+        // OvernightD：同一 sender 10 分鐘內同商戶同金額係真重複
+        // 消費，唔再當重複通知合併（以前 legacy 路徑無條件食咗）；
+        // 跨來源 25 分鐘內照合併（點卡＋通知延遲）。
         let legacyExisting = txn(base, merchant: "麥當勞", sender: "HSBC",
             rawMessage: "HSBC 麥當勞 簽賬 HKD 68.00")
         let legacyCandidate = txn(base.addingTimeInterval(5 * 60), merchant: "麥當勞",
             sender: "HSBC", rawMessage: "HSBC 麥當勞 簽賬 HKD 68.00")
-        XCTAssertEqual(try mergeOutcome(existing: legacyExisting, candidate: legacyCandidate),
-            .duplicate)
+        XCTAssertNil(try mergeOutcome(existing: legacyExisting, candidate: legacyCandidate))
 
         let crossExisting = txn(base, merchant: "麥當勞", sender: "Wallet",
             rawMessage: "Wallet 麥當勞 HKD 68.00")

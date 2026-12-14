@@ -1,6 +1,33 @@
 import SwiftUI
 import WidgetKit
 
+// Overnight round2：貨幣小數位 minimal copy（watch widget
+// target 唔可以共用 app 嘅 Models.swift）。定義以 app 嘅
+// CurrencyMinorUnits 為準，改嗰邊要同步改呢度：JPY／KRW／
+// VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位。
+private enum CurrencyMinorUnits {
+    static func exponent(for currencyCode: String) -> Int {
+        switch currencyCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() {
+        case "JPY", "KRW", "VND", "IDR":
+            return 0
+        case "KWD", "BHD", "OMR":
+            return 3
+        default:
+            return 2
+        }
+    }
+
+    static func divisor(for currencyCode: String) -> Double {
+        switch exponent(for: currencyCode) {
+        case 0: return 1.0
+        case 3: return 1000.0
+        default: return 100.0
+        }
+    }
+}
+
 // 簽名工具（AltStore／萬能簽等）會將 App Group 改寫成
 // group.com.wong.autoledger.<TEAMID>，並記錄喺 Info.plist ALTAppGroups；
 // 寫死原名就會讀唔到共用資料（Widget 顯示 0）。運行時解析：
@@ -30,6 +57,21 @@ func resolvedAppGroupID(requested: String) -> String {
     return matching.first ?? requested
 }
 
+/// 星期一制週界（同 app 快照／統計頁一致，唔跟 locale firstWeekday）。
+/// 唔可以用 weekOfYear granularity：zh_HK／en_US 週首係星期日，
+/// 星期六快照去到星期日會俾當新週歸零、星期日快照去到星期一
+/// 又唔歸零。App／Watch／WatchWidget 有同一份公式，要同步改。
+func mondayWeekStart(containing date: Date, calendar: Calendar = .current) -> Date {
+    let today = calendar.startOfDay(for: date)
+    let daysFromMonday = (calendar.component(.weekday, from: today) + 5) % 7
+    return calendar.date(byAdding: .day, value: -daysFromMonday, to: today) ?? today
+}
+
+func isSameMondayWeek(_ lhs: Date, _ rhs: Date, calendar: Calendar = .current) -> Bool {
+    mondayWeekStart(containing: lhs, calendar: calendar)
+        == mondayWeekStart(containing: rhs, calendar: calendar)
+}
+
 // Apple Watch 錶面 complication：圓形／corner 今日支出、
 // 長方形今日＋本週＋預算、inline 一行。金額 privacySensitive
 // （錶鎖定／唔喺手腕嗰陣遮蔽），placeholder 唔用假金額。
@@ -52,10 +94,12 @@ struct WatchEntry: TimelineEntry {
     func money(_ minor: Int) -> String {
         if hideBalances { return "****" }
         let code = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let zero = code == "JPY" || code == "KRW"
         let f = NumberFormatter(); f.numberStyle = .decimal
         f.minimumFractionDigits = 0; f.maximumFractionDigits = 0
-        let text = f.string(from: NSNumber(value: Double(minor) / (zero ? 1 : 100))) ?? "0"
+        // Overnight round2：除數跟 CurrencyMinorUnits copy
+        // （VND／IDR 除 1、KWD／BHD／OMR 除 1000）。
+        let text = f.string(from: NSNumber(
+            value: Double(minor) / CurrencyMinorUnits.divisor(for: code))) ?? "0"
         return (code == "HKD" ? "HK$" : code + " ") + text
     }
 }
@@ -86,7 +130,7 @@ struct WatchProvider: TimelineProvider {
             var e = base
             e.date = midnight
             if !cal.isDate(midnight, inSameDayAs: base.date) { e.todayMinor = 0 }
-            if !cal.isDate(midnight, equalTo: base.date, toGranularity: .weekOfYear) {
+            if !isSameMondayWeek(midnight, base.date, calendar: cal) {
                 e.weekMinor = 0
             }
             if !cal.isDate(midnight, equalTo: base.date, toGranularity: .month) {
@@ -108,7 +152,7 @@ struct WatchProvider: TimelineProvider {
         if snap.map({ cal.isDateInToday($0) }) == true {
             e.todayMinor = max(0, d.integer(forKey: "widgetTodayExpenseMinor"))
         }
-        if let s = snap, cal.isDate(s, equalTo: Date(), toGranularity: .weekOfYear) {
+        if let s = snap, isSameMondayWeek(s, Date(), calendar: cal) {
             e.weekMinor = max(0, d.integer(forKey: "widgetWeekExpenseMinor"))
         }
         if snap.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {

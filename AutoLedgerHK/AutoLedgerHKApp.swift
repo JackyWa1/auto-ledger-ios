@@ -52,10 +52,10 @@ struct AutoLedgerHKApp: App {
             }
             .onOpenURL { url in
                 // Round6：widget 深連結白名單驗證（meowneys://
-                // summary|pending|categories|recent）。唔合格靜靜
-                // 忽略；合格先記低目的地，等 ContentView 消費
-                // （切頁接線未做，見審核報告）。注意：URL scheme
-                // 尚未喺 project.yml 註冊，註冊之前呢度唔會觸發。
+                // summary|pending|categories|recent，scheme 喺
+                // project.yml info properties 註冊）。唔合格靜靜
+                // 忽略；合格先記低目的地，ContentView 消費切頁
+                // （鎖定緊保留，解鎖先切）。
                 guard let destination = DeepLinkPolicy.destination(for: url) else { return }
                 UserDefaults.standard.set(destination, forKey: "pendingDeepLinkDestination")
             }

@@ -32,6 +32,25 @@ enum DeepLinkPolicy {
               allowedHosts.contains(host) else { return nil }
         return host
     }
+
+    /// 目的地對應主 tab（ContentView：0 帳目、1 統計、2 AI、
+    /// 3 戶口、4 設定）。summary／categories 去統計頁，
+    /// pending／recent 去帳目頁；唔合格目的地回 nil。
+    static func tabIndex(for destination: String) -> Int? {
+        switch destination {
+        case "summary", "categories":
+            return 1
+        case "pending", "recent":
+            return 0
+        default:
+            return nil
+        }
+    }
+
+    /// pending 目的地要喺帳目頁開埋待確認列表。
+    static func opensPendingList(for destination: String) -> Bool {
+        destination == "pending"
+    }
 }
 
 enum PrivacyCoverPolicy {

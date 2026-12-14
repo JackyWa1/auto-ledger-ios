@@ -284,7 +284,7 @@ final class Round23ExportCompletenessTests: XCTestCase {
         let lines = csv.dropFirst().split(separator: "\n").map(String.init)
         XCTAssertEqual(lines.count, 3)
         XCTAssertTrue(lines[0].hasSuffix(
-            "自訂分類,轉入戶口,標籤,回贈,港幣金額,寄件人,需要核對"))
+            "自訂分類,轉入戶口,標籤,回贈,港幣金額,寄件人,需要核對,指紋,是否已刪除"))
         XCTAssertTrue(lines[1].contains("八達通"), "轉入戶口欄缺失")
         XCTAssertTrue(lines[2].contains("旅行✈️"), "自訂分類欄缺失")
         XCTAssertTrue(lines[2].contains("日本"), "標籤欄缺失")

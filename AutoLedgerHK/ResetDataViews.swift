@@ -45,7 +45,7 @@ enum DataResetter {
         "widgetWeekExpenseMinor", "widgetPendingItemsJSON",
         "widgetRecentItemsJSON", "widgetCategoriesJSON",
         "widgetQueuedActionsJSON", "widgetPage", "widgetPendingIndex",
-        "widgetOpenAdd",
+        "widgetOpenAdd", "pendingDeepLinkDestination", "deepLinkOpenPending",
         // Round6：上次備份紀錄都要清——重置完仲話「上次備份 X 日前」
         // 會令用戶以為新數據有備份，唔再產生新備份。
         BackupExportRecord.lastBackupAtKey,

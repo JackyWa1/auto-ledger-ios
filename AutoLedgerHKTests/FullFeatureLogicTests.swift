@@ -346,12 +346,15 @@ final class FullFeatureLogicTests: XCTestCase {
         let (container, context) = try inMemoryContext()
         defer { _ = container } // 保持 in-memory container 存活到 test 結束
         let base = date(2026, 12, 12)
-        let existing = txn(base, merchant: "百佳", amountMinor: 10000, fingerprint: "e1")
+        // OvernightD：10 分鐘內同商戶同金額要跨來源先合併——
+        // 冇 sender／同一 sender 係真重複消費，唔食。
+        let existing = txn(base, merchant: "百佳", amountMinor: 10000, fingerprint: "e1",
+            sender: "Wallet")
         context.insert(existing)
         try context.save()
 
         let candidate = txn(base.addingTimeInterval(600), merchant: "百佳",
-            amountMinor: 10000, fingerprint: "c1")
+            amountMinor: 10000, fingerprint: "c1", sender: "HSBC")
         let outcome = TransactionImporter.mergeDuplicateIfNeeded(context: context, candidate: candidate)
         XCTAssertEqual(outcome,.duplicate)
         XCTAssertTrue(existing.note.contains("已合併重複通知"))
@@ -406,9 +409,11 @@ final class FullFeatureLogicTests: XCTestCase {
                 candidate: txn(base.addingTimeInterval(60), merchant: "未知商戶",
                     amountMinor: 5000, fingerprint: "c1")))
 
-        // 同一 sender 就係強證據 → 合併，而且商戶名升級做已知嗰個。
+        // OvernightD：跨來源（Mox 未知商戶＋Wallet 已知商戶）先係
+        // 強證據 → 合併，而且商戶名升級做已知嗰個；同一 sender
+        // 唔再合併（真重複消費保護）。
         let candidate = txn(base.addingTimeInterval(60), merchant: "百佳",
-            amountMinor: 5000, fingerprint: "c2", sender: "Mox")
+            amountMinor: 5000, fingerprint: "c2", sender: "Wallet")
         existing.sender = "Mox"
         try context.save()
         XCTAssertEqual(

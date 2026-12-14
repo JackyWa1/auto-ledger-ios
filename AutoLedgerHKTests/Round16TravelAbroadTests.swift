@@ -172,8 +172,10 @@ final class Round16TravelAbroadTests: XCTestCase {
         }
         // MYR 100 ≈ HKD 185，唔係 HKD 100
         XCTAssertEqual(FeatureStore.hkdEquivalent(amountMinor: 10000, currencyCode: "MYR"), 18500)
-        // VND 1,000,000 ≈ HKD 300
-        XCTAssertEqual(FeatureStore.hkdEquivalent(amountMinor: 100_000_000, currencyCode: "VND"), 30000)
+        // VND 1,000,000 ≈ HKD 300。VND 零小數，parser 入帳
+        // minor 就係 1,000,000 本身（Overnight Part C C1
+        // 之前呢度用 100,000,000，係跟錯除 100 嘅舊約定）。
+        XCTAssertEqual(FeatureStore.hkdEquivalent(amountMinor: 1_000_000, currencyCode: "VND"), 30000)
     }
 
     // MARK: - 混合貨幣統計

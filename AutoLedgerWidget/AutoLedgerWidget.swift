@@ -3,6 +3,33 @@ import WidgetKit
 import AppIntents
 import SwiftData
 
+// Overnight round2：貨幣小數位 minimal copy（widget target
+// 唔可以共用 app 嘅 Models.swift）。定義以 app 嘅
+// CurrencyMinorUnits 為準，改嗰邊要同步改呢度：JPY／KRW／
+// VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位。
+private enum CurrencyMinorUnits {
+    static func exponent(for currencyCode: String) -> Int {
+        switch currencyCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() {
+        case "JPY", "KRW", "VND", "IDR":
+            return 0
+        case "KWD", "BHD", "OMR":
+            return 3
+        default:
+            return 2
+        }
+    }
+
+    static func divisor(for currencyCode: String) -> Double {
+        switch exponent(for: currencyCode) {
+        case 0: return 1.0
+        case 3: return 1000.0
+        default: return 100.0
+        }
+    }
+}
+
 // Meowneys Widget 款 A：深啡奶油。
 // 小：今日＋本週／本月框。中：四頁切換（合一／待確認／分類／最近），
 // 箭咀＋圓點，待確認頁可直接確認／忽略（AppIntent 寫共用 store，
@@ -43,6 +70,21 @@ func resolvedAppGroupID(requested: String) -> String {
 }
 
 
+/// 星期一制週界（同 app 快照／統計頁一致，唔跟 locale firstWeekday）。
+/// 唔可以用 weekOfYear granularity：zh_HK／en_US 週首係星期日，
+/// 星期六快照去到星期日會俾當新週歸零、星期日快照去到星期一
+/// 又唔歸零。App／Watch／WatchWidget 有同一份公式，要同步改。
+func mondayWeekStart(containing date: Date, calendar: Calendar = .current) -> Date {
+    let today = calendar.startOfDay(for: date)
+    let daysFromMonday = (calendar.component(.weekday, from: today) + 5) % 7
+    return calendar.date(byAdding: .day, value: -daysFromMonday, to: today) ?? today
+}
+
+func isSameMondayWeek(_ lhs: Date, _ rhs: Date, calendar: Calendar = .current) -> Bool {
+    mondayWeekStart(containing: lhs, calendar: calendar)
+        == mondayWeekStart(containing: rhs, calendar: calendar)
+}
+
 struct PendingItem: Codable {
     var fingerprint: String
     var merchant: String
@@ -51,6 +93,11 @@ struct PendingItem: Codable {
     var date: Double
     var category: String
     var categoryEn: String
+    // OvernightD：「請核對」標記（app 快照寫入）。Optional 兼容
+    // 舊快照 JSON；nil = 未知，當要核對處理，唔俾 widget 確認，
+    // 等 app 刷新快照先放行，唔好俾舊快照變成繞過核對嘅後門。
+    var needsReview: Bool? = nil
+    var requiresReview: Bool { needsReview ?? true }
 }
 struct RecentItem: Codable {
     var merchant: String
@@ -135,7 +182,7 @@ enum SnapshotStore {
                 today = max(0, d.integer(forKey: "widgetTodayExpenseMinor"))
             }
             if let snap = snapDate,
-               cal.isDate(snap, equalTo: Date(), toGranularity: .weekOfYear) {
+               isSameMondayWeek(snap, Date(), calendar: cal) {
                 week = max(0, d.integer(forKey: "widgetWeekExpenseMinor"))
             }
             if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
@@ -185,7 +232,7 @@ enum SnapshotStore {
                 d.set(d.integer(forKey: "widgetTodayExpenseMinor") + item.minor,
                       forKey: "widgetTodayExpenseMinor")
             }
-            if cal.isDate(itemDate, equalTo: Date(), toGranularity: .weekOfYear) {
+            if isSameMondayWeek(itemDate, Date(), calendar: cal) {
                 d.set(d.integer(forKey: "widgetWeekExpenseMinor") + item.minor,
                       forKey: "widgetWeekExpenseMinor")
             }
@@ -280,6 +327,10 @@ enum WidgetActionPerformer {
     static func perform(action: String, fingerprint: String) {
         let entry = SnapshotStore.currentEntry()
         guard let item = entry.pendingItems.first(where: { $0.fingerprint == fingerprint }) else { return }
+        // OvernightD：標咗「請核對」嘅交易唔俾 widget 確認（忽略
+        // 照得，用戶主動掉棄冇入錯帳風險）。要喺 app 逐筆核對，
+        // 同批次確認排除 needsReview 一致。
+        if action == "confirm" && item.requiresReview { return }
         // 先喺快照「認領」呢筆：連撳第二次會喺度停，唔會重複扣數／加總額。
         guard SnapshotStore.applyOptimistic(action: action, item: item) else { return }
         var done = false
@@ -299,16 +350,23 @@ enum WidgetActionPerformer {
             let context = ModelContext(container)
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint })
-            if let tx = (try? context.fetch(descriptor))?.first,
-               tx.statusRaw == "pending", !tx.isTrashed {
+            // OvernightD：同 fingerprint 可以有多筆（24 小時窗外相同
+            // 文字真重複消費、split 第一件繼承原指紋），揀待確認嗰筆。
+            // 快照過時（快照話唔使核對、store 已經標咗請核對）嗰陣
+            // 直接寫都唔俾確認，排隊嗰邊 app 亦有同一守衛。
+            let matches = (try? context.fetch(descriptor)) ?? []
+            if let tx = matches.first(where: { $0.statusRaw == "pending" && !$0.isTrashed }) {
                 if action == "confirm" {
-                    tx.statusRaw = "confirmed"
-                    tx.needsReview = false
+                    if !tx.needsReview {
+                        tx.statusRaw = "confirmed"
+                        tx.needsReview = false
+                        done = (try? context.save()) != nil
+                    }
                 } else {
                     tx.isTrashed = true
                     tx.trashedAt = Date()
+                    done = (try? context.save()) != nil
                 }
-                done = (try? context.save()) != nil
             }
         }
         // 確認成功都要排隊俾 app 補做 widget 做唔到嘅事：商戶分類學習、
@@ -429,7 +487,7 @@ struct LedgerProvider: TimelineProvider {
         var e = base
         e.date = date
         if !cal.isDate(date, inSameDayAs: base.date) { e.todayExpenseMinor = 0 }
-        if !cal.isDate(date, equalTo: base.date, toGranularity: .weekOfYear) {
+        if !isSameMondayWeek(date, base.date, calendar: cal) {
             e.weekExpenseMinor = 0
         }
         if !cal.isDate(date, equalTo: base.date, toGranularity: .month) {
@@ -484,16 +542,17 @@ struct LedgerWidgetView: View {
     private func money(_ minor: Int, decimals: Bool = true) -> String {
         if entry.hideBalances { return "****" }
         let code = entry.displayCurrency.uppercased()
-        let zero = code == "JPY" || code == "KRW"
         let f = NumberFormatter(); f.numberStyle = .decimal
-        let digits = (zero || !decimals) ? 0 : 2
+        let digits = decimals
+            ? CurrencyMinorUnits.exponent(for: code) : 0
         f.minimumFractionDigits = digits; f.maximumFractionDigits = digits
-        return symbol + (f.string(from: NSNumber(value: Double(minor) / (zero ? 1 : 100))) ?? "0")
+        return symbol + (f.string(from: NSNumber(
+            value: Double(minor) / CurrencyMinorUnits.divisor(for: code))) ?? "0")
     }
     private func moneyShort(_ minor: Int) -> String {
         if entry.hideBalances { return "****" }
         let code = entry.displayCurrency.uppercased()
-        let major = Double(minor) / ((code == "JPY" || code == "KRW") ? 1 : 100)
+        let major = Double(minor) / CurrencyMinorUnits.divisor(for: code)
         if major >= 10000 {
             return symbol + String(format: "%.1fk", major / 1000)
         }
@@ -661,18 +720,33 @@ struct LedgerWidgetView: View {
                             .background(Color(red: 0, green: 111.0/255, blue: 190.0/255), in: RoundedRectangle(cornerRadius: 11))
                     }.buttonStyle(.plain)
                         .accessibilityLabel(t("記帳", "Add transaction"))
-                    Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint)) {
-                        Text(t("✓ 確認", "✓ Confirm"))
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(Color(red: 52.0/255, green: 199.0/255, blue: 89.0/255))
+                    // OvernightD：標咗「請核對」唔出確認掣，改出提示
+                    // 叫用戶開 app 逐筆核對（忽略掣照留）。
+                    if item.requiresReview {
+                        Text(t("⚠ 請喺 app 核對", "⚠ Review in app"))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color(red: 1, green: 179.0/255, blue: 64.0/255))
+                            .lineLimit(1).minimumScaleFactor(0.7)
                             .frame(maxWidth: .infinity).frame(height: 36)
-                            .contentShape(Rectangle())
                             .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 11))
                             .overlay(RoundedRectangle(cornerRadius: 11)
                                 .stroke(WT.boxStroke, lineWidth: 1))
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))",
-                                              "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor))"))
+                            .accessibilityLabel(t("呢筆要請核對，請開 app 逐筆確認",
+                                                  "This item needs review — open the app to confirm it"))
+                    } else {
+                        Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint)) {
+                            Text(t("✓ 確認", "✓ Confirm"))
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(Color(red: 52.0/255, green: 199.0/255, blue: 89.0/255))
+                                .frame(maxWidth: .infinity).frame(height: 36)
+                                .contentShape(Rectangle())
+                                .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 11))
+                                .overlay(RoundedRectangle(cornerRadius: 11)
+                                    .stroke(WT.boxStroke, lineWidth: 1))
+                        }.buttonStyle(.plain)
+                            .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(money(item.minor))",
+                                                  "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(money(item.minor))"))
+                    }
                     Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint)) {
                         Text(t("× 忽略", "× Ignore"))
                             .font(.system(size: 13, weight: .bold)).foregroundStyle(WT.cream)

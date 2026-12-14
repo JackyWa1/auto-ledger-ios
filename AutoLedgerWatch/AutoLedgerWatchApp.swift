@@ -4,6 +4,33 @@ import WatchConnectivity
 import WidgetKit
 #endif
 
+// Overnight round2：貨幣小數位 minimal copy（watch target
+// 唔可以共用 app 嘅 Models.swift）。定義以 app 嘅
+// CurrencyMinorUnits 為準，改嗰邊要同步改呢度：JPY／KRW／
+// VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位。
+private enum CurrencyMinorUnits {
+    static func exponent(for currencyCode: String) -> Int {
+        switch currencyCode
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() {
+        case "JPY", "KRW", "VND", "IDR":
+            return 0
+        case "KWD", "BHD", "OMR":
+            return 3
+        default:
+            return 2
+        }
+    }
+
+    static func divisor(for currencyCode: String) -> Double {
+        switch exponent(for: currencyCode) {
+        case 0: return 1.0
+        case 3: return 1000.0
+        default: return 100.0
+        }
+    }
+}
+
 // 簽名工具（AltStore／萬能簽等）會將 App Group 改寫成
 // group.com.wong.autoledger.<TEAMID>，並記錄喺 Info.plist ALTAppGroups；
 // 寫死原名就會讀唔到共用資料（Widget 顯示 0）。運行時解析：
@@ -82,12 +109,14 @@ struct WatchContentView: View {
         // Round18：同 widget 一樣加千分位、貨幣代碼正規化
         // （以前 JPY 顯示「JPY 12800」、細階 jpy 會當兩位小數）。
         let code = currencyCode
-        let zeroDecimal = code == "JPY" || code == "KRW"
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = zeroDecimal ? 0 : 2
-        formatter.maximumFractionDigits = zeroDecimal ? 0 : 2
-        let divisor = zeroDecimal ? 1.0 : 100.0
+        // Overnight round2：小數位跟 CurrencyMinorUnits copy
+        // （VND／IDR 零位、KWD／BHD／OMR 三位）。
+        let digits = CurrencyMinorUnits.exponent(for: code)
+        formatter.minimumFractionDigits = digits
+        formatter.maximumFractionDigits = digits
+        let divisor = CurrencyMinorUnits.divisor(for: code)
         let text = formatter.string(
             from: NSNumber(value: Double(minor) / divisor)) ?? "0"
         return (code == "HKD" ? "HK$" : code + " ") + text
@@ -240,11 +269,13 @@ struct WatchContentView: View {
         // Round18：以前 Double(amountText) 直接 Int(amount * 100)——
         // 「inf」／超長數字會 crash、「1,000」同前後空格入唔到、
         // JPY／KRW 仲會乘多 100 倍再俾 phone 當港幣入帳。
+        // Overnight round2：倍數跟 CurrencyMinorUnits copy
+        // （VND／IDR ×1、KWD／BHD／OMR ×1000）。
         let cleaned = amountText
             .replacingOccurrences(of: ",", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let code = currencyCode
-        let multiplier = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
+        let multiplier = CurrencyMinorUnits.divisor(for: code)
         guard let amount = Double(cleaned), amount.isFinite, amount > 0 else {
             message = t("入返金額先。", "Enter an amount first.")
             return
@@ -288,6 +319,21 @@ struct WatchContentView: View {
     }
 }
 
+/// 星期一制週界（同 app 快照／統計頁一致，唔跟 locale firstWeekday）。
+/// 唔可以用 weekOfYear granularity：zh_HK／en_US 週首係星期日，
+/// 星期六快照去到星期日會俾當新週歸零、星期日快照去到星期一
+/// 又唔歸零。App／Watch／WatchWidget 有同一份公式，要同步改。
+func mondayWeekStart(containing date: Date, calendar: Calendar = .current) -> Date {
+    let today = calendar.startOfDay(for: date)
+    let daysFromMonday = (calendar.component(.weekday, from: today) + 5) % 7
+    return calendar.date(byAdding: .day, value: -daysFromMonday, to: today) ?? today
+}
+
+func isSameMondayWeek(_ lhs: Date, _ rhs: Date, calendar: Calendar = .current) -> Bool {
+    mondayWeekStart(containing: lhs, calendar: calendar)
+        == mondayWeekStart(containing: rhs, calendar: calendar)
+}
+
 enum WatchSendResult {
     case confirmed
     case queued
@@ -328,7 +374,7 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         if snapDate.map({ cal.isDateInToday($0) }) == true {
             snap.today = max(0, d.integer(forKey: "widgetTodayExpenseMinor"))
         }
-        if let dt = snapDate, cal.isDate(dt, equalTo: Date(), toGranularity: .weekOfYear) {
+        if let dt = snapDate, isSameMondayWeek(dt, Date(), calendar: cal) {
             snap.week = max(0, d.integer(forKey: "widgetWeekExpenseMinor"))
         }
         if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
@@ -390,7 +436,7 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         if snapDate.map({ cal.isDateInToday($0) }) == true {
             snap.today = max(0, context["widgetTodayExpenseMinor"] as? Int ?? 0)
         }
-        if let d = snapDate, cal.isDate(d, equalTo: Date(), toGranularity: .weekOfYear) {
+        if let d = snapDate, isSameMondayWeek(d, Date(), calendar: cal) {
             snap.week = max(0, context["widgetWeekExpenseMinor"] as? Int ?? 0)
         }
         if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {

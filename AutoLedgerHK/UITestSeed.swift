@@ -204,7 +204,8 @@ enum UITestSupport {
                  needsReview: Bool = false, sender: String? = nil,
                  rawMessage: String? = nil) {
             counter += 1
-            let minor = currency == "JPY" ? Int(amount.rounded()) : Int((amount * 100).rounded())
+            let minor = Int((amount
+                * CurrencyMinorUnits.divisor(for: currency)).rounded())
             let transaction = LedgerTransaction(
                 createdAt: date,
                 amountMinor: minor,

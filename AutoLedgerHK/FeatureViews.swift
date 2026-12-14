@@ -20,6 +20,12 @@ enum WidgetSnapshot {
         var date: Double
         var category: String
         var categoryEn: String
+        // OvernightD：「請核對」標記要跟埋去 widget——以前快照冇
+        // 呢欄，widget 可以直接確認標咗請核對嘅交易，批次確認
+        // 專登排除、widget 係後門。Optional 係為咗舊快照 JSON
+        // （冇呢欄）仍然 decode 到；widget 嗰邊 nil 當要核對，
+        // 唔俾確認，等 app 刷新快照先放行。
+        var needsReview: Bool? = nil
     }
     struct RecentItem: Codable {
         var merchant: String
@@ -33,6 +39,28 @@ enum WidgetSnapshot {
         var name: String
         var nameEn: String
         var minor: Int
+    }
+
+    /// 星期一制週首（同統計頁／預算卡一致，唔跟 locale firstWeekday）。
+    /// Widget／Watch target 冇共用 code，嗰邊有同一份公式，要同步改。
+    static func mondayWeekStart(
+        containing date: Date, calendar: Calendar = .current
+    ) -> Date {
+        let today = calendar.startOfDay(for: date)
+        let daysFromMonday = (calendar.component(.weekday, from: today) + 5) % 7
+        return calendar.date(byAdding: .day, value: -daysFromMonday, to: today)
+            ?? today
+    }
+
+    /// 兩個日期係咪同一星期一制週。唔可以用
+    /// `isDate(_:equalTo:toGranularity:.weekOfYear)`——zh_HK／en_US
+    /// firstWeekday 係星期日，星期六快照去到星期日會俾當新週歸零、
+    /// 星期日快照去到星期一又唔歸零，同快照本身星期一制打架。
+    static func isSameMondayWeek(
+        _ lhs: Date, _ rhs: Date, calendar: Calendar = .current
+    ) -> Bool {
+        mondayWeekStart(containing: lhs, calendar: calendar)
+            == mondayWeekStart(containing: rhs, calendar: calendar)
     }
 
     static func figures(
@@ -57,14 +85,18 @@ enum WidgetSnapshot {
         // firstWeekday（en_US／zh_HK 都係星期日），星期日嗰日 widget
         // 「今週支出」只計嗰一日、統計頁週粒度計成個星期一至日，
         // 兩邊差成個星期。
-        let daysFromMonday = (calendar.component(.weekday, from: today) + 5) % 7
-        let weekStart = calendar.date(byAdding: .day, value: -daysFromMonday, to: today) ?? today
+        let weekStart = mondayWeekStart(containing: today, calendar: calendar)
         let weekEnd = calendar.date(byAdding: .day, value: 7, to: weekStart) ?? tomorrow
         var pendingTx: [LedgerTransaction] = []
         var recentTx: [LedgerTransaction] = []
         var catTotals: [String: Int] = [:]
+        // 帳本名用 ledgerMatches 身份比對（大小寫／全形／空白變體
+        // 同一帳本），同全 app 一致——以前 exact match，備份合併入嚟
+        // 嘅「family 」交易統計頁計到、Widget 全部 0。
         for transaction in transactions
-        where transaction.ledgerName == FeatureStore.currentLedger && !transaction.isTrashed {
+        where FeatureStore.ledgerMatches(
+            transaction.ledgerName, FeatureStore.currentLedger)
+            && !transaction.isTrashed {
             if transaction.status == .pending {
                 pending += 1
                 pendingTx.append(transaction)
@@ -101,7 +133,8 @@ enum WidgetSnapshot {
                         direction: tx.directionRaw,
                         date: tx.createdAt.timeIntervalSince1970,
                         category: tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName,
-                        categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName))
+                        categoryEn: DisplayNames.english(tx.customCategoryName.isEmpty ? tx.categoryRaw : tx.customCategoryName),
+                        needsReview: tx.needsReview)
         }
         let recentItems = recentTx.sorted {
             $0.createdAt != $1.createdAt
@@ -200,6 +233,17 @@ enum WidgetSnapshot {
         return text
     }
 
+    /// OvernightD：widget 排隊確認嘅守衛（純邏輯，可測）。
+    /// 待確認兼標咗「請核對」嘅交易，widget 確認一律唔套用——
+    /// 要用戶喺 app 入面逐筆睇。已經俾 widget 直接寫 store 確認
+    /// 咗嗰啲（status 已 confirmed、needsReview 已清）照補做
+    /// 學習／回贈／通知，唔受影響。
+    static func queuedWidgetConfirmAllowed(
+        status: TransactionStatus, needsReview: Bool
+    ) -> Bool {
+        !(status == .pending && needsReview)
+    }
+
     /// Widget 互動掣排隊動作：Widget extension 掂唔到 store（簽名剝走
     /// App Group 等）嗰陣，確認／忽略先寫入 group defaults 排隊，
     /// app 一開／返前景就喺度真正套用，唔會唔見。正常情況 Widget
@@ -219,9 +263,17 @@ enum WidgetSnapshot {
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
             )
-            guard let tx = (try? context.fetch(descriptor))?.first,
-                  !tx.isTrashed else { continue }
+            // OvernightD：同 fingerprint 可以有多筆（24 小時窗外相同
+            // 文字真重複消費、split 第一件繼承原指紋），要揀待確認
+            // 嗰筆，唔好 .first 揀中舊嘅已確認嗰筆套用錯。
+            let matches = (try? context.fetch(descriptor)) ?? []
+            guard let tx = matches.first(where: { $0.status == .pending && !$0.isTrashed })
+                    ?? matches.first(where: { !$0.isTrashed }) else { continue }
             if action.action == "confirm" {
+                // OvernightD：「請核對」嘅待確認唔俾 widget 確認，
+                // 連學習／回贈／預算通知都唔補做，留返 app 逐筆核對。
+                guard Self.queuedWidgetConfirmAllowed(
+                    status: tx.status, needsReview: tx.needsReview) else { continue }
                 // Widget 直接寫 store 確認咗嗰陣都會排隊嚟呢度補做
                 // 商戶學習／回贈／預算通知，所以已確認都要處理，
                 // 唔可以因為 status 唔係 pending 就跳過。
@@ -1424,7 +1476,7 @@ struct BackupView: View {
                 Button(AppLanguage.text("匯入備份檔…", "Import Backup File…", code: appLanguage)) {
                     showingImporter = true
                 }
-                Text(AppLanguage.text("揀咗備份檔之後會問你「合併定覆寫」：合併係交易去重加入，設定只合併唔覆寫；覆寫係交易去重加入，設定全部用備份檔嘅值取代。共享帳本做法：將備份檔傳畀屋企人（AirDrop/訊息/iCloud Drive 共享資料夾），對方喺度匯入就會合併，重複交易自動略過。證書簽名版用唔到 CloudKit 即時同步，所以用檔案共享代替，唔使開帳戶。", "After you pick a backup file, you'll be asked \"Merge or overwrite?\": Merge adds transactions with duplicates skipped and merges settings without overwriting them; Overwrite adds transactions with duplicates skipped and replaces all settings with the backup's values. To share a ledger: send the backup file to family (AirDrop, Messages, or a shared iCloud Drive folder). When they import it here, transactions merge and duplicates are skipped automatically. The certificate-signed build can't use CloudKit live sync, so file sharing is used instead — no account needed.", code: appLanguage))
+                Text(AppLanguage.text("揀咗備份檔之後會問你「合併定覆寫」：合併係交易去重加入，設定只合併唔覆寫；覆寫係同指紋交易用備份檔嘅編輯取代（金額／商戶／狀態／刪除等照備份），新交易加入，設定全部用備份檔嘅值取代；備份以外嘅交易唔會刪。共享帳本做法：將備份檔傳畀屋企人（AirDrop/訊息/iCloud Drive 共享資料夾），對方喺度匯入就會合併，重複交易自動略過。證書簽名版用唔到 CloudKit 即時同步，所以用檔案共享代替，唔使開帳戶。", "After you pick a backup file, you'll be asked \"Merge or overwrite?\": Merge adds transactions with duplicates skipped and merges settings without overwriting them; Overwrite replaces matching transactions with the backup's edits (amount, merchant, status, deletion and so on), adds new ones, and replaces all settings with the backup's values; transactions not in the backup are not deleted. To share a ledger: send the backup file to family (AirDrop, Messages, or a shared iCloud Drive folder). When they import it here, transactions merge and duplicates are skipped automatically. The certificate-signed build can't use CloudKit live sync, so file sharing is used instead — no account needed.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                 if !message.isEmpty {
@@ -1463,7 +1515,7 @@ struct BackupView: View {
                 pendingRestoreData = nil
             }
         } message: {
-            Text(AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：交易去重加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: transactions are added with duplicates skipped, and all settings are replaced with the backup's values — your current settings will be lost.", code: appLanguage))
+            Text(AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：同指紋交易用備份檔嘅編輯取代，新交易加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗；備份以外嘅交易唔會刪。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: matching transactions are replaced with the backup's edits, new ones are added, and all settings are replaced with the backup's values — your current settings will be lost. Transactions not in the backup are not deleted.", code: appLanguage))
         }
     }
 

@@ -673,6 +673,16 @@ struct StatsView: View {
             }
             .navigationTitle(selectedMerchant ?? "")
             .navigationBarTitleDisplayMode(.inline)
+            // v4.1.127：唯讀 sheet 加右上「完成」，同 Insights 版睇齊，
+            // 唔使靠下拉關閉。用 binding 關，唔用 @Environment dismiss
+            // （呢個係 StatsView 內 computed var，env 會指去 tab 嗰層）。
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("完成", "Done", code: appLanguage)) {
+                        showingMerchantSheet = false
+                    }
+                }
+            }
         }
     }
 
@@ -841,7 +851,9 @@ private struct StatsChartCardView: View {
         }
         // Round7：JPY／KRW 顯示貨幣 minor 就係整數單位，唔除 100——
         // 以前 JPY 150,000 柱頂寫 $1.50K（差 100 倍）。
-        let divisor = (displayCurrency == "JPY" || displayCurrency == "KRW") ? 1.0 : 100.0
+        // Overnight round2：除數跟 CurrencyMinorUnits，VND／IDR
+        // 顯示貨幣同樣唔除、KWD／BHD／OMR 除 1000。
+        let divisor = CurrencyMinorUnits.divisor(for: displayCurrency)
         let dollars = Double(totalMinor) / divisor
         if abs(dollars) >= 1000 {
             var text = String(format: "$%.2fK", dollars / 1000.0)
@@ -859,7 +871,9 @@ private struct StatsChartCardView: View {
         if text.hasPrefix(prefix) {
             text = String(text.dropFirst(prefix.count))
         }
-        if text.hasSuffix(".00") {
+        if text.hasSuffix(".000") {
+            text = String(text.dropLast(4))
+        } else if text.hasSuffix(".00") {
             text = String(text.dropLast(3))
         }
         return text
@@ -1726,6 +1740,11 @@ struct AIInsightsView: View {
 // MARK: - 戶口
 
 struct AccountsView: View {
+    /// v4.1.127：設定以 sheet 開嗰陣出凍結頂欄＋右上「完成」；
+    /// 做 tab 嗰陣維持隱藏 nav bar＋MeowneyHeader。
+    var showsCloseButton = false
+
+    @Environment(\.dismiss) private var dismiss
     @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed }, sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
@@ -1947,8 +1966,19 @@ struct AccountsView: View {
                 // Round13：iPad 戶口列表封頂置中。
                 .readableContentWidth()
             }
+            // 標題由 MeowneyHeader 出，頂欄只放「完成」，唔好雙標題。
             .navigationTitle("")
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(showsCloseButton ? .visible : .hidden, for: .navigationBar)
+            .toolbar {
+                if showsCloseButton {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(AppLanguage.text("完成", "Done", code: appLanguage)) {
+                            dismiss()
+                        }
+                    }
+                }
+            }
             .sheet(isPresented: $showingAddAccount) {
                 NavigationStack {
                     Form {

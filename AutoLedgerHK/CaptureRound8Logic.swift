@@ -299,8 +299,11 @@ enum ReceiptOCRTextParser {
                 continue
             }
             guard let value = amountValue(token), value > 0 else { continue }
-            let minorApprox = value * ((currencyCode.uppercased() == "JPY"
-                || currencyCode.uppercased() == "KRW") ? 1 : 100)
+            // Overnight round2：倍數跟 CurrencyMinorUnits
+            // （VND／IDR ×1、KWD／BHD／OMR ×1000），上限判斷
+            // 先同入帳 minor 一致。
+            let minorApprox = value
+                * CurrencyMinorUnits.divisor(for: currencyCode)
             guard minorApprox <= 1_000_000_000_000 else { continue }
             if value > bestValue {
                 bestValue = value

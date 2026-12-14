@@ -104,6 +104,18 @@ enum TagStore {
         map = current
     }
 
+    /// 覆寫還原批量清走指定指紋嘅標籤（之後 applyRestoredTags
+    /// 寫入備份標籤，合共即係取代而唔係 union）。一次過寫 map，
+    /// 唔逐筆 removeTags 重寫成個 map。
+    static func clearTags(forFingerprints fingerprints: Set<String>) {
+        guard !fingerprints.isEmpty else { return }
+        var current = map
+        for fingerprint in fingerprints {
+            current.removeValue(forKey: fingerprint)
+        }
+        map = current
+    }
+
     /// Round23：備份還原批量寫入標籤。UI 標籤存喺呢個 sidecar
     /// （transactionTags），唔係 LedgerTransaction.tags 欄——以前
     /// 備份只匯出後者（通常係空），還原完標籤全部唔見晒。

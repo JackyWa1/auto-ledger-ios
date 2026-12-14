@@ -1248,17 +1248,24 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
     }
 
     init(rule: RecurringRule) {
-        // JPY／KRW 零小數位：直接用 minor 整數做文字，唔經 Double
-        // （超大 minor 轉 Double 再 Int() 會溢出 crash）。
-        let code = rule.currencyCode.uppercased()
-        let divisor = (code == "JPY" || code == "KRW") ? 1.0 : 100.0
-        let amount = Double(rule.amountMinor) / divisor
+        // Overnight round2：小數位跟 CurrencyMinorUnits（經
+        // SplitCalculator.amountText 整數砌字，唔經 Double——
+        // 超大 minor 轉 Double 再 Int() 會溢出 crash，KWD 三位
+        // 小數以前亦只出兩位）。整數金額剝走「.00」／「.000」
+        // 維持既有欄格式（85000 THB 出「850」、85050 出「850.50」）。
+        var text = SplitCalculator.amountText(
+            amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
+        if text.hasSuffix(".000") {
+            text = String(text.dropLast(4))
+        } else if text.hasSuffix(".00") {
+            text = String(text.dropLast(3))
+        }
         let expiry = SubscriptionRadarStore.expiryDate(forRuleID: rule.id)
         self.init(
             id: rule.id,
             isNew: false,
             name: rule.merchant,
-            amountText: divisor == 1.0 ? String(rule.amountMinor) : (amount == amount.rounded() ? String(Int(amount)) : String(format: "%.2f", amount)),
+            amountText: text,
             currencyCode: rule.currencyCode,
             cycleRaw: rule.frequencyRaw.lowercased(),
             nextDate: SubscriptionDueDate.nextDueDate(for: rule),

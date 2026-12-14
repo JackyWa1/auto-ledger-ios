@@ -46,6 +46,8 @@ struct ContentView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     // Round19：首次開啟引導頁完成標記。
     @AppStorage(OnboardingPolicy.completedKey) private var hasCompletedOnboarding = false
+    // Widget 深連結目的地（AutoLedgerHKApp onOpenURL 白名單驗證後寫入）。
+    @AppStorage("pendingDeepLinkDestination") private var pendingDeepLinkDestination = ""
     @State private var showingOnboarding = false
     @State private var didEvaluateOnboarding = false
 
@@ -97,13 +99,18 @@ struct ContentView: View {
                 authenticate()
             } else {
                 evaluateOnboarding()
+                consumePendingDeepLink()
             }
         }
         .onChange(of: unlocked) { _, isUnlocked in
             // 鎖定畫面之上唔彈引導頁；解鎖之後先評估。
             if isUnlocked {
                 evaluateOnboarding()
+                consumePendingDeepLink()
             }
+        }
+        .onChange(of: pendingDeepLinkDestination) { _, _ in
+            consumePendingDeepLink()
         }
         .onChange(of: scenePhase) { _, phase in
             if AppLockPolicy.shouldRelock(faceIDEnabled: FeatureStore.faceIDEnabled,
@@ -158,6 +165,21 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }
             }
+        }
+    }
+
+    /// 消費 widget 深連結：切去對應 tab，pending 仲要開待確認
+    /// 列表（經 deepLinkOpenPending 旗俾 LedgerView，佢未建立
+    /// 嗰陣 onAppear 都接得返）。鎖定緊唔消費，保留目的地等
+    /// 解鎖；唔合格目的地直接清走，唔好卡住之後嘅深連結。
+    private func consumePendingDeepLink() {
+        guard unlocked, !pendingDeepLinkDestination.isEmpty else { return }
+        let destination = pendingDeepLinkDestination
+        pendingDeepLinkDestination = ""
+        guard let tab = DeepLinkPolicy.tabIndex(for: destination) else { return }
+        selectedTab = tab
+        if DeepLinkPolicy.opensPendingList(for: destination) {
+            UserDefaults.standard.set(true, forKey: "deepLinkOpenPending")
         }
     }
 
@@ -246,6 +268,7 @@ struct LedgerView: View {
     @State private var showingImageCapture = false
     @State private var successToast: RecordSuccessToast? = nil
     @State private var showingPending = false
+    @AppStorage("deepLinkOpenPending") private var deepLinkOpenPending = false
     @State private var showingTrashAllConfirm = false
     @State private var showingBatchConfirm = false
     @State private var editingTransaction: LedgerTransaction? = nil
@@ -568,6 +591,7 @@ struct LedgerView: View {
                     }
                 }
                 WidgetSnapshot.applyQueuedWidgetActions()
+                consumeDeepLinkOpenPending()
                 if UserDefaults(suiteName: SharedModelContainer.appGroupID)?.bool(forKey: "widgetOpenAdd") == true {
                     UserDefaults(suiteName: SharedModelContainer.appGroupID)?.set(false, forKey: "widgetOpenAdd")
                     showingAdd = true
@@ -589,6 +613,9 @@ struct LedgerView: View {
             }
             .onChange(of: monthOffset) { _, _ in
                 jumpToDay = nil
+            }
+            .onChange(of: deepLinkOpenPending) { _, _ in
+                consumeDeepLinkOpenPending()
             }
             // Round25：標籤功能關咗，標籤篩選入口會消失——生效緊嘅
             // 標籤篩選要一齊清，唔好留一個睇唔到又改唔到嘅篩選
@@ -612,7 +639,7 @@ struct LedgerView: View {
                 TransactionEditorView(transaction: nil)
             }
             .sheet(isPresented: $showingImageCapture) {
-                ImageCaptureView(onSaved: { successToast = .custom(AppLanguage.text("已入待確認", "Added to pending", code: appLanguage)) })
+                ImageCaptureView(onSaved: { successToast = .custom(AppLanguage.text("已入待確認", "Added to pending", code: appLanguage)) }, isPresentedAsSheet: true)
             }
             .recordSuccessToast($successToast)
             .sheet(isPresented: $showingPending) {
@@ -624,6 +651,13 @@ struct LedgerView: View {
         }
     }
 
+
+    /// Widget 深連結 meowneys://pending：開待確認列表，旗即刻清走。
+    private func consumeDeepLinkOpenPending() {
+        guard deepLinkOpenPending else { return }
+        deepLinkOpenPending = false
+        showingPending = true
+    }
 
     // v4.1.9：緊湊頁首——logo＋搜尋／篩選一行、標題＋月份一行，
     // 搜尋平時收埋撳放大鏡先彈出，主體佔返六七成畫面。
