@@ -476,14 +476,14 @@ Text(t("預覽：共 \(exportFilteredTransactions.count) 筆交易。", "Preview
 .lineLimit(2)
 .fixedSize(horizontal: false, vertical: true)
 ForEach(Array(exportTopCategories.enumerated()), id: \.offset) { pair in
-Text(t("分類第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）", "Category #\(pair.offset + 1): \(pair.element.name) (\(pair.element.count))"))
+Text(t("分類第 \(pair.offset + 1) 名：\(DisplayNames.localized(pair.element.name))（\(pair.element.count) 筆）", "Category #\(pair.offset + 1): \(DisplayNames.localized(pair.element.name)) (\(pair.element.count))"))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(2)
 .fixedSize(horizontal: false, vertical: true)
 }
 ForEach(Array(exportTopAccounts.enumerated()), id: \.offset) { pair in
-Text(t("付款方式第 \(pair.offset + 1) 名：\(pair.element.name)（\(pair.element.count) 筆）", "Payment method #\(pair.offset + 1): \(pair.element.name) (\(pair.element.count))"))
+Text(t("付款方式第 \(pair.offset + 1) 名：\(DisplayNames.localized(pair.element.name))（\(pair.element.count) 筆）", "Payment method #\(pair.offset + 1): \(DisplayNames.localized(pair.element.name)) (\(pair.element.count))"))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(2)

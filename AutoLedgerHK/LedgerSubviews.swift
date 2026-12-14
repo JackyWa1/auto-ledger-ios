@@ -150,6 +150,53 @@ struct CalendarMonthView: View {
     }
 }
 
+// MARK: - Sheet 儲存守衛（Overnight round7）
+
+/// 以前預算／新增戶口／期初結餘輸入唔合法嗰陣，sheet 照關、
+/// 冇任何訊息，用戶以為儲咗其實冇。呢度抽純判斷出嚟俾
+/// view 決定「留喺 sheet 出錯誤」定「儲存＋關」，有 unit test。
+enum SheetSavePolicy {
+    /// 預算文字 → HKD minor；空／0／唔係數字／負數一律 nil
+    /// （清除預算有專用掣，唔經呢度）。
+    static func budgetMinor(text: String) -> Int? {
+        SplitCalculator.parseAmountMinor(text, currencyCode: "HKD")
+    }
+
+    enum AccountAddOutcome: Equatable {
+        case added(String)
+        case presetDuplicate(String)
+        case customDuplicate(String)
+        case empty
+    }
+
+    /// 新增戶口判斷：別名先 canonical（Cash→現金），
+    /// preset／已存在自訂戶口唔重複加，俾 view 出訊息唔好靜默關。
+    static func accountAddOutcome(rawName: String,
+                                  customAccounts: [String]) -> AccountAddOutcome {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .empty }
+        let name = AccountBalanceCalculator.canonicalAccountName(trimmed)
+        if AccountBalanceCalculator.presetAccounts.contains(name) {
+            return .presetDuplicate(name)
+        }
+        if customAccounts.contains(where: {
+            AccountBalanceCalculator.matchesAccount($0, name)
+        }) {
+            return .customDuplicate(name)
+        }
+        return .added(name)
+    }
+
+    /// 期初結餘邊啲戶口輸入唔合法（parse 唔到）。空字串 = 0，
+    /// 跟 OpeningBalanceParser 既有語意，唔算唔合法。
+    static func invalidOpeningBalanceNames(accountNames: [String],
+                                           texts: [String: String]) -> [String] {
+        accountNames.filter {
+            OpeningBalanceParser.parseMinor(texts[$0] ?? "") == nil
+        }
+    }
+}
+
 // MARK: - 預算
 
 struct BudgetView: View {
@@ -162,6 +209,7 @@ struct BudgetView: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var showingEditor = false
     @State private var budgetText = ""
+    @State private var budgetSaveError = false
 
     private var budgetMinor: Int {
         // Round7：共用四捨五入算法，同 LocalAI／widget 預算一致。
@@ -475,6 +523,19 @@ struct BudgetView: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// Overnight round7：輸入唔合法唔好靜默關 sheet扮儲咗；
+    /// 留喺度出錯誤，等用戶改啱或者撳取消／清除。
+    private func saveBudget() {
+        // 經 SheetSavePolicy（parseAmountMinor）擋 inf／超長數字貼上。
+        guard let minor = SheetSavePolicy.budgetMinor(text: budgetText) else {
+            budgetSaveError = true
+            return
+        }
+        budgetHKD = Double(minor) / 100.0
+        budgetSaveError = false
+        showingEditor = false
+    }
+
     private var budgetEditor: some View {
         NavigationStack {
             Form {
@@ -482,31 +543,42 @@ struct BudgetView: View {
                     TextField(AppLanguage.text("例如 8000", "e.g. 8000", code: appLanguage), text: $budgetText)
                         .keyboardType(.decimalPad)
                         .accessibilityLabel(AppLanguage.text("每月預算（港幣）", "Monthly budget (HKD)", code: appLanguage))
+                        .onChange(of: budgetText) { _, _ in budgetSaveError = false }
+                    if budgetSaveError {
+                        Text(AppLanguage.text("金額唔啱，預算未儲存。請填大過 0 嘅數字，或者撳「清除預算」。",
+                                              "Invalid amount — budget not saved. Enter a number greater than 0, or tap \"Clear budget\".",
+                                              code: appLanguage))
+                            .font(.caption)
+                            .foregroundStyle(Theme.expense)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Section {
                     Button(AppLanguage.text("儲存預算", "Save budget", code: appLanguage)) {
-                        // 經 parseAmountMinor 擋 inf／超長數字貼上（預算唔可以變無限大）。
-                        if let minor = SplitCalculator.parseAmountMinor(budgetText, currencyCode: "HKD") {
-                            budgetHKD = Double(minor) / 100.0
-                        }
-                        showingEditor = false
+                        saveBudget()
                     }
                     Button(AppLanguage.text("清除預算", "Clear budget", code: appLanguage), role: .destructive) {
                         budgetHKD = 0
+                        budgetSaveError = false
                         showingEditor = false
                     }
                 }
             }
             .navigationTitle(AppLanguage.text("設定預算", "Set budget", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) {
-                Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
-                    if let minor = SplitCalculator.parseAmountMinor(budgetText, currencyCode: "HKD") {
-                        budgetHKD = Double(minor) / 100.0
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
+                        budgetSaveError = false
+                        showingEditor = false
                     }
-                    showingEditor = false
-                }.font(.headline)
-            } }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
+                        saveBudget()
+                    }.font(.headline)
+                }
+            }
         }
         .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }

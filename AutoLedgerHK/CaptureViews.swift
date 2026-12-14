@@ -134,6 +134,19 @@ struct ReceiptOCRView: View {
         }
         .navigationTitle(AppLanguage.text("收據 OCR", "Receipt OCR", code: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
+        // Overnight round7：推入式表單凍結頂欄右上入帳，
+        // 同表單入面嗰粒掣同一動作／disabled 條件。
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(AppLanguage.text("入帳", "Save", code: appLanguage)) {
+                    saveTransaction()
+                }
+                .font(.headline)
+                .disabled(draftAmountMinor == nil || isWorking
+                    || draftSignature.map { saveGuard.alreadySaved($0) } == true)
+                .accessibilityLabel(AppLanguage.text("入帳（待確認）", "Save (pending)", code: appLanguage))
+            }
+        }
         .onChange(of: pickerItem) { _, newItem in
             guard let newItem = newItem else { return }
             Task {
@@ -398,6 +411,18 @@ struct VoiceEntryView: View {
         }
         .navigationTitle(AppLanguage.text("語音入帳", "Voice entry", code: appLanguage))
         .navigationBarTitleDisplayMode(.inline)
+        // Overnight round7：同底部大掣同一動作／disabled 條件。
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(AppLanguage.text("入帳", "Save", code: appLanguage)) {
+                    saveFromTranscript()
+                }
+                .font(.headline)
+                .disabled(transcript.isEmpty || isRecording
+                    || draftSignature.map { saveGuard.alreadySaved($0) } == true)
+                .accessibilityLabel(AppLanguage.text("用呢句入帳（待確認）", "Save this as pending", code: appLanguage))
+            }
+        }
         .onDisappear {
             // Round8：離開頁面要停錄音。以前 engine 繼續行，
             // 咪高峰一直開住，用戶唔知。

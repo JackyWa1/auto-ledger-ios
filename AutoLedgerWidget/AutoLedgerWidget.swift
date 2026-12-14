@@ -589,7 +589,9 @@ struct LedgerWidgetView: View {
 
     private func statBox(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.system(size: 9.5)).foregroundStyle(WT.muted).lineLimit(1)
+            // Overnight round7：英文標籤（Daily Avg）窄格唔好硬截。
+            Text(label).font(.system(size: 9.5)).foregroundStyle(WT.muted)
+                .lineLimit(1).minimumScaleFactor(0.75)
             Text(value).font(.system(size: 13, weight: .bold))
                 .foregroundStyle(WT.cream).lineLimit(1).minimumScaleFactor(0.7)
                 .privacySensitive()

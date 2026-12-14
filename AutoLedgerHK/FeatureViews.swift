@@ -730,11 +730,18 @@ struct MerchantRuleEditSheet: View {
             .background(Theme.background)
             .navigationTitle(AppLanguage.text("編輯商戶規則", "Edit Merchant Rule", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) {
-                Button(AppLanguage.text("儲存", "Save", code: appLanguage)) { save(); dismiss(); onDone() }
-                    .font(.headline)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-            } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("儲存", "Save", code: appLanguage)) { save(); dismiss(); onDone() }
+                        .font(.headline)
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
         }
     }
 

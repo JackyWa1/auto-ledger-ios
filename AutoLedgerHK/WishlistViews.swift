@@ -1608,6 +1608,16 @@ private struct WishFormView: View {
                     }
                     .disabled(isSubmitting)
                 }
+                // Overnight round7：凍結頂欄右上提交，同底部大掣
+                // 同一動作／同一 disabled 條件，碌到邊都撳到。
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(t("提交", "Submit")) {
+                        submit()
+                    }
+                    .font(.headline)
+                    .disabled(!isValid || isSubmitting)
+                    .accessibilityIdentifier("wishlistSubmitTop")
+                }
             }
             .safeAreaInset(edge: .bottom) {
                 submitButton
@@ -1668,6 +1678,7 @@ private struct WishFormView: View {
         }
         .pickerStyle(.menu)
         .labelsHidden()
+        .accessibilityLabel(t("分類", "Category"))
         .tint(Theme.text)
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         .padding(.horizontal, 8)
@@ -1681,6 +1692,7 @@ private struct WishFormView: View {
     private var bodyEditor: some View {
         ZStack(alignment: .topLeading) {
             TextEditor(text: $bodyText)
+                .accessibilityLabel(t("詳細講下", "Details"))
                 .font(.body)
                 .foregroundStyle(Theme.text)
                 .scrollContentBackground(.hidden)

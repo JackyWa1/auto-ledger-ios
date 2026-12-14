@@ -474,8 +474,9 @@ final class ScreenshotTourTests: XCTestCase {
             snap("13-ledger-budget")
             if tapIfExists("修改", maxSwipes: 5) || tapIfExists("設定預算", maxSwipes: 2) {
                 snap("14-budget-editor")
-                // 預算編輯 sheet 冇取消掣，拖落閂唔到；撳儲存預算（同額）閂返。
-                if !tapIfExists("儲存預算", maxSwipes: 0) { dismissSheet() }
+                // Overnight round7：預算編輯 sheet 有左上取消；
+                // 唔好撳儲存（空金額而家會留低出錯誤，唔會閂）。
+                if !tapIfExists("取消", maxSwipes: 0) { dismissSheet() }
             }
         }
         if tapIfExists("備註", maxSwipes: 0) { snap("15-ledger-notes") }

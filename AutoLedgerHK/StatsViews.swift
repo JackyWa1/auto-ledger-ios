@@ -1782,6 +1782,7 @@ struct AccountsView: View {
     @State private var customAccounts: [String] = []
     @State private var newAccountName = ""
     @State private var showingAddAccount = false
+    @State private var addAccountError: String? = nil
     @State private var showingOpeningBalances = false
     @State private var selectedAccount: AccountBalance? = nil
     @AppStorage("appLanguage") private var appLanguage = "system"
@@ -2015,9 +2016,15 @@ struct AccountsView: View {
                     Form {
                         Section(AppLanguage.text("新增戶口", "Add account", code: appLanguage)) {
                             TextField(AppLanguage.text("戶口名稱，例如 渣打銀行", "Account name, e.g. Standard Chartered", code: appLanguage), text: $newAccountName)
+                                .onChange(of: newAccountName) { _, _ in addAccountError = nil }
+                            if let addAccountError {
+                                Text(addAccountError)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.expense)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
-                                addAccount()
-                                showingAddAccount = false
+                                submitAddAccount()
                             }
                             .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
@@ -2027,12 +2034,20 @@ struct AccountsView: View {
                     .background(Theme.background)
                     .navigationTitle(AppLanguage.text("新增戶口", "Add account", code: appLanguage))
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) {
-                        Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
-                            addAccount(); showingAddAccount = false
-                        }.font(.headline)
-                        .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    } }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
+                                addAccountError = nil
+                                showingAddAccount = false
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(AppLanguage.text("新增", "Add", code: appLanguage)) {
+                                submitAddAccount()
+                            }.font(.headline)
+                            .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }
                 }
                 .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
             }
@@ -2059,25 +2074,25 @@ struct AccountsView: View {
         }
     }
 
-    private func addAccount() {
-        let rawName = newAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if rawName.isEmpty {
+    /// Overnight round7：重複／preset 戶口唔好靜默關 sheet
+    /// 扮加咗；留喺度講明邊個戶口已經存在。
+    private func submitAddAccount() {
+        switch SheetSavePolicy.accountAddOutcome(rawName: newAccountName,
+                                                 customAccounts: customAccounts) {
+        case .empty:
             return
-        }
-        // Round10：「Cash」／「payme」等別名同 preset 係同一戶口，唔好加多行。
-        let name = AccountBalanceCalculator.canonicalAccountName(rawName)
-        if AccountBalanceCalculator.presetAccounts.contains(name) {
-            newAccountName = ""
-            return
-        }
-        // ContinuousRound8：「Mox」已存在就唔好再加「mox」做第二行。
-        if !customAccounts.contains(where: {
-            AccountBalanceCalculator.matchesAccount($0, name)
-        }) {
+        case .presetDuplicate(let name), .customDuplicate(let name):
+            addAccountError = AppLanguage.text(
+                "「\(DisplayNames.localized(name))」已經存在，唔使再加。",
+                "\"\(DisplayNames.localized(name))\" already exists — no need to add it again.",
+                code: appLanguage)
+        case .added(let name):
             customAccounts.append(name)
             UserDefaults.standard.set(customAccounts, forKey: "customAccounts")
+            newAccountName = ""
+            addAccountError = nil
+            showingAddAccount = false
         }
-        newAccountName = ""
     }
 }
 
@@ -2091,6 +2106,21 @@ struct AccountDetailSheet: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
     @State private var openingText = ""
+    @State private var openingSaveError = false
+
+    /// Overnight round7：期初結餘唔合法唔好靜默關 sheet；
+    /// 舊值保留，留喺度出錯誤。
+    private func saveOpeningBalance() {
+        guard let minor = OpeningBalanceParser.parseMinor(openingText) else {
+            openingSaveError = true
+            return
+        }
+        FeatureStore.openingBalances = AccountBalanceCalculator
+            .updatedOpeningBalances(FeatureStore.openingBalances,
+                                    account: accountName, minor: minor)
+        openingSaveError = false
+        dismiss()
+    }
 
     /// Round10：呢個戶口角度嘅有號金額（轉入加、轉出／支出減、收入加），
     /// 以前全部顯示正數，轉出同轉入分唔到。
@@ -2141,15 +2171,18 @@ struct AccountDetailSheet: View {
                             .accessibilityLabel(AppLanguage.text("\(DisplayNames.localized(accountName)) 期初結餘（港幣）", "\(DisplayNames.localized(accountName)) opening balance (HKD)", code: appLanguage))
                             .multilineTextAlignment(.trailing)
                             .frame(maxWidth: 150)
+                            .onChange(of: openingText) { _, _ in openingSaveError = false }
+                    }
+                    if openingSaveError {
+                        Text(AppLanguage.text("期初結餘唔啱，未儲存。請填數字（欠款填負數）。",
+                                              "Invalid opening balance — not saved. Enter a number (negative for money owed).",
+                                              code: appLanguage))
+                            .font(.caption)
+                            .foregroundStyle(Theme.expense)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Button(AppLanguage.text("儲存期初結餘", "Save opening balance", code: appLanguage)) {
-                        // Round10：輸入唔合法就唔好當 0 清走舊期初結餘。
-                        if let minor = OpeningBalanceParser.parseMinor(openingText) {
-                            FeatureStore.openingBalances = AccountBalanceCalculator
-                                .updatedOpeningBalances(FeatureStore.openingBalances,
-                                                        account: accountName, minor: minor)
-                        }
-                        dismiss()
+                        saveOpeningBalance()
                     }
                     .foregroundStyle(Theme.accent)
                     .frame(minHeight: 44)
@@ -2185,16 +2218,22 @@ struct AccountDetailSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
-            .navigationTitle(accountName)
+            // Overnight round7：英文模式標題唔好出原始中文戶口名
+            // （自訂戶口名 DisplayNames 會原樣保留）。
+            .navigationTitle(DisplayNames.localized(accountName))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) {
-                Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
-                    if let minor = OpeningBalanceParser.parseMinor(openingText) {
-                        FeatureStore.openingBalances = AccountBalanceCalculator.updatedOpeningBalances(FeatureStore.openingBalances, account: accountName, minor: minor)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
+                        dismiss()
                     }
-                    dismiss()
-                }.font(.headline)
-            } }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
+                        saveOpeningBalance()
+                    }.font(.headline)
+                }
+            }
             .onAppear {
                 let opening = AccountBalanceCalculator.openingMinor(forAccount: accountName)
                 openingText = String(format: "%.2f", Double(opening) / 100.0)
@@ -2209,6 +2248,29 @@ struct OpeningBalancesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var texts: [String: String] = [:]
+    @State private var invalidNames: [String] = []
+
+    /// Overnight round7：有戶口輸入唔合法就成批唔儲存、唔關
+    /// sheet，講明邊啲戶口要改；以前合法嘅照儲、唔合法靜默保留
+    /// 舊值，用戶以為全部儲咗。
+    private func saveAll() {
+        let invalid = SheetSavePolicy.invalidOpeningBalanceNames(
+            accountNames: accountNames, texts: texts)
+        guard invalid.isEmpty else {
+            invalidNames = invalid
+            return
+        }
+        var balances = FeatureStore.openingBalances
+        for name in accountNames {
+            if let minor = OpeningBalanceParser.parseMinor(texts[name] ?? "") {
+                balances = AccountBalanceCalculator
+                    .updatedOpeningBalances(balances, account: name, minor: minor)
+            }
+        }
+        FeatureStore.openingBalances = balances
+        invalidNames = []
+        dismiss()
+    }
 
     var body: some View {
         NavigationStack {
@@ -2227,6 +2289,16 @@ struct OpeningBalancesSheet: View {
                         }
                         .listRowBackground(Theme.card)
                     }
+                    if !invalidNames.isEmpty {
+                        Text(AppLanguage.text(
+                            "以下戶口金額唔啱，未儲存：\(invalidNames.map { DisplayNames.localized($0) }.joined(separator: "、"))。改啱再撳儲存。",
+                            "Invalid amount for: \(invalidNames.map { DisplayNames.localized($0) }.joined(separator: ", ")). Nothing was saved — fix and save again.",
+                            code: appLanguage))
+                            .font(.caption)
+                            .foregroundStyle(Theme.expense)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .listRowBackground(Color.clear)
+                    }
                     Text(AppLanguage.text("入返每個戶口開始記帳嗰陣嘅真實結餘（港幣 HKD，信用卡欠款入負數），淨資產先準。", "Enter each account's real balance when you started tracking (in HKD; enter credit-card money owed as a negative number), so net assets are accurate.", code: appLanguage))
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
@@ -2234,16 +2306,7 @@ struct OpeningBalancesSheet: View {
                 }
                 Section {
                     Button(AppLanguage.text("一次過儲存", "Save all", code: appLanguage)) {
-                        var balances = FeatureStore.openingBalances
-                        for name in accountNames {
-                            // 輸入唔合法嘅戶口保留舊值，唔好成批儲存時清零。
-                            if let minor = OpeningBalanceParser.parseMinor(texts[name] ?? "") {
-                                balances = AccountBalanceCalculator
-                                    .updatedOpeningBalances(balances, account: name, minor: minor)
-                            }
-                        }
-                        FeatureStore.openingBalances = balances
-                        dismiss()
+                        saveAll()
                     }
                     .font(.headline)
                     .foregroundStyle(Theme.accent)
@@ -2255,18 +2318,18 @@ struct OpeningBalancesSheet: View {
             .background(Theme.background)
             .navigationTitle(AppLanguage.text("期初結餘", "Opening balances", code: appLanguage))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) {
-                Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
-                    var balances = FeatureStore.openingBalances
-                    for name in accountNames {
-                        if let minor = OpeningBalanceParser.parseMinor(texts[name] ?? "") {
-                            balances = AccountBalanceCalculator.updatedOpeningBalances(balances, account: name, minor: minor)
-                        }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
+                        dismiss()
                     }
-                    FeatureStore.openingBalances = balances
-                    dismiss()
-                }.font(.headline)
-            } }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("儲存", "Save", code: appLanguage)) {
+                        saveAll()
+                    }.font(.headline)
+                }
+            }
             .onAppear {
                 for name in accountNames {
                     let opening = AccountBalanceCalculator.openingMinor(forAccount: name)
@@ -2289,6 +2352,7 @@ struct OpeningBalanceRow: View {
     @AppStorage("appLanguage") private var appLanguage = "system"
     @State private var text = ""
     @State private var saved = false
+    @State private var saveError = false
 
     var body: some View {
         HStack {
@@ -2302,15 +2366,30 @@ struct OpeningBalanceRow: View {
                 .accessibilityLabel(AppLanguage.text("\(DisplayNames.localized(accountName)) 期初結餘（港幣）", "\(DisplayNames.localized(accountName)) opening balance (HKD)", code: appLanguage))
                 .multilineTextAlignment(.trailing)
                 .frame(maxWidth: 140)
-            Button(AppLanguage.text(saved ? "已存" : "儲存", saved ? "Saved" : "Save", code: appLanguage)) {
+                .onChange(of: text) { _, _ in
+                    saved = false
+                    saveError = false
+                }
+            Button(AppLanguage.text(saveError ? "唔啱" : (saved ? "已存" : "儲存"),
+                                    saveError ? "Invalid" : (saved ? "Saved" : "Save"),
+                                    code: appLanguage)) {
+                // Overnight round7：唔合法要出聲，唔好撳完冇反應。
                 if let minor = OpeningBalanceParser.parseMinor(text) {
                     FeatureStore.openingBalances = AccountBalanceCalculator
                         .updatedOpeningBalances(FeatureStore.openingBalances,
                                                 account: accountName, minor: minor)
                     saved = true
+                    saveError = false
+                } else {
+                    saved = false
+                    saveError = true
                 }
             }
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(saveError ? Theme.expense : Theme.accent)
+            .accessibilityLabel(AppLanguage.text(
+                "儲存\(DisplayNames.localized(accountName))期初結餘\(saveError ? "，金額唔啱" : "")",
+                "Save \(DisplayNames.localized(accountName)) opening balance\(saveError ? ", invalid amount" : "")",
+                code: appLanguage))
         }
         .onAppear {
             let value = AccountBalanceCalculator.openingMinor(forAccount: accountName)
