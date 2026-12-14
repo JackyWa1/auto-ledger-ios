@@ -1556,12 +1556,14 @@ struct SubscriptionCatalogView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    categoryChip(title: t("全部", "All"), isSelected: selectedCategory == nil) {
+                    categoryChip(title: t("全部", "All"), identifier: "catalogCategoryChip-all",
+                                 isSelected: selectedCategory == nil) {
                         selectedCategory = nil
                     }
                     ForEach(HKSubscriptionCatalog.Category.allCases) { category in
                         categoryChip(
                             title: t(category.rawValue, category.englishLabel),
+                            identifier: "catalogCategoryChip-\(category.rawValue)",
                             isSelected: selectedCategory == category
                         ) {
                             selectedCategory = category
@@ -1599,7 +1601,8 @@ struct SubscriptionCatalogView: View {
         }
     }
 
-    private func categoryChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func categoryChip(title: String, identifier: String, isSelected: Bool,
+                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.caption)
@@ -1615,6 +1618,11 @@ struct SubscriptionCatalogView: View {
         .buttonStyle(.plain)
         // Round16：揀咗邊個分類淨係靠顏色，VoiceOver 要有 selected trait。
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        // GH353：chip label 同目錄卡分類文字同名（音樂），
+        // UI test 靠 label firstMatch 可能揀錯／等 isSelected
+        // 等到超時（run353 stats-accounts 1312）；identifier
+        // 鎖定 chip 本身，label 照舊驗文字。
+        .accessibilityIdentifier(identifier)
     }
 
     private func entryCard(_ entry: HKSubscriptionCatalog.Entry) -> some View {

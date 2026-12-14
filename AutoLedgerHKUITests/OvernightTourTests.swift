@@ -873,46 +873,30 @@ final class OvernightTourTests: XCTestCase {
 
         // 篩選 menu：開到、清除篩選收得返。GH335：篩選掣喺
         // 固定頁首，唔使碌（見 tapHeaderButton）。
-        // GH340：舊版等清除掣 exists＋isHittable 逐圈查
-        // snapshot（0.25 秒一圈、兩張 snapshot），慢機
-        // timeout 記錄 failure；等唔到就無條件再撳篩選——
-        // menu 其實開咗但清除掣喺 menu fold 下面唔
-        // hittable 嗰陣，再撳篩選係閂 menu，之後等足
-        // 10 秒判死。而家：snapshot polling 等 hittable；重撳前
-        // 先驗 menu 開咗未（清除／分類篩選任一存在），
-        // 開咗就碌 menu 露出清除掣，唔再撳篩選閂佢；
-        // 真係冇開先重撳一次。有界兩輪。
-        // GH346：menu 入面 Picker／清除掣唔一定暴露做 button
-        // （run346 撳咗篩選之後 buttons query 查唔到清除／
-        // 分類篩選，test 以為 menu 冇開再撳第二次，頁首俾
-        // menu 遮住，月份／待確認跟住 cascade）。用
-        // descendants(any) 查 label，menu 開咗就認到，碌
-        // menu 露出清除掣先撳，唔再重撳篩選。
-        let clearFilter = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "清除篩選")).firstMatch
-        let categoryFilter = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@", "分類篩選")).firstMatch
-        let accountFilter = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@", "戶口篩選")).firstMatch
-        func filterMenuIsOpen() -> Bool {
-            (try? clearFilter.snapshot()) != nil
-                || (try? categoryFilter.snapshot()) != nil
-                || (try? accountFilter.snapshot()) != nil
-        }
+        // GH353：run353 證實 descendants(any) label snapshot
+        // 查 menu 項目永遠 throw（每查 4-6 秒 retry），menu
+        // 明明開咗遮住頁首，test 以為冇開、唔閂 menu，月份／
+        // 待確認成串 cascade。而家 app 將清除篩選放 menu 頂
+        // 兼加 identifier，test 用 identifier button +
+        // waitForExistence（predicate 等，唔用 snapshot 查
+        // descendants）認 menu 開咗；label 照舊驗文字。
+        // 重撳前先驗清除掣存在未，開咗唔再撳篩選閂佢；
+        // 真係冇開先重撳一次。有界兩輪，assert 強度不減。
+        let clearFilter = app.buttons["ledgerClearFiltersButton"].firstMatch
         var menuOpened = false
         for _ in 0..<2 where !menuOpened {
-            if !filterMenuIsOpen() {
+            if !clearFilter.waitForExistence(timeout: 1) {
                 XCTAssertTrue(tapHeaderButton("篩選"), "篩選掣撳唔到")
             }
-            if waitHittable(clearFilter, timeout: 10) {
-                menuOpened = true
-                break
-            }
-            if filterMenuIsOpen() {
-                // Menu 開咗但清除掣未露面：碌 menu 本身，
-                // 唔碌下面 List、唔再撳篩選。
+            guard clearFilter.waitForExistence(timeout: 10) else { continue }
+            XCTAssertTrue(((try? clearFilter.snapshot())?.label ?? "")
+                .contains("清除篩選"), "清除篩選掣 label 唔啱")
+            menuOpened = waitHittable(clearFilter, timeout: 10)
+            if !menuOpened {
+                // Menu 開咗但清除掣未 hittable（動畫／版面未定）：
+                // 碌 menu 本身露出佢，唔碌下面 List、唔再撳篩選。
                 let menu = app.menus.firstMatch
-                if (try? menu.snapshot()) != nil {
+                if menu.waitForExistence(timeout: 1) {
                     menu.swipeUp(); wait(0.4)
                 } else {
                     drag(fromX: 0.78, fromY: 0.5, toX: 0.78, toY: 0.3)
@@ -928,7 +912,7 @@ final class OvernightTourTests: XCTestCase {
             // 食咗下一個 tap。
             XCTAssertTrue(waitForDisappearance(clearFilter),
                           "清除篩選後 menu 冇收起")
-        } else if filterMenuIsOpen() {
+        } else if clearFilter.waitForExistence(timeout: 1) {
             // Menu 開咗但清除掣一直唔 hittable：撳 menu 外
             // 左邊閂返（唔撳底，嗰度係 tab bar／FAB，會
             // 切頁／開編輯器 cascade），唔好俾佢遮住月份掣。
@@ -1151,33 +1135,38 @@ final class OvernightTourTests: XCTestCase {
         wait(0.6)
         XCTAssertTrue(tapTab(4))
         XCTAssertTrue(tapText("垃圾桶", containing: true, maxSwipes: 8))
-        // GH346：行掣用 identifier（dialog 確認掣同名），
-        // dialog 標題有界等出現先撳取消／確認——舊版
-        // assertText/tapText maxSwipes 0 單次 scan，dialog
-        // 動畫未完就判死（1028/1029 實證）。
-        let deleteDialogTitle = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "永久刪除呢筆")).firstMatch
-        XCTAssertTrue(tapIdentifier("trashPermanentDeleteButton",
-                                    labelContains: "永久刪除"))
-        XCTAssertTrue(deleteDialogTitle.waitForExistence(timeout: 10),
-                      "永久刪除 dialog 冇出現")
-        XCTAssertTrue(waitTapText("取消", bottommost: true),
-                      "永久刪除 dialog 取消掣搵唔到")
-        XCTAssertTrue(waitForDisappearance(deleteDialogTitle),
+        // GH346：行掣用 identifier（dialog 確認掣同名）。
+        // GH353：confirmationDialog 標題唔暴露做 staticText
+        // （run353 兩次等「永久刪除呢筆」標題都等唔到，但
+        // 確認掣 identifier 撳到、真係刪到），唔再靠標題判
+        // dialog 開咗未；確認／取消掣 identifier hittable
+        // 先算 dialog 真係出咗，label 照舊驗文字。第一次
+        // tap 可能俾入垃圾桶導航動畫食咗（取消掣都搵唔到），
+        // dialog 5 秒唔出而行掣仲 hittable 就有界重撳一次；
+        // 最終狀態 assert（取消後仲喺度／確認後冇咗）不變。
+        let confirmDelete = app.buttons["trashPermanentDeleteConfirmButton"].firstMatch
+        let cancelDelete = app.buttons["trashPermanentDeleteCancelButton"].firstMatch
+        func openTrashDeleteDialog() -> Bool {
+            for _ in 0..<2 {
+                guard tapIdentifier("trashPermanentDeleteButton",
+                                    labelContains: "永久刪除") else { return false }
+                if waitHittable(confirmDelete, timeout: 5),
+                   waitHittable(cancelDelete, timeout: 5) {
+                    return ((try? confirmDelete.snapshot())?.label ?? "")
+                        .contains("永久刪除")
+                        && ((try? cancelDelete.snapshot())?.label ?? "")
+                        .contains("取消")
+                }
+            }
+            return false
+        }
+        XCTAssertTrue(openTrashDeleteDialog(), "永久刪除 dialog 冇出現")
+        cancelDelete.tap(); wait(0.5)
+        XCTAssertTrue(waitForDisappearance(confirmDelete),
                       "取消後永久刪除 dialog 冇收起")
         assertText(merchant, containing: false, maxSwipes: 2)
-        XCTAssertTrue(tapIdentifier("trashPermanentDeleteButton",
-                                    labelContains: "永久刪除"))
-        XCTAssertTrue(deleteDialogTitle.waitForExistence(timeout: 10),
-                      "永久刪除 dialog 第二次冇出現")
-        // 確認掣：identifier 優先，唔暴露就等同名 bottommost 掣。
-        let confirmDelete = app.buttons["trashPermanentDeleteConfirmButton"].firstMatch
-        if waitHittable(confirmDelete, timeout: 5) {
-            confirmDelete.tap(); wait(0.6)
-        } else {
-            XCTAssertTrue(waitTapText("永久刪除", bottommost: true),
-                          "永久刪除確認掣搵唔到")
-        }
+        XCTAssertTrue(openTrashDeleteDialog(), "永久刪除 dialog 第二次冇出現")
+        confirmDelete.tap(); wait(0.6)
         XCTAssertTrue(waitForDisappearance(
             app.staticTexts[merchant].firstMatch),
             "永久刪除後垃圾桶仲有 \(merchant)")
@@ -1303,14 +1292,25 @@ final class OvernightTourTests: XCTestCase {
         // 每次查詢幾秒、碌到欄離屏都唔知；改方向感知碌到
         // 真係 hittable（GH339 scrollIntoView）。
         XCTAssertTrue(scrollIntoView(catalogField), "目錄搜尋欄搵唔到")
-        XCTAssertTrue(tapText("音樂", maxSwipes: 2), "目錄音樂分類 chip 搵唔到")
-        // 驗 chip 真係揀中（selected trait），唔好撳失咗都靠
-        // 「全部」入面嘅 Spotify 扮過到音樂分類篩選。
-        let musicChip = app.buttons["音樂"].firstMatch
-        let musicSelected = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "isSelected == true"), object: musicChip)
-        XCTAssertEqual(XCTWaiter().wait(for: [musicSelected], timeout: 3), .completed,
-                       "目錄音樂分類 chip 冇揀中")
+        // GH353：chip label 同目錄卡分類文字同名，靠 label
+        // firstMatch 撳／等 isSelected 喺慢機 3 秒一圈 snapshot
+        // 都未查完就超時（run353 1312）。identifier 鎖定 chip
+        // 本身（label 照舊驗文字），tap 俾碌動慣性食咗就
+        // 有界重撳；驗 chip 真係揀中（selected trait），唔好
+        // 撳失咗都靠「全部」入面嘅 Spotify 扮過到篩選。
+        let musicChip = app.buttons["catalogCategoryChip-音樂"].firstMatch
+        XCTAssertTrue(scrollIntoView(musicChip), "目錄音樂分類 chip 搵唔到")
+        XCTAssertTrue(((try? musicChip.snapshot())?.label ?? "")
+            .contains("音樂"), "目錄音樂分類 chip label 唔啱")
+        var musicIsSelected = false
+        for _ in 0..<2 where !musicIsSelected {
+            musicChip.tap(); wait(0.5)
+            let musicSelected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "isSelected == true"), object: musicChip)
+            musicIsSelected = XCTWaiter().wait(
+                for: [musicSelected], timeout: 10) == .completed
+        }
+        XCTAssertTrue(musicIsSelected, "目錄音樂分類 chip 冇揀中")
         assertText("Spotify", maxSwipes: 6)
         // 上面 assert 可能將頁碌到搜尋欄離屏／入固定頁首下面；
         // 打字前將搜尋欄碌返到真係 hittable。GH335：搜尋欄喺

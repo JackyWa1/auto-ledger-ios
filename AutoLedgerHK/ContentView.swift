@@ -782,6 +782,19 @@ struct LedgerView: View {
 
     private var filterMenu: some View {
             Menu {
+                // GH353：清除篩選放 menu 頂——以前喺 5 個 Picker
+                // 下面，menu 要碌到底先撳到，UI test 靠 label 查
+                // descendants 又認唔到 menu 開咗，成串月份／待確認
+                // cascade（run353 overnight-ledger）。放頂兼加
+                // identifier，用戶唔使碌、test 直接鎖定嗰粒掣。
+                Button(AppLanguage.text("清除篩選", "Clear Filters", code: appLanguage)) {
+                    filterCategory = "全部"
+                    filterAccount = "全部"
+                    filterDirection = "全部"
+                    filterTag = "全部"
+                    searchText = ""
+                }
+                .accessibilityIdentifier("ledgerClearFiltersButton")
                 Picker(AppLanguage.text("帳本", "Ledger", code: appLanguage), selection: $currentLedger) {
                     ForEach(FeatureStore.ledgers, id: \.self) { name in
                         Text(DisplayNames.localized(name)).tag(name)
@@ -815,13 +828,6 @@ struct LedgerView: View {
                     Text(AppLanguage.text("支出", "Expense", code: appLanguage)).tag("支出")
                     Text(AppLanguage.text("收入", "Income", code: appLanguage)).tag("收入")
                     Text(AppLanguage.text("轉帳", "Transfer", code: appLanguage)).tag("轉帳")
-                }
-                Button(AppLanguage.text("清除篩選", "Clear Filters", code: appLanguage)) {
-                    filterCategory = "全部"
-                    filterAccount = "全部"
-                    filterDirection = "全部"
-                    filterTag = "全部"
-                    searchText = ""
                 }
             } label: {
                 // Round25：篩選／搜尋生效緊要有指示——以前圖示永遠

@@ -1174,6 +1174,11 @@ struct TrashView: View {
                 .accessibilityIdentifier("trashPermanentDeleteConfirmButton")
             }
             Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) { deleteTarget = nil }
+                // GH353：dialog 標題唔暴露做 staticText（run353
+                // 兩次等標題都等唔到，但確認掣 identifier 撳到、
+                // 真係刪到），取消掣加 identifier 俾 UI test
+                // 直接鎖定，唔靠標題／label scan 估 dialog 開咗未。
+                .accessibilityIdentifier("trashPermanentDeleteCancelButton")
         } message: {
             Text(AppLanguage.text("刪除咗就還原唔返。", "This cannot be undone.", code: appLanguage))
         }
