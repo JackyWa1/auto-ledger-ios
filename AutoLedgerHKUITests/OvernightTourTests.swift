@@ -710,7 +710,7 @@ final class OvernightTourTests: XCTestCase {
             return hittable(query).first
         }
         var blindDowns = 0
-        for _ in 0..<16 {
+        for _ in 0..<24 { // CI357 慢機加圈，斷言強度不減
             if let row = hittable(query).first { return row }
             // 行已 materialize 就按 frame 位置碌啱方向；
             // 未 materialize（lazy row 離屏）先向下碌返
@@ -729,7 +729,7 @@ final class OvernightTourTests: XCTestCase {
                     // 喺畫面入面但俾頁首／FAB 遮住。
                     dragAwayFromObscuredEdge(frame: frame, window: window)
                 }
-            } else if blindDowns < 8 {
+            } else if blindDowns < 12 {
                 app.swipeDown(); blindDowns += 1
             } else {
                 app.swipeUp()

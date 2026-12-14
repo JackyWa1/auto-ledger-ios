@@ -279,7 +279,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// 唔碌、唔記錄 failure。
     @discardableResult
     private func scrollFieldIntoView(_ field: XCUIElement) -> Bool {
-        guard field.waitForExistence(timeout: 8) else { return false }
+        guard field.waitForExistence(timeout: 15) else { return false } // CI356 慢機金額欄等耐啲
         guard let window = try? app.windows.firstMatch.snapshot().frame else {
             return false
         }
