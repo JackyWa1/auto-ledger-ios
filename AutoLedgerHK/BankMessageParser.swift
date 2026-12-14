@@ -982,7 +982,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, insuranceSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, insuranceSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1010,7 +1011,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, fitnessSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, fitnessSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1038,7 +1040,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, hobbySalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, hobbySalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1052,6 +1055,12 @@ enum BankMessageParser {
         // 金／雜費）、餐飲津貼廚師收入（薪金）、捐款、
         // 信用卡還款全部唔入。餐廳收到餐費入賬（供應商
         // 收入）喺 diningKind 判做收入，分類照餐飲。
+        // GH354：下面各主題 salary else-if 一律加
+        // domesticHelper == nil 守衛——diningKind 排除
+        // 外傭膳食津貼之後，else-if 嘅裸「膳食津貼」
+        // 又搶返做薪金收入（run354 Round36 紅，方向
+        // 同分類兩條鏈都係）；外傭買餸／交通津貼同理。
+        // 外傭主題已判方向／分類，唔俾後面津貼表覆寫。
         let dining = diningKind(in: lower, merchantLower: merchantLower)
         if let dining = dining {
             switch dining {
@@ -1068,7 +1077,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, diningSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, diningSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1098,7 +1108,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, grocerySalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, grocerySalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1128,7 +1139,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, transportSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, transportSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1158,7 +1170,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, utilitiesSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, utilitiesSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1187,7 +1200,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, shoppingSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, shoppingSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1220,7 +1234,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, entertainmentSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, entertainmentSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1251,7 +1266,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, beautySalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, beautySalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1282,7 +1298,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, medicalSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, medicalSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1313,7 +1330,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, petSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, petSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1346,7 +1364,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, socialSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, socialSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1381,7 +1400,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, educationSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, educationSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1416,7 +1436,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, travelSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, travelSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1448,7 +1469,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, subscriptionSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, subscriptionSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1478,7 +1500,8 @@ enum BankMessageParser {
                     directionAmbiguous = false
                 }
             }
-        } else if containsAny(lower, rentSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, rentSalaryKeywords) {
             direction = .income
             directionAmbiguous = false
         }
@@ -1960,7 +1983,8 @@ enum BankMessageParser {
            let insuranceCat = insuranceCategory(
                in: merchantLower + " " + lower) {
             category = insuranceCat
-        } else if containsAny(lower, insuranceSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, insuranceSalaryKeywords) {
             // 保險經紀佣金含「經紀佣金」投資費用字眼，
             // 上面投資覆寫會判其他；代理佣金係薪金收入，
             // 喺度拗返轉頭。
@@ -1978,7 +2002,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = fitnessCat
-        } else if containsAny(lower, fitnessSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, fitnessSalaryKeywords) {
             category = .salary
         }
 
@@ -1993,7 +2018,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = hobbyCat
-        } else if containsAny(lower, hobbySalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, hobbySalaryKeywords) {
             category = .salary
         }
 
@@ -2010,7 +2036,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = diningCat
-        } else if containsAny(lower, diningSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, diningSalaryKeywords) {
             category = .salary
         }
 
@@ -2025,7 +2052,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = groceryCat
-        } else if containsAny(lower, grocerySalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, grocerySalaryKeywords) {
             category = .salary
         }
 
@@ -2041,7 +2069,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = transportCat
-        } else if containsAny(lower, transportSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, transportSalaryKeywords) {
             category = .salary
         }
 
@@ -2056,7 +2085,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = utilitiesCat
-        } else if containsAny(lower, utilitiesSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, utilitiesSalaryKeywords) {
             category = .salary
         }
 
@@ -2072,7 +2102,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = shoppingCat
-        } else if containsAny(lower, shoppingSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, shoppingSalaryKeywords) {
             category = .salary
         }
 
@@ -2089,7 +2120,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = entertainmentCat
-        } else if containsAny(lower, entertainmentSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, entertainmentSalaryKeywords) {
             category = .salary
         }
 
@@ -2104,7 +2136,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = beautyCat
-        } else if containsAny(lower, beautySalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, beautySalaryKeywords) {
             category = .salary
         }
 
@@ -2120,7 +2153,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = medicalCat
-        } else if containsAny(lower, medicalSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, medicalSalaryKeywords) {
             category = .salary
         }
 
@@ -2135,7 +2169,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = petCat
-        } else if containsAny(lower, petSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, petSalaryKeywords) {
             category = .salary
         }
 
@@ -2150,7 +2185,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = socialCat
-        } else if containsAny(lower, socialSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, socialSalaryKeywords) {
             category = .salary
         }
 
@@ -2166,7 +2202,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = educationCat
-        } else if containsAny(lower, educationSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, educationSalaryKeywords) {
             category = .salary
         }
 
@@ -2183,7 +2220,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = travelCat
-        } else if containsAny(lower, travelSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, travelSalaryKeywords) {
             category = .salary
         }
         // Round55：訂閱分類按性質分（訂閱費串流影視
@@ -2198,7 +2236,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = subscriptionCat
-        } else if containsAny(lower, subscriptionSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, subscriptionSalaryKeywords) {
             category = .salary
         }
         // Round56：租金分類按性質分（住宅租金交租公
@@ -2212,7 +2251,8 @@ enum BankMessageParser {
                in: merchantLower + " " + lower,
                merchantLower: merchantLower) {
             category = rentCat
-        } else if containsAny(lower, rentSalaryKeywords) {
+        } else if domesticHelper == nil,
+                   containsAny(lower, rentSalaryKeywords) {
             category = .salary
         }
         // Round58：信用卡分類固定「其他」（年費財務
@@ -7250,13 +7290,19 @@ enum BankMessageParser {
         }
         // 移民顧問／律師收到客戶錢入賬係供應商收入，唔係
         // 自己俾移民費；有付款字眼先當移民開支。
+        // GH354：退款入賬唔係供應商收入——以前「移民顧問
+        // 費退款 HKD … 已入賬」俾呢度排除做 nil，冇移民
+        // 方向覆寫，初始方向打和跌做轉賬（run354 Round34
+        // 紅）。跟護老 GH336 一致，退款寫法留返下面
+        // immigrationIncomeKeywords 判收入。
         if containsAny(lower, ["移民顧問費", "移民律師費",
                                "移民顧問", "移民律師"]),
            containsAny(lower, ["已入賬", "已入帳", "收到",
                                "收款", "收入", "credited",
                                "received"]),
            !containsAny(lower, ["已付款", "付款成功", "已扣賬",
-                                "已扣款", "轉賬成功"]) {
+                                "已扣款", "轉賬成功"]),
+           !containsAny(lower, ["退款", "退回", "refund"]) {
             return nil
         }
         let retailMerchants = ["惠康", "百佳", "誠品", "書店", "超市",
@@ -14571,10 +14617,19 @@ enum BankMessageParser {
         // 津貼工資，嗰啲主題 Kind 排喺前面已先判，
         // 呢度係最後覆寫，唔會搶走退款分類。
         if containsAny(lower, salaryKeywords) {
+            // GH354：津貼明講已付款係政府／僱主俾出俾
+            // 用戶（護老者津貼／學生津貼／移民津貼），
+            // 歸薪金收入，唔係僱主俾人工嗰種支出——以
+            // 前 salaryCategory 預檢排喺護老／搬屋／移民
+            // 津貼檢查之前，「護老者津貼已付款」分類跌
+            // 做雜費（run354 Round35:464 紅）。外傭膳食
+            // 津貼上面已排除（外傭），照歸家居支出；花
+            // 紅／薪金已付款冇津貼字眼，照舊支出雜費。
             if !allowSupplierIncome,
                containsAny(lower, ["已付款", "付款成功",
                                    "已扣賬", "已扣款",
                                    "扣賬", "扣款"]),
+               !containsAny(lower, ["津貼", "allowance"]),
                !containsAny(lower, ["已入賬", "已入帳",
                                     "入賬", "入帳",
                                     "存入", "到帳",
@@ -16046,6 +16101,11 @@ enum BankMessageParser {
         switch name {
         case "婚禮攝影費", "婚禮攝影費收入": return "婚禮攝影"
         case "定期存款利息", "定期存款利息收入": return "定期存款"
+        // GH354：語言考試簡寫正規化返早期「考試費」
+        // 商戶名，分類／學習規則唔分裂。
+        case "雅思考試費", "雅思考試", "托福考試費",
+             "托福考試", "IELTS考試費", "TOEFL考試費":
+            return "考試費"
         default: return name
         }
     }
@@ -21711,6 +21771,11 @@ enum BankMessageParser {
         // 先判轉賬，唔會因為呢度變支出）。
         "學生八達通", "校服", "教科書", "補習社", "功課輔導",
         "考評局", "校巴", "午膳費", "學生宿舍", "考試費",
+        // GH354：雅思／托福考試簡寫冇商戶標籤都抽到，
+        // 正規化返「考試費」（見 canonicalMerchantName），
+        // 唔跌未知商戶（run354 Round34 紅）。
+        "雅思考試費", "雅思考試", "托福考試費", "托福考試",
+        "IELTS考試費", "TOEFL考試費",
         "零用錢", "畢業袍", "交流團",
         // Round21：自由工作收入／營運開支，冇商戶標籤都抽到
         // 商戶，方向唔肯定嗰陣收入詞當收入、開支詞當支出。

@@ -35,7 +35,7 @@ final class EnglishTourTests: XCTestCase {
         let tabs = ["Ledger", "Stats", "AI", "Accounts", "Settings"]
         for (index, label) in tabs.enumerated() {
             let button = app.tabBars.firstMatch.buttons.element(boundBy: index)
-            guard button.waitForExistence(timeout: 3) && button.isHittable else {
+            guard enWaitHittable(app, button, timeout: 3) else {
                 XCTFail("Missing tab \(label)"); continue
             }
             button.tap(); Thread.sleep(forTimeInterval: 0.5)
@@ -46,12 +46,12 @@ final class EnglishTourTests: XCTestCase {
         // Ledger > Subscriptions segment (top of Ledger tab).
         // RoundC: 撳之前驗 hittable，上一步 sheet 未收晒嗰陣硬撳會 cascade fail。
         let ledgerTab = app.tabBars.firstMatch.buttons.element(boundBy: 0)
-        XCTAssertTrue(ledgerTab.waitForExistence(timeout: 3) && ledgerTab.isHittable,
+        XCTAssertTrue(enWaitHittable(app, ledgerTab, timeout: 3),
                       "Ledger tab not hittable")
-        if ledgerTab.isHittable { ledgerTab.tap() }
+        if enWaitHittable(app, ledgerTab, timeout: 1) { ledgerTab.tap() }
         Thread.sleep(forTimeInterval: 0.6)
         let subscriptions = app.buttons["Subscriptions"].firstMatch
-        if subscriptions.waitForExistence(timeout: 3) && subscriptions.isHittable {
+        if enWaitHittable(app, subscriptions, timeout: 3) {
             subscriptions.tap(); Thread.sleep(forTimeInterval: 0.8)
             shot(app, "en-ledger-subscriptions")
             app.swipeUp(); Thread.sleep(forTimeInterval: 0.5)
@@ -61,40 +61,40 @@ final class EnglishTourTests: XCTestCase {
         // here — that label also matches the tab bar button, which leaves
         // Settings and has no back button (run 248 failure).
         let settingsTab = app.tabBars.firstMatch.buttons.element(boundBy: 4)
-        XCTAssertTrue(settingsTab.waitForExistence(timeout: 3) && settingsTab.isHittable,
+        XCTAssertTrue(enWaitHittable(app, settingsTab, timeout: 3),
                       "Settings tab not hittable")
-        if settingsTab.isHittable { settingsTab.tap() }
+        if enWaitHittable(app, settingsTab, timeout: 1) { settingsTab.tap() }
         Thread.sleep(forTimeInterval: 0.6)
         app.swipeDown(); Thread.sleep(forTimeInterval: 0.4)
         for label in ["Card repayment reminders", "General", "Tags", "Categories", "Currency"] {
             var el = app.buttons[label].firstMatch
-            if !(el.exists && el.isHittable) {
+            if !enWaitHittable(app, el, timeout: 1) {
                 app.swipeUp(); Thread.sleep(forTimeInterval: 0.5)
                 el = app.buttons[label].firstMatch
             }
-            guard el.exists && el.isHittable else { continue }
+            guard enWaitHittable(app, el, timeout: 2) else { continue }
             el.tap(); Thread.sleep(forTimeInterval: 0.6)
             shot(app, "en-settings-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
             let back = app.navigationBars.buttons.firstMatch
-            if back.waitForExistence(timeout: 3) && back.isHittable {
+            if enWaitHittable(app, back, timeout: 3) {
                 back.tap(); Thread.sleep(forTimeInterval: 0.4)
             }
         }
         // Reset / clear data: screenshot only, do not clear seed data.
         var resetEntry = app.buttons["resetDataEntry"].firstMatch
         for _ in 0..<8 {
-            if resetEntry.exists && resetEntry.isHittable { break }
+            if enWaitHittable(app, resetEntry, timeout: 1) { break }
             app.swipeUp(); Thread.sleep(forTimeInterval: 0.4)
             resetEntry = app.buttons["resetDataEntry"].firstMatch
         }
-        XCTAssertTrue(resetEntry.exists && resetEntry.isHittable, "Reset entry missing in Settings")
-        if resetEntry.exists && resetEntry.isHittable {
+        XCTAssertTrue(enWaitHittable(app, resetEntry, timeout: 2), "Reset entry missing in Settings")
+        if enWaitHittable(app, resetEntry, timeout: 1) {
             resetEntry.tap(); Thread.sleep(forTimeInterval: 0.8)
             XCTAssertTrue(app.staticTexts["Back up first"].firstMatch.waitForExistence(timeout: 3),
                           "Reset page missing")
             shot(app, "en-settings-reset-data")
             let back = app.navigationBars.buttons.firstMatch
-            if back.waitForExistence(timeout: 3) && back.isHittable {
+            if enWaitHittable(app, back, timeout: 3) {
                 back.tap(); Thread.sleep(forTimeInterval: 0.4)
             }
         }
@@ -102,25 +102,25 @@ final class EnglishTourTests: XCTestCase {
         // Wishlist & Feedback: built-in wishlist (seed wishes, no network).
         var entry = app.buttons["wishlistEntry"].firstMatch
         for _ in 0..<8 {
-            if entry.exists && entry.isHittable { break }
+            if enWaitHittable(app, entry, timeout: 1) { break }
             app.swipeUp(); Thread.sleep(forTimeInterval: 0.4)
             entry = app.buttons["wishlistEntry"].firstMatch
         }
-        XCTAssertTrue(entry.exists && entry.isHittable, "Wishlist entry missing in Settings")
+        XCTAssertTrue(enWaitHittable(app, entry, timeout: 2), "Wishlist entry missing in Settings")
         shot(app, "en-settings-feedback")
-        if entry.exists && entry.isHittable {
+        if enWaitHittable(app, entry, timeout: 1) {
             entry.tap(); Thread.sleep(forTimeInterval: 0.8)
             XCTAssertTrue(app.staticTexts["What does everyone want?"].firstMatch.waitForExistence(timeout: 3),
                           "Wishlist list missing")
             shot(app, "en-wishlist-list")
             let add = app.buttons["wishlistAdd"].firstMatch
-            if add.exists && add.isHittable {
+            if enWaitHittable(app, add, timeout: 2) {
                 add.tap(); Thread.sleep(forTimeInterval: 0.8)
                 XCTAssertTrue(app.buttons["wishlistSubmit"].firstMatch.waitForExistence(timeout: 3),
                               "Wishlist submit button missing")
                 shot(app, "en-wishlist-form")
                 let cancel = app.buttons["Cancel"].firstMatch
-                if cancel.exists && cancel.isHittable {
+                if enWaitHittable(app, cancel, timeout: 2) {
                     cancel.tap(); Thread.sleep(forTimeInterval: 0.5)
                 }
             }
@@ -148,6 +148,30 @@ final class EnglishTourTests: XCTestCase {
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else { return false }
             Thread.sleep(forTimeInterval: min(0.2, remaining))
+        }
+    }
+
+    /// GH354：element.isEnabled／label／value 直查都係一張
+    /// snapshot，慢機 timeout 會記錄成 test failure（run354
+    /// line 540 field.exists 等咗 31 秒 x3 直接判死，app
+    /// spindump 證實 idle，係 XCTest snapshot 基礎設施慢）。
+    /// 一律 snapshot() throwing 讀，timeout 回 nil／false
+    /// 等呼叫處 assert，唔記錄假 failure（跟 GH346 一致）。
+    private func enSnapshotLabel(_ element: XCUIElement) -> String {
+        (try? element.snapshot())?.label ?? ""
+    }
+
+    private func enSnapshotValue(_ element: XCUIElement) -> String {
+        ((try? element.snapshot())?.value as? String) ?? ""
+    }
+
+    private func enIsEnabled(_ element: XCUIElement,
+                             timeout: TimeInterval = 0) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if (try? element.snapshot())?.isEnabled == true { return true }
+            guard Date() < deadline else { return false }
+            Thread.sleep(forTimeInterval: 0.2)
         }
     }
 
@@ -403,10 +427,10 @@ final class EnglishTourTests: XCTestCase {
         // data edits used to false-fail this; read the count off the
         // button label and assert it increments by one instead.
         let entry = app.buttons["wishlistEntry"].firstMatch
-        for _ in 0..<8 where !(entry.exists && entry.isHittable) {
+        for _ in 0..<8 where !enWaitHittable(app, entry, timeout: 1) {
             app.swipeUp(); Thread.sleep(forTimeInterval: 0.3)
         }
-        if entry.exists && entry.isHittable {
+        if enWaitHittable(app, entry, timeout: 2) {
             entry.tap(); Thread.sleep(forTimeInterval: 0.6)
             enAssert(app, "What does everyone want?", containing: false, maxSwipes: 0)
             enAssert(app, "Wish in public and like the features you want",
@@ -424,7 +448,7 @@ final class EnglishTourTests: XCTestCase {
             // Like the first not-yet-liked wish; count must go up by one.
             if enScrollTo(app, "Like, currently", maxSwipes: 2),
                let like = enFind(app, "Like, currently"),
-               let before = Int(like.label.filter(\.isNumber)) {
+               let before = Int(enSnapshotLabel(like).filter(\.isNumber)) {
                 like.tap(); Thread.sleep(forTimeInterval: 0.6)
                 enAssert(app, "Liked, \(before + 1) likes", containing: false, maxSwipes: 0)
             } else {
@@ -446,7 +470,7 @@ final class EnglishTourTests: XCTestCase {
                 enAssert(app, "What feature do you want?", containing: false, maxSwipes: 2)
                 let submit = app.buttons["wishlistSubmit"].firstMatch
                 if submit.waitForExistence(timeout: 3) {
-                    XCTAssertFalse(submit.isEnabled, "Empty wish form submit should be disabled")
+                    XCTAssertFalse(enIsEnabled(submit), "Empty wish form submit should be disabled")
                     let nickname = app.textFields["e.g. CatFanMay"].firstMatch
                     XCTAssertTrue(nickname.waitForExistence(timeout: 3),
                                   "Nickname field (English placeholder) missing")
@@ -457,7 +481,7 @@ final class EnglishTourTests: XCTestCase {
                     // text went nowhere and submit stayed disabled.
                     func dismissKeyboard() {
                         let done = app.buttons["Done"].firstMatch
-                        if done.exists && done.isHittable {
+                        if enWaitHittable(app, done, timeout: 1) {
                             done.tap(); Thread.sleep(forTimeInterval: 0.4)
                         }
                     }
@@ -475,15 +499,12 @@ final class EnglishTourTests: XCTestCase {
                                   "Details did not take text")
                     dismissKeyboard()
                     // Bounded wait for the enabled state to settle.
-                    let submitDeadline = Date().addingTimeInterval(5)
-                    while !submit.isEnabled && Date() < submitDeadline {
-                        Thread.sleep(forTimeInterval: 0.2)
-                    }
-                    XCTAssertTrue(submit.isEnabled, "Filled wish form submit should be enabled")
+                    XCTAssertTrue(enIsEnabled(submit, timeout: 5),
+                                  "Filled wish form submit should be enabled")
                     shot(app, "en-wishlist-form-filled")
                     let cancel = app.buttons["Cancel"].firstMatch
-                    XCTAssertTrue(cancel.waitForExistence(timeout: 3) && cancel.isHittable)
-                    if cancel.exists && cancel.isHittable {
+                    XCTAssertTrue(enWaitHittable(app, cancel, timeout: 3))
+                    if enWaitHittable(app, cancel, timeout: 1) {
                         cancel.tap(); Thread.sleep(forTimeInterval: 0.6)
                     }
                 } else {
@@ -502,15 +523,15 @@ final class EnglishTourTests: XCTestCase {
         // Reset: English sections + double-confirmation gating.
         // Never tap the reset button itself.
         let resetEntry = app.buttons["resetDataEntry"].firstMatch
-        for _ in 0..<8 where !(resetEntry.exists && resetEntry.isHittable) {
+        for _ in 0..<8 where !enWaitHittable(app, resetEntry, timeout: 1) {
             app.swipeUp(); Thread.sleep(forTimeInterval: 0.3)
         }
-        if !(resetEntry.exists && resetEntry.isHittable) {
-            for _ in 0..<8 where !(resetEntry.exists && resetEntry.isHittable) {
+        if !enWaitHittable(app, resetEntry, timeout: 1) {
+            for _ in 0..<8 where !enWaitHittable(app, resetEntry, timeout: 1) {
                 app.swipeDown(); Thread.sleep(forTimeInterval: 0.3)
             }
         }
-        guard resetEntry.exists && resetEntry.isHittable else {
+        guard enWaitHittable(app, resetEntry, timeout: 2) else {
             XCTFail("Reset entry missing"); return
         }
         resetEntry.tap(); Thread.sleep(forTimeInterval: 0.6)
@@ -520,30 +541,38 @@ final class EnglishTourTests: XCTestCase {
         enAssert(app, "Double confirmation", containing: false, maxSwipes: 4)
         let resetButton = app.buttons["resetAllDataButton"].firstMatch
         XCTAssertTrue(enScrollTo(app, "Reset and clear all data", maxSwipes: 4))
-        XCTAssertTrue(resetButton.exists)
-        XCTAssertFalse(resetButton.isEnabled,
+        XCTAssertTrue((try? resetButton.snapshot()) != nil,
+                      "Reset button missing")
+        XCTAssertFalse(enIsEnabled(resetButton),
                        "Reset should be disabled before acknowledgement + RESET")
         let ack = app.switches["resetBackupAcknowledgement"].firstMatch
-        guard ack.exists else {
+        guard enScrollIntoView(app, ack) else {
             XCTFail("Backup acknowledgement toggle missing"); return
         }
-        XCTAssertTrue(ack.label.contains("I have backed up"),
-                      "Acknowledgement toggle label not English: \(ack.label)")
-        ack.tap(); Thread.sleep(forTimeInterval: 0.5)
-        if (ack.value as? String) == "0" {
+        XCTAssertTrue(enSnapshotLabel(ack).contains("I have backed up"),
+                      "Acknowledgement toggle label not English: \(enSnapshotLabel(ack))")
+        // GH354：撳 switch 行正中唔 toggle（run354 log 實證
+        // value 仲係 0，要補撳右邊掣位）；直接撳掣位，有界
+        // 驗 value 真係變 1，唔靠直查 .value。
+        for _ in 0..<2 where enSnapshotValue(ack) != "1" {
             ack.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
             Thread.sleep(forTimeInterval: 0.5)
         }
-        XCTAssertFalse(resetButton.isEnabled,
+        XCTAssertEqual(enSnapshotValue(ack), "1",
+                       "Backup acknowledgement did not switch on")
+        XCTAssertFalse(enIsEnabled(resetButton),
                        "Reset should stay disabled until RESET is typed")
+        // GH354：field.exists 直查喺慢機 snapshot timeout
+        // 記錄 failure（run354:540）；enType 用 snapshot()
+        // throwing 碌入畫面＋打字＋驗 value，強度不減。
         let field = app.textFields["resetConfirmationField"].firstMatch
-        guard field.exists && field.isHittable else {
-            XCTFail("RESET field missing"); return
-        }
-        field.tap(); field.typeText("RESET")
+        XCTAssertTrue(enType(app, field, text: "RESET"),
+                      "RESET field missing or did not take text")
         let done2 = app.buttons["Done"].firstMatch
-        if done2.exists && done2.isHittable { done2.tap(); Thread.sleep(forTimeInterval: 0.4) }
-        XCTAssertTrue(resetButton.isEnabled,
+        if enWaitHittable(app, done2, timeout: 1) {
+            done2.tap(); Thread.sleep(forTimeInterval: 0.4)
+        }
+        XCTAssertTrue(enIsEnabled(resetButton, timeout: 5),
                       "Reset should enable after acknowledgement + RESET")
         shot(app, "en-reset-gating")
         enGoBack(app)

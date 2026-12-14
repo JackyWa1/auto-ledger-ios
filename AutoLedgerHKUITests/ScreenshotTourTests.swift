@@ -13,6 +13,12 @@ import XCTest
 ///   種子待確認交易只睇唔撳確認／垃圾桶掣，留返俾後面設定頁再影。
 final class ScreenshotTourTests: XCTestCase {
     private var app: XCUIApplication!
+    /// GH354：冇鍵盤嗰陣 snapshot() retry 幾秒（GH346
+    /// English／Overnight 已實證同已 cache，呢度漏咗）；
+    /// findTappable 每圈查鍵盤，58 張巡遊燒晒 allowance
+    /// （run354 screenshot-tour job timeout cancelled）。
+    /// 確認冇鍵盤 cache 60 秒，打字／收鍵盤先失效。
+    private var keyboardAbsentUntil: Date?
 
     override func setUpWithError() throws {
         continueAfterFailure = true
@@ -59,11 +65,31 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     private func keyboardTop() -> CGFloat {
-        let keyboard = app.keyboards.firstMatch
-        guard let frame = try? keyboard.snapshot().frame, frame.height > 0 else {
+        if let until = keyboardAbsentUntil, until > Date() {
             return .greatestFiniteMagnitude
         }
+        let keyboard = app.keyboards.firstMatch
+        guard let frame = try? keyboard.snapshot().frame, frame.height > 0 else {
+            keyboardAbsentUntil = Date().addingTimeInterval(60)
+            return .greatestFiniteMagnitude
+        }
+        keyboardAbsentUntil = nil
         return frame.minY
+    }
+
+    /// snapshot() throwing 版 hittable 等待（GH346／GH354：
+    /// .exists／.isHittable 直查慢機 timeout 記錄 failure）。
+    @discardableResult
+    private func waitHittable(_ element: XCUIElement,
+                              timeout: TimeInterval = 2) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if (try? element.snapshot()) != nil, element.isHittable {
+                return true
+            }
+            guard Date() < deadline else { return false }
+            wait(0.2)
+        }
     }
 
     /// 搵一個撳得到嘅 button／staticText（exact label 或 containing）。
@@ -123,7 +149,7 @@ final class ScreenshotTourTests: XCTestCase {
         let deadline = Date().addingTimeInterval(15)
         for swipe in 0...maxSwipes {
             let element = app.buttons[identifier].firstMatch
-            if element.exists && element.isHittable {
+            if waitHittable(element, timeout: 1) {
                 element.tap()
                 wait(0.5)
                 return true
@@ -134,7 +160,7 @@ final class ScreenshotTourTests: XCTestCase {
             for _ in 0..<maxSwipes where Date() < deadline {
                 app.swipeDown()
                 let element = app.buttons[identifier].firstMatch
-                if element.exists && element.isHittable {
+                if waitHittable(element, timeout: 1) {
                     element.tap()
                     wait(0.5)
                     return true
@@ -171,16 +197,16 @@ final class ScreenshotTourTests: XCTestCase {
     private func tapTab(index: Int, label: String) -> Bool {
         // 有 sheet／子頁卡住就先試吓閂，唔好因為上一步收唔到尾而 fail 核心 tab。
         dismissKeyboard()
-        if !app.tabBars.firstMatch.isHittable {
+        if !waitHittable(app.tabBars.firstMatch, timeout: 1) {
             dismissSheet()
-            if !app.tabBars.firstMatch.isHittable {
+            if !waitHittable(app.tabBars.firstMatch, timeout: 1) {
                 goBack()
             }
         }
         let tabBar = app.tabBars.firstMatch
         guard tabBar.waitForExistence(timeout: 5) else { return false }
         let byLabel = tabBar.buttons[label]
-        if byLabel.exists && byLabel.isHittable {
+        if waitHittable(byLabel, timeout: 1) {
             byLabel.tap()
             wait(0.4)
             return true
@@ -189,9 +215,7 @@ final class ScreenshotTourTests: XCTestCase {
         guard buttons.count > index else { return false }
         // RoundC: fallback 撳之前等 hittable，唔好喺 sheet 未收晒嗰陣硬撳。
         let fallback = buttons.element(boundBy: index)
-        var polls = 0
-        while !fallback.isHittable && polls < 10 { wait(0.2); polls += 1 }
-        guard fallback.isHittable else { return false }
+        guard waitHittable(fallback, timeout: 2) else { return false }
         fallback.tap()
         wait(0.4)
         return true
@@ -199,7 +223,8 @@ final class ScreenshotTourTests: XCTestCase {
 
     /// 收鍵盤：鍵盤 toolbar 有「完成」掣，唔好俾佢遮住 tab bar／下面啲掣。
     private func dismissKeyboard() {
-        guard app.keyboards.firstMatch.exists else { return }
+        keyboardAbsentUntil = nil
+        guard (try? app.keyboards.firstMatch.snapshot()) != nil else { return }
         if let done = findTappable("完成", containing: false, bottommost: false) {
             done.tap()
             wait(0.4)
@@ -224,7 +249,8 @@ final class ScreenshotTourTests: XCTestCase {
     /// 用自訂 header 左上角 chevron 嘅座標（customHeader）。
     private func goBack(customHeader: Bool = false) {
         let back = app.navigationBars.buttons.element(boundBy: 0)
-        if back.exists && back.isHittable && back.frame.minX < 90 {
+        if let frame = try? back.snapshot().frame, frame.minX < 90,
+           waitHittable(back, timeout: 1) {
             back.tap()
             wait(0.5)
             return
@@ -254,7 +280,9 @@ final class ScreenshotTourTests: XCTestCase {
     @discardableResult
     private func scrollFieldIntoView(_ field: XCUIElement) -> Bool {
         guard field.waitForExistence(timeout: 8) else { return false }
-        let window = app.windows.firstMatch.frame
+        guard let window = try? app.windows.firstMatch.snapshot().frame else {
+            return false
+        }
         let deadline = Date().addingTimeInterval(30)
         var swipes = 0
         var inBandWaits = 0
@@ -263,11 +291,12 @@ final class ScreenshotTourTests: XCTestCase {
                frame.width > 0, frame.height > 0 {
                 if frame.minY >= window.minY + 70, frame.maxY <= window.maxY - 70 {
                     let top = keyboardTop()
-                    if frame.midY < top, field.isHittable { return true }
+                    if frame.midY < top, waitHittable(field, timeout: 1) { return true }
                     if frame.midY >= top {
                         dismissKeyboard()
                         wait(0.4)
-                        if field.isHittable, frame.midY < keyboardTop() {
+                        if waitHittable(field, timeout: 1),
+                           frame.midY < keyboardTop() {
                             return true
                         }
                         guard swipes < 10, Date() < deadline else { return false }
@@ -280,7 +309,7 @@ final class ScreenshotTourTests: XCTestCase {
                     continue
                 }
                 guard swipes < 10, Date() < deadline else {
-                    return field.isHittable && frame.midY < keyboardTop()
+                    return waitHittable(field, timeout: 1) && frame.midY < keyboardTop()
                 }
                 if frame.midY > window.midY { app.swipeUp() } else { app.swipeDown() }
             } else {
@@ -315,13 +344,14 @@ final class ScreenshotTourTests: XCTestCase {
                 hasFocus = XCTWaiter().wait(for: [expectation], timeout: 3) == .completed
                 if !hasFocus { wait(0.3) }
             }
+            keyboardAbsentUntil = nil
             guard hasFocus else {
                 dismissKeyboard()
                 _ = scrollFieldIntoView(field)
                 continue
             }
             if attempt > 0 {
-                let existing = (field.value as? String) ?? ""
+                let existing = ((try? field.snapshot())?.value as? String) ?? ""
                 if !existing.isEmpty, existing != label {
                     field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,
                                           count: existing.count + 2))
@@ -330,11 +360,11 @@ final class ScreenshotTourTests: XCTestCase {
             }
             field.typeText(text)
             wait(0.3)
-            if ((field.value as? String) ?? "").contains(text) { return true }
+            if (((try? field.snapshot())?.value as? String) ?? "").contains(text) { return true }
             dismissKeyboard()
             _ = scrollFieldIntoView(field)
         }
-        return ((field.value as? String) ?? "").contains(text)
+        return (((try? field.snapshot())?.value as? String) ?? "").contains(text)
     }
 
     /// 撳 Toggle 開關（switch 元素，label containing）。
@@ -344,10 +374,10 @@ final class ScreenshotTourTests: XCTestCase {
         guard let toggle = hittableElements(app.switches.matching(predicate), keyboardTop: keyboardTop()).first else {
             return false
         }
-        let before = toggle.value as? String
+        let before = (try? toggle.snapshot())?.value as? String
         toggle.tap()
         wait(0.4)
-        if (toggle.value as? String) == before {
+        if ((try? toggle.snapshot())?.value as? String) == before {
             // 撳正中間有時撳唔中 switch 本體，補撳右邊掣位。
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
             wait(0.4)
@@ -367,7 +397,7 @@ final class ScreenshotTourTests: XCTestCase {
         snap("01-ledger-daily-pending")
         // 待確認行三個 icon 掣（✕／鉛筆／✓）只驗存在，唔撳：
         // 撳咗種子待確認就會消失，後面設定 → 待確認交易冇嘢影。
-        let pendingIcons = ["xmark", "pencil", "checkmark"].filter { app.buttons[$0].exists }
+        let pendingIcons = ["xmark", "pencil", "checkmark"].filter { (try? app.buttons[$0].snapshot()) != nil }
         print("ScreenshotTour pending icon buttons present: \(pendingIcons)")
         if tapIfExists("查看全部", containing: true, maxSwipes: 0) {
             snap("02-pending-sheet")
@@ -376,7 +406,7 @@ final class ScreenshotTourTests: XCTestCase {
 
         // MARK: 新增交易（FAB）填金額＋商戶＋分類再儲存
         let addButton = app.buttons["addTransactionButton"]
-        if addButton.waitForExistence(timeout: 3) && addButton.isHittable {
+        if addButton.waitForExistence(timeout: 3), waitHittable(addButton, timeout: 2) {
             addButton.tap()
             wait(0.5)
             snap("03-add-transaction-sheet")
@@ -398,7 +428,7 @@ final class ScreenshotTourTests: XCTestCase {
             // 儲存掣喺 form 下半部，鍵盤開住都要碌到先撳到。
             tapIfExists("儲存", maxSwipes: 6)
             wait(0.6)
-            if !addButton.isHittable {
+            if !waitHittable(addButton, timeout: 2) {
                 // 儲存唔成功就取消收尾，唔好卡死喺 sheet。
                 dismissSheet()
             }
@@ -422,7 +452,7 @@ final class ScreenshotTourTests: XCTestCase {
 
         // MARK: 左掃刪除自己新增嗰筆
         let addedRow = app.descendants(matching: .any).matching(identifier: "transactionRow-UITestMerchant").firstMatch // GH341：見上
-        if addedRow.exists && addedRow.isHittable {
+        if waitHittable(addedRow, timeout: 2) {
             addedRow.swipeLeft()
             wait(0.5)
             snap("10-ledger-swipe-delete")
@@ -545,7 +575,7 @@ final class ScreenshotTourTests: XCTestCase {
             // 收埋檢查改 isHittable，唔受 hierarchy 殘留影響。
             XCTAssertTrue(scrollToText("已逾期", containing: true, maxSwipes: 2),
                           "逾期卡 banner 應該顯示已逾期")
-            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "提前 7 日提醒")).firstMatch.isHittable,
+            XCTAssertFalse(waitHittable(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "提前 7 日提醒")).firstMatch, timeout: 1),
                            "還款設定預設應該收埋")
             if tapIfExists("信用卡還款提醒設定", containing: true, maxSwipes: 2) {
                 snap("43-settings-repayment-expanded")
@@ -576,7 +606,8 @@ final class ScreenshotTourTests: XCTestCase {
             if tapIfExists("語言", containing: true, maxSwipes: 2) {
                 snap("49-settings-language-picker")
                 let back = app.navigationBars.buttons.element(boundBy: 0)
-                if back.exists && back.isHittable && back.frame.minX < 90 {
+                if let frame = try? back.snapshot().frame, frame.minX < 90,
+                   waitHittable(back, timeout: 1) {
                     back.tap() // picker 推入式列表：返回一般頁
                 } else {
                     app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.07)).tap() // menu 式：撳出面閂

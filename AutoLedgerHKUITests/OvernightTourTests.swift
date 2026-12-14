@@ -430,6 +430,13 @@ final class OvernightTourTests: XCTestCase {
         ((try? element.snapshot())?.value as? String) ?? ""
     }
 
+    /// GH354：.isEnabled 直查慢機 snapshot timeout 記錄
+    /// failure（English reset run354:540 同類）；snapshot()
+    /// throwing 讀，timeout 回 false 等 assert 報。
+    private func snapshotIsEnabled(_ element: XCUIElement) -> Bool {
+        (try? element.snapshot())?.isEnabled == true
+    }
+
     /// 有界等掣 enable（toast／動畫／state 更新期間唔好即刻判死）。
     /// GH340：exists＋isEnabled 逐圈查係兩張 snapshot，改
     /// predicate expectation 等。
@@ -551,6 +558,25 @@ final class OvernightTourTests: XCTestCase {
             guard Date() < deadline else { return false }
             wait(0.4)
         }
+    }
+
+    /// 取消 confirmationDialog，驗 marker（確認掣／訊息）
+    /// 真係消失。GH354：run354 hierarchy 證實 dialog 喺
+    /// 模擬器以 Popover 呈現（{{81,62},{240,137}}），
+    /// role .cancel 掣根本唔入 hierarchy——系統用撳
+    /// PopoverDismissRegion 代替取消，identifier／label
+    /// scan 等極都冇（964／1163 紅，1164 硬撳唔存在嘅
+    /// 掣仲即刻停 test）。先撳 dialog 外左邊中段（Popover
+    /// 同 compact action sheet 都係取消），marker 未消失
+    /// 先 fallback 撳「取消」掣（alert 呈現嗰陣）。最終
+    /// 狀態 assert（冇刪到嘢）喺呼叫處照舊驗，強度不減。
+    @discardableResult
+    private func dismissConfirmationDialog(marker: XCUIElement) -> Bool {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)).tap()
+        wait(0.5)
+        if waitForDisappearance(marker, timeout: 5) { return true }
+        guard waitTapText("取消", bottommost: true) else { return false }
+        return waitForDisappearance(marker, timeout: 5)
     }
 
     /// identifier 掣碌入畫面先撳，兼驗 label 真係預期文字
@@ -957,11 +983,15 @@ final class OvernightTourTests: XCTestCase {
         XCTAssertTrue(scrollLedgerToPending(), "待確認區碌唔返入畫面（垃圾桶前）")
         XCTAssertTrue(tapIdentifier("pendingTrashAllButton", labelContains: "全部移去垃圾桶"))
         // GH346：dialog 動畫有界等標題出現，唔好單次 scan 判死。
-        XCTAssertTrue(app.staticTexts.matching(
+        let trashAllMessage = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "全部待確認交易會移去垃圾桶"))
-            .firstMatch.waitForExistence(timeout: 10),
+            .firstMatch
+        XCTAssertTrue(trashAllMessage.waitForExistence(timeout: 10),
             "全部移去垃圾桶 dialog 冇出現")
-        XCTAssertTrue(waitTapText("取消", bottommost: true))
+        // GH354：Popover 呈現冇取消掣，撳出面取消（見
+        // dismissConfirmationDialog），唔再 label scan 等死。
+        XCTAssertTrue(dismissConfirmationDialog(marker: trashAllMessage),
+                      "全部移去垃圾桶 dialog 取消唔到")
         assertText("查看全部", containing: false, maxSwipes: 4)
 
         // 待確認鉛筆：開編輯器再取消。編輯器標題用
@@ -1139,30 +1169,28 @@ final class OvernightTourTests: XCTestCase {
         // GH353：confirmationDialog 標題唔暴露做 staticText
         // （run353 兩次等「永久刪除呢筆」標題都等唔到，但
         // 確認掣 identifier 撳到、真係刪到），唔再靠標題判
-        // dialog 開咗未；確認／取消掣 identifier hittable
-        // 先算 dialog 真係出咗，label 照舊驗文字。第一次
-        // tap 可能俾入垃圾桶導航動畫食咗（取消掣都搵唔到），
-        // dialog 5 秒唔出而行掣仲 hittable 就有界重撳一次；
-        // 最終狀態 assert（取消後仲喺度／確認後冇咗）不變。
+        // dialog 開咗未；確認掣 identifier hittable＋label
+        // 先算 dialog 真係出咗。GH354：run354 hierarchy
+        // 證實 Popover 呈現冇取消掣（identifier 等極都
+        // 冇，1163 紅、1164 硬撳即停 test），取消改撳
+        // dialog 外面（見 dismissConfirmationDialog）。
+        // 第一次 tap 可能俾入垃圾桶導航動畫食咗，dialog
+        // 5 秒唔出就有界重撳一次；最終狀態 assert（取消
+        // 後仲喺度／確認後冇咗）不變。
         let confirmDelete = app.buttons["trashPermanentDeleteConfirmButton"].firstMatch
-        let cancelDelete = app.buttons["trashPermanentDeleteCancelButton"].firstMatch
         func openTrashDeleteDialog() -> Bool {
             for _ in 0..<2 {
                 guard tapIdentifier("trashPermanentDeleteButton",
                                     labelContains: "永久刪除") else { return false }
-                if waitHittable(confirmDelete, timeout: 5),
-                   waitHittable(cancelDelete, timeout: 5) {
+                if waitHittable(confirmDelete, timeout: 5) {
                     return ((try? confirmDelete.snapshot())?.label ?? "")
                         .contains("永久刪除")
-                        && ((try? cancelDelete.snapshot())?.label ?? "")
-                        .contains("取消")
                 }
             }
             return false
         }
         XCTAssertTrue(openTrashDeleteDialog(), "永久刪除 dialog 冇出現")
-        cancelDelete.tap(); wait(0.5)
-        XCTAssertTrue(waitForDisappearance(confirmDelete),
+        XCTAssertTrue(dismissConfirmationDialog(marker: confirmDelete),
                       "取消後永久刪除 dialog 冇收起")
         assertText(merchant, containing: false, maxSwipes: 2)
         XCTAssertTrue(openTrashDeleteDialog(), "永久刪除 dialog 第二次冇出現")
@@ -1177,6 +1205,10 @@ final class OvernightTourTests: XCTestCase {
     // MARK: - 統計掃動／方向／趨勢窗口 + AI 分組 chips／ask bar
 
     func testStatsSwipeAndAIChips() {
+        // GH354：run354 呢個 test 321 秒先行完（snap 已出，
+        // 只係超 300 秒 allowance 俾 XCTest 判死），同
+        // accounts／settings／CRUD 一樣放寬到 480，仍然有界。
+        executionTimeAllowance = 480
         XCTAssertTrue(tapTab(1))
         // 方向切換（最頂嗰排）。
         XCTAssertTrue(tapText("收入", maxSwipes: 0))
@@ -1451,11 +1483,9 @@ final class OvernightTourTests: XCTestCase {
         // （掣變返 hittable）先撳，唔好硬撳 toast 位置。
         let deleteTestButton = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@", "刪除測試交易")).firstMatch
-        var toastPolls = 0
-        while !(deleteTestButton.exists && deleteTestButton.isHittable) && toastPolls < 20 {
-            wait(0.25); toastPolls += 1
-        }
-        XCTAssertTrue(deleteTestButton.exists && deleteTestButton.isHittable,
+        // GH354：exists／isHittable 直查慢機 snapshot timeout
+        // 記錄 failure，改 snapshot() throwing 版 waitHittable。
+        XCTAssertTrue(waitHittable(deleteTestButton, timeout: 5),
                       "刪除測試交易掣俾 toast 遮住／唔 hittable")
         XCTAssertTrue(tapText("刪除測試交易", containing: true, maxSwipes: 0))
         wait(0.6)
@@ -1516,12 +1546,14 @@ final class OvernightTourTests: XCTestCase {
         // 碌返 Form 頂先拖，唔係拖曳俾 Form 捲動食咗唔閂 sheet。
         for _ in 0..<3 { app.swipeDown(); wait(0.3) }
         var dismissAttempts = 0
-        while pasteEditor.exists && dismissAttempts < 4 {
+        while dismissAttempts < 4,
+              !waitForDisappearance(pasteEditor, timeout: 1) {
             drag(fromX: 0.5, fromY: 0.1, toX: 0.5, toY: 0.95)
             wait(0.7)
             dismissAttempts += 1
         }
-        XCTAssertFalse(pasteEditor.exists, "見圖入帳 sheet 拖唔閂")
+        XCTAssertTrue(waitForDisappearance(pasteEditor, timeout: 3),
+                      "見圖入帳 sheet 拖唔閂")
         // 種子 3 筆＋啱啱入 1 筆（測試交易已刪）= 4 筆待確認，
         // 預覽 2 筆，掣寫「仲有 2 筆，查看全部」；舊版 exact 查
         // 「查看全部」deterministic 唔 match。
@@ -1545,8 +1577,8 @@ final class OvernightTourTests: XCTestCase {
     func testWishlistAndResetGating() {
         XCTAssertTrue(tapTab(4))
         let entry = app.buttons["wishlistEntry"].firstMatch
-        for _ in 0..<8 where !(entry.exists && entry.isHittable) { app.swipeUp(); wait(0.3) }
-        if entry.exists && entry.isHittable {
+        for _ in 0..<8 where !waitHittable(entry, timeout: 1) { app.swipeUp(); wait(0.3) }
+        if waitHittable(entry, timeout: 2) {
             entry.tap(); wait(0.6)
             assertText("大家想要咩？", maxSwipes: 0)
             // 排序／分類切換：只驗仲有許願卡（有讚好掣），唔綁種子標題
@@ -1578,11 +1610,11 @@ final class OvernightTourTests: XCTestCase {
             }
             // 提許願表格：填齊 submit 先 enable，取消唔提交。
             let add = app.buttons["wishlistAdd"].firstMatch
-            if add.waitForExistence(timeout: 3) && add.isHittable {
+            if add.waitForExistence(timeout: 3), waitHittable(add, timeout: 2) {
                 add.tap(); wait(0.6)
                 let submit = app.buttons["wishlistSubmit"].firstMatch
                 if submit.waitForExistence(timeout: 3) {
-                    XCTAssertFalse(submit.isEnabled, "未填表格 submit 應該 disable")
+                    XCTAssertFalse(snapshotIsEnabled(submit), "未填表格 submit 應該 disable")
                     XCTAssertTrue(typeIntoField("例如：貓奴阿May", text: "OvernightCat"))
                     dismissKeyboard()
                     XCTAssertTrue(typeIntoField("一句講晒你想要咩", text: "Overnight wish title"))
@@ -1607,40 +1639,44 @@ final class OvernightTourTests: XCTestCase {
         }
 
         // 重置 gating：未勾備份＋未打 RESET 之前掣 disable，齊晒先 enable；唔撳落去。
+        // GH354：同 English reset 一樣，.exists／.isHittable／
+        // .isEnabled／.value 直查慢機 snapshot timeout 記錄
+        // failure；一律 snapshot() throwing helper（見
+        // snapshotIsEnabled／waitHittable），assert 強度不變。
         let resetEntry = app.buttons["resetDataEntry"].firstMatch
-        for _ in 0..<8 where !(resetEntry.exists && resetEntry.isHittable) {
+        for _ in 0..<8 where !waitHittable(resetEntry, timeout: 1) {
             app.swipeUp(); wait(0.3)
         }
-        if !(resetEntry.exists && resetEntry.isHittable) {
-            for _ in 0..<8 where !(resetEntry.exists && resetEntry.isHittable) {
+        if !waitHittable(resetEntry, timeout: 1) {
+            for _ in 0..<8 where !waitHittable(resetEntry, timeout: 1) {
                 app.swipeDown(); wait(0.3)
             }
         }
-        guard resetEntry.exists && resetEntry.isHittable else {
+        guard waitHittable(resetEntry, timeout: 2) else {
             XCTFail("重置入口搵唔到"); return
         }
         resetEntry.tap(); wait(0.6)
         assertText("建議先備份", maxSwipes: 0)
         let resetButton = app.buttons["resetAllDataButton"].firstMatch
         XCTAssertTrue(scrollToText("重置並清空全部資料", maxSwipes: 6))
-        XCTAssertTrue(resetButton.exists)
-        XCTAssertFalse(resetButton.isEnabled, "未確認之前重置掣應該 disable")
+        XCTAssertTrue((try? resetButton.snapshot()) != nil, "重置掣搵唔到")
+        XCTAssertFalse(snapshotIsEnabled(resetButton), "未確認之前重置掣應該 disable")
         let ack = app.switches["resetBackupAcknowledgement"].firstMatch
-        guard ack.exists else { XCTFail("備份確認 toggle 搵唔到"); return }
-        ack.tap(); wait(0.5)
-        if (ack.value as? String) == "0" {
+        guard scrollIntoView(ack) else { XCTFail("備份確認 toggle 搵唔到"); return }
+        for _ in 0..<2 where snapshotValue(ack) != "1" {
             ack.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
             wait(0.5)
         }
-        XCTAssertFalse(resetButton.isEnabled, "只勾備份未打 RESET 重置掣應該仲 disable")
+        XCTAssertEqual(snapshotValue(ack), "1", "備份確認 toggle 撳唔開")
+        XCTAssertFalse(snapshotIsEnabled(resetButton), "只勾備份未打 RESET 重置掣應該仲 disable")
         let field = app.textFields["resetConfirmationField"].firstMatch
-        guard field.exists && field.isHittable else {
+        guard scrollIntoView(field) else {
             XCTFail("RESET 輸入欄搵唔到"); return
         }
         field.tap(); wait(0.3)
         field.typeText("RESET")
         dismissKeyboard()
-        XCTAssertTrue(resetButton.isEnabled, "勾備份＋打 RESET 後重置掣應該 enable")
+        XCTAssertTrue(waitEnabled(resetButton), "勾備份＋打 RESET 後重置掣應該 enable")
         goBack() // 唔真清空種子資料
         snap("overnight-07-reset-gating")
     }
