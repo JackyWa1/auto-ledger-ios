@@ -1345,6 +1345,16 @@ enum CardRepaymentHelper {
     /// 通知送達／俾用戶清走之後再開 app 又再彈，同一週期無限重複。
     static let catchUpNotifiedKey = "cardReminderCatchUpNotified"
 
+    /// Round222 fuzz：reference 非有限（NaN／inf，損壞備份／
+    /// 直入）以前截數／還款日推算成個 NaN、結欠 createdAt
+    /// <= NaN 全 false 靜靜變零、通知計劃 fire > NaN 全
+    /// false；同 BudgetCalculator round214 一把尺壞值跌今日，
+    /// 各入口共用。
+    private static func saneReference(_ reference: Date) -> Date {
+        reference.timeIntervalSinceReferenceDate.isFinite
+            ? reference : Date()
+    }
+
     // MARK: 提前提醒日數（rule.id -> 日數）
 
     static var remindDaysByRuleID: [String: Int] {
@@ -1519,6 +1529,7 @@ enum CardRepaymentHelper {
 
     /// 某個月入面指定日子（超出當月日數就夾到月尾，例如 31 號遇上 2 月）。
     static func date(day: Int, inMonthOf reference: Date, calendar: Calendar = .current) -> Date {
+        let reference = saneReference(reference)
         let components = calendar.dateComponents([.year, .month], from: reference)
         var first = DateComponents()
         first.year = components.year
@@ -1535,6 +1546,7 @@ enum CardRepaymentHelper {
 
     /// 最近一次截數日（今日或之前）。
     static func statementDate(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Date {
+        let reference = saneReference(reference)
         let today = calendar.startOfDay(for: reference)
         let candidate = date(day: rule.statementDay, inMonthOf: today, calendar: calendar)
         if candidate <= today { return candidate }
@@ -1545,6 +1557,7 @@ enum CardRepaymentHelper {
     /// 今期要跟進嘅還款日：未到就係今個月還款日；啱啱過咗（14 日內）又未還，
     /// 就繼續顯示嗰個已逾期還款日；再舊就跳去下個月。
     static func relevantDueDate(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Date {
+        let reference = saneReference(reference)
         let today = calendar.startOfDay(for: reference)
         let candidate = date(day: rule.dueDay, inMonthOf: today, calendar: calendar)
         // 跨月逾期：上個月還款日過咗 14 日內又未還，唔好因為今個月還款日未到就唔見咗。
@@ -1567,6 +1580,7 @@ enum CardRepaymentHelper {
 
     /// 距離還款日幾多日：正數 = 仲有，0 = 今日，負數 = 已逾期。
     static func daysUntilDue(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Int {
+        let reference = saneReference(reference)
         let today = calendar.startOfDay(for: reference)
         let due = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         return calendar.dateComponents([.day], from: today, to: due).day ?? 0
@@ -1576,6 +1590,7 @@ enum CardRepaymentHelper {
 
     /// 今期截數日：還款日之前最近一次截數（截數 25／還款 15 會係上月 25）。
     static func statementDateForDueDate(rule: CardRule, dueDate: Date, calendar: Calendar = .current) -> Date {
+        let dueDate = saneReference(dueDate)
         let dayBeforeDue = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: dueDate)) ?? dueDate
         return statementDate(for: rule, reference: dayBeforeDue, calendar: calendar)
     }
@@ -1590,6 +1605,7 @@ enum CardRepaymentHelper {
     /// 唔扣今期。結果唔會負數（還多咗／退款多過支出當零結欠）。
     /// 戶口名經正規化比較（"信用卡 "／"Credit Card" 同一張卡）。
     static func balanceMinor(rule: CardRule, transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current, ledgerName: String? = nil) -> Int {
+        let reference = saneReference(reference)
         let dueDate = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         let statement = statementDateForDueDate(rule: rule, dueDate: dueDate, calendar: calendar)
         let previousStatementMonth = calendar.date(byAdding: .month, value: -1, to: statement) ?? statement
@@ -1727,6 +1743,7 @@ enum CardRepaymentHelper {
     /// ignoringCatchUpMarkers 只俾 refresh 計「已送達邊啲仲有效」用：
     /// 已補排但未還／未刪嘅週期保留已送達提醒，已還／已刪／已過期就清。
     static func notificationPlan(rule: CardRule, reference: Date = Date(), calendar: Calendar = .current, cycles: Int = 3, ignoringCatchUpMarkers: Bool = false) -> [NotificationPlanItem] {
+        let reference = saneReference(reference)
         let today = calendar.startOfDay(for: reference)
         let catchUpDone: Set<String> = ignoringCatchUpMarkers ? [] : catchUpNotifiedIdentifiers
         var items: [NotificationPlanItem] = []

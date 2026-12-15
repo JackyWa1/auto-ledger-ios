@@ -1744,6 +1744,13 @@ enum WeeklySavingsCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> WeeklySavingsSummary {
+        // Round222 fuzz：referenceDate 非有限以前 mondayOfWeek
+        // （round206 已守）跌今日、但 todayStart／monthStart
+        // 跟 NaN，今週窗口同月份樣本對唔上靜靜變零；同
+        // BudgetCalculator round214 一把尺壞值跌今日。
+        let referenceDate = referenceDate
+            .timeIntervalSinceReferenceDate.isFinite
+            ? referenceDate : Date()
         let todayStart = calendar.startOfDay(for: referenceDate)
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
         let thisWeekStart = TrendCalculator.mondayOfWeek(containing: referenceDate, calendar: calendar)

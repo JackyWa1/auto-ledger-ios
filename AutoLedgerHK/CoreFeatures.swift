@@ -3214,6 +3214,15 @@ enum NotificationHelper {
                     && scalar.value != 0x2800
                     && scalar.value != 0x17B4
                     && scalar.value != 0x17B5
+                    // Round223：通知顯示名 interlinear
+                    // annotation／object replacement
+                    // （U+FFF9–FFFC，AI 消毒一早剝 FFFC）
+                    // 以前唔剝，實質空白檢查亦唔包——淨
+                    // annotation 嘅商戶通知出睇唔到名，夾
+                    // 喺名入面原樣帶住。剝走四者，淨呢啲
+                    // 字元行 fallback；ZWJ 照舊保留。
+                    && !(0xFFF9...0xFFFC)
+                        .contains(scalar.value)
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4546,9 +4555,17 @@ private struct BackupFlexibleDouble: Decodable {
             // 表得冇點版，Double 解唔到 lossy 丟棄。
             // 帶點版排冇點版之前剝，前面要數字／
             // 括號同一把尺，英文字尾巴照舊 throw。
+            // Round223：小數欄 DEBIT／CREDIT 全字
+            // 前後綴（"DEBIT 1,280.50"／"68.50
+            // CREDIT"，試算表／月結單方向欄一早認
+            // 全字）以前淨認 DR／CR 縮寫，Double 解
+            // 唔到 lossy 丟棄還原唔到。全字入同一
+            // marker 表，前面／後面要數字／括號同一
+            // 把尺，"CREDITCARD"／"DEBITS" 唔誤中
+            // 照舊 throw。
             var debitNegative = false
             var debitMarkerStripped = false
-            for marker in ["DR.", "CR.", "DR", "CR"]
+            for marker in ["DR.", "CR.", "DEBIT", "CREDIT", "DR", "CR"]
             where cleaned.uppercased().hasSuffix(marker) {
                 let body = String(
                     cleaned.dropLast(marker.count))
@@ -4556,6 +4573,7 @@ private struct BackupFlexibleDouble: Decodable {
                 if let last = body.last,
                    last.isNumber || last == ")" {
                     debitNegative = marker.hasPrefix("DR")
+                        || marker == "DEBIT"
                     debitMarkerStripped = true
                     cleaned = body
                 }
@@ -4571,7 +4589,7 @@ private struct BackupFlexibleDouble: Decodable {
             // 標記，"DRAGON" 唔誤中照舊 throw）；
             // 已剝尾標唔再剝前綴（同月結單一把尺）。
             if !debitMarkerStripped {
-                for marker in ["DR.", "CR.", "DR", "CR"]
+                for marker in ["DR.", "CR.", "DEBIT", "CREDIT", "DR", "CR"]
                 where cleaned.uppercased()
                     .hasPrefix(marker) {
                     let body = String(
@@ -4589,6 +4607,7 @@ private struct BackupFlexibleDouble: Decodable {
                            || bodyUpper.hasPrefix("USD") {
                         debitNegative =
                             marker.hasPrefix("DR")
+                            || marker == "DEBIT"
                         cleaned = body
                     }
                     break
@@ -4734,9 +4753,15 @@ private struct BackupFlexibleMinor: Decodable {
             // BackupFlexibleDouble 一把尺）以前尾標
             // 表得冇點版，成份備份拒絕。帶點版排
             // 冇點版之前剝，唔誤中英文字。
+            // Round223：整數欄 DEBIT／CREDIT 全字
+            // 前後綴（"DEBIT 12,800"／"6800 CREDIT"，
+            // 同 BackupFlexibleDouble 一把尺）以前淨
+            // 認 DR／CR 縮寫，成份備份拒絕、交易全部
+            // 還原唔到。全字入同一 marker 表，唔誤中
+            // 英文字尾巴。
             var debitNegative = false
             var debitMarkerStripped = false
-            for marker in ["DR.", "CR.", "DR", "CR"]
+            for marker in ["DR.", "CR.", "DEBIT", "CREDIT", "DR", "CR"]
             where cleaned.uppercased().hasSuffix(marker) {
                 let body = String(
                     cleaned.dropLast(marker.count))
@@ -4744,6 +4769,7 @@ private struct BackupFlexibleMinor: Decodable {
                 if let last = body.last,
                    last.isNumber || last == ")" {
                     debitNegative = marker.hasPrefix("DR")
+                        || marker == "DEBIT"
                     debitMarkerStripped = true
                     cleaned = body
                 }
@@ -4757,7 +4783,7 @@ private struct BackupFlexibleMinor: Decodable {
             // 負數、CR 當正數剝走前綴，唔誤中英文
             // 字；已剝尾標唔再剝前綴。
             if !debitMarkerStripped {
-                for marker in ["DR.", "CR.", "DR", "CR"]
+                for marker in ["DR.", "CR.", "DEBIT", "CREDIT", "DR", "CR"]
                 where cleaned.uppercased()
                     .hasPrefix(marker) {
                     let body = String(
@@ -4775,6 +4801,7 @@ private struct BackupFlexibleMinor: Decodable {
                            || bodyUpper.hasPrefix("USD") {
                         debitNegative =
                             marker.hasPrefix("DR")
+                            || marker == "DEBIT"
                         cleaned = body
                     }
                     break
@@ -7928,6 +7955,11 @@ enum StatementImporter {
                // currencyCode）；要排「元」之前，
                // 唔好剝剩「緬」成欄唔合格。
                "緬甸元", "緬元", "緬幣", "KYATS", "KYAT",
+               // Round223：汶萊元／brunei dollar（見
+               // currencyCode）；排「元」之前，唔好剝
+               // 剩「汶萊」成欄唔合格。
+               "汶萊元", "文萊元", "汶萊幣", "汶幣",
+               "BRUNEI DOLLARS", "BRUNEI DOLLAR",
                "元", "圓", "円", "DR", "CR", ",", " ", "'",
                // Round203：R／蘭特（見 currencyCode）；
                // "R" 排 DR／CR 之後，唔好剝走 DR128
@@ -8611,6 +8643,21 @@ enum StatementImporter {
                 options: .regularExpression) != nil {
             return "MMK"
         }
+        // Round223：汶萊元／brunei dollar 符號金額
+        // 以前認唔到——AI 一早認 brunei dollar=BND、
+        // 後備匯率一早有 BND，月結單「汶萊元100.00」
+        // 金額欄解析跌做 HKD（「汶萊元」仲俾下面
+        // 「元」當港幣，amountCheck 成欄唔合格）、
+        // 指紋貨幣後綴又冇，金額差幾倍。v6 金額
+        // part 已正規化＋貨幣後綴，唔使升世代，v5
+        // 舊 token 表不變，舊庫照擋再匯入。
+        if lower.contains("汶萊元")
+            || lower.contains("文萊元")
+            || lower.contains("汶萊幣")
+            || lower.contains("汶幣")
+            || lower.contains("brunei dollar") {
+            return "BND"
+        }
         if trimmedUpper == "R"
             || (trimmedUpper.hasPrefix("R")
                 && trimmedUpper.dropFirst(1).first.map {
@@ -8771,6 +8818,11 @@ enum StatementImporter {
                       // 排「元」之前，唔好剝剩「緬」。
                       "緬甸元", "緬元", "緬幣", "KYATS",
                       "KYAT",
+                      // Round223：汶萊元／brunei
+                      // dollar（見上）；排「元」之前，
+                      // 唔好剝剩「汶萊」。
+                      "汶萊元", "文萊元", "汶萊幣", "汶幣",
+                      "BRUNEI DOLLARS", "BRUNEI DOLLAR",
                       "元", "圓", "円", ",", " ", "'"] {
             amountCheck = amountCheck.replacingOccurrences(of: token, with: "")
         }

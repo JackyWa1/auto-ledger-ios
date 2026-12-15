@@ -2437,6 +2437,18 @@ enum ChingCSVImporter {
         // 保留／拒，字串金額照舊拒（Round43）。
         case "緬元", "緬甸元", "緬幣",
              "KYAT", "KYATS": return "MMK"
+        // Round223：汶萊元／brunei dollar 貨幣寫法
+        // （AI／月結單一早認，Ching 貨幣欄同 Watch
+        // 符號貨幣經呢度正規化以前認唔到）——Ching
+        // 「汶萊元」原樣存做 currencyCode 換算認唔
+        // 到，Watch「brunei dollar」成份 payload
+        // 拒絕入唔到帳。trimmed 已 uppercased＋去空
+        // 格，brunei dollar 寫做 BRUNEIDOLLAR；真
+        // 未知照舊保留／拒，字串金額照舊拒
+        // （Round43）。
+        case "汶萊元", "文萊元", "汶萊幣", "汶幣",
+             "BRUNEIDOLLAR", "BRUNEIDOLLARS":
+            return "BND"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"
