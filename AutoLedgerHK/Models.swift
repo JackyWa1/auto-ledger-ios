@@ -2830,19 +2830,45 @@ extension TransactionImporter {
     static func transferMergedFields(
         keeper: LedgerTransaction, loser: LedgerTransaction
     ) -> [String] {
+        // Round167：keeper 欄位係空白字串／零寬（損壞匯入
+        // 寫入，唔係 nil／空字串）以前當「已有值」——
+        // cardLast4／sender／rawMessage 兩條合併路徑淨
+        // check nil，splitInfo／AI 建議／目的地淨 check
+        // isEmpty，loser 嗰份真值隨垃圾桶唔見，keeper
+        // 留住睇唔到嘅空白。實質空白當空欄填 loser 值；
+        // 收據相空 Data（0 byte）同理唔擋 loser 張相。
+        func isBlankMergedField(_ value: String?) -> Bool {
+            LedgerSearch.strippingInvisibleFormatCharacters(
+                value ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+        }
+        if isBlankMergedField(keeper.cardLast4),
+           !isBlankMergedField(loser.cardLast4) {
+            keeper.cardLast4 = loser.cardLast4
+        }
+        if isBlankMergedField(keeper.sender),
+           !isBlankMergedField(loser.sender) {
+            keeper.sender = loser.sender
+        }
+        if isBlankMergedField(keeper.rawMessage),
+           !isBlankMergedField(loser.rawMessage) {
+            keeper.rawMessage = loser.rawMessage
+        }
         if keeper.hkdMinor == 0 && loser.hkdMinor > 0 {
             keeper.hkdMinor = loser.hkdMinor
         }
-        if keeper.destinationAccount.isEmpty
-            && !loser.destinationAccount.isEmpty
+        if isBlankMergedField(keeper.destinationAccount)
+            && !isBlankMergedField(loser.destinationAccount)
             && keeper.direction == .transfer {
             keeper.destinationAccount = loser.destinationAccount
         }
-        if keeper.splitInfo.isEmpty && !loser.splitInfo.isEmpty {
+        if isBlankMergedField(keeper.splitInfo)
+            && !isBlankMergedField(loser.splitInfo) {
             keeper.splitInfo = loser.splitInfo
         }
-        if keeper.aiSuggestedCategoryRaw.isEmpty
-            && !loser.aiSuggestedCategoryRaw.isEmpty {
+        if isBlankMergedField(keeper.aiSuggestedCategoryRaw)
+            && !isBlankMergedField(loser.aiSuggestedCategoryRaw) {
             keeper.aiSuggestedCategoryRaw =
                 loser.aiSuggestedCategoryRaw
         }
@@ -2858,8 +2884,8 @@ extension TransactionImporter {
         if keeper.cashbackMinor == 0 && loser.cashbackMinor > 0 {
             keeper.cashbackMinor = loser.cashbackMinor
         }
-        if keeper.receiptPhotoData == nil
-            && loser.receiptPhotoData != nil {
+        if (keeper.receiptPhotoData?.isEmpty ?? true)
+            && !(loser.receiptPhotoData?.isEmpty ?? true) {
             keeper.receiptPhotoData = loser.receiptPhotoData
         }
         let markers = ["定期交易自動產生", "已合併重複通知",

@@ -212,6 +212,16 @@ enum CategoryBudgetStore {
                     / Double(budgetDisplayMinor) * 100.0,
                 Double(Int.max)))
         }
+        /// Round166 fuzz：排序用未封頂比例——percent 顯示
+        /// 封頂 Int.max（round150）之後，兩類都爆 cap 嗰陣
+        /// percent 同分、次鍵跟已花絕對值排，預算細嗰類
+        /// 真比例大好多都排後。NaN 當 0，同 percent 一把尺。
+        var sortRatio: Double {
+            guard budgetDisplayMinor > 0,
+                  !effectiveDoubleSpent.isNaN else { return 0 }
+            return effectiveDoubleSpent
+                / Double(budgetDisplayMinor)
+        }
         var remainingMinor: Int {
             // Round162 fuzz：跟未飽和已花計——真額 >Int.max
             // 嗰陣用飽和 spentMinor 計剩額，超支額俾夾細
@@ -294,9 +304,13 @@ enum CategoryBudgetStore {
                                  doubleSpentMinor: doubleSpent))
         }
         result.sort {
-            if $0.percent != $1.percent { return $0.percent > $1.percent }
-            // Round154：percent 夾 0 後淨退款分類之間跟真額排，
-            // 唔好跌返分類名次序。
+            // Round166：跟未封頂 sortRatio 排（percent 顯示
+            // 封頂後同分嗰陣唔好跟已花絕對值）；淨退款
+            // ratio 負數，次序同 round154 跟真額一致（同
+            // 預算嗰陣），唔跌返分類名次序。
+            if $0.sortRatio != $1.sortRatio {
+                return $0.sortRatio > $1.sortRatio
+            }
             if $0.effectiveDoubleSpent != $1.effectiveDoubleSpent {
                 return $0.effectiveDoubleSpent > $1.effectiveDoubleSpent
             }

@@ -640,6 +640,23 @@ enum WidgetSnapshot {
             return (first.rawMessage ?? "")
                 < (second.rawMessage ?? "")
         }
+        // Round167：清洗後同一身份嘅變體指紋孖生筆
+        // （一筆 padded／夾零寬、一筆乾淨）同淨差
+        // trashedAt 嘅孖生筆以前定序跟 fetch 次序——
+        // 快照編號、performer、排隊套用三邊可以揀
+        // 唔同筆（同 Round140／163 補欄同一類漏網，
+        // widget extension 同一份要同步）。指紋原文
+        // 同 trashedAt epoch 入定序尾。
+        if first.fingerprint != second.fingerprint {
+            return first.fingerprint < second.fingerprint
+        }
+        let firstTrashed = first.trashedAt?
+            .timeIntervalSince1970 ?? -1
+        let secondTrashed = second.trashedAt?
+            .timeIntervalSince1970 ?? -1
+        if firstTrashed != secondTrashed {
+            return firstTrashed < secondTrashed
+        }
         return (first.receiptPhotoData?.count ?? -1)
             < (second.receiptPhotoData?.count ?? -1)
     }

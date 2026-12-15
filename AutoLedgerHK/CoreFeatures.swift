@@ -3358,7 +3358,14 @@ enum NotificationHelper {
             // 喺預算檢查逐筆計，hash 1.5MB 太貴）；hash
             // 值再變，舊 marker 最多再提醒一次。
             transaction.rawMessage ?? "",
-            String(transaction.receiptPhotoData?.count ?? -1)
+            // Round167：收據淨計 byte 數以前令同大小、
+            // 內容唔同嘅兩張收據孖生筆身份撞埋（第二條
+            // 通知取代第一條）。頭尾各抽 4KB 做穩定
+            // hash（唔 hash 成張 1.5MB，身份逐筆計都
+            // 有界），同大小唔同相分得開；hash 值再變，
+            // 舊異常 marker 最多再提醒一次。
+            receiptIdentityComponent(
+                transaction.receiptPhotoData)
         ]
         // Round151：欄位逐個加長度前綴先 hash——以前用
         // \u{1} 直駁，商戶／備註夾住 \u{1} 嗰陣欄位邊界
@@ -3371,6 +3378,20 @@ enum NotificationHelper {
         return stableHashHex(fields
             .map { String($0.count) + ":" + $0 }
             .joined(separator: "|"))
+    }
+
+    /// Round167：收據身份（byte 數＋頭尾抽樣 hash）。
+    static func receiptIdentityComponent(
+        _ data: Data?
+    ) -> String {
+        guard let data, !data.isEmpty else {
+            return String(data?.count ?? -1)
+        }
+        let sample = data.prefix(4096) + data.suffix(4096)
+        return String(data.count) + "-"
+            + stableHashHex(sample.map {
+                String(format: "%02x", $0)
+            }.joined())
     }
 
     static func captureNotificationIdentifier(
@@ -4455,7 +4476,14 @@ extension TransactionBackup {
         destinationAccount = try decodeText(.destinationAccount) ?? ""
         hkdMinor = try decodeMinor(.hkdMinor)
         isTrashed = try decodeBool(.isTrashed) ?? false
-        trashedAt = try container.decodeIfPresent(Date.self, forKey: .trashedAt)
+        // Round167：trashedAt 只係垃圾桶保留期資訊——
+        // 寫爛咗（其他工具寫 bool／垃圾字串）以前
+        // decodeIfPresent throw，成份備份拒絕、交易
+        // 全部還原唔到，同 exportedAt lossy 同一道理。
+        // 解唔到當冇時間，還原嗰邊 isTrashed 嗰筆會用
+        // 還原時刻起計保留期，唔會即刻俾永久刪除。
+        trashedAt = (try? container.decodeIfPresent(
+            Date.self, forKey: .trashedAt)) ?? nil
         aiSuggestedCategoryRaw = try decodeText(.aiSuggestedCategoryRaw) ?? ""
         receiptPhotoData = nil
     }
@@ -14808,9 +14836,15 @@ struct WatchExpensePayload: Equatable {
         // Round55 fuzz3：淨不可見商戶以前原樣入帳（睇唔到
         // 名嘅待確認），夾換行／雙向控制亦原樣存；同通知
         // 顯示名同一把清洗，實質空白用返 "Apple Watch"。
+        // Round167：商戶封頂 60 以前令頭 60 字相同、
+        // 之後先唔同嘅兩個商戶（同 ID 碰撞／改名重試）
+        // 截到一模一樣，isRetryMatch 當真重試回
+        // duplicate，第二筆靜靜唔見。封頂跟匯入商戶
+        // 上限 500，正常 Watch 商戶名遠低過，防重
+        // 身份唔再俾截斷食走尾段。
         let merchant = NotificationHelper.sanitizedDisplayName(
             payload["watchMerchant"] as? String ?? "")
-            .map { String($0.prefix(60)) } ?? "Apple Watch"
+            .map { String($0.prefix(500)) } ?? "Apple Watch"
         // Round55 fuzz3：ID 夾零寬／全形（複製貼上常見）
         // 以前驗證失敗，每次重試都俾新 UUID 做 fingerprint，
         // phone 防重失效、同一筆入兩次。而家先剝不可見＋

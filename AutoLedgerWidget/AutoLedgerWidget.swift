@@ -1550,6 +1550,19 @@ enum WidgetActionPerformer {
                         return ($0.rawMessage ?? "")
                             < ($1.rawMessage ?? "")
                     }
+                    // Round167：同 app occurrenceOrder
+                    // 一把尺——變體指紋／trashedAt 孖生筆
+                    // 定序唔跟 fetch 次序。
+                    if $0.fingerprint != $1.fingerprint {
+                        return $0.fingerprint < $1.fingerprint
+                    }
+                    let firstTrashed = $0.trashedAt?
+                        .timeIntervalSince1970 ?? -1
+                    let secondTrashed = $1.trashedAt?
+                        .timeIntervalSince1970 ?? -1
+                    if firstTrashed != secondTrashed {
+                        return firstTrashed < secondTrashed
+                    }
                     return ($0.receiptPhotoData?.count ?? -1)
                         < ($1.receiptPhotoData?.count ?? -1)
                 }

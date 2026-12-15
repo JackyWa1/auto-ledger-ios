@@ -342,11 +342,16 @@ struct ChingCSVRow: Identifiable {
     /// older 係 v3）；去重五代一齊查，唔好升 v5 就
     /// 唔認舊庫 v2 筆再入同一檔變重複。
     var oldestFingerprint: String = ""
+    /// Round167 以前 v2 指紋（previous 而家係 v5、
+    /// older 係 v4、oldest 係 v3）；去重六代一齊查，
+    /// 唔好升 v6 就唔認舊庫 v2 筆再入同一檔變重複。
+    var ancientFingerprint: String = ""
 
     /// 去重要查嘅全部指紋（新→舊，唔包空）。
     var allFingerprints: [String] {
         [fingerprint, previousFingerprint, olderFingerprint,
-         oldestFingerprint, legacyFingerprint]
+         oldestFingerprint, ancientFingerprint,
+         legacyFingerprint]
             .filter { !$0.isEmpty }
     }
 }
@@ -2220,17 +2225,35 @@ enum ChingCSVImporter {
             var v5Fields = identityFields
             v5Fields[9] = LedgerSearch.identityKey(
                 canonicalFields[9])
+            // Round167：v6 日期欄帶小數秒嗰陣計 epoch
+            // 毫秒——v5 日期淨計 epoch 秒（Int 截斷），
+            // 同一秒 .100 同 .900 兩筆真交易（ISO 小數秒
+            // 匯出）指紋撞埋，第二筆俾當重複靜靜食咗，
+            // 同月結單 v4 毫秒同一把尺。整秒日期維持
+            // 秒 part，舊檔寫法照撞得返；v5／v4／v3／v2／
+            // 原文保留做 previous／older／oldest／
+            // ancient／legacy 六代一齊查舊庫。
+            var v6Fields = v5Fields
+            let epoch = date.timeIntervalSince1970
+            if epoch != epoch.rounded() {
+                v6Fields[0] = "ms:"
+                    + String(Int((epoch * 1000).rounded()))
+            }
             let fingerprint = BankMessageParser.fingerprint(
-                for: "ching-csv-v5|" + v5Fields
+                for: "ching-csv-v6|" + v6Fields
                     .map { String($0.count) + ":" + $0 }
                     .joined(separator: "|"))
             let previousFingerprint = BankMessageParser.fingerprint(
-                for: "ching-csv-v4|" + identityFields
+                for: "ching-csv-v5|" + v5Fields
                     .map { String($0.count) + ":" + $0 }
                     .joined(separator: "|"))
             let olderFingerprint = BankMessageParser.fingerprint(
-                for: "ching-csv-v3|" + canonical)
+                for: "ching-csv-v4|" + identityFields
+                    .map { String($0.count) + ":" + $0 }
+                    .joined(separator: "|"))
             let oldestFingerprint = BankMessageParser.fingerprint(
+                for: "ching-csv-v3|" + canonical)
+            let ancientFingerprint = BankMessageParser.fingerprint(
                 for: "ching-csv-v2|"
                     + canonicalFields.joined(separator: "|"))
             let legacyFingerprint = BankMessageParser.fingerprint(for: "ching-csv|" + line)
@@ -2250,7 +2273,8 @@ enum ChingCSVImporter {
                 legacyFingerprint: legacyFingerprint,
                 previousFingerprint: previousFingerprint,
                 olderFingerprint: olderFingerprint,
-                oldestFingerprint: oldestFingerprint
+                oldestFingerprint: oldestFingerprint,
+                ancientFingerprint: ancientFingerprint
             ))
         }
         return (rows: rows, skippedCount: skippedCount)

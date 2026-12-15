@@ -190,8 +190,8 @@ final class OvernightRound163CaptureBackupCSVWidgetWatchNotificationTests:
     func testChingNoteVariantSameFingerprint() {
         func csv(note: String) -> String {
             """
-            Date,Description,Note,Amount,Currency,Category,Account,Type
-            2026-12-01,中國移動,\(note),128.00,HKD,訂閱,現金,expense
+            Date,Description,Note,Amount,Currency,Amount (HKD),Category,Account,Type
+            2026-12-01,中國移動,\(note),128.00,HKD,128.00,訂閱,現金,expense
             """
         }
         let simplified = ChingCSVImporter.parse(
@@ -204,13 +204,18 @@ final class OvernightRound163CaptureBackupCSVWidgetWatchNotificationTests:
         XCTAssertEqual(
             simplified.first?.fingerprint,
             traditional.first?.fingerprint)
-        // v4（previous）備註原文，的確唔同——證明舊漏網。
-        XCTAssertNotEqual(
+        // Round167：previous 而家係 v5（備註 identity，
+        // 簡繁相同）；v4（older）備註原文，的確唔同——
+        // 證明舊漏網。
+        XCTAssertEqual(
             simplified.first?.previousFingerprint,
             traditional.first?.previousFingerprint)
+        XCTAssertNotEqual(
+            simplified.first?.olderFingerprint,
+            traditional.first?.olderFingerprint)
         XCTAssertFalse(
             simplified.first?.oldestFingerprint.isEmpty ?? true)
-        // 舊庫存 v4 指紋：preview 照認重複。
+        // 舊庫存 v5 指紋：preview 照認重複。
         let preview = ChingCSVImporter.preview(
             rows: traditional,
             existingFingerprints: [],

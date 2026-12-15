@@ -560,6 +560,13 @@ enum BankMessageParser {
         if isRound161PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係審批／追繳／託管／未兌現狀態通知，未有實際交易，已忽略", "Looks like an approval / margin-call / escrow / uncleared status notice — ignored")), .failedOrDue)
         }
+        // Round165 corpus23：共享逾期未還將收取賠償／上網電價
+        // 申請審批中預計回購／集運待付款請繳付／抽籤中籤後才
+        // 扣除／維修估價確認後才收費／資助獲批將分期發放／
+        // 機票候補確認後才扣款，錢未郁以前靜默入帳。
+        if isRound165PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係逾期／審批／待付款／抽籤／估價／候補狀態通知，未有實際交易，已忽略", "Looks like an overdue / approval / unpaid / ballot / quote / waitlist status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2234,6 +2241,21 @@ enum BankMessageParser {
                                "轉入投注戶口", "转入投注户口"]),
            containsAny(lower, ["已轉入", "已转入", "轉入", "转入"]),
            !containsAny(lower, ["派彩", "獎金", "奖金"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        // Round165 corpus23 方向：跨境支付通轉入自己內地銀行
+        // 戶口係自己戶口互轉 transfer（以前 Swift 收入）。
+        if containsAny(lower, ["跨境支付通", "跨境支付通轉賬",
+                               "轉入你嘅內地銀行戶口",
+                               "轉入你的內地銀行戶口",
+                               "转入你的内地银行户口",
+                               "轉入你嘅內地戶口",
+                               "轉入你的內地戶口"]),
+           containsAny(lower, ["已成功轉入", "已轉入", "已转入",
+                               "轉入", "转入"]),
+           !containsAny(lower, ["俾家人", "俾內地家人",
+                                "收款人"]) {
             direction = .transfer
             directionAmbiguous = false
         }
@@ -22174,6 +22196,78 @@ enum BankMessageParser {
            containsAny(lower, ["支票", "cheque", "check"]),
            !containsAny(lower, ["已兌現", "已兑现", "已存入",
                                 "已入賬", "已入帳"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round165 corpus23：錢未郁狀態通知——(a) 共享物品逾期
+    /// 未還將收取賠償金；(b) 上網電價申請審批中預計回購
+    /// 收入；(c) 集運包裹待付款請於限期內繳付；(d) 活動
+    /// 抽籤結果未公布中籤後才扣除；(e) 維修估價確認後才
+    /// 收費；(f) 資助申請獲批將分期發放；(g) 機票候補訂位
+    /// 確認後才扣款。真完成字眼放行。
+    private static func isRound165PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已發放",
+            "已发放", "已扣款", "已收取"])
+        if containsAny(lower, ["逾期未還", "逾期未还",
+                               "逾期未歸還", "逾期未归还"]),
+           containsAny(lower, ["將收取", "将收取", "賠償金",
+                               "赔偿金", "請盡快歸還",
+                               "请尽快归还"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["上網電價", "上网电价",
+                               "回購收入", "回购收入"]),
+           containsAny(lower, ["審批中", "审批中", "預計",
+                               "预计", "申請中", "申请中"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "已發放", "已发放"]) {
+            return true
+        }
+        if containsAny(lower, ["待付款", "待缴付", "待繳付"]),
+           containsAny(lower, ["請於", "请于", "繳付以",
+                               "缴付以", "安排派送",
+                               "安排配送"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["抽籤", "抽签"]),
+           containsAny(lower, ["中籤後", "中签后",
+                               "結果未公布", "结果未公布",
+                               "才會扣除", "才会扣除"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["維修估價", "维修估价",
+                               "估價", "估价"]),
+           containsAny(lower, ["確認維修後", "确认维修后",
+                               "才會收費", "才会收费",
+                               "確認後才", "确认后才"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["資助申請獲批", "资助申请获批",
+                               "資助額", "资助额",
+                               "撥款申請獲批", "拨款申请获批"]),
+           containsAny(lower, ["將分期發放", "将分期发放",
+                               "分期發放", "分期发放",
+                               "將發放", "将发放"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "已發放", "已发放"]) {
+            return true
+        }
+        if containsAny(lower, ["候補訂位", "候补订位",
+                               "候補", "候补"]),
+           containsAny(lower, ["確認訂位後", "确认订位后",
+                               "才會扣款", "才会扣款",
+                               "確認後才", "确认后才"]),
+           !completed {
             return true
         }
         return false

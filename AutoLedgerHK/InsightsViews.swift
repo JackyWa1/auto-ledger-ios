@@ -528,6 +528,20 @@ enum BudgetCalculator {
         return min(1.0, max(
             0.0, doubleSpentMinor / Double(budgetMinor)))
     }
+
+    /// Round166 fuzz：預算行超支色判定。以前 budgetMinor
+    /// <= 0 一律紅——日預算啱啱歸零、今日未花（或者淨
+    /// 退款）嗰陣條空咗但顏色紅，睇落似爆晒。負預算
+    /// （本月已超支）照紅；零預算要已花 >0 先紅；正預算
+    /// 已花 >= 預算（100%）紅，同舊行為一致。NaN 唔紅。
+    static func isOverCap(
+        doubleSpentMinor: Double, budgetMinor: Int
+    ) -> Bool {
+        guard !doubleSpentMinor.isNaN else { return false }
+        if budgetMinor < 0 { return true }
+        if budgetMinor == 0 { return doubleSpentMinor > 0 }
+        return doubleSpentMinor >= Double(budgetMinor)
+    }
 }
 
 // MARK: - 共用小元件（本檔專用）
@@ -2110,9 +2124,11 @@ struct BudgetDayWeekMonthCardView: View {
                 : "—")
         let barColor: Color = hideBalances
             ? Theme.accent
-            : (budgetMinor <= 0 || doubleSpentMinor >= Double(budgetMinor)
+            : (BudgetCalculator.isOverCap(
+                doubleSpentMinor: doubleSpentMinor,
+                budgetMinor: budgetMinor)
                 ? Theme.expense
-                : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income))
+                : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income)) // Round166：零預算未花唔再紅條空扮爆晒
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(title)

@@ -818,6 +818,44 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(closure.direction, .transfer)
     }
 
+    func testRound165PendingNoticesIgnored() {
+        // 共享逾期未還將收取賠償／上網電價審批中／集運待
+        // 付款／抽籤中籤後才扣除／維修估價確認後才收費／
+        // 資助獲批將分期發放／機票候補確認後才扣款。
+        for message in [
+            "共享充電寶逾期未還，將收取賠償金 HKD 99.00，請盡快歸還",
+            "上網電價申請審批中，預計每月回購收入 HKD 1,800.00",
+            "集運包裹待付款：運費 HKD 186.00，請於3日內繳付以安排派送",
+            "馬拉松抽籤結果未公布，報名費 HKD 600.00 中籤後才會扣除",
+            "汽車維修估價 HKD 7,850.00，確認維修後才會收費",
+            "研究資助申請獲批，資助額 HKD 180,000.00 將分期發放",
+            "機票候補訂位，票價 HKD 3,280.00 確認訂位後才會扣款",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真回購收入／真資助撥款／真集運費照入。
+        XCTAssertEqual(parsed("上網電價回購收入 HKD 1,842.00 已存入你的戶口，本月發電 368 度").direction, .income)
+        XCTAssertEqual(parsed("研究資助撥款 HKD 180,000.00 已存入你的戶口，大學研究項目").amountMinor, 18000000)
+        XCTAssertEqual(parsed("集運運費 HKD 186.00 已付款，包裹重量 4.2 公斤").direction, .expense)
+    }
+
+    func testRound165Direction() {
+        // 跨境支付通轉入自己內地戶口／跨境理財通贖回轉賬；
+        // 跨境匯款匯出跟既有設計轉賬；收到內地匯款收入。
+        let own = parsed("跨境支付通轉賬 HKD 5,000.00 已成功轉入你嘅內地銀行戶口")
+        XCTAssertEqual(own.amountMinor, 500000)
+        XCTAssertEqual(own.direction, .transfer)
+        let wmc = parsed("跨境理財通贖回 HKD 52,300.00 已存入你的戶口，贖回基金單位")
+        XCTAssertEqual(wmc.amountMinor, 5230000)
+        XCTAssertEqual(wmc.direction, .transfer)
+        let remit = parsed("跨境匯款俾內地家人 CNY 3,000.00 已成功匯出，手續費 HKD 25.00")
+        XCTAssertEqual(remit.amountMinor, 300000)
+        XCTAssertEqual(remit.direction, .transfer)
+        let received = parsed("收到內地親友匯款 CNY 2,000.00 已存入你的戶口")
+        XCTAssertEqual(received.amountMinor, 200000)
+        XCTAssertEqual(received.direction, .income)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
