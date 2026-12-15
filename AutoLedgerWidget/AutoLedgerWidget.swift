@@ -1501,7 +1501,13 @@ struct LedgerProvider: TimelineProvider {
                            pendingItems: [], recentItems: [], categories: [],
                            page: 0, pendingIndex: 0,
                            displayCurrency: "HKD",
-                           hideBalances: false, isEnglish: false,
+                           hideBalances: SnapshotStore.defaults.map {
+                               SnapshotStore.snapshotBool(
+                                   $0, key: "widgetHideBalances")
+                           } ?? false,
+                           isEnglish: SnapshotStore.isEnglishValue(
+                               SnapshotStore.defaults?.string(
+                                   forKey: "widgetLanguage")),
                            isPlaceholder: true)
     }
     func getSnapshot(in context: Context, completion: @escaping (LedgerEntry) -> Void) {
@@ -1615,7 +1621,8 @@ struct LedgerWidgetView: View {
                 .padding(.horizontal, 7).padding(.vertical, 2)
                 .background(WT.orange.opacity(0.16), in: Capsule())
                 .overlay(Capsule().stroke(WT.orange.opacity(0.35), lineWidth: 1))
-                .lineLimit(1)
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .layoutPriority(1)
                 .privacySensitive()
                 .accessibilityLabel(t("待確認 \(entry.pendingCount) 筆",
                                       "\(entry.pendingCount) pending"))
@@ -1754,16 +1761,20 @@ struct LedgerWidgetView: View {
                 HStack(spacing: 6) {
                     Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
                         .font(.system(size: 15, weight: .bold)).lineLimit(1)
+                        .truncationMode(.tail)
                     // 確認金額要精確到仙，唔好四捨五入做整數俾用家確認；
                     // 方向＋收入正號一齊出，唔好同支出撈亂。
                     Text(pendingDirectionLabel(item) + " "
                          + pendingSignedMoney(item))
                         .font(.system(size: 15, weight: .bold))
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                    Spacer()
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                        .layoutPriority(2)
+                    Spacer(minLength: 0)
                     Text(t("第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
                            "Item \(entry.currentPendingPosition) / \(entry.pendingItems.count)"))
                         .font(.system(size: 11, weight: .bold))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .layoutPriority(1)
                         .foregroundStyle(Color(red: 1, green: 179.0/255, blue: 64.0/255))
                 }
                 .foregroundStyle(WT.cream)
@@ -1876,9 +1887,12 @@ struct LedgerWidgetView: View {
                                 .frame(width: 8, height: 8)
                             Text(entry.isEnglish ? cat.nameEn : cat.name)
                                 .font(.system(size: 11.5)).foregroundStyle(WT.cream).lineLimit(1)
-                            Spacer()
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
                             Text(moneyShort(cat.minor))
                                 .font(.system(size: 11.5, weight: .bold)).foregroundStyle(WT.cream)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .layoutPriority(1)
                             Text(entry.hideBalances ? "****"
                                  : "\(sharePercents[index])%")
                                 .font(.system(size: 11)).foregroundStyle(WT.muted)
@@ -1915,12 +1929,16 @@ struct LedgerWidgetView: View {
                             Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
                                 .font(.system(size: 12.5, weight: .bold))
                                 .foregroundStyle(WT.cream).lineLimit(1)
+                                .truncationMode(.tail)
                             Text(recentSubtitle(item))
                                 .font(.system(size: 9.5)).foregroundStyle(WT.muted).lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        Spacer()
+                        Spacer(minLength: 0)
                         Text((item.direction == "income" ? "+" : "") + moneyShort(item.minor))
                             .font(.system(size: 12.5, weight: .bold)).foregroundStyle(WT.cream)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .layoutPriority(1)
                     }.padding(.vertical, 3)
                     .privacySensitive()
                     .accessibilityElement(children: .combine)

@@ -181,7 +181,24 @@ struct WatchProvider: TimelineProvider {
         // 唔用假金額：全 0＋isPlaceholder，view 會 redacted 做骨架。
         return WatchEntry(date: Date(), todayMinor: 0, weekMinor: 0, monthMinor: 0,
                           budgetMinor: 0, pendingCount: 0, hideBalances: false,
-                          currency: "HKD", isEnglish: false,
+                          currency: "HKD",
+                          isEnglish: {
+                              let raw = UserDefaults(
+                                  suiteName: resolvedAppGroupID(
+                                      requested: "group.com.wong.autoledger.watch"))?
+                                  .string(forKey: "widgetLanguage") ?? ""
+                              let value = raw
+                                  .folding(options: [.widthInsensitive],
+                                           locale: nil)
+                                  .trimmingCharacters(
+                                      in: .whitespacesAndNewlines)
+                                  .lowercased()
+                                  .replacingOccurrences(
+                                      of: "_", with: "-")
+                              return value == "en"
+                                  || value.hasPrefix("en-")
+                                  || value == "english"
+                          }(),
                           isPlaceholder: true)
     }
     func getSnapshot(in context: Context, completion: @escaping (WatchEntry) -> Void) {
@@ -332,6 +349,8 @@ struct WatchWidgetView: View {
                             Text(entry.isEnglish ? "Pending \(entry.pendingCount)"
                                                  : "待確認 \(entry.pendingCount)")
                                 .font(.system(size: 10, weight: .bold)).foregroundStyle(.orange)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .layoutPriority(1)
                                 .privacySensitive()
                         }
                     }
@@ -347,6 +366,7 @@ struct WatchWidgetView: View {
                                  + (entry.hideBalances ? "****%" : "\(entry.budgetPercent)%"))
                         }
                     }.font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        .minimumScaleFactor(0.65)
                         .privacySensitive()
                     if entry.budgetMinor > 0 {
                         GeometryReader { geo in

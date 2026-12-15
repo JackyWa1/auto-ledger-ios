@@ -26,6 +26,9 @@ enum DataResetter {
         "captureNotificationsEnabled", "featureTagsEnabled", "featureNotesEnabled",
         "featureDailyNotesEnabled", "featureCalendarEnabled", "featureBudgetEnabled",
         "featureSubscriptionsEnabled", "aiAutoClassifyEnabled", "openingBalances",
+        // Area A audit：隱藏戶口／重置周期以前冇清——全重置
+        // 之後 preset 戶口照舊隱藏、新數據照舊俾舊周期截斷。
+        "hiddenAccounts", "accountResetSchedules",
         "customCategories", "customAccounts", "recurringRules", "recurringRuleFrequency",
         "cardRules", "savingsGoals", "ledgerNames", "currentLedger", "faceIDEnabled",
         "autoConfirmThresholdHKD", "trustedMerchants", "anomalyThresholdHKD",

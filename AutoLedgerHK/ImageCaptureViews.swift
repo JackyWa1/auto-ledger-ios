@@ -109,7 +109,37 @@ enum DuplicateDetector {
         "miniso": "名創優品", "matsukiyo": "松本清",
         "shell": "蜆殼油站", "cathaypacific": "國泰航空",
         "hktramways": "香港電車", "starferry": "天星小輪",
-        "pricerite": "實惠家居"
+        "pricerite": "實惠家居",
+        // v4.1.157 area B capture dedup：同一筆雙通知商戶
+        // 寫法唔同（銀行英文 descriptor／app 中文名／中文
+        // 長名）以前 canonical 唔同，疑似重複 badge 唔出、
+        // 合併 alias 證據唔成立。補常見 HK 商戶對照。
+        "譚仔三哥": "譚仔", "譚仔三哥米線": "譚仔",
+        "7仔": "7eleven", "七仔": "7eleven",
+        "麥當勞餐廳": "麥當勞", "星巴克咖啡": "星巴克",
+        "屈臣氏藥房": "屈臣氏", "萬寧藥房": "萬寧",
+        "豐澤電器": "豐澤", "百老匯電器": "百老匯",
+        "大家樂餐廳": "大家樂", "大快活餐廳": "大快活",
+        "美心西餅": "美心", "吉野家餐廳": "吉野家",
+        "一田百貨": "一田", "香港電視": "hktvmall",
+        "hktv": "hktvmall",
+        "hongkongairlines": "香港航空",
+        "hkexpress": "香港快運",
+        "cathay": "國泰航空",
+        "cathaypacificairways": "國泰航空",
+        "carousell": "旋轉拍賣",
+        "shopee": "蝦皮購物", "蝦皮": "蝦皮購物",
+        "klook": "客路", "tripcom": "攜程",
+        "攜程旅行": "攜程",
+        // 中國移動香港 canonical 會剝走香港後綴變中國移動，
+        // alias target 要對齊剝後形式先收斂到同一 key。
+        "cmhk": "中國移動",
+        "chinamobilehongkong": "中國移動",
+        "中國移動香港": "中國移動",
+        "貨拉拉": "gogovan", "順豐": "順豐速運",
+        "hongkongpost": "香港郵政",
+        "transportdepartment": "運輸署",
+        "inlandrevenuedepartment": "稅務局"
     ]
 
     /// ContinuousRound8：搜尋用商戶別名字段。疑似重複一早認得

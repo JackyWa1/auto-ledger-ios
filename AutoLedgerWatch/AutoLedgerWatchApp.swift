@@ -415,7 +415,8 @@ struct WatchContentView: View {
 
     private func statBox(_ label: String, _ minor: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.system(size: 10)).foregroundStyle(cream.opacity(0.72)).lineLimit(1)
+            Text(label).font(.system(size: 10)).foregroundStyle(cream.opacity(0.72))
+                .lineLimit(1).minimumScaleFactor(0.75)
             Text(money(minor)).font(.system(size: 14, weight: .bold))
                 .foregroundStyle(cream).lineLimit(1).minimumScaleFactor(0.65)
                 .privacySensitive()
@@ -446,6 +447,8 @@ struct WatchContentView: View {
                             .padding(.horizontal, 7).padding(.vertical, 2)
                             .background(Color.orange.opacity(0.16), in: Capsule())
                             .overlay(Capsule().stroke(Color.orange.opacity(0.35), lineWidth: 1))
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .layoutPriority(1)
                             .privacySensitive()
                             .accessibilityLabel(t("待確認 \(pendingCount) 筆",
                                                   "\(pendingCount) pending"))
@@ -484,6 +487,7 @@ struct WatchContentView: View {
                              + t("剩 ", "Left ") + money(budgetLeftMinor))
                             .fontWeight(.bold).foregroundStyle(cream)
                     }.font(.system(size: 10.5)).foregroundStyle(cream.opacity(0.72))
+                        .lineLimit(1).minimumScaleFactor(0.65)
                         .privacySensitive()
                 }
                 if showingQuickAdd {

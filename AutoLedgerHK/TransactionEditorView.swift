@@ -467,9 +467,13 @@ struct TransactionEditorView: View {
         }
         names.append(accountName)
         names.append(destinationAccount)
+        // Area A audit：隱藏戶口唔入 picker（現值除外，見
+        // deduplicatedAccountOptions）——新增交易唔應該揀到
+        // 隱藏戶口入帳之後喺戶口頁唔見。
         return AccountBalanceCalculator.deduplicatedAccountOptions(
             names,
-            preservingExact: [accountName, destinationAccount])
+            preservingExact: [accountName, destinationAccount],
+            hiddenAccounts: FeatureStore.hiddenAccounts)
     }
 
     private var amountMinor: Int? {

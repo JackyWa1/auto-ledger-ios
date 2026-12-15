@@ -594,9 +594,14 @@ enum LedgerStats {
         let sum = doubleTotals.reduce(0.0, +)
         // 總和同 grand 對唔上（有負數分類相抵／caller 傳錯）
         // 跌返逐行夾 0...100，唔扮加得埋 100（同 Int 版一致）。
+        // v4.1.157 area C：容差只可以相對——以前絕對容差
+        // 1.0，細總額（[1] 對 grand 2）差一倍都當對得上，
+        // 最大餘數法補唔足出 51%（真佔比 50%）；分類總額
+        // 係整數 minor 嘅 Double，總和同 grand 只差浮點
+        // 次序誤差，相對 1e-9 綽綽有餘。
         guard doubleTotals.allSatisfy({ $0 >= 0 && $0.isFinite }),
               abs(sum - grandDoubleTotal)
-                <= max(1.0, abs(grandDoubleTotal) * 1e-9) else {
+                <= max(abs(grandDoubleTotal) * 1e-9, 1e-9) else {
             return doubleTotals.map {
                 Int((min(max($0 / grandDoubleTotal, 0), 1) * 100)
                     .rounded())

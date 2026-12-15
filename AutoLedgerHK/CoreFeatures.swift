@@ -1258,6 +1258,11 @@ enum FeatureStore {
     /// Double(Int.max) 比較、夠大直接回 Int.max。平均數／
     /// 預算推算嗰啲 Double 除法結果一律經呢度。
     static func saturatingInt(fromDouble value: Double) -> Int {
+        // v4.1.157 area C：±inf 係飽和唔係無效——未飽和
+        // Double 總額加到溢出 inf 嗰陣以前回 0，統計／
+        // 預測總額無啦啦變零；NaN 先至回 0。
+        if value == .infinity { return Int.max }
+        if value == -.infinity { return Int.min }
         guard value.isFinite else { return 0 }
         let rounded = value.rounded()
         if rounded >= Double(Int.max) { return Int.max }
@@ -1777,8 +1782,16 @@ enum AccountBalanceCalculator {
     /// 名唔入選項（轉入 picker 會有兩個 tag "" 撞 id）。
     static func deduplicatedAccountOptions(
         _ names: [String],
-        preservingExact: Set<String> = []
+        preservingExact: Set<String> = [],
+        hiddenAccounts: [String] = []
     ) -> [String] {
+        // Area A audit：隱藏戶口唔再出現喺新增／編輯 picker
+        // （唔係隱藏完照揀到入新交易，入咗又喺戶口頁／淨資產
+        // 唔見，似唔見咗錢）；現值（編輯緊嗰筆嘅戶口／目的地）
+        // 就算隱藏都保留，唔好 picker tag 對唔上變空白。
+        let hiddenKeys = Set(hiddenAccounts
+            .filter { !isBlankAccountName($0) }
+            .map { accountIdentityKey($0) })
         var result: [String] = []
         var seenKeys: Set<String> = []
         var seenExact: Set<String> = []
@@ -1794,6 +1807,10 @@ enum AccountBalanceCalculator {
                 key = accountIdentityKey(name)
                 keyCache[name] = key
             }
+            if hiddenKeys.contains(key)
+                && !preservingExact.contains(name) {
+                continue
+            }
             if seenKeys.insert(key).inserted
                 || preservingExact.contains(name) {
                 result.append(name)
@@ -1803,8 +1820,93 @@ enum AccountBalanceCalculator {
         return result
     }
 
+    /// Area A audit：重置周期值正規化。UI 只寫 daily／monthly／
+    /// yearly，但備份／手改存檔可以帶 "Daily"／" monthly "／
+    /// 「每月」——以前 exact 對唔上就靜靜當唔重置，結餘同用戶
+    /// 設定對唔上。認唔到／none 回 nil（唔重置）。
+    static func normalizedResetSchedule(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let key = LedgerSearch
+            .strippingInvisibleFormatCharacters(raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.widthInsensitive, .caseInsensitive],
+                     locale: nil)
+        switch key {
+        case "daily", "day", "每日", "每天", "日": return "daily"
+        case "monthly", "month", "每月", "月": return "monthly"
+        case "yearly", "annual", "annually", "year", "每年", "年":
+            return "yearly"
+        default: return nil
+        }
+    }
+
+    /// 某戶口生效嘅重置周期（按身份查，唔係 exact key）：
+    /// 存檔 key 寫「Cash」／「mox」嗰陣，詳情頁以前 exact
+    /// 查唔到顯示「唔重置」，撳儲存又清唔走別名 key，改極
+    /// 都仲重置。同一身份多個 key 嗰陣定序揀（同 balances 一致）：
+    /// key 本身係正規名嘅優先，其次 key 排序第一個。
+    static func resetSchedule(
+        forAccount account: String,
+        in schedules: [String: String]
+    ) -> String? {
+        let key = accountIdentityKey(account)
+        let matches = schedules.filter {
+            !isBlankAccountName($0.key)
+                && accountIdentityKey($0.key) == key
+                && normalizedResetSchedule($0.value) != nil
+        }
+        // 同 balances() 預計嗰套定序完全一致：key 本身係
+        // 正規名嘅優先，其次 key 排序第一個——詳情頁顯示
+        // 嘅周期先係結餘實際用緊嗰個。
+        let ordered = matches.keys.sorted {
+            let leftPriority = $0 == canonicalAccountName($0) ? 0 : 1
+            let rightPriority = $1 == canonicalAccountName($1) ? 0 : 1
+            if leftPriority != rightPriority {
+                return leftPriority < rightPriority
+            }
+            return $0 < $1
+        }
+        guard let firstKey = ordered.first else { return nil }
+        return normalizedResetSchedule(matches[firstKey])
+    }
+
+    /// 寫入重置周期：清走同一身份嘅別名 key 再寫正規名
+    /// （同 updatedOpeningBalances 一把尺）；schedule 認唔到
+    /// ／none 就清走晒＝唔重置，唔留舊別名 key 繼續生效。
+    static func updatedResetSchedules(
+        _ schedules: [String: String],
+        account: String, schedule: String?
+    ) -> [String: String] {
+        let key = accountIdentityKey(account)
+        var result = schedules.filter {
+            isBlankAccountName($0.key)
+                || accountIdentityKey($0.key) != key
+        }
+        if let normalized = normalizedResetSchedule(schedule) {
+            result[canonicalAccountName(account)] = normalized
+        }
+        return result
+    }
+
+    /// 隱藏清單正規化：去實質空白（空名身份係現金，損壞
+    /// 存檔一個 "" 就會無啦啦隱藏現金、恢復行仲係空白名）、
+    /// 按身份去重保留第一次寫法（重複行喺 SwiftUI ForEach
+    /// id 撞、恢復撳一次清唔晒別名寫法）。
+    static func normalizedHiddenAccounts(
+        _ accounts: [String]
+    ) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for name in accounts where !isBlankAccountName(name) {
+            if seen.insert(accountIdentityKey(name)).inserted {
+                result.append(name)
+            }
+        }
+        return result
+    }
+
     static func resetPeriodStart(schedule: String, referenceDate: Date, calendar: Calendar = .current) -> Date? {
-        switch schedule {
+        switch normalizedResetSchedule(schedule) {
         case "daily": return calendar.startOfDay(for: referenceDate)
         case "monthly": return calendar.date(from: calendar.dateComponents([.year, .month], from: referenceDate))
         case "yearly": return calendar.date(from: calendar.dateComponents([.year], from: referenceDate))
@@ -1817,7 +1919,8 @@ enum AccountBalanceCalculator {
         knownAccounts: [String] = [],
         referenceDate: Date = Date(),
         resetSchedules: [String: String] = FeatureStore.accountResetSchedules,
-        hiddenAccounts: [String] = FeatureStore.hiddenAccounts
+        hiddenAccounts: [String] = FeatureStore.hiddenAccounts,
+        calendar: Calendar = .current
     ) -> [Balance] {
         // ContinuousRound8：totals 以身份 key 入帳，顯示名另表
         // 登記。登記優先序：knownAccounts（preset＋自訂清單，
@@ -1860,14 +1963,44 @@ enum AccountBalanceCalculator {
                 FeatureStore.convertedMinor(
                     amountMinor: opening, currencyCode: "HKD"))
         }
+        // Area A audit：重置周期起點按身份預先計一次。以前
+        // 逐筆交易逐邊 first(where:) 掃成個 schedules dict，
+        // 仲逐個 key 做 accountIdentityKey folding——5000 筆
+        // 交易開戶口頁就係幾萬次 folding。同 resetSchedule
+        // 同一把尺定序（正規名 key 優先、其次排序），同一
+        // 身份別名 key 寫唔同周期唔再跟 Dictionary 次序隨機。
+        var resetStartByKey: [String: Date] = [:]
+        var resetKeyPriority: [String: Int] = [:]
+        for account in resetSchedules.keys.sorted() {
+            guard !isBlankAccountName(account),
+                  let schedule = normalizedResetSchedule(
+                    resetSchedules[account]),
+                  let start = resetPeriodStart(
+                    schedule: schedule,
+                    referenceDate: referenceDate,
+                    calendar: calendar)
+            else { continue }
+            let key = accountIdentityKey(account)
+            let priority = account == canonicalAccountName(account)
+                ? 0 : 1
+            if let existing = resetKeyPriority[key],
+               existing <= priority {
+                continue
+            }
+            resetKeyPriority[key] = priority
+            resetStartByKey[key] = start
+        }
         for transaction in transactions
         where transaction.status == .confirmed && !transaction.isTrashed
             && transaction.createdAt <= referenceDate {
             let converted = FeatureStore.convertedMinor(for: transaction)
             let source = register(transaction.accountName)
             func include(_ key: String) -> Bool {
-                guard let sched = resetSchedules.first(where: { accountIdentityKey($0.key) == key })?.value,
-                      let start = resetPeriodStart(schedule: sched, referenceDate: referenceDate) else { return true }
+                guard let start = resetStartByKey[key] else {
+                    return true
+                }
+                // 邊界：周期第一刻（00:00:00）嗰筆計入新周期，
+                // 前一秒嗰筆唔計（舊交易保留，唔入結餘）。
                 return transaction.createdAt >= start
             }
             switch transaction.direction {
@@ -1891,7 +2024,11 @@ enum AccountBalanceCalculator {
                 }
             }
         }
-        let hiddenKeys = Set(hiddenAccounts.map { accountIdentityKey($0) })
+        // 實質空白隱藏項唔算（空名身份係現金，見
+        // normalizedHiddenAccounts）——損壞存檔唔好隱藏現金。
+        let hiddenKeys = Set(hiddenAccounts
+            .filter { !isBlankAccountName($0) }
+            .map { accountIdentityKey($0) })
         return totals.filter { !hiddenKeys.contains($0.key) }
             .map { Balance(name: displayNames[$0.key] ?? $0.key,
                            balanceMinor: $0.value) }
@@ -1959,12 +2096,22 @@ enum AccountBalanceCalculator {
         transactions: [LedgerTransaction],
         openingBalances: [String: Int] = FeatureStore.openingBalances,
         knownAccounts: [String] = [],
-        referenceDate: Date = Date()
+        referenceDate: Date = Date(),
+        resetSchedules: [String: String] = FeatureStore.accountResetSchedules,
+        calendar: Calendar = .current
     ) -> Int {
+        // Area A audit：指名查某個戶口（LocalAI「PayMe 結餘
+        // 幾多」）要答真結餘——以前 balances() 預設篩走隱藏
+        // 戶口，查隱藏戶口永遠答 $0，似啲錢唔見咗。隱藏只係
+        // 唔入戶口頁清單／淨資產合計，指名問照答（重置周期
+        // 照跟，同戶口頁結餘同一把尺）。
         balances(transactions: transactions,
                  openingBalances: openingBalances,
                  knownAccounts: knownAccounts,
-                 referenceDate: referenceDate)
+                 referenceDate: referenceDate,
+                 resetSchedules: resetSchedules,
+                 hiddenAccounts: [],
+                 calendar: calendar)
             .first { matchesAccount($0.name, account) }?
             .balanceMinor ?? 0
     }
@@ -2182,8 +2329,14 @@ enum ForecastCalculator {
         doubleSamples: [Double]
     ) -> Double {
         guard !doubleSamples.isEmpty else { return 0 }
-        let mean = doubleSamples.reduce(0.0, +)
-            / Double(doubleSamples.count)
+        let count = Double(doubleSamples.count)
+        let sum = doubleSamples.reduce(0.0, +)
+        // v4.1.157 area C：樣本加總溢出 inf（幾個月真額
+        // 各接近 Double 上限）以前平均回 0，預測跟住
+        // 變零；溢出嗰陣逐個先除再加，平均照計到。
+        let mean = sum.isFinite
+            ? sum / count
+            : doubleSamples.reduce(0.0) { $0 + $1 / count }
         return mean.isFinite ? mean.rounded(.towardZero) : 0
     }
 
@@ -4124,6 +4277,10 @@ extension LedgerBackupFile {
         case subscriptionIgnoredKeys, subscriptionHiddenReminderKeys
         case subscriptionExpiryDates, cardRemindDays, cardRemindDaysList, cardPaidCycles
         case recurringRuleFrequency, preferences
+        // Area A audit：隱藏戶口／結餘重置周期以前唔喺
+        // CodingKeys，備份還原完隱藏嘅戶口全部現返身、
+        // 重置設定唔見晒，淨資產即刻變另一個數。
+        case hiddenAccounts, accountResetSchedules
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -4145,14 +4302,45 @@ extension LedgerBackupFile {
         // Overnight round69 fuzz5：期初結餘整數寫法容忍
         // 12800.0／"12800"（同交易金額一致），一格寫法
         // 唔同唔好成份備份拒絕；非整數照舊 throw。
-        openingBalances = try container.decodeIfPresent(
+        // v4.1.157 area C：記低核心欄實際有冇出現（見
+        // presentCoreFields）——缺欄／null 同真空值分開，
+        // 覆寫還原缺欄保留現有，唔成份清走。
+        let decodedOpeningBalances = try container.decodeIfPresent(
             [String: BackupFlexibleMinor].self,
             forKey: .openingBalances)?
-            .mapValues { $0.value } ?? [:]
-        customCategories = try container.decodeIfPresent([CustomCategory].self, forKey: .customCategories) ?? []
-        recurringRules = try container.decodeIfPresent([RecurringRule].self, forKey: .recurringRules) ?? []
-        cardRules = try container.decodeIfPresent([CardRule].self, forKey: .cardRules) ?? []
-        savingsGoals = try container.decodeIfPresent([SavingsGoal].self, forKey: .savingsGoals) ?? []
+            .mapValues { $0.value }
+        openingBalances = decodedOpeningBalances ?? [:]
+        let decodedCustomCategories = try container
+            .decodeIfPresent([CustomCategory].self,
+                             forKey: .customCategories)
+        customCategories = decodedCustomCategories ?? []
+        let decodedRecurringRules = try container
+            .decodeIfPresent([RecurringRule].self,
+                             forKey: .recurringRules)
+        recurringRules = decodedRecurringRules ?? []
+        let decodedCardRules = try container
+            .decodeIfPresent([CardRule].self, forKey: .cardRules)
+        cardRules = decodedCardRules ?? []
+        let decodedSavingsGoals = try container
+            .decodeIfPresent([SavingsGoal].self,
+                             forKey: .savingsGoals)
+        savingsGoals = decodedSavingsGoals ?? []
+        presentCoreFields = []
+        if decodedOpeningBalances != nil {
+            presentCoreFields.insert("openingBalances")
+        }
+        if decodedCustomCategories != nil {
+            presentCoreFields.insert("customCategories")
+        }
+        if decodedRecurringRules != nil {
+            presentCoreFields.insert("recurringRules")
+        }
+        if decodedCardRules != nil {
+            presentCoreFields.insert("cardRules")
+        }
+        if decodedSavingsGoals != nil {
+            presentCoreFields.insert("savingsGoals")
+        }
         // Overnight round79 fuzz6：清單／對應表元素型別
         // 變體（ledgers [123]、預算 "1000"、匯率 "7.8"、
         // 提醒日數 "3"）以前成份拒絕或者成欄 lossy
@@ -4216,6 +4404,13 @@ extension LedgerBackupFile {
             [String: BackupFlexibleString].self,
             .recurringRuleFrequency)?.mapValues { $0.value }
         preferences = lossy(BackupPreferences.self, .preferences)
+        // 舊備份冇呢兩欄就 nil，還原保留現有值唔清走。
+        hiddenAccounts = lossy(
+            [BackupFlexibleString].self, .hiddenAccounts)?
+            .map { $0.value }
+        accountResetSchedules = lossy(
+            [String: BackupFlexibleString].self,
+            .accountResetSchedules)?.mapValues { $0.value }
     }
 }
 
@@ -4258,6 +4453,21 @@ struct LedgerBackupFile: Codable {
     var cardPaidCycles: [String]? = nil
     var recurringRuleFrequency: [String: String]? = nil
     var preferences: BackupPreferences? = nil
+    /// Area A audit：隱藏戶口清單＋每戶口結餘重置周期
+    /// （daily／monthly／yearly）。Optional 同 Round23
+    /// 新欄同一語意：舊備份 nil 保留現有，新備份俾舊版
+    /// app 讀會忽略未知欄，唔使升 version。
+    var hiddenAccounts: [String]? = nil
+    var accountResetSchedules: [String: String]? = nil
+    /// v4.1.157 area C：核心設定欄（期初結餘／自訂分類／
+    /// 定期規則／卡規則／儲蓄目標）喺備份檔入面實際有
+    /// 冇出現。呢幾欄非 optional，缺欄解碼跌返空值，
+    /// 以前同「用戶真係清空咗」分唔開，舊版／手改備份
+    /// 覆寫還原會將現有設定成份清走（同 customAccounts
+    /// ／Round23 新欄「冇欄保留現有」唔一致）。唔入
+    /// CodingKeys，唔會寫入備份檔；程式砌嘅備份預設
+    /// 空 set，還原路徑只經 decode，唔受影響。
+    var presentCoreFields: Set<String> = []
 }
 
 /// v4.1.6：還原模式。merge = 交易去重插入＋單調同步（確認／
@@ -4363,7 +4573,10 @@ enum BackupHelper {
             cardRemindDaysList: CardRepaymentHelper.remindDaysListByRuleID,
             cardPaidCycles: Array(CardRepaymentHelper.paidCycleKeys).sorted(),
             recurringRuleFrequency: RecurringFrequencyStore.map,
-            preferences: BackupPreferences.current()
+            preferences: BackupPreferences.current(),
+            hiddenAccounts: AccountBalanceCalculator
+                .normalizedHiddenAccounts(FeatureStore.hiddenAccounts),
+            accountResetSchedules: FeatureStore.accountResetSchedules
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -4929,6 +5142,9 @@ enum BackupHelper {
         backup.cardPaidCycles = cappedList(backup.cardPaidCycles, 5_000)
         backup.recurringRuleFrequency = cappedDict(
             backup.recurringRuleFrequency, 1_000)
+        backup.hiddenAccounts = cappedList(backup.hiddenAccounts, 1_000)
+        backup.accountResetSchedules = cappedDict(
+            backup.accountResetSchedules, 1_000)
         // Overnight round59：round46 只封數量、冇封每項
         // 長度——損壞備份 5000 個幾 MB 信任商戶／學習
         // 規則 value 照樣成份寫入 UserDefaults。字串
@@ -4967,6 +5183,9 @@ enum BackupHelper {
             backup.cardPaidCycles, 512)
         backup.recurringRuleFrequency = cappedStrings(
             backup.recurringRuleFrequency, keyLimit: 200, valueLimit: 32)
+        backup.hiddenAccounts = cappedItems(backup.hiddenAccounts, 200)
+        backup.accountResetSchedules = cappedStrings(
+            backup.accountResetSchedules, keyLimit: 200, valueLimit: 32)
         backup.allTags = cappedItems(backup.allTags, 100)
         if let rates = backup.exchangeRates {
             backup.exchangeRates = rates.filter {
@@ -5036,6 +5255,55 @@ enum BackupHelper {
         let incomingExpiry = backup.subscriptionExpiryDates?.filter {
             $0.value.isFinite
         }
+        // Area A audit：隱藏清單去空白／身份去重；重置周期
+        // 只收認得嘅值並正規化、同一身份別名 key 定序去重
+        // （同 balances 一把尺），損壞備份唔好寫入 "weekly"
+        // 之類永遠唔生效又清唔走嘅設定。
+        let incomingHidden = backup.hiddenAccounts.map {
+            AccountBalanceCalculator.normalizedHiddenAccounts($0)
+        }
+        var incomingResetSchedules: [String: String]? = nil
+        if let schedules = backup.accountResetSchedules {
+            var cleaned: [String: String] = [:]
+            for account in schedules.keys.sorted() {
+                guard !AccountBalanceCalculator
+                        .isBlankAccountName(account),
+                      let schedule = AccountBalanceCalculator
+                        .normalizedResetSchedule(schedules[account])
+                else { continue }
+                let name = AccountBalanceCalculator
+                    .canonicalAccountName(account)
+                // 正規名 key 贏別名 key（排序後逐個寫，
+                // 別名先寫、正規名後寫覆蓋；兩個都係別名
+                // 就排序第一個贏，唔俾後嚟嘅冚走）。
+                let existingIsCanonical = cleaned.keys.contains {
+                    AccountBalanceCalculator.accountIdentityKey($0)
+                        == AccountBalanceCalculator
+                            .accountIdentityKey(name)
+                        && $0 == AccountBalanceCalculator
+                            .canonicalAccountName($0)
+                }
+                if account == name {
+                    for key in cleaned.keys.filter({
+                        AccountBalanceCalculator.accountIdentityKey($0)
+                            == AccountBalanceCalculator
+                                .accountIdentityKey(name)
+                    }) {
+                        cleaned.removeValue(forKey: key)
+                    }
+                    cleaned[name] = schedule
+                } else if !existingIsCanonical,
+                          !cleaned.keys.contains(where: {
+                              AccountBalanceCalculator
+                                  .accountIdentityKey($0)
+                                  == AccountBalanceCalculator
+                                      .accountIdentityKey(name)
+                          }) {
+                    cleaned[account] = schedule
+                }
+            }
+            incomingResetSchedules = cleaned
+        }
 
         switch mode {
         case .overwrite:
@@ -5095,6 +5363,12 @@ enum BackupHelper {
             if let frequency = backup.recurringRuleFrequency {
                 RecurringFrequencyStore.map = frequency
             }
+            if let hidden = incomingHidden {
+                FeatureStore.hiddenAccounts = hidden
+            }
+            if let schedules = incomingResetSchedules {
+                FeatureStore.accountResetSchedules = schedules
+            }
             backup.preferences?.apply()
         case .merge:
             FeatureStore.learnedMap = mergedDict(
@@ -5152,6 +5426,23 @@ enum BackupHelper {
                 Array(CardRepaymentHelper.paidCycleKeys), backup.cardPaidCycles))
             RecurringFrequencyStore.map = mergedDict(
                 RecurringFrequencyStore.map, backup.recurringRuleFrequency)
+            // 合併：隱藏清單 union（身份去重）；重置周期只補
+            // 本地未設定過嘅戶口，唔覆寫本地揀咗嘅周期。
+            FeatureStore.hiddenAccounts = AccountBalanceCalculator
+                .normalizedHiddenAccounts(unionList(
+                    FeatureStore.hiddenAccounts, incomingHidden))
+            if let schedules = incomingResetSchedules {
+                var merged = FeatureStore.accountResetSchedules
+                for (account, schedule) in schedules
+                where AccountBalanceCalculator.resetSchedule(
+                    forAccount: account, in: merged) == nil {
+                    merged = AccountBalanceCalculator
+                        .updatedResetSchedules(
+                            merged, account: account,
+                            schedule: schedule)
+                }
+                FeatureStore.accountResetSchedules = merged
+            }
             // 偏好設定合併唔套用（見 BackupPreferences）。
         }
     }
@@ -5489,23 +5780,48 @@ enum BackupHelper {
         switch mode {
         case .overwrite:
             // Overnight round18：覆寫都經消毒（見 sanitizers）。
-            FeatureStore.openingBalances = normalizedOpeningBalances(
-                backup.openingBalances)
-            FeatureStore.customCategories = normalizedCustomCategories(
-                backup.customCategories)
-            FeatureStore.recurringRules = normalizedRecurringRules(
-                backup.recurringRules)
-            FeatureStore.cardRules = normalizedCardRules(
-                backup.cardRules)
-            FeatureStore.savingsGoals = normalizedSavingsGoals(
-                backup.savingsGoals)
+            // v4.1.157 area C：備份檔冇嗰欄（舊版／手改）
+            // 保留現有，唔好當真空值成份清走（見
+            // presentCoreFields）；欄有出現（包括真空）
+            // 照覆寫。
+            if backup.presentCoreFields.contains("openingBalances") {
+                FeatureStore.openingBalances =
+                    normalizedOpeningBalances(backup.openingBalances)
+            }
+            if backup.presentCoreFields.contains("customCategories") {
+                FeatureStore.customCategories =
+                    normalizedCustomCategories(backup.customCategories)
+            }
+            if backup.presentCoreFields.contains("recurringRules") {
+                FeatureStore.recurringRules =
+                    normalizedRecurringRules(backup.recurringRules)
+            }
+            if backup.presentCoreFields.contains("cardRules") {
+                FeatureStore.cardRules =
+                    normalizedCardRules(backup.cardRules)
+            }
+            if backup.presentCoreFields.contains("savingsGoals") {
+                FeatureStore.savingsGoals =
+                    normalizedSavingsGoals(backup.savingsGoals)
+            }
             if !backupLedgers.isEmpty {
-                FeatureStore.ledgers = backupLedgers
+                // v4.1.157 area C：備份係逐帳本匯出，覆寫
+                // 以前成份帳本清單換做備份嗰一個，其他
+                // 帳本交易冇刪但帳本名冇咗，變孤兒入唔返
+                // （同「備份以外交易唔刪」承諾矛盾）。仲有
+                // 交易（連垃圾桶）嘅帳本保留入清單；冇
+                // 交易又唔喺備份嘅空帳本照覆寫清走。
+                let transactionLedgerNames =
+                    ((try? context.fetch(descriptor)) ?? existing)
+                    .map { $0.ledgerName }
+                let finalLedgers = FeatureStore.normalizedLedgers(
+                    backupLedgers + transactionLedgerNames)
+                FeatureStore.ledgers = finalLedgers
                 // 目前帳本唔喺新清單入面就切去第一個，唔好指向唔存在嘅帳本
                 // （帳目頁會空白、新交易入咗幽靈帳本）。
                 if FeatureStore.canonicalLedgerName(
-                    FeatureStore.currentLedger, among: backupLedgers) == nil {
-                    FeatureStore.currentLedger = backupLedgers[0]
+                    FeatureStore.currentLedger, among: finalLedgers) == nil {
+                    FeatureStore.currentLedger = finalLedgers[0]
                 }
             }
             // 舊備份冇 customAccounts（nil）就保留現有戶口，唔清走。
@@ -5745,6 +6061,12 @@ enum StatementImporter {
         // 兩樣都等 save 成功先套用，save 失敗 rollback 唔留手尾。
         var importedTags: [String: [String]] = [:]
         var importedLedgerNames: [String] = []
+        // v4.1.157 area C：匯出指紋係交易身份，同一檔
+        // 出現兩次（複製行／兩份匯出黐埋）以前兩筆都
+        // 入，庫入面兩筆同指紋，備份還原／標籤 sidecar
+        // 對唔準邊筆。月結單指紋冇身份語意，相同真
+        // 交易照 multiset 入兩筆，唔受影響。
+        var seenExportedFingerprints: Set<String> = []
         for line in lines[startIndex...] {
             let fields = splitCSVLine(
                 line, forcedDelimiter: headerDelimiter)
@@ -5806,7 +6128,11 @@ enum StatementImporter {
             // 去重查邊個指紋撞中，標籤就掛去嗰個指紋（舊版
             // 月結單指紋入庫嘅交易都掛得返）。
             var duplicateFingerprint: String? = nil
-            if (remainingFingerprints[fingerprint] ?? 0) > 0 {
+            if let exportedFingerprint = exportedFingerprint,
+               !seenExportedFingerprints
+                .insert(exportedFingerprint).inserted {
+                duplicateFingerprint = exportedFingerprint
+            } else if (remainingFingerprints[fingerprint] ?? 0) > 0 {
                 duplicateFingerprint = fingerprint
             } else if (remainingFingerprints[statementFingerprintValue] ?? 0) > 0 {
                 // 指紋欄俾人改過／舊版匯入用月結單指紋入咗庫。
@@ -5829,7 +6155,11 @@ enum StatementImporter {
                 importedTags[tagKey] = merged
             }
             if let duplicateFingerprint = duplicateFingerprint {
-                remainingFingerprints[duplicateFingerprint, default: 0] -= 1
+                // 同檔重複身份嗰種冇消耗庫入面筆數，唔好扣到負數。
+                if (remainingFingerprints[duplicateFingerprint] ?? 0) > 0 {
+                    remainingFingerprints[duplicateFingerprint,
+                                          default: 0] -= 1
+                }
                 duplicates += 1
                 continue
             }

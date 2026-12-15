@@ -296,6 +296,19 @@ enum BankMessageParser {
         if isHousingRetailSocialNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係住屋／票務／強積金／稅款／夾錢狀態通知，未有實際交易，已忽略", "Looks like a housing / ticketing / MPF / tax / bill-splitting status notice — ignored")), .failedOrDue)
         }
+        // v4.1.157 area B (r) 交通／公用事業／醫療保險／
+        // 教育／旅遊／薪酬股息發票未郁錢通知：全月通續購
+        // 提醒請於到期前續購、隧道費收費表將於下月生效、
+        // 停電補償將於下期賬單抵扣、保險預先批核住院保障
+        // 上限請出院結算、學校取錄通知全年學費請回覆接受
+        // 學位、行程提醒房價每晚請辦理入住、股息已宣派
+        // 每股將於下月派付、發票已發出等待客戶付款。以前
+        // 當支出／收入／轉賬靜默入帳，真郁錢嗰陣雙重計算
+        // （股息宣派仲拎每股 HKD 0.85 當收入）。守衛自己
+        // 認完成字眼放行，control 唔吞。
+        if isV157bTransportUtilityNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係交通／公用事業／保險／教育／旅遊／股息發票狀態通知，未有實際交易，已忽略", "Looks like a transport / utility / insurance / education / travel / dividend-invoice status notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -2653,6 +2666,76 @@ enum BankMessageParser {
                                 "已透過轉數快支付",
                                 "已通过转数快支付"]) {
             direction = .income
+            directionAmbiguous = false
+        }
+        // v4.1.157 area B：交通公用醫療教育旅遊薪酬銀行
+        // 混合方向覆寫。工會會費已從薪金扣除係扣糧支出
+        // （以前俾薪金拗收入，強積金供款從薪金扣除照舊
+        // 轉賬唔入）；供應商貨款已透過轉數快支付係入貨
+        // 支出（以前跌轉賬待確認）；信用卡／海外簽賬已
+        // 入賬夾商戶／可用額度／匯率折合係簽賬支出（以
+        // 前俾入賬／額度拗收入／轉賬，退款回贈已存入照
+        // 舊收入）；消費已扣除夾享現金回贈最高回贈係俾
+        // 出去嗰筆（以前俾回贈拗收入，回贈已存入照舊）。
+        if containsAny(lower, ["工會會費", "工会会费",
+                               "會費", "会费",
+                               "保險費", "保险费"]),
+           containsAny(lower, ["已從薪金扣除",
+                               "已从薪金扣除",
+                               "從薪金扣除", "从薪金扣除",
+                               "deducted from salary"]),
+           !containsAny(lower, ["強積金", "强积金",
+                                "供款", "退款",
+                                "已退回"]),
+           // 薪金已存入夾會費扣除明細入帳係出糧收入，
+           // 會費只係明細，唔好拗走成筆方向。
+           !(containsAny(lower, ["薪金", "工資", "工资"])
+             && containsAny(lower, ["已存入", "已入賬",
+                                    "已入帐", "已收到"])) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["供應商貨款", "供应商货款",
+                               "供應商", "供应商",
+                               "入貨成本", "入货成本"]),
+           containsAny(lower, ["已透過轉數快支付",
+                               "已通过转数快支付",
+                               "已支付", "已付款",
+                               "付款成功", "已送出"]),
+           !containsAny(lower, ["已存入", "已收到",
+                                "已入賬", "退款",
+                                "已退回"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["信用卡簽賬", "信用卡签账",
+                               "海外簽賬", "海外签账",
+                               "簽賬", "签账",
+                               "簽帳", "签帐"]),
+           containsAny(lower, ["已入賬", "已入帐",
+                               "入賬", "入帐",
+                               "商戶", "商户"]),
+           !containsAny(lower, ["退款", "已退回",
+                                "回贈已存入",
+                                "回赠已存入",
+                                "還款", "还款",
+                                "refund"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["消費", "消费",
+                               "簽賬", "签账"]),
+           containsAny(lower, ["已扣除", "已自動扣除",
+                               "已自动扣除",
+                               "已扣賬", "已扣帐"]),
+           containsAny(lower, ["現金回贈", "现金回赠",
+                               "回贈", "回赠",
+                               "cashback"]),
+           !containsAny(lower, ["回贈已存入",
+                                "回赠已存入",
+                                "已存入你的",
+                                "退款", "已退回"]) {
+            direction = .expense
             directionAmbiguous = false
         }
         // Parser round9：PPS／EPS／ATM 繳費渠道完成
@@ -6791,6 +6874,11 @@ enum BankMessageParser {
                               // 俾咗嘅訂金或者尾款，唔係每圍價、
                               // 總額或者尚欠嗰截。
                               "訂金", "尾款", "已付訂金", "已付金額",
+                              // v4.1.157 area B：尾數同夾錢份額
+                              // 一樣係今次實際俾嗰截，唔係訂金
+                              // 或者成枱總額。
+                              "尾數", "尾数", "份額", "份额",
+                              "你的份額", "你的份额",
                               // Round26：託嬰／月子中心明細
                               // 按金同訂金一樣係實際俾咗嗰筆。
                               "按金", "已付按金",
@@ -6861,9 +6949,25 @@ enum BankMessageParser {
         // HKD 237,760 已付款」入面，已付訂金係之前俾咗嘅舊數，
         // 今次入帳係尾款；有尾款＋明確完成字眼嗰陣，已付訂金
         // 標籤扣分（排喺訂金加分之前，距離相同先贏）。
-        let hasPaidTailLabel = fullLower.contains("尾款")
+        // v4.1.157 area B：「訂金 HKD 2,000 已付，今次
+        // 支付尾數 HKD 6,000 已扣除」尾數寫法同尾款一樣，
+        // 訂金係舊數；有合共總額嗰陣入帳係合共，唔入呢度
+        // 免得尾數贏合共。
+        // 尾數／尾款後面真係有金額先算明細分項；「訂金
+        // 已支付，尾數簽約時支付」尾數冇金額，訂金就係
+        // 今次入帳嗰筆，唔可以扣分扣到成條忽略。
+        let hasTailAmount = fullLower.range(
+            of: "(尾款|尾數|尾数)[^0-9]{0,12}(hkd|hk\\$|\\$|[0-9])",
+            options: .regularExpression) != nil
+        let hasTotalAmount = fullLower.range(
+            of: "(合共|總共|合計|合计)[^0-9]{0,12}(hkd|hk\\$|\\$|[0-9])",
+            options: .regularExpression) != nil
+        let hasPaidTailLabel = hasTailAmount
             && containsAny(fullLower, ["已付款", "付款成功",
-                                       "已扣賬", "已扣款"])
+                                       "已扣賬", "已扣款",
+                                       "已扣除", "已支付",
+                                       "今次支付"])
+            && !hasTotalAmount
         // Round66：有部分退款／沖正／拒付標籤嗰陣，原交易
         // 全額標籤扣分（原交易 HKD 100，部分退款 HKD 30
         // 入帳係 30）；冇退款生命週期字眼嗰陣原價照舊跟
@@ -6901,7 +7005,14 @@ enum BankMessageParser {
                    "原金額", "original transaction", "original amount",
                    "purchase amount"]
                 : [], -40),
-            (hasPaidTailLabel ? ["已付訂金", "已付金額", "已付按金"] : [], -40),
+            (hasPaidTailLabel ? ["已付訂金", "已付金額", "已付按金",
+                                 "訂金", "订金"] : [], -40),
+            // v4.1.157 area B probe：訂金＋尾數＋合共明細
+            // 入帳係合共總額，訂金／尾數係分項扣分（尾數
+            // 加咗 netPay +40 之後以前贏合共，揀錯分項）。
+            (hasTotalAmount
+                ? ["訂金", "订金", "尾數", "尾数",
+                   "尾款"] : [], -40),
             // Overnight round105 probe：有實際繳付／實付標籤
             // 嗰陣，合共係寬減前總額唔係俾出去嗰截，扣分
             // （排 netPayKeywords 之前，距離相同先贏）；冇
@@ -21434,6 +21545,112 @@ enum BankMessageParser {
            containsAny(lower, ["夾錢", "夹钱",
                                "請盡快支付", "请尽快支付",
                                "請支付", "请支付"]) {
+            return true
+        }
+        return false
+    }
+
+    /// v4.1.157 area B：交通／公用事業／醫療保險／教育／
+    /// 旅遊／薪酬股息發票未郁錢通知（新 corpus 180 條）：
+    /// (a) 全月通／月票續購提醒請於到期前續購——未續未俾
+    /// （續購已扣除夾提醒照入）；(b) 隧道費／車費收費表
+    /// 將於下月生效——價目表唔係扣咗嘅錢（隧道費已扣除
+    /// 夾收費表照入）；(c) 停電補償將於下期賬單抵扣——
+    /// 未抵扣未入賬（補償已存入照入收入）；(d) 保險預先
+    /// 批核住院保障上限請出院結算——批核上限唔係索償
+    /// （索償已存入夾預先批核照入）；(e) 學校取錄通知
+    /// 全年學費請回覆接受學位——未接受未俾（學費已繳付
+    /// 夾取錄通知照入）；(f) 行程提醒房價每晚請辦理入住
+    /// ——未結賬（房費已扣除夾行程提醒照入）；(g) 股息
+    /// 已宣派每股將於下月派付——未派付，每股金額唔係
+    /// 入賬額（股息已派付存入照入）；(h) 發票已發出等待
+    /// 客戶付款——未收到（發票款項已存入照入）。全部自己
+    /// 認完成字眼放行。
+    private static func isV157bTransportUtilityNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["已付款", "付款成功", "已扣除",
+                               "已自動扣除", "已扣賬", "已繳付",
+                               "已轉賬", "已存入", "已入賬",
+                               "已退回", "已收到", "已送出",
+                               "已支付", "已派付", "派付成功",
+                               "實際支付", "實際扣除",
+                               "實際存入", "成功繳付",
+                               "繳付成功", "paid successfully",
+                               "payment successful",
+                               "has been deducted",
+                               "deducted from your",
+                               "credited to your",
+                               "charged to your",
+                               "信用卡扣除", "八達通扣除",
+                               "八达通扣除"]) {
+            return false
+        }
+        if containsAny(lower, ["全月通", "月票", "月費通",
+                               "monthly pass"]),
+           containsAny(lower, ["續購提醒", "续购提醒",
+                               "請於到期前續購",
+                               "请于到期前续购",
+                               "到期前續購", "到期前续购",
+                               "renewal reminder"]) {
+            return true
+        }
+        if containsAny(lower, ["收費表", "收费表",
+                               "收費標準", "收费标准",
+                               "fare table", "toll table"]),
+           containsAny(lower, ["將於", "将于", "生效",
+                               "下月", "effective"]) {
+            return true
+        }
+        if containsAny(lower, ["停電補償", "停电补偿",
+                               "補償", "补偿",
+                               "compensation"]),
+           containsAny(lower, ["將於下期", "将于下期",
+                               "下期賬單抵扣",
+                               "下期帐单抵扣",
+                               "將抵扣", "将抵扣",
+                               "will be credited"]) {
+            return true
+        }
+        if containsAny(lower, ["預先批核", "预先批核",
+                               "預先批準", "pre-approval",
+                               "preapproval"]),
+           containsAny(lower, ["保障上限", "上限",
+                               "請出院時結算",
+                               "请出院时结算",
+                               "結算", "结算"]) {
+            return true
+        }
+        if containsAny(lower, ["取錄通知", "取录通知",
+                               "錄取通知", "录取通知",
+                               "admission offer"]),
+           containsAny(lower, ["學費", "学费",
+                               "接受學位", "接受学位",
+                               "回覆接受", "回复接受"]) {
+            return true
+        }
+        if containsAny(lower, ["行程提醒", "入住提醒",
+                               "itinerary reminder"]),
+           containsAny(lower, ["房價", "房价", "每晚",
+                               "辦理入住", "办理入住",
+                               "per night"]) {
+            return true
+        }
+        if containsAny(lower, ["股息", "派息", "dividend"]),
+           containsAny(lower, ["已宣派", "宣派",
+                               "將於下月派付",
+                               "将于下月派付",
+                               "將派付", "将派付",
+                               "declared"]) {
+            return true
+        }
+        if containsAny(lower, ["發票已發出", "发票已发出",
+                               "發票已寄出", "invoice sent",
+                               "invoice issued"]),
+           containsAny(lower, ["等待客戶付款",
+                               "等待客户付款",
+                               "等待付款", "尚未收到",
+                               "awaiting payment"]) {
             return true
         }
         return false
