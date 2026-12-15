@@ -356,7 +356,10 @@ struct ContentView: View {
 
     private var mainTabs: some View {
         TabView(selection: $selectedTab) {
-            LedgerView()
+            // Round140：widget 快照要全表（包垃圾桶）計
+            // occurrence 編號池，LedgerView 自己嘅 query
+            // 濾走垃圾桶，傳 ContentView 嗰份入去。
+            LedgerView(widgetTransactions: allTransactions)
                 .tabItem { Label(AppLanguage.text("帳目", "Ledger", code: appLanguage), systemImage: "list.bullet.rectangle.fill") }
                 .tag(0)
             StatsView()
@@ -380,6 +383,17 @@ struct ContentView: View {
 // MARK: - 帳目
 
 struct LedgerView: View {
+    // Round140：widget 快照專用全表（包垃圾桶，見
+    // ContentView 傳入）。occurrence 編號池要包已忽略
+    // 孖生筆先至同 widget performer／排隊匹配同一把
+    // 尺；以前用 LedgerView 濾走垃圾桶嘅 query 計快照，
+    // 忽略咗第 0 筆之後第 1 筆編號移位做 0，widget
+    // 撳確認會對去垃圾桶嗰筆成個動作丟棄。
+    var widgetTransactions: [LedgerTransaction] = []
+    private var snapshotTransactions: [LedgerTransaction] {
+        widgetTransactions.isEmpty
+            ? transactions : widgetTransactions
+    }
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -466,6 +480,15 @@ struct LedgerView: View {
         LedgerFormat.month(byAdding: monthOffset, to: Date())
     }
 
+    /// Round135：月份導航上限 = 目前帳本最新交易月份（最少今
+    /// 個月）。未來日期已確認交易以前去唔到嗰個月（見
+    /// LedgerMonthNavigation）。
+    private var maxMonthOffset: Int {
+        LedgerMonthNavigation.maxMonthOffset(
+            latestTransactionDate: ledgerTransactions
+                .map { $0.createdAt }.max())
+    }
+
     private var ledgerTransactions: [LedgerTransaction] {
         transactions.filter { FeatureStore.ledgerMatches($0.ledgerName, currentLedger) }
     }
@@ -479,7 +502,14 @@ struct LedgerView: View {
     /// 批次確認對象（唔使核對嗰啲）。待確認 section 嘅掣同
     /// List 層 dialog 共用同一份，唔好兩邊各計一次對唔上。
     private var batchConfirmablePending: [LedgerTransaction] {
-        PendingQueue.batchConfirmable(pendingTransactions)
+        // Round136 效能：pendingTransactions 已經係
+        // PendingQueue.ordered 嘅 FIFO 隊列，唔好再經
+        // batchConfirmable 將成條隊列 filter＋sort 多次
+        // （body 入面呢個 var 俾 count／dialog 重複讀）。
+        // 結果同 batchConfirmable(pendingTransactions)
+        // 一致：ordered 對已排序隊列係恆等（同日期同
+        // 指紋嘅完全同分筆次序唔影響批次確認集合）。
+        pendingTransactions.filter { !$0.needsReview }
     }
 
     /// Round10：Widget／Watch 快照簽名。以前只喺 onAppear／切帳本／
@@ -497,7 +527,7 @@ struct LedgerView: View {
         _ = monthlyBudgetHKD
         _ = exchangeRatesData
         return WidgetSnapshot.signature(
-            transactions: transactions,
+            transactions: snapshotTransactions,
             hideBalances: hideBalances,
             displayCurrency: displayCurrency,
             currentLedger: currentLedger,
@@ -587,7 +617,13 @@ struct LedgerView: View {
             searchText: searchText, category: filterCategory,
             account: filterAccount, directionLabel: filterDirection,
             tag: filterTag,
-            tagsFor: { FeatureVisibilityPolicy.searchableTags(tags: TagStore.tags(for: $0), tagsEnabled: featureTagsEnabled) },
+            // Round136：sidecar snapshot 讀一次，唔好逐筆
+            // tags(for:) memcmp 成份 defaults Data。
+            tagsFor: { [snapshot = TagStore.snapshotMap] transaction in
+                FeatureVisibilityPolicy.searchableTags(
+                    tags: TagStore.tags(for: transaction, in: snapshot),
+                    tagsEnabled: featureTagsEnabled)
+            },
             includeAmount: !hideBalances)
     }
 
@@ -609,42 +645,48 @@ struct LedgerView: View {
     /// 唔喺內置／自訂清單嘅分類（刪咗自訂分類、匯入／還原帶嚟
     /// 嘅分類名）——以前嗰啲交易搜得到但篩唔到。
     private var filterCategoryOptions: [String] {
-        var options = ExpenseCategory.allCases.map { $0.rawValue }
-        for category in FeatureStore.customCategories
-        where !options.contains(where: { LedgerSearch.equal($0, category.name) }) {
-            options.append(category.name)
-        }
+        // Round136 效能：身份 Set 合併（見 LedgerFilterOptions），
+        // 唔好逐筆對 options 逐個 equal folding；顯示分類名
+        // 按 (自訂名, categoryRaw) cache。
+        var observed = FeatureStore.customCategories.map { $0.name }
+        var displayedCache: [String: String] = [:]
         for transaction in ledgerTransactions {
-            let displayed = LedgerSearch.displayedCategory(
-                customCategoryName: transaction.customCategoryName,
-                categoryRaw: transaction.categoryRaw)
-            if !displayed.isEmpty
-                && !options.contains(where: { LedgerSearch.equal($0, displayed) }) {
-                options.append(displayed)
+            let cacheKey = transaction.customCategoryName
+                + "\u{1}" + transaction.categoryRaw
+            let displayed: String
+            if let cached = displayedCache[cacheKey] {
+                displayed = cached
+            } else {
+                displayed = LedgerSearch.displayedCategory(
+                    customCategoryName: transaction.customCategoryName,
+                    categoryRaw: transaction.categoryRaw)
+                displayedCache[cacheKey] = displayed
             }
+            observed.append(displayed)
         }
-        if filterCategory != "全部"
-            && !options.contains(where: { LedgerSearch.equal($0, filterCategory) }) {
-            options.append(filterCategory)
-        }
-        return options
+        return LedgerFilterOptions.merged(
+            base: ExpenseCategory.allCases.map { $0.rawValue },
+            observed: observed,
+            current: filterCategory == "全部" ? nil : filterCategory)
     }
 
     /// 標籤篩選選項同理：交易身上有、但 allTags 清單冇嘅標籤
     /// （還原 sidecar／舊數據）都要篩得到。
     private var filterTagOptions: [String] {
-        var options = TagStore.allTags
-        for transaction in ledgerTransactions {
-            for tag in TagStore.tags(for: transaction)
-            where !options.contains(where: { LedgerSearch.equal($0, tag) }) {
-                options.append(tag)
+        // Round136 效能：sidecar snapshot 讀一次＋身份 Set
+        // 合併（見 TagStore.snapshotMap／LedgerFilterOptions）。
+        let snapshot = TagStore.snapshotMap
+        var observed: [String] = []
+        if !snapshot.isEmpty {
+            for transaction in ledgerTransactions {
+                observed.append(contentsOf: TagStore.tags(
+                    for: transaction, in: snapshot))
             }
         }
-        if filterTag != "全部"
-            && !options.contains(where: { LedgerSearch.equal($0, filterTag) }) {
-            options.append(filterTag)
-        }
-        return options
+        return LedgerFilterOptions.merged(
+            base: TagStore.allTags,
+            observed: observed,
+            current: filterTag == "全部" ? nil : filterTag)
     }
 
     private var dayGroups: [DayGroup] {
@@ -751,7 +793,7 @@ struct LedgerView: View {
                     didAutoJumpMonth = true
                     if monthConfirmed.isEmpty {
                         if let latest = ledgerTransactions.filter({ $0.status == .confirmed }).max(by: { $0.createdAt < $1.createdAt }) {
-                            monthOffset = min(0, LedgerFormat.monthsBetween(Date(), latest.createdAt))
+                            monthOffset = LedgerFormat.monthsBetween(Date(), latest.createdAt) // Round135：最新已確認係未來月份照跳過去，唔再夾返今個月令嗰筆睇唔到
                         }
                     }
                 }
@@ -762,7 +804,7 @@ struct LedgerView: View {
                 TrashHelper.purgeExpired(context: modelContext)
                 RecurringGenerator.generateDue(context: modelContext)
                 NotificationHelper.refreshCardReminders()
-                WidgetSnapshot.update(transactions: transactions)
+                WidgetSnapshot.update(transactions: snapshotTransactions)
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
@@ -774,12 +816,23 @@ struct LedgerView: View {
                     // app 留喺記憶體過夜入咗提醒窗口、或者去 iOS
                     // 設定開返通知權限返嚟，onAppear 唔會再行，
                     // catch-up 補排同授權旗標更新以前要等下次冷啟動。
+                    // Round134：定期產生同理——app 留喺記憶體跨過
+                    // 到期日／月尾返前景，onAppear 唔再行，以前要
+                    // 切 tab 先補產生嗰期（指紋＋推進保證冇重複）。
+                    RecurringGenerator.generateDue(context: modelContext)
                     NotificationHelper.refreshCardReminders()
-                    WidgetSnapshot.update(transactions: transactions)
+                    WidgetSnapshot.update(transactions: snapshotTransactions)
                 }
             }
             .onChange(of: monthOffset) { _, _ in
                 jumpToDay = nil
+            }
+            // Round135：睇緊未來月份嗰陣刪走最新交易／切帳本，
+            // 上限縮咗要夾返，唔好停喺冇數據又返唔到今個月嘅
+            // 未來月份（下個月掣停用、要逐個月撳返轉頭）。
+            .onChange(of: maxMonthOffset) { _, newMax in
+                monthOffset = LedgerMonthNavigation.clamped(
+                    monthOffset, maxOffset: newMax)
             }
             .onChange(of: deepLinkOpenPending) { _, _ in
                 consumeDeepLinkOpenPending()
@@ -800,14 +853,14 @@ struct LedgerView: View {
             .onChange(of: currentLedger) { _, newValue in
                 FeatureStore.currentLedger = newValue
                 // Round8：切帳本即刻更新 widget／Watch，唔好留舊帳本數字。
-                WidgetSnapshot.update(transactions: transactions)
+                WidgetSnapshot.update(transactions: snapshotTransactions)
             }
             // Round18：唔再另外聽 transactions.count——影響快照嘅
             // 變化（今日支出／待確認／遮罩／貨幣／帳本／語言）
             // 全部入咗 widgetSignature，以前兩邊一齊觸發，
             // 每次入帳 reload widget＋推 Watch 兩次。
             .onChange(of: widgetSignature) { _, _ in
-                WidgetSnapshot.update(transactions: transactions)
+                WidgetSnapshot.update(transactions: snapshotTransactions)
             }
             // Round31：sheet 閂咗先消費保留咗嘅深連結／widget
             // 記帳旗——以前撞 sheet 嗰陣 showingPending／
@@ -896,6 +949,15 @@ struct LedgerView: View {
         group.set(false, forKey: "widgetOpenAdd")
         group.removeObject(forKey: "widgetOpenAddAt")
         guard DeepLinkPolicy.isFresh(storedAt: storedAt) else { return }
+        // Round140：app 停喺其他 tab（設定／統計）嗰陣
+        // 撳 widget ＋記帳，sheet 掛喺未揀中嘅帳目 tab
+        // 度唔會即刻出，旗又清咗，好似冇反應。經內部
+        // "ledger" 目的地切返帳目 tab（唔入 allowedHosts，
+        // 外部 URL 射唔入，見 DeepLinkPolicy.tabIndex）。
+        UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                  forKey: "pendingDeepLinkAt")
+        UserDefaults.standard.set("ledger",
+                                  forKey: "pendingDeepLinkDestination")
         showingAdd = true
     }
 
@@ -1045,8 +1107,8 @@ struct LedgerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(AppLanguage.text("下個月", "Next month", code: appLanguage))
             .accessibilityIdentifier("ledgerNextMonth")
-            .disabled(monthOffset >= 0)
-            .opacity(monthOffset >= 0 ? 0.3 : 1.0)
+            .disabled(monthOffset >= maxMonthOffset)
+            .opacity(monthOffset >= maxMonthOffset ? 0.3 : 1.0)
         }
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 4)
@@ -1723,11 +1785,12 @@ struct TransactionRowView: View {
         HStack(spacing: 12) {
             CategoryIconView(category: transaction.category, customCategoryName: transaction.customCategoryName)
             VStack(alignment: .leading, spacing: 2) {
-                Text(transaction.merchant)
+                // Round131：商戶名入面嘅金額字樣（HKD 777）hide 時遮，同 web maskedFreeText 一致
+                Text(FeatureStore.maskedText(transaction.merchant))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .layoutPriority(1)
-                Text(detailText)
+                Text(FeatureStore.maskedText(detailText)) // Round131：備註/標籤入面金額字樣一齊遮
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -1790,7 +1853,7 @@ struct PendingRowView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 9) {
                 CategoryIconView(category: transaction.category, customCategoryName: transaction.customCategoryName, size: 34)
-                Text(transaction.merchant)
+                Text(FeatureStore.maskedText(transaction.merchant)) // Round131
                     .font(.subheadline)
                     .fontWeight(.semibold)
                     .foregroundStyle(Theme.text)

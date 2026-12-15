@@ -261,14 +261,16 @@ struct WatchProvider: TimelineProvider {
                   value < Double(Int.max) else { return 0 }
             return Int(value)
         }
+        // Round140：有號總額（退款多過支出係負數，同
+        // app／iPhone widget 一把尺），唔夾 0。
         if snap.map({ cal.isDateInToday($0) }) == true {
-            e.todayMinor = max(0, snapshotInt("widgetTodayExpenseMinor"))
+            e.todayMinor = snapshotInt("widgetTodayExpenseMinor")
         }
         if let s = snap, isSameMondayWeek(s, Date(), calendar: cal) {
-            e.weekMinor = max(0, snapshotInt("widgetWeekExpenseMinor"))
+            e.weekMinor = snapshotInt("widgetWeekExpenseMinor")
         }
         if snap.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
-            e.monthMinor = max(0, snapshotInt("widgetMonthExpenseMinor"))
+            e.monthMinor = snapshotInt("widgetMonthExpenseMinor")
         }
         e.budgetMinor = max(0, snapshotInt("widgetBudgetMinor"))
         e.pendingCount = min(999_999,

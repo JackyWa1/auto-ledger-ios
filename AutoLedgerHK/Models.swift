@@ -1253,21 +1253,28 @@ enum LedgerSearch {
             if dollarCurrencies.contains(code) {
                 fields.append("$" + numericText)
                 fields.append("$" + compactNumeric)
-                // Overnight round107 final fuzz：搜
-                // 「342.50 dollars」以前 dollars token
-                // 冇欄位中，成筆搵唔到。
+            }
+            // Round135：dollars／dollar 只跟 USD（同 web
+            // Round109 一把尺）——以前所有美元系貨幣都入
+            // dollars 欄位，HKD／TWD 搜「342 dollars」都中，
+            // 同金額標記跟幣別嘅約定打架。單數 dollar 一併補。
+            if code == "USD" {
                 fields.append(numericText + " dollars")
                 fields.append(compactNumeric + " dollars")
+                fields.append(numericText + " dollar")
+                fields.append(compactNumeric + " dollar")
             }
             // Round107：英文貨幣單位後綴（yen／won／
             // baht／euros／pounds）同理跟幣別入欄位，
             // 唔好任何幣別都中。
-            let englishUnitMarkers: [String: String] = [
-                "JPY": "yen", "KRW": "won", "THB": "baht",
-                "EUR": "euros", "GBP": "pounds",
-                "CNY": "yuan", "MYR": "ringgit"
+            // Round135：單數寫法（1 euro／1 pound）一併入，
+            // 以前得複數 euros／pounds，搜「1 euro」搵唔到。
+            let englishUnitMarkers: [String: [String]] = [
+                "JPY": ["yen"], "KRW": ["won"], "THB": ["baht"],
+                "EUR": ["euros", "euro"], "GBP": ["pounds", "pound"],
+                "CNY": ["yuan"], "MYR": ["ringgit"]
             ]
-            if let unit = englishUnitMarkers[code] {
+            for unit in englishUnitMarkers[code] ?? [] {
                 fields.append(numericText + " " + unit)
                 fields.append(compactNumeric + " " + unit)
             }
@@ -1340,8 +1347,66 @@ enum LedgerSearch {
     }
 }
 
+/// Round135：帳目月份導航上限。以前下個月掣喺 monthOffset>=0
+/// 就停用、開頁自動跳月又 min(0,...)——未來日期已確認交易
+/// （預約入帳／匯入未來月結單／定期產生）喺帳目頁永遠去唔到
+/// 嗰個月，搜尋又只睇顯示緊嗰個月，成筆好似唔見咗。web 一早
+/// 俾去到最新交易月份，app 跟返：上限 = 最新交易月份（最少
+/// 今個月），唔俾去冇數據嘅未來月份。
+enum LedgerMonthNavigation {
+    static func maxMonthOffset(latestTransactionDate: Date?,
+                               now: Date = Date()) -> Int {
+        guard let latestTransactionDate else { return 0 }
+        return max(0, LedgerFormat.monthsBetween(
+            now, latestTransactionDate))
+    }
+
+    static func clamped(_ offset: Int, maxOffset: Int) -> Int {
+        min(offset, max(0, maxOffset))
+    }
+}
+
 /// Round25：帳目列表篩選抽做純函數（以前 inline 喺 ContentView，
 /// 冇得測）。「全部」= 唔篩嗰一維。
+/// Round136 效能：篩選選項合併（分類／標籤共用）。
+/// 以前帳目頁 body 入面逐筆交易對成份 options 做
+/// LedgerSearch.equal（兩邊都 folding）——50k 筆 ×
+/// 幾十個選項 × 每次 render 係百萬級 folding。
+/// 而家身份 key 入 Set、原字串 cache：base 原樣保留
+/// （連入面既有重複都唔郁，同舊版一致），observed
+/// 按第一次出現次序補入未見過嘅身份，current（現行
+/// 篩選值）未見過都補尾。空字串 observed 跳過
+/// （同舊分類路徑一致；標籤本身已清洗唔會空）。
+enum LedgerFilterOptions {
+    static func merged(
+        base: [String],
+        observed: [String],
+        current: String?
+    ) -> [String] {
+        var options = base
+        var seenIdentities = Set(base.map {
+            LedgerSearch.identityKey($0)
+        })
+        var identityCache: [String: String] = [:]
+        func identity(of name: String) -> String {
+            if let cached = identityCache[name] { return cached }
+            let key = LedgerSearch.identityKey(name)
+            identityCache[name] = key
+            return key
+        }
+        for name in observed where !name.isEmpty {
+            if seenIdentities.insert(identity(of: name)).inserted {
+                options.append(name)
+            }
+        }
+        if let current = current,
+           seenIdentities.insert(identity(of: current)).inserted {
+            options.append(current)
+        }
+        return options
+    }
+}
+
 enum LedgerFilter {
     static let all = "全部"
 
@@ -1538,8 +1603,21 @@ enum CaptureFingerprintWindow {
         existingTrashedAt: Date?,
         existingIsTrashed: Bool,
         candidateCreatedAt: Date,
-        now: Date = Date()
+        now: Date = Date(),
+        windowSeconds: TimeInterval = 24 * 3600
     ) -> Bool {
+        // Round129：垃圾桶嗰筆係「同一事件」嗰陣（candidate
+        // 帶住通知日期、同 existing 事件日期喺窗內）幾耐之後
+        // 重觸發都要擋——以前垃圾桶分支淨睇 trashedAt 距今，
+        // 忽略咗超過 24 小時，同一 dated 事件俾自動化重跑就
+        // 復活入多一筆，同上面「差 0 幾耐都擋」嘅約定矛盾。
+        // 真・新消費 candidate 日期同舊事件差超過窗，照放行。
+        if existingCreatedAt.timeIntervalSince1970.isFinite,
+           candidateCreatedAt.timeIntervalSince1970.isFinite,
+           abs(candidateCreatedAt.timeIntervalSince(existingCreatedAt))
+               <= windowSeconds {
+            return true
+        }
         if existingIsTrashed {
             let reference = existingTrashedAt ?? existingCreatedAt
             // Round77 fuzz5：trashedAt／createdAt 係 NaN／inf
@@ -1554,14 +1632,14 @@ enum CaptureFingerprintWindow {
             // 壞資料）以前 abs 差大過窗就唔擋，用戶啱啱忽略
             // 嗰筆即刻俾重觸發復活。未來 reference 一律當
             // 啱啱掉咗咁擋，窗由 reference 起計。
-            return now.timeIntervalSince(reference) <= window
+            return now.timeIntervalSince(reference) <= windowSeconds
         }
         // 非垃圾桶壞日期：窗計唔到，寧入多一筆待確認俾
         // 用戶忽略，都唔好永久擋住相同文字嘅真重複消費。
         guard existingCreatedAt.timeIntervalSince1970.isFinite,
               candidateCreatedAt.timeIntervalSince1970.isFinite
         else { return false }
-        return abs(candidateCreatedAt.timeIntervalSince(existingCreatedAt)) <= window
+        return abs(candidateCreatedAt.timeIntervalSince(existingCreatedAt)) <= windowSeconds
     }
 
     /// 一批同 fingerprint 紀錄入面，有冇任何一筆喺窗內擋住 candidate。
@@ -1570,14 +1648,16 @@ enum CaptureFingerprintWindow {
     static func blocksAny(
         _ existing: [LedgerTransaction],
         candidateCreatedAt: Date,
-        now: Date = Date()
+        now: Date = Date(),
+        windowSeconds: TimeInterval = 24 * 3600
     ) -> Bool {
         existing.contains {
             blocks(existingCreatedAt: $0.createdAt,
                    existingTrashedAt: $0.trashedAt,
                    existingIsTrashed: $0.isTrashed,
                    candidateCreatedAt: candidateCreatedAt,
-                   now: now)
+                   now: now,
+                   windowSeconds: windowSeconds)
         }
     }
 }
@@ -1750,6 +1830,8 @@ extension TransactionImporter {
         // 同一分鐘內重複觸發就仍然會擋住。
         let dateSeed: String
         let legacyDateSeed: String
+        // Round129：冇日期嗰陣上一分鐘桶（見下面 alternate）。
+        var previousMinuteBucket: Int? = nil
         if let providedDate = dateText {
             // Round66 fuzz4：同一時刻唔同寫法（ISO 對 dd/MM/yyyy）
             // 以前指紋唔同，同一事件換個日期格式重觸發入多一筆
@@ -1770,6 +1852,7 @@ extension TransactionImporter {
             let minuteBucket = Int(createdAt.timeIntervalSince1970 / 60)
             dateSeed = "minute-\(minuteBucket)"
             legacyDateSeed = dateSeed
+            previousMinuteBucket = minuteBucket - 1
         }
         let seedFields = [
             amountText ?? "",
@@ -1800,6 +1883,19 @@ extension TransactionImporter {
                 fields: normalizedSeedFields, dateSeed: dateSeed))
         let legacyFingerprint = BankMessageParser.fingerprint(
             for: (seedFields + [legacyDateSeed]).joined(separator: "|"))
+        // Round129：分鐘桶邊界——第一次觸發喺 12:00:59、
+        // 自動化 12:01:00 重跑，桶唔同指紋就唔同，同一
+        // sender merge 又刻意唔合，同一事件入多一筆待確認。
+        // 上一分鐘桶嘅指紋（新種子＋legacy）做 alternate
+        // 一齊查，insertPending 用 60 秒滑動窗擋（同同一
+        // 分鐘內重觸發同一把尺，唔會食到隔分幾鐘嘅真
+        // 重複消費：嗰啲同 existing 差超過 60 秒就放行）。
+        let alternateFingerprints = previousMinuteBucket.map {
+            Self.minuteBoundaryAlternateFingerprints(
+                normalizedFields: normalizedSeedFields,
+                legacyFields: seedFields,
+                previousMinuteBucket: $0)
+        } ?? []
 
         // 1. 通知文字解析到交易：用 parser 結果，商戶／戶口可以用捷徑欄位補強。
         if !combined.isEmpty {
@@ -1864,6 +1960,7 @@ extension TransactionImporter {
                     rawMessage: combined,
                     fingerprint: fingerprint,
                     legacyFingerprint: legacyFingerprint,
+                    alternateFingerprints: alternateFingerprints,
                     needsReview: parsed.needsReview || fieldMismatch
                         || finalMerchant == BankMessageParser.unknownMerchant,
                     accountName: finalAccount,
@@ -1954,6 +2051,7 @@ extension TransactionImporter {
             rawMessage: rawParts.isEmpty ? nil : rawParts.joined(separator: "\n"),
             fingerprint: fingerprint,
             legacyFingerprint: legacyFingerprint,
+            alternateFingerprints: alternateFingerprints,
             needsReview: finalMerchant == BankMessageParser.unknownMerchant,
             accountName: transferPair?.source
                 ?? BankMessageParser.inferAccountName(sender: appText, message: accountSeed),
@@ -1967,6 +2065,23 @@ extension TransactionImporter {
         (fields + [dateSeed])
             .map { "\($0.count):\($0)" }
             .joined(separator: "|")
+    }
+
+    /// Round129：上一分鐘桶嘅 alternate 指紋（新種子＋
+    /// legacy 原欄位），俾跨分鐘重觸發查返上一桶嗰筆。
+    static func minuteBoundaryAlternateFingerprints(
+        normalizedFields: [String],
+        legacyFields: [String],
+        previousMinuteBucket: Int
+    ) -> [String] {
+        let seed = "minute-\(previousMinuteBucket)"
+        return [
+            BankMessageParser.fingerprint(
+                for: shortcutFingerprintSeed(
+                    fields: normalizedFields, dateSeed: seed)),
+            BankMessageParser.fingerprint(
+                for: (legacyFields + [seed]).joined(separator: "|"))
+        ]
     }
 
     /// Round77 fuzz5：捷徑種子欄位身份正規化（見呼叫處）。
@@ -2495,6 +2610,7 @@ extension TransactionImporter {
         rawMessage: String?,
         fingerprint: String,
         legacyFingerprint: String? = nil,
+        alternateFingerprints: [String] = [],
         needsReview: Bool,
         accountName: String,
         destinationAccount: String = "",
@@ -2515,6 +2631,21 @@ extension TransactionImporter {
         if let existing = try? context.fetch(descriptor),
            CaptureFingerprintWindow.blocksAny(existing, candidateCreatedAt: createdAt) {
             return .duplicate
+        }
+        // Round129：上一分鐘桶 alternate（見呼叫處）——
+        // 只用 60 秒滑動窗，跨桶重觸發（相隔幾秒）擋，
+        // 隔分幾鐘嘅真重複消費唔食。
+        for alternate in alternateFingerprints
+        where alternate != fingerprint && alternate != legacy {
+            let alternateDescriptor = FetchDescriptor<LedgerTransaction>(
+                predicate: #Predicate { $0.fingerprint == alternate }
+            )
+            if let existing = try? context.fetch(alternateDescriptor),
+               CaptureFingerprintWindow.blocksAny(
+                   existing, candidateCreatedAt: createdAt,
+                   windowSeconds: 60) {
+                return .duplicate
+            }
         }
         var finalCategory = category
         var finalAccount = accountName
@@ -3033,6 +3164,19 @@ extension TransactionImporter {
                 }
                 if existing.rawMessage == nil && candidate.rawMessage != nil {
                     existing.rawMessage = candidate.rawMessage
+                }
+                // Round129：合併唔好丟棄 candidate 先有嘅
+                // 資料——外幣原檔港幣金額（keeper 冇就跟
+                // candidate，唔好跌返估算匯率）、轉賬目的地
+                // （keeper 空而 candidate 有，結餘唔好當
+                // 轉出外部）。兩邊都有就保留 keeper。
+                if existing.hkdMinor == 0 && candidate.hkdMinor > 0 {
+                    existing.hkdMinor = candidate.hkdMinor
+                }
+                if existing.destinationAccount.isEmpty
+                    && !candidate.destinationAccount.isEmpty
+                    && existing.direction == .transfer {
+                    existing.destinationAccount = candidate.destinationAccount
                 }
                 if subscriptionMerge && existingGenerated && !candidateGenerated {
                     // 保留嗰筆係自動產生，時間係開 app 嗰刻唔係扣款時間：

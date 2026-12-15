@@ -137,6 +137,10 @@ enum WidgetSnapshot {
         // 出幾行同一分類，佔比拆散同 app 統計對唔上。
         // key 用身份、顯示名優先 canonical 內置名。
         var catTotals: [String: (name: String, total: Double)] = [:]
+        // Round136 效能：分類名→(identity, display) cache，
+        // 本月幾千筆同分類唔好逐筆 identityKey folding＋
+        // canonical 查表。
+        var catIdentityCache: [String: (identity: String, display: String)] = [:]
         // 帳本名用 ledgerMatches 身份比對（大小寫／全形／空白變體
         // 同一帳本），同全 app 一致——以前 exact match，備份合併入嚟
         // 嘅「family 」交易統計頁計到、Widget 全部 0。
@@ -163,21 +167,44 @@ enum WidgetSnapshot {
                     }
                 }
                 if transaction.direction == .expense {
+                    // Round136 效能：換算只喺真係入到今日／今週／
+                    // 今月總額、或者係最近支出候選嗰陣先計。
+                    // 以前成個歷史（50k 筆舊支出）逐筆
+                    // convertedMinor（讀顯示貨幣＋匯率表），
+                    // 而 figures 係 widgetSignature 每次 body
+                    // 求值都行。結果完全一致。
+                    let inToday = transaction.createdAt >= today
+                        && transaction.createdAt < tomorrow
+                    let inWeek = transaction.createdAt >= weekStart
+                        && transaction.createdAt < weekEnd
+                    let inMonth = transaction.createdAt >= monthStart
+                        && transaction.createdAt < nextMonth
+                    let isRecentCandidate = transaction.createdAt <= reference
+                        && transaction.createdAt > recentDate
+                    if inToday || inWeek || inMonth || isRecentCandidate {
                     let converted = FeatureStore.convertedMinor(for: transaction)
-                    if transaction.createdAt >= today && transaction.createdAt < tomorrow {
+                    if inToday {
                         todayExpense += Double(converted)
                     }
-                    if transaction.createdAt >= weekStart && transaction.createdAt < weekEnd {
+                    if inWeek {
                         weekExpense += Double(converted)
                     }
-                    if transaction.createdAt >= monthStart && transaction.createdAt < nextMonth {
+                    if inMonth {
                         monthExpense += Double(converted)
                         // Round16：全空格自訂名以前喺 widget donut
                         // 出一行空白分類，同 app 篩選對唔上。
                         let cat = transaction.displayedCategoryName
-                        let identity = LedgerSearch.identityKey(cat)
-                        let display = CategoryBudgetStore
-                            .canonicalCategoryRaw(cat) ?? cat
+                        let identity: String
+                        let display: String
+                        if let cached = catIdentityCache[cat] {
+                            identity = cached.identity
+                            display = cached.display
+                        } else {
+                            identity = LedgerSearch.identityKey(cat)
+                            display = CategoryBudgetStore
+                                .canonicalCategoryRaw(cat) ?? cat
+                            catIdentityCache[cat] = (identity, display)
+                        }
                         if var existing = catTotals[identity] {
                             existing.total += Double(converted)
                             // canonical 名贏變體寫法，顯示穩定。
@@ -193,10 +220,11 @@ enum WidgetSnapshot {
                             catTotals[identity] = (display, Double(converted))
                         }
                     }
-                    if transaction.createdAt <= reference && transaction.createdAt > recentDate {
+                    if isRecentCandidate {
                         recentDate = transaction.createdAt
                         recentMerchant = String(transaction.merchant.prefix(24))
                         recentExpense = converted
+                    }
                     }
                 }
             }
@@ -217,20 +245,60 @@ enum WidgetSnapshot {
         // fingerprint 嗰筆唔佔頭 100 個位，俾下一筆
         // 入到 widget（pendingCount 照報全數）。
         // Round126：同身份唔再去重，逐筆編 occurrence。
-        var pendingOccurrences: [String: Int] = [:]
-        let pendingItems = PendingQueue.ordered(pendingTx)
-            .compactMap { tx -> (LedgerTransaction, Int)? in
-                // Round95 fuzz6：見 pendingSnapshotIdentity。
+        // Round129：編號要同排隊匹配同一把尺——候選池係
+        // 全部同身份交易（包已確認／垃圾桶孖生筆，例如
+        // split 第一件已確認、同指紋同秒仲有一筆待確認），
+        // 按 occurrenceOrder 定序編號。以前淨編待確認、
+        // 次序跟 fetch，排隊嗰邊池包已確認又用另一套
+        // 排序，編號移位會確認／忽略錯筆。
+        // Round136 效能／快照大小：先揀頭 100 筆有效待確認，
+        // occurrence 候選池只圍繞呢 100 筆嘅身份。以前
+        // pendingIdentities 收晒全部待確認（幾萬個身份字串）、
+        // compactMap 逐筆計 identity 先 prefix(100)——快照
+        // 顯示得 100 筆，編號亦只需要呢 100 筆，結果一致。
+        var displayedPending: [(tx: LedgerTransaction, identity: String)] = []
+        for tx in PendingQueue.ordered(pendingTx) {
+            if displayedPending.count >= Self.maxPendingSnapshotItems {
+                break
+            }
+            // Round95 fuzz6：見 pendingSnapshotIdentity。
+            guard let identity = Self.pendingSnapshotIdentity(
+                fingerprint: tx.fingerprint,
+                date: tx.createdAt.timeIntervalSince1970)
+            else { continue }
+            displayedPending.append((tx, identity))
+        }
+        let displayedIdentities = Set(displayedPending.map { $0.identity })
+        var identityGroups: [String: [LedgerTransaction]] = [:]
+        if !displayedIdentities.isEmpty {
+            for tx in transactions {
                 guard let identity = Self.pendingSnapshotIdentity(
                     fingerprint: tx.fingerprint,
-                    date: tx.createdAt.timeIntervalSince1970)
-                else { return nil }
-                let occurrence = pendingOccurrences[identity] ?? 0
-                pendingOccurrences[identity] = occurrence + 1
-                return (tx, occurrence)
+                    date: tx.createdAt.timeIntervalSince1970),
+                      displayedIdentities.contains(identity)
+                else { continue }
+                identityGroups[identity, default: []].append(tx)
             }
-            .prefix(Self.maxPendingSnapshotItems).map { tx, occurrence in
-            PendingItem(fingerprint: tx.fingerprint,
+        }
+        var occurrenceByObject: [ObjectIdentifier: Int] = [:]
+        for group in identityGroups.values where group.count > 1 {
+            for (index, tx) in group.sorted(
+                by: Self.occurrenceOrder).enumerated() {
+                occurrenceByObject[ObjectIdentifier(tx)] = index
+            }
+        }
+        let pendingItems = displayedPending.map { tx, _ in
+            PendingItem(
+                // Round136 快照大小：fingerprint 原樣寫入以前
+                // 冇上限——清洗後 ≤512 先入到快照，但原字串
+                // 可以黐住幾 MB 空白／零寬 padding，成份
+                // JSON 入 App Group defaults＋簽名 encode
+                // 一齊爆。正常長度原樣保留（widget 直接寫
+                // store 嘅 raw 後備不變）；超長先寫清洗版
+                // （身份同一把尺，排隊套用照對得返）。
+                fingerprint: tx.fingerprint.count <= 600
+                    ? tx.fingerprint
+                    : Self.cleanedQueuedFingerprint(tx.fingerprint),
                         merchant: String(tx.merchant.prefix(24)),
                         minor: FeatureStore.convertedMinor(for: tx),
                         direction: tx.direction.rawValue,
@@ -240,7 +308,8 @@ enum WidgetSnapshot {
                         categoryEn: String(DisplayNames.english(
                             tx.displayedCategoryName).prefix(60)),
                         needsReview: tx.needsReview,
-                        occurrence: occurrence)
+                        occurrence: occurrenceByObject[
+                            ObjectIdentifier(tx)] ?? 0)
         }
         // recentTx 已係 top-3 排序好（見上），直接 map。
         let recentItems = recentTx.map { tx in
@@ -266,8 +335,14 @@ enum WidgetSnapshot {
                                  .prefix(60)),
                          minor: Self.snapshotTotalMinor($0.total))
         }
+        // Round140：其他 = 本月有號總額減頭 3 名。以前
+        // 淨加頭 3 名以外嘅正數分類——第 4 名打後有淨
+        // 退款分類（負數）嗰陣 donut 總和大過本月支出，
+        // 佔比同統計頁對唔上。residual 非正就唔出其他行
+        // （donut 段唔可以負）。
         let othersMinor = Self.snapshotTotalMinor(
-            sortedCats.dropFirst(3).reduce(0.0) { $0 + $1.total })
+            monthExpense
+                - sortedCats.prefix(3).reduce(0.0) { $0 + $1.total })
         if othersMinor > 0 {
             // 「其他」本身入咗頭 3 名嗰陣要合併，唔好出兩行同名分類。
             if let i = categories.firstIndex(where: {
@@ -435,6 +510,83 @@ enum WidgetSnapshot {
         !needsReview
     }
 
+    /// Round129：同身份 occurrence 定序（快照編號同排隊
+    /// 匹配共用同一把尺，widget extension 嗰邊有同一份）。
+    static func occurrenceOrder(
+        _ first: LedgerTransaction, _ second: LedgerTransaction
+    ) -> Bool {
+        if first.createdAt != second.createdAt {
+            return first.createdAt < second.createdAt
+        }
+        if first.merchant != second.merchant {
+            return first.merchant < second.merchant
+        }
+        if first.amountMinor != second.amountMinor {
+            return first.amountMinor < second.amountMinor
+        }
+        if first.accountName != second.accountName {
+            return first.accountName < second.accountName
+        }
+        if first.categoryRaw != second.categoryRaw {
+            return first.categoryRaw < second.categoryRaw
+        }
+        if first.directionRaw != second.directionRaw {
+            return first.directionRaw < second.directionRaw
+        }
+        if first.note != second.note {
+            return first.note < second.note
+        }
+        // Round140：tie-breaker 擴到狀態／請核對／垃圾桶
+        // 等欄（widget performer 同一份）。以前淨差
+        // needsReview／status／isTrashed 嘅孖生筆定序跟
+        // 輸入次序——快照（LedgerView query 次序）、
+        // widget fetch、排隊 fetch 三邊次序可以唔同，
+        // occurrence 揀錯筆（要核對嗰筆俾確認／唔使
+        // 核對嗰筆俾擋）。
+        if first.statusRaw != second.statusRaw {
+            return first.statusRaw < second.statusRaw
+        }
+        if first.needsReview != second.needsReview {
+            return !first.needsReview
+        }
+        if first.isTrashed != second.isTrashed {
+            return !first.isTrashed
+        }
+        if first.ledgerName != second.ledgerName {
+            return first.ledgerName < second.ledgerName
+        }
+        if first.currencyCode != second.currencyCode {
+            return first.currencyCode < second.currencyCode
+        }
+        if first.hkdMinor != second.hkdMinor {
+            return first.hkdMinor < second.hkdMinor
+        }
+        if first.customCategoryName != second.customCategoryName {
+            return first.customCategoryName
+                < second.customCategoryName
+        }
+        if first.destinationAccount != second.destinationAccount {
+            return first.destinationAccount
+                < second.destinationAccount
+        }
+        if first.sourceRaw != second.sourceRaw {
+            return first.sourceRaw < second.sourceRaw
+        }
+        if first.cashbackMinor != second.cashbackMinor {
+            return first.cashbackMinor < second.cashbackMinor
+        }
+        if first.splitInfo != second.splitInfo {
+            return first.splitInfo < second.splitInfo
+        }
+        if first.tags != second.tags {
+            return first.tags < second.tags
+        }
+        if (first.cardLast4 ?? "") != (second.cardLast4 ?? "") {
+            return (first.cardLast4 ?? "") < (second.cardLast4 ?? "")
+        }
+        return (first.sender ?? "") < (second.sender ?? "")
+    }
+
     /// Round24：排隊動作身份。fingerprint 唔再係唯一身份——
     /// 24 小時窗外相同文字真重複消費、split 第一件繼承指紋，
     /// 同 fingerprint 可以有多筆。Widget 而家連交易日期一齊排隊，
@@ -473,34 +625,24 @@ enum WidgetSnapshot {
             // 編號唔可以因為狀態變咗就移位）。
             if let occurrence {
                 guard occurrence >= 0 else { return nil }
-                let sameSecond = exact.filter {
-                    $0.createdAt.timeIntervalSince1970.rounded()
-                        == actionDate.rounded()
-                }.sorted {
-                    if $0.createdAt != $1.createdAt {
-                        return $0.createdAt < $1.createdAt
-                    }
-                    if $0.merchant != $1.merchant {
-                        return $0.merchant < $1.merchant
-                    }
-                    if $0.amountMinor != $1.amountMinor {
-                        return $0.amountMinor < $1.amountMinor
-                    }
-                    if $0.accountName != $1.accountName {
-                        return $0.accountName < $1.accountName
-                    }
-                    if $0.categoryRaw != $1.categoryRaw {
-                        return $0.categoryRaw < $1.categoryRaw
-                    }
-                    if $0.directionRaw != $1.directionRaw {
-                        return $0.directionRaw < $1.directionRaw
-                    }
-                    return $0.note < $1.note
-                }
+                // Round129：候選池包垃圾桶先編號（同快照
+                // 編號同一池）。以前 exact 已濾走垃圾桶，
+                // widget 忽略咗第 0 筆（直接寫 store 掉
+                // 垃圾桶）之後排隊忽略第 0 筆會揀中第 1
+                // 筆一齊掉、確認第 1 筆又出界丟棄。揀中
+                // 垃圾桶嗰筆回 nil（已經處理咗，唔好估
+                // 下一筆）。
+                let sameSecond = matches.filter {
+                    abs($0.createdAt.timeIntervalSince1970
+                        - actionDate) <= 1
+                        && $0.createdAt.timeIntervalSince1970.rounded()
+                            == actionDate.rounded()
+                }.sorted(by: Self.occurrenceOrder)
                 guard occurrence < sameSecond.count else {
                     return nil
                 }
-                return sameSecond[occurrence]
+                let selected = sameSecond[occurrence]
+                return selected.isTrashed ? nil : selected
             }
             guard let nearest = exact.min(by: {
                 abs($0.createdAt.timeIntervalSince1970 - actionDate)
@@ -641,14 +783,35 @@ enum WidgetSnapshot {
             // queuedWidgetMatch），唔好揀第一筆 pending 將同
             // fingerprint 嘅另一筆一齊確認／忽略。
             var matches = (try? context.fetch(descriptor)) ?? []
-            if matches.isEmpty {
+            // Round140：occurrence 池係清洗身份（figures
+            // 分組）——孖生筆一筆 fingerprint 帶空白／
+            // 零寬、一筆冇，exact fetch 只拎到一邊，
+            // 編號移位揀錯筆／出界丟棄（widget performer
+            // 同一修復）。有孖生跡象（occurrence >0 或
+            // exact 同秒多筆）或者 exact 完全冇，先全表
+            // 掃清洗等值補齊；單筆 occurrence 0 唔掃。
+            let exactSameSecondCount = action.date.map { date in
+                matches.filter {
+                    $0.createdAt.timeIntervalSince1970.rounded()
+                        == date.rounded()
+                }.count
+            } ?? 0
+            if matches.isEmpty
+                || (action.occurrence ?? 0) > 0
+                || exactSameSecondCount > 1 {
                 if fallbackTransactions == nil {
                     fallbackTransactions = (try? context.fetch(
                         FetchDescriptor<LedgerTransaction>())) ?? []
                 }
-                matches = (fallbackTransactions ?? []).filter {
-                    Self.queuedFingerprintEquivalent(
-                        $0.fingerprint, fingerprint)
+                var seenObjects = Set(matches.map {
+                    ObjectIdentifier($0)
+                })
+                for tx in fallbackTransactions ?? []
+                where Self.queuedFingerprintEquivalent(
+                    tx.fingerprint, fingerprint)
+                    && seenObjects.insert(
+                        ObjectIdentifier(tx)).inserted {
+                    matches.append(tx)
                 }
             }
             guard let tx = Self.queuedWidgetMatch(
@@ -735,7 +898,18 @@ enum WidgetSnapshot {
     static func refreshFromStore() {
         let context = SharedModelContainer.shared.mainContext
         applyQueuedWidgetActions()
-        let transactions = (try? context.fetch(FetchDescriptor<LedgerTransaction>())) ?? []
+        // Round136 效能：figures 只用下面欄位。以前全欄 fetch，
+        // 50k 筆連 rawMessage／receiptPhotoData 一齊 fault 入
+        // 記憶體（捷徑背景入帳每次都行）。propertiesToFetch
+        // 之外嘅欄位真係掂到先逐筆 fault，結果不變。
+        var descriptor = FetchDescriptor<LedgerTransaction>()
+        descriptor.propertiesToFetch = [
+            \.createdAt, \.amountMinor, \.hkdMinor, \.currencyCode,
+            \.directionRaw, \.merchant, \.categoryRaw,
+            \.fingerprint, \.needsReview, \.statusRaw,
+            \.ledgerName, \.customCategoryName, \.isTrashed
+        ]
+        let transactions = (try? context.fetch(descriptor)) ?? []
         update(transactions: transactions)
     }
 }
@@ -764,9 +938,12 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         }
         // Round126：occurrence 垃圾值當冇（舊行為），
         // 負數夾做 nil 唔好亂揀筆。
-        if let value = try? container.decodeIfPresent(
-            Int.self, forKey: .occurrence),
-           let value, value >= 0 {
+        // Round140：型別變體（"1"／1.0／全形）同 widget
+        // FlexibleSnapshotInt 同一把尺——以前淨認 Int，
+        // 變體跌 nil，同指紋同秒兩筆當 ambiguous 成個
+        // 排隊動作丟棄，widget 已樂觀移除嗰筆。
+        if let value = Self.flexibleInt(
+            container, forKey: .occurrence), value >= 0 {
             occurrence = value
         } else {
             occurrence = nil
@@ -794,6 +971,37 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         throw DecodingError.dataCorruptedError(
             forKey: key, in: container,
             debugDescription: "not a string")
+    }
+
+    private static func flexibleInt(
+        _ container: KeyedDecodingContainer<CodingKeys>,
+        key: CodingKeys
+    ) -> Int? {
+        if let int = try? container.decode(Int.self, forKey: key) {
+            return int
+        }
+        if let double = try? container.decode(
+            Double.self, forKey: key),
+           double.isFinite, double == double.rounded(),
+           double >= Double(Int.min),
+           double < Double(Int.max) {
+            return Int(double)
+        }
+        if let raw = try? container.decode(
+            String.self, forKey: key) {
+            let text = raw
+                .folding(options: [.widthInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: ",", with: "")
+            if let int = Int(text) { return int }
+            if let double = Double(text), double.isFinite,
+               double == double.rounded(),
+               double >= Double(Int.min),
+               double < Double(Int.max) {
+                return Int(double)
+            }
+        }
+        return nil
     }
 
     private static func flexibleDouble(
@@ -1732,7 +1940,7 @@ struct SplitBillView: View {
                 ForEach(splits) { transaction in
                     VStack(alignment: .leading, spacing: 2) {
                         // v4.1.4：金額經 maskedBalanceText 遮住；splitInfo 係已拼好嘅字串，用 maskedText 遮入面嘅金額。
-                        Text(transaction.merchant + " " + (hideBalances ? "****" : transaction.formattedAmount))
+                        Text(FeatureStore.maskedText(transaction.merchant) + " " + (hideBalances ? "****" : transaction.formattedAmount)) // Round131
                         Text(FeatureStore.maskedText(transaction.splitInfo))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
@@ -1740,6 +1948,21 @@ struct SplitBillView: View {
                 }
             }
             .listRowBackground(Theme.card)
+        }
+        // Round133：AA 分帳凍結頂欄入帳——以前得表單入面嗰粒
+        // 掣，分帳紀錄長／鍵盤彈起嗰陣捲走咗要碌返上去先入到。
+        // 同表單掣同一動作／disabled 條件（人數唔啱照撳得，
+        // 出訊息俾用戶改，同下面一致）。
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(AppLanguage.text("入帳", "Record", code: appLanguage)) {
+                    addSplit()
+                }
+                .font(.headline)
+                .disabled(merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          || SplitCalculator.parseAmountMinor(totalText, currencyCode: "HKD") == nil)
+                .accessibilityLabel(AppLanguage.text("入帳（你嗰份入支出，其餘記應收）", "Record (your share as expense, the rest as owed to you)", code: appLanguage))
+            }
         }
     }
 
@@ -1936,7 +2159,11 @@ struct SavingsGoalsView: View {
     private func deposit(goalID: String) {
         guard let amountMinor = SplitCalculator.parseAmountMinor(addText[goalID] ?? "", currencyCode: "HKD") else { return }
         for index in goals.indices where goals[index].id == goalID {
-            goals[index].savedMinor += amountMinor
+            // Round136 溢位：savedMinor 嚟自損壞備份可以係
+            // Int.max，+= 直接 overflow crash。飽和加，
+            // 正常金額結果不變。
+            goals[index].savedMinor = FeatureStore
+                .saturatingAddMinor(goals[index].savedMinor, amountMinor)
         }
         FeatureStore.savingsGoals = goals
         addText[goalID] = ""
@@ -2015,7 +2242,7 @@ struct CurrencyView: View {
                 ForEach(Array(foreign.prefix(20))) { transaction in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(transaction.merchant)
+                            Text(FeatureStore.maskedText(transaction.merchant)) // Round131
                             // v4.1.4：原貨幣金額同換算金額都要遮；換算改做顯示貨幣，唔再硬寫港幣。
                             Text(hideBalances ? "****" : transaction.formattedAmount)
                                 .font(.caption)
@@ -2081,7 +2308,7 @@ struct BackupView: View {
                             : ""
                     }
                 }
-                Text(AppLanguage.text("備份包含目前帳本嘅全部交易（包括垃圾桶入面嘅，等屋企人合併嗰陣刪除都會同步；其他帳本唔包，要逐個帳本匯出）、期初結餘、自訂分類、定期規則、卡、目標、商戶學習規則、標籤、月預算、每月備註、信任商戶、自訂匯率、提醒設定同偏好設定（原始銀行訊息同收據相片唔會入備份）。備份檔係明文 JSON，任何人開到就睇到全部帳目，唔好亂傳。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger (including trashed ones, so deletions sync when family merge it; other ledgers are not included — export each ledger separately), opening balances, custom categories, recurring rules, cards, goals, learned merchant rules, tags, monthly budget, monthly notes, trusted merchants, custom exchange rates, reminder settings and preferences (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — anyone who opens it can read the whole ledger, so do not share it carelessly. Save it to Files or iCloud Drive.", code: appLanguage))
+                Text(AppLanguage.text("備份包含目前帳本嘅全部交易（包括垃圾桶入面嘅，等屋企人合併嗰陣刪除都會同步；其他帳本唔包，要逐個帳本匯出），加埋呢啲交易用到嘅自訂分類、標籤同自訂戶口名。期初結餘、定期規則、卡、目標、商戶學習規則、月預算、每月備註、信任商戶、匯率、提醒同偏好設定呢啲全局設定唔入單帳本檔，屋企人匯入亦唔會俾呢份檔覆寫佢哋嘅設定；要完整備份全部帳本同設定，去「一般設定 → 資料 → 備份匯出」揀全部帳本（原始銀行訊息同收據相片唔會入備份）。備份檔係明文 JSON，任何人開到就睇到入面嘅帳目，唔好亂傳。存去檔案/iCloud Drive 就得。", "The backup includes all transactions of the current ledger (including trashed ones, so deletions sync when family merge it; other ledgers are not included — export each ledger separately), plus the custom categories, tags and custom account names those transactions use. Global settings — opening balances, recurring rules, cards, goals, learned merchant rules, monthly budget and notes, trusted merchants, exchange rates, reminders and preferences — are not in a single-ledger file, and importing it will not overwrite the recipient's settings. For a complete backup of all ledgers and settings, use Settings → Data → Backup Export with All ledgers (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — anyone who opens it can read the ledger inside, so do not share it carelessly. Save it to Files or iCloud Drive.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -2129,7 +2356,7 @@ struct BackupView: View {
                 pendingRestoreData = nil
             }
         } message: {
-            Text(AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：同指紋交易用備份檔嘅編輯取代，新交易加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗；備份以外嘅交易唔會刪。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: matching transactions are replaced with the backup's edits, new ones are added, and all settings are replaced with the backup's values — your current settings will be lost. Transactions not in the backup are not deleted.", code: appLanguage))
+            Text(AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：同指紋交易用備份檔嘅編輯取代，新交易加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗；備份以外嘅交易唔會刪。單帳本共享檔例外：揀覆寫都只覆寫交易編輯，設定只合併，唔會清走你嘅設定。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: matching transactions are replaced with the backup's edits, new ones are added, and all settings are replaced with the backup's values — your current settings will be lost. Transactions not in the backup are not deleted. Exception: for a single-ledger shared file, Overwrite only replaces transaction edits — settings are merged, never cleared.", code: appLanguage))
         }
     }
 
@@ -2142,7 +2369,8 @@ struct BackupView: View {
     private func makeBackupFile() -> URL? {
         // Round17：只寫目前帳本名入備份檔，唔好將其他帳本名一齊傳俾屋企人。
         guard let data = BackupHelper.makeBackupData(
-            transactions: ledgerTransactions, ledgerNames: [currentLedger]) else { return nil }
+            transactions: ledgerTransactions, ledgerNames: [currentLedger],
+            scope: .currentLedger) else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("auto-ledger-backup.json")
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtection])

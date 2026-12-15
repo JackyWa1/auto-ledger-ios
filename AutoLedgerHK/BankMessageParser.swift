@@ -689,7 +689,16 @@ enum BankMessageParser {
         let bankFees = bankFeesKind(in: lower, merchantLower: merchantLower)
         // Round60：電子錢包種類早啲判，方向／分類覆寫共用。
         let eWallet = eWalletKind(in: lower, merchantLower: merchantLower)
-        let isRepaymentOrTopUp = (lower.contains("還款") || lower.contains("增值")
+        // Overnight round138：朋友還款存入你的錢包係收入，
+        // 唔係信用卡還款轉賬（以前拗做銀行→信用卡轉賬）。
+        let friendRepaymentReceived = containsAny(lower, [
+                "朋友還款", "朋友還錢", "還款存入你的",
+                "還款已存入", "還錢存入你的"])
+            && containsAny(lower, ["存入", "入賬", "入帳", "收到"])
+            && !lower.contains("信用卡")
+        let isRepaymentOrTopUp = !friendRepaymentReceived
+            && !isOctopusFareWithReloadSetting(lower)
+            && (lower.contains("還款") || lower.contains("增值")
             || lower.contains("充值")
             || eWallet == .topUp || eWallet == .withdraw
             || eWallet == .friendTransfer
@@ -5888,6 +5897,17 @@ enum BankMessageParser {
     /// 對未知商戶係收入字眼，呼叫方要另外處理。
     static func hasStrongTransferWording(_ text: String) -> Bool {
         let lower = normalizingSimplifiedChinese(text).lowercased()
+        // Overnight round138：朋友還款存入你的錢包係外部收入，
+        // 唔算自己戶口轉賬強字眼。
+        if isOctopusFareWithReloadSetting(lower) {
+            return false
+        }
+        if containsAny(lower, ["朋友還款", "朋友還錢",
+                               "還款存入你的", "還款已存入"])
+            && containsAny(lower, ["存入", "入賬", "入帳", "收到"])
+            && !lower.contains("信用卡") {
+            return false
+        }
         // Round66：沖正／拒付入賬／作廢／凍結解除係外部
         // 收支或者冇郁錢，唔係自己戶口轉賬，就算順帶寫
         // 「轉賬成功」都唔算強轉賬字眼。
@@ -6663,6 +6683,19 @@ enum BankMessageParser {
     ///     冇消費／付款字眼（錢包增值通知通常冇方向詞）。
     /// 用八達通俾錢（例如「八達通扣賬」「以八達通於麥當勞付款」）
     /// 商戶唔係八達通本身或者冇資金來源證據，唔會中呢度，照舊支出。
+    /// Overnight round138：車費已扣除順帶提自動增值上限／
+    /// 設定，今次郁嘅係車費支出唔係增值轉賬；真增值成功／
+    /// 已增值唔入呢度照舊轉賬。
+    static func isOctopusFareWithReloadSetting(_ lower: String) -> Bool {
+        containsAny(lower, ["車費", "船費", "票價", "消費"])
+            && containsAny(lower, ["已扣除", "已扣賬", "已扣款",
+                                   "扣除成功", "付款成功"])
+            && containsAny(lower, ["自動增值上限", "自動增值設定",
+                                   "增值上限", "auto-reload limit"])
+            && !containsAny(lower, ["增值成功", "已增值",
+                                    "增值已完成", "top-up successful"])
+    }
+
     static func isOctopusTopUp(merchant: String, message: String) -> Bool {
         // Round65：八达通增值等簡體寫法先正規化做八達通增值。
         let merchant = normalizingSimplifiedChinese(merchant)
@@ -6674,6 +6707,9 @@ enum BankMessageParser {
         // 其他／薪金／費用支出。
         if containsAny(combined, ["回贈", "津貼", "補貼",
                                   "手續費", "服務費"]) {
+            return false
+        }
+        if isOctopusFareWithReloadSetting(lower) {
             return false
         }
         let compact = String(combined.filter { $0.isLetter || $0.isNumber })
@@ -7078,6 +7114,11 @@ enum BankMessageParser {
                               // 或者成枱總額。
                               "尾數", "尾数", "份額", "份额",
                               "你的份額", "你的份额",
+                              // Overnight round138：你嗰份係夾錢
+                              // 實付嗰截；首期係分期今次扣嗰截；
+                              // 出售收入係平台入帳嗰截。
+                              "你嗰份", "你嗰分", "自己嗰份",
+                              "首期", "出售收入", "銷售收入",
                               // Round26：託嬰／月子中心明細
                               // 按金同訂金一樣係實際俾咗嗰筆。
                               "按金", "已付按金",
@@ -7279,6 +7320,16 @@ enum BankMessageParser {
                                      "估計", "估计"])
                 ? ["預計", "预计", "估計", "估计", "約"]
                 : [], -40),
+            // Overnight round138：有首期嗰陣分期總額係明細
+            // 唔係今次扣款；有你嗰份嗰陣合共係成枱總額；
+            // 有出售收入嗰陣佣金係明細唔係入帳額。
+            (containsAny(fullLower, ["首期"])
+                ? ["總額", "總共", "合共", "分期購物"] : [], -40),
+            (containsAny(fullLower, ["你嗰份", "你嗰分",
+                                     "自己嗰份"])
+                ? ["合共", "總共", "合計"] : [], -40),
+            (containsAny(fullLower, ["出售收入", "銷售收入"])
+                ? ["佣金", "平台佣金", "抽佣"] : [], -40),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -20236,6 +20287,9 @@ enum BankMessageParser {
     /// 你嘅回覆」唔係收到錢）；要「已收到款」先算收到錢。
     private static let round65CompletedMoneyMovementKeywords = [
         "付款成功", "已付款", "已扣賬", "扣賬成功", "已扣款", "扣款成功",
+        // Overnight round138：已扣除係真完成，車費已扣除夾
+        // 自動增值上限以前俾 eDDA 設定守衛吞走。
+        "已扣除", "已由信用卡扣除", "由信用卡扣除", "信用卡扣除",
         "交易成功", "消費成功", "簽賬成功", "已簽賬", "簽帳成功", "已簽帳",
         "轉賬成功", "轉帳成功", "已轉賬", "已轉帳", "已入賬", "已入帳",
         "已收款", "收款成功", "已收到款", "款項已收到", "已繳付", "繳付成功",
@@ -20299,6 +20353,11 @@ enum BankMessageParser {
             // 已完成入帳，錢真郁嗰陣再入一次雙重計算。完成
             // 字眼（已入賬／退款成功…）喺上面已放行，唔受影響。
             "退款待處理", "待退款", "轉賬待處理", "轉帳待處理",
+            // Overnight round138：金額夾喺轉賬同待處理中間
+            // （轉賬 HKD 5,000 待處理，預計明日到賬）以前
+            // 當收入入帳；完成字眼上面已放行。
+            "待處理，預計", "待處理,預計", "預計明日到賬",
+            "預計到賬", "預計到帳",
             "付款待確認", "待確認付款", "提現待處理", "入賬待處理",
             "入帳待處理", "待轉賬", "待轉帳",
             "pending receipt", "receipt pending", "pending credit",
@@ -24851,6 +24910,10 @@ enum BankMessageParser {
         // 一樣係完成（儲值卡充值成功夾積分到期／餘額，
         // 以前俾訂閱到期／純結餘判斷吞走）。
         "已扣除成功", "扣除成功", "已扣除",
+        // Overnight round138：已由信用卡扣除，信用卡夾喺
+        // 已同扣除中間唔中已扣除子串，折後實付俾推廣吞。
+        "已由信用卡扣除", "由信用卡扣除", "信用卡扣除",
+        "已由戶口扣除", "已由帳戶扣除",
         // Overnight round105：「已自動扣除」自動夾喺已同扣除
         // 中間，唔中「已扣除」子串（外賣會員月費已自動扣除
         // 夾免運費優惠以前當推廣忽略）。

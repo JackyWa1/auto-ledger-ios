@@ -34,6 +34,10 @@ enum DataResetter {
         "autoConfirmThresholdHKD", "trustedMerchants", "anomalyThresholdHKD",
         "exchangeRates", "monthlyBudgetHKD", "categoryBudgetsHKD",
         "captureChecklistManualChecks",
+        // Round131：通知授權快取以前冇清——重置後舊「已拒絕」狀態
+        // 會令新用家引導之後嘅提醒判斷用返舊值。
+        "notificationAuthorizationDeniedKnown",
+        "notificationAuthorizationUnavailableKnown",
         "cardRepaymentRemindDays", "cardRepaymentRemindDaysList", "cardRepaymentPaidCycles",
         "cardReminderCatchUpNotified", "anomalyNotifiedFingerprints",
         "subscriptionRadarIgnoredKeys", "subscriptionReminderHiddenKeys",

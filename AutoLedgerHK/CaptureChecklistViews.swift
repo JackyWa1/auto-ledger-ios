@@ -113,10 +113,12 @@ enum RecordSuccessToast: Equatable {
         // 同一把尺——超長／夾空白換行雙向控制嘅 fingerprint
         // 以前原樣砌入 identifier，系統可能拒收成條通知；
         // 而家用穩定 hash 代替，正常 fingerprint 不變。
+        // Round129：同擷取通知一把尺，毫秒分辨同秒孖生筆，
+        // 整秒維持舊格式。
         "record-success-" + NotificationHelper
             .identifierComponent(fingerprint: fingerprint) + "-"
-            + String(NotificationHelper
-                .clampedEpochSeconds(createdAt))
+            + NotificationHelper
+                .epochIdentityComponent(createdAt)
     }
 
     /// 由一筆交易直接彈「記錄成功」通知。Round24：identifier
@@ -588,6 +590,21 @@ enum SplitCalculator {
             // 同 RM／Rp 別名以前金額欄認唔到——₱60 貼入 HKD
             // 欄跌落中文 fallback 靜靜雞當港幣，RM60 就連
             // MYR 欄都拒絕（收據／Gemini 路徑 round82 已認）。
+            // Round133：簡體幣名（港币／人民币／欧元／英镑／
+            // 韩元／泰铢／台币／澳门币等，OCR round115 已認）
+            // 以前金額欄冇標記把關——「60港币」貼入 USD 欄跌落
+            // 中文 fallback 靜靜雞當美金，「60韩元」貼入 KRW 欄
+            // 就俾下面元字守衛拒絕，啱欄都入唔到。
+            ("港币", ["HKD"]), ("人民币", ["CNY"]),
+            ("欧元", ["EUR"]), ("英镑", ["GBP"]),
+            ("韩元", ["KRW"]), ("韩币", ["KRW"]),
+            ("泰铢", ["THB"]), ("新台币", ["TWD"]),
+            ("台币", ["TWD"]), ("澳门币", ["MOP"]),
+            ("澳门元", ["MOP"]), ("日币", ["JPY"]),
+            ("日圆", ["JPY"]), ("纽元", ["NZD"]),
+            ("纽币", ["NZD"]), ("马币", ["MYR"]),
+            ("澳币", ["AUD"]), ("加币", ["CAD"]),
+            ("新加坡币", ["SGD"]),
             ("RM", ["MYR"]), ("RP", ["IDR"]),
             ("$", ["HKD", "USD", "SGD", "AUD", "CAD", "TWD", "NZD", "MOP"]),
             ("¥", ["JPY", "CNY"]), ("€", ["EUR"]), ("£", ["GBP"]),
@@ -609,29 +626,40 @@ enum SplitCalculator {
                 unsigned = withoutSuffix
             }
         }
-        for (marker, currencies) in markerCurrencies {
-            let upperUnsigned = unsigned.uppercased()
-            let hasMarker = upperUnsigned.hasPrefix(marker)
-                || upperUnsigned.hasSuffix(marker)
-            guard hasMarker else { continue }
-            // 標記要黐住數字（「HKD 60／60 HKD」空格可以），
-            // 唔好將英文詞入面嘅字母當標記。
-            let stripped = unsigned
-                .replacingOccurrences(
-                    of: marker, with: "",
-                    options: [.caseInsensitive, .anchored])
-            let strippedSuffix = stripped
-                .replacingOccurrences(
-                    of: marker, with: "",
-                    options: [.caseInsensitive, .anchored, .backwards])
-            let remainder = strippedSuffix
-                .trimmingCharacters(in: .whitespaces)
-            guard remainder.contains(where: { $0.isNumber }) else {
-                continue
+        // Round133：雙標記貼上（「HK$60 HKD／$60 HKD／
+        // 港幣$60」）以前只剝第一個標記，剩低嗰個令成筆
+        // 俾 looksNumeric 拒絕。逐個剝（上限 3 個），每個
+        // 都要同欄位幣別相符，唔相符照回 nil。
+        var markerStrips = 0
+        while markerStrips < 3 {
+            var strippedMarker = false
+            for (marker, currencies) in markerCurrencies {
+                let upperUnsigned = unsigned.uppercased()
+                let hasMarker = upperUnsigned.hasPrefix(marker)
+                    || upperUnsigned.hasSuffix(marker)
+                guard hasMarker else { continue }
+                // 標記要黐住數字（「HKD 60／60 HKD」空格可以），
+                // 唔好將英文詞入面嘅字母當標記。
+                let stripped = unsigned
+                    .replacingOccurrences(
+                        of: marker, with: "",
+                        options: [.caseInsensitive, .anchored])
+                let strippedSuffix = stripped
+                    .replacingOccurrences(
+                        of: marker, with: "",
+                        options: [.caseInsensitive, .anchored, .backwards])
+                let remainder = strippedSuffix
+                    .trimmingCharacters(in: .whitespaces)
+                guard remainder.contains(where: { $0.isNumber }) else {
+                    continue
+                }
+                guard currencies.contains(targetCurrency) else { return nil }
+                unsigned = remainder
+                strippedMarker = true
+                break
             }
-            guard currencies.contains(targetCurrency) else { return nil }
-            unsigned = remainder
-            break
+            if !strippedMarker { break }
+            markerStrips += 1
         }
         // Overnight round82 fuzz4：「60蚊」貼入 USD 欄、
         // 「60元」貼入 EUR 欄以前跌落中文 fallback，靜靜雞
@@ -806,12 +834,23 @@ enum SplitCalculator {
 
     /// 切換貨幣嗰陣保留「數字本身」再按新貨幣小數位重寫輸入框：
     /// HKD 100.50 → JPY「101」、JPY 100 → HKD「100.00」。
-    /// 同小數位（HKD→USD）或者金額唔合法就回 nil，唔郁用戶輸入。
+    /// 同小數位（HKD→USD）新幣別解得到就回 nil 唔郁輸入，
+    /// 解唔到（帶舊幣別標記）就重寫純數字；金額唔合法回 nil。
     static func convertedAmountText(_ text: String, from sourceCode: String, to targetCode: String) -> String? {
         let sourceDigits = fractionDigits(currencyCode: sourceCode)
         let targetDigits = fractionDigits(currencyCode: targetCode)
-        guard sourceDigits != targetDigits,
-              let minor = parseAmountMinor(text, currencyCode: sourceCode) else { return nil }
+        guard let minor = parseAmountMinor(text, currencyCode: sourceCode)
+        else { return nil }
+        // Round133：同小數位切貨幣（HKD→USD）以前文字唔郁，
+        // 「60蚊／60港幣」切完俾新幣別標記守衛拒絕，儲存掣
+        // 灰咗又只講「填大過 0」。新幣別解唔到就按原數值
+        // 重寫純數字（切貨幣保留數字本身，同下面一致）；
+        // 解得到（「60」）唔郁用戶輸入。
+        if sourceDigits == targetDigits {
+            return parseAmountMinor(text, currencyCode: targetCode) == nil
+                ? amountText(amountMinor: minor, currencyCode: targetCode)
+                : nil
+        }
         // Overnight round2：按小數位差縮放（唔再假設得 0↔2）：
         // HKD→KWD 乘 10、KWD→HKD 除 10 四捨五入、KWD→JPY 除
         // 1000 四捨五入；舊寫法 KWD→HKD 會乘 100 變大 1000 倍。
@@ -1141,6 +1180,9 @@ struct SplitTransactionView: View {
     }
 
     private func addRow() {
+        // Round133：分拆項數封頂 50——以前無上限，撳住加項
+        // 可以開幾百行卡死頁面，儲存仲 insert 幾百筆。
+        guard rows.count < 50 else { return }
         rows.append(EditableRow(merchant: transaction.merchant, category: transaction.category, amountText: ""))
     }
 

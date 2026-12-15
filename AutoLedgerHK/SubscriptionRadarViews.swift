@@ -460,18 +460,45 @@ enum SubscriptionRadar {
         // .confirmed／.expense，待確認／收入交易會漏入雷達。
         // raw 精確對上先入證據（fail-safe：唔認得嘅狀態一律唔計），
         // 垃圾桶同時睇 isTrashed 同 trashedAt，任何一個標咗都唔計。
-        for transaction in transactions
-        where Self.isConfirmedExpenseRaw(
-                statusRaw: transaction.statusRaw,
-                directionRaw: transaction.directionRaw)
-            && !transaction.isTrashed
-            && transaction.trashedAt == nil
-            // Round62：負額（退款／回贈入支出方向）以前當
-            // 試用證據串鏈（previousAmount <= 正價/4 成立），
-            // 退款＋正價月月出現就誤報試用轉付費。$0 試用照入。
-            && transaction.amountMinor >= 0 {
-            let key = normalizedMerchant(transaction.merchant)
-            if key.isEmpty || isGenericNormalizedMerchant(key) { continue }
+        // Round137 效能：status／direction raw 組合同商戶名
+        // 重複率極高，逐筆 folding／正規化係 cache-miss 嗰次
+        // 嘅線性大頭。按原字串 cache，結果完全一致（generic
+        // 判斷跟 normalized key 走，一併 cache 埋入唔入組）。
+        var confirmedExpenseCache: [[String]: Bool] = [:]
+        var merchantGroupKeyCache: [String: String?] = [:]
+        for transaction in transactions {
+            let rawPair = [transaction.statusRaw,
+                           transaction.directionRaw]
+            let isConfirmedExpense: Bool
+            if let cached = confirmedExpenseCache[rawPair] {
+                isConfirmedExpense = cached
+            } else {
+                isConfirmedExpense = Self.isConfirmedExpenseRaw(
+                    statusRaw: transaction.statusRaw,
+                    directionRaw: transaction.directionRaw)
+                confirmedExpenseCache[rawPair] = isConfirmedExpense
+            }
+            guard isConfirmedExpense
+                && !transaction.isTrashed
+                && transaction.trashedAt == nil
+                // Round62：負額（退款／回贈入支出方向）以前當
+                // 試用證據串鏈（previousAmount <= 正價/4 成立），
+                // 退款＋正價月月出現就誤報試用轉付費。$0 試用照入。
+                && transaction.amountMinor >= 0 else { continue }
+            let key: String?
+            if let cached = merchantGroupKeyCache[transaction.merchant] {
+                key = cached
+            } else {
+                let normalized = normalizedMerchant(transaction.merchant)
+                key = (normalized.isEmpty
+                    || isGenericNormalizedMerchant(normalized))
+                    ? nil : normalized
+                // updateValue：subscript 賦 nil 會刪 key，
+                // generic 商戶要真係存低 nil 先唔使重正規化。
+                merchantGroupKeyCache.updateValue(
+                    key, forKey: transaction.merchant)
+            }
+            guard let key = key else { continue }
             groups[key, default: []].append(transaction)
         }
 
@@ -486,6 +513,13 @@ enum SubscriptionRadar {
             let variableBill = isVariableBillNormalizedMerchant(normalized)
             let knownMerchant = isKnownNormalizedMerchant(normalized)
             let categoryNamesByIndex = sorted.map { effectiveCategoryName($0) }
+            // Round137 效能：分類 score key 成組預計一次。以前
+            // 試用判斷喺串鏈內層迴圈逐對叫 categoryScoreKey
+            // （剝不可見＋folding），密集商戶每 render 幾百萬
+            // 次 folding；計分段亦逐條鏈重計。結果完全一致。
+            let categoryScoreKeysByIndex = categoryNamesByIndex.map {
+                categoryScoreKey($0)
+            }
             guard let earliest = sorted.first else { continue }
             // 日數預先計一次（相對第一筆嘅曆日差），串鏈入面唔好逐對
             // 叫 dateComponents——商戶交易多嗰陣雷達頁會窒。
@@ -528,8 +562,8 @@ enum SubscriptionRadar {
                                     && previousAmount <= amount / 4
                                     && chainMaxAmount <= amount / 4
                                     && (knownMerchant
-                                        || categoryScoreKey(categoryNamesByIndex[index]) == "訂閱"
-                                        || categoryScoreKey(categoryNamesByIndex[lastIndex]) == "訂閱")
+                                        || categoryScoreKeysByIndex[index] == "訂閱"
+                                        || categoryScoreKeysByIndex[lastIndex] == "訂閱")
                                 if trialEligible {
                                     // 試用轉正價：揀最早嗰筆正價（成本跟間隔走），
                                     // 唔好跳過首筆付費直接串第二筆。
@@ -733,12 +767,12 @@ enum SubscriptionRadar {
                     reasons.append(.similarAmount)
                 }
 
-                let categoryNames = chain.indices.map { categoryNamesByIndex[$0] }
                 // ContinuousRound7：自訂分類可以係英文名（Subscription／
                 // Dining），以前只認中文 rawValue，英文分類冇加分、
                 // 日常分類亦冇扣分，誤判兩邊都中。
-                let loweredCategories = categoryNames.map {
-                    categoryScoreKey($0)
+                // Round137：用成組預計嘅 score key，唔逐條鏈重 folding。
+                let loweredCategories = chain.indices.map {
+                    categoryScoreKeysByIndex[$0]
                 }
                 let subscriptionCategories: Set<String> = [
                     // Round51：簡體「电讯／通讯」摺疊後係「電讯／通讯」
@@ -904,6 +938,138 @@ enum SubscriptionRadar {
             }
             return lhs.id < rhs.id
         }
+    }
+
+    // MARK: Round137 memoize（body 逐次 render 唔重跑 detect）
+    //
+    // 以前 SubscriptionRadarView.candidates 係 computed var，
+    // body 每求值一次（撳摺疊／開關／出 message／切語言）
+    // 就成個 detect 重跑：串鏈近似 O（商戶筆數²×週期窗），
+    // 單商戶每日一筆 1,825 筆鏡像約 506 萬次內層迭代／render
+    // （round136 量度）。而家跟 Stats SnapshotCache 同一模式：
+    // key 對得上就回快取，key 計法係逐筆線性簽名，遠平過串鏈。
+    //
+    // Key 必須包齊 detect 全部輸入，包括隱藏嗰啲：
+    // - 交易：LedgerStats.signature 包 createdAt／金額／
+    //   hkdMinor／貨幣／方向／狀態／商戶／分類＋自訂分類／
+    //   戶口／isTrashed／trashedAt（round137 補），同埋
+    //   FeatureStore.exchangeRates（hkdMinor 換算用）。
+    // - 規則：抑制判斷用嘅欄位（商戶／金額／貨幣／方向／
+    //   頻率／dayOfMonth／enabled／nextDate／anchorDay）。
+    // - ignoredKeys（排序後，Set 次序唔影響）。
+    // - referenceDate 只影響「鏈尾過期」日差判斷，包到日
+    //   就夠；nil 同有值分開（舊呼叫行為唔同）。
+    // - calendar：identifier＋timeZone（startOfDay／日子
+    //   組件跟佢走，旅行換時區要失效）。
+    // Cache 唔係 thread-safe，同 Stats SnapshotCache 一樣
+    // 只俾 View body（main thread）用。
+
+    struct DetectionKey: Equatable {
+        var transactionSignature: String
+        var rulesSignature: String
+        var ignoredSignature: String
+        var referenceDay: Date?
+        var calendarSignature: String
+    }
+
+    final class DetectionCache {
+        var key: DetectionKey? = nil
+        var value: [Candidate]? = nil
+        /// 實際跑咗幾多次 detect（測試／診斷用）。
+        var computeCount: Int = 0
+    }
+
+    /// 欄位長度前綴 FNV-1a（同 LedgerStats.signature 同一
+    /// 把尺：欄位本身有分隔符都唔會邊界撞）。
+    private static func fieldsSignature(_ fields: [String]) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for field in fields {
+            var length = UInt64(field.utf8.count)
+            for _ in 0..<8 {
+                hash ^= length & 0xff
+                hash = hash &* 0x100000001b3
+                length >>= 8
+            }
+            for byte in field.utf8 {
+                hash ^= UInt64(byte)
+                hash = hash &* 0x100000001b3
+            }
+        }
+        return String(hash, radix: 16)
+    }
+
+    static func detectionKey(
+        transactions: [LedgerTransaction],
+        existingRules: [RecurringRule] = [],
+        ignoredKeys: Set<String> = [],
+        calendar: Calendar = .current,
+        referenceDate: Date? = nil
+    ) -> DetectionKey {
+        var ruleFields: [String] = []
+        ruleFields.reserveCapacity(existingRules.count * 9 + 1)
+        ruleFields.append("rules:\(existingRules.count)")
+        for rule in existingRules {
+            ruleFields.append(rule.merchant)
+            ruleFields.append("\(rule.amountMinor)")
+            ruleFields.append(rule.currencyCode)
+            ruleFields.append(rule.directionRaw)
+            ruleFields.append(rule.frequencyRaw)
+            ruleFields.append("\(rule.dayOfMonth)")
+            ruleFields.append(rule.enabled ? "1" : "0")
+            ruleFields.append(rule.nextDate.map {
+                "next:\($0.timeIntervalSince1970.bitPattern)"
+            } ?? "next:nil")
+            ruleFields.append(rule.anchorDay.map {
+                "anchor:\($0)"
+            } ?? "anchor:nil")
+        }
+        return DetectionKey(
+            transactionSignature: LedgerStats.signature(
+                transactions: transactions),
+            rulesSignature: fieldsSignature(ruleFields),
+            ignoredSignature: fieldsSignature(
+                ["ignored:\(ignoredKeys.count)"]
+                    + ignoredKeys.sorted()),
+            referenceDay: referenceDate.map {
+                calendar.startOfDay(for: $0)
+            },
+            calendarSignature: fieldsSignature([
+                calendar.identifier.rawValue,
+                calendar.timeZone.identifier,
+                "\(calendar.firstWeekday)",
+                "\(calendar.minimumDaysInFirstWeek)"
+            ]))
+    }
+
+    /// Memoized detect：key 唔變回快取，任何輸入變咗先重跑。
+    /// 結果同直接 detect 完全一致。
+    static func detectCached(
+        cache: DetectionCache,
+        transactions: [LedgerTransaction],
+        existingRules: [RecurringRule] = [],
+        ignoredKeys: Set<String> = [],
+        calendar: Calendar = .current,
+        referenceDate: Date? = nil
+    ) -> [Candidate] {
+        let key = detectionKey(
+            transactions: transactions,
+            existingRules: existingRules,
+            ignoredKeys: ignoredKeys,
+            calendar: calendar,
+            referenceDate: referenceDate)
+        if cache.key == key, let cached = cache.value {
+            return cached
+        }
+        let computed = detect(
+            transactions: transactions,
+            existingRules: existingRules,
+            ignoredKeys: ignoredKeys,
+            calendar: calendar,
+            referenceDate: referenceDate)
+        cache.key = key
+        cache.value = computed
+        cache.computeCount += 1
+        return computed
     }
 
     /// 商戶名對唔對得上（正規化後相等，或者一邊係另一邊嘅前綴詞組，
@@ -1178,11 +1344,38 @@ enum SubscriptionRadarStore {
         set { UserDefaults.standard.set(newValue, forKey: reminderEnabledKey) }
     }
 
+    /// Round137 效能：expiryDate(forRuleID:) 逐行叫，
+    /// 以前每行都將成份 sidecar JSON decode 一次（規則
+    /// 列表＋提醒 banner 每 render O（規則數×sidecar））。
+    /// 以原始 Data 驗證快取（同 FeatureStore.exchangeRates
+    /// 同一招）：Data 冇變先用快取，經 defaults 直接寫入
+    /// （還原／測試）即刻失效，唔讀舊值。
+    private static let expiryMapCacheLock = NSLock()
+    private nonisolated(unsafe) static var expiryMapCache:
+        (data: Data, value: [String: Double])? = nil
+
     /// Round23：internal 俾備份匯出／還原批量讀寫到期日 sidecar。
     static var expiryMap: [String: Double] {
         get {
-            guard let data = UserDefaults.standard.data(forKey: expiryKey) else { return [:] }
-            return (try? JSONDecoder().decode([String: Double].self, from: data)) ?? [:]
+            guard let data = UserDefaults.standard.data(forKey: expiryKey) else {
+                expiryMapCacheLock.lock()
+                expiryMapCache = nil
+                expiryMapCacheLock.unlock()
+                return [:]
+            }
+            expiryMapCacheLock.lock()
+            if let cached = expiryMapCache, cached.data == data {
+                let value = cached.value
+                expiryMapCacheLock.unlock()
+                return value
+            }
+            expiryMapCacheLock.unlock()
+            let decoded = (try? JSONDecoder().decode(
+                [String: Double].self, from: data)) ?? [:]
+            expiryMapCacheLock.lock()
+            expiryMapCache = (data: data, value: decoded)
+            expiryMapCacheLock.unlock()
+            return decoded
         }
         set {
             // Round62：一條 NaN／inf／天文數字到期日以前令成個
@@ -2505,9 +2698,19 @@ enum SubscriptionReminderLogic {
                       hiddenKeys: Set<String>,
                       expiryDate: (String) -> Date?,
                       reference: Date = Date(),
-                      calendar: Calendar = .current) -> [Item] {
+                      calendar: Calendar = .current,
+                      hiddenAccounts: [String] = FeatureStore.hiddenAccounts) -> [Item] {
         var result: [Item] = []
         for rule in rules where rule.enabled && rule.isExpenseRule
+            // Round134：隱藏戶口嘅訂閱唔出帳目頁提醒 banner
+            // （同 round126 隱藏卡唔出還款 banner／通知一致）；
+            // 產生同總額照舊（統計一早包隱藏戶口交易）。
+            // 空戶口名產生器跌信用卡，呢度同一把尺。
+            && !AccountBalanceCalculator.isHiddenAccount(
+                LedgerSearch.strippingInvisibleFormatCharacters(rule.accountName)
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "信用卡" : rule.accountName,
+                hiddenAccounts: hiddenAccounts)
             // Round51：零／負金額同淨零寬商戶規則產生器跳過、
             // 總額唔計，提醒以前照出空白／零元 banner。
             && rule.amountMinor > 0
@@ -2686,6 +2889,12 @@ struct SubscriptionRadarView: View {
     @State private var draft: SubscriptionRuleDraft? = nil
     @State private var showingCatalog = false
     @State private var message = ""
+    // Round137：雷達偵測 memoize（同 Stats SnapshotCache
+    // 同一模式）。body 因摺疊／開關／message 重求值嗰陣
+    // 唔再成個 detect 重跑；交易／規則／忽略／日子變咗
+    // key 自然失效。
+    @State private var detectionCache =
+        SubscriptionRadar.DetectionCache()
 
     init(transactions: [LedgerTransaction] = []) {
         self.transactions = transactions
@@ -2696,7 +2905,8 @@ struct SubscriptionRadarView: View {
     }
 
     private var candidates: [SubscriptionRadar.Candidate] {
-        SubscriptionRadar.detect(
+        SubscriptionRadar.detectCached(
+            cache: detectionCache,
             transactions: transactions,
             existingRules: rules,
             ignoredKeys: ignoredKeys,

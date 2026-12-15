@@ -493,6 +493,53 @@ struct TagsManagementView: View {
     private var transactions: [LedgerTransaction]
     @State private var tags: [String] = []
     @State private var deleteError = ""
+    // Round135：改名狀態（撳標籤行彈 alert 改名）。
+    @State private var renamingTag: String? = nil
+    @State private var renameText = ""
+
+    /// Round135：清單 = allTags ∪ 交易身上實際標籤（包垃圾桶）。
+    /// 以前淨睇 allTags：還原 sidecar／匯入帶嚟、allTags 清單冇
+    /// 嘅標籤篩得到、搜得到，但管理頁唔見，改唔到名刪唔走。
+    private func refreshTags() {
+        var names = TagStore.allTags
+        for transaction in transactions {
+            for tag in BackupHelper.mergedTags(for: transaction)
+            where !names.contains(where: { TagStore.sameTag($0, tag) }) {
+                names.append(tag)
+            }
+        }
+        tags = TagStore.cleanedTags(names)
+    }
+
+    private func renameTag(_ tag: String, to newName: String) {
+        // 同 deleteTag 一把尺：model 欄先改、save 成功先改
+        // sidecar，唔好一邊改咗另一邊帶返舊名。
+        guard !TagStore.cleanedTag(newName).isEmpty else { return }
+        var changed = false
+        for transaction in transactions where !transaction.tags.isEmpty {
+            let updated = TagStore.renamingTag(
+                tag, to: newName, inModelTags: transaction.tags)
+            if updated != transaction.tags {
+                transaction.tags = updated
+                changed = true
+            }
+        }
+        if changed {
+            do {
+                try modelContext.save()
+            } catch {
+                modelContext.rollback()
+                deleteError = UserFacingError.message(
+                    .save, code: appLanguage)
+                return
+            }
+        }
+        deleteError = ""
+        TagStore.renameTag(
+            tag, to: newName,
+            fingerprints: transactions.map { $0.fingerprint })
+        refreshTags()
+    }
 
     private func tagCount(_ tag: String) -> Int {
         // Overnight round11：按標籤身份計（同篩選一致），
@@ -536,7 +583,7 @@ struct TagsManagementView: View {
         deleteError = ""
         TagStore.deleteTag(
             tag, fingerprints: transactions.map { $0.fingerprint })
-        tags = TagStore.allTags
+        refreshTags()
     }
 
     var body: some View {
@@ -546,7 +593,7 @@ struct TagsManagementView: View {
                 // 行為對齊——刪除會由全部交易度剔走嗰個標籤，
                 // 以前寫「交易本身唔受影響」會誤導用戶以為淨係
                 // 刪建議，滑動刪除又冇確認，刪咗先知冇得復原。
-                Text(AppLanguage.text("標籤喺編輯交易嗰陣加入，用嚟篩選同搜尋。向左滑刪除標籤，會同時由全部交易度剔走呢個標籤（交易金額同其他內容唔受影響），而且冇得復原。", "Tags are added when editing a transaction, for filtering and search. Swiping to delete a tag also removes it from every transaction (amounts and other details are unaffected), and it cannot be undone."))
+                Text(AppLanguage.text("標籤喺編輯交易嗰陣加入，用嚟篩選同搜尋。撳標籤可以改名（改做已有標籤名即係合併，全部交易一齊更新）。向左滑刪除標籤，會同時由全部交易度剔走呢個標籤（交易金額同其他內容唔受影響），而且冇得復原。", "Tags are added when editing a transaction, for filtering and search. Tap a tag to rename it (renaming to an existing tag merges them, updating every transaction). Swiping to delete a tag also removes it from every transaction (amounts and other details are unaffected), and it cannot be undone."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -557,14 +604,30 @@ struct TagsManagementView: View {
                         .foregroundStyle(Theme.secondaryText)
                 }
                 ForEach(tags, id: \.self) { tag in
-                    HStack {
-                        Text("#" + DisplayNames.localized(tag))
-                            .foregroundStyle(Theme.text)
-                        Spacer()
-                        Text(AppLanguage.text("\(tagCount(tag)) 筆", "\(tagCount(tag)) transactions", code: appLanguage))
-                            .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
+                    Button {
+                        renamingTag = tag
+                        renameText = tag
+                    } label: {
+                        HStack {
+                            Text("#" + DisplayNames.localized(tag))
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                            Text(AppLanguage.text("\(tagCount(tag)) 筆", "\(tagCount(tag)) transactions", code: appLanguage))
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                            Image(systemName: "pencil")
+                                .accessibilityHidden(true)
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(AppLanguage.text(
+                        "改名標籤 \(tag)，\(tagCount(tag)) 筆",
+                        "Rename tag \(tag), \(tagCount(tag)) transactions",
+                        code: appLanguage))
                 }
                 .onDelete { offsets in
                     // Overnight round11：先拎晒要刪嘅名先刪——
@@ -588,7 +651,33 @@ struct TagsManagementView: View {
             }
         }
         .onAppear {
-            tags = TagStore.allTags
+            refreshTags()
+        }
+        .alert(AppLanguage.text("標籤改名", "Rename Tag",
+                                code: appLanguage),
+               isPresented: Binding(
+                   get: { renamingTag != nil },
+                   set: { if !$0 { renamingTag = nil } })) {
+            TextField(AppLanguage.text("新標籤名", "New tag name",
+                                       code: appLanguage),
+                      text: $renameText)
+            Button(AppLanguage.text("取消", "Cancel",
+                                    code: appLanguage),
+                   role: .cancel) {
+                renamingTag = nil
+            }
+            Button(AppLanguage.text("儲存", "Save",
+                                    code: appLanguage)) {
+                if let tag = renamingTag {
+                    renameTag(tag, to: renameText)
+                }
+                renamingTag = nil
+            }
+        } message: {
+            Text(AppLanguage.text(
+                "改做已有標籤名即係合併，全部交易（包垃圾桶）一齊更新。",
+                "Renaming to an existing tag merges them, updating every transaction (including trash).",
+                code: appLanguage))
         }
     }
 }

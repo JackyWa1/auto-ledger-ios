@@ -373,6 +373,15 @@ enum ChingCSVImporter {
         "工資": "薪金", "工资": "薪金", "月薪": "薪金", "薪酬": "薪金",
         "花紅": "薪金", "雙糧": "薪金", "獎金": "薪金", "佣金": "薪金"
     ]
+    /// Round136：autoMap 嘅身份 key 版（見 resolveCategory）。
+    static let autoMapByIdentity: [String: String] = {
+        var map: [String: String] = [:]
+        for key in autoMap.keys.sorted() {
+            let identity = LedgerSearch.identityKey(key)
+            if map[identity] == nil { map[identity] = autoMap[key] }
+        }
+        return map
+    }()
     /// 對應去現有分類嗰陣嘅預設建議。
     static let suggestedMap: [String: String] = [
         "拼多多💸": "購物", "拼多多": "購物", "服飾": "購物", "美容": "購物", "家居": "家居水電",
@@ -2342,16 +2351,27 @@ enum ChingCSVImporter {
         // 其實係 preset。保留第一次出現嘅寫法。
         var accounts: [String] = []
         var accountIdentities: Set<String> = []
+        // Round136 效能：戶口／分類名重複率極高，identity
+        // folding 按原字串 cache——50k 行匯入預覽以前逐行
+        // folding 同一個戶口名兩次（來源＋目的地）。
+        var accountIdentityCache: [String: String] = [:]
+        func accountIdentity(_ name: String) -> String {
+            if let cached = accountIdentityCache[name] {
+                return cached
+            }
+            let key = AccountBalanceCalculator
+                .accountIdentityKey(name)
+            accountIdentityCache[name] = key
+            return key
+        }
         for row in fresh {
             if accountIdentities.insert(
-                AccountBalanceCalculator.accountIdentityKey(
-                    row.accountName)).inserted {
+                accountIdentity(row.accountName)).inserted {
                 accounts.append(row.accountName)
             }
             if !row.destinationAccount.isEmpty
                 && accountIdentities.insert(
-                    AccountBalanceCalculator.accountIdentityKey(
-                        row.destinationAccount)).inserted {
+                    accountIdentity(row.destinationAccount)).inserted {
                 accounts.append(row.destinationAccount)
             }
         }
@@ -2373,14 +2393,30 @@ enum ChingCSVImporter {
             knownCategoryNames.map { LedgerSearch.identityKey($0) })
         let autoMapIdentities = Set(
             autoMap.keys.map { LedgerSearch.identityKey($0) })
+        var categoryIdentityCache: [String: String] = [:]
+        var categoryMatchCache: [String: Bool] = [:]
         for row in fresh where row.direction != .transfer {
             let name = row.categoryName
-            let identity = LedgerSearch.identityKey(name)
+            let identity: String
+            if let cached = categoryIdentityCache[name] {
+                identity = cached
+            } else {
+                identity = LedgerSearch.identityKey(name)
+                categoryIdentityCache[name] = identity
+            }
+            let identityMatched: Bool
+            if let cached = categoryMatchCache[name] {
+                identityMatched = cached
+            } else {
+                identityMatched = LedgerStats
+                    .categoryIdentityMatch(raw: name) != nil
+                categoryMatchCache[name] = identityMatched
+            }
             if name.isEmpty || autoMap[name] != nil
                 || knownCategoryNames.contains(name)
                 || autoMapIdentities.contains(identity)
                 || knownCategoryIdentities.contains(identity)
-                || LedgerStats.categoryIdentityMatch(raw: name) != nil {
+                || identityMatched {
                 continue
             }
             if unmatchedCounts[name] == nil { unmatchedOrder.append(name) }
@@ -2436,6 +2472,12 @@ enum ChingCSVImporter {
         let resolvedLedgerName = normalizedLedger.isEmpty
             ? "個人" : normalizedLedger
         var inserted = 0
+        // Round136 效能：resolveCategory 結果只跟方向＋分類名
+        // （choices 成次匯入固定），按名 cache。以前逐行掃
+        // autoMap 身份＋customCategories（上限 2000）逐個
+        // identityKey folding，50k 行×自訂分類多嗰陣係
+        // 千萬級 folding。結果同逐行解析完全一致。
+        var resolvedCache: [String: (category: ExpenseCategory, customName: String)] = [:]
         for row in preview.freshRows {
             if let matched = row.allFingerprints.first(where: {
                 (remaining[$0] ?? 0) > 0
@@ -2443,7 +2485,15 @@ enum ChingCSVImporter {
                 remaining[matched, default: 0] -= 1
                 continue
             }
-            let resolved = resolveCategory(row: row, choices: choices)
+            let resolveKey = row.direction.rawValue
+                + "|" + row.categoryName
+            let resolved: (category: ExpenseCategory, customName: String)
+            if let cached = resolvedCache[resolveKey] {
+                resolved = cached
+            } else {
+                resolved = resolveCategory(row: row, choices: choices)
+                resolvedCache[resolveKey] = resolved
+            }
             let transaction = LedgerTransaction(
                 createdAt: row.date,
                 amountMinor: row.amountMinor,
@@ -2530,11 +2580,12 @@ enum ChingCSVImporter {
         // 分類簡體／英文寫法、自訂分類變體（用返現有
         // 自訂名寫法，唔好拆多個分類）。
         let identity = LedgerSearch.identityKey(name)
-        for (key, mapped) in autoMap
-        where LedgerSearch.identityKey(key) == identity {
-            if let category = ExpenseCategory(rawValue: mapped) {
-                return (category, "")
-            }
+        // Round136：autoMap 身份表預先計好（static），唔好
+        // 逐行逐鍵 folding；鍵按排序入表，身份撞鍵嗰陣
+        // 結果確定（以前跟 Dictionary 迭代次序隨機）。
+        if let mapped = autoMapByIdentity[identity],
+           let category = ExpenseCategory(rawValue: mapped) {
+            return (category, "")
         }
         if let category = LedgerStats.categoryIdentityMatch(raw: name) {
             return (category, "")

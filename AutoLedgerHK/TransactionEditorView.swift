@@ -149,6 +149,21 @@ enum TagStore {
         cleanedTags(map[transaction.fingerprint] ?? [])
     }
 
+    /// Round136 效能：成份標籤 sidecar 讀一次俾批量路徑
+    /// （篩選選項／搜尋 tagsFor 逐筆 call tags(for:) 嗰陣，
+    /// map getter 每次都要同 defaults 原始 Data 做 memcmp
+    /// 驗證快取——sidecar 有幾 MB、交易 50k 筆就係
+    /// O(筆數 × sidecar 大小)）。snapshot 之後逐筆查
+    /// dict＋清洗，結果同 tags(for:) 完全一致。
+    static var snapshotMap: [String: [String]] { map }
+
+    static func tags(
+        for transaction: LedgerTransaction,
+        in snapshot: [String: [String]]
+    ) -> [String] {
+        cleanedTags(snapshot[transaction.fingerprint] ?? [])
+    }
+
     static func setTags(_ tags: [String], for transaction: LedgerTransaction) {
         // Overnight round61 fuzz3：同 normalizedTags／
         // decodeTags 一致封頂 100 個；allTags 封頂 10000
@@ -203,6 +218,48 @@ enum TagStore {
         let kept = BackupHelper.decodeTags(text)
             .filter { !sameTag($0, tag) }
         return BackupHelper.encodeTags(kept)
+    }
+
+    /// Round135：標籤改名。以前管理頁只有刪除——打錯名要逐筆
+    /// 編輯改，或者刪走再逐筆加返。按身份改（變體寫法一齊改）、
+    /// map 所有指紋包垃圾桶／孤兒（同 deleteTag 一把尺，還原
+    /// 唔帶返舊名）；改做已有標籤名即係合併，逐筆 cleanedTags
+    /// 去重唔會出兩個。回傳清洗後新名，空名回 nil 唔改。
+    @discardableResult
+    static func renameTag(_ tag: String, to newName: String,
+                          fingerprints: [String]) -> String? {
+        let target = cleanedTag(tag)
+        let renamed = cleanedTag(newName)
+        guard !target.isEmpty, !renamed.isEmpty else { return nil }
+        var current = map
+        for fingerprint in Set(fingerprints).union(current.keys) {
+            guard let existing = current[fingerprint] else { continue }
+            let updated = cleanedTags(existing.map {
+                sameTag($0, target) ? renamed : $0
+            })
+            if updated.isEmpty {
+                current.removeValue(forKey: fingerprint)
+            } else {
+                current[fingerprint] = updated
+            }
+        }
+        map = current
+        allTags = cleanedTags(allTags.map {
+            sameTag($0, target) ? renamed : $0
+        })
+        return renamed
+    }
+
+    /// Round135：model tags 欄嗰份一齊改名（同 removingTag
+    /// 同一理由：淨改 sidecar，備份 mergedTags 會帶返舊名）。
+    static func renamingTag(_ tag: String, to newName: String,
+                            inModelTags text: String) -> String {
+        let renamed = cleanedTag(newName)
+        guard !renamed.isEmpty else { return text }
+        let updated = BackupHelper.decodeTags(text).map {
+            sameTag($0, tag) ? renamed : $0
+        }
+        return BackupHelper.encodeTags(updated)
     }
 
     static func removeTags(for transaction: LedgerTransaction) {

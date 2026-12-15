@@ -763,7 +763,10 @@ struct SubscriptionListView: View {
     @State private var newAmountText = ""
     @State private var newFrequency = "每月"
     @State private var newNextDate = Date()
-    @State private var newAccountName = "信用卡"
+    // Round134：信用卡隱藏咗就預設第一個未隱藏戶口
+    // （同 FeatureViews 定期入口 round123 一致）。
+    @State private var newAccountName = AccountBalanceCalculator
+        .defaultAccountName(preferred: "信用卡")
     @State private var newCategoryRaw = "訂閱"
 
     private var subscriptions: [LedgerTransaction] {
@@ -773,13 +776,14 @@ struct SubscriptionListView: View {
     }
 
     private var accountOptions: [String] {
-        var options = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
-        // PerfRound4：Set 查 membership（5000 筆唔使逐筆線性掃 options），次序不變。
-        var seen = Set(options)
-        for transaction in transactions where seen.insert(transaction.accountName).inserted {
-            options.append(transaction.accountName)
-        }
-        return options
+        // Round134：以前原樣列晒 preset＋交易戶口，隱藏戶口
+        // 照揀到入新定期規則（產生入隱藏戶口、戶口頁唔見）；
+        // 同其他 picker 一把尺：身份去重＋篩隱藏，現值保留。
+        AccountBalanceCalculator.deduplicatedAccountOptions(
+            AccountBalanceCalculator.presetAccounts
+                + transactions.map { $0.accountName },
+            preservingExact: [newAccountName],
+            hiddenAccounts: FeatureStore.hiddenAccounts)
     }
 
     /// 頻率係儲存用嘅中文 key（"每日" / "每週" / "每月" / "每兩個月" / "每年"），
@@ -839,7 +843,8 @@ struct SubscriptionListView: View {
                     newAmountText = ""
                     newFrequency = "每月"
                     newNextDate = Date()
-                    newAccountName = "信用卡"
+                    newAccountName = AccountBalanceCalculator
+                        .defaultAccountName(preferred: "信用卡")
                     newCategoryRaw = "訂閱"
                     showingAddRule = true
                 } label: {
@@ -1061,7 +1066,7 @@ struct PendingTransactionsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(transaction.merchant)
+                    Text(FeatureStore.maskedText(transaction.merchant)) // Round131
                         .font(.headline)
                         .foregroundStyle(Theme.text)
                     Text(LedgerFormat.dateTimeText(transaction.createdAt))
@@ -1175,6 +1180,7 @@ struct TrashView: View {
     private var trashed: [LedgerTransaction]
 
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage("hideBalances") private var hideBalances = false // Round131：商戶遮罩跟掣即時重畫
     @State private var showingClearConfirm = false
     @State private var deleteTarget: LedgerTransaction? = nil
     @State private var errorText: String? = nil
@@ -1241,7 +1247,7 @@ struct TrashView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(transaction.merchant)
+                                    Text(FeatureStore.maskedText(transaction.merchant)) // Round131
                                         .foregroundStyle(Theme.text)
                                     Text("\(DisplayNames.localized(transaction.accountName))・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                                         .font(.caption)

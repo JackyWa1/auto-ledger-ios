@@ -124,8 +124,8 @@ struct BackupExportSection: View {
             Text(scope == .allLedgers
                 ? t("全部帳本備份包含所有帳本嘅全部交易（包括垃圾桶）、期初結餘、自訂分類、定期規則、卡、目標、商戶學習規則、標籤、月預算、每月備註、信任商戶、自訂匯率、提醒設定同偏好設定（原始銀行訊息同收據相片唔入備份）。換機／重裝用呢份就一次過還原晒；但入面有晒所有帳本，傳俾屋企人共享之前諗清楚。備份檔係明文 JSON，任何人開到就睇到全部帳目，唔好亂傳。存去檔案／iCloud Drive 就得。",
                     "The all-ledgers backup includes every transaction from all ledgers (including Trash), opening balances, custom categories, recurring rules, cards, goals, learned merchant rules, tags, monthly budget, monthly notes, trusted merchants, custom exchange rates, reminder settings and preferences (raw bank messages and receipt photos are excluded). Use it to restore everything at once on a new phone — but it contains all your ledgers, so think before sharing it with family. The backup file is plain-text JSON — anyone who opens it can read the whole ledger, so do not share it carelessly. Save it to Files or iCloud Drive.")
-                : t("目前帳本備份只包「\(currentLedger)」嘅交易（包括垃圾桶，等屋企人合併嗰陣刪除都會同步；其他帳本唔包，帳本名都唔會洩漏），加埋期初結餘、自訂分類、定期規則、卡、目標、商戶學習規則、標籤、月預算、每月備註、信任商戶、自訂匯率、提醒設定同偏好設定（原始銀行訊息同收據相片唔入備份）。備份檔係明文 JSON，唔好亂傳。",
-                    "The current-ledger backup only includes transactions from \"\(currentLedger)\" (including Trash, so deletions sync when family merge it; other ledgers and their names are not included), plus opening balances, custom categories, recurring rules, cards, goals, learned merchant rules, tags, monthly budget, monthly notes, trusted merchants, custom exchange rates, reminder settings and preferences (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — do not share it carelessly."))
+                : t("目前帳本備份只包「\(currentLedger)」嘅交易（包括垃圾桶，等屋企人合併嗰陣刪除都會同步；其他帳本唔包，帳本名都唔會洩漏），加埋呢啲交易用到嘅自訂分類、標籤同自訂戶口名。期初結餘、定期規則、卡、目標、商戶學習規則、月預算、每月備註、信任商戶、匯率、提醒同偏好設定呢啲全局設定唔入單帳本檔，屋企人匯入嗰陣亦唔會俾呢份檔覆寫佢哋嘅設定（原始銀行訊息同收據相片唔入備份）。備份檔係明文 JSON，唔好亂傳。",
+                    "The current-ledger backup only includes transactions from \"\(currentLedger)\" (including Trash, so deletions sync when family merge it; other ledgers and their names are not included), plus the custom categories, tags and custom account names those transactions use. Global settings — opening balances, recurring rules, cards, goals, learned merchant rules, monthly budget and notes, trusted merchants, exchange rates, reminders and preferences — are not in a single-ledger file, and importing it will not overwrite the recipient's settings (raw bank messages and receipt photos are excluded). The backup file is plain-text JSON — do not share it carelessly."))
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
 
@@ -207,7 +207,8 @@ struct BackupExportSection: View {
             transactionLedgerNames: transactions.map(\.ledgerName))
         guard let data = BackupHelper.makeBackupData(
             transactions: scopedTransactions,
-            ledgerNames: ledgerNames) else { return nil }
+            ledgerNames: ledgerNames,
+            scope: scope) else { return nil }
         // 同 BackupView 用同一個暫存檔名：重置資料嗰陣 DataResetter
         // 會清走佢，唔會留一份全帳本備份喺暫存區。
         let url = FileManager.default.temporaryDirectory

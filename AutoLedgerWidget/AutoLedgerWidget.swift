@@ -392,7 +392,7 @@ extension CategoryItem: Decodable {
 
 extension QueuedAction: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case action, fingerprint, date
+        case action, fingerprint, date, occurrence
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(
@@ -408,6 +408,17 @@ extension QueuedAction: Decodable {
                 forKey: .date))?.value ?? -1
         } else {
             date = nil
+        }
+        // Round140：occurrence 以前冇 decode——widget
+        // 第二次排隊 re-encode 成份 queue 嗰陣，之前嗰筆
+        // 嘅 occurrence 俾洗走，app 嗰邊同指紋同秒兩筆
+        // 當 ambiguous 成個動作丟棄。垃圾／負數當 nil。
+        if let value = (try? container.decodeIfPresent(
+            FlexibleSnapshotInt.self, forKey: .occurrence))??.value,
+           value >= 0 {
+            occurrence = value
+        } else {
+            occurrence = nil
         }
     }
 }
@@ -965,7 +976,10 @@ enum SnapshotStore {
             cleaned.fingerprint = fingerprint
             cleaned.rawFingerprint = item.fingerprint
             cleaned.merchant = sanitizedName(item.merchant)
-            cleaned.minor = max(0, item.minor)
+            // Round140：負額支出係退款（CSV／還原），符號
+            // 要保留——以前夾 0，widget 顯示 0、確認樂觀
+            // 更新唔扣總額，同 app 統計有號總額對唔上。
+            cleaned.minor = item.minor
             cleaned.direction = normalizedDirection(item.direction)
             cleaned.category = sanitizedName(item.category)
             cleaned.categoryEn = sanitizedName(item.categoryEn)
@@ -984,7 +998,8 @@ enum SnapshotStore {
             guard isValidItemDate(item.date) else { return nil }
             var cleaned = item
             cleaned.merchant = sanitizedName(item.merchant)
-            cleaned.minor = max(0, item.minor)
+            // Round140：最近退款保留負號（見 sanitizedPending）。
+            cleaned.minor = item.minor
             cleaned.direction = normalizedDirection(item.direction)
             cleaned.category = sanitizedName(item.category)
             cleaned.categoryEn = sanitizedName(item.categoryEn)
@@ -1054,18 +1069,21 @@ enum SnapshotStore {
             // snapshotInt／snapshotDate）。
             let snapDate = snapshotDate(d)
             let cal = Calendar.current
+            // Round140：今日／本週／本月係有號總額——退款
+            // 多過支出嗰日 app 統計係負數，以前 widget
+            // 夾 0，兩邊對唔上。預算／待確認數先夾非負。
             if snapDate.map({ cal.isDateInToday($0) }) == true {
-                today = max(0, snapshotInt(
-                    d, key: "widgetTodayExpenseMinor"))
+                today = snapshotInt(
+                    d, key: "widgetTodayExpenseMinor")
             }
             if let snap = snapDate,
                isSameMondayWeek(snap, Date(), calendar: cal) {
-                week = max(0, snapshotInt(
-                    d, key: "widgetWeekExpenseMinor"))
+                week = snapshotInt(
+                    d, key: "widgetWeekExpenseMinor")
             }
             if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
-                month = max(0, snapshotInt(
-                    d, key: "widgetMonthExpenseMinor"))
+                month = snapshotInt(
+                    d, key: "widgetMonthExpenseMinor")
                 categories = decodeList(CategoryItem.self, key: "widgetCategoriesJSON")
             }
             // Round43 fuzz：快照係跨 process 嘅 defaults 數據，
@@ -1127,7 +1145,8 @@ enum SnapshotStore {
         // 把清洗（方向變體以前唔加總額、負金額以前扣總額）。
         var item = rawItem
         item.direction = normalizedDirection(rawItem.direction)
-        item.minor = max(0, rawItem.minor)
+        // Round140：退款確認要扣總額，唔夾 0（見上）。
+        item.minor = rawItem.minor
         var items = decodeList(PendingItem.self, key: "widgetPendingItemsJSON")
         // Round24：移除撳嗰一筆（fingerprint＋日期），唔係第一筆
         // 同 fingerprint 嗰筆——日期唔同總額歸屬（今日／本週）會錯。
@@ -1382,6 +1401,32 @@ enum WidgetActionPerformer {
                     matches.append(tx)
                 }
             }
+            // Round140：快照身份係清洗後 fingerprint——
+            // 孖生筆一筆帶空白／零寬、一筆冇，exact fetch
+            // 只拎到其中一邊，occurrence 編號同快照池
+            // （figures 清洗身份分組）對唔上，揀錯筆或者
+            // 出界成個動作丟棄。真係有孖生跡象（occurrence
+            // >0 或者 exact 同秒多過一筆）先全表掃清洗等值
+            // 補齊個池；單筆 occurrence 0 唔使掃（清洗孖生
+            // 排前面嘅話快照編號唔會係 0）。
+            let exactSameSecondCount = matches.filter {
+                $0.createdAt.timeIntervalSince1970.rounded()
+                    == item.date.rounded()
+            }.count
+            if (item.occurrence ?? 0) > 0
+                || exactSameSecondCount > 1 {
+                let all = (try? context.fetch(
+                    FetchDescriptor<LedgerTransaction>())) ?? []
+                for tx in all where
+                    SnapshotStore.cleanedFingerprint(
+                        tx.fingerprint) == fingerprint
+                    && tx.createdAt.timeIntervalSince1970
+                        .rounded() == item.date.rounded()
+                    && seenObjects.insert(
+                        ObjectIdentifier(tx)).inserted {
+                    matches.append(tx)
+                }
+            }
             let pendingMatches = matches.filter {
                 SnapshotStore.isPendingStatusRaw($0.statusRaw)
                     && !$0.isTrashed
@@ -1392,9 +1437,17 @@ enum WidgetActionPerformer {
                 // Round126：同秒候選定序揀第 N 筆（同 app
                 // queuedWidgetMatch 一把尺），唔再 ambiguous
                 // 成個動作唔做、第二筆永遠確認唔到。
-                let sameSecond = pendingMatches.filter {
-                    $0.createdAt.timeIntervalSince1970.rounded()
-                        == item.date.rounded()
+                // Round129：候選池包已確認／垃圾桶先編號
+                // （同快照編號同一池）；以前淨池待確認，
+                // 孖生筆俾 app 確認／忽略咗之後編號移位，
+                // 撳第 1 筆出界成個動作丟棄。揀中非待確認
+                // 就 matchedTx 留空，shouldAbortStaleAction
+                // 會停成個動作（唔樂觀更新、唔排隊估下一筆）。
+                let sameSecond = matches.filter {
+                    abs($0.createdAt.timeIntervalSince1970
+                        - item.date) <= 1
+                        && $0.createdAt.timeIntervalSince1970.rounded()
+                            == item.date.rounded()
                 }.sorted {
                     if $0.createdAt != $1.createdAt {
                         return $0.createdAt < $1.createdAt
@@ -1414,11 +1467,69 @@ enum WidgetActionPerformer {
                     if $0.directionRaw != $1.directionRaw {
                         return $0.directionRaw < $1.directionRaw
                     }
-                    return $0.note < $1.note
+                    if $0.note != $1.note {
+                        return $0.note < $1.note
+                    }
+                    // Round140：定序 tie-breaker 擴到狀態／
+                    // 請核對／垃圾桶等欄（同 app
+                    // occurrenceOrder 一把尺）。以前淨差
+                    // needsReview 嘅孖生筆定序跟 fetch 次序，
+                    // 快照同 widget 可以揀唔同筆——要核對
+                    // 嗰筆俾 widget 確認咗，或者唔使核對
+                    // 嗰筆俾擋住。
+                    if $0.statusRaw != $1.statusRaw {
+                        return $0.statusRaw < $1.statusRaw
+                    }
+                    if $0.needsReview != $1.needsReview {
+                        return !$0.needsReview
+                    }
+                    if $0.isTrashed != $1.isTrashed {
+                        return !$0.isTrashed
+                    }
+                    if $0.ledgerName != $1.ledgerName {
+                        return $0.ledgerName < $1.ledgerName
+                    }
+                    if $0.currencyCode != $1.currencyCode {
+                        return $0.currencyCode < $1.currencyCode
+                    }
+                    if $0.hkdMinor != $1.hkdMinor {
+                        return $0.hkdMinor < $1.hkdMinor
+                    }
+                    if $0.customCategoryName
+                        != $1.customCategoryName {
+                        return $0.customCategoryName
+                            < $1.customCategoryName
+                    }
+                    if $0.destinationAccount
+                        != $1.destinationAccount {
+                        return $0.destinationAccount
+                            < $1.destinationAccount
+                    }
+                    if $0.sourceRaw != $1.sourceRaw {
+                        return $0.sourceRaw < $1.sourceRaw
+                    }
+                    if $0.cashbackMinor != $1.cashbackMinor {
+                        return $0.cashbackMinor < $1.cashbackMinor
+                    }
+                    if $0.splitInfo != $1.splitInfo {
+                        return $0.splitInfo < $1.splitInfo
+                    }
+                    if $0.tags != $1.tags {
+                        return $0.tags < $1.tags
+                    }
+                    if ($0.cardLast4 ?? "") != ($1.cardLast4 ?? "") {
+                        return ($0.cardLast4 ?? "")
+                            < ($1.cardLast4 ?? "")
+                    }
+                    return ($0.sender ?? "") < ($1.sender ?? "")
                 }
                 if occurrence >= 0,
                    occurrence < sameSecond.count {
-                    matchedTx = sameSecond[occurrence]
+                    let selected = sameSecond[occurrence]
+                    if SnapshotStore.isPendingStatusRaw(
+                        selected.statusRaw), !selected.isTrashed {
+                        matchedTx = selected
+                    }
                 }
             } else if let nearest = pendingMatches.min(by: {
                 abs($0.createdAt.timeIntervalSince1970 - item.date)

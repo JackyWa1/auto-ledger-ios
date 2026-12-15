@@ -551,12 +551,22 @@ enum LedgerStats {
         // Round78 fuzz6：Double 累計（理由見 doubleTotal）——
         // 飽和逐筆加次序依賴，退款排邊度總額就唔同。
         var totals: [ExpenseCategory: Double] = [:]
+        // Round136 效能：categoryRaw 重複率極高，resolvedCategory
+        // 變體寫法要 folding——按原字串 cache，50k 筆唔好逐筆
+        // folding 同一個分類名。結果同逐筆解析完全一致。
+        var categoryCache: [String: ExpenseCategory] = [:]
         // Round 8：同 total() 一致，待確認唔入分類總額。
         for transaction in transactions
         where transaction.direction == direction
             && transaction.status == .confirmed
             && !transaction.isTrashed {
-            let category = resolvedCategory(raw: transaction.categoryRaw)
+            let category: ExpenseCategory
+            if let cached = categoryCache[transaction.categoryRaw] {
+                category = cached
+            } else {
+                category = resolvedCategory(raw: transaction.categoryRaw)
+                categoryCache[transaction.categoryRaw] = category
+            }
             totals[category, default: 0] +=
                 Double(FeatureStore.convertedMinor(for: transaction))
         }
@@ -734,7 +744,16 @@ enum LedgerStats {
                 transaction.ledgerName,
                 transaction.accountName,
                 transaction.destinationAccount,
-                transaction.isTrashed ? "1" : "0"
+                transaction.isTrashed ? "1" : "0",
+                // Round137：trashedAt 入簽名。訂閱雷達 detect
+                // 同時睇 isTrashed 同 trashedAt（任何一個標咗
+                // 都唔計證據）——還原／匯入帶嚟 isTrashed=false
+                // 但 trashedAt 有值嗰陣，舊簽名唔變，雷達
+                // memoize 會繼續出已入垃圾桶嘅候選。bitPattern
+                // 分得開 nil／epoch 0／NaN，唔靠字串格式。
+                transaction.trashedAt.map {
+                    "trashed:\($0.timeIntervalSince1970.bitPattern)"
+                } ?? "trashed:nil"
             ])
             xorSum ^= hash
             total = total &+ hash

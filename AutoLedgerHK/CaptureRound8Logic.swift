@@ -181,6 +181,14 @@ enum ReceiptOCRTextParser {
         for rawLine in lines {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.count >= 2 else { continue }
+            // Round133：分店／收銀／店舖編號行排第一以前當
+            // 商戶名（「分店：銅鑼灣」成筆商戶名錯）。只擋
+            // 行首標籤，品牌名夾住分店（「百佳（銅鑼灣
+            // 分店）」）照收。
+            if ["分店", "收銀", "收银", "店舖編號", "店铺编号",
+                "分店編號", "分店编号"].contains(where: {
+                    line.hasPrefix($0)
+                }) { continue }
             let lower = line.lowercased()
             if skipExact.contains(lower) { continue }
             if skipContains.contains(where: { lower.contains($0) }) { continue }
@@ -211,6 +219,9 @@ enum ReceiptOCRTextParser {
     private static let tier1Labels = ["轉賬金額", "轉帳金額", "转账金额", "交易金額",
                                       "總計", "总计", "合計", "合共", "應付總額", "应付总额",
                                       "實付", "实付", "付款總額", "退款金額", "退款總額",
+                                      // Round133：退貨金額以前只中
+                                      // tier3「金額」兼唔判退款。
+                                      "退貨金額", "退货金额", "退貨總額",
                                       "grand total", "total due", "amount due", "balance due",
                                       "total amount", "refund amount", "refund total"]
     private static let tier2Labels = ["應付", "应付", "總額", "总额", "總數", "总数", "total"]
@@ -218,7 +229,11 @@ enum ReceiptOCRTextParser {
     private static let ignoreLineKeywords = ["參考編號", "編號", "賬戶", "帳戶", "账户",
                                              "轉賬編號", "電話", "卡號", "熱線", "reference",
                                              "account no", "card no", "tel"]
+    // Round133：單價／數量／原價行以前後備掃描照揀最大，
+    // 冇總額標籤嗰陣原價（折扣前）／單價當成筆消費。
     private static let fallbackIgnoreKeywords = ["小計", "小计", "稅項", "稅", "服務費", "折扣",
+                                                 "單價", "单价", "數量", "数量", "原價", "原价",
+                                                 "unit price", "original price",
                                                  "找續", "優惠", "積分", "實收", "收款", "餘額",
                                                  "subtotal", "tax", "vat", "service charge",
                                                  "discount", "change", "points", "balance",
@@ -236,14 +251,20 @@ enum ReceiptOCRTextParser {
                        "refund unavailable", "refund policy",
                        "不可退款", "唔可以退款", "不設退款", "恕不退款",
                        "不接受退款", "退款不適用", "退款政策", "無退款",
-                       "沒有退款", "冇退款"]
+                       "沒有退款", "冇退款",
+                       // Round133：不可退貨同不可退款一樣唔係退款。
+                       "不可退貨", "不可退货", "不設退貨", "不设退货",
+                       "恕不退貨", "不接受退貨"]
         if negated.contains(where: { lower.contains($0) }) {
             // 同一行真係有退款金額標籤先算退款（「退款金額」唔會
             // 同不可退款同時出現喺總額行；出現就以金額標籤為準）。
             return lower.contains("退款金額") || lower.contains("退款總額")
                 || lower.contains("refund amount") || lower.contains("refund total")
         }
-        return line.contains("退款") || lower.contains("refund")
+        // Round133：退貨收據（「退貨金額 80」）以前當支出，
+        // 方向反轉；退貨同退款一樣係錢返嚟。
+        return line.contains("退款") || line.contains("退貨")
+            || line.contains("退货") || lower.contains("refund")
     }
 
     static func extractAmount(from text: String, currencyCode: String = "HKD") -> Amount? {
@@ -674,9 +695,12 @@ enum ReceiptOCRTextParser {
         if normalized.contains("₫") || normalized.contains("越南盾") {
             return "VND"
         }
+        // Round133：KWD／BHD／OMR 以前唔喺表（Gemini 路徑
+        // 一早有），三位小數收據跌 HKD、金額 token 仲俾
+        // 兩位小數 pattern 拒絕，成筆抽唔到。
         let known: Set<String> = ["HKD", "CNY", "JPY", "KRW", "THB", "USD", "EUR", "GBP",
                                   "TWD", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR",
-                                  "PHP", "IDR", "VND", "INR", "AED"]
+                                  "PHP", "IDR", "VND", "INR", "AED", "KWD", "BHD", "OMR"]
         let tokens = upper.components(separatedBy: CharacterSet.letters.inverted)
             .filter { !$0.isEmpty }
         for token in tokens {
@@ -935,6 +959,57 @@ enum ReceiptOCRTextParser {
             }
             return (hour, minute)
         }
+        // Round133：中文時分寫法（「下午3時30分／15時30分／
+        // 下午3時半」）以前 pattern 要冒號先認，交易時間跌
+        // 正午。冒號寫法搵唔到先試呢個，時段詞換算同上面一致；
+        // 營業時間範圍（「9時至22時」）第一個時間跳過。
+        let chinesePattern = #"(午夜|凌晨|早上|上午|中午|下午|晚上|夜晚)?\s*([0-9]{1,2})時(?:([0-5][0-9])分|(半))?"#
+        if let chineseRegex = try? NSRegularExpression(
+            pattern: chinesePattern) {
+            for match in chineseRegex.matches(
+                in: text,
+                range: NSRange(location: 0, length: nsText.length)) {
+                let afterStart = match.range.location + match.range.length
+                if afterStart < nsText.length {
+                    let after = nsText.substring(
+                        with: NSRange(location: afterStart, length: 1))
+                    if after == "至" || after == "-" || after == "~"
+                        || after == "～" { continue }
+                }
+                // 範圍第二個時間（「9時至22時」嘅 22時）唔係
+                // 交易時間，同冒號版一致跳過。
+                if match.range.location > 0 {
+                    let before = nsText.substring(
+                        with: NSRange(
+                            location: match.range.location - 1,
+                            length: 1))
+                    if before == "至" || before == "-" || before == "~"
+                        || before == "～" { continue }
+                }
+                func chineseGroup(_ index: Int) -> String? {
+                    let range = match.range(at: index)
+                    guard range.location != NSNotFound else { return nil }
+                    return nsText.substring(with: range)
+                }
+                guard let hourText = chineseGroup(2),
+                      var hour = Int(hourText),
+                      (0...23).contains(hour) else { continue }
+                let minute = chineseGroup(4) != nil
+                    ? 30 : (chineseGroup(3).flatMap(Int.init) ?? 0)
+                let meridiem = chineseGroup(1) ?? ""
+                if meridiem == "下午" || meridiem == "晚上"
+                    || meridiem == "夜晚" || meridiem == "中午" {
+                    if hour < 12 { hour += 12 }
+                    else if meridiem == "晚上" || meridiem == "夜晚" {
+                        hour = 0
+                    }
+                } else if meridiem == "上午" || meridiem == "早上"
+                            || meridiem == "凌晨" || meridiem == "午夜" {
+                    if hour == 12 { hour = 0 }
+                }
+                return (hour, minute)
+            }
+        }
         return nil
     }
 }
@@ -947,6 +1022,17 @@ enum VoiceEntryParser {
     /// 「轉賬俾…／transfer to…」判轉賬（目的地留空俾用戶改）。
     static func direction(from transcript: String) -> TransactionDirection {
         let lower = transcript.lowercased()
+        // Round133：未收到／未出糧係未發生嘅收入，以前俾
+        // 收到退款／出糧／退稅判收入，金額方向成筆反轉。
+        // 否定要行先過下面所有收入判斷（包括退稅）。
+        let negatedIncome = ["未收到", "冇收到", "沒有收到", "没收到",
+                             "未出糧", "未入賬", "未入帐", "尚未收到",
+                             "not received", "haven't received",
+                             "hasn't received", "have not received",
+                             "no salary"]
+        if negatedIncome.contains(where: { lower.contains($0) }) {
+            return .expense
+        }
         // Overnight round39：含收入字眼但實際係支出嘅講法行先——
         // 「income tax five thousand dollars」「salary tax」
         // 「non-refundable deposit」「收入稅／薪俸稅」以前俾
@@ -1041,7 +1127,20 @@ enum VoiceEntryParser {
                                "還錢俾我", "還返錢俾我",
                                "paid me back", "pay me back",
                                "repaid me", "獎金", "中獎",
-                               "中六合彩"]
+                               "中六合彩",
+                               // Round133：收到租金／收租、轉數快
+                               // 收到、過數俾我、退返錢／收返錢、
+                               // 贏錢以前一律跌支出（過數俾我仲
+                               // 俾轉賬字眼搶做轉賬）；簡體收到
+                               // 转账／工资／奖金／花红以前認唔到。
+                               "收到租金", "收租", "收到租",
+                               "rent received", "received rent",
+                               "轉數快收到",
+                               "fps received", "received fps",
+                               "過數俾我", "退返錢", "退返俾我",
+                               "收返錢", "贏錢", "赢钱",
+                               "收到转账", "转账收到", "收到工资",
+                               "奖金", "花红", "中奖"]
         if receivedPhrases.contains(where: { lower.contains($0) }) {
             return .income
         }
@@ -1056,11 +1155,18 @@ enum VoiceEntryParser {
         }
         if transcript.contains("轉賬") || transcript.contains("轉帳")
             || transcript.contains("轉數快俾") || transcript.contains("轉俾")
-            || transcript.contains("過數") || lower.contains("transfer") {
+            || transcript.contains("過數") || lower.contains("transfer")
+            // Round133：簡體转账／转给以前跌支出。
+            || transcript.contains("转账") || transcript.contains("转给") {
             return .transfer
         }
+        // Round133：股息／dividend、cashback、reimbursement
+        // 淨講名詞以前跌支出（dividend tax／股息稅上面
+        // expensePhrases 已行先擋走）；簡體工资／退钱同補。
         let incomeKeywords = ["退款", "退錢", "退回", "出糧", "薪金", "工資", "收入",
-                              "收到錢", "收錢", "入賬", "refund", "salary", "income"]
+                              "收到錢", "收錢", "入賬", "refund", "salary", "income",
+                              "股息", "dividend", "cashback", "reimbursement",
+                              "工资", "退钱", "入帐"]
         if incomeKeywords.contains(where: { lower.contains($0) }) {
             return .income
         }

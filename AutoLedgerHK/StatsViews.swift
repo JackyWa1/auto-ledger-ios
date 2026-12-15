@@ -643,7 +643,7 @@ struct StatsView: View {
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
-                    Text(transaction.merchant)
+                    Text(FeatureStore.maskedText(transaction.merchant)) // Round131
                         .foregroundStyle(Theme.text)
                     Spacer()
                     Text(FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(for: transaction)))
@@ -2541,7 +2541,7 @@ struct AccountDetailSheet: View { // reset+hide
                     ForEach(transactions) { transaction in
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(transaction.merchant)
+                                Text(FeatureStore.maskedText(transaction.merchant)) // Round131
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
                                 Text(LedgerFormat.dateTimeText(transaction.createdAt))

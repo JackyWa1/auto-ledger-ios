@@ -449,16 +449,19 @@ enum BudgetCalculator {
             guard transaction.status == .confirmed,
                   !transaction.isTrashed,
                   transaction.direction == .expense else { continue }
+            // Round136 效能：只換算入到今月／今週／今日嘅
+            // 支出，成個歷史舊支出唔好逐筆 convertedMinor。
+            let inMonth = transaction.createdAt >= monthStart
+                && transaction.createdAt < nextMonthStart
+            let inWeek = transaction.createdAt >= weekStart
+                && transaction.createdAt < tomorrowStart
+            let inToday = transaction.createdAt >= todayStart
+                && transaction.createdAt < tomorrowStart
+            guard inMonth || inWeek || inToday else { continue }
             let minor = Double(FeatureStore.convertedMinor(for: transaction))
-            if transaction.createdAt >= monthStart, transaction.createdAt < nextMonthStart {
-                monthSpent += minor
-            }
-            if transaction.createdAt >= weekStart, transaction.createdAt < tomorrowStart {
-                weekSpent += minor
-            }
-            if transaction.createdAt >= todayStart, transaction.createdAt < tomorrowStart {
-                todaySpent += minor
-            }
+            if inMonth { monthSpent += minor }
+            if inWeek { weekSpent += minor }
+            if inToday { todaySpent += minor }
         }
 
         return calculate(

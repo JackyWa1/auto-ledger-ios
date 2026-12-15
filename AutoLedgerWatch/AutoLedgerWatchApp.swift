@@ -854,17 +854,18 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         var snap = Snapshot()
         let cal = Calendar.current
         let snapDate = Self.snapshotDate(d)
+        // Round140：有號總額保留負號（退款日），唔夾 0。
         if snapDate.map({ cal.isDateInToday($0) }) == true {
-            snap.today = max(0, Self.snapshotInt(
-                d, key: "widgetTodayExpenseMinor"))
+            snap.today = Self.snapshotInt(
+                d, key: "widgetTodayExpenseMinor")
         }
         if let dt = snapDate, isSameMondayWeek(dt, Date(), calendar: cal) {
-            snap.week = max(0, Self.snapshotInt(
-                d, key: "widgetWeekExpenseMinor"))
+            snap.week = Self.snapshotInt(
+                d, key: "widgetWeekExpenseMinor")
         }
         if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
-            snap.month = max(0, Self.snapshotInt(
-                d, key: "widgetMonthExpenseMinor"))
+            snap.month = Self.snapshotInt(
+                d, key: "widgetMonthExpenseMinor")
         }
         snap.budget = max(0, Self.snapshotInt(
             d, key: "widgetBudgetMinor"))
@@ -958,16 +959,24 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             "widgetPendingCount"
         ]
         for key in numericKeys {
-            // Round83 fuzz5：負數／超 Int 範圍金額以前
-            // 照套用，contextInt 跌 0 洗走 complication
-            // 啱嘅數字兼寫入 group。phone 正常 context
-            // 金額一律 >=0 兼喺 Int 範圍，唔啱成份唔要。
+            // Round83 fuzz5：超 Int 範圍金額唔套用，
+            // contextInt 跌 0 洗走 complication 啱嘅
+            // 數字兼寫入 group，唔啱成份唔要。
+            // Round140：今日／本週／本月係有號總額，
+            // 退款多過支出 phone 真係推負數——以前
+            // 負數成份 context 拒收，Watch 停喺舊快照，
+            // 連同一份 context 嘅 hideBalances 開關都
+            // 唔更新，開咗隱藏錶面照露金額。預算／
+            // 待確認數先至要非負。
+            let signedTotal = key != "widgetBudgetMinor"
+                && key != "widgetPendingCount"
             guard let number = context[key] as? NSNumber,
                   String(cString: number.objCType) != "c",
                   number.doubleValue.isFinite,
                   number.doubleValue
                     == number.doubleValue.rounded(),
-                  number.doubleValue >= 0,
+                  number.doubleValue
+                    >= (signedTotal ? Double(Int.min) : 0),
                   number.doubleValue < Double(Int.max)
             else { return }
         }
@@ -1028,14 +1037,15 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
               snapshotDay <= Date().timeIntervalSince1970 + 86_400
         else { return }
         let snapDate: Date? = Date(timeIntervalSince1970: snapshotDay)
+        // Round140：有號總額保留負號（見上驗證）。
         if snapDate.map({ cal.isDateInToday($0) }) == true {
-            snap.today = max(0, Self.contextInt(context["widgetTodayExpenseMinor"]))
+            snap.today = Self.contextInt(context["widgetTodayExpenseMinor"])
         }
         if let d = snapDate, isSameMondayWeek(d, Date(), calendar: cal) {
-            snap.week = max(0, Self.contextInt(context["widgetWeekExpenseMinor"]))
+            snap.week = Self.contextInt(context["widgetWeekExpenseMinor"])
         }
         if snapDate.map({ cal.isDate($0, equalTo: Date(), toGranularity: .month) }) == true {
-            snap.month = max(0, Self.contextInt(context["widgetMonthExpenseMinor"]))
+            snap.month = Self.contextInt(context["widgetMonthExpenseMinor"])
         }
         snap.budget = max(0, Self.contextInt(context["widgetBudgetMinor"]))
         snap.pending = min(999_999,
@@ -1055,7 +1065,16 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             d.set(snap.hide, forKey: "widgetHideBalances")
             d.set(snap.currency, forKey: "widgetDisplayCurrency")
             d.set(snap.english ? "en" : "zh-Hant", forKey: "widgetLanguage")
-            d.set(cal.startOfDay(for: Date()).timeIntervalSince1970, forKey: "widgetSnapshotDay")
+            // Round140：快照日寫返 context 原本嗰日，唔好
+            // re-date 做今日——舊 context（phone 幾日冇推）
+            // 每次開 Watch app 俾 refreshFromReceivedContext
+            // 重新套用嗰陣，過期總額俾標做今日快照，
+            // complication／storedSnapshot 嘅日／週／月
+            // 遮罩判斷跟住錯。原日期先至遮得啱。
+            d.set(cal.startOfDay(
+                for: Date(timeIntervalSince1970: snapshotDay))
+                .timeIntervalSince1970,
+                  forKey: "widgetSnapshotDay")
         }
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()

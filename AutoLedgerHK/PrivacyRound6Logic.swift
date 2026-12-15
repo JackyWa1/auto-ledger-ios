@@ -60,7 +60,11 @@ enum DeepLinkPolicy {
         switch normalizedToken(destination) {
         case "summary", "categories":
             return 1
-        case "pending", "recent":
+        // Round140："ledger" 係 app 內部目的地（widget
+        // ＋記帳切返帳目 tab 用），唔入 allowedHosts——
+        // 外部 meowneys://ledger 同通知 userInfo 照舊拒，
+        // 唔俾其他 app 射入嚟跳頁。
+        case "pending", "recent", "ledger":
             return 0
         case "accounts":
             return 3

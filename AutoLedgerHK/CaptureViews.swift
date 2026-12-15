@@ -87,7 +87,7 @@ struct ReceiptOCRView: View {
                     TextField(AppLanguage.text("金額", "Amount", code: appLanguage), text: $amountText)
                         .keyboardType(.decimalPad)
                     Picker(AppLanguage.text("幣別", "Currency", code: appLanguage), selection: $currencyCode) {
-                        ForEach(["HKD", "CNY", "JPY", "KRW", "THB", "TWD", "USD", "EUR", "GBP", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR", "PHP", "IDR", "VND", "INR", "AED"], id: \.self) { code in
+                        ForEach(["HKD", "CNY", "JPY", "KRW", "THB", "TWD", "USD", "EUR", "GBP", "SGD", "AUD", "CAD", "MOP", "NZD", "CHF", "MYR", "PHP", "IDR", "VND", "INR", "AED", "KWD", "BHD", "OMR"], id: \.self) { code in
                             Text(code).tag(code)
                         }
                     }
