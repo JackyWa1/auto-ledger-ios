@@ -826,6 +826,15 @@ enum FeatureStore {
         get { load([String: Int].self, key: "openingBalances") ?? [:] }
         set { save(newValue, key: "openingBalances") }
     }
+    // 戶口重置：daily/monthly/yearly，結餘由周期開始計，交易保留
+    static var accountResetSchedules: [String: String] {
+        get { load([String: String].self, key: "accountResetSchedules") ?? [:] }
+        set { save(newValue, key: "accountResetSchedules") }
+    }
+    static var hiddenAccounts: [String] {
+        get { defaults.stringArray(forKey: "hiddenAccounts") ?? [] }
+        set { defaults.set(newValue, forKey: "hiddenAccounts") }
+    }
 
     static var customCategories: [CustomCategory] {
         get { load([CustomCategory].self, key: "customCategories") ?? [] }
@@ -1794,11 +1803,21 @@ enum AccountBalanceCalculator {
         return result
     }
 
+    static func resetPeriodStart(schedule: String, referenceDate: Date, calendar: Calendar = .current) -> Date? {
+        switch schedule {
+        case "daily": return calendar.startOfDay(for: referenceDate)
+        case "monthly": return calendar.date(from: calendar.dateComponents([.year, .month], from: referenceDate))
+        case "yearly": return calendar.date(from: calendar.dateComponents([.year], from: referenceDate))
+        default: return nil
+        }
+    }
     static func balances(
         transactions: [LedgerTransaction],
         openingBalances: [String: Int] = FeatureStore.openingBalances,
         knownAccounts: [String] = [],
-        referenceDate: Date = Date()
+        referenceDate: Date = Date(),
+        resetSchedules: [String: String] = FeatureStore.accountResetSchedules,
+        hiddenAccounts: [String] = FeatureStore.hiddenAccounts
     ) -> [Balance] {
         // ContinuousRound8：totals 以身份 key 入帳，顯示名另表
         // 登記。登記優先序：knownAccounts（preset＋自訂清單，
@@ -1846,33 +1865,34 @@ enum AccountBalanceCalculator {
             && transaction.createdAt <= referenceDate {
             let converted = FeatureStore.convertedMinor(for: transaction)
             let source = register(transaction.accountName)
+            func include(_ key: String) -> Bool {
+                guard let sched = resetSchedules.first(where: { accountIdentityKey($0.key) == key })?.value,
+                      let start = resetPeriodStart(schedule: sched, referenceDate: referenceDate) else { return true }
+                return transaction.createdAt >= start
+            }
             switch transaction.direction {
             case .income:
-                totals[source] = FeatureStore.saturatingAddMinor(
-                    totals[source, default: 0], converted)
+                if include(source) { totals[source] = FeatureStore.saturatingAddMinor(totals[source, default: 0], converted) }
             case .expense:
-                totals[source] = FeatureStore.saturatingSubtractMinor(
-                    totals[source, default: 0], converted)
+                if include(source) { totals[source] = FeatureStore.saturatingSubtractMinor(totals[source, default: 0], converted) }
             case .transfer:
                 let destinationRaw = transaction.destinationAccount
                 if isBlankAccountName(destinationRaw) {
                     // 未指定目的地 = 錢離開咗已追蹤戶口（轉俾人／外部還款）。
-                    totals[source] = FeatureStore.saturatingSubtractMinor(
-                        totals[source, default: 0], converted)
+                    if include(source) { totals[source] = FeatureStore.saturatingSubtractMinor(totals[source, default: 0], converted) }
                 } else {
                     let destination = register(destinationRaw)
                     if destination != source {
-                        totals[source] = FeatureStore.saturatingSubtractMinor(
-                            totals[source, default: 0], converted)
-                        totals[destination] = FeatureStore.saturatingAddMinor(
-                            totals[destination, default: 0], converted)
+                        if include(source) { totals[source] = FeatureStore.saturatingSubtractMinor(totals[source, default: 0], converted) }
+                        if include(destination) { totals[destination] = FeatureStore.saturatingAddMinor(totals[destination, default: 0], converted) }
                     } else if totals[source] == nil {
                         totals[source] = 0
                     }
                 }
             }
         }
-        return totals
+        let hiddenKeys = Set(hiddenAccounts.map { accountIdentityKey($0) })
+        return totals.filter { !hiddenKeys.contains($0.key) }
             .map { Balance(name: displayNames[$0.key] ?? $0.key,
                            balanceMinor: $0.value) }
             .sorted {

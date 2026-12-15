@@ -2219,6 +2219,17 @@ struct AccountsView: View {
                         .listRowBackground(Theme.card)
                     }
 
+                    if !FeatureStore.hiddenAccounts.isEmpty {
+                        Section(AppLanguage.text("已隱藏戶口", "Hidden accounts", code: appLanguage)) {
+                            ForEach(FeatureStore.hiddenAccounts, id: \.self) { name in
+                                HStack { Text(DisplayNames.localized(name)); Spacer()
+                                    Button(AppLanguage.text("恢復", "Restore", code: appLanguage)) {
+                                        FeatureStore.hiddenAccounts.removeAll { $0 == name }
+                                        customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
+                                    } }
+                            }
+                        }.listRowBackground(Theme.card)
+                    }
                     Section {
                         HStack(spacing: 12) {
                             Button {
@@ -2366,7 +2377,7 @@ struct AccountsView: View {
 
 
 // 戶口詳情：自訂／匯入戶口撳入去睇交易＋改期初結餘。
-struct AccountDetailSheet: View {
+struct AccountDetailSheet: View { // reset+hide
     var accountName: String
     var balance: Int
     var transactions: [LedgerTransaction]
@@ -2375,6 +2386,8 @@ struct AccountDetailSheet: View {
     @AppStorage("hideBalances") private var hideBalances = false
     @State private var openingText = ""
     @State private var openingSaveError = false
+    @State private var resetSchedule: String
+    init(accountName: String, balance: Int, transactions: [LedgerTransaction]) { self.accountName=accountName; self.balance=balance; self.transactions=transactions; _resetSchedule=State(initialValue: FeatureStore.accountResetSchedules[accountName] ?? "none") }
 
     /// Overnight round7：期初結餘唔合法唔好靜默關 sheet；
     /// 舊值保留，留喺度出錯誤。
@@ -2386,6 +2399,9 @@ struct AccountDetailSheet: View {
         FeatureStore.openingBalances = AccountBalanceCalculator
             .updatedOpeningBalances(FeatureStore.openingBalances,
                                     account: accountName, minor: minor)
+        var schedules = FeatureStore.accountResetSchedules
+        if resetSchedule == "none" { schedules.removeValue(forKey: accountName) } else { schedules[accountName] = resetSchedule }
+        FeatureStore.accountResetSchedules = schedules
         openingSaveError = false
         dismiss()
     }
@@ -2429,6 +2445,18 @@ struct AccountDetailSheet: View {
                             .font(.caption)
                             .foregroundStyle(Theme.expense)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Picker(AppLanguage.text("結餘重置", "Balance reset", code: appLanguage), selection: $resetSchedule) {
+                        Text(AppLanguage.text("唔重置", "Never", code: appLanguage)).tag("none")
+                        Text(AppLanguage.text("每日", "Daily", code: appLanguage)).tag("daily")
+                        Text(AppLanguage.text("每月", "Monthly", code: appLanguage)).tag("monthly")
+                        Text(AppLanguage.text("每年", "Yearly", code: appLanguage)).tag("yearly")
+                    }
+                    Text(AppLanguage.text("重置後結餘由周期開始計（加期初結餘），舊交易保留唔刪。", "After reset, balance counts from period start plus opening balance. Old transactions are kept.", code: appLanguage))
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
+                    Button(AppLanguage.text("隱藏呢個戶口", "Hide this account", code: appLanguage), role: .destructive) {
+                        if !FeatureStore.hiddenAccounts.contains(accountName) { FeatureStore.hiddenAccounts.append(accountName) }
+                        dismiss()
                     }
                     Button(AppLanguage.text("儲存期初結餘", "Save opening balance", code: appLanguage)) {
                         saveOpeningBalance()
