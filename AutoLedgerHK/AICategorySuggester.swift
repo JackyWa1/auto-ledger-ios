@@ -149,6 +149,16 @@ enum AICategorySuggester {
                     && !(0xE0100...0xE01EF).contains($0.value)
                     && !(0xE0000...0xE007F).contains($0.value)
                     && $0.value != 0x034F
+                    // Overnight round98 fuzz5：deprecated
+                    // format／Mongolian FVS／specials／keycap
+                    // 同 backtick 一齊剝走，同 prompt 消毒
+                    // 同一把尺。
+                    && !(0x206A...0x206F).contains($0.value)
+                    && !(0x180B...0x180D).contains($0.value)
+                    && $0.value != 0x180F
+                    && !(0xFFF0...0xFFF8).contains($0.value)
+                    && $0.value != 0xFFFC && $0.value != 0x20E3
+                    && $0 != "`"
                     && $0 != "「" && $0 != "」"
                     // Overnight round74：其他引號一齊剝走，
                     // cache key 同 prompt 寫法一致。
@@ -253,6 +263,19 @@ enum AICategorySuggester {
                 && scalar.value != 0x061C
                 && scalar.value != 0x180E
                 && scalar.value != 0x034F
+                // Overnight round98 fuzz5：deprecated format／
+                // Mongolian FVS／specials／keycap／Hangul
+                // filler／braille blank 夾喺否定詞中間一樣
+                // 令否定檢查對唔上。
+                && !(0x206A...0x206F).contains(scalar.value)
+                && !(0x180B...0x180D).contains(scalar.value)
+                && scalar.value != 0x180F
+                && !(0xFFF0...0xFFF8).contains(scalar.value)
+                && scalar.value != 0xFFFC && scalar.value != 0x20E3
+                && scalar.value != 0x115F && scalar.value != 0x1160
+                && scalar.value != 0x3164 && scalar.value != 0xFFA0
+                && scalar.value != 0x2800
+                && scalar.value != 0x17B4 && scalar.value != 0x17B5
         }.map { Character($0) })
         let halfWidth = cleaned.applyingTransform(
             .fullwidthToHalfwidth, reverse: false) ?? cleaned
@@ -328,7 +351,20 @@ enum AICategorySuggester {
             || trimmed.lowercased().contains("probably")
             || trimmed.lowercased().contains("perhaps")
             || trimmed.lowercased().contains("likely")
-            || trimmed.lowercased().contains("not sure") {
+            || trimmed.lowercased().contains("not sure")
+            // Overnight round98 fuzz5：粵語否定／不確定
+            // 「唔知／唔似餐飲／點會係交通／別选购物」
+            // 同英文「not-dining／nope, dining／dining,
+            // i guess」以前入面個分類名照當建議寫入。
+            || trimmed.contains("唔知") || trimmed.contains("不知道")
+            || trimmed.contains("唔似") || trimmed.contains("唔多似")
+            || trimmed.contains("不太似") || trimmed.contains("不似")
+            || trimmed.contains("唔會係") || trimmed.contains("點會")
+            || trimmed.contains("邊會") || trimmed.contains("别选")
+            || trimmed.contains("别揀") || trimmed.contains("估唔到")
+            || trimmed.lowercased().contains("not-")
+            || trimmed.lowercased().contains("nope")
+            || trimmed.lowercased().contains("i guess") {
             return nil
         }
         var found = Set(suggestableCategories.filter {
@@ -359,7 +395,14 @@ enum AICategorySuggester {
             ("misc", .misc), ("miscellaneous", .misc),
             ("clothing", .clothing),
             ("subscription", .subscription),
-            ("social", .social), ("beauty", .beauty)
+            ("social", .social), ("beauty", .beauty),
+            // Overnight round98 fuzz5：常見英文同義詞
+            // 以前認唔出當未知，白燒一次 call。
+            ("food", .dining), ("restaurant", .dining),
+            ("groceries", .supermarket),
+            ("grocery", .supermarket),
+            ("clothes", .clothing), ("movie", .entertainment),
+            ("movies", .entertainment)
         ]
         let lowered = trimmed.lowercased()
         for (alias, category) in englishAliases

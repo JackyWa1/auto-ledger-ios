@@ -55,7 +55,17 @@ enum SettingsValuePolicy {
 
     /// "system" / "zh-Hant" / "en"（Picker tag 寫法）。
     static func canonicalLanguage(_ raw: String) -> String {
-        let value = normalized(raw)
+        // Overnight round99 fuzz5：帶括號地區尾巴嘅語言名
+        // （English (US)／Cantonese (Hong Kong)／
+        // 繁體中文（香港））以前認唔到跌跟系統。
+        var value = normalized(raw)
+        if let paren = value.firstIndex(where: {
+            $0 == "(" || $0 == "（"
+        }) {
+            value = String(value[..<paren])
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+        }
         if value == "en" || value.hasPrefix("en-")
             || value == "english" {
             return "en"
@@ -89,21 +99,30 @@ enum SettingsValuePolicy {
     // 跟隨系統設定、系統預設；日期 yyyy-mm-dd（ISO pattern，
     // 手寫備份最常見）／dd-mm-yyyy／點分隔以前全部認唔到。
     // mm/dd/yyyy 唔估——同 dd/mm 撞義，寧願跌預設。
+    // Overnight round99 fuzz5：dark-mode／light-mode
+    // 連字號寫法、夜間／日間模式、跟隨系統外觀／系統、
+    // yyyy年MM月dd日／dd/MM/yy／slashYMD 駝峰寫法以前
+    // 全部認唔到（外觀跌深色、日期跌預設）。
     private static let lightValues: Set<String> = [
-        "light", "light mode", "淺色", "浅色", "淺色模式", "浅色模式"
+        "light", "light mode", "light-mode",
+        "淺色", "浅色", "淺色模式", "浅色模式", "日間模式"
     ]
     private static let darkValues: Set<String> = [
-        "dark", "dark mode", "深色", "深色模式"
+        "dark", "dark mode", "dark-mode",
+        "深色", "深色模式", "夜間模式"
     ]
     private static let systemAppearanceValues: Set<String> = [
         "system", "auto", "automatic", "跟隨系統", "跟随系统",
-        "跟隨系統設定", "跟随系统设置", "系統預設", "系统默认"
+        "跟隨系統設定", "跟随系统设置", "系統預設", "系统默认",
+        "跟隨系統外觀", "系统", "系統"
     ]
     private static let slashYmdValues: Set<String> = [
-        "slash-ymd", "yyyy/mm/dd", "yyyy-mm-dd", "yyyy.mm.dd"
+        "slash-ymd", "slashymd", "yyyy/mm/dd", "yyyy-mm-dd",
+        "yyyy.mm.dd", "yyyy年mm月dd日"
     ]
     private static let slashDmyValues: Set<String> = [
-        "slash-dmy", "dd/mm/yyyy", "dd-mm-yyyy", "dd.mm.yyyy"
+        "slash-dmy", "slashdmy", "dd/mm/yyyy", "dd-mm-yyyy",
+        "dd.mm.yyyy", "dd/mm/yy"
     ]
 
     /// "dark" / "light" / "system"。
@@ -164,18 +183,43 @@ enum SettingsBoolPolicy {
             return number.doubleValue != 0
         }
         if let text = stored as? String {
-            let value = text
+            // Overnight round99 fuzz5：disable／n／f／停用／
+            // ✗／"0.0" 呢啲明確關閉寫法以前認唔到，
+            // fail-closed 當開住——用戶關咗隱藏／鎖都仲遮
+            // 住鎖住；enable／y／t／啟用／開啓／✓ 同數字
+            // 字串（"2"）一併認返。零寬字元夾住（t+ZWSP
+            // +rue）先剝走再比。真怪值照舊 fail-closed。
+            let invisible: Set<Unicode.Scalar> = [
+                "\u{00AD}", "\u{034F}", "\u{061C}", "\u{180E}",
+                "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}",
+                "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
+                "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
+                "\u{2067}", "\u{2068}", "\u{2069}", "\u{206A}",
+                "\u{206B}", "\u{206C}", "\u{206D}", "\u{206E}",
+                "\u{206F}", "\u{FE0E}", "\u{FE0F}", "\u{FEFF}",
+                "\u{FFF9}", "\u{FFFA}", "\u{FFFB}"
+            ]
+            let value = String(String.UnicodeScalarView(
+                text.unicodeScalars.filter {
+                    !invisible.contains($0)
+                }))
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
             switch value {
-            case "true", "yes", "on", "1", "enabled",
-                 "是", "開", "开", "開啟", "开启":
+            case "true", "yes", "on", "1", "enabled", "enable",
+                 "y", "t", "✓", "✔",
+                 "是", "開", "开", "開啟", "开启", "開啓",
+                 "啟用", "启用":
                 return true
             case "false", "no", "off", "0", "disabled",
-                 "否", "關", "关", "關閉", "关闭", "":
+                 "disable", "n", "f", "✗", "✘", "×",
+                 "否", "關", "关", "關閉", "关闭", "停用", "":
                 return false
             default:
+                if let number = Double(value) {
+                    return number != 0
+                }
                 return failClosed
             }
         }

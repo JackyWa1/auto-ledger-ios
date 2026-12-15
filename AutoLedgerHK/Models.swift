@@ -909,7 +909,11 @@ enum LedgerSearch {
         "滙": "匯", "咭": "卡", "赎": "贖", "询": "詢",
         "仓": "倉", "输": "輸", "闲": "閒", "呗": "唄",
         "饷": "餉", "麪": "麵", "裏": "裡", "麽": "麼",
-        "牀": "床", "枱": "檯", "爱": "愛", "咨": "諮"
+        "牀": "床", "枱": "檯", "爱": "愛", "咨": "諮",
+        // Overnight round99 fuzz5：華僑銀行／螞蟻銀行簡體
+        // 寫法（华侨银行／蚂蚁银行）以前唔 folding，兩個
+        // 銀行同繁體名拆身份（其餘銀行簡體名一早認得）。
+        "华": "華", "侨": "僑", "蚂": "螞", "蚁": "蟻"
     ]
 
     /// Overnight round42：不可見格式字元（零寬空格／連接符、
@@ -999,11 +1003,17 @@ enum LedgerSearch {
         // 成個 token 搵唔到）；逗號唔切，金額千分位要用。
         // 重複 token 去重——貼上重複幾千次以前逐筆交易
         // 逐個 token 重掃 haystack，結果唔變但卡死列表。
+        // Overnight round99 fuzz5：全形逗號／句號／中點
+        // （「麥當勞，餐飲」「麥當勞。餐飲」「麥當勞·餐飲」）
+        // 一樣係貼上分隔符，以前成個 token 搵唔到；半形
+        // 逗號照舊唔切（千分位），斜線／加號／& 係商戶名
+        // 一部分（H&M）都唔切。
         var seen: Set<String> = []
         return query
             .components(separatedBy: CharacterSet
                 .whitespacesAndNewlines
-                .union(CharacterSet(charactersIn: "、；;｜|")))
+                .union(CharacterSet(
+                    charactersIn: "、；;｜|，。·・")))
             .compactMap { raw -> String? in
                 var token = raw
                 while token.hasPrefix("#") || token.hasPrefix("＃") {
@@ -1241,8 +1251,11 @@ enum LedgerSearch {
                 fields.append(marker + compactNumeric)
             }
             // 中文貨幣名黐住金額（港幣342.50／342.50美元）。
+            // Overnight round99 fuzz5：港紙／美紙係香港
+            // 口語貨幣名，搜「港紙342.50」以前搵唔到。
             let chineseMarkers: [String: [String]] = [
-                "HKD": ["港幣", "港元"], "USD": ["美元", "美金"],
+                "HKD": ["港幣", "港元", "港紙"],
+                "USD": ["美元", "美金", "美紙"],
                 "JPY": ["日圓", "日元"], "CNY": ["人民幣"],
                 "EUR": ["歐元"], "GBP": ["英鎊"],
                 "KRW": ["韓元", "韓幣"], "THB": ["泰銖", "泰幣"],
@@ -1302,7 +1315,12 @@ enum LedgerFilter {
     /// 經還原／手改／英文介面寫法入嚟就成個列表空白。
     /// 方向標籤同理認轉賬／Transfer／expense 變體。
     static func isAll(_ value: String) -> Bool {
-        ["", "全部", "all"].contains(
+        // Overnight round99 fuzz5：「所有」／「不限」／
+        // 「任何」／英文 "All categories" 呢類寫法（還原／
+        // 手改篩選狀態）以前當真篩選，逐維篩到一筆都冇。
+        ["", "全部", "all", "所有", "不限", "任何",
+         "all categories", "all accounts", "all tags",
+         "all directions"].contains(
             LedgerSearch.identityKey(value))
     }
 
@@ -1310,9 +1328,12 @@ enum LedgerFilter {
         _ value: String
     ) -> String? {
         switch LedgerSearch.identityKey(value) {
-        case "支出", "expense", "expenses":
+        // Overnight round99 fuzz5：扣賬／入賬係香港銀行
+        // 慣用方向寫法，以前認唔到篩到一筆都冇。
+        // debit／credit 唔估（信用卡語境意思相反）。
+        case "支出", "扣賬", "扣帳", "expense", "expenses":
             return TransactionDirection.expense.label
-        case "收入", "income", "incomes":
+        case "收入", "入賬", "入帳", "income", "incomes":
             return TransactionDirection.income.label
         case "轉帳", "轉賬", "transfer", "transfers":
             return TransactionDirection.transfer.label
@@ -1345,7 +1366,16 @@ enum LedgerFilter {
         let queryTokens = LedgerSearch.tokens(searchText)
         let categoryKey = isAll(category)
             ? nil : LedgerSearch.identityKey(category)
-        let tagKey = isAll(tag) ? nil : LedgerSearch.identityKey(tag)
+        // Overnight round99 fuzz5：標籤篩選值帶「#」前綴
+        // （"#旅行"／全形＃，還原／手改狀態）以前同存儲
+        // 標籤「旅行」對唔上，篩到一筆都冇；搜尋一早剝
+        // #，篩選漏咗。兩邊一齊剝。
+        func tagIdentityKey(_ value: String) -> String {
+            var key = LedgerSearch.identityKey(value)
+            while key.hasPrefix("#") { key.removeFirst() }
+            return key
+        }
+        let tagKey = isAll(tag) ? nil : tagIdentityKey(tag)
         let accountFilter = isAll(account) ? nil : account
         // 認唔到嘅方向寫法照舊 exact 比（唔估），認得嘅
         // 變體先正規化做 label。
@@ -1360,7 +1390,17 @@ enum LedgerFilter {
                 let displayed = LedgerSearch.displayedCategory(
                     customCategoryName: transaction.customCategoryName,
                     categoryRaw: transaction.categoryRaw)
-                if LedgerSearch.identityKey(displayed) != categoryKey {
+                // Overnight round99 fuzz5：分類篩選值係英文
+                // 名（"Dining"，英文介面／還原狀態）以前同
+                // 顯示中文名對唔上篩到一筆都冇；搜尋一早
+                // 中英兩邊都中，篩選漏咗。
+                if LedgerSearch.identityKey(displayed) != categoryKey
+                    && LedgerSearch.identityKey(
+                        DisplayNames.english(displayed))
+                        != categoryKey
+                    && LedgerSearch.identityKey(
+                        DisplayNames.chinese(displayed))
+                        != categoryKey {
                     return false
                 }
             }
@@ -1403,7 +1443,7 @@ enum LedgerFilter {
             }
             if let tagKey,
                !tags().contains(where: {
-                   LedgerSearch.identityKey($0) == tagKey
+                   tagIdentityKey($0) == tagKey
                }) {
                 return false
             }

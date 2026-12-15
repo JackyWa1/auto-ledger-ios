@@ -329,9 +329,19 @@ enum AISummaryContextBuilder {
                 || (0xE0100...0xE01EF).contains(scalar.value)
                 || (0xE0000...0xE007F).contains(scalar.value)
                 || scalar.value == 0x034F
+                // Overnight round98 fuzz5：deprecated format／
+                // Mongolian FVS／specials／keycap 同《》'`
+                // 一齊當分隔，名稱唔可以夾帶睇唔到嘅指示
+                // 或者扮完結引文。
+                || (0x206A...0x206F).contains(scalar.value)
+                || (0x180B...0x180D).contains(scalar.value)
+                || scalar.value == 0x180F
+                || (0xFFF0...0xFFF8).contains(scalar.value)
+                || scalar.value == 0xFFFC || scalar.value == 0x20E3
                 || scalar == "\u{300C}" || scalar == "\u{300D}"
                 || scalar == "\u{300E}" || scalar == "\u{300F}"
-                || scalar == "\"" {
+                || scalar == "\u{300A}" || scalar == "\u{300B}"
+                || scalar == "\"" || scalar == "'" || scalar == "`" {
                 return " "
             }
             return Character(scalar)

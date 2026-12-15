@@ -612,8 +612,19 @@ struct AIChatView: View {
                     && !(0xE0100...0xE01EF).contains(scalar.value)
                     && !(0xE0000...0xE007F).contains(scalar.value)
                     && scalar.value != 0x034F
+                    // Overnight round98 fuzz5：deprecated format
+                    // （206A–206F）／Mongolian FVS／specials／
+                    // keycap 一樣夾帶睇唔到嘅指示；『』《》'`
+                    // 同「」一樣可以扮完結引文另起指示。
+                    && !(0x206A...0x206F).contains(scalar.value)
+                    && !(0x180B...0x180D).contains(scalar.value)
+                    && scalar.value != 0x180F
+                    && !(0xFFF0...0xFFF8).contains(scalar.value)
+                    && scalar.value != 0xFFFC && scalar.value != 0x20E3
                     && scalar != "\u{300C}" && scalar != "\u{300D}"
-                    && scalar != "\""
+                    && scalar != "\u{300E}" && scalar != "\u{300F}"
+                    && scalar != "\u{300A}" && scalar != "\u{300B}"
+                    && scalar != "\"" && scalar != "'" && scalar != "`"
                     && (scalar.value == 0x0A
                         || !CharacterSet.controlCharacters.contains(scalar))
             }.prefix(maxScalars).map { Character($0) })
@@ -679,6 +690,19 @@ struct AIChatView: View {
                 || scalar.value == 0x3164 || scalar.value == 0xFFA0
                 || scalar.value == 0x2800
                 || scalar.value == 0x17B4 || scalar.value == 0x17B5
+                // Overnight round98 fuzz5：deprecated format／
+                // Mongolian FVS／specials／keycap（5+20E3+00
+                // 睇落 500、抽做 5 同 0）；數學／圈號／方框
+                // 字母（𝐔𝐒𝐃／⒰ⓢⓓ）全形摺唔到，貨幣檢查
+                // 認唔出，本機 HKD 500 照俾外幣寫法過關。
+                || (0x206A...0x206F).contains(scalar.value)
+                || (0x180B...0x180D).contains(scalar.value)
+                || scalar.value == 0x180F
+                || (0xFFF0...0xFFF8).contains(scalar.value)
+                || scalar.value == 0xFFFC || scalar.value == 0x20E3
+                || (0x1D400...0x1D7FF).contains(scalar.value)
+                || (0x24B6...0x24E9).contains(scalar.value)
+                || (0x1F130...0x1F189).contains(scalar.value)
         }) { return false }
         // Overnight round54：貨幣互換——以前抽數器唔睇
         // 貨幣，AI 將「HKD 500」寫成「USD 500」數字啱就
@@ -689,10 +713,16 @@ struct AIChatView: View {
             .isSubset(of: Self.explicitCurrencies(in: localAnswer)) {
             return false
         }
+        // Overnight round98 fuzz5：全形寫法（１／２／
+        // ２５０＋２５０／５００ＤＲ／ｆｉｖｅ ｈｕｎｄｒｅｄ）
+        // 以前 bypass／拼寫 pattern 全部 ASCII，抽數器又
+        // 將全形數字正規化，作數照過。掃描前先摺半形。
+        let foldedAIText = aiText.applyingTransform(
+            .fullwidthToHalfwidth, reverse: false) ?? aiText
         // 科學記數法（1e3／2.5E4）本機答案永遠唔會用；以前
         // 抽數器將佢拆做 1 同 3 兩個數，本機啱啱有 1 同 3
         // 就俾「1000」呢個作數過關。出現即拒絕。
-        if aiText.range(of: #"[0-9][eE][+-]?[0-9]"#,
+        if foldedAIText.range(of: #"[0-9][eE][+-]?[0-9]"#,
                         options: .regularExpression) != nil { return false }
         // Overnight round38：非 ASCII／全形嘅數字字元（阿拉伯-印度
         // 數字 ٥٠٠、泰文數字、上標 ⁵⁰⁰、圈號 ⑤、分數 ½…）本機
@@ -777,16 +807,26 @@ struct AIChatView: View {
             //   「5成」=50%、「八折」同理抽唔到／抽錯。
             #"(?i)[0-9]\s*(?:bps|basis\s+points?|per\s+mille)\b"#,
             #"[0-9]\s*成(?![本交功就])"#,
-            #"[0-9一二兩三四五六七八九十]\s*折"#
+            #"[0-9一二兩三四五六七八九十]\s*折"#,
+            // Overnight round98 fuzz5：
+            // - 數字＋俚語貨幣「500 bucks／500 quid」以前
+            //   淨拼寫版先擋，數字版抽做 500 同 HKD 互換；
+            //   積分／里數「500分／500 points／500 miles」
+            //   同理唔係金額。
+            #"(?i)[0-9]\s*(?:bucks?|quid|points?|miles?)\b"#,
+            #"[0-9]\s*(?:分(?!鐘)|積分|里數)"#,
+            // - combining mark 疊喺數字上面「5+0301+00」
+            //   睇落 500、抽做 5 同 0。
+            "[0-9][\u{0300}-\u{036F}]"
         ]
         if bypassPatterns.contains(where: {
-            aiText.range(of: $0, options: .regularExpression) != nil
+            foldedAIText.range(of: $0, options: .regularExpression) != nil
         }) { return false }
-        if Self.containsChineseNumeralAmount(aiText) { return false }
+        if Self.containsChineseNumeralAmount(foldedAIText) { return false }
         // Overnight round25：英文拼寫金額（five hundred
         // dollars／fifty percent）同縮寫（5k／5千）以前
         // 抽唔到／抽錯數，作數照過關。
-        if Self.containsSpelledOutAmount(aiText) { return false }
+        if Self.containsSpelledOutAmount(foldedAIText) { return false }
         let aiNumbers = Self.extractNumbers(from: aiText)
         if aiNumbers.isEmpty { return true }
         let localNumbers = Self.extractNumbers(from: localAnswer)
@@ -817,12 +857,15 @@ struct AIChatView: View {
         // 「两万块」以前成個抽唔到）、角／毫（「五角」
         // 以前冇數字當冇作數）、港式俚語（五舊水＝500、
         // 一皮＝10000、一球＝100萬；誤中只跌返本機）。
-        let pattern = "[零〇一二兩两三四五六七八九十百千萬万億亿點廿卅"
+        // Overnight round98 fuzz5：簡體「点」（五点五元）、
+        // 大寫量級跟數字（5佰）、俚語「廿皮／半皮／幾舊水／
+        // 五嚿」以前成個抽唔到或者只抽到頭數。
+        let pattern = "[零〇一二兩两三四五六七八九十百千萬万億亿點点廿卅"
             + "壹貳叁參肆伍陸柒捌玖拾佰仟]+(蚊|元|圓|块|港幣|美元|%|角|毫|毛)"
             + "|[一二兩两三四五六七八九十廿卅壹貳叁參肆伍陸柒捌玖]"
             + "[百千萬万億亿佰仟]"
-            + "|[一二兩两三四五六七八九十]+(舊水|嚿水|皮嘢|皮|球)"
-            + "|[0-9]\\s*(舊水|嚿水)"
+            + "|[一二兩两三四五六七八九十廿卅幾半]+(舊水|嚿水|皮嘢|皮|球|嚿|舊)"
+            + "|[0-9]\\s*(舊水|嚿水|嚿|皮)"
             // Overnight round25：「五十／廿五」冇百千萬億又冇
             // 貨幣單位，以前抽唔到當冇作數；「幾百／上千／
             // 成萬」同理。兩位以上中文數字後面跟日期／量詞
@@ -876,7 +919,7 @@ struct AIChatView: View {
             // Overnight round54：簡體量級（5万／5亿）同
             // dozen／half／couple 寫法（a dozen＝12、
             // half a thousand＝500、a couple hundred）。
-            "[0-9]\\s*[十百千萬万億亿]",
+            "[0-9]\\s*[十百千萬万億亿拾佰仟]",
             "\\b" + numberWord + "(?:[\\s-]+" + numberWord + ")?"
                 + "[\\s-]+(?:dozen|cents?)\\b",
             "\\ba[\\s-]+dozen\\b",
@@ -889,7 +932,15 @@ struct AIChatView: View {
             // 數字金額「D dollars」以前成個抽唔到。
             "\\b" + numberWord + "(?:[\\s-]+" + numberWord + "){2,}\\b",
             "\\b(?:a[\\s-]+)?(?:fiver|tenner)\\b",
-            "\\b[ivxlcdm]+[\\s-]+(?:dollars?|hkd|usd)\\b"
+            "\\b[ivxlcdm]+[\\s-]+(?:dollars?|hkd|usd)\\b",
+            // Overnight round98 fuzz5：「five k／half a
+            // grand／a couple of grand／5-zero-zero／
+            // five oh oh」以前抽唔到或者只抽到頭數。
+            "\\b" + numberWord + "[\\s-]+k\\b",
+            "\\bhalf[\\s-]+(?:a[\\s-]+)?grand\\b",
+            "\\ba[\\s-]+couple[\\s-]+(?:of[\\s-]+)?grand\\b",
+            "[0-9][\\s-]+" + numberWord + "\\b",
+            "\\b" + numberWord + "(?:[\\s-]+oh){1,}\\b"
         ]
         return patterns.contains {
             lowered.range(of: $0, options: .regularExpression) != nil
@@ -913,10 +964,17 @@ struct AIChatView: View {
                      "VND", "INR", "AED", "KWD", "BHD", "OMR",
                      "SEK", "NOK", "DKK", "PLN", "CZK", "HUF",
                      "TRY", "ZAR", "MXN", "BRL", "SAR", "QAR",
-                     "LKR", "PKR", "BDT", "MMK", "KHR", "BND"]
+                     "LKR", "PKR", "BDT", "MMK", "KHR", "BND",
+                     // Overnight round98 fuzz5：加密貨幣
+                     // 「500 USDT／0.5 BTC」以前唔算貨幣，
+                     // 本機 HKD 500 照過。
+                     "BTC", "ETH", "USDT", "USDC"]
         for code in codes
         where upper.range(
-            of: "\\b" + code + "\\b",
+            // Overnight round98 fuzz5：「USD500／500USD」
+            // 貼住數字以前 \\b 對唔上（字母同數字都係
+            // word char），貨幣互換照過。只擋字母貼住。
+            of: "(?<![A-Z])" + code + "(?![A-Z])",
             options: .regularExpression) != nil {
             found.insert(code)
         }
@@ -941,8 +999,18 @@ struct AIChatView: View {
             ("紐幣", "NZD"), ("瑞郎", "CHF"), ("馬幣", "MYR"),
             ("令吉", "MYR"), ("盧比", "INR"), ("披索", "PHP"),
             ("越南盾", "VND"), ("印尼盾", "IDR"),
-            ("HK DOLLARS", "HKD"), ("HONG KONG DOLLARS", "HKD"),
-            ("US DOLLARS", "USD"), ("JAPANESE YEN", "JPY"),
+            // Overnight round98 fuzz5：單數 dollar 寫法＋
+            // 其他 dollar 貨幣全名（Singapore dollars 等）
+            // 以前唔算貨幣；円／원／บาท 原文貨幣名同理。
+            ("HK DOLLAR", "HKD"), ("HONG KONG DOLLAR", "HKD"),
+            ("US DOLLAR", "USD"), ("JAPANESE YEN", "JPY"),
+            ("SINGAPORE DOLLAR", "SGD"),
+            ("AUSTRALIAN DOLLAR", "AUD"),
+            ("CANADIAN DOLLAR", "CAD"),
+            ("NEW ZEALAND DOLLAR", "NZD"),
+            ("TAIWAN DOLLAR", "TWD"),
+            ("BRUNEI DOLLAR", "BND"),
+            ("円", "JPY"), ("원", "KRW"), ("บาท", "THB"),
             // Overnight round86 fuzz4：簡體貨幣名＋其餘
             // 符號——以前「500人民币／500欧元／₺500」
             // 本機 HKD 500 照過（別名表只有繁體）。
@@ -974,11 +1042,21 @@ struct AIChatView: View {
             ("forint", "HUF"), ("rand", "ZAR"),
             ("real", "BRL"), ("reais", "BRL"),
             ("riyal", "SAR"), ("taka", "BDT"),
-            ("kyat", "MMK"), ("riel", "KHR")
+            ("kyat", "MMK"), ("riel", "KHR"),
+            // Overnight round98 fuzz5：yuan／RMB／euros／
+            // pounds／patacas／rupiah 以前唔算貨幣，
+            // 本機 HKD 500 照俾外幣寫法過關。
+            ("yuan", "CNY"), ("renminbi", "CNY"),
+            ("rmb", "CNY"), ("euro", "EUR"), ("euros", "EUR"),
+            ("pound", "GBP"), ("pounds", "GBP"),
+            ("sterling", "GBP"), ("pataca", "MOP"),
+            ("patacas", "MOP"), ("rupiah", "IDR"),
+            ("bitcoin", "BTC")
         ]
         for (alias, code) in wordAliases
         where upper.range(
-            of: "\\b" + alias.uppercased() + "\\b",
+            // 同 ISO code 一樣容許貼住數字（RM500）。
+            of: "(?<![A-Z])" + alias.uppercased() + "(?![A-Z])",
             options: .regularExpression) != nil {
             found.insert(code)
         }

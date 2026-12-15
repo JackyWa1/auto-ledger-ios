@@ -236,6 +236,16 @@ enum BankMessageParser {
         if isUtilityTransportClaimNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係公用事業／交通／保險索償／退款爭議／薪酬狀態通知，未有實際交易，已忽略", "Looks like a utility / transport / insurance-claim / refund-dispute / salary status notice — ignored")), .failedOrDue)
         }
+        // Overnight round97 (m) 物業／串流遊戲／慈善／匯款
+        // 外匯／證券股息／補習／寵物／旅遊未郁錢通知：物業
+        // 估價報告估值（唔係交易，估價費已付款照入）、租約
+        // 續期邀請新租金請回覆（未簽未俾，租金已扣除夾邀請
+        // 照入）、疫苗檢查提醒請預約費用約（未做未俾，疫苗
+        // 已付款夾提醒照入）。以前當轉賬／支出靜默入帳，真
+        // 俾錢嗰陣雙重計算。守衛自己認完成字眼放行。
+        if isPropertyPetTravelNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係物業估價／續租邀請／寵物醫療提醒通知，未有實際交易，已忽略", "Looks like a property valuation / lease renewal / pet-care reminder notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -2160,6 +2170,108 @@ enum BankMessageParser {
                                "申請處理中", "申请处理中"]),
            !containsAny(lower, ["已存入", "已入賬", "已入帐",
                                 "已退回"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round97：物業／泊車充電／串流遊戲／
+        // 慈善／匯款外匯／證券／補習寵物旅遊方向覆寫。
+        // 租金管理費捐款轉賬至業主／管理公司／慈善機構
+        // 係俾外人，唔係自己戶口轉賬；佣金已扣除係俾
+        // 出去（佣金已存入先係收入，以前俾「佣金」拗做
+        // 薪金收入）；英文 EV charging／parking fee 已
+        // 扣除跌做轉賬；遊戲內購／里數購買已付款跌做
+        // 轉賬；退款已退回原付款方式跌做轉賬；匯款
+        // 手續費已扣除跌做轉賬；電匯學費已成功匯出／
+        // 跨境匯款至外地收款人已收到跟 round65 匯出
+        // 設計係轉賬（以前俾學費拗支出／收款人已收到
+        // 拗收入）。
+        if containsAny(lower, ["租金", "管理費", "管理费",
+                               "捐款", "律師費", "律师费",
+                               "補習", "补习", "學費", "学费",
+                               "雜費", "杂费", "治療費", "治疗费"]),
+           containsAny(lower, ["已轉賬至業主", "已转帐至业主",
+                               "已轉賬至管理公司",
+                               "已轉賬至慈善", "已转帐至慈善",
+                               "已轉賬至律師", "已转帐至律师",
+                               "已轉賬至補習", "已转帐至补习",
+                               "已轉賬至獸醫", "已转帐至兽医",
+                               "已轉賬至學校", "已转帐至学校"]),
+           !containsAny(lower, ["收到", "已收到", "退回",
+                                "已存入"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["佣金", "commission"]),
+           containsAny(lower, ["已扣除", "已扣賬", "已扣帐",
+                               "已付款", "付款成功",
+                               "deducted", "debited"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帐",
+                                "收到", "已收到", "已發放",
+                                "已发放", "credited"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["ev charging", "charging fee",
+                               "parking fee"]),
+           containsAny(lower, ["deducted", "debited", "paid",
+                               "charged"]),
+           !containsAny(lower, ["will be", "tomorrow",
+                                "next month"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["遊戲內購", "游戏内购", "內購",
+                               "内购", "in-game purchase",
+                               "里數購買", "里数购买",
+                               "購買里數", "购买里数"]),
+           containsAny(lower, ["已付款", "付款成功", "已扣除",
+                               "已扣賬", "charged", "paid"]),
+           !containsAny(lower, ["退款", "已退回", "refund"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["退款", "refund"]),
+           containsAny(lower, ["已退回原", "退回原付款",
+                               "已退回你的", "已退回信用卡",
+                               "refunded to your",
+                               "refund credited"]),
+           !containsAny(lower, ["向客戶", "向客户", "退回客戶",
+                                "退回客户", "不設退款",
+                                "不设退款", "新股", "認購",
+                                "认购", "股票", "基金"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        // Overnight round97 probe：新股認購退款係投資
+        // 本金退回（r65 IV21 設計轉賬），唔係收入；
+        // 「認購退款」寫法以前俾泛退款邏輯拗做收入。
+        if containsAny(lower, ["新股", "認購退款", "认购退款",
+                               "ipo refund"]),
+           containsAny(lower, ["退款", "已退回", "退回",
+                               "refund"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["匯款", "汇款", "電匯", "电汇",
+                               "remittance"]),
+           containsAny(lower, ["已成功匯出", "已成功汇出",
+                               "已匯出", "已汇出",
+                               "跨境匯款至", "跨境汇款至",
+                               "電匯至", "电汇至",
+                               "sent successfully"]),
+           !containsAny(lower, ["收到匯款", "收到汇款",
+                                "已收到匯款", "匯款退回",
+                                "汇款退回", "已存入",
+                                "credited to your"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["手續費", "手续费", "代理費",
+                               "代理费"]),
+           containsAny(lower, ["已扣除", "已扣賬", "已扣帐",
+                               "已從戶口扣除", "已从户口扣除"]),
+           !containsAny(lower, ["已存入", "已退回", "收到",
+                                "已收到"]) {
             direction = .expense
             directionAmbiguous = false
         }
@@ -20391,6 +20503,70 @@ enum BankMessageParser {
                                "salary increase"]),
            containsAny(lower, ["下月", "下期", "將於", "将于",
                                "生效", "next month"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Overnight round97：物業／寵物／旅遊未郁錢通知
+    /// （corpus10）：
+    /// (a) 物業估價報告／單位估值約——估值唔係交易，以前
+    /// 當轉賬靜默入帳（估價費已付款係真支出，照入）；
+    /// (b) 租約續期邀請＋新租金請回覆——未簽未俾，以前
+    /// 當租金支出入帳（租金已扣除夾續期邀請照入）；
+    /// (c) 疫苗／檢查提醒＋請預約／費用約——未做未俾，
+    /// 以前當醫療支出入帳（疫苗已付款夾提醒照入）。
+    /// 三款都自己認完成字眼放行，control 唔吞。
+    private static func isPropertyPetTravelNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["已付款", "付款成功", "已扣除",
+                               "已扣賬", "已繳付", "已轉賬",
+                               "已存入", "已入賬", "已退回",
+                               "已抵扣", "成功繳付", "繳付成功",
+                               "paid successfully",
+                               "payment successful",
+                               "has been deducted",
+                               "deducted from your"]) {
+            return false
+        }
+        // Overnight round97 probe：英文充電／泊車收費將
+        // 調整／明日先扣除係未郁錢（已扣除完成照入，
+        // 上面放行表認 has been deducted）。
+        if containsAny(lower, ["ev charging", "charging fee",
+                               "parking fee", "充電收費",
+                               "充电收费", "泊車費", "泊车费"]),
+           containsAny(lower, ["price adjustment",
+                               "will be deducted",
+                               "將於下月調整", "将于下月调整",
+                               "明日扣除", "tomorrow"]) {
+            return true
+        }
+        if containsAny(lower, ["物業估價", "物业估价",
+                               "估價報告", "估价报告",
+                               "單位估值", "单位估值",
+                               "物業估值", "物业估值",
+                               "估值約", "估值约",
+                               "property valuation"]),
+           // 差餉物業估價署係政府部門名，唔係估價報告
+           !containsAny(lower, ["估價署", "估价署"]) {
+            return true
+        }
+        if containsAny(lower, ["租約續期邀請", "租约续期邀请",
+                               "續期邀請", "续期邀请",
+                               "續租邀請", "续租邀请",
+                               "lease renewal invitation"]),
+           containsAny(lower, ["新租金", "請回覆", "请回复",
+                               "請於", "请于", "new rent"]) {
+            return true
+        }
+        if containsAny(lower, ["疫苗提醒", "檢查提醒",
+                               "检查提醒", "覆診提醒",
+                               "复诊提醒", "牙科提醒",
+                               "vaccination reminder"]),
+           containsAny(lower, ["請預約", "请预约", "將到期",
+                               "将到期", "費用約", "费用约",
+                               "please book"]) {
             return true
         }
         return false

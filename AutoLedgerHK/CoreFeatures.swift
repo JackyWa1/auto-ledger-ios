@@ -1419,7 +1419,21 @@ enum AccountBalanceCalculator {
         "微信支付香港": "WeChat Pay",
         "支付寶hk": "AlipayHK",
         "現金戶口": "現金", "cash account": "現金",
-        "銀行戶口": "銀行", "bank account": "銀行"
+        "銀行戶口": "銀行", "bank account": "銀行",
+        // Overnight round99 fuzz5：電子錢包／preset 加
+        // 戶口／帳戶／錢包後綴（PayMe戶口、支付寶帳戶、
+        // 微信錢包、信用卡戶口、八達通戶口）以前變多個
+        // 戶口結餘拆開，同現金戶口／銀行戶口同一把尺。
+        // 銀行卡／現金錢包唔合併（卡同戶口、銀包實物同
+        // 現金可能係刻意分開）。
+        "payme戶口": "PayMe", "payme帳戶": "PayMe",
+        "payme錢包": "PayMe",
+        "支付寶帳戶": "AlipayHK", "支付寶錢包": "AlipayHK",
+        "alipayhk錢包": "AlipayHK",
+        "微信錢包": "WeChat Pay", "微信支付錢包": "WeChat Pay",
+        "wechat pay錢包": "WeChat Pay",
+        "信用卡戶口": "信用卡", "credit cards": "信用卡",
+        "八達通戶口": "八達通"
     ]
 
     /// Overnight round85 fuzz4：銀行戶口中英全名身份。
@@ -1488,6 +1502,13 @@ enum AccountBalanceCalculator {
         if let hit = bankIdentityAliases[compact] {
             return hit
         }
+        // Overnight round99 fuzz5：「The HSBC」呢類帶冠詞
+        // 寫法以前認唔到；剝 the 後查到表先算，唔亂合併。
+        if compact.hasPrefix("the"),
+           let hit = bankIdentityAliases[
+               String(compact.dropFirst(3))] {
+            return hit
+        }
         let corporateSuffixes = [
             "有限公司", "limited", "corporation", "company",
             "hongkong", "香港", "ltd", "hk"
@@ -1527,9 +1548,47 @@ enum AccountBalanceCalculator {
     static func accountSearchAliases(
         for raw: String
     ) -> [String] {
-        guard let identity = bankIdentityKey(
-            forCanonicalName: canonicalAccountName(raw))
-        else { return [] }
+        // Overnight round99 fuzz5：戶口名帶帳戶類型後綴
+        // （HSBC 儲蓄戶口、匯豐信用卡、恒生綜合戶口）身份
+        // 照舊同銀行本體分開（結餘唔合併），但搜尋打
+        // 「匯豐」以前搵唔到呢啲筆——搜尋別名剝類型後綴
+        // 再查銀行，身份唔受影響。
+        func searchIdentity() -> String? {
+            let canonical = canonicalAccountName(raw)
+            if let hit = bankIdentityKey(
+                forCanonicalName: canonical) {
+                return hit
+            }
+            var compact = String(
+                LedgerSearch.identityKey(canonical)
+                    .filter { $0.isLetter || $0.isNumber })
+            let typeSuffixes = [
+                "儲蓄戶口", "綜合戶口", "往來戶口", "活期戶口",
+                "定期戶口", "支票戶口", "信用卡", "儲蓄",
+                "活期", "定期", "戶口", "帳戶",
+                "savingsaccount", "currentaccount",
+                "creditcard", "savings", "account"
+            ]
+            var stripped = true
+            while stripped {
+                stripped = false
+                for suffix in typeSuffixes
+                where compact.hasSuffix(suffix) {
+                    let remaining = String(
+                        compact.dropLast(suffix.count))
+                    guard remaining.count >= 2 else { continue }
+                    compact = remaining
+                    stripped = true
+                    if let hit = bankIdentityKey(
+                        forCanonicalName: compact) {
+                        return hit
+                    }
+                    break
+                }
+            }
+            return nil
+        }
+        guard let identity = searchIdentity() else { return [] }
         switch identity {
         case "hsbc":
             return ["HSBC", "匯豐", "匯豐銀行", "滙豐銀行"]
@@ -7191,6 +7250,14 @@ enum LocalAIAnswer {
                 && scalar.value != 0x115F && scalar.value != 0x1160
                 && scalar.value != 0x3164 && scalar.value != 0xFFA0
                 && scalar.value != 0x17B4 && scalar.value != 0x17B5
+                // Overnight round98 fuzz5：deprecated format／
+                // Mongolian FVS／specials／keycap 夾喺關鍵字
+                // 中間一樣令 contains 對唔上。
+                && !(0x206A...0x206F).contains(scalar.value)
+                && !(0x180B...0x180D).contains(scalar.value)
+                && scalar.value != 0x180F
+                && !(0xFFF0...0xFFF8).contains(scalar.value)
+                && scalar.value != 0xFFFC && scalar.value != 0x20E3
         }.map { Character($0) })
         // Overnight round86 fuzz4（round74 殘餘）：簡體問法
         // 以前淨係入記帳模式，本機分支逐句認繁體／粵語，
@@ -7212,10 +7279,46 @@ enum LocalAIAnswer {
             ("哪個", "邊個"), ("哪裡", "邊度"),
             ("哪里", "邊度"), ("哪間", "邊間"),
             ("什麼時候", "幾時"), ("幾錢", "幾多錢"),
-            ("多少", "幾多")
+            ("多少", "幾多"),
+            // Overnight round98 fuzz5：粵語時間講法——
+            // 「琴日／噚日」以前跌入今個月總額、「今個
+            // 禮拜」認唔到星期範圍、「今朝／今晚」唔算
+            // 今日。映射做本機分支認得嘅寫法。
+            ("琴日", "尋日"), ("噚日", "尋日"),
+            ("禮拜", "星期"), ("今朝", "今日"),
+            ("今晚", "今日")
         ] where folded.contains(phrase) {
             folded = folded.replacingOccurrences(
                 of: phrase, with: replacement)
+        }
+        // Overnight round98 fuzz5：「上月餐飲幾多」以前
+        // monthOffset 只認「上個月」，答咗今個月數。
+        // 簡寫月份補返「個」（已經有「個」就唔好重複）。
+        for (shorthand, full) in [("上月", "上個月"),
+                                  ("今月", "今個月"),
+                                  ("呢月", "呢個月")]
+        where folded.contains(shorthand)
+            && !folded.contains(full) {
+            folded = folded.replacingOccurrences(
+                of: shorthand, with: full)
+        }
+        // Overnight round98 fuzz5：emoji 問法（「今個月
+        // 🍔使咗幾多／🚇幾多錢」）以前認唔到分類，
+        // 跌入總額。常見分類 emoji 映射做分類名，
+        // 💸 當支出意圖。
+        for (emoji, word) in [
+            ("🍔", "餐飲"), ("🍕", "餐飲"), ("🍜", "餐飲"),
+            ("🍣", "餐飲"), ("🍚", "餐飲"), ("🍱", "餐飲"),
+            ("☕", "餐飲"), ("🧋", "餐飲"), ("🍺", "餐飲"),
+            ("🚇", "交通"), ("🚌", "交通"), ("🚕", "交通"),
+            ("🚗", "交通"), ("⛽", "交通"), ("🛒", "超市"),
+            ("💊", "醫療"), ("🏥", "醫療"), ("👕", "服飾"),
+            ("👗", "服飾"), ("👟", "服飾"), ("🎬", "娛樂"),
+            ("🎮", "娛樂"), ("📚", "教育"), ("🎓", "教育"),
+            ("💄", "美容"), ("💸", "支出")
+        ] where folded.contains(emoji) {
+            folded = folded.replacingOccurrences(
+                of: emoji, with: word)
         }
         return folded
     }
@@ -11854,8 +11957,13 @@ enum LocalAIAnswer {
     private static func matchedAccountBalanceQuestion(
         _ query: String, transactions: [LedgerTransaction]
     ) -> String? {
+        // Overnight round98 fuzz5：「八達通剩返幾多／
+        // what's left in my octopus」以前冇結餘字眼，
+        // 跌入支出分支答非所問。
         let balanceWords = ["結餘", "餘額", "仲有幾多", "仲剩幾多", "欠幾多",
-                            "欠款", "balance", "owed", "how much is in", "how much do i owe"]
+                            "欠款", "剩返幾多", "仲剩", "balance", "owed",
+                            "how much is in", "how much do i owe",
+                            "left in", "how much is left"]
         guard balanceWords.contains(where: { query.contains($0) }) else { return nil }
         var candidates: [String] = AccountBalanceCalculator.presetAccounts
         for account in FeatureStore.openingBalances.keys
@@ -11954,6 +12062,16 @@ enum LocalAIAnswer {
             || query.contains("花最多") || query.contains("用最多")
             || query.contains("where did my money go")
             || query.contains("where does my money go") { return true }
+        // Overnight round98 fuzz5：「邊度洗得最多／邊樣
+        // 嘢最貴／啲錢去咗邊／where's my money gone」
+        // 以前跌入今個月總額。
+        if query.contains("洗得最多") || query.contains("使得最多")
+            || query.contains("花得最多") || query.contains("用得最多")
+            || query.contains("邊樣嘢最貴") || query.contains("邊樣野最貴")
+            || query.contains("錢去咗邊") || query.contains("錢去左邊")
+            || query.contains("money gone") || query.contains("money went") {
+            return true
+        }
         if query.contains("邊") && (query.contains("多") || query.contains("最大")) { return true }
         if query.contains("which category") || query.contains("biggest categor")
             || query.contains("largest categor") || query.contains("spent most")
@@ -12087,7 +12205,15 @@ enum LocalAIAnswer {
             || query.contains("total balance") || query.contains("balance in total")
             // Overnight round86 fuzz4：英文通用結餘問法。
             || query.contains("how much money do i have")
-            || query.contains("how much money have i got") {
+            || query.contains("how much money have i got")
+            // Overnight round98 fuzz5：粵語通用結餘問法
+            // 「我仲有幾多錢／剩返幾多錢」以前唔入結餘
+            // 分支，跌入今個月總支出答非所問（預算／
+            // 還款上面已經擋咗，戶口名分支排喺前面）。
+            || query.contains("仲有幾多錢")
+            || query.contains("仲剩幾多錢")
+            || query.contains("剩返幾多錢")
+            || query.contains("荷包仲有幾多") {
             return (true, nil)
         }
         for word in ["結餘", "餘額"] where query.contains(word) {
@@ -12156,6 +12282,18 @@ enum LocalAIAnswer {
         // 問題，未解鎖俾人當無關拒絕。
         if query.contains("開支") || query.contains("花費")
             || query.contains("記帳") || query.contains("記賬") {
+            return true
+        }
+        // Overnight round98 fuzz5：粵語／英文俚語意圖
+        // 「今個月洗大咗幾多／我仲有幾多錢／how much
+        // did i blow」以前唔算記帳問題，未解鎖俾人當
+        // 無關拒絕、解鎖就入一般模式冇數字驗證。
+        if query.contains("洗大") || query.contains("使大")
+            || query.contains("仲有幾多錢")
+            || query.contains("仲剩幾多錢")
+            || query.contains("剩返幾多錢")
+            || query.contains("how much did i blow")
+            || query.contains("how much have i blown") {
             return true
         }
         if containsAnyEnglish(query, ["spend", "spent", "spending", "expense"]) { return true }
