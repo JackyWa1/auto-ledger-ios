@@ -1151,9 +1151,19 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         _ container: KeyedDecodingContainer<CodingKeys>,
         key: CodingKeys
     ) -> Double? {
+        // Round179：排隊日期毫秒 epoch——其他工具轉手
+        // defaults 將 date 寫成毫秒（1797000000000，
+        // 備份日期一早認毫秒）以前照當秒，queuedWidgetMatch
+        // 永遠對唔上交易日期，成個排隊確認俾丟棄，
+        // widget 已樂觀移除嗰筆。毫秒範圍同秒範圍唔
+        // 重疊（同備份 epoch 同一把尺 1e11），除返
+        // 1000；正常秒數不變。
+        func normalizedEpoch(_ value: Double) -> Double {
+            value >= 100_000_000_000 ? value / 1000 : value
+        }
         if let double = try? container.decode(
             Double.self, forKey: key), double.isFinite {
-            return double
+            return normalizedEpoch(double)
         }
         if let raw = try? container.decode(
             String.self, forKey: key),
@@ -1170,7 +1180,7 @@ extension WidgetSnapshot.QueuedAction: Decodable {
                    in: .whitespacesAndNewlines)
                .replacingOccurrences(of: ",", with: "")),
            double.isFinite {
-            return double
+            return normalizedEpoch(double)
         }
         return nil
     }

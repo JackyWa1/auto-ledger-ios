@@ -918,6 +918,38 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(comp.direction, .income)
     }
 
+    func testRound177PendingNoticesIgnored() {
+        // 意向登記尚未扣款／申請待審批審批後才收取／
+        // 文具健身優惠送禮券限時推廣。
+        for message in [
+            "捐款意向登記：意向捐款 HKD 1,000.00 尚未扣款，確認後才扣款",
+            "義賣攤位申請待審批：攤位費 HKD 800.00 審批後才收取",
+            "文具店優惠：買 HKD 500.00 文具送 HKD 100.00 禮券，限時推廣",
+            "健身優惠：買 HKD 6,000.00 教練堂送 HKD 1,200.00 禮券，限時推廣",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真捐款已扣除／真攤位費已繳付照入。
+        XCTAssertEqual(parsed("慈善捐款 HKD 1,000.00 已扣除，捐助兒童醫院").amountMinor, 100000)
+        XCTAssertEqual(parsed("義賣攤位租金 HKD 800.00 已繳付，慈善義賣攤位").amountMinor, 80000)
+    }
+
+    func testRound177AmountAndDirection() {
+        // 貨運總費贏每箱單價；搬運總費贏每名單價；
+        // 義賣收益已存入收入；儲值卡增值已付款轉賬。
+        let freight = parsed("貨運費 HKD 3,850.00 已付款，運送12箱貨物每箱 HKD 320.00")
+        XCTAssertEqual(freight.amountMinor, 385000)
+        XCTAssertEqual(freight.direction, .expense)
+        let movers = parsed("搬運工人費 HKD 2,400.00 已付款，4名工人每名 HKD 600.00")
+        XCTAssertEqual(movers.amountMinor, 240000)
+        let bazaar = parsed("農產品義賣收益 HKD 4,320.00 已存入你的錢包，農墟義賣")
+        XCTAssertEqual(bazaar.amountMinor, 432000)
+        XCTAssertEqual(bazaar.direction, .income)
+        let stored = parsed("咖啡店儲值卡增值 HKD 500.00 已付款，儲值卡增值")
+        XCTAssertEqual(stored.amountMinor, 50000)
+        XCTAssertEqual(stored.direction, .transfer)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

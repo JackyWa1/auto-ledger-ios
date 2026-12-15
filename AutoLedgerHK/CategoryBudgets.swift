@@ -219,8 +219,21 @@ enum CategoryBudgetStore {
         var sortRatio: Double {
             guard budgetDisplayMinor > 0,
                   !effectiveDoubleSpent.isNaN else { return 0 }
-            return effectiveDoubleSpent
-                / Double(budgetDisplayMinor)
+            // Round178 fuzz：未飽和已花 ±inf（直接入 Status，
+            // statuses() 一早夾 Int.max 量級）以前 sortRatio
+            // 出 ±inf，排序同 percent 封頂 Int.max 對唔上；
+            // 夾返 ±Int.max 量級，次序不變。
+            // 有限 >Int.max 真額照留（round166 未封頂排序），
+            // 只夾 ±inf。
+            let spent: Double
+            if effectiveDoubleSpent == .infinity {
+                spent = Double(Int.max)
+            } else if effectiveDoubleSpent == -.infinity {
+                spent = -Double(Int.max)
+            } else {
+                spent = effectiveDoubleSpent
+            }
+            return spent / Double(budgetDisplayMinor)
         }
         var remainingMinor: Int {
             // Round162 fuzz：跟未飽和已花計——真額 >Int.max

@@ -3246,20 +3246,32 @@ enum NotificationHelper {
         // marker 當同一筆。負數改 floor 整秒（-0.5 →
         // "-1-500"），正數／整秒格式完全不變，舊
         // identifier／marker 照對得上。
-        if seconds < 0 {
-            let floored = seconds.rounded(.down)
-            let milliseconds = Int(
-                (seconds - floored) * 1000)
-            guard milliseconds > 0 else {
-                return String(whole)
-            }
-            return String(Int(floored)) + "-"
-                + String(milliseconds)
+        // Round179：通知身份微秒——同一毫秒入面
+        // .1004 同 .1009 兩筆真交易（批量匯入小數秒
+        // 日期）以前毫秒截斷砌同一身份，第二條通知
+        // 取代第一條、異常 marker 當已提醒，同
+        // Round167／171 小數秒截斷同一漏網。唔係整
+        // 毫秒先加微秒段（"us" 後綴分開毫秒格式）；
+        // 整毫秒／整秒格式完全不變，舊 marker 照對。
+        let floored = seconds.rounded(.down)
+        let microseconds = Int(
+            ((seconds - floored) * 1_000_000).rounded())
+        if microseconds >= 1_000_000 {
+            // 小數部分四捨五入到成秒：用下一整秒身份，
+            // 唔好同截斷整秒嗰筆撞。
+            return String(Int(floored) + 1)
         }
-        let milliseconds = Int(
-            abs(seconds - Double(whole)) * 1000)
-        guard milliseconds > 0 else { return String(whole) }
-        return String(whole) + "-" + String(milliseconds)
+        guard microseconds > 0 else {
+            return String(seconds < 0
+                ? Int(floored) : whole)
+        }
+        let base = seconds < 0 ? Int(floored) : whole
+        if microseconds % 1000 == 0 {
+            return String(base) + "-"
+                + String(microseconds / 1000)
+        }
+        return String(base) + "-"
+            + String(microseconds) + "us"
     }
 
     /// Round95 fuzz6：穩定 hash（FNV-1a 64-bit，唔用
@@ -4267,6 +4279,18 @@ private struct BackupFlexibleBool: Decodable {
                 in: container,
                 debugDescription: "Non-boolean backup field")
         }
+        // Round179：備份 bool 試算表寫法——其他工具經
+        // 試算表轉手將 bool 寫成 1.0／0.0（數字）以前
+        // Int 解唔到、成份備份拒絕、交易全部還原唔到，
+        // 同 BackupFlexibleMinor 認 12800.0 唔一致。
+        // 啱啱 0／1 先收，其他數值照舊 throw 唔估。
+        if let double = try? container.decode(Double.self) {
+            if double == 0 { value = false; return }
+            if double == 1 { value = true; return }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Non-boolean backup field")
+        }
         if let text = try? container.decode(String.self) {
             let cleaned = LedgerSearch
                 .strippingInvisibleFormatCharacters(text)
@@ -4274,11 +4298,16 @@ private struct BackupFlexibleBool: Decodable {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
             switch cleaned {
-            case "true", "yes", "on", "1", "是", "有",
+            // Round179：同上，字串版試算表寫法
+            // （"1.0"／"y"／"✓" 對 "0.0"／"n"／"✗"）
+            // 以前認唔到成份拒絕；未知字串照舊 throw。
+            case "true", "yes", "on", "1", "1.0", "y",
+                 "✓", "✔", "是", "有",
                  "啟用", "启用", "開", "开":
                 value = true
                 return
-            case "false", "no", "off", "0", "否", "冇", "無",
+            case "false", "no", "off", "0", "0.0", "n",
+                 "✗", "✘", "否", "冇", "無",
                  "停用", "關", "关":
                 value = false
                 return
@@ -7000,10 +7029,15 @@ enum StatementImporter {
             // Round171：v5 做 current，v4／v3／v2／v1 全部
             // 照查舊庫（previous／older／oldest／legacy），
             // 升 v5 唔會唔認舊筆再入同一檔變重複。
+            // Round179：v6 做 current，v5／v4／v3／v2／v1
+            // 全部照查舊庫（previous／older／oldest／
+            // ancient／legacy），升 v6 唔會唔認舊筆再入
+            // 同一檔變重複。
             let previousStatementFingerprint = statementFingerprints.previous
             let olderStatementFingerprint = statementFingerprints.older
-            let ancientStatementFingerprint = statementFingerprints.oldest
-            let oldestStatementFingerprint = statementFingerprints.legacy
+            let oldestStatementFingerprint = statementFingerprints.oldest
+            let ancientStatementFingerprint = statementFingerprints.ancient
+            let legacyStatementFingerprint = statementFingerprints.legacy
             let legacyFingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
             let exportedFingerprint = sanitizedExportedFingerprint(parsed.fingerprint)
             let fingerprint = exportedFingerprint ?? statementFingerprintValue
@@ -7019,10 +7053,12 @@ enum StatementImporter {
                 duplicateFingerprint = previousStatementFingerprint
             } else if (remainingFingerprints[olderStatementFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = olderStatementFingerprint
-            } else if (remainingFingerprints[ancientStatementFingerprint] ?? 0) > 0 {
-                duplicateFingerprint = ancientStatementFingerprint
             } else if (remainingFingerprints[oldestStatementFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = oldestStatementFingerprint
+            } else if (remainingFingerprints[ancientStatementFingerprint] ?? 0) > 0 {
+                duplicateFingerprint = ancientStatementFingerprint
+            } else if (remainingFingerprints[legacyStatementFingerprint] ?? 0) > 0 {
+                duplicateFingerprint = legacyStatementFingerprint
             } else if (remainingFingerprints[legacyFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = legacyFingerprint
             }
@@ -7272,7 +7308,7 @@ enum StatementImporter {
     private static func statementFingerprints(
         fields: [String]
     ) -> (current: String, previous: String, older: String,
-          oldest: String, legacy: String) {
+          oldest: String, ancient: String, legacy: String) {
         // Round151 v3：(1) 文字欄用 identityKey 正規化
         // （簡繁／全形／零寬／重音 folding，同 Ching v4
         // 指紋一把尺）——以前淨 lowercased，同一檔商戶
@@ -7302,9 +7338,18 @@ enum StatementImporter {
         // 一致、¥ 當 JPY）；冇標記維持 v4 part。
         // v4／v3／v2／v1 照計做 previous／older／
         // oldest／legacy 查舊庫。
+        // Round179：月結單 v6——€／£／₩／฿／₹／₱ 符號
+        // 金額（同 SEK／NZD 等 amountValue 認得嘅貨幣
+        // 代碼）以前 isAmountLikeField token 表冇，
+        // 指紋行文字 part：「€100.00」同「€100.0」同一
+        // 檔換寫法再匯入成筆重複；currencyCode 亦唔認
+        // €／£／₩／฿，解析嗰邊金額跌做 HKD。v6 金額
+        // part 跟 amountValue 同一把尺正規化＋符號貨幣
+        // 後綴；v5 part 用舊 token 表計（舊庫照擋再
+        // 匯入），v4／v3／v2／v1 照計查舊庫。
         var pairs = fields.map {
             field -> (v2: String, v3: String, v4: String,
-                      v5: String) in
+                      v5: String, v6: String) in
             let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
             if let date = dateValue(from: trimmed) {
                 let part = "d:" + fingerprintDateFormatter.string(from: date)
@@ -7322,22 +7367,7 @@ enum StatementImporter {
                     : "dt:" + String(Int(
                         (date.timeIntervalSince1970 * 1000)
                             .rounded()))
-                return (part, part, v4Part, v4Part)
-            }
-            if isAmountLikeField(trimmed), let amount = amountValue(from: trimmed) {
-                let hintSuffix = amount.directionHint.map {
-                    $0 == .expense ? "dr" : "cr"
-                } ?? ""
-                let v4Amount = "a:" + String(
-                    format: "%.6f", amount.value) + hintSuffix
-                let currencySuffix = currencyCode(from: trimmed)
-                    .map { ":" + $0 }
-                    ?? (trimmed.contains("$") ? ":HKD" : "")
-                return (
-                    "a:" + String(format: "%.2f", amount.value) + hintSuffix,
-                    "a:" + String(format: "%.3f", amount.value) + hintSuffix,
-                    v4Amount,
-                    v4Amount + currencySuffix)
+                return (part, part, v4Part, v4Part, v4Part)
             }
             let old = trimmed.lowercased()
                 .components(separatedBy: .whitespacesAndNewlines)
@@ -7347,10 +7377,34 @@ enum StatementImporter {
                 .components(separatedBy: .whitespacesAndNewlines)
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
-            return (old, new, new, new)
+            if isAmountLikeField(trimmed), let amount = amountValue(from: trimmed) {
+                let hintSuffix = amount.directionHint.map {
+                    $0 == .expense ? "dr" : "cr"
+                } ?? ""
+                let v4Amount = "a:" + String(
+                    format: "%.6f", amount.value) + hintSuffix
+                let currencySuffix = currencyCode(from: trimmed)
+                    .map { ":" + $0 }
+                    ?? (trimmed.contains("$") ? ":HKD" : "")
+                // Round179：舊 token 表唔認嘅金額欄，舊
+                // 世代 part 係文字 part，照舊計俾舊庫對。
+                guard isAmountLikeField(trimmed, legacy: true)
+                else {
+                    return (old, new, new, new,
+                            v4Amount + currencySuffix)
+                }
+                return (
+                    "a:" + String(format: "%.2f", amount.value) + hintSuffix,
+                    "a:" + String(format: "%.3f", amount.value) + hintSuffix,
+                    v4Amount,
+                    v4Amount + currencySuffix,
+                    v4Amount + currencySuffix)
+            }
+            return (old, new, new, new, new)
         }
         while pairs.last?.v2 == "" && pairs.last?.v3 == ""
-            && pairs.last?.v4 == "" && pairs.last?.v5 == "" {
+            && pairs.last?.v4 == "" && pairs.last?.v5 == ""
+            && pairs.last?.v6 == "" {
             pairs.removeLast()
         }
         // Overnight round32：欄位加長度前綴，商戶／備註含
@@ -7364,12 +7418,14 @@ enum StatementImporter {
         let oldParts = pairs.map { $0.v2 }
         return (
             current: BankMessageParser.fingerprint(
-                for: "statement-v5|" + canonical(pairs.map { $0.v5 })),
+                for: "statement-v6|" + canonical(pairs.map { $0.v6 })),
             previous: BankMessageParser.fingerprint(
-                for: "statement-v4|" + canonical(pairs.map { $0.v4 })),
+                for: "statement-v5|" + canonical(pairs.map { $0.v5 })),
             older: BankMessageParser.fingerprint(
-                for: "statement-v3|" + canonical(pairs.map { $0.v3 })),
+                for: "statement-v4|" + canonical(pairs.map { $0.v4 })),
             oldest: BankMessageParser.fingerprint(
+                for: "statement-v3|" + canonical(pairs.map { $0.v3 })),
+            ancient: BankMessageParser.fingerprint(
                 for: "statement-v2|" + canonical(oldParts)),
             legacy: BankMessageParser.fingerprint(
                 for: "statement|" + oldParts.joined(separator: "|")))
@@ -7377,11 +7433,35 @@ enum StatementImporter {
 
     /// 成個欄位係咪純金額寫法（貨幣標記／DR/CR／千分位以外冇其他文字），
     /// 先可以喺指紋入面正規化，唔好將「Shop 123」變成金額。
-    private static func isAmountLikeField(_ field: String) -> Bool {
+    private static func isAmountLikeField(
+        _ field: String, legacy: Bool = false
+    ) -> Bool {
         var text = field.uppercased()
-        for token in ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP", "KRW",
-                      "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "HK$", "US$", "NT$",
-                      "$", "¥", "DR", "CR", ",", " ", "(", ")"] {
+        // Round179：token 表跟 amountValue 同一把尺
+        // （€／£／₩／฿／₹／₱ 符號＋SEK／NZD 等代碼
+        // ＋中文貨幣名）；legacy 係 v5 以前舊表，計舊
+        // 世代指紋 part 用，唔好改。
+        let tokens = legacy
+            ? ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP", "KRW",
+               "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "HK$", "US$", "NT$",
+               "$", "¥", "DR", "CR", ",", " ", "(", ")"]
+            : ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP",
+               "KRW", "THB", "AUD", "CAD", "SGD", "TWD", "MOP",
+               "NZD", "CHF", "MYR", "PHP", "IDR", "VND", "INR",
+               "AED", "KWD", "BHD", "OMR", "SEK", "NOK", "DKK",
+               "PLN", "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL",
+               "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
+               "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
+               "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
+               "₩", "฿", "₹", "₱", "港幣", "港币", "港元",
+               "日圓", "日元", "人民幣", "人民币",
+               "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
+               "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
+               "加元", "新加坡元", "新台幣", "新台币",
+               "台幣", "台币", "令吉", "紐元", "纽元",
+               "元", "圓", "円", "DR", "CR", ",", " ", "'",
+               "(", ")"]
+        for token in tokens {
             text = text.replacingOccurrences(of: token, with: "")
         }
         return !text.isEmpty && text.allSatisfy { "0123456789.-+".contains($0) }
@@ -7917,6 +7997,14 @@ enum StatementImporter {
         if lower.contains("瑞士法郎") { return "CHF" }
         if lower.contains("令吉") || lower.contains("馬幣")
             || lower.contains("马币") { return "MYR" }
+        // Round179：€／£／₩／฿ 符號以前認唔到——
+        // 「€100」金額欄解析跌做 HKD、指紋貨幣後綴
+        // 又冇，同 Ching normalizedCurrencyCode 唔
+        // 一致（嗰邊一早認符號）。
+        if lower.contains("€") { return "EUR" }
+        if lower.contains("£") { return "GBP" }
+        if lower.contains("₩") { return "KRW" }
+        if lower.contains("฿") { return "THB" }
         if lower.contains("₹") || lower.contains("盧比")
             || lower.contains("卢比") { return "INR" }
         if lower.contains("₱") || lower.contains("菲律賓比索")
@@ -14921,11 +15009,23 @@ struct WatchExpensePayload: Equatable {
            rawCurrency.isEmpty {
             return nil
         }
+        // Round179：Watch 貨幣符號寫法（"HK$"／"¥"／
+        // "€"／"S$"／「港幣」，其他工具轉手／顯示貨幣
+        // 寫成符號）以前 normalizedCode 認唔到做代碼，
+        // 成份 payload 拒絕、Watch 金額入唔到帳；月結
+        // 單／Ching／備份一早認符號。代碼認唔到先經
+        // Ching 正規化再查白名單；真未知（"JPX"）照舊
+        // 成份拒，唔靜靜當 HKD。
+        let symbolCurrency = ChingCSVImporter
+            .normalizedCurrencyCode(rawCurrencyText ?? "")
+        let resolvedCurrency = supportedCurrencies
+            .contains(rawCurrency)
+            ? rawCurrency : symbolCurrency
         if !rawCurrency.isEmpty,
-           !supportedCurrencies.contains(rawCurrency) {
+           !supportedCurrencies.contains(resolvedCurrency) {
             return nil
         }
-        let currencyCode = supportedCurrencies.contains(rawCurrency) ? rawCurrency : "HKD"
+        let currencyCode = supportedCurrencies.contains(resolvedCurrency) ? resolvedCurrency : "HKD"
         // Round155：商戶欄存在但型別唔啱（數字／Bool）
         // 以前 as? String 失敗靜靜用「Apple Watch」入帳，
         // 同貨幣型別錯成份拒唔一致；缺欄先用預設名。

@@ -2798,12 +2798,17 @@ extension TransactionImporter {
             // 照俾訂閱路徑食咗（Round159 修復俾變體繞過，
             // 同 noteHasMarker Round77 變體同一類）。先剝
             // 不可見＋全形摺疊，hash 尾隨標點剝走先驗。
-            let trimmed = LedgerSearch
-                .strippingInvisibleFormatCharacters(segment)
-                .folding(options: [.widthInsensitive],
-                         locale: nil)
-                .trimmingCharacters(
-                    in: .whitespacesAndNewlines)
+            // Round179：合併 hash 簡體標記——noteHasMarker
+            // 用 identityKey 認簡體「定期交易自动产生」
+            // 做標記（isRecurringGenerated true），但呢度
+            // 前綴 exact 繁體對唔上回 nil，keeper 當冇
+            // hash 舊版，第二條同額訂閱照俾食咗；冒號前
+            // 夾空格（手改常見）同理。成段行 identityKey
+            // （簡繁／全形／零寬 folding 同 noteHasMarker
+            // 一把尺）再壓走空白先對前綴；否定句成段
+            // 唔係標記開頭，照舊唔中。
+            let trimmed = LedgerSearch.identityKey(segment)
+                .filter { !$0.isWhitespace }
             for separator in ["：", ":"] {
                 let prefix = "定期交易自動產生" + separator
                 if trimmed.hasPrefix(prefix) {

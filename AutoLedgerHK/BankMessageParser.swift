@@ -582,6 +582,11 @@ enum BankMessageParser {
         if isRound173PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係預訂待確認／療程優惠推廣狀態通知，未有實際交易，已忽略", "Looks like a pending pre-order / treatment promo status notice — ignored")), .failedOrDue)
         }
+        // Round177 corpus26：捐款意向登記尚未扣款／攤位
+        // 申請待審批審批後才收取，錢未郁以前靜默入帳。
+        if isRound177PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係意向登記／待審批狀態通知，未有實際交易，已忽略", "Looks like an intent-registration / pending-approval status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2323,7 +2328,7 @@ enum BankMessageParser {
         // 係錢入嚟；教會奉獻／放生功德款／外傭人工轉賬
         // 俾外人係支出，唔係自己戶口轉賬。捐款本身照舊
         // 支出，唔入呢度重複處理。
-        if containsAny(lower, ["義賣收入", "交通補助", "交通津貼"]),
+        if containsAny(lower, ["義賣收入", "義賣收益", "义卖收益", "交通補助", "交通津貼"]), // Round177 corpus26 補義賣收益
            containsAny(lower, ["已存入", "已入賬", "已入帳",
                                "已發放", "已到賬", "credited"]) {
             direction = .income
@@ -7862,10 +7867,10 @@ enum BankMessageParser {
             (containsAny(fullLower, ["每日", "每晚", "每堂",
                                      "每位", "每張", "每罐",
                                      "每小時", "每小时",
-                                     "每部", "每次"])
+                                     "每部", "每次", "每箱", "每名"]) // Round177 corpus26 補每箱／每名
                 ? ["每日", "每晚", "每堂", "每位", "每張",
                    "每罐", "每小時", "每小时",
-                   "每部", "每次"] : [], -80),
+                   "每部", "每次", "每箱", "每名"] : [], -80),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -22431,6 +22436,42 @@ enum BankMessageParser {
            containsAny(lower, ["限時推廣", "限时推广",
                                "送禮券", "送礼券",
                                "送額外", "送额外"]),
+           !completed {
+            return true
+        }
+        return false
+    }
+
+    /// Round177 corpus26：錢未郁狀態通知——(a) 意向
+    /// 登記尚未扣款確認後才扣款（捐款意向）；(b) 申請
+    /// 待審批審批後才收取（義賣攤位）；(c) 文具／健身
+    /// 優惠送禮券限時推廣（web 以前當支出，雙邊對齊）。
+    /// 真完成字眼放行。
+    private static func isRound177PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取"])
+        if containsAny(lower, ["意向登記", "意向登记",
+                               "意向捐款"]),
+           containsAny(lower, ["尚未扣款", "尚未扣除",
+                               "確認後才", "确认后才"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["申請待審批", "申请待审批",
+                               "待審批", "待审批"]),
+           containsAny(lower, ["審批後才", "审批后才",
+                               "審批後收取", "审批后收取"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["文具店優惠", "文具店优惠",
+                               "健身優惠", "健身优惠"]),
+           containsAny(lower, ["限時推廣", "限时推广",
+                               "送禮券", "送礼券"]),
            !completed {
             return true
         }
