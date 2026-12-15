@@ -1578,6 +1578,12 @@ enum AccountBalanceCalculator {
         "平安壹帳通銀行": "paobank",
         "平安壹帳通": "paobank",
         "螞蟻": "antbank", "富融": "fusionbank",
+        // Overnight round250 fuzz：Oversea-Chinese
+        // Banking Corporation (Hong Kong) Limited
+        // 以前剝完後綴剩 overseachinesebanking
+        // 查唔到表，同 OCBC 拆身份（web 別名拼錯
+        // overseas 一齊修）；卡照分開。
+        "overseachinesebanking": "ocbc",
         "天星": "airstar", "大眾": "publicbank",
         "集友": "chiyu", "南洋": "ncb",
         "花旗": "citi", "永隆": "winglung"
@@ -3265,6 +3271,22 @@ enum NotificationHelper {
                     // 字元行 fallback；ZWJ 照舊保留。
                     && !(0xFFF9...0xFFFC)
                         .contains(scalar.value)
+                    // Round251：通知顯示名 specials／
+                    // keycap／format controls／C1
+                    // （身份表同 CSV 守衛一早剝）以前
+                    // 夾喺名入面原樣帶住、淨呢啲字元
+                    // 實質空白檢查靠身份表先 fallback。
+                    && !(0xFFF0...0xFFF8)
+                        .contains(scalar.value)
+                    && scalar.value != 0x20E3
+                    && !(0x1BCA0...0x1BCA3)
+                        .contains(scalar.value)
+                    && !(0x1D173...0x1D17A)
+                        .contains(scalar.value)
+                    && !(0x13430...0x1343F)
+                        .contains(scalar.value)
+                    && !(0x80...0x9F)
+                        .contains(scalar.value)
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4781,7 +4803,29 @@ private struct BackupFlexibleDouble: Decodable {
             // Ching 金額標記一早認）以前淨認
             // HKD／USD，試算表轉手「AUD12,800」
             // 解唔到成份拒絕／lossy 丟棄。
-            for prefix in ["HK$", "US$", "NT$",
+            // Round251：數字欄英文短貨幣名前綴
+            // （renminbi／yen／won／baht／euro／
+            // forint／real／rand 等，Ching 金額
+            // 標記一早認）以前「YEN12800」解唔到
+            // 成份拒絕／lossy 丟棄；HK/US dollar
+            // 排 HKD／USD 代碼之前唔好剝剩尾巴。
+            for prefix in ["RENMINBI", "HKDOLLARS", "HKDOLLAR",
+                           "USDOLLARS", "USDOLLAR",
+                           "YUANS", "YUAN", "YENS", "YEN",
+                           "WONS", "WON", "BAHTS", "BAHT",
+                           "EUROS", "EURO", "FRANCS",
+                           "FRANC", "RINGGITS", "RINGGIT",
+                           "RUPEES", "RUPEE", "DIRHAMS",
+                           "DIRHAM", "FORINTS", "FORINT",
+                           "REAIS", "REAL", "RANDS", "RAND",
+                           "RIELS", "RIEL", "TAKAS", "TAKA",
+                           "KYATS", "KYAT", "ZLOTYS",
+                           "ZLOTY", "KORUNAS", "KORUNA",
+                           "LIRAS", "LIRA", "DONG",
+                           "PATACAS", "PATACA",
+                           "POUNDSSTERLING", "POUNDS STERLING",
+                           "HK DOLLARS", "HK DOLLAR",
+                           "US DOLLARS", "US DOLLAR", "HK$", "US$", "NT$",
                            "MOP$", "NZ$", "S$", "A$",
                            "C$", "R$", "HKD", "USD",
                            "AUD", "EUR", "JPY", "CNY",
@@ -4855,7 +4899,7 @@ private struct BackupFlexibleDouble: Decodable {
                            "匈牙利福林", "巴西雷亞爾",
                            "南非蘭特", "土耳其里拉",
                            "新加坡元", "新加坡幣",
-                           "澳門幣", "澳門元", "新台幣",
+                           "澳門幣", "澳門元", "新台幣", "新台币",
                            "越南盾", "印尼盾", "緬甸元",
                            "汶萊元", "文萊元", "瑞爾",
                            "塔卡", "迪拉姆", "福林",
@@ -4874,10 +4918,34 @@ private struct BackupFlexibleDouble: Decodable {
                            "TRY", "ZAR", "MXN", "BRL",
                            "SAR", "QAR", "LKR", "PKR",
                            "BDT", "MMK", "KHR", "BND",
-                           "RMB", 
+                           "RMB", "RENMINBI", "HKDOLLARS", "HKDOLLAR",
+                           "USDOLLARS", "USDOLLAR",
+                           "YUANS", "YUAN", "YENS", "YEN",
+                           "WONS", "WON", "BAHTS", "BAHT",
+                           "EUROS", "EURO", "FRANCS",
+                           "FRANC", "RINGGITS", "RINGGIT",
+                           "RUPEES", "RUPEE", "DIRHAMS",
+                           "DIRHAM", "FORINTS", "FORINT",
+                           "REAIS", "REAL", "RANDS", "RAND",
+                           "RIELS", "RIEL", "TAKAS", "TAKA",
+                           "KYATS", "KYAT", "ZLOTYS",
+                           "ZLOTY", "KORUNAS", "KORUNA",
+                           "LIRAS", "LIRA", "DONG",
+                           "PATACAS", "PATACA",
+                           "POUNDSSTERLING", "POUNDS STERLING",
+                           "HK DOLLARS", "HK DOLLAR",
+                           "US DOLLARS", "US DOLLAR", 
                            "MOP$", "NZ$",
                            "HK$", "US$", "NT$", "S$",
-                           "A$", "C$", "R$", "₫", "₺",
+                           "A$", "C$", "R$",
+                           // Round251：數字欄貨幣後綴
+                           // 補返 RM／Rp／zł／Kč／$
+                           // （前綴一早認）以前
+                           // 「12800RM」解唔到成份拒絕
+                           // ／lossy 丟棄；$ 排 HK$ 等
+                           // 之後唔好淨剝尾符號。
+                           "RM", "RP", "ZŁ", "KČ", "$",
+                           "₫", "₺",
                            "៛", "৳", "₹", "₱", "₩",
                            "฿", "€", "£", "¥", "元"] {
                 if cleaned.uppercased().hasSuffix(suffix) {
@@ -5145,7 +5213,29 @@ private struct BackupFlexibleMinor: Decodable {
             // Ching 金額標記一早認）以前淨認
             // HKD／USD，試算表轉手「AUD12,800」
             // 解唔到成份拒絕／lossy 丟棄。
-            for prefix in ["HK$", "US$", "NT$",
+            // Round251：數字欄英文短貨幣名前綴
+            // （renminbi／yen／won／baht／euro／
+            // forint／real／rand 等，Ching 金額
+            // 標記一早認）以前「YEN12800」解唔到
+            // 成份拒絕／lossy 丟棄；HK/US dollar
+            // 排 HKD／USD 代碼之前唔好剝剩尾巴。
+            for prefix in ["RENMINBI", "HKDOLLARS", "HKDOLLAR",
+                           "USDOLLARS", "USDOLLAR",
+                           "YUANS", "YUAN", "YENS", "YEN",
+                           "WONS", "WON", "BAHTS", "BAHT",
+                           "EUROS", "EURO", "FRANCS",
+                           "FRANC", "RINGGITS", "RINGGIT",
+                           "RUPEES", "RUPEE", "DIRHAMS",
+                           "DIRHAM", "FORINTS", "FORINT",
+                           "REAIS", "REAL", "RANDS", "RAND",
+                           "RIELS", "RIEL", "TAKAS", "TAKA",
+                           "KYATS", "KYAT", "ZLOTYS",
+                           "ZLOTY", "KORUNAS", "KORUNA",
+                           "LIRAS", "LIRA", "DONG",
+                           "PATACAS", "PATACA",
+                           "POUNDSSTERLING", "POUNDS STERLING",
+                           "HK DOLLARS", "HK DOLLAR",
+                           "US DOLLARS", "US DOLLAR", "HK$", "US$", "NT$",
                            "MOP$", "NZ$", "S$", "A$",
                            "C$", "R$", "HKD", "USD",
                            "AUD", "EUR", "JPY", "CNY",
@@ -5221,7 +5311,7 @@ private struct BackupFlexibleMinor: Decodable {
                            "匈牙利福林", "巴西雷亞爾",
                            "南非蘭特", "土耳其里拉",
                            "新加坡元", "新加坡幣",
-                           "澳門幣", "澳門元", "新台幣",
+                           "澳門幣", "澳門元", "新台幣", "新台币",
                            "越南盾", "印尼盾", "緬甸元",
                            "汶萊元", "文萊元", "瑞爾",
                            "塔卡", "迪拉姆", "福林",
@@ -5240,10 +5330,34 @@ private struct BackupFlexibleMinor: Decodable {
                            "TRY", "ZAR", "MXN", "BRL",
                            "SAR", "QAR", "LKR", "PKR",
                            "BDT", "MMK", "KHR", "BND",
-                           "RMB", 
+                           "RMB", "RENMINBI", "HKDOLLARS", "HKDOLLAR",
+                           "USDOLLARS", "USDOLLAR",
+                           "YUANS", "YUAN", "YENS", "YEN",
+                           "WONS", "WON", "BAHTS", "BAHT",
+                           "EUROS", "EURO", "FRANCS",
+                           "FRANC", "RINGGITS", "RINGGIT",
+                           "RUPEES", "RUPEE", "DIRHAMS",
+                           "DIRHAM", "FORINTS", "FORINT",
+                           "REAIS", "REAL", "RANDS", "RAND",
+                           "RIELS", "RIEL", "TAKAS", "TAKA",
+                           "KYATS", "KYAT", "ZLOTYS",
+                           "ZLOTY", "KORUNAS", "KORUNA",
+                           "LIRAS", "LIRA", "DONG",
+                           "PATACAS", "PATACA",
+                           "POUNDSSTERLING", "POUNDS STERLING",
+                           "HK DOLLARS", "HK DOLLAR",
+                           "US DOLLARS", "US DOLLAR", 
                            "MOP$", "NZ$",
                            "HK$", "US$", "NT$", "S$",
-                           "A$", "C$", "R$", "₫", "₺",
+                           "A$", "C$", "R$",
+                           // Round251：數字欄貨幣後綴
+                           // 補返 RM／Rp／zł／Kč／$
+                           // （前綴一早認）以前
+                           // 「12800RM」解唔到成份拒絕
+                           // ／lossy 丟棄；$ 排 HK$ 等
+                           // 之後唔好淨剝尾符號。
+                           "RM", "RP", "ZŁ", "KČ", "$",
+                           "₫", "₺",
                            "៛", "৳", "₹", "₱", "₩",
                            "฿", "€", "£", "¥", "元"] {
                 if cleaned.uppercased()

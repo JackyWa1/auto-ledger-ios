@@ -100,6 +100,36 @@ enum CurrencyMinorUnits {
         case "KČ": return "CZK"
         case "៛": return "KHR"
         case "৳": return "BDT"
+        // Round251：其餘 Ching 貨幣欄寫法（FT／R／
+        // $／HK／US／円＋中文名／短英文名）以前
+        // 存檔／快照寫呢啲形認唔到——Widget／
+        // Watch 跌 HKD、Watch context 成份拒收；
+        // Ching 貨幣欄一早認。真未知照舊原樣。
+        case "FT": return "HUF"
+        case "R": return "ZAR"
+        case "$", "HK", "港幣", "港元", "港币",
+             "HKDOLLAR", "HKDOLLARS": return "HKD"
+        case "US", "美元", "美金",
+             "USDOLLAR", "USDOLLARS": return "USD"
+        case "円", "日圓", "日元", "日幣", "日圆",
+             "YEN", "YENS": return "JPY"
+        case "人民幣", "人民币", "RENMINBI",
+             "YUAN", "YUANS": return "CNY"
+        case "歐元", "欧元", "EURO", "EUROS":
+            return "EUR"
+        case "英鎊", "英镑": return "GBP"
+        case "韓元", "韓圜", "韓幣", "韩元",
+             "WON", "WONS": return "KRW"
+        case "泰銖", "泰幣", "泰铢",
+             "BAHT", "BAHTS": return "THB"
+        case "澳門幣", "澳門元", "澳门币", "澳门元",
+             "PATACA", "PATACAS": return "MOP"
+        case "澳元": return "AUD"
+        case "加元": return "CAD"
+        case "新加坡元", "新加坡幣": return "SGD"
+        case "新台幣", "台幣", "新台币", "台币":
+            return "TWD"
+        case "越南盾", "DONG": return "VND"
         default: return cleaned
         }
     }
@@ -1019,6 +1049,19 @@ enum LedgerSearch {
             || (0xFFF9...0xFFFC).contains(scalar.value)
             || (0xE0000...0xE007F).contains(scalar.value)
             || (0xE0100...0xE01EF).contains(scalar.value)
+            // Round251：specials／keycap／format
+            // controls／C1（CSV 守衛 Round247 一早
+            // 認、web stripInvisibleFormat 一早剝）
+            // 以前身份表唔剝——sender「Mox+FFF0」
+            // 同「Mox」當唔同來源、真重複消費俾
+            // 跨來源合併食咗；泛稱戶口「現金+keycap」
+            // 唔認泛稱、合併唔跟實名戶口。
+            || (0xFFF0...0xFFF8).contains(scalar.value)
+            || scalar.value == 0x20E3
+            || (0x1BCA0...0x1BCA3).contains(scalar.value)
+            || (0x1D173...0x1D17A).contains(scalar.value)
+            || (0x13430...0x1343F).contains(scalar.value)
+            || (0x80...0x9F).contains(scalar.value)
     }
 
     static func strippingInvisibleFormatCharacters(
@@ -3624,7 +3667,29 @@ extension TransactionImporter {
                         "mortgage account",
                         "loan account", "savings",
                         "current", "cheque",
-                        "checking", "deposit"
+                        "checking", "deposit",
+                        // Round251：其餘泛稱戶口類型名
+                        // （強積金／退休／保險／基金／
+                        // 股票／外匯／聯名戶口）以前唔
+                        // 喺表——keeper「強積金戶口」唔
+                        // 升級跟 candidate 實名，candidate
+                        // 「保險戶口」反而當實名蓋走
+                        // keeper 現金。兩邊實名照舊保留。
+                        "強積金戶口", "強積金帳戶",
+                        "強積金", "退休金戶口",
+                        "退休戶口", "保險戶口",
+                        "保險帳戶", "基金戶口",
+                        "股票戶口", "外匯戶口",
+                        "聯名戶口", "信託戶口",
+                        "mpf account", "mpf",
+                        "pension account",
+                        "insurance account",
+                        "fund account",
+                        "brokerage account",
+                        "trading account",
+                        "margin account",
+                        "joint account",
+                        "trust account"
                     ]
                     let existingKey = LedgerSearch
                         .identityKey(existing.accountName)

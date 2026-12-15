@@ -32,6 +32,8 @@ enum CSVFieldGuard {
     static func isInvisiblePrefix(_ character: Character) -> Bool {
         character.unicodeScalars.allSatisfy { scalar in
             scalar.value <= 0x1F || scalar.value == 0x7F
+                // Round251：C1 控制同 C0 一樣守衛。
+                || (0x80...0x9F).contains(scalar.value)
                 || scalar.value == 0x00AD || scalar.value == 0x180E
                 || (0x200B...0x200F).contains(scalar.value)
                 || scalar.value == 0x2060 || scalar.value == 0xFEFF
@@ -2381,7 +2383,7 @@ enum ChingCSVImporter {
         case "RMB", "CNY", "人民幣": return "CNY"
         case "€", "EUR", "歐元": return "EUR"
         case "£", "GBP", "英鎊": return "GBP"
-        case "₩", "KRW", "韓元", "韓圓": return "KRW"
+        case "₩", "KRW", "韓元", "韓圓", "韓圜": return "KRW"
         case "฿", "THB", "泰銖": return "THB"
         case "MOP", "澳門幣": return "MOP"
         case "AUD", "澳元": return "AUD"
@@ -2647,8 +2649,23 @@ enum ChingCSVImporter {
         case "BAHT", "BAHTS": return "THB"
         case "RINGGIT", "RINGGITS": return "MYR"
         case "RUPEE", "RUPEES": return "INR"
-        case "DIRHAM": return "AED"
+        case "DIRHAM", "DIRHAMS": return "AED"
         case "FRANC", "FRANCS": return "CHF"
+        // Round251：短英文貨幣名（renminbi／yuan／
+        // zloty／koruna／lira／dong／pataca／
+        // pounds sterling，AI／收據 detectCurrency
+        // 一早認 renminbi／yuan／pataca／dong／
+        // zloty／lira）以前原樣存做 currencyCode
+        // 換算認唔到，Watch 同寫法成份拒收；淨
+        // 「克朗／比索／第納爾／里亞爾」多國
+        // 共用照舊唔估（lira 跟中文里拉當 TRY）。
+        case "RENMINBI", "YUAN", "YUANS": return "CNY"
+        case "ZLOTY", "ZLOTYS": return "PLN"
+        case "KORUNA", "KORUNAS": return "CZK"
+        case "LIRA", "LIRAS": return "TRY"
+        case "DONG": return "VND"
+        case "PATACA", "PATACAS": return "MOP"
+        case "POUNDSSTERLING": return "GBP"
         default:
             let knownCodes: Set<String> = [
                 "HKD", "USD", "JPY", "CNY", "EUR", "GBP", "KRW",
@@ -3080,6 +3097,10 @@ enum ChingCSVImporter {
         // 中文標記前綴（「港幣128」）以前剝唔到成行跳過，
         // 一併認埋。
         let currencyTokens: [(token: String, codes: Set<String>?)] = [
+            // Round251：HK/US dollar 標記排 HKD／USD
+            // 代碼之前，唔好剝剩「OLLARS」成行壞行。
+            ("HKDOLLARS", ["HKD"]), ("HKDOLLAR", ["HKD"]),
+            ("USDOLLARS", ["USD"]), ("USDOLLAR", ["USD"]),
             ("HK$", ["HKD"]), ("US$", ["USD"]), ("NT$", ["TWD"]),
             ("MOP$", ["MOP"]), ("HKD", ["HKD"]), ("USD", ["USD"]),
             ("JPY", ["JPY"]), ("CNY", ["CNY"]), ("RMB", ["CNY"]),
@@ -3286,6 +3307,30 @@ enum ChingCSVImporter {
             ("RIELS", ["KHR"]), ("RIEL", ["KHR"]),
             ("TAKAS", ["BDT"]), ("TAKA", ["BDT"]),
             ("KYATS", ["MMK"]), ("KYAT", ["MMK"]),
+            // Round251：短英文／簡體標記（forint／
+            // real／rand／rupee／renminbi／yuan／
+            // zloty／koruna／lira／dong／pataca，
+            // 貨幣欄一早認）以前金額欄剝唔到成行
+            // 計壞行；簡體澳门元／韩币／泰币／
+            // 日圆／澳币等同理。複數排單數之前，
+            // 標記唔符照舊拒。
+            ("FORINTS", ["HUF"]), ("FORINT", ["HUF"]),
+            ("REAIS", ["BRL"]), ("REAL", ["BRL"]),
+            ("RANDS", ["ZAR"]), ("RAND", ["ZAR"]),
+            ("RUPEES", ["INR"]), ("RUPEE", ["INR"]),
+            ("RENMINBI", ["CNY"]),
+            ("YUANS", ["CNY"]), ("YUAN", ["CNY"]),
+            ("ZLOTYS", ["PLN"]), ("ZLOTY", ["PLN"]),
+            ("KORUNAS", ["CZK"]), ("KORUNA", ["CZK"]),
+            ("LIRAS", ["TRY"]), ("LIRA", ["TRY"]),
+            ("DONG", ["VND"]),
+            ("PATACAS", ["MOP"]), ("PATACA", ["MOP"]),
+            ("POUNDSSTERLING", ["GBP"]),
+            ("澳门元", ["MOP"]), ("韩币", ["KRW"]),
+            ("泰币", ["THB"]), ("日圆", ["JPY"]),
+            ("日币", ["JPY"]), ("澳币", ["AUD"]),
+            ("加币", ["CAD"]), ("纽币", ["NZD"]),
+            ("马币", ["MYR"]), ("新加坡币", ["SGD"]),
             ("₫", ["VND"]), ("₺", ["TRY"]),
             ("៛", ["KHR"]), ("৳", ["BDT"]),
             ("ZŁ", ["PLN"]), ("KČ", ["CZK"]),

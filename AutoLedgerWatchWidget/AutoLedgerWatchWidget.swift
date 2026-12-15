@@ -51,6 +51,14 @@ private enum CurrencyMinorUnits {
                     && $0.value != 0x17B5
                     && !(0xE0000...0xE007F).contains($0.value)
                     && !(0xE0100...0xE01EF).contains($0.value)
+                    // Round251：specials／keycap／format
+                    // controls／C1 同 app identity 表對齊
+                    && !(0xFFF0...0xFFF8).contains($0.value)
+                    && $0.value != 0x20E3
+                    && !(0x1BCA0...0x1BCA3).contains($0.value)
+                    && !(0x1D173...0x1D17A).contains($0.value)
+                    && !(0x13430...0x1343F).contains($0.value)
+                    && !(0x80...0x9F).contains($0.value)
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -98,6 +106,35 @@ private enum CurrencyMinorUnits {
         case "KČ": return "CZK"
         case "៛": return "KHR"
         case "৳": return "BDT"
+        // Round251：其餘 Ching 貨幣欄寫法（FT／R／
+        // $／HK／US／円＋中文名／短英文名，同 app
+        // CurrencyMinorUnits 一把尺）以前快照寫
+        // 呢啲形認唔到跌 HKD／context 成份拒收。
+        case "FT": return "HUF"
+        case "R": return "ZAR"
+        case "$", "HK", "港幣", "港元", "港币",
+             "HKDOLLAR", "HKDOLLARS": return "HKD"
+        case "US", "美元", "美金",
+             "USDOLLAR", "USDOLLARS": return "USD"
+        case "円", "日圓", "日元", "日幣", "日圆",
+             "YEN", "YENS": return "JPY"
+        case "人民幣", "人民币", "RENMINBI",
+             "YUAN", "YUANS": return "CNY"
+        case "歐元", "欧元", "EURO", "EUROS":
+            return "EUR"
+        case "英鎊", "英镑": return "GBP"
+        case "韓元", "韓圜", "韓幣", "韩元",
+             "WON", "WONS": return "KRW"
+        case "泰銖", "泰幣", "泰铢",
+             "BAHT", "BAHTS": return "THB"
+        case "澳門幣", "澳門元", "澳门币", "澳门元",
+             "PATACA", "PATACAS": return "MOP"
+        case "澳元": return "AUD"
+        case "加元": return "CAD"
+        case "新加坡元", "新加坡幣": return "SGD"
+        case "新台幣", "台幣", "新台币", "台币":
+            return "TWD"
+        case "越南盾", "DONG": return "VND"
         default: return cleaned
         }
     }
@@ -295,6 +332,14 @@ struct WatchProvider: TimelineProvider {
                         .contains($0.value)
                     && !(0xE0100...0xE01EF)
                         .contains($0.value)
+                    // Round251：specials／keycap／format
+                    // controls／C1 同 app identity 表對齊
+                    && !(0xFFF0...0xFFF8).contains($0.value)
+                    && $0.value != 0x20E3
+                    && !(0x1BCA0...0x1BCA3).contains($0.value)
+                    && !(0x1D173...0x1D17A).contains($0.value)
+                    && !(0x13430...0x1343F).contains($0.value)
+                    && !(0x80...0x9F).contains($0.value)
                     && !(0xFE00...0xFE0F)
                         .contains($0.value)
                     && !(0x2061...0x2064)
@@ -449,6 +494,14 @@ struct WatchProvider: TimelineProvider {
                                 .contains($0.value)
                             && !(0xE0100...0xE01EF)
                                 .contains($0.value)
+                            // Round251：specials／keycap／format
+                            // controls／C1 同 app identity 表對齊
+                            && !(0xFFF0...0xFFF8).contains($0.value)
+                            && $0.value != 0x20E3
+                            && !(0x1BCA0...0x1BCA3).contains($0.value)
+                            && !(0x1D173...0x1D17A).contains($0.value)
+                            && !(0x13430...0x1343F).contains($0.value)
+                            && !(0x80...0x9F).contains($0.value)
                             && !(0xFE00...0xFE0F)
                                 .contains($0.value)
                             && !(0x2061...0x2064)

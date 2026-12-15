@@ -1095,15 +1095,28 @@ extension WidgetSnapshot.QueuedAction: Decodable {
             String.self, forKey: key) {
             return string
         }
+        // Round251：排隊字串欄 bool／非整數
+        // 小數（備份 BackupFlexibleString／
+        // widget FlexibleSnapshotString 一把
+        // 尺）以前成筆排隊動作俾丟棄，widget
+        // 已樂觀移除嗰筆確認靜靜唔見。
+        if let bool = try? container.decode(
+            Bool.self, forKey: key) {
+            return bool ? "true" : "false"
+        }
         if let int = try? container.decode(
             Int.self, forKey: key) {
             return String(int)
         }
         if let double = try? container.decode(
             Double.self, forKey: key),
-           double.isFinite, double == double.rounded(),
-           abs(double) < 1e15 {
-            return String(Int(double))
+           double.isFinite {
+            if double == double.rounded(),
+               double >= Double(Int.min),
+               double < Double(Int.max) {
+                return String(Int(double))
+            }
+            return String(double)
         }
         throw DecodingError.dataCorruptedError(
             forKey: key, in: container,

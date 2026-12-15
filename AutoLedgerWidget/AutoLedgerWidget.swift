@@ -54,6 +54,14 @@ private enum CurrencyMinorUnits {
                     && $0.value != 0x17B5
                     && !(0xE0000...0xE007F).contains($0.value)
                     && !(0xE0100...0xE01EF).contains($0.value)
+                    // Round251：specials／keycap／format
+                    // controls／C1 同 app identity 表對齊
+                    && !(0xFFF0...0xFFF8).contains($0.value)
+                    && $0.value != 0x20E3
+                    && !(0x1BCA0...0x1BCA3).contains($0.value)
+                    && !(0x1D173...0x1D17A).contains($0.value)
+                    && !(0x13430...0x1343F).contains($0.value)
+                    && !(0x80...0x9F).contains($0.value)
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -101,6 +109,35 @@ private enum CurrencyMinorUnits {
         case "KČ": return "CZK"
         case "៛": return "KHR"
         case "৳": return "BDT"
+        // Round251：其餘 Ching 貨幣欄寫法（FT／R／
+        // $／HK／US／円＋中文名／短英文名，同 app
+        // CurrencyMinorUnits 一把尺）以前快照寫
+        // 呢啲形認唔到跌 HKD／context 成份拒收。
+        case "FT": return "HUF"
+        case "R": return "ZAR"
+        case "$", "HK", "港幣", "港元", "港币",
+             "HKDOLLAR", "HKDOLLARS": return "HKD"
+        case "US", "美元", "美金",
+             "USDOLLAR", "USDOLLARS": return "USD"
+        case "円", "日圓", "日元", "日幣", "日圆",
+             "YEN", "YENS": return "JPY"
+        case "人民幣", "人民币", "RENMINBI",
+             "YUAN", "YUANS": return "CNY"
+        case "歐元", "欧元", "EURO", "EUROS":
+            return "EUR"
+        case "英鎊", "英镑": return "GBP"
+        case "韓元", "韓圜", "韓幣", "韩元",
+             "WON", "WONS": return "KRW"
+        case "泰銖", "泰幣", "泰铢",
+             "BAHT", "BAHTS": return "THB"
+        case "澳門幣", "澳門元", "澳门币", "澳门元",
+             "PATACA", "PATACAS": return "MOP"
+        case "澳元": return "AUD"
+        case "加元": return "CAD"
+        case "新加坡元", "新加坡幣": return "SGD"
+        case "新台幣", "台幣", "新台币", "台币":
+            return "TWD"
+        case "越南盾", "DONG": return "VND"
         default: return cleaned
         }
     }
@@ -269,9 +306,38 @@ private struct FlexibleSnapshotInt: Decodable {
             return
         }
         if let raw = try? container.decode(String.self) {
-            let text = raw
+            // Round251：快照整數字串地區數字／夾
+            // 不可見／撇號底線千分位（備份
+            // BackupFlexibleMinor 一早認）以前
+            // 解唔到成筆待確認俾丟棄，badge 有數
+            // 清單冇嗰筆。剝不可見＋地區數字映射
+            // ＋淨剝數字之間撇號／底線先解。
+            var mapped = ""
+            for scalar in SnapshotStore
+                .cleanedFingerprint(raw).unicodeScalars {
+                switch scalar.value {
+                case 0x0660...0x0669:
+                    mapped.append(String(scalar.value - 0x0660))
+                case 0x06F0...0x06F9:
+                    mapped.append(String(scalar.value - 0x06F0))
+                case 0x0966...0x096F:
+                    mapped.append(String(scalar.value - 0x0966))
+                case 0x09E6...0x09EF:
+                    mapped.append(String(scalar.value - 0x09E6))
+                case 0x0E50...0x0E59:
+                    mapped.append(String(scalar.value - 0x0E50))
+                case 0x066C:
+                    mapped.append(",")
+                default:
+                    mapped.unicodeScalars.append(scalar)
+                }
+            }
+            let text = mapped
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(
+                    of: "(?<=\\d)['’_](?=\\d)", with: "",
+                    options: .regularExpression)
                 .replacingOccurrences(of: ",", with: "")
             if let int = Int(text) {
                 value = int
@@ -294,19 +360,86 @@ private struct FlexibleSnapshotDouble: Decodable {
     var value: Double
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
+        // Round251：快照日期毫秒／微秒／納秒
+        // epoch 同 ISO 字串（app 排隊日期
+        // Round179–191 一早認）以前照當秒／
+        // 解唔到，isValidItemDate 判無效成筆
+        // 待確認俾丟棄。秒／毫秒／微秒／納秒
+        // 範圍唔重疊逐級除返；ISO 冇時區當
+        // 香港時間；真垃圾照舊 throw 丟嗰筆。
+        func normalizedEpoch(_ raw: Double) -> Double {
+            if raw >= 100_000_000_000_000_000 {
+                return raw / 1_000_000_000
+            }
+            if raw >= 100_000_000_000_000 {
+                return raw / 1_000_000
+            }
+            return raw >= 100_000_000_000
+                ? raw / 1000 : raw
+        }
         if let double = try? container.decode(Double.self),
            double.isFinite {
-            value = double
+            value = normalizedEpoch(double)
             return
         }
-        if let raw = try? container.decode(String.self),
-           let double = Double(raw
-               .folding(options: [.widthInsensitive], locale: nil)
-               .trimmingCharacters(
-                   in: .whitespacesAndNewlines)),
-           double.isFinite {
-            value = double
-            return
+        if let raw = try? container.decode(String.self) {
+            let text = SnapshotStore
+                .cleanedFingerprint(raw)
+                .folding(options: [.widthInsensitive],
+                         locale: nil)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: ",", with: "")
+            if let double = Double(text), double.isFinite {
+                value = normalizedEpoch(double)
+                return
+            }
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [
+                .withInternetDateTime, .withFractionalSeconds]
+            let plain = ISO8601DateFormatter()
+            plain.formatOptions = [.withInternetDateTime]
+            if let date = fractional.date(from: text)
+                ?? plain.date(from: text) {
+                value = date.timeIntervalSince1970
+                return
+            }
+            for format in ["yyyy-MM-dd HH:mm:ss",
+                           "yyyy-MM-dd HH:mm",
+                           "yyyy-MM-dd",
+                           "yyyy/MM/dd HH:mm:ss",
+                           "yyyy/MM/dd HH:mm",
+                           "yyyy/MM/dd"] {
+                let formatter = DateFormatter()
+                formatter.locale =
+                    Locale(identifier: "en_US_POSIX")
+                formatter.timeZone =
+                    TimeZone(identifier: "Asia/Hong_Kong")
+                formatter.dateFormat = format
+                formatter.isLenient = false
+                if let date = formatter.date(from: text) {
+                    // 回讀年月日，唔俾 2026-02-31 變 3 月。
+                    var calendar =
+                        Calendar(identifier: .gregorian)
+                    calendar.timeZone =
+                        TimeZone(identifier: "Asia/Hong_Kong")
+                        ?? .current
+                    let parts = text.components(
+                        separatedBy:
+                            CharacterSet.decimalDigits.inverted)
+                        .filter { !$0.isEmpty }
+                        .compactMap { Int($0) }
+                    let comps = calendar.dateComponents(
+                        [.year, .month, .day], from: date)
+                    if parts.count >= 3,
+                       comps.year == parts[0],
+                       comps.month == parts[1],
+                       comps.day == parts[2] {
+                        value = date.timeIntervalSince1970
+                        return
+                    }
+                }
+            }
         }
         throw DecodingError.dataCorruptedError(
             in: container, debugDescription: "not a number")
@@ -321,14 +454,27 @@ private struct FlexibleSnapshotString: Decodable {
             value = string
             return
         }
+        // Round251：快照字串欄 bool／非整數
+        // 小數（備份 BackupFlexibleString
+        // 一早照字面轉文字）以前解唔到——
+        // 商戶變空、fingerprint 成筆丟棄。
+        if let bool = try? container.decode(Bool.self) {
+            value = bool ? "true" : "false"
+            return
+        }
         if let int = try? container.decode(Int.self) {
             value = String(int)
             return
         }
         if let double = try? container.decode(Double.self),
-           double.isFinite, double == double.rounded(),
-           abs(double) < 1e15 {
-            value = String(Int(double))
+           double.isFinite {
+            if double == double.rounded(),
+               double >= Double(Int.min),
+               double < Double(Int.max) {
+                value = String(Int(double))
+            } else {
+                value = String(double)
+            }
             return
         }
         throw DecodingError.dataCorruptedError(
@@ -347,6 +493,15 @@ private struct FlexibleSnapshotBool: Decodable {
         if let int = try? container.decode(Int.self),
            int == 0 || int == 1 {
             value = int == 1
+            return
+        }
+        // Round251：needsReview 寫成 1.0／0.0
+        // （備份 BackupFlexibleBool 一早認）
+        // 以前解唔到跌 fail-closed 當要核對，
+        // widget 永遠確認唔到嗰筆。
+        if let double = try? container.decode(Double.self),
+           double == 0 || double == 1 {
+            value = double == 1
             return
         }
         if let raw = try? container.decode(String.self) {
@@ -888,6 +1043,14 @@ enum SnapshotStore {
                     .contains(scalar.value)
                 && !(0xE0100...0xE01EF)
                     .contains(scalar.value)
+                // Round251：specials／keycap／format
+                // controls／C1 同 app identity 表對齊
+                && !(0xFFF0...0xFFF8).contains(scalar.value)
+                && scalar.value != 0x20E3
+                && !(0x1BCA0...0x1BCA3).contains(scalar.value)
+                && !(0x1D173...0x1D17A).contains(scalar.value)
+                && !(0x13430...0x1343F).contains(scalar.value)
+                && !(0x80...0x9F).contains(scalar.value)
         }
         guard substantive else { return "" }
         // Round83 fuzz5：雙向控制（U+202E 等）以前原樣
@@ -927,6 +1090,14 @@ enum SnapshotStore {
                         .contains($0.value)
                     && !(0xE0100...0xE01EF)
                         .contains($0.value)
+                    // Round251：specials／keycap／format
+                    // controls／C1 同 app identity 表對齊
+                    && !(0xFFF0...0xFFF8).contains($0.value)
+                    && $0.value != 0x20E3
+                    && !(0x1BCA0...0x1BCA3).contains($0.value)
+                    && !(0x1D173...0x1D17A).contains($0.value)
+                    && !(0x13430...0x1343F).contains($0.value)
+                    && !(0x80...0x9F).contains($0.value)
             }))
         let collapsed = stripped
             .split(whereSeparator: { $0.isWhitespace })
@@ -989,6 +1160,14 @@ enum SnapshotStore {
                 && $0.value != 0x17B5
                 && !(0xE0000...0xE007F).contains($0.value)
                 && !(0xE0100...0xE01EF).contains($0.value)
+                // Round251：specials／keycap／format
+                // controls／C1 同 app identity 表對齊
+                && !(0xFFF0...0xFFF8).contains($0.value)
+                && $0.value != 0x20E3
+                && !(0x1BCA0...0x1BCA3).contains($0.value)
+                && !(0x1D173...0x1D17A).contains($0.value)
+                && !(0x13430...0x1343F).contains($0.value)
+                && !(0x80...0x9F).contains($0.value)
         })).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
