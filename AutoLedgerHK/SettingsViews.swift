@@ -72,7 +72,9 @@ extension FeatureStore {
             + "(?:[\\p{Nd},，.．]*\\p{Nd})?[-–—~～])?"
         let knownCodes = "(?i:hkd|usd|jpy|cny|rmb|eur|gbp|krw|thb|aud|cad|sgd|twd|mop|nzd|chf|myr|php|idr|vnd|inr|aed)"
         let chineseCurrency = "(?:港幣|港币|港元|港紙|美元|美金|美紙|日圓|日元|日幣|人民幣|人民币|英鎊|英镑|歐元|欧元|澳元|澳幣|澳币|加元|加幣|加币|紐元|纽元|紐幣|新加坡元|新幣|台幣|台币|泰銖|泰铢|韓元|韩元|円)"
-        let chineseNumber = "[零〇一二三四五六七八九十拾百佰千仟萬万億亿兩两点點壹貳參肆伍陸柒捌玖廿卅]+"
+        // Overnight round107 final fuzz：半皮／半蚊嘅
+        // 「半」以前唔喺中文數字類，成串漏遮。
+        let chineseNumber = "[零〇一二三四五六七八九十拾百佰千仟萬万億亿兩两点點壹貳參肆伍陸柒捌玖廿卅半]+"
         // 分隔符用單一字元類星號，唔好多段 \s* 疊住俾
         // 超長空白貼上觸發 backtracking 卡住列表渲染。
         let separator = "[\\s\\u00A0\\u200B-\\u200F\\u2060\\uFEFF:：=\\-−(（\\[]*"
@@ -81,21 +83,30 @@ extension FeatureStore {
         // Combo fuzz 捉到：碼／符號＋中文數字（HKD 一百
         // 二十八）、中文數字＋碼／符號、數字＋HK$ 後綴
         // 以前全部漏，標記同金額寫法要任意配搭都遮。
+        // Overnight round107 final fuzz：英文貨幣名
+        // 前綴（dollars 500／yen 500／euros 500）以前
+        // marker 唔認，金額照出。
+        let englishCurrency = "(?i:dollars?|yen|won|baht|euros?|pounds?|yuan|ringgit|pesos?|rupees?)"
         let marker = "(?:HK ?[\\$＄]|NT ?[\\$＄]|US ?[\\$＄]|(?i:RM|Rp)|[A-Z]{3}|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
             + knownCodes + "|" + chineseCurrency
+            + "|" + englishCurrency
             + "|[\\$＄¥￥£€₩฿₹₱₫₽])"
+        // Overnight round107 final fuzz：粵語俚語金額
+        // （五舊水／廿皮／半皮／500文／五仙）以前後綴
+        // 表冇舊水／皮／文／仙，成串照出。
         let pattern = marker + separator + number + rangeTail + "-?"
             + "|" + marker + gap + chineseNumber
-            + "(?:元|蚊|圓|円)?"
+            + "(?:元|蚊|圓|円|文|仙|舊水|嚿水|皮)?"
             + "|" + chineseNumber + gap + "(?:"
-            + chineseCurrency + "|元|蚊|圓|円|"
+            + chineseCurrency + "|元|蚊|圓|円|文|仙|舊水|嚿水|皮|"
             + "HK ?[\\$＄]|NT ?[\\$＄]|US ?[\\$＄]|"
             + "[\\$＄¥￥£€₩฿₹₱₫₽]|[A-Z]{3}(?![A-Z])|"
             + knownCodes + "(?![A-Za-z]))"
             + "|[(（]?" + rangeHead + number + "-?[)）]?"
             + gap + "[(（]?(?:"
             + chineseCurrency
-            + "|元|蚊|圓|円|HK ?[\\$＄]|NT ?[\\$＄]|US ?[\\$＄]"
+            + "|元|蚊|圓|円|文|仙|舊水|嚿水|皮|HK ?[\\$＄]|NT ?[\\$＄]|US ?[\\$＄]"
+            + "|" + englishCurrency
             + "|[\\$＄¥￥£€₩฿₹₱₫₽]|[A-Z]{3}(?![A-Z])|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
             + knownCodes + "(?![A-Za-z])"
             + "|(?i:(?:hong kong |hk |h\\.k\\. |us |u\\.s\\. |singapore |australian |canadian |new zealand )?dollars?|bucks)(?![A-Za-z]))"
@@ -136,13 +147,16 @@ extension FeatureStore {
         // 捌）／廿蚊／港紙前綴同步補齊，同 maskedText
         // 同一把尺。
         let chineseCurrency = "(?:港幣|港币|港元|港紙|美元|美金|美紙|日圓|日元|日幣|人民幣|人民币|英鎊|英镑|歐元|欧元|澳元|澳幣|澳币|加元|加幣|加币|紐元|纽元|紐幣|新加坡元|新幣|台幣|台币|泰銖|泰铢|韓元|韩元)"
-        let chineseNumber = "[零〇一二三四五六七八九十拾百佰千仟萬万億亿兩两点點壹貳參肆伍陸柒捌玖廿卅]+"
+        // Overnight round107 final fuzz：俚語金額
+        // （五舊水／廿皮／半皮／五文／五仙）原始訊息
+        // 同步補齊，同 maskedText 同一把尺。
+        let chineseNumber = "[零〇一二三四五六七八九十拾百佰千仟萬万億亿兩两点點壹貳參肆伍陸柒捌玖廿卅半]+"
         let pattern = "\\p{Nd}[\\p{Nd},，]*(?:[.．]\\p{Nd}+)?"
             + "|" + chineseCurrency
             + "\\s*" + chineseNumber
-            + "(?:\\s*(?:元|蚊|圓|円))?"
+            + "(?:\\s*(?:元|蚊|圓|円|文|仙|舊水|嚿水|皮))?"
             + "|" + chineseNumber
-            + "(?=\\s*(?:" + chineseCurrency + "|元|蚊|圓|円))"
+            + "(?=\\s*(?:" + chineseCurrency + "|元|蚊|圓|円|文|仙|舊水|嚿水|皮))"
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
             // 遮罩 regex 唔可用嗰陣寧願成段遮，唔好原文出街。
             return "****"

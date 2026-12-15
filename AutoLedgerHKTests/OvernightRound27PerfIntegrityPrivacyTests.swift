@@ -194,6 +194,8 @@ final class OvernightRound27PerfIntegrityPrivacyTests: XCTestCase {
 
     // MARK: - 備份損壞防護
 
+    // Round104：restore 係 @MainActor（CI v4.1.135 annotations 實證）
+    @MainActor
     func testOversizedBackupRejectedBeforeDecode() throws {
         let oversized = Data(
             count: BackupHelper.maxBackupDataBytes + 1)
@@ -215,7 +217,10 @@ final class OvernightRound27PerfIntegrityPrivacyTests: XCTestCase {
             merchant: String(repeating: "商", count: 5000),
             categoryRaw: "dining", fingerprint: String(
                 repeating: "f", count: 2000),
-            sourceRaw: "manual", statusRaw: "confirmed")
+            needsReview: false,
+            sourceRaw: "manual", statusRaw: "confirmed",
+            accountName: "現金", note: "", ledgerName: "個人",
+            customCategoryName: "", splitInfo: "", cashbackMinor: 0)
         item.note = String(repeating: "備", count: 9000)
         item.rawMessage = String(repeating: "訊", count: 9000)
         item.trashedAt = Date(timeIntervalSince1970: -9_999_999_999)
@@ -233,6 +238,7 @@ final class OvernightRound27PerfIntegrityPrivacyTests: XCTestCase {
             cleaned.trashedAt, Date(timeIntervalSince1970: 0))
     }
 
+    @MainActor
     func testTruncatedAndMalformedBackupRestoresNothing() throws {
         let context = try makeContext()
         context.insert(transaction(1, merchant: "原有"))

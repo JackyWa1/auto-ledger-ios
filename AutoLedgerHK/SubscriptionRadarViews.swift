@@ -1440,6 +1440,10 @@ enum SubscriptionDueDate {
     /// weekly ×52÷12、daily ×365÷12（Overnight round5 Part C
     /// C12：以前 ×30，一年少計 5 日，約差 1.4%）。
     static func monthlyEquivalentMinor(for rule: RecurringRule) -> Int {
+        // Round102：零／負額規則產生器一律跳過、每月
+        // 總額一早唔計，但逐條「每月約」以前照出負數，
+        // 同總額對唔上。非正額等值係 0，同一把尺。
+        guard rule.amountMinor > 0 else { return 0 }
         let converted = FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode)
         switch rule.normalizedFrequencyRaw {
         case "bimonthly":
@@ -1985,7 +1989,10 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
         // 名嘅規則。
         !LedgerSearch.strippingInvisibleFormatCharacters(name)
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && amountMinor != nil
+            // Round102：金額 0 以前 parse 到、isValid
+            // 照過，存咗一條永遠唔產生嘅規則，用戶以為
+            // 設定好咗。定期金額要正數先俾儲存。
+            && (amountMinor ?? 0) > 0
     }
 
     /// 草稿 → RecurringRule。existing 傳入時保留 lastGeneratedMonth 等未編輯欄位。
@@ -1993,7 +2000,8 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
         existing: RecurringRule? = nil, calendar: Calendar = .current,
         referenceDate: Date? = nil
     ) -> RecurringRule? {
-        guard let amountMinor = amountMinor else { return nil }
+        guard let amountMinor = amountMinor, amountMinor > 0
+        else { return nil }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if LedgerSearch.strippingInvisibleFormatCharacters(trimmedName)
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

@@ -246,6 +246,18 @@ enum BankMessageParser {
         if isPropertyPetTravelNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係物業估價／續租邀請／寵物醫療提醒通知，未有實際交易，已忽略", "Looks like a property valuation / lease renewal / pet-care reminder notice — ignored")), .failedOrDue)
         }
+        // Overnight round105 (n) 公用事業明細／八達通／
+        // 外賣電商／貸款／強積金／政府未郁錢通知：下期
+        // 電費估算約（以賬單為準）、八達通自動增值失敗
+        // 未有扣除、預訂外賣送達時才付款、餐廳已接單
+        // 預計送達（未付款）、按揭利率上調供款將增加
+        // 下期生效、強積金組合價值約僅供參考／供款
+        // 上限提示、政府寬免差餉上限將於下期抵扣。
+        // 以前當支出／轉賬靜默入帳，真郁錢嗰陣雙重
+        // 計算。守衛自己認完成字眼放行，control 唔吞。
+        if isUtilityOctopusDeliveryMpfNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係公用事業／八達通／外賣／強積金狀態通知，未有實際交易，已忽略", "Looks like a utility / Octopus / delivery / MPF status notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -2273,6 +2285,109 @@ enum BankMessageParser {
            !containsAny(lower, ["已存入", "已退回", "收到",
                                 "已收到"]) {
             direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round105：公用事業／外賣電商／貸款／
+        // 強積金方向覆寫。電費預繳存入電力賬戶係自己錢
+        // 搬移（以前俾已存入拗收入）；路由器按金已扣除
+        // 夾退還設備時退回係俾出去（以前俾退回拗收入）；
+        // 數據增值包已付款係買服務唔係錢包增值（以前跌
+        // 轉賬）；外賣回贈已存入平台錢包係收入（以前俾
+        // 外賣商戶拗支出）；平台銷售佣金已從銷售款項
+        // 扣除係支出（已從…扣除唔中已扣除子串，以前俾
+        // 佣金拗薪金收入）；提前還款罰息／逾期還款附加
+        // 費已扣除係支出（以前俾還款拗信用卡轉賬）；
+        // 強積金供款已成功繳付／已付款成功／已存入強積
+        // 金戶口／已自動扣除係自己錢搬入退休戶口（以前
+        // 當支出），強積金戶口轉移已存入新受託人一樣係
+        // 轉賬（以前俾已存入拗收入）。僱主供款／供款
+        // 退款／薪金淨額入賬唔入強積金覆寫，照舊處理。
+        if containsAny(lower, ["預繳", "预缴", "prepaid"]),
+           containsAny(lower, ["電力賬戶", "电力账户",
+                               "電費賬戶", "电费账户",
+                               "水費賬戶", "水费账户",
+                               "煤氣賬戶", "煤气账户",
+                               "utility account"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帐",
+                               "credited"]),
+           !containsAny(lower, ["退款", "退回", "refund"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["按金", "押金", "deposit"]),
+           containsAny(lower, ["已扣除", "已付款", "付款成功",
+                               "已繳付", "deducted", "paid"]),
+           !containsAny(lower, ["已退回", "退款已", "已入賬",
+                                "已存入", "refund credited",
+                                "deposit refund"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["數據增值包", "数据增值包",
+                               "增值包", "data pack",
+                               "data pass"]),
+           containsAny(lower, ["已付款", "付款成功", "已扣除",
+                               "paid", "charged"]),
+           !containsAny(lower, ["退款", "已退回", "refund"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["回贈", "回赠", "cashback",
+                               "rebate"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帐",
+                               "credited"]),
+           !containsAny(lower, ["已撤回", "已撤销", "已扣除",
+                                "revoked", "clawback"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["佣金", "commission"]),
+           containsAny(lower, ["從銷售款項扣除", "从销售款项扣除",
+                               "款項扣除", "款项扣除",
+                               "已從", "已从"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帐",
+                                "收到", "已收到", "credited"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["罰息", "罚息", "還款附加費",
+                               "还款附加费", "逾期附加費",
+                               "逾期附加费", "遲繳費",
+                               "迟缴费", "late fee",
+                               "penalty interest"]),
+           containsAny(lower, ["已扣除", "已付款", "付款成功",
+                               "已繳付", "deducted", "debited",
+                               "charged"]),
+           !containsAny(lower, ["已退回", "退款", "已存入",
+                                "refund"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["強積金", "强积金", "mpf"]),
+           containsAny(lower, ["供款", "contribution"]),
+           containsAny(lower, ["已成功繳付", "成功繳付",
+                               "已付款成功", "付款成功",
+                               "已存入強積金", "已存入强积金",
+                               "存入強積金戶口",
+                               "存入强积金户口",
+                               "已自動扣除", "已自动扣除",
+                               "已扣除", "已扣賬", "已扣帐",
+                               "deducted"]),
+           !containsAny(lower, ["僱主", "雇主", "employer",
+                                "退款", "退回", "行政費",
+                                "行政费", "管理費", "管理费",
+                                "薪金淨額", "淨薪", "净薪"]),
+           !(lower.contains("薪金")
+             && containsAny(lower, ["已入賬", "已入帐"])) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["強積金", "强积金", "mpf"]),
+           containsAny(lower, ["戶口轉移", "户口转移",
+                               "轉移金額", "转移金额",
+                               "存入新受託人", "存入新受托人",
+                               "轉入新受託人", "转入新受托人"]) {
+            direction = .transfer
             directionAmbiguous = false
         }
         // Parser round9：PPS／EPS／ATM 繳費渠道完成
@@ -6395,7 +6510,10 @@ enum BankMessageParser {
                               // Overnight round57：寬減抵扣後
                               // 實際繳付嗰截先係俾出去嘅錢，
                               // 唔係寬減額。
-                              "實際繳付", "實際付款", "實繳"]
+                              "實際繳付", "實際付款", "實繳",
+                              // Overnight round105：水費＋排污費明細入帳係
+                              // 合共總額，唔係其中一截分項。
+                              "合共", "總共", "合計"]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         // Round30：貸款還款總額標籤同按揭供款總額一樣，
@@ -6460,6 +6578,13 @@ enum BankMessageParser {
                    "purchase amount"]
                 : [], -40),
             (hasPaidTailLabel ? ["已付訂金", "已付金額", "已付按金"] : [], -40),
+            // Overnight round105 probe：有實際繳付／實付標籤
+            // 嗰陣，合共係寬減前總額唔係俾出去嗰截，扣分
+            // （排 netPayKeywords 之前，距離相同先贏）；冇
+            // 實際繳付嗰陣合共照 +40 贏分項。
+            (containsAny(fullLower, ["實際繳付", "實際付款",
+                                     "實繳", "實付"])
+                ? ["合共", "總共", "合計"] : [], -40),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -20572,6 +20697,94 @@ enum BankMessageParser {
         return false
     }
 
+    /// Overnight round105：公用事業明細／八達通／外賣
+    /// 電商／貸款／強積金／政府未郁錢通知（corpus11）：
+    /// (a) 下期電費估算約＋以賬單為準——估算唔係交易，
+    /// 以前當電費支出入帳（電費已扣除夾估算照入）；
+    /// (b) 八達通自動增值失敗＋未有扣除——錢冇郁，以前
+    /// 當轉賬入帳（增值成功照入）；(c) 預訂外賣送達時
+    /// 才付款／餐廳已接單預計送達——未付款，以前當餐飲
+    /// 支出入帳（訂單已付款夾預計送達照入）；(d) 按揭
+    /// 利率上調供款將增加下期生效——未扣，以前當轉賬
+    /// 入帳（供款已扣除夾利率提示照入）；(e) 強積金
+    /// 組合價值約僅供參考／供款上限提示——快照同制度
+    /// 金額唔係交易，以前當轉賬入帳（供款已扣除照入）；
+    /// (f) 政府寬免差餉上限將於下期抵扣——未抵扣，以前
+    /// 當差餉支出入帳（寬減已抵扣照入）。全部自己認
+    /// 完成字眼放行，control 唔吞。
+    private static func isUtilityOctopusDeliveryMpfNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["已付款", "付款成功", "已扣除",
+                               "已自動扣除", "已扣賬", "已繳付",
+                               "已轉賬", "已存入", "已入賬",
+                               "已退回", "已抵扣", "成功繳付",
+                               "繳付成功", "增值成功", "已增值",
+                               "paid successfully",
+                               "payment successful",
+                               "has been deducted",
+                               "deducted from your",
+                               "credited to your"]) {
+            return false
+        }
+        if containsAny(lower, ["電費", "电费", "水費", "水费",
+                               "煤氣費", "煤气费", "賬單",
+                               "帐单", "electricity bill",
+                               "utility bill"]),
+           containsAny(lower, ["估算約", "估算约", "估計約",
+                               "估计约", "以賬單為準",
+                               "以帐单为准", "estimated bill"]) {
+            return true
+        }
+        if containsAny(lower, ["增值", "自动增值", "自動增值",
+                               "top-up", "top up"]),
+           containsAny(lower, ["失敗", "失败", "failed"]),
+           containsAny(lower, ["未有", "未扣除", "沒有扣除",
+                               "没有扣除", "not deducted",
+                               "no deduction"]) {
+            return true
+        }
+        if containsAny(lower, ["外賣", "外卖", "訂單", "订单",
+                               "food delivery", "order"]),
+           containsAny(lower, ["送達時才付款", "送达时才付款",
+                               "送達時付款", "送达时付款",
+                               "貨到付款", "货到付款",
+                               "cash on delivery",
+                               "pay on delivery"]) {
+            return true
+        }
+        if containsAny(lower, ["已接單", "已接单", "餐廳接單",
+                               "餐厅接单", "order accepted"]),
+           containsAny(lower, ["預計", "预计", "送達", "送达",
+                               "estimated delivery"]) {
+            return true
+        }
+        if containsAny(lower, ["按揭", "供款", "利率",
+                               "mortgage"]),
+           containsAny(lower, ["將增加", "将增加", "將上調",
+                               "将上调", "供款將", "供款将",
+                               "will increase"]),
+           containsAny(lower, ["下期", "下月", "生效",
+                               "next month"]) {
+            return true
+        }
+        if containsAny(lower, ["強積金", "强积金", "mpf"]),
+           containsAny(lower, ["組合價值約", "组合价值约",
+                               "價值約", "价值约",
+                               "僅供參考", "仅供参考",
+                               "供款上限", "供款上限為",
+                               "contribution cap",
+                               "for reference only"]) {
+            return true
+        }
+        if containsAny(lower, ["寬免", "宽免", "寬減", "宽减"]),
+           containsAny(lower, ["上限", "將於", "将于",
+                               "下期", "抵扣"]) {
+            return true
+        }
+        return false
+    }
+
     /// Round22：牌費／車保續保／違泊定額罰款通知書係未俾嘅錢，
     /// 唔係支出；以前「定額罰款通知書 HKD 320」「車保續保通知，
     /// 保費 HKD 8,000 請繳付」會提早入帳，真俾錢嗰陣再入一次，
@@ -23333,10 +23546,17 @@ enum BankMessageParser {
         // 一樣係完成（儲值卡充值成功夾積分到期／餘額，
         // 以前俾訂閱到期／純結餘判斷吞走）。
         "已扣除成功", "扣除成功", "已扣除",
+        // Overnight round105：「已自動扣除」自動夾喺已同扣除
+        // 中間，唔中「已扣除」子串（外賣會員月費已自動扣除
+        // 夾免運費優惠以前當推廣忽略）。
+        "已自動扣除", "自動扣除成功",
         // Overnight round81：「已從戶口扣除」金額／戶口夾
         // 喺已同扣除中間，唔中「已扣除」子串（回贈被撤回
         // 已從戶口扣除以前當推廣忽略）。
         "從戶口扣除", "戶口扣除", "帳戶扣除", "账户扣除",
+        // Overnight round105 probe：「從錢包扣除」同從戶口扣除
+        // 一樣係明確完成（回贈已撤回並從錢包扣除以前當推廣）。
+        "從錢包扣除", "錢包扣除", "从钱包扣除", "钱包扣除",
         "充值成功", "已充值",
         // Round31：已捐款／捐款成功係明確完成，勸捐通知／
         // 推廣判斷唔可以吞咗真捐款確認。

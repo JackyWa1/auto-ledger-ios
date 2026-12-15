@@ -1433,7 +1433,20 @@ enum AccountBalanceCalculator {
         "微信錢包": "WeChat Pay", "微信支付錢包": "WeChat Pay",
         "wechat pay錢包": "WeChat Pay",
         "信用卡戶口": "信用卡", "credit cards": "信用卡",
-        "八達通戶口": "八達通"
+        "八達通戶口": "八達通",
+        // Overnight round107 final fuzz：香港常用錢包
+        // 中英名以前拆身份（拍住賞／Tap & Go、貝寶／
+        // PayPal、Apple Pay／Apple Wallet、GPay／
+        // Google Pay），結餘／篩選分開計。
+        "拍住賞": "拍住賞", "tap & go": "拍住賞",
+        "tap and go": "拍住賞", "tapngo": "拍住賞",
+        "tap&go": "拍住賞",
+        "貝寶": "PayPal", "paypal": "PayPal",
+        "apple pay": "Apple Pay",
+        "apple wallet": "Apple Pay",
+        "apple錢包": "Apple Pay",
+        "gpay": "Google Pay", "google pay": "Google Pay",
+        "google wallet": "Google Pay"
     ]
 
     /// Overnight round85 fuzz4：銀行戶口中英全名身份。
@@ -1484,6 +1497,15 @@ enum AccountBalanceCalculator {
         "ocbc": "ocbc", "華僑銀行": "ocbc",
         "citibank": "citi", "citi": "citi", "花旗銀行": "citi",
         "livi": "livi", "livibank": "livi",
+        // Overnight round107 final fuzz：livi／WeLab
+        // 中文正式名（理慧銀行／匯立銀行）以前認唔到，
+        // 同英文名拆身份；建行亞洲／交銀／招商永隆／
+        // 上海商業／南洋商業簡稱同理。
+        "理慧銀行": "livi", "理慧": "livi",
+        "匯立銀行": "welab", "匯立": "welab",
+        "建行亞洲": "ccbasia", "交銀": "bocom",
+        "招商永隆": "winglung",
+        "上海商業": "shacom", "南洋商業": "ncb",
         "welab": "welab", "welabbank": "welab",
         "antbank": "antbank", "螞蟻銀行": "antbank",
         "fusionbank": "fusionbank", "富融銀行": "fusionbank",
@@ -1567,7 +1589,15 @@ enum AccountBalanceCalculator {
                 "定期戶口", "支票戶口", "信用卡", "儲蓄",
                 "活期", "定期", "戶口", "帳戶",
                 "savingsaccount", "currentaccount",
-                "creditcard", "savings", "account"
+                "creditcard", "savings", "account",
+                // Overnight round107 final fuzz：帶幣別／
+                // 卡後綴戶口（HSBC外幣戶口、匯豐美元
+                // 戶口、恒生港元戶口、匯豐卡）以前剝完
+                // 戶口剩返幣別，搜銀行名搵唔到；逐層剝
+                // 到銀行本體先算，身份照舊分開。
+                "外幣戶口", "港元戶口", "美元戶口",
+                "外幣", "港元", "港幣", "美元", "人民幣",
+                "日圓", "英鎊", "卡"
             ]
             var stripped = true
             while stripped {
@@ -1633,9 +1663,9 @@ enum AccountBalanceCalculator {
         case "citi":
             return ["Citibank", "Citi", "花旗銀行"]
         case "livi":
-            return ["livi bank", "livi"]
+            return ["livi bank", "livi", "理慧銀行", "理慧"]
         case "welab":
-            return ["WeLab Bank", "WeLab"]
+            return ["WeLab Bank", "WeLab", "匯立銀行", "匯立"]
         case "antbank":
             return ["Ant Bank", "螞蟻銀行"]
         case "fusionbank":
@@ -3442,11 +3472,16 @@ enum RecurringGenerator {
                 // 跌做訂閱仲將「餐飲」存做自訂分類名，統計同
                 // 預算歸屬對唔上。同 CategoryBudgetStore 同一
                 // 把尺（再加薪金，收入規則要用）；真自訂名照舊。
+                // Round102：薪金別名（工資／月薪／payroll，
+                // round91 分類身份一早認得）以前 canonical
+                // 俾預算守衛擋走、呢度又只認「薪金」正名，
+                // 收入規則跌做訂閱＋自訂名「工資」，統計
+                // 同分類總額對唔上。跟分類身份同一把尺。
                 let canonicalCategory = CategoryBudgetStore
                     .canonicalCategoryRaw(rule.categoryRaw)
-                    ?? (LedgerSearch.identityKey(rule.categoryRaw)
-                            == LedgerSearch.identityKey("薪金")
-                        ? "薪金" : nil)
+                    ?? (LedgerStats.categoryIdentityMatch(
+                            raw: rule.categoryRaw) == .salary
+                        ? ExpenseCategory.salary.rawValue : nil)
                 let builtinCategory = canonicalCategory.flatMap {
                     ExpenseCategory(rawValue: $0)
                 }
@@ -7286,7 +7321,12 @@ enum LocalAIAnswer {
             // 今日。映射做本機分支認得嘅寫法。
             ("琴日", "尋日"), ("噚日", "尋日"),
             ("禮拜", "星期"), ("今朝", "今日"),
-            ("今晚", "今日")
+            ("今晚", "今日"),
+            // Overnight round107 final fuzz：「尋晚／昨晚」
+            // 以前唔算尋日、「前晚」唔算前日、"last
+            // night" 認唔到，跌入今個月總額答非所問。
+            ("尋晚", "尋日"), ("昨晚", "尋日"),
+            ("前晚", "前日"), ("last night", "yesterday")
         ] where folded.contains(phrase) {
             folded = folded.replacingOccurrences(
                 of: phrase, with: replacement)
@@ -7296,7 +7336,10 @@ enum LocalAIAnswer {
         // 簡寫月份補返「個」（已經有「個」就唔好重複）。
         for (shorthand, full) in [("上月", "上個月"),
                                   ("今月", "今個月"),
-                                  ("呢月", "呢個月")]
+                                  ("呢月", "呢個月"),
+                                  // Round107：「前月」簡寫
+                                  // 同理補「個」。
+                                  ("前月", "前個月")]
         where folded.contains(shorthand)
             && !folded.contains(full) {
             folded = folded.replacingOccurrences(
@@ -12136,6 +12179,24 @@ enum LocalAIAnswer {
         let calendar = Calendar.current
         let todayStart = calendar.startOfDay(for: now)
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
+        // Overnight round107 final fuzz：「前日／大前日」
+        // 以前冇明確範圍，跌入今個月總額；"day before
+        // yesterday" 仲俾 yesterday 分支搶咗答尋日數。
+        // 大前日含「前日」子串，要排最前。
+        if query.contains("大前日") {
+            let start = calendar.date(byAdding: .day, value: -3, to: todayStart) ?? todayStart
+            let end = calendar.date(byAdding: .day, value: -2, to: todayStart) ?? todayStart
+            return PeriodScope(start: start, end: end,
+                               labelZh: "大前日", labelEn: "Three days ago",
+                               labelLowerEn: "three days ago")
+        }
+        if query.contains("前日") || query.contains("day before yesterday") {
+            let start = calendar.date(byAdding: .day, value: -2, to: todayStart) ?? todayStart
+            let end = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+            return PeriodScope(start: start, end: end,
+                               labelZh: "前日", labelEn: "Day before yesterday",
+                               labelLowerEn: "the day before yesterday")
+        }
         if query.contains("尋日") || query.contains("昨日") || query.contains("昨天")
             || containsEnglish(query, "yesterday") {
             let start = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
@@ -12302,6 +12363,7 @@ enum LocalAIAnswer {
         if isTodayQuestion(query) && (query.contains("使") || query.contains("洗") || query.contains("支出") || query.contains("消費") || containsAnyEnglish(query, ["spend", "spent", "expense"])) { return true }
         // Round6：尋日／星期／年 × 使錢意圖都係記帳問題。
         let mentionsPeriod = query.contains("尋日") || query.contains("昨日")
+            || query.contains("前日")
             || query.contains("昨天") || containsEnglish(query, "yesterday")
             || query.contains("星期") || query.contains("今週") || query.contains("上週")
             || query.contains("本週") || query.contains("今年") || query.contains("去年")
@@ -12340,10 +12402,18 @@ enum LocalAIAnswer {
         // 正規化尺，零寬／全形問題唔好跌入總額分支。
         let query = normalizedQuery(question)
         let en = AppLanguage.isEnglish
-        let monthOffset = query.contains("上個月") || query.contains("last month") ? -1 : 0
+        // Overnight round107 final fuzz：「前個月」以前
+        // monthOffset 跌 0，答咗今個月數標籤都錯。
+        let monthOffset = query.contains("前個月")
+            || query.contains("month before last") ? -2
+            : (query.contains("上個月") || query.contains("last month") ? -1 : 0)
         let month = LedgerFormat.month(byAdding: monthOffset, to: now)
-        let monthLabel = monthOffset == 0 ? (en ? "This month" : "今個月") : (en ? "Last month" : "上個月")
-        let monthLabelLower = monthOffset == 0 ? (en ? "this month" : "今個月") : (en ? "last month" : "上個月")
+        let monthLabel = monthOffset == 0 ? (en ? "This month" : "今個月")
+            : (monthOffset == -1 ? (en ? "Last month" : "上個月")
+               : (en ? "Month before last" : "前個月"))
+        let monthLabelLower = monthOffset == 0 ? (en ? "this month" : "今個月")
+            : (monthOffset == -1 ? (en ? "last month" : "上個月")
+               : (en ? "the month before last" : "前個月"))
         let confirmed = LedgerStats.confirmed(transactions, in: month)
         // 轉賬唔計入支出／收入；八達通增值類交易（merchant 含 Octopus / 八達通 + direction transfer）
         // 亦係轉賬，已經喺呢度一併過濾。退款係收入方向：唔扣支出總額，入收入。

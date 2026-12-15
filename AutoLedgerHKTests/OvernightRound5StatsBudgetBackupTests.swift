@@ -105,6 +105,8 @@ final class OvernightRound5StatsBudgetBackupTests: XCTestCase {
         XCTAssertEqual(BackupHelper.decodeTags(""), [])
     }
 
+    // Round104：importCSV 係 @MainActor，同 r22/r27 CI error 同類
+    @MainActor
     func testCSVExportImportPreservesCommaSemicolonTags() throws {
         let transaction = LedgerTransaction(
             createdAt: date(2026, 12, 2), amountMinor: 12800,
@@ -182,6 +184,7 @@ final class OvernightRound5StatsBudgetBackupTests: XCTestCase {
 
     // MARK: - C13 公式引號／最近30日
 
+    @MainActor
     func testFormulaQuoteWithLeadingTabStrippedOnImport() throws {
         // 匯出防公式注入：商戶以 tab＋= 開頭，欄位變 "'\t=SUM…"，
         // 以前匯入淨睇第二個字元剝唔到引號。

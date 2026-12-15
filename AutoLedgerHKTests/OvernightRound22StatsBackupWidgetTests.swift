@@ -123,6 +123,8 @@ final class OvernightRound22StatsBackupWidgetTests: XCTestCase {
 
     // MARK: - CSV round-trip 外幣
 
+    // Round104：importCSV 係 @MainActor（CI v4.1.135 annotations 實證）
+    @MainActor
     func testCSVRoundTripExoticCurrenciesAndDedup() throws {
         let transactions = [
             txn("r22-vnd", date(2026, 12, 2), amountMinor: 100000,

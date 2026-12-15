@@ -817,7 +817,22 @@ struct AIChatView: View {
             #"[0-9]\s*(?:分(?!鐘)|積分|里數)"#,
             // - combining mark 疊喺數字上面「5+0301+00」
             //   睇落 500、抽做 5 同 0。
-            "[0-9][\u{0300}-\u{036F}]"
+            "[0-9][\u{0300}-\u{036F}]",
+            // Overnight round107 final fuzz：
+            // - 倍數／不等式／範圍「500嘅兩倍要 [0-9]倍／
+            //   500以上／at least 500／500+／400~600／
+            //   400–600／500±50」以前只抽到 500／400+600，
+            //   本機有嗰啲數就俾作數過關。
+            #"(?:[0-9一二兩三四五六七八九十]\s*倍|倍數)"#,
+            #"[0-9]\s*(?:或)?(?:以上|以下)"#,
+            #"(?i)\b(?:at least|at most|more than|less than)\s*[0-9]"#,
+            #"[0-9]\s*\+(?![0-9])"#,
+            #"[0-9]\s*[~～–—]\s*[0-9]"#,
+            #"[0-9]\s*±\s*[0-9]"#,
+            // - 單位互換「500 shares／500股」同積分里數
+            //   同理，唔係金額。
+            #"(?i)[0-9]\s*(?:shares?|units?)\b"#,
+            #"[0-9]\s*股"#
         ]
         if bypassPatterns.contains(where: {
             foldedAIText.range(of: $0, options: .regularExpression) != nil
@@ -860,8 +875,13 @@ struct AIChatView: View {
         // Overnight round98 fuzz5：簡體「点」（五点五元）、
         // 大寫量級跟數字（5佰）、俚語「廿皮／半皮／幾舊水／
         // 五嚿」以前成個抽唔到或者只抽到頭數。
+        // Overnight round107 final fuzz：粵語「五文／廿文／
+        // 五仙」以前後綴表冇文／仙，成個抽唔到當冇作數；
+        // 「百幾蚊／千幾蚊／廿幾蚊／幾蚊」概數同理漏網。
         let pattern = "[零〇一二兩两三四五六七八九十百千萬万億亿點点廿卅"
-            + "壹貳叁參肆伍陸柒捌玖拾佰仟]+(蚊|元|圓|块|港幣|美元|%|角|毫|毛)"
+            + "壹貳叁參肆伍陸柒捌玖拾佰仟]+(蚊|元|圓|块|文|仙|港幣|美元|%|角|毫|毛)"
+            + "|[零〇一二兩两三四五六七八九十廿卅百千萬万億亿]+幾\\s*(蚊|元|圓|块|文)"
+            + "|幾\\s*(蚊|元|圓|文)"
             + "|[一二兩两三四五六七八九十廿卅壹貳叁參肆伍陸柒捌玖]"
             + "[百千萬万億亿佰仟]"
             + "|[一二兩两三四五六七八九十廿卅幾半]+(舊水|嚿水|皮嘢|皮|球|嚿|舊)"
@@ -875,7 +895,7 @@ struct AIChatView: View {
             + "|幾[十百千萬億]|[上成][百千萬億]"
             // Overnight round38：「5蚊半」係 5.5，抽數器只抽
             // 到 5；「半蚊」同理。本機答案唔用「半」寫金額。
-            + "|[0-9]\\s*蚊半|半[蚊元圓]"
+            + "|[0-9]\\s*蚊半|半[蚊元圓文仙]"
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
@@ -940,7 +960,14 @@ struct AIChatView: View {
             "\\bhalf[\\s-]+(?:a[\\s-]+)?grand\\b",
             "\\ba[\\s-]+couple[\\s-]+(?:of[\\s-]+)?grand\\b",
             "[0-9][\\s-]+" + numberWord + "\\b",
-            "\\b" + numberWord + "(?:[\\s-]+oh){1,}\\b"
+            "\\b" + numberWord + "(?:[\\s-]+oh){1,}\\b",
+            // Overnight round107 final fuzz：「hundreds
+            // spent／thousands gone」冇 of dollars 都係
+            // 概數金額；「five large／5 large」俚語
+            // （=5000）以前抽唔到／只抽到 5。
+            "\\b(?:hundreds|thousands|millions|billions)\\b",
+            "\\b" + numberWord + "[\\s-]+large\\b",
+            "[0-9](?:\\.[0-9]+)?\\s*large\\b"
         ]
         return patterns.contains {
             lowered.range(of: $0, options: .regularExpression) != nil
@@ -968,7 +995,11 @@ struct AIChatView: View {
                      // Overnight round98 fuzz5：加密貨幣
                      // 「500 USDT／0.5 BTC」以前唔算貨幣，
                      // 本機 HKD 500 照過。
-                     "BTC", "ETH", "USDT", "USDC"]
+                     "BTC", "ETH", "USDT", "USDC",
+                     // Overnight round107 final fuzz：其餘
+                     // 常見加密貨幣碼同理唔算貨幣嗰陣，
+                     // 本機 HKD 500 照俾外幣寫法過關。
+                     "DOGE", "SOL", "XRP", "ADA", "BNB", "LTC"]
         for code in codes
         where upper.range(
             // Overnight round98 fuzz5：「USD500／500USD」
@@ -1022,7 +1053,14 @@ struct AIChatView: View {
             ("澳币", "AUD"), ("加币", "CAD"),
             ("₺", "TRY"), ("₽", "RUB"), ("₴", "UAH"),
             ("₸", "KZT"), ("₼", "AZN"), ("₾", "GEL"),
-            ("₿", "BTC")
+            ("₿", "BTC"),
+            // Overnight round107 final fuzz：港紙／美紙
+            // 口語貨幣名（遮罩 round99 一早認）AI 貨幣
+            // 檢查漏咗——「500美紙」本機 HKD 500 照過；
+            // 人仔係人民幣俚語，同理。
+            ("港紙", "HKD"), ("港纸", "HKD"),
+            ("美紙", "USD"), ("美纸", "USD"),
+            ("人仔", "CNY"), ("坡紙", "SGD")
         ]
         let wordAliases: [(String, String)] = [
             ("yen", "JPY"), ("won", "KRW"), ("baht", "THB"),
@@ -1051,7 +1089,11 @@ struct AIChatView: View {
             ("pound", "GBP"), ("pounds", "GBP"),
             ("sterling", "GBP"), ("pataca", "MOP"),
             ("patacas", "MOP"), ("rupiah", "IDR"),
-            ("bitcoin", "BTC")
+            ("bitcoin", "BTC"),
+            // Overnight round107 final fuzz：satoshi／
+            // ether 同理係加密貨幣單位，唔係港幣。
+            ("satoshi", "BTC"), ("satoshis", "BTC"),
+            ("ether", "ETH")
         ]
         for (alias, code) in wordAliases
         where upper.range(

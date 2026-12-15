@@ -2570,6 +2570,14 @@ enum ChingCSVImporter {
         if cleaned.hasSuffix("-") && cleaned.count > 1 {
             cleaned = String(cleaned.dropLast())
         }
+        // Overnight round103：尾隨正／整（「128港幣正／
+        // 128元整」）以前後綴標記對唔上成行計壞行，金額欄
+        // round94 已認、CSV 漏咗。剝走之後標記貨幣把關
+        // 照舊（128美元正＋Currency HKD 照拒）。
+        if (cleaned.hasSuffix("正") || cleaned.hasSuffix("整"))
+            && cleaned.count > 1 {
+            cleaned = String(cleaned.dropLast())
+        }
         cleaned = cleaned.replacingOccurrences(of: ",", with: "")
             .replacingOccurrences(of: " ", with: "")
             .trimmingCharacters(in: .whitespaces)

@@ -364,7 +364,19 @@ enum AICategorySuggester {
             || trimmed.contains("别揀") || trimmed.contains("估唔到")
             || trimmed.lowercased().contains("not-")
             || trimmed.lowercased().contains("nope")
-            || trimmed.lowercased().contains("i guess") {
+            || trimmed.lowercased().contains("i guess")
+            // Overnight round107 final fuzz：「唔算餐飲／
+            // 唔包括交通／除咗購物／似係餐飲／我估交通／
+            // 可能餐飲／多數係美容」同英文「hardly
+            // dining／anything but dining」以前入面個
+            // 分類名照當建議寫入交易。
+            || trimmed.contains("唔算") || trimmed.contains("不算")
+            || trimmed.contains("唔包括") || trimmed.contains("不包括")
+            || trimmed.contains("除咗") || trimmed.contains("除了")
+            || trimmed.contains("似係") || trimmed.contains("我估")
+            || trimmed.contains("可能") || trimmed.contains("多數係")
+            || trimmed.lowercased().contains("hardly")
+            || trimmed.lowercased().contains("anything but") {
             return nil
         }
         var found = Set(suggestableCategories.filter {
@@ -377,7 +389,14 @@ enum AICategorySuggester {
             ("餐饮", .dining), ("购物", .shopping),
             ("娱乐", .entertainment), ("医疗", .medical),
             ("家居水电", .home), ("杂费", .misc),
-            ("服装", .clothing), ("订阅", .subscription)
+            ("服装", .clothing), ("订阅", .subscription),
+            // Overnight round107 final fuzz：常見中文
+            // 同義詞以前認唔出白燒 call（超級市場唔含
+            // 「超市」子串、便利商店唔含「便利店」）。
+            ("飲食", .dining), ("超級市場", .supermarket),
+            ("便利商店", .convenience), ("醫藥", .medical),
+            ("學費", .education), ("化妝", .beauty),
+            ("月費", .subscription)
         ]
         for (alias, category) in chineseAliases
         where trimmed.contains(alias) {
@@ -402,7 +421,17 @@ enum AICategorySuggester {
             ("groceries", .supermarket),
             ("grocery", .supermarket),
             ("clothes", .clothing), ("movie", .entertainment),
-            ("movies", .entertainment)
+            ("movies", .entertainment),
+            // Overnight round107 final fuzz：常見英文
+            // 同義詞同理（否定檢查之後先配對）。
+            ("cafe", .dining), ("café", .dining),
+            ("coffee", .dining), ("bakery", .dining),
+            ("taxi", .transport), ("transit", .transport),
+            ("healthcare", .medical), ("pharmacy", .medical),
+            ("fashion", .clothing), ("cosmetics", .beauty),
+            ("tuition", .education),
+            ("streaming", .subscription),
+            ("household", .home)
         ]
         let lowered = trimmed.lowercased()
         for (alias, category) in englishAliases

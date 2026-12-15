@@ -229,7 +229,12 @@ enum CategoryBudgetStore {
         var canonicalTotals: [String: Double] = [:]
         if let doubleTotalsByRaw {
             for (raw, total) in doubleTotalsByRaw {
-                guard let canonical = canonicalCategoryRaw(raw)
+                // Round102：非有限總額（NaN／inf，損壞
+                // caller 數據）以前入 canonicalTotals，
+                // percent 出 NaN、排序次序亂。跳過壞格，
+                // 其餘分類照計。
+                guard total.isFinite,
+                      let canonical = canonicalCategoryRaw(raw)
                 else { continue }
                 canonicalTotals[canonical, default: 0] += total
             }

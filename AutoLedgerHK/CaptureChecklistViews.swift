@@ -109,7 +109,12 @@ enum RecordSuccessToast: Equatable {
     static func notificationIdentifier(
         fingerprint: String, createdAt: Date
     ) -> String {
-        "record-success-" + fingerprint + "-"
+        // Overnight round103：跟 round95 擷取／異常 identifier
+        // 同一把尺——超長／夾空白換行雙向控制嘅 fingerprint
+        // 以前原樣砌入 identifier，系統可能拒收成條通知；
+        // 而家用穩定 hash 代替，正常 fingerprint 不變。
+        "record-success-" + NotificationHelper
+            .identifierComponent(fingerprint: fingerprint) + "-"
             + String(NotificationHelper
                 .clampedEpochSeconds(createdAt))
     }

@@ -1234,6 +1234,23 @@ enum LedgerSearch {
             if dollarCurrencies.contains(code) {
                 fields.append("$" + numericText)
                 fields.append("$" + compactNumeric)
+                // Overnight round107 final fuzz：搜
+                // 「342.50 dollars」以前 dollars token
+                // 冇欄位中，成筆搵唔到。
+                fields.append(numericText + " dollars")
+                fields.append(compactNumeric + " dollars")
+            }
+            // Round107：英文貨幣單位後綴（yen／won／
+            // baht／euros／pounds）同理跟幣別入欄位，
+            // 唔好任何幣別都中。
+            let englishUnitMarkers: [String: String] = [
+                "JPY": "yen", "KRW": "won", "THB": "baht",
+                "EUR": "euros", "GBP": "pounds",
+                "CNY": "yuan", "MYR": "ringgit"
+            ]
+            if let unit = englishUnitMarkers[code] {
+                fields.append(numericText + " " + unit)
+                fields.append(compactNumeric + " " + unit)
             }
             // 符號標記：相符幣別先入，唔好 ¥ 中晒日圓同
             // 人民幣以外嘅交易（¥ 本身兩幣共用，照舊兩邊入）。
@@ -1318,9 +1335,17 @@ enum LedgerFilter {
         // Overnight round99 fuzz5：「所有」／「不限」／
         // 「任何」／英文 "All categories" 呢類寫法（還原／
         // 手改篩選狀態）以前當真篩選，逐維篩到一筆都冇。
+        // Overnight round107 final fuzz：「全部戶口／
+        // 所有分類／any／冇篩選」呢類寫法以前當真篩選，
+        // 逐維篩到一筆都冇。
         ["", "全部", "all", "所有", "不限", "任何",
          "all categories", "all accounts", "all tags",
-         "all directions"].contains(
+         "all directions",
+         "全部戶口", "全部帳戶", "全部標籤", "全部方向",
+         "全部類別", "全部顯示", "所有戶口", "所有分類",
+         "所有帳戶", "不限分類", "不限戶口",
+         "any", "any category", "any account",
+         "everything", "無篩選", "冇篩選", "不篩選"].contains(
             LedgerSearch.identityKey(value))
     }
 
@@ -1331,11 +1356,17 @@ enum LedgerFilter {
         // Overnight round99 fuzz5：扣賬／入賬係香港銀行
         // 慣用方向寫法，以前認唔到篩到一筆都冇。
         // debit／credit 唔估（信用卡語境意思相反）。
-        case "支出", "扣賬", "扣帳", "expense", "expenses":
+        // Overnight round107 final fuzz：outgoing／
+        // incoming／轉出／轉入方向寫法以前認唔到，
+        // 篩到一筆都冇。
+        case "支出", "扣賬", "扣帳", "expense", "expenses",
+             "outgoing", "spending":
             return TransactionDirection.expense.label
-        case "收入", "入賬", "入帳", "income", "incomes":
+        case "收入", "入賬", "入帳", "income", "incomes",
+             "incoming", "earnings":
             return TransactionDirection.income.label
-        case "轉帳", "轉賬", "transfer", "transfers":
+        case "轉帳", "轉賬", "transfer", "transfers",
+             "轉出", "轉入":
             return TransactionDirection.transfer.label
         default:
             return nil
@@ -2027,7 +2058,49 @@ extension TransactionImporter {
         "standardcharteredbank": "scb",
         "中國銀行": "bochk", "中国银行": "bochk",
         "googlepay": "wallet", "samsungpay": "wallet",
-        "garminpay": "wallet", "za": "zabank"
+        "garminpay": "wallet", "za": "zabank",
+        // Round102 final fuzz：sender 身份同戶口銀行身份
+        // （AccountBalanceCalculator.bankIdentityAliases）
+        // 對齊——以前只有大行，東亞／大新／花旗／livi
+        // 等 sender 當跨來源（同一 app 連發真重複消費俾
+        // 合併食）、Title 係銀行名嗰陣 shortcutMerchant
+        // 又認唔出、直接變商戶名入帳。拍住賞／BoC Pay／
+        // PayPal 錢包同理（parser 一早認得）。
+        "bankofeastasia": "bea", "bea": "bea",
+        "東亞": "bea", "東亞銀行": "bea",
+        "dahsing": "dahsing", "大新": "dahsing",
+        "大新銀行": "dahsing",
+        "chonghing": "chonghing", "創興": "chonghing",
+        "創興銀行": "chonghing",
+        "fubon": "fubon", "富邦": "fubon", "富邦銀行": "fubon",
+        "shanghaicommercial": "shacom",
+        "上海商業銀行": "shacom", "上商": "shacom",
+        "chiyu": "chiyu", "集友": "chiyu", "集友銀行": "chiyu",
+        "nanyangcommercial": "ncb", "ncb": "ncb",
+        "南洋商業銀行": "ncb",
+        "icbcasia": "icbcasia", "工銀亞洲": "icbcasia",
+        "中國工商銀行亞洲": "icbcasia",
+        "ccbasia": "ccbasia", "建銀亞洲": "ccbasia",
+        "中國建設銀行亞洲": "ccbasia",
+        "bankofcommunications": "bocom",
+        "交通銀行": "bocom", "交銀香港": "bocom",
+        "cmbwinglung": "winglung", "winglung": "winglung",
+        "招商永隆銀行": "winglung", "永隆銀行": "winglung",
+        "publicbank": "publicbank", "大眾銀行": "publicbank",
+        "ocbc": "ocbc", "華僑銀行": "ocbc",
+        "citibank": "citi", "citi": "citi", "花旗銀行": "citi",
+        "livi": "livi", "livibank": "livi", "理慧銀行": "livi",
+        "welab": "welab", "welabbank": "welab",
+        "匯立銀行": "welab",
+        "antbank": "antbank", "螞蟻銀行": "antbank",
+        "fusionbank": "fusionbank", "富融銀行": "fusionbank",
+        "paobank": "paobank", "平安壹賬通銀行": "paobank",
+        "airstarbank": "airstar", "天星銀行": "airstar",
+        "tapgo": "tapngo", "tapngo": "tapngo",
+        "tapandgo": "tapngo",
+        "拍住賞": "tapngo",
+        "bocpay": "bocpay", "paypal": "paypal",
+        "貝寶": "paypal"
     ]
 
     /// Round66 fuzz4：錢包證據要成詞——商戶名「Wallette／
@@ -2207,7 +2280,14 @@ extension TransactionImporter {
     private static let knownSenderKeys: Set<String> = [
         "mox", "hsbc", "hangseng", "bochk", "scb", "dbs",
         "zabank", "wallet", "payme", "alipayhk", "wechatpay",
-        "octopus"
+        "octopus",
+        // Round102：同 senderAliases 新增銀行／錢包同步，
+        // 唔係 Title 銀行名照變商戶名。
+        "bea", "dahsing", "chonghing", "fubon", "shacom",
+        "chiyu", "ncb", "icbcasia", "ccbasia", "bocom",
+        "winglung", "publicbank", "ocbc", "citi", "livi",
+        "welab", "antbank", "fusionbank", "paobank",
+        "airstar", "tapngo", "bocpay", "paypal"
     ]
 
     private static func cleaned(_ value: String?) -> String? {
@@ -2325,6 +2405,21 @@ extension TransactionImporter {
             "yyyy/MM/dd a h:mm",
             "MMM d, yyyy 'at' h:mm a",
             "d MMM yyyy, HH:mm",
+            // Round102 final fuzz：捷徑日期長格式帶星期
+            // （Sunday, December 13, 2026／Sun, 13 Dec
+            // 2026 13:46／2026年12月13日星期日 下午1:46）
+            // 同中文時分（13時46分）以前 parse 唔到用而家
+            // 時間，補登日期錯、merge 窗對唔上。星期同
+            // 日期唔一致嗰陣 formatter 以日期為準，
+            // numberGroups 守衛照擋滾月。
+            "EEEE, MMMM d, yyyy",
+            "EEEE, MMMM d, yyyy 'at' h:mm a",
+            "EEE, d MMM yyyy HH:mm",
+            "EEE, d MMM yyyy h:mm a",
+            "yyyy年M月d日EEEE a h:mm",
+            "yyyy年M月d日EEEE HH:mm",
+            "yyyy年M月d日 H時m分",
+            "yyyy年M月d日H時m分",
             "yyyy-MM-dd HH:mm:ss Z",
             "yyyy-MM-dd HH:mm:ss XXX",
             "yyyy-MM-dd'T'HH:mm:ssZ",
@@ -2874,6 +2969,36 @@ extension TransactionImporter {
                 } else if existing.category == .other && candidate.category != .other
                     && similarKnownMerchant {
                     existing.categoryRaw = candidate.categoryRaw
+                    // Round102：分類升級嗰陣自訂名一齊跟，
+                    // 唔係統計歸 candidate 分類、顯示名又
+                    // 停喺舊自訂名，兩邊對唔上（商戶升級
+                    // 路徑一早有跟，呢度漏咗）。
+                    let candidateCustom = LedgerSearch
+                        .normalizedCustomCategoryName(candidate.customCategoryName)
+                    if !candidateCustom.isEmpty {
+                        existing.customCategoryName = candidateCustom
+                    }
+                }
+                // Round102：商戶由未知升級做真商戶嗰陣，
+                // 戶口仲係泛稱（現金／信用卡／銀行，推斷
+                // 唔到嗰種）而 candidate 有實名戶口就跟
+                // candidate——以前合併保留現金戶口，結餘
+                // 扣錯邊、candidate 嗰邊實名戶口又冇咗
+                // 呢筆。兩邊都實名唔郁（保留 existing）。
+                if merchantUpgraded && !octopusTopUpPair {
+                    let genericAccounts: Set<String> = [
+                        "", "現金", "信用卡", "銀行",
+                        "cash", "credit card", "bank"
+                    ]
+                    let existingKey = LedgerSearch
+                        .identityKey(existing.accountName)
+                    let candidateKey = LedgerSearch
+                        .identityKey(candidate.accountName)
+                    if genericAccounts.contains(existingKey),
+                       !candidateKey.isEmpty,
+                       !genericAccounts.contains(candidateKey) {
+                        existing.accountName = candidate.accountName
+                    }
                 }
                 if !octopusTopUpPair
                     && existing.direction == .transfer
@@ -3156,6 +3281,11 @@ extension TransactionImporter {
             let wording = [
                 "回贈", "現金回贈", "cashback", "cash back",
                 "cash-back", "rebate", "回扣", "薪金", "工資",
+                // Round102：薪金同義詞同分類身份同一把尺
+                // （薪酬／月薪／雙糧／佣金 round91 一早歸
+                // 薪金）——以前呢度漏咗，月薪收入同同商戶
+                // 同額支出配咗退款、擋住之後真退款配對。
+                "薪酬", "月薪", "雙糧", "佣金", "commission",
                 "出糧", "薪俸", "payroll", "wages", "花紅",
                 "獎金", "獎賞", "津貼", "補貼", "bonus",
                 "salary", "利息", "interest", "股息", "dividend",

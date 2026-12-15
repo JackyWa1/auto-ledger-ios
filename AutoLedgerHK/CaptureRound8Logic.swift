@@ -272,7 +272,16 @@ enum ReceiptOCRTextParser {
                                        "total change", "total cash",
                                        "amount received",
                                        "amount tendered", "總收款",
-                                       "收款總額", "總找續", "找續總額"]
+                                       "收款總額", "總找續", "找續總額",
+                                       // Overnight round103：付款
+                                       // 方式行（PAYMENT METHOD:
+                                       // VISA 1234／付款方式：信用
+                                       // 卡 1234）以前俾 tier3
+                                       // payment／付款食中，卡尾號
+                                       // 當金額覆寫真總額。
+                                       "payment method", "payment type",
+                                       "paid by", "付款方式",
+                                       "支付方式", "付款方法"]
                 if nonTotalPhrases.contains(where: { lower.contains($0) }) {
                     continue
                 }
@@ -284,9 +293,47 @@ enum ReceiptOCRTextParser {
                     let searchText = isEnglish ? lower : line
                     guard let labelRange = searchText.range(of: label) else { continue }
                     if isSubtotalLine, label == "total" { continue }
+                    if isEnglish {
+                        // Overnight round103：英文標籤要成個詞
+                        // （「TOTALLY BAKERY 500」入面嘅 total
+                        // 以前當總額標籤，500 覆寫真金額）；而且
+                        // 標籤後面要即刻係金額／貨幣／限定詞
+                        // （「TOTAL FITNESS MEMBERSHIP 500」
+                        // 係商戶名唔係總額行）。限定詞同貨幣
+                        // 代碼照放行（TOTAL PRICE／AMOUNT
+                        // PAID／TOTAL HKD 80）。
+                        let beforeOK = labelRange.lowerBound == lower.startIndex
+                            || !lower[lower.index(before: labelRange.lowerBound)].isLetter
+                        let afterOK = labelRange.upperBound == lower.endIndex
+                            || !lower[labelRange.upperBound].isLetter
+                        guard beforeOK, afterOK else { continue }
+                        let rest = lower[labelRange.upperBound...]
+                            .trimmingCharacters(
+                                in: CharacterSet(charactersIn: " :：-"))
+                        if let first = rest.first, first.isLetter {
+                            let word = String(rest.prefix(
+                                while: { $0.isLetter }))
+                            let qualifiers: Set<String> = [
+                                "due", "amount", "price", "cost",
+                                "payable", "paid", "received",
+                                "charge", "charges", "owing",
+                                "hkd", "usd", "cny", "jpy", "krw",
+                                "thb", "eur", "gbp", "twd", "sgd",
+                                "aud", "cad", "mop", "nzd", "chf",
+                                "myr", "php", "idr", "vnd", "inr",
+                                "aed", "rmb", "hk", "us", "nt"]
+                            guard qualifiers.contains(word) else {
+                                continue
+                            }
+                        }
+                    }
                     var afterLabel = String(line[labelRange.upperBound...])
                     // 「總計 100 找續 20」：找續／實收之後唔係總額。
-                    for cut in ["找續", "實收", "收款", "change", "cash"] {
+                    // Overnight round103：「TOTAL 80.00 POINTS
+                    // EARNED 500／總計 80.00 積分 500」積分數
+                    // 以前俾 amountNumber 揀最大當總額。
+                    for cut in ["找續", "實收", "收款", "積分",
+                                "change", "cash", "points"] {
                         if let cutRange = afterLabel.lowercased().range(of: cut) {
                             afterLabel = String(afterLabel[..<cutRange.lowerBound])
                         }
@@ -605,13 +652,29 @@ enum ReceiptOCRTextParser {
             if token == "RP" { return "IDR" }
             if known.contains(token) { return token }
         }
-        for token in tokens {
+        for (index, token) in tokens.enumerated() {
             switch token {
             case "EURO", "EUROS": return "EUR"
             case "YEN": return "JPY"
-            case "WON": return "KRW"
+            case "WON":
+                // Overnight round103：「YOU WON 500 POINTS」
+                // 係中獎唔係韓圜，以前成筆跌 KRW；WON 前面
+                // 係 YOU 就跳過呢個 token（TOTAL 50000
+                // WON 照認）。
+                if index > 0, tokens[index - 1] == "YOU" {
+                    continue
+                }
+                return "KRW"
             case "BAHT": return "THB"
-            case "POUND", "POUNDS": return "GBP"
+            case "POUND", "POUNDS":
+                // Overnight round103：「2 POUNDS OF APPLES」
+                // 係重量唔係英鎊，以前成筆跌 GBP；POUNDS
+                // 後面跟 OF 就跳過（TOTAL 50 POUNDS 照認）。
+                if index + 1 < tokens.count,
+                   tokens[index + 1] == "OF" {
+                    continue
+                }
+                return "GBP"
             case "YUAN": return "CNY"
             default: break
             }
@@ -878,8 +941,23 @@ enum VoiceEntryParser {
                               "bonus to staff", "interest paid",
                               "paid interest", "dividend tax",
                               "俾花紅", "派花紅", "出花紅俾",
-                              "利息支出", "俾利息", "股息稅"]
+                              "利息支出", "俾利息", "股息稅",
+                              // Overnight round103：俾出去嘅
+                              // 人工／花紅稅以前俾 salary／
+                              // bonus 判收入，方向反轉。
+                              // 「出糧俾我」係收到人工，唔入
+                              // 呢張表（下面另行守衛）。
+                              "paid salary", "salary paid",
+                              "paid wages", "wages paid",
+                              "bonus tax", "俾人工", "出人工俾",
+                              "發薪俾員工", "花紅稅"]
         if expensePhrases.contains(where: { lower.contains($0) }) {
+            return .expense
+        }
+        // Overnight round103：「出糧俾員工」係支出、「出糧
+        // 俾我」係收入，唔可以淨睇出糧兩個字。
+        if transcript.contains("出糧俾"),
+           !transcript.contains("出糧俾我") {
             return .expense
         }
         // Overnight round63：明確收到錢嘅講法行先過轉賬字眼

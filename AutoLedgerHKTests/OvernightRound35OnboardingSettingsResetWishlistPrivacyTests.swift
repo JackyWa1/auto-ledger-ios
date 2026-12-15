@@ -65,6 +65,11 @@ final class OvernightRound35OnboardingSettingsResetWishlistPrivacyTests: XCTestC
         XCTAssertEqual(Wish.cleanedText("👨‍👩‍👧", limit: 100), "👨‍👩‍👧")
     }
 
+    // Round108：WishlistViewModel 係 @MainActor class，async test
+    // 冇 @MainActor 會喺 init() 度 compile error（expression is
+    // 'async' but is not marked with 'await'），同 Round12 嗰個
+    // 同名 test 一樣加返。
+    @MainActor
     func testSubmitRejectsControlOnlyFieldsBeforeNetwork() async {
         FeatureStore.appLanguage = "zh-Hant"
         let viewModel = WishlistViewModel()

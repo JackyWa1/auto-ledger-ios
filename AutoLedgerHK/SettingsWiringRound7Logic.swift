@@ -85,7 +85,11 @@ enum SettingsValuePolicy {
             || value == "廣東話" || value == "广东话"
             || value == "繁中" || value == "简体" || value == "繁體"
             || value == "繁體中文" || value == "简体中文"
-            || value == "繁体中文" {
+            || value == "繁体中文"
+            // Overnight round107 final fuzz：中文繁體／
+            // 繁體字寫法以前跌跟系統。
+            || value == "中文繁體" || value == "繁體字"
+            || value == "香港中文" {
             return "zh-Hant"
         }
         // "system"／"跟隨系統"／空／怪值一律跟系統。
@@ -103,26 +107,35 @@ enum SettingsValuePolicy {
     // 連字號寫法、夜間／日間模式、跟隨系統外觀／系統、
     // yyyy年MM月dd日／dd/MM/yy／slashYMD 駝峰寫法以前
     // 全部認唔到（外觀跌深色、日期跌預設）。
+    // Overnight round107 final fuzz：darkmode／
+    // night mode／深色主題／黑色模式、跟系統、單字母
+    // 日期 pattern（yyyy年M月d日／yyyy-M-d／d/M/yyyy）
+    // 以前全部認唔到跌預設。
     private static let lightValues: Set<String> = [
-        "light", "light mode", "light-mode",
-        "淺色", "浅色", "淺色模式", "浅色模式", "日間模式"
+        "light", "light mode", "light-mode", "lightmode",
+        "day mode",
+        "淺色", "浅色", "淺色模式", "浅色模式", "日間模式",
+        "淺色主題", "白色模式"
     ]
     private static let darkValues: Set<String> = [
-        "dark", "dark mode", "dark-mode",
-        "深色", "深色模式", "夜間模式"
+        "dark", "dark mode", "dark-mode", "darkmode",
+        "night mode",
+        "深色", "深色模式", "夜間模式",
+        "深色主題", "黑色模式"
     ]
     private static let systemAppearanceValues: Set<String> = [
         "system", "auto", "automatic", "跟隨系統", "跟随系统",
         "跟隨系統設定", "跟随系统设置", "系統預設", "系统默认",
-        "跟隨系統外觀", "系统", "系統"
+        "跟隨系統外觀", "系统", "系統", "跟系統", "跟随"
     ]
     private static let slashYmdValues: Set<String> = [
         "slash-ymd", "slashymd", "yyyy/mm/dd", "yyyy-mm-dd",
-        "yyyy.mm.dd", "yyyy年mm月dd日"
+        "yyyy.mm.dd", "yyyy年mm月dd日",
+        "yyyy年m月d日", "yyyy-m-d", "yyyy/m/d"
     ]
     private static let slashDmyValues: Set<String> = [
         "slash-dmy", "slashdmy", "dd/mm/yyyy", "dd-mm-yyyy",
-        "dd.mm.yyyy", "dd/mm/yy"
+        "dd.mm.yyyy", "dd/mm/yy", "d/m/yyyy", "d-m-yyyy"
     ]
 
     /// "dark" / "light" / "system"。
@@ -207,14 +220,19 @@ enum SettingsBoolPolicy {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
             switch value {
+            // Overnight round107 final fuzz：粵語係／
+            // 唔係、真／假、開著／關著以前認唔到，
+            // fail-closed 當開住——關咗隱藏／鎖都仲
+            // 遮住鎖住。
             case "true", "yes", "on", "1", "enabled", "enable",
                  "y", "t", "✓", "✔",
                  "是", "開", "开", "開啟", "开启", "開啓",
-                 "啟用", "启用":
+                 "啟用", "启用", "係", "真", "開著", "开着":
                 return true
             case "false", "no", "off", "0", "disabled",
                  "disable", "n", "f", "✗", "✘", "×",
-                 "否", "關", "关", "關閉", "关闭", "停用", "":
+                 "否", "關", "关", "關閉", "关闭", "停用", "",
+                 "唔係", "假", "關著", "关着":
                 return false
             default:
                 if let number = Double(value) {
