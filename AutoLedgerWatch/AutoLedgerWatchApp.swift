@@ -306,28 +306,31 @@ enum WatchAmountParser {
               !integerDigits.isEmpty || !fractionPart.isEmpty
         else { return nil }
         // 封頂同 phone payload 上限一致，逐位累加防溢出。
-        let cap = 9_999_999_999
-        var minor = 0
+        // Watch 32-bit Int 上限 2,147,483,647：cap/minor 用 Int64，
+        // 最後先夾返 Int，唔好俾字面量溢出編譯失敗。
+        let cap: Int64 = 9_999_999_999
+        var minor: Int64 = 0
         for character in integerDigits {
             guard let digit = character.wholeNumberValue else { return nil }
-            minor = minor * 10 + digit
+            minor = minor * 10 + Int64(digit)
             if minor > cap { return nil }
         }
         for _ in 0..<exponent {
             minor *= 10
             if minor > cap { return nil }
         }
-        var fractionValue = 0
+        var fractionValue: Int64 = 0
         for character in fractionPart {
             guard let digit = character.wholeNumberValue else { return nil }
-            fractionValue = fractionValue * 10 + digit
+            fractionValue = fractionValue * 10 + Int64(digit)
         }
         for _ in fractionPart.count..<exponent {
             fractionValue *= 10
         }
         minor += fractionValue
-        guard minor > 0, minor <= cap else { return nil }
-        return minor
+        guard minor > 0, minor <= cap,
+              let result = Int(exactly: minor) else { return nil }
+        return result
     }
 }
 
