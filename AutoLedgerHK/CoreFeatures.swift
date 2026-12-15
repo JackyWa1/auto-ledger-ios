@@ -3392,6 +3392,12 @@ enum NotificationHelper {
     /// 中間）以前頭尾抽樣睇唔到，同大小孖生筆身份
     /// 撞埋；加中段 4KB 抽樣，身份逐筆計仍然有界。
     /// 細相（≤8KB）抽樣不變，舊 marker 照對得返。
+    /// Round175：大收據抽樣加四分位——頭／中／尾三窗
+    /// 之間四分一同四分三位置（20KB 相第 5KB／14KB，
+    /// 明細行常見位置）淨差嗰陣仍然睇唔到，同大小
+    /// 孖生筆身份撞埋、第二條通知取代第一條。改五窗
+    /// （0／1/4／1/2／3/4／尾，各 4KB，逐筆仍然有界）；
+    /// hash 值再變，舊異常 marker 最多再提醒一次。
     static func receiptIdentityComponent(
         _ data: Data?
     ) -> String {
@@ -3400,8 +3406,13 @@ enum NotificationHelper {
         }
         var sample = data.prefix(4096) + data.suffix(4096)
         if data.count > 8192 {
-            let middleStart = (data.count - 4096) / 2
-            sample += data.dropFirst(middleStart).prefix(4096)
+            // Round175：四分位五窗（見上）。
+            let span = data.count - 4096
+            sample = Data()
+            for numerator in 0...4 {
+                let start = span * numerator / 4
+                sample += data.dropFirst(start).prefix(4096)
+            }
         }
         return String(data.count) + "-"
             + stableHashHex(sample.map {
@@ -4336,8 +4347,20 @@ private struct BackupFlexibleMinor: Decodable {
             return
         }
         if let text = try? container.decode(String.self) {
-            let trimmed = text.trimmingCharacters(
-                in: .whitespacesAndNewlines)
+            // Round175：整數欄字串全形數字／千分位／夾
+            // 零寬（"１２，８００"／"12,800"，其他工具
+            // 匯出常見；定期規則嗰邊一早認千分位）以前
+            // Int／Double 都解唔到，成份備份拒絕、交易
+            // 全部還原唔到，同 BackupFlexibleDouble
+            // 清洗唔一致。剝不可見＋全形摺疊＋去千分位
+            // 同空白先解；非整數照舊 throw 唔估數。
+            let trimmed = LedgerSearch
+                .strippingInvisibleFormatCharacters(text)
+                .folding(options: [.widthInsensitive],
+                         locale: nil)
+                .filter {
+                    !$0.isWhitespace && $0 != "," && $0 != "，"
+                }
             if let int = Int(trimmed) {
                 value = int
                 return
@@ -14934,6 +14957,25 @@ struct WatchExpensePayload: Equatable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let validID = !rawID.isEmpty && rawID.count <= 64
             && rawID.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        // Round175：Watch ID 係 UUID 變體寫法（"{...}"／
+        // "urn:uuid:..."／連字號前後夾空格，複製貼上／
+        // 其他工具轉手常見）以前 validID 唔過，行穩定
+        // hash 砌另一條 fingerprint——同一筆重試換個
+        // 寫法就入第二筆，防重失效（同 Round71 UUID
+        // 大小寫變體同一類）。認得係 UUID 變體就
+        // canonical 做大階 uuidString，同正常寫法同一
+        // fingerprint；非 UUID 變體照舊行 hash。
+        let uuidVariantID: String? = {
+            var text = rawID
+            if text.lowercased().hasPrefix("urn:uuid:") {
+                text = String(text.dropFirst("urn:uuid:".count))
+            }
+            if text.hasPrefix("{"), text.hasSuffix("}") {
+                text = String(text.dropFirst().dropLast())
+            }
+            text = text.filter { !$0.isWhitespace }
+            return UUID(uuidString: text)?.uuidString
+        }()
         // Round71 fuzz4：UUID 大小寫變體（全形摺疊／複製
         // 貼上變細階）以前砌出唔同 fingerprint，同一筆
         // 重試入兩次。認得係 UUID 就 canonical 做大階
@@ -14946,7 +14988,9 @@ struct WatchExpensePayload: Equatable {
         // 自己；真係冇 ID（舊版／空字串）先俾新 UUID，
         // 唔好唔同筆共用同一空 ID 互相食咗。
         let canonicalID: String
-        if validID {
+        if let uuidVariantID {
+            canonicalID = uuidVariantID
+        } else if validID {
             canonicalID = UUID(uuidString: rawID)?.uuidString
                 ?? rawID
         } else if rawID.isEmpty,

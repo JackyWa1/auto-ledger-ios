@@ -891,6 +891,33 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(withdraw.direction, .transfer)
     }
 
+    func testRound173PendingNoticesIgnored() {
+        // 預訂待確認確認後才收取訂金／療程優惠送禮券推廣。
+        for message in [
+            "盆菜預訂待確認：預計費用 HKD 1,688.00，確認後才會收取訂金",
+            "美容療程優惠：買 HKD 4,800.00 療程送 HKD 1,000.00 禮券，限時推廣",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真盆菜已付款／真療程訂金照入。
+        XCTAssertEqual(parsed("盆菜訂購費 HKD 1,688.00 已付款，8人盆菜").amountMinor, 168800)
+        XCTAssertEqual(parsed("美容療程訂金 HKD 500.00 已付款，療程全費 HKD 4,800.00").amountMinor, 50000)
+    }
+
+    func testRound173AmountAndDirection() {
+        // 洗冷氣總費贏每部單價；家務助理總費贏每次單價
+        // 兼支出方向；工程延期賠償已存入收入。
+        let aircon = parsed("洗冷氣服務費 HKD 1,350.00 已付款，3部每部 HKD 450.00")
+        XCTAssertEqual(aircon.amountMinor, 135000)
+        XCTAssertEqual(aircon.direction, .expense)
+        let helper = parsed("鐘點家務助理費 HKD 2,880.00 已轉賬，本月12次每次 HKD 240.00")
+        XCTAssertEqual(helper.amountMinor, 288000)
+        XCTAssertEqual(helper.direction, .expense)
+        let comp = parsed("裝修工程延期賠償 HKD 5,000.00 已存入你的戶口，承建商賠償")
+        XCTAssertEqual(comp.amountMinor, 500000)
+        XCTAssertEqual(comp.direction, .income)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

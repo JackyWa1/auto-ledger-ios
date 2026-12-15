@@ -1666,10 +1666,22 @@ struct WeeklySavingsSummary: Equatable {
     /// 今週比上週變化比例；上週零支出時 nil。
     var weekChangeRatio: Double? {
         let last = effectiveDoubleLastWeek
-        guard last > 0 else { return nil }
+        guard last > 0, last.isFinite,
+              effectiveDoubleThisWeek.isFinite else { return nil }
         // Round67 fuzz5：差額用 Double 計。Round78：分子
         // 分母都用未飽和總額，唔好飽和咗先除。
-        return (effectiveDoubleThisWeek - last) / last
+        // Round174 fuzz：上週 1 仙、今週大額嗰陣比例天文
+        // 數字，changeText 出「▲ 100000000000%」撐爆版面；
+        // NaN／inf 總額出「nan%／inf%」。同 usedPercent
+        // round170 一把尺夾到顯示 % 唔過 Int.max。
+        let ratio = (effectiveDoubleThisWeek - last) / last
+        guard ratio.isFinite else {
+            return ratio > 0
+                ? Double(Int.max) / 100.0
+                : -Double(Int.max) / 100.0
+        }
+        return max(-Double(Int.max) / 100.0,
+                   min(ratio, Double(Int.max) / 100.0))
     }
 }
 

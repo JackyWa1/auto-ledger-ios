@@ -1224,10 +1224,20 @@ struct AIInsightsView: View {
         // 兩月都飽和 Int.max 嗰陣以前變化率出 0%。
         let previous = LedgerStats.doubleTotal(
             previousMonthConfirmed, direction: .expense)
-        guard previous > 0 else { return 0 }
+        guard previous > 0, previous.isFinite else { return 0 }
         let current = LedgerStats.doubleTotal(
             currentMonthConfirmed, direction: .expense)
-        return (current - previous) / previous * 100.0
+        guard current.isFinite else {
+            if current.isNaN { return 0 }
+            return current > 0
+                ? Double(Int.max) : -Double(Int.max)
+        }
+        // Round174 fuzz：上月 1 仙、今月大額嗰陣 stat card
+        // 「對比上月」出天文 % 撐爆版面（usedPercent
+        // round170 已夾，呢處漏咗）；同把尺夾 ±Int.max。
+        return max(-Double(Int.max), min(
+            (current - previous) / previous * 100.0,
+            Double(Int.max)))
     }
 
     private var dailyAverageMinor: Int {
@@ -1335,8 +1345,15 @@ struct AIInsightsView: View {
             let increase = FeatureStore.saturatingInt(
                 fromDouble: doubleIncrease)
             if doubleIncrease > 0 {
-                let percent: Double? = previousTotal > 0
-                    ? doubleIncrease / previousTotal * 100.0 : nil
+                // Round174 fuzz：上月嗰類 1 仙、今月大額升幅
+                // % 天文數字撐爆提示句；同 monthChangePercent
+                // 一把尺夾 Int.max，NaN 當冇百分比。
+                let rawPercent = previousTotal > 0
+                    ? doubleIncrease / previousTotal * 100.0
+                    : Double.nan
+                let percent: Double? = rawPercent.isNaN
+                    ? nil
+                    : min(rawPercent, Double(Int.max))
                 if let existing = best {
                     if doubleIncrease > existing.doubleIncrease {
                         best = CategoryIncrease(category: item.category, increase: increase, doubleIncrease: doubleIncrease, percent: percent, previousWasNegative: previousTotal < 0)

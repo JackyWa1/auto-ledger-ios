@@ -1335,6 +1335,8 @@ enum WidgetActionPerformer {
     /// 同一把尺（byte 數＋頭／中／尾抽樣 FNV hash），
     /// occurrence 定序兩邊先揀同一筆。widget target
     /// 唔可以共用 app 檔案，呢度係同步 copy。
+    /// Round175：同 app 一齊改四分位五窗，唔好兩邊
+    /// 定序揀唔同筆。
     static func receiptIdentityComponent(
         _ data: Data?
     ) -> String {
@@ -1343,8 +1345,13 @@ enum WidgetActionPerformer {
         }
         var sample = data.prefix(4096) + data.suffix(4096)
         if data.count > 8192 {
-            let middleStart = (data.count - 4096) / 2
-            sample += data.dropFirst(middleStart).prefix(4096)
+            // Round175：四分位五窗，同 app 同一把尺。
+            let span = data.count - 4096
+            sample = Data()
+            for numerator in 0...4 {
+                let start = span * numerator / 4
+                sample += data.dropFirst(start).prefix(4096)
+            }
         }
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in sample.map({

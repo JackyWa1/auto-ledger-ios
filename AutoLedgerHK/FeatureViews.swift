@@ -1126,7 +1126,13 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         }
         if let raw = try? container.decode(
             String.self, forKey: key) {
-            let text = raw
+            // Round175：排隊日期／編號字串變體（夾零寬
+            // 編號 "​１"）以前 Int／Double 解唔到跌 nil，
+            // 同指紋同秒兩筆當 ambiguous 成個排隊動作
+            // 丟棄。剝不可見先解，同 fingerprint 清洗
+            // 同一把尺。
+            let text = LedgerSearch
+                .strippingInvisibleFormatCharacters(raw)
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: ",", with: "")
@@ -1151,10 +1157,18 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         }
         if let raw = try? container.decode(
             String.self, forKey: key),
-           let double = Double(raw
+           // Round175：排隊日期／編號字串變體（千分位
+           // "1,797,000,000"／夾零寬 epoch，其他工具
+           // 轉手 defaults 常見）以前 Double 解唔到，
+           // date 跌 -1 哨兵成個排隊確認俾拒，widget
+           // 已樂觀移除嗰筆。剝不可見＋去千分位先解；
+           // 真垃圾值照舊 nil 跌哨兵唔估。
+           let double = Double(LedgerSearch
+               .strippingInvisibleFormatCharacters(raw)
                .folding(options: [.widthInsensitive], locale: nil)
                .trimmingCharacters(
-                   in: .whitespacesAndNewlines)),
+                   in: .whitespacesAndNewlines)
+               .replacingOccurrences(of: ",", with: "")),
            double.isFinite {
             return double
         }

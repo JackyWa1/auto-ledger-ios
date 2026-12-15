@@ -2791,16 +2791,31 @@ extension TransactionImporter {
     ) -> String? {
         for segment in note.components(
             separatedBy: CharacterSet(charactersIn: "・;；\n")) {
-            let trimmed = segment.trimmingCharacters(
-                in: .whitespacesAndNewlines)
+            // Round175：合併 hash 段變體（全形 hex／冒號、
+            // 夾零寬、尾隨句號，其他工具／手改備註常見）
+            // 以前 hash 驗證唔過回 nil——keeper 當冇 hash
+            // 舊版，第二條同額訂閱 generated candidate
+            // 照俾訂閱路徑食咗（Round159 修復俾變體繞過，
+            // 同 noteHasMarker Round77 變體同一類）。先剝
+            // 不可見＋全形摺疊，hash 尾隨標點剝走先驗。
+            let trimmed = LedgerSearch
+                .strippingInvisibleFormatCharacters(segment)
+                .folding(options: [.widthInsensitive],
+                         locale: nil)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
             for separator in ["：", ":"] {
                 let prefix = "定期交易自動產生" + separator
                 if trimmed.hasPrefix(prefix) {
-                    let hash = String(trimmed.dropFirst(
+                    var hash = String(trimmed.dropFirst(
                         prefix.count))
                         .trimmingCharacters(
                             in: .whitespacesAndNewlines)
                         .lowercased()
+                    while let last = hash.last,
+                          "。．.!！".contains(last) {
+                        hash.removeLast()
+                    }
                     if !hash.isEmpty,
                        hash.allSatisfy({
                            $0.isASCII

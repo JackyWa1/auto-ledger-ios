@@ -204,18 +204,21 @@ final class OvernightRound163CaptureBackupCSVWidgetWatchNotificationTests:
         XCTAssertEqual(
             simplified.first?.fingerprint,
             traditional.first?.fingerprint)
-        // Round167：previous 而家係 v5（備註 identity，
-        // 簡繁相同）；v4（older）備註原文，的確唔同——
-        // 證明舊漏網。
+        // Round175：previous 而家係 v6、older 係 v5
+        // （備註 identity，簡繁相同）；v4（oldest）
+        // 備註原文，的確唔同——證明舊漏網。
         XCTAssertEqual(
             simplified.first?.previousFingerprint,
             traditional.first?.previousFingerprint)
-        XCTAssertNotEqual(
+        XCTAssertEqual(
             simplified.first?.olderFingerprint,
             traditional.first?.olderFingerprint)
+        XCTAssertNotEqual(
+            simplified.first?.oldestFingerprint,
+            traditional.first?.oldestFingerprint)
         XCTAssertFalse(
             simplified.first?.oldestFingerprint.isEmpty ?? true)
-        // 舊庫存 v5 指紋：preview 照認重複。
+        // 舊庫存 v6 指紋（previous）：preview 照認重複。
         let preview = ChingCSVImporter.preview(
             rows: traditional,
             existingFingerprints: [],

@@ -576,6 +576,12 @@ enum BankMessageParser {
         if isRound169PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係預約／未公布／延期／託管／估價／推廣狀態通知，未有實際交易，已忽略", "Looks like a booking / unpublished / postponed / escrow / valuation / promo status notice — ignored")), .failedOrDue)
         }
+        // Round173 corpus25：預訂待確認確認後才收取訂金／
+        // 療程優惠買療程送禮券限時推廣，錢未郁以前靜默
+        // 入帳。
+        if isRound173PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係預訂待確認／療程優惠推廣狀態通知，未有實際交易，已忽略", "Looks like a pending pre-order / treatment promo status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2282,6 +2288,24 @@ enum BankMessageParser {
            containsAny(lower, ["已存入你的銀行", "已存入银行",
                                "已存入你的銀行戶口"]) {
             direction = .transfer
+            directionAmbiguous = false
+        }
+        // Round173 corpus25 方向：工程延期賠償已存入係收入
+        // （以前 Swift 支出）；鐘點家務助理費已轉賬係支出
+        // （以前無收款人判 transfer）。
+        if containsAny(lower, ["延期賠償", "延期赔偿",
+                               "工程賠償", "工程赔偿",
+                               "承建商賠償", "承建商赔偿"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["鐘點家務助理", "钟点家务助理",
+                               "家務助理費", "家务助理费",
+                               "鐘點費", "钟点费"]),
+           containsAny(lower, ["已轉賬", "已转账", "已付款",
+                               "已扣除"]) {
+            direction = .expense
             directionAmbiguous = false
         }
         if containsAny(lower, ["海外簽賬", "海外签账",
@@ -7833,11 +7857,15 @@ enum BankMessageParser {
             // 單位價係明細唔係入帳額（託兒總費已付款夾
             // 每日單價以前揀單價，單價繼承前面完成字眼
             // 加分）；淨單位價一個金額扣完分仍可入帳。
+            // Round173 corpus25 補每部／每次（洗冷氣總費
+            // 夾每部單價、家務助理總費夾每次單價）。
             (containsAny(fullLower, ["每日", "每晚", "每堂",
                                      "每位", "每張", "每罐",
-                                     "每小時", "每小时"])
+                                     "每小時", "每小时",
+                                     "每部", "每次"])
                 ? ["每日", "每晚", "每堂", "每位", "每張",
-                   "每罐", "每小時", "每小时"] : [], -80),
+                   "每罐", "每小時", "每小时",
+                   "每部", "每次"] : [], -80),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -22373,6 +22401,37 @@ enum BankMessageParser {
                                "已于预约时缴付",
                                "已於預約時付款",
                                "已于预约时付款"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round173 corpus25：錢未郁狀態通知——(a) 預訂待
+    /// 確認預計費用確認後才收取訂金（盆菜預訂，以前
+    /// 只有預約待確認先擋）；(b) 療程優惠買療程送禮券
+    /// 限時推廣（web 以前當支出入療程價）。真完成字眼
+    /// 放行。
+    private static func isRound173PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取"])
+        if containsAny(lower, ["預訂待確認", "预订待确认",
+                               "待確認預訂", "待确认预订"]),
+           containsAny(lower, ["確認後才", "确认后才",
+                               "才會收取", "才会收取",
+                               "預計費用", "预计费用"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["療程優惠", "疗程优惠",
+                               "美容優惠", "美容优惠"]),
+           containsAny(lower, ["限時推廣", "限时推广",
+                               "送禮券", "送礼券",
+                               "送額外", "送额外"]),
+           !completed {
             return true
         }
         return false
