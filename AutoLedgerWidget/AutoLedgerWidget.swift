@@ -761,6 +761,11 @@ enum SnapshotStore {
                 && !(0xFE00...0xFE0F).contains(scalar.value)
                 && scalar.value != 0xFEFF
                 && scalar.value != 0x00AD
+                // Round231：annotation／object replacement
+                // （U+FFF9–FFFC，通知 Round223 已剝）唔算
+                // 實質內容——淨呢啲字元嘅商戶以前出睇唔到
+                // 嘅名，唔行「未知商戶」fallback。
+                && !(0xFFF9...0xFFFC).contains(scalar.value)
         }
         guard substantive else { return "" }
         // Round83 fuzz5：雙向控制（U+202E 等）以前原樣
@@ -774,6 +779,9 @@ enum SnapshotStore {
                     && !(0x2066...0x2069).contains($0.value)
                     && $0.value != 0x200E && $0.value != 0x200F
                     && $0.value != 0x061C
+                    // Round231：夾喺名入面嘅 annotation
+                    // 一併剝走（見上）。
+                    && !(0xFFF9...0xFFFC).contains($0.value)
             }))
         let collapsed = stripped
             .split(whereSeparator: { $0.isWhitespace })

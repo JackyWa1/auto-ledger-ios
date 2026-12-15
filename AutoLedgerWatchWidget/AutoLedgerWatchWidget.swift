@@ -306,7 +306,25 @@ struct WatchProvider: TimelineProvider {
                     || number.doubleValue != 0
             }
             if let string = raw as? String {
-                let text = string
+                // Round231：hide 字串夾零寬／annotation
+                // （"false\u{200B}"）以前對唔上 false 表，
+                // 跌 fail-closed 遮金額，同 iPhone widget
+                // snapshotBool 清洗後判斷唔一致。先剝
+                // 不可見字元先比；認唔到照舊 fail-closed。
+                let invisible: Set<Unicode.Scalar> = [
+                    "\u{200B}", "\u{200C}", "\u{200D}",
+                    "\u{200E}", "\u{200F}", "\u{202A}",
+                    "\u{202B}", "\u{202C}", "\u{202D}",
+                    "\u{202E}", "\u{2060}", "\u{2066}",
+                    "\u{2067}", "\u{2068}", "\u{2069}",
+                    "\u{FEFF}", "\u{00AD}", "\u{061C}",
+                    "\u{FFF9}", "\u{FFFA}", "\u{FFFB}",
+                    "\u{FFFC}"
+                ]
+                let text = String(String.UnicodeScalarView(
+                    string.unicodeScalars.filter {
+                        !invisible.contains($0)
+                    }))
                     .folding(options: [.widthInsensitive],
                              locale: nil)
                     .trimmingCharacters(

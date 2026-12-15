@@ -3490,9 +3490,20 @@ extension TransactionImporter {
                 // 以前照俾丟棄，結餘扣錯邊。泛稱→實名先跟，
                 // 兩邊實名照舊保留 keeper；八達通路徑唔受影響。
                 if !octopusTopUpPair {
+                    // Round231：泛稱加戶口後綴寫法
+                    // （現金戶口／銀行戶口／信用卡戶口／
+                    // cash account，canonical 戶口表
+                    // 一早映射做泛稱）以前唔喺表入面——
+                    // keeper 係「銀行戶口」唔升級跟實名，
+                    // candidate 係「銀行戶口」反而當實名
+                    // 蓋走 keeper 現金，兩邊都錯。
                     let genericAccounts: Set<String> = [
                         "", "現金", "信用卡", "銀行",
-                        "cash", "credit card", "bank"
+                        "cash", "credit card", "bank",
+                        "現金戶口", "銀行戶口", "信用卡戶口",
+                        "現金帳戶", "銀行帳戶", "信用卡帳戶",
+                        "cash account", "bank account",
+                        "credit card account", "credit cards"
                     ]
                     let existingKey = LedgerSearch
                         .identityKey(existing.accountName)

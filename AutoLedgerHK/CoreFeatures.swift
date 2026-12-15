@@ -4431,14 +4431,29 @@ private struct BackupFlexibleString: Decodable {
             value = text
             return
         }
+        // Round231：字串欄寫成 bool／小數（試算表轉手
+        // merchant true／12.5、cardLast4 1234.5）以前
+        // 一欄唔啱成份備份拒絕，交易全部還原唔到；
+        // web normalize 一早照收做文字。bool／有限
+        // 小數寫法無歧義，照字面轉文字；物件／陣列
+        // 照舊 throw 唔估。
+        if let bool = try? container.decode(Bool.self) {
+            value = bool ? "true" : "false"
+            return
+        }
         if let int = try? container.decode(Int.self) {
             value = String(int)
             return
         }
         if let double = try? container.decode(Double.self),
-           double.isFinite, double == double.rounded(),
-           double >= Double(Int.min), double < Double(Int.max) {
-            value = String(Int(double))
+           double.isFinite {
+            if double == double.rounded(),
+               double >= Double(Int.min),
+               double < Double(Int.max) {
+                value = String(Int(double))
+            } else {
+                value = String(double)
+            }
             return
         }
         throw DecodingError.dataCorruptedError(

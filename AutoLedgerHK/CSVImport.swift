@@ -35,6 +35,17 @@ enum CSVFieldGuard {
                 || scalar.value == 0x00AD || scalar.value == 0x180E
                 || (0x200B...0x200F).contains(scalar.value)
                 || scalar.value == 0x2060 || scalar.value == 0xFEFF
+                // Round231：雙向控制／isolate／ALM／
+                // annotation（U+202A–202E、2066–2069、
+                // 061C、FFF9–FFFC）同變體選擇符喺公式
+                // 符號之前，以前唔算不可見前綴，匯出唔加
+                // 引號，試算表剝走照行公式（同 web
+                // _csvCell／unformula 同步）。
+                || (0x202A...0x202E).contains(scalar.value)
+                || (0x2066...0x2069).contains(scalar.value)
+                || scalar.value == 0x061C
+                || (0xFFF9...0xFFFC).contains(scalar.value)
+                || (0xFE00...0xFE0F).contains(scalar.value)
         }
     }
 
@@ -3248,11 +3259,18 @@ enum ChingCSVImporter {
             if (char == "," || char == ";" || char == "\t"
                 || char == "|") && !inQuotes {
                 atFieldStart = true
-            } else if char != " " && char != "\t"
-                        && char != "\u{FEFF}" && char != "\u{00A0}" {
+            } else if char != "\u{FEFF}"
+                        && !char.unicodeScalars.allSatisfy({
+                            CharacterSet.whitespaces.contains($0)
+                        }) {
                 // Round147：BOM／NBSP 喺引號欄之前（Excel
                 // BOM＋引號 header）以前令 atFieldStart 跌
                 // false，引號變普通文字，header 認唔到。
+                // Round231：其他 unicode 空白（em space
+                // U+2003／全形空格 U+3000，PDF／試算表
+                // 轉手）同理，以前淨認 space／tab／NBSP，
+                // 引號欄俾當普通文字、欄內逗號照切壞行
+                // （web parseCSV 用 \s 一早認晒）。
                 atFieldStart = false
             }
             current.append(char)
@@ -3326,18 +3344,24 @@ enum ChingCSVImporter {
                 continue
             }
             if afterClosingQuote
-                && (character == " " || character == "\t") {
+                && character.unicodeScalars.allSatisfy({
+                    CharacterSet.whitespaces.contains($0)
+                }) {
+                // Round231：閉引號後 unicode 空白同
+                // space／tab 一把尺（見 splitCSVRecords）。
                 // 閉引號後空白：欄尾就係格式空白（丟棄），
                 // 之後仲有文字就係內容一部分（"abc" def）。
                 pendingSpaces.append(character)
                 index = line.index(after: index)
                 continue
             }
-            if character != " " && character != "\t"
-                && character != "\u{FEFF}"
-                && character != "\u{00A0}" {
+            if character != "\u{FEFF}"
+                && !character.unicodeScalars.allSatisfy({
+                    CharacterSet.whitespaces.contains($0)
+                }) {
                 // Round147：BOM／NBSP 唔好食走欄首引號身份
                 // （同 splitCSVRecords 一把尺）。
+                // Round231：unicode 空白同理。
                 atFieldStart = false
                 if afterClosingQuote {
                     current += pendingSpaces
