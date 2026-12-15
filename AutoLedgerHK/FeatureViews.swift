@@ -1233,7 +1233,19 @@ extension WidgetSnapshot.QueuedAction: Decodable {
                            "yyyy-MM-dd",
                            "yyyy/MM/dd HH:mm:ss",
                            "yyyy/MM/dd HH:mm",
-                           "yyyy/MM/dd"] {
+                           "yyyy/MM/dd",
+                           // Round195：排隊日期點號寫法
+                           // （"2026.12.01 09:00:00"，其他
+                           // 工具轉手 defaults；月結單／
+                           // Ching 日期一早認 yyyy.MM.dd）
+                           // 以前格式表冇點號，跌 -1 哨兵
+                           // 成個排隊確認俾拒，widget 已
+                           // 樂觀移除嗰筆。冇時區當香港
+                           // 時間＋回讀驗證同上；真垃圾
+                           // 照舊哨兵。
+                           "yyyy.MM.dd HH:mm:ss",
+                           "yyyy.MM.dd HH:mm",
+                           "yyyy.MM.dd"] {
                 let formatter = DateFormatter()
                 formatter.locale = Locale(
                     identifier: "en_US_POSIX")

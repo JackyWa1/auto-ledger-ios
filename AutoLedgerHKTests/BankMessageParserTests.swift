@@ -1054,6 +1054,42 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(tail.direction, .expense)
     }
 
+    func testRound193PendingNoticesIgnored() {
+        // 排期／試用／申請／輪候通知確認後才收費、再通知。
+        for message in [
+            "審計排期通知：審計費 HKD 68,000.00 排期確認後才收費，排期結果再通知",
+            "軟件試用通知：訂閱費 HKD 28,800.00 試用期滿後才扣款，試用結果再通知",
+            "護理輪候通知：護理費 HKD 32,000.00 輪候確認後才收費，輪候結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真審計費已付款／真護理費已付款照入。
+        XCTAssertEqual(parsed("審計費 HKD 68,000.00 已付款，年度審計服務").amountMinor, 6800000)
+        XCTAssertEqual(parsed("護理費 HKD 32,000.00 已付款，院舍護理服務").amountMinor, 3200000)
+    }
+
+    func testRound193AmountAndDirection() {
+        // 總費贏每間／每櫃／每席位／每分店／每戶／每班次
+        // 單價；冷鏈／軟件／製作／授權／處理／維修保養費
+        // 已轉賬支出。
+        let secretary = parsed("公司秘書費 HKD 9,600.00 已付款，8間公司每間 HKD 1,200.00")
+        XCTAssertEqual(secretary.amountMinor, 960000)
+        XCTAssertEqual(secretary.direction, .expense)
+        XCTAssertEqual(parsed("貨櫃運輸費 HKD 96,000.00 已付款，6櫃貨物每櫃 HKD 16,000.00").amountMinor, 9600000)
+        XCTAssertEqual(parsed("伺服器租用費 HKD 48,000.00 已付款，8台伺服器每席位 HKD 6,000.00").amountMinor, 4800000)
+        XCTAssertEqual(parsed("零售系統費 HKD 43,200.00 已付款，12間分店每分店 HKD 3,600.00").amountMinor, 4320000)
+        XCTAssertEqual(parsed("上門護理費 HKD 19,200.00 已付款，16次上門每戶 HKD 1,200.00").amountMinor, 1920000)
+        XCTAssertEqual(parsed("廚餘處理費 HKD 31,200.00 已付款，26班次廚餘每班次 HKD 1,200.00").amountMinor, 3120000)
+        let cold = parsed("冷鏈費 HKD 28,800.00 已轉賬，冷凍倉儲運輸")
+        XCTAssertEqual(cold.amountMinor, 2880000)
+        XCTAssertEqual(cold.direction, .expense)
+        XCTAssertEqual(parsed("軟件費 HKD 32,000.00 已轉賬，企業軟件授權").direction, .expense)
+        XCTAssertEqual(parsed("製作費 HKD 39,000.00 已轉賬，影視製作服務").direction, .expense)
+        XCTAssertEqual(parsed("授權費 HKD 54,000.00 已轉賬，品牌授權服務").direction, .expense)
+        XCTAssertEqual(parsed("處理費 HKD 17,400.00 已轉賬，廢物處理服務").direction, .expense)
+        XCTAssertEqual(parsed("維修保養費 HKD 29,000.00 已轉賬，設備維修保養").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

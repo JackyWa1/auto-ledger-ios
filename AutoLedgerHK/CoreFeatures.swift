@@ -2520,14 +2520,21 @@ enum ForecastCalculator {
         doubleSamples: [Double]
     ) -> Double {
         guard !doubleSamples.isEmpty else { return 0 }
-        let count = Double(doubleSamples.count)
-        let sum = doubleSamples.reduce(0.0, +)
+        // Round194 fuzz：一個 NaN 樣本（損壞 caller）以前
+        // 毒晒成個平均回 0，其餘月份有數都預測變零；
+        // 同 TrendCalculator round186 一把尺 NaN 樣本當 0，
+        // 樣本數不變，±inf 照舊保留俾下面飽和處理。
+        let samples = doubleSamples.map {
+            $0.isNaN ? 0 : $0
+        }
+        let count = Double(samples.count)
+        let sum = samples.reduce(0.0, +)
         // v4.1.157 area C：樣本加總溢出 inf（幾個月真額
         // 各接近 Double 上限）以前平均回 0，預測跟住
         // 變零；溢出嗰陣逐個先除再加，平均照計到。
         let mean = sum.isFinite
             ? sum / count
-            : doubleSamples.reduce(0.0) { $0 + $1 / count }
+            : samples.reduce(0.0) { $0 + $1 / count }
         // Round158 fuzz：樣本係 +inf（損壞 caller）以前平均回 0、
         // 預測變零；inf 照留俾 saturatingInt 夾 Int.max，NaN
         // （+inf 同 -inf 相抵）先回 0。
@@ -2546,12 +2553,20 @@ enum ForecastCalculator {
         // Round162 fuzz：兩邊真係 -inf（損壞 caller）以前
         // 俾哨兵值食咗回 0，預測變零唔係飽和 Int.min；
         // 分開記 NaN，兩邊都 NaN 先回 0。
-        let currentTotal = current + remaining
-        if average.isNaN && currentTotal.isNaN { return 0 }
+        // Round194 fuzz：current／remaining 其中一邊 NaN
+        // 以前成邊 currentTotal 變 NaN 俾當冇數，已知嗰邊
+        // （例如未到期定期全額）都救唔返；NaN 組件當 0，
+        // 另一組件照計，兩邊全 NaN 先至跟下面回 0。
+        let currentTotal = (current.isNaN ? 0 : current)
+            + (remaining.isNaN ? 0 : remaining)
+        if average.isNaN && current.isNaN
+            && remaining.isNaN { return 0 }
         let averageSide = average.isNaN
             ? -Double.infinity : average
         let currentSide = currentTotal.isNaN
             ? -Double.infinity : currentTotal
+        // （currentTotal 得返 +inf 同 -inf 相抵先會 NaN，
+        // 同 round162 兩邊 -inf 語意一致。）
         return max(averageSide, currentSide)
     }
 
@@ -3088,6 +3103,14 @@ enum NotificationHelper {
                     // HK$68.00・」後面睇唔到名，夾喺名
                     // 入面仲可以重排通知內文偽造金額行。
                     && scalar.value != 0x061C
+                    // Round195：通知顯示名廢棄格式字元
+                    // （U+206A–206F，AI 消毒一早剝）以前
+                    // 唔剝——淨呢啲字元嘅商戶實質空白檢查
+                    // 亦唔包，通知出睇唔到名，夾喺名入面
+                    // 仲可以影響雙向排版偽造金額行。剝走
+                    // 206A–206F，淨廢棄字元行 fallback 名；
+                    // 正常商戶名不變。
+                    && !(0x206A...0x206F).contains(scalar.value)
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4501,6 +4524,24 @@ private struct BackupFlexibleMinor: Decodable {
                         .dropLast(suffix.count))
                     break
                 }
+            }
+            // Round195：貨幣標記喺括號外面嘅會計負數
+            // （"HK$(12,800)"／"(1,280)元"，試算表格式；
+            // 月結單 amountValue 一早認 HK$(128)）以前
+            // 括號檢查喺剝貨幣標記之前，剝完剩 "(12,800)"
+            // Int／Double 都解唔到，成份備份拒絕、交易
+            // 全部還原唔到。剝完前後綴再驗一次括號；
+            // 雙括號／非整數照舊 throw 唔估。
+            cleaned = cleaned.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if cleaned.hasPrefix("(")
+                && cleaned.hasSuffix(")")
+                && cleaned.count > 2 {
+                parenthesizedNegative = true
+                cleaned = String(cleaned.dropFirst()
+                    .dropLast())
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
             }
             var trimmed = cleaned.filter {
                 !$0.isWhitespace && $0 != ","
@@ -7579,8 +7620,9 @@ enum StatementImporter {
                "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
                "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-               "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ",
+               "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
                "茲羅提", "兹罗提", "捷克克朗", "里拉",
+               "匈牙利福林", "福林",
                "港幣", "港币", "港元",
                "日圓", "日元", "人民幣", "人民币",
                "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
@@ -8166,8 +8208,28 @@ enum StatementImporter {
             || lower.contains("兹罗提") { return "PLN" }
         if lower.contains("kč")
             || lower.contains("捷克克朗") { return "CZK" }
+        // Round195：Ft／福林符號以前認唔到——AI 一早認
+        // forint=HUF，月結單「Ft1000.00」／「1000 Ft」
+        // 金額欄解析跌做 HKD（amountCheck 仲會成欄唔
+        // 合格）、指紋貨幣後綴又冇，金額差幾十倍。Ft
+        // 要貼住數字／空格先算（同 Rp／RM 同一把尺），
+        // 商戶名 FTSE 唔誤中；v6 金額 part 已正規化＋
+        // 貨幣後綴，唔使升世代，v5 舊 token 表不變，
+        // 舊庫照擋再匯入。
+        if lower.contains("福林") { return "HUF" }
         let trimmedUpper = text.trimmingCharacters(
             in: .whitespacesAndNewlines).uppercased()
+        if trimmedUpper == "FT"
+            || (trimmedUpper.hasPrefix("FT")
+                && trimmedUpper.dropFirst(2).first.map {
+                    $0.isNumber || $0 == " "
+                } == true)
+            || (trimmedUpper.hasSuffix("FT")
+                && trimmedUpper.dropLast(2).last.map {
+                    $0.isNumber || $0 == " "
+                } == true) {
+            return "HUF"
+        }
         if trimmedUpper == "RP"
             || (trimmedUpper.hasPrefix("RP")
                 && trimmedUpper.dropFirst(2).first.map {
@@ -8290,8 +8352,9 @@ enum StatementImporter {
                       "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
                       "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                       "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-                      "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ",
+                      "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
                       "茲羅提", "兹罗提", "捷克克朗", "里拉",
+                      "匈牙利福林", "福林",
                       "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",

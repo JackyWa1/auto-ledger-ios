@@ -2376,6 +2376,14 @@ enum ChingCSVImporter {
         // 唔認（多國克朗，唔估）；真未知照舊保留／拒。
         case "ZŁ", "茲羅提", "兹罗提": return "PLN"
         case "KČ", "捷克克朗": return "CZK"
+        // Round195：Ft／福林貨幣寫法（AI／月結單一早
+        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
+        // 正規化以前認唔到）——Ching「Ft」原樣存做
+        // currencyCode 換算認唔到，Watch「Ft」成份
+        // payload 拒絕入唔到帳。trimmed 已 uppercased，
+        // Ft／forint 寫做 FT／FORINT；真未知照舊保留／拒。
+        case "FT", "福林", "匈牙利福林",
+             "FORINT", "FORINTS": return "HUF"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"
