@@ -75,6 +75,31 @@ enum CurrencyMinorUnits {
         case "A$", "AUD$": return "AUD"
         case "MOP$": return "MOP"
         case "₫", "VND₫": return "VND"
+        // Round247：其餘符號形貨幣（NZ$／C$／
+        // R$／RM／RP／¥／€／£／₩／฿／₱／₹／
+        // ₺／zł／Kč／៛／৳／RMB，Ching 貨幣欄
+        // 一早認）以前存檔／快照寫符號形認唔到：
+        // IDR 小數位跌兩位差 100 倍、Widget／
+        // Watch 跌 HKD／成份拒收。¥ 跟 Ching
+        // 貨幣欄當 JPY；真未知照舊原樣。
+        case "NZ$": return "NZD"
+        case "C$", "CAD$": return "CAD"
+        case "R$": return "BRL"
+        case "RM": return "MYR"
+        case "RP": return "IDR"
+        case "RMB": return "CNY"
+        case "¥": return "JPY"
+        case "€": return "EUR"
+        case "£": return "GBP"
+        case "₩": return "KRW"
+        case "฿": return "THB"
+        case "₱": return "PHP"
+        case "₹": return "INR"
+        case "₺": return "TRY"
+        case "ZŁ": return "PLN"
+        case "KČ": return "CZK"
+        case "៛": return "KHR"
+        case "৳": return "BDT"
         default: return cleaned
         }
     }
@@ -3578,7 +3603,28 @@ extension TransactionImporter {
                         "debit card",
                         "prepaid card",
                         "e-wallet", "ewallet",
-                        "wallet"
+                        "wallet",
+                        // Round247：其餘泛稱戶口
+                        // 類型名（投資／證券／
+                        // 按揭／貸款戶口、活期／
+                        // 定期／儲蓄存款）以前唔
+                        // 喺表——keeper「證券戶口」
+                        // 唔升級跟實名，candidate
+                        // 「投資戶口」反而當實名蓋
+                        // 走 keeper 現金。兩邊實名
+                        // 照舊保留 keeper。
+                        "投資戶口", "投資帳戶",
+                        "證券戶口", "證券帳戶",
+                        "證券賬戶", "按揭戶口",
+                        "貸款戶口", "貸款帳戶",
+                        "活期存款", "定期存款",
+                        "儲蓄存款",
+                        "investment account",
+                        "securities account",
+                        "mortgage account",
+                        "loan account", "savings",
+                        "current", "cheque",
+                        "checking", "deposit"
                     ]
                     let existingKey = LedgerSearch
                         .identityKey(existing.accountName)

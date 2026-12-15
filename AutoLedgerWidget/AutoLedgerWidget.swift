@@ -76,6 +76,31 @@ private enum CurrencyMinorUnits {
         case "A$", "AUD$": return "AUD"
         case "MOP$": return "MOP"
         case "₫", "VND₫": return "VND"
+        // Round247：其餘符號形貨幣（NZ$／C$／
+        // R$／RM／RP／¥／€／£／₩／฿／₱／₹／
+        // ₺／zł／Kč／៛／৳／RMB，Ching 貨幣欄
+        // 一早認）以前存檔／快照寫符號形認唔到：
+        // IDR 小數位跌兩位差 100 倍、Widget／
+        // Watch 跌 HKD／成份拒收。¥ 跟 Ching
+        // 貨幣欄當 JPY；真未知照舊原樣。
+        case "NZ$": return "NZD"
+        case "C$", "CAD$": return "CAD"
+        case "R$": return "BRL"
+        case "RM": return "MYR"
+        case "RP": return "IDR"
+        case "RMB": return "CNY"
+        case "¥": return "JPY"
+        case "€": return "EUR"
+        case "£": return "GBP"
+        case "₩": return "KRW"
+        case "฿": return "THB"
+        case "₱": return "PHP"
+        case "₹": return "INR"
+        case "₺": return "TRY"
+        case "ZŁ": return "PLN"
+        case "KČ": return "CZK"
+        case "៛": return "KHR"
+        case "৳": return "BDT"
         default: return cleaned
         }
     }
@@ -338,14 +363,14 @@ private struct FlexibleSnapshotBool: Decodable {
             // 未知字串照舊 throw 唔估。
             if ["true", "yes", "on", "y", "1",
                 "1.0", "是", "有", "✓", "✔",
-                "啟用", "启用", "開", "开"]
+                "啟用", "启用", "開", "开", "enabled", "enable", "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"] // Round247 bool 字跟 SettingsBoolPolicy
                 .contains(text) {
                 value = true
                 return
             }
             if ["false", "no", "off", "n", "0",
                 "0.0", "否", "✗", "✘", "冇", "無",
-                "停用", "關", "关"].contains(text) {
+                "停用", "關", "关", "disabled", "disable", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) {
                 value = false
                 return
             }
@@ -809,7 +834,7 @@ enum SnapshotStore {
             // fail-closed 唔露金額。
             if ["false", "no", "off", "n", "0",
                 "0.0", "否", "✗", "✘", "冇", "無",
-                "停用", "關", "关", ""].contains(text) {
+                "停用", "關", "关", "", "disabled", "disable", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) { // Round247
                 return false
             }
             return true

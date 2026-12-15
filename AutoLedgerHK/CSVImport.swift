@@ -74,6 +74,18 @@ enum CSVFieldGuard {
                 || scalar.value == 0x17B5
                 || (0xE0000...0xE007F).contains(scalar.value)
                 || (0xE0100...0xE01EF).contains(scalar.value)
+                // Round247：specials（FFF0–FFF8）、
+                // keycap（20E3）、shorthand／musical／
+                // egyptian format controls（1BCA0–
+                // 1BCA3／1D173–1D17A／13430–1343F）
+                // 喺公式符號之前以前唔算不可見前綴，
+                // 匯出唔加引號、試算表剝走照行公式
+                // （同 web _csvCell／unformula 同步）。
+                || (0xFFF0...0xFFF8).contains(scalar.value)
+                || scalar.value == 0x20E3
+                || (0x1BCA0...0x1BCA3).contains(scalar.value)
+                || (0x1D173...0x1D17A).contains(scalar.value)
+                || (0x13430...0x1343F).contains(scalar.value)
         }
     }
 
@@ -2601,10 +2613,11 @@ enum ChingCSVImporter {
         case "TAIWANDOLLAR", "TAIWANDOLLARS":
             return "TWD"
         case "MALAYSIANRINGGIT": return "MYR"
-        case "THAIBAHT": return "THB"
-        case "SOUTHKOREANWON": return "KRW"
-        case "JAPANESEYEN": return "JPY"
-        case "CHINESEYUAN": return "CNY"
+        case "THAIBAHT", "THAIBAHTS": return "THB" // Round247 複數
+        case "SOUTHKOREANWON",
+             "SOUTHKOREANWONS": return "KRW"
+        case "JAPANESEYEN", "JAPANESEYENS": return "JPY"
+        case "CHINESEYUAN", "CHINESEYUANS": return "CNY"
         case "BRITISHPOUND", "BRITISHPOUNDS",
              "POUNDSTERLING": return "GBP"
         case "HONGKONGDOLLAR",
@@ -2628,11 +2641,11 @@ enum ChingCSVImporter {
         case "瑞士法郎", "法郎": return "CHF"
         case "HKDOLLAR", "HKDOLLARS": return "HKD"
         case "USDOLLAR", "USDOLLARS": return "USD"
-        case "YEN": return "JPY"
+        case "YEN", "YENS": return "JPY"
         case "EURO", "EUROS": return "EUR"
-        case "WON": return "KRW"
-        case "BAHT": return "THB"
-        case "RINGGIT": return "MYR"
+        case "WON", "WONS": return "KRW"
+        case "BAHT", "BAHTS": return "THB"
+        case "RINGGIT", "RINGGITS": return "MYR"
         case "RUPEE", "RUPEES": return "INR"
         case "DIRHAM": return "AED"
         case "FRANC", "FRANCS": return "CHF"
@@ -3235,10 +3248,15 @@ enum ChingCSVImporter {
             ("SWISSFRANC", ["CHF"]),
             ("TAIWANDOLLARS", ["TWD"]),
             ("TAIWANDOLLAR", ["TWD"]),
+            ("MALAYSIANRINGGITS", ["MYR"]),
             ("MALAYSIANRINGGIT", ["MYR"]),
-            ("THAIBAHT", ["THB"]),
+            ("THAIBAHTS", ["THB"]),
+            ("THAIBAHT", ["THB"]), // Round247 複數標記
+            ("SOUTHKOREANWONS", ["KRW"]),
             ("SOUTHKOREANWON", ["KRW"]),
+            ("JAPANESEYENS", ["JPY"]),
             ("JAPANESEYEN", ["JPY"]),
+            ("CHINESEYUANS", ["CNY"]),
             ("CHINESEYUAN", ["CNY"]),
             ("BRITISHPOUNDS", ["GBP"]),
             ("BRITISHPOUND", ["GBP"]),
@@ -3254,6 +3272,17 @@ enum ChingCSVImporter {
             ("UAEDIRHAMS", ["AED"]),
             ("UAEDIRHAM", ["AED"]),
             ("DIRHAMS", ["AED"]), ("DIRHAM", ["AED"]),
+            // Round247：短名標記（yen／won／baht／
+            // ringgit／euro／franc，貨幣欄一早認）
+            // 以前金額欄剝唔到成行計壞行；複數排
+            // 單數之前，標記唔符照舊拒。
+            ("YENS", ["JPY"]), ("YEN", ["JPY"]),
+            ("WONS", ["KRW"]), ("WON", ["KRW"]),
+            ("BAHTS", ["THB"]), ("BAHT", ["THB"]),
+            ("RINGGITS", ["MYR"]),
+            ("RINGGIT", ["MYR"]),
+            ("EUROS", ["EUR"]), ("EURO", ["EUR"]),
+            ("FRANCS", ["CHF"]), ("FRANC", ["CHF"]),
             ("RIELS", ["KHR"]), ("RIEL", ["KHR"]),
             ("TAKAS", ["BDT"]), ("TAKA", ["BDT"]),
             ("KYATS", ["MMK"]), ("KYAT", ["MMK"]),

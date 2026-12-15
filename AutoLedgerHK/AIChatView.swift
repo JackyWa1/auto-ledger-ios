@@ -53,9 +53,9 @@ enum AIMarkdownBlock {
 
 enum AIMarkdown {
     static func blocks(from text: String) -> [AIMarkdownBlock] {
-        let lines = text.components(separatedBy: "\n").map {
-            $0.hasSuffix("\r") ? String($0.dropLast()) : $0
-        }
+        // Round248：同 web 一致——CR/BOM、entity、安全 HTML、
+        // 參考連結/footnote 定義喺 mdPreprocess 處理（fence 外）
+        let lines = mdPreprocess(text)
         var result: [AIMarkdownBlock] = []
         var textLines: [String] = []
         func flushText() {
@@ -67,16 +67,18 @@ enum AIMarkdown {
         var i = 0
         while i < lines.count {
             let line = lines[i]
-            if let language = fenceLanguage(line) {
+            if let fence = fenceOpen(line) {
                 flushText()
                 var code: [String] = []
                 i += 1
-                while i < lines.count && !isFenceClose(lines[i]) {
+                while i < lines.count
+                        && !isFenceClose(lines[i], marker: fence.marker,
+                                         length: fence.length) {
                     code.append(lines[i])
                     i += 1
                 }
                 result.append(.code(code.joined(separator: "\n"),
-                                    language: language))
+                                    language: fence.language))
                 i += 1 // 跳過閉合 fence（未閉合就過尾，唔漏字）
                 continue
             }
@@ -98,6 +100,19 @@ enum AIMarkdown {
                                          rows: rows))
                     continue
                 }
+            }
+            // Round248：setext 標題（文字下一行 ===／---）
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            if !trimmedLine.isEmpty, i + 1 < lines.count,
+               mdSetext(lines[i + 1]),
+               !trimmedLine.hasPrefix("- "), !trimmedLine.hasPrefix("* "),
+               !trimmedLine.hasPrefix("+ "), !trimmedLine.hasPrefix(">"),
+               !trimmedLine.hasPrefix("#"),
+               !mdSpacedRule(Substring(trimmedLine)),
+               !mdOrderedPrefix(trimmedLine) {
+                textLines.append("**" + trimmedLine + "**")
+                i += 2
+                continue
             }
             textLines.append(displayLine(line))
             i += 1
@@ -128,6 +143,15 @@ enum AIMarkdown {
                mdEscape(chars[i + 1]) {
                 plain.append(chars[i + 1])
                 i += 2
+            } else if let hl = mdDelimited(chars, at: i, marker: "=",
+                                           count: 2, wordBoundary: false) {
+                // Round248：==highlight== 半透藍底（同 web md-mark）
+                flush()
+                var segment = AttributedString(hl.content)
+                segment.backgroundColor =
+                    Color(red: 0, green: 0.6, blue: 1).opacity(0.35)
+                out += segment
+                i = hl.end
             } else if let dc = mdDoubleCode(chars, at: i) {
                 flush()
                 var segment = AttributedString(dc.content)
@@ -269,13 +293,8 @@ enum AIMarkdown {
             if rest.hasPrefix(" ") { rest = rest.dropFirst() }
         }
         var body = String(rest)
-        if body.hasPrefix("- [ ] ") || body.hasPrefix("* [ ] ")
-            || body.hasPrefix("+ [ ] ") {
-            body = "☐ " + String(body.dropFirst(6))
-        } else if body.hasPrefix("- [x] ") || body.hasPrefix("- [X] ")
-            || body.hasPrefix("* [x] ") || body.hasPrefix("* [X] ")
-            || body.hasPrefix("+ [x] ") || body.hasPrefix("+ [X] ") {
-            body = "☑ " + String(body.dropFirst(6))
+        if let task = mdTask(Substring(body)) {
+            body = task
         } else if body.hasPrefix("- ") || body.hasPrefix("* ")
             || body.hasPrefix("+ ") {
             body = "• " + String(body.dropFirst(2))
@@ -301,7 +320,7 @@ enum AIMarkdown {
 
     // Round244 helpers（同 web renderMarkdown 對齊）
     private static func mdEscape(_ c: Character) -> Bool {
-        "\\`*_{}[]()#+-.!|~$".contains(c)
+        "\\`*_{}[]()#+-.!|~$><".contains(c)
     }
 
     private static func mdDoubleCode(_ chars: [Character], at i: Int)
@@ -368,9 +387,21 @@ enum AIMarkdown {
     private static func mdLink(_ chars: [Character], at i: Int)
         -> (text: String, url: String, end: Int)? {
         let n = chars.count
-        guard i < n, chars[i] == "[",
-              let closeBracket = chars[(i + 1)...].firstIndex(of: "]"),
-              closeBracket > i + 1, closeBracket + 1 < n,
+        guard i < n, chars[i] == "[" else { return nil }
+        // Round248：連結文字可含巢狀 [ ]（[![alt](圖)](url)）
+        var bracketDepth = 0
+        var closeBracket: Int? = nil
+        var k = i
+        while k < n {
+            if chars[k] == "[" { bracketDepth += 1 }
+            if chars[k] == "]" {
+                bracketDepth -= 1
+                if bracketDepth == 0 { closeBracket = k; break }
+            }
+            k += 1
+        }
+        guard let closeBracket, closeBracket > i + 1,
+              closeBracket + 1 < n,
               chars[closeBracket + 1] == "(" else { return nil }
         var depth = 0
         var closeParen: Int? = nil
@@ -397,6 +428,7 @@ enum AIMarkdown {
                 .trimmingCharacters(in: .whitespaces)
             let quoted = (title.hasPrefix("\"") && title.hasSuffix("\""))
                 || (title.hasPrefix("'") && title.hasSuffix("'"))
+                || (title.hasPrefix("(") && title.hasSuffix(")"))
             guard quoted, title.count >= 2 else { return nil }
         } else {
             url = inner
@@ -419,7 +451,11 @@ enum AIMarkdown {
               gt > i + 1 else { return nil }
         let url = String(chars[(i + 1)..<gt])
         let lower = url.lowercased()
-        guard lower.hasPrefix("http://") || lower.hasPrefix("https://"),
+        // Round248：<me@example.com> 電郵 autolink 出純文字
+        let isEmail = url.contains("@")
+            && url.split(separator: "@").last?.contains(".") == true
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://")
+                || isEmail,
               !url.contains(" ") else { return nil }
         return (url, gt + 1)
     }
@@ -442,14 +478,8 @@ enum AIMarkdown {
         let indent = line.count - trimmed.count
         let pad = String(repeating: "  ", count: min(3, indent / 2))
         let mdPlusBullet = trimmed.hasPrefix("+ ")
-        if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ")
-            || trimmed.hasPrefix("+ [ ] ") {
-            return pad + "☐ " + String(trimmed.dropFirst(6))
-        }
-        if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ")
-            || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ")
-            || trimmed.hasPrefix("+ [x] ") || trimmed.hasPrefix("+ [X] ") {
-            return pad + "☑ " + String(trimmed.dropFirst(6))
+        if let task = mdTask(trimmed) {
+            return pad + task
         }
         if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ")
             || mdPlusBullet {
@@ -461,7 +491,10 @@ enum AIMarkdown {
         }
         if hashes >= 1, hashes <= 6 {
             let rest = trimmed.dropFirst(hashes)
-            if rest.hasPrefix(" ") {
+            // Round248：##標題 無空格都算；單 # 無空格當 hashtag
+            let noSpace = hashes >= 2 && !rest.isEmpty
+                && !rest.hasPrefix(" ") && !rest.hasPrefix("#")
+            if rest.hasPrefix(" ") || noSpace {
                 let title = rest.drop(while: { $0 == " " })
                 if !title.isEmpty {
                     // Round244：## 標題 ## 尾井號唔好出
@@ -479,24 +512,44 @@ enum AIMarkdown {
             }
         }
         // Round244：巢狀編號清單保留縮排
+        // Round248：中文編號 1、／（1）／(1) 都係編號清單
         let orderedPrefix = trimmed.prefix(while: { $0.isNumber })
         if !orderedPrefix.isEmpty, orderedPrefix.count <= 3 {
             let rest = trimmed.dropFirst(orderedPrefix.count)
-            if rest.hasPrefix(". ") || rest.hasPrefix(") ") {
+            if rest.hasPrefix(". ") || rest.hasPrefix(") ")
+                || rest.hasPrefix("、") {
                 return pad + String(trimmed)
             }
+        }
+        if trimmed.hasPrefix("（") || trimmed.hasPrefix("(") {
+            let inner = trimmed.dropFirst()
+            let digits = inner.prefix(while: { $0.isNumber })
+            if !digits.isEmpty, digits.count <= 3 {
+                let after = inner.dropFirst(digits.count)
+                if after.hasPrefix("）") || after.hasPrefix(")") {
+                    return pad + String(trimmed)
+                }
+            }
+        }
+        // Round248：清單續行保留縮排層級
+        if indent >= 2 {
+            return pad + String(trimmed)
         }
         return line
     }
 
-    /// 開 fence 就俾語言標籤（可 nil）；唔係 fence 俾 nil 嘅外層。
-    /// 用雙重 optional 分「唔係 fence」同「fence 但冇語言」。
-    private static func fenceLanguage(_ line: String) -> String?? {
+    /// 開 fence 就俾語言標籤＋marker／長度；唔係 fence 俾 nil。
+    /// Round248：閉合要同字元、長度 >= 開頭（```` 入面嘅 ```
+    /// 同 ``` 入面嘅 ~~~ 唔再截斷 code block，同 web 一致）。
+    private static func fenceOpen(_ line: String)
+        -> (language: String?, marker: Character, length: Int)? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") else {
+        guard trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~"),
+              let marker = trimmed.first else {
             return nil
         }
-        let info = String(trimmed.dropFirst(3))
+        let length = trimmed.prefix(while: { $0 == marker }).count
+        let info = String(trimmed.dropFirst(length))
             .trimmingCharacters(in: .whitespaces)
         if info.contains("`") || info.contains("~") { return nil }
         let first = info.split(separator: " ").first.map(String.init) ?? ""
@@ -504,18 +557,18 @@ enum AIMarkdown {
             .union(CharacterSet(charactersIn: "+#._-"))
         if !first.isEmpty, first.count <= 20,
            first.unicodeScalars.allSatisfy({ allowed.contains($0) }) {
-            return .some(first)
+            return (first, marker, length)
         }
-        return .some(nil)
+        return (nil, marker, length)
     }
 
-    private static func isFenceClose(_ line: String) -> Bool {
+    private static func isFenceClose(_ line: String, marker: Character,
+                                     length: Int) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") else {
-            return false
-        }
-        let rest = trimmed.drop(while: { $0 == "`" || $0 == "~" })
-        return rest.trimmingCharacters(in: .whitespaces).isEmpty
+        let run = trimmed.prefix(while: { $0 == marker })
+        guard run.count >= length else { return false }
+        return trimmed.dropFirst(run.count)
+            .trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     // \| 係格入面嘅字面 |，唔拆（同 web 一致）。
@@ -527,11 +580,34 @@ enum AIMarkdown {
         var current = ""
         let chars = Array(s)
         var i = 0
+        var codeRun = 0
+        var linkParen = 0
         while i < chars.count {
+            // Round248：`code|入面` 同 [文字](url|入面) 唔拆格
+            if chars[i] == "`" {
+                var run = 0
+                while i + run < chars.count, chars[i + run] == "`" {
+                    run += 1
+                }
+                if codeRun == 0 {
+                    codeRun = run
+                } else if run == codeRun {
+                    codeRun = 0
+                }
+                current += String(chars[i..<(i + run)])
+                i += run
+                continue
+            }
+            if codeRun == 0, chars[i] == "(", i > 0,
+               chars[i - 1] == "]" {
+                linkParen += 1
+            } else if codeRun == 0, chars[i] == ")", linkParen > 0 {
+                linkParen -= 1
+            }
             if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
                 current.append("|")
                 i += 2
-            } else if chars[i] == "|" {
+            } else if chars[i] == "|", codeRun == 0, linkParen == 0 {
                 cells.append(current.trimmingCharacters(in: .whitespaces))
                 current = ""
                 i += 1
@@ -564,6 +640,200 @@ enum AIMarkdown {
             }
         }
         return aligns.isEmpty ? nil : aligns
+    }
+
+    // Round248 helpers（同 web renderMarkdown 對齊）
+    private static func mdSetext(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        // 只認 ===（--- 照 Round240 係分隔線，唔搶）
+        return !t.isEmpty && t.allSatisfy { $0 == "=" }
+    }
+
+    private static func mdOrderedPrefix(_ t: String) -> Bool {
+        let digits = t.prefix(while: { $0.isNumber })
+        guard !digits.isEmpty, digits.count <= 3 else { return false }
+        let rest = t.dropFirst(digits.count)
+        return rest.hasPrefix(". ") || rest.hasPrefix(") ")
+            || rest.hasPrefix("、")
+    }
+
+    // - [ ]／- []／- [x]（[ ] 後可無空格）轉 ☐／☑
+    private static func mdTask(_ body: Substring) -> String? {
+        for prefix in ["- ", "* ", "+ "] where body.hasPrefix(prefix) {
+            let rest = body.dropFirst(2)
+            for (mark, symbol) in [("[ ]", "☐ "), ("[]", "☐ "),
+                                   ("[x]", "☑ "), ("[X]", "☑ ")]
+            where rest.hasPrefix(mark) {
+                return symbol + String(rest.dropFirst(mark.count)
+                    .drop(while: { $0 == " " }))
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private static func mdRegexReplace(_ s: String, pattern: String,
+                                       template: String,
+                                       caseInsensitive: Bool = false)
+        -> String {
+        guard let re = try? NSRegularExpression(
+            pattern: pattern,
+            options: caseInsensitive ? [.caseInsensitive] : [])
+        else { return s }
+        return re.stringByReplacingMatches(
+            in: s, range: NSRange(s.startIndex..., in: s),
+            withTemplate: template)
+    }
+
+    private static func mdNoteDef(_ t: String) -> (String, String)? {
+        guard t.hasPrefix("[^"), let close = t.firstIndex(of: "]")
+        else { return nil }
+        let id = String(t[t.index(t.startIndex, offsetBy: 2)..<close])
+        guard !id.isEmpty else { return nil }
+        var rest = t[t.index(after: close)...]
+        guard rest.hasPrefix(":") else { return nil }
+        rest = rest.dropFirst()
+        return (id, String(rest).trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func mdRefDef(_ t: String) -> (String, String)? {
+        guard t.hasPrefix("["), !t.hasPrefix("[^"),
+              let close = t.firstIndex(of: "]") else { return nil }
+        let id = String(t[t.index(after: t.startIndex)..<close])
+        guard !id.isEmpty else { return nil }
+        var rest = t[t.index(after: close)...]
+        guard rest.hasPrefix(":") else { return nil }
+        rest = rest.dropFirst()
+        let body = String(rest).trimmingCharacters(in: .whitespaces)
+        let url: String
+        if body.hasPrefix("<"), let gt = body.firstIndex(of: ">") {
+            url = String(body[body.index(after: body.startIndex)..<gt])
+        } else {
+            url = body.split(separator: " ").first.map(String.init) ?? ""
+        }
+        let lower = url.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://")
+                || lower.hasPrefix("mailto:") else { return nil }
+        return (id, url)
+    }
+
+    /// CR/BOM、entity 解碼、安全 HTML 標籤轉 markdown、參考
+    /// 連結/footnote 定義抽走並解析——全部只喺 code fence 外。
+    private static func mdPreprocess(_ text: String) -> [String] {
+        var src = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        if src.hasPrefix("\u{FEFF}") { src = String(src.dropFirst()) }
+        var refs: [String: String] = [:]
+        var notes: [(String, String)] = []
+        var kept: [String] = []
+        var fenceMark: Character? = nil
+        for rawLine in src.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let mark = trimmed.first
+                if fenceMark == nil {
+                    fenceMark = mark
+                } else if fenceMark == mark {
+                    fenceMark = nil
+                }
+                kept.append(rawLine)
+                continue
+            }
+            if fenceMark != nil {
+                kept.append(rawLine)
+                continue
+            }
+            if let note = mdNoteDef(trimmed) {
+                notes.append(note)
+                continue
+            }
+            if let ref = mdRefDef(trimmed) {
+                refs[ref.0.lowercased()] = ref.1
+                continue
+            }
+            var line = rawLine
+            line = mdRegexReplace(line, pattern: "&nbsp;",
+                                  template: " ", caseInsensitive: true)
+            line = mdRegexReplace(line, pattern: "&quot;",
+                                  template: "\"", caseInsensitive: true)
+            line = mdRegexReplace(line, pattern: "&#0?39;|&apos;",
+                                  template: "'", caseInsensitive: true)
+            line = mdRegexReplace(line, pattern: "&lt;",
+                                  template: "<", caseInsensitive: true)
+            line = mdRegexReplace(line, pattern: "&gt;",
+                                  template: ">", caseInsensitive: true)
+            line = mdRegexReplace(line, pattern: "&amp;",
+                                  template: "&", caseInsensitive: true)
+            line = mdRegexReplace(line, pattern: "<br\\s*/?>",
+                                  template: "\n", caseInsensitive: true)
+            line = mdRegexReplace(
+                line, pattern: "</?(?:details|summary|div|p|span)>",
+                template: "\n", caseInsensitive: true)
+            line = mdRegexReplace(
+                line, pattern: "<(?:b|strong)>([\\s\\S]*?)</(?:b|strong)>",
+                template: "**$1**", caseInsensitive: true)
+            line = mdRegexReplace(
+                line, pattern: "<(?:i|em)>([\\s\\S]*?)</(?:i|em)>",
+                template: "*$1*", caseInsensitive: true)
+            line = mdRegexReplace(
+                line, pattern: "<code>([\\s\\S]*?)</code>",
+                template: "`$1`", caseInsensitive: true)
+            line = mdRegexReplace(
+                line, pattern: "<(?:s|del|strike)>([\\s\\S]*?)</(?:s|del|strike)>",
+                template: "~~$1~~", caseInsensitive: true)
+            // **<b>x</b>** 唔好變 ****x**** 亂嵌套（同 web）
+            line = mdRegexReplace(line,
+                                  pattern: "\\*\\*\\*\\*([^*]+)\\*\\*\\*\\*",
+                                  template: "**$1**")
+            kept.append(contentsOf: line.components(separatedBy: "\n"))
+        }
+        var out: [String] = []
+        fenceMark = nil
+        for line in kept {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let mark = trimmed.first
+                if fenceMark == nil {
+                    fenceMark = mark
+                } else if fenceMark == mark {
+                    fenceMark = nil
+                }
+                out.append(line)
+                continue
+            }
+            if fenceMark != nil {
+                out.append(line)
+                continue
+            }
+            var resolved = mdRegexReplace(
+                line, pattern: "\\[\\^([^\\]]+)\\]",
+                template: "〔註$1〕")
+            for (id, url) in refs {
+                let eid = NSRegularExpression.escapedPattern(for: id)
+                let safeURL = url.replacingOccurrences(of: "$",
+                                                       with: "\\$")
+                resolved = mdRegexReplace(
+                    resolved,
+                    pattern: "(!?\\[[^\\]]+\\])\\[" + eid + "\\]",
+                    template: "$1(" + safeURL + ")",
+                    caseInsensitive: true)
+                resolved = mdRegexReplace(
+                    resolved,
+                    pattern: "(!?\\[" + eid + "\\])\\[\\]",
+                    template: "$1(" + safeURL + ")",
+                    caseInsensitive: true)
+                resolved = mdRegexReplace(
+                    resolved,
+                    pattern: "(!?\\[" + eid + "\\])(?![(\\[])",
+                    template: "$1(" + safeURL + ")",
+                    caseInsensitive: true)
+            }
+            out.append(resolved)
+        }
+        for (id, note) in notes {
+            out.append("〔註" + id + "〕" + note)
+        }
+        return out
     }
 }
 

@@ -1626,6 +1626,16 @@ enum AccountBalanceCalculator {
                 if let hit = bankIdentityAliases[compact] {
                     return hit
                 }
+                // Overnight round246 fuzz：The Bank of
+                // East Asia, Limited／The Shanghai
+                // Commercial Bank Limited 剝完公司後綴
+                // 剩 the… 查唔到表，同本體拆身份
+                // （web 認到）；剝 the 後查到表先算。
+                if compact.hasPrefix("the"),
+                   let hit = bankIdentityAliases[
+                       String(compact.dropFirst(3))] {
+                    return hit
+                }
                 break
             }
         }
@@ -1634,6 +1644,13 @@ enum AccountBalanceCalculator {
             let remaining = String(
                 compact.dropLast(suffix.count))
             if let hit = bankIdentityAliases[remaining] {
+                return hit
+            }
+            // Round246：The … Bank 剝 bank 後剩
+            // the… 同上，剝 the 查到表先算。
+            if remaining.hasPrefix("the"),
+               let hit = bankIdentityAliases[
+                   String(remaining.dropFirst(3))] {
                 return hit
             }
         }
@@ -4525,14 +4542,28 @@ private struct BackupFlexibleBool: Decodable {
             // Round179：同上，字串版試算表寫法
             // （"1.0"／"y"／"✓" 對 "0.0"／"n"／"✗"）
             // 以前認唔到成份拒絕；未知字串照舊 throw。
+            // Round247：bool 字串跟返
+            // SettingsBoolPolicy（enable／t／
+            // 開啟／係／真／開住 對 disable／
+            // f／×／關閉／唔係／假／閂）——
+            // 以前備份寫「enabled」成份拒絕、
+            // Widget needsReview 寫「disabled」
+            // 當要核對；未知照舊 throw。
             case "true", "yes", "on", "1", "1.0", "y",
                  "✓", "✔", "是", "有",
-                 "啟用", "启用", "開", "开":
+                 "啟用", "启用", "開", "开",
+                 "enabled", "enable", "t", "開啟",
+                 "开启", "開啓", "係", "真",
+                 "開著", "开着", "開咗", "開住":
                 value = true
                 return
             case "false", "no", "off", "0", "0.0", "n",
                  "✗", "✘", "否", "冇", "無",
-                 "停用", "關", "关":
+                 "停用", "關", "关",
+                 "disabled", "disable", "f", "×",
+                 "關閉", "关闭", "唔係", "假",
+                 "關著", "关着", "閂", "熄",
+                 "閂咗", "關住", "关住":
                 value = false
                 return
             default:
@@ -4718,6 +4749,25 @@ private struct BackupFlexibleDouble: Decodable {
                            "韩元", "泰銖", "泰铢",
                            "台幣", "台币", "令吉",
                            "港幣", "港币", "港元",
+                           // Round247：簡體貨幣名前綴
+                           // （澳门币／缅甸元／瑞尔等，
+                           // Ching 貨幣欄一早認）以前
+                           // 解唔到成份拒絕／lossy 丟棄。
+                           "斯里兰卡卢比", "巴基斯坦卢比",
+                           "印度卢比", "菲律宾比索",
+                           "柬埔寨瑞尔", "孟加拉塔卡",
+                           "阿联酋迪拉姆", "匈牙利福林",
+                           "巴西雷亚尔", "南非兰特",
+                           "土耳其里拉", "捷克克朗",
+                           "科威特第纳尔", "巴林第纳尔",
+                           "阿曼里亚尔", "沙特里亚尔",
+                           "卡塔尔里亚尔", "墨西哥比索",
+                           "澳门币", "澳门元",
+                           "缅甸元", "汶莱元",
+                           "文莱元", "瑞尔", "雷亚尔",
+                           "兰特", "兹罗提", "缅元",
+                           "缅币", "汶币", "纽元",
+                           "日圆", "韩币", "泰币",
                            "元"] {
                 if cleaned.uppercased()
                     .hasPrefix(prefix) {
@@ -4726,10 +4776,26 @@ private struct BackupFlexibleDouble: Decodable {
                     break
                 }
             }
+            // Round247：數字欄貨幣代碼前綴
+            // （AUD／EUR／JPY 等支援代碼，
+            // Ching 金額標記一早認）以前淨認
+            // HKD／USD，試算表轉手「AUD12,800」
+            // 解唔到成份拒絕／lossy 丟棄。
             for prefix in ["HK$", "US$", "NT$",
                            "MOP$", "NZ$", "S$", "A$",
                            "C$", "R$", "HKD", "USD",
-                           "RM", "RP", "$", "¥", "€",
+                           "AUD", "EUR", "JPY", "CNY",
+                           "GBP", "KRW", "THB", "TWD",
+                           "SGD", "MOP", "VND", "CAD",
+                           "NZD", "CHF", "MYR", "PHP",
+                           "IDR", "INR", "AED", "KWD",
+                           "BHD", "OMR", "SEK", "NOK",
+                           "DKK", "PLN", "CZK", "HUF",
+                           "TRY", "ZAR", "MXN", "BRL",
+                           "SAR", "QAR", "LKR", "PKR",
+                           "BDT", "MMK", "KHR", "BND",
+                           "RMB", "RM", "RP",
+                           "$", "¥", "€",
                            "£", "₫", "₺", "ZŁ", "KČ",
                            "៛", "৳", "₹", "₱", "₩",
                            "฿"] {
@@ -4759,6 +4825,23 @@ private struct BackupFlexibleDouble: Decodable {
                            "巴林第納爾", "阿曼里亞爾",
                            "沙特里亞爾", "卡塔爾里亞爾",
                            "墨西哥比索", "瑞士法郎",
+                           // Round247：簡體貨幣名後綴
+                           // 同前綴一把尺，排淨「元」前。
+                           "斯里兰卡卢比", "巴基斯坦卢比",
+                           "印度卢比", "菲律宾比索",
+                           "柬埔寨瑞尔", "孟加拉塔卡",
+                           "阿联酋迪拉姆", "匈牙利福林",
+                           "巴西雷亚尔", "南非兰特",
+                           "土耳其里拉", "捷克克朗",
+                           "科威特第纳尔", "巴林第纳尔",
+                           "阿曼里亚尔", "沙特里亚尔",
+                           "卡塔尔里亚尔", "墨西哥比索",
+                           "澳门币", "澳门元",
+                           "缅甸元", "汶莱元",
+                           "文莱元", "瑞尔", "雷亚尔",
+                           "兰特", "兹罗提", "缅元",
+                           "缅币", "汶币", "纽元",
+                           "日圆", "韩币", "泰币",
                            "人民幣", "人民币",
                            "美元", "美金", "日圓",
                            "日元", "日幣", "歐元",
@@ -4781,7 +4864,18 @@ private struct BackupFlexibleDouble: Decodable {
                            "緬元", "緬幣", "汶幣",
                            "澳元", "加元", "紐元",
                            "港幣", "港币", "港元",
-                           "HKD", "USD", "MOP$", "NZ$",
+                           "HKD", "USD", "AUD", "EUR", "JPY", "CNY",
+                           "GBP", "KRW", "THB", "TWD",
+                           "SGD", "MOP", "VND", "CAD",
+                           "NZD", "CHF", "MYR", "PHP",
+                           "IDR", "INR", "AED", "KWD",
+                           "BHD", "OMR", "SEK", "NOK",
+                           "DKK", "PLN", "CZK", "HUF",
+                           "TRY", "ZAR", "MXN", "BRL",
+                           "SAR", "QAR", "LKR", "PKR",
+                           "BDT", "MMK", "KHR", "BND",
+                           "RMB", 
+                           "MOP$", "NZ$",
                            "HK$", "US$", "NT$", "S$",
                            "A$", "C$", "R$", "₫", "₺",
                            "៛", "৳", "₹", "₱", "₩",
@@ -5019,6 +5113,25 @@ private struct BackupFlexibleMinor: Decodable {
                            "韩元", "泰銖", "泰铢",
                            "台幣", "台币", "令吉",
                            "港幣", "港币", "港元",
+                           // Round247：簡體貨幣名前綴
+                           // （澳门币／缅甸元／瑞尔等，
+                           // Ching 貨幣欄一早認）以前
+                           // 解唔到成份拒絕／lossy 丟棄。
+                           "斯里兰卡卢比", "巴基斯坦卢比",
+                           "印度卢比", "菲律宾比索",
+                           "柬埔寨瑞尔", "孟加拉塔卡",
+                           "阿联酋迪拉姆", "匈牙利福林",
+                           "巴西雷亚尔", "南非兰特",
+                           "土耳其里拉", "捷克克朗",
+                           "科威特第纳尔", "巴林第纳尔",
+                           "阿曼里亚尔", "沙特里亚尔",
+                           "卡塔尔里亚尔", "墨西哥比索",
+                           "澳门币", "澳门元",
+                           "缅甸元", "汶莱元",
+                           "文莱元", "瑞尔", "雷亚尔",
+                           "兰特", "兹罗提", "缅元",
+                           "缅币", "汶币", "纽元",
+                           "日圆", "韩币", "泰币",
                            "元"] {
                 if cleaned.uppercased()
                     .hasPrefix(prefix) {
@@ -5027,10 +5140,26 @@ private struct BackupFlexibleMinor: Decodable {
                     break
                 }
             }
+            // Round247：數字欄貨幣代碼前綴
+            // （AUD／EUR／JPY 等支援代碼，
+            // Ching 金額標記一早認）以前淨認
+            // HKD／USD，試算表轉手「AUD12,800」
+            // 解唔到成份拒絕／lossy 丟棄。
             for prefix in ["HK$", "US$", "NT$",
                            "MOP$", "NZ$", "S$", "A$",
                            "C$", "R$", "HKD", "USD",
-                           "RM", "RP", "$", "¥", "€",
+                           "AUD", "EUR", "JPY", "CNY",
+                           "GBP", "KRW", "THB", "TWD",
+                           "SGD", "MOP", "VND", "CAD",
+                           "NZD", "CHF", "MYR", "PHP",
+                           "IDR", "INR", "AED", "KWD",
+                           "BHD", "OMR", "SEK", "NOK",
+                           "DKK", "PLN", "CZK", "HUF",
+                           "TRY", "ZAR", "MXN", "BRL",
+                           "SAR", "QAR", "LKR", "PKR",
+                           "BDT", "MMK", "KHR", "BND",
+                           "RMB", "RM", "RP",
+                           "$", "¥", "€",
                            "£", "₫", "₺", "ZŁ", "KČ",
                            "៛", "৳", "₹", "₱", "₩",
                            "฿"] {
@@ -5062,6 +5191,23 @@ private struct BackupFlexibleMinor: Decodable {
                            "巴林第納爾", "阿曼里亞爾",
                            "沙特里亞爾", "卡塔爾里亞爾",
                            "墨西哥比索", "瑞士法郎",
+                           // Round247：簡體貨幣名後綴
+                           // 同前綴一把尺，排淨「元」前。
+                           "斯里兰卡卢比", "巴基斯坦卢比",
+                           "印度卢比", "菲律宾比索",
+                           "柬埔寨瑞尔", "孟加拉塔卡",
+                           "阿联酋迪拉姆", "匈牙利福林",
+                           "巴西雷亚尔", "南非兰特",
+                           "土耳其里拉", "捷克克朗",
+                           "科威特第纳尔", "巴林第纳尔",
+                           "阿曼里亚尔", "沙特里亚尔",
+                           "卡塔尔里亚尔", "墨西哥比索",
+                           "澳门币", "澳门元",
+                           "缅甸元", "汶莱元",
+                           "文莱元", "瑞尔", "雷亚尔",
+                           "兰特", "兹罗提", "缅元",
+                           "缅币", "汶币", "纽元",
+                           "日圆", "韩币", "泰币",
                            "人民幣", "人民币",
                            "美元", "美金", "日圓",
                            "日元", "日幣", "歐元",
@@ -5084,7 +5230,18 @@ private struct BackupFlexibleMinor: Decodable {
                            "緬元", "緬幣", "汶幣",
                            "澳元", "加元", "紐元",
                            "港幣", "港币", "港元",
-                           "HKD", "USD", "MOP$", "NZ$",
+                           "HKD", "USD", "AUD", "EUR", "JPY", "CNY",
+                           "GBP", "KRW", "THB", "TWD",
+                           "SGD", "MOP", "VND", "CAD",
+                           "NZD", "CHF", "MYR", "PHP",
+                           "IDR", "INR", "AED", "KWD",
+                           "BHD", "OMR", "SEK", "NOK",
+                           "DKK", "PLN", "CZK", "HUF",
+                           "TRY", "ZAR", "MXN", "BRL",
+                           "SAR", "QAR", "LKR", "PKR",
+                           "BDT", "MMK", "KHR", "BND",
+                           "RMB", 
+                           "MOP$", "NZ$",
                            "HK$", "US$", "NT$", "S$",
                            "A$", "C$", "R$", "₫", "₺",
                            "៛", "৳", "₹", "₱", "₩",
@@ -8270,9 +8427,9 @@ enum StatementImporter {
                "SWISS FRANCS", "SWISS FRANC",
                "TAIWAN DOLLARS",
                "TAIWAN DOLLAR",
-               "MALAYSIAN RINGGIT",
-               "THAI BAHT", "SOUTH KOREAN WON",
-               "JAPANESE YEN", "CHINESE YUAN",
+               "MALAYSIAN RINGGITS", "MALAYSIAN RINGGIT",
+               "THAI BAHTS", "THAI BAHT", "SOUTH KOREAN WONS", "SOUTH KOREAN WON",
+               "JAPANESE YENS", "JAPANESE YEN", "CHINESE YUANS", "CHINESE YUAN",
                "BRITISH POUNDS",
                "BRITISH POUND",
                "POUND STERLING",
@@ -9382,9 +9539,9 @@ enum StatementImporter {
                       "SWISS FRANCS", "SWISS FRANC",
                       "TAIWAN DOLLARS",
                       "TAIWAN DOLLAR",
-                      "MALAYSIAN RINGGIT",
-                      "THAI BAHT", "SOUTH KOREAN WON",
-                      "JAPANESE YEN", "CHINESE YUAN",
+                      "MALAYSIAN RINGGITS", "MALAYSIAN RINGGIT",
+                      "THAI BAHTS", "THAI BAHT", "SOUTH KOREAN WONS", "SOUTH KOREAN WON",
+                      "JAPANESE YENS", "JAPANESE YEN", "CHINESE YUANS", "CHINESE YUAN",
                       "BRITISH POUNDS",
                       "BRITISH POUND",
                       "POUND STERLING",
