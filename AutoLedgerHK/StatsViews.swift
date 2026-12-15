@@ -2081,6 +2081,9 @@ struct AccountsView: View {
     private struct AccountBalance: Identifiable {
         var name: String
         var balance: Int
+        // Round158 fuzz：未飽和結餘跟埋入嚟，總數 totals()
+        // 先跟真額加，唔好 mapping 嗰陣跌返飽和 Int。
+        var doubleBalance: Double? = nil
         var id: String { name }
     }
 
@@ -2091,7 +2094,7 @@ struct AccountsView: View {
         let calculated = AccountBalanceCalculator.balances(
             transactions: ledgerTransactions,
             knownAccounts: AccountBalanceCalculator.presetAccounts + customAccounts
-        ).map { AccountBalance(name: $0.name, balance: $0.balanceMinor) }
+        ).map { AccountBalance(name: $0.name, balance: $0.balanceMinor, doubleBalance: $0.doubleBalanceMinor) }
         if hideBalances {
             // Round10：隱藏結餘嗰陣唔可以按結餘排序——次序本身就洩露邊個戶口多錢。
             let presetOrder = AccountBalanceCalculator.presetAccounts
@@ -2116,7 +2119,8 @@ struct AccountsView: View {
         let totals = AccountBalanceCalculator.totals(
             balances: currentBalances.map {
                 AccountBalanceCalculator.Balance(
-                    name: $0.name, balanceMinor: $0.balance)
+                    name: $0.name, balanceMinor: $0.balance,
+                    doubleBalanceMinor: $0.doubleBalance)
             })
         let netAssets = totals.netMinor
         let totalAssets = totals.assetsMinor

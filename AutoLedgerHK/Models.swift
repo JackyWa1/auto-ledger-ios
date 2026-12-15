@@ -2763,6 +2763,58 @@ extension TransactionImporter {
             .hasPrefix("recurring-")
     }
 
+    /// Round159：銀行 keeper 合併 generated candidate 之後，
+    /// generated 嘅 recurring 指紋本身會隨 candidate 丟棄——
+    /// 之後分唔開「產生器重跑同一規則」同「第二條同額同商戶
+    /// 訂閱（第二條電話線）嘅 generated candidate」，兩者以前
+    /// 一律行訂閱路徑俾 keeper 食咗，第二條線靜靜唔見
+    /// （Round151／155 只擋 generated keeper 食銀行 candidate，
+    /// 銀行 keeper 呢邊係對稱漏網）。合併嗰陣將 generated
+    /// 指紋嘅穩定 hash 寫入備註標記段
+    /// （「定期交易自動產生：<hash>」，noteHasMarker 前綴規則
+    /// 照認、拆件清洗照剝走成段）；之後 candidate generated
+    /// hash 相同先係重跑照合併，唔同就係另一條訂閱入待確認。
+    /// 舊 keeper 冇 hash（升級前合併）維持舊行為：generated
+    /// candidate 照合併（重跑唔變兩筆），唔估佢係邊條線。
+    static func recurringFingerprintHash(
+        _ fingerprint: String
+    ) -> String {
+        NotificationHelper.stableHashHex(
+            LedgerSearch.strippingInvisibleFormatCharacters(
+                fingerprint)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased())
+    }
+
+    static func mergedRecurringFingerprintHash(
+        _ note: String
+    ) -> String? {
+        for segment in note.components(
+            separatedBy: CharacterSet(charactersIn: "・;；\n")) {
+            let trimmed = segment.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            for separator in ["：", ":"] {
+                let prefix = "定期交易自動產生" + separator
+                if trimmed.hasPrefix(prefix) {
+                    let hash = String(trimmed.dropFirst(
+                        prefix.count))
+                        .trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                        .lowercased()
+                    if !hash.isEmpty,
+                       hash.allSatisfy({
+                           $0.isASCII
+                               && ($0.isNumber
+                                   || ("a"..."f").contains($0))
+                       }) {
+                        return hash
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     /// 同一筆消費同時有點卡同通知，合併唔重複入。四條路徑：
     /// (1) 舊路徑（OvernightD 收窄）：金額／貨幣／方向相同、10 分鐘內，
     ///     要有商戶證據，仲要有「唔同來源」證據——sender 唔同、得
@@ -2993,6 +3045,33 @@ extension TransactionImporter {
             // candidate 對銀行 keeper 唔受影響（嗰邊
             // existing 唔係 recurring 指紋）。
             if alreadyMergedGeneratedKeeper { continue }
+            // Round159：對稱漏網——銀行 keeper 已經合併過
+            // generated（備註雙標記、指紋唔係 recurring-）
+            // 之後，(a) 第二條訂閱嘅 generated candidate 照行
+            // 訂閱路徑俾食；(b) 第二條線銀行扣款只要 sender
+            // 唔同兼 30 分鐘內，照俾 crossSource 食。keeper
+            // 已經代表 generated＋銀行兩個來源，之後任何
+            // candidate 都係新一筆，唯獨產生器重跑同一規則
+            // （hash 對得返，見 mergedRecurringFingerprintHash）
+            // 先照合併；舊 keeper 冇 hash 嗰陣 generated
+            // candidate 維持舊行為（重跑唔變兩筆），銀行
+            // candidate 一律入待確認（同 Round155 取捨一致：
+            // 寧入多一筆俾用戶忽略，唔靜默食真扣款）。
+            let alreadyMergedBankKeeper =
+                !hasRecurringFingerprint(existing)
+                && noteHasMarker(existing.note, "定期交易自動產生")
+                && noteHasMarker(existing.note, "已合併重複通知")
+            if alreadyMergedBankKeeper {
+                let recordedHash =
+                    mergedRecurringFingerprintHash(existing.note)
+                let isGeneratorRerun =
+                    hasRecurringFingerprint(candidate)
+                    && (recordedHash == nil
+                        || recordedHash
+                            == recurringFingerprintHash(
+                                candidate.fingerprint))
+                if !isGeneratorRerun { continue }
+            }
             let subscriptionMerge = hasRecurringFingerprint(existing)
                     != hasRecurringFingerprint(candidate)
                 && sameDirection
@@ -3249,8 +3328,18 @@ extension TransactionImporter {
                     // 保留嗰筆係銀行紀錄嗰陣都帶住訂閱標記，俾清掃／
                     // 產生器重跑認得出已經合併過（OvernightD：標記本身
                     // 唔再令佢可以再食同日第二筆銀行通知）。
+                    // Round159：candidate 係 generated 嗰陣標記段
+                    // 帶埋佢指紋 hash，之後分得開重跑同第二條
+                    // 訂閱（見 mergedRecurringFingerprintHash）；
+                    // existing 本身係 generated 就唔使（指紋仲喺度）。
+                    let marker = hasRecurringFingerprint(candidate)
+                        && !hasRecurringFingerprint(existing)
+                        ? "定期交易自動產生："
+                            + recurringFingerprintHash(
+                                candidate.fingerprint)
+                        : "定期交易自動產生"
                     existing.note = existing.note.isEmpty
-                        ? "定期交易自動產生" : existing.note + "・定期交易自動產生"
+                        ? marker : existing.note + "・" + marker
                 }
                 if !noteHasMarker(existing.note, "已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
@@ -3372,6 +3461,19 @@ extension TransactionImporter {
                             candidate: generated.createdAt,
                             calendar: calendar)
                         && !(other.status == .confirmed && generated.status == .confirmed)
+                        // Round159：對手係已合併 generated 嘅
+                        // 銀行 keeper（雙標記）嗰陣，hash 唔同
+                        // 嘅 generated 係第二條訂閱，唔可以俾
+                        // 清掃配返 keeper 掉垃圾桶；hash 相同
+                        // （重跑 duplicate）／舊 keeper 冇 hash
+                        // 照舊合併（見 mergeDuplicateIfNeeded）。
+                        && !(noteHasMarker(other.note, "定期交易自動產生")
+                            && noteHasMarker(other.note, "已合併重複通知")
+                            && mergedRecurringFingerprintHash(other.note)
+                                .map {
+                                    $0 != recurringFingerprintHash(
+                                        generated.fingerprint)
+                                } ?? false)
                 }
                 .min {
                     let firstInterval = abs($0.createdAt.timeIntervalSince(generated.createdAt))
@@ -3410,8 +3512,18 @@ extension TransactionImporter {
                 keeper.needsReview = true
             }
             if !noteHasMarker(keeper.note, "定期交易自動產生") {
+                // Round159：keeper 係銀行嗰筆嗰陣標記段帶
+                // generated 指紋 hash（同 mergeDuplicateIfNeeded
+                // 一把尺），之後第二條訂閱 generated 唔會俾
+                // 清掃／merge 食咗；keeper 本身係 generated
+                // 就唔使（指紋仲喺度）。
+                let marker = keeper === generated
+                    ? "定期交易自動產生"
+                    : "定期交易自動產生："
+                        + recurringFingerprintHash(
+                            generated.fingerprint)
                 keeper.note = keeper.note.isEmpty
-                    ? "定期交易自動產生" : keeper.note + "・定期交易自動產生"
+                    ? marker : keeper.note + "・" + marker
             }
             if !noteHasMarker(keeper.note, "已合併重複通知") {
                 keeper.note = keeper.note.isEmpty

@@ -817,6 +817,15 @@ enum WidgetSnapshot {
             // 同一修復）。有孖生跡象（occurrence >0 或
             // exact 同秒多筆）或者 exact 完全冇，先全表
             // 掃清洗等值補齊；單筆 occurrence 0 唔掃。
+            // Round159：occurrence 0 都要掃——變體指紋孖生
+            // 筆排 occurrence 0、乾淨嗰筆排 1 嗰陣，用戶喺
+            // widget 處理變體嗰筆，queue 只帶清洗版指紋，
+            // exact fetch 淨拎到乾淨嗰筆（同秒得一筆、
+            // occurrence 0），舊條件唔掃，queuedWidgetMatch
+            // 就揀咗乾淨孖生筆確認／忽略錯筆。只要動作帶
+            // occurrence（快照編號語意）就補齊成個池；
+            // fallback 全表 fetch 有 cache，一次套用最多掃
+            // 一次。冇 occurrence 嘅舊 queue 維持舊行為。
             let exactSameSecondCount = action.date.map { date in
                 matches.filter {
                     $0.createdAt.timeIntervalSince1970.rounded()
@@ -824,7 +833,7 @@ enum WidgetSnapshot {
                 }.count
             } ?? 0
             if matches.isEmpty
-                || (action.occurrence ?? 0) > 0
+                || action.occurrence != nil
                 || exactSameSecondCount > 1 {
                 if fallbackTransactions == nil {
                     guard let fallback = try? context.fetch(

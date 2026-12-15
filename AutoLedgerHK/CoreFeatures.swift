@@ -1413,6 +1413,15 @@ enum AccountBalanceCalculator {
     struct Balance: Identifiable, Equatable {
         var name: String
         var balanceMinor: Int
+        /// Round158 fuzz：未飽和結餘（排序／總資產／淨值用）。
+        /// balanceMinor 飽和到 Int.max 之後，兩戶口真額差一倍
+        /// 都同值，排序跟名唔跟真額；總數飽和逐個加又次序
+        /// 依賴（Int.max+Int.max 飽和再加 Int.min 出 -1，
+        /// 調轉次序出 Int.max-1）。
+        var doubleBalanceMinor: Double? = nil
+        var effectiveDoubleBalance: Double {
+            doubleBalanceMinor ?? Double(balanceMinor)
+        }
         var id: String { name }
     }
 
@@ -2174,10 +2183,13 @@ enum AccountBalanceCalculator {
             .map { Balance(
                 name: displayNames[$0.key] ?? $0.key,
                 balanceMinor: FeatureStore.saturatingInt(
-                    fromDouble: $0.value)) }
+                    fromDouble: $0.value),
+                doubleBalanceMinor: $0.value) }
             .sorted {
-                if $0.balanceMinor != $1.balanceMinor {
-                    return $0.balanceMinor > $1.balanceMinor
+                if $0.effectiveDoubleBalance
+                    != $1.effectiveDoubleBalance {
+                    return $0.effectiveDoubleBalance
+                        > $1.effectiveDoubleBalance
                 }
                 return $0.name < $1.name
             }
@@ -2271,9 +2283,10 @@ enum AccountBalanceCalculator {
         openingBalances: [String: Int] = FeatureStore.openingBalances,
         referenceDate: Date = Date()
     ) -> Int {
-        balances(transactions: transactions, openingBalances: openingBalances,
-                 referenceDate: referenceDate)
-            .reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
+        totals(balances: balances(
+            transactions: transactions,
+            openingBalances: openingBalances,
+            referenceDate: referenceDate)).netMinor
     }
 
     /// Overnight round10：戶口頁總資產／負債／淨值飽和加總。
@@ -2282,22 +2295,27 @@ enum AccountBalanceCalculator {
     /// 同 LocalAI 已經飽和嘅版本亦對唔上。正常數值結果不變。
     static func totals(balances: [Balance])
         -> (netMinor: Int, assetsMinor: Int, liabilitiesMinor: Int) {
-        var net = 0
-        var assets = 0
-        var liabilities = 0
+        // Round158 fuzz：Double 累計、最後先飽和（同 round78
+        // 統計／round146 結餘一把尺）——飽和 Int 逐個加次序
+        // 依賴：[Int.max, Int.max, Int.min] 出 -1，調轉次序
+        // 出 Int.max-1，戶口頁淨值跟排序次序跳。
+        var net = 0.0
+        var assets = 0.0
+        var liabilities = 0.0
         for balance in balances {
-            net = FeatureStore.saturatingAddMinor(net, balance.balanceMinor)
-            if balance.balanceMinor > 0 {
-                assets = FeatureStore.saturatingAddMinor(
-                    assets, balance.balanceMinor)
-            } else if balance.balanceMinor < 0 {
-                liabilities = FeatureStore.saturatingAddMinor(
-                    liabilities,
-                    FeatureStore.saturatingSubtractMinor(
-                        0, balance.balanceMinor))
+            let value = balance.effectiveDoubleBalance
+            guard !value.isNaN else { continue }
+            net += value
+            if value > 0 {
+                assets += value
+            } else if value < 0 {
+                liabilities += -value
             }
         }
-        return (net, assets, liabilities)
+        return (
+            FeatureStore.saturatingInt(fromDouble: net),
+            FeatureStore.saturatingInt(fromDouble: assets),
+            FeatureStore.saturatingInt(fromDouble: liabilities))
     }
 
     /// Overnight round10：交易係咪屬於呢個戶口（詳情列表用）。
@@ -2487,7 +2505,10 @@ enum ForecastCalculator {
         let mean = sum.isFinite
             ? sum / count
             : doubleSamples.reduce(0.0) { $0 + $1 / count }
-        return mean.isFinite ? mean.rounded(.towardZero) : 0
+        // Round158 fuzz：樣本係 +inf（損壞 caller）以前平均回 0、
+        // 預測變零；inf 照留俾 saturatingInt 夾 Int.max，NaN
+        // （+inf 同 -inf 相抵）先回 0。
+        return mean.isNaN ? 0 : mean.rounded(.towardZero)
     }
 
     /// 預測嗰邊取較大：平均 vs 今月已計＋未到期定期，
@@ -2496,7 +2517,15 @@ enum ForecastCalculator {
     static func doublePredictedMinor(
         average: Double, current: Double, remaining: Double
     ) -> Double {
-        max(average, current + remaining)
+        // Round158 fuzz：NaN 邊以前 max() 跟參數次序回 NaN，
+        // 預測／結餘成個變 NaN 再飽和做 0；NaN 邊當冇數，
+        // 另一邊照計，兩邊都 NaN 先回 0。
+        let averageSide = average.isNaN
+            ? -Double.infinity : average
+        let currentSide = (current + remaining).isNaN
+            ? -Double.infinity : current + remaining
+        let result = max(averageSide, currentSide)
+        return result == -Double.infinity ? 0 : result
     }
 
     static func summary(transactions: [LedgerTransaction],
@@ -3297,7 +3326,15 @@ enum NotificationHelper {
             // 通知互相取代、異常 marker 當已提醒。
             // hash 值再變，舊 marker 最多再提醒一次
             // （同 Round140／151 改身份取捨）。
-            transaction.tags
+            transaction.tags,
+            // Round159：aiSuggestedCategoryRaw 以前唔入
+            // 身份——同 fingerprint 同毫秒、其他欄全同、
+            // 淨係 AI 建議分類唔同嘅兩筆真交易（分類同
+            // 係「其他」、建議一個餐飲一個交通）通知互相
+            // 取代、異常 marker 當已提醒，同 Round155
+            // tags 同一類漏網。hash 值再變，舊 marker
+            // 最多再提醒一次（同 Round140／151／155 取捨）。
+            transaction.aiSuggestedCategoryRaw
         ]
         // Round151：欄位逐個加長度前綴先 hash——以前用
         // \u{1} 直駁，商戶／備註夾住 \u{1} 嗰陣欄位邊界
@@ -6328,11 +6365,25 @@ enum BackupHelper {
                     itemFingerprint] ?? 0
                 consumedByFingerprint[itemFingerprint] = consumed + 1
                 let current = queue[consumed]
+                // Round159：配對到嘅舊筆指紋可能係變體寫法
+                // （夾零寬／padded／超長原文，Round155 索引
+                // 清洗先對得返）——以前還原完儲存指紋照舊
+                // 變體，標籤 sidecar 用備份清洗版做 key
+                // 掛唔返嗰筆（TagStore exact 查指紋）、之後
+                // CSV／capture exact 去重亦對唔上。配對成功
+                // 就 canonicalize 做備份嗰個身份，標籤同
+                // 之後所有 exact 路徑同一把尺。
+                let fingerprintCanonicalized =
+                    current.fingerprint != itemFingerprint
+                if fingerprintCanonicalized {
+                    current.fingerprint = itemFingerprint
+                }
                 if mode == .overwrite {
                     // 覆寫：同指紋全欄同步備份編輯（見 applyOverwrite）。
                     // 備份以外嘅交易唔刪，單帳本備份唔會誤刪其他帳本。
                     if applyOverwrite(item, to: current,
-                                      ledgerDisplayNames: ledgerDisplayNames) {
+                                      ledgerDisplayNames: ledgerDisplayNames)
+                        || fingerprintCanonicalized {
                         updated += 1
                     }
                     continue
@@ -6343,7 +6394,7 @@ enum BackupHelper {
                 // 冇 updatedAt 唔可以 last-write-wins（舊備份會還原
                 // 走新修改），只套用唔會遺失資訊嘅單向更新：
                 // 待確認→已確認、未刪→已刪、AA 資料空→有。
-                var changed = false
+                var changed = fingerprintCanonicalized
                 if current.status == .pending,
                    TransactionStatus(rawValue: item.statusRaw) == .confirmed {
                     current.status = .confirmed
@@ -6727,8 +6778,21 @@ enum StatementImporter {
             FetchDescriptor<LedgerTransaction>()) else {
             return UserFacingError.message(.importRead)
         }
+        // Round159：索引 key 跟備份清洗同一把尺——庫入面
+        // 舊交易指紋夾零寬／padded（損壞匯入／舊備份還原）
+        // 以前 exact key 對唔上 CSV 乾淨指紋，同一檔再匯入
+        // 成筆重複（備份還原 Round155 修咗，月結單漏咗）。
+        // 實際儲存指紋另排 queue：標籤 sidecar 要掛返嗰筆
+        // 真指紋（TagStore exact 查），唔好掛清洗版掛唔到。
+        var remainingActualFingerprints: [String: [String]] = [:]
+        var consumedActualFingerprints: [String: Int] = [:]
         for transaction in existingTransactions {
-            remainingFingerprints[transaction.fingerprint, default: 0] += 1
+            let key = BackupHelper.cleanedBackupFingerprint(
+                transaction.fingerprint)
+            guard !key.isEmpty else { continue }
+            remainingFingerprints[key, default: 0] += 1
+            remainingActualFingerprints[key, default: []]
+                .append(transaction.fingerprint)
         }
         if startIndex >= lines.count {
             return AppLanguage.text("檔案得表頭，冇交易行，冇匯入任何數據。請確認揀啱月份嘅月結單再試。", "The file only has a header and no transaction rows — nothing was imported. Check you picked the right month's statement and try again.")
@@ -6829,7 +6893,19 @@ enum StatementImporter {
             // 去重跳過就唔見。save 成功先寫 sidecar。
             let rowTags = BackupHelper.decodeTags(parsed.tags)
             if !rowTags.isEmpty {
-                let tagKey = duplicateFingerprint ?? fingerprint
+                // Round159：重複行標籤掛返庫入面嗰筆嘅實際
+                // 指紋（可能係變體寫法，見索引清洗），唔好
+                // 掛清洗版 key 令標籤喺 UI 唔見。
+                var tagKey = duplicateFingerprint ?? fingerprint
+                if let duplicateFingerprint,
+                   let actualQueue = remainingActualFingerprints[
+                       duplicateFingerprint] {
+                    let consumed = consumedActualFingerprints[
+                        duplicateFingerprint] ?? 0
+                    if consumed < actualQueue.count {
+                        tagKey = actualQueue[consumed]
+                    }
+                }
                 var merged = importedTags[tagKey] ?? []
                 for tag in rowTags where !merged.contains(tag) {
                     merged.append(tag)
@@ -6841,6 +6917,8 @@ enum StatementImporter {
                 if (remainingFingerprints[duplicateFingerprint] ?? 0) > 0 {
                     remainingFingerprints[duplicateFingerprint,
                                           default: 0] -= 1
+                    consumedActualFingerprints[duplicateFingerprint,
+                                               default: 0] += 1
                 }
                 duplicates += 1
                 continue
@@ -7607,7 +7685,16 @@ enum StatementImporter {
     /// 匯出指紋欄消毒：空白／超長／含空白字元當冇指紋欄，
     /// 跌返月結單指紋，唔俾損壞 CSV 寫入古怪身份。
     static func sanitizedExportedFingerprint(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Round159：指紋欄夾零寬／不可見字元以前原樣入庫
+        // （唔係 whitespace，守衛擋唔到）——同庫入面乾淨
+        // 版對唔上，匯出再匯入成筆重複，標籤 key 亦掛錯。
+        // 跟備份清洗同一把尺（剝不可見＋trim）先驗長度／
+        // 內部空白；淨不可見變空當冇指紋欄，跌返月結單
+        // 指紋。超長清洗版唔行 backup-long hash（匯出指紋
+        // 上限 256，超咗當唔合格照舊）。
+        let trimmed = LedgerSearch
+            .strippingInvisibleFormatCharacters(raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 256,
               trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
         else { return nil }
@@ -13870,15 +13957,14 @@ enum LocalAIAnswer {
         // 同戶口頁可以差一筆轉出外部嘅錢。
         if isNetAssetsQuestion(query) {
             let balances = AccountBalanceCalculator.balances(transactions: transactions, referenceDate: now)
-            let netAssets = balances.reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
+            // Round158 fuzz：同戶口頁 totals() 一把尺（未飽和
+            // Double 加總），唔好飽和逐個加次序依賴。
+            let balanceTotals = AccountBalanceCalculator.totals(
+                balances: balances)
+            let netAssets = balanceTotals.netMinor
             if query.contains("總資產") || query.contains("total assets") {
-                let assets = balances.filter { $0.balanceMinor > 0 }
-                    .reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
-                let liabilities = balances.filter { $0.balanceMinor < 0 }
-                    .reduce(0) {
-                        FeatureStore.saturatingAddMinor(
-                            $0, FeatureStore.saturatingSubtractMinor(0, $1.balanceMinor))
-                    }
+                let assets = balanceTotals.assetsMinor
+                let liabilities = balanceTotals.liabilitiesMinor
                 if en {
                     return "Total assets " + FeatureStore.maskedBalanceText(assets)
                         + ", liabilities " + FeatureStore.maskedBalanceText(liabilities)
@@ -13926,12 +14012,10 @@ enum LocalAIAnswer {
                 return "帳目入面冇「" + unknown + "」呢個戶口，答唔到佢嘅結餘。你可以問我淨資產，或者喺戶口頁核對戶口名。"
             }
             let balances = AccountBalanceCalculator.balances(transactions: transactions, referenceDate: now)
-            let netAssets = balances.reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
-            let liabilities = balances.filter { $0.balanceMinor < 0 }
-                .reduce(0) {
-                    FeatureStore.saturatingAddMinor(
-                        $0, FeatureStore.saturatingSubtractMinor(0, $1.balanceMinor))
-                }
+            let balanceTotals = AccountBalanceCalculator.totals(
+                balances: balances)
+            let netAssets = balanceTotals.netMinor
+            let liabilities = balanceTotals.liabilitiesMinor
             if en {
                 return "Your total balance (net assets) is " + FeatureStore.maskedBalanceText(netAssets)
                     + (liabilities > 0 ? ", with liabilities of " + FeatureStore.maskedBalanceText(liabilities) : "") + "."
@@ -13953,12 +14037,8 @@ enum LocalAIAnswer {
             || query.contains("due date") {
             let balances = AccountBalanceCalculator.balances(
                 transactions: transactions, referenceDate: now)
-            let liabilities = balances.filter { $0.balanceMinor < 0 }
-                .reduce(0) {
-                    FeatureStore.saturatingAddMinor(
-                        $0, FeatureStore.saturatingSubtractMinor(
-                            0, $1.balanceMinor))
-                }
+            let liabilities = AccountBalanceCalculator.totals(
+                balances: balances).liabilitiesMinor
             if en {
                 return liabilities > 0
                     ? "You currently owe " + FeatureStore.maskedBalanceText(liabilities) + " in total (negative account balances). For exact due dates, check the credit card repayment reminders."

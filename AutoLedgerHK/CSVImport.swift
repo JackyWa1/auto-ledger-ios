@@ -2342,7 +2342,23 @@ enum ChingCSVImporter {
         // 以前 Set 語義：同檔相同行第二筆判重複。
         var fresh: [ChingCSVRow] = []
         var duplicates = 0
-        if var remaining = existingFingerprintCounts {
+        // Round159：現有指紋索引 key 跟備份清洗同一把尺——
+        // 庫入面舊交易指紋夾零寬／padded 以前 exact key 對
+        // 唔上 Ching 行乾淨指紋，同一檔再匯入成筆重複
+        // （月結單／備份還原同一漏網，Ching 呢邊補返）。
+        // caller 傳 exact key 照收，呢度合併清洗後筆數。
+        let cleanedCounts = existingFingerprintCounts.map { counts in
+            var cleaned: [String: Int] = [:]
+            for (fingerprint, count) in counts {
+                let key = BackupHelper.cleanedBackupFingerprint(
+                    fingerprint)
+                if !key.isEmpty {
+                    cleaned[key, default: 0] += count
+                }
+            }
+            return cleaned
+        }
+        if var remaining = cleanedCounts {
             for row in rows {
                 // 新舊指紋任何一個有剩餘筆數都當重複（舊版匯入
                 // 存嘅係舊指紋），扣一筆。
@@ -2356,7 +2372,9 @@ enum ChingCSVImporter {
                 }
             }
         } else {
-            var seen = existingFingerprints
+            var seen = Set(existingFingerprints.map {
+                BackupHelper.cleanedBackupFingerprint($0)
+            }.filter { !$0.isEmpty })
             for row in rows {
                 if row.allFingerprints.contains(where: {
                     seen.contains($0)
@@ -2488,7 +2506,13 @@ enum ChingCSVImporter {
         // 已經夠，照樣全部跳過。
         var remaining: [String: Int] = [:]
         for transaction in existing {
-            remaining[transaction.fingerprint, default: 0] += 1
+            // Round159：同 preview 一把尺，索引 key 清洗
+            // （見 preview），變體指紋舊筆照擋再匯入。
+            let key = BackupHelper.cleanedBackupFingerprint(
+                transaction.fingerprint)
+            if !key.isEmpty {
+                remaining[key, default: 0] += 1
+            }
         }
         // 帳本名正規化：padding 帳本名入嘅交易會變孤兒。
         let normalizedLedger = FeatureStore.normalizedLedgerName(ledgerName)

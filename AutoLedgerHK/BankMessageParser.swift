@@ -546,6 +546,13 @@ enum BankMessageParser {
         if isRound153PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係凍結／指示／上限狀態通知，未有實際交易，已忽略", "Looks like a freeze / instruction / cap status notice — ignored")), .failedOrDue)
         }
+        // Round157 corpus21：工傷補償評估須支付／買家尚未付款
+        // 自動取消／提現申請已提交預計到賬／中獎未領取請領取／
+        // 英文 standing instruction・autopay 失敗／支票 uncleared
+        // 待兌現／保單保障額免賠額，錢未郁以前靜默入帳。
+        if isRound157PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係評估／未付款／申請／未領取狀態通知，未有實際交易，已忽略", "Looks like an assessment / unpaid / application / unclaimed status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2142,6 +2149,40 @@ enum BankMessageParser {
            containsAny(lower, ["已扣除", "中扣除", "扣除",
                                "已扣賬", "已扣款"]) {
             direction = .expense
+            directionAmbiguous = false
+        }
+        // Round157 corpus21：二手賣出買家付款扣平台佣金後實收
+        // 已存入係收入（上面平台佣金支出覆寫以前拗反，入帳
+        // 金額係實收嗰截）；按金扣費用後餘款已退回係收入；
+        // 自願性強積金供款從銀行戶口扣除係轉賬；貸款撥款已
+        // 存入係收入（批核／按揭放款守衛喺前面照忽略）。
+        if containsAny(lower, ["賣出", "卖出", "出售"]),
+           containsAny(lower, ["買家付款", "买家付款",
+                               "買家已付款", "买家已付款"]),
+           containsAny(lower, ["實收", "实收", "已存入",
+                               "已入賬", "已入帳"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["餘款", "余款"]),
+           containsAny(lower, ["已退回", "已退還", "已退还"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["自願性強積金", "自愿性强积金",
+                               "自願強積金", "自愿强积金",
+                               "可扣稅自願性供款",
+                               "可扣税自愿性供款"]),
+           containsAny(lower, ["已扣除", "扣除", "已扣賬",
+                               "已付款", "付款成功"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["貸款撥款", "贷款拨款",
+                               "貸款已撥款", "贷款已拨款"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳"]),
+           !containsAny(lower, ["按揭", "律師樓", "律师楼"]) {
+            direction = .income
             directionAmbiguous = false
         }
         // Overnight round65：慈善義賣收入／交通補助已發放
@@ -7465,8 +7506,11 @@ enum BankMessageParser {
         // +40 會令總額贏）；貸款已發放存入夾每月還款
         // 下月開始，入帳係貸款額，未來還款額唔加分。
         // 兩組排喺 netPayKeywords 之前，距離相同先贏。
+        // Round157 corpus21：按金扣治療／損壞／住院費用後
+        // 「餘款」已退回同餘額寫法一樣，入帳係餘款嗰截，
+        // 唔係按金總額。
         let hasDepositRefundBalance = containsAny(fullLower, [
-            "餘額", "余额"
+            "餘額", "余额", "餘款", "余款"
         ]) && containsAny(fullLower, [
             "已退回", "已退還", "退回戶口", "退回你的"
         ])
@@ -7491,7 +7535,8 @@ enum BankMessageParser {
         let labelGroups: [(keywords: [String], delta: Int)] = [
             // 餘額本身俾 balanceKeywords 扣 80 分，要
             // +120 先贏到按金總額（退回餘額唔係結餘快照）。
-            (hasDepositRefundBalance ? ["餘額", "余额"] : [], 120),
+            (hasDepositRefundBalance ? ["餘額", "余额",
+                                         "餘款", "余款"] : [], 120),
             (hasDepositRefundBalance ? ["按金", "押金"] : [], -40),
             (hasFutureRepaymentLabel
                 ? ["每月還款", "每月供款", "monthly repayment"]
@@ -7508,6 +7553,42 @@ enum BankMessageParser {
                 : [], -40),
             (hasPaidTailLabel ? ["已付訂金", "已付金額", "已付按金",
                                  "訂金", "订金"] : [], -40),
+            // Round157 corpus21：訂金／第一期已付款夾其後
+            // 住宿合共／集資總額（總額未俾、冇尾數明細），
+            // 入帳係俾咗嘅訂金／第一期，唔係總額（以前合共
+            // +40 同訂金 -40 令總額贏）。訂金＋尾數＋合共
+            // 入帳合共嘅既有口徑唔入呢度。
+            ((containsAny(fullLower, ["訂金", "订金", "首期",
+                                       "第一期", "第二期",
+                                       "第三期"])
+              && containsAny(fullLower, ["已付款", "已繳付",
+                                          "已缴付", "付款成功",
+                                          "繳付成功", "缴付成功"])
+              && containsAny(fullLower, ["合共", "總額",
+                                          "总额", "總共"])
+              && !containsAny(fullLower, ["尾數", "尾数",
+                                           "尾款",
+                                           "合共已扣除",
+                                           "合共已付款",
+                                           "總額已扣除",
+                                           "总额已扣除"]))
+                ? ["訂金", "订金", "首期", "第一期",
+                   "第二期", "第三期"] : [], 80),
+            ((containsAny(fullLower, ["訂金", "订金", "首期",
+                                       "第一期", "第二期",
+                                       "第三期"])
+              && containsAny(fullLower, ["已付款", "已繳付",
+                                          "已缴付", "付款成功",
+                                          "繳付成功", "缴付成功"])
+              && containsAny(fullLower, ["合共", "總額",
+                                          "总额", "總共"])
+              && !containsAny(fullLower, ["尾數", "尾数",
+                                           "尾款",
+                                           "合共已扣除",
+                                           "合共已付款",
+                                           "總額已扣除",
+                                           "总额已扣除"]))
+                ? ["合共", "總額", "总额", "總共"] : [], -40),
             // v4.1.157 area B probe：訂金＋尾數＋合共明細
             // 入帳係合共總額，訂金／尾數係分項扣分（尾數
             // 加咗 netPay +40 之後以前贏合共，揀錯分項）。
@@ -21840,6 +21921,87 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round157 corpus21：錢未郁狀態通知——(a) 補償評估金額
+    /// 僱主須於限期內支付；(b) 買家尚未付款訂單將自動取消；
+    /// (c) 提現申請已提交預計到賬；(d) 中獎獎金請於限期內
+    /// 領取（未領）；(e) 英文常行指示／自動扣賬失敗結餘
+    /// 不足；(f) 支票 uncleared／subject to clearing 待兌現
+    /// （已兌現 cleared 照入）；(g) 保單保障額／免賠額制度
+    /// 金額。真完成字眼放行，control 唔吞。
+    private static func isRound157PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["評估金額", "评估金额",
+                               "補償評估", "补偿评估"]),
+           containsAny(lower, ["須於", "须于", "須在",
+                               "僱主須", "雇主须"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "已支付", "已發放", "已发放"]) {
+            return true
+        }
+        if containsAny(lower, ["尚未付款", "未付款",
+                               "尚未支付", "未支付"]),
+           containsAny(lower, ["買家", "买家", "訂單", "订单",
+                               "自動取消", "自动取消"]),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已存入", "已入賬", "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["提現申請", "提现申请",
+                               "提款申請已提交",
+                               "withdrawal request"]),
+           containsAny(lower, ["已提交", "預計", "预计",
+                               "到賬", "到帐", "工作天",
+                               "processing"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "提現成功", "提现成功",
+                                "已到賬", "已到帐"]) {
+            return true
+        }
+        if containsAny(lower, ["獎金", "奖金", "中獎", "中奖",
+                               "六合彩"]),
+           containsAny(lower, ["請於", "请于", "到投注站領取",
+                               "領取獎金", "领取奖金",
+                               "未領取", "未领取"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "已領取", "已领取", "已派發",
+                                "已派发"]) {
+            return true
+        }
+        if containsAny(lower, ["standing instruction",
+                               "autopay", "auto-pay",
+                               "direct debit"]),
+           containsAny(lower, ["could not be executed",
+                               "was not paid", "rejected",
+                               "insufficient funds",
+                               "not executed", "failed"]),
+           !containsAny(lower, ["has been paid",
+                                "paid successfully",
+                                "has been credited",
+                                "credited to your"]) {
+            return true
+        }
+        if containsAny(lower, ["uncleared",
+                               "subject to clearing",
+                               "pending clearing"]),
+           !containsAny(lower, ["has cleared",
+                                "deposited and cleared",
+                                "credited to your",
+                                "has been credited"]) {
+            return true
+        }
+        if containsAny(lower, ["保障額", "保障额",
+                               "免賠額", "免赔额",
+                               "sum insured", "deductible"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "已扣除", "已付款", "付款成功",
+                                "已繳付", "已缴付", "賠償金",
+                                "赔偿金"]) {
+            return true
+        }
+        return false
+    }
+
     private static func isUtilityTransportClaimNotice(
         _ lower: String
     ) -> Bool {
@@ -21937,6 +22099,11 @@ enum BankMessageParser {
                                "已扣賬", "已繳付", "已轉賬",
                                "已存入", "已入賬", "已退回",
                                "已抵扣", "成功繳付", "繳付成功",
+                               // Round157 corpus21：估價費
+                               // 「已從戶口扣除」冇「已扣除」
+                               // 連續字眼，以前俾估值守衛吞。
+                               "從戶口扣除", "从户口扣除",
+                               "由戶口扣除", "由户口扣除",
                                "paid successfully",
                                "payment successful",
                                "has been deducted",

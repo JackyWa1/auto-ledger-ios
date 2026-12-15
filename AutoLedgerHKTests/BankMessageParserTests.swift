@@ -693,6 +693,61 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(repaid.direction, .income)
     }
 
+    func testRound157PendingNoticesIgnored() {
+        // 補償評估須支付／買家尚未付款／提現申請／中獎未領／
+        // 英文指示失敗／支票 uncleared／保障額，錢未郁唔入帳。
+        for message in [
+            "勞工處通知：你的工傷補償評估金額為 HKD 96,000.00，僱主須於14日內支付",
+            "買家尚未付款，訂單金額 HKD 6,800.00 將於48小時後自動取消",
+            "平台錢包提現申請已提交，金額 HKD 6,460.00，預計3個工作天到賬",
+            "你中了六合彩獎金 HKD 640.00，請於60日內到投注站領取",
+            "Your standing instruction of HKD 5,000.00 could not be executed due to insufficient funds.",
+            "Cheque deposited: HKD 18,000.00 is uncleared and subject to clearing.",
+            "Autopay rejected: HKD 2,340.00 insurance premium was not paid due to insufficient funds.",
+            "保單保障額 HKD 1,000,000.00，免賠額 HKD 5,000.00，保單已生效",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真兌現／真獎金入賬照入。
+        XCTAssertEqual(parsed("支票已兌現，HKD 18,000.00 已存入你的戶口").direction, .income)
+        XCTAssertEqual(parsed("六合彩三獎獎金 HKD 38,640.00 已存入你的戶口").amountMinor, 3864000)
+    }
+
+    func testRound157AmountSelection() {
+        // 按金扣費用後餘款退回揀餘款；訂金／第一期已付款夾
+        // 其後合共／總額揀俾咗嗰截；估價費已從戶口扣除夾
+        // 物業估值唔俾守衛吞。
+        let vet = parsed("獸醫住院按金 HKD 6,000.00 扣除治療費 HKD 4,275.00 後，餘款 HKD 1,725.00 已退回你的信用卡")
+        XCTAssertEqual(vet.amountMinor, 172500)
+        XCTAssertEqual(vet.direction, .income)
+        let hospital = parsed("醫院按金 HKD 20,000.00 扣除住院費用 HKD 16,420.00 後，餘款 HKD 3,580.00 已退回你的信用卡")
+        XCTAssertEqual(hospital.amountMinor, 358000)
+        XCTAssertEqual(hospital.direction, .income)
+        let petHotel = parsed("寵物酒店訂金 HKD 800.00 已付款，住宿5晚合共 HKD 2,400.00")
+        XCTAssertEqual(petHotel.amountMinor, 80000)
+        XCTAssertEqual(petHotel.direction, .expense)
+        let levy = parsed("大廈維修集資第一期 HKD 18,500.00 已繳付，集資總額 HKD 74,000.00 分4期")
+        XCTAssertEqual(levy.amountMinor, 1850000)
+        XCTAssertEqual(levy.direction, .expense)
+        let valuation = parsed("按揭估價費 HKD 2,800.00 已從戶口扣除，物業估值 HKD 5,600,000.00")
+        XCTAssertEqual(valuation.amountMinor, 280000)
+        XCTAssertEqual(valuation.direction, .expense)
+    }
+
+    func testRound157Direction() {
+        // 二手賣出實收收入；自願性強積金供款轉賬；貸款撥款
+        // 已存入收入。
+        let resale = parsed("二手平台賣出相機，買家付款 HKD 6,800.00 扣除平台佣金 HKD 340.00 後，實收 HKD 6,460.00 已存入你的錢包")
+        XCTAssertEqual(resale.amountMinor, 646000)
+        XCTAssertEqual(resale.direction, .income)
+        let mpf = parsed("自願性強積金供款 HKD 3,000.00 已從銀行戶口扣除")
+        XCTAssertEqual(mpf.amountMinor, 300000)
+        XCTAssertEqual(mpf.direction, .transfer)
+        let loan = parsed("貸款撥款 HKD 200,000.00 已存入你的戶口，還款期60個月")
+        XCTAssertEqual(loan.amountMinor, 20000000)
+        XCTAssertEqual(loan.direction, .income)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

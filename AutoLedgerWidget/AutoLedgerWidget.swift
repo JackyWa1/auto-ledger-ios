@@ -1415,11 +1415,17 @@ enum WidgetActionPerformer {
             // >0 或者 exact 同秒多過一筆）先全表掃清洗等值
             // 補齊個池；單筆 occurrence 0 唔使掃（清洗孖生
             // 排前面嘅話快照編號唔會係 0）。
+            // Round159：occurrence 0 都要掃——快照指紋超長
+            // 嗰陣 figures 寫清洗版（rawFingerprint 對唔返
+            // store 變體原文），變體孖生筆排 0、乾淨嗰筆
+            // 排 1，用戶處理變體嗰筆 exact 淨拎到乾淨嗰筆，
+            // 舊條件唔掃就直接寫錯筆入 store（app queue
+            // 同一修復）。帶 occurrence 就補齊成個池。
             let exactSameSecondCount = matches.filter {
                 $0.createdAt.timeIntervalSince1970.rounded()
                     == item.date.rounded()
             }.count
-            if (item.occurrence ?? 0) > 0
+            if item.occurrence != nil
                 || exactSameSecondCount > 1 {
                 let all = (try? context.fetch(
                     FetchDescriptor<LedgerTransaction>())) ?? []

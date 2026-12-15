@@ -98,8 +98,10 @@ final class OvernightRound10AccountsBalanceTransferTests: XCTestCase {
         ])
         XCTAssertEqual(extremes.assetsMinor, Int.max)
         XCTAssertEqual(extremes.liabilitiesMinor, Int.max)
-        // Int.max + Int.max 飽和，之後加 Int.min 唔 crash。
-        XCTAssertEqual(extremes.netMinor, -1)
+        // Round158 fuzz：未飽和 Double 加總、最後先飽和——
+        // 以前飽和逐個加出 -1，調轉次序出 Int.max-1，
+        // 淨值跟次序跳；真額量級係 Int.max。
+        XCTAssertEqual(extremes.netMinor, Int.max)
     }
 
     // MARK: - 詳情歸屬／有號金額
