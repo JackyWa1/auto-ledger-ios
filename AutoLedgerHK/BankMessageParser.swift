@@ -612,6 +612,12 @@ enum BankMessageParser {
         if isRound193PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係排期／試用／輪候狀態通知，未有實際交易，已忽略", "Looks like a scheduling / trial / waitlist status notice — ignored")), .failedOrDue)
         }
+        // Round197 corpus31：聆訊／檢查／驗車／試菜／告別／
+        // 鑑定／採收／漁獲／報價通知確認後才收費收取付款
+        // 扣款、結果再通知，錢未郁以前靜默入帳。
+        if isRound197PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係聆訊／檢查／鑑定狀態通知，未有實際交易，已忽略", "Looks like a hearing / inspection / appraisal status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2406,6 +2412,16 @@ enum BankMessageParser {
                                "維修保養費", "维修保养费"]),
            containsAny(lower, ["已轉賬", "已转账", "已付款",
                                "已扣除"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Round197 corpus31 方向：花卉／海產費已轉賬係支出
+        // （以前無收款人判 transfer；web 同步覆寫對齊）。
+        if containsAny(lower, ["花卉費", "花卉费",
+                               "海產費", "海产费"]),
+           containsAny(lower, ["已轉賬", "已转账", "已付款",
+                               "已扣除"]),
+           !containsAny(lower, ["已存入", "存入你的"]) {
             direction = .expense
             directionAmbiguous = false
         }
@@ -7980,7 +7996,8 @@ enum BankMessageParser {
                                      "每条", "每場", "每场",
                                      "每分店", "每床位", "每戶",
                                      "每户", "每車次", "每车次",
-                                     "每班次"]) // Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程；Round189 corpus29 補每噸／每打／每塊／每卷／每呎／每碼／每磅／每公里／每度；Round193 corpus30 補每個月／每間／每板／每櫃／每公斤／每升／每用戶／每席位／每條／每場／每分店／每床位／每戶／每車次／每班次
+                                     "每班次", "每份", "每網",
+                                     "每本"]) // Round197 corpus31 補每份／每網／每本；Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程；Round189 corpus29 補每噸／每打／每塊／每卷／每呎／每碼／每磅／每公里／每度；Round193 corpus30 補每個月／每間／每板／每櫃／每公斤／每升／每用戶／每席位／每條／每場／每分店／每床位／每戶／每車次／每班次
                 ? ["每日", "每晚", "每堂", "每位", "每張",
                    "每罐", "每小時", "每小时",
                    "每部", "每次", "每箱", "每名",
@@ -7996,7 +8013,8 @@ enum BankMessageParser {
                                      "每条", "每場", "每场",
                                      "每分店", "每床位", "每戶",
                                      "每户", "每車次", "每车次",
-                                     "每班次"] : [], -80),
+                                     "每班次", "每份", "每網",
+                                     "每本"] : [], -80),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -22719,6 +22737,39 @@ enum BankMessageParser {
                                "试用通知", "申請通知",
                                "申请通知", "輪候通知",
                                "轮候通知"]),
+           containsAny(lower, ["後才收費", "后才收费",
+                               "後才收取", "后才收取",
+                               "後才付款", "后才付款",
+                               "後才扣款", "后才扣款"]),
+           containsAny(lower, ["再通知"]),
+           !completed {
+            return true
+        }
+        return false
+    }
+
+    /// Round197 corpus31：錢未郁狀態通知——聆訊／檢查／
+    /// 驗車／試菜／告別／鑑定／採收／漁獲／報價通知確認
+    /// 後才收費收取付款扣款、結果再通知（律師聆訊、獸醫
+    /// 檢查、驗車、婚宴試菜、殯儀告別、珠寶鑑定、農業
+    /// 採收、海產漁獲、文具報價，以前靜默入帳）。真完成
+    /// 字眼放行。
+    private static func isRound197PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取", "已轉賬", "已转账"])
+        if containsAny(lower, ["聆訊通知", "聆讯通知",
+                               "檢查通知", "检查通知",
+                               "驗車通知", "验车通知",
+                               "試菜通知", "试菜通知",
+                               "告別通知", "告别通知",
+                               "鑑定通知", "鉴定通知",
+                               "採收通知", "采收通知",
+                               "漁獲通知", "渔获通知",
+                               "報價通知", "报价通知"]),
            containsAny(lower, ["後才收費", "后才收费",
                                "後才收取", "后才收取",
                                "後才付款", "后才付款",

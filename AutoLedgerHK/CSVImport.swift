@@ -2384,6 +2384,14 @@ enum ChingCSVImporter {
         // Ft／forint 寫做 FT／FORINT；真未知照舊保留／拒。
         case "FT", "福林", "匈牙利福林",
              "FORINT", "FORINTS": return "HUF"
+        // Round199：R$／雷亞爾貨幣寫法（AI／月結
+        // 單一早認，Ching 貨幣欄同 Watch 符號貨幣
+        // 經呢度正規化以前認唔到）——Ching「R$」
+        // 原樣存做 currencyCode 換算認唔到，Watch
+        // 「R$」成份 payload 拒絕入唔到帳。真未知
+        // 照舊保留／拒，字串金額照舊拒（Round43）。
+        case "R$", "雷亞爾", "巴西雷亞爾",
+             "REAL", "REAIS": return "BRL"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"

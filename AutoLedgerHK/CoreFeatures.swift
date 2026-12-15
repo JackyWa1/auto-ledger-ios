@@ -2524,8 +2524,27 @@ enum ForecastCalculator {
         // 毒晒成個平均回 0，其餘月份有數都預測變零；
         // 同 TrendCalculator round186 一把尺 NaN 樣本當 0，
         // 樣本數不變，±inf 照舊保留俾下面飽和處理。
+        // Round198 fuzz：+inf 同 -inf 樣本並存以前加總
+        // NaN、逐個除再加都 NaN，平均回 0，有限樣本
+        // 救唔返（round194 修 NaN 樣本、±inf 相抵
+        // 漏咗）。±inf 成對相抵（樣本數不變），淨低
+        // 單邊 inf 照回 ±inf 飽和（round158/194
+        // 期望不變）；夾 Int.max 量級再除會令單邊
+        // inf 平均得返一半，唔用嗰把尺。
+        let positiveInfCount = doubleSamples.filter {
+            $0 == .infinity
+        }.count
+        let negativeInfCount = doubleSamples.filter {
+            $0 == -.infinity
+        }.count
+        if positiveInfCount > negativeInfCount {
+            return .infinity
+        }
+        if negativeInfCount > positiveInfCount {
+            return -.infinity
+        }
         let samples = doubleSamples.map {
-            $0.isNaN ? 0 : $0
+            $0.isNaN || $0.isInfinite ? 0.0 : $0
         }
         let count = Double(samples.count)
         let sum = samples.reduce(0.0, +)
@@ -3111,6 +3130,14 @@ enum NotificationHelper {
                     // 206A–206F，淨廢棄字元行 fallback 名；
                     // 正常商戶名不變。
                     && !(0x206A...0x206F).contains(scalar.value)
+                    // Round199：通知顯示名 combining
+                    // grapheme joiner（U+034F，AI 消毒
+                    // 一早剝）以前唔剝——淨 CGJ 嘅商戶
+                    // 實質空白檢查亦唔包，通知出「支出
+                    // HK$68.00・」後面睇唔到名。剝走
+                    // 034F，淨 CGJ 行 fallback 名；
+                    // 正常商戶名不變。
+                    && scalar.value != 0x034F
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4404,10 +4431,18 @@ private struct BackupFlexibleDouble: Decodable {
             return
         }
         if let text = try? container.decode(String.self) {
-            var cleaned = LedgerSearch
+            // Round199：數字欄地區數字（阿拉伯
+            // 「١٫٤٤」／波斯／泰文，月結單
+            // amountValue 一早經 AmountTextNormalizer
+            // 認）以前 Double 解唔到，匯率／預算欄
+            // lossy 丟棄還原唔到。先正規化地區數字／
+            // 阿拉伯小數千分位先解；垃圾照舊 throw
+            // （同 BackupFlexibleMinor 一把尺）。
+            var cleaned = AmountTextNormalizer.normalized(
+                LedgerSearch
                 .strippingInvisibleFormatCharacters(text)
                 .folding(options: [.widthInsensitive], locale: nil)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: .whitespacesAndNewlines))
             if cleaned.hasSuffix("%") {
                 cleaned = String(cleaned.dropLast())
                     .trimmingCharacters(in: .whitespaces)
@@ -4478,12 +4513,20 @@ private struct BackupFlexibleMinor: Decodable {
             // 備份拒絕、交易全部還原唔到。unicode 負號
             // 摺做 ASCII、尾隨負號當負數；雙尾隨負號
             // （"1280--"）照舊 throw 唔估。
-            var cleaned = LedgerSearch
+            // Round199：整數欄地區數字（阿拉伯
+            // 「١٢٬٨٠٠」／波斯／泰文，月結單
+            // amountValue 一早經 AmountTextNormalizer
+            // 認）以前 Int／Double 都解唔到，成份
+            // 備份拒絕、交易全部還原唔到。先正規化
+            // 地區數字／阿拉伯小數千分位先解；
+            // 非整數（「١٢٫٥」）照舊 throw 唔估。
+            var cleaned = AmountTextNormalizer.normalized(
+                LedgerSearch
                 .strippingInvisibleFormatCharacters(text)
                 .folding(options: [.widthInsensitive],
                          locale: nil)
                 .trimmingCharacters(
-                    in: .whitespacesAndNewlines)
+                    in: .whitespacesAndNewlines))
             cleaned = cleaned.replacingOccurrences(
                 of: "\u{2212}", with: "-")
             // Round191：數字欄撇號／底線千分位
@@ -7622,7 +7665,8 @@ enum StatementImporter {
                "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
                "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
                "茲羅提", "兹罗提", "捷克克朗", "里拉",
-               "匈牙利福林", "福林",
+               "匈牙利福林", "福林", "R$",
+               "巴西雷亞爾", "雷亞爾",
                "港幣", "港币", "港元",
                "日圓", "日元", "人民幣", "人民币",
                "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
@@ -8230,6 +8274,15 @@ enum StatementImporter {
                 } == true) {
             return "HUF"
         }
+        // Round199：R$／雷亞爾符號以前認唔到——
+        // AI 一早認 real=BRL，月結單「R$100.00」
+        // 金額欄解析跌做 HKD（amountCheck 仲會成
+        // 欄唔合格，$ 後綴指紋仲當 HKD）、指紋
+        // 貨幣後綴又冇，金額差幾倍。v6 金額 part
+        // 已正規化＋貨幣後綴，唔使升世代；v5 舊
+        // token 表不變，舊庫照擋再匯入。
+        if lower.contains("r$")
+            || lower.contains("雷亞爾") { return "BRL" }
         if trimmedUpper == "RP"
             || (trimmedUpper.hasPrefix("RP")
                 && trimmedUpper.dropFirst(2).first.map {
@@ -8354,7 +8407,8 @@ enum StatementImporter {
                       "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
                       "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
                       "茲羅提", "兹罗提", "捷克克朗", "里拉",
-                      "匈牙利福林", "福林",
+                      "匈牙利福林", "福林", "R$",
+                      "巴西雷亞爾", "雷亞爾",
                       "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",

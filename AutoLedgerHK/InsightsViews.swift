@@ -274,8 +274,20 @@ enum TrendCalculator {
         // 嗰陣比較永遠 false 揀唔走。同 CategoryBudgets
         // round178 NaN 守衛一把尺：NaN 當 0，±inf 照飽和。
         let sanitized: (TrendBucket) -> Double = {
-            $0.effectiveDoubleTotal.isNaN
-                ? 0 : $0.effectiveDoubleTotal
+            // Round198 fuzz：+inf 同 -inf bucket 並存以前
+            // doubleTotal=inf+(-inf)=NaN，總額飽和做 0、
+            // doubleAverage 出 NaN（平均線比例跟住爛），
+            // 有限 bucket 都救唔返。同 totals round190
+            // 一把尺只夾 ±inf 到 ±Int.max 量級，有限
+            // 大額照留，單邊 inf 照飽和 Int.max。
+            if $0.effectiveDoubleTotal.isNaN { return 0 }
+            if $0.effectiveDoubleTotal == .infinity {
+                return Double(Int.max)
+            }
+            if $0.effectiveDoubleTotal == -.infinity {
+                return Double(Int.min)
+            }
+            return $0.effectiveDoubleTotal
         }
         let doubleTotal = buckets.reduce(0.0) {
             $0 + sanitized($1)

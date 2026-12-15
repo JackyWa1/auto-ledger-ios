@@ -2321,9 +2321,16 @@ extension TransactionImporter {
         // 187／191 接段同一漏網）。分段表加 —–（四處
         // 同一把尺）；否定句段照舊唔中。半形連字號唔加
         // （日期／商戶名入面常見，唔拆）。
+        // Round199：其他工具／手改備註用句號接段
+        // （「旅行。定期交易自動產生：<hash>」）以前
+        // 分段表冇 。，成段唔係標記開頭——
+        // isRecurringGenerated 認唔出、hash 回 nil，
+        // 第二條同額訂閱照俾食咗（同 Round183／187／
+        // 191／195 接段同一漏網）。分段表加 。（四處
+        // 同一把尺）；否定句段照舊唔中。
         let markerKey = LedgerSearch.identityKey(marker)
         return note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–"))
+            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–。"))
             .contains { segment in
                 var key = LedgerSearch.identityKey(segment)
                 while let last = key.last,
@@ -2823,7 +2830,7 @@ extension TransactionImporter {
         _ note: String
     ) -> String? {
         for segment in note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–")) {
+            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–。")) {
             // Round175：合併 hash 段變體（全形 hex／冒號、
             // 夾零寬、尾隨句號，其他工具／手改備註常見）
             // 以前 hash 驗證唔過回 nil——keeper 當冇 hash
@@ -2959,7 +2966,7 @@ extension TransactionImporter {
             let key = LedgerSearch.identityKey(segment)
             return keeper.note.components(
                 separatedBy: CharacterSet(
-                    charactersIn: "・;；\n|·•、，—–"))
+                    charactersIn: "・;；\n|·•、，—–。"))
                 .contains {
                     LedgerSearch.identityKey(
                         $0.trimmingCharacters(
@@ -2967,7 +2974,7 @@ extension TransactionImporter {
                 }
         }
         for segment in loser.note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–")) {
+            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–。")) {
             let trimmed = segment.trimmingCharacters(
                 in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,

@@ -1090,6 +1090,40 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("維修保養費 HKD 29,000.00 已轉賬，設備維修保養").direction, .expense)
     }
 
+    func testRound197PendingNoticesIgnored() {
+        // 聆訊／檢查／驗車／試菜／告別／鑑定／採收／漁獲／
+        // 報價通知確認後才收費、再通知。
+        for message in [
+            "聆訊通知：律師費 HKD 88,000.00 聆訊確認後才收費，聆訊結果再通知",
+            "檢查通知：獸醫費 HKD 12,600.00 檢查確認後才收費，檢查結果再通知",
+            "驗車通知：驗車費 HKD 9,600.00 驗車確認後才收費，驗車結果再通知",
+            "試菜通知：婚宴費 HKD 168,000.00 試菜確認後才收費，試菜結果再通知",
+            "告別通知：殯儀費 HKD 78,000.00 告別確認後才收費，告別安排再通知",
+            "鑑定通知：鑑定費 HKD 15,000.00 鑑定確認後才收費，鑑定結果再通知",
+            "採收通知：種植費 HKD 36,000.00 採收確認後才收費，採收結果再通知",
+            "漁獲通知：海產費 HKD 57,600.00 漁獲確認後才收費，漁獲結果再通知",
+            "報價通知：文具費 HKD 23,400.00 報價確認後才收費，報價結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真律師費已付款／真獸醫費已付款照入。
+        XCTAssertEqual(parsed("律師費 HKD 88,000.00 已付款，民事訴訟法律服務").amountMinor, 8800000)
+        XCTAssertEqual(parsed("獸醫費 HKD 12,600.00 已付款，貓隻手術治療").amountMinor, 1260000)
+    }
+
+    func testRound197AmountAndDirection() {
+        // 總費贏每份／每網／每本單價；花卉／海產費已轉賬支出。
+        let notary = parsed("文件認證費 HKD 18,000.00 已付款，12份文件每份 HKD 1,500.00")
+        XCTAssertEqual(notary.amountMinor, 1800000)
+        XCTAssertEqual(notary.direction, .expense)
+        XCTAssertEqual(parsed("魚苗訂購 HKD 30,000.00 已付款，15網魚苗每網 HKD 2,000.00").amountMinor, 3000000)
+        XCTAssertEqual(parsed("筆記簿訂購 HKD 14,400.00 已付款，720本筆記簿每本 HKD 20.00").amountMinor, 1440000)
+        let florist = parsed("花卉費 HKD 19,800.00 已轉賬，節日花卉訂購")
+        XCTAssertEqual(florist.amountMinor, 1980000)
+        XCTAssertEqual(florist.direction, .expense)
+        XCTAssertEqual(parsed("海產費 HKD 26,400.00 已轉賬，新鮮海產訂購").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
