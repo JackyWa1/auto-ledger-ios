@@ -2392,6 +2392,15 @@ enum ChingCSVImporter {
         // 照舊保留／拒，字串金額照舊拒（Round43）。
         case "R$", "雷亞爾", "巴西雷亞爾",
              "REAL", "REAIS": return "BRL"
+        // Round203：R／蘭特貨幣寫法（AI／月結單一早
+        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
+        // 正規化以前認唔到）——Ching「R」原樣存做
+        // currencyCode 換算認唔到，Watch「R」成份
+        // payload 拒絕入唔到帳。trimmed 已
+        // uppercased，rand 寫做 RAND；真未知照舊
+        // 保留／拒，字串金額照舊拒（Round43）。
+        case "R", "蘭特", "南非蘭特",
+             "RAND", "RANDS": return "ZAR"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"

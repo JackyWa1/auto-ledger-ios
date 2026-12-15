@@ -1124,6 +1124,40 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("海產費 HKD 26,400.00 已轉賬，新鮮海產訂購").direction, .expense)
     }
 
+    func testRound201PendingNoticesIgnored() {
+        // 面試／試譯／估價／到貨／烘焙／窖藏／驗光／租借／
+        // 入倉通知確認後才收費、再通知。
+        for message in [
+            "面試通知：留學顧問費 HKD 68,000.00 面試確認後才收費，面試結果再通知",
+            "試譯通知：翻譯費 HKD 42,000.00 試譯確認後才收費，試譯結果再通知",
+            "估價通知：估價費 HKD 18,000.00 估價確認後才收費，估價結果再通知",
+            "到貨通知：模型費 HKD 33,600.00 到貨確認後才收費，到貨結果再通知",
+            "烘焙通知：咖啡烘焙費 HKD 26,400.00 烘焙確認後才收費，烘焙結果再通知",
+            "窖藏通知：窖藏費 HKD 60,000.00 窖藏確認後才收費，窖藏結果再通知",
+            "驗光通知：驗光費 HKD 9,600.00 驗光確認後才收費，驗光結果再通知",
+            "租借通知：器材租費 HKD 38,400.00 租借確認後才收費，租借結果再通知",
+            "入倉通知：倉儲費 HKD 43,200.00 入倉確認後才收費，入倉結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真留學顧問費已付款／真翻譯費已付款照入。
+        XCTAssertEqual(parsed("留學顧問費 HKD 68,000.00 已付款，海外升學申請顧問").amountMinor, 6800000)
+        XCTAssertEqual(parsed("翻譯費 HKD 42,000.00 已付款，法律文件翻譯服務").amountMinor, 4200000)
+    }
+
+    func testRound201AmountAndDirection() {
+        // 總費贏每個／每平方米／每瓶單價；收藏／眼鏡費已轉賬支出。
+        let cases = parsed("器材箱訂購 HKD 16,000.00 已付款，20項每個器材箱 HKD 800.00")
+        XCTAssertEqual(cases.amountMinor, 1600000)
+        XCTAssertEqual(cases.direction, .expense)
+        XCTAssertEqual(parsed("倉庫租用費 HKD 54,000.00 已付款，60項每平方米 HKD 900.00").amountMinor, 5400000)
+        XCTAssertEqual(parsed("窖藏服務費 HKD 60,000.00 已扣除，20項每瓶 HKD 3,000.00").amountMinor, 6000000)
+        let collectibles = parsed("收藏費 HKD 34,000.00 已轉賬，古董收藏服務")
+        XCTAssertEqual(collectibles.amountMinor, 3400000)
+        XCTAssertEqual(collectibles.direction, .expense)
+        XCTAssertEqual(parsed("眼鏡費 HKD 12,300.00 已轉賬，鏡片訂製服務").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

@@ -606,6 +606,34 @@ enum LedgerStats {
     static func categorySharePercents(
         doubleTotals: [Double], grandDoubleTotal: Double
     ) -> [Int] {
+        // Round202 fuzz：±inf 分類並存以前正 inf 食晒
+        // 100%（[inf,-inf,300,300] 出 [100,0,0,0]），同
+        // Trend／Forecast round198 一把尺成對相抵、有限
+        // 分類照計、淨低單邊 inf 照平分（同 web 一把尺）。
+        var doubleTotals = doubleTotals
+        var grandDoubleTotal = grandDoubleTotal
+        let positiveInf = doubleTotals.filter {
+            $0 == .infinity
+        }.count
+        let negativeInf = doubleTotals.filter {
+            $0 == -.infinity
+        }.count
+        if positiveInf > 0, negativeInf > 0 {
+            var pairsPositive = min(positiveInf, negativeInf)
+            var pairsNegative = pairsPositive
+            doubleTotals = doubleTotals.map { value in
+                if value == .infinity, pairsPositive > 0 {
+                    pairsPositive -= 1
+                    return 0
+                }
+                if value == -.infinity, pairsNegative > 0 {
+                    pairsNegative -= 1
+                    return 0
+                }
+                return value
+            }
+            grandDoubleTotal = doubleTotals.reduce(0.0, +)
+        }
         guard grandDoubleTotal > 0, !doubleTotals.isEmpty else {
             return doubleTotals.map { _ in 0 }
         }

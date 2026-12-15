@@ -3138,6 +3138,13 @@ enum NotificationHelper {
                     // 034F，淨 CGJ 行 fallback 名；
                     // 正常商戶名不變。
                     && scalar.value != 0x034F
+                    // Round203：通知顯示名蒙古文元音分隔
+                    // 符（U+180E，AI 消毒一早剝）以前唔
+                    // 剝——淨 U+180E 嘅商戶實質空白檢查
+                    // 亦唔包，通知出「支出 HK$68.00・」
+                    // 後面睇唔到名。剝走 180E，淨呢個字
+                    // 元行 fallback 名；正常商戶名不變。
+                    && scalar.value != 0x180E
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4447,11 +4454,50 @@ private struct BackupFlexibleDouble: Decodable {
                 cleaned = String(cleaned.dropLast())
                     .trimmingCharacters(in: .whitespaces)
             }
-            for prefix in ["HK$", "US$", "$"] {
+            // Round203：小數欄會計括號負數＋貨幣標記
+            // 喺括號外面（"HK$(1,280.50)"／
+            // "(1,280.50)元"，試算表格式；整數欄
+            // BackupFlexibleMinor Round183／195 一早
+            // 認）以前 Double 解唔到，預算／匯率／
+            // 回贈率欄 lossy 丟棄還原唔到。剝括號同
+            // 貨幣前後綴（同 Minor 同一把尺）先解，
+            // 括號當負數；雙括號 "HK$((1,280.50))"
+            // 照舊 throw 唔估。
+            var parenthesizedNegative = false
+            if cleaned.hasPrefix("(")
+                && cleaned.hasSuffix(")")
+                && cleaned.count > 2 {
+                parenthesizedNegative = true
+                cleaned = String(cleaned.dropFirst()
+                    .dropLast())
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+            }
+            for prefix in ["HK$", "US$", "NT$", "HKD",
+                           "USD", "$", "¥", "€", "£"] {
                 if cleaned.uppercased().hasPrefix(prefix) {
                     cleaned = String(cleaned.dropFirst(prefix.count))
                     break
                 }
+            }
+            for suffix in ["HKD", "USD", "港幣", "港币",
+                           "港元", "元"] {
+                if cleaned.uppercased().hasSuffix(suffix) {
+                    cleaned = String(cleaned
+                        .dropLast(suffix.count))
+                    break
+                }
+            }
+            cleaned = cleaned.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if cleaned.hasPrefix("(")
+                && cleaned.hasSuffix(")")
+                && cleaned.count > 2 {
+                parenthesizedNegative = true
+                cleaned = String(cleaned.dropFirst()
+                    .dropLast())
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
             }
             // Round191：數字欄撇號／底線千分位
             // （"12'800.5"，瑞士／試算表寫法；月結單
@@ -4466,7 +4512,8 @@ private struct BackupFlexibleDouble: Decodable {
                 !$0.isWhitespace && $0 != "," && $0 != "，"
             }
             if let double = Double(cleaned), double.isFinite {
-                value = double
+                value = parenthesizedNegative
+                    ? -abs(double) : double
                 return
             }
         }
@@ -7674,7 +7721,10 @@ enum StatementImporter {
                "加元", "新加坡元", "新台幣", "新台币",
                "台幣", "台币", "令吉", "紐元", "纽元",
                "元", "圓", "円", "DR", "CR", ",", " ", "'",
-               "(", ")"]
+               // Round203：R／蘭特（見 currencyCode）；
+               // "R" 排 DR／CR 之後，唔好剝走 DR128
+               // 嘅 R 令方向金額唔合格。
+               "(", ")", "南非蘭特", "蘭特", "R"]
         for token in tokens {
             text = text.replacingOccurrences(of: token, with: "")
         }
@@ -8283,6 +8333,27 @@ enum StatementImporter {
         // token 表不變，舊庫照擋再匯入。
         if lower.contains("r$")
             || lower.contains("雷亞爾") { return "BRL" }
+        // Round203：R／蘭特符號以前認唔到——AI 一早
+        // 認 rand=ZAR，月結單「R100.00」／
+        // 「南非蘭特50」金額欄解析跌做 HKD
+        // （amountCheck 仲會成欄唔合格）、指紋貨幣
+        // 後綴又冇，金額差幾倍。R 要貼住數字／空格
+        // 先算（同 Ft／Rp 同一把尺，R$ 上面已先認
+        // BRL，RP／RM 跟住唔誤中）；v6 金額 part
+        // 已正規化＋貨幣後綴，唔使升世代；v5 舊
+        // token 表不變，舊庫照擋再匯入。
+        if lower.contains("蘭特") { return "ZAR" }
+        if trimmedUpper == "R"
+            || (trimmedUpper.hasPrefix("R")
+                && trimmedUpper.dropFirst(1).first.map {
+                    $0.isNumber || $0 == " "
+                } == true)
+            || (trimmedUpper.hasSuffix("R")
+                && trimmedUpper.dropLast(1).last.map {
+                    $0.isNumber || $0 == " "
+                } == true) {
+            return "ZAR"
+        }
         if trimmedUpper == "RP"
             || (trimmedUpper.hasPrefix("RP")
                 && trimmedUpper.dropFirst(2).first.map {
@@ -8409,6 +8480,9 @@ enum StatementImporter {
                       "茲羅提", "兹罗提", "捷克克朗", "里拉",
                       "匈牙利福林", "福林", "R$",
                       "巴西雷亞爾", "雷亞爾",
+                      // Round203：R／蘭特（見上）；R$ 排
+                      // R 之前，唔好將 R$100 剝剩 $100。
+                      "南非蘭特", "蘭特", "R",
                       "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
