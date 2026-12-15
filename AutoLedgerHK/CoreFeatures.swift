@@ -6087,7 +6087,22 @@ enum BackupHelper {
             "yyyy-MM-dd'T'HH:mm:ss.SSS",
             "yyyy-MM-dd'T'HH:mm:ss XXX",
             "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm",
-            "dd/MM/yyyy", "dd-MM-yyyy"
+            "dd/MM/yyyy", "dd-MM-yyyy",
+            // Round227：備份日期香港 dd-MM-yyyy 帶時間／
+            // dd.MM.yyyy／兩位年（dd/MM/yy、dd-MM-yy、
+            // dd.MM.yy）寫法（Widget 排隊 Round211-223、
+            // 月結單一早認）以前格式表冇，成份備份解碼
+            // 失敗還原唔到。香港日行先＋回讀驗證（yy
+            // 年份回讀比 %100，31.02.26 唔變 3 月）。
+            "dd-MM-yyyy HH:mm:ss", "dd-MM-yyyy HH:mm",
+            "dd.MM.yyyy HH:mm:ss", "dd.MM.yyyy HH:mm",
+            "dd.MM.yyyy",
+            "dd/MM/yy HH:mm:ss", "dd/MM/yy HH:mm",
+            "dd/MM/yy",
+            "dd-MM-yy HH:mm:ss", "dd-MM-yy HH:mm",
+            "dd-MM-yy",
+            "dd.MM.yy HH:mm:ss", "dd.MM.yy HH:mm",
+            "dd.MM.yy"
         ].map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -6195,7 +6210,14 @@ enum BackupHelper {
                         let expected = format.hasPrefix("dd")
                             ? (numbers[2], numbers[1], numbers[0])
                             : (numbers[0], numbers[1], numbers[2])
-                        if components.year == expected.0,
+                        // Round227：yy 兩位年回讀比 %100
+                        // （26 對 2026），唔好永遠對唔上
+                        // 跌去 throw；yyyy 照舊全年比。
+                        let yearMatches = format.contains("yyyy")
+                            ? components.year == expected.0
+                            : components.year.map { $0 % 100 }
+                                == expected.0
+                        if yearMatches,
                            components.month == expected.1,
                            components.day == expected.2 {
                             return date
@@ -7960,6 +7982,16 @@ enum StatementImporter {
                // 剩「汶萊」成欄唔合格。
                "汶萊元", "文萊元", "汶萊幣", "汶幣",
                "BRUNEI DOLLARS", "BRUNEI DOLLAR",
+               // Round227：斯里蘭卡／巴基斯坦盧比
+               // 長名排淨「盧比」之前，唔好剝剩國名
+               // 成欄唔合格；淨盧比 token 一併補
+               // （currencyCode 一早認 INR，金額欄
+               // 以前成欄唔合格）。
+               "斯里蘭卡盧比", "斯里兰卡卢比",
+               "SRI LANKA RUPEES", "SRI LANKA RUPEE",
+               "巴基斯坦盧比", "巴基斯坦卢比",
+               "PAKISTAN RUPEES", "PAKISTAN RUPEE",
+               "印度盧比", "盧比", "卢比",
                "元", "圓", "円", "DR", "CR", ",", " ", "'",
                // Round203：R／蘭特（見 currencyCode）；
                // "R" 排 DR／CR 之後，唔好剝走 DR128
@@ -8520,6 +8552,22 @@ enum StatementImporter {
         if lower.contains("£") { return "GBP" }
         if lower.contains("₩") { return "KRW" }
         if lower.contains("฿") { return "THB" }
+        // Round227：斯里蘭卡／巴基斯坦盧比長名
+        // 以前俾下面淨「盧比」當 INR（後備匯率一早
+        // 有 LKR／PKR，金額差幾倍）；長名要排淨
+        // 盧比之前認。淨盧比照舊 INR（多國共用
+        // 唔估嗰陣維持既有約定）；v6 已正規化＋
+        // 貨幣後綴唔使升世代，v5 舊 token 表不變。
+        if lower.contains("斯里蘭卡盧比")
+            || lower.contains("斯里兰卡卢比")
+            || lower.contains("sri lanka rupee") {
+            return "LKR"
+        }
+        if lower.contains("巴基斯坦盧比")
+            || lower.contains("巴基斯坦卢比")
+            || lower.contains("pakistan rupee") {
+            return "PKR"
+        }
         if lower.contains("₹") || lower.contains("盧比")
             || lower.contains("卢比") { return "INR" }
         if lower.contains("₱") || lower.contains("菲律賓比索")
@@ -8823,6 +8871,15 @@ enum StatementImporter {
                       // 唔好剝剩「汶萊」。
                       "汶萊元", "文萊元", "汶萊幣", "汶幣",
                       "BRUNEI DOLLARS", "BRUNEI DOLLAR",
+                      // Round227：同上，長名排淨
+                      // 「盧比」之前。
+                      "斯里蘭卡盧比", "斯里兰卡卢比",
+                      "SRI LANKA RUPEES",
+                      "SRI LANKA RUPEE",
+                      "巴基斯坦盧比", "巴基斯坦卢比",
+                      "PAKISTAN RUPEES",
+                      "PAKISTAN RUPEE",
+                      "印度盧比", "盧比", "卢比",
                       "元", "圓", "円", ",", " ", "'"] {
             amountCheck = amountCheck.replacingOccurrences(of: token, with: "")
         }

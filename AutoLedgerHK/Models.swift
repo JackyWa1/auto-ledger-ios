@@ -55,13 +55,28 @@ enum CurrencyMinorUnits {
         // ／「J P Y」（月結單複製／手改 defaults）以前 trim 完
         // 仲係四個字，匯率／小數位認唔到跌後備。空白一律剝走
         // （連 NBSP／thin space，whitespacesAndNewlines 包埋）。
-        return String(LedgerSearch
+        let cleaned = String(LedgerSearch
             .strippingInvisibleFormatCharacters(currencyCode)
             .folding(options: [.widthInsensitive], locale: nil)
             .unicodeScalars.filter {
                 !CharacterSet.whitespacesAndNewlines.contains($0)
             }.map(Character.init))
             .uppercased()
+        // Round226 fuzz：存檔貨幣寫符號形（S$／A$／MOP$／₫，
+        // 匯入正規化 Ching normalizedCurrencyCode 一早認、
+        // 直入換算呢度漏咗）以前匯率跌 1.0 佔位、VND 小數位
+        // 跌兩位，結餘／統計差成倍。同 web canonicalCurrency
+        // 一把尺認返代碼；真未知照舊原樣保留。
+        switch cleaned {
+        case "HK$": return "HKD"
+        case "US$": return "USD"
+        case "NT$": return "TWD"
+        case "S$", "SGD$": return "SGD"
+        case "A$", "AUD$": return "AUD"
+        case "MOP$": return "MOP"
+        case "₫", "VND₫": return "VND"
+        default: return cleaned
+        }
     }
 
     static func exponent(for currencyCode: String) -> Int {
@@ -3468,7 +3483,13 @@ extension TransactionImporter {
                 // candidate——以前合併保留現金戶口，結餘
                 // 扣錯邊、candidate 嗰邊實名戶口又冇咗
                 // 呢筆。兩邊都實名唔郁（保留 existing）。
-                if merchantUpgraded && !octopusTopUpPair {
+                // Round227：泛稱戶口升級唔再綁 merchantUpgraded
+                // ——兩邊都係真商戶相近（麥當勞對 MCDONALD'S）
+                // 嗰陣商戶冇升級，keeper 戶口仲係推斷嘅現金／
+                // 信用卡、candidate 有實名戶口（匯豐信用卡）
+                // 以前照俾丟棄，結餘扣錯邊。泛稱→實名先跟，
+                // 兩邊實名照舊保留 keeper；八達通路徑唔受影響。
+                if !octopusTopUpPair {
                     let genericAccounts: Set<String> = [
                         "", "現金", "信用卡", "銀行",
                         "cash", "credit card", "bank"

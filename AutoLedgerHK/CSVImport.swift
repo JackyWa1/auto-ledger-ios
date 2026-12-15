@@ -47,7 +47,11 @@ enum CSVFieldGuard {
             rest = rest.dropFirst()
         }
         guard let first = rest.first else { return false }
-        return "=+-@".contains(first)
+        // Round227：|／% 開頭同 =+-@ 一樣係試算表公式／
+        // DDE 向量（Round151 起記錄要同 web 同步，今輪
+        // 兩邊一齊加）；匯出加引號、匯入剝返一個，
+        // round-trip 不變，純數字照舊唔加。
+        return "=+-@|%".contains(first)
     }
 
     /// 匯出：公式型（純數字除外）加前置單引號。
@@ -2449,6 +2453,20 @@ enum ChingCSVImporter {
         case "汶萊元", "文萊元", "汶萊幣", "汶幣",
              "BRUNEIDOLLAR", "BRUNEIDOLLARS":
             return "BND"
+        // Round227：斯里蘭卡／巴基斯坦盧比長名貨幣
+        // 寫法（後備匯率一早有 LKR／PKR，淨「盧比」
+        // 一早當 INR）——Ching「斯里蘭卡盧比」以前
+        // 原樣存做 currencyCode 換算認唔到，Watch
+        // 同寫法成份 payload 拒絕。trimmed 已
+        // uppercased＋去空格，英文長名寫做
+        // SRILANKARUPEE；淨盧比照舊 INR，真未知
+        // 照舊保留／拒，字串金額照舊拒（Round43）。
+        case "斯里蘭卡盧比", "斯里兰卡卢比",
+             "SRILANKARUPEE", "SRILANKARUPEES":
+            return "LKR"
+        case "巴基斯坦盧比", "巴基斯坦卢比",
+             "PAKISTANRUPEE", "PAKISTANRUPEES":
+            return "PKR"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"

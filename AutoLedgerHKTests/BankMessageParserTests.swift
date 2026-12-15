@@ -1363,6 +1363,45 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("石雕費 HKD 20,500.00 已轉賬，手工石雕工藝訂製").direction, .expense)
     }
 
+    func testRound225PendingNoticesIgnored() {
+        // 試鑲／試貼／試鑄／試搓／試撐／試穿／試彈／試磨／
+        // 試燒通知確認後才收費、再通知。
+        for message in [
+            "試鑲通知：馬賽克鑲嵌訂製費 HKD 26,400.00 試鑲確認後才收費，試鑲結果再通知",
+            "試貼通知：金箔貼金訂製費 HKD 19,800.00 試貼確認後才收費，試貼結果再通知",
+            "試鑄通知：銅鑼鑄造訂製費 HKD 32,400.00 試鑄確認後才收費，試鑄結果再通知",
+            "試搓通知：線香製作訂製費 HKD 25,200.00 試搓確認後才收費，試搓結果再通知",
+            "試撐通知：油紙傘製作訂製費 HKD 23,400.00 試撐確認後才收費，試撐結果再通知",
+            "試穿通知：粵劇戲服訂製費 HKD 39,600.00 試穿確認後才收費，試穿結果再通知",
+            "試彈通知：古琴製作訂製費 HKD 34,200.00 試彈確認後才收費，試彈結果再通知",
+            "試磨通知：象棋雕刻訂製費 HKD 46,800.00 試磨確認後才收費，試磨結果再通知",
+            "試燒通知：紫砂茶壺訂製費 HKD 30,600.00 試燒確認後才收費，試燒結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真馬賽克鑲嵌訂製費已付款／真紫砂茶壺訂製費已付款照入。
+        XCTAssertEqual(parsed("馬賽克鑲嵌訂製費 HKD 26,400.00 已付款，手工馬賽克鑲嵌訂製").amountMinor, 2640000)
+        XCTAssertEqual(parsed("紫砂茶壺訂製費 HKD 30,600.00 已付款，手工紫砂茶壺訂製").amountMinor, 3060000)
+    }
+
+    func testRound225AmountAndDirection() {
+        // 總費贏每牆／每尊／每束／每柄／每床／每盤單價；
+        // 新費用名已轉賬支出。
+        let mosaic = parsed("馬賽克加工費 HKD 16,800.00 已付款，14項每牆馬賽克 HKD 1,200.00")
+        XCTAssertEqual(mosaic.amountMinor, 1680000)
+        XCTAssertEqual(mosaic.direction, .expense)
+        XCTAssertEqual(parsed("金箔加工費 HKD 12,600.00 已付款，14項每尊佛像 HKD 1,200.00").amountMinor, 1260000)
+        XCTAssertEqual(parsed("線香加工費 HKD 16,100.00 已付款，14項每束線香 HKD 1,200.00").amountMinor, 1610000)
+        XCTAssertEqual(parsed("油紙傘加工費 HKD 14,900.00 已付款，14項每柄油紙傘 HKD 1,200.00").amountMinor, 1490000)
+        XCTAssertEqual(parsed("古琴加工費 HKD 21,800.00 已付款，14項每床古琴 HKD 1,200.00").amountMinor, 2180000)
+        XCTAssertEqual(parsed("象棋加工費 HKD 29,900.00 已付款，14項每盤象棋 HKD 1,200.00").amountMinor, 2990000)
+        let mosaicFee = parsed("馬賽克費 HKD 17,600.00 已轉賬，手工馬賽克鑲嵌訂製")
+        XCTAssertEqual(mosaicFee.amountMinor, 1760000)
+        XCTAssertEqual(mosaicFee.direction, .expense)
+        XCTAssertEqual(parsed("戲服費 HKD 26,500.00 已轉賬，手工粵劇戲服訂製").direction, .expense)
+        XCTAssertEqual(parsed("紫砂費 HKD 20,500.00 已轉賬，手工紫砂茶壺訂製").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
