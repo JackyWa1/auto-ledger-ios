@@ -1486,6 +1486,48 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("麥稈費 HKD 27,000.00 已轉賬，手工麥稈畫藝訂製").direction, .expense)
     }
 
+    func testRound237PendingNoticesIgnored() {
+        // 試銼／試刮／試劈／試割／試剖／試鏤／試鏨／試銑／
+        // 試磋通知確認後才收費、再通知。
+        for message in [
+            "試銼通知：骨雕工藝訂製費 HKD 31,680.00 試銼確認後才收費，試銼結果再通知",
+            "試刮通知：角雕工藝訂製費 HKD 25,520.00 試刮確認後才收費，試刮結果再通知",
+            "試劈通知：珊瑚雕工藝訂製費 HKD 42,240.00 試劈確認後才收費，試劈結果再通知",
+            "試割通知：琥珀雕工藝訂製費 HKD 29,040.00 試割確認後才收費，試割結果再通知",
+            "試剖通知：水晶雕工藝訂製費 HKD 48,400.00 試剖確認後才收費，試剖結果再通知",
+            "試鏤通知：瑪瑙雕工藝訂製費 HKD 36,080.00 試鏤確認後才收費，試鏤結果再通知",
+            "試鏨通知：壽山石雕工藝訂製費 HKD 54,560.00 試鏨確認後才收費，試鏨結果再通知",
+            "試銑通知：綠松石雕工藝訂製費 HKD 23,760.00 試銑確認後才收費，試銑結果再通知",
+            "試磋通知：青金石雕工藝訂製費 HKD 33,440.00 試磋確認後才收費，試磋結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真骨雕工藝訂製費已付款／真青金石雕工藝訂製費已付款照入。
+        XCTAssertEqual(parsed("骨雕工藝訂製費 HKD 31,680.00 已付款，手工骨雕工藝訂製").amountMinor, 3168000)
+        XCTAssertEqual(parsed("青金石雕工藝訂製費 HKD 33,440.00 已付款，手工青金石雕工藝訂製").amountMinor, 3344000)
+    }
+
+    func testRound237AmountAndDirection() {
+        // 總費贏每摞／每垛／每桶／每碗／每甕／每壇／每艙／
+        // 每排／每車單價；新費用名已轉賬支出。
+        let bone = parsed("骨雕加工費 HKD 20,160.00 已付款，14項每摞骨雕 HKD 1,200.00")
+        XCTAssertEqual(bone.amountMinor, 2016000)
+        XCTAssertEqual(bone.direction, .expense)
+        XCTAssertEqual(parsed("角雕加工費 HKD 16,240.00 已付款，14項每垛角雕 HKD 1,200.00").amountMinor, 1624000)
+        XCTAssertEqual(parsed("珊瑚雕加工費 HKD 26,880.00 已付款，14項每桶珊瑚珠 HKD 1,200.00").amountMinor, 2688000)
+        XCTAssertEqual(parsed("琥珀雕加工費 HKD 18,480.00 已付款，14項每碗琥珀珠 HKD 1,200.00").amountMinor, 1848000)
+        XCTAssertEqual(parsed("水晶雕加工費 HKD 30,800.00 已付款，14項每甕水晶雕 HKD 1,200.00").amountMinor, 3080000)
+        XCTAssertEqual(parsed("瑪瑙雕加工費 HKD 22,960.00 已付款，14項每壇瑪瑙雕 HKD 1,200.00").amountMinor, 2296000)
+        XCTAssertEqual(parsed("壽山石加工費 HKD 34,720.00 已付款，14項每艙壽山石雕 HKD 1,200.00").amountMinor, 3472000)
+        XCTAssertEqual(parsed("綠松石加工費 HKD 15,120.00 已付款，14項每排綠松石雕 HKD 1,200.00").amountMinor, 1512000)
+        XCTAssertEqual(parsed("青金石加工費 HKD 21,280.00 已付款，14項每車青金石雕 HKD 1,200.00").amountMinor, 2128000)
+        let boneFee = parsed("骨雕費 HKD 21,200.00 已轉賬，手工骨雕工藝訂製")
+        XCTAssertEqual(boneFee.amountMinor, 2120000)
+        XCTAssertEqual(boneFee.direction, .expense)
+        XCTAssertEqual(parsed("水晶雕費 HKD 32,300.00 已轉賬，手工水晶雕工藝訂製").direction, .expense)
+        XCTAssertEqual(parsed("青金石費 HKD 22,300.00 已轉賬，手工青金石雕工藝訂製").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

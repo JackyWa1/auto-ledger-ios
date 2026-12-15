@@ -1560,7 +1560,27 @@ enum AccountBalanceCalculator {
         "antbank": "antbank", "螞蟻銀行": "antbank",
         "fusionbank": "fusionbank", "富融銀行": "fusionbank",
         "paobank": "paobank", "平安壹賬通銀行": "paobank",
-        "airstarbank": "airstar", "天星銀行": "airstar"
+        "airstarbank": "airstar", "天星銀行": "airstar",
+        // Overnight round238 fuzz：web 一早認、app 漏咗嘅
+        // 全名／簡稱以前拆身份——Chiyu Banking
+        // Corporation／ICBC Asia／CCB Asia／Ping An
+        // OneConnect 英文全名，螞蟻／富融／天星／大眾／
+        // 集友／南洋／花旗／永隆簡稱（web canonical
+        // 跌返簡稱本身、app 只認「…銀行」全名）。
+        // 平安壹帳通要用帳：identityKey 將賬 folding
+        // 做帳，舊 key「平安壹賬通銀行」永遠查唔中，
+        // PAO Bank 同中文名一直係兩個戶口。
+        "chiyubankingcorporation": "chiyu",
+        "chiyubanking": "chiyu",
+        "industrialandcommercialbankofchinaasia": "icbcasia",
+        "chinaconstructionbankasia": "ccbasia",
+        "pinganoneconnectbank": "paobank",
+        "平安壹帳通銀行": "paobank",
+        "平安壹帳通": "paobank",
+        "螞蟻": "antbank", "富融": "fusionbank",
+        "天星": "airstar", "大眾": "publicbank",
+        "集友": "chiyu", "南洋": "ncb",
+        "花旗": "citi", "永隆": "winglung"
     ]
 
     /// 銀行身份 key（認唔到回 nil）。公司後綴逐層剝再
@@ -1582,7 +1602,12 @@ enum AccountBalanceCalculator {
             return hit
         }
         let corporateSuffixes = [
-            "有限公司", "limited", "corporation", "company",
+            // Overnight round238 fuzz：股份有限公司要
+            // 行先過有限公司，唔係恒生銀行股份有限
+            // 公司剝剩「恒生銀行股份」查唔到表，
+            // 同恒生拆身份（web 同步修）。
+            "股份有限公司", "有限公司", "limited",
+            "corporation", "company",
             "hongkong", "香港", "ltd", "hk"
         ]
         var stripped = true
@@ -4647,15 +4672,54 @@ private struct BackupFlexibleDouble: Decodable {
                     .trimmingCharacters(
                         in: .whitespacesAndNewlines)
             }
-            for prefix in ["HK$", "US$", "NT$", "HKD",
-                           "USD", "$", "¥", "€", "£"] {
+            // Round239：數字欄貨幣標記跟返
+            // Ching／月結單（S$／A$／MOP$／
+            // R$／RM／Rp／₫／₺／zł／Kč／៛／
+            // ৳／₹／₱／₩／฿）——以前試算表
+            // 轉手 amountMinor 寫「S$12,800」
+            // ／「₫100000」解唔到，成份備份
+            // 拒絕／欄位 lossy 丟棄，HK$ 一早
+            // 認。淨 R／FT 歧義照舊唔剝。
+            for prefix in ["HK$", "US$", "NT$",
+                           "MOP$", "NZ$", "S$", "A$",
+                           "C$", "R$", "HKD", "USD",
+                           "RM", "RP", "$", "¥", "€",
+                           "£", "₫", "₺", "ZŁ", "KČ",
+                           "៛", "৳", "₹", "₱", "₩",
+                           "฿"] {
                 if cleaned.uppercased().hasPrefix(prefix) {
                     cleaned = String(cleaned.dropFirst(prefix.count))
                     break
                 }
             }
-            for suffix in ["HKD", "USD", "港幣", "港币",
-                           "港元", "元"] {
+            // Round239：數字欄貨幣後綴跟返
+            // 前綴（澳元／新加坡元／越南盾／
+            // 里拉／福林／雷亞爾／蘭特／
+            // 迪拉姆／瑞爾／塔卡／緬元／
+            // 汶萊元／盧比／符號形）——以前
+            // 「12,800澳元」解唔到，長名排
+            // 淨「元」之前唔好剝剩國名。
+            for suffix in ["斯里蘭卡盧比",
+                           "巴基斯坦盧比", "印度盧比",
+                           "菲律賓比索", "柬埔寨瑞爾",
+                           "孟加拉塔卡", "阿聯酋迪拉姆",
+                           "匈牙利福林", "巴西雷亞爾",
+                           "南非蘭特", "土耳其里拉",
+                           "新加坡元", "新加坡幣",
+                           "澳門幣", "澳門元", "新台幣",
+                           "越南盾", "印尼盾", "緬甸元",
+                           "汶萊元", "文萊元", "瑞爾",
+                           "塔卡", "迪拉姆", "福林",
+                           "雷亞爾", "蘭特", "里拉",
+                           "茲羅提", "盧比", "卢比",
+                           "緬元", "緬幣", "汶幣",
+                           "澳元", "加元", "紐元",
+                           "港幣", "港币", "港元",
+                           "HKD", "USD", "MOP$", "NZ$",
+                           "HK$", "US$", "NT$", "S$",
+                           "A$", "C$", "R$", "₫", "₺",
+                           "៛", "৳", "₹", "₱", "₩",
+                           "฿", "€", "£", "¥", "元"] {
                 if cleaned.uppercased().hasSuffix(suffix) {
                     cleaned = String(cleaned
                         .dropLast(suffix.count))
@@ -4843,8 +4907,21 @@ private struct BackupFlexibleMinor: Decodable {
                     .trimmingCharacters(
                         in: .whitespacesAndNewlines)
             }
-            for prefix in ["HK$", "US$", "NT$", "HKD",
-                           "USD", "$", "¥", "€", "£"] {
+            // Round239：數字欄貨幣標記跟返
+            // Ching／月結單（S$／A$／MOP$／
+            // R$／RM／Rp／₫／₺／zł／Kč／៛／
+            // ৳／₹／₱／₩／฿）——以前試算表
+            // 轉手 amountMinor 寫「S$12,800」
+            // ／「₫100000」解唔到，成份備份
+            // 拒絕／欄位 lossy 丟棄，HK$ 一早
+            // 認。淨 R／FT 歧義照舊唔剝。
+            for prefix in ["HK$", "US$", "NT$",
+                           "MOP$", "NZ$", "S$", "A$",
+                           "C$", "R$", "HKD", "USD",
+                           "RM", "RP", "$", "¥", "€",
+                           "£", "₫", "₺", "ZŁ", "KČ",
+                           "៛", "৳", "₹", "₱", "₩",
+                           "฿"] {
                 if cleaned.uppercased()
                     .hasPrefix(prefix) {
                     cleaned = String(cleaned
@@ -4852,8 +4929,34 @@ private struct BackupFlexibleMinor: Decodable {
                     break
                 }
             }
-            for suffix in ["HKD", "USD", "港幣", "港币",
-                           "港元", "元"] {
+            // Round239：數字欄貨幣後綴跟返
+            // 前綴（澳元／新加坡元／越南盾／
+            // 里拉／福林／雷亞爾／蘭特／
+            // 迪拉姆／瑞爾／塔卡／緬元／
+            // 汶萊元／盧比／符號形）——以前
+            // 「12,800澳元」解唔到，長名排
+            // 淨「元」之前唔好剝剩國名。
+            for suffix in ["斯里蘭卡盧比",
+                           "巴基斯坦盧比", "印度盧比",
+                           "菲律賓比索", "柬埔寨瑞爾",
+                           "孟加拉塔卡", "阿聯酋迪拉姆",
+                           "匈牙利福林", "巴西雷亞爾",
+                           "南非蘭特", "土耳其里拉",
+                           "新加坡元", "新加坡幣",
+                           "澳門幣", "澳門元", "新台幣",
+                           "越南盾", "印尼盾", "緬甸元",
+                           "汶萊元", "文萊元", "瑞爾",
+                           "塔卡", "迪拉姆", "福林",
+                           "雷亞爾", "蘭特", "里拉",
+                           "茲羅提", "盧比", "卢比",
+                           "緬元", "緬幣", "汶幣",
+                           "澳元", "加元", "紐元",
+                           "港幣", "港币", "港元",
+                           "HKD", "USD", "MOP$", "NZ$",
+                           "HK$", "US$", "NT$", "S$",
+                           "A$", "C$", "R$", "₫", "₺",
+                           "៛", "৳", "₹", "₱", "₩",
+                           "฿", "€", "£", "¥", "元"] {
                 if cleaned.uppercased()
                     .hasSuffix(suffix) {
                     cleaned = String(cleaned
@@ -8003,7 +8106,21 @@ enum StatementImporter {
                "AED", "KWD", "BHD", "OMR", "SEK", "NOK", "DKK",
                "PLN", "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL",
                "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
-               "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
+               "BND",
+               // Round239：英文長名 token（見
+               // currencyCode），排淨 R 之前，
+               // 唔好剝走 AUSTRALIAN 嘅 R 成欄
+               // 唔合格。
+               "AUSTRALIAN DOLLARS", "AUSTRALIAN DOLLAR",
+               "CANADIAN DOLLARS", "CANADIAN DOLLAR",
+               "SINGAPORE DOLLARS", "SINGAPORE DOLLAR",
+               "NEW ZEALAND DOLLARS",
+               "NEW ZEALAND DOLLAR",
+               "PHILIPPINE PESOS", "PHILIPPINE PESO",
+               "INDONESIAN RUPIAH", "RUPIAH",
+               "VIETNAMESE DONG",
+               "INDIAN RUPEES", "INDIAN RUPEE",
+               "HK$", "US$", "NT$", "MOP$", "NZ$",
                "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
                "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
                "茲羅提", "兹罗提", "捷克克朗", "里拉",
@@ -8592,6 +8709,42 @@ enum StatementImporter {
             || lower.contains("泰币") { return "THB" }
         if lower.contains("澳門幣") || lower.contains("澳门币") || lower.contains("澳門元")
             || lower.contains("澳门元") { return "MOP" }
+        // Round239：英文長名（australian／
+        // canadian／singapore／new zealand
+        // dollar、philippine peso、indonesian
+        // rupiah、vietnamese dong、indian
+        // rupee，AI／收據一早認）以前月結單
+        // 金額欄解析跌做 HKD（amountCheck 仲
+        // 會成欄唔合格）、指紋貨幣後綴又冇，
+        // 金額差幾倍。淨「比索／盾」多國共用
+        // 照舊唔估；v6 金額 part 已正規化＋
+        // 貨幣後綴，唔使升世代，v5 舊 token
+        // 表不變，舊庫照擋再匯入。
+        if lower.contains("australian dollar") {
+            return "AUD"
+        }
+        if lower.contains("canadian dollar") {
+            return "CAD"
+        }
+        if lower.contains("singapore dollar") {
+            return "SGD"
+        }
+        if lower.contains("new zealand dollar") {
+            return "NZD"
+        }
+        if lower.contains("philippine peso") {
+            return "PHP"
+        }
+        if lower.contains("indonesian rupiah")
+            || lower.contains("rupiah") {
+            return "IDR"
+        }
+        if lower.contains("vietnamese dong") {
+            return "VND"
+        }
+        if lower.contains("indian rupee") {
+            return "INR"
+        }
         if lower.contains("澳元") || lower.contains("澳幣") || lower.contains("澳币")
             || lower.contains("a$") { return "AUD" }
         if lower.contains("加元") || lower.contains("加幣") || lower.contains("加币")
@@ -8952,7 +9105,24 @@ enum StatementImporter {
                       "AED", "KWD", "BHD", "OMR", "SEK", "NOK", "DKK",
                       "PLN", "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL",
                       "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
-                      "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
+                      "BND",
+                      // Round239：英文長名 token
+                      // （見 currencyCode），排淨
+                      // R 之前，唔加成欄唔合格。
+                      "AUSTRALIAN DOLLARS",
+                      "AUSTRALIAN DOLLAR",
+                      "CANADIAN DOLLARS",
+                      "CANADIAN DOLLAR",
+                      "SINGAPORE DOLLARS",
+                      "SINGAPORE DOLLAR",
+                      "NEW ZEALAND DOLLARS",
+                      "NEW ZEALAND DOLLAR",
+                      "PHILIPPINE PESOS",
+                      "PHILIPPINE PESO",
+                      "INDONESIAN RUPIAH", "RUPIAH",
+                      "VIETNAMESE DONG",
+                      "INDIAN RUPEES", "INDIAN RUPEE",
+                      "HK$", "US$", "NT$", "MOP$", "NZ$",
                       "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
                       "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
                       "茲羅提", "兹罗提", "捷克克朗", "里拉",

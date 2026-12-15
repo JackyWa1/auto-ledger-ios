@@ -3532,7 +3532,21 @@ extension TransactionImporter {
                         "現金戶口", "銀行戶口", "信用卡戶口",
                         "現金帳戶", "銀行帳戶", "信用卡帳戶",
                         "cash account", "bank account",
-                        "credit card account", "credit cards"
+                        "credit card account", "credit cards",
+                        // Round239：泛稱戶口類型名
+                        // （儲蓄／綜合／往來／活期／
+                        // 定期戶口，canonical 後綴表
+                        // 一早當類型後綴剝）以前唔喺
+                        // 表——keeper 係「儲蓄戶口」
+                        // 唔升級跟 candidate 實名
+                        // 「匯豐儲蓄戶口」，candidate
+                        // 係「儲蓄戶口」反而當實名蓋
+                        // 走 keeper 現金，兩邊都錯。
+                        "儲蓄戶口", "儲蓄帳戶", "綜合戶口",
+                        "往來戶口", "活期戶口", "定期戶口",
+                        "savings account",
+                        "current account",
+                        "checking account"
                     ]
                     let existingKey = LedgerSearch
                         .identityKey(existing.accountName)

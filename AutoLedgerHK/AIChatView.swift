@@ -105,7 +105,10 @@ enum AIMarkdown {
         return result
     }
 
-    /// **粗體** 同 `code`；其餘原字。未閉合標記照原樣顯示。
+    /// **粗體**／*斜體*／~~刪除~~／[文字](連結) 同 `code`；其餘原字。
+    /// Round240 同 web 對齊：連結唔變可撳（http(s) 出「文字 (url)」
+    /// 純文字、其他 scheme 只出文字），斜體要貼字先算（乘法唔誤認），
+    /// _斜體_ 唔做（snake_case 唔好食）。未閉合標記照原樣顯示。
     static func inline(_ s: String) -> AttributedString {
         var out = AttributedString()
         var plain = ""
@@ -146,6 +149,68 @@ enum AIMarkdown {
                     plain.append(chars[i])
                     i += 1
                 }
+            } else if chars[i] == "~", i + 1 < chars.count, chars[i + 1] == "~",
+                      i + 2 < chars.count, chars[i + 2] != " ", chars[i + 2] != "~" {
+                var close: Int? = nil
+                var j = i + 2
+                while j + 1 < chars.count {
+                    if chars[j] == "~", chars[j + 1] == "~", chars[j - 1] != " " {
+                        close = j
+                        break
+                    }
+                    j += 1
+                }
+                if let close, close > i + 2 {
+                    flush()
+                    var segment = AttributedString(String(chars[(i + 2)..<close]))
+                    segment.inlinePresentationIntent = .strikethrough
+                    out += segment
+                    i = close + 2
+                } else {
+                    plain.append(chars[i])
+                    i += 1
+                }
+            } else if chars[i] == "*", i + 1 < chars.count,
+                      chars[i + 1] != "*", chars[i + 1] != " " {
+                var close: Int? = nil
+                var j = i + 1
+                while j < chars.count {
+                    if chars[j] == "*", chars[j - 1] != " " {
+                        close = j
+                        break
+                    }
+                    j += 1
+                }
+                if let close, close > i + 1 {
+                    flush()
+                    var segment = AttributedString(String(chars[(i + 1)..<close]))
+                    segment.inlinePresentationIntent = .emphasized
+                    out += segment
+                    i = close + 1
+                } else {
+                    plain.append(chars[i])
+                    i += 1
+                }
+            } else if chars[i] == "[",
+                      let closeBracket = chars[(i + 1)...].firstIndex(of: "]"),
+                      closeBracket > i + 1,
+                      closeBracket + 1 < chars.count,
+                      chars[closeBracket + 1] == "(",
+                      let closeParen = chars[(closeBracket + 2)...].firstIndex(of: ")"),
+                      closeParen > closeBracket + 2 {
+                let url = String(chars[(closeBracket + 2)..<closeParen])
+                if url.contains(" ") {
+                    plain.append(chars[i])
+                    i += 1
+                } else {
+                    flush()
+                    out += inline(String(chars[(i + 1)..<closeBracket]))
+                    let lower = url.lowercased()
+                    if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                        out += AttributedString(" (" + url + ")")
+                    }
+                    i = closeParen + 1
+                }
             } else {
                 plain.append(chars[i])
                 i += 1
@@ -155,9 +220,35 @@ enum AIMarkdown {
         return out
     }
 
-    // 清單「- / * 」轉 •；「# 標題」轉粗體行；其餘原行。
+    // Round240：引言「> 」轉 │ 前綴（唔出 raw >）。
+    private static func mdQuote(_ trimmed: Substring) -> String? {
+        guard trimmed.hasPrefix(">") else { return nil }
+        var rest = trimmed.dropFirst()
+        if rest.hasPrefix(" ") { rest = rest.dropFirst() }
+        return "│ " + String(rest)
+    }
+
+    // Round240：分隔線 ---／***／___ 轉橫線（表格分隔行上面已先認）。
+    private static func mdRule(_ trimmed: Substring) -> String? {
+        guard trimmed.count >= 3, let first = trimmed.first,
+              first == "-" || first == "*" || first == "_",
+              trimmed.allSatisfy({ $0 == first }) else { return nil }
+        return "────────"
+    }
+
+    // 清單「- / * 」轉 •（- [ ]／- [x] 轉 ☐／☑）；引言／分隔線見上；
+    // 「# 標題」轉粗體行；編號清單原編號照出；其餘原行。
     private static func displayLine(_ line: String) -> String {
         let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+        if let quote = mdQuote(trimmed) { return quote }
+        if let rule = mdRule(trimmed) { return rule }
+        if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ") {
+            return "☐ " + String(trimmed.dropFirst(6))
+        }
+        if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ")
+            || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ") {
+            return "☑ " + String(trimmed.dropFirst(6))
+        }
         if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
             return "• " + String(trimmed.dropFirst(2))
         }

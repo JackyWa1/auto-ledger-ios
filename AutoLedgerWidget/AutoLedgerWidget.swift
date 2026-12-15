@@ -35,6 +35,25 @@ private enum CurrencyMinorUnits {
         let cleaned = String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
+                    // Round239：不可見範圍同 app
+                    // LedgerSearch 對齊（蒙古文
+                    // FVS／廢棄格式／filler／
+                    // tag／變體補充）——夾呢啲
+                    // 字元嘅貨幣碼以前 extension
+                    // 認唔到跌 HKD／兩位小數，
+                    // Watch context 守衛成份拒收。
+                    && !(0x180B...0x180D).contains($0.value)
+                    && $0.value != 0x180F
+                    && !(0x206A...0x206F).contains($0.value)
+                    && $0.value != 0x115F
+                    && $0.value != 0x1160
+                    && $0.value != 0x3164
+                    && $0.value != 0xFFA0
+                    && $0.value != 0x2800
+                    && $0.value != 0x17B4
+                    && $0.value != 0x17B5
+                    && !(0xE0000...0xE007F).contains($0.value)
+                    && !(0xE0100...0xE01EF).contains($0.value)
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -310,11 +329,23 @@ private struct FlexibleSnapshotBool: Decodable {
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
-            if ["true", "yes", "1", "是"].contains(text) {
+            // Round239：bool 字串寫法同備份
+            // BackupFlexibleBool 一把尺
+            // （on／y／1.0／✓／啟用／開 對
+            // off／n／0.0／✗／停用／關）
+            // ——以前 needsReview 寫「off」
+            // 解碼 throw，成行待確認唔出；
+            // 未知字串照舊 throw 唔估。
+            if ["true", "yes", "on", "y", "1",
+                "1.0", "是", "有", "✓", "✔",
+                "啟用", "启用", "開", "开"]
+                .contains(text) {
                 value = true
                 return
             }
-            if ["false", "no", "0", "否"].contains(text) {
+            if ["false", "no", "off", "n", "0",
+                "0.0", "否", "✗", "✘", "冇", "無",
+                "停用", "關", "关"].contains(text) {
                 value = false
                 return
             }
@@ -769,7 +800,16 @@ enum SnapshotStore {
                 .trimmingCharacters(
                     in: .whitespacesAndNewlines)
                 .lowercased()
-            if ["false", "no", "0", "否", ""].contains(text) {
+            // Round239：bool 字串寫法同備份
+            // BackupFlexibleBool 一把尺
+            // （off／n／0.0／✗／冇／無／
+            // 停用／關）——以前 hide 寫
+            // 「off」跌 fail-closed 遮金額，
+            // 關咗隱藏都仲遮；認唔到照舊
+            // fail-closed 唔露金額。
+            if ["false", "no", "off", "n", "0",
+                "0.0", "否", "✗", "✘", "冇", "無",
+                "停用", "關", "关", ""].contains(text) {
                 return false
             }
             return true

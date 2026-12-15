@@ -35,6 +35,25 @@ private enum CurrencyMinorUnits {
         let cleaned = String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
+                    // Round239：不可見範圍同 app
+                    // LedgerSearch 對齊（蒙古文
+                    // FVS／廢棄格式／filler／
+                    // tag／變體補充）——夾呢啲
+                    // 字元嘅貨幣碼以前 extension
+                    // 認唔到跌 HKD／兩位小數，
+                    // Watch context 守衛成份拒收。
+                    && !(0x180B...0x180D).contains($0.value)
+                    && $0.value != 0x180F
+                    && !(0x206A...0x206F).contains($0.value)
+                    && $0.value != 0x115F
+                    && $0.value != 0x1160
+                    && $0.value != 0x3164
+                    && $0.value != 0xFFA0
+                    && $0.value != 0x2800
+                    && $0.value != 0x17B4
+                    && $0.value != 0x17B5
+                    && !(0xE0000...0xE007F).contains($0.value)
+                    && !(0xE0100...0xE01EF).contains($0.value)
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -824,7 +843,15 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                 .trimmingCharacters(
                     in: .whitespacesAndNewlines)
                 .lowercased()
-            if ["false", "no", "0", "\u{5426}", ""]
+            // Round239：bool 字串寫法同備份
+            // BackupFlexibleBool 一把尺
+            // （off／n／0.0／✗／冇／無／
+            // 停用／關）——以前 hide 寫
+            // 「off」跌 fail-closed 遮金額；
+            // 認唔到照舊 fail-closed。
+            if ["false", "no", "off", "n", "0",
+                "0.0", "\u{5426}", "✗", "✘",
+                "冇", "無", "停用", "關", "关", ""]
                 .contains(text) {
                 return false
             }
@@ -855,7 +882,15 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                 .trimmingCharacters(
                     in: .whitespacesAndNewlines)
                 .lowercased()
-            return ["true", "yes", "1"].contains(text)
+            // Round239：ok 字串寫法同備份
+            // 一把尺（on／1.0／✓／是／啟用）
+            // ——以前 phone 回「on」Watch
+            // 報失敗保留金額，用家重撳靠
+            // ID 防重先冇入兩筆。
+            return ["true", "yes", "on", "y",
+                    "1", "1.0", "是", "有", "✓",
+                    "✔", "啟用", "启用", "開",
+                    "开"].contains(text)
         }
         return false
     }
@@ -1027,10 +1062,25 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                     .trimmingCharacters(
                         in: .whitespacesAndNewlines)
                     .lowercased()
-                if ["true", "yes", "1", "\u{662F}"]
-                    .contains(text) { return true }
-                if ["false", "no", "0", "\u{5426}"]
-                    .contains(text) { return false }
+                // Round239：bool 字串寫法同
+                // 備份一把尺（on／1.0／✓／
+                // 啟用 對 off／0.0／✗／停用）
+                // ——以前 context hide 寫
+                // 「off」成份拒收，金額同
+                // 開關都唔更新；垃圾值照舊
+                // 成份拒唔跌 false 露金額。
+                if ["true", "yes", "on", "y",
+                    "1", "1.0", "\u{662F}", "有",
+                    "✓", "✔", "啟用", "启用",
+                    "開", "开"].contains(text) {
+                    return true
+                }
+                if ["false", "no", "off", "n",
+                    "0", "0.0", "\u{5426}", "✗",
+                    "✘", "冇", "無", "停用",
+                    "關", "关"].contains(text) {
+                    return false
+                }
             }
             return nil
         }()

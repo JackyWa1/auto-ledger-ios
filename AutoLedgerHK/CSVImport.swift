@@ -2523,6 +2523,32 @@ enum ChingCSVImporter {
             return "QAR"
         case "墨西哥比索", "MEXICANPESO",
              "MEXICANPESOS": return "MXN"
+        // Round239：其餘支援貨幣英文長名（澳元／
+        // 加元／新加坡元／紐元／菲律賓比索／
+        // 印尼盾／越南盾／印度盧比，AI／收據
+        // detectCurrency 一早認 australian／
+        // canadian／singapore／new zealand
+        // dollar）以前原樣存做 currencyCode
+        // 換算認唔到，Watch 同寫法成份 payload
+        // 拒絕。trimmed 已 uppercased＋去空格，
+        // 英文長名寫做 AUSTRALIANDOLLAR；淨
+        // 「比索／盾」多國共用照舊唔估，真未知
+        // 照舊保留／拒，字串金額照舊拒。
+        case "AUSTRALIANDOLLAR",
+             "AUSTRALIANDOLLARS": return "AUD"
+        case "CANADIANDOLLAR",
+             "CANADIANDOLLARS": return "CAD"
+        case "SINGAPOREDOLLAR",
+             "SINGAPOREDOLLARS": return "SGD"
+        case "NEWZEALANDDOLLAR",
+             "NEWZEALANDDOLLARS": return "NZD"
+        case "PHILIPPINEPESO",
+             "PHILIPPINEPESOS": return "PHP"
+        case "INDONESIANRUPIAH", "RUPIAH",
+             "RUPIAHS": return "IDR"
+        case "VIETNAMESEDONG": return "VND"
+        case "INDIANRUPEE",
+             "INDIANRUPEES": return "INR"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"
@@ -3031,6 +3057,98 @@ enum ChingCSVImporter {
             ("新加坡幣", ["SGD"]),
             ("澳門元", ["MOP"]), ("人仔", ["CNY"]),
             ("臺幣", ["TWD"]),
+            // Round239：金額標記表跟返貨幣欄／
+            // 月結單（Round183–235 嘅 ₫／Rp／₺／
+            // zł／Kč／Ft／R$／៛／৳ 符號同長名）
+            // ——以前 Currency 欄寫 VND、金額寫
+            // 「₫100,000」剝唔到標記成行計壞行，
+            // 「瑞典克朗128」同理，貨幣欄認得但
+            // 金額欄認唔到。長名排短名（元／
+            // 盧比）之前，R$／RP／RM 排淨 R
+            // 之前；標記貨幣唔符照舊拒絕成行。
+            ("斯里蘭卡盧比", ["LKR"]),
+            ("斯里兰卡卢比", ["LKR"]),
+            ("巴基斯坦盧比", ["PKR"]),
+            ("巴基斯坦卢比", ["PKR"]),
+            ("印度盧比", ["INR"]), ("盧比", ["INR"]),
+            ("卢比", ["INR"]),
+            ("菲律賓比索", ["PHP"]),
+            ("菲律宾比索", ["PHP"]),
+            ("瑞典克朗", ["SEK"]), ("挪威克朗", ["NOK"]),
+            ("丹麥克朗", ["DKK"]), ("丹麦克朗", ["DKK"]),
+            ("捷克克朗", ["CZK"]),
+            ("科威特第納爾", ["KWD"]),
+            ("科威特第纳尔", ["KWD"]),
+            ("巴林第納爾", ["BHD"]),
+            ("巴林第纳尔", ["BHD"]),
+            ("阿曼里亞爾", ["OMR"]),
+            ("阿曼里亚尔", ["OMR"]),
+            ("沙特里亞爾", ["SAR"]),
+            ("沙地里亞爾", ["SAR"]),
+            ("沙特里亚尔", ["SAR"]),
+            ("卡塔爾里亞爾", ["QAR"]),
+            ("卡塔尔里亚尔", ["QAR"]),
+            ("墨西哥比索", ["MXN"]),
+            ("柬埔寨瑞爾", ["KHR"]), ("瑞爾", ["KHR"]),
+            ("孟加拉塔卡", ["BDT"]), ("塔卡", ["BDT"]),
+            ("阿聯酋迪拉姆", ["AED"]),
+            ("阿联酋迪拉姆", ["AED"]), ("迪拉姆", ["AED"]),
+            ("匈牙利福林", ["HUF"]), ("福林", ["HUF"]),
+            ("巴西雷亞爾", ["BRL"]), ("雷亞爾", ["BRL"]),
+            ("南非蘭特", ["ZAR"]), ("蘭特", ["ZAR"]),
+            ("土耳其里拉", ["TRY"]), ("里拉", ["TRY"]),
+            ("茲羅提", ["PLN"]), ("兹罗提", ["PLN"]),
+            ("越南盾", ["VND"]), ("印尼盾", ["IDR"]),
+            ("緬甸元", ["MMK"]), ("緬元", ["MMK"]),
+            ("緬幣", ["MMK"]),
+            ("汶萊元", ["BND"]), ("文萊元", ["BND"]),
+            ("汶萊幣", ["BND"]), ("汶幣", ["BND"]),
+            ("SWEDISHKRONAS", ["SEK"]),
+            ("SWEDISHKRONA", ["SEK"]),
+            ("NORWEGIANKRONER", ["NOK"]),
+            ("NORWEGIANKRONE", ["NOK"]),
+            ("DANISHKRONER", ["DKK"]),
+            ("DANISHKRONE", ["DKK"]),
+            ("KUWAITIDINARS", ["KWD"]),
+            ("KUWAITIDINAR", ["KWD"]),
+            ("BAHRAINIDINARS", ["BHD"]),
+            ("BAHRAINIDINAR", ["BHD"]),
+            ("OMANIRIALS", ["OMR"]), ("OMANIRIAL", ["OMR"]),
+            ("SAUDIRIYALS", ["SAR"]), ("SAUDIRIYAL", ["SAR"]),
+            ("QATARIRIYALS", ["QAR"]),
+            ("QATARIRIYAL", ["QAR"]),
+            ("MEXICANPESOS", ["MXN"]),
+            ("MEXICANPESO", ["MXN"]),
+            ("AUSTRALIANDOLLARS", ["AUD"]),
+            ("AUSTRALIANDOLLAR", ["AUD"]),
+            ("CANADIANDOLLARS", ["CAD"]),
+            ("CANADIANDOLLAR", ["CAD"]),
+            ("SINGAPOREDOLLARS", ["SGD"]),
+            ("SINGAPOREDOLLAR", ["SGD"]),
+            ("NEWZEALANDDOLLARS", ["NZD"]),
+            ("NEWZEALANDDOLLAR", ["NZD"]),
+            ("PHILIPPINEPESOS", ["PHP"]),
+            ("PHILIPPINEPESO", ["PHP"]),
+            ("INDONESIANRUPIAH", ["IDR"]),
+            ("RUPIAH", ["IDR"]),
+            ("VIETNAMESEDONG", ["VND"]),
+            ("INDIANRUPEES", ["INR"]),
+            ("INDIANRUPEE", ["INR"]),
+            ("SRILANKARUPEES", ["LKR"]),
+            ("SRILANKARUPEE", ["LKR"]),
+            ("PAKISTANRUPEES", ["PKR"]),
+            ("PAKISTANRUPEE", ["PKR"]),
+            ("BRUNEIDOLLARS", ["BND"]),
+            ("BRUNEIDOLLAR", ["BND"]),
+            ("DIRHAMS", ["AED"]), ("DIRHAM", ["AED"]),
+            ("RIELS", ["KHR"]), ("RIEL", ["KHR"]),
+            ("TAKAS", ["BDT"]), ("TAKA", ["BDT"]),
+            ("KYATS", ["MMK"]), ("KYAT", ["MMK"]),
+            ("₫", ["VND"]), ("₺", ["TRY"]),
+            ("៛", ["KHR"]), ("৳", ["BDT"]),
+            ("ZŁ", ["PLN"]), ("KČ", ["CZK"]),
+            ("FT", ["HUF"]), ("R$", ["BRL"]),
+            ("RP", ["IDR"]), ("R", ["ZAR"]),
             ("¥", ["JPY", "CNY"]), ("€", ["EUR"]), ("£", ["GBP"]),
             ("₩", ["KRW"]), ("฿", ["THB"]),
             // Overnight round111 final fuzz：「128蚊／128文」

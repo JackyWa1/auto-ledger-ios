@@ -32,6 +32,25 @@ private enum CurrencyMinorUnits {
         let cleaned = String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
+                    // Round239：不可見範圍同 app
+                    // LedgerSearch 對齊（蒙古文
+                    // FVS／廢棄格式／filler／
+                    // tag／變體補充）——夾呢啲
+                    // 字元嘅貨幣碼以前 extension
+                    // 認唔到跌 HKD／兩位小數，
+                    // Watch context 守衛成份拒收。
+                    && !(0x180B...0x180D).contains($0.value)
+                    && $0.value != 0x180F
+                    && !(0x206A...0x206F).contains($0.value)
+                    && $0.value != 0x115F
+                    && $0.value != 0x1160
+                    && $0.value != 0x3164
+                    && $0.value != 0xFFA0
+                    && $0.value != 0x2800
+                    && $0.value != 0x17B4
+                    && $0.value != 0x17B5
+                    && !(0xE0000...0xE007F).contains($0.value)
+                    && !(0xE0100...0xE01EF).contains($0.value)
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -358,8 +377,16 @@ struct WatchProvider: TimelineProvider {
                     .trimmingCharacters(
                         in: .whitespacesAndNewlines)
                     .lowercased()
-                if ["false", "no", "0", "\u{5426}", ""]
-                    .contains(text) {
+                // Round239：bool 字串寫法同
+                // 備份 BackupFlexibleBool 一把
+                // 尺（off／n／0.0／✗／冇／
+                // 無／停用／關）——以前 hide
+                // 寫「off」跌 fail-closed 遮
+                // 金額；認唔到照舊 fail-closed。
+                if ["false", "no", "off", "n",
+                    "0", "0.0", "\u{5426}", "✗",
+                    "✘", "冇", "無", "停用",
+                    "關", "关", ""].contains(text) {
                     return false
                 }
                 return true
