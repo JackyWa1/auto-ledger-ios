@@ -1528,6 +1528,48 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("青金石費 HKD 22,300.00 已轉賬，手工青金石雕工藝訂製").direction, .expense)
     }
 
+    func testRound241PendingNoticesIgnored() {
+        // 試研／試潤／試養／試盤／試聞／試品／試燃／試薰／
+        // 試沁通知確認後才收費、再通知。
+        for message in [
+            "試研通知：端硯工藝訂製費 HKD 34,320.00 試研確認後才收費，試研結果再通知",
+            "試潤通知：田黃石工藝訂製費 HKD 51,040.00 試潤確認後才收費，試潤結果再通知",
+            "試養通知：雞血石工藝訂製費 HKD 40,480.00 試養確認後才收費，試養結果再通知",
+            "試盤通知：巴林石工藝訂製費 HKD 27,280.00 試盤確認後才收費，試盤結果再通知",
+            "試聞通知：青田石工藝訂製費 HKD 23,760.00 試聞確認後才收費，試聞結果再通知",
+            "試品通知：沉香木工藝訂製費 HKD 56,320.00 試品確認後才收費，試品結果再通知",
+            "試燃通知：檀木工藝訂製費 HKD 30,800.00 試燃確認後才收費，試燃結果再通知",
+            "試薰通知：黃花梨木工藝訂製費 HKD 63,360.00 試薰確認後才收費，試薰結果再通知",
+            "試沁通知：紅木工藝訂製費 HKD 43,120.00 試沁確認後才收費，試沁結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真端硯工藝訂製費已付款／真紅木工藝訂製費已付款照入。
+        XCTAssertEqual(parsed("端硯工藝訂製費 HKD 34,320.00 已付款，手工端硯工藝訂製").amountMinor, 3432000)
+        XCTAssertEqual(parsed("紅木工藝訂製費 HKD 43,120.00 已付款，手工紅木工藝訂製").amountMinor, 4312000)
+    }
+
+    func testRound241AmountAndDirection() {
+        // 總費贏每丸／每縷／每瓣／每圓／每眼／每尾／每嶺／
+        // 每巢／每鬃單價；新費用名已轉賬支出。
+        let first = parsed("端硯加工費 HKD 21,840.00 已付款，14項每丸端硯 HKD 1,200.00")
+        XCTAssertEqual(first.amountMinor, 2184000)
+        XCTAssertEqual(first.direction, .expense)
+        XCTAssertEqual(parsed("田黃石加工費 HKD 32,480.00 已付款，14項每縷田黃石 HKD 1,200.00").amountMinor, 3248000)
+        XCTAssertEqual(parsed("雞血石加工費 HKD 25,760.00 已付款，14項每瓣雞血石 HKD 1,200.00").amountMinor, 2576000)
+        XCTAssertEqual(parsed("巴林石加工費 HKD 17,360.00 已付款，14項每圓巴林石 HKD 1,200.00").amountMinor, 1736000)
+        XCTAssertEqual(parsed("青田石加工費 HKD 15,120.00 已付款，14項每眼青田石 HKD 1,200.00").amountMinor, 1512000)
+        XCTAssertEqual(parsed("沉香木加工費 HKD 35,840.00 已付款，14項每尾沉香木 HKD 1,200.00").amountMinor, 3584000)
+        XCTAssertEqual(parsed("檀木加工費 HKD 19,600.00 已付款，14項每嶺檀木 HKD 1,200.00").amountMinor, 1960000)
+        XCTAssertEqual(parsed("黃花梨木加工費 HKD 40,320.00 已付款，14項每巢黃花梨木 HKD 1,200.00").amountMinor, 4032000)
+        XCTAssertEqual(parsed("紅木加工費 HKD 27,440.00 已付款，14項每鬃紅木 HKD 1,200.00").amountMinor, 2744000)
+        let firstFee = parsed("端硯費 HKD 22,900.00 已轉賬，手工端硯工藝訂製")
+        XCTAssertEqual(firstFee.amountMinor, 2290000)
+        XCTAssertEqual(firstFee.direction, .expense)
+        XCTAssertEqual(parsed("青田石費 HKD 15,900.00 已轉賬，手工青田石工藝訂製").direction, .expense)
+        XCTAssertEqual(parsed("紅木費 HKD 28,800.00 已轉賬，手工紅木工藝訂製").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

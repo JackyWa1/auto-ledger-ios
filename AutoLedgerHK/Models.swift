@@ -3546,7 +3546,39 @@ extension TransactionImporter {
                         "往來戶口", "活期戶口", "定期戶口",
                         "savings account",
                         "current account",
-                        "checking account"
+                        "checking account",
+                        // Round243：其餘泛稱戶口
+                        // 類型名（支票／外幣／
+                        // 港元／美元／存款戶口，
+                        // canonical 類型後綴表
+                        // 一早有支票／外幣／港元
+                        // ／美元；扣賬卡／借記卡
+                        // ／預付卡／電子錢包／
+                        // 錢包，非商戶表一早當
+                        // 泛稱）以前唔喺表——
+                        // keeper「支票戶口」唔
+                        // 升級跟 candidate 實名
+                        // 「匯豐支票戶口」，
+                        // candidate「電子錢包」
+                        // 反而當實名蓋走 keeper
+                        // 現金，兩邊都錯。兩邊
+                        // 實名照舊保留 keeper。
+                        "支票戶口", "支票帳戶",
+                        "支票賬戶", "外幣戶口",
+                        "外幣帳戶", "港元戶口",
+                        "港幣戶口", "美元戶口",
+                        "存款戶口", "存款帳戶",
+                        "扣賬卡", "扣帳卡",
+                        "借記卡", "預付卡",
+                        "電子錢包", "錢包",
+                        "儲蓄", "活期", "定期",
+                        "cheque account",
+                        "deposit account",
+                        "foreign currency account",
+                        "debit card",
+                        "prepaid card",
+                        "e-wallet", "ewallet",
+                        "wallet"
                     ]
                     let existingKey = LedgerSearch
                         .identityKey(existing.accountName)

@@ -90,7 +90,8 @@ enum AIMarkdown {
                     while i < lines.count,
                           !lines[i].trimmingCharacters(in: .whitespaces).isEmpty,
                           lines[i].contains("|") {
-                        rows.append(splitRow(lines[i]))
+                        rows.append(mergedExtraCells(splitRow(lines[i]),
+                                                     count: aligns.count))
                         i += 1
                     }
                     result.append(.table(header: header, aligns: aligns,
@@ -121,7 +122,29 @@ enum AIMarkdown {
         let chars = Array(s)
         var i = 0
         while i < chars.count {
-            if chars[i] == "`", i + 1 < chars.count,
+            // Round244：\* 逃逸出字面、``雙反引 code``、
+            // ***粗斜***／___粗斜___／__粗體__（詞中唔食）
+            if chars[i] == "\\", i + 1 < chars.count,
+               mdEscape(chars[i + 1]) {
+                plain.append(chars[i + 1])
+                i += 2
+            } else if let dc = mdDoubleCode(chars, at: i) {
+                flush()
+                var segment = AttributedString(dc.content)
+                segment.inlinePresentationIntent = .code
+                out += segment
+                i = dc.end
+            } else if let tr = mdDelimited(chars, at: i, marker: "*",
+                                           count: 3, wordBoundary: false)
+                        ?? mdDelimited(chars, at: i, marker: "_",
+                                       count: 3, wordBoundary: true) {
+                flush()
+                var segment = AttributedString(tr.content)
+                segment.inlinePresentationIntent =
+                    [.stronglyEmphasized, .emphasized]
+                out += segment
+                i = tr.end
+            } else if chars[i] == "`", i + 1 < chars.count,
                let close = chars[(i + 1)...].firstIndex(of: "`"),
                close > i + 1 {
                 flush()
@@ -129,11 +152,14 @@ enum AIMarkdown {
                 segment.inlinePresentationIntent = .code
                 out += segment
                 i = close + 1
-            } else if chars[i] == "*", i + 1 < chars.count, chars[i + 1] == "*" {
+            } else if chars[i] == "*", i + 2 < chars.count,
+                      chars[i + 1] == "*", chars[i + 2] != "*",
+                      chars[i + 2] != " " {
                 var close: Int? = nil
                 var j = i + 2
                 while j + 1 < chars.count {
-                    if chars[j] == "*", chars[j + 1] == "*" {
+                    if chars[j] == "*", chars[j + 1] == "*",
+                       chars[j - 1] != " " {
                         close = j
                         break
                     }
@@ -149,6 +175,13 @@ enum AIMarkdown {
                     plain.append(chars[i])
                     i += 1
                 }
+            } else if let ub = mdDelimited(chars, at: i, marker: "_",
+                                           count: 2, wordBoundary: true) {
+                flush()
+                var segment = AttributedString(ub.content)
+                segment.inlinePresentationIntent = .stronglyEmphasized
+                out += segment
+                i = ub.end
             } else if chars[i] == "~", i + 1 < chars.count, chars[i + 1] == "~",
                       i + 2 < chars.count, chars[i + 2] != " ", chars[i + 2] != "~" {
                 var close: Int? = nil
@@ -191,26 +224,30 @@ enum AIMarkdown {
                     plain.append(chars[i])
                     i += 1
                 }
-            } else if chars[i] == "[",
-                      let closeBracket = chars[(i + 1)...].firstIndex(of: "]"),
-                      closeBracket > i + 1,
-                      closeBracket + 1 < chars.count,
-                      chars[closeBracket + 1] == "(",
-                      let closeParen = chars[(closeBracket + 2)...].firstIndex(of: ")"),
-                      closeParen > closeBracket + 2 {
-                let url = String(chars[(closeBracket + 2)..<closeParen])
-                if url.contains(" ") {
-                    plain.append(chars[i])
-                    i += 1
-                } else {
-                    flush()
-                    out += inline(String(chars[(i + 1)..<closeBracket]))
-                    let lower = url.lowercased()
-                    if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-                        out += AttributedString(" (" + url + ")")
-                    }
-                    i = closeParen + 1
+            } else if chars[i] == "!", i + 1 < chars.count,
+                      chars[i + 1] == "[",
+                      let link = mdImage(chars, at: i + 1) {
+                // Round244：![alt](url) 出 alt 純文字，唔出圖、唔留 !
+                flush()
+                out += inline(link.text)
+                let lower = link.url.lowercased()
+                if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                    out += AttributedString(" (" + link.url + ")")
                 }
+                i = link.end
+            } else if chars[i] == "[",
+                      let link = mdLink(chars, at: i) {
+                flush()
+                out += inline(link.text)
+                let lower = link.url.lowercased()
+                if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                    out += AttributedString(" (" + link.url + ")")
+                }
+                i = link.end
+            } else if chars[i] == "<",
+                      let auto = mdAutolink(chars, at: i) {
+                plain += auto.url
+                i = auto.end
             } else {
                 plain.append(chars[i])
                 i += 1
@@ -221,19 +258,178 @@ enum AIMarkdown {
     }
 
     // Round240：引言「> 」轉 │ 前綴（唔出 raw >）。
+    // Round244：巢狀 >> 剝多層（深度 │ 標）、引言入面清單照轉。
     private static func mdQuote(_ trimmed: Substring) -> String? {
         guard trimmed.hasPrefix(">") else { return nil }
-        var rest = trimmed.dropFirst()
-        if rest.hasPrefix(" ") { rest = rest.dropFirst() }
-        return "│ " + String(rest)
+        var rest = trimmed
+        var depth = 0
+        while rest.hasPrefix(">") {
+            depth += 1
+            rest = rest.dropFirst()
+            if rest.hasPrefix(" ") { rest = rest.dropFirst() }
+        }
+        var body = String(rest)
+        if body.hasPrefix("- [ ] ") || body.hasPrefix("* [ ] ")
+            || body.hasPrefix("+ [ ] ") {
+            body = "☐ " + String(body.dropFirst(6))
+        } else if body.hasPrefix("- [x] ") || body.hasPrefix("- [X] ")
+            || body.hasPrefix("* [x] ") || body.hasPrefix("* [X] ")
+            || body.hasPrefix("+ [x] ") || body.hasPrefix("+ [X] ") {
+            body = "☑ " + String(body.dropFirst(6))
+        } else if body.hasPrefix("- ") || body.hasPrefix("* ")
+            || body.hasPrefix("+ ") {
+            body = "• " + String(body.dropFirst(2))
+        }
+        return String(repeating: "│ ", count: depth) + body
     }
 
     // Round240：分隔線 ---／***／___ 轉橫線（表格分隔行上面已先認）。
+    // Round244：可以有空格（- - -／* * *）。
+    private static func mdSpacedRule(_ trimmed: Substring) -> Bool {
+        let compact = trimmed.filter { $0 != " " && $0 != "\t" }
+        guard compact.count >= 3, let first = compact.first,
+              first == "-" || first == "*" || first == "_" else {
+            return false
+        }
+        return compact.allSatisfy { $0 == first }
+    }
+
     private static func mdRule(_ trimmed: Substring) -> String? {
-        guard trimmed.count >= 3, let first = trimmed.first,
-              first == "-" || first == "*" || first == "_",
-              trimmed.allSatisfy({ $0 == first }) else { return nil }
+        guard mdSpacedRule(trimmed) else { return nil }
         return "────────"
+    }
+
+    // Round244 helpers（同 web renderMarkdown 對齊）
+    private static func mdEscape(_ c: Character) -> Bool {
+        "\\`*_{}[]()#+-.!|~$".contains(c)
+    }
+
+    private static func mdDoubleCode(_ chars: [Character], at i: Int)
+        -> (content: String, end: Int)? {
+        guard i + 1 < chars.count, chars[i] == "`",
+              chars[i + 1] == "`" else { return nil }
+        var j = i + 2
+        while j + 1 < chars.count {
+            if chars[j] == "`", chars[j + 1] == "`", j > i + 2 {
+                var content = String(chars[(i + 2)..<j])
+                if content.hasPrefix(" "), content.hasSuffix(" "),
+                   content.count > 2 {
+                    content = String(content.dropFirst().dropLast())
+                }
+                return (content, j + 2)
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    // ***x***／___x___／__x__：內容頭尾唔可以係空格或 marker；
+    // wordBoundary 時前後唔可以係字母數字底線（snake_case 唔食）。
+    private static func mdDelimited(_ chars: [Character], at i: Int,
+                                    marker: Character, count: Int,
+                                    wordBoundary: Bool)
+        -> (content: String, end: Int)? {
+        let n = chars.count
+        guard i + count < n else { return nil }
+        for k in 0..<count where chars[i + k] != marker { return nil }
+        let first = chars[i + count]
+        guard first != marker, first != " " else { return nil }
+        if wordBoundary, i > 0 {
+            let prev = chars[i - 1]
+            if prev.isLetter || prev.isNumber || prev == "_" {
+                return nil
+            }
+        }
+        var j = i + count
+        while j + count <= n {
+            var isClose = true
+            for k in 0..<count where chars[j + k] != marker {
+                isClose = false
+            }
+            if isClose, j > i + count, chars[j - 1] != " ",
+               chars[j - 1] != marker {
+                let end = j + count
+                if end < n, chars[end] == marker { return nil }
+                if wordBoundary, end < n {
+                    let next = chars[end]
+                    if next.isLetter || next.isNumber || next == "_" {
+                        return nil
+                    }
+                }
+                return (String(chars[(i + count)..<j]), end)
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    // [文字](url)／[文字](url "標題")／[文字](<url>)；url 可含
+    // 一層括號。只回文字＋url，唔會變可撳 link。
+    private static func mdLink(_ chars: [Character], at i: Int)
+        -> (text: String, url: String, end: Int)? {
+        let n = chars.count
+        guard i < n, chars[i] == "[",
+              let closeBracket = chars[(i + 1)...].firstIndex(of: "]"),
+              closeBracket > i + 1, closeBracket + 1 < n,
+              chars[closeBracket + 1] == "(" else { return nil }
+        var depth = 0
+        var closeParen: Int? = nil
+        var j = closeBracket + 1
+        while j < n {
+            if chars[j] == "(" { depth += 1 }
+            if chars[j] == ")" {
+                depth -= 1
+                if depth == 0 { closeParen = j; break }
+            }
+            j += 1
+        }
+        guard let closeParen, closeParen > closeBracket + 2 else {
+            return nil
+        }
+        let inner = String(chars[(closeBracket + 2)..<closeParen])
+            .trimmingCharacters(in: .whitespaces)
+        let url: String
+        if inner.hasPrefix("<"), let gt = inner.firstIndex(of: ">") {
+            url = String(inner[inner.index(after: inner.startIndex)..<gt])
+        } else if let space = inner.firstIndex(of: " ") {
+            url = String(inner[..<space])
+            let title = String(inner[inner.index(after: space)...])
+                .trimmingCharacters(in: .whitespaces)
+            let quoted = (title.hasPrefix("\"") && title.hasSuffix("\""))
+                || (title.hasPrefix("'") && title.hasSuffix("'"))
+            guard quoted, title.count >= 2 else { return nil }
+        } else {
+            url = inner
+        }
+        guard !url.isEmpty, !url.contains(" ") else { return nil }
+        return (String(chars[(i + 1)..<closeBracket]), url, closeParen + 1)
+    }
+
+    private static func mdImage(_ chars: [Character], at i: Int)
+        -> (text: String, url: String, end: Int)? {
+        mdLink(chars, at: i)
+    }
+
+    // <https://…> 出純文字 url（唔變可撳）。
+    private static func mdAutolink(_ chars: [Character], at i: Int)
+        -> (url: String, end: Int)? {
+        let n = chars.count
+        guard i < n, chars[i] == "<",
+              let gt = chars[(i + 1)...].firstIndex(of: ">"),
+              gt > i + 1 else { return nil }
+        let url = String(chars[(i + 1)..<gt])
+        let lower = url.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://"),
+              !url.contains(" ") else { return nil }
+        return (url, gt + 1)
+    }
+
+    // 表格格多過表頭：併入最後一格，唔好靜靜掉字（同 web）。
+    private static func mergedExtraCells(_ row: [String], count: Int)
+        -> [String] {
+        guard count > 0, row.count > count else { return row }
+        return Array(row[..<(count - 1)])
+            + [row[(count - 1)...].joined(separator: " | ")]
     }
 
     // 清單「- / * 」轉 •（- [ ]／- [x] 轉 ☐／☑）；引言／分隔線見上；
@@ -242,15 +438,22 @@ enum AIMarkdown {
         let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
         if let quote = mdQuote(trimmed) { return quote }
         if let rule = mdRule(trimmed) { return rule }
-        if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ") {
-            return "☐ " + String(trimmed.dropFirst(6))
+        // Round244：+ bullet、巢狀清單縮排層級
+        let indent = line.count - trimmed.count
+        let pad = String(repeating: "  ", count: min(3, indent / 2))
+        let mdPlusBullet = trimmed.hasPrefix("+ ")
+        if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ")
+            || trimmed.hasPrefix("+ [ ] ") {
+            return pad + "☐ " + String(trimmed.dropFirst(6))
         }
         if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ")
-            || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ") {
-            return "☑ " + String(trimmed.dropFirst(6))
+            || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ")
+            || trimmed.hasPrefix("+ [x] ") || trimmed.hasPrefix("+ [X] ") {
+            return pad + "☑ " + String(trimmed.dropFirst(6))
         }
-        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-            return "• " + String(trimmed.dropFirst(2))
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ")
+            || mdPlusBullet {
+            return pad + "• " + String(trimmed.dropFirst(2))
         }
         var hashes = 0
         for ch in trimmed {
@@ -260,7 +463,27 @@ enum AIMarkdown {
             let rest = trimmed.dropFirst(hashes)
             if rest.hasPrefix(" ") {
                 let title = rest.drop(while: { $0 == " " })
-                if !title.isEmpty { return "**" + String(title) + "**" }
+                if !title.isEmpty {
+                    // Round244：## 標題 ## 尾井號唔好出
+                    var titleText = String(title)
+                    if let hashRange = titleText.range(of: " #",
+                                                       options: .backwards) {
+                        let tail = titleText[hashRange.lowerBound...]
+                        if tail.dropFirst().allSatisfy({ $0 == "#" }) {
+                            titleText = String(
+                                titleText[..<hashRange.lowerBound])
+                        }
+                    }
+                    return "**" + titleText + "**"
+                }
+            }
+        }
+        // Round244：巢狀編號清單保留縮排
+        let orderedPrefix = trimmed.prefix(while: { $0.isNumber })
+        if !orderedPrefix.isEmpty, orderedPrefix.count <= 3 {
+            let rest = trimmed.dropFirst(orderedPrefix.count)
+            if rest.hasPrefix(". ") || rest.hasPrefix(") ") {
+                return pad + String(trimmed)
             }
         }
         return line

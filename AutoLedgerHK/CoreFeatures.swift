@@ -4680,6 +4680,52 @@ private struct BackupFlexibleDouble: Decodable {
             // ／「₫100000」解唔到，成份備份
             // 拒絕／欄位 lossy 丟棄，HK$ 一早
             // 認。淨 R／FT 歧義照舊唔剝。
+            // Round243：數字欄中文貨幣前綴
+            // （「港幣12,800」／「澳元12,800」
+            // ／「新加坡元12,800」，試算表
+            // 轉手常見；Ching 金額標記一早
+            // 認中文前綴，備份後綴 Round239
+            // 一早認）以前前綴表淨符號／
+            // 代碼，解唔到成份備份拒絕／
+            // 欄位 lossy 丟棄。長名排短名
+            // （元）之前，垃圾照舊 throw。
+            for prefix in ["斯里蘭卡盧比",
+                           "巴基斯坦盧比", "印度盧比",
+                           "菲律賓比索", "柬埔寨瑞爾",
+                           "孟加拉塔卡", "阿聯酋迪拉姆",
+                           "匈牙利福林", "巴西雷亞爾",
+                           "南非蘭特", "土耳其里拉",
+                           "瑞典克朗", "挪威克朗",
+                           "丹麥克朗", "丹麦克朗",
+                           "捷克克朗", "科威特第納爾",
+                           "巴林第納爾", "阿曼里亞爾",
+                           "沙特里亞爾", "卡塔爾里亞爾",
+                           "墨西哥比索", "新加坡元",
+                           "新加坡幣", "澳門幣",
+                           "澳門元", "新台幣", "新台币",
+                           "越南盾", "印尼盾", "緬甸元",
+                           "汶萊元", "文萊元",
+                           "瑞士法郎", "人民幣",
+                           "人民币", "瑞爾", "塔卡",
+                           "迪拉姆", "福林", "雷亞爾",
+                           "蘭特", "里拉", "茲羅提",
+                           "盧比", "卢比", "緬元",
+                           "緬幣", "汶幣", "澳元",
+                           "加元", "紐元", "美元",
+                           "美金", "日圓", "日元",
+                           "日幣", "歐元", "欧元",
+                           "英鎊", "英镑", "韓元",
+                           "韩元", "泰銖", "泰铢",
+                           "台幣", "台币", "令吉",
+                           "港幣", "港币", "港元",
+                           "元"] {
+                if cleaned.uppercased()
+                    .hasPrefix(prefix) {
+                    cleaned = String(cleaned
+                        .dropFirst(prefix.count))
+                    break
+                }
+            }
             for prefix in ["HK$", "US$", "NT$",
                            "MOP$", "NZ$", "S$", "A$",
                            "C$", "R$", "HKD", "USD",
@@ -4699,7 +4745,27 @@ private struct BackupFlexibleDouble: Decodable {
             // 汶萊元／盧比／符號形）——以前
             // 「12,800澳元」解唔到，長名排
             // 淨「元」之前唔好剝剩國名。
-            for suffix in ["斯里蘭卡盧比",
+            // Round243：數字欄中文貨幣後綴
+            // 補返美元／日圓／歐元／英鎊／
+            // 韓元／泰銖／台幣／令吉／
+            // 瑞士法郎／人民幣／克朗／
+            // 第納爾／里亞爾／比索長名
+            // ——以前「12,800美元」解唔到，
+            // 同前綴／Ching 唔一致；長名
+            // 排淨「元」之前。
+            for suffix in ["瑞典克朗", "挪威克朗",
+                           "丹麥克朗", "丹麦克朗",
+                           "捷克克朗", "科威特第納爾",
+                           "巴林第納爾", "阿曼里亞爾",
+                           "沙特里亞爾", "卡塔爾里亞爾",
+                           "墨西哥比索", "瑞士法郎",
+                           "人民幣", "人民币",
+                           "美元", "美金", "日圓",
+                           "日元", "日幣", "歐元",
+                           "欧元", "英鎊", "英镑",
+                           "韓元", "韩元", "泰銖",
+                           "泰铢", "台幣", "台币",
+                           "令吉", "斯里蘭卡盧比",
                            "巴基斯坦盧比", "印度盧比",
                            "菲律賓比索", "柬埔寨瑞爾",
                            "孟加拉塔卡", "阿聯酋迪拉姆",
@@ -4915,6 +4981,52 @@ private struct BackupFlexibleMinor: Decodable {
             // ／「₫100000」解唔到，成份備份
             // 拒絕／欄位 lossy 丟棄，HK$ 一早
             // 認。淨 R／FT 歧義照舊唔剝。
+            // Round243：數字欄中文貨幣前綴
+            // （「港幣12,800」／「澳元12,800」
+            // ／「新加坡元12,800」，試算表
+            // 轉手常見；Ching 金額標記一早
+            // 認中文前綴，備份後綴 Round239
+            // 一早認）以前前綴表淨符號／
+            // 代碼，解唔到成份備份拒絕／
+            // 欄位 lossy 丟棄。長名排短名
+            // （元）之前，垃圾照舊 throw。
+            for prefix in ["斯里蘭卡盧比",
+                           "巴基斯坦盧比", "印度盧比",
+                           "菲律賓比索", "柬埔寨瑞爾",
+                           "孟加拉塔卡", "阿聯酋迪拉姆",
+                           "匈牙利福林", "巴西雷亞爾",
+                           "南非蘭特", "土耳其里拉",
+                           "瑞典克朗", "挪威克朗",
+                           "丹麥克朗", "丹麦克朗",
+                           "捷克克朗", "科威特第納爾",
+                           "巴林第納爾", "阿曼里亞爾",
+                           "沙特里亞爾", "卡塔爾里亞爾",
+                           "墨西哥比索", "新加坡元",
+                           "新加坡幣", "澳門幣",
+                           "澳門元", "新台幣", "新台币",
+                           "越南盾", "印尼盾", "緬甸元",
+                           "汶萊元", "文萊元",
+                           "瑞士法郎", "人民幣",
+                           "人民币", "瑞爾", "塔卡",
+                           "迪拉姆", "福林", "雷亞爾",
+                           "蘭特", "里拉", "茲羅提",
+                           "盧比", "卢比", "緬元",
+                           "緬幣", "汶幣", "澳元",
+                           "加元", "紐元", "美元",
+                           "美金", "日圓", "日元",
+                           "日幣", "歐元", "欧元",
+                           "英鎊", "英镑", "韓元",
+                           "韩元", "泰銖", "泰铢",
+                           "台幣", "台币", "令吉",
+                           "港幣", "港币", "港元",
+                           "元"] {
+                if cleaned.uppercased()
+                    .hasPrefix(prefix) {
+                    cleaned = String(cleaned
+                        .dropFirst(prefix.count))
+                    break
+                }
+            }
             for prefix in ["HK$", "US$", "NT$",
                            "MOP$", "NZ$", "S$", "A$",
                            "C$", "R$", "HKD", "USD",
@@ -4936,7 +5048,27 @@ private struct BackupFlexibleMinor: Decodable {
             // 汶萊元／盧比／符號形）——以前
             // 「12,800澳元」解唔到，長名排
             // 淨「元」之前唔好剝剩國名。
-            for suffix in ["斯里蘭卡盧比",
+            // Round243：數字欄中文貨幣後綴
+            // 補返美元／日圓／歐元／英鎊／
+            // 韓元／泰銖／台幣／令吉／
+            // 瑞士法郎／人民幣／克朗／
+            // 第納爾／里亞爾／比索長名
+            // ——以前「12,800美元」解唔到，
+            // 同前綴／Ching 唔一致；長名
+            // 排淨「元」之前。
+            for suffix in ["瑞典克朗", "挪威克朗",
+                           "丹麥克朗", "丹麦克朗",
+                           "捷克克朗", "科威特第納爾",
+                           "巴林第納爾", "阿曼里亞爾",
+                           "沙特里亞爾", "卡塔爾里亞爾",
+                           "墨西哥比索", "瑞士法郎",
+                           "人民幣", "人民币",
+                           "美元", "美金", "日圓",
+                           "日元", "日幣", "歐元",
+                           "欧元", "英鎊", "英镑",
+                           "韓元", "韩元", "泰銖",
+                           "泰铢", "台幣", "台币",
+                           "令吉", "斯里蘭卡盧比",
                            "巴基斯坦盧比", "印度盧比",
                            "菲律賓比索", "柬埔寨瑞爾",
                            "孟加拉塔卡", "阿聯酋迪拉姆",
@@ -8120,6 +8252,38 @@ enum StatementImporter {
                "INDONESIAN RUPIAH", "RUPIAH",
                "VIETNAMESE DONG",
                "INDIAN RUPEES", "INDIAN RUPEE",
+               // Round243：其餘英文長名
+               // token（見 currencyCode），
+               // 排淨 R 之前唔好剝爛長名。
+               "POLISH ZLOTYS", "POLISH ZLOTY",
+               "CZECH KORUNAS", "CZECH KORUNA",
+               "HUNGARIAN FORINTS",
+               "HUNGARIAN FORINT", "FORINTS",
+               "FORINT", "TURKISH LIRAS",
+               "TURKISH LIRA",
+               "SOUTH AFRICAN RANDS",
+               "SOUTH AFRICAN RAND",
+               "BRAZILIAN REAIS",
+               "BRAZILIAN REAL",
+               "CAMBODIAN RIELS",
+               "CAMBODIAN RIEL",
+               "SWISS FRANCS", "SWISS FRANC",
+               "TAIWAN DOLLARS",
+               "TAIWAN DOLLAR",
+               "MALAYSIAN RINGGIT",
+               "THAI BAHT", "SOUTH KOREAN WON",
+               "JAPANESE YEN", "CHINESE YUAN",
+               "BRITISH POUNDS",
+               "BRITISH POUND",
+               "POUND STERLING",
+               "HONG KONG DOLLARS",
+               "HONG KONG DOLLAR",
+               "MACANESE PATACAS",
+               "MACANESE PATACA",
+               "BANGLADESHI TAKAS",
+               "BANGLADESHI TAKA",
+               "MYANMAR KYATS", "MYANMAR KYAT",
+               "波蘭茲羅提", "波兰兹罗提",
                "HK$", "US$", "NT$", "MOP$", "NZ$",
                "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
                "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
@@ -8974,6 +9138,84 @@ enum StatementImporter {
             || lower.contains("mexican peso") {
             return "MXN"
         }
+        // Round243：其餘支援貨幣英文長名
+        // （polish zloty／czech koruna／
+        // hungarian forint／turkish lira／
+        // south african rand／brazilian
+        // real／cambodian riel／swiss
+        // franc／taiwan dollar／malaysian
+        // ringgit／thai baht／south
+        // korean won／japanese yen／
+        // chinese yuan／british pound／
+        // hong kong dollar／macanese
+        // pataca／bangladeshi taka／
+        // myanmar kyat，後備匯率一早有）
+        // 以前月結單金額欄解析跌做 HKD
+        // （amountCheck 成欄唔合格）、
+        // 指紋貨幣後綴又冇，金額差幾倍。
+        // v6 已正規化＋貨幣後綴唔使升
+        // 世代，v5 舊 token 表不變。
+        if lower.contains("polish zloty")
+            || lower.contains("波蘭茲羅提") {
+            return "PLN"
+        }
+        if lower.contains("czech koruna") {
+            return "CZK"
+        }
+        if lower.contains("hungarian forint")
+            || lower.contains("forint") {
+            return "HUF"
+        }
+        if lower.contains("turkish lira") {
+            return "TRY"
+        }
+        if lower.contains("south african rand") {
+            return "ZAR"
+        }
+        if lower.contains("brazilian real")
+            || lower.contains("brazilian reais") {
+            return "BRL"
+        }
+        if lower.contains("cambodian riel") {
+            return "KHR"
+        }
+        if lower.contains("swiss franc") {
+            return "CHF"
+        }
+        if lower.contains("taiwan dollar") {
+            return "TWD"
+        }
+        if lower.contains("malaysian ringgit") {
+            return "MYR"
+        }
+        if lower.contains("thai baht") {
+            return "THB"
+        }
+        if lower.contains("south korean won") {
+            return "KRW"
+        }
+        if lower.contains("japanese yen") {
+            return "JPY"
+        }
+        if lower.contains("chinese yuan") {
+            return "CNY"
+        }
+        if lower.contains("british pound")
+            || lower.contains("pound sterling") {
+            return "GBP"
+        }
+        if lower.contains("hong kong dollar") {
+            return "HKD"
+        }
+        if lower.contains("macanese pataca") {
+            return "MOP"
+        }
+        if lower.contains("bangladeshi taka") {
+            return "BDT"
+        }
+        if lower.contains("myanmar kyat") {
+            return "MMK"
+        }
         if trimmedUpper == "R"
             || (trimmedUpper.hasPrefix("R")
                 && trimmedUpper.dropFirst(1).first.map {
@@ -9122,6 +9364,38 @@ enum StatementImporter {
                       "INDONESIAN RUPIAH", "RUPIAH",
                       "VIETNAMESE DONG",
                       "INDIAN RUPEES", "INDIAN RUPEE",
+                      // Round243：其餘英文長名
+                      // token（見 currencyCode），
+                      // 排淨 R 之前唔好剝爛長名。
+                      "POLISH ZLOTYS", "POLISH ZLOTY",
+                      "CZECH KORUNAS", "CZECH KORUNA",
+                      "HUNGARIAN FORINTS",
+                      "HUNGARIAN FORINT", "FORINTS",
+                      "FORINT", "TURKISH LIRAS",
+                      "TURKISH LIRA",
+                      "SOUTH AFRICAN RANDS",
+                      "SOUTH AFRICAN RAND",
+                      "BRAZILIAN REAIS",
+                      "BRAZILIAN REAL",
+                      "CAMBODIAN RIELS",
+                      "CAMBODIAN RIEL",
+                      "SWISS FRANCS", "SWISS FRANC",
+                      "TAIWAN DOLLARS",
+                      "TAIWAN DOLLAR",
+                      "MALAYSIAN RINGGIT",
+                      "THAI BAHT", "SOUTH KOREAN WON",
+                      "JAPANESE YEN", "CHINESE YUAN",
+                      "BRITISH POUNDS",
+                      "BRITISH POUND",
+                      "POUND STERLING",
+                      "HONG KONG DOLLARS",
+                      "HONG KONG DOLLAR",
+                      "MACANESE PATACAS",
+                      "MACANESE PATACA",
+                      "BANGLADESHI TAKAS",
+                      "BANGLADESHI TAKA",
+                      "MYANMAR KYATS", "MYANMAR KYAT",
+                      "波蘭茲羅提", "波兰兹罗提",
                       "HK$", "US$", "NT$", "MOP$", "NZ$",
                       "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
                       "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",

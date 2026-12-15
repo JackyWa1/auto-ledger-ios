@@ -59,6 +59,21 @@ enum CSVFieldGuard {
                 || scalar.value == 0x180F
                 || (0x2061...0x2064).contains(scalar.value)
                 || (0x206A...0x206F).contains(scalar.value)
+                // Round243：Hangul／braille／Khmer
+                // filler、tag／變體補充（身份不可見
+                // 表 Round235 一早剝）喺公式符號之前
+                // 以前唔算不可見前綴，匯出唔加引號、
+                // 試算表剝走照行公式（同 web
+                // _csvCell／unformula 同步）。
+                || scalar.value == 0x115F
+                || scalar.value == 0x1160
+                || scalar.value == 0x3164
+                || scalar.value == 0xFFA0
+                || scalar.value == 0x2800
+                || scalar.value == 0x17B4
+                || scalar.value == 0x17B5
+                || (0xE0000...0xE007F).contains(scalar.value)
+                || (0xE0100...0xE01EF).contains(scalar.value)
         }
     }
 
@@ -2549,6 +2564,59 @@ enum ChingCSVImporter {
         case "VIETNAMESEDONG": return "VND"
         case "INDIANRUPEE",
              "INDIANRUPEES": return "INR"
+        // Round243：其餘支援貨幣英文長名
+        // （polish zloty／czech koruna／
+        // hungarian forint／turkish lira／
+        // south african rand／brazilian
+        // real／cambodian riel／swiss
+        // franc／taiwan dollar／malaysian
+        // ringgit／thai baht／south korean
+        // won／japanese yen／chinese yuan／
+        // british pound／hong kong dollar／
+        // macanese pataca／bangladeshi
+        // taka／myanmar kyat／uae dirham，
+        // 後備匯率一早有）以前原樣存做
+        // currencyCode 換算認唔到，Watch
+        // 同寫法成份 payload 拒絕。trimmed
+        // 已 uppercased＋去空格＋封 16，
+        // 超 16 嘅複數截到單數照認；淨
+        // 「克朗／里拉」以外多國共用名
+        // 照舊唔估（里拉／福林一早認）。
+        case "波蘭茲羅提", "波兰兹罗提",
+             "POLISHZLOTY", "POLISHZLOTYS":
+            return "PLN"
+        case "CZECHKORUNA", "CZECHKORUNAS":
+            return "CZK"
+        case "HUNGARIANFORINT",
+             "HUNGARIANFORINTS": return "HUF"
+        case "TURKISHLIRA", "TURKISHLIRAS":
+            return "TRY"
+        case "SOUTHAFRICANRAND": return "ZAR"
+        case "BRAZILIANREAL",
+             "BRAZILIANREAIS": return "BRL"
+        case "CAMBODIANRIEL",
+             "CAMBODIANRIELS": return "KHR"
+        case "SWISSFRANC", "SWISSFRANCS":
+            return "CHF"
+        case "TAIWANDOLLAR", "TAIWANDOLLARS":
+            return "TWD"
+        case "MALAYSIANRINGGIT": return "MYR"
+        case "THAIBAHT": return "THB"
+        case "SOUTHKOREANWON": return "KRW"
+        case "JAPANESEYEN": return "JPY"
+        case "CHINESEYUAN": return "CNY"
+        case "BRITISHPOUND", "BRITISHPOUNDS",
+             "POUNDSTERLING": return "GBP"
+        case "HONGKONGDOLLAR",
+             "HONGKONGDOLLARS": return "HKD"
+        case "MACANESEPATACA",
+             "MACANESEPATACAS": return "MOP"
+        case "BANGLADESHITAKA",
+             "BANGLADESHITAKAS": return "BDT"
+        case "MYANMARKYAT", "MYANMARKYATS":
+            return "MMK"
+        case "UAEDIRHAM", "UAEDIRHAMS":
+            return "AED"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"
@@ -3140,6 +3208,51 @@ enum ChingCSVImporter {
             ("PAKISTANRUPEE", ["PKR"]),
             ("BRUNEIDOLLARS", ["BND"]),
             ("BRUNEIDOLLAR", ["BND"]),
+            // Round243：金額標記表跟返貨幣欄
+            // 其餘英文長名（見上）——以前
+            // Currency PLN、金額寫「Polish
+            // zloty 128」剝唔到標記成行計
+            // 壞行，貨幣欄認得但金額欄認
+            // 唔到。長名排淨 R／短名之前；
+            // 標記貨幣唔符照舊拒絕成行。
+            ("波蘭茲羅提", ["PLN"]),
+            ("波兰兹罗提", ["PLN"]),
+            ("POLISHZLOTYS", ["PLN"]),
+            ("POLISHZLOTY", ["PLN"]),
+            ("CZECHKORUNAS", ["CZK"]),
+            ("CZECHKORUNA", ["CZK"]),
+            ("HUNGARIANFORINTS", ["HUF"]),
+            ("HUNGARIANFORINT", ["HUF"]),
+            ("TURKISHLIRAS", ["TRY"]),
+            ("TURKISHLIRA", ["TRY"]),
+            ("SOUTHAFRICANRANDS", ["ZAR"]),
+            ("SOUTHAFRICANRAND", ["ZAR"]),
+            ("BRAZILIANREAIS", ["BRL"]),
+            ("BRAZILIANREAL", ["BRL"]),
+            ("CAMBODIANRIELS", ["KHR"]),
+            ("CAMBODIANRIEL", ["KHR"]),
+            ("SWISSFRANCS", ["CHF"]),
+            ("SWISSFRANC", ["CHF"]),
+            ("TAIWANDOLLARS", ["TWD"]),
+            ("TAIWANDOLLAR", ["TWD"]),
+            ("MALAYSIANRINGGIT", ["MYR"]),
+            ("THAIBAHT", ["THB"]),
+            ("SOUTHKOREANWON", ["KRW"]),
+            ("JAPANESEYEN", ["JPY"]),
+            ("CHINESEYUAN", ["CNY"]),
+            ("BRITISHPOUNDS", ["GBP"]),
+            ("BRITISHPOUND", ["GBP"]),
+            ("POUNDSTERLING", ["GBP"]),
+            ("HONGKONGDOLLARS", ["HKD"]),
+            ("HONGKONGDOLLAR", ["HKD"]),
+            ("MACANESEPATACAS", ["MOP"]),
+            ("MACANESEPATACA", ["MOP"]),
+            ("BANGLADESHITAKAS", ["BDT"]),
+            ("BANGLADESHITAKA", ["BDT"]),
+            ("MYANMARKYATS", ["MMK"]),
+            ("MYANMARKYAT", ["MMK"]),
+            ("UAEDIRHAMS", ["AED"]),
+            ("UAEDIRHAM", ["AED"]),
             ("DIRHAMS", ["AED"]), ("DIRHAM", ["AED"]),
             ("RIELS", ["KHR"]), ("RIEL", ["KHR"]),
             ("TAKAS", ["BDT"]), ("TAKA", ["BDT"]),

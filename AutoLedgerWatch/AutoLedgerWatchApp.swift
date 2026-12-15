@@ -719,9 +719,38 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
             "\u{00AD}"
         ]
+        // Round243：語言清洗跟返貨幣／
+        // 身份不可見表（ALM／CGJ／蒙古
+        // 文／廢棄格式／filler／tag／
+        // 變體補充）——「en+tag」以前
+        // 跌返中文標籤，context 語言
+        // 守衛成份拒收。
         let value = String(String.UnicodeScalarView(
             (raw ?? "").unicodeScalars.filter {
                 !invisible.contains($0)
+                    && $0.value != 0x061C
+                    && $0.value != 0x034F
+                    && !(0x180B...0x180F)
+                        .contains($0.value)
+                    && !(0x206A...0x206F)
+                        .contains($0.value)
+                    && $0.value != 0x115F
+                    && $0.value != 0x1160
+                    && $0.value != 0x3164
+                    && $0.value != 0xFFA0
+                    && $0.value != 0x2800
+                    && $0.value != 0x17B4
+                    && $0.value != 0x17B5
+                    && !(0xFFF9...0xFFFC)
+                        .contains($0.value)
+                    && !(0xE0000...0xE007F)
+                        .contains($0.value)
+                    && !(0xE0100...0xE01EF)
+                        .contains($0.value)
+                    && !(0xFE00...0xFE0F)
+                        .contains($0.value)
+                    && !(0x2061...0x2064)
+                        .contains($0.value)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -747,6 +776,31 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
         let value = String(String.UnicodeScalarView(
             raw.unicodeScalars.filter {
                 !invisible.contains($0)
+                    // Round243：同 isEnglishValue
+                    // 一把尺（見上）。
+                    && $0.value != 0x061C
+                    && $0.value != 0x034F
+                    && !(0x180B...0x180F)
+                        .contains($0.value)
+                    && !(0x206A...0x206F)
+                        .contains($0.value)
+                    && $0.value != 0x115F
+                    && $0.value != 0x1160
+                    && $0.value != 0x3164
+                    && $0.value != 0xFFA0
+                    && $0.value != 0x2800
+                    && $0.value != 0x17B4
+                    && $0.value != 0x17B5
+                    && !(0xFFF9...0xFFFC)
+                        .contains($0.value)
+                    && !(0xE0000...0xE007F)
+                        .contains($0.value)
+                    && !(0xE0100...0xE01EF)
+                        .contains($0.value)
+                    && !(0xFE00...0xFE0F)
+                        .contains($0.value)
+                    && !(0x2061...0x2064)
+                        .contains($0.value)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -837,6 +891,37 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             let text = String(String.UnicodeScalarView(
                 string.unicodeScalars.filter {
                     !invisible.contains($0)
+                        // Round243：hide 清洗跟
+                        // 返身份不可見表——
+                        // 「false+ALM／tag」以前
+                        // 對唔上 false 表跌
+                        // fail-closed 遮金額，
+                        // 同 widget snapshotBool
+                        // 唔一致；認唔到照舊
+                        // fail-closed 唔露金額。
+                        && $0.value != 0x061C
+                        && $0.value != 0x034F
+                        && !(0x180B...0x180F)
+                            .contains($0.value)
+                        && !(0x206A...0x206F)
+                            .contains($0.value)
+                        && $0.value != 0x115F
+                        && $0.value != 0x1160
+                        && $0.value != 0x3164
+                        && $0.value != 0xFFA0
+                        && $0.value != 0x2800
+                        && $0.value != 0x17B4
+                        && $0.value != 0x17B5
+                        && !(0xFFF9...0xFFFC)
+                            .contains($0.value)
+                        && !(0xE0000...0xE007F)
+                            .contains($0.value)
+                        && !(0xE0100...0xE01EF)
+                            .contains($0.value)
+                        && !(0xFE00...0xFE0F)
+                            .contains($0.value)
+                        && !(0x2061...0x2064)
+                            .contains($0.value)
                 }))
                 .folding(options: [.widthInsensitive],
                          locale: nil)
@@ -876,7 +961,44 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                 && number.doubleValue != 0
         }
         if let string = raw as? String {
-            let text = string
+            // Round243：ok 字串夾不可見
+            // 字元（「true+ALM／tag」）以前
+            // 對唔上 true 表，phone 明明入
+            // 咗帳 Watch 報失敗；先剝身份
+            // 不可見表先比，垃圾照舊 false。
+            let text = String(String.UnicodeScalarView(
+                string.unicodeScalars.filter {
+                    !(0x200B...0x200F).contains($0.value)
+                        && !(0x202A...0x202E)
+                            .contains($0.value)
+                        && !(0x2060...0x2064)
+                            .contains($0.value)
+                        && !(0x2066...0x2069)
+                            .contains($0.value)
+                        && !(0xFE00...0xFE0F)
+                            .contains($0.value)
+                        && $0.value != 0xFEFF
+                        && $0.value != 0x00AD
+                        && $0.value != 0x061C
+                        && $0.value != 0x034F
+                        && !(0x180B...0x180F)
+                            .contains($0.value)
+                        && !(0x206A...0x206F)
+                            .contains($0.value)
+                        && $0.value != 0x115F
+                        && $0.value != 0x1160
+                        && $0.value != 0x3164
+                        && $0.value != 0xFFA0
+                        && $0.value != 0x2800
+                        && $0.value != 0x17B4
+                        && $0.value != 0x17B5
+                        && !(0xFFF9...0xFFFC)
+                            .contains($0.value)
+                        && !(0xE0000...0xE007F)
+                            .contains($0.value)
+                        && !(0xE0100...0xE01EF)
+                            .contains($0.value)
+                }))
                 .folding(options: [.widthInsensitive],
                          locale: nil)
                 .trimmingCharacters(
@@ -1056,7 +1178,47 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             }
             if let string = context["widgetHideBalances"]
                 as? String {
-                let text = string
+                // Round243：context hide 夾
+                // 不可見字元（「off+ALM／
+                // tag」）以前對唔上 bool 表
+                // 成份拒收，金額同開關都唔
+                // 更新；先剝身份不可見表
+                // 先比，垃圾照舊成份拒。
+                let text = String(
+                    String.UnicodeScalarView(
+                    string.unicodeScalars.filter {
+                        !(0x200B...0x200F)
+                            .contains($0.value)
+                            && !(0x202A...0x202E)
+                                .contains($0.value)
+                            && !(0x2060...0x2064)
+                                .contains($0.value)
+                            && !(0x2066...0x2069)
+                                .contains($0.value)
+                            && !(0xFE00...0xFE0F)
+                                .contains($0.value)
+                            && $0.value != 0xFEFF
+                            && $0.value != 0x00AD
+                            && $0.value != 0x061C
+                            && $0.value != 0x034F
+                            && !(0x180B...0x180F)
+                                .contains($0.value)
+                            && !(0x206A...0x206F)
+                                .contains($0.value)
+                            && $0.value != 0x115F
+                            && $0.value != 0x1160
+                            && $0.value != 0x3164
+                            && $0.value != 0xFFA0
+                            && $0.value != 0x2800
+                            && $0.value != 0x17B4
+                            && $0.value != 0x17B5
+                            && !(0xFFF9...0xFFFC)
+                                .contains($0.value)
+                            && !(0xE0000...0xE007F)
+                                .contains($0.value)
+                            && !(0xE0100...0xE01EF)
+                                .contains($0.value)
+                    }))
                     .folding(options: [.widthInsensitive],
                              locale: nil)
                     .trimmingCharacters(

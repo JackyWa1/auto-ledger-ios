@@ -243,9 +243,37 @@ struct WatchProvider: TimelineProvider {
             "\u{2067}", "\u{2068}", "\u{2069}",
             "\u{FEFF}", "\u{00AD}"
         ]
+        // Round243：語言清洗跟返身份
+        // 不可見表（ALM／CGJ／蒙古文／
+        // 廢棄格式／filler／tag／變體
+        // 補充）——「en+tag」以前跌返
+        // 中文標籤，同 Watch app 唔一致。
         let value = String(String.UnicodeScalarView(
             (raw ?? "").unicodeScalars.filter {
                 !invisible.contains($0)
+                    && $0.value != 0x061C
+                    && $0.value != 0x034F
+                    && !(0x180B...0x180F)
+                        .contains($0.value)
+                    && !(0x206A...0x206F)
+                        .contains($0.value)
+                    && $0.value != 0x115F
+                    && $0.value != 0x1160
+                    && $0.value != 0x3164
+                    && $0.value != 0xFFA0
+                    && $0.value != 0x2800
+                    && $0.value != 0x17B4
+                    && $0.value != 0x17B5
+                    && !(0xFFF9...0xFFFC)
+                        .contains($0.value)
+                    && !(0xE0000...0xE007F)
+                        .contains($0.value)
+                    && !(0xE0100...0xE01EF)
+                        .contains($0.value)
+                    && !(0xFE00...0xFE0F)
+                        .contains($0.value)
+                    && !(0x2061...0x2064)
+                        .contains($0.value)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -371,6 +399,35 @@ struct WatchProvider: TimelineProvider {
                 let text = String(String.UnicodeScalarView(
                     string.unicodeScalars.filter {
                         !invisible.contains($0)
+                            // Round243：hide 清洗
+                            // 補返 CGJ／蒙古文／
+                            // 廢棄格式／filler／
+                            // tag／變體補充——
+                            // 「false+tag」以前跌
+                            // fail-closed 遮金額，
+                            // 同 widget 唔一致；
+                            // 認唔到照舊
+                            // fail-closed。
+                            && $0.value != 0x034F
+                            && !(0x180B...0x180F)
+                                .contains($0.value)
+                            && !(0x206A...0x206F)
+                                .contains($0.value)
+                            && $0.value != 0x115F
+                            && $0.value != 0x1160
+                            && $0.value != 0x3164
+                            && $0.value != 0xFFA0
+                            && $0.value != 0x2800
+                            && $0.value != 0x17B4
+                            && $0.value != 0x17B5
+                            && !(0xE0000...0xE007F)
+                                .contains($0.value)
+                            && !(0xE0100...0xE01EF)
+                                .contains($0.value)
+                            && !(0xFE00...0xFE0F)
+                                .contains($0.value)
+                            && !(0x2061...0x2064)
+                                .contains($0.value)
                     }))
                     .folding(options: [.widthInsensitive],
                              locale: nil)

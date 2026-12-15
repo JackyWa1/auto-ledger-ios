@@ -853,6 +853,16 @@ enum SnapshotStore {
                 && scalar.value != 0x2800
                 && scalar.value != 0x17B4
                 && scalar.value != 0x17B5
+                // Round243：tag／變體補充
+                // （E0000–E007F／E0100–
+                // E01EF，貨幣清洗 Round239
+                // 一早剝）唔算實質內容——淨
+                // tag 商戶以前出睇唔到嘅名
+                // 唔行 fallback。
+                && !(0xE0000...0xE007F)
+                    .contains(scalar.value)
+                && !(0xE0100...0xE01EF)
+                    .contains(scalar.value)
         }
         guard substantive else { return "" }
         // Round83 fuzz5：雙向控制（U+202E 等）以前原樣
@@ -885,6 +895,13 @@ enum SnapshotStore {
                     && $0.value != 0x2800
                     && $0.value != 0x17B4
                     && $0.value != 0x17B5
+                    // Round243：夾喺名入面
+                    // 嘅 tag／變體補充一併
+                    // 剝走（見上）。
+                    && !(0xE0000...0xE007F)
+                        .contains($0.value)
+                    && !(0xE0100...0xE01EF)
+                        .contains($0.value)
             }))
         let collapsed = stripped
             .split(whereSeparator: { $0.isWhitespace })
@@ -926,6 +943,27 @@ enum SnapshotStore {
                 && $0.value != 0x034F
                 && $0.value != 0x180E
                 && !(0xFFF9...0xFFFC).contains($0.value)
+                // Round243：蒙古文 FVS／廢棄
+                // 格式／filler／tag／變體
+                // 補充以前唔剝——fingerprint
+                // 夾呢啲字元同 store exact
+                // 對唔上樂觀移除咗但帳入唔
+                // 到；snapshotBool 共用清洗，
+                // 「false+tag」以前跌
+                // fail-closed 遮金額，同貨幣
+                // 清洗 Round239 唔一致。
+                && !(0x180B...0x180D).contains($0.value)
+                && $0.value != 0x180F
+                && !(0x206A...0x206F).contains($0.value)
+                && $0.value != 0x115F
+                && $0.value != 0x1160
+                && $0.value != 0x3164
+                && $0.value != 0xFFA0
+                && $0.value != 0x2800
+                && $0.value != 0x17B4
+                && $0.value != 0x17B5
+                && !(0xE0000...0xE007F).contains($0.value)
+                && !(0xE0100...0xE01EF).contains($0.value)
         })).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
