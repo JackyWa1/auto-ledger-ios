@@ -509,6 +509,79 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertFalse(salary.needsReview)
     }
 
+    // MARK: - Round145 corpus18
+
+    func testRound145PendingNoticesIgnored() {
+        // 申請退款等批核／年費已豁免／指示已提交等待處理／
+        // 支票存入待結算／自動增值設定／自動轉賬指示設立，
+        // 錢未郁唔入帳；OTP 夾金額冇完成字眼一樣忽略。
+        let notices = [
+            "你已向商戶申請退款 HKD 268.00，等待商戶批核",
+            "信用卡年費 HKD 1,800.00 已豁免，毋須繳付",
+            "政府差餉寬減 HKD 1,000.00 已抵扣應繳差餉，毋須付款",
+            "轉賬指示已提交 HKD 9,000.00，等待處理",
+            "支票已存入，金額 HKD 15,000.00，待銀行結算後入賬",
+            "你嘅八達通自動增值金額為 HKD 250.00，餘額不足時將自動增值",
+            "自動轉賬指示已設立，每月繳付電費，上限 HKD 2,000.00",
+            "驗證碼 483920，交易金額 HKD 1,299.00，請勿向任何人透露",
+            "OTP: 731204 for payment of HKD 2,480.00. Do not share."
+        ]
+        for notice in notices {
+            guard case .ignored = BankMessageParser.parse(notice) else {
+                return XCTFail("錢未郁通知應該被忽略：\(notice)")
+            }
+        }
+        // control：真完成唔俾守衛吞。
+        let refund = parsed("商戶已退款 HKD 268.00 至你的信用卡")
+        XCTAssertEqual(refund.amountMinor, 26800)
+        XCTAssertEqual(refund.direction, .income)
+        let fee = parsed("年費 HKD 1,800.00 已扣除，其後獲豁免退回 HKD 1,800.00 將於下月入賬")
+        XCTAssertEqual(fee.amountMinor, 180000)
+        XCTAssertEqual(fee.direction, .expense)
+        let cheque = parsed("支票 HKD 8,000.00 已兌現並存入你的戶口")
+        XCTAssertEqual(cheque.amountMinor, 800000)
+        XCTAssertEqual(cheque.direction, .income)
+    }
+
+    func testRound145AmountSelection() {
+        // 優惠減／手續費／原交易金額唔係入帳額；合共扣除／
+        // 已付款嗰截先係。
+        let takeaway = parsed("外賣訂單 HKD 156.00，平台優惠減 HKD 30.00，你已付款 HKD 126.00")
+        XCTAssertEqual(takeaway.amountMinor, 12600)
+        XCTAssertEqual(takeaway.direction, .expense)
+        let atm = parsed("提款 HKD 2,000.00 成功，提款手續費 HKD 15.00 已另行扣除，合共扣除 HKD 2,015.00")
+        XCTAssertEqual(atm.amountMinor, 201500)
+        let refund = parsed("退款 HKD 199.00 已退回信用卡，原交易金額 HKD 599.00")
+        XCTAssertEqual(refund.amountMinor, 19900)
+        XCTAssertEqual(refund.direction, .income)
+        let wire = parsed("電匯匯款 USD 1,000.00 已匯出，手續費 USD 25.00 另計，合共扣除 USD 1,025.00")
+        XCTAssertEqual(wire.amountMinor, 102500)
+        XCTAssertEqual(wire.currencyCode, "USD")
+        // 賬單全數自動繳付夾最低還款額照入（還款轉賬）。
+        let bill = parsed("賬單總額 HKD 1,240.00，最低還款額 HKD 62.00，已自動繳付全數 HKD 1,240.00")
+        XCTAssertEqual(bill.amountMinor, 124000)
+        XCTAssertEqual(bill.direction, .transfer)
+    }
+
+    func testRound145DirectionAndChineseNumerals() {
+        // 薪金實收淨額係收入；消費券付款係支出；海外簽賬
+        // 兌換結算係支出唔係唱錢轉賬。
+        let salary = parsed("薪金 HKD 42,500.00 已入賬，扣除強積金 HKD 1,500.00 及稅款 HKD 2,000.00，實收 HKD 39,000.00")
+        XCTAssertEqual(salary.amountMinor, 3900000)
+        XCTAssertEqual(salary.direction, .income)
+        let voucher = parsed("你使用消費券付款 HKD 350.00 成功")
+        XCTAssertEqual(voucher.amountMinor, 35000)
+        XCTAssertEqual(voucher.direction, .expense)
+        let overseas = parsed("海外簽賬 USD 50.00，兌換金額 HKD 390.00，另收跨境手續費 HKD 7.80，總扣除 HKD 397.80")
+        XCTAssertEqual(overseas.amountMinor, 39780)
+        XCTAssertEqual(overseas.direction, .expense)
+        // 外幣中文數字前綴。
+        let cny = parsed("人民幣二百元已付款成功")
+        XCTAssertEqual(cny.amountMinor, 20000)
+        XCTAssertEqual(cny.currencyCode, "CNY")
+        XCTAssertEqual(cny.direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

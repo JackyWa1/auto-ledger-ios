@@ -3068,7 +3068,13 @@ extension TransactionImporter {
             // 以前俾 interval <= 600 食咗，同註解意圖矛盾。
             let octopusTopUpPair = isOctopusTopUpRecord(existing)
                 && isOctopusTopUpRecord(candidate)
+            // Round147：同一 sender 永遠唔合併呢條規則八達通
+            // 路徑以前漏咗——同一 app 連發兩次增值、一筆判
+            // 支出一筆判轉賬，靠 expenseTransferPair 就合併
+            // 食咗第二次真增值。方向唔同只喺 sender 缺失／
+            // 跨來源嗰陣先算證據。
             let octopusTopUpMerge = octopusTopUpPair
+                && !sameSender
                 && (crossSource || expenseTransferPair)
             if legacyMerge || crossSourceMerge || octopusTopUpMerge || subscriptionMerge {
                 // Round37：合併前 existing 嘅核對標記先記低——下面

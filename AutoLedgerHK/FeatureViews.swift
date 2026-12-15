@@ -407,8 +407,13 @@ enum WidgetSnapshot {
         appLanguage: String
     ) -> String {
         let figures = figures(transactions: transactions)
+        // Round147：最近支出商戶／金額（widgetRecentMerchant
+        // 快照欄）以前唔入簽名——最近支出唔喺 recentItems
+        // 頭 3 筆嗰陣（例如頭 3 筆係收入）改商戶名，簽名
+        // 唔變，快照唔刷新，widget 繼續顯示舊商戶。
         return "\(figures.todayExpenseMinor)|\(figures.pendingCount)"
             + "|\(figures.monthExpenseMinor)|\(figures.weekExpenseMinor)"
+            + "|\(figures.recentMerchant)|\(figures.recentExpenseMinor)"
             + "|\(json(figures.pendingItems))|\(json(figures.recentItems))"
             + "|\(json(figures.categories))|\(currentBudgetMinor())"
             + "|\(hideBalances)|\(displayCurrency)|\(currentLedger)|\(appLanguage)"

@@ -2149,6 +2149,14 @@ enum ChingCSVImporter {
             // Round8：指紋用正規化欄位（引號有無、128.0 vs 128.00、
             // 欄位次序唔同、日期秒數有無都撞得返），唔再用成行原文；
             // 舊原文指紋保留做 legacyFingerprint，去重一齊查。
+            // Round147：引號欄入面嘅換行俾 Excel 另存會由
+            // LF 變 CRLF（或者掉轉），指紋以前照原文計，
+            // 同一份檔換個換行寫法再匯入就成筆重複。指紋
+            // 欄位先將 CRLF／CR 統一做 LF（儲存內容不變）。
+            func normalizedNewlines(_ value: String) -> String {
+                value.replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+            }
             let canonicalFields = [
                 String(Int(date.timeIntervalSince1970)),
                 direction.rawValue,
@@ -2160,8 +2168,10 @@ enum ChingCSVImporter {
                 rawDestination,
                 // 指紋用 trim 版：舊版匯入存嘅係 trim 後商戶／
                 // 備註，padding 唔可以令同一檔再入變新交易。
-                merchant.trimmingCharacters(in: .whitespacesAndNewlines),
-                note.trimmingCharacters(in: .whitespacesAndNewlines)
+                normalizedNewlines(merchant)
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                normalizedNewlines(note)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
             ]
             // Overnight round32：v3 欄位加長度前綴，欄位本身
             // 含「|」唔會移位同另一筆撞指紋。
@@ -3033,7 +3043,11 @@ enum ChingCSVImporter {
             if (char == "," || char == ";" || char == "\t"
                 || char == "|") && !inQuotes {
                 atFieldStart = true
-            } else if char != " " && char != "\t" {
+            } else if char != " " && char != "\t"
+                        && char != "\u{FEFF}" && char != "\u{00A0}" {
+                // Round147：BOM／NBSP 喺引號欄之前（Excel
+                // BOM＋引號 header）以前令 atFieldStart 跌
+                // false，引號變普通文字，header 認唔到。
                 atFieldStart = false
             }
             current.append(char)
@@ -3114,7 +3128,11 @@ enum ChingCSVImporter {
                 index = line.index(after: index)
                 continue
             }
-            if character != " " && character != "\t" {
+            if character != " " && character != "\t"
+                && character != "\u{FEFF}"
+                && character != "\u{00A0}" {
+                // Round147：BOM／NBSP 唔好食走欄首引號身份
+                // （同 splitCSVRecords 一把尺）。
                 atFieldStart = false
                 if afterClosingQuote {
                     current += pendingSpaces

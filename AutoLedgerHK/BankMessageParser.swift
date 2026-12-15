@@ -114,8 +114,11 @@ enum BankMessageParser {
         // OTP 授權訊息：「驗證碼 123456，你正在付款 HKD 500」／
         // "OTP 654321 to authorize payment of HKD 1,200" 係叫你確認一筆
         // 未完成嘅付款，唔係已入帳交易；有明確完成字眼先照常解析。
+        // Round145 corpus18：驗證碼夾交易金額／OTP for payment
+        // of HKD…以前因為冇授權字眼照入帳（授權中未扣賬）。
+        // 有驗證碼字眼＋獨立數字碼、又冇明確完成字眼就忽略；
+        // 真交易完成訊息（付款成功／已扣賬…）照常解析。
         if containsAny(lower, otpKeywords), containsStandaloneCode(message),
-           containsAny(lower, otpAuthorizationKeywords),
            !containsAny(lower, explicitCompletedTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係驗證碼授權訊息，未有實際交易，已忽略", "Looks like an OTP authorization message — ignored")), .otp)
         }
@@ -521,6 +524,14 @@ enum BankMessageParser {
             return (.ignored(reason: AppLanguage.text("似係貸款批核／放款通知，未有實際交易，已忽略", "Looks like a loan approval / drawdown notice — ignored")), .failedOrDue)
         }
 
+        // Round145 corpus18 (o) 申請退款等批核／費用已豁免／
+        // 指示已提交等待處理／支票存入待結算／自動增值設定
+        // 金額／自動轉賬指示設立上限，錢未郁以前靜默入帳。
+        // 守衛自己認完成字眼放行，control 唔吞。
+        if isRound145PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係申請／豁免／待處理狀態通知，未有實際交易，已忽略", "Looks like an application / waiver / pending status notice — ignored")), .failedOrDue)
+        }
+
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
         // 「自動轉賬失敗：中電 HKD 456.78 未能扣賬」以前會當支出入帳；
@@ -777,6 +788,11 @@ enum BankMessageParser {
         // 積分／里數／優惠券兌換唔受影響。
         let isFXExchange = containsAny(lower, ["兌換", "換匯", "唱錢", "currency exchange", "foreign exchange"])
             && !containsAny(lower, ["積分", "里數", "優惠券", "禮券"])
+            // Round145 corpus18：海外簽賬夾兌換金額／總扣除
+            // 係消費結算，唔係唱錢搬移（純兌換照舊轉賬）。
+            && !(containsAny(lower, ["簽賬", "簽帳"])
+                 && containsAny(lower, ["兌換金額", "總扣除",
+                                        "合共扣除"]))
             && candidates.contains { $0.currencyCode != "HKD" }
         if isFXExchange {
             direction = .transfer
@@ -1996,12 +2012,28 @@ enum BankMessageParser {
         // 轉賬＋待確認；學生貸款已發放存入戶口（夾每月
         // 還款下月開始）一樣係錢入嚟，以前俾還款字眼拗
         // 做信用卡轉賬。按揭放款照舊入口忽略，唔入呢度。
-        if (containsAny(lower, ["薪金淨額", "淨薪", "實收薪金"])
+        if ((containsAny(lower, ["薪金淨額", "淨薪", "實收薪金"])
+             // Round145 corpus18：薪金已入賬夾扣除明細同實收
+             // 淨額一樣係糧收入，唔係轉賬。
+             || (lower.contains("薪金") && lower.contains("實收")))
             && containsAny(lower, ["已入賬", "已入帳", "已存入"]))
             || (containsAny(lower, ["學生貸款", "student loan"])
                 && containsAny(lower, ["已發放", "已存入",
                                        "已入賬", "已入帳"])) {
             direction = .income
+            directionAmbiguous = false
+        }
+        // Round145 corpus18：使用消費券付款成功係商戶支出，
+        // 唔係派發收入亦唔係轉賬（消費券已存入照舊收入）。
+        if containsAny(lower, ["消費券付款", "消費券支付",
+                               "使用消費券", "以消費券",
+                               "用消費券"]),
+           containsAny(lower, ["成功", "已付款", "已支付",
+                               "已扣除"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "派發", "發放", "收到",
+                                "回贈", "退款"]) {
+            direction = .expense
             directionAmbiguous = false
         }
         // Overnight round57：業主扣起按金作清潔／維修費係
@@ -4778,11 +4810,24 @@ enum BankMessageParser {
             }
             return (cents, end)
         }
-        func formatted(_ value: Int, _ cents: Int) -> String {
-            "HKD \(value).\(cents < 10 ? "0" : "")\(cents)"
+        func formatted(_ value: Int, _ cents: Int,
+                       _ code: String = "HKD") -> String {
+            "\(code) \(value).\(cents < 10 ? "0" : "")\(cents)"
         }
         var result = message
-        for prefix in ["港幣", "港币", "港元"] {
+        // Round145 corpus18：人民幣二百元／美元一百元等外幣
+        // 中文數字以前搵唔到金額（淨係港幣前綴）。
+        let currencyPrefixes: [(prefix: String, code: String)] = [
+            ("港幣", "HKD"), ("港币", "HKD"), ("港元", "HKD"),
+            ("人民幣", "CNY"), ("人民币", "CNY"),
+            ("美元", "USD"), ("日圓", "JPY"), ("日元", "JPY"),
+            ("歐元", "EUR"), ("欧元", "EUR"),
+            ("英鎊", "GBP"), ("英镑", "GBP"),
+            ("澳門幣", "MOP"), ("澳门币", "MOP"),
+            ("新台幣", "TWD"), ("泰銖", "THB"),
+            ("韓元", "KRW"), ("韩元", "KRW")
+        ]
+        for (prefix, code) in currencyPrefixes {
             var searchStart = result.startIndex
             while let range = result.range(
                 of: prefix,
@@ -4803,7 +4848,7 @@ enum BankMessageParser {
                         in: result, from: suffixEnd,
                         requireDigit: false)
                     let replacement = formatted(
-                        value, tail?.cents ?? 0)
+                        value, tail?.cents ?? 0, code)
                     result.replaceSubrange(
                         range.lowerBound..<(tail?.end ?? suffixEnd),
                         with: replacement)
@@ -7237,7 +7282,22 @@ enum BankMessageParser {
                               "優惠後", "优惠后",
                               // Overnight round105：水費＋排污費明細入帳係
                               // 合共總額，唔係其中一截分項。
-                              "合共", "總共", "合計"]
+                              "合共", "總共", "合計",
+                              // Round145 corpus18：合共扣除／
+                              // 總扣除貼住金額（扣除距離更近
+                              // 會 -40 拗走合共 +40，手續費
+                              // 分項贏總額）；已付款／已支付
+                              // 貼住金額係實付嗰截，唔係訂單
+                              // 總額或者優惠減嗰截。
+                              "合共扣除", "總扣除", "合共繳付",
+                              "總繳付",
+                              // 已付款要貼住金額（尾隨空格／
+                              // 冒號）先加分：「機票已付款，
+                              // 行李費用 HKD300 將於機場收取」
+                              // 嘅已付款係上一截，唔可以幫
+                              // 未來收費加分（r141 A09 回歸）。
+                              "已付款 ", "已支付 ",
+                              "已付款：", "已支付："]
         let fullLower = (nsMessage as String).lowercased()
         let hasNetPayLabel = containsAny(fullLower, netPayKeywords)
         // Round30：貸款還款總額標籤同按揭供款總額一樣，
@@ -7300,7 +7360,10 @@ enum BankMessageParser {
         // 上面總額規則，唔喺度扣。
         let hasRefundLifecycleLabel = containsAny(fullLower, [
             "部分退款", "退款金額", "沖正", "拒付", "partial refund",
-            "refund amount", "chargeback", "reversal"
+            "refund amount", "chargeback", "reversal",
+            // Round145 corpus18：裸「退款 HKD199 已退回，
+            // 原交易金額 HKD599」原交易額以前贏退款額。
+            "退款", "refund"
         ])
         // Overnight round57：按金扣除費用後餘額已退回，
         // 入帳係退回餘額，唔係按金總額（按金標籤本身
@@ -7433,6 +7496,10 @@ enum BankMessageParser {
                 ? ["港幣結算", "港币结算", "以港幣結算",
                    "hkd settlement", "settled in hkd"] : [], 40),
             (["扣除", "扣減", "平台抽佣", "抽佣", "折扣", "優惠金額",
+                   // Round145 corpus18：平台優惠減／立減／
+                   // 減免嗰截係減咗嘅錢，唔係俾出去嘅錢。
+                   "優惠減", "优惠减", "立減", "立减", "減免",
+                   "减免",
                    "deduction", "deducted", "discount"], -40),
             (hasNetPayLabel
                 ? ["基本薪金", "底薪", "基本工資", "總收入", "收入總額",
@@ -7463,6 +7530,10 @@ enum BankMessageParser {
             // 嗰陣扣完分仍然 > 0，照入帳。英文用複合詞／
             // 前置空格，唔好俾 coffee 入面嘅 fee 誤中。
             (containsAny(fullLower, ["簽賬", "簽帳", "消費",
+                                     // Round145 corpus18：提款／
+                                     // 電匯手續費分項以前贏合共
+                                     // 扣除總額。
+                                     "提款", "匯款", "電匯",
                                      "spent", "charged",
                                      "purchase"])
                 ? ["手續費", "服務費", "handling fee",
@@ -21390,6 +21461,75 @@ enum BankMessageParser {
     /// (f) 薪金上調／薪酬調整下月下期生效——未出糧。
     /// (a)(b)(c) 本身有完成／申請字眼，先判；(d)(e)(f) 有真
     /// 完成字眼（已繳付／已存入／已退回／已入賬…）放行照入。
+    /// Round145 corpus18：申請退款等商戶批核、年費／差餉
+    /// 已豁免毋須繳付、轉賬指示已提交等待處理、支票已存入
+    /// 待銀行結算、八達通自動增值設定金額（餘額不足時先
+    /// 增值）、自動轉賬指示已設立每月上限——錢未郁，以前
+    /// 當收入／支出／轉賬靜默入帳。真完成（退款已退回／
+    /// 年費已扣除夾其後豁免／支票已兌現／增值成功／自動
+    /// 轉賬已繳付）放行，唔吞 control。
+    private static func isRound145PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["申請退款", "申请退款",
+                               "退款申請", "退款申请"]),
+           containsAny(lower, ["等待", "等候", "批核",
+                               "處理中", "处理中", "審批"]),
+           !containsAny(lower, ["已退回", "已存入", "已入賬",
+                                "已入帳", "退款成功"]) {
+            return true
+        }
+        if containsAny(lower, ["已豁免", "獲豁免", "获豁免",
+                               "毋須繳付", "毋须缴付",
+                               "毋須付款", "毋须付款"]),
+           containsAny(lower, ["年費", "年费", "差餉", "差饷",
+                               "寬減", "宽减", "手續費",
+                               "手续费", "月費", "月费",
+                               "保費", "保费", "費用", "费用"]),
+           !containsAny(lower, ["已扣除", "已繳付", "已付款",
+                                "已存入", "已入賬", "已入帳",
+                                "付款成功", "實際繳付",
+                                "实际缴付"]) {
+            return true
+        }
+        if containsAny(lower, ["指示已提交", "指示已遞交",
+                               "已提交指示"]),
+           containsAny(lower, ["等待處理", "等待处理",
+                               "待處理", "待处理", "處理中",
+                               "处理中"]),
+           !containsAny(lower, ["已執行", "已完成", "成功",
+                                "已扣除", "已存入"]) {
+            return true
+        }
+        if lower.contains("支票"),
+           containsAny(lower, ["待結算", "待结算", "待兌現",
+                               "待兑现", "結算後入賬",
+                               "结算后入账", "結算後入帳"]),
+           !containsAny(lower, ["已兌現", "已兑现", "已入賬",
+                                "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["自動增值金額", "自动增值金额",
+                               "自動增值設定", "自动增值设定"]),
+           containsAny(lower, ["將自動增值", "将自动增值",
+                               "餘額不足時", "余额不足时",
+                               "不足時將", "不足时将"]),
+           !containsAny(lower, ["增值成功", "已增值",
+                                "已扣除", "已自動增值"]) {
+            return true
+        }
+        if containsAny(lower, ["自動轉賬指示", "自动转账指示",
+                               "自動轉帳指示", "常行指示"]),
+           containsAny(lower, ["已設立", "已设立", "已設定",
+                               "已设定"]),
+           containsAny(lower, ["上限", "每月"]),
+           !containsAny(lower, ["已繳付", "已扣除", "已付款",
+                                "繳付成功", "已存入"]) {
+            return true
+        }
+        return false
+    }
+
     private static func isUtilityTransportClaimNotice(
         _ lower: String
     ) -> Bool {
@@ -25080,6 +25220,10 @@ enum BankMessageParser {
         // 中間，唔中「已扣除」子串（外賣會員月費已自動扣除
         // 夾免運費優惠以前當推廣忽略）。
         "已自動扣除", "自動扣除成功",
+        // Round145 corpus18：「已自動繳付」自動夾喺已同繳付
+        // 中間，唔中「已繳付」子串，賬單已全數繳付夾最低
+        // 還款額以前俾應繳判斷吞走。
+        "已自動繳付", "自動繳付成功", "已自動繳費",
         // Overnight round81：「已從戶口扣除」金額／戶口夾
         // 喺已同扣除中間，唔中「已扣除」子串（回贈被撤回
         // 已從戶口扣除以前當推廣忽略）。

@@ -55,7 +55,12 @@ enum DailyExpenseTotals {
         month: Date? = nil,
         calendar: Calendar = .current
     ) -> [Int: Int] {
-        var totals: [Int: Int] = [:]
+        // Round146 fuzz：Double 累計、最後先飽和（同 round78
+        // 統計／round142 預算拆分一把尺）——飽和 Int 逐筆加
+        // 係次序依賴，大量封頂額加一筆同額退款，退款排尾
+        // 每日格少成筆 cap、排頭就飽和，格仔加埋同月總額
+        // 對唔上。
+        var doubleTotals: [Int: Double] = [:]
         // Round7：同月總額同一集合（已確認、非垃圾桶），唔靠 caller 預先過濾。
         // Overnight round11：月份都唔靠 caller——key 只係 day-of-month，
         // caller 傳錯成個 fetch 結果嗰陣，上個月同日支出會疊入今個月格仔，
@@ -68,11 +73,14 @@ enum DailyExpenseTotals {
                 || calendar.isDate(transaction.createdAt,
                                    equalTo: month!, toGranularity: .month)) {
             let day = calendar.component(.day, from: transaction.createdAt)
-            totals[day] = FeatureStore.saturatingAddMinor(
-                totals[day, default: 0],
+            doubleTotals[day, default: 0] += Double(
                 FeatureStore.convertedMinor(for: transaction))
+            // 唔逐筆夾 Int.max 量級（夾完先嚟退款又係次序
+            // 依賴，同 LedgerStats.doubleTotal 一把尺）。
         }
-        return totals
+        return doubleTotals.mapValues {
+            FeatureStore.saturatingInt(fromDouble: $0)
+        }
     }
 }
 
@@ -307,12 +315,8 @@ enum BudgetAccountSplitCalculator {
             if displayNames[key] == nil { displayNames[key] = name }
             totals[key, default: 0] += Double(
                 FeatureStore.convertedMinor(for: transaction))
-            if totals[key, default: 0] > Double(Int.max) {
-                totals[key] = Double(Int.max)
-            }
-            if totals[key, default: 0] < Double(Int.min) {
-                totals[key] = Double(Int.min)
-            }
+            // Round146 fuzz：唔逐筆夾 Int.max 量級（夾完先嚟
+            // 退款次序依賴，同 LedgerStats.doubleTotal 一把尺）。
         }
         var result = totals.map { key, doubleTotal in
             Split(name: displayNames[key] ?? key,
@@ -391,7 +395,12 @@ struct BudgetView: View {
         if remainingDays <= 0 {
             return 0
         }
-        return remainingBudgetMinor / remainingDays
+        // Round146 fuzz：四捨五入同 BudgetCalculator 日預算
+        // 一把尺——以前整數除法截尾，剩 101 仙剩 2 日呢度
+        // 出 50 仙、洞察卡出 51 仙，同一預算兩個畫面差一仙。
+        return FeatureStore.saturatingInt(
+            fromDouble: Double(remainingBudgetMinor)
+                / Double(remainingDays))
     }
 
     private var accountSplits: [BudgetAccountSplitCalculator.Split] {

@@ -153,9 +153,14 @@ struct WatchEntry: TimelineEntry {
         // Round83 fuzz5：損壞快照天文數字以前成串擠爆
         // complication（minimumScaleFactor 縮到睇唔到）；
         // 百萬級以上出 M／B compact，正常金額照精確。
-        if major.isFinite, abs(major) >= 1_000_000 {
+        // Round147：門檻同 iPhone widget compactMajorText
+        // 一把尺降到一萬加 k 級——HK$12,345 以前成串出
+        // 喺圓形 complication 俾 lineLimit 截斷，睇唔到
+        // 尾數；一萬以下照精確整數。
+        if major.isFinite, abs(major) >= 10_000 {
             let units: [(Double, String)] = [
-                (1_000_000.0, "M"), (1_000_000_000.0, "B"),
+                (1_000.0, "k"), (1_000_000.0, "M"),
+                (1_000_000_000.0, "B"),
                 (1_000_000_000_000.0, "T"),
                 (1_000_000_000_000_000.0, "P"),
                 (1_000_000_000_000_000_000.0, "E")

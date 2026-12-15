@@ -418,9 +418,19 @@ enum SplitCalculator {
     /// 標籤／收據 sidecar 以 fingerprint 做 key，第一件繼承埋
     /// 嗰啲 sidecar，唔使搬。
     static func inheritedFingerprint(original: String, pieceIndex: Int) -> String? {
-        guard pieceIndex == 0, !original.isEmpty,
-              !original.hasPrefix("recurring-") else { return nil }
-        return original
+        // Round147：同 hasRecurringFingerprint 同一把尺——
+        // 以前 exact hasPrefix，損壞匯入嘅「 Recurring-…」
+        // 變體照繼承，第一件俾當訂閱自動產生，清掃可以
+        // 合併掉一件；淨空白／零寬指紋亦照繼承，exact
+        // 去重永遠對唔上。清洗後空／recurring 唔繼承，
+        // padded hash 繼承清洗版，同一通知重觸發先擋得住。
+        let cleaned = LedgerSearch
+            .strippingInvisibleFormatCharacters(original)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard pieceIndex == 0, !cleaned.isEmpty,
+              !cleaned.lowercased().hasPrefix("recurring-")
+        else { return nil }
+        return cleaned
     }
 
     /// OvernightD：拆件繼承備註之前清走系統標記。以前原備註

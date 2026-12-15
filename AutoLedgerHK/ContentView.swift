@@ -550,21 +550,23 @@ struct LedgerView: View {
         var day: Date
         var items: [LedgerTransaction]
         var id: Date { day }
+        // Round146 fuzz：Double 累計、最後先飽和（同
+        // LedgerStats.doubleTotal 一把尺）——飽和 Int 逐筆加
+        // 次序依賴，大量封頂額加同額退款排邊度，每日總額
+        // 就差成筆 cap，同月總額對唔上。
         var expenseTotal: Int {
-            var sum = 0
+            var sum = 0.0
             for item in items where item.direction == .expense {
-                sum = FeatureStore.saturatingAddMinor(
-                    sum, FeatureStore.convertedMinor(for: item))
+                sum += Double(FeatureStore.convertedMinor(for: item))
             }
-            return sum
+            return FeatureStore.saturatingInt(fromDouble: sum)
         }
         var incomeTotal: Int {
-            var sum = 0
+            var sum = 0.0
             for item in items where item.direction == .income {
-                sum = FeatureStore.saturatingAddMinor(
-                    sum, FeatureStore.convertedMinor(for: item))
+                sum += Double(FeatureStore.convertedMinor(for: item))
             }
-            return sum
+            return FeatureStore.saturatingInt(fromDouble: sum)
         }
     }
 
@@ -1872,6 +1874,9 @@ struct PendingRowView: View {
                             .font(.caption2)
                             .foregroundStyle(Theme.secondaryText)
                             .lineLimit(1)
+                            // Round148：同主金額一樣俾縮放，大額外幣換算行
+                            // 唔好截斷／擠走商戶名（web 同步修 .amt .conv）。
+                            .minimumScaleFactor(0.7)
                     }
                 }
             }

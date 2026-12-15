@@ -404,11 +404,12 @@ enum LedgerStats {
             && transaction.status == .confirmed
             && !transaction.isTrashed {
             sum += Double(FeatureStore.convertedMinor(for: transaction))
-            // Round142 fuzz：Double 累計溢出 inf 之後佔比
-            // inf/inf 出 NaN、柱高／進度條闊出 NaN。夾喺
-            // Int.max 量級（顯示本身一早飽和），比例照舊。
-            if sum > Double(Int.max) { sum = Double(Int.max) }
-            if sum < Double(Int.min) { sum = Double(Int.min) }
+            // Round146 fuzz：唔好逐筆夾 Int.max 量級——夾完
+            // 之後先嚟同額退款，總額俾拉低成筆 cap，退款排
+            // 頭排尾結果唔同（round142 夾有限防 inf，但逐筆
+            // 夾本身就係次序依賴）。每筆換算封頂 1e14，交易
+            // 筆數去唔到令 Double 溢出 inf 嘅量級；顯示經
+            // saturatingInt 飽和，佔比跟真額比例。
         }
         return sum
     }
@@ -574,14 +575,9 @@ enum LedgerStats {
             }
             totals[category, default: 0] +=
                 Double(FeatureStore.convertedMinor(for: transaction))
-            // Round142 fuzz：同 doubleTotal 一把尺夾有限，
-            // 唔好分類總額 inf 之後佔比／段高出 NaN。
-            if totals[category, default: 0] > Double(Int.max) {
-                totals[category] = Double(Int.max)
-            }
-            if totals[category, default: 0] < Double(Int.min) {
-                totals[category] = Double(Int.min)
-            }
+            // Round146 fuzz：同 doubleTotal 一把尺唔逐筆夾
+            // （理由見 doubleTotal）——分類總額同 grand 夾法
+            // 唔一致嗰陣佔比仲會跌入 fallback 逐行夾。
         }
         var result: [CategoryTotal] = []
         // Round64：總額啱啱好 0（零金額／支出退款相抵）唔出分類行，

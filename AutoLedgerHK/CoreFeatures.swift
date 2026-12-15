@@ -1237,6 +1237,12 @@ enum FeatureStore {
     /// Int.max 金額唔可以令 Int(Double) 溢出 crash 統計頁。
     static let maxConvertedMinor = 100_000_000_000_000
     static func clampedMinor(_ value: Double) -> Int {
+        // Round146 fuzz：±inf 係飽和唔係無效（同 saturatingInt
+        // 一把尺）——手改／損壞匯率極大（外幣折港幣溢出 inf）
+        // 或者顯示貨幣匯率極細（除完溢出 inf）嗰陣以前回 0，
+        // 成筆外幣交易喺結餘／統計／淨資產靜靜消失；NaN 先回 0。
+        if value == .infinity { return maxConvertedMinor }
+        if value == -.infinity { return -maxConvertedMinor }
         guard value.isFinite else { return 0 }
         return Int(min(Double(maxConvertedMinor),
                        max(-Double(maxConvertedMinor), value.rounded())))
@@ -5961,6 +5967,42 @@ enum BackupHelper {
     /// 9999 年會令月份跳轉／統計去到荒謬範圍。截斷保留大部
     /// 份內容（正常交易遠低過上限），日期夾喺 1970 至
     /// 五年後（預約／定期未來交易夠用）。
+    /// Round147：備份交易嘅還原身份。指紋空白／缺失以前
+    /// 逐筆俾新 UUID——同一份備份還原兩次，空指紋交易
+    /// 每次都當新筆重複入帳（孖生筆 2→4），標籤 sidecar
+    /// 亦冇 key 掛。改用內容衍生嘅穩定指紋：同一份檔
+    /// 再還原 multiset 扣數照擋（孖生筆第一入兩筆、
+    /// 第二次兩筆都對得返），標籤掛得返。欄位逐個加
+    /// 長度前綴防移位碰撞；編輯過內容就係新身份（冇
+    /// 原指紋本來就分唔開，唔估）。
+    static func restoredFingerprint(
+        for item: TransactionBackup
+    ) -> String {
+        let trimmed = item.fingerprint
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let fields = [
+            String(Int(item.createdAt.timeIntervalSince1970)),
+            String(item.amountMinor),
+            item.currencyCode,
+            item.directionRaw,
+            item.merchant,
+            item.categoryRaw,
+            item.accountName,
+            item.destinationAccount,
+            item.ledgerName,
+            item.note,
+            item.statusRaw,
+            item.isTrashed ? "trashed" : "live",
+            item.customCategoryName,
+            item.splitInfo
+        ]
+        return "backup-derived-" + BankMessageParser.fingerprint(
+            for: fields
+                .map { String($0.count) + ":" + $0 }
+                .joined(separator: "|"))
+    }
+
     static func sanitizedBackupItem(
         _ item: TransactionBackup, reference: Date = Date()
     ) -> TransactionBackup {
@@ -6110,18 +6152,20 @@ enum BackupHelper {
             let declaredLedgers = backup.ledgers.filter {
                 !FeatureStore.normalizedLedgerName($0).isEmpty
             }
-            if !declaredLedgers.isEmpty {
-                let beforeCount = backup.transactions.count
-                backup.transactions = backup.transactions.filter {
-                    item in
-                    declaredLedgers.contains {
-                        FeatureStore.ledgerMatches(
-                            item.ledgerName, $0)
-                    }
+            // Round147：宣告帳本清單係空（手改／偽造檔）以前
+            // 跳過篩選，成份檔所有帳本交易照入——單帳本邊界
+            // 形同虛設。冇宣告就冇交易屬於宣告範圍，全部
+            // 略過並照報略過筆數（正常匯出一定有宣告帳本）。
+            let beforeCount = backup.transactions.count
+            backup.transactions = backup.transactions.filter {
+                item in
+                declaredLedgers.contains {
+                    FeatureStore.ledgerMatches(
+                        item.ledgerName, $0)
                 }
-                droppedOutOfScope = beforeCount
-                    - backup.transactions.count
             }
+            droppedOutOfScope = beforeCount
+                - backup.transactions.count
             backup.openingBalances = [:]
             backup.recurringRules = []
             backup.cardRules = []
@@ -6221,11 +6265,11 @@ enum BackupHelper {
         // 以前係 50k×清單次 folding。
         var ledgerNameCache: [String: String] = [:]
         for item in backup.transactions {
-            // Round64：空／空白指紋逐筆俾新 UUID，唔互相撞；
+            // Round64：空／空白指紋唔互相撞；Round147 改
+            // 內容衍生穩定指紋（見 restoredFingerprint），
+            // 同一份備份再還原唔重複入帳。
             // 金額消毒（負數取絕對值、封頂），唔俾損壞備份毒統計。
-            let itemFingerprint = item.fingerprint
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? UUID().uuidString : item.fingerprint
+            let itemFingerprint = restoredFingerprint(for: item)
             if let queue = byFingerprint[itemFingerprint],
                (consumedByFingerprint[itemFingerprint] ?? 0)
                    < queue.count {
@@ -6451,27 +6495,26 @@ enum BackupHelper {
         var restoredTags: [String: [String]] = [:]
         for item in backup.transactions {
             let tags = BackupHelper.decodeTags(item.tags)
-            // Round64：空指紋交易還原時攞咗新 UUID，標籤冇得對應，
-            // 唔好用空 key 寫入 sidecar 污染其他交易。
-            if !tags.isEmpty,
-               !item.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Round147：空指紋交易用衍生指紋做 key（同還原
+            // 入庫嗰個一致），標籤掛得返，唔再靜靜唔見。
+            if !tags.isEmpty {
+                let tagKey = restoredFingerprint(for: item)
                 // Round6：同一指紋喺備份出現兩次（標籤唔同）取 union，
                 // 以前後者覆寫前者，部份標籤靜靜雞唔見。
-                var merged = restoredTags[item.fingerprint] ?? []
+                var merged = restoredTags[tagKey] ?? []
                 for tag in tags where !merged.contains(tag) {
                     merged.append(tag)
                 }
-                restoredTags[item.fingerprint] = merged
+                restoredTags[tagKey] = merged
             }
         }
         if mode == .overwrite {
             // 覆寫：備份交易嘅標籤用備份取代，唔做 union——
             // 以前刪走嘅標籤還原舊備份會復活。備份以外交易嘅
             // 標籤唔掂。
-            let backupFingerprints = Set(backup.transactions.map { $0.fingerprint }
-                .filter {
-                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                })
+            let backupFingerprints = Set(backup.transactions.map {
+                restoredFingerprint(for: $0)
+            })
             TagStore.clearTags(forFingerprints: backupFingerprints)
         }
         TagStore.applyRestoredTags(
@@ -6919,9 +6962,11 @@ enum StatementImporter {
             if (char == "," || char == ";" || char == "\t"
                 || char == "|") && !inQuotes {
                 atFieldStart = true
-            } else if char != " " && char != "\t" {
+            } else if char != " " && char != "\t"
+                        && char != "\u{FEFF}" && char != "\u{00A0}" {
                 // tab 之後嘅引號都係欄首引號（以前 tab 當內容，
-                // 引號入面換行會俾切開）。
+                // 引號入面換行會俾切開）。Round147：BOM／NBSP
+                // 同理，Excel BOM＋引號 header 唔好認唔到。
                 atFieldStart = false
             }
             current.append(char)
@@ -7027,7 +7072,9 @@ enum StatementImporter {
                 if !inQuotes && (char == "," || char == ";"
                     || char == "\t" || char == "|") {
                     atFieldStart = true
-                } else if char != " " && char != "\t" {
+                } else if char != " " && char != "\t"
+                            && char != "\u{FEFF}"
+                            && char != "\u{00A0}" {
                     atFieldStart = false
                 }
                 index = line.index(after: index)
@@ -7127,7 +7174,9 @@ enum StatementImporter {
                 index = line.index(after: index)
                 continue
             }
-            if char != " " && char != "\t" {
+            if char != " " && char != "\t"
+                && char != "\u{FEFF}" && char != "\u{00A0}" {
+                // Round147：BOM／NBSP 唔好食走欄首引號身份。
                 atFieldStart = false
                 if afterClosingQuote {
                     current += pendingSpaces
@@ -7713,8 +7762,12 @@ enum StatementImporter {
         if incomeWords.contains(compact) { return .income }
         // Round7：自己匯出嘅方向欄寫「轉帳」，以前認唔到跌做
         // 收入（金額正數），轉賬再匯入變收入。
+        // Round147：轉入／轉出（Ching Type 一早認得）以前
+        // 月結單方向欄認唔到，金額正數跌做收入，轉賬變
+        // 收入入統計。
         let transferWords: Set<String> = [
-            "transfer", "transfers", "轉賬", "轉帳", "转帐", "转账"
+            "transfer", "transfers", "轉賬", "轉帳", "转帐", "转账",
+            "轉入", "转入", "轉出", "转出"
         ]
         if transferWords.contains(compact) { return .transfer }
         return nil
