@@ -268,8 +268,17 @@ enum TrendCalculator {
         // Round78 fuzz6：總額／平均／最高全部跟未飽和
         // Double——以前 total 飽和逐 bucket 加，退款 bucket
         // 排尾同排頭總額唔同；最高同額飽和跟次序揀。
+        // Round186 fuzz：一個 bucket doubleTotal 損壞成 NaN
+        // 以前毒死成個總額／平均（saturatingInt(NaN)=0，
+        // 其他 bucket 有數都出 0），maxBucket 首項係 NaN
+        // 嗰陣比較永遠 false 揀唔走。同 CategoryBudgets
+        // round178 NaN 守衛一把尺：NaN 當 0，±inf 照飽和。
+        let sanitized: (TrendBucket) -> Double = {
+            $0.effectiveDoubleTotal.isNaN
+                ? 0 : $0.effectiveDoubleTotal
+        }
         let doubleTotal = buckets.reduce(0.0) {
-            $0 + $1.effectiveDoubleTotal
+            $0 + sanitized($1)
         }
         let total = FeatureStore.saturatingInt(fromDouble: doubleTotal)
         // Overnight round22：total 飽和到 Int.max 嗰陣
@@ -286,8 +295,7 @@ enum TrendCalculator {
         var maxBucket: TrendBucket? = nil
         for bucket in buckets {
             if let current = maxBucket {
-                if bucket.effectiveDoubleTotal
-                    > current.effectiveDoubleTotal {
+                if sanitized(bucket) > sanitized(current) {
                     maxBucket = bucket
                 }
             } else {

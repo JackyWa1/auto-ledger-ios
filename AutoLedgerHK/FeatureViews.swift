@@ -1159,7 +1159,23 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         // 重疊（同備份 epoch 同一把尺 1e11），除返
         // 1000；正常秒數不變。
         func normalizedEpoch(_ value: Double) -> Double {
-            value >= 100_000_000_000 ? value / 1000 : value
+            // Round187：排隊日期微秒／納秒 epoch——
+            // 其他工具轉手 defaults 將 date 寫成微秒
+            // （1797000000000000）／納秒（Python／
+            // JS 高精度時間戳）以前除 1000 當毫秒，
+            // queuedWidgetMatch 永遠對唔上交易日期，
+            // 成個排隊確認俾丟棄，widget 已樂觀移除
+            // 嗰筆。秒／毫秒／微秒／納秒範圍唔重疊
+            // （1e11／1e14／1e17 分界），逐級除返；
+            // 正常秒數不變，垃圾照舊哨兵。
+            if value >= 100_000_000_000_000_000 {
+                return value / 1_000_000_000
+            }
+            if value >= 100_000_000_000_000 {
+                return value / 1_000_000
+            }
+            return value >= 100_000_000_000
+                ? value / 1000 : value
         }
         if let double = try? container.decode(
             Double.self, forKey: key), double.isFinite {

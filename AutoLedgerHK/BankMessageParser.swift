@@ -593,6 +593,11 @@ enum BankMessageParser {
         if isRound181PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係候補／優惠推廣狀態通知，未有實際交易，已忽略", "Looks like a waitlist / promo status notice — ignored")), .failedOrDue)
         }
+        // Round185 corpus28：預訂／預約通知到貨確認／確認
+        // 時間後才扣款、成功再通知，錢未郁以前靜默入帳。
+        if isRound185PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係預訂／預約狀態通知，未有實際交易，已忽略", "Looks like a pre-order / booking status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2325,6 +2330,25 @@ enum BankMessageParser {
                                "批發費", "批发费"]),
            containsAny(lower, ["已轉賬", "已转账", "已付款",
                                "已扣除"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Round185 corpus28 方向：租借費／翻譯費／清洗費／
+        // 維修費已轉賬係支出（以前無收款人判 transfer）；
+        // 尾數／尾款已轉賬（冇寫存入自己戶口）係俾尾數支出。
+        if containsAny(lower, ["租借費", "租借费",
+                               "翻譯費", "翻译费",
+                               "清洗費", "清洗费",
+                               "維修費", "维修费"]),
+           containsAny(lower, ["已轉賬", "已转账", "已付款",
+                               "已扣除"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["尾數", "尾数", "尾款"]),
+           containsAny(lower, ["已轉賬", "已转账"]),
+           !containsAny(lower, ["已存入", "至你的戶口",
+                                "至你的户口", "存入你的"]) {
             direction = .expense
             directionAmbiguous = false
         }
@@ -7650,6 +7674,10 @@ enum BankMessageParser {
             && containsAny(fullLower, ["已付款", "付款成功",
                                        "已扣賬", "已扣款",
                                        "已扣除", "已支付",
+                                       // Round185 corpus28：尾數已
+                                       // 轉賬夾舊訂金已付，入帳
+                                       // 係尾數唔係訂金。
+                                       "已轉賬", "已转账",
                                        "今次支付"])
             && !hasTotalAmount
         // Round66：有部分退款／沖正／拒付標籤嗰陣，原交易
@@ -7883,11 +7911,13 @@ enum BankMessageParser {
                                      "每位", "每張", "每罐",
                                      "每小時", "每小时",
                                      "每部", "每次", "每箱", "每名",
-                                     "每套"]) // Round177 corpus26 補每箱／每名；Round181 corpus27 補每套
+                                     "每套", "每支", "每台",
+                                     "每頁", "每程"]) // Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程
                 ? ["每日", "每晚", "每堂", "每位", "每張",
                    "每罐", "每小時", "每小时",
                    "每部", "每次", "每箱", "每名",
-                   "每套"] : [], -80),
+                   "每套", "每支", "每台",
+                   "每頁", "每程"] : [], -80),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -22522,6 +22552,35 @@ enum BankMessageParser {
         if containsAny(lower, ["優惠", "优惠"]),
            containsAny(lower, ["禮券", "礼券"]),
            containsAny(lower, ["限時推廣", "限时推广"]),
+           !completed {
+            return true
+        }
+        return false
+    }
+
+    /// Round185 corpus28：錢未郁狀態通知——預訂／預約
+    /// 通知到貨確認後才扣款、確認時間後才扣款、預訂／
+    /// 預約成功再通知（樂器預訂／清潔預約／治療預約，
+    /// 以前靜默入帳）。真完成字眼（含已轉賬）放行。
+    private static func isRound185PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取", "已轉賬", "已转账"])
+        if containsAny(lower, ["預訂通知", "预订通知",
+                               "預約通知", "预约通知",
+                               "預訂", "预订",
+                               "預約", "预约"]),
+           containsAny(lower, ["到貨確認後才", "到货确认后才",
+                               "確認時間後才", "确认时间后才",
+                               "確認後才扣款", "确认后才扣款",
+                               "後才扣款", "后才扣款",
+                               "預訂成功再通知",
+                               "预订成功再通知",
+                               "預約成功再通知",
+                               "预约成功再通知"]),
            !completed {
             return true
         }

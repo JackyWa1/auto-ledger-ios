@@ -3266,6 +3266,21 @@ enum NotificationHelper {
                 ? Int(floored) : whole)
         }
         let base = seconds < 0 ? Int(floored) : whole
+        // Round187：通知身份納秒——同一微秒入面
+        // .1000006 同 .1000009 兩筆真交易（批量匯入
+        // 納秒級日期）以前微秒四捨五入砌同一身份，
+        // 第二條通知取代第一條、異常 marker 當已
+        // 提醒，同 Round179 微秒同一漏網再深一層。
+        // 距最近微秒 >150ns 先加納秒段（「ns」後綴
+        // 分開微秒格式；150ns 容忍 epoch Double 本身
+        // 約 ±119ns 表示誤差，整毫秒／整微秒格式
+        // 完全不變，舊 marker 照對）。
+        let nanoseconds = Int(
+            ((seconds - floored) * 1_000_000_000).rounded())
+        if abs(nanoseconds - microseconds * 1000) > 150 {
+            return String(base) + "-"
+                + String(nanoseconds) + "ns"
+        }
         if microseconds % 1000 == 0 {
             return String(base) + "-"
                 + String(microseconds / 1000)
@@ -4404,13 +4419,23 @@ private struct BackupFlexibleMinor: Decodable {
             // Double 都解唔到，成份備份拒絕、交易全部
             // 還原唔到。剝貨幣前後綴、括號當負數先解；
             // 非整數（"(12.5)"）／垃圾照舊 throw。
+            // Round187：整數欄字串尾隨負號／unicode 負號
+            // （"1,280-"／"−1,280"，試算表／月結單
+            // 會計格式；月結單 amountValue 一早認尾隨
+            // 負號）以前 Int／Double 都解唔到，成份
+            // 備份拒絕、交易全部還原唔到。unicode 負號
+            // 摺做 ASCII、尾隨負號當負數；雙尾隨負號
+            // （"1280--"）照舊 throw 唔估。
             var cleaned = LedgerSearch
                 .strippingInvisibleFormatCharacters(text)
                 .folding(options: [.widthInsensitive],
                          locale: nil)
                 .trimmingCharacters(
                     in: .whitespacesAndNewlines)
+            cleaned = cleaned.replacingOccurrences(
+                of: "\u{2212}", with: "-")
             var parenthesizedNegative = false
+            var trailingNegative = false
             if cleaned.hasPrefix("(")
                 && cleaned.hasSuffix(")")
                 && cleaned.count > 2 {
@@ -4438,12 +4463,18 @@ private struct BackupFlexibleMinor: Decodable {
                     break
                 }
             }
-            let trimmed = cleaned.filter {
+            var trimmed = cleaned.filter {
                 !$0.isWhitespace && $0 != ","
                     && $0 != "，"
             }
+            // Round187：尾隨負號（見上）。
+            if trimmed.hasSuffix("-"), trimmed.count > 1 {
+                trailingNegative = true
+                trimmed = String(trimmed.dropLast())
+            }
             if let int = Int(trimmed) {
                 value = parenthesizedNegative
+                    || trailingNegative
                     ? -abs(int) : int
                 return
             }
@@ -4453,6 +4484,7 @@ private struct BackupFlexibleMinor: Decodable {
                double < Double(Int.max) {
                 let intValue = Int(double)
                 value = parenthesizedNegative
+                    || trailingNegative
                     ? -abs(intValue) : intValue
                 return
             }
@@ -7508,7 +7540,7 @@ enum StatementImporter {
                "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
                "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-               "₩", "฿", "₹", "₱", "₫", "RP", "港幣", "港币", "港元",
+               "₩", "฿", "₹", "₱", "₫", "₺", "RP", "港幣", "港币", "港元",
                "日圓", "日元", "人民幣", "人民币",
                "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
                "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
@@ -8072,6 +8104,15 @@ enum StatementImporter {
         if lower.contains("₫")
             || lower.contains("越南盾") { return "VND" }
         if lower.contains("印尼盾") { return "IDR" }
+        // Round187：₺／里拉符號以前認唔到——AI 嗰邊
+        // 一早認 ₺=TRY，月結單「₺100.00」金額欄解析
+        // 跌做 HKD（amountCheck 仲會成欄唔合格）、
+        // 指紋貨幣後綴又冇，金額差成倍。v6 金額 part
+        // 已正規化＋貨幣後綴，唔使升世代；v5 舊 token
+        // 表不變，舊庫照擋再匯入。
+        if lower.contains("₺") || lower.contains("里拉") {
+            return "TRY"
+        }
         let trimmedUpper = text.trimmingCharacters(
             in: .whitespacesAndNewlines).uppercased()
         if trimmedUpper == "RP"
@@ -8196,7 +8237,7 @@ enum StatementImporter {
                       "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
                       "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                       "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-                      "₩", "฿", "₹", "₱", "₫", "RP", "港幣", "港币", "港元",
+                      "₩", "฿", "₹", "₱", "₫", "₺", "RP", "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
                       "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",

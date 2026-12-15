@@ -984,6 +984,39 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(tail.direction, .expense)
     }
 
+    func testRound185PendingNoticesIgnored() {
+        // 預訂／預約通知確認後才扣款、成功再通知。
+        for message in [
+            "樂器預訂通知：色士風 HKD 18,800.00 到貨確認後才扣款，預訂成功再通知",
+            "清潔預約通知：清潔費 HKD 1,980.00 確認時間後才扣款，預約成功再通知",
+            "治療預約通知：治療費 HKD 600.00 確認時間後才扣款，預約成功再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真清潔費已付款／真治療費已付款照入。
+        XCTAssertEqual(parsed("家居清潔費 HKD 1,980.00 已付款，深度清潔服務").amountMinor, 198000)
+        XCTAssertEqual(parsed("脊醫治療費 HKD 1,100.00 已付款，脊醫診症治療").amountMinor, 110000)
+    }
+
+    func testRound185AmountAndDirection() {
+        // 總費贏每支／每台單價；租借費／翻譯費已轉賬支出；
+        // 印刷尾數已轉賬夾舊訂金入帳係尾數。
+        let cctv = parsed("閉路電視安裝費 HKD 18,600.00 已付款，6支鏡頭每支 HKD 3,100.00")
+        XCTAssertEqual(cctv.amountMinor, 1860000)
+        XCTAssertEqual(cctv.direction, .expense)
+        let audio = parsed("音響租借費 HKD 9,600.00 已付款，4台音響每台 HKD 2,400.00")
+        XCTAssertEqual(audio.amountMinor, 960000)
+        let studio = parsed("錄音室租借費 HKD 3,600.00 已轉賬，租用錄音室錄音")
+        XCTAssertEqual(studio.amountMinor, 360000)
+        XCTAssertEqual(studio.direction, .expense)
+        let translation = parsed("翻譯費 HKD 6,000.00 已轉賬，文件翻譯服務")
+        XCTAssertEqual(translation.amountMinor, 600000)
+        XCTAssertEqual(translation.direction, .expense)
+        let tail = parsed("印刷尾數 HKD 65,000.00 已轉賬，訂金 HKD 20,000.00 已付")
+        XCTAssertEqual(tail.amountMinor, 6500000)
+        XCTAssertEqual(tail.direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
