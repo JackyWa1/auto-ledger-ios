@@ -642,6 +642,57 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(helper.direction, .expense)
     }
 
+    func testRound153PendingNoticesIgnored() {
+        // 新股凍結／兌換指示／賠償俾索償人／押金凍結／紅包
+        // 過期／夾份連結目標／回贈上限，錢未郁唔入帳。
+        for message in [
+            "新股認購凍結資金 HKD 50,000.00，抽籤結果公布後退回未中籤款項",
+            "外幣兌換指示已提交：以匯率 7.81 買入 USD 5,000.00，成交後通知你",
+            "汽車保險第三者索償，賠償 HKD 45,000.00 已支付俾索償人",
+            "共享充電寶押金 HKD 99.00 已凍結，歸還後自動解凍",
+            "你的紅包 HKD 88.00 已過期未領取，款項已退回發送者",
+            "夾份收款連結已建立，目標金額 HKD 2,400.00，已收 HKD 0.00",
+            "信用卡回贈上限已達，本月簽賬 HKD 28,000.00，超出部分不再獲回贈",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真退回／真入賬照入。
+        XCTAssertEqual(parsed("充電寶押金 HKD 99.00 已退回你的錢包").direction, .income)
+        XCTAssertEqual(parsed("夾份已收齊 HKD 2,400.00，已存入你的錢包").amountMinor, 240000)
+    }
+
+    func testRound153AmountSelection() {
+        // 八達通按金連餘額合共退回揀合共；現金透支夾手續費
+        // 揀透支本金；外幣定存到期連利息本息相加轉賬；裝修
+        // 首期已轉賬夾工程總額唔俾總額守衛吞。
+        let octopus = parsed("八達通按金 HKD 50.00 連餘額 HKD 132.40 合共 HKD 182.40 已退回你的戶口")
+        XCTAssertEqual(octopus.amountMinor, 18240)
+        XCTAssertEqual(octopus.direction, .income)
+        let advance = parsed("現金透支 HKD 5,000.00 已提取，手續費 HKD 200.00 已扣除")
+        XCTAssertEqual(advance.amountMinor, 500000)
+        XCTAssertEqual(advance.direction, .expense)
+        let deposit = parsed("外幣定期存款到期，USD 10,000.00 連利息 USD 185.00 已存入你的外幣戶口")
+        XCTAssertEqual(deposit.amountMinor, 1018500)
+        XCTAssertEqual(deposit.currencyCode, "USD")
+        XCTAssertEqual(deposit.direction, .transfer)
+        let renovation = parsed("裝修工程首期 HKD 45,000.00 已轉賬俾承辦商，工程總額 HKD 150,000.00")
+        XCTAssertEqual(renovation.amountMinor, 4500000)
+        XCTAssertEqual(renovation.direction, .expense)
+    }
+
+    func testRound153Direction() {
+        // 定存利息／花紅實收／朋友還款俾你係收入。
+        let interest = parsed("定期存款利息 HKD 2,150.00 已存入你的戶口，本金自動續存")
+        XCTAssertEqual(interest.amountMinor, 215000)
+        XCTAssertEqual(interest.direction, .income)
+        let bonus = parsed("花紅 HKD 15,600.00 已存入你的戶口，扣除強積金 HKD 780.00 後實收 HKD 14,820.00")
+        XCTAssertEqual(bonus.amountMinor, 1482000)
+        XCTAssertEqual(bonus.direction, .income)
+        let repaid = parsed("朋友已還款 HKD 1,800.00 俾你，已存入你的戶口")
+        XCTAssertEqual(repaid.amountMinor, 180000)
+        XCTAssertEqual(repaid.direction, .income)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

@@ -129,11 +129,12 @@ final class Round18WidgetWatchTests: XCTestCase {
         XCTAssertEqual(legacy?.merchant, "Apple Watch")
         XCTAssertTrue(legacy?.fingerprint.hasPrefix("watch-") ?? false)
 
-        // 清單以外嘅貨幣唔好照收（匯率表冇就會當 1:1 港幣）。
+        // Round155：清單以外嘅貨幣成份拒（以前跌 HKD，
+        // Watch 畫面貨幣同入帳唔一致差成倍）。
         let unknown = WatchExpensePayload.parse([
             "watchExpenseMinor": 5000, "watchCurrency": "XXX"
         ])
-        XCTAssertEqual(unknown?.currencyCode, "HKD")
+        XCTAssertNil(unknown)
 
         // 損壞 ID（太長／有符號）唔好入 fingerprint。
         let badID = WatchExpensePayload.parse([

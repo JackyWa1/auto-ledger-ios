@@ -115,6 +115,12 @@ enum WidgetSnapshot {
         var recentMerchant = ""
         var recentExpense = 0
         var recentDate = Date.distantPast
+        // Round155：最近支出同秒孖生筆 tie-break 用
+        // fingerprint（同 recentTx top-3 同一把尺）——
+        // 以前淨 date >，邊筆做 recentMerchant 跟
+        // fetch 次序，widget「最近」同 recentItems[0]
+        // 可以係唔同筆、每次刷新跳嚟跳去。
+        var recentFingerprint = ""
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? today
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? tomorrow
         // Round7 統計審核：今週跟統計頁／預算卡／LocalAI 一律星期一
@@ -180,7 +186,10 @@ enum WidgetSnapshot {
                     let inMonth = transaction.createdAt >= monthStart
                         && transaction.createdAt < nextMonth
                     let isRecentCandidate = transaction.createdAt <= reference
-                        && transaction.createdAt > recentDate
+                        && (transaction.createdAt > recentDate
+                            || (transaction.createdAt == recentDate
+                                && transaction.fingerprint
+                                    < recentFingerprint))
                     if inToday || inWeek || inMonth || isRecentCandidate {
                     let converted = FeatureStore.convertedMinor(for: transaction)
                     if inToday {
@@ -222,6 +231,7 @@ enum WidgetSnapshot {
                     }
                     if isRecentCandidate {
                         recentDate = transaction.createdAt
+                        recentFingerprint = transaction.fingerprint
                         recentMerchant = String(transaction.merchant.prefix(24))
                         recentExpense = converted
                     }

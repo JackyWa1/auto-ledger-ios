@@ -204,10 +204,13 @@ enum CategoryBudgetStore {
             // 溢出 inf 出「inf%」；封頂 Int.max 量級，排序照舊。
             guard budgetDisplayMinor > 0,
                   !effectiveDoubleSpent.isNaN else { return 0 }
-            return min(
+            // Round154 fuzz：淨退款分類 percent 以前出負數
+            // （-30%），同 web budgetPct 夾 0 一把尺；排序
+            // 次序靠 statuses 次鍵 doubleSpent 保留。
+            return max(0, min(
                 effectiveDoubleSpent
                     / Double(budgetDisplayMinor) * 100.0,
-                Double(Int.max))
+                Double(Int.max)))
         }
         var remainingMinor: Int {
             FeatureStore.saturatingSubtractMinor(
@@ -286,6 +289,11 @@ enum CategoryBudgetStore {
         }
         result.sort {
             if $0.percent != $1.percent { return $0.percent > $1.percent }
+            // Round154：percent 夾 0 後淨退款分類之間跟真額排，
+            // 唔好跌返分類名次序。
+            if $0.effectiveDoubleSpent != $1.effectiveDoubleSpent {
+                return $0.effectiveDoubleSpent > $1.effectiveDoubleSpent
+            }
             return $0.category.rawValue < $1.category.rawValue
         }
         return result

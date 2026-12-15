@@ -125,12 +125,14 @@ final class OvernightRound71WidgetWatchNotificationFuzz4Tests:
                 "watchExpenseID": "r71-\(code.lowercased())"
             ])?.currencyCode, code, code)
         }
-        // 冇匯率嘅怪代碼照舊跌 HKD（round18 約定）。
-        XCTAssertEqual(WatchExpensePayload.parse([
+        // Round155：冇匯率嘅怪代碼唔再靜靜跌 HKD
+        // （舊 round18 約定改）——Watch 畫面貨幣同入帳
+        // 貨幣唔一致差成倍，成份拒、Watch 保留金額。
+        XCTAssertNil(WatchExpensePayload.parse([
             "watchExpenseMinor": 1000,
             "watchCurrency": "XXX",
             "watchExpenseID": "r71-xxx"
-        ])?.currencyCode, "HKD")
+        ]))
         // 內部空白貨幣變體認返。
         XCTAssertEqual(WatchExpensePayload.parse([
             "watchExpenseMinor": 1000,

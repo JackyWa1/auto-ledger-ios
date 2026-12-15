@@ -1799,7 +1799,13 @@ struct AIInsightsView: View {
             if hideBalances {
                 parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor))
             } else {
-                let usedPercent = currentMonthDoubleExpenseMinor / Double(budgetDisplayMinor) * 100.0
+                // Round154 fuzz：淨退款月 usedPercent 以前出
+                // 負數、有限大額除細預算溢出 inf 出「inf%」；
+                // 夾 0...Int.max（同分類預算 percent 一把尺）。
+                let rawUsedPercent = currentMonthDoubleExpenseMinor
+                    / Double(budgetDisplayMinor) * 100.0
+                let usedPercent = rawUsedPercent.isNaN
+                    ? 0 : max(0, min(rawUsedPercent, Double(Int.max)))
                 parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + String(format: t("・用咗 %.0f%%", " · %.0f%% used"), usedPercent))
             }
         }

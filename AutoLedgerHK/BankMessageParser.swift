@@ -539,6 +539,13 @@ enum BankMessageParser {
         if isRound149PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係待結算／限額／價格／申請狀態通知，未有實際交易，已忽略", "Looks like a pending-settlement / limit / price / application status notice — ignored")), .failedOrDue)
         }
+        // Round153 corpus20：新股認購凍結資金／兌換指示已提交
+        // 成交後通知／保險賠償俾索償人／押金凍結／紅包過期
+        // 退回發送者／夾份收款連結目標金額／回贈上限已達，
+        // 錢未郁（或唔係用戶錢）以前靜默入帳。
+        if isRound153PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係凍結／指示／上限狀態通知，未有實際交易，已忽略", "Looks like a freeze / instruction / cap status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2070,6 +2077,35 @@ enum BankMessageParser {
                                "付款成功", "已扣除"]),
            !containsAny(lower, ["已收到", "已入賬", "已入帳"]) {
             direction = .expense
+            directionAmbiguous = false
+        }
+        // Round153 corpus20：定存利息已存入係收入（以前俾
+        // 定期存款本金轉賬拗走）；花紅扣除強積金後實收係
+        // 收入；朋友已還款俾你已存入係收入，唔係信用卡還款
+        // 轉賬。
+        if containsAny(lower, ["定期存款利息", "定存利息",
+                               "存款利息"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳",
+                               "已到賬", "已到帳"]),
+           !containsAny(lower, ["本金連利息", "本金連同利息",
+                                "連利息合共", "本息合共"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["花紅", "獎金", "年終獎金",
+                               "雙糧"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳",
+                               "實收"]),
+           !containsAny(lower, ["已扣除花紅", "取消花紅"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["朋友已還款", "朋友還款俾你",
+                               "朋友還款給你", "已還款俾你",
+                               "已還款給你"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳",
+                               "已收到"]) {
+            direction = .income
             directionAmbiguous = false
         }
         // Overnight round57：業主扣起按金作清潔／維修費係
@@ -3965,7 +4001,30 @@ enum BankMessageParser {
                 }
             }
         }
-        let rivalCandidates = candidates.filter { $0.range != best.range && $0.range != equivalentRange && $0.score >= best.score - 10 && $0.amountMinor != best.amountMinor }
+        // Round153 corpus20：外幣定存到期「USD 10,000 連利息
+        // USD 185 已存入」冇合共金額，入帳係本息相加轉賬
+        // （以前揀本金判收入）。只認定存到期連利息已存入
+        // 兼啱啱兩個同貨幣候選。
+        var round153SummedMinor: Int? = nil
+        if containsAny(lower, ["定期存款到期", "定存到期",
+                               "存款到期"]),
+           containsAny(lower, ["連利息", "连利息",
+                               "連同利息"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳"]),
+           !containsAny(lower, ["合共", "合計", "總共"]) {
+            let sameCurrency = candidates.filter {
+                $0.currencyCode == best.currencyCode
+            }
+            if sameCurrency.count == 2 {
+                round153SummedMinor = sameCurrency.reduce(0) {
+                    $0 + $1.amountMinor
+                }
+                direction = .transfer
+                directionAmbiguous = false
+            }
+        }
+        let rivalCandidates = round153SummedMinor != nil
+            ? [] : candidates.filter { $0.range != best.range && $0.range != equivalentRange && $0.score >= best.score - 10 && $0.amountMinor != best.amountMinor }
         if !rivalCandidates.isEmpty {
             reviewReasons.append(AppLanguage.text("訊息入面有多個相近金額", "Multiple similar amounts in the message"))
         }
@@ -4010,7 +4069,7 @@ enum BankMessageParser {
         let transferPair = direction == .transfer
             ? transferAccounts(merchant: merchant, message: message) : nil
         let parsed = ParsedTransaction(
-            amountMinor: best.amountMinor,
+            amountMinor: round153SummedMinor ?? best.amountMinor,
             currencyCode: best.currencyCode,
             direction: direction,
             merchant: merchant,
@@ -7533,6 +7592,24 @@ enum BankMessageParser {
                                            "還款成功", "还款成功"])
                 ? ["賬單總額", "帐单总额", "尚欠", "賬單金額",
                    "帐单金额"] : [], -40),
+            // Round153 corpus20：按金連餘額合共退回入帳係合共
+            // 嗰截（以前揀餘額）；現金透支夾手續費入帳係透支
+            // 本金嗰截（以前揀手續費）。
+            (containsAny(fullLower, ["合共", "合計", "總共"])
+                && containsAny(fullLower, ["已退回", "退回你的",
+                                           "退回戶口", "退回户口"])
+                ? ["合共", "合計", "總共"] : [], 160),
+            (containsAny(fullLower, ["合共", "合計", "總共"])
+                && containsAny(fullLower, ["已退回", "退回你的",
+                                           "退回戶口", "退回户口"])
+                ? ["按金", "押金", "餘額", "余额"] : [], -40),
+            (containsAny(fullLower, ["現金透支", "預借現金",
+                                     "cash advance"])
+                ? ["現金透支", "預借現金", "cash advance"]
+                : [], 80),
+            (containsAny(fullLower, ["現金透支", "預借現金",
+                                     "cash advance"])
+                ? ["手續費", "手续费", "fee"] : [], -40),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -21694,6 +21771,75 @@ enum BankMessageParser {
         return false
     }
 
+    /// Round153 corpus20：錢未郁／唔係用戶錢嘅狀態通知——
+    /// (a) 新股認購凍結資金抽籤後退回；(b) 外幣兌換指示
+    /// 已提交成交後通知；(c) 保險賠償已支付俾索償人（第三
+    /// 者錢）；(d) 押金已凍結歸還後解凍；(e) 紅包過期未
+    /// 領取退回發送者；(f) 夾份收款連結已建立目標金額；
+    /// (g) 回贈上限已達超出部分不再獲回贈。真入賬／退回
+    /// 你戶口 control 放行。
+    private static func isRound153PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["新股認購", "新股申購", "抽新股",
+                               "認購凍結", "申購凍結"]),
+           containsAny(lower, ["凍結資金", "凍結", "抽籤",
+                               "未中籤款項將", "結果公布後"]),
+           !containsAny(lower, ["已退回你的", "已退回戶口",
+                                "已存入", "已入賬", "已入帳",
+                                "已扣除", "中籤已扣"]) {
+            return true
+        }
+        if containsAny(lower, ["兌換指示", "換匯指示",
+                               "兌換申請", "指示已提交"]),
+           containsAny(lower, ["成交後", "完成後通知",
+                               "等待成交", "處理中"]),
+           !containsAny(lower, ["兌換成功", "已兌換", "已存入",
+                                "已扣除", "已成交"]) {
+            return true
+        }
+        if containsAny(lower, ["賠償", "賠款"]),
+           containsAny(lower, ["已支付俾索償人", "已支付給索償人",
+                               "支付俾索償人", "支付予索償人",
+                               "第三者索償", "第三方索償"]),
+           !containsAny(lower, ["已存入你的", "已存入戶口",
+                                "已入賬", "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["押金", "按金"]),
+           containsAny(lower, ["已凍結", "凍結中", "歸還後解凍",
+                               "归还后解冻", "解凍後退回"]),
+           !containsAny(lower, ["已退回", "已扣除", "已付款",
+                                "付款成功", "已存入"]) {
+            return true
+        }
+        if containsAny(lower, ["紅包", "利是封"]),
+           containsAny(lower, ["已過期", "過期未領取",
+                               "过期未领取", "退回發送者",
+                               "退回发送者"]),
+           !containsAny(lower, ["已存入你的", "已收到",
+                                "已領取", "已入賬", "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["收款連結", "收款鏈結",
+                               "夾份連結", "分賬連結"]),
+           containsAny(lower, ["已建立", "目標金額", "已收 HKD 0",
+                               "已收 $0"]),
+           !containsAny(lower, ["已收齊", "已存入", "已入賬",
+                                "已入帳", "收款成功"]) {
+            return true
+        }
+        if containsAny(lower, ["回贈上限", "回赠上限",
+                               "現金回贈上限"]),
+           containsAny(lower, ["已達", "已达", "不再獲回贈",
+                               "不再获回赠", "超出部分"]),
+           !containsAny(lower, ["已入賬", "已入帳", "已存入",
+                                "已扣除", "付款成功"]) {
+            return true
+        }
+        return false
+    }
+
     private static func isUtilityTransportClaimNotice(
         _ lower: String
     ) -> Bool {
@@ -22778,7 +22924,11 @@ enum BankMessageParser {
         }
         if containsAny(lower, ["合約總額", "工程總額", "裝修總額",
                                "合約價", "工程報價總額"]),
-           !containsAny(lower, ["訂金", "尾款", "期款", "按金"]) {
+           // Round153 corpus20：裝修首期已轉賬夾工程總額係
+           // 真付款，唔好俾總額守衛吞。
+           !containsAny(lower, ["訂金", "尾款", "期款", "按金",
+                                "首期", "已轉賬", "已转帐",
+                                "已付款", "付款成功"]) {
             return true
         }
         if containsAny(lower, ["未付", "尚欠", "請繳付", "須繳付",

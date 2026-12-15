@@ -2100,7 +2100,7 @@ struct BudgetDayWeekMonthCardView: View {
                     budgetMinor: budgetMinor))
         let percentText = hideBalances ? "****"
             : (budgetMinor > 0
-                ? String(format: "%.0f%%", min(doubleSpentMinor / Double(budgetMinor) * 100, Double(Int.max)))
+                ? String(format: "%.0f%%", max(0, min(doubleSpentMinor / Double(budgetMinor) * 100, Double(Int.max)))) // Round154：淨退款 percent 以前出負數，同 web 夾 0 一把尺
                 : "—")
         let barColor: Color = hideBalances
             ? Theme.accent

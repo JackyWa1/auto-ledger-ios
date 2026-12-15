@@ -2980,9 +2980,21 @@ extension TransactionImporter {
                 hasRecurringFingerprint(existing)
                 && !hasRecurringFingerprint(candidate)
                 && noteHasMarker(existing.note, "已合併重複通知")
+            // Round155：alreadyMergedGeneratedKeeper 唔止
+            // 訂閱路徑唔食——以前 legacy／跨來源／八達通
+            // 路徑照行，第二條電話線扣款只要 sender 唔同
+            // （第一筆銀行 app 通知、第二筆 Wallet／另一
+            // 銀行 app）兼 30 分鐘內，照俾 crossSourceMerge
+            // 食咗，同 Round151「已消耗一筆銀行通知嘅
+            // generated 唔再食第二筆」意圖矛盾。keeper
+            // 已經代表咗一筆付款，之後同額同商戶 candidate
+            // 一律當另一筆真交易入待確認（寧入多一筆俾
+            // 用戶忽略，都唔靜默食真扣款）；產生器重跑
+            // candidate 對銀行 keeper 唔受影響（嗰邊
+            // existing 唔係 recurring 指紋）。
+            if alreadyMergedGeneratedKeeper { continue }
             let subscriptionMerge = hasRecurringFingerprint(existing)
                     != hasRecurringFingerprint(candidate)
-                && !alreadyMergedGeneratedKeeper
                 && sameDirection
                 && candidate.amountMinor > 0
                 && similarKnownMerchant
