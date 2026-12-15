@@ -208,13 +208,22 @@ enum SheetSavePolicy {
         case added(String)
         case presetDuplicate(String)
         case customDuplicate(String)
+        // Round123 fuzz：戶口存在但隱藏咗——view 要恢復
+        // 顯示，唔係報「已經存在」或者加完照舊唔見。
+        case hiddenDuplicate(String)
         case empty
     }
 
     /// 新增戶口判斷：別名先 canonical（Cash→現金），
     /// preset／已存在自訂戶口唔重複加，俾 view 出訊息唔好靜默關。
+    /// Round123 fuzz：隱藏咗嘅戶口以前報 duplicate「已經
+    /// 存在」（preset／自訂）或者照加自訂清單（匯入戶口），
+    /// 但戶口頁照舊唔見——用戶打名新增即係想用返，view
+    /// 收到 hiddenDuplicate 就恢復顯示。
     static func accountAddOutcome(rawName: String,
-                                  customAccounts: [String]) -> AccountAddOutcome {
+                                  customAccounts: [String],
+                                  hiddenAccounts: [String] = [])
+        -> AccountAddOutcome {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         // Overnight round85 fuzz4：淨零寬字元名以前 canonical
         // 做現金、報「現金已經存在」，用戶唔知自己打咗咩。
@@ -223,6 +232,10 @@ enum SheetSavePolicy {
             return .empty
         }
         let name = AccountBalanceCalculator.canonicalAccountName(trimmed)
+        if AccountBalanceCalculator.isHiddenAccount(
+            name, hiddenAccounts: hiddenAccounts) {
+            return .hiddenDuplicate(name)
+        }
         if AccountBalanceCalculator.presetAccounts.contains(name) {
             return .presetDuplicate(name)
         }

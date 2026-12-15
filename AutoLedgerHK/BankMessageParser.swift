@@ -309,6 +309,18 @@ enum BankMessageParser {
         if isV157bTransportUtilityNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係交通／公用事業／保險／教育／旅遊／股息發票狀態通知，未有實際交易，已忽略", "Looks like a transport / utility / insurance / education / travel / dividend-invoice status notice — ignored")), .failedOrDue)
         }
+        // Overnight round122 (s) 交通充電／考試報名／
+        // 疫苗提醒／雲端升級／以舊換新估價／收藏估價／
+        // 義工名額未郁錢通知：充電預約預計費用約到場後
+        // 付款、考試報名將於星期五截止請盡快報名、疫苗
+        // 到期提醒請預約費用約、雲端儲存尚餘升級年費、
+        // 以舊換新／收藏品估價約僅供參考、義工活動尚餘
+        // 名額活動費請報名。以前當支出／轉賬靜默入帳，
+        // 真俾錢／真入賬嗰陣雙重計算。守衛自己認完成
+        // 字眼放行，control 唔吞。
+        if isTransportMedicalDigitalNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係充電預約／考試報名／疫苗提醒／雲端升級／估價／活動名額狀態通知，未有實際交易，已忽略", "Looks like a charging-reservation / exam-deadline / vaccine-reminder / storage-upgrade / valuation / activity-place notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -2735,6 +2747,50 @@ enum BankMessageParser {
                                 "回赠已存入",
                                 "已存入你的",
                                 "退款", "已退回"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Overnight round122：慈善社區／二手平台方向
+        // 覆寫。社區資助、義賣貨品收入已存入你的戶口
+        // 係收款收入（以前俾食物銀行／貨品拗支出）；
+        // 平台出售收入夾平台佣金已扣除入帳出售額係
+        // 收入，佣金係明細（以前俾已扣除拗支出）；
+        // 買家退貨退款已退回買家戶口係俾返出去嘅支出
+        // （以前俾退款拗收入，退款已退回你的戶口照舊
+        // 收入）。
+        if containsAny(lower, ["資助", "资助",
+                               "義賣", "义卖",
+                               "出售收入"]),
+           containsAny(lower, ["已存入你的戶口",
+                               "已存入你的户口",
+                               "已存入戶口", "已入賬",
+                               "已收到"]),
+           !containsAny(lower, ["申請", "申请", "審核",
+                                "审核", "尚未", "未收到",
+                                "已支付", "捐款已扣除"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["出售", "售出"]),
+           containsAny(lower, ["收入"]),
+           containsAny(lower, ["平台佣金",
+                               "佣金已扣除"]),
+           !containsAny(lower, ["尚未收到", "未收到",
+                                "承諾付款", "承诺付款",
+                                "已退回買家",
+                                "已退回买家"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["已退回買家",
+                               "已退回买家",
+                               "退回買家戶口",
+                               "退回买家户口",
+                               "退款俾買家",
+                               "退款给买家"]),
+           !containsAny(lower, ["已退回你的戶口",
+                                "已退回你的户口",
+                                "已退回你的信用卡"]) {
             direction = .expense
             directionAmbiguous = false
         }
@@ -21651,6 +21707,104 @@ enum BankMessageParser {
                                "等待客户付款",
                                "等待付款", "尚未收到",
                                "awaiting payment"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Overnight round122：交通充電／考試報名／疫苗
+    /// 提醒／雲端升級／估價／義工名額未郁錢通知
+    /// （corpus15）：(a) 充電預約已確認預計費用約到場
+    /// 後付款；(b) 考試報名將於星期五截止請盡快報名；
+    /// (c) 疫苗到期提醒請預約費用約；(d) 雲端儲存尚餘
+    /// 升級年費；(e) 以舊換新／收藏品估價約僅供參考；
+    /// (f) 義工活動尚餘名額活動費請報名。以前當支出／
+    /// 轉賬入帳。全部自己認完成字眼放行。
+    private static func isTransportMedicalDigitalNotice(
+        _ lower: String
+    ) -> Bool {
+        // Overnight round122 probe：資助申請審核中尚未
+        // 存入、平台出售收入尚未收到（夾佣金已扣除都
+        // 唔入，收入未到）——要排喺完成字眼放行之前，
+        // 真存入／真收到先放行。
+        if containsAny(lower, ["資助", "资助"]),
+           containsAny(lower, ["申請審核", "申请审核",
+                               "審核中", "审核中",
+                               "尚未存入", "未存入"]),
+           !containsAny(lower, ["已存入你的戶口",
+                                "已存入你的户口",
+                                "已入賬", "已收到"]) {
+            return true
+        }
+        if containsAny(lower, ["出售", "售出"]),
+           containsAny(lower, ["收入"]),
+           containsAny(lower, ["尚未收到", "未收到",
+                               "尚未存入", "未存入"]),
+           !containsAny(lower, ["已存入你的戶口",
+                                "已存入你的户口",
+                                "已入賬"]) {
+            return true
+        }
+        if containsAny(lower, ["已付款", "付款成功", "已扣除",
+                               "已自動扣除", "已扣賬", "已繳付",
+                               "已轉賬", "已存入", "已入賬",
+                               "已退回", "已收到", "已送出",
+                               "已支付", "實際支付", "實際扣除",
+                               "實際存入", "成功繳付",
+                               "繳付成功", "paid successfully",
+                               "payment successful",
+                               "has been deducted",
+                               "deducted from your",
+                               "credited to your",
+                               "charged to your",
+                               "信用卡扣除", "八達通扣除",
+                               "八达通扣除"]) {
+            return false
+        }
+        if containsAny(lower, ["充電預約", "充电预约",
+                               "預約已確認", "预约已确认"]),
+           containsAny(lower, ["預計費用約", "预计费用约",
+                               "預計費用", "预计费用",
+                               "到場充電後付款",
+                               "到场充电后付款",
+                               "後付款", "后付款"]) {
+            return true
+        }
+        if containsAny(lower, ["考試報名", "考试报名",
+                               "報名將", "报名将"]),
+           containsAny(lower, ["截止", "請盡快報名",
+                               "请尽快报名",
+                               "請報名", "请报名"]) {
+            return true
+        }
+        if containsAny(lower, ["疫苗"]),
+           containsAny(lower, ["到期提醒", "提醒"]),
+           containsAny(lower, ["請預約", "请预约",
+                               "費用約", "费用约"]) {
+            return true
+        }
+        if containsAny(lower, ["雲端儲存", "云端储存",
+                               "儲存空間", "储存空间",
+                               "cloud storage"]),
+           containsAny(lower, ["尚餘", "尚余",
+                               "remaining"]),
+           containsAny(lower, ["升級年費", "升级年费",
+                               "升級價", "升级价",
+                               "upgrade"]) {
+            return true
+        }
+        if containsAny(lower, ["估價約", "估价约",
+                               "估值約", "估值约",
+                               "以舊換新估價",
+                               "以旧换新估价"]),
+           containsAny(lower, ["僅供參考", "仅供参考",
+                               "for reference"]) {
+            return true
+        }
+        if containsAny(lower, ["尚餘", "尚余"]),
+           containsAny(lower, ["名額", "名额"]),
+           containsAny(lower, ["請報名", "请报名",
+                               "活動費", "活动费"]) {
             return true
         }
         return false

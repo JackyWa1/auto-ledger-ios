@@ -2183,6 +2183,7 @@ struct AccountsView: View {
                                 Text(DisplayNames.localized(account.name))
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
+                                    .truncationMode(.tail)
                                     .minimumScaleFactor(0.8)
                                 if account.balance < 0 && !hideBalances {
                                     Text(AppLanguage.text("欠款", "Owed", code: appLanguage))
@@ -2194,6 +2195,8 @@ struct AccountsView: View {
                                         .padding(.vertical, 2)
                                         .background(Theme.expense.opacity(0.14))
                                         .clipShape(Capsule())
+                                        .lineLimit(1)
+                                        .fixedSize() // Round124：375pt 欠款 badge 唔好俾長戶口名擠到換行
                                 }
                                 Spacer()
                                 Text(FeatureStore.maskedBalanceText(account.balance))
@@ -2201,6 +2204,7 @@ struct AccountsView: View {
                                     .foregroundStyle(hideBalances ? Theme.text : (account.balance >= 0 ? Theme.income : Theme.expense))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
+                                    .layoutPriority(1) // Round124：結餘優先，戶口名先截斷
                                 Image(systemName: "chevron.right")
                                     .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                                     .font(.caption)
@@ -2233,10 +2237,18 @@ struct AccountsView: View {
                     if !hiddenAccountNames.isEmpty {
                         Section(AppLanguage.text("已隱藏戶口", "Hidden accounts", code: appLanguage)) {
                             ForEach(hiddenAccountNames, id: \.self) { name in
-                                HStack { Text(DisplayNames.localized(name)); Spacer()
+                                HStack { Text(DisplayNames.localized(name))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .minimumScaleFactor(0.8) // Round124：長名截斷，恢復掣唔好俾擠走
+                                    Spacer()
                                     Button(AppLanguage.text("恢復", "Restore", code: appLanguage)) {
+                                        // Round123 fuzz：順手清走實質空白項，
+                                        // 唔好永遠留喺存檔（顯示已正規化遮住，
+                                        // 但匯出／合併要逐次再清洗）。
                                         FeatureStore.hiddenAccounts = FeatureStore.hiddenAccounts.filter {
-                                            !AccountBalanceCalculator.matchesAccount($0, name)
+                                            !AccountBalanceCalculator.isBlankAccountName($0)
+                                                && !AccountBalanceCalculator.matchesAccount($0, name)
                                         }
                                         customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
                                     } }
@@ -2277,7 +2289,7 @@ struct AccountsView: View {
                     }
 
                     Section {
-                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減；轉賬會由來源戶口轉去目的戶口，來源減、目的加；未指定目的地嘅轉賬當轉出至外部，來源照減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。未來日期嘅已確認交易到嗰日先計入現時結餘。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract; a transfer moves money from the source account to the destination account — source subtracts, destination adds; a transfer with no destination is treated as leaving your tracked accounts, so the source still subtracts). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed. Future-dated confirmed transactions only count towards the current balance once their date arrives.", code: appLanguage))
+                        Text(AppLanguage.text("結餘 = 期初結餘 + 已確認交易（收入加、支出減；轉賬會由來源戶口轉去目的戶口，來源減、目的加；未指定目的地嘅轉賬當轉出至外部，來源照減），外幣交易已按匯率換算做顯示貨幣，唔係銀行即時結餘。信用卡支出會顯示為負數，代表欠款。未來日期嘅已確認交易到嗰日先計入現時結餘。隱藏咗嘅戶口唔入上面清單同淨資產合計（交易照入統計，恢復即刻計返）；設咗結餘重置嘅戶口，結餘只計今個周期嘅交易加期初結餘，舊交易保留唔刪。", "Balance = opening balance + confirmed transactions (income adds, expenses subtract; a transfer moves money from the source account to the destination account — source subtracts, destination adds; a transfer with no destination is treated as leaving your tracked accounts, so the source still subtracts). Foreign-currency transactions are converted to your display currency at the exchange rate. This is not your bank's live balance. Credit-card spending shows as negative, meaning money owed. Future-dated confirmed transactions only count towards the current balance once their date arrives. Hidden accounts are excluded from the list above and from net assets (their transactions still count in stats, and restoring an account counts it again at once); for an account with balance reset, the balance counts only the current period's transactions plus the opening balance, and older transactions are kept.", code: appLanguage))
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -2369,10 +2381,33 @@ struct AccountsView: View {
     /// Overnight round7：重複／preset 戶口唔好靜默關 sheet
     /// 扮加咗；留喺度講明邊個戶口已經存在。
     private func submitAddAccount() {
-        switch SheetSavePolicy.accountAddOutcome(rawName: newAccountName,
-                                                 customAccounts: customAccounts) {
+        switch SheetSavePolicy.accountAddOutcome(
+            rawName: newAccountName,
+            customAccounts: customAccounts,
+            hiddenAccounts: FeatureStore.hiddenAccounts) {
         case .empty:
             return
+        case .hiddenDuplicate(let name):
+            // Round123 fuzz：打名新增隱藏咗嘅戶口即係想用返——
+            // 恢復顯示（清走同一身份所有別名寫法），自訂戶口
+            // 未入清單就補入，唔好報「已經存在」又唔見戶口。
+            FeatureStore.hiddenAccounts = FeatureStore.hiddenAccounts
+                .filter {
+                    !AccountBalanceCalculator.isBlankAccountName($0)
+                        && !AccountBalanceCalculator
+                            .matchesAccount($0, name)
+                }
+            if !AccountBalanceCalculator.presetAccounts.contains(name),
+               !customAccounts.contains(where: {
+                   AccountBalanceCalculator.matchesAccount($0, name)
+               }) {
+                customAccounts.append(name)
+                UserDefaults.standard.set(customAccounts,
+                                          forKey: "customAccounts")
+            }
+            newAccountName = ""
+            addAccountError = nil
+            showingAddAccount = false
         case .presetDuplicate(let name), .customDuplicate(let name):
             addAccountError = AppLanguage.text(
                 "「\(DisplayNames.localized(name))」已經存在，唔使再加。",
@@ -2404,7 +2439,21 @@ struct AccountDetailSheet: View { // reset+hide
 
     /// Overnight round7：期初結餘唔合法唔好靜默關 sheet；
     /// 舊值保留，留喺度出錯誤。
+    /// 重置周期寫入（按身份清別名 key 再寫正規名——以前
+    /// exact key 操作，存檔 key 係別名寫法嗰陣揀「唔重置」
+    /// 都清唔走，結餘照舊重置）。
+    private func saveResetSchedule() {
+        FeatureStore.accountResetSchedules = AccountBalanceCalculator
+            .updatedResetSchedules(FeatureStore.accountResetSchedules,
+                                   account: accountName,
+                                   schedule: resetSchedule)
+    }
+
     private func saveOpeningBalance() {
+        // Round123 fuzz：重置周期先儲存——以前期初結餘打錯
+        // 就成批唔儲，用戶淨係改咗重置周期都被擋，改完
+        // 以為儲咗其實冇。期初唔合法照留喺度出錯誤。
+        saveResetSchedule()
         guard let minor = OpeningBalanceParser.parseMinor(openingText) else {
             openingSaveError = true
             return
@@ -2412,13 +2461,6 @@ struct AccountDetailSheet: View { // reset+hide
         FeatureStore.openingBalances = AccountBalanceCalculator
             .updatedOpeningBalances(FeatureStore.openingBalances,
                                     account: accountName, minor: minor)
-        // Area A audit：按身份清別名 key 再寫正規名——以前
-        // exact key 操作，存檔 key 係別名寫法嗰陣揀「唔重置」
-        // 都清唔走，結餘照舊重置。
-        FeatureStore.accountResetSchedules = AccountBalanceCalculator
-            .updatedResetSchedules(FeatureStore.accountResetSchedules,
-                                   account: accountName,
-                                   schedule: resetSchedule)
         openingSaveError = false
         dismiss()
     }
@@ -2443,6 +2485,8 @@ struct AccountDetailSheet: View { // reset+hide
                         Text(FeatureStore.maskedBalanceText(balance))
                             .font(.headline)
                             .foregroundStyle(hideBalances ? Theme.text : (balance >= 0 ? Theme.income : Theme.expense))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7) // Round124：大結餘縮放唔換行
                     }
                     HStack {
                         Text(AppLanguage.text("期初結餘（HKD）", "Opening balance (HKD)", code: appLanguage))
@@ -2472,6 +2516,10 @@ struct AccountDetailSheet: View { // reset+hide
                     Text(AppLanguage.text("重置後結餘由周期開始計（加期初結餘），舊交易保留唔刪。", "After reset, balance counts from period start plus opening balance. Old transactions are kept.", code: appLanguage))
                         .font(.caption).foregroundStyle(Theme.secondaryText)
                     Button(AppLanguage.text("隱藏呢個戶口", "Hide this account", code: appLanguage), role: .destructive) {
+                        // Round123 fuzz：隱藏前先儲存重置周期
+                        // 改動——以前改咗 picker 直接撳隱藏，
+                        // 周期改動靜靜雞唔見，恢復返先發現。
+                        saveResetSchedule()
                         // 按身份去重，唔好同別名寫法重複入清單。
                         FeatureStore.hiddenAccounts = AccountBalanceCalculator
                             .normalizedHiddenAccounts(
@@ -2577,12 +2625,15 @@ struct OpeningBalancesSheet: View {
                         HStack {
                             Text(DisplayNames.localized(name))
                                 .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .minimumScaleFactor(0.8) // Round124：長戶口名唔好擠走金額欄
                             Spacer()
                             TextField("0.00", text: binding(for: name))
                                 .keyboardType(.numbersAndPunctuation)
                                 .accessibilityLabel(AppLanguage.text("\(DisplayNames.localized(name)) 期初結餘（港幣）", "\(DisplayNames.localized(name)) opening balance (HKD)", code: appLanguage))
                                 .multilineTextAlignment(.trailing)
-                                .frame(maxWidth: 150)
+                                .frame(minWidth: 90, maxWidth: 150)
                         }
                         .listRowBackground(Theme.card)
                     }

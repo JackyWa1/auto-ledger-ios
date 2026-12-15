@@ -1832,9 +1832,15 @@ enum AccountBalanceCalculator {
             .folding(options: [.widthInsensitive, .caseInsensitive],
                      locale: nil)
         switch key {
-        case "daily", "day", "每日", "每天", "日": return "daily"
-        case "monthly", "month", "每月", "月": return "monthly"
-        case "yearly", "annual", "annually", "year", "每年", "年":
+        // Round123 fuzz：每一天／每個月／每个月／每一年
+        // （其他 app 匯出／手改備份常見寫法）以前認唔到，
+        // 靜靜當唔重置，同 "Daily" 變體同一類問題。
+        case "daily", "day", "每日", "每天", "每一天", "日":
+            return "daily"
+        case "monthly", "month", "每月", "每個月", "每个月", "月":
+            return "monthly"
+        case "yearly", "annual", "annually", "year", "每年",
+             "每一年", "年":
             return "yearly"
         default: return nil
         }
@@ -1878,9 +1884,13 @@ enum AccountBalanceCalculator {
         account: String, schedule: String?
     ) -> [String: String] {
         let key = accountIdentityKey(account)
+        // Round123 fuzz：實質空白 key 永遠唔生效（balances／
+        // resetSchedule 都跳過），以前寫入嗰陣仲保留住，
+        // 匯出備份又原樣帶走，永遠清唔走嘅死設定。寫入
+        // 順手清走，同備份匯入清洗同一把尺。
         var result = schedules.filter {
-            isBlankAccountName($0.key)
-                || accountIdentityKey($0.key) != key
+            !isBlankAccountName($0.key)
+                && accountIdentityKey($0.key) != key
         }
         if let normalized = normalizedResetSchedule(schedule) {
             result[canonicalAccountName(account)] = normalized
@@ -1903,6 +1913,78 @@ enum AccountBalanceCalculator {
             }
         }
         return result
+    }
+
+    /// Round123 fuzz：重置周期表正規化（備份匯入／匯出共用，
+    /// 以前匯入有一套清洗、匯出原樣寫出，損壞存檔嘅
+    /// "weekly"／空白 key／別名重複照入備份檔）。只收認得
+    /// 嘅值並正規化；同一身份別名 key 定序去重，正規名
+    /// key 贏別名、兩個都係別名就排序第一個贏，同
+    /// balances／resetSchedule 同一把尺。
+    static func normalizedResetSchedules(
+        _ schedules: [String: String]
+    ) -> [String: String] {
+        var cleaned: [String: String] = [:]
+        for account in schedules.keys.sorted() {
+            guard !isBlankAccountName(account),
+                  let schedule = normalizedResetSchedule(
+                    schedules[account])
+            else { continue }
+            let name = canonicalAccountName(account)
+            let identity = accountIdentityKey(name)
+            let existingIsCanonical = cleaned.keys.contains {
+                accountIdentityKey($0) == identity
+                    && $0 == canonicalAccountName($0)
+            }
+            if account == name {
+                for key in cleaned.keys.filter({
+                    accountIdentityKey($0) == identity
+                }) {
+                    cleaned.removeValue(forKey: key)
+                }
+                cleaned[name] = schedule
+            } else if !existingIsCanonical,
+                      !cleaned.keys.contains(where: {
+                          accountIdentityKey($0) == identity
+                      }) {
+                cleaned[account] = schedule
+            }
+        }
+        return cleaned
+    }
+
+    /// 戶口係咪隱藏咗（按身份，空白隱藏項唔算——空名
+    /// 身份係現金，損壞存檔唔好隱藏現金）。
+    static func isHiddenAccount(
+        _ account: String,
+        hiddenAccounts: [String] = FeatureStore.hiddenAccounts
+    ) -> Bool {
+        guard !isBlankAccountName(account) else { return false }
+        let key = accountIdentityKey(account)
+        return hiddenAccounts.contains {
+            !isBlankAccountName($0)
+                && accountIdentityKey($0) == key
+        }
+    }
+
+    /// Round123 fuzz：新增交易／規則嘅預設戶口。以前各
+    /// 入口硬寫「現金」（定期／卡對應硬寫「信用卡」），
+    /// 用戶隱藏咗嗰個戶口之後，新交易照預設入隱藏戶口，
+    /// 入完喺戶口頁／淨資產唔見，似唔見咗錢。預設優先
+    /// 用 preferred，隱藏咗就揀第一個未隱藏嘅 preset；
+    /// 全部 preset 都隱藏就照用 preferred（冇得揀，
+    /// picker preservingExact 會保留現值唔變空白）。
+    static func defaultAccountName(
+        hiddenAccounts: [String] = FeatureStore.hiddenAccounts,
+        preferred: String = "現金"
+    ) -> String {
+        if !isHiddenAccount(preferred,
+                            hiddenAccounts: hiddenAccounts) {
+            return preferred
+        }
+        return presetAccounts.first {
+            !isHiddenAccount($0, hiddenAccounts: hiddenAccounts)
+        } ?? preferred
     }
 
     static func resetPeriodStart(schedule: String, referenceDate: Date, calendar: Calendar = .current) -> Date? {
@@ -4576,7 +4658,14 @@ enum BackupHelper {
             preferences: BackupPreferences.current(),
             hiddenAccounts: AccountBalanceCalculator
                 .normalizedHiddenAccounts(FeatureStore.hiddenAccounts),
-            accountResetSchedules: FeatureStore.accountResetSchedules
+            // Round123 fuzz：匯出同匯入同一把尺正規化——
+            // 以前隱藏清單匯出有清洗、重置周期原樣寫出，
+            // 損壞存檔嘅 "weekly"／空白 key／別名重複
+            // 照入備份檔，還原嗰陣先俾清洗丟棄，備份檔
+            // 內容同實際生效設定對唔上。
+            accountResetSchedules: AccountBalanceCalculator
+                .normalizedResetSchedules(
+                    FeatureStore.accountResetSchedules)
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -5262,49 +5351,11 @@ enum BackupHelper {
         let incomingHidden = backup.hiddenAccounts.map {
             AccountBalanceCalculator.normalizedHiddenAccounts($0)
         }
-        var incomingResetSchedules: [String: String]? = nil
-        if let schedules = backup.accountResetSchedules {
-            var cleaned: [String: String] = [:]
-            for account in schedules.keys.sorted() {
-                guard !AccountBalanceCalculator
-                        .isBlankAccountName(account),
-                      let schedule = AccountBalanceCalculator
-                        .normalizedResetSchedule(schedules[account])
-                else { continue }
-                let name = AccountBalanceCalculator
-                    .canonicalAccountName(account)
-                // 正規名 key 贏別名 key（排序後逐個寫，
-                // 別名先寫、正規名後寫覆蓋；兩個都係別名
-                // 就排序第一個贏，唔俾後嚟嘅冚走）。
-                let existingIsCanonical = cleaned.keys.contains {
-                    AccountBalanceCalculator.accountIdentityKey($0)
-                        == AccountBalanceCalculator
-                            .accountIdentityKey(name)
-                        && $0 == AccountBalanceCalculator
-                            .canonicalAccountName($0)
-                }
-                if account == name {
-                    for key in cleaned.keys.filter({
-                        AccountBalanceCalculator.accountIdentityKey($0)
-                            == AccountBalanceCalculator
-                                .accountIdentityKey(name)
-                    }) {
-                        cleaned.removeValue(forKey: key)
-                    }
-                    cleaned[name] = schedule
-                } else if !existingIsCanonical,
-                          !cleaned.keys.contains(where: {
-                              AccountBalanceCalculator
-                                  .accountIdentityKey($0)
-                                  == AccountBalanceCalculator
-                                      .accountIdentityKey(name)
-                          }) {
-                    cleaned[account] = schedule
-                }
-            }
-            incomingResetSchedules = cleaned
+        // Round123 fuzz：清洗邏輯抽去 normalizedResetSchedules，
+        // 匯入／匯出共用同一把尺，唔再兩邊各寫一套。
+        let incomingResetSchedules = backup.accountResetSchedules.map {
+            AccountBalanceCalculator.normalizedResetSchedules($0)
         }
-
         switch mode {
         case .overwrite:
             if let map = backup.learnedMerchantMap {

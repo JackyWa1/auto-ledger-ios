@@ -393,7 +393,12 @@ struct TransactionEditorView: View {
             _amountText = State(initialValue: "")
             _currencyCode = State(initialValue: "HKD")
             _category = State(initialValue: .other)
-            _accountName = State(initialValue: "現金")
+            // Round123 fuzz：現金隱藏咗嗰陣新交易唔好照預設
+            // 入現金（入完戶口頁／淨資產唔見）；揀第一個
+            // 未隱藏 preset。編輯現有交易照用原戶口。
+            _accountName = State(
+                initialValue: AccountBalanceCalculator
+                    .defaultAccountName())
             _merchant = State(initialValue: "")
             _note = State(initialValue: "")
             _tags = State(initialValue: [])

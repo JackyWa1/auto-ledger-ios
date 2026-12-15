@@ -1496,7 +1496,10 @@ struct ImageCaptureView: View {
     @State private var amountText = ""
     @State private var currencyCode = "HKD"
     @State private var category: ExpenseCategory = .other
-    @State private var accountName = "現金"
+    // Round123 fuzz：現金隱藏咗就預設第一個未隱藏戶口，
+    // 唔好手填草稿入完隱藏戶口唔見。
+    @State private var accountName = AccountBalanceCalculator
+        .defaultAccountName()
     @State private var direction: TransactionDirection = .expense
     @State private var draftDate = Date()
     @State private var note = ""
@@ -1551,14 +1554,16 @@ struct ImageCaptureView: View {
     }
 
     private var accountOptions: [String] {
-        var options = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
-        for transaction in transactions where !options.contains(transaction.accountName) {
-            options.append(transaction.accountName)
-        }
-        if !accountName.isEmpty, !options.contains(accountName) {
-            options.append(accountName)
-        }
-        return options
+        // Round123 fuzz：按身份去重＋隱藏戶口唔入 picker，
+        // 同交易編輯器同一把尺；草稿現值（辨識／貼上訊息
+        // 指明嘅戶口）就算隱藏都保留，唔好 picker 變空白
+        // 或者靜靜改去第二個戶口。
+        AccountBalanceCalculator.deduplicatedAccountOptions(
+            AccountBalanceCalculator.presetAccounts
+                + transactions.map { $0.accountName }
+                + [accountName],
+            preservingExact: [accountName],
+            hiddenAccounts: FeatureStore.hiddenAccounts)
     }
 
     private var currencyOptions: [String] {
@@ -2104,7 +2109,7 @@ struct ImageCaptureView: View {
         amountText = ""
         currencyCode = "HKD"
         category = .other
-        accountName = "現金"
+        accountName = AccountBalanceCalculator.defaultAccountName()
         direction = .expense
         draftDate = Date()
         note = noteText

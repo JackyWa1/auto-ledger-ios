@@ -937,12 +937,21 @@ struct LearnedMerchantsView: View {
     @State private var searchText = ""
     @State private var newMerchant = ""
     @State private var newCategoryRaw = "餐飲"
-    @State private var newAccount = "現金"
+    // Round123 fuzz：預設戶口避開隱藏戶口，picker 唔出
+    // 隱藏戶口（現值除外）——同交易編輯器同一把尺，唔好
+    // 新規則指向隱藏戶口、自動入帳入完唔見。
+    @State private var newAccount = AccountBalanceCalculator
+        .defaultAccountName()
     @State private var editingMerchant: String? = nil
     @State private var editingCategoryRaw = "餐飲"
     @State private var editingAccount = "現金"
 
-    private let accountOptions = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
+    private var accountOptions: [String] {
+        AccountBalanceCalculator.deduplicatedAccountOptions(
+            AccountBalanceCalculator.presetAccounts,
+            preservingExact: [newAccount],
+            hiddenAccounts: FeatureStore.hiddenAccounts)
+    }
 
     private var categoryOptions: [String] {
         var options = ExpenseCategory.allCases.map { $0.rawValue }
@@ -1108,7 +1117,14 @@ struct MerchantRuleEditSheet: View {
     @State private var categoryRaw: String
     @State private var account: String
 
-    private let accountOptions = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
+    // Round123 fuzz：隱藏戶口唔入 picker，規則現值就算
+    // 隱藏都保留（唔好 picker 變空白、儲存靜靜改戶口）。
+    private var accountOptions: [String] {
+        AccountBalanceCalculator.deduplicatedAccountOptions(
+            AccountBalanceCalculator.presetAccounts + [account],
+            preservingExact: [account],
+            hiddenAccounts: FeatureStore.hiddenAccounts)
+    }
 
     private var categoryOptions: [String] {
         var options = ExpenseCategory.allCases.map { $0.rawValue }
@@ -1225,7 +1241,16 @@ struct RecurringRulesView: View {
     @State private var amountText = ""
     @State private var dayText = "1"
     @State private var categoryRaw = "訂閱"
-    @State private var accountName = "信用卡"
+    // Round123 fuzz：信用卡隱藏咗就預設第一個未隱藏戶口。
+    @State private var accountName = AccountBalanceCalculator
+        .defaultAccountName(preferred: "信用卡")
+
+    private var accountOptions: [String] {
+        AccountBalanceCalculator.deduplicatedAccountOptions(
+            AccountBalanceCalculator.presetAccounts,
+            preservingExact: [accountName],
+            hiddenAccounts: FeatureStore.hiddenAccounts)
+    }
 
     var body: some View {
         featureForm(title: AppLanguage.text("定期自動產生", "Recurring Transactions", code: appLanguage)) {
@@ -1272,7 +1297,7 @@ struct RecurringRulesView: View {
                     }
                 }
                 Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $accountName) {
-                    ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
+                    ForEach(accountOptions, id: \.self) { name in
                         Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
@@ -1404,7 +1429,17 @@ struct CardRulesView: View {
     @State private var cards: [CardRule] = []
     @State private var cardAccountMap: [String: String] = [:]
     @State private var newLast4 = ""
-    @State private var newCardAccount = "信用卡"
+    // Round123 fuzz：信用卡隱藏咗就預設第一個未隱藏戶口；
+    // 撳現有對應嗰陣現值（就算隱藏）picker 照保留。
+    @State private var newCardAccount = AccountBalanceCalculator
+        .defaultAccountName(preferred: "信用卡")
+
+    private var cardAccountOptions: [String] {
+        AccountBalanceCalculator.deduplicatedAccountOptions(
+            AccountBalanceCalculator.presetAccounts + [newCardAccount],
+            preservingExact: [newCardAccount],
+            hiddenAccounts: FeatureStore.hiddenAccounts)
+    }
     @State private var name = ""
     @State private var statementText = "1"
     @State private var dueText = "21"
@@ -1493,7 +1528,7 @@ struct CardRulesView: View {
                 TextField(AppLanguage.text("卡尾號 4 位，例如 1234", "Last 4 digits, e.g. 1234", code: appLanguage), text: $newLast4)
                     .keyboardType(.numberPad)
                 Picker(AppLanguage.text("對應戶口", "Linked Account", code: appLanguage), selection: $newCardAccount) {
-                    ForEach(["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"], id: \.self) { name in
+                    ForEach(cardAccountOptions, id: \.self) { name in
                         Text(DisplayNames.localized(name)).tag(name)
                     }
                 }
@@ -1572,7 +1607,9 @@ struct SplitBillView: View {
     // Round17：以前 AA 一律入餐飲＋現金——家庭 AA 交租／水電／買餸
     // 全部變餐飲，PayMe／信用卡俾嘅又扣錯現金結餘。俾用戶揀。
     @State private var categoryRaw = ExpenseCategory.dining.rawValue
-    @State private var accountName = "現金"
+    // Round123 fuzz：現金隱藏咗就預設第一個未隱藏戶口。
+    @State private var accountName = AccountBalanceCalculator
+        .defaultAccountName()
 
     // v4.1.6：只計目前帳本嘅交易，唔計其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
@@ -1586,14 +1623,15 @@ struct SplitBillView: View {
     // Round8：付款戶口要包括自訂戶口（同編輯器一致），
     // 以前 AA 用自訂戶口俾錢只能揀預設、扣錯結餘。
     private var accountOptions: [String] {
-        var options = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
-        var seen = Set(options)
-        for name in UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
-        where !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && seen.insert(name).inserted {
-            options.append(name)
-        }
-        return options
+        // Round123 fuzz：按身份去重＋隱藏戶口唔入 picker
+        // （現值除外），同交易編輯器同一把尺——以前 exact
+        // 去重出別名重複行，隱藏戶口照揀到入帳唔見。
+        AccountBalanceCalculator.deduplicatedAccountOptions(
+            AccountBalanceCalculator.presetAccounts
+                + (UserDefaults.standard
+                    .stringArray(forKey: "customAccounts") ?? []),
+            preservingExact: [accountName],
+            hiddenAccounts: FeatureStore.hiddenAccounts)
     }
 
     var body: some View {
