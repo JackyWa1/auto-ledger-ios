@@ -1200,6 +1200,47 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("數碼化費 HKD 31,200.00 已轉賬，企業檔案掃描數碼化").direction, .expense)
     }
 
+    func testRound209PendingNoticesIgnored() {
+        // 試剪／試縫／試刨／試拉／試繡／試潛／試攀／試滑／
+        // 試航通知確認後才收費、再通知。
+        for message in [
+            "試剪通知：盆景造型費 HKD 28,800.00 試剪確認後才收費，試剪結果再通知",
+            "試縫通知：皮革訂製費 HKD 21,600.00 試縫確認後才收費，試縫結果再通知",
+            "試刨通知：傢俬訂造費 HKD 34,200.00 試刨確認後才收費，試刨結果再通知",
+            "試拉通知：陶藝課程費 HKD 38,400.00 試拉確認後才收費，試拉結果再通知",
+            "試繡通知：刺繡訂製費 HKD 45,600.00 試繡確認後才收費，試繡結果再通知",
+            "試潛通知：潛水課程費 HKD 52,800.00 試潛確認後才收費，試潛結果再通知",
+            "試攀通知：攀石課程費 HKD 50,400.00 試攀確認後才收費，試攀結果再通知",
+            "試滑通知：滑雪課程費 HKD 43,200.00 試滑確認後才收費，試滑結果再通知",
+            "試航通知：帆船租賃費 HKD 46,800.00 試航確認後才收費，試航結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真盆景造型費已付款／真帆船租賃費已付款照入。
+        XCTAssertEqual(parsed("盆景造型費 HKD 28,800.00 已付款，名貴盆景造型修剪").amountMinor, 2880000)
+        XCTAssertEqual(parsed("帆船租賃費 HKD 46,800.00 已付款，帆船出海租賃服務").amountMinor, 4680000)
+    }
+
+    func testRound209AmountAndDirection() {
+        // 總費贏每株／每平方呎／每隻／每千針／每潛次／每面／
+        // 每雙／每艘單價；新費用名已轉賬支出。
+        let bonsai = parsed("盆景養護費 HKD 18,000.00 已付款，9項每株 HKD 2,000.00")
+        XCTAssertEqual(bonsai.amountMinor, 1800000)
+        XCTAssertEqual(bonsai.direction, .expense)
+        XCTAssertEqual(parsed("皮革加工費 HKD 16,200.00 已付款，18項每平方呎 HKD 900.00").amountMinor, 1620000)
+        XCTAssertEqual(parsed("陶器燒製費 HKD 25,200.00 已付款，28項每隻陶杯 HKD 900.00").amountMinor, 2520000)
+        XCTAssertEqual(parsed("刺繡加工費 HKD 30,000.00 已付款，15項每千針 HKD 2,000.00").amountMinor, 3000000)
+        XCTAssertEqual(parsed("潛水船費 HKD 42,000.00 已付款，14項每潛次 HKD 3,000.00").amountMinor, 4200000)
+        XCTAssertEqual(parsed("攀石牆租費 HKD 36,000.00 已付款，24項每面牆 HKD 1,500.00").amountMinor, 3600000)
+        XCTAssertEqual(parsed("滑雪裝備費 HKD 28,600.00 已付款，26項每雙雪鞋 HKD 1,100.00").amountMinor, 2860000)
+        XCTAssertEqual(parsed("帆船包船費 HKD 27,000.00 已付款，30項每艘帆船 HKD 900.00").amountMinor, 2700000)
+        let bonsaiFee = parsed("盆景費 HKD 19,200.00 已轉賬，名貴盆景造型修剪")
+        XCTAssertEqual(bonsaiFee.amountMinor, 1920000)
+        XCTAssertEqual(bonsaiFee.direction, .expense)
+        XCTAssertEqual(parsed("陶藝費 HKD 25,600.00 已轉賬，陶藝拉坯課程").direction, .expense)
+        XCTAssertEqual(parsed("帆船費 HKD 31,200.00 已轉賬，帆船出海租賃服務").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

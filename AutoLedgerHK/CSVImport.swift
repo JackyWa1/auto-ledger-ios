@@ -2410,6 +2410,15 @@ enum ChingCSVImporter {
         // （Round43）。
         case "迪拉姆", "阿聯酋迪拉姆",
              "阿联酋迪拉姆": return "AED"
+        // Round211：៛／瑞爾貨幣寫法（AI／月結單一早
+        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
+        // 正規化以前認唔到）——Ching「៛」原樣存做
+        // currencyCode 換算認唔到，Watch「៛」成份
+        // payload 拒絕入唔到帳。trimmed 已
+        // uppercased，riel 寫做 RIEL；真未知照舊
+        // 保留／拒，字串金額照舊拒（Round43）。
+        case "៛", "瑞爾", "柬埔寨瑞爾",
+             "RIEL", "RIELS": return "KHR"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"

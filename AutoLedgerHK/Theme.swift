@@ -238,6 +238,13 @@ enum Theme {
 
 enum LedgerFormat {
     static func startOfMonth(_ date: Date) -> Date {
+        // Round210 fuzz：NaN／inf 日期（損壞備份／直入）以前
+        // components 全 nil、date(from:) 回 nil 再跌返原
+        // NaN 日期，month(byAdding:)／統計月份錨點成個 NaN
+        // 對唔上任何交易；壞值跌今個月，同 mondayOfWeek
+        // round206 一把尺。
+        let date = date.timeIntervalSinceReferenceDate.isFinite
+            ? date : Date()
         let calendar = Calendar.current
         let components = calendar.dateComponents([.year, .month], from: date)
         return calendar.date(from: components) ?? date
@@ -257,6 +264,15 @@ enum LedgerFormat {
 
     /// 兩個月份相差幾多個月，from 早過 to 係正數，例如 2026-10 到 2026-12 回 2。
     static func monthsBetween(_ from: Date, _ to: Date) -> Int {
+        // Round210 fuzz：任一邊 NaN／inf 日期以前 components
+        // year nil 當 0 年計，maxMonthOffset／自動跳月跟住
+        // 去到飽和上限 ±12000（導航卡喺 1000 年外）；壞日期
+        // 當冇得跳，回 0（同 web _anchorDateKey 壞月份唔做
+        // 錨點一把尺）。
+        guard from.timeIntervalSinceReferenceDate.isFinite,
+              to.timeIntervalSinceReferenceDate.isFinite else {
+            return 0
+        }
         let calendar = Calendar.current
         let fromComponents = calendar.dateComponents([.year, .month], from: from)
         let toComponents = calendar.dateComponents([.year, .month], from: to)

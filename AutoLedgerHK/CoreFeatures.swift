@@ -3155,6 +3155,15 @@ enum NotificationHelper {
                     && !(0x180B...0x180D)
                         .contains(scalar.value)
                     && scalar.value != 0x180F
+                    // Round211：通知顯示名 word joiner／
+                    // 不可見運算符（U+2060–2064，AI 消毒
+                    // 一早剝、實質空白檢查亦包）以前夾喺
+                    // 名入面唔剝——collapsed 原樣帶住，
+                    // 可以黏住通知內文影響斷行／排版。
+                    // 剝走 2060–2064，淨呢啲字元照舊
+                    // fallback，正常商戶名不變。
+                    && !(0x2060...0x2064)
+                        .contains(scalar.value)
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4474,6 +4483,25 @@ private struct BackupFlexibleDouble: Decodable {
                 cleaned = String(cleaned.dropLast())
                     .trimmingCharacters(in: .whitespaces)
             }
+            // Round211：小數欄 DR／CR 尾標（"1,280.50
+            // DR"／"68.50CR"，試算表／月結單會計格式；
+            // 月結單 amountValue 一早認 DR=支出／
+            // CR=收入）以前 Double 解唔到，預算／匯率／
+            // 回贈率欄 lossy 丟棄還原唔到。DR 當負數、
+            // CR 當正數剝走尾標（前面要係數字／括號，
+            // "1280.50DRAGON" 唔誤中照舊 throw）。
+            var debitNegative = false
+            for marker in ["DR", "CR"]
+            where cleaned.uppercased().hasSuffix(marker) {
+                let body = String(cleaned.dropLast(2))
+                    .trimmingCharacters(in: .whitespaces)
+                if let last = body.last,
+                   last.isNumber || last == ")" {
+                    debitNegative = marker == "DR"
+                    cleaned = body
+                }
+                break
+            }
             // Round203：小數欄會計括號負數＋貨幣標記
             // 喺括號外面（"HK$(1,280.50)"／
             // "(1,280.50)元"，試算表格式；整數欄
@@ -4539,7 +4567,7 @@ private struct BackupFlexibleDouble: Decodable {
             }
             if let double = Double(cleaned), double.isFinite {
                 value = parenthesizedNegative
-                    || trailingNegative
+                    || trailingNegative || debitNegative
                     ? -abs(double) : double
                 return
             }
@@ -4603,6 +4631,24 @@ private struct BackupFlexibleMinor: Decodable {
                     in: .whitespacesAndNewlines))
             cleaned = cleaned.replacingOccurrences(
                 of: "\u{2212}", with: "-")
+            // Round211：整數欄 DR／CR 尾標（"12,800
+            // DR"／"6800CR"，同 BackupFlexibleDouble
+            // 一把尺；月結單 amountValue 一早認）以前
+            // Int／Double 都解唔到，成份備份拒絕、交易
+            // 全部還原唔到。DR 當負數、CR 當正數剝走
+            // 尾標（前面要係數字／括號，唔誤中英文字）。
+            var debitNegative = false
+            for marker in ["DR", "CR"]
+            where cleaned.uppercased().hasSuffix(marker) {
+                let body = String(cleaned.dropLast(2))
+                    .trimmingCharacters(in: .whitespaces)
+                if let last = body.last,
+                   last.isNumber || last == ")" {
+                    debitNegative = marker == "DR"
+                    cleaned = body
+                }
+                break
+            }
             // Round191：數字欄撇號／底線千分位
             // （"12'800"／"12_800"，瑞士寫法／其他工具
             // 數字字面值；月結單 amountValue 一早剝
@@ -4671,7 +4717,7 @@ private struct BackupFlexibleMinor: Decodable {
             }
             if let int = Int(trimmed) {
                 value = parenthesizedNegative
-                    || trailingNegative
+                    || trailingNegative || debitNegative
                     ? -abs(int) : int
                 return
             }
@@ -4681,7 +4727,7 @@ private struct BackupFlexibleMinor: Decodable {
                double < Double(Int.max) {
                 let intValue = Int(double)
                 value = parenthesizedNegative
-                    || trailingNegative
+                    || trailingNegative || debitNegative
                     ? -abs(intValue) : intValue
                 return
             }
@@ -7754,7 +7800,11 @@ enum StatementImporter {
                "(", ")", "南非蘭特", "蘭特", "R",
                // Round207：迪拉姆（見 currencyCode）。
                "阿聯酋迪拉姆", "迪拉姆", "DIRHAMS",
-               "DIRHAM"]
+               "DIRHAM",
+               // Round211：៛／瑞爾（見 currencyCode）；
+               // 長名排短名之前。
+               "៛", "柬埔寨瑞爾", "瑞爾", "RIELS",
+               "RIEL"]
         for token in tokens {
             text = text.replacingOccurrences(of: token, with: "")
         }
@@ -8382,6 +8432,15 @@ enum StatementImporter {
         // 舊庫照擋再匯入。
         if lower.contains("迪拉姆")
             || lower.contains("dirham") { return "AED" }
+        // Round211：៛／瑞爾符號金額以前認唔到——AI
+        // 一早認 riel=KHR、後備匯率一早有 KHR，月結
+        // 單「៛10000」／「瑞爾10000」金額欄解析跌做
+        // HKD（amountCheck 仲會成欄唔合格）、指紋貨幣
+        // 後綴又冇，金額差幾百倍。v6 金額 part 已
+        // 正規化＋貨幣後綴，唔使升世代；v5 舊 token
+        // 表不變，舊庫照擋再匯入。
+        if lower.contains("៛") || lower.contains("瑞爾")
+            || lower.contains("riel") { return "KHR" }
         if trimmedUpper == "R"
             || (trimmedUpper.hasPrefix("R")
                 && trimmedUpper.dropFirst(1).first.map {
@@ -8526,6 +8585,9 @@ enum StatementImporter {
                       // 排短名之前，唔好剝剩「阿聯酋」。
                       "阿聯酋迪拉姆", "迪拉姆", "DIRHAMS",
                       "DIRHAM",
+                      // Round211：៛／瑞爾（見上）。
+                      "៛", "柬埔寨瑞爾", "瑞爾", "RIELS",
+                      "RIEL",
                       "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",

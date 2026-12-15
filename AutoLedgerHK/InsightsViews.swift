@@ -133,6 +133,13 @@ enum TrendCalculator {
         // 會 Int overflow crash；窗口最多去返 1200 個（月粒度
         // =100 年），再舊都冇數據意義。
         let offset = max(-1200, min(0, windowOffset))
+        // Round210 fuzz：referenceDate NaN／inf 以前日粒度
+        // startOfDay 跟住 NaN、月粒度 components 全 nil，
+        // 趨勢窗口成個 NaN 靜靜變零（週粒度 mondayOfWeek
+        // round206 已修、日／月漏咗）；壞值跌今日窗口。
+        let referenceDate =
+            referenceDate.timeIntervalSinceReferenceDate.isFinite
+            ? referenceDate : Date()
         switch granularity {
         case .day:
             let today = calendar.startOfDay(for: referenceDate)
