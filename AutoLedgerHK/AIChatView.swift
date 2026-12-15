@@ -832,7 +832,40 @@ struct AIChatView: View {
             // - 單位互換「500 shares／500股」同積分里數
             //   同理，唔係金額。
             #"(?i)[0-9]\s*(?:shares?|units?)\b"#,
-            #"[0-9]\s*股"#
+            #"[0-9]\s*股"#,
+            // Overnight round111 final fuzz：
+            // - 英文不等式／範圍「over 500／up to 500／
+            //   500 or more／400 to 600／between 400 and
+            //   600」以前只抽到啲數，本機有就過關，但
+            //   講法本身同本機確數唔同。
+            #"(?i)\b(?:over|under|above|below|exceeds?|exceeding|up to|no more than|no less than)\s*[0-9]"#,
+            #"(?i)[0-9]\s*(?:or more|or less|or above|or below)\b"#,
+            #"(?i)[0-9]\s+to\s+[0-9]|\bbetween\s+[0-9]"#,
+            // - 中文不等式「超過500／最多500／至少500」
+            //   同一半「500嘅一半」同理。
+            #"(?:超過|超出|高於|低於|少於|多於|最多|最少|至少|至多)\s*[0-9]"#,
+            #"[0-9]\s*嘅\s*一半"#,
+            // - 倍數英文「double 500／twice 500／500
+            //   doubled／half of 500」以前抽到 500 就過。
+            #"(?i)\b(?:double|twice|triple|quadruple|half of)\s+(?:the\s+)?[0-9]"#,
+            #"(?i)[0-9]\s*(?:doubled|tripled|quadrupled)\b"#,
+            // - 俚語貨幣數字版「500 greenbacks／500
+            //   loonies」同 bucks／quid 同理。
+            #"(?i)[0-9]\s*(?:greenbacks?|loonies|smackers|clams|bones)\b"#,
+            // Overnight round115 fuzz2：
+            // - 概數寫法「about 500／roughly 500／
+            //   500 or so／500-ish／約500／500左右／
+            //   ~500」以前只抽到 500，本機有就過關，
+            //   但講法本身唔係確數。
+            #"(?i)\b(?:about|around|roughly|approximately|nearly|almost)\s*(?:HKD|USD|HK\$|US\$|\$)?\s*[0-9]"#,
+            #"(?i)[0-9]\s*(?:or so|-ish|ish)\b"#,
+            #"(?:約|大約|接近|差唔多|大概)\s*[0-9]"#,
+            #"[0-9]\s*(?:蚊|元|圓)?\s*(?:左右|上下)"#,
+            #"[~≈≒]\s*[0-9]"#,
+            // - 裸 dollars「500 dollars」唔係本機
+            //   HKD 寫法（500 Hong Kong dollars 唔中
+            //   呢條，貨幣檢查嗰邊認 HKD）。
+            #"(?i)[0-9]\s*dollars?\b"#
         ]
         if bypassPatterns.contains(where: {
             foldedAIText.range(of: $0, options: .regularExpression) != nil
@@ -967,7 +1000,17 @@ struct AIChatView: View {
             // （=5000）以前抽唔到／只抽到 5。
             "\\b(?:hundreds|thousands|millions|billions)\\b",
             "\\b" + numberWord + "[\\s-]+large\\b",
-            "[0-9](?:\\.[0-9]+)?\\s*large\\b"
+            "[0-9](?:\\.[0-9]+)?\\s*large\\b",
+            // Overnight round111 final fuzz：「a quarter of
+            // a million／three quarters of a million」以前
+            // 成個抽唔到數字當冇作數；俚語拼寫版「five
+            // greenbacks／five loonies」同理。
+            "\\b(?:a[\\s-]+)?quarter[\\s-]+(?:of[\\s-]+)?"
+                + "(?:a[\\s-]+)?(?:hundred|thousand|million|billion)\\b",
+            "\\b" + numberWord + "[\\s-]+quarters[\\s-]+of[\\s-]+"
+                + "(?:a[\\s-]+)?(?:hundred|thousand|million|billion)\\b",
+            "\\b" + numberWord + "(?:[\\s-]+" + numberWord + ")?"
+                + "[\\s-]+(?:greenbacks?|loonies|smackers|clams|bones)\\b"
         ]
         return patterns.contains {
             lowered.range(of: $0, options: .regularExpression) != nil

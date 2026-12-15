@@ -605,13 +605,22 @@ enum WishCategory: String, CaseIterable, Identifiable {
     static func normalizedCode(_ rawValue: String) -> String {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed.lowercased() {
-        case "feature", "新功能":
+        // Overnight round119 fuzz3：其他客戶端／後端
+        // 英文複數同中文同義詞（features／bug report／
+        // 功能建議／意見反饋／故障）以前原樣存低，
+        // app 分類篩選永遠篩唔到嗰啲許願。
+        case "feature", "features", "new feature",
+             "新功能", "功能建議", "功能建议":
             return WishCategory.feature.rawValue
-        case "improvement", "改善", "改進建議", "改进建议":
+        case "improvement", "improvements", "enhancement",
+             "改善", "改進建議", "改进建议",
+             "意見反饋", "意见反馈", "建議", "建议":
             return WishCategory.improvement.rawValue
-        case "bug", "報錯", "报 bug", "報 bug", "错误", "錯誤":
+        case "bug", "bugs", "bug report", "報錯", "报 bug",
+             "報 bug", "错误", "錯誤", "故障",
+             "問題回報", "问题反馈":
             return WishCategory.bug.rawValue
-        case "other", "其他":
+        case "other", "others", "其他":
             return WishCategory.other.rawValue
         default:
             return trimmed
@@ -623,11 +632,25 @@ enum WishCategory: String, CaseIterable, Identifiable {
     }
 
     static func displayStatus(for rawValue: String) -> String {
-        switch rawValue {
-        case "進行中考慮": return AppLanguage.text("進行中考慮", "Under consideration")
-        case "已計劃": return AppLanguage.text("已計劃", "Planned")
-        case "已完成": return AppLanguage.text("已完成", "Done")
-        case "唔做住": return AppLanguage.text("唔做住", "Not planned for now")
+        // Overnight round119 fuzz3：後端英文／簡體狀態
+        // （planned／in progress／已规划／已上线）以前
+        // 原樣顯示，英文介面出中文、中文介面出英文
+        // code，同分類 normalizedCode 唔一致。
+        switch rawValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() {
+        case "進行中考慮", "考慮中", "考虑中", "進行中",
+             "under consideration", "in progress",
+             "considering":
+            return AppLanguage.text("進行中考慮", "Under consideration")
+        case "已計劃", "已规划", "已計畫", "planned":
+            return AppLanguage.text("已計劃", "Planned")
+        case "已完成", "完成", "已上線", "已上线",
+             "done", "completed", "shipped":
+            return AppLanguage.text("已完成", "Done")
+        case "唔做住", "暫不考慮", "暂不考虑",
+             "not planned", "wontfix", "won't fix":
+            return AppLanguage.text("唔做住", "Not planned for now")
         default: return rawValue
         }
     }

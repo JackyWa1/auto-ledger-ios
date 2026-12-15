@@ -515,6 +515,32 @@ enum LedgerStats {
             "工資": .salary, "月薪": .salary, "薪酬": .salary,
             "花紅": .salary, "雙糧": .salary, "獎金": .salary,
             "佣金": .salary, "薪金收入": .salary,
+            // Overnight round115 fuzz2：AI 分類建議
+            // round107 認得嘅中文同義詞（超級市場／
+            // 便利商店／醫藥／學費／化妝／月費）統計
+            // 身份唔認，備份帶入嗰陣跌「其他」、分類
+            // 預算嗰邊又認唔到，兩邊對唔上。
+            "超級市場": .supermarket,
+            "便利商店": .convenience,
+            "醫藥": .medical, "醫療費": .medical,
+            "學費": .education,
+            "化妝": .beauty, "化妝品": .beauty,
+            "月費": .subscription,
+            "應酬": .social, "娛樂費": .entertainment,
+            // Overnight round119 fuzz3：其他記帳 app 匯出
+            // 常用分類名（水電費／交通出行／娛樂休閒／
+            // 醫療健康／日用品）CSV 建議一早認得，統計
+            // 身份唔認，備份帶入跌「其他」、預算認唔到。
+            "水電費": .home, "煤氣費": .home,
+            "管理費": .home, "交通出行": .transport,
+            "出行": .transport,
+            "娛樂休閒": .entertainment,
+            "休閒娛樂": .entertainment,
+            "醫療健康": .medical,
+            "日用品": .supermarket, "雜貨": .supermarket,
+            "食物": .dining, "購物消費": .shopping,
+            "教育培訓": .education, "培訓": .education,
+            "美容美髮": .beauty, "社交聚會": .social,
             "other": .other, "其他支出": .other
         ]
         for (alias, category) in aliases { map[alias] = category }

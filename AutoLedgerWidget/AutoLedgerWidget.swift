@@ -420,7 +420,17 @@ struct LedgerEntry: TimelineEntry {
         return min(1, max(0, Double(monthExpenseMinor) / Double(budgetMinor)))
     }
     var budgetPercent: Int { Int((budgetFraction * 100).rounded()) }
-    var budgetLeftMinor: Int { max(0, budgetMinor - monthExpenseMinor) }
+    var budgetLeftMinor: Int {
+        // Overnight round111 final fuzz：本月支出負飽和
+        // （退款多過支出嘅損壞快照）嗰陣普通減法 overflow
+        // crash widget extension；飽和減法同 app 一把尺。
+        let (diff, overflow) = budgetMinor
+            .subtractingReportingOverflow(monthExpenseMinor)
+        if overflow {
+            return monthExpenseMinor < 0 ? Int.max : 0
+        }
+        return max(0, diff)
+    }
     var dailyAverageMinor: Int {
         // Overnight round22：同 app DailyAverageCalculator 一致
         // 四捨五入（以前整數除法截尾）。Double(Int.max) 係
@@ -807,12 +817,37 @@ enum SnapshotStore {
             "dining": "餐飲", "transport": "交通",
             "supermarket": "超市", "convenience": "便利店",
             "shopping": "購物", "entertainment": "娛樂",
-            "medical": "醫療", "home & utilities": "家居",
-            "home": "家居", "education": "教育",
-            "miscellaneous": "雜項", "misc": "雜項",
+            "medical": "醫療",
+            // Overnight round115 fuzz2：home／misc 以前
+            // 映射做「家居／雜項」，同 app rawValue
+            // 「家居水電／雜費」係兩個身份——donut 出
+            // 兩行同一分類，樂觀確認加唔落嗰行。
+            "home & utilities": "家居水電",
+            "home": "家居水電", "家居": "家居水電",
+            "utilities": "家居水電",
+            "education": "教育",
+            "miscellaneous": "雜費", "misc": "雜費",
+            "雜項": "雜費",
+            // 同 app 分類身份 round115 同義詞一把尺。
+            "超級市場": "超市", "便利商店": "便利店",
+            "醫藥": "醫療", "學費": "教育",
+            "化妝": "美容", "月費": "訂閱",
+            "飲食": "餐飲", "服裝": "服飾",
+            "transportation": "交通",
+            "groceries": "超市", "clothes": "服飾",
             "clothing": "服飾", "subscriptions": "訂閱",
             "subscription": "訂閱", "social": "社交",
             "beauty": "美容", "other": "其他",
+            // Overnight round119 fuzz3：同 app 分類身份
+            // round119 同義詞一把尺，唔好 donut 拆行。
+            "水電費": "家居水電", "煤氣費": "家居水電",
+            "管理費": "家居水電", "交通出行": "交通",
+            "出行": "交通", "娛樂休閒": "娛樂",
+            "休閒娛樂": "娛樂", "醫療健康": "醫療",
+            "日用品": "超市", "雜貨": "超市",
+            "食物": "餐飲", "購物消費": "購物",
+            "教育培訓": "教育", "培訓": "教育",
+            "美容美髮": "美容", "社交聚會": "社交",
             "others": "其他"
         ]
         return aliases[converted] ?? converted

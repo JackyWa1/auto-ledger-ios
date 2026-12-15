@@ -1770,12 +1770,12 @@ enum HKSubscriptionCatalog {
             Plan(name: "家庭", priceHKD: 128, people: 6)
         ]),
         // 雲端
-        Entry(name: "iCloud+", systemImage: "icloud.fill", category: .cloud, aliases: "icloud apple storage", plans: [
+        Entry(name: "iCloud+", systemImage: "icloud.fill", category: .cloud, aliases: "icloud apple storage 雲端儲存", plans: [
             Plan(name: "50GB", priceHKD: 8, people: 6),
             Plan(name: "200GB", priceHKD: 23, people: 6),
             Plan(name: "2TB", priceHKD: 68, people: 6)
         ]),
-        Entry(name: "Google One", systemImage: "externaldrive.fill", category: .cloud, aliases: "google one storage", plans: [
+        Entry(name: "Google One", systemImage: "externaldrive.fill", category: .cloud, aliases: "google one storage 雲端儲存", plans: [
             Plan(name: "100GB", priceHKD: 15, people: 6),
             Plan(name: "200GB", priceHKD: 23, people: 6),
             Plan(name: "2TB", priceHKD: 79, people: 6)
@@ -1798,48 +1798,48 @@ enum HKSubscriptionCatalog {
             Plan(name: "Ultimate", priceHKD: 120)
         ]),
         // AI
-        Entry(name: "ChatGPT Plus", systemImage: "brain.head.profile", category: .ai, aliases: "chatgpt openai plus", plans: [
+        Entry(name: "ChatGPT Plus", systemImage: "brain.head.profile", category: .ai, aliases: "chatgpt openai plus 人工智能", plans: [
             Plan(name: "Plus", priceHKD: 156, priceSuffix: "約")
         ]),
-        Entry(name: "Google AI Pro", systemImage: "sparkles", category: .ai, aliases: "google ai pro gemini", plans: [
+        Entry(name: "Google AI Pro", systemImage: "sparkles", category: .ai, aliases: "google ai pro gemini 人工智能", plans: [
             Plan(name: "AI Pro", priceHKD: 156, people: 6, priceSuffix: "約")
         ]),
         // 家居賬單（金額自填，分類 家居水電）
-        Entry(name: "中電", systemImage: "bolt.fill", category: .utilities, aliases: "clp 電力", plans: [
+        Entry(name: "中電", systemImage: "bolt.fill", category: .utilities, aliases: "clp 電力 電費", plans: [
             Plan(name: "每兩個月賬單", priceHKD: nil, cycleRaw: "bimonthly")
         ]),
-        Entry(name: "港燈", systemImage: "lightbulb.fill", category: .utilities, aliases: "hk electric 電力", plans: [
+        Entry(name: "港燈", systemImage: "lightbulb.fill", category: .utilities, aliases: "hk electric 電力 電費", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
         ]),
-        Entry(name: "煤氣公司", systemImage: "flame.fill", category: .utilities, aliases: "towngas 煤氣", plans: [
+        Entry(name: "煤氣公司", systemImage: "flame.fill", category: .utilities, aliases: "towngas 煤氣 煤氣費", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
         ]),
         Entry(name: "水務署", systemImage: "drop.fill", category: .utilities, aliases: "wsd 水費", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
         ]),
-        Entry(name: "HKT 網上行", systemImage: "wifi", category: .utilities, aliases: "netvigator 寬頻 pccw hkt", plans: [
+        Entry(name: "HKT 網上行", systemImage: "wifi", category: .utilities, aliases: "netvigator 寬頻 pccw hkt 上網費 寬頻費", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
         ]),
-        Entry(name: "CSL", systemImage: "antenna.radiowaves.left.and.right", category: .utilities, aliases: "csl 流動電話", plans: [
+        Entry(name: "CSL", systemImage: "antenna.radiowaves.left.and.right", category: .utilities, aliases: "csl 流動電話 電話費", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
         ]),
-        Entry(name: "SmarTone", systemImage: "antenna.radiowaves.left.and.right", category: .utilities, aliases: "smartone 數碼通 流動電話", plans: [
+        Entry(name: "SmarTone", systemImage: "antenna.radiowaves.left.and.right", category: .utilities, aliases: "smartone 數碼通 流動電話 電話費", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
         ]),
-        Entry(name: "3HK", systemImage: "antenna.radiowaves.left.and.right", category: .utilities, aliases: "3hk hutchison 和記 流動電話", plans: [
+        Entry(name: "3HK", systemImage: "antenna.radiowaves.left.and.right", category: .utilities, aliases: "3hk hutchison 和記 流動電話 電話費", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
         ]),
-        Entry(name: "HKBN", systemImage: "wifi", category: .utilities, aliases: "hkbn 香港寬頻", plans: [
+        Entry(name: "HKBN", systemImage: "wifi", category: .utilities, aliases: "hkbn 香港寬頻 上網費 寬頻費", plans: [
             Plan(name: "每月賬單", priceHKD: nil)
         ]),
         // 交通月票（分類 交通）
-        Entry(name: "港鐵全月通", systemImage: "tram.fill", category: .transport, aliases: "mtr monthly pass 全月通", plans: [
+        Entry(name: "港鐵全月通", systemImage: "tram.fill", category: .transport, aliases: "mtr monthly pass 全月通 地鐵", plans: [
             Plan(name: "全月通", priceHKD: 430, priceSuffix: "起")
         ]),
-        Entry(name: "港鐵都會票", systemImage: "ticket.fill", category: .transport, aliases: "mtr city saver 都會票", plans: [
+        Entry(name: "港鐵都會票", systemImage: "ticket.fill", category: .transport, aliases: "mtr city saver 都會票 地鐵", plans: [
             Plan(name: "40日40程", priceHKD: 460)
         ]),
-        Entry(name: "九巴月票", systemImage: "bus.fill", category: .transport, aliases: "kmb 九巴 龍運 月票", plans: [
+        Entry(name: "九巴月票", systemImage: "bus.fill", category: .transport, aliases: "kmb 九巴 龍運 月票 巴士", plans: [
             Plan(name: "30日月票", priceHKD: 834)
         ]),
         Entry(name: "香港電車月票", systemImage: "tram.fill", category: .transport, aliases: "tramways 電車 叮叮 月票", plans: [

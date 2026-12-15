@@ -618,6 +618,41 @@ enum ReceiptOCRTextParser {
             return "AUD"
         }
         if normalized.contains("人民幣") || normalized.contains("人仔") { return "CNY" }
+        // Overnight round111 final fuzz：口語貨幣名（美紙／
+        // 坡紙／港紙，AI 貨幣檢查 round107 一早認）同令吉／
+        // 瑞士法郎／紐元／加幣以前收據認唔到，成筆跌 HKD
+        // 入錯貨幣。
+        if normalized.contains("美紙") { return "USD" }
+        if normalized.contains("坡紙") { return "SGD" }
+        if normalized.contains("港紙") { return "HKD" }
+        if normalized.contains("令吉") { return "MYR" }
+        if normalized.contains("瑞士法郎") { return "CHF" }
+        if normalized.contains("紐元") || normalized.contains("紐幣") {
+            return "NZD"
+        }
+        if normalized.contains("加幣") { return "CAD" }
+        // Overnight round115 fuzz2：簡體幣名（港币／人民币／
+        // 欧元／英镑／韩元／泰铢／台币／纽元／马币／澳门币）
+        // 同加元／日幣／韓幣以前認唔到跌 HKD，簡體收據成筆
+        // 入錯貨幣（編輯器／CSV 標記表一早有簡體，OCR 漏咗）。
+        if normalized.contains("港币") { return "HKD" }
+        if normalized.contains("人民币") { return "CNY" }
+        if normalized.contains("欧元") { return "EUR" }
+        if normalized.contains("英镑") { return "GBP" }
+        if normalized.contains("韩元") || normalized.contains("韩币")
+            || normalized.contains("韓幣") { return "KRW" }
+        if normalized.contains("泰铢") { return "THB" }
+        if normalized.contains("台币") { return "TWD" }
+        if normalized.contains("纽元") || normalized.contains("纽币") {
+            return "NZD"
+        }
+        if normalized.contains("马币") || normalized.contains("馬幣") {
+            return "MYR"
+        }
+        if normalized.contains("澳门") { return "MOP" }
+        if normalized.contains("加元") { return "CAD" }
+        if normalized.contains("日币") || normalized.contains("日幣")
+            || normalized.contains("日圆") { return "JPY" }
         if normalized.contains("日圓") || normalized.contains("日元") || normalized.contains("円") {
             return "JPY"
         }
@@ -704,7 +739,12 @@ enum ReceiptOCRTextParser {
             pattern: pattern, options: .caseInsensitive) else { return nil }
         let nsText = normalized as NSString
         let skipKeywords = ["到期", "還款", "繳費限期", "付款限期", "有效", "生日", "出生",
-                            "due", "expiry", "expire", "valid", "birth"]
+                            // Overnight round115 fuzz2：「繳費期限／
+                            // 最後付款日」同 expiration date 以前
+                            // 唔喺表，限期日俾拎咗做交易日。
+                            "期限", "最後付款",
+                            "due", "expiry", "expire", "expiration",
+                            "valid", "birth"]
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
         for match in regex.matches(in: normalized,
@@ -830,7 +870,11 @@ enum ReceiptOCRTextParser {
             }
             if afterIndex < nsText.length {
                 let after = nsText.substring(with: NSRange(location: afterIndex, length: 1))
-                if after == "-" || after == "~" || after == "–" || after == "—" {
+                // Overnight round115 fuzz2：「09:00至22:00／
+                // 09:00～22:00」中文範圍以前唔跳過，開門
+                // 時間俾拎咗做交易時間。
+                if after == "-" || after == "~" || after == "–" || after == "—"
+                    || after == "～" || after == "至" {
                     continue
                 }
                 // 「09:00 to 22:00」英文營業時間範圍。
@@ -847,7 +891,8 @@ enum ReceiptOCRTextParser {
                 let before = nsText.substring(
                     with: NSRange(location: beforeIndex, length: 1))
                 if before == "-" || before == "~" || before == "–"
-                    || before == "—" { continue }
+                    || before == "—" || before == "～"
+                    || before == "至" { continue }
                 // 範圍第二個時間前面係「to」一樣跳過。
                 let headStart = max(0, beforeIndex - 2)
                 let head = nsText.substring(
@@ -876,6 +921,13 @@ enum ReceiptOCRTextParser {
             if meridiem == "下午" || meridiem == "晚上" || meridiem == "夜晚"
                 || meridiem == "中午" || meridiem == "pm" {
                 if hour < 12 { hour += 12 }
+                // Overnight round115 fuzz2：「晚上12:30／
+                // 夜晚12:30」係午夜 00:30，以前同下午12點
+                // 一樣留 12，入帳時間差 12 小時（下午／
+                // 中午 12 點係正午，照舊）。
+                else if meridiem == "晚上" || meridiem == "夜晚" {
+                    hour = 0
+                }
             } else if meridiem == "上午" || meridiem == "早上"
                         || meridiem == "凌晨" || meridiem == "午夜"
                         || meridiem == "am" {
@@ -950,7 +1002,10 @@ enum VoiceEntryParser {
                               "paid salary", "salary paid",
                               "paid wages", "wages paid",
                               "bonus tax", "俾人工", "出人工俾",
-                              "發薪俾員工", "花紅稅"]
+                              "發薪俾員工", "花紅稅",
+                              // Overnight round115 fuzz2：俾出去
+                              // 嘅獎金係支出（下面獎金判收入）。
+                              "俾獎金", "派獎金"]
         if expensePhrases.contains(where: { lower.contains($0) }) {
             return .expense
         }
@@ -975,7 +1030,18 @@ enum VoiceEntryParser {
                                "reimbursement received",
                                "received reimbursement",
                                "收到股息", "股息收入", "收到報銷",
-                               "報銷到賬"]
+                               "報銷到賬",
+                               // Overnight round115 fuzz2：收到
+                               // 轉賬／還錢俾我／獎金中獎以前俾
+                               // 轉賬字眼搶走或者跌支出，方向反轉。
+                               "收到轉賬", "收到轉帳", "收到過數",
+                               "收到轉數快", "轉賬收到",
+                               "transfer received",
+                               "received transfer",
+                               "還錢俾我", "還返錢俾我",
+                               "paid me back", "pay me back",
+                               "repaid me", "獎金", "中獎",
+                               "中六合彩"]
         if receivedPhrases.contains(where: { lower.contains($0) }) {
             return .income
         }
@@ -1012,7 +1078,22 @@ enum VoiceEntryParser {
                 return english
             }
         }
-        return BankMessageParser.parseChineseAmount(transcript)
+        // Overnight round111 final fuzz：粵語「五文／六十文」
+        // （文＝蚊）以前中文金額 parser 唔認文單位，語音入帳
+        // 抽唔到金額；「60文」就靠裸數字誤打誤撞。數字後面嘅
+        // 文先轉做蚊再解（「三文治」嘅文後面跟治、文化嘅文
+        // 前面唔係數字，唔受影響）。
+        var normalized = transcript
+        if let regex = try? NSRegularExpression(
+            pattern: "([0-9零〇一二兩三四五六七八九十百千萬億廿卅半])"
+                + "文(?![治化字])") {
+            normalized = regex.stringByReplacingMatches(
+                in: normalized,
+                range: NSRange(normalized.startIndex...,
+                               in: normalized),
+                withTemplate: "$1蚊")
+        }
+        return BankMessageParser.parseChineseAmount(normalized)
     }
 
     private static let ones: [String: Int] = [
@@ -1357,13 +1438,13 @@ enum VoiceEntryParser {
     static func merchantName(from transcript: String, fallback: String) -> String {
         var cleaned = transcript
         cleaned = removingMatches(
-            pattern: "[一二兩三四五六七八九零壹貳參肆伍陸柒捌玖十拾百佰千仟萬億廿卅點幾]+[蚊元圓毫仙角毛分](?:半)?|半[蚊元圓]",
+            pattern: "[一二兩三四五六七八九零壹貳參肆伍陸柒捌玖十拾百佰千仟萬億廿卅點幾]+[蚊元圓文毫仙角毛分](?:半)?|半[蚊元圓文]",
             from: cleaned)
         cleaned = removingMatches(
             pattern: "(?:[一二兩三四五六七八九零壹貳參肆伍陸柒捌玖]+[十拾百佰千仟萬億廿卅][一二兩三四五六七八九零壹貳參肆伍陸柒捌玖十拾百佰千仟萬億廿卅]*|[十拾百佰千仟萬億廿卅][一二兩三四五六七八九零壹貳參肆伍陸柒捌玖]+)",
             from: cleaned)
         cleaned = removingMatches(
-            pattern: "\\$\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:蚊|元|圓|毫|仙|HKD|HK\\$)",
+            pattern: "\\$\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:蚊|文|元|圓|毫|仙|HKD|HK\\$)",
             from: cleaned)
         // 英文金額講法連單位一齊刪，唔好剩「lunch dollars」。
         let numberWords = "a|an|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|and"

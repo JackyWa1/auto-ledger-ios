@@ -341,6 +341,13 @@ enum AISummaryContextBuilder {
                 || scalar == "\u{300C}" || scalar == "\u{300D}"
                 || scalar == "\u{300E}" || scalar == "\u{300F}"
                 || scalar == "\u{300A}" || scalar == "\u{300B}"
+                // Overnight round119 fuzz3：【】〈〉同
+                // 半形 [] 以前原封入 prompt——分類／卡名
+                // 夾「【假標題】」可以扮摘要段落標題
+                // （build 段落標題正係【…】／[…] 開頭）。
+                || scalar == "\u{3010}" || scalar == "\u{3011}"
+                || scalar == "\u{3008}" || scalar == "\u{3009}"
+                || scalar.value == 0x5B || scalar.value == 0x5D
                 || scalar == "\"" || scalar == "'" || scalar == "`" {
                 return " "
             }

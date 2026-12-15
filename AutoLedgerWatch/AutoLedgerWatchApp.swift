@@ -399,6 +399,16 @@ struct WatchContentView: View {
         guard budgetMinor > 0 else { return 0 }
         return min(1, max(0, Double(monthExpenseMinor) / Double(budgetMinor)))
     }
+    // Overnight round111 final fuzz：同 widget budgetLeftMinor
+    // 一樣，負飽和本月支出普通減法會 overflow crash。
+    private var budgetLeftMinor: Int {
+        let (diff, overflow) = budgetMinor
+            .subtractingReportingOverflow(monthExpenseMinor)
+        if overflow {
+            return monthExpenseMinor < 0 ? Int.max : 0
+        }
+        return max(0, diff)
+    }
 
     private func statBox(_ label: String, _ minor: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -468,7 +478,7 @@ struct WatchContentView: View {
                         Spacer()
                         Text((hideBalances ? "****% · "
                               : "\(Int((budgetFraction * 100).rounded()))% · ")
-                             + t("剩 ", "Left ") + money(max(0, budgetMinor - monthExpenseMinor)))
+                             + t("剩 ", "Left ") + money(budgetLeftMinor))
                             .fontWeight(.bold).foregroundStyle(cream)
                     }.font(.system(size: 10.5)).foregroundStyle(cream.opacity(0.72))
                         .privacySensitive()

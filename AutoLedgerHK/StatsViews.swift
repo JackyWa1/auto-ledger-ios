@@ -825,8 +825,12 @@ enum StatsChartMath {
             // 柱頂寫「$1500K」、999,999.99 四捨五入寫
             // 「$1000K」，闊過柱又唔啱級。揀級嗰陣預留
             // 四捨五入升級（999.995K 直接入 M）。
+            // Overnight round111 final fuzz：加 T／P 級同
+            // widget compactMajorText 一把尺——以前一萬億
+            // 柱頂寫「$1000B」，同 widget「$1.0T」對唔上。
             let units: [(scale: Double, suffix: String)] = [
-                (1e9, "B"), (1e6, "M"), (1e3, "K")
+                (1e15, "P"), (1e12, "T"), (1e9, "B"),
+                (1e6, "M"), (1e3, "K")
             ]
             for unit in units
             where abs(dollars) >= unit.scale * 0.999995 {

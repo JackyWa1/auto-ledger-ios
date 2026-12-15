@@ -89,6 +89,13 @@ enum SettingsValuePolicy {
             // Overnight round107 final fuzz：中文繁體／
             // 繁體字寫法以前跌跟系統。
             || value == "中文繁體" || value == "繁體字"
+            // Overnight round119 fuzz3：简体字／繁体字
+            // （round107 只加繁體字，簡體寫法漏咗）同
+            // Cantonese Chinese／Hong Kong Chinese
+            // 以前跌跟系統，英文系統揀中文都出英文。
+            || value == "简体字" || value == "繁体字"
+            || value == "cantonese chinese"
+            || value == "hong kong chinese"
             || value == "香港中文" {
             return "zh-Hant"
         }
@@ -115,13 +122,16 @@ enum SettingsValuePolicy {
         "light", "light mode", "light-mode", "lightmode",
         "day mode",
         "淺色", "浅色", "淺色模式", "浅色模式", "日間模式",
-        "淺色主題", "白色模式"
+        "淺色主題", "白色模式",
+        // Overnight round119 fuzz3：日間／白天模式
+        // （夜間模式 round99 已認，日間淨名漏咗）。
+        "日間", "白天模式"
     ]
     private static let darkValues: Set<String> = [
         "dark", "dark mode", "dark-mode", "darkmode",
         "night mode",
         "深色", "深色模式", "夜間模式",
-        "深色主題", "黑色模式"
+        "深色主題", "黑色模式", "夜間", "黑夜模式"
     ]
     private static let systemAppearanceValues: Set<String> = [
         "system", "auto", "automatic", "跟隨系統", "跟随系统",
@@ -227,12 +237,19 @@ enum SettingsBoolPolicy {
             case "true", "yes", "on", "1", "enabled", "enable",
                  "y", "t", "✓", "✔",
                  "是", "開", "开", "開啟", "开启", "開啓",
-                 "啟用", "启用", "係", "真", "開著", "开着":
+                 "啟用", "启用", "係", "真", "開著", "开着",
+                 // Overnight round119 fuzz3：粵語開咗／
+                 // 開住以前認唔到，fail-closed 當開住。
+                 "開咗", "開住":
                 return true
             case "false", "no", "off", "0", "disabled",
                  "disable", "n", "f", "✗", "✘", "×",
                  "否", "關", "关", "關閉", "关闭", "停用", "",
-                 "唔係", "假", "關著", "关着":
+                 "唔係", "假", "關著", "关着",
+                 // Overnight round119 fuzz3：粵語閂／熄／
+                 // 閂咗／關住以前認唔到，fail-closed
+                 // 當開住——用戶閂咗隱藏／鎖都仲遮住鎖住。
+                 "閂", "熄", "閂咗", "關住", "关住":
                 return false
             default:
                 if let number = Double(value) {

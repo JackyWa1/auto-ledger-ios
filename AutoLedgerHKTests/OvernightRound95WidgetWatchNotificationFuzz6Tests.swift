@@ -180,14 +180,15 @@ final class OvernightRound95WidgetWatchNotificationFuzz6Tests:
         XCTAssertNotEqual(first, NotificationHelper
             .captureNotificationIdentifier(
                 fingerprint: long + "y", createdAt: date))
-        let unsafe = "a b\nc\u{202E}d"
+        // Round120：`unsafe` 係 Xcode 27 Swift 關鍵字，改名。
+        let unsafeFingerprint = "a b\nc\u{202E}d"
         XCTAssertEqual(
             NotificationHelper.identifierComponent(
-                fingerprint: unsafe),
+                fingerprint: unsafeFingerprint),
             NotificationHelper.identifierComponent(
-                fingerprint: unsafe))
+                fingerprint: unsafeFingerprint))
         XCTAssertFalse(NotificationHelper
-            .identifierComponent(fingerprint: unsafe)
+            .identifierComponent(fingerprint: unsafeFingerprint)
             .contains(" "))
         XCTAssertEqual(
             NotificationHelper.anomalyIdentity(

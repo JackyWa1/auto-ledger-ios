@@ -1119,10 +1119,34 @@ enum MerchantRankingCalculator {
     /// 重音「Café／Cafe」、簡繁「麦当劳／麥當勞」、內部連續空白
     /// 全部拆成唔同商戶，排行榜同搜尋結果對唔上。
     static func merchantKey(_ merchant: String) -> String {
-        LedgerSearch.normalized(
-            merchant.components(separatedBy: .whitespacesAndNewlines)
-                .filter { !$0.isEmpty }
-                .joined(separator: " "))
+        // Overnight round119 fuzz3：銀行商戶名標點／
+        // 公司尾巴（NETFLIX.COM／Netflix Ltd／
+        // McDonald's／7-Eleven）以前同手動寫法拆成
+        // 唔同商戶，排行榜分兩名、撳入詳情少一半筆。
+        // 同訂閱雷達 normalizedMerchant 一把尺：
+        // 標點當分隔、剝 com／hk／ltd 等尾巴；
+        // 撇號直接剝（McDonald's = McDonalds）。
+        // 淨返尾巴本身（商戶真係叫「HK」）就保留。
+        let normalized = LedgerSearch.normalized(merchant)
+        var scalars: [UnicodeScalar] = []
+        for scalar in normalized.unicodeScalars {
+            if scalar == "'" || scalar == "\u{2019}" {
+                continue
+            }
+            scalars.append(
+                CharacterSet.alphanumerics.contains(scalar)
+                    ? scalar : " ")
+        }
+        let tokens = String(String.UnicodeScalarView(scalars))
+            .split(separator: " ")
+            .map(String.init)
+        let stopwords: Set<String> = [
+            "com", "hk", "ltd", "limited", "inc", "co",
+            "www", "http", "https"
+        ]
+        let kept = tokens.filter { !stopwords.contains($0) }
+        return (kept.isEmpty ? tokens : kept)
+            .joined(separator: " ")
     }
 
     static func ranking(

@@ -2581,6 +2581,22 @@ enum ChingCSVImporter {
         cleaned = cleaned.replacingOccurrences(of: ",", with: "")
             .replacingOccurrences(of: " ", with: "")
             .trimmingCharacters(in: .whitespaces)
+        // Overnight round111 final fuzz：仙／分／毫／角／毛
+        // 尾（「128仙」＝HKD 1.28、「128毫」＝12.80）以前
+        // numeric pattern 唔合格成行跳過。只認港幣／澳門幣
+        // （仙位貨幣），其他貨幣欄寫仙位係矛盾，拒絕唔估。
+        var centDivisor = 1
+        if let last = cleaned.last,
+           "仙分毫角毛".contains(last), cleaned.count > 1 {
+            let code = currencyCode
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+            guard code == "HKD" || code == "MOP" else {
+                return nil
+            }
+            centDivisor = (last == "仙" || last == "分") ? 100 : 10
+            cleaned = String(cleaned.dropLast())
+        }
         // 「-HK$128」負號喺貨幣標記前，先剝負號再剝標記。
         // Overnight round32：符號只准一個——「--128」／「+-128」
         // 係損壞寫法，以前剝兩次照入帳，方向金額都估。
@@ -2648,10 +2664,30 @@ enum ChingCSVImporter {
             ("澳元", ["AUD"]), ("加元", ["CAD"]),
             ("新加坡元", ["SGD"]), ("新台幣", ["TWD"]),
             ("台幣", ["TWD"]),
+            // Overnight round115 fuzz2：口語／簡稱標記
+            // （美紙／坡紙／港紙／加幣／紐幣／澳幣／
+            // 韓幣／泰幣／馬幣／新加坡幣／澳門元／
+            // 人仔／臺幣／韓圜）以前剝唔到成行計壞行，
+            // 收據 detectCurrency 同編輯器一早認得。
+            ("港紙", ["HKD"]), ("美紙", ["USD"]),
+            ("坡紙", ["SGD"]), ("加幣", ["CAD"]),
+            ("紐幣", ["NZD"]), ("澳幣", ["AUD"]),
+            ("韓幣", ["KRW"]), ("韓圜", ["KRW"]),
+            ("泰幣", ["THB"]), ("馬幣", ["MYR"]),
+            ("新加坡幣", ["SGD"]),
+            ("澳門元", ["MOP"]), ("人仔", ["CNY"]),
+            ("臺幣", ["TWD"]),
             ("¥", ["JPY", "CNY"]), ("€", ["EUR"]), ("£", ["GBP"]),
             ("₩", ["KRW"]), ("฿", ["THB"]),
-            ("圓", ["JPY", "TWD"]), ("円", ["JPY"]),
-            ("元", ["HKD", "CNY", "TWD"]), ("$", nil)
+            // Overnight round111 final fuzz：「128蚊／128文」
+            // 以前冇標記認，成行計壞行（編輯器一早認蚊）；
+            // 「128圓」港幣／人民幣／澳門幣寫法同「128元」
+            // 澳門幣以前俾貨幣把關拒絕，同編輯器元／圓
+            // 認 HKD／CNY／TWD／MOP 唔一致。
+            ("圓", ["HKD", "CNY", "TWD", "MOP", "JPY"]),
+            ("円", ["JPY"]),
+            ("元", ["HKD", "CNY", "TWD", "MOP"]),
+            ("蚊", ["HKD"]), ("文", ["HKD"]), ("$", nil)
         ]
         let expectedCode = currencyCode
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2716,6 +2752,14 @@ enum ChingCSVImporter {
         for _ in 0..<exponent { scaled *= 10 }
         var rounded = Decimal()
         NSDecimalRound(&rounded, &scaled, 0, .plain)
+        if centDivisor > 1 {
+            // 仙／毫尾：上面 scaled 係「128仙」當 128 元
+            // 計嘅 minor，除返單位倍數先係真 minor。
+            var centRounded = Decimal()
+            var divided = rounded / Decimal(centDivisor)
+            NSDecimalRound(&centRounded, &divided, 0, .plain)
+            rounded = centRounded
+        }
         // 超出 Int 範圍嘅金額 intValue 會溢出亂值，寧願跳過嗰行。
         // Overnight round59：上限同備份還原／換算封頂一致
         // （maxConvertedMinor）——以前 Ching 金額可以去到

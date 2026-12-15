@@ -573,6 +573,17 @@ enum SplitCalculator {
             ("臺幣", ["TWD"]), ("新加坡幣", ["SGD"]), ("坡幣", ["SGD"]),
             ("澳門幣", ["MOP"]), ("澳元", ["AUD"]), ("澳幣", ["AUD"]),
             ("加元", ["CAD"]),
+            // Overnight round115 fuzz2：美紙／坡紙／加幣／
+            // 紐元／瑞士法郎／令吉／馬幣／韓幣／日幣／
+            // 澳門元／新加坡元以前冇標記把關，「60美紙」
+            // 貼入 HKD 欄跌落中文 fallback 靜靜雞當港幣。
+            ("美紙", ["USD"]), ("坡紙", ["SGD"]),
+            ("加幣", ["CAD"]), ("紐元", ["NZD"]),
+            ("紐幣", ["NZD"]), ("瑞士法郎", ["CHF"]),
+            ("令吉", ["MYR"]), ("馬幣", ["MYR"]),
+            ("韓幣", ["KRW"]), ("日幣", ["JPY"]),
+            ("澳門元", ["MOP"]),
+            ("新加坡元", ["SGD"]), ("新加坡幣", ["SGD"]),
             // Overnight round94 fuzz5：披索／盧比／越南盾符號
             // 同 RM／Rp 別名以前金額欄認唔到——₱60 貼入 HKD
             // 欄跌落中文 fallback 靜靜雞當港幣，RM60 就連
@@ -634,6 +645,39 @@ enum SplitCalculator {
         if unsigned.contains("元") || unsigned.contains("圓"),
            !["HKD", "CNY", "TWD", "MOP"].contains(targetCurrency) {
             return nil
+        }
+        // Overnight round111 final fuzz：粵語「五文／六十文」
+        // 以前中文 fallback 唔認文單位入唔到，「60文」就靠
+        // 裸數字入任何貨幣欄都得（貼入 USD 欄靜靜雞當美金，
+        // 同 round82「60蚊」貼入 USD 欄同一問題）。文只認
+        // 港幣，尾隨文／文錢／文正／文整轉蚊再解。
+        for suffix in ["文錢", "文正", "文整", "文"]
+        where unsigned.hasSuffix(suffix) && unsigned.count > suffix.count {
+            guard targetCurrency == "HKD" else { return nil }
+            let base = String(unsigned.dropLast(suffix.count))
+            return parseAmountMinor(base + "蚊", currencyCode: "HKD")
+        }
+        if unsigned.contains("文") { return nil }
+        // Overnight round111 final fuzz：「60仙／六十仙／
+        // 十二毫」以前 fallback 唔認（得單字「五仙／五毫」
+        // 入到），「五分」貼入 USD 欄仲靜靜雞當 5 美仙。
+        // 仙／分／毫／角／毛尾只認港幣／澳門幣，按單位
+        // 除返；base 解唔到（五仙嗰種）跌返下面 fallback。
+        // base 帶蚊／元（「5蚊50仙」）唔截，fallback 本身
+        // 識計蚊加仙位。
+        if let last = unsigned.last,
+           "仙分毫角毛".contains(last), unsigned.count > 1 {
+            guard targetCurrency == "HKD"
+                || targetCurrency == "MOP" else { return nil }
+            let base = String(unsigned.dropLast())
+            if !base.contains(where: { "蚊元圓文".contains($0) }),
+               let baseMinor = parseAmountMinor(
+                   base, currencyCode: "HKD") {
+                let divisor = (last == "仙" || last == "分")
+                    ? 100 : 10
+                let minor = (baseMinor + divisor / 2) / divisor
+                return minor > 0 ? minor : nil
+            }
         }
         // Overnight round63：撇號千分位（瑞士收據「1'234.50」）
         // 以前跌落中文 fallback 只食頭「1」變 $1。

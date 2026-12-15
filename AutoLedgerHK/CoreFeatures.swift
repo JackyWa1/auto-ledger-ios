@@ -1501,6 +1501,15 @@ enum AccountBalanceCalculator {
         // 中文正式名（理慧銀行／匯立銀行）以前認唔到，
         // 同英文名拆身份；建行亞洲／交銀／招商永隆／
         // 上海商業／南洋商業簡稱同理。
+        // Overnight round115 fuzz2：華僑永亨（永亨／
+        // Wing Hang）以前同 OCBC 拆身份；工銀／ICBC、
+        // 建行／CCB 簡稱同工銀亞洲／建銀亞洲拆開，
+        // 結餘／篩選分開計。
+        "華僑永亨": "ocbc", "華僑永亨銀行": "ocbc",
+        "永亨": "ocbc", "永亨銀行": "ocbc",
+        "winghang": "ocbc", "ocbcwinghang": "ocbc",
+        "工銀": "icbcasia", "icbc": "icbcasia",
+        "建行": "ccbasia", "ccb": "ccbasia",
         "理慧銀行": "livi", "理慧": "livi",
         "匯立銀行": "welab", "匯立": "welab",
         "建行亞洲": "ccbasia", "交銀": "bocom",
@@ -1649,9 +1658,9 @@ enum AccountBalanceCalculator {
         case "ncb":
             return ["Nanyang Commercial Bank", "南洋商業銀行"]
         case "icbcasia":
-            return ["ICBC Asia", "工銀亞洲"]
+            return ["ICBC Asia", "ICBC", "工銀亞洲", "工銀"]
         case "ccbasia":
-            return ["CCB Asia", "建銀亞洲"]
+            return ["CCB Asia", "CCB", "建銀亞洲", "建行亞洲", "建行"]
         case "bocom":
             return ["Bank of Communications", "交通銀行", "交銀香港"]
         case "winglung":
@@ -1659,7 +1668,7 @@ enum AccountBalanceCalculator {
         case "publicbank":
             return ["Public Bank", "大眾銀行"]
         case "ocbc":
-            return ["OCBC", "華僑銀行"]
+            return ["OCBC", "華僑銀行", "華僑永亨銀行", "永亨銀行"]
         case "citi":
             return ["Citibank", "Citi", "花旗銀行"]
         case "livi":
@@ -2872,7 +2881,10 @@ enum NotificationHelper {
     static func identifierComponent(
         fingerprint: String
     ) -> String {
-        let unsafe = fingerprint.unicodeScalars.contains {
+        // Round120：Xcode 27 Swift 將 `unsafe` 做咗關鍵字
+        // （CI #389 CoreFeatures:2853 Expected expression
+        // after 'unsafe'），變量改名，邏輯不變。
+        let hasUnsafeScalars = fingerprint.unicodeScalars.contains {
             CharacterSet.whitespacesAndNewlines.contains($0)
                 || CharacterSet.controlCharacters.contains($0)
                 || (0x200B...0x200F).contains($0.value)
@@ -2880,7 +2892,7 @@ enum NotificationHelper {
                 || (0x2066...0x2069).contains($0.value)
                 || $0.value == 0xFEFF || $0.value == 0x00AD
         }
-        guard fingerprint.count > 128 || unsafe else {
+        guard fingerprint.count > 128 || hasUnsafeScalars else {
             return fingerprint
         }
         return "fp-" + stableHashHex(fingerprint)
@@ -7339,7 +7351,9 @@ enum LocalAIAnswer {
                                   ("呢月", "呢個月"),
                                   // Round107：「前月」簡寫
                                   // 同理補「個」。
-                                  ("前月", "前個月")]
+                                  ("前月", "前個月"),
+                                  // Round115：「下月」簡寫同理。
+                                  ("下月", "下個月")]
         where folded.contains(shorthand)
             && !folded.contains(full) {
             folded = folded.replacingOccurrences(
@@ -12175,6 +12189,14 @@ enum LocalAIAnswer {
         // 「今年今個月…」嘅今年搶走今個月範圍。
         let mentionsMonth = query.contains("今個月") || query.contains("呢個月")
             || query.contains("本月") || query.contains("上個月")
+            // Overnight round111 final fuzz：前個月／上上個月
+            // 都係月份範圍，唔好俾星期／今年分支搶走。
+            || query.contains("前個月") || query.contains("上上個月")
+            || query.contains("month before last")
+            // Overnight round115 fuzz2：「下個月／next
+            // month」都係月份範圍，唔好俾星期／今年搶走。
+            || query.contains("下個月")
+            || query.contains("next month")
             || query.contains("this month") || query.contains("last month")
         let calendar = Calendar.current
         let todayStart = calendar.startOfDay(for: now)
@@ -12209,10 +12231,44 @@ enum LocalAIAnswer {
                                labelZh: "今日", labelEn: "Today",
                                labelLowerEn: "today")
         }
+        // Overnight round115 fuzz2：「聽日／後日使幾多」
+        // 以前冇明確範圍跌入今個月總額，預約／定期交易
+        // 明明有數都答錯標籤同數字。
+        if query.contains("後日") || query.contains("後天")
+            || query.contains("day after tomorrow") {
+            let start = calendar.date(byAdding: .day, value: 2, to: todayStart) ?? todayStart
+            let end = calendar.date(byAdding: .day, value: 3, to: todayStart) ?? todayStart
+            return PeriodScope(start: start, end: end,
+                               labelZh: "後日",
+                               labelEn: "Day after tomorrow",
+                               labelLowerEn: "the day after tomorrow")
+        }
+        if query.contains("聽日") || query.contains("明日")
+            || query.contains("明天")
+            || containsEnglish(query, "tomorrow") {
+            let end = calendar.date(byAdding: .day, value: 2, to: todayStart) ?? todayStart
+            return PeriodScope(start: tomorrowStart, end: end,
+                               labelZh: "聽日", labelEn: "Tomorrow",
+                               labelLowerEn: "tomorrow")
+        }
         if mentionsMonth { return nil }
         let weekday = calendar.component(.weekday, from: todayStart)
         let monday = calendar.date(byAdding: .day, value: -((weekday + 5) % 7),
                                    to: todayStart) ?? todayStart
+        // Overnight round111 final fuzz：「前個星期／
+        // 上上星期／week before last」以前含「上星期」
+        // 子串，答咗上星期數。要排喺上星期之前。
+        if query.contains("前個星期") || query.contains("前星期")
+            || query.contains("上上個星期")
+            || query.contains("上上星期")
+            || query.contains("week before last") {
+            let start = calendar.date(byAdding: .day, value: -14, to: monday) ?? monday
+            let end = calendar.date(byAdding: .day, value: -7, to: monday) ?? monday
+            return PeriodScope(start: start, end: end,
+                               labelZh: "前個星期",
+                               labelEn: "Week before last",
+                               labelLowerEn: "the week before last")
+        }
         if query.contains("上個星期") || query.contains("上星期")
             || query.contains("上週") || query.contains("上周")
             || query.contains("last week") {
@@ -12230,7 +12286,30 @@ enum LocalAIAnswer {
                                labelZh: "今個星期", labelEn: "This week",
                                labelLowerEn: "this week")
         }
+        // Overnight round115 fuzz2：「下個星期」同理
+        // 以前跌入今個月總額。
+        if query.contains("下個星期") || query.contains("下星期")
+            || query.contains("下週") || query.contains("下周")
+            || query.contains("next week") {
+            let start = calendar.date(byAdding: .day, value: 7, to: monday) ?? monday
+            let end = calendar.date(byAdding: .day, value: 14, to: monday) ?? monday
+            return PeriodScope(start: start, end: end,
+                               labelZh: "下個星期", labelEn: "Next week",
+                               labelLowerEn: "next week")
+        }
         let year = calendar.component(.year, from: now)
+        // Overnight round111 final fuzz：「前年／上上年／
+        // year before last」以前「上上年」含「上年」子串
+        // 答咗去年數、「前年」就跌入今個月。要排去年之前。
+        if query.contains("前年") || query.contains("上上年")
+            || query.contains("year before last") {
+            let start = calendar.date(from: DateComponents(year: year - 2, month: 1, day: 1)) ?? todayStart
+            let end = calendar.date(from: DateComponents(year: year - 1, month: 1, day: 1)) ?? todayStart
+            return PeriodScope(start: start, end: end,
+                               labelZh: "前年",
+                               labelEn: "Year before last",
+                               labelLowerEn: "the year before last")
+        }
         if query.contains("去年") || query.contains("上年")
             || query.contains("last year") {
             let start = calendar.date(from: DateComponents(year: year - 1, month: 1, day: 1)) ?? todayStart
@@ -12245,6 +12324,15 @@ enum LocalAIAnswer {
             return PeriodScope(start: start, end: tomorrowStart,
                                labelZh: "今年", labelEn: "This year",
                                labelLowerEn: "this year")
+        }
+        // Overnight round115 fuzz2：「明年／下年」同理。
+        if query.contains("明年") || query.contains("下年")
+            || query.contains("next year") {
+            let start = calendar.date(from: DateComponents(year: year + 1, month: 1, day: 1)) ?? todayStart
+            let end = calendar.date(from: DateComponents(year: year + 2, month: 1, day: 1)) ?? todayStart
+            return PeriodScope(start: start, end: end,
+                               labelZh: "明年", labelEn: "Next year",
+                               labelLowerEn: "next year")
         }
         return nil
     }
@@ -12404,16 +12492,25 @@ enum LocalAIAnswer {
         let en = AppLanguage.isEnglish
         // Overnight round107 final fuzz：「前個月」以前
         // monthOffset 跌 0，答咗今個月數標籤都錯。
+        // Overnight round111 final fuzz：「上上個月」含
+        // 「上個月」子串，以前 offset -1 答咗上個月數。
+        // Overnight round115 fuzz2：「下個月」以前
+        // offset 跌 0 答咗今個月數。
         let monthOffset = query.contains("前個月")
+            || query.contains("上上個月")
             || query.contains("month before last") ? -2
-            : (query.contains("上個月") || query.contains("last month") ? -1 : 0)
+            : (query.contains("上個月") || query.contains("last month") ? -1
+               : (query.contains("下個月")
+                  || query.contains("next month") ? 1 : 0))
         let month = LedgerFormat.month(byAdding: monthOffset, to: now)
         let monthLabel = monthOffset == 0 ? (en ? "This month" : "今個月")
             : (monthOffset == -1 ? (en ? "Last month" : "上個月")
-               : (en ? "Month before last" : "前個月"))
+               : (monthOffset == 1 ? (en ? "Next month" : "下個月")
+                  : (en ? "Month before last" : "前個月")))
         let monthLabelLower = monthOffset == 0 ? (en ? "this month" : "今個月")
             : (monthOffset == -1 ? (en ? "last month" : "上個月")
-               : (en ? "the month before last" : "前個月"))
+               : (monthOffset == 1 ? (en ? "next month" : "下個月")
+                  : (en ? "the month before last" : "前個月")))
         let confirmed = LedgerStats.confirmed(transactions, in: month)
         // 轉賬唔計入支出／收入；八達通增值類交易（merchant 含 Octopus / 八達通 + direction transfer）
         // 亦係轉賬，已經喺呢度一併過濾。退款係收入方向：唔扣支出總額，入收入。
