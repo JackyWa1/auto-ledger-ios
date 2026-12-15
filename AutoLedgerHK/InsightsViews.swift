@@ -108,6 +108,12 @@ enum TrendCalculator {
 
     /// 週一做一週起點。
     static func mondayOfWeek(containing date: Date, calendar: Calendar = .current) -> Date {
+        // Round206 fuzz：NaN／inf 日期（損壞備份／直入）以前
+        // 週起點跟住 NaN，趨勢／預算／每週卡窗口全部對唔上
+        // 任何交易靜靜變零；壞值跌今日嗰週，同 web mondayOf
+        // round206 一把尺。
+        let date = date.timeIntervalSinceReferenceDate.isFinite
+            ? date : Date()
         let day = calendar.startOfDay(for: date)
         let weekday = calendar.component(.weekday, from: day) // 1 = 星期日
         let daysFromMonday = (weekday + 5) % 7

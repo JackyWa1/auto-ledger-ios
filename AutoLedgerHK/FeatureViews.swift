@@ -1271,7 +1271,21 @@ extension WidgetSnapshot.QueuedAction: Decodable {
                            // 31/02/2026／真垃圾照舊哨兵。
                            "dd/MM/yyyy HH:mm:ss",
                            "dd/MM/yyyy HH:mm",
-                           "dd/MM/yyyy"] {
+                           "dd/MM/yyyy",
+                           // Round207：排隊日期香港日-月-年
+                           // 橫線寫法（"01-12-2026
+                           // 09:00:00"，其他工具轉手
+                           // defaults；月結單／Ching 日期
+                           // 一早認 dd-MM-yyyy）以前格式
+                           // 表得年行先橫線，跌 -1 哨兵，
+                           // 成個排隊確認俾拒，widget 已
+                           // 樂觀移除嗰筆。香港解法日行先
+                           // （唔估美式），冇時區當香港
+                           // 時間＋回讀驗證同上；
+                           // 31-02-2026／真垃圾照舊哨兵。
+                           "dd-MM-yyyy HH:mm:ss",
+                           "dd-MM-yyyy HH:mm",
+                           "dd-MM-yyyy"] {
                 let formatter = DateFormatter()
                 formatter.locale = Locale(
                     identifier: "en_US_POSIX")

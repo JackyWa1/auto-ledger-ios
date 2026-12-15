@@ -3145,6 +3145,16 @@ enum NotificationHelper {
                     // 後面睇唔到名。剝走 180E，淨呢個字
                     // 元行 fallback 名；正常商戶名不變。
                     && scalar.value != 0x180E
+                    // Round207：通知顯示名蒙古文自由變體
+                    // 選擇符（U+180B–180D／180F，AI 消毒
+                    // 一早剝）以前唔剝——淨 FVS 嘅商戶
+                    // 實質空白檢查亦唔包，通知出「支出
+                    // HK$68.00・」後面睇唔到名。剝走
+                    // 180B–180D／180F，淨 FVS 行 fallback
+                    // 名；正常商戶名不變。
+                    && !(0x180B...0x180D)
+                        .contains(scalar.value)
+                    && scalar.value != 0x180F
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4450,6 +4460,16 @@ private struct BackupFlexibleDouble: Decodable {
                 .strippingInvisibleFormatCharacters(text)
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines))
+            // Round207：小數欄 unicode 負號／尾隨負號
+            // （"−1,280.50"／"1,280.50-"，試算表／
+            // 月結單會計格式；整數欄 BackupFlexibleMinor
+            // Round187 一早認）以前 Double 解唔到，預算／
+            // 匯率／回贈率欄 lossy 丟棄還原唔到。unicode
+            // 負號摺做 ASCII、尾隨負號當負數（同 Minor
+            // 同一把尺）；雙尾隨負號 "1280.50--" 照舊
+            // throw 唔估。
+            cleaned = cleaned.replacingOccurrences(
+                of: "\u{2212}", with: "-")
             if cleaned.hasSuffix("%") {
                 cleaned = String(cleaned.dropLast())
                     .trimmingCharacters(in: .whitespaces)
@@ -4511,8 +4531,15 @@ private struct BackupFlexibleDouble: Decodable {
             cleaned = cleaned.filter {
                 !$0.isWhitespace && $0 != "," && $0 != "，"
             }
+            // Round207：尾隨負號（見上）。
+            var trailingNegative = false
+            if cleaned.hasSuffix("-"), cleaned.count > 1 {
+                trailingNegative = true
+                cleaned = String(cleaned.dropLast())
+            }
             if let double = Double(cleaned), double.isFinite {
                 value = parenthesizedNegative
+                    || trailingNegative
                     ? -abs(double) : double
                 return
             }
@@ -7724,7 +7751,10 @@ enum StatementImporter {
                // Round203：R／蘭特（見 currencyCode）；
                // "R" 排 DR／CR 之後，唔好剝走 DR128
                // 嘅 R 令方向金額唔合格。
-               "(", ")", "南非蘭特", "蘭特", "R"]
+               "(", ")", "南非蘭特", "蘭特", "R",
+               // Round207：迪拉姆（見 currencyCode）。
+               "阿聯酋迪拉姆", "迪拉姆", "DIRHAMS",
+               "DIRHAM"]
         for token in tokens {
             text = text.replacingOccurrences(of: token, with: "")
         }
@@ -8343,6 +8373,15 @@ enum StatementImporter {
         // 已正規化＋貨幣後綴，唔使升世代；v5 舊
         // token 表不變，舊庫照擋再匯入。
         if lower.contains("蘭特") { return "ZAR" }
+        // Round207：迪拉姆符號金額以前認唔到——parser
+        // 一早認迪拉姆=AED、AI 一早認 dirham，月結單
+        // 「迪拉姆100.00」金額欄解析跌做 HKD
+        // （amountCheck 仲會成欄唔合格）、指紋貨幣後綴
+        // 又冇，金額差幾倍。v6 金額 part 已正規化＋
+        // 貨幣後綴，唔使升世代；v5 舊 token 表不變，
+        // 舊庫照擋再匯入。
+        if lower.contains("迪拉姆")
+            || lower.contains("dirham") { return "AED" }
         if trimmedUpper == "R"
             || (trimmedUpper.hasPrefix("R")
                 && trimmedUpper.dropFirst(1).first.map {
@@ -8483,6 +8522,10 @@ enum StatementImporter {
                       // Round203：R／蘭特（見上）；R$ 排
                       // R 之前，唔好將 R$100 剝剩 $100。
                       "南非蘭特", "蘭特", "R",
+                      // Round207：迪拉姆（見上）；長名
+                      // 排短名之前，唔好剝剩「阿聯酋」。
+                      "阿聯酋迪拉姆", "迪拉姆", "DIRHAMS",
+                      "DIRHAM",
                       "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",

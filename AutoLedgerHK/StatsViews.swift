@@ -58,6 +58,10 @@ struct StatsView: View {
     }
 
     private static func mondayOfWeek(containing date: Date) -> Date {
+        // Round206 fuzz：同 TrendCalculator.mondayOfWeek 一把
+        // 尺，NaN／inf 日期跌今日嗰週，唔好統計週窗口變 NaN。
+        let date = date.timeIntervalSinceReferenceDate.isFinite
+            ? date : Date()
         let calendar = Calendar.current
         let weekday = calendar.component(.weekday, from: date)
         let daysFromMonday = (weekday + 5) % 7

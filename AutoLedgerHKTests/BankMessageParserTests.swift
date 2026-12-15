@@ -1158,6 +1158,48 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("眼鏡費 HKD 12,300.00 已轉賬，鏡片訂製服務").direction, .expense)
     }
 
+    func testRound205PendingNoticesIgnored() {
+        // 試刻／試香／試吹／勘察／試打／測試／驗水／試騎／
+        // 掃描通知確認後才收費、再通知。
+        for message in [
+            "試刻通知：篆刻訂製費 HKD 28,800.00 試刻確認後才收費，試刻結果再通知",
+            "試香通知：香薰蠟燭訂製費 HKD 21,600.00 試香確認後才收費，試香結果再通知",
+            "試吹通知：玻璃吹製費 HKD 34,200.00 試吹確認後才收費，試吹結果再通知",
+            "勘察通知：無人機航拍費 HKD 45,600.00 勘察確認後才收費，勘察結果再通知",
+            "試打通知：3D打印代工費 HKD 38,400.00 試打確認後才收費，試打結果再通知",
+            "測試通知：消防檢測費 HKD 52,800.00 測試確認後才收費，測試結果再通知",
+            "驗水通知：泳池保養費 HKD 43,200.00 驗水確認後才收費，驗水結果再通知",
+            "試騎通知：馬術課程費 HKD 50,400.00 試騎確認後才收費，試騎結果再通知",
+            "掃描通知：檔案數碼化費 HKD 46,800.00 掃描確認後才收費，掃描結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真篆刻訂製費已付款／真航拍費已付款照入。
+        XCTAssertEqual(parsed("篆刻訂製費 HKD 28,800.00 已付款，手工印章篆刻").amountMinor, 2880000)
+        XCTAssertEqual(parsed("無人機航拍費 HKD 45,600.00 已付款，樓盤航拍攝影服務").amountMinor, 4560000)
+    }
+
+    func testRound205AmountAndDirection() {
+        // 總費贏每聯／每座／每爐／每航次／每層／每星期／
+        // 每節／每檔單價；新費用名已轉賬支出。
+        let cases = parsed("對聯書法費 HKD 18,000.00 已付款，9項每聯 HKD 2,000.00")
+        XCTAssertEqual(cases.amountMinor, 1800000)
+        XCTAssertEqual(cases.direction, .expense)
+        XCTAssertEqual(parsed("香薰座訂購 HKD 16,200.00 已付款，18項每座 HKD 900.00").amountMinor, 1620000)
+        XCTAssertEqual(parsed("窯爐租用費 HKD 24,000.00 已付款，12項每爐 HKD 2,000.00").amountMinor, 2400000)
+        XCTAssertEqual(parsed("航拍任務費 HKD 30,000.00 已付款，15項每航次 HKD 2,000.00").amountMinor, 3000000)
+        XCTAssertEqual(parsed("分層打印費 HKD 25,200.00 已付款，28項每層 HKD 900.00").amountMinor, 2520000)
+        XCTAssertEqual(parsed("樓層消防巡檢費 HKD 42,000.00 已付款，14項每層樓 HKD 3,000.00").amountMinor, 4200000)
+        XCTAssertEqual(parsed("泳池週期保養費 HKD 28,600.00 已付款，26項每星期 HKD 1,100.00").amountMinor, 2860000)
+        XCTAssertEqual(parsed("騎乘訓練費 HKD 36,000.00 已付款，24項每節 HKD 1,500.00").amountMinor, 3600000)
+        XCTAssertEqual(parsed("電子檔案處理費 HKD 27,000.00 已付款，30項每檔 HKD 900.00").amountMinor, 2700000)
+        let seal = parsed("篆刻費 HKD 19,200.00 已轉賬，手工印章篆刻")
+        XCTAssertEqual(seal.amountMinor, 1920000)
+        XCTAssertEqual(seal.direction, .expense)
+        XCTAssertEqual(parsed("航拍費 HKD 30,400.00 已轉賬，樓盤航拍攝影服務").direction, .expense)
+        XCTAssertEqual(parsed("數碼化費 HKD 31,200.00 已轉賬，企業檔案掃描數碼化").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
