@@ -2036,6 +2036,13 @@ enum AccountBalanceCalculator {
     }
 
     static func resetPeriodStart(schedule: String, referenceDate: Date, calendar: Calendar = .current) -> Date? {
+        // Round214 fuzz：referenceDate 非有限（NaN／inf）以前
+        // daily 回 NaN 起點、monthly／yearly 回 nil 令重置
+        // 戶口靜靜變唔重置；同 web 錨點／TrendCalculator
+        // .windowStart round210 一把尺，壞值跌今日。
+        let referenceDate = referenceDate
+            .timeIntervalSinceReferenceDate.isFinite
+            ? referenceDate : Date()
         switch normalizedResetSchedule(schedule) {
         case "daily": return calendar.startOfDay(for: referenceDate)
         case "monthly": return calendar.date(from: calendar.dateComponents([.year, .month], from: referenceDate))
@@ -2052,6 +2059,13 @@ enum AccountBalanceCalculator {
         hiddenAccounts: [String] = FeatureStore.hiddenAccounts,
         calendar: Calendar = .current
     ) -> [Balance] {
+        // Round214 fuzz：referenceDate 非有限以前
+        // createdAt <= NaN 全 false，全部交易跌出結餘
+        // （淨資產靜靜得返期初）；壞值跌今日，同
+        // resetPeriodStart 一把尺。
+        let referenceDate = referenceDate
+            .timeIntervalSinceReferenceDate.isFinite
+            ? referenceDate : Date()
         // ContinuousRound8：totals 以身份 key 入帳，顯示名另表
         // 登記。登記優先序：knownAccounts（preset＋自訂清單，
         // 用戶自己入嘅寫法）＞期初 key（排序後第一個，唔受
@@ -3164,6 +3178,18 @@ enum NotificationHelper {
                     // fallback，正常商戶名不變。
                     && !(0x2060...0x2064)
                         .contains(scalar.value)
+                    // Round215：通知顯示名零寬空格／
+                    // BOM／soft hyphen（U+200B／FEFF／
+                    // 00AD，實質空白檢查一早包、AI 消毒
+                    // 一早剝）以前夾喺名入面唔剝——
+                    // collapsed 原樣帶住，soft hyphen
+                    // 斷行嗰陣仲會出個假連字號。剝走
+                    // 三者，淨呢啲字元照舊 fallback；
+                    // ZWJ／ZWNJ 保留（emoji／阿拉伯文
+                    // 商戶名唔拆散，Round55 設計）。
+                    && scalar.value != 0x200B
+                    && scalar.value != 0xFEFF
+                    && scalar.value != 0x00AD
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4490,14 +4516,21 @@ private struct BackupFlexibleDouble: Decodable {
             // 回贈率欄 lossy 丟棄還原唔到。DR 當負數、
             // CR 當正數剝走尾標（前面要係數字／括號，
             // "1280.50DRAGON" 唔誤中照舊 throw）。
+            // Round215：小數欄帶點 DR.／CR. 尾標
+            // （"1,280.50 DR."／"68.50CR."，月結單
+            // amountValue 一早認帶點寫法）以前尾標
+            // 表得冇點版，Double 解唔到 lossy 丟棄。
+            // 帶點版排冇點版之前剝，前面要數字／
+            // 括號同一把尺，英文字尾巴照舊 throw。
             var debitNegative = false
-            for marker in ["DR", "CR"]
+            for marker in ["DR.", "CR.", "DR", "CR"]
             where cleaned.uppercased().hasSuffix(marker) {
-                let body = String(cleaned.dropLast(2))
+                let body = String(
+                    cleaned.dropLast(marker.count))
                     .trimmingCharacters(in: .whitespaces)
                 if let last = body.last,
                    last.isNumber || last == ")" {
-                    debitNegative = marker == "DR"
+                    debitNegative = marker.hasPrefix("DR")
                     cleaned = body
                 }
                 break
@@ -4637,14 +4670,20 @@ private struct BackupFlexibleMinor: Decodable {
             // Int／Double 都解唔到，成份備份拒絕、交易
             // 全部還原唔到。DR 當負數、CR 當正數剝走
             // 尾標（前面要係數字／括號，唔誤中英文字）。
+            // Round215：整數欄帶點 DR.／CR. 尾標
+            // （"12,800 DR."／"6800CR."，同
+            // BackupFlexibleDouble 一把尺）以前尾標
+            // 表得冇點版，成份備份拒絕。帶點版排
+            // 冇點版之前剝，唔誤中英文字。
             var debitNegative = false
-            for marker in ["DR", "CR"]
+            for marker in ["DR.", "CR.", "DR", "CR"]
             where cleaned.uppercased().hasSuffix(marker) {
-                let body = String(cleaned.dropLast(2))
+                let body = String(
+                    cleaned.dropLast(marker.count))
                     .trimmingCharacters(in: .whitespaces)
                 if let last = body.last,
                    last.isNumber || last == ")" {
-                    debitNegative = marker == "DR"
+                    debitNegative = marker.hasPrefix("DR")
                     cleaned = body
                 }
                 break
@@ -7804,7 +7843,11 @@ enum StatementImporter {
                // Round211：៛／瑞爾（見 currencyCode）；
                // 長名排短名之前。
                "៛", "柬埔寨瑞爾", "瑞爾", "RIELS",
-               "RIEL"]
+               "RIEL",
+               // Round215：৳／塔卡（見 currencyCode）；
+               // 長名排短名之前。
+               "৳", "孟加拉塔卡", "塔卡", "TAKAS",
+               "TAKA"]
         for token in tokens {
             text = text.replacingOccurrences(of: token, with: "")
         }
@@ -8441,6 +8484,20 @@ enum StatementImporter {
         // 表不變，舊庫照擋再匯入。
         if lower.contains("៛") || lower.contains("瑞爾")
             || lower.contains("riel") { return "KHR" }
+        // Round215：৳／塔卡符號金額以前認唔到——AI
+        // 一早認 taka=BDT、後備匯率一早有 BDT，月結
+        // 單「৳100.00」／「塔卡100.00」金額欄解析跌
+        // 做 HKD（amountCheck 仲會成欄唔合格）、指紋
+        // 貨幣後綴又冇，金額差十幾倍。taka 要成字
+        // 先算，Takashimaya 唔誤中；v6 金額 part 已
+        // 正規化＋貨幣後綴，唔使升世代，v5 舊 token
+        // 表不變，舊庫照擋再匯入。
+        if lower.contains("৳") || lower.contains("塔卡")
+            || lower.range(
+                of: "(?<![a-z])takas?(?![a-z])",
+                options: .regularExpression) != nil {
+            return "BDT"
+        }
         if trimmedUpper == "R"
             || (trimmedUpper.hasPrefix("R")
                 && trimmedUpper.dropFirst(1).first.map {
@@ -8588,6 +8645,9 @@ enum StatementImporter {
                       // Round211：៛／瑞爾（見上）。
                       "៛", "柬埔寨瑞爾", "瑞爾", "RIELS",
                       "RIEL",
+                      // Round215：৳／塔卡（見上）。
+                      "৳", "孟加拉塔卡", "塔卡", "TAKAS",
+                      "TAKA",
                       "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",

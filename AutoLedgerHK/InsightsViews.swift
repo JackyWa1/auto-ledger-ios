@@ -401,6 +401,13 @@ enum BudgetCalculator {
         doubleWeekSpentMinor: Double? = nil,
         doubleTodaySpentMinor: Double? = nil
     ) -> Result {
+        // Round214 fuzz：referenceDate 非有限以前
+        // daysInMonth 跌 30、dayOfMonth 壞值令剩餘日數
+        // 亂、週窗口 mondayOfWeek round206 跌今日但
+        // 月份日數跟 NaN，兩邊對唔上；壞值跌今日。
+        let referenceDate = referenceDate
+            .timeIntervalSinceReferenceDate.isFinite
+            ? referenceDate : Date()
         // Overnight round34：負月預算（損壞 defaults／備份）以前
         // 計出負週／日預算兼 remaining 更負；冇預算就係 0。
         let monthlyBudgetMinor = max(0, monthlyBudgetMinor)
@@ -483,6 +490,12 @@ enum BudgetCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Result {
+        // Round214：同純邏輯版一把尺，壞 referenceDate
+        // 跌今日，唔好 monthStart 跌 todayStart 但
+        // weekStart／todayStart 跟 NaN 各行各路。
+        let referenceDate = referenceDate
+            .timeIntervalSinceReferenceDate.isFinite
+            ? referenceDate : Date()
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         // Round7：共用 budgetDisplayMinor（四捨五入＋封頂）——以前
         // 損壞備份嘅天文數字預算會令 Int() 溢出 crash 統計頁。

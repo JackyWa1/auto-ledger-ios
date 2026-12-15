@@ -1241,6 +1241,47 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("帆船費 HKD 31,200.00 已轉賬，帆船出海租賃服務").direction, .expense)
     }
 
+    func testRound213PendingNoticesIgnored() {
+        // 試鍛／試編／試漆／試抄／試染／試浪／試射／試劍／
+        // 試槳通知確認後才收費、再通知。
+        for message in [
+            "試鍛通知：銀器訂製費 HKD 26,400.00 試鍛確認後才收費，試鍛結果再通知",
+            "試編通知：竹編訂製費 HKD 19,800.00 試編確認後才收費，試編結果再通知",
+            "試漆通知：漆器訂製費 HKD 32,400.00 試漆確認後才收費，試漆結果再通知",
+            "試抄通知：造紙課程費 HKD 25,200.00 試抄確認後才收費，試抄結果再通知",
+            "試染通知：染布課程費 HKD 23,400.00 試染確認後才收費，試染結果再通知",
+            "試浪通知：沖浪課程費 HKD 39,600.00 試浪確認後才收費，試浪結果再通知",
+            "試射通知：射箭課程費 HKD 34,200.00 試射確認後才收費，試射結果再通知",
+            "試劍通知：擊劍課程費 HKD 46,800.00 試劍確認後才收費，試劍結果再通知",
+            "試槳通知：獨木舟租賃費 HKD 30,600.00 試槳確認後才收費，試槳結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真銀器訂製費已付款／真獨木舟租賃費已付款照入。
+        XCTAssertEqual(parsed("銀器訂製費 HKD 26,400.00 已付款，手工銀器鍛造訂製").amountMinor, 2640000)
+        XCTAssertEqual(parsed("獨木舟租賃費 HKD 30,600.00 已付款，獨木舟出海租賃服務").amountMinor, 3060000)
+    }
+
+    func testRound213AmountAndDirection() {
+        // 總費贏每件／每籃／每道／每刀／每缸／每靶／每局／
+        // 每航段單價；新費用名已轉賬支出。
+        let silver = parsed("銀器拋光費 HKD 16,800.00 已付款，14項每件銀器 HKD 1,200.00")
+        XCTAssertEqual(silver.amountMinor, 1680000)
+        XCTAssertEqual(silver.direction, .expense)
+        XCTAssertEqual(parsed("竹籃編織費 HKD 16,200.00 已付款，18項每籃 HKD 900.00").amountMinor, 1620000)
+        XCTAssertEqual(parsed("漆器髹漆費 HKD 25,200.00 已付款，14項每道漆 HKD 1,800.00").amountMinor, 2520000)
+        XCTAssertEqual(parsed("手工紙批發費 HKD 21,600.00 已付款，18項每刀紙 HKD 1,200.00").amountMinor, 2160000)
+        XCTAssertEqual(parsed("染缸租用費 HKD 18,000.00 已付款，15項每缸 HKD 1,200.00").amountMinor, 1800000)
+        XCTAssertEqual(parsed("射箭靶場費 HKD 25,200.00 已付款，14項每靶 HKD 1,800.00").amountMinor, 2520000)
+        XCTAssertEqual(parsed("擊劍對練費 HKD 33,600.00 已付款，14項每局 HKD 2,400.00").amountMinor, 3360000)
+        XCTAssertEqual(parsed("獨木舟航段費 HKD 23,400.00 已付款，13項每航段 HKD 1,800.00").amountMinor, 2340000)
+        let silverFee = parsed("銀器費 HKD 17,600.00 已轉賬，手工銀器鍛造訂製")
+        XCTAssertEqual(silverFee.amountMinor, 1760000)
+        XCTAssertEqual(silverFee.direction, .expense)
+        XCTAssertEqual(parsed("造紙費 HKD 16,800.00 已轉賬，手工造紙體驗課程").direction, .expense)
+        XCTAssertEqual(parsed("獨木舟費 HKD 20,400.00 已轉賬，獨木舟出海租賃服務").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

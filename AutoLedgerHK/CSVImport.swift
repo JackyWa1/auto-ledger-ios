@@ -2419,6 +2419,15 @@ enum ChingCSVImporter {
         // 保留／拒，字串金額照舊拒（Round43）。
         case "៛", "瑞爾", "柬埔寨瑞爾",
              "RIEL", "RIELS": return "KHR"
+        // Round215：৳／塔卡貨幣寫法（AI／月結單一早
+        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
+        // 正規化以前認唔到）——Ching「৳」原樣存做
+        // currencyCode 換算認唔到，Watch「৳」成份
+        // payload 拒絕入唔到帳。trimmed 已
+        // uppercased，taka 寫做 TAKA；真未知照舊
+        // 保留／拒，字串金額照舊拒（Round43）。
+        case "৳", "塔卡", "孟加拉塔卡",
+             "TAKA", "TAKAS": return "BDT"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"
