@@ -203,7 +203,7 @@ final class OvernightRound67StatsBudgetFuzz5Tests: XCTestCase {
         XCTAssertEqual(
             StatsChartMath.compactAmount(
                 totalMinor: -150000, displayCurrency: "JPY"),
-            "$-150K")
+            "-$150K")
     }
 
     func testSegmentHeightsSumToBarHeight() {

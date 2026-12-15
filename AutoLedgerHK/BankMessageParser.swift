@@ -567,6 +567,15 @@ enum BankMessageParser {
         if isRound165PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係逾期／審批／待付款／抽籤／估價／候補狀態通知，未有實際交易，已忽略", "Looks like an overdue / approval / unpaid / ballot / quote / waitlist status notice — ignored")), .failedOrDue)
         }
+        // Round169 corpus24：預約待確認確認後才收取訂金／
+        // 成績未公布不予退還／活動延期將安排改期或退款請
+        // 選擇／買家付款託管保管中確認寄出後才放款／二手
+        // 估價僅供參考未成交／課金優惠限時推廣／面試預約
+        // 確認夾已於預約時繳付（舊數重提），錢未郁（或已
+        // 喺之前入過）以前靜默入帳。
+        if isRound169PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係預約／未公布／延期／託管／估價／推廣狀態通知，未有實際交易，已忽略", "Looks like a booking / unpublished / postponed / escrow / valuation / promo status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2256,6 +2265,22 @@ enum BankMessageParser {
                                "轉入", "转入"]),
            !containsAny(lower, ["俾家人", "俾內地家人",
                                 "收款人"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        // Round169 corpus24 方向：平台積分兌現已存入錢包
+        // 係收入（以前 Swift transfer）；二手平台錢包提現
+        // 存入銀行係自己錢搬移 transfer。
+        if containsAny(lower, ["積分兌現", "积分兑现",
+                               "里數兌現", "里数兑现"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["二手平台提現", "二手平台提现",
+                               "平台錢包提現", "平台钱包提现"]),
+           containsAny(lower, ["已存入你的銀行", "已存入银行",
+                               "已存入你的銀行戶口"]) {
             direction = .transfer
             directionAmbiguous = false
         }
@@ -7804,6 +7829,15 @@ enum BankMessageParser {
             (containsAny(fullLower, ["戲票", "戏票"])
                 && containsAny(fullLower, ["已付款", "付款成功"])
                 ? ["戲票", "戏票"] : [], 40),
+            // Round169 corpus24 金額：每日／每晚／每堂等
+            // 單位價係明細唔係入帳額（託兒總費已付款夾
+            // 每日單價以前揀單價，單價繼承前面完成字眼
+            // 加分）；淨單位價一個金額扣完分仍可入帳。
+            (containsAny(fullLower, ["每日", "每晚", "每堂",
+                                     "每位", "每張", "每罐",
+                                     "每小時", "每小时"])
+                ? ["每日", "每晚", "每堂", "每位", "每張",
+                   "每罐", "每小時", "每小时"] : [], -80),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -22268,6 +22302,77 @@ enum BankMessageParser {
                                "才會扣款", "才会扣款",
                                "確認後才", "确认后才"]),
            !completed {
+            return true
+        }
+        return false
+    }
+
+    /// Round169 corpus24：錢未郁狀態通知——(a) 預約待
+    /// 確認確認後才收取訂金；(b) 成績未公布報名費不予
+    /// 退還；(c) 活動延期將安排改期或退款請選擇；(d)
+    /// 買家付款託管保管中確認寄出後才放款；(e) 二手估價
+    /// 僅供參考未成交；(f) 課金優惠充值送禮限時推廣；
+    /// (g) 面試預約確認夾已於預約時繳付（舊數重提防
+    /// 重複入帳）。真完成字眼放行（g 除外，本身就係
+    /// 重提舊完成數）。
+    private static func isRound169PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取"])
+        if containsAny(lower, ["預約待確認", "预约待确认",
+                               "待確認預約", "待确认预约"]),
+           containsAny(lower, ["確認後才", "确认后才",
+                               "才會收取", "才会收取",
+                               "預計費用", "预计费用"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["成績未公布", "成绩未公布",
+                               "結果未公布", "结果未公布"]),
+           containsAny(lower, ["不予退還", "不予退还",
+                               "報名費", "报名费"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["延期", "改期"]),
+           containsAny(lower, ["將安排改期或退款",
+                               "将安排改期或退款",
+                               "改期或退款", "請選擇",
+                               "请选择"]),
+           !containsAny(lower, ["已退回", "退款成功",
+                                "已存入", "已入賬",
+                                "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["託管", "托管", "escrow"]),
+           containsAny(lower, ["保管中", "才會放款",
+                               "才会放款", "確認寄出後",
+                               "确认寄出后"]),
+           !containsAny(lower, ["已放款", "已存入", "已入賬",
+                                "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["估價", "估价", "估值"]),
+           containsAny(lower, ["僅供參考", "仅供参考",
+                               "未成交", "尚未成交"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["課金優惠", "课金优惠",
+                               "充值優惠", "充值优惠"]),
+           containsAny(lower, ["限時推廣", "限时推广",
+                               "送額外", "送额外"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["預約確認", "预约确认"]),
+           containsAny(lower, ["已於預約時繳付",
+                               "已于预约时缴付",
+                               "已於預約時付款",
+                               "已于预约时付款"]) {
             return true
         }
         return false

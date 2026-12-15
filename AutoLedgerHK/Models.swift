@@ -2855,7 +2855,12 @@ extension TransactionImporter {
            !isBlankMergedField(loser.rawMessage) {
             keeper.rawMessage = loser.rawMessage
         }
-        if keeper.hkdMinor == 0 && loser.hkdMinor > 0 {
+        // Round171：keeper hkdMinor／cashbackMinor 係負數
+        // （損壞匯入寫入，唔係 0=冇）以前 ==0 檢查當已有
+        // 值，loser 真值隨垃圾桶唔見、keeper 留住負數
+        // 毒統計（同 Round167 空白欄同一類）。非正數當
+        // 空欄填 loser 正值；keeper 正值唔俾蓋走。
+        if keeper.hkdMinor <= 0 && loser.hkdMinor > 0 {
             keeper.hkdMinor = loser.hkdMinor
         }
         if isBlankMergedField(keeper.destinationAccount)
@@ -2881,7 +2886,8 @@ extension TransactionImporter {
                 keeper.customCategoryName = loserCustom
             }
         }
-        if keeper.cashbackMinor == 0 && loser.cashbackMinor > 0 {
+        if keeper.cashbackMinor <= 0
+            && loser.cashbackMinor > 0 {
             keeper.cashbackMinor = loser.cashbackMinor
         }
         if (keeper.receiptPhotoData?.isEmpty ?? true)
@@ -2890,6 +2896,23 @@ extension TransactionImporter {
         }
         let markers = ["定期交易自動產生", "已合併重複通知",
                        "已退款配對", "退款配對"]
+        // Round171：備註去重以前用 keeper.note.contains
+        // 子串比——loser 用戶段「旅行」係 keeper 段
+        // 「旅行團」嘅子串就當已存在，成段隨垃圾桶唔見。
+        // 改逐段身份比（簡繁／大小寫變體都算同一段，
+        // 唔重複搬）；keeper 備註實質空白（唔係空字串）
+        // 亦唔好砌出「  ・段」。
+        func keeperNoteHasSegment(_ segment: String) -> Bool {
+            let key = LedgerSearch.identityKey(segment)
+            return keeper.note.components(
+                separatedBy: CharacterSet(
+                    charactersIn: "・;；\n"))
+                .contains {
+                    LedgerSearch.identityKey(
+                        $0.trimmingCharacters(
+                            in: .whitespacesAndNewlines)) == key
+                }
+        }
         for segment in loser.note.components(
             separatedBy: CharacterSet(charactersIn: "・;；\n")) {
             let trimmed = segment.trimmingCharacters(
@@ -2898,8 +2921,9 @@ extension TransactionImporter {
                   !markers.contains(where: {
                       noteHasMarker(trimmed, $0)
                   }),
-                  !keeper.note.contains(trimmed) else { continue }
-            keeper.note = keeper.note.isEmpty
+                  !keeperNoteHasSegment(trimmed) else { continue }
+            keeper.note = keeper.note.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty
                 ? trimmed : keeper.note + "・" + trimmed
         }
         let mergedTags = TagStore.cleanedTags(

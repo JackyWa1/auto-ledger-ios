@@ -619,8 +619,20 @@ enum WidgetSnapshot {
         if first.tags != second.tags {
             return first.tags < second.tags
         }
+        // Round171：可選欄 nil 同空字串以前 ?? "" 定序
+        // 分唔開——淨差 cardLast4／sender／rawMessage
+        // 係 nil 定 "" 嘅孖生筆跟 fetch 次序，快照
+        // 編號／performer／排隊套用可以揀唔同筆
+        // （widget extension 同一份同步）。nil 排先，
+        // 之後先比真值。
+        if (first.cardLast4 == nil) != (second.cardLast4 == nil) {
+            return first.cardLast4 == nil
+        }
         if (first.cardLast4 ?? "") != (second.cardLast4 ?? "") {
             return (first.cardLast4 ?? "") < (second.cardLast4 ?? "")
+        }
+        if (first.sender == nil) != (second.sender == nil) {
+            return first.sender == nil
         }
         if (first.sender ?? "") != (second.sender ?? "") {
             return (first.sender ?? "") < (second.sender ?? "")
@@ -635,6 +647,10 @@ enum WidgetSnapshot {
             != second.aiSuggestedCategoryRaw {
             return first.aiSuggestedCategoryRaw
                 < second.aiSuggestedCategoryRaw
+        }
+        if (first.rawMessage == nil)
+            != (second.rawMessage == nil) {
+            return first.rawMessage == nil
         }
         if (first.rawMessage ?? "") != (second.rawMessage ?? "") {
             return (first.rawMessage ?? "")
@@ -657,8 +673,20 @@ enum WidgetSnapshot {
         if firstTrashed != secondTrashed {
             return firstTrashed < secondTrashed
         }
-        return (first.receiptPhotoData?.count ?? -1)
-            < (second.receiptPhotoData?.count ?? -1)
+        // Round171：收據以前淨比 byte 數——同大小、
+        // 內容唔同（連中段唔同）嘅孖生筆定序跟 fetch
+        // 次序。byte 數相同再比抽樣身份（同通知
+        // receiptIdentityComponent 一把尺，widget
+        // extension 有同一份算法）。
+        let firstReceiptCount = first.receiptPhotoData?.count ?? -1
+        let secondReceiptCount = second.receiptPhotoData?.count ?? -1
+        if firstReceiptCount != secondReceiptCount {
+            return firstReceiptCount < secondReceiptCount
+        }
+        return NotificationHelper.receiptIdentityComponent(
+                first.receiptPhotoData)
+            < NotificationHelper.receiptIdentityComponent(
+                second.receiptPhotoData)
     }
 
     /// Round24：排隊動作身份。fingerprint 唔再係唯一身份——

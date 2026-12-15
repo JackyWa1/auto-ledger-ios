@@ -3330,8 +3330,14 @@ enum NotificationHelper {
             transaction.ledgerName,
             transaction.note,
             transaction.sourceRaw,
-            transaction.cardLast4 ?? "",
-            transaction.sender ?? "",
+            // Round171：可選欄 nil 同空字串以前 ?? "" 砌埋
+            // 同一身份——同 fingerprint 同毫秒、淨差
+            // cardLast4／sender／rawMessage 係 nil 定 ""
+            // 嘅兩筆真交易通知互相取代、異常 marker 當
+            // 已提醒。nil 加專屬標記同真空字串分開；
+            // hash 值再變，舊 marker 最多再提醒一次。
+            transaction.cardLast4.map { "v:" + $0 } ?? "\u{0}nil",
+            transaction.sender.map { "v:" + $0 } ?? "\u{0}nil",
             transaction.splitInfo,
             String(transaction.cashbackMinor),
             // Round155：tags 欄以前唔入身份——同
@@ -3357,7 +3363,8 @@ enum NotificationHelper {
             // 漏網。收據只計 byte 數唔 hash 成張相（身份
             // 喺預算檢查逐筆計，hash 1.5MB 太貴）；hash
             // 值再變，舊 marker 最多再提醒一次。
-            transaction.rawMessage ?? "",
+            transaction.rawMessage.map { "v:" + $0 }
+                ?? "\u{0}nil",
             // Round167：收據淨計 byte 數以前令同大小、
             // 內容唔同嘅兩張收據孖生筆身份撞埋（第二條
             // 通知取代第一條）。頭尾各抽 4KB 做穩定
@@ -3381,13 +3388,21 @@ enum NotificationHelper {
     }
 
     /// Round167：收據身份（byte 數＋頭尾抽樣 hash）。
+    /// Round171：大過 8KB 嘅收據淨差中段（總額行喺相
+    /// 中間）以前頭尾抽樣睇唔到，同大小孖生筆身份
+    /// 撞埋；加中段 4KB 抽樣，身份逐筆計仍然有界。
+    /// 細相（≤8KB）抽樣不變，舊 marker 照對得返。
     static func receiptIdentityComponent(
         _ data: Data?
     ) -> String {
         guard let data, !data.isEmpty else {
             return String(data?.count ?? -1)
         }
-        let sample = data.prefix(4096) + data.suffix(4096)
+        var sample = data.prefix(4096) + data.suffix(4096)
+        if data.count > 8192 {
+            let middleStart = (data.count - 4096) / 2
+            sample += data.dropFirst(middleStart).prefix(4096)
+        }
         return String(data.count) + "-"
             + stableHashHex(sample.map {
                 String(format: "%02x", $0)
@@ -6088,11 +6103,37 @@ enum BackupHelper {
     static func restoredFingerprint(
         for item: TransactionBackup
     ) -> String {
+        derivedRestoredFingerprint(for: item, legacy: false)
+    }
+
+    /// Round171：舊版衍生指紋（日期淨計 epoch 秒），
+    /// 還原去重做後備查舊庫用，見 restore。
+    static func legacyRestoredFingerprint(
+        for item: TransactionBackup
+    ) -> String {
+        derivedRestoredFingerprint(for: item, legacy: true)
+    }
+
+    private static func derivedRestoredFingerprint(
+        for item: TransactionBackup, legacy: Bool
+    ) -> String {
         let trimmed = item.fingerprint
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
+        // Round171：衍生指紋日期以前淨計 epoch 秒（Int
+        // 截斷）——空指紋備份同一秒 .100 同 .900 兩筆
+        // 真交易衍生同一身份，multiset 第二筆俾當重複
+        // 食咗（同 Round167 Ching v6 同一漏網，備份呢邊
+        // 補返）。非整秒計 epoch 毫秒；整秒維持秒 part，
+        // 舊衍生身份照撞得返。舊版已入庫嘅小數秒筆
+        // 存嘅係秒版身份，restore 用 legacy 後備查，
+        // 配對成功 canonicalize 做新身份，唔會重複入。
+        let epoch = item.createdAt.timeIntervalSince1970
+        let datePart = !legacy && epoch != epoch.rounded()
+            ? "ms:" + String(Int((epoch * 1000).rounded()))
+            : String(Int(epoch))
         let fields = [
-            String(Int(item.createdAt.timeIntervalSince1970)),
+            datePart,
             String(item.amountMinor),
             item.currencyCode,
             item.directionRaw,
@@ -6414,12 +6455,24 @@ enum BackupHelper {
             // 同一份備份再還原唔重複入帳。
             // 金額消毒（負數取絕對值、封頂），唔俾損壞備份毒統計。
             let itemFingerprint = restoredFingerprint(for: item)
-            if let queue = byFingerprint[itemFingerprint],
-               (consumedByFingerprint[itemFingerprint] ?? 0)
-                   < queue.count {
+            // Round171：新衍生身份查唔到先查舊秒版身份
+            // （舊版入庫嘅小數秒空指紋筆），配對成功下面
+            // canonicalize 做新身份；兩代各自 multiset
+            // 扣數，小數秒孖生筆唔會俾舊身份食埋一筆。
+            let legacyFingerprint = legacyRestoredFingerprint(
+                for: item)
+            let matchedFingerprint = [itemFingerprint,
+                                      legacyFingerprint]
+                .first {
+                    (consumedByFingerprint[$0] ?? 0)
+                        < (byFingerprint[$0]?.count ?? 0)
+                }
+            if let matchedFingerprint,
+               let queue = byFingerprint[matchedFingerprint] {
                 let consumed = consumedByFingerprint[
-                    itemFingerprint] ?? 0
-                consumedByFingerprint[itemFingerprint] = consumed + 1
+                    matchedFingerprint] ?? 0
+                consumedByFingerprint[matchedFingerprint] =
+                    consumed + 1
                 let current = queue[consumed]
                 // Round159：配對到嘅舊筆指紋可能係變體寫法
                 // （夾零寬／padded／超長原文，Round155 索引
@@ -6921,8 +6974,12 @@ enum StatementImporter {
             // 舊庫，升級後再入同一檔唔重複。
             // Round155：v4 做 current，v3／v2／v1 全部
             // 照查舊庫（previous／older／legacy）。
+            // Round171：v5 做 current，v4／v3／v2／v1 全部
+            // 照查舊庫（previous／older／oldest／legacy），
+            // 升 v5 唔會唔認舊筆再入同一檔變重複。
             let previousStatementFingerprint = statementFingerprints.previous
             let olderStatementFingerprint = statementFingerprints.older
+            let ancientStatementFingerprint = statementFingerprints.oldest
             let oldestStatementFingerprint = statementFingerprints.legacy
             let legacyFingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
             let exportedFingerprint = sanitizedExportedFingerprint(parsed.fingerprint)
@@ -6939,6 +6996,8 @@ enum StatementImporter {
                 duplicateFingerprint = previousStatementFingerprint
             } else if (remainingFingerprints[olderStatementFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = olderStatementFingerprint
+            } else if (remainingFingerprints[ancientStatementFingerprint] ?? 0) > 0 {
+                duplicateFingerprint = ancientStatementFingerprint
             } else if (remainingFingerprints[oldestStatementFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = oldestStatementFingerprint
             } else if (remainingFingerprints[legacyFingerprint] ?? 0) > 0 {
@@ -7190,7 +7249,7 @@ enum StatementImporter {
     private static func statementFingerprints(
         fields: [String]
     ) -> (current: String, previous: String, older: String,
-          legacy: String) {
+          oldest: String, legacy: String) {
         // Round151 v3：(1) 文字欄用 identityKey 正規化
         // （簡繁／全形／零寬／重音 folding，同 Ching v4
         // 指紋一把尺）——以前淨 lowercased，同一檔商戶
@@ -7211,8 +7270,18 @@ enum StatementImporter {
         // 查舊庫；代價係 v4 入庫後同一檔改做淨日期寫法
         // 再入會多一筆待確認（寧入多，唔靜默食真交易，
         // 同 Ching 指紋計 epoch 秒同一把尺）。
+        // Round171 v5：金額欄貨幣標記入指紋——v4 金額
+        // part 淨計數值＋DR/CR，「USD 100.00」同
+        // 「HKD 100.00」同日同商戶兩筆真交易指紋撞埋，
+        // 第二筆俾當重複靜靜食咗（解析嗰邊貨幣明明
+        // 分得開）。v5 金額 part 加正規化貨幣代碼
+        // （HK$／HKD 同一碼、裸 $ 當 HKD 同解析預設
+        // 一致、¥ 當 JPY）；冇標記維持 v4 part。
+        // v4／v3／v2／v1 照計做 previous／older／
+        // oldest／legacy 查舊庫。
         var pairs = fields.map {
-            field -> (v2: String, v3: String, v4: String) in
+            field -> (v2: String, v3: String, v4: String,
+                      v5: String) in
             let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
             if let date = dateValue(from: trimmed) {
                 let part = "d:" + fingerprintDateFormatter.string(from: date)
@@ -7230,16 +7299,22 @@ enum StatementImporter {
                     : "dt:" + String(Int(
                         (date.timeIntervalSince1970 * 1000)
                             .rounded()))
-                return (part, part, v4Part)
+                return (part, part, v4Part, v4Part)
             }
             if isAmountLikeField(trimmed), let amount = amountValue(from: trimmed) {
                 let hintSuffix = amount.directionHint.map {
                     $0 == .expense ? "dr" : "cr"
                 } ?? ""
+                let v4Amount = "a:" + String(
+                    format: "%.6f", amount.value) + hintSuffix
+                let currencySuffix = currencyCode(from: trimmed)
+                    .map { ":" + $0 }
+                    ?? (trimmed.contains("$") ? ":HKD" : "")
                 return (
                     "a:" + String(format: "%.2f", amount.value) + hintSuffix,
                     "a:" + String(format: "%.3f", amount.value) + hintSuffix,
-                    "a:" + String(format: "%.6f", amount.value) + hintSuffix)
+                    v4Amount,
+                    v4Amount + currencySuffix)
             }
             let old = trimmed.lowercased()
                 .components(separatedBy: .whitespacesAndNewlines)
@@ -7249,10 +7324,10 @@ enum StatementImporter {
                 .components(separatedBy: .whitespacesAndNewlines)
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
-            return (old, new, new)
+            return (old, new, new, new)
         }
         while pairs.last?.v2 == "" && pairs.last?.v3 == ""
-            && pairs.last?.v4 == "" {
+            && pairs.last?.v4 == "" && pairs.last?.v5 == "" {
             pairs.removeLast()
         }
         // Overnight round32：欄位加長度前綴，商戶／備註含
@@ -7266,10 +7341,12 @@ enum StatementImporter {
         let oldParts = pairs.map { $0.v2 }
         return (
             current: BankMessageParser.fingerprint(
-                for: "statement-v4|" + canonical(pairs.map { $0.v4 })),
+                for: "statement-v5|" + canonical(pairs.map { $0.v5 })),
             previous: BankMessageParser.fingerprint(
-                for: "statement-v3|" + canonical(pairs.map { $0.v3 })),
+                for: "statement-v4|" + canonical(pairs.map { $0.v4 })),
             older: BankMessageParser.fingerprint(
+                for: "statement-v3|" + canonical(pairs.map { $0.v3 })),
+            oldest: BankMessageParser.fingerprint(
                 for: "statement-v2|" + canonical(oldParts)),
             legacy: BankMessageParser.fingerprint(
                 for: "statement|" + oldParts.joined(separator: "|")))
@@ -14842,8 +14919,10 @@ struct WatchExpensePayload: Equatable {
         // duplicate，第二筆靜靜唔見。封頂跟匯入商戶
         // 上限 500，正常 Watch 商戶名遠低過，防重
         // 身份唔再俾截斷食走尾段。
-        let merchant = NotificationHelper.sanitizedDisplayName(
-            payload["watchMerchant"] as? String ?? "")
+        let sanitizedMerchant = NotificationHelper
+            .sanitizedDisplayName(
+                payload["watchMerchant"] as? String ?? "")
+        let merchant = sanitizedMerchant
             .map { String($0.prefix(500)) } ?? "Apple Watch"
         // Round55 fuzz3：ID 夾零寬／全形（複製貼上常見）
         // 以前驗證失敗，每次重試都俾新 UUID 做 fingerprint，
@@ -14886,7 +14965,22 @@ struct WatchExpensePayload: Equatable {
                         payload["watchExpenseID"] ?? "")
                     : rawID)
         }
-        let fingerprint = "watch-" + canonicalID
+        // Round171：商戶超過 500 字嗰陣顯示名截到 500，
+        // 頭 500 字相同、尾段先唔同嘅兩個商戶（同 ID
+        // 碰撞／改名重試）截完一模一樣，isRetryMatch
+        // 當真重試回 duplicate，第二筆靜靜唔見（同
+        // Round167 60 字截斷同一漏網，500 封頂之後
+        // 仍然存在）。超長商戶嘅 fingerprint 加全名
+        // 身份 hash：同一全名重試砌返同一 fingerprint
+        // 照去重，尾段唔同就係另一筆入新帳；正常長度
+        // fingerprint 不變，舊筆照對得返。
+        var fingerprint = "watch-" + canonicalID
+        if let sanitizedMerchant,
+           sanitizedMerchant.count > 500 {
+            fingerprint += "-m" + NotificationHelper
+                .stableHashHex(LedgerSearch.identityKey(
+                    sanitizedMerchant))
+        }
         return WatchExpensePayload(amountMinor: amountMinor, currencyCode: currencyCode,
                                    merchant: merchant, fingerprint: fingerprint)
     }

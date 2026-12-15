@@ -272,12 +272,12 @@ final class OvernightRound78StatsBudgetFuzz6Tests: XCTestCase {
         XCTAssertEqual(
             StatsChartMath.compactAmount(
                 totalMinor: -150_000_000, displayCurrency: "HKD"),
-            "$-1.5M")
+            "-$1.5M")
         // K 級舊行為不變。
         XCTAssertEqual(
             StatsChartMath.compactAmount(
                 totalMinor: -150000, displayCurrency: "JPY"),
-            "$-150K")
+            "-$150K")
     }
 
     func testSegmentHeightsDoubleAndNonFinite() {

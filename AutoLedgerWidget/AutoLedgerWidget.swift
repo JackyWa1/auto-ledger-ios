@@ -1330,6 +1330,33 @@ final class LedgerTransaction {
 }
 
 enum WidgetActionPerformer {
+    /// Round171：收據抽樣身份，同 app
+    /// NotificationHelper.receiptIdentityComponent
+    /// 同一把尺（byte 數＋頭／中／尾抽樣 FNV hash），
+    /// occurrence 定序兩邊先揀同一筆。widget target
+    /// 唔可以共用 app 檔案，呢度係同步 copy。
+    static func receiptIdentityComponent(
+        _ data: Data?
+    ) -> String {
+        guard let data, !data.isEmpty else {
+            return String(data?.count ?? -1)
+        }
+        var sample = data.prefix(4096) + data.suffix(4096)
+        if data.count > 8192 {
+            let middleStart = (data.count - 4096) / 2
+            sample += data.dropFirst(middleStart).prefix(4096)
+        }
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in sample.map({
+            String(format: "%02x", $0)
+        }).joined().utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(data.count) + "-"
+            + String(hash, radix: 16)
+    }
+
     /// 直接寫共用 store 確認／忽略；掂唔到 store 就排隊等 app 套用。
     static func perform(action: String, fingerprint rawFingerprint: String, date: Double,
                         occurrence: Int? = nil) {
@@ -1529,9 +1556,19 @@ enum WidgetActionPerformer {
                     if $0.tags != $1.tags {
                         return $0.tags < $1.tags
                     }
+                    // Round171：同 app occurrenceOrder
+                    // 一把尺——可選欄 nil 同空字串分開定序。
+                    if ($0.cardLast4 == nil)
+                        != ($1.cardLast4 == nil) {
+                        return $0.cardLast4 == nil
+                    }
                     if ($0.cardLast4 ?? "") != ($1.cardLast4 ?? "") {
                         return ($0.cardLast4 ?? "")
                             < ($1.cardLast4 ?? "")
+                    }
+                    if ($0.sender == nil)
+                        != ($1.sender == nil) {
+                        return $0.sender == nil
                     }
                     if ($0.sender ?? "") != ($1.sender ?? "") {
                         return ($0.sender ?? "")
@@ -1544,6 +1581,10 @@ enum WidgetActionPerformer {
                         != $1.aiSuggestedCategoryRaw {
                         return $0.aiSuggestedCategoryRaw
                             < $1.aiSuggestedCategoryRaw
+                    }
+                    if ($0.rawMessage == nil)
+                        != ($1.rawMessage == nil) {
+                        return $0.rawMessage == nil
                     }
                     if ($0.rawMessage ?? "")
                         != ($1.rawMessage ?? "") {
@@ -1563,8 +1604,23 @@ enum WidgetActionPerformer {
                     if firstTrashed != secondTrashed {
                         return firstTrashed < secondTrashed
                     }
-                    return ($0.receiptPhotoData?.count ?? -1)
-                        < ($1.receiptPhotoData?.count ?? -1)
+                    // Round171：同 app occurrenceOrder
+                    // 一把尺——收據 byte 數相同再比抽樣
+                    // 身份，同大小唔同相定序唔跟 fetch。
+                    let firstReceiptCount =
+                        $0.receiptPhotoData?.count ?? -1
+                    let secondReceiptCount =
+                        $1.receiptPhotoData?.count ?? -1
+                    if firstReceiptCount != secondReceiptCount {
+                        return firstReceiptCount
+                            < secondReceiptCount
+                    }
+                    return WidgetActionPerformer
+                        .receiptIdentityComponent(
+                            $0.receiptPhotoData)
+                        < WidgetActionPerformer
+                            .receiptIdentityComponent(
+                                $1.receiptPhotoData)
                 }
                 if occurrence >= 0,
                    occurrence < sameSecond.count {

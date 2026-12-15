@@ -76,7 +76,7 @@ final class OvernightRound111AllAppFinalFuzzTests: XCTestCase {
             displayCurrency: "HKD"), "$1P")
         XCTAssertEqual(StatsChartMath.compactAmount(
             totalMinor: -100_000_000_000_000,
-            displayCurrency: "HKD"), "$-1T")
+            displayCurrency: "HKD"), "-$1T")
         // 既有級別不變。
         XCTAssertEqual(StatsChartMath.compactAmount(
             totalMinor: 150_000_000,

@@ -834,8 +834,14 @@ enum StatsChartMath {
             ]
             for unit in units
             where abs(dollars) >= unit.scale * 0.999995 {
+                // Round170 fuzz：負額以前出「$-1.5M」，負號
+                // 夾喺 $ 同數字中間，同 web round166 柱頂
+                // 「-$1.5M」同小額嗰邊「-12」都對唔上；
+                // 符號行先、絕對值跟後。
                 var text = String(
-                    format: "$%.2f%@", dollars / unit.scale,
+                    format: "%@$%.2f%@",
+                    dollars < 0 ? "-" : "",
+                    abs(dollars) / unit.scale,
                     unit.suffix)
                 if text.hasSuffix("0" + unit.suffix) {
                     text = String(text.dropLast(2)) + unit.suffix
@@ -1548,7 +1554,7 @@ struct AIInsightsView: View {
             statCard(title: aiMonthOffset == 0 ? t("本月支出", "Spending this month") : monthLabel + t("支出", " spending"), value: FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
             statCard(title: t("對比上月", "Vs last month"), value: hideBalances ? "****" : (previousMonthExpenseMinor > 0 ? String(format: "%+.1f%%", monthChangePercent) : t("冇紀錄", "No data")))
             statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
-            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (aiMonthOffset != 0 ? "—" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", currentMonthDoubleExpenseMinor / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set"))))
+            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (aiMonthOffset != 0 ? "—" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", BudgetCalculator.usedPercent(doubleSpentMinor: currentMonthDoubleExpenseMinor, budgetMinor: budgetDisplayMinor)) : t("未設定", "Not set")))) // Round170：同 hero 一把尺夾 0...Int.max，淨退款唔出負 %、大額唔出 inf%
         }
     }
 
@@ -1802,10 +1808,11 @@ struct AIInsightsView: View {
                 // Round154 fuzz：淨退款月 usedPercent 以前出
                 // 負數、有限大額除細預算溢出 inf 出「inf%」；
                 // 夾 0...Int.max（同分類預算 percent 一把尺）。
-                let rawUsedPercent = currentMonthDoubleExpenseMinor
-                    / Double(budgetDisplayMinor) * 100.0
-                let usedPercent = rawUsedPercent.isNaN
-                    ? 0 : max(0, min(rawUsedPercent, Double(Int.max)))
+                // Round170：抽去 BudgetCalculator.usedPercent，
+                // stat card 同 hero 共用，唔好一邊夾一邊漏。
+                let usedPercent = BudgetCalculator.usedPercent(
+                    doubleSpentMinor: currentMonthDoubleExpenseMinor,
+                    budgetMinor: budgetDisplayMinor)
                 parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + String(format: t("・用咗 %.0f%%", " · %.0f%% used"), usedPercent))
             }
         }

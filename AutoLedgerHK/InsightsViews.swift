@@ -542,6 +542,21 @@ enum BudgetCalculator {
         if budgetMinor == 0 { return doubleSpentMinor > 0 }
         return doubleSpentMinor >= Double(budgetMinor)
     }
+
+    /// Round170 fuzz：預算使用 % 文字共用一把尺。AI hero
+    /// round154 已夾 0...Int.max（淨退款負 %／有限大額除
+    /// 細預算 inf%），但同一版 stat card「預算使用」漏咗，
+    /// 照出「-13%」／「inf%」。NaN 當 0、預算 <=0 回 0
+    /// （caller 出「未設定」），同分類預算 percent 一把尺。
+    static func usedPercent(
+        doubleSpentMinor: Double, budgetMinor: Int
+    ) -> Double {
+        guard budgetMinor > 0,
+              !doubleSpentMinor.isNaN else { return 0 }
+        return max(0, min(
+            doubleSpentMinor / Double(budgetMinor) * 100.0,
+            Double(Int.max)))
+    }
 }
 
 // MARK: - 共用小元件（本檔專用）

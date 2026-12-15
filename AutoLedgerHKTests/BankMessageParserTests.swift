@@ -856,6 +856,41 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(received.direction, .income)
     }
 
+    func testRound169PendingNoticesIgnored() {
+        // 預約待確認／成績未公布不予退還／延期改期或退款／
+        // 託管保管中／估價未成交／課金優惠推廣／預約確認
+        // 重提已繳付舊數。
+        for message in [
+            "寵物寄養預約待確認：預計費用 HKD 1,050.00，確認後才會收取訂金",
+            "音樂考試成績未公布，報名費 HKD 1,380.00 不予退還",
+            "跳傘體驗因天氣延期，費用 HKD 3,880.00 將安排改期或退款，請選擇",
+            "買家付款 HKD 4,500.00 託管平台保管中，你確認寄出後才會放款",
+            "二手物品估價 HKD 4,500.00，僅供參考未成交",
+            "遊戲課金優惠：充值 HKD 648.00 送額外鑽石，限時推廣",
+            "簽證面試預約確認，申請費 HKD 1,240.00 已於預約時繳付",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真寄養費／真索償／真賣出照入。
+        XCTAssertEqual(parsed("貓酒店寄養費 HKD 1,050.00 已扣除，寄養7晚每晚 HKD 150.00").amountMinor, 105000)
+        XCTAssertEqual(parsed("寵物保險索償 HKD 3,420.00 已存入你的戶口，醫療費用總額 HKD 4,275.00").amountMinor, 342000)
+        XCTAssertEqual(parsed("二手平台賣出相機 HKD 4,500.00 已存入你的錢包，買家已確認收貨").direction, .income)
+    }
+
+    func testRound169AmountAndDirection() {
+        // 託兒總費贏每日單價；手續費贏成交金額（web 對齊）；
+        // 積分兌現收入；平台提現存入銀行轉賬。
+        let childcare = parsed("託兒服務費 HKD 3,600.00 已付款，託管18日每日 HKD 200.00")
+        XCTAssertEqual(childcare.amountMinor, 360000)
+        XCTAssertEqual(childcare.direction, .expense)
+        let points = parsed("平台積分兌現 HKD 60.00 已存入你的錢包，6000積分兌換")
+        XCTAssertEqual(points.amountMinor, 6000)
+        XCTAssertEqual(points.direction, .income)
+        let withdraw = parsed("二手平台提現 HKD 4,455.00 已存入你的銀行戶口，錢包餘額提現")
+        XCTAssertEqual(withdraw.amountMinor, 445500)
+        XCTAssertEqual(withdraw.direction, .transfer)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
