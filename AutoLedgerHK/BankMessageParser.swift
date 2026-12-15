@@ -553,6 +553,13 @@ enum BankMessageParser {
         if isRound157PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係評估／未付款／申請／未領取狀態通知，未有實際交易，已忽略", "Looks like an assessment / unpaid / application / unclaimed status notice — ignored")), .failedOrDue)
         }
+        // Round161 corpus22：遺產分配審批中／贍養費拖欠追討／
+        // 孖展追繳／窩輪到期無價值／索償申請調查中／保單現金
+        // 價值可取回／託管待放款／分期批核中／支票尚未兌現，
+        // 錢未郁（或唔係用戶錢）以前靜默入帳。
+        if isRound161PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係審批／追繳／託管／未兌現狀態通知，未有實際交易，已忽略", "Looks like an approval / margin-call / escrow / uncleared status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -691,7 +698,12 @@ enum BankMessageParser {
         // completed 嘅「充值成功」，以前當純結餘吞走真充值。
         let hasTopUpSuccess = containsAny(lower, ["充值", "增值"])
             && lower.contains("成功")
-        if !containsAny(lower, explicitCompletedTransactionKeywords),
+        // Round161 corpus22：戶口結清結餘已轉入另一戶口係真
+        // 轉賬，唔係純結餘快照（結餘貼金額分數跌穿 -40）。
+        let hasClosureTransfer = containsAny(lower, ["戶口結清", "户口结清", "結清戶口"])
+            && containsAny(lower, ["已轉入", "已转入", "已轉賬", "已转帐"])
+        if !hasClosureTransfer,
+           !containsAny(lower, explicitCompletedTransactionKeywords),
            !hasTopUpSuccess,
            (!hasTransactionKeyword && best.score < 0)
             || (best.score < -40 && (hasRealBalanceWording || !hasTransactionKeyword)) {
@@ -2185,6 +2197,57 @@ enum BankMessageParser {
             direction = .income
             directionAmbiguous = false
         }
+        // Round161 corpus22 方向：買入股票結算／加密貨幣賣出／
+        // 新股認購本金係投資轉賬；補發卡／本票申請費已扣除
+        // 係支出（以前方向唔肯定當轉賬）；匯票兌現／平台已
+        // 放款已存入係收入；投注戶口存款轉入係轉賬（派彩
+        // 存入投注戶口照收入）；海外簽賬夾兌換率係消費支出
+        // 唔係唱錢轉賬；戶口結清結餘轉入另一戶口係轉賬。
+        if containsAny(lower, ["買入股票", "买入股票",
+                               "沽出股票", "賣出股票", "卖出股票",
+                               "加密貨幣賣出", "加密货币卖出",
+                               "加密貨幣買入", "加密货币买入",
+                               "新股中籤", "新股中签",
+                               "認購金額", "认购金额"]),
+           containsAny(lower, ["已扣除", "已扣賬", "已存入",
+                               "已入賬", "已入帳", "合共",
+                               "實收", "实收"]),
+           !containsAny(lower, ["股息", "派息", "退款"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["補發提款卡費用", "补发提款卡费用",
+                               "補發卡費用", "补发卡费用",
+                               "本票申請費", "本票申请费",
+                               "匯票申請費", "汇票申请费"]),
+           containsAny(lower, ["已扣除", "已扣賬", "扣除"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["匯票兌現", "汇票兑现",
+                               "平台已放款", "已放款"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["投注戶口存款", "投注户口存款",
+                               "轉入投注戶口", "转入投注户口"]),
+           containsAny(lower, ["已轉入", "已转入", "轉入", "转入"]),
+           !containsAny(lower, ["派彩", "獎金", "奖金"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["海外簽賬", "海外签账",
+                               "海外簽帳", "海外签帐"]),
+           containsAny(lower, ["已扣除", "已扣賬", "已扣款"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["戶口結清", "户口结清"]),
+           containsAny(lower, ["已轉入", "已转入"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
         // Overnight round65：慈善義賣收入／交通補助已發放
         // 係錢入嚟；教會奉獻／放生功德款／外傭人工轉賬
         // 俾外人係支出，唔係自己戶口轉賬。捐款本身照舊
@@ -2258,7 +2321,10 @@ enum BankMessageParser {
                                "本票購買", "本票购买",
                                "購買本票", "购买本票"]),
            containsAny(lower, ["已扣除", "已扣賬", "已扣款",
-                               "購買", "购买"]) {
+                               "購買", "购买"]),
+           // Round161 corpus22：本票申請費係費用支出，
+           // 唔係購買本票本金轉賬。
+           !containsAny(lower, ["申請費", "申请费"]) {
             direction = .transfer
             directionAmbiguous = false
         }
@@ -2594,7 +2660,12 @@ enum BankMessageParser {
                                "款項扣除", "款项扣除",
                                "已從", "已从"]),
            !containsAny(lower, ["已存入", "已入賬", "已入帐",
-                                "收到", "已收到", "credited"]) {
+                                "收到", "已收到", "credited"]),
+           // Round161 corpus22：買入股票連佣金合共扣除係
+           // 投資本金轉賬，佣金係分項唔係入帳支出。
+           !containsAny(lower, ["買入股票", "买入股票",
+                                "賣出股票", "卖出股票",
+                                "沽出股票"]) {
             direction = .expense
             directionAmbiguous = false
         }
@@ -7691,6 +7762,26 @@ enum BankMessageParser {
             (containsAny(fullLower, ["現金透支", "預借現金",
                                      "cash advance"])
                 ? ["手續費", "手续费", "fee"] : [], -40),
+            // Round161 corpus22 金額：遺產總值／每單位分派係
+            // 明細唔係入帳額；裝修尾數扣保留金後實付先係俾
+            // 出去嗰截；戲票已付款夾爆谷套餐分項，入帳係
+            // 戲票嗰截唔係套餐。
+            (containsAny(fullLower, ["遺產總值", "遗产总值",
+                                     "每單位分派", "每单位分派",
+                                     "每單位派息", "每股派息"])
+                ? ["遺產總值", "遗产总值", "總值", "总值",
+                   "每單位分派", "每单位分派", "每單位",
+                   "每单位", "每股派息"] : [], -80),
+            (containsAny(fullLower, ["保留金"])
+                ? ["實付", "实付"] : [], 80),
+            (containsAny(fullLower, ["保留金"])
+                ? ["尾數", "尾数", "尾款", "保留金"] : [], -40),
+            (containsAny(fullLower, ["戲票", "戏票"])
+                && containsAny(fullLower, ["已付款", "付款成功"])
+                ? ["套餐"] : [], -40),
+            (containsAny(fullLower, ["戲票", "戏票"])
+                && containsAny(fullLower, ["已付款", "付款成功"])
+                ? ["戲票", "戏票"] : [], 40),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -21997,6 +22088,92 @@ enum BankMessageParser {
                                 "已扣除", "已付款", "付款成功",
                                 "已繳付", "已缴付", "賠償金",
                                 "赔偿金"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round161 corpus22：錢未郁狀態通知——(a) 遺產分配
+    /// 審批中預計金額；(b) 贍養費拖欠追討請繳付；(c) 孖展
+    /// 追繳請存入按金；(d) 窩輪到期並無價值行使價；(e) 保險
+    /// 索償申請已接獲調查後通知；(f) 保單現金價值退保後可
+    /// 取回；(g) 買家付款託管平台確認收貨後放款；(h) 分期
+    /// 付款申請批核中；(i) 已開出支票收款人尚未兌現。真完成
+    /// 字眼放行，control 唔吞。
+    private static func isRound161PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已兌現", "已兑现", "已支付", "已發放", "已发放"])
+        if containsAny(lower, ["遺產分配", "遗产分配",
+                               "分配申請", "分配申请"]),
+           containsAny(lower, ["審批中", "审批中", "預計分配",
+                               "预计分配", "批核後", "批核后"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["拖欠", "追討", "追讨"]),
+           containsAny(lower, ["贍養費", "赡养费", "撫養費",
+                               "抚养费", "尚欠", "请于", "請於"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["孖展追繳", "孖展追缴",
+                               "追繳通知", "追缴通知",
+                               "margin call"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["窩輪", "窝轮", "認股證",
+                               "认股证", "warrant"]),
+           containsAny(lower, ["並無價值", "并无价值",
+                               "無價值", "无价值", "行使價",
+                               "行使价"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["索償申請", "索偿申请",
+                               "賠償申請", "赔偿申请",
+                               "索償金額", "索偿金额"]),
+           containsAny(lower, ["已接獲", "已接获", "調查",
+                               "调查", "審批", "审批",
+                               "通知結果", "通知结果"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "獲批", "获批", "已支付"]) {
+            return true
+        }
+        if containsAny(lower, ["現金價值", "现金价值",
+                               "cash value"]),
+           containsAny(lower, ["退保後", "退保后", "可取回",
+                               "保單", "保单"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "已退回", "退保價值",
+                                "退保价值"]) {
+            return true
+        }
+        if containsAny(lower, ["託管", "托管", "escrow"]),
+           containsAny(lower, ["確認收貨後", "确认收货后",
+                               "將放款", "将放款", "放款俾",
+                               "放款给"]),
+           !containsAny(lower, ["已放款", "已存入", "已入賬",
+                                "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["分期付款申請", "分期付款申请",
+                               "分期申請", "分期申请"]),
+           containsAny(lower, ["批核中", "審批中", "审批中",
+                               "處理中", "处理中"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["尚未兌現", "尚未兑现",
+                               "未兌現支票", "未兑现支票",
+                               "收款人尚未"]),
+           containsAny(lower, ["支票", "cheque", "check"]),
+           !containsAny(lower, ["已兌現", "已兑现", "已存入",
+                                "已入賬", "已入帳"]) {
             return true
         }
         return false

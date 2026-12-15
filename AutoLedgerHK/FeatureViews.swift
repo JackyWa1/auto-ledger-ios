@@ -121,6 +121,12 @@ enum WidgetSnapshot {
         // fetch 次序，widget「最近」同 recentItems[0]
         // 可以係唔同筆、每次刷新跳嚟跳去。
         var recentFingerprint = ""
+        // Round163：同日期同 fingerprint 孖生筆（split／
+        // 批量匯入）Round155 嘅 fingerprint tie-break
+        // 分唔開，最近支出同 recentItems 次序跟 fetch
+        // 次序跳。留住現任最近嗰筆，同日期同指紋再用
+        // occurrenceOrder 定序（同 recentTx 插入同一把尺）。
+        var recentReference: LedgerTransaction? = nil
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? today
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? tomorrow
         // Round7 統計審核：今週跟統計頁／預算卡／LocalAI 一律星期一
@@ -163,9 +169,19 @@ enum WidgetSnapshot {
                 if transaction.createdAt <= reference {
                     // 插入 top-3：搵第一個「應該排喺佢後面」嘅位置。
                     let insertIndex = recentTx.firstIndex {
-                        transaction.createdAt != $0.createdAt
-                            ? transaction.createdAt > $0.createdAt
-                            : transaction.fingerprint < $0.fingerprint
+                        if transaction.createdAt != $0.createdAt {
+                            return transaction.createdAt
+                                > $0.createdAt
+                        }
+                        if transaction.fingerprint
+                            != $0.fingerprint {
+                            return transaction.fingerprint
+                                < $0.fingerprint
+                        }
+                        // Round163：同日期同指紋孖生筆定序
+                        // 唔跟 fetch 次序（見 recentReference）。
+                        return Self.occurrenceOrder(
+                            transaction, $0)
                     } ?? recentTx.count
                     if insertIndex < 3 {
                         recentTx.insert(transaction, at: insertIndex)
@@ -188,8 +204,14 @@ enum WidgetSnapshot {
                     let isRecentCandidate = transaction.createdAt <= reference
                         && (transaction.createdAt > recentDate
                             || (transaction.createdAt == recentDate
-                                && transaction.fingerprint
-                                    < recentFingerprint))
+                                && (transaction.fingerprint
+                                        < recentFingerprint
+                                    || (transaction.fingerprint
+                                            == recentFingerprint
+                                        && (recentReference.map {
+                                            Self.occurrenceOrder(
+                                                transaction, $0)
+                                        } ?? false)))))
                     if inToday || inWeek || inMonth || isRecentCandidate {
                     let converted = FeatureStore.convertedMinor(for: transaction)
                     if inToday {
@@ -232,6 +254,7 @@ enum WidgetSnapshot {
                     if isRecentCandidate {
                         recentDate = transaction.createdAt
                         recentFingerprint = transaction.fingerprint
+                        recentReference = transaction
                         recentMerchant = String(transaction.merchant.prefix(24))
                         recentExpense = converted
                     }
@@ -599,7 +622,26 @@ enum WidgetSnapshot {
         if (first.cardLast4 ?? "") != (second.cardLast4 ?? "") {
             return (first.cardLast4 ?? "") < (second.cardLast4 ?? "")
         }
-        return (first.sender ?? "") < (second.sender ?? "")
+        if (first.sender ?? "") != (second.sender ?? "") {
+            return (first.sender ?? "") < (second.sender ?? "")
+        }
+        // Round163：淨差 AI 建議／原文／收據相嘅孖生筆
+        // 以前定序跟輸入次序——快照編號、widget performer、
+        // 排隊套用三邊 fetch 次序可以唔同，occurrence
+        // 揀錯筆（同 Round140 補狀態欄同一類漏網，
+        // widget extension 同一份要同步）。收據只比
+        // byte 數，唔逐 byte 比成張相。
+        if first.aiSuggestedCategoryRaw
+            != second.aiSuggestedCategoryRaw {
+            return first.aiSuggestedCategoryRaw
+                < second.aiSuggestedCategoryRaw
+        }
+        if (first.rawMessage ?? "") != (second.rawMessage ?? "") {
+            return (first.rawMessage ?? "")
+                < (second.rawMessage ?? "")
+        }
+        return (first.receiptPhotoData?.count ?? -1)
+            < (second.receiptPhotoData?.count ?? -1)
     }
 
     /// Round24：排隊動作身份。fingerprint 唔再係唯一身份——

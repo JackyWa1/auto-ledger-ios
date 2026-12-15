@@ -2081,20 +2081,26 @@ enum AccountBalanceCalculator {
         }
         // 期初：同一戶口唔同寫法嘅 key 先以港幣加總、換算一次，
         // 唔好逐個 key 換算再加（捨入會差一仙）。
-        var openingHKD: [String: Int] = [:]
+        // Round162 fuzz：alias 期初逐格飽和加係次序依賴——
+        // [cap, cap, -cap] 逐格夾出 0、調轉次序出 cap，
+        // 同 round158 totals 一類漏網。逐格封頂、Double
+        // 加總、最後先夾返 ±maxConvertedMinor。
+        var openingHKDDouble: [String: Double] = [:]
         for account in openingBalances.keys.sorted() {
             let key = register(account)
             // Overnight round5 (Part C C11)：損壞備份兩個 alias
             // key 各 Int.max，以前 += 直接溢出 crash 戶口頁。
-            // 逐個封頂再飽和加總（同 maxConvertedMinor 一致）。
             let capped = min(FeatureStore.maxConvertedMinor,
                              max(-FeatureStore.maxConvertedMinor,
                                  openingBalances[account] ?? 0))
-            openingHKD[key] = min(
-                FeatureStore.maxConvertedMinor,
-                max(-FeatureStore.maxConvertedMinor,
-                    (openingHKD[key] ?? 0) + capped))
+            openingHKDDouble[key, default: 0] += Double(capped)
         }
+        let openingHKD: [String: Int] = openingHKDDouble
+            .mapValues {
+                Int(min(Double(FeatureStore.maxConvertedMinor),
+                        max(-Double(
+                            FeatureStore.maxConvertedMinor), $0)))
+            }
         for (key, opening) in openingHKD {
             // Overnight round9：結餘加總飽和，唔好俾損壞備份嘅
             // 大額交易逐筆 += 溢出 crash（逐筆換算封頂 1e14，
@@ -2206,14 +2212,18 @@ enum AccountBalanceCalculator {
         // 空 key 當現金（同 balances() register 一致），所以用
         // 身份 key 直接比，唔用 matchesAccount 嘅空字串守衛。
         let key = accountIdentityKey(account)
-        // 同 balances() 一樣封頂飽和，損壞備份唔可以溢出 crash。
-        return openingBalances.reduce(0) { sum, entry in
+        // Round162 fuzz：同 balances() 一把尺——逐格封頂、
+        // Double 加總、最後先夾。以前逐格飽和加兼跟
+        // Dictionary 次序，[cap, cap, -cap] 結果隨機。
+        let doubleSum = openingBalances.reduce(0.0) { sum, entry in
             guard accountIdentityKey(entry.key) == key else { return sum }
             let capped = min(FeatureStore.maxConvertedMinor,
                              max(-FeatureStore.maxConvertedMinor, entry.value))
-            return min(FeatureStore.maxConvertedMinor,
-                       max(-FeatureStore.maxConvertedMinor, sum + capped))
+            return sum + Double(capped)
         }
+        return Int(min(Double(FeatureStore.maxConvertedMinor),
+                       max(-Double(FeatureStore.maxConvertedMinor),
+                           doubleSum)))
     }
 
     /// 寫入期初結餘：清走同一戶口嘅別名 key 再寫正規名，
@@ -2520,12 +2530,16 @@ enum ForecastCalculator {
         // Round158 fuzz：NaN 邊以前 max() 跟參數次序回 NaN，
         // 預測／結餘成個變 NaN 再飽和做 0；NaN 邊當冇數，
         // 另一邊照計，兩邊都 NaN 先回 0。
+        // Round162 fuzz：兩邊真係 -inf（損壞 caller）以前
+        // 俾哨兵值食咗回 0，預測變零唔係飽和 Int.min；
+        // 分開記 NaN，兩邊都 NaN 先回 0。
+        let currentTotal = current + remaining
+        if average.isNaN && currentTotal.isNaN { return 0 }
         let averageSide = average.isNaN
             ? -Double.infinity : average
-        let currentSide = (current + remaining).isNaN
-            ? -Double.infinity : current + remaining
-        let result = max(averageSide, currentSide)
-        return result == -Double.infinity ? 0 : result
+        let currentSide = currentTotal.isNaN
+            ? -Double.infinity : currentTotal
+        return max(averageSide, currentSide)
     }
 
     static func summary(transactions: [LedgerTransaction],
@@ -3334,7 +3348,17 @@ enum NotificationHelper {
             // 取代、異常 marker 當已提醒，同 Round155
             // tags 同一類漏網。hash 值再變，舊 marker
             // 最多再提醒一次（同 Round140／151／155 取捨）。
-            transaction.aiSuggestedCategoryRaw
+            transaction.aiSuggestedCategoryRaw,
+            // Round163：rawMessage／收據相以前唔入身份——
+            // 同 fingerprint 同毫秒、其他欄全同、淨係原文
+            // （結餘行唔同）或者有冇收據相唔同嘅兩筆真
+            // 交易通知互相取代、異常 marker 當已提醒，
+            // 同 Round155 tags／Round159 AI 建議同一類
+            // 漏網。收據只計 byte 數唔 hash 成張相（身份
+            // 喺預算檢查逐筆計，hash 1.5MB 太貴）；hash
+            // 值再變，舊 marker 最多再提醒一次。
+            transaction.rawMessage ?? "",
+            String(transaction.receiptPhotoData?.count ?? -1)
         ]
         // Round151：欄位逐個加長度前綴先 hash——以前用
         // \u{1} 直駁，商戶／備註夾住 \u{1} 嗰陣欄位邊界
@@ -4402,8 +4426,12 @@ extension TransactionBackup {
         cardLast4 = try decodeText(.cardLast4)
         sender = try decodeText(.sender)
         rawMessage = try decodeText(.rawMessage)
-        fingerprint = try decodeText(.fingerprint)
-            ?? UUID().uuidString
+        // Round163：fingerprint 欄缺失／null 以前俾隨機
+        // UUID——同一份備份還原兩次，嗰筆每次都係新身份
+        // 重複入帳（空字串一早行 Round147 內容衍生指紋，
+        // 缺欄反而漏咗）。缺欄當空，衍生身份同一把尺，
+        // 再還原 multiset 照擋、標籤掛得返。
+        fingerprint = try decodeText(.fingerprint) ?? ""
         needsReview = try decodeBool(.needsReview) ?? false
         sourceRaw = try decodeText(.sourceRaw) ?? "manual"
         statusRaw = try decodeText(.statusRaw) ?? "confirmed"
@@ -14753,8 +14781,18 @@ struct WatchExpensePayload: Equatable {
         // 畫面照 JPY 入數，入帳變 HKD 差成廿倍，同上面
         // 型別錯成份拒同一道理。缺欄／空字串（舊版）
         // 先當 HKD；有值認唔到回 nil，Watch 保留金額。
+        // Round163：貨幣欄存在但淨係空白／零寬（損壞
+        // payload）以前正規化變空、跌返 HKD 靜靜入帳——
+        // Watch 畫面係 JPY 嗰陣金額差成廿倍，同「JPX」
+        // 認唔到成份拒同一道理。缺欄／真空字串（舊版）
+        // 先當 HKD。
+        let rawCurrencyText = payload["watchCurrency"] as? String
         let rawCurrency = CurrencyMinorUnits.normalizedCode(
-            payload["watchCurrency"] as? String ?? "HKD")
+            rawCurrencyText ?? "HKD")
+        if let rawCurrencyText, !rawCurrencyText.isEmpty,
+           rawCurrency.isEmpty {
+            return nil
+        }
         if !rawCurrency.isEmpty,
            !supportedCurrencies.contains(rawCurrency) {
             return nil
@@ -14800,7 +14838,12 @@ struct WatchExpensePayload: Equatable {
                 ?? rawID
         } else if rawID.isEmpty,
                   payload["watchExpenseID"] == nil
-                    || payload["watchExpenseID"] is String {
+                    || (payload["watchExpenseID"] as? String) == "" {
+            // Round163：ID 存在但淨係空白／零寬以前同缺欄
+            // 一樣每次俾新 UUID——回覆唔見咗重試就入第二
+            // 筆，防重失效。真缺欄／真空字串（舊版）先俾
+            // 新 UUID；空白 ID 行下面穩定 hash，同一
+            // payload 重試對得返自己。
             canonicalID = UUID().uuidString
         } else {
             canonicalID = "id-" + NotificationHelper

@@ -1533,7 +1533,25 @@ enum WidgetActionPerformer {
                         return ($0.cardLast4 ?? "")
                             < ($1.cardLast4 ?? "")
                     }
-                    return ($0.sender ?? "") < ($1.sender ?? "")
+                    if ($0.sender ?? "") != ($1.sender ?? "") {
+                        return ($0.sender ?? "")
+                            < ($1.sender ?? "")
+                    }
+                    // Round163：同 app occurrenceOrder
+                    // 一把尺——淨差 AI 建議／原文／收據相
+                    // 嘅孖生筆定序唔跟 fetch 次序。
+                    if $0.aiSuggestedCategoryRaw
+                        != $1.aiSuggestedCategoryRaw {
+                        return $0.aiSuggestedCategoryRaw
+                            < $1.aiSuggestedCategoryRaw
+                    }
+                    if ($0.rawMessage ?? "")
+                        != ($1.rawMessage ?? "") {
+                        return ($0.rawMessage ?? "")
+                            < ($1.rawMessage ?? "")
+                    }
+                    return ($0.receiptPhotoData?.count ?? -1)
+                        < ($1.receiptPhotoData?.count ?? -1)
                 }
                 if occurrence >= 0,
                    occurrence < sameSecond.count {

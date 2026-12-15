@@ -213,8 +213,14 @@ enum CategoryBudgetStore {
                 Double(Int.max)))
         }
         var remainingMinor: Int {
-            FeatureStore.saturatingSubtractMinor(
-                budgetDisplayMinor, spentMinor)
+            // Round162 fuzz：跟未飽和已花計——真額 >Int.max
+            // 嗰陣用飽和 spentMinor 計剩額，超支額俾夾細
+            // 成倍（percent 一早跟真額，剩額漏咗）。
+            // NaN 已花當 0，同 percent 一把尺。
+            let spent = effectiveDoubleSpent.isNaN
+                ? 0 : effectiveDoubleSpent
+            return FeatureStore.saturatingInt(
+                fromDouble: Double(budgetDisplayMinor) - spent)
         }
     }
 

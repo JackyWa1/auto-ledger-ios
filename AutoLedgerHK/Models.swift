@@ -2815,6 +2815,76 @@ extension TransactionImporter {
         return nil
     }
 
+    /// Round163：合併 keeper 唔好丟 loser 先有嘅欄位。
+    /// 以前 mergeDuplicateIfNeeded 只補 cardLast4／sender／
+    /// rawMessage／hkdMinor／destination，清掃路徑連
+    /// hkdMinor／destination 都冇補——已確認 generated
+    /// keeper 配銀行 loser 嗰陣，外幣原檔港幣金額跌返
+    /// 估算匯率、用戶喺待確認補嘅標籤／AA 分帳／備註／
+    /// AI 建議／收據相全部隨 loser 入垃圾桶唔見。
+    /// 空欄先填、標籤 union（model 欄即刻寫，sidecar
+    /// 回傳俾 caller save 成功先套用，save 失敗唔留手尾）；
+    /// 兩邊都有保留 keeper。備註只搬用戶段，系統標記段
+    /// （定期／已合併／退款配對）唔重複搬。
+    @MainActor
+    static func transferMergedFields(
+        keeper: LedgerTransaction, loser: LedgerTransaction
+    ) -> [String] {
+        if keeper.hkdMinor == 0 && loser.hkdMinor > 0 {
+            keeper.hkdMinor = loser.hkdMinor
+        }
+        if keeper.destinationAccount.isEmpty
+            && !loser.destinationAccount.isEmpty
+            && keeper.direction == .transfer {
+            keeper.destinationAccount = loser.destinationAccount
+        }
+        if keeper.splitInfo.isEmpty && !loser.splitInfo.isEmpty {
+            keeper.splitInfo = loser.splitInfo
+        }
+        if keeper.aiSuggestedCategoryRaw.isEmpty
+            && !loser.aiSuggestedCategoryRaw.isEmpty {
+            keeper.aiSuggestedCategoryRaw =
+                loser.aiSuggestedCategoryRaw
+        }
+        if LedgerSearch.normalizedCustomCategoryName(
+                keeper.customCategoryName).isEmpty {
+            let loserCustom = LedgerSearch
+                .normalizedCustomCategoryName(
+                    loser.customCategoryName)
+            if !loserCustom.isEmpty {
+                keeper.customCategoryName = loserCustom
+            }
+        }
+        if keeper.cashbackMinor == 0 && loser.cashbackMinor > 0 {
+            keeper.cashbackMinor = loser.cashbackMinor
+        }
+        if keeper.receiptPhotoData == nil
+            && loser.receiptPhotoData != nil {
+            keeper.receiptPhotoData = loser.receiptPhotoData
+        }
+        let markers = ["定期交易自動產生", "已合併重複通知",
+                       "已退款配對", "退款配對"]
+        for segment in loser.note.components(
+            separatedBy: CharacterSet(charactersIn: "・;；\n")) {
+            let trimmed = segment.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !markers.contains(where: {
+                      noteHasMarker(trimmed, $0)
+                  }),
+                  !keeper.note.contains(trimmed) else { continue }
+            keeper.note = keeper.note.isEmpty
+                ? trimmed : keeper.note + "・" + trimmed
+        }
+        let mergedTags = TagStore.cleanedTags(
+            BackupHelper.mergedTags(for: keeper)
+                + BackupHelper.mergedTags(for: loser))
+        if !mergedTags.isEmpty {
+            keeper.tags = BackupHelper.encodeTags(mergedTags)
+        }
+        return mergedTags
+    }
+
     /// 同一筆消費同時有點卡同通知，合併唔重複入。四條路徑：
     /// (1) 舊路徑（OvernightD 收窄）：金額／貨幣／方向相同、10 分鐘內，
     ///     要有商戶證據，仲要有「唔同來源」證據——sender 唔同、得
@@ -3288,6 +3358,11 @@ extension TransactionImporter {
                     && existing.direction == .transfer {
                     existing.destinationAccount = candidate.destinationAccount
                 }
+                // Round163：candidate 先有嘅標籤／分帳／備註等
+                // 一併搬入 keeper（見 transferMergedFields）；
+                // sidecar 標籤 save 成功先寫。
+                let mergedTagsToApply = transferMergedFields(
+                    keeper: existing, loser: candidate)
                 if subscriptionMerge && existingGenerated && !candidateGenerated {
                     // 保留嗰筆係自動產生，時間係開 app 嗰刻唔係扣款時間：
                     // 用返銀行通知嗰個時間；商戶／分類／戶口保留規則嗰套
@@ -3356,6 +3431,9 @@ extension TransactionImporter {
                     context.rollback()
                     return nil
                 }
+                if !mergedTagsToApply.isEmpty {
+                    TagStore.setTags(mergedTagsToApply, for: existing)
+                }
                 // Round9：合併可能將 pending 升級做已確認，預算總額即刻變——
                 // 以前直接 return duplicate 唔 check，跨預算嗰刻漏彈。
                 // 異常 fingerprint 去重，唔會因合併重彈。
@@ -3411,6 +3489,8 @@ extension TransactionImporter {
         // 第一個 generated 合併完，第二個 generated 以前會再
         // 配返同一 keeper，將第二個訂閱都掉垃圾桶食咗。
         var consumedCounterparts: Set<ObjectIdentifier> = []
+        // Round163：清掃標籤 sidecar 轉移等 save 成功先套用。
+        var tagTransfers: [(LedgerTransaction, [String])] = []
         for generated in generatedRecords where !generated.isTrashed && generated.amountMinor > 0 {
             let amountMinor = generated.amountMinor
             let dayStart = calendar.startOfDay(for: generated.createdAt)
@@ -3499,6 +3579,13 @@ extension TransactionImporter {
             if keeper.rawMessage == nil && loser.rawMessage != nil {
                 keeper.rawMessage = loser.rawMessage
             }
+            // Round163：loser 先有嘅 hkdMinor／標籤／分帳／
+            // 備註等搬入 keeper，唔好隨垃圾桶唔見。
+            let mergedTags = transferMergedFields(
+                keeper: keeper, loser: loser)
+            if !mergedTags.isEmpty {
+                tagTransfers.append((keeper, mergedTags))
+            }
             if keeper === generated {
                 // 保留自動產生嗰筆嗰陣，時間用返銀行扣款時間。
                 keeper.createdAt = counterpart.createdAt
@@ -3535,6 +3622,9 @@ extension TransactionImporter {
         if changed {
             do {
                 try context.save()
+                for (keeper, tags) in tagTransfers {
+                    TagStore.setTags(tags, for: keeper)
+                }
             } catch {
                 // Round37：清掃 save 失敗要 rollback，唔好將
                 // loser 掉垃圾桶／keeper 改動留喺 context 等

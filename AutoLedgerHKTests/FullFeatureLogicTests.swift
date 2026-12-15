@@ -772,8 +772,12 @@ extension FullFeatureLogicTests {
         XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: 10000, budgetMinor: 10000), 1, accuracy: 0.0001)
         XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: 25000, budgetMinor: 10000), 1, accuracy: 0.0001)
         XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: -5000, budgetMinor: 10000), 0, accuracy: 0.0001)
-        XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: 5000, budgetMinor: 0), 0, accuracy: 0.0001)
-        XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: 5000, budgetMinor: -10000), 0, accuracy: 0.0001)
+        // Round162：cap ≤0 而已花 >0 即爆晒填滿（同 web
+        // round154 零 cap 一把尺），唔再空條扮未用。
+        XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: 5000, budgetMinor: 0), 1, accuracy: 0.0001)
+        XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: 5000, budgetMinor: -10000), 1, accuracy: 0.0001)
+        XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: 0, budgetMinor: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(BudgetCalculator.progressFraction(spentMinor: -5000, budgetMinor: 0), 0, accuracy: 0.0001)
     }
 
     func testBudgetFromTransactions() {

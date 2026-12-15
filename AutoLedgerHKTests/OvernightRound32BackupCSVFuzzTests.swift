@@ -227,8 +227,11 @@ final class OvernightRound32BackupCSVFuzzTests: XCTestCase {
         XCTAssertEqual(rows.count, 2)
         XCTAssertNotEqual(rows[0].fingerprint, rows[1].fingerprint,
                           "欄位含「|」移位唔可以撞指紋")
-        XCTAssertEqual(rows[0].previousFingerprint,
-                       rows[1].previousFingerprint,
+        // Round163：v2 指紋而家喺 oldestFingerprint
+        // （previous 係 v4、older 係 v3，兩者都長度前綴
+        // 唔撞）；撞嘅係 v2。
+        XCTAssertEqual(rows[0].oldestFingerprint,
+                       rows[1].oldestFingerprint,
                        "舊 v2 指紋的確會撞（證明碰撞存在）")
         let known = Set(ExpenseCategory.allCases.map { $0.rawValue })
         let fresh = ChingCSVImporter.preview(
@@ -239,9 +242,9 @@ final class OvernightRound32BackupCSVFuzzTests: XCTestCase {
         // 舊版匯入過一筆（庫存 v2 指紋）：再入同一檔扣一筆。
         let again = ChingCSVImporter.preview(
             rows: rows,
-            existingFingerprints: [rows[0].previousFingerprint],
+            existingFingerprints: [rows[0].oldestFingerprint],
             knownAccounts: ["信用卡"], knownCategoryNames: known,
-            existingFingerprintCounts: [rows[0].previousFingerprint: 1])
+            existingFingerprintCounts: [rows[0].oldestFingerprint: 1])
         XCTAssertEqual(again.duplicateCount, 1)
         XCTAssertEqual(again.freshRows.count, 1)
     }

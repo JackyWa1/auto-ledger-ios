@@ -500,7 +500,7 @@ enum BudgetCalculator {
         )
     }
 
-    /// 進度比例（0...1 夾好俾進度條用；預算 ≤ 0 時回 0）。
+    /// 進度比例（0...1 夾好俾進度條用；預算 ≤ 0 而已花 >0 填滿，見下）。
     static func progressFraction(spentMinor: Int, budgetMinor: Int) -> Double {
         progressFraction(
             doubleSpentMinor: Double(spentMinor),
@@ -515,8 +515,14 @@ enum BudgetCalculator {
     ) -> Double {
         // Round150 fuzz：+inf 已花以前回 0（條空咗扮未用），
         // 爆晒應該填滿；NaN／-inf 先回 0。
-        guard budgetMinor > 0, !doubleSpentMinor.isNaN else {
-            return 0
+        // Round162 fuzz：預算啱啱 0（已花＝月預算令日預算
+        // 歸零／週預算捨入做 0）但已花 >0 以前回 0，條
+        // 空咗扮未用（web round154 零 cap 已填滿、負預算
+        // budgetRow 一早填滿，唯獨零漏咗）。cap ≤0 而
+        // 已花 >0 即爆晒填滿；已花 ≤0 先回 0。
+        guard !doubleSpentMinor.isNaN else { return 0 }
+        guard budgetMinor > 0 else {
+            return doubleSpentMinor > 0 ? 1 : 0
         }
         if doubleSpentMinor == .infinity { return 1 }
         return min(1.0, max(

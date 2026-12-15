@@ -748,6 +748,76 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(loan.direction, .income)
     }
 
+    func testRound161PendingNoticesIgnored() {
+        // 遺產審批中／贍養費追討／孖展追繳／窩輪無價值／
+        // 索償調查中／現金價值可取回／託管待放款／分期
+        // 批核中／支票尚未兌現，錢未郁唔入帳。
+        for message in [
+            "遺產分配申請審批中，預計分配金額 HKD 380,000.00，批核後通知",
+            "贍養費拖欠追討通知：尚欠贍養費 HKD 24,000.00，請於14日內繳付",
+            "孖展追繳通知：你的孖展戶口欠款 HKD 76,000.00，請於今日下午3時前存入按金",
+            "窩輪已到期並無價值，行使價 HKD 120.00，正股收市價 HKD 98.50",
+            "家居保險賠償申請已接獲，索償金額 HKD 22,000.00，公證行調查後通知結果",
+            "人壽保單現金價值為 HKD 132,600.00，退保後可取回此金額",
+            "買家已付款 HKD 4,200.00 託管於平台，你確認收貨後平台將放款俾賣家",
+            "分期付款申請批核中，申請金額 HKD 18,000.00 分12期",
+            "你的戶口已開出支票 HKD 7,500.00，收款人尚未兌現支票",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真分配／真退保／真放款照入。
+        XCTAssertEqual(parsed("遺產承辦完成，遺產分配 HKD 380,000.00 已存入你的戶口").direction, .income)
+        XCTAssertEqual(parsed("儲蓄保險退保價值 HKD 86,300.00 已存入你的戶口，保單已終止").amountMinor, 8630000)
+        XCTAssertEqual(parsed("平台已放款 HKD 4,116.00 已存入你的錢包，扣除服務費 HKD 84.00").direction, .income)
+    }
+
+    func testRound161AmountSelection() {
+        // 遺產總值／每單位分派係明細；裝修扣保留金後實付；
+        // 戲票夾爆谷套餐揀戲票。
+        let probate = parsed("遺囑認證申請費 HKD 2,600.00 已繳付，遺產總值 HKD 1,900,000.00")
+        XCTAssertEqual(probate.amountMinor, 260000)
+        XCTAssertEqual(probate.direction, .expense)
+        let reit = parsed("房地產投資信託分派 HKD 1,860.00 已存入你的戶口，每單位分派 HKD 0.31")
+        XCTAssertEqual(reit.amountMinor, 186000)
+        XCTAssertEqual(reit.direction, .income)
+        let renovation = parsed("裝修尾數 HKD 45,000.00 扣除保留金 HKD 5,000.00 後，實付 HKD 40,000.00 已轉賬俾承辦商")
+        XCTAssertEqual(renovation.amountMinor, 4000000)
+        XCTAssertEqual(renovation.direction, .expense)
+        let cinema = parsed("戲票 HKD 240.00 已付款，2張戲票連爆谷套餐 HKD 85.00")
+        XCTAssertEqual(cinema.amountMinor, 24000)
+        XCTAssertEqual(cinema.direction, .expense)
+    }
+
+    func testRound161Direction() {
+        // 股票買入連佣金／新股認購本金轉賬；補發卡／本票
+        // 申請費支出；匯票兌現收入；投注戶口存款轉賬；
+        // 海外簽賬夾兌換率支出；戶口結清結餘轉入轉賬。
+        let buy = parsed("買入股票結算：買入 500 股，連佣金合共 HKD 31,240.00 已從戶口扣除")
+        XCTAssertEqual(buy.amountMinor, 3124000)
+        XCTAssertEqual(buy.direction, .transfer)
+        let ipo = parsed("新股中籤通知：你獲配 200 股，認購金額 HKD 5,600.00 已從戶口扣除")
+        XCTAssertEqual(ipo.amountMinor, 560000)
+        XCTAssertEqual(ipo.direction, .transfer)
+        let cardFee = parsed("補發提款卡費用 HKD 50.00 已從戶口扣除，新卡將郵寄俾你")
+        XCTAssertEqual(cardFee.amountMinor, 5000)
+        XCTAssertEqual(cardFee.direction, .expense)
+        let draftFee = parsed("銀行本票申請費 HKD 60.00 已扣除，本票金額 HKD 150,000.00")
+        XCTAssertEqual(draftFee.amountMinor, 6000)
+        XCTAssertEqual(draftFee.direction, .expense)
+        let draft = parsed("匯票兌現 HKD 33,000.00 已存入你的戶口，扣除手續費 HKD 50.00")
+        XCTAssertEqual(draft.amountMinor, 3300000)
+        XCTAssertEqual(draft.direction, .income)
+        let betting = parsed("馬會投注戶口存款 HKD 2,000.00 已從銀行戶口轉入投注戶口")
+        XCTAssertEqual(betting.amountMinor, 200000)
+        XCTAssertEqual(betting.direction, .transfer)
+        let overseas = parsed("海外簽賬 USD 86.20 已扣除，兌換率 7.82，港幣等值 HKD 674.08")
+        XCTAssertEqual(overseas.amountMinor, 8620)
+        XCTAssertEqual(overseas.direction, .expense)
+        let closure = parsed("戶口結清：結餘 HKD 4,276.80 已轉入你的另一戶口，戶口已取消")
+        XCTAssertEqual(closure.amountMinor, 427680)
+        XCTAssertEqual(closure.direction, .transfer)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
