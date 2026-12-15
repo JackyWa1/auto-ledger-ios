@@ -2968,8 +2968,21 @@ extension TransactionImporter {
             // 對銀行通知唔再行訂閱路徑；產生器重跑（candidate 真
             // 指紋對 keeper 備註標記）仍然合併，唔會變返兩筆。
             // 唔受 30 分鐘窗限制；其他路徑照舊 30 分鐘。
+            // Round151：generated keeper 本身已經合併過一次
+            // （備註帶「已合併重複通知」、指紋仍係 recurring-）
+            // 嗰陣，同日第二筆同額同商戶銀行扣款（第二條
+            // 電話線）以前照行訂閱路徑俾食——SliceD 只擋咗
+            // 銀行 keeper（指紋唔係 recurring-）嗰種，generated
+            // keeper 漏咗。已經消耗咗一筆銀行通知嘅 generated
+            // 唔可以再食；產生器重跑 candidate 對銀行 keeper
+            // 照合併（candidate 係 recurring 嗰邊，唔受影響）。
+            let alreadyMergedGeneratedKeeper =
+                hasRecurringFingerprint(existing)
+                && !hasRecurringFingerprint(candidate)
+                && noteHasMarker(existing.note, "已合併重複通知")
             let subscriptionMerge = hasRecurringFingerprint(existing)
                     != hasRecurringFingerprint(candidate)
+                && !alreadyMergedGeneratedKeeper
                 && sameDirection
                 && candidate.amountMinor > 0
                 && similarKnownMerchant
@@ -3280,7 +3293,15 @@ extension TransactionImporter {
         // 以前備註帶標記嘅 keeper 都係觸發者，同日第二筆同額同商戶
         // 銀行扣款會俾清掃合併入垃圾桶（連環食）。keeper 做對手
         // 仍然得（產生器重跑出嚟嘅真指紋 duplicate 配返 keeper）。
-        let generatedRecords = fetched.filter { hasRecurringFingerprint($0) }
+        // Round151：已經合併過銀行通知嘅 generated（備註
+        // 帶「已合併重複通知」）唔再做清掃觸發者——以前
+        // 同日第二筆同額銀行扣款會俾清掃配返佢，其中一筆
+        // 掉垃圾桶食咗。產生器重跑 duplicate（備註淨係
+        // 「定期交易自動產生」）照掃、照合併入銀行 keeper。
+        let generatedRecords = fetched.filter {
+            hasRecurringFingerprint($0)
+                && !noteHasMarker($0.note, "已合併重複通知")
+        }
         if generatedRecords.isEmpty { return }
         let calendar = Calendar.current
         var changed = false

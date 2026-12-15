@@ -531,6 +531,14 @@ enum BankMessageParser {
         if isRound145PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係申請／豁免／待處理狀態通知，未有實際交易，已忽略", "Looks like an application / waiver / pending status notice — ignored")), .failedOrDue)
         }
+        // Round149 corpus19：待結算交易／試用期將結束其後收費／
+        // 自動轉賬退回未能扣除／朋友要求付款／基金單位價格／
+        // 限額已提升更改／申請已接獲批核後通知繳費／交易處理中／
+        // 積分相當於金額將到賬／結餘低於設定提示／定期利率推廣，
+        // 錢未郁以前靜默入帳（待結算仲判錯做收入）。
+        if isRound149PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係待結算／限額／價格／申請狀態通知，未有實際交易，已忽略", "Looks like a pending-settlement / limit / price / application status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2033,6 +2041,34 @@ enum BankMessageParser {
            !containsAny(lower, ["已存入", "已入賬", "已入帳",
                                 "派發", "發放", "收到",
                                 "回贈", "退款"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Round149 corpus19：重複扣賬更正多扣金額已退回你
+        // 戶口係收入（以前 transfer+待確認）；佣金收入已入賬
+        // 係收入（以前俾扣除稅款拗做 transfer）；家傭薪金已
+        // 轉賬俾收款人係僱主支出，唔係自己收薪金。
+        if containsAny(lower, ["多扣", "重複扣賬", "重复扣账",
+                               "扣賬更正", "扣账更正"]),
+           containsAny(lower, ["已退回你的", "已退回戶口",
+                               "已退回户口", "已存入你的",
+                               "已入賬", "已入帳"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["佣金收入", "佣金已入賬",
+                               "佣金已入帳"]),
+           containsAny(lower, ["已入賬", "已入帳", "已存入",
+                               "已到賬", "已到帳"]),
+           !containsAny(lower, ["平台佣金", "平台抽佣"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["家傭薪金", "外傭薪金",
+                               "家傭人工"]),
+           containsAny(lower, ["已轉賬", "已轉帳", "已付款",
+                               "付款成功", "已扣除"]),
+           !containsAny(lower, ["已收到", "已入賬", "已入帳"]) {
             direction = .expense
             directionAmbiguous = false
         }
@@ -7478,6 +7514,25 @@ enum BankMessageParser {
                 ? ["合共", "總共", "合計"] : [], -40),
             (containsAny(fullLower, ["出售收入", "銷售收入"])
                 ? ["佣金", "平台佣金", "抽佣"] : [], -40),
+            // Round149 corpus19：按金退回夾扣除清潔費同實退，
+            // 入帳係實退嗰截（按金標籤本身 +40 以前令總額贏）；
+            // 最低還款額已繳付夾賬單總額／尚欠，入帳係俾咗嘅
+            // 最低還款額，唔係賬單總額。
+            (containsAny(fullLower, ["實退", "实退"])
+                ? ["實退", "实退"] : [], 80),
+            (containsAny(fullLower, ["實退", "实退"])
+                ? ["按金", "押金", "清潔費", "清洁费"] : [], -40),
+            (containsAny(fullLower, ["最低還款額", "最低还款额"])
+                && containsAny(fullLower, ["已繳付", "已缴付",
+                                           "已還款", "已还款",
+                                           "還款成功", "还款成功"])
+                ? ["最低還款額", "最低还款额"] : [], 80),
+            (containsAny(fullLower, ["最低還款額", "最低还款额"])
+                && containsAny(fullLower, ["已繳付", "已缴付",
+                                           "已還款", "已还款",
+                                           "還款成功", "还款成功"])
+                ? ["賬單總額", "帐单总额", "尚欠", "賬單金額",
+                   "帐单金额"] : [], -40),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -21525,6 +21580,115 @@ enum BankMessageParser {
            containsAny(lower, ["上限", "每月"]),
            !containsAny(lower, ["已繳付", "已扣除", "已付款",
                                 "繳付成功", "已存入"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round149 corpus19：錢未郁嘅狀態通知，以前靜默入帳——
+    /// (a) 待結算交易結算後將正式入賬（仲判收入）；(b) 試用期
+    /// 將於明日結束其後每月收費；(c) 自動轉賬退回未能扣除已
+    /// 退回指示（判收入）；(d) 朋友向你要求付款撳連結付款；
+    /// (e) 基金單位價格夾結餘快照；(f) 信用／提款限額已提升
+    /// 更改；(g) 申請已接獲批核後將通知繳費；(h) 交易處理中
+    /// 完成後通知；(i) 積分相當於金額將於月底到賬；(j) 結餘
+    /// 低於你設定提示；(k) 定期存款利率推廣可賺利息立即開立。
+    /// 真完成（已扣除／已存入／已入賬／付款成功／已成交等）
+    /// 放行，control 唔吞。
+    private static func isRound149PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已扣除", "已扣賬", "已扣款", "已付款", "付款成功",
+            "已繳付", "已存入", "已入賬", "已入帳", "已退回",
+            "已成交", "實際扣除", "實際支付", "增值成功"])
+        if containsAny(lower, ["待結算", "待结算",
+                               "結算後將", "结算后将",
+                               "正式入賬", "正式入账"]),
+           containsAny(lower, ["交易", "簽賬", "签账", "消費",
+                               "消费"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["試用期將", "试用期将",
+                               "試用將於", "试用将于"]),
+           containsAny(lower, ["其後每月收費", "其后每月收费",
+                               "其後收費", "其后收费",
+                               "結束後收費", "结束后收费"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["自動轉賬退回", "自动转账退回",
+                               "直接扣賬退回", "扣賬退回"]),
+           containsAny(lower, ["未能扣除", "未能扣賬",
+                               "結餘不足", "余额不足",
+                               "退回指示"]),
+           !containsAny(lower, ["已退回你的", "已存入",
+                                "已入賬", "已入帳"]) {
+            return true
+        }
+        if containsAny(lower, ["要求付款", "要求你付款",
+                               "向你要求", "付款請求",
+                               "付款请求"]),
+           !containsAny(lower, ["已付款", "付款成功",
+                                "已支付", "已轉賬", "已转帐",
+                                "已轉帳"]) {
+            return true
+        }
+        if containsAny(lower, ["單位價格", "单位价格",
+                               "基金價格", "基金价格",
+                               "單位淨值", "单位净值"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["信用限額", "信用限额",
+                               "提款限額", "提款限额",
+                               "轉賬限額", "转账限额",
+                               "交易限額", "交易限额"]),
+           containsAny(lower, ["已提升", "已更改", "已調整",
+                               "已调整", "提升至", "更改為",
+                               "更改为", "調整為", "调整为"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["申請已接獲", "申请已接获",
+                               "申請已收到", "申请已收到"]),
+           containsAny(lower, ["批核後", "批核后", "審批後",
+                               "审批后", "將通知繳費",
+                               "将通知缴费", "通知繳費"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["交易處理中", "交易处理中",
+                               "付款處理中", "付款处理中",
+                               "正在處理", "正在处理"]),
+           containsAny(lower, ["完成後", "完成后", "處理中",
+                               "处理中"]),
+           !completed {
+            return true
+        }
+        if lower.contains("積分") || lower.contains("积分"),
+           containsAny(lower, ["相當於", "相当于"]),
+           containsAny(lower, ["將於", "将于", "到賬", "到账",
+                               "到帳", "到帐"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "兌換成功", "兑换成功"]) {
+            return true
+        }
+        if containsAny(lower, ["結餘提示", "结余提示",
+                               "結餘低於", "结余低于",
+                               "低於你設定", "低于你设定",
+                               "低於你設定的", "低于你设定的"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["定期存款利率", "定存利率",
+                               "年息"]),
+           containsAny(lower, ["可賺利息", "可赚利息",
+                               "立即開立", "立即开立",
+                               "立即申請", "立即申请"]),
+           !containsAny(lower, ["已存入", "已入賬", "已入帳",
+                                "利息已", "已開立", "已开立"]) {
             return true
         }
         return false

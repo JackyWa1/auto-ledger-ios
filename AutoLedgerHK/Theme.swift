@@ -606,9 +606,39 @@ enum LedgerStats {
     static func categorySharePercents(
         doubleTotals: [Double], grandDoubleTotal: Double
     ) -> [Int] {
-        guard grandDoubleTotal > 0, grandDoubleTotal.isFinite,
-              !doubleTotals.isEmpty else {
+        guard grandDoubleTotal > 0, !doubleTotals.isEmpty else {
             return doubleTotals.map { _ in 0 }
+        }
+        // Round150 fuzz：grand=inf（分類總額加總溢出）以前
+        // 成排回 0%，統計分類行全部 0% 同總額對唔上。正 inf
+        // 分類平分 100、其餘 0；有限值溢出按比例縮放再計
+        // （同 web categorySharePercents 一把尺）。
+        if !grandDoubleTotal.isFinite
+            || doubleTotals.contains(where: { !$0.isFinite }) {
+            let infCount = doubleTotals.filter {
+                $0 == .infinity
+            }.count
+            if infCount > 0 {
+                var remaining = 100 - (100 / infCount) * infCount
+                return doubleTotals.map { value in
+                    guard value == .infinity else { return 0 }
+                    let extra = remaining > 0 ? 1 : 0
+                    remaining -= extra
+                    return 100 / infCount + extra
+                }
+            }
+            let scale = doubleTotals
+                .filter { $0.isFinite }
+                .map { abs($0) }.max() ?? 0
+            guard scale > 0 else {
+                return doubleTotals.map { _ in 0 }
+            }
+            let scaled = doubleTotals.map {
+                $0.isFinite ? $0 / scale : 0
+            }
+            return categorySharePercents(
+                doubleTotals: scaled,
+                grandDoubleTotal: scaled.reduce(0.0, +))
         }
         let sum = doubleTotals.reduce(0.0, +)
         // 總和同 grand 對唔上（有負數分類相抵／caller 傳錯）

@@ -3292,7 +3292,17 @@ enum NotificationHelper {
             transaction.splitInfo,
             String(transaction.cashbackMinor)
         ]
-        return stableHashHex(fields.joined(separator: "\u{1}"))
+        // Round151：欄位逐個加長度前綴先 hash——以前用
+        // \u{1} 直駁，商戶／備註夾住 \u{1} 嗰陣欄位邊界
+        // 可以移位（商戶「a\u{1}b」+金額欄對商戶「a」+
+        // 下一欄「b\u{1}…」砌出同一串），同 fingerprint
+        // 同毫秒兩筆真交易通知互相取代、異常 marker 當
+        // 已提醒。長度前綴同備份衍生指紋同一把尺；hash
+        // 值全變，舊異常 marker 對唔上嗰筆最多再提醒
+        // 一次（同 Round140 改身份取捨）。
+        return stableHashHex(fields
+            .map { String($0.count) + ":" + $0 }
+            .joined(separator: "|"))
     }
 
     static func captureNotificationIdentifier(
@@ -6018,9 +6028,25 @@ enum BackupHelper {
         // 入庫，同原交易（無空白）指紋對唔上，還原變
         // 重複新增、標籤 sidecar 掛錯 key。身份欄 trim
         // 先封頂（商戶／備註 padding 係內容，唔郁）。
-        item.fingerprint = capped(
-            item.fingerprint.trimmingCharacters(
-                in: .whitespacesAndNewlines), 512)
+        // Round151：(1) 夾零寬／不可見字元嘅指紋變體
+        // （「a\u{200B}bc」對「abc」）以前 trim 唔走，
+        // 同一筆還原變兩筆；淨不可見指紋以前當真身份
+        // 入庫，唔行 Round147 衍生身份。而家同其他身份
+        // 清洗同一把尺，淨不可見變空、行衍生指紋。
+        // (2) 超過 512 字嘅指紋以前直接截斷——兩筆只係
+        // 512 字之後唔同嘅真交易撞埋同一身份，第二筆
+        // 俾當重複跳過（覆寫模式仲會覆寫錯筆）。超長
+        // 改用全字串穩定 hash 做身份，唔同就唔同、同一
+        // 份檔再還原對得返自己。注意：舊版已截斷入庫
+        // 嘅超長指紋對唔上新 hash，升級後第一次還原嗰
+        // 啲筆可能入多一次（同 Round147 空指紋取捨）。
+        let cleanedFingerprint = LedgerSearch
+            .strippingInvisibleFormatCharacters(item.fingerprint)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        item.fingerprint = cleanedFingerprint.count <= 512
+            ? cleanedFingerprint
+            : "backup-long-" + NotificationHelper.stableHashHex(
+                cleanedFingerprint)
         // Overnight round69 fuzz5：enum／貨幣／分類變體
         // 正規化——手改／其他工具備份寫 directionRaw
         // 「Income」／「收入」、statusRaw「已確認」、
@@ -6746,7 +6772,10 @@ enum StatementImporter {
             // 唔會重複。parts 只計一次出兩個指紋。
             let statementFingerprints = statementFingerprints(fields: fields)
             let statementFingerprintValue = statementFingerprints.current
-            let previousStatementFingerprint = statementFingerprints.legacy
+            // Round151：v2（previous）同 v1（legacy）一齊查
+            // 舊庫，升級後再入同一檔唔重複。
+            let previousStatementFingerprint = statementFingerprints.previous
+            let olderStatementFingerprint = statementFingerprints.legacy
             let legacyFingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
             let exportedFingerprint = sanitizedExportedFingerprint(parsed.fingerprint)
             let fingerprint = exportedFingerprint ?? statementFingerprintValue
@@ -6760,6 +6789,8 @@ enum StatementImporter {
                 duplicateFingerprint = statementFingerprintValue
             } else if (remainingFingerprints[previousStatementFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = previousStatementFingerprint
+            } else if (remainingFingerprints[olderStatementFingerprint] ?? 0) > 0 {
+                duplicateFingerprint = olderStatementFingerprint
             } else if (remainingFingerprints[legacyFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = legacyFingerprint
             }
@@ -6994,37 +7025,59 @@ enum StatementImporter {
 
     private static func statementFingerprints(
         fields: [String]
-    ) -> (current: String, legacy: String) {
-        var parts = fields.map { field -> String in
+    ) -> (current: String, previous: String, legacy: String) {
+        // Round151 v3：(1) 文字欄用 identityKey 正規化
+        // （簡繁／全形／零寬／重音 folding，同 Ching v4
+        // 指紋一把尺）——以前淨 lowercased，同一檔商戶
+        // 寫法由簡體變繁體（銀行改版／Excel 轉換）再匯入
+        // 就成筆重複。(2) 金額用三位小數——以前 %.2f，
+        // 三位小數貨幣（KWD 12.345 對 12.346）／結餘欄
+        // 第三位唔同嘅兩筆撞同一指紋。v2／v1 舊指紋
+        // 照計做 previous／legacy，去重查舊庫用，升級後
+        // 再入同一檔唔重複；新入帳存 v3。
+        var pairs = fields.map { field -> (old: String, new: String) in
             let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
             if let date = dateValue(from: trimmed) {
-                return "d:" + fingerprintDateFormatter.string(from: date)
+                let part = "d:" + fingerprintDateFormatter.string(from: date)
+                return (part, part)
             }
             if isAmountLikeField(trimmed), let amount = amountValue(from: trimmed) {
-                var part = "a:" + String(format: "%.2f", amount.value)
-                if let hint = amount.directionHint {
-                    part += hint == .expense ? "dr" : "cr"
-                }
-                return part
+                let hintSuffix = amount.directionHint.map {
+                    $0 == .expense ? "dr" : "cr"
+                } ?? ""
+                return (
+                    "a:" + String(format: "%.2f", amount.value) + hintSuffix,
+                    "a:" + String(format: "%.3f", amount.value) + hintSuffix)
             }
-            return trimmed.lowercased()
+            let old = trimmed.lowercased()
                 .components(separatedBy: .whitespacesAndNewlines)
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
+            let new = LedgerSearch.identityKey(trimmed)
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            return (old, new)
         }
-        while parts.last == "" { parts.removeLast() }
+        while pairs.last?.old == "" && pairs.last?.new == "" {
+            pairs.removeLast()
+        }
         // Overnight round32：欄位加長度前綴，商戶／備註含
         // 「|」唔會移位同另一筆撞指紋（「a|b」+「c」vs
         // 「a」+「b|c」以前同指紋，第二筆俾當重複唔見）；
         // legacy 係舊版 join 指紋，去重查舊庫用。
-        let canonical = parts
-            .map { String($0.count) + ":" + $0 }
-            .joined(separator: "|")
+        func canonical(_ parts: [String]) -> String {
+            parts.map { String($0.count) + ":" + $0 }
+                .joined(separator: "|")
+        }
+        let oldParts = pairs.map { $0.old }
         return (
             current: BankMessageParser.fingerprint(
-                for: "statement-v2|" + canonical),
+                for: "statement-v3|" + canonical(pairs.map { $0.new })),
+            previous: BankMessageParser.fingerprint(
+                for: "statement-v2|" + canonical(oldParts)),
             legacy: BankMessageParser.fingerprint(
-                for: "statement|" + parts.joined(separator: "|")))
+                for: "statement|" + oldParts.joined(separator: "|")))
     }
 
     /// 成個欄位係咪純金額寫法（貨幣標記／DR/CR／千分位以外冇其他文字），
@@ -14789,8 +14842,16 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
                         $0.fingerprint == candidate
                     }
                 )
-                let existing = (try? context.fetch(descriptor))
-                    ?? []
+                // Round151：候選指紋 fetch 失敗唔可以當
+                // 「冇呢筆」照入——以前跌做空陣列，同一 ID
+                // 重試（回覆唔見咗）喺 fetch 暫時失敗嗰陣
+                // 入多一筆，防重失效。讀唔到就回失敗，
+                // Watch 保留金額用同一 ID 重試。
+                guard let existing = try? context.fetch(descriptor)
+                else {
+                    reply?(["ok": false])
+                    return
+                }
                 if existing.isEmpty {
                     fingerprint = candidate
                     break

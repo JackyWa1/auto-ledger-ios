@@ -374,14 +374,19 @@ enum BudgetCalculator {
         // Round142 fuzz：未飽和已花 NaN 以前令 remaining／
         // 日預算變 0、percent 出「nan%」、超支判斷當冇事；
         // inf 就 percent 出「inf%」。NaN 跌返飽和 Int 已花，
-        // 有限夾喺 Int.max 量級（顯示本身一早飽和）。
+        // ±inf 夾 Int.max 量級。
+        // Round150 fuzz：有限但 >Int.max 嘅真額（round146
+        // 92,300 筆封頂額嗰種）以前一齊夾走，日預算每日要
+        // 慳返嘅數少一半、percent 夾細，同 round78/91
+        // 「未飽和跟真額」原則打架。有限照留，顯示先飽和。
         func sanitizedSpent(_ value: Double?,
                             fallback: Int) -> Double {
             guard let value, !value.isNaN else {
                 return Double(fallback)
             }
-            return min(Double(Int.max),
-                       max(Double(Int.min), value))
+            if value == .infinity { return Double(Int.max) }
+            if value == -.infinity { return Double(Int.min) }
+            return value
         }
         let doubleMonthSpentMinor = sanitizedSpent(
             doubleMonthSpentMinor, fallback: monthSpentMinor)
@@ -508,9 +513,12 @@ enum BudgetCalculator {
     static func progressFraction(
         doubleSpentMinor: Double, budgetMinor: Int
     ) -> Double {
-        guard budgetMinor > 0, doubleSpentMinor.isFinite else {
+        // Round150 fuzz：+inf 已花以前回 0（條空咗扮未用），
+        // 爆晒應該填滿；NaN／-inf 先回 0。
+        guard budgetMinor > 0, !doubleSpentMinor.isNaN else {
             return 0
         }
+        if doubleSpentMinor == .infinity { return 1 }
         return min(1.0, max(
             0.0, doubleSpentMinor / Double(budgetMinor)))
     }
@@ -2092,7 +2100,7 @@ struct BudgetDayWeekMonthCardView: View {
                     budgetMinor: budgetMinor))
         let percentText = hideBalances ? "****"
             : (budgetMinor > 0
-                ? String(format: "%.0f%%", doubleSpentMinor / Double(budgetMinor) * 100)
+                ? String(format: "%.0f%%", min(doubleSpentMinor / Double(budgetMinor) * 100, Double(Int.max)))
                 : "—")
         let barColor: Color = hideBalances
             ? Theme.accent

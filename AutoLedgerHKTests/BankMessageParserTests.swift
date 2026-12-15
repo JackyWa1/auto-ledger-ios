@@ -582,6 +582,66 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(cny.direction, .expense)
     }
 
+    // MARK: - Round149 corpus19
+
+    func testRound149PendingNoticesIgnored() {
+        // 待結算／試用將結束其後收費／自動轉賬退回未能扣除／
+        // 要求付款／單位價格／限額更改／申請已接獲／處理中／
+        // 積分相當於將到賬／結餘提示／定期利率推廣，錢未郁。
+        let notices = [
+            "你的信用卡有一筆待結算交易 HKD 456.00，商戶：KEETA，結算後將正式入賬",
+            "試用期將於明日結束，其後每月收費 HKD 98.00，如需取消請於今日辦理",
+            "自動轉賬退回：電費 HKD 612.40 因戶口結餘不足未能扣除，已退回指示",
+            "朋友向你要求付款 HKD 450.00，備註：夾份買禮物，撳連結付款",
+            "強積金基金單位價格 HKD 18.42，你的強積金結餘 HKD 312,450.00",
+            "信用限額已提升至 HKD 120,000.00，即時生效",
+            "提款限額已更改為每日 HKD 20,000.00",
+            "停車場月租 HKD 3,200.00 申請已接獲，批核後將通知繳費",
+            "交易處理中：付款 HKD 128.00 正在處理，完成後會通知你",
+            "你已賺取 12,800 積分，相當於 HKD 51.20，積分將於月底到賬",
+            "戶口結餘提示：你的戶口結餘為 HKD 1,240.55，低於你設定的 HKD 2,000.00",
+            "定期存款利率高達年息 4.2%，存入 HKD 100,000.00 可賺利息 HKD 4,200.00，立即開立"
+        ]
+        for notice in notices {
+            guard case .ignored = BankMessageParser.parse(notice) else {
+                return XCTFail("錢未郁通知應該被忽略：\(notice)")
+            }
+        }
+        // control：真完成唔俾守衛吞。
+        let cashback = parsed("現金回贈 HKD 320.00 已入賬至你的信用卡戶口")
+        XCTAssertEqual(cashback.amountMinor, 32000)
+        XCTAssertEqual(cashback.direction, .income)
+        let trial = parsed("免費試用已結束，訂閱月費 HKD 98.00 已自動扣除")
+        XCTAssertEqual(trial.amountMinor, 9800)
+        XCTAssertEqual(trial.direction, .expense)
+    }
+
+    func testRound149AmountSelection() {
+        // 實退／最低還款額已繳付嗰截先係入帳額。
+        let deposit = parsed("租金按金 HKD 30,000.00 已退回你的戶口，扣除清潔費 HKD 800.00，實退 HKD 29,200.00")
+        XCTAssertEqual(deposit.amountMinor, 2920000)
+        XCTAssertEqual(deposit.direction, .income)
+        let minimum = parsed("信用卡最低還款額 HKD 310.00 已繳付，賬單總額 HKD 6,200.00，尚欠 HKD 5,890.00")
+        XCTAssertEqual(minimum.amountMinor, 31000)
+        XCTAssertEqual(minimum.direction, .transfer)
+        let bounce = parsed("支票退票：支票 HKD 20,000.00 因存款不足被退回，退票手續費 HKD 150.00 已從戶口扣除")
+        XCTAssertEqual(bounce.amountMinor, 15000)
+        XCTAssertEqual(bounce.direction, .expense)
+    }
+
+    func testRound149Direction() {
+        // 多扣更正退回／佣金收入係收入；家傭薪金轉賬係支出。
+        let correction = parsed("重複扣賬更正：多扣的 HKD 245.00 已退回你的戶口")
+        XCTAssertEqual(correction.amountMinor, 24500)
+        XCTAssertEqual(correction.direction, .income)
+        let commission = parsed("佣金收入 HKD 7,840.00 已入賬，扣除稅款 HKD 0.00")
+        XCTAssertEqual(commission.amountMinor, 784000)
+        XCTAssertEqual(commission.direction, .income)
+        let helper = parsed("家傭薪金 HKD 4,990.00 已轉賬成功，收款人：MARIA S")
+        XCTAssertEqual(helper.amountMinor, 499000)
+        XCTAssertEqual(helper.direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

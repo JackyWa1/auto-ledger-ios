@@ -200,9 +200,14 @@ enum CategoryBudgetStore {
             doubleSpentMinor ?? Double(spentMinor)
         }
         var percent: Double {
-            budgetDisplayMinor > 0
-                ? effectiveDoubleSpent / Double(budgetDisplayMinor) * 100.0
-                : 0
+            // Round150 fuzz：未飽和已花有限大額除細預算可以
+            // 溢出 inf 出「inf%」；封頂 Int.max 量級，排序照舊。
+            guard budgetDisplayMinor > 0,
+                  !effectiveDoubleSpent.isNaN else { return 0 }
+            return min(
+                effectiveDoubleSpent
+                    / Double(budgetDisplayMinor) * 100.0,
+                Double(Int.max))
         }
         var remainingMinor: Int {
             FeatureStore.saturatingSubtractMinor(
@@ -251,11 +256,21 @@ enum CategoryBudgetStore {
             let budgetDisplayMinor = convert(budgetMinor(hkd: hkd))
             guard budgetDisplayMinor > 0 else { continue }
             // Round142 fuzz：變體格有限值加總可以溢出 inf，
-            // percent 之後出「inf%」、排序亦亂。夾喺 Int.max
-            // 量級（spent 本身一早飽和），level／排序照舊。
-            let doubleSpent = min(
-                Double(Int.max),
-                max(Double(Int.min), canonicalTotals[raw] ?? 0))
+            // percent 之後出「inf%」、排序亦亂。±inf 夾
+            // Int.max 量級。Round150：有限 >Int.max 真額
+            // 照留（同 BudgetCalculator 一把尺），percent／
+            // 排序跟真額，spent 顯示先飽和。
+            let rawDoubleSpent = canonicalTotals[raw] ?? 0
+            let doubleSpent: Double
+            if rawDoubleSpent == .infinity {
+                doubleSpent = Double(Int.max)
+            } else if rawDoubleSpent == -.infinity {
+                doubleSpent = Double(Int.min)
+            } else if rawDoubleSpent.isNaN {
+                doubleSpent = 0
+            } else {
+                doubleSpent = rawDoubleSpent
+            }
             let spent = FeatureStore.saturatingInt(
                 fromDouble: doubleSpent)
             // 同總預算提醒同一判定（80% / 100%），唔另寫一套。

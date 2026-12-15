@@ -771,6 +771,14 @@ enum WidgetSnapshot {
         // 清洗等值（store fingerprint 帶空白／零寬），
         // 結果 cache 住唔好逐筆重掃。
         var fallbackTransactions: [LedgerTransaction]? = nil
+        // Round151：fetch 失敗唔可以當「冇 match」——以前
+        // exact／fallback fetch 失敗都跌做空陣列，嗰筆
+        // 排隊確認／忽略跳過之後成份 queue 照清走，
+        // widget 已經樂觀移除咗嗰筆，動作靜靜唔見。
+        // fetch 失敗嗰筆跳過、成份 queue 保留下次再套用
+        // （已套用嗰啲重試係冪等：已確認再確認只補學習／
+        // 回贈重計、已掉垃圾桶嘅忽略 match 唔到）。
+        var queueFetchFailed = false
         for action in actions {
             guard let actionName = Self.normalizedQueuedAction(
                 action.action) else { continue }
@@ -787,7 +795,11 @@ enum WidgetSnapshot {
             // Round24：用 fingerprint＋日期對啱嗰一筆（見
             // queuedWidgetMatch），唔好揀第一筆 pending 將同
             // fingerprint 嘅另一筆一齊確認／忽略。
-            var matches = (try? context.fetch(descriptor)) ?? []
+            guard var matches = try? context.fetch(descriptor)
+            else {
+                queueFetchFailed = true
+                continue
+            }
             // Round140：occurrence 池係清洗身份（figures
             // 分組）——孖生筆一筆 fingerprint 帶空白／
             // 零寬、一筆冇，exact fetch 只拎到一邊，
@@ -805,8 +817,13 @@ enum WidgetSnapshot {
                 || (action.occurrence ?? 0) > 0
                 || exactSameSecondCount > 1 {
                 if fallbackTransactions == nil {
-                    fallbackTransactions = (try? context.fetch(
-                        FetchDescriptor<LedgerTransaction>())) ?? []
+                    guard let fallback = try? context.fetch(
+                        FetchDescriptor<LedgerTransaction>())
+                    else {
+                        queueFetchFailed = true
+                        continue
+                    }
+                    fallbackTransactions = fallback
                 }
                 var seenObjects = Set(matches.map {
                     ObjectIdentifier($0)
@@ -869,7 +886,10 @@ enum WidgetSnapshot {
                 return
             }
         }
-        if remainingActions.isEmpty {
+        if queueFetchFailed {
+            // Round151：保留成份原 queue 下次再套用（見上），
+            // 唔清走、唔好淨保留 remaining 嗰批。
+        } else if remainingActions.isEmpty {
             defaults.removeObject(forKey: "widgetQueuedActionsJSON")
         } else if let data = try? JSONEncoder().encode(
             remainingActions),
@@ -914,7 +934,13 @@ enum WidgetSnapshot {
             \.fingerprint, \.needsReview, \.statusRaw,
             \.ledgerName, \.customCategoryName, \.isTrashed
         ]
-        let transactions = (try? context.fetch(descriptor)) ?? []
+        // Round151：fetch 失敗唔可以當「冇交易」寫快照——
+        // 以前跌做空陣列，update 將 widget／Watch 今日／
+        // 本週／本月／待確認全部寫做 0，啱嘅快照俾一次
+        // 暫時性讀取失敗洗走。讀唔到就保留舊快照唔郁。
+        guard let transactions = try? context.fetch(descriptor) else {
+            return
+        }
         update(transactions: transactions)
     }
 }

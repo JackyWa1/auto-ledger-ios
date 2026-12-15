@@ -230,7 +230,10 @@ final class OvernightRound27PerfIntegrityPrivacyTests: XCTestCase {
         XCTAssertEqual(cleaned.merchant.count, 500)
         XCTAssertEqual(cleaned.note.count, 4000)
         XCTAssertEqual(cleaned.rawMessage?.count, 4000)
-        XCTAssertEqual(cleaned.fingerprint.count, 512)
+        // Round151：超長指紋改 hash 身份唔再截斷（截斷
+        // 會令 512 字之後唔同嘅兩筆撞身份）。
+        XCTAssertTrue(cleaned.fingerprint.hasPrefix("backup-long-"))
+        XCTAssertLessThanOrEqual(cleaned.fingerprint.count, 512)
         XCTAssertLessThanOrEqual(
             cleaned.createdAt,
             reference.addingTimeInterval(5 * 365.25 * 86_400))
