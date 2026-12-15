@@ -88,6 +88,12 @@ enum CSVFieldGuard {
                 || (0x1BCA0...0x1BCA3).contains(scalar.value)
                 || (0x1D173...0x1D17A).contains(scalar.value)
                 || (0x13430...0x1343F).contains(scalar.value)
+                // Round255：noncharacters（FDD0–FDEF／
+                // FFFE／FFFF 及各 plane 尾）喺公式符號
+                // 之前以前唔算不可見前綴，匯出唔加引號、
+                // 試算表剝走照行公式（同 web 同步）。
+                || (0xFDD0...0xFDEF).contains(scalar.value)
+                || (scalar.value & 0xFFFE) == 0xFFFE
         }
     }
 
@@ -2666,6 +2672,29 @@ enum ChingCSVImporter {
         case "DONG": return "VND"
         case "PATACA", "PATACAS": return "MOP"
         case "POUNDSSTERLING": return "GBP"
+        // Round255：中文長名／口語貨幣名（澳大利亞元／
+        // 澳洲元／加拿大元／新西蘭元／印度尼西亞盾／
+        // 港紙／美紙／坡紙／人仔／臺幣／新加坡币／
+        // 簡體長名）以前原樣存做 currencyCode 換算
+        // 認唔到，Watch 同寫法成份拒收；金額標記／
+        // normalizedCode 一早認部分。真未知照舊保留。
+        case "澳大利亞元", "澳大利亚元", "澳洲元":
+            return "AUD"
+        case "加拿大元": return "CAD"
+        case "新西蘭元", "新西兰元": return "NZD"
+        case "印度尼西亞盾", "印度尼西亚盾":
+            return "IDR"
+        case "印度卢比": return "INR"
+        case "南非兰特": return "ZAR"
+        case "巴西雷亚尔": return "BRL"
+        case "柬埔寨瑞尔": return "KHR"
+        case "缅甸元": return "MMK"
+        case "汶莱元", "文莱元": return "BND"
+        case "港紙": return "HKD"
+        case "美紙": return "USD"
+        case "坡紙", "新加坡币": return "SGD"
+        case "人仔": return "CNY"
+        case "臺幣": return "TWD"
         default:
             let knownCodes: Set<String> = [
                 "HKD", "USD", "JPY", "CNY", "EUR", "GBP", "KRW",
@@ -3199,6 +3228,30 @@ enum ChingCSVImporter {
             ("巴西雷亞爾", ["BRL"]), ("雷亞爾", ["BRL"]),
             ("南非蘭特", ["ZAR"]), ("蘭特", ["ZAR"]),
             ("土耳其里拉", ["TRY"]), ("里拉", ["TRY"]),
+            // Round255：長名標記排短名之前＋中文長名／
+            // 簡體長名（波蘭茲羅提後綴以前俾茲羅提先
+            // 剝剩「波蘭」成行壞行；澳大利亞元／
+            // 馬來西亞令吉／韓圓／坡幣／新加坡币等
+            // 以前剝唔到／俾元尾剝剩國名拒絕）。
+            // 標記唔符照舊拒。
+            ("波蘭茲羅提", ["PLN"]),
+            ("波兰兹罗提", ["PLN"]),
+            ("澳大利亞元", ["AUD"]),
+            ("澳大利亚元", ["AUD"]), ("澳洲元", ["AUD"]),
+            ("加拿大元", ["CAD"]),
+            ("新西蘭元", ["NZD"]), ("新西兰元", ["NZD"]),
+            ("印度尼西亞盾", ["IDR"]),
+            ("印度尼西亚盾", ["IDR"]),
+            ("印度卢比", ["INR"]),
+            ("馬來西亞令吉", ["MYR"]),
+            ("马来西亚令吉", ["MYR"]),
+            ("南非兰特", ["ZAR"]),
+            ("巴西雷亚尔", ["BRL"]),
+            ("柬埔寨瑞尔", ["KHR"]),
+            ("缅甸元", ["MMK"]),
+            ("汶莱元", ["BND"]), ("文莱元", ["BND"]),
+            ("韓圓", ["KRW"]), ("韩圆", ["KRW"]),
+            ("坡幣", ["SGD"]), ("新加坡币", ["SGD"]),
             ("茲羅提", ["PLN"]), ("兹罗提", ["PLN"]),
             ("越南盾", ["VND"]), ("印尼盾", ["IDR"]),
             ("緬甸元", ["MMK"]), ("緬元", ["MMK"]),

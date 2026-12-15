@@ -1087,6 +1087,36 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         }
     }
 
+    // Round255：排隊編號／日期地區數字映射
+    // （widget FlexibleSnapshotInt Round251／
+    // Double Round255 一早認）以前阿拉伯／
+    // 波斯／泰文數字編號跌 nil、日期跌 -1
+    // 哨兵，widget 已樂觀移除嗰筆確認唔見。
+    private static func mappingRegionalDigits(
+        _ raw: String
+    ) -> String {
+        var mapped = ""
+        for scalar in raw.unicodeScalars {
+            switch scalar.value {
+            case 0x0660...0x0669:
+                mapped.append(String(scalar.value - 0x0660))
+            case 0x06F0...0x06F9:
+                mapped.append(String(scalar.value - 0x06F0))
+            case 0x0966...0x096F:
+                mapped.append(String(scalar.value - 0x0966))
+            case 0x09E6...0x09EF:
+                mapped.append(String(scalar.value - 0x09E6))
+            case 0x0E50...0x0E59:
+                mapped.append(String(scalar.value - 0x0E50))
+            case 0x066C:
+                mapped.append(",")
+            default:
+                mapped.unicodeScalars.append(scalar)
+            }
+        }
+        return mapped
+    }
+
     private static func flexibleString(
         _ container: KeyedDecodingContainer<CodingKeys>,
         key: CodingKeys
@@ -1144,10 +1174,15 @@ extension WidgetSnapshot.QueuedAction: Decodable {
             // 同指紋同秒兩筆當 ambiguous 成個排隊動作
             // 丟棄。剝不可見先解，同 fingerprint 清洗
             // 同一把尺。
-            let text = LedgerSearch
-                .strippingInvisibleFormatCharacters(raw)
+            // Round255：地區數字／撇號底線千分位
+            // 同 widget FlexibleSnapshotInt 一把尺。
+            let text = mappingRegionalDigits(LedgerSearch
+                .strippingInvisibleFormatCharacters(raw))
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(
+                    of: "(?<=\\d)['’_](?=\\d)", with: "",
+                    options: .regularExpression)
                 .replacingOccurrences(of: ",", with: "")
             if let int = Int(text) { return int }
             if let double = Double(text), double.isFinite,
@@ -1202,11 +1237,15 @@ extension WidgetSnapshot.QueuedAction: Decodable {
            // date 跌 -1 哨兵成個排隊確認俾拒，widget
            // 已樂觀移除嗰筆。剝不可見＋去千分位先解；
            // 真垃圾值照舊 nil 跌哨兵唔估。
-           let double = Double(LedgerSearch
-               .strippingInvisibleFormatCharacters(raw)
+           let double = Double(mappingRegionalDigits(
+               LedgerSearch
+               .strippingInvisibleFormatCharacters(raw))
                .folding(options: [.widthInsensitive], locale: nil)
                .trimmingCharacters(
                    in: .whitespacesAndNewlines)
+               .replacingOccurrences(
+                   of: "(?<=\\d)['’_](?=\\d)", with: "",
+                   options: .regularExpression)
                .replacingOccurrences(of: ",", with: "")),
            double.isFinite {
             return normalizedEpoch(double)
@@ -1220,8 +1259,13 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         // 真垃圾照舊 nil 跌哨兵唔估。
         if let raw = try? container.decode(
             String.self, forKey: key) {
-            let text = LedgerSearch
-                .strippingInvisibleFormatCharacters(raw)
+            // Round255：日期字串地區數字／全形
+            // （widget FlexibleSnapshotDouble
+            // 一把尺）以前格式表解唔到跌哨兵。
+            let text = mappingRegionalDigits(LedgerSearch
+                .strippingInvisibleFormatCharacters(raw))
+                .folding(options: [.widthInsensitive],
+                         locale: nil)
                 .trimmingCharacters(
                     in: .whitespacesAndNewlines)
             let fractional = ISO8601DateFormatter()

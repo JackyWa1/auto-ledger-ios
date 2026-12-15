@@ -130,6 +130,119 @@ enum CurrencyMinorUnits {
         case "新台幣", "台幣", "新台币", "台币":
             return "TWD"
         case "越南盾", "DONG": return "VND"
+        // Round255：其餘 Ching 貨幣欄長名／短名／
+        // 中文長名（Australian dollars／ringgit／
+        // zloty／紐元／令吉／盧比／澳大利亞元等）
+        // 以前存檔／快照寫呢啲形認唔到——Widget／
+        // Watch 跌 HKD、Watch context 成份拒收、
+        // IDR 小數位跌兩位；Ching 貨幣欄一早認。
+        // 真未知照舊原樣，淨克朗／比索／第納爾／
+        // 里亞爾多國共用照舊唔估。
+        case "HONGKONGDOLLAR", "HONGKONGDOLLARS",
+             "港紙": return "HKD"
+        case "美紙": return "USD"
+        case "JAPANESEYEN", "JAPANESEYENS": return "JPY"
+        case "CHINESEYUAN", "CHINESEYUANS",
+             "人仔": return "CNY"
+        case "BRITISHPOUND", "BRITISHPOUNDS",
+             "POUNDSTERLING": return "GBP"
+        case "SOUTHKOREANWON", "SOUTHKOREANWONS",
+             "韓圓", "韩圆", "韩币": return "KRW"
+        case "THAIBAHT", "THAIBAHTS",
+             "泰币": return "THB"
+        case "MACANESEPATACA", "MACANESEPATACAS":
+            return "MOP"
+        case "AUSTRALIANDOLLAR", "AUSTRALIANDOLLARS",
+             "澳幣", "澳币", "澳大利亞元",
+             "澳大利亚元", "澳洲元": return "AUD"
+        case "CANADIANDOLLAR", "CANADIANDOLLARS",
+             "加幣", "加币", "加拿大元": return "CAD"
+        case "SINGAPOREDOLLAR", "SINGAPOREDOLLARS",
+             "新加坡币", "坡幣", "坡币", "坡紙":
+            return "SGD"
+        case "TAIWANDOLLAR", "TAIWANDOLLARS",
+             "臺幣": return "TWD"
+        case "VIETNAMESEDONG": return "VND"
+        case "NEWZEALANDDOLLAR", "NEWZEALANDDOLLARS",
+             "紐元", "紐幣", "纽元", "纽币",
+             "新西蘭元", "新西兰元": return "NZD"
+        case "SWISSFRANC", "SWISSFRANCS",
+             "FRANC", "FRANCS", "瑞士法郎", "法郎":
+            return "CHF"
+        case "MALAYSIANRINGGIT", "MALAYSIANRINGGITS",
+             "RINGGIT", "RINGGITS", "令吉", "馬幣",
+             "马币", "馬來西亞令吉",
+             "马来西亚令吉": return "MYR"
+        case "PHILIPPINEPESO", "PHILIPPINEPESOS",
+             "菲律賓比索", "菲律宾比索": return "PHP"
+        case "INDONESIANRUPIAH", "RUPIAH", "RUPIAHS",
+             "印尼盾", "印度尼西亞盾",
+             "印度尼西亚盾": return "IDR"
+        case "INDIANRUPEE", "INDIANRUPEES",
+             "RUPEE", "RUPEES", "盧比", "卢比",
+             "印度盧比", "印度卢比": return "INR"
+        case "UAEDIRHAM", "UAEDIRHAMS",
+             "DIRHAM", "DIRHAMS", "迪拉姆",
+             "阿聯酋迪拉姆", "阿联酋迪拉姆":
+            return "AED"
+        case "POLISHZLOTY", "POLISHZLOTYS",
+             "ZLOTY", "ZLOTYS", "茲羅提", "兹罗提",
+             "波蘭茲羅提", "波兰兹罗提": return "PLN"
+        case "CZECHKORUNA", "CZECHKORUNAS",
+             "KORUNA", "KORUNAS", "捷克克朗":
+            return "CZK"
+        case "HUNGARIANFORINT", "HUNGARIANFORINTS",
+             "FORINT", "FORINTS", "福林",
+             "匈牙利福林": return "HUF"
+        case "TURKISHLIRA", "TURKISHLIRAS",
+             "LIRA", "LIRAS", "里拉", "土耳其里拉":
+            return "TRY"
+        case "SOUTHAFRICANRAND", "SOUTHAFRICANRANDS",
+             "RAND", "RANDS", "蘭特", "兰特",
+             "南非蘭特", "南非兰特": return "ZAR"
+        case "BRAZILIANREAL", "BRAZILIANREAIS",
+             "REAL", "REAIS", "雷亞爾", "雷亚尔",
+             "巴西雷亞爾", "巴西雷亚尔": return "BRL"
+        case "CAMBODIANRIEL", "CAMBODIANRIELS",
+             "RIEL", "RIELS", "瑞爾", "瑞尔",
+             "柬埔寨瑞爾", "柬埔寨瑞尔": return "KHR"
+        case "BANGLADESHITAKA", "BANGLADESHITAKAS",
+             "TAKA", "TAKAS", "塔卡", "孟加拉塔卡":
+            return "BDT"
+        case "MYANMARKYAT", "MYANMARKYATS",
+             "KYAT", "KYATS", "緬元", "緬幣",
+             "缅元", "缅币", "緬甸元", "缅甸元":
+            return "MMK"
+        case "BRUNEIDOLLAR", "BRUNEIDOLLARS",
+             "汶萊元", "文萊元", "汶萊幣", "汶幣",
+             "汶莱元", "文莱元", "汶币": return "BND"
+        case "SRILANKARUPEE", "SRILANKARUPEES",
+             "斯里蘭卡盧比", "斯里兰卡卢比":
+            return "LKR"
+        case "PAKISTANRUPEE", "PAKISTANRUPEES",
+             "巴基斯坦盧比", "巴基斯坦卢比":
+            return "PKR"
+        case "SWEDISHKRONA", "SWEDISHKRONAS",
+             "瑞典克朗": return "SEK"
+        case "NORWEGIANKRONE", "NORWEGIANKRONER",
+             "挪威克朗": return "NOK"
+        case "DANISHKRONE", "DANISHKRONER",
+             "丹麥克朗", "丹麦克朗": return "DKK"
+        case "KUWAITIDINAR", "KUWAITIDINARS",
+             "科威特第納爾", "科威特第纳尔":
+            return "KWD"
+        case "BAHRAINIDINAR", "BAHRAINIDINARS",
+             "巴林第納爾", "巴林第纳尔": return "BHD"
+        case "OMANIRIAL", "OMANIRIALS",
+             "阿曼里亞爾", "阿曼里亚尔": return "OMR"
+        case "SAUDIRIYAL", "SAUDIRIYALS",
+             "沙特里亞爾", "沙地里亞爾",
+             "沙特里亚尔": return "SAR"
+        case "QATARIRIYAL", "QATARIRIYALS",
+             "卡塔爾里亞爾", "卡塔尔里亚尔":
+            return "QAR"
+        case "MEXICANPESO", "MEXICANPESOS",
+             "墨西哥比索": return "MXN"
         default: return cleaned
         }
     }
@@ -1062,6 +1175,13 @@ enum LedgerSearch {
             || (0x1D173...0x1D17A).contains(scalar.value)
             || (0x13430...0x1343F).contains(scalar.value)
             || (0x80...0x9F).contains(scalar.value)
+            // Round255：noncharacters（FDD0–FDEF／
+            // FFFE／FFFF 及各 plane 尾）以前唔剝——
+            // sender「Mox+FDD0」同「Mox」當唔同來源、
+            // 真重複俾跨來源合併食咗，泛稱戶口夾
+            // noncharacter 唔認泛稱。
+            || (0xFDD0...0xFDEF).contains(scalar.value)
+            || (scalar.value & 0xFFFE) == 0xFFFE
     }
 
     static func strippingInvisibleFormatCharacters(
@@ -3689,7 +3809,50 @@ extension TransactionImporter {
                         "trading account",
                         "margin account",
                         "joint account",
-                        "trust account"
+                        "trust account",
+                        // Round255：其餘泛稱戶口變體
+                        // （綜合／往來／活期／定期／
+                        // 按揭／退休／基金／股票／
+                        // 外匯／聯名／信託帳戶寫法、
+                        // 簡體 folding 後强積金／综合
+                        // 帳戶、個人／公司／學生／
+                        // 數碼／期貨／期權／債券／
+                        // 加密貨幣／港股美股戶口、
+                        // 主卡／附屬卡／虛擬卡）以前
+                        // 唔喺表——keeper 唔升級跟實名，
+                        // candidate 反而當實名蓋走
+                        // keeper 現金。兩邊實名保留。
+                        "綜合帳戶", "綜合賬戶",
+                        "往來帳戶", "活期帳戶",
+                        "定期帳戶", "按揭帳戶",
+                        "退休帳戶", "退休金帳戶",
+                        "基金帳戶", "股票帳戶",
+                        "外匯帳戶", "聯名帳戶",
+                        "信託帳戶", "强積金帳戶",
+                        "强積金戶口", "综合帳戶",
+                        "个人帳戶", "個人戶口",
+                        "個人帳戶", "公司戶口",
+                        "公司帳戶", "企業戶口",
+                        "學生戶口", "青年戶口",
+                        "兒童戶口", "數碼戶口",
+                        "網上戶口", "期貨戶口",
+                        "期權戶口", "債券戶口",
+                        "加密貨幣戶口", "港股戶口",
+                        "美股戶口", "主卡", "附屬卡",
+                        "虛擬卡", "personal account",
+                        "business account",
+                        "corporate account",
+                        "student account",
+                        "youth account",
+                        "digital account",
+                        "online account",
+                        "futures account",
+                        "options account",
+                        "bond account",
+                        "crypto account",
+                        "virtual card",
+                        "supplementary card",
+                        "principal card"
                     ]
                     let existingKey = LedgerSearch
                         .identityKey(existing.accountName)

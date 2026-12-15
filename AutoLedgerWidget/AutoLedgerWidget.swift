@@ -62,6 +62,8 @@ private enum CurrencyMinorUnits {
                     && !(0x1D173...0x1D17A).contains($0.value)
                     && !(0x13430...0x1343F).contains($0.value)
                     && !(0x80...0x9F).contains($0.value)
+                    && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
+                    && ($0.value & 0xFFFE) != 0xFFFE
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -138,6 +140,119 @@ private enum CurrencyMinorUnits {
         case "新台幣", "台幣", "新台币", "台币":
             return "TWD"
         case "越南盾", "DONG": return "VND"
+        // Round255：其餘 Ching 貨幣欄長名／短名／
+        // 中文長名（Australian dollars／ringgit／
+        // zloty／紐元／令吉／盧比／澳大利亞元等）
+        // 以前存檔／快照寫呢啲形認唔到——Widget／
+        // Watch 跌 HKD、Watch context 成份拒收、
+        // IDR 小數位跌兩位；Ching 貨幣欄一早認。
+        // 真未知照舊原樣，淨克朗／比索／第納爾／
+        // 里亞爾多國共用照舊唔估。
+        case "HONGKONGDOLLAR", "HONGKONGDOLLARS",
+             "港紙": return "HKD"
+        case "美紙": return "USD"
+        case "JAPANESEYEN", "JAPANESEYENS": return "JPY"
+        case "CHINESEYUAN", "CHINESEYUANS",
+             "人仔": return "CNY"
+        case "BRITISHPOUND", "BRITISHPOUNDS",
+             "POUNDSTERLING": return "GBP"
+        case "SOUTHKOREANWON", "SOUTHKOREANWONS",
+             "韓圓", "韩圆", "韩币": return "KRW"
+        case "THAIBAHT", "THAIBAHTS",
+             "泰币": return "THB"
+        case "MACANESEPATACA", "MACANESEPATACAS":
+            return "MOP"
+        case "AUSTRALIANDOLLAR", "AUSTRALIANDOLLARS",
+             "澳幣", "澳币", "澳大利亞元",
+             "澳大利亚元", "澳洲元": return "AUD"
+        case "CANADIANDOLLAR", "CANADIANDOLLARS",
+             "加幣", "加币", "加拿大元": return "CAD"
+        case "SINGAPOREDOLLAR", "SINGAPOREDOLLARS",
+             "新加坡币", "坡幣", "坡币", "坡紙":
+            return "SGD"
+        case "TAIWANDOLLAR", "TAIWANDOLLARS",
+             "臺幣": return "TWD"
+        case "VIETNAMESEDONG": return "VND"
+        case "NEWZEALANDDOLLAR", "NEWZEALANDDOLLARS",
+             "紐元", "紐幣", "纽元", "纽币",
+             "新西蘭元", "新西兰元": return "NZD"
+        case "SWISSFRANC", "SWISSFRANCS",
+             "FRANC", "FRANCS", "瑞士法郎", "法郎":
+            return "CHF"
+        case "MALAYSIANRINGGIT", "MALAYSIANRINGGITS",
+             "RINGGIT", "RINGGITS", "令吉", "馬幣",
+             "马币", "馬來西亞令吉",
+             "马来西亚令吉": return "MYR"
+        case "PHILIPPINEPESO", "PHILIPPINEPESOS",
+             "菲律賓比索", "菲律宾比索": return "PHP"
+        case "INDONESIANRUPIAH", "RUPIAH", "RUPIAHS",
+             "印尼盾", "印度尼西亞盾",
+             "印度尼西亚盾": return "IDR"
+        case "INDIANRUPEE", "INDIANRUPEES",
+             "RUPEE", "RUPEES", "盧比", "卢比",
+             "印度盧比", "印度卢比": return "INR"
+        case "UAEDIRHAM", "UAEDIRHAMS",
+             "DIRHAM", "DIRHAMS", "迪拉姆",
+             "阿聯酋迪拉姆", "阿联酋迪拉姆":
+            return "AED"
+        case "POLISHZLOTY", "POLISHZLOTYS",
+             "ZLOTY", "ZLOTYS", "茲羅提", "兹罗提",
+             "波蘭茲羅提", "波兰兹罗提": return "PLN"
+        case "CZECHKORUNA", "CZECHKORUNAS",
+             "KORUNA", "KORUNAS", "捷克克朗":
+            return "CZK"
+        case "HUNGARIANFORINT", "HUNGARIANFORINTS",
+             "FORINT", "FORINTS", "福林",
+             "匈牙利福林": return "HUF"
+        case "TURKISHLIRA", "TURKISHLIRAS",
+             "LIRA", "LIRAS", "里拉", "土耳其里拉":
+            return "TRY"
+        case "SOUTHAFRICANRAND", "SOUTHAFRICANRANDS",
+             "RAND", "RANDS", "蘭特", "兰特",
+             "南非蘭特", "南非兰特": return "ZAR"
+        case "BRAZILIANREAL", "BRAZILIANREAIS",
+             "REAL", "REAIS", "雷亞爾", "雷亚尔",
+             "巴西雷亞爾", "巴西雷亚尔": return "BRL"
+        case "CAMBODIANRIEL", "CAMBODIANRIELS",
+             "RIEL", "RIELS", "瑞爾", "瑞尔",
+             "柬埔寨瑞爾", "柬埔寨瑞尔": return "KHR"
+        case "BANGLADESHITAKA", "BANGLADESHITAKAS",
+             "TAKA", "TAKAS", "塔卡", "孟加拉塔卡":
+            return "BDT"
+        case "MYANMARKYAT", "MYANMARKYATS",
+             "KYAT", "KYATS", "緬元", "緬幣",
+             "缅元", "缅币", "緬甸元", "缅甸元":
+            return "MMK"
+        case "BRUNEIDOLLAR", "BRUNEIDOLLARS",
+             "汶萊元", "文萊元", "汶萊幣", "汶幣",
+             "汶莱元", "文莱元", "汶币": return "BND"
+        case "SRILANKARUPEE", "SRILANKARUPEES",
+             "斯里蘭卡盧比", "斯里兰卡卢比":
+            return "LKR"
+        case "PAKISTANRUPEE", "PAKISTANRUPEES",
+             "巴基斯坦盧比", "巴基斯坦卢比":
+            return "PKR"
+        case "SWEDISHKRONA", "SWEDISHKRONAS",
+             "瑞典克朗": return "SEK"
+        case "NORWEGIANKRONE", "NORWEGIANKRONER",
+             "挪威克朗": return "NOK"
+        case "DANISHKRONE", "DANISHKRONER",
+             "丹麥克朗", "丹麦克朗": return "DKK"
+        case "KUWAITIDINAR", "KUWAITIDINARS",
+             "科威特第納爾", "科威特第纳尔":
+            return "KWD"
+        case "BAHRAINIDINAR", "BAHRAINIDINARS",
+             "巴林第納爾", "巴林第纳尔": return "BHD"
+        case "OMANIRIAL", "OMANIRIALS",
+             "阿曼里亞爾", "阿曼里亚尔": return "OMR"
+        case "SAUDIRIYAL", "SAUDIRIYALS",
+             "沙特里亞爾", "沙地里亞爾",
+             "沙特里亚尔": return "SAR"
+        case "QATARIRIYAL", "QATARIRIYALS",
+             "卡塔爾里亞爾", "卡塔尔里亚尔":
+            return "QAR"
+        case "MEXICANPESO", "MEXICANPESOS",
+             "墨西哥比索": return "MXN"
         default: return cleaned
         }
     }
@@ -383,12 +498,38 @@ private struct FlexibleSnapshotDouble: Decodable {
             return
         }
         if let raw = try? container.decode(String.self) {
-            let text = SnapshotStore
-                .cleanedFingerprint(raw)
+            // Round255：快照日期地區數字／撇號底線
+            // 千分位 epoch（FlexibleSnapshotInt
+            // Round251 一早認）以前 Double／日期
+            // 格式解唔到，成筆待確認俾丟棄。
+            var mapped = ""
+            for scalar in SnapshotStore
+                .cleanedFingerprint(raw).unicodeScalars {
+                switch scalar.value {
+                case 0x0660...0x0669:
+                    mapped.append(String(scalar.value - 0x0660))
+                case 0x06F0...0x06F9:
+                    mapped.append(String(scalar.value - 0x06F0))
+                case 0x0966...0x096F:
+                    mapped.append(String(scalar.value - 0x0966))
+                case 0x09E6...0x09EF:
+                    mapped.append(String(scalar.value - 0x09E6))
+                case 0x0E50...0x0E59:
+                    mapped.append(String(scalar.value - 0x0E50))
+                case 0x066C:
+                    mapped.append(",")
+                default:
+                    mapped.unicodeScalars.append(scalar)
+                }
+            }
+            let text = mapped
                 .folding(options: [.widthInsensitive],
                          locale: nil)
                 .trimmingCharacters(
                     in: .whitespacesAndNewlines)
+                .replacingOccurrences(
+                    of: "(?<=\\d)['’_](?=\\d)", with: "",
+                    options: .regularExpression)
                 .replacingOccurrences(of: ",", with: "")
             if let double = Double(text), double.isFinite {
                 value = normalizedEpoch(double)
@@ -404,12 +545,42 @@ private struct FlexibleSnapshotDouble: Decodable {
                 value = date.timeIntervalSince1970
                 return
             }
+            // Round255：快照日期格式跟返 app 排隊
+            // 日期表（點號／中文／香港日月年／
+            // 兩位年，Round195–223 一早認）以前
+            // widget 得年行先六式，呢啲寫法成筆
+            // 待確認俾丟棄。香港解法日行先，唔估
+            // 美式；回讀驗證照舊拒 31/02。
             for format in ["yyyy-MM-dd HH:mm:ss",
                            "yyyy-MM-dd HH:mm",
                            "yyyy-MM-dd",
                            "yyyy/MM/dd HH:mm:ss",
                            "yyyy/MM/dd HH:mm",
-                           "yyyy/MM/dd"] {
+                           "yyyy/MM/dd",
+                           "yyyy.MM.dd HH:mm:ss",
+                           "yyyy.MM.dd HH:mm",
+                           "yyyy.MM.dd",
+                           "yyyy年MM月dd日 HH:mm:ss",
+                           "yyyy年MM月dd日 HH:mm",
+                           "yyyy年MM月dd日",
+                           "dd/MM/yyyy HH:mm:ss",
+                           "dd/MM/yyyy HH:mm",
+                           "dd/MM/yyyy",
+                           "dd-MM-yyyy HH:mm:ss",
+                           "dd-MM-yyyy HH:mm",
+                           "dd-MM-yyyy",
+                           "dd.MM.yyyy HH:mm:ss",
+                           "dd.MM.yyyy HH:mm",
+                           "dd.MM.yyyy",
+                           "dd/MM/yy HH:mm:ss",
+                           "dd/MM/yy HH:mm",
+                           "dd/MM/yy",
+                           "dd-MM-yy HH:mm:ss",
+                           "dd-MM-yy HH:mm",
+                           "dd-MM-yy",
+                           "dd.MM.yy HH:mm:ss",
+                           "dd.MM.yy HH:mm",
+                           "dd.MM.yy"] {
                 let formatter = DateFormatter()
                 formatter.locale =
                     Locale(identifier: "en_US_POSIX")
@@ -431,10 +602,20 @@ private struct FlexibleSnapshotDouble: Decodable {
                         .compactMap { Int($0) }
                     let comps = calendar.dateComponents(
                         [.year, .month, .day], from: date)
-                    if parts.count >= 3,
-                       comps.year == parts[0],
-                       comps.month == parts[1],
-                       comps.day == parts[2] {
+                    // Round255：日行先格式回讀次序跟格式，
+                    // 兩位年補 2000。
+                    let expected: (Int, Int, Int)? =
+                        parts.count >= 3
+                        ? (format.hasPrefix("dd")
+                           ? ((parts[2] < 100
+                               ? parts[2] + 2000 : parts[2]),
+                              parts[1], parts[0])
+                           : (parts[0], parts[1], parts[2]))
+                        : nil
+                    if let expected,
+                       comps.year == expected.0,
+                       comps.month == expected.1,
+                       comps.day == expected.2 {
                         value = date.timeIntervalSince1970
                         return
                     }
@@ -518,14 +699,14 @@ private struct FlexibleSnapshotBool: Decodable {
             // 未知字串照舊 throw 唔估。
             if ["true", "yes", "on", "y", "1",
                 "1.0", "是", "有", "✓", "✔",
-                "啟用", "启用", "開", "开", "enabled", "enable", "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"] // Round247 bool 字跟 SettingsBoolPolicy
+                "啟用", "启用", "開", "开", "enabled", "enable", "active", "activate", "activated", // Round255 "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"] // Round247 bool 字跟 SettingsBoolPolicy
                 .contains(text) {
                 value = true
                 return
             }
             if ["false", "no", "off", "n", "0",
                 "0.0", "否", "✗", "✘", "冇", "無",
-                "停用", "關", "关", "disabled", "disable", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) {
+                "停用", "關", "关", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) {
                 value = false
                 return
             }
@@ -989,7 +1170,7 @@ enum SnapshotStore {
             // fail-closed 唔露金額。
             if ["false", "no", "off", "n", "0",
                 "0.0", "否", "✗", "✘", "冇", "無",
-                "停用", "關", "关", "", "disabled", "disable", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) { // Round247
+                "停用", "關", "关", "", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) { // Round247
                 return false
             }
             return true
@@ -1051,6 +1232,8 @@ enum SnapshotStore {
                 && !(0x1D173...0x1D17A).contains(scalar.value)
                 && !(0x13430...0x1343F).contains(scalar.value)
                 && !(0x80...0x9F).contains(scalar.value)
+                && !(0xFDD0...0xFDEF).contains(scalar.value) // Round255 noncharacters
+                && (scalar.value & 0xFFFE) != 0xFFFE
         }
         guard substantive else { return "" }
         // Round83 fuzz5：雙向控制（U+202E 等）以前原樣
@@ -1098,6 +1281,8 @@ enum SnapshotStore {
                     && !(0x1D173...0x1D17A).contains($0.value)
                     && !(0x13430...0x1343F).contains($0.value)
                     && !(0x80...0x9F).contains($0.value)
+                    && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
+                    && ($0.value & 0xFFFE) != 0xFFFE
             }))
         let collapsed = stripped
             .split(whereSeparator: { $0.isWhitespace })
@@ -1168,6 +1353,8 @@ enum SnapshotStore {
                 && !(0x1D173...0x1D17A).contains($0.value)
                 && !(0x13430...0x1343F).contains($0.value)
                 && !(0x80...0x9F).contains($0.value)
+                && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
+                && ($0.value & 0xFFFE) != 0xFFFE
         })).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
