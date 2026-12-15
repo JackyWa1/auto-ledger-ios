@@ -17,20 +17,48 @@ private enum CurrencyMinorUnits {
             "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
             "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
             "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
-            "\u{00AD}"
+            "\u{00AD}",
+            // Round235：同 app LedgerSearch 不可見表
+            // 對齊（ALM／CGJ／蒙古文分隔符／
+            // annotation／變體選擇符／不可見運算
+            // 符），夾呢啲字元嘅貨幣碼以前認唔到
+            // 跌 HKD／兩位小數。
+            "\u{061C}", "\u{034F}", "\u{180E}",
+            "\u{2061}", "\u{2062}", "\u{2063}",
+            "\u{2064}", "\u{FFF9}", "\u{FFFA}",
+            "\u{FFFB}", "\u{FFFC}"
         ]
         // Round71 fuzz4：內部空白（NBSP／thin space 夾喺
         // 代碼中間「HK\u{00A0}D」）以前 trim 唔走，認唔到
         // 貨幣跌 HKD／兩位小數。代碼唔會有空白，一律剝走
         // （同 app CurrencyMinorUnits.normalizedCode 一致）。
-        return String(String.UnicodeScalarView(
+        let cleaned = String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
+                    && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
             .uppercased()
+        // Round235：符號形貨幣（S$／A$／MOP$／₫
+        // 等）同 app CurrencyMinorUnits
+        // Round226 一把尺——extension copy 以前
+        // 冇同步，快照貨幣寫符號形嗰陣認唔到：
+        // widget／WatchWidget 跌 HKD、₫ 小數位
+        // 跌兩位差 100 倍，Watch context 守衛
+        // （sanitized == normalized）成份拒收、
+        // hide 開關都唔更新。真未知照舊原樣。
+        switch cleaned {
+        case "HK$": return "HKD"
+        case "US$": return "USD"
+        case "NT$": return "TWD"
+        case "S$", "SGD$": return "SGD"
+        case "A$", "AUD$": return "AUD"
+        case "MOP$": return "MOP"
+        case "₫", "VND₫": return "VND"
+        default: return cleaned
+        }
     }
 
     // Round83 fuzz5：支援貨幣白名單（同 app
@@ -766,6 +794,25 @@ enum SnapshotStore {
                 // 實質內容——淨呢啲字元嘅商戶以前出睇唔到
                 // 嘅名，唔行「未知商戶」fallback。
                 && !(0xFFF9...0xFFFC).contains(scalar.value)
+                // Round235：同通知 sanitizedDisplayName
+                // 一把尺——ALM／CGJ／蒙古文 FVS／
+                // 分隔符／廢棄格式／Hangul／braille／
+                // Khmer filler 以前算實質內容又唔剝，
+                // 淨 filler 商戶出睇唔到嘅名唔行
+                // fallback，夾喺名入面原樣帶住。
+                && scalar.value != 0x061C
+                && scalar.value != 0x034F
+                && !(0x180B...0x180D).contains(scalar.value)
+                && scalar.value != 0x180E
+                && scalar.value != 0x180F
+                && !(0x206A...0x206F).contains(scalar.value)
+                && scalar.value != 0x115F
+                && scalar.value != 0x1160
+                && scalar.value != 0x3164
+                && scalar.value != 0xFFA0
+                && scalar.value != 0x2800
+                && scalar.value != 0x17B4
+                && scalar.value != 0x17B5
         }
         guard substantive else { return "" }
         // Round83 fuzz5：雙向控制（U+202E 等）以前原樣
@@ -782,6 +829,22 @@ enum SnapshotStore {
                     // Round231：夾喺名入面嘅 annotation
                     // 一併剝走（見上）。
                     && !(0xFFF9...0xFFFC).contains($0.value)
+                    // Round235：夾喺名入面嘅 CGJ／
+                    // 蒙古文／廢棄格式／filler 一併
+                    // 剝走（見上）；ZWJ／變體選擇符
+                    // 照舊保留。
+                    && $0.value != 0x034F
+                    && !(0x180B...0x180D).contains($0.value)
+                    && $0.value != 0x180E
+                    && $0.value != 0x180F
+                    && !(0x206A...0x206F).contains($0.value)
+                    && $0.value != 0x115F
+                    && $0.value != 0x1160
+                    && $0.value != 0x3164
+                    && $0.value != 0xFFA0
+                    && $0.value != 0x2800
+                    && $0.value != 0x17B4
+                    && $0.value != 0x17B5
             }))
         let collapsed = stripped
             .split(whereSeparator: { $0.isWhitespace })
@@ -811,6 +874,18 @@ enum SnapshotStore {
                 && !(0x2066...0x2069).contains($0.value)
                 && !(0xFE00...0xFE0F).contains($0.value)
                 && $0.value != 0xFEFF && $0.value != 0x00AD
+                // Round235：ALM／CGJ／蒙古文分隔符／
+                // annotation 以前唔剝——fingerprint
+                // 夾呢啲字元同 store 原值 exact 對
+                // 唔上，樂觀移除咗但帳入唔到；
+                // snapshotBool 共用呢度清洗，
+                // 「false\u{061C}」以前對唔上 false
+                // 表跌 fail-closed 遮金額，同
+                // WatchWidget Round231 唔一致。
+                && $0.value != 0x061C
+                && $0.value != 0x034F
+                && $0.value != 0x180E
+                && !(0xFFF9...0xFFFC).contains($0.value)
         })).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

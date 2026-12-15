@@ -965,6 +965,35 @@ enum LedgerSearch {
             || (0xFE00...0xFE0F).contains(scalar.value)
             || scalar.value == 0xFEFF
             || scalar.value == 0x00AD
+            // Round235：身份不可見表同通知／AI 消毒／
+            // web stripInvisibleFormat 對齊——ALM
+            // （061C）、CGJ（034F）、蒙古文 FVS／
+            // 分隔符（180B–180F）、廢棄格式
+            // （206A–206F）、Hangul／braille／
+            // Khmer filler（115F／1160／3164／
+            // FFA0／2800／17B4／17B5）、annotation
+            // （FFF9–FFFC）、tag／變體補充
+            // （E0000–E007F／E0100–E01EF）以前唔
+            // 剝——sender「Mox\u{061C}」同「Mox」
+            // 當唔同來源、真重複消費俾跨來源合併
+            // 食咗；泛稱戶口「現金\u{FFF9}」唔認
+            // 泛稱、合併唔跟實名戶口；淨 filler
+            // 分類／帳本名變睇唔到嘅身份。剝走
+            // 先比，儲存同顯示名唔改。
+            || scalar.value == 0x061C
+            || scalar.value == 0x034F
+            || (0x180B...0x180F).contains(scalar.value)
+            || (0x206A...0x206F).contains(scalar.value)
+            || scalar.value == 0x115F
+            || scalar.value == 0x1160
+            || scalar.value == 0x3164
+            || scalar.value == 0xFFA0
+            || scalar.value == 0x2800
+            || scalar.value == 0x17B4
+            || scalar.value == 0x17B5
+            || (0xFFF9...0xFFFC).contains(scalar.value)
+            || (0xE0000...0xE007F).contains(scalar.value)
+            || (0xE0100...0xE01EF).contains(scalar.value)
     }
 
     static func strippingInvisibleFormatCharacters(

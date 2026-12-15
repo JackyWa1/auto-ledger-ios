@@ -17,20 +17,48 @@ private enum CurrencyMinorUnits {
             "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
             "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
             "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
-            "\u{00AD}"
+            "\u{00AD}",
+            // Round235：同 app LedgerSearch 不可見表
+            // 對齊（ALM／CGJ／蒙古文分隔符／
+            // annotation／變體選擇符／不可見運算
+            // 符），夾呢啲字元嘅貨幣碼以前認唔到
+            // 跌 HKD／兩位小數。
+            "\u{061C}", "\u{034F}", "\u{180E}",
+            "\u{2061}", "\u{2062}", "\u{2063}",
+            "\u{2064}", "\u{FFF9}", "\u{FFFA}",
+            "\u{FFFB}", "\u{FFFC}"
         ]
         // Round71 fuzz4：內部空白（NBSP／thin space 夾喺
         // 代碼中間「HK\u{00A0}D」）以前 trim 唔走，認唔到
         // 貨幣跌 HKD／兩位小數。代碼唔會有空白，一律剝走
         // （同 app CurrencyMinorUnits.normalizedCode 一致）。
-        return String(String.UnicodeScalarView(
+        let cleaned = String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
+                    && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
             .uppercased()
+        // Round235：符號形貨幣（S$／A$／MOP$／₫
+        // 等）同 app CurrencyMinorUnits
+        // Round226 一把尺——extension copy 以前
+        // 冇同步，快照貨幣寫符號形嗰陣認唔到：
+        // widget／WatchWidget 跌 HKD、₫ 小數位
+        // 跌兩位差 100 倍，Watch context 守衛
+        // （sanitized == normalized）成份拒收、
+        // hide 開關都唔更新。真未知照舊原樣。
+        switch cleaned {
+        case "HK$": return "HKD"
+        case "US$": return "USD"
+        case "NT$": return "TWD"
+        case "S$", "SGD$": return "SGD"
+        case "A$", "AUD$": return "AUD"
+        case "MOP$": return "MOP"
+        case "₫", "VND₫": return "VND"
+        default: return cleaned
+        }
     }
 
     // Round83 fuzz5：支援貨幣白名單（同 app

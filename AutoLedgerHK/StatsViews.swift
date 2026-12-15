@@ -1687,7 +1687,16 @@ struct AIInsightsView: View {
                 HStack(alignment: .top) {
                     if message.isUser { Spacer(minLength: 40) }
                     VStack(alignment: message.isUser ? .trailing : .leading, spacing: 3) {
-                        Text(message.text)
+                        // Round236：AI 回覆行 markdown（表格/code/粗體），用戶原文照純文字
+                        Group {
+                            if message.isUser {
+                                Text(message.text)
+                            } else {
+                                AIMarkdownText(text: message.text,
+                                               font: .subheadline,
+                                               tableFont: .caption)
+                            }
+                        }
                             .font(.subheadline)
                             .foregroundStyle(message.isUser ? Color.white : Theme.text)
                             .fixedSize(horizontal: false, vertical: true)

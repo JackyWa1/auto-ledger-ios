@@ -46,6 +46,19 @@ enum CSVFieldGuard {
                 || scalar.value == 0x061C
                 || (0xFFF9...0xFFFC).contains(scalar.value)
                 || (0xFE00...0xFE0F).contains(scalar.value)
+                // Round235：CGJ（034F）、蒙古文
+                // FVS／分隔符（180B–180D／180F）、
+                // 不可見運算符（2061–2064）、廢棄
+                // 格式（206A–206F）喺公式符號之前
+                // 以前唔算不可見前綴（通知／AI 消毒
+                // 一早剝），匯出唔加引號、試算表剝
+                // 走照行公式（同 web _csvCell／
+                // unformula 同步）。
+                || scalar.value == 0x034F
+                || (0x180B...0x180D).contains(scalar.value)
+                || scalar.value == 0x180F
+                || (0x2061...0x2064).contains(scalar.value)
+                || (0x206A...0x206F).contains(scalar.value)
         }
     }
 
@@ -2478,6 +2491,38 @@ enum ChingCSVImporter {
         case "巴基斯坦盧比", "巴基斯坦卢比",
              "PAKISTANRUPEE", "PAKISTANRUPEES":
             return "PKR"
+        // Round235：其餘支援貨幣長名（瑞典／挪威／
+        // 丹麥克朗、科威特／巴林第納爾、阿曼／
+        // 沙特／卡塔爾里亞爾、墨西哥比索，後備
+        // 匯率一早有 SEK／NOK／DKK／KWD／BHD／
+        // OMR／SAR／QAR／MXN）以前原樣存做
+        // currencyCode 換算認唔到，Watch 同寫法
+        // 成份 payload 拒絕。trimmed 已 uppercased
+        // ＋去空格，英文長名寫做 SWEDISHKRONA；
+        // 淨「克朗／第納爾／里亞爾／比索」多國
+        // 共用照舊唔估，真未知照舊保留／拒。
+        case "瑞典克朗", "SWEDISHKRONA",
+             "SWEDISHKRONAS": return "SEK"
+        case "挪威克朗", "NORWEGIANKRONE",
+             "NORWEGIANKRONER": return "NOK"
+        case "丹麥克朗", "丹麦克朗", "DANISHKRONE",
+             "DANISHKRONER": return "DKK"
+        case "科威特第納爾", "科威特第纳尔",
+             "KUWAITIDINAR", "KUWAITIDINARS":
+            return "KWD"
+        case "巴林第納爾", "巴林第纳尔",
+             "BAHRAINIDINAR", "BAHRAINIDINARS":
+            return "BHD"
+        case "阿曼里亞爾", "阿曼里亚尔",
+             "OMANIRIAL", "OMANIRIALS": return "OMR"
+        case "沙特里亞爾", "沙地里亞爾",
+             "沙特里亚尔", "SAUDIRIYAL",
+             "SAUDIRIYALS": return "SAR"
+        case "卡塔爾里亞爾", "卡塔尔里亚尔",
+             "QATARIRIYAL", "QATARIRIYALS":
+            return "QAR"
+        case "墨西哥比索", "MEXICANPESO",
+             "MEXICANPESOS": return "MXN"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"

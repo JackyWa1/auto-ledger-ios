@@ -20,6 +20,323 @@ struct ChatMessage: Identifiable {
     var source: AIAnswerSource? = nil
 }
 
+// Round236：AI 回覆 markdown 顯示，同 web renderMarkdown 對齊。
+// 以前 iOS 氣泡係純 Text，Gemini 嘅表格／code block／**粗體**
+// 全部原樣出 |、```、**。而家解析：| 表格 |（橫向碌、格仔
+// 封頂闊換行）、``` code block（等寬字、橫向碌、深底）、
+// 清單 •、# 標題、**粗體**、`inline code`。inline 手寫解析，
+// 唔用系統 markdown 初始化——唔想 Gemini 塞到可撳 link，
+// 亦唔會將遮蔽金額「****」誤認做粗體（空內容唔算）。
+enum AIMarkdownAlign {
+    case leading, center, trailing
+    var textAlignment: TextAlignment {
+        switch self {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+    var alignment: Alignment {
+        switch self {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+}
+
+enum AIMarkdownBlock {
+    case text(String)
+    case table(header: [String], aligns: [AIMarkdownAlign], rows: [[String]])
+    case code(String, language: String?)
+}
+
+enum AIMarkdown {
+    static func blocks(from text: String) -> [AIMarkdownBlock] {
+        let lines = text.components(separatedBy: "\n").map {
+            $0.hasSuffix("\r") ? String($0.dropLast()) : $0
+        }
+        var result: [AIMarkdownBlock] = []
+        var textLines: [String] = []
+        func flushText() {
+            let joined = textLines.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty { result.append(.text(joined)) }
+            textLines = []
+        }
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if let language = fenceLanguage(line) {
+                flushText()
+                var code: [String] = []
+                i += 1
+                while i < lines.count && !isFenceClose(lines[i]) {
+                    code.append(lines[i])
+                    i += 1
+                }
+                result.append(.code(code.joined(separator: "\n"),
+                                    language: language))
+                i += 1 // 跳過閉合 fence（未閉合就過尾，唔漏字）
+                continue
+            }
+            if line.contains("|"), i + 1 < lines.count,
+               let aligns = separatorAligns(lines[i + 1]) {
+                let header = splitRow(line)
+                if header.count == aligns.count {
+                    flushText()
+                    var rows: [[String]] = []
+                    i += 2
+                    while i < lines.count,
+                          !lines[i].trimmingCharacters(in: .whitespaces).isEmpty,
+                          lines[i].contains("|") {
+                        rows.append(splitRow(lines[i]))
+                        i += 1
+                    }
+                    result.append(.table(header: header, aligns: aligns,
+                                         rows: rows))
+                    continue
+                }
+            }
+            textLines.append(displayLine(line))
+            i += 1
+        }
+        flushText()
+        return result
+    }
+
+    /// **粗體** 同 `code`；其餘原字。未閉合標記照原樣顯示。
+    static func inline(_ s: String) -> AttributedString {
+        var out = AttributedString()
+        var plain = ""
+        func flush() {
+            if !plain.isEmpty {
+                out += AttributedString(plain)
+                plain = ""
+            }
+        }
+        let chars = Array(s)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "`", i + 1 < chars.count,
+               let close = chars[(i + 1)...].firstIndex(of: "`"),
+               close > i + 1 {
+                flush()
+                var segment = AttributedString(String(chars[(i + 1)..<close]))
+                segment.inlinePresentationIntent = .code
+                out += segment
+                i = close + 1
+            } else if chars[i] == "*", i + 1 < chars.count, chars[i + 1] == "*" {
+                var close: Int? = nil
+                var j = i + 2
+                while j + 1 < chars.count {
+                    if chars[j] == "*", chars[j + 1] == "*" {
+                        close = j
+                        break
+                    }
+                    j += 1
+                }
+                if let close, close > i + 2 {
+                    flush()
+                    var segment = AttributedString(String(chars[(i + 2)..<close]))
+                    segment.inlinePresentationIntent = .stronglyEmphasized
+                    out += segment
+                    i = close + 2
+                } else {
+                    plain.append(chars[i])
+                    i += 1
+                }
+            } else {
+                plain.append(chars[i])
+                i += 1
+            }
+        }
+        flush()
+        return out
+    }
+
+    // 清單「- / * 」轉 •；「# 標題」轉粗體行；其餘原行。
+    private static func displayLine(_ line: String) -> String {
+        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+            return "• " + String(trimmed.dropFirst(2))
+        }
+        var hashes = 0
+        for ch in trimmed {
+            if ch == "#" { hashes += 1 } else { break }
+        }
+        if hashes >= 1, hashes <= 6 {
+            let rest = trimmed.dropFirst(hashes)
+            if rest.hasPrefix(" ") {
+                let title = rest.drop(while: { $0 == " " })
+                if !title.isEmpty { return "**" + String(title) + "**" }
+            }
+        }
+        return line
+    }
+
+    /// 開 fence 就俾語言標籤（可 nil）；唔係 fence 俾 nil 嘅外層。
+    /// 用雙重 optional 分「唔係 fence」同「fence 但冇語言」。
+    private static func fenceLanguage(_ line: String) -> String?? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") else {
+            return nil
+        }
+        let info = String(trimmed.dropFirst(3))
+            .trimmingCharacters(in: .whitespaces)
+        if info.contains("`") || info.contains("~") { return nil }
+        let first = info.split(separator: " ").first.map(String.init) ?? ""
+        let allowed = CharacterSet.alphanumerics
+            .union(CharacterSet(charactersIn: "+#._-"))
+        if !first.isEmpty, first.count <= 20,
+           first.unicodeScalars.allSatisfy({ allowed.contains($0) }) {
+            return .some(first)
+        }
+        return .some(nil)
+    }
+
+    private static func isFenceClose(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") else {
+            return false
+        }
+        let rest = trimmed.drop(while: { $0 == "`" || $0 == "~" })
+        return rest.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    // \| 係格入面嘅字面 |，唔拆（同 web 一致）。
+    private static func splitRow(_ line: String) -> [String] {
+        var s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s = String(s.dropFirst()) }
+        if s.hasSuffix("|"), !s.hasSuffix("\\|") { s = String(s.dropLast()) }
+        var cells: [String] = []
+        var current = ""
+        let chars = Array(s)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
+                current.append("|")
+                i += 2
+            } else if chars[i] == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+                i += 1
+            } else {
+                current.append(chars[i])
+                i += 1
+            }
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
+    }
+
+    private static func separatorAligns(_ line: String) -> [AIMarkdownAlign]? {
+        guard line.contains("-") else { return nil }
+        var aligns: [AIMarkdownAlign] = []
+        for cell in splitRow(line) {
+            // 同 web 一致：^:?-+:?$（可選頭尾冒號＋至少一劃）
+            var body = cell
+            if body.hasPrefix(":") { body = String(body.dropFirst()) }
+            if body.hasSuffix(":") { body = String(body.dropLast()) }
+            guard !body.isEmpty, body.allSatisfy({ $0 == "-" }) else {
+                return nil
+            }
+            if cell.hasPrefix(":"), cell.hasSuffix(":"), cell.count > 1 {
+                aligns.append(.center)
+            } else if cell.hasSuffix(":") {
+                aligns.append(.trailing)
+            } else {
+                aligns.append(.leading)
+            }
+        }
+        return aligns.isEmpty ? nil : aligns
+    }
+}
+
+/// AI 氣泡內容：純文字保持單一 Text（氣泡闊度同以前一樣），
+/// 有表格／code 先用 VStack＋橫向碌，唔撐出畫面。
+struct AIMarkdownText: View {
+    let text: String
+    var font: Font = .body
+    var tableFont: Font = .subheadline
+
+    @ViewBuilder
+    var body: some View {
+        let blocks = AIMarkdown.blocks(from: text)
+        if blocks.count == 1, case .text(let plain) = blocks[0] {
+            Text(AIMarkdown.inline(plain)).font(font)
+        } else if blocks.isEmpty {
+            Text(text).font(font)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { pair in
+                    blockView(pair.element)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: AIMarkdownBlock) -> some View {
+        switch block {
+        case .text(let plain):
+            Text(AIMarkdown.inline(plain)).font(font)
+        case .table(let header, let aligns, let rows):
+            ScrollView(.horizontal, showsIndicators: false) {
+                Grid(alignment: Alignment(horizontal: .leading, vertical: .top),
+                     horizontalSpacing: 0, verticalSpacing: 0) {
+                    GridRow {
+                        ForEach(Array(header.enumerated()), id: \.offset) { pair in
+                            cell(pair.element, align: aligns[pair.offset],
+                                 bold: true)
+                        }
+                    }
+                    ForEach(Array(rows.enumerated()), id: \.offset) { rowPair in
+                        GridRow {
+                            ForEach(Array(aligns.enumerated()), id: \.offset) { pair in
+                                cell(rowPair.element.indices.contains(pair.offset)
+                                        ? rowPair.element[pair.offset] : "",
+                                     align: pair.element, bold: false)
+                            }
+                        }
+                    }
+                }
+                .overlay(RoundedRectangle(cornerRadius: 8)
+                    .stroke(Theme.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        case .code(let code, let language):
+            VStack(alignment: .leading, spacing: 4) {
+                if let language {
+                    Text(language)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(code.isEmpty ? " " : code)
+                        .font(.system(.caption, design: .monospaced))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .padding(10)
+            .background(Theme.background)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func cell(_ text: String, align: AIMarkdownAlign,
+                      bold: Bool) -> some View {
+        Text(AIMarkdown.inline(text))
+            .font(tableFont.weight(bold ? .bold : .regular))
+            .multilineTextAlignment(align.textAlignment)
+            .frame(maxWidth: 180, alignment: align.alignment)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(bold ? Theme.cardLight : Color.clear)
+            .overlay(Rectangle().stroke(Theme.border, lineWidth: 0.5))
+    }
+}
+
 // v4.1.9：共用對話 store——問緊嗰陣可以離開去睇其他嘢，
 // 請求唔會因導航取消，答案保留喺歷史，返嚟之前 AI tab 有紅點提示。
 // v4.1.10 修 hang：成個 store 綁死 MainActor，所有 @Published 改動只喺主線程發生。
@@ -311,7 +628,14 @@ struct AIChatView: View {
                             HStack(alignment: .top) {
                                 if message.isUser { Spacer() }
                                 VStack(alignment: message.isUser ? .trailing : .leading, spacing: 3) {
-                                    Text(message.text)
+                                    // Round236：AI 回覆行 markdown（表格/code/粗體），用戶原文照純文字
+                                    Group {
+                                        if message.isUser {
+                                            Text(message.text)
+                                        } else {
+                                            AIMarkdownText(text: message.text)
+                                        }
+                                    }
                                         .foregroundStyle(message.isUser ? .white : Theme.text)
                                         .padding(12)
                                         .background(message.isUser ? Theme.accentFill : Theme.card)

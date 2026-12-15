@@ -1444,6 +1444,48 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(parsed("草編費 HKD 20,000.00 已轉賬，手工草編織品訂製").direction, .expense)
     }
 
+    func testRound233PendingNoticesIgnored() {
+        // 試點／試掐／試壓／試拋／試削／試剔／試嵌／試錘／
+        // 試熨通知確認後才收費、再通知。
+        for message in [
+            "試點通知：景泰藍工藝訂製費 HKD 29,920.00 試點確認後才收費，試點結果再通知",
+            "試掐通知：花絲鑲嵌訂製費 HKD 22,880.00 試掐確認後才收費，試掐結果再通知",
+            "試壓通知：皮雕工藝訂製費 HKD 36,960.00 試壓確認後才收費，試壓結果再通知",
+            "試拋通知：玉雕工藝訂製費 HKD 56,320.00 試拋確認後才收費，試拋結果再通知",
+            "試削通知：竹雕工藝訂製費 HKD 24,640.00 試削確認後才收費，試削結果再通知",
+            "試剔通知：核雕工藝訂製費 HKD 21,120.00 試剔確認後才收費，試剔結果再通知",
+            "試嵌通知：螺鈿鑲嵌訂製費 HKD 31,680.00 試嵌確認後才收費，試嵌結果再通知",
+            "試錘通知：鐵畫工藝訂製費 HKD 28,160.00 試錘確認後才收費，試錘結果再通知",
+            "試熨通知：麥稈畫藝訂製費 HKD 40,480.00 試熨確認後才收費，試熨結果再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真景泰藍工藝訂製費已付款／真麥稈畫藝訂製費已付款照入。
+        XCTAssertEqual(parsed("景泰藍工藝訂製費 HKD 29,920.00 已付款，手工景泰藍工藝訂製").amountMinor, 2992000)
+        XCTAssertEqual(parsed("麥稈畫藝訂製費 HKD 40,480.00 已付款，手工麥稈畫藝訂製").amountMinor, 4048000)
+    }
+
+    func testRound233AmountAndDirection() {
+        // 總費贏每對／每筐／每袋／每包／每簍／每扎／每疊／
+        // 每碟／每團單價；新費用名已轉賬支出。
+        let cloisonne = parsed("景泰藍加工費 HKD 19,040.00 已付款，14項每對景泰藍瓶 HKD 1,200.00")
+        XCTAssertEqual(cloisonne.amountMinor, 1904000)
+        XCTAssertEqual(cloisonne.direction, .expense)
+        XCTAssertEqual(parsed("花絲加工費 HKD 14,560.00 已付款，14項每筐花絲料 HKD 1,200.00").amountMinor, 1456000)
+        XCTAssertEqual(parsed("皮雕加工費 HKD 23,520.00 已付款，14項每袋皮料 HKD 1,200.00").amountMinor, 2352000)
+        XCTAssertEqual(parsed("玉雕加工費 HKD 35,840.00 已付款，14項每包玉料 HKD 1,200.00").amountMinor, 3584000)
+        XCTAssertEqual(parsed("竹雕加工費 HKD 15,680.00 已付款，14項每簍竹雕 HKD 1,200.00").amountMinor, 1568000)
+        XCTAssertEqual(parsed("核雕加工費 HKD 13,440.00 已付款，14項每扎核雕 HKD 1,200.00").amountMinor, 1344000)
+        XCTAssertEqual(parsed("螺鈿加工費 HKD 20,160.00 已付款，14項每疊螺鈿片 HKD 1,200.00").amountMinor, 2016000)
+        XCTAssertEqual(parsed("鐵畫加工費 HKD 17,920.00 已付款，14項每碟鐵粉 HKD 1,200.00").amountMinor, 1792000)
+        XCTAssertEqual(parsed("麥稈加工費 HKD 25,760.00 已付款，14項每團麥稈 HKD 1,200.00").amountMinor, 2576000)
+        let cloisonneFee = parsed("景泰藍費 HKD 20,000.00 已轉賬，手工景泰藍工藝訂製")
+        XCTAssertEqual(cloisonneFee.amountMinor, 2000000)
+        XCTAssertEqual(cloisonneFee.direction, .expense)
+        XCTAssertEqual(parsed("玉雕費 HKD 37,600.00 已轉賬，手工玉雕工藝訂製").direction, .expense)
+        XCTAssertEqual(parsed("麥稈費 HKD 27,000.00 已轉賬，手工麥稈畫藝訂製").direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

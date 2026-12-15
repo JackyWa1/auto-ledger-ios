@@ -6117,7 +6117,17 @@ enum BackupHelper {
             "dd-MM-yy HH:mm:ss", "dd-MM-yy HH:mm",
             "dd-MM-yy",
             "dd.MM.yy HH:mm:ss", "dd.MM.yy HH:mm",
-            "dd.MM.yy"
+            "dd.MM.yy",
+            // Round235：備份日期 yyyy.MM.dd／
+            // yyyy年M月d日／yyyyMMdd 寫法（Ching／
+            // 月結單一早認）以前格式表冇，成份備份
+            // 解碼失敗還原唔到。yyyyMMdd 回讀按
+            // 八位拆年月日（見下），20260231 照
+            // 舊拒。
+            "yyyy.MM.dd HH:mm:ss", "yyyy.MM.dd HH:mm",
+            "yyyy.MM.dd",
+            "yyyy年M月d日 HH:mm:ss", "yyyy年M月d日 HH:mm",
+            "yyyy年M月d日", "yyyyMMdd"
         ].map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -6221,6 +6231,23 @@ enum BackupHelper {
                     if hasTimezone { return date }
                     let components = calendar.dateComponents(
                         [.year, .month, .day], from: date)
+                    // Round235：yyyyMMdd 數字組得一個
+                    // 八位數，回讀拆年月日先比，唔好
+                    // 永遠對唔上跌去 throw；壞日期
+                    // （20260231）formatter 變 3 月
+                    // 回讀唔同照舊拒。
+                    if format == "yyyyMMdd",
+                       numbers.count == 1,
+                       numbers[0] >= 10_000_000 {
+                        let packed = numbers[0]
+                        if components.year == packed / 10_000,
+                           components.month
+                               == (packed / 100) % 100,
+                           components.day == packed % 100 {
+                            return date
+                        }
+                        continue
+                    }
                     if numbers.count >= 3 {
                         let expected = format.hasPrefix("dd")
                             ? (numbers[2], numbers[1], numbers[0])
@@ -8007,6 +8034,25 @@ enum StatementImporter {
                "巴基斯坦盧比", "巴基斯坦卢比",
                "PAKISTAN RUPEES", "PAKISTAN RUPEE",
                "印度盧比", "盧比", "卢比",
+               // Round235：長名貨幣 token（見
+               // currencyCode），唔加成欄唔合格。
+               "瑞典克朗", "SWEDISH KRONAS",
+               "SWEDISH KRONA", "挪威克朗",
+               "NORWEGIAN KRONER", "NORWEGIAN KRONE",
+               "丹麥克朗", "丹麦克朗",
+               "DANISH KRONER", "DANISH KRONE",
+               "科威特第納爾", "科威特第纳尔",
+               "KUWAITI DINARS", "KUWAITI DINAR",
+               "巴林第納爾", "巴林第纳尔",
+               "BAHRAINI DINARS", "BAHRAINI DINAR",
+               "阿曼里亞爾", "阿曼里亚尔",
+               "OMANI RIALS", "OMANI RIAL",
+               "沙特里亞爾", "沙地里亞爾",
+               "沙特里亚尔", "SAUDI RIYALS",
+               "SAUDI RIYAL", "卡塔爾里亞爾",
+               "卡塔尔里亚尔", "QATARI RIYALS",
+               "QATARI RIYAL", "墨西哥比索",
+               "MEXICAN PESOS", "MEXICAN PESO",
                "元", "圓", "円", "DR", "CR", ",", " ", "'",
                // Round203：R／蘭特（見 currencyCode）；
                // "R" 排 DR／CR 之後，唔好剝走 DR128
@@ -8721,6 +8767,60 @@ enum StatementImporter {
             || lower.contains("brunei dollar") {
             return "BND"
         }
+        // Round235：其餘支援貨幣長名（瑞典／挪威／
+        // 丹麥克朗、科威特／巴林第納爾、阿曼／
+        // 沙特／卡塔爾里亞爾、墨西哥比索，後備
+        // 匯率一早有 SEK／NOK／DKK／KWD／BHD／
+        // OMR／SAR／QAR／MXN）以前月結單金額欄
+        // 解析跌做 HKD（amountCheck 仲會成欄唔
+        // 合格）、指紋貨幣後綴又冇，金額差幾倍。
+        // 淨「克朗／第納爾／里亞爾／比索」多國
+        // 共用照舊唔估；v6 金額 part 已正規化＋
+        // 貨幣後綴，唔使升世代，v5 舊 token 表
+        // 不變，舊庫照擋再匯入。
+        if lower.contains("瑞典克朗")
+            || lower.contains("swedish krona") {
+            return "SEK"
+        }
+        if lower.contains("挪威克朗")
+            || lower.contains("norwegian krone") {
+            return "NOK"
+        }
+        if lower.contains("丹麥克朗")
+            || lower.contains("丹麦克朗")
+            || lower.contains("danish krone") {
+            return "DKK"
+        }
+        if lower.contains("科威特第納爾")
+            || lower.contains("科威特第纳尔")
+            || lower.contains("kuwaiti dinar") {
+            return "KWD"
+        }
+        if lower.contains("巴林第納爾")
+            || lower.contains("巴林第纳尔")
+            || lower.contains("bahraini dinar") {
+            return "BHD"
+        }
+        if lower.contains("阿曼里亞爾")
+            || lower.contains("阿曼里亚尔")
+            || lower.contains("omani rial") {
+            return "OMR"
+        }
+        if lower.contains("沙特里亞爾")
+            || lower.contains("沙地里亞爾")
+            || lower.contains("沙特里亚尔")
+            || lower.contains("saudi riyal") {
+            return "SAR"
+        }
+        if lower.contains("卡塔爾里亞爾")
+            || lower.contains("卡塔尔里亚尔")
+            || lower.contains("qatari riyal") {
+            return "QAR"
+        }
+        if lower.contains("墨西哥比索")
+            || lower.contains("mexican peso") {
+            return "MXN"
+        }
         if trimmedUpper == "R"
             || (trimmedUpper.hasPrefix("R")
                 && trimmedUpper.dropFirst(1).first.map {
@@ -8895,6 +8995,28 @@ enum StatementImporter {
                       "PAKISTAN RUPEES",
                       "PAKISTAN RUPEE",
                       "印度盧比", "盧比", "卢比",
+                      // Round235：長名貨幣 token
+                      // （見 currencyCode），唔加
+                      // 成欄唔合格跳過。
+                      "瑞典克朗", "SWEDISH KRONAS",
+                      "SWEDISH KRONA", "挪威克朗",
+                      "NORWEGIAN KRONER",
+                      "NORWEGIAN KRONE", "丹麥克朗",
+                      "丹麦克朗", "DANISH KRONER",
+                      "DANISH KRONE", "科威特第納爾",
+                      "科威特第纳尔",
+                      "KUWAITI DINARS", "KUWAITI DINAR",
+                      "巴林第納爾", "巴林第纳尔",
+                      "BAHRAINI DINARS",
+                      "BAHRAINI DINAR", "阿曼里亞爾",
+                      "阿曼里亚尔", "OMANI RIALS",
+                      "OMANI RIAL", "沙特里亞爾",
+                      "沙地里亞爾", "沙特里亚尔",
+                      "SAUDI RIYALS", "SAUDI RIYAL",
+                      "卡塔爾里亞爾", "卡塔尔里亚尔",
+                      "QATARI RIYALS", "QATARI RIYAL",
+                      "墨西哥比索", "MEXICAN PESOS",
+                      "MEXICAN PESO",
                       "元", "圓", "円", ",", " ", "'"] {
             amountCheck = amountCheck.replacingOccurrences(of: token, with: "")
         }
