@@ -2313,8 +2313,21 @@ enum AccountBalanceCalculator {
         var assets = 0.0
         var liabilities = 0.0
         for balance in balances {
-            let value = balance.effectiveDoubleBalance
-            guard !value.isNaN else { continue }
+            // Round190 fuzz：結餘損壞成 ±inf 並存嗰陣 net
+            // inf + (-inf) = NaN，saturatingInt 出 0，但
+            // assets／liabilities 各自飽和 Int.max，淨值同
+            // 兩邊對唔上。同 CategoryBudgets round178 一把
+            // 尺：只夾 ±inf 到 ±Int.max 量級，有限大額照留。
+            let rawValue = balance.effectiveDoubleBalance
+            guard !rawValue.isNaN else { continue }
+            let value: Double
+            if rawValue == .infinity {
+                value = Double(Int.max)
+            } else if rawValue == -.infinity {
+                value = -Double(Int.max)
+            } else {
+                value = rawValue
+            }
             net += value
             if value > 0 {
                 assets += value
@@ -3068,6 +3081,13 @@ enum NotificationHelper {
                     && !(0x2066...0x2069).contains(scalar.value)
                     && scalar.value != 0x200E
                     && scalar.value != 0x200F
+                    // Round191：通知顯示名阿拉伯字母標記
+                    // （U+061C，同 200E／200F 一樣係
+                    // 雙向控制字元）以前唔剝——淨 ALM 嘅
+                    // 商戶 trim 完唔空，通知出「支出
+                    // HK$68.00・」後面睇唔到名，夾喺名
+                    // 入面仲可以重排通知內文偽造金額行。
+                    && scalar.value != 0x061C
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4375,6 +4395,15 @@ private struct BackupFlexibleDouble: Decodable {
                     break
                 }
             }
+            // Round191：數字欄撇號／底線千分位
+            // （"12'800.5"，瑞士／試算表寫法；月結單
+            // amountValue 一早剝撇號）以前 Double 解
+            // 唔到，預算／匯率欄 lossy 丟棄還原唔到。
+            // 淨剝夾喺數字之間嘅撇號／底線，垃圾照舊
+            // throw 唔估（同 BackupFlexibleMinor 一把尺）。
+            cleaned = cleaned.replacingOccurrences(
+                of: "(?<=\\d)['’_](?=\\d)", with: "",
+                options: .regularExpression)
             cleaned = cleaned.filter {
                 !$0.isWhitespace && $0 != "," && $0 != "，"
             }
@@ -4434,6 +4463,16 @@ private struct BackupFlexibleMinor: Decodable {
                     in: .whitespacesAndNewlines)
             cleaned = cleaned.replacingOccurrences(
                 of: "\u{2212}", with: "-")
+            // Round191：數字欄撇號／底線千分位
+            // （"12'800"／"12_800"，瑞士寫法／其他工具
+            // 數字字面值；月結單 amountValue 一早剝
+            // 撇號）以前 Int／Double 都解唔到，成份
+            // 備份拒絕、交易全部還原唔到。淨剝夾喺
+            // 數字之間嘅撇號／底線；"12__800"／
+            // "'12800" 照舊 throw 唔估。
+            cleaned = cleaned.replacingOccurrences(
+                of: "(?<=\\d)['’_](?=\\d)", with: "",
+                options: .regularExpression)
             var parenthesizedNegative = false
             var trailingNegative = false
             if cleaned.hasPrefix("(")
@@ -7540,7 +7579,9 @@ enum StatementImporter {
                "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
                "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-               "₩", "฿", "₹", "₱", "₫", "₺", "RP", "港幣", "港币", "港元",
+               "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ",
+               "茲羅提", "兹罗提", "捷克克朗", "里拉",
+               "港幣", "港币", "港元",
                "日圓", "日元", "人民幣", "人民币",
                "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
                "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
@@ -8113,6 +8154,18 @@ enum StatementImporter {
         if lower.contains("₺") || lower.contains("里拉") {
             return "TRY"
         }
+        // Round191：zł／Kč 符號以前認唔到——AI 嗰邊
+        // 一早認 zł=PLN／Kč=CZK，月結單「zł100.00」
+        // ／「100 Kč」金額欄解析跌做 HKD（amountCheck
+        // 仲會成欄唔合格）、指紋貨幣後綴又冇，金額
+        // 差幾倍。v6 金額 part 已正規化＋貨幣後綴，
+        // 唔使升世代；v5 舊 token 表不變，舊庫照擋
+        // 再匯入。淨「克朗」唔認（SEK／NOK／DKK／
+        // CZK 都有克朗，唔估）。
+        if lower.contains("zł") || lower.contains("茲羅提")
+            || lower.contains("兹罗提") { return "PLN" }
+        if lower.contains("kč")
+            || lower.contains("捷克克朗") { return "CZK" }
         let trimmedUpper = text.trimmingCharacters(
             in: .whitespacesAndNewlines).uppercased()
         if trimmedUpper == "RP"
@@ -8237,7 +8290,9 @@ enum StatementImporter {
                       "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
                       "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                       "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-                      "₩", "฿", "₹", "₱", "₫", "₺", "RP", "港幣", "港币", "港元",
+                      "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ",
+                      "茲羅提", "兹罗提", "捷克克朗", "里拉",
+                      "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
                       "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",

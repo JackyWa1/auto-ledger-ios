@@ -2367,6 +2367,15 @@ enum ChingCSVImporter {
         // currencyCode 換算認唔到，Watch「₺」成份
         // payload 拒絕入唔到帳。真未知照舊保留／拒。
         case "₺", "土耳其里拉", "里拉": return "TRY"
+        // Round191：zł／Kč 貨幣寫法（AI／月結單一早
+        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
+        // 正規化以前認唔到）——Ching「zł」原樣存做
+        // currencyCode 換算認唔到，Watch「zł」成份
+        // payload 拒絕入唔到帳。trimmed 已
+        // uppercased，zł／Kč 寫做 ZŁ／KČ。淨「克朗」
+        // 唔認（多國克朗，唔估）；真未知照舊保留／拒。
+        case "ZŁ", "茲羅提", "兹罗提": return "PLN"
+        case "KČ", "捷克克朗": return "CZK"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"

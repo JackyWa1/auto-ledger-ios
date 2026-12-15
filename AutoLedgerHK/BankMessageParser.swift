@@ -496,6 +496,9 @@ enum BankMessageParser {
            // 句式，唔係「簽賬滿…賺回贈」門檻推廣，豁免推廣
            // 守衛照入帳；門檻／登記參加等推廣句式唔豁免。
            !isCompletedSpendWithPromoTail(lower),
+           // Round189 corpus29：推廣尾數已轉賬係真尾數付款，
+           // 「推廣」係服務名唔係推廣文案，唔俾 promo 守衛吞。
+           !isRound189TailPayment(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
         }
@@ -597,6 +600,11 @@ enum BankMessageParser {
         // 時間後才扣款、成功再通知，錢未郁以前靜默入帳。
         if isRound185PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係預訂／預約狀態通知，未有實際交易，已忽略", "Looks like a pre-order / booking status notice — ignored")), .failedOrDue)
+        }
+        // Round189 corpus29：登記／投標通知名額／檔期／審批／
+        // 簽約／取錄／中標後才收費收取繳費，錢未郁以前靜默入帳。
+        if isRound189PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係登記／投標狀態通知，未有實際交易，已忽略", "Looks like a registration / tender status notice — ignored")), .failedOrDue)
         }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
@@ -2349,6 +2357,35 @@ enum BankMessageParser {
            containsAny(lower, ["已轉賬", "已转账"]),
            !containsAny(lower, ["已存入", "至你的戶口",
                                 "至你的户口", "存入你的"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Round189 corpus29 方向：代理／承建／運／媒體／工程費
+        // 已轉賬係支出（以前無收款人判 transfer）；流動數據
+        // 增值已付款係買數據支出唔係自己錢包增值轉賬；臨時工／
+        // 員工工資已扣除係出糧支出唔係收糧收入（web 同步對齊）。
+        if containsAny(lower, ["代理費", "代理费",
+                               "承建費", "承建费",
+                               "運費", "运费",
+                               "媒體費", "媒体费",
+                               "工程費", "工程费"]),
+           containsAny(lower, ["已轉賬", "已转账", "已付款",
+                               "已扣除"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["數據增值", "数据增值",
+                               "流量增值", "數據充值",
+                               "数据充值"]),
+           containsAny(lower, ["已付款", "已扣除", "已扣款"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["臨時工工資", "临时工工资",
+                               "員工工資", "员工工资"]),
+           containsAny(lower, ["已扣除", "已付款",
+                               "已轉賬", "已转账"]),
+           !containsAny(lower, ["已存入", "存入你的"]) {
             direction = .expense
             directionAmbiguous = false
         }
@@ -7912,12 +7949,18 @@ enum BankMessageParser {
                                      "每小時", "每小时",
                                      "每部", "每次", "每箱", "每名",
                                      "每套", "每支", "每台",
-                                     "每頁", "每程"]) // Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程
+                                     "每頁", "每程",
+                                     "每噸", "每打", "每塊",
+                                     "每卷", "每呎", "每碼",
+                                     "每磅", "每公里", "每度"]) // Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程；Round189 corpus29 補每噸／每打／每塊／每卷／每呎／每碼／每磅／每公里／每度
                 ? ["每日", "每晚", "每堂", "每位", "每張",
                    "每罐", "每小時", "每小时",
                    "每部", "每次", "每箱", "每名",
                    "每套", "每支", "每台",
-                   "每頁", "每程"] : [], -80),
+                   "每頁", "每程",
+                   "每噸", "每打", "每塊",
+                   "每卷", "每呎", "每碼",
+                   "每磅", "每公里", "每度"] : [], -80),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -22585,6 +22628,41 @@ enum BankMessageParser {
             return true
         }
         return false
+    }
+
+    /// Round189 corpus29：錢未郁狀態通知——登記／投標通知
+    /// 名額／檔期／審批通過／簽約／取錄／中標後才收費收取
+    /// 繳費、登記成功再通知（寬頻／租盤／批發／廣告／招聘／
+    /// 展覽／太陽能登記、工程投標，以前靜默入帳）；推廣尾數
+    /// 已轉賬係真付款豁免 promo。真完成字眼放行。
+    private static func isRound189PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取", "已轉賬", "已转账"])
+        if containsAny(lower, ["登記通知", "登记通知",
+                               "投標通知", "投标通知",
+                               "抽籤通知", "抽签通知"]),
+           containsAny(lower, ["後才收費", "后才收费",
+                               "後才收取", "后才收取",
+                               "後才繳費", "后才缴费",
+                               "中標後才", "中标后才",
+                               "登記成功再通知",
+                               "登记成功再通知"]),
+           !completed {
+            return true
+        }
+        return false
+    }
+
+    private static func isRound189TailPayment(
+        _ lower: String
+    ) -> Bool {
+        containsAny(lower, ["尾數", "尾数", "尾款"])
+            && containsAny(lower, ["已轉賬", "已转账",
+                                   "已付款", "已扣除"])
     }
 
     private static func isUtilityTransportClaimNotice(

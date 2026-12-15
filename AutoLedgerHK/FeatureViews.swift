@@ -1221,9 +1221,19 @@ extension WidgetSnapshot.QueuedAction: Decodable {
                 ?? plain.date(from: text) {
                 return date.timeIntervalSince1970
             }
+            // Round191：排隊日期斜線寫法（其他工具
+            // 轉手 defaults 將 date 寫成
+            // "2026/12/01 09:00:00"，備份日期一早認
+            // yyyy/MM/dd）以前格式表冇斜線，跌 -1
+            // 哨兵成個排隊確認俾拒，widget 已樂觀
+            // 移除嗰筆。冇時區當香港時間＋回讀驗證
+            // 同上；真垃圾照舊哨兵。
             for format in ["yyyy-MM-dd HH:mm:ss",
                            "yyyy-MM-dd HH:mm",
-                           "yyyy-MM-dd"] {
+                           "yyyy-MM-dd",
+                           "yyyy/MM/dd HH:mm:ss",
+                           "yyyy/MM/dd HH:mm",
+                           "yyyy/MM/dd"] {
                 let formatter = DateFormatter()
                 formatter.locale = Locale(
                     identifier: "en_US_POSIX")

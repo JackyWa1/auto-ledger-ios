@@ -1017,6 +1017,43 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(tail.direction, .expense)
     }
 
+    func testRound189PendingNoticesIgnored() {
+        // 登記／投標通知確認後才收費、成功再通知。
+        for message in [
+            "寬頻登記通知：月費 HKD 298.00 名額確認後才收費，登記成功再通知",
+            "工程投標通知：工程費 HKD 480,000.00 中標後才收取訂金，投標結果再通知",
+            "展覽登記通知：攤位費 HKD 66,000.00 名額確認後才收費，登記成功再通知",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真寬頻月費已扣除／真攤位費已付款照入。
+        XCTAssertEqual(parsed("寬頻月費 HKD 298.00 已自動扣除，光纖寬頻月費").amountMinor, 29800)
+        XCTAssertEqual(parsed("展覽攤位費 HKD 66,000.00 已付款，展覽攤位租金").amountMinor, 6600000)
+    }
+
+    func testRound189AmountAndDirection() {
+        // 總費贏每噸／每打／每塊／每卷單價；代理／承建／運／
+        // 媒體／工程費已轉賬、數據增值已付款、臨時工工資已
+        // 扣除支出；推廣尾數已轉賬唔俾 promo 守衛吞。
+        let steel = parsed("鋼筋訂購 HKD 85,000.00 已付款，10噸鋼筋每噸 HKD 8,500.00")
+        XCTAssertEqual(steel.amountMinor, 8500000)
+        XCTAssertEqual(steel.direction, .expense)
+        XCTAssertEqual(parsed("傳單派發費 HKD 9,600.00 已付款，12,000張傳單每打 HKD 9.60").amountMinor, 960000)
+        XCTAssertEqual(parsed("展板訂購 HKD 14,400.00 已付款，12塊展板每塊 HKD 1,200.00").amountMinor, 1440000)
+        XCTAssertEqual(parsed("電線訂購 HKD 7,200.00 已付款，18卷電線每卷 HKD 400.00").amountMinor, 720000)
+        let agent = parsed("代理費 HKD 14,000.00 已轉賬，物業代理服務")
+        XCTAssertEqual(agent.amountMinor, 1400000)
+        XCTAssertEqual(agent.direction, .expense)
+        XCTAssertEqual(parsed("運費 HKD 18,600.00 已轉賬，貨櫃運輸服務").direction, .expense)
+        XCTAssertEqual(parsed("流動數據增值 HKD 1,200.00 已付款，20GB數據每GB HKD 60.00").direction, .expense)
+        let wages = parsed("臨時工工資 HKD 24,000.00 已扣除，6名臨時工每名 HKD 4,000.00")
+        XCTAssertEqual(wages.amountMinor, 2400000)
+        XCTAssertEqual(wages.direction, .expense)
+        let tail = parsed("推廣尾數 HKD 60,000.00 已轉賬，訂金 HKD 20,000.00 已付")
+        XCTAssertEqual(tail.amountMinor, 6000000)
+        XCTAssertEqual(tail.direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {
