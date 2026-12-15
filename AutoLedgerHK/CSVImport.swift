@@ -1980,7 +1980,10 @@ enum ChingCSVImporter {
 
     /// Round7：連壞行數一齊回傳，預覽／完成訊息要報俾用戶知
     /// 有幾行因為日期／金額格式唔啱而略過，唔好靜靜雞唔見。
-    static func parseDetailed(text: String) -> (rows: [ChingCSVRow], skippedCount: Int) {
+    static func parseDetailed(
+        text: String,
+        maxRows: Int = StatementImporter.maxImportRows
+    ) -> (rows: [ChingCSVRow], skippedCount: Int) {
         // Overnight round46：同月結單匯入／備份還原同一
         // 48MB 上限，損壞／揀錯嘅巨檔唔好成份切行入記憶體。
         // UI 嗰邊揀檔嗰陣已先擋並出訊息，呢度係兜底。
@@ -2041,7 +2044,17 @@ enum ChingCSVImporter {
 
         var rows: [ChingCSVRow] = []
         var skippedCount = 0
-        for (offset, line) in lines.dropFirst(headerIndex + 1).enumerated() {
+        // Round143 fuzz：行數封頂（同月結單匯入
+        // maxImportRows 一把尺）——48MB 細行檔以前
+        // 逐行解析幾百萬行卡死預覽。超額行計入
+        // skippedCount，預覽會報俾用戶知，唔靜靜截斷。
+        let dataLines = lines.dropFirst(headerIndex + 1)
+        if dataLines.count > maxRows {
+            skippedCount += dataLines.count - maxRows
+        }
+        for (offset, line) in dataLines
+            .prefix(maxRows)
+            .enumerated() {
             let fields = splitCSVLine(line, delimiter: delimiter)
             func field(_ index: Int?,
                        preservingPadding: Bool = false) -> String {

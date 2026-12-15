@@ -1034,7 +1034,7 @@ enum SubscriptionRadar {
                 calendar.startOfDay(for: $0)
             },
             calendarSignature: fieldsSignature([
-                calendar.identifier.rawValue,
+                String(describing: calendar.identifier),
                 calendar.timeZone.identifier,
                 "\(calendar.firstWeekday)",
                 "\(calendar.minimumDaysInFirstWeek)"

@@ -404,6 +404,11 @@ enum LedgerStats {
             && transaction.status == .confirmed
             && !transaction.isTrashed {
             sum += Double(FeatureStore.convertedMinor(for: transaction))
+            // Round142 fuzz：Double 累計溢出 inf 之後佔比
+            // inf/inf 出 NaN、柱高／進度條闊出 NaN。夾喺
+            // Int.max 量級（顯示本身一早飽和），比例照舊。
+            if sum > Double(Int.max) { sum = Double(Int.max) }
+            if sum < Double(Int.min) { sum = Double(Int.min) }
         }
         return sum
     }
@@ -569,6 +574,14 @@ enum LedgerStats {
             }
             totals[category, default: 0] +=
                 Double(FeatureStore.convertedMinor(for: transaction))
+            // Round142 fuzz：同 doubleTotal 一把尺夾有限，
+            // 唔好分類總額 inf 之後佔比／段高出 NaN。
+            if totals[category, default: 0] > Double(Int.max) {
+                totals[category] = Double(Int.max)
+            }
+            if totals[category, default: 0] < Double(Int.min) {
+                totals[category] = Double(Int.min)
+            }
         }
         var result: [CategoryTotal] = []
         // Round64：總額啱啱好 0（零金額／支出退款相抵）唔出分類行，
@@ -612,9 +625,13 @@ enum LedgerStats {
         guard doubleTotals.allSatisfy({ $0 >= 0 && $0.isFinite }),
               abs(sum - grandDoubleTotal)
                 <= max(abs(grandDoubleTotal) * 1e-9, 1e-9) else {
+            // Round142 fuzz：NaN 分類總額以前 min/max 夾唔走
+            // NaN，Int(NaN) 直接 crash 統計頁；非有限當 0
+            // （inf 就夾做 100%，同飽和總額一把尺）。
             return doubleTotals.map {
-                Int((min(max($0 / grandDoubleTotal, 0), 1) * 100)
-                    .rounded())
+                guard !$0.isNaN else { return 0 }
+                return Int((min(max($0 / grandDoubleTotal, 0), 1)
+                    * 100).rounded())
             }
         }
         return largestRemainderPercents(

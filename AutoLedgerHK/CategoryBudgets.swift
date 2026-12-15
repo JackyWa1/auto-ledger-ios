@@ -250,7 +250,12 @@ enum CategoryBudgetStore {
             guard let category = ExpenseCategory(rawValue: raw) else { continue }
             let budgetDisplayMinor = convert(budgetMinor(hkd: hkd))
             guard budgetDisplayMinor > 0 else { continue }
-            let doubleSpent = canonicalTotals[raw] ?? 0
+            // Round142 fuzz：變體格有限值加總可以溢出 inf，
+            // percent 之後出「inf%」、排序亦亂。夾喺 Int.max
+            // 量級（spent 本身一早飽和），level／排序照舊。
+            let doubleSpent = min(
+                Double(Int.max),
+                max(Double(Int.min), canonicalTotals[raw] ?? 0))
             let spent = FeatureStore.saturatingInt(
                 fromDouble: doubleSpent)
             // 同總預算提醒同一判定（80% / 100%），唔另寫一套。

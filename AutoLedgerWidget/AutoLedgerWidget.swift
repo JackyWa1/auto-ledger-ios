@@ -951,14 +951,20 @@ enum SnapshotStore {
     }
 
     static func sanitizedPending(
-        _ items: [PendingItem]
+        _ items: [PendingItem], limit: Int = Int.max
     ) -> [PendingItem] {
         // Round71 fuzz4：同一身份（清洗後 fingerprint＋
         // 日期秒）重複行只留第一行——損壞快照重複寫入
         // 以前出兩行，確認完一行另一行仲喺度，撳第二次
         // 排隊重複確認／待確認數扣兩次。
+        // Round143 fuzz：limit 早停——損壞快照 2MB 可以
+        // 塞幾萬行細項目，以前全部清洗（逐行 folding）
+        // 完先 prefix(100)，extension 記憶體／時間俾
+        // 損壞數據拖死。夠 limit 行即停。
         var seen: Set<String> = []
-        return items.compactMap { item in
+        var result: [PendingItem] = []
+        for item in items {
+            if result.count >= limit { break }
             let fingerprint = cleanedFingerprint(item.fingerprint)
             // Round83 fuzz5：超長 fingerprint（損壞快照）
             // 唔出——intent 參數／排隊 JSON 會俾佢塞爆，
@@ -971,7 +977,7 @@ enum SnapshotStore {
                   seen.insert(fingerprint + "|"
                       + String(Int(item.date.rounded())) + "|"
                       + String(max(0, item.occurrence ?? 0))).inserted
-            else { return nil }
+            else { continue }
             var cleaned = item
             cleaned.fingerprint = fingerprint
             cleaned.rawFingerprint = item.fingerprint
@@ -987,8 +993,9 @@ enum SnapshotStore {
             if cleaned.categoryEn.isEmpty {
                 cleaned.categoryEn = cleaned.category
             }
-            return cleaned
+            result.append(cleaned)
         }
+        return result
     }
 
     static func sanitizedRecent(
@@ -1100,10 +1107,9 @@ enum SnapshotStore {
             budget = max(0, snapshotInt(d, key: "widgetBudgetMinor"))
             // Round55 fuzz3：清單項目逐筆清洗（方向變體／
             // 不可見商戶／負金額／壞日期／重複分類，見上）。
-            pendingItems = Array(
-                sanitizedPending(decodeList(
-                    PendingItem.self,
-                    key: "widgetPendingItemsJSON")).prefix(100))
+            pendingItems = sanitizedPending(decodeList(
+                PendingItem.self,
+                key: "widgetPendingItemsJSON"), limit: 100)
             recentItems = Array(
                 sanitizedRecent(decodeList(
                     RecentItem.self,

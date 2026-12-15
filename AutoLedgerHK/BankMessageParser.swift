@@ -334,6 +334,16 @@ enum BankMessageParser {
         if isRound125NoMoneyNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係零元抵扣／第三方付款通知，未有實際交易，已忽略", "Looks like a zero-amount coupon offset / third-party payment notice — ignored")), .failedOrDue)
         }
+        // Round141 (u) corpus17：額度尚餘快照、每月還款將於
+        // 下月開始、預約成功到場時繳付、機票價格下降立即
+        // 預訂、股票買賣指示已提交待成交／已取消、分期計劃
+        // 申請中待批核，錢未郁以前當支出／轉賬靜默入帳，
+        // 真郁錢嗰陣雙重計算。守衛自己認完成字眼放行，
+        // control（簽賬已扣除夾額度尚餘、按金已付款夾到場
+        // 繳付尾數、買入已成交、首期已扣除）唔吞。
+        if isRound141Notice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係額度／還款開始／到場繳付／價格提示／指示待成交／分期申請狀態通知，未有實際交易，已忽略", "Looks like a credit-limit / repayment-start / pay-on-arrival / price-drop / pending-order / installment-application notice — ignored")), .failedOrDue)
+        }
 
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
@@ -534,6 +544,10 @@ enum BankMessageParser {
            // 扣除係已結算支出，唔俾「預授權」失敗字眼吞
            // （裸已扣除本來俾 round73 排除表擋住豁免）。
            !isPreauthActualSettled(lower),
+           // Round141：酒店／租車按金明講已扣除／已扣賬係
+           // 真扣咗嘅按金，唔係預授權凍結，唔俾「酒店按金」
+           // 失敗字眼吞（預授權／凍結／失敗字眼照舊忽略）。
+           !isDepositActuallyDeducted(lower),
            !containsAny(lower, explicitCompletedTransactionKeywords
                .filter { !["已扣除", "充值成功", "已充值"]
                    .contains($0) }) {
@@ -3136,6 +3150,60 @@ enum BankMessageParser {
                                "自己戶口之間轉帳"]) {
             direction = .transfer
             directionAmbiguous = false
+        }
+        // Round141 方向覆寫：年費已扣除、豁免退回將於下月
+        // 入賬係今次支出（未來退回唔拗收入）；已退回按金俾
+        // 租客／對方係俾返出去支出（按金退回你的戶口照
+        // 收入）；你已賠付俾對方係支出（保險賠付存入你的
+        // 戶口照收入）；結單帶正負號金額跟符號定方向
+        // （+HKD 收入、-HKD 支出，唔跌轉賬待確認）。
+        if containsAny(lower, ["已扣除", "已扣賬", "已扣款"]),
+           containsAny(lower, ["豁免", "豁免退回"]),
+           containsAny(lower, ["將於", "将于", "下月"]),
+           containsAny(lower, ["退回", "入賬", "入帳"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["已退回按金", "退回按金",
+                               "已退還按金", "退還按金"]),
+           containsAny(lower, ["俾", "畀", "予"]),
+           !containsAny(lower, ["俾你", "畀你", "予你",
+                                "退回你的", "退回您"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["你已賠付", "已賠付"]),
+           containsAny(lower, ["俾", "畀", "予"]),
+           !containsAny(lower, ["俾你", "畀你", "予你",
+                                "存入你的", "入賬", "入帳"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Round141：貸款已存入你的戶口夾每月還款明細係
+        // 放款收入（跟 LN04 口徑），每月還款係之後嘅供款
+        // 明細，唔好俾「還款」拗做信用卡還款轉賬。
+        if containsAny(lower, ["貸款", "贷款"]),
+           containsAny(lower, ["已存入你的", "已存入戶口",
+                               "已存入户口", "已入賬", "已入帳"]),
+           containsAny(lower, ["每月還款", "每月供款"]),
+           !containsAny(lower, ["律師", "律师", "賣方", "卖方"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["結單", "结单", "statement"]) {
+            if lower.range(of: "\\+\\s*(hkd|hk\\$|us\\$|\\$)",
+                           options: .regularExpression) != nil
+                || lower.range(of: "(hkd|hk\\$)\\s*\\+",
+                               options: .regularExpression) != nil {
+                direction = .income
+                directionAmbiguous = false
+            } else if lower.range(of: "-\\s*(hkd|hk\\$|us\\$|\\$)",
+                                  options: .regularExpression) != nil
+                || lower.range(of: "(hkd|hk\\$)\\s*-",
+                               options: .regularExpression) != nil {
+                direction = .expense
+                directionAmbiguous = false
+            }
         }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
@@ -7244,11 +7312,23 @@ enum BankMessageParser {
         ]) && containsAny(fullLower, [
             "已退回", "已退還", "退回戶口", "退回你的"
         ])
-        let hasFutureRepaymentLabel = containsAny(fullLower, [
+        let hasFutureRepaymentLabel = (containsAny(fullLower, [
             "下月開始", "下月开始", "將於下月", "将于下月",
             "下期開始", "starts next month"
-        ]) && containsAny(fullLower, [
+        ]) || (containsAny(fullLower, ["貸款", "贷款"])
+               && containsAny(fullLower, ["已存入", "已入賬",
+                                          "已入帳"])))
+            && containsAny(fullLower, [
             "每月還款", "每月供款", "monthly repayment"
+        ])
+        // Round141：酒店已預付夾入住時需付按金，入帳係
+        // 已預付房費，未來按金唔加分（按金標籤本身 +40
+        // 以前贏房費）；淨按金已扣除冇預付字眼唔入呢度。
+        let hasFutureDepositLabel = containsAny(fullLower, [
+            "需付按金", "需繳按金", "入住時需付", "到店付按金",
+            "到場付按金", "入住時繳付按金"
+        ]) && containsAny(fullLower, [
+            "已預付", "已预付", "已付款", "已支付", "付款成功"
         ])
         let labelGroups: [(keywords: [String], delta: Int)] = [
             // 餘額本身俾 balanceKeywords 扣 80 分，要
@@ -7257,6 +7337,11 @@ enum BankMessageParser {
             (hasDepositRefundBalance ? ["按金", "押金"] : [], -40),
             (hasFutureRepaymentLabel
                 ? ["每月還款", "每月供款", "monthly repayment"]
+                : [], -40),
+            (hasFutureDepositLabel
+                ? ["需付按金", "需繳按金", "入住時需付",
+                   "到店付按金", "到場付按金", "入住時繳付按金",
+                   "按金"]
                 : [], -40),
             (hasRefundLifecycleLabel
                 ? ["原交易", "原始交易", "原簽賬", "原消費", "原始金額",
@@ -22049,6 +22134,83 @@ enum BankMessageParser {
             && containsAny(lower, ["已扣除", "已扣賬",
                                    "已扣款", "扣賬成功",
                                    "簽賬成功"])
+    }
+
+    /// Round141 corpus17：額度尚餘快照／每月還款將於下月
+    /// 開始／預約成功到場時繳付／價格下降立即預訂／股票
+    /// 買賣指示已提交待成交或已取消／分期計劃申請中待
+    /// 批核，錢未郁。寫明已付款／已扣除／已成交／已存入
+    /// 等完成字眼先放行，control 唔吞。
+    private static func isRound141Notice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["已付款", "付款成功", "已預付",
+                               "已扣除", "已自動扣除", "已扣賬",
+                               "已繳付", "已存入", "已入賬",
+                               "已入帳", "已成交", "已退回",
+                               "已收到", "實際支付", "實際扣除",
+                               "paid successfully",
+                               "payment successful",
+                               "credited", "debited",
+                               "charged"]) {
+            return false
+        }
+        if containsAny(lower, ["額度尚餘", "尚餘額度",
+                               "可用額度尚餘", "額度剩餘",
+                               "credit limit remaining",
+                               "remaining credit limit"]) {
+            return true
+        }
+        if containsAny(lower, ["每月還款", "每月供款",
+                               "monthly repayment"]),
+           containsAny(lower, ["將於", "将于"]),
+           containsAny(lower, ["開始", "开始", "starts"]) {
+            return true
+        }
+        if containsAny(lower, ["到場時繳付", "到场时缴付",
+                               "到場繳付", "到場時付款",
+                               "到店繳付", "到店時繳付",
+                               "pay on arrival"]) {
+            return true
+        }
+        if containsAny(lower, ["價格下降", "价格下降",
+                               "價格下調", "降價至", "降价至",
+                               "price drop", "price dropped"]),
+           containsAny(lower, ["立即預訂", "立即预订",
+                               "立即訂購", "立即購買",
+                               "book now", "buy now"]) {
+            return true
+        }
+        if containsAny(lower, ["買入指示", "卖出指示",
+                               "賣出指示", "買賣指示",
+                               "buy order", "sell order"]),
+           containsAny(lower, ["已提交", "待成交", "已取消",
+                               "處理中", "处理中",
+                               "submitted", "cancelled",
+                               "canceled", "pending"]) {
+            return true
+        }
+        if containsAny(lower, ["分期計劃", "分期计划",
+                               "分期付款計劃", "分期申請"]),
+           containsAny(lower, ["申請中", "申请中", "待批核",
+                               "審批中", "审批中"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Round141：酒店／租車按金明講已扣除／已扣賬係真
+    /// 扣咗，唔係預授權凍結；有預授權／凍結／失敗字眼
+    /// 照舊當未郁錢忽略。
+    private static func isDepositActuallyDeducted(
+        _ lower: String
+    ) -> Bool {
+        containsAny(lower, ["酒店按金", "租車按金", "租车按金"])
+            && containsAny(lower, ["已扣除", "已扣賬",
+                                   "已扣款", "扣賬成功"])
+            && !containsAny(lower, ["預授權", "预授权",
+                                    "授權凍結", "凍結",
+                                    "失敗", "失败"])
     }
 
     /// Overnight round122：交通充電／考試報名／疫苗

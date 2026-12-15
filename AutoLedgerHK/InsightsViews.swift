@@ -371,12 +371,30 @@ enum BudgetCalculator {
         // Overnight round34：負月預算（損壞 defaults／備份）以前
         // 計出負週／日預算兼 remaining 更負；冇預算就係 0。
         let monthlyBudgetMinor = max(0, monthlyBudgetMinor)
+        // Round142 fuzz：未飽和已花 NaN 以前令 remaining／
+        // 日預算變 0、percent 出「nan%」、超支判斷當冇事；
+        // inf 就 percent 出「inf%」。NaN 跌返飽和 Int 已花，
+        // 有限夾喺 Int.max 量級（顯示本身一早飽和）。
+        func sanitizedSpent(_ value: Double?,
+                            fallback: Int) -> Double {
+            guard let value, !value.isNaN else {
+                return Double(fallback)
+            }
+            return min(Double(Int.max),
+                       max(Double(Int.min), value))
+        }
+        let doubleMonthSpentMinor = sanitizedSpent(
+            doubleMonthSpentMinor, fallback: monthSpentMinor)
+        let doubleWeekSpentMinor = sanitizedSpent(
+            doubleWeekSpentMinor, fallback: weekSpentMinor)
+        let doubleTodaySpentMinor = sanitizedSpent(
+            doubleTodaySpentMinor, fallback: todaySpentMinor)
         let daysInMonth = calendar.range(of: .day, in: .month, for: referenceDate)?.count ?? 30
         let dayOfMonth = calendar.component(.day, from: referenceDate)
         let remainingDays = max(1, daysInMonth - dayOfMonth + 1)
         let remaining = FeatureStore.saturatingInt(
             fromDouble: Double(monthlyBudgetMinor)
-                - (doubleMonthSpentMinor ?? Double(monthSpentMinor)))
+                - doubleMonthSpentMinor)
         // Overnight round5 (Part C C8)：週預算逐日按嗰日所屬月份
         // 日數攤分（月預算 ÷ 該月日數 × 7 日加總）。以前成週用
         // 今日月份日數：跨月嗰週（例如 1/29 週一至 2/4）分子
@@ -402,7 +420,7 @@ enum BudgetCalculator {
         // 超支真額大嗰陣每日要慳返嘅數俾夾細。
         let daily = FeatureStore.saturatingInt(
             fromDouble: (Double(monthlyBudgetMinor)
-                - (doubleMonthSpentMinor ?? Double(monthSpentMinor)))
+                - doubleMonthSpentMinor)
                 / Double(remainingDays))
         return Result(
             monthlyBudgetMinor: monthlyBudgetMinor,

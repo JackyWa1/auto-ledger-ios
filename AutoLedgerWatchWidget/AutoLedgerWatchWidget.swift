@@ -177,28 +177,42 @@ struct WatchEntry: TimelineEntry {
 }
 
 struct WatchProvider: TimelineProvider {
+    /// Round143 fuzz：placeholder 同 current() 共用
+    /// 語言判斷——以前 placeholder 冇剝零寬／不可見
+    /// 字元（current() round83 有剝），語言夾零寬嗰陣
+    /// placeholder 骨架出中文、真 entry 出英文，兩邊
+    /// 唔一致。
+    static func isEnglishValue(_ raw: String?) -> Bool {
+        let invisible: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}",
+            "\u{200E}", "\u{200F}", "\u{202A}",
+            "\u{202B}", "\u{202C}", "\u{202D}",
+            "\u{202E}", "\u{2060}", "\u{2066}",
+            "\u{2067}", "\u{2068}", "\u{2069}",
+            "\u{FEFF}", "\u{00AD}"
+        ]
+        let value = String(String.UnicodeScalarView(
+            (raw ?? "").unicodeScalars.filter {
+                !invisible.contains($0)
+            }))
+            .folding(options: [.widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        return value == "en" || value.hasPrefix("en-")
+            || value == "english"
+    }
+
     func placeholder(in context: Context) -> WatchEntry {
         // 唔用假金額：全 0＋isPlaceholder，view 會 redacted 做骨架。
         return WatchEntry(date: Date(), todayMinor: 0, weekMinor: 0, monthMinor: 0,
                           budgetMinor: 0, pendingCount: 0, hideBalances: false,
                           currency: "HKD",
-                          isEnglish: {
-                              let raw = UserDefaults(
+                          isEnglish: Self.isEnglishValue(
+                              UserDefaults(
                                   suiteName: resolvedAppGroupID(
                                       requested: "group.com.wong.autoledger.watch"))?
-                                  .string(forKey: "widgetLanguage") ?? ""
-                              let value = raw
-                                  .folding(options: [.widthInsensitive],
-                                           locale: nil)
-                                  .trimmingCharacters(
-                                      in: .whitespacesAndNewlines)
-                                  .lowercased()
-                                  .replacingOccurrences(
-                                      of: "_", with: "-")
-                              return value == "en"
-                                  || value.hasPrefix("en-")
-                                  || value == "english"
-                          }(),
+                                  .string(forKey: "widgetLanguage")),
                           isPlaceholder: true)
     }
     func getSnapshot(in context: Context, completion: @escaping (WatchEntry) -> Void) {
@@ -307,27 +321,10 @@ struct WatchProvider: TimelineProvider {
         // canonicalLanguage 一把尺。
         // Round83 fuzz5：語言夾零寬以前呢度冇剝（widget／
         // Watch app 有剝、complication 漏咗），en+零寬
-        // 跌返中文標籤。
-        let languageInvisible: Set<Unicode.Scalar> = [
-            "\u{200B}", "\u{200C}", "\u{200D}",
-            "\u{200E}", "\u{200F}", "\u{202A}",
-            "\u{202B}", "\u{202C}", "\u{202D}",
-            "\u{202E}", "\u{2060}", "\u{2066}",
-            "\u{2067}", "\u{2068}", "\u{2069}",
-            "\u{FEFF}", "\u{00AD}"
-        ]
-        let language = String(String.UnicodeScalarView(
-            (d.string(forKey: "widgetLanguage") ?? "")
-                .unicodeScalars.filter {
-                    !languageInvisible.contains($0)
-                }))
-            .folding(options: [.widthInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "_", with: "-")
-        e.isEnglish = language == "en"
-            || language.hasPrefix("en-")
-            || language == "english"
+        // 跌返中文標籤。Round143：同 placeholder 共用
+        // isEnglishValue。
+        e.isEnglish = Self.isEnglishValue(
+            d.string(forKey: "widgetLanguage"))
         return e
     }
 }

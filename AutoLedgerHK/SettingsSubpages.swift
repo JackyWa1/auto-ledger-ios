@@ -609,12 +609,17 @@ struct TagsManagementView: View {
                         renameText = tag
                     } label: {
                         HStack {
+                            // Round144：長標籤名優先，筆數唔好擠走個名
+                            // （web 同行曾擠到 1px）；筆數縮放唔截斷。
                             Text("#" + DisplayNames.localized(tag))
                                 .foregroundStyle(Theme.text)
-                            Spacer()
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
                             Text(AppLanguage.text("\(tagCount(tag)) 筆", "\(tagCount(tag)) transactions", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                             Image(systemName: "pencil")
                                 .accessibilityHidden(true)
                                 .font(.caption)

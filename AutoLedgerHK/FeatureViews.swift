@@ -943,7 +943,7 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         // 變體跌 nil，同指紋同秒兩筆當 ambiguous 成個
         // 排隊動作丟棄，widget 已樂觀移除嗰筆。
         if let value = Self.flexibleInt(
-            container, forKey: .occurrence), value >= 0 {
+            container, key: .occurrence), value >= 0 {
             occurrence = value
         } else {
             occurrence = nil

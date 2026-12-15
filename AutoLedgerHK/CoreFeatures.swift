@@ -1990,6 +1990,12 @@ enum AccountBalanceCalculator {
         hiddenAccounts: [String] = FeatureStore.hiddenAccounts,
         preferred: String = "現金"
     ) -> String {
+        // Round142 fuzz：preferred 實質空白（損壞規則／舊存檔）
+        // 以前原樣回空白做預設戶口，新交易入咗空白戶口、
+        // picker 又冇空白選項變空白格；別名寫法（Cash）就
+        // 同 preset 正規名重複出兩行。先 canonical（空白＝
+        // 現金，同 balances 一把尺）先判斷隱藏同回傳。
+        let preferred = canonicalAccountName(preferred)
         if !isHiddenAccount(preferred,
                             hiddenAccounts: hiddenAccounts) {
             return preferred
@@ -2243,7 +2249,14 @@ enum AccountBalanceCalculator {
                  resetSchedules: resetSchedules,
                  hiddenAccounts: [],
                  calendar: calendar)
-            .first { matchesAccount($0.name, account) }?
+            // Round142 fuzz：指名查空白戶口以前 matchesAccount
+            // 空白守衛令佢永遠答 $0，但 balances／openingMinor
+            // 空白一律當現金，兩邊對唔上。查之前先 canonical
+            // （空白＝現金、Cash＝現金），同結餘入帳同一把尺。
+            .first {
+                matchesAccount(
+                    $0.name, canonicalAccountName(account))
+            }?
             .balanceMinor ?? 0
     }
 
@@ -3178,6 +3191,22 @@ enum NotificationHelper {
               seconds > Double(Int.min) else {
             return String(whole)
         }
+        // Round143 fuzz：負 epoch（1970 前交易）以前用
+        // trunc 整秒＋絕對毫秒，-0.5 秒同 +0.5 秒都砌出
+        // "0-500" 碰撞——同 fingerprint 兩筆通知／異常
+        // marker 當同一筆。負數改 floor 整秒（-0.5 →
+        // "-1-500"），正數／整秒格式完全不變，舊
+        // identifier／marker 照對得上。
+        if seconds < 0 {
+            let floored = seconds.rounded(.down)
+            let milliseconds = Int(
+                (seconds - floored) * 1000)
+            guard milliseconds > 0 else {
+                return String(whole)
+            }
+            return String(Int(floored)) + "-"
+                + String(milliseconds)
+        }
         let milliseconds = Int(
             abs(seconds - Double(whole)) * 1000)
         guard milliseconds > 0 else { return String(whole) }
@@ -3490,6 +3519,37 @@ enum NotificationHelper {
         return "budgetAlerted-" + monthKey + "-" + ledgerPart + "-" + String(budgetHKDMinor)
     }
 
+    /// Round143 fuzz：預算 marker key 含月份，舊月份
+    /// marker 永遠唔會再查（checkBudgetAndAnomaly 只查
+    /// 今個月），以前淨係重置資料先清——每月每帳本每
+    /// 預算值（改預算又一條）無限累積落 defaults。
+    /// 揀出月份早過今個月嘅 budgetAlerted- key 清走；
+    /// 今個月／未來月份（改鐘）／認唔到月份格式嘅保留。
+    /// 總預算（budgetAlerted-yyyy-MM-…）同分類預算
+    /// （budgetAlerted-cat-yyyy-MM-…）兩種格式都認。
+    static func staleBudgetAlertKeys(
+        _ keys: [String], currentMonthKey: String
+    ) -> [String] {
+        keys.filter { key in
+            guard key.hasPrefix("budgetAlerted-") else {
+                return false
+            }
+            var rest = String(key.dropFirst(
+                "budgetAlerted-".count))
+            if rest.hasPrefix("cat-") {
+                rest = String(rest.dropFirst("cat-".count))
+            }
+            guard rest.count >= 7 else { return false }
+            let monthPart = String(rest.prefix(7))
+            let chars = Array(monthPart)
+            guard chars[4] == "-",
+                  chars.enumerated().allSatisfy({
+                      $0.offset == 4 || $0.element.isNumber
+                  }) else { return false }
+            return monthPart < currentMonthKey
+        }
+    }
+
     /// 0 = 唔彈、1 = 80%、2 = 超支。已彈過高級別唔降級重彈；
     /// 預算顯示值 <= 0（極細預算換算捨入做 0）唔彈，免 expense>=0 誤報超支。
     static func budgetAlertLevel(expenseMinor: Int, budgetDisplayMinor: Int, alreadyAlerted: Int) -> Int {
@@ -3567,6 +3627,14 @@ enum NotificationHelper {
         // 唔受呢個月份閘門影響。
         let month = LedgerFormat.month(byAdding: 0, to: Date())
         guard LedgerFormat.isSameMonth(newTransaction.createdAt, as: month) else { return }
+        // Round143 fuzz：順手清走舊月份預算 marker
+        // （見 staleBudgetAlertKeys），唔好無限累積。
+        for staleKey in staleBudgetAlertKeys(
+            Array(UserDefaults.standard
+                .dictionaryRepresentation().keys),
+            currentMonthKey: LedgerFormat.monthKey(month)) {
+            UserDefaults.standard.removeObject(forKey: staleKey)
+        }
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         let hasMonthlyBudget = budgetHKD > 0 && budgetHKD.isFinite
         // Round3：分類預算同總預算獨立——冇設總預算都要查分類。
@@ -4453,42 +4521,72 @@ struct BackupPreferences: Codable, Equatable {
 // Overnight round79 fuzz6：偏好設定一欄型別寫法唔同
 // （hideBalances "true"、categoryBudgets 值 "1000"）
 // 以前成嚿 preferences lossy 丟棄，全部偏好還原唔到。
+// Round143 fuzz：逐欄 lossy——一欄垃圾值（hideBalances
+// "maybe"、categoryBudgets 一格 true）以前仍然 throw，
+// 成嚿 preferences 俾 LedgerBackupFile 嘅 lossy 丟棄，
+// 其他好欄（顯示貨幣／功能開關）一齊還原唔到。而家
+// 壞欄當冇寫（還原唔掂現有值），好欄照還原；
+// categoryBudgets 逐格丟壞值。hideBalances 有寫但
+// 解唔到就 fail-closed 當 true（同 widget snapshotBool
+// 一把尺：遮唔遮唔肯定嗰陣遮住先，唔好還原完金額
+// 無啦啦現返身）。
 extension BackupPreferences {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(
             keyedBy: CodingKeys.self)
-        func text(_ key: CodingKeys) throws -> String? {
-            try container.decodeIfPresent(
-                BackupFlexibleString.self, forKey: key)?.value
+        func text(_ key: CodingKeys) -> String? {
+            (try? container.decodeIfPresent(
+                BackupFlexibleString.self, forKey: key))??.value
         }
-        func bool(_ key: CodingKeys) throws -> Bool? {
-            try container.decodeIfPresent(
-                BackupFlexibleBool.self, forKey: key)?.value
+        func bool(_ key: CodingKeys) -> Bool? {
+            (try? container.decodeIfPresent(
+                BackupFlexibleBool.self, forKey: key))??.value
         }
-        displayCurrency = try text(.displayCurrency)
-        hideBalances = try bool(.hideBalances)
-        dateFormat = try text(.dateFormat)
-        showTransactionTime = try bool(.showTransactionTime)
-        appearance = try text(.appearance)
-        notificationsEnabled = try bool(.notificationsEnabled)
-        captureNotificationsEnabled = try bool(
+        displayCurrency = text(.displayCurrency)
+        if let decoded = bool(.hideBalances) {
+            hideBalances = decoded
+        } else if container.contains(.hideBalances),
+                  (try? container.decodeNil(
+                    forKey: .hideBalances)) != true {
+            hideBalances = true
+        } else {
+            hideBalances = nil
+        }
+        dateFormat = text(.dateFormat)
+        showTransactionTime = bool(.showTransactionTime)
+        appearance = text(.appearance)
+        notificationsEnabled = bool(.notificationsEnabled)
+        captureNotificationsEnabled = bool(
             .captureNotificationsEnabled)
-        overBudgetAlertsEnabled = try bool(
+        overBudgetAlertsEnabled = bool(
             .overBudgetAlertsEnabled)
-        featureTagsEnabled = try bool(.featureTagsEnabled)
-        featureNotesEnabled = try bool(.featureNotesEnabled)
-        featureDailyNotesEnabled = try bool(
+        featureTagsEnabled = bool(.featureTagsEnabled)
+        featureNotesEnabled = bool(.featureNotesEnabled)
+        featureDailyNotesEnabled = bool(
             .featureDailyNotesEnabled)
-        featureCalendarEnabled = try bool(.featureCalendarEnabled)
-        featureBudgetEnabled = try bool(.featureBudgetEnabled)
-        featureSubscriptionsEnabled = try bool(
+        featureCalendarEnabled = bool(.featureCalendarEnabled)
+        featureBudgetEnabled = bool(.featureBudgetEnabled)
+        featureSubscriptionsEnabled = bool(
             .featureSubscriptionsEnabled)
-        aiAutoClassifyEnabled = try bool(.aiAutoClassifyEnabled)
-        subscriptionReminderEnabled = try bool(
+        aiAutoClassifyEnabled = bool(.aiAutoClassifyEnabled)
+        subscriptionReminderEnabled = bool(
             .subscriptionReminderEnabled)
-        categoryBudgetsHKD = try container.decodeIfPresent(
-            [String: BackupFlexibleDouble].self,
-            forKey: .categoryBudgetsHKD)?.mapValues { $0.value }
+        categoryBudgetsHKD = (try? container.decodeIfPresent(
+            [String: BackupLossyFlexibleDouble].self,
+            forKey: .categoryBudgetsHKD))??.compactMapValues {
+                $0.value
+            }
+    }
+}
+
+/// Round143 fuzz：categoryBudgets 逐格 lossy 包裝——
+// 一格垃圾值唔好令成個 dict（連成嚿 preferences）
+// 解碼失敗。
+private struct BackupLossyFlexibleDouble: Decodable {
+    var value: Double?
+
+    init(from decoder: Decoder) throws {
+        value = try? BackupFlexibleDouble(from: decoder).value
     }
 }
 
@@ -4929,10 +5027,27 @@ enum BackupHelper {
             backup.hiddenAccounts = nil
             backup.accountResetSchedules = nil
         }
+        return encodeBackupData(backup)
+    }
+
+    /// Round143 fuzz：prettyPrinted 令大帳本備份膨脹
+    /// 超過還原 48MB 上限——自己匯出嘅備份還原唔返。
+    /// 超限就改 compact 編碼（舊版 app 照讀到），
+    /// 盡量壓入上限之內；compact 仍然超限都照出
+    /// （數據唔可以靜靜雞唔見，起碼檔案完整）。
+    static func encodeBackupData(
+        _ backup: LedgerBackupFile,
+        maxBytes: Int = maxBackupDataBytes
+    ) -> Data? {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try? encoder.encode(backup)
+        guard let pretty = try? encoder.encode(backup) else {
+            return nil
+        }
+        if pretty.count <= maxBytes { return pretty }
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(backup)) ?? pretty
     }
 
     /// 交易標籤 union：TagStore sidecar（UI 實際儲存）+ 交易 tags 欄
@@ -5954,16 +6069,25 @@ enum BackupHelper {
                 "備份檔交易筆數異常（超過 20 萬筆），冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。",
                 "This backup contains an abnormal number of transactions (over 200,000), so nothing was restored. Please choose a backup exported from Meowneys.")
         }
-        backup.transactions = backup.transactions.map {
-            sanitizedBackupItem($0)
-        }
         // v4.1.6：還原前檢查版本，太新就唔還原。
         // Round64：版本 0／負數係損壞檔，唔好當舊版照還原。
-        if backup.version < 1 || backup.version > supportedBackupVersion {
+        // Round143 fuzz：版本檢查提早到逐筆消毒之前
+        // （唔支援嘅檔唔使白做 20 萬筆清洗）；版本 <1
+        // 係損壞檔，唔好再誤報「版本太新」叫用戶更新 app。
+        if backup.version < 1 {
+            return AppLanguage.text(
+                "備份檔版本唔啱（v" + String(backup.version) + "），唔似正常 Meowneys 備份，冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。",
+                "This backup has an invalid version (v" + String(backup.version) + ") and does not look like a normal Meowneys backup, so nothing was restored. Please choose a backup exported from Meowneys."
+            )
+        }
+        if backup.version > supportedBackupVersion {
             return AppLanguage.text(
                 "備份檔版本太新（v" + String(backup.version) + "），呢個版本 app 唔支援，請更新 app 再試。",
                 "Backup file version is too new (v" + String(backup.version) + ") — this app version doesn't support it. Please update the app and try again."
             )
+        }
+        backup.transactions = backup.transactions.map {
+            sanitizedBackupItem($0)
         }
         // Round139：單帳本共享檔嘅接收端邊界。匯出嗰邊已經
         // 剝走全局設定，但接收者唔可以淨係信檔案內容：
@@ -6400,6 +6524,12 @@ enum StatementImporter {
     /// 卡死，備份嗰邊 round27 已封頂，CSV 呢邊漏咗。
     static let maxImportDataBytes = 48 * 1024 * 1024
 
+    /// Round143 fuzz：匯入行數上限，同備份交易筆數
+    /// 上限一致。48MB 入面可以塞幾百萬行細行，逐行
+    /// 解析／插入以前冇上限，損壞／偽造檔會長時間
+    /// 卡死；正常月結單／Ching 匯出遠低過呢個數。
+    static let maxImportRows = 200_000
+
     /// Round7：檔案文字解碼。香港銀行舊 CSV 好多係 Big5、
     /// 內地平台係 GB18030，以前淨係試 UTF-8／UTF-16，Big5 檔
     /// 直接報「讀唔到檔案」。UTF-16 淨係有 BOM 先試，唔好將
@@ -6449,6 +6579,14 @@ enum StatementImporter {
         if cleanText.hasPrefix("\u{FEFF}") { cleanText = String(cleanText.dropFirst()) }
         let lines = splitCSVRecords(cleanText).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if lines.isEmpty { return AppLanguage.text("檔案係空嘅，冇匯入任何數據。請揀返有交易紀錄嘅 CSV／PDF。", "The file is empty — nothing was imported. Please choose a CSV / PDF that contains transactions.") }
+        // Round143 fuzz：行數封頂（見 maxImportRows）——
+        // 月結單匯入係直接入帳冇預覽，超限成份拒絕，
+        // 唔好靜靜雞截斷一半入帳。
+        if lines.count > maxImportRows + 10 {
+            return AppLanguage.text(
+                "檔案行數異常（超過 20 萬行），唔似正常月結單，冇匯入任何數據。請揀返銀行／Ching 匯出嘅 CSV 或者文字型 PDF。",
+                "This file has an abnormal number of rows (over 200,000) and does not look like a normal statement, so nothing was imported. Please choose a bank / Ching CSV export or a text-based PDF.")
+        }
         // Round6：銀行 CSV（匯豐／恒生／中銀）成日喺 header 前有戶口資料行
         // （Account Number／Statement Period…），header 唔一定係第一行；
         // 喺頭 10 行入面搵真正 header，之前嘅行當 preamble 跳過。

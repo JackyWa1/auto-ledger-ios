@@ -204,6 +204,15 @@ enum SheetSavePolicy {
         SplitCalculator.parseAmountMinor(text, currencyCode: "HKD")
     }
 
+    /// Round142 fuzz：預算編輯欄初始文字保留仙——以前
+    /// String(format: "%.0f") 將 8000.50 顯示做 8000／8001，
+    /// 用戶冇改過撳儲存都靜靜改咗預算。整數就唔出小數。
+    static func budgetText(minor: Int) -> String {
+        guard minor > 0 else { return "" }
+        if minor % 100 == 0 { return String(minor / 100) }
+        return String(format: "%.2f", Double(minor) / 100.0)
+    }
+
     enum AccountAddOutcome: Equatable {
         case added(String)
         case presetDuplicate(String)
@@ -259,6 +268,69 @@ enum SheetSavePolicy {
 
 // MARK: - 預算
 
+/// Round142 fuzz：預算頁按戶口拆分純邏輯（抽出俾測試）。
+/// 以前 view 入面飽和 Int 逐筆加，封頂額＋退款排邊度
+/// 總額就唔同（同 round78 統計同一類，呢度漏咗）；而家
+/// Double 累計、顯示先飽和，排序跟未飽和真額。
+enum BudgetAccountSplitCalculator {
+    struct Split: Identifiable, Equatable {
+        var name: String
+        var total: Int
+        var doubleTotal: Double
+        var id: String { name }
+    }
+
+    static func splits(
+        transactions: [LedgerTransaction]
+    ) -> [Split] {
+        // ContinuousRound8：按戶口身份合併（「Cash」／「現金」／
+        // 「Mox」／「mox」同一行），同戶口頁結餘一致；以前原名
+        // 做 key，預算頁戶口拆分同戶口頁對唔上，空戶口仲自成一行。
+        var totals: [String: Double] = [:]
+        var displayNames: [String: String] = [:]
+        var keyCache: [String: String] = [:]
+        // Round7：同月總額同一集合（已確認、非垃圾桶），唔靠 caller 預先過濾。
+        for transaction in transactions
+        where transaction.direction == .expense
+            && transaction.status == .confirmed
+            && !transaction.isTrashed {
+            let name = AccountBalanceCalculator
+                .canonicalAccountName(transaction.accountName)
+            let key: String
+            if let cached = keyCache[transaction.accountName] {
+                key = cached
+            } else {
+                key = AccountBalanceCalculator
+                    .accountIdentityKey(name)
+                keyCache[transaction.accountName] = key
+            }
+            if displayNames[key] == nil { displayNames[key] = name }
+            totals[key, default: 0] += Double(
+                FeatureStore.convertedMinor(for: transaction))
+            if totals[key, default: 0] > Double(Int.max) {
+                totals[key] = Double(Int.max)
+            }
+            if totals[key, default: 0] < Double(Int.min) {
+                totals[key] = Double(Int.min)
+            }
+        }
+        var result = totals.map { key, doubleTotal in
+            Split(name: displayNames[key] ?? key,
+                  total: FeatureStore.saturatingInt(
+                      fromDouble: doubleTotal),
+                  doubleTotal: doubleTotal)
+        }
+        // 同額按戶口名排，次序穩定唔受 Dictionary 次序影響。
+        result.sort {
+            if $0.doubleTotal != $1.doubleTotal {
+                return $0.doubleTotal > $1.doubleTotal
+            }
+            return $0.name < $1.name
+        }
+        return result
+    }
+}
+
 struct BudgetView: View {
     var month: Date
     var monthExpense: Int
@@ -309,7 +381,10 @@ struct BudgetView: View {
     }
 
     private var remainingBudgetMinor: Int {
-        max(budgetDisplayMinor - monthExpense, 0)
+        // Round142 fuzz：monthExpense 飽和到 Int.min（淨退款
+        // 極端值）嗰陣普通減法 overflow crash 預算頁。
+        max(FeatureStore.saturatingSubtractMinor(
+            budgetDisplayMinor, monthExpense), 0)
     }
 
     private var dailyAvailableMinor: Int {
@@ -319,41 +394,8 @@ struct BudgetView: View {
         return remainingBudgetMinor / remainingDays
     }
 
-    private struct AccountSplit: Identifiable {
-        var name: String
-        var total: Int
-        var id: String { name }
-    }
-
-    private var accountSplits: [AccountSplit] {
-        // ContinuousRound8：按戶口身份合併（「Cash」／「現金」／
-        // 「Mox」／「mox」同一行），同戶口頁結餘一致；以前原名
-        // 做 key，預算頁戶口拆分同戶口頁對唔上，空戶口仲自成一行。
-        var totals: [String: Int] = [:]
-        var displayNames: [String: String] = [:]
-        // Round7：同月總額同一集合（已確認、非垃圾桶），唔靠 caller 預先過濾。
-        for transaction in transactions
-        where transaction.direction == .expense
-            && transaction.status == .confirmed
-            && !transaction.isTrashed {
-            let name = AccountBalanceCalculator.canonicalAccountName(
-                transaction.accountName)
-            let key = AccountBalanceCalculator.accountIdentityKey(name)
-            if displayNames[key] == nil { displayNames[key] = name }
-            totals[key] = FeatureStore.saturatingAddMinor(
-                totals[key, default: 0],
-                FeatureStore.convertedMinor(for: transaction))
-        }
-        var result: [AccountSplit] = []
-        for (key, total) in totals {
-            result.append(AccountSplit(name: displayNames[key] ?? key, total: total))
-        }
-        // 同額按戶口名排，次序穩定唔受 Dictionary 次序影響。
-        result.sort {
-            if $0.total != $1.total { return $0.total > $1.total }
-            return $0.name < $1.name
-        }
-        return result
+    private var accountSplits: [BudgetAccountSplitCalculator.Split] {
+        BudgetAccountSplitCalculator.splits(transactions: transactions)
     }
 
     var body: some View {
@@ -392,7 +434,7 @@ struct BudgetView: View {
                                 .foregroundStyle(Theme.text)
                             Spacer()
                             Button(AppLanguage.text("修改", "Edit", code: appLanguage)) {
-                                budgetText = String(format: "%.0f", budgetHKD)
+                                budgetText = SheetSavePolicy.budgetText(minor: budgetMinor)
                                 showingEditor = true
                             }
                             .foregroundStyle(Theme.accent)
@@ -419,11 +461,11 @@ struct BudgetView: View {
                             ? AppLanguage.text("金額已隱藏", "amount hidden", code: appLanguage)
                             : AppLanguage.text("已用 \(Int((progress * 100).rounded()))%", "\(Int((progress * 100).rounded()))% used", code: appLanguage))
                         if monthExpense > budgetDisplayMinor {
-                            Text(AppLanguage.text("已超出預算", "Over budget by", code: appLanguage) + " \(FeatureStore.maskedBalanceText(monthExpense - budgetDisplayMinor))")
+                            Text(AppLanguage.text("已超出預算", "Over budget by", code: appLanguage) + " \(FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(monthExpense, budgetDisplayMinor)))")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.expense)
                         } else {
-                            Text(AppLanguage.text("仲剩", "Remaining", code: appLanguage) + " \(FeatureStore.maskedBalanceText(budgetDisplayMinor - monthExpense))")
+                            Text(AppLanguage.text("仲剩", "Remaining", code: appLanguage) + " \(FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(budgetDisplayMinor, monthExpense)))")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.income)
                         }
@@ -482,8 +524,14 @@ struct BudgetView: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
             } else {
-                ForEach(accountSplits) { split in
-                    accountSplitRow(split)
+                let splits = accountSplits
+                let doubleMonthExpense = splits.reduce(0.0) {
+                    $0 + $1.doubleTotal
+                }
+                ForEach(splits) { split in
+                    accountSplitRow(
+                        split,
+                        doubleMonthExpense: doubleMonthExpense)
                 }
             }
         }
@@ -493,8 +541,14 @@ struct BudgetView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func accountSplitRow(_ split: AccountSplit) -> some View {
-        let share = monthExpense > 0 ? Double(split.total) / Double(monthExpense) : 0
+    private func accountSplitRow(
+        _ split: BudgetAccountSplitCalculator.Split,
+        doubleMonthExpense: Double
+    ) -> some View {
+        // Round142 fuzz：佔比跟未飽和 Double（同統計一把尺），
+        // 分母用拆分 Double 總和，唔用飽和 monthExpense。
+        let share = doubleMonthExpense > 0
+            ? split.doubleTotal / doubleMonthExpense : 0
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 // Overnight round3：英文模式本地化戶口名。
@@ -508,7 +562,13 @@ struct BudgetView: View {
                     .minimumScaleFactor(0.7)
                 // Round13：52pt 固定闊喺 AX 字級下會截斷／折行百分比，
                 // 改 minWidth 對齊照舊、大字級自動撐闊。
-                Text(String(format: "%.1f%%", share * 100.0))
+                // Round142 fuzz：隱藏結餘嗰陣百分比／條長照出，
+                // 等於洩露邊個戶口使幾多成（金額遮咗都冇用），
+                // 同統計／分類預算卡同一把尺遮埋。
+                Text(hideBalances
+                        ? "****"
+                        : String(format: "%.1f%%",
+                                 min(max(share, 0), 1) * 100.0))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(1)
@@ -523,7 +583,10 @@ struct BudgetView: View {
                         .fill(Theme.accent)
                         // Round7：有負數戶口（淨退款）嗰陣 share 可以
                         // 超過 1／負數，條闊要夾返 0...1。
-                        .frame(width: geometry.size.width * CGFloat(min(max(share, 0), 1)))
+                        .frame(width: hideBalances
+                            ? 0
+                            : geometry.size.width
+                                * CGFloat(min(max(share, 0), 1)))
                 }
             }
             .frame(height: 8)

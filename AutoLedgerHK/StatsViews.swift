@@ -888,11 +888,20 @@ enum StatsChartMath {
     static func segmentHeights(doubleSegmentTotals: [Double],
                                barDoubleTotal: Double,
                                barHeight: Double) -> [Double] {
-        guard barDoubleTotal > 0, barDoubleTotal.isFinite else {
+        // Round142 fuzz：段總額加到 inf／bar 總額 inf 以前
+        // 成支柱段高歸零（比例本身明明計到）。夾喺有限
+        // 量級先計比例，NaN 段照舊當 0。
+        let cappedSegments = doubleSegmentTotals.map {
+            $0.isNaN ? 0
+                : min(1e18, max(-1e18, $0))
+        }
+        let cappedBarTotal = barDoubleTotal.isNaN
+            ? 0 : min(1e18, barDoubleTotal)
+        guard cappedBarTotal > 0 else {
             return doubleSegmentTotals.map { _ in 0 }
         }
-        let positiveSum = doubleSegmentTotals.reduce(0.0) {
-            $0 + ($1.isFinite ? max(0, $1) : 0)
+        let positiveSum = cappedSegments.reduce(0.0) {
+            $0 + max(0, $1)
         }
         guard positiveSum > 0, positiveSum.isFinite else {
             return doubleSegmentTotals.map { _ in 0 }
@@ -901,9 +910,8 @@ enum StatsChartMath {
         // v4.1.157 area C：先除後乘——段額接近 Double
         // 上限嗰陣 target * 段額溢出 inf，段高出 inf
         // 俾 SwiftUI frame；比例本身永遠喺 0...1。
-        let proportional = doubleSegmentTotals.map {
-            $0 > 0 && $0.isFinite
-                ? target * ($0 / positiveSum) : 0
+        let proportional = cappedSegments.map {
+            $0 > 0 ? target * ($0 / positiveSum) : 0
         }
         let withMinimum = proportional.map {
             $0 > 0 ? max($0, 2) : 0
@@ -2519,7 +2527,23 @@ struct AccountDetailSheet: View { // reset+hide
                         // Round123 fuzz：隱藏前先儲存重置周期
                         // 改動——以前改咗 picker 直接撳隱藏，
                         // 周期改動靜靜雞唔見，恢復返先發現。
+                        // Round142 fuzz：期初結餘改動同理——
+                        // 以前改咗期初直接撳隱藏，期初改動
+                        // 靜靜雞唔見；唔合法就留喺度出錯誤，
+                        // 唔好隱藏完先發現冇儲到。
+                        guard let minor = OpeningBalanceParser
+                            .parseMinor(openingText) else {
+                            openingSaveError = true
+                            return
+                        }
                         saveResetSchedule()
+                        FeatureStore.openingBalances =
+                            AccountBalanceCalculator
+                                .updatedOpeningBalances(
+                                    FeatureStore.openingBalances,
+                                    account: accountName,
+                                    minor: minor)
+                        openingSaveError = false
                         // 按身份去重，唔好同別名寫法重複入清單。
                         FeatureStore.hiddenAccounts = AccountBalanceCalculator
                             .normalizedHiddenAccounts(
