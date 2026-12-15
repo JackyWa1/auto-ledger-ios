@@ -2428,6 +2428,15 @@ enum ChingCSVImporter {
         // 保留／拒，字串金額照舊拒（Round43）。
         case "৳", "塔卡", "孟加拉塔卡",
              "TAKA", "TAKAS": return "BDT"
+        // Round219：緬元／kyat 貨幣寫法（AI／月結
+        // 單一早認，Ching 貨幣欄同 Watch 符號貨幣
+        // 經呢度正規化以前認唔到）——Ching「緬元」
+        // 原樣存做 currencyCode 換算認唔到，Watch
+        // 「kyat」成份 payload 拒絕入唔到帳。trimmed
+        // 已 uppercased，kyat 寫做 KYAT；真未知照舊
+        // 保留／拒，字串金額照舊拒（Round43）。
+        case "緬元", "緬甸元", "緬幣",
+             "KYAT", "KYATS": return "MMK"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"

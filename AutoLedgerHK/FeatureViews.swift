@@ -1313,7 +1313,21 @@ extension WidgetSnapshot.QueuedAction: Decodable {
                            // 31/02/26／真垃圾照舊哨兵。
                            "dd/MM/yy HH:mm:ss",
                            "dd/MM/yy HH:mm",
-                           "dd/MM/yy"] {
+                           "dd/MM/yy",
+                           // Round219：排隊日期香港
+                           // 日-月-兩位年橫線寫法
+                           // （"01-12-26 09:00:00"，其他
+                           // 工具轉手 defaults；dd-MM-yyyy
+                           // 同 dd/MM/yy 一早認）以前格式
+                           // 表得四位年橫線，跌 -1 哨兵，
+                           // 成個排隊確認俾拒，widget 已
+                           // 樂觀移除嗰筆。香港解法日行先
+                           // （唔估美式），冇時區當香港
+                           // 時間＋回讀驗證同上；
+                           // 31-02-26／真垃圾照舊哨兵。
+                           "dd-MM-yy HH:mm:ss",
+                           "dd-MM-yy HH:mm",
+                           "dd-MM-yy"] {
                 let formatter = DateFormatter()
                 formatter.locale = Locale(
                     identifier: "en_US_POSIX")

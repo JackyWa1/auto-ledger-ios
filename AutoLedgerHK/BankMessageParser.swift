@@ -642,6 +642,12 @@ enum BankMessageParser {
         if isRound213PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係試鍛／試浪／試槳狀態通知，未有實際交易，已忽略", "Looks like a trial-forge / trial-wave / trial-paddle status notice — ignored")), .failedOrDue)
         }
+        // Round217 corpus36：試繪／試捏／試澆／試演／試偶／
+        // 試舞／試划／試放／試紮通知確認後才收費收取付款
+        // 扣款、結果再通知，錢未郁以前靜默入帳。
+        if isRound217PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係試繪／試舞／試紮狀態通知，未有實際交易，已忽略", "Looks like a trial-paint / trial-dance / trial-bind status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2503,6 +2509,24 @@ enum BankMessageParser {
                                "射箭費", "射箭费",
                                "擊劍費", "击剑费",
                                "獨木舟費", "独木舟费"]),
+           containsAny(lower, ["已轉賬", "已转账", "已付款",
+                               "已扣除"]),
+           !containsAny(lower, ["已存入", "存入你的"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Round217 corpus36 方向：琺瑯／麵塑／糖畫／皮影／
+        // 木偶／舞獅／龍舟／風箏／燈籠費已轉賬係支出
+        // （以前無收款人判 transfer；web 同步覆寫對齊）。
+        if containsAny(lower, ["琺瑯費", "珐琅费",
+                               "麵塑費", "面塑费",
+                               "糖畫費", "糖画费",
+                               "皮影費", "皮影费",
+                               "木偶費", "木偶费",
+                               "舞獅費", "舞狮费",
+                               "龍舟費", "龙舟费",
+                               "風箏費", "风筝费",
+                               "燈籠費", "灯笼费"]),
            containsAny(lower, ["已轉賬", "已转账", "已付款",
                                "已扣除"]),
            !containsAny(lower, ["已存入", "存入你的"]) {
@@ -8092,7 +8116,10 @@ enum BankMessageParser {
                                      "每雙", "每艘",
                                      "每件", "每籃", "每道",
                                      "每刀", "每缸", "每靶",
-                                     "每局", "每航段"]) // Round213 corpus35 補每件／每籃／每道／每刀／每缸／每靶／每局／每航段；Round209 corpus34 補每株／每平方呎／每隻／每千針／每潛次／每面／每雙／每艘；Round205 corpus33 補每聯／每座／每爐／每航次／每層／每星期／每節／每檔；Round201 corpus32 補每個／每平方米／每瓶；Round197 corpus31 補每份／每網／每本；Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程；Round189 corpus29 補每噸／每打／每塊／每卷／每呎／每碼／每磅／每公里／每度；Round193 corpus30 補每個月／每間／每板／每櫃／每公斤／每升／每用戶／每席位／每條／每場／每分店／每床位／每戶／每車次／每班次
+                                     "每局", "每航段",
+                                     "每窯", "每籠", "每齣",
+                                     "每棚", "每隊", "每鼓",
+                                     "每軸", "每架"]) // Round217 corpus36 補每窯／每籠／每齣／每棚／每隊／每鼓／每軸／每架；Round213 corpus35 補每件／每籃／每道／每刀／每缸／每靶／每局／每航段；Round209 corpus34 補每株／每平方呎／每隻／每千針／每潛次／每面／每雙／每艘；Round205 corpus33 補每聯／每座／每爐／每航次／每層／每星期／每節／每檔；Round201 corpus32 補每個／每平方米／每瓶；Round197 corpus31 補每份／每網／每本；Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程；Round189 corpus29 補每噸／每打／每塊／每卷／每呎／每碼／每磅／每公里／每度；Round193 corpus30 補每個月／每間／每板／每櫃／每公斤／每升／每用戶／每席位／每條／每場／每分店／每床位／每戶／每車次／每班次
                 ? ["每日", "每晚", "每堂", "每位", "每張",
                    "每罐", "每小時", "每小时",
                    "每部", "每次", "每箱", "每名",
@@ -8120,7 +8147,10 @@ enum BankMessageParser {
                                      "每雙", "每艘",
                                      "每件", "每籃", "每道",
                                      "每刀", "每缸", "每靶",
-                                     "每局", "每航段"] : [], -80),
+                                     "每局", "每航段",
+                                     "每窯", "每籠", "每齣",
+                                     "每棚", "每隊", "每鼓",
+                                     "每軸", "每架"] : [], -80),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -23008,6 +23038,39 @@ enum BankMessageParser {
                                "試射通知", "试射通知",
                                "試劍通知", "试剑通知",
                                "試槳通知", "试桨通知"]),
+           containsAny(lower, ["後才收費", "后才收费",
+                               "後才收取", "后才收取",
+                               "後才付款", "后才付款",
+                               "後才扣款", "后才扣款"]),
+           containsAny(lower, ["再通知"]),
+           !completed {
+            return true
+        }
+        return false
+    }
+
+    /// Round217 corpus36：錢未郁狀態通知——試繪／試捏／
+    /// 試澆／試演／試偶／試舞／試划／試放／試紮通知確認
+    /// 後才收費收取付款扣款、結果再通知（琺瑯試繪、麵塑
+    /// 試捏、糖畫試澆、皮影試演、木偶試偶、舞獅試舞、
+    /// 龍舟試划、風箏試放、燈籠試紮，以前靜默入帳）。
+    /// 真完成字眼放行。
+    private static func isRound217PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取", "已轉賬", "已转账"])
+        if containsAny(lower, ["試繪通知", "试绘通知",
+                               "試捏通知", "试捏通知",
+                               "試澆通知", "试浇通知",
+                               "試演通知", "试演通知",
+                               "試偶通知", "试偶通知",
+                               "試舞通知", "试舞通知",
+                               "試划通知", "试划通知",
+                               "試放通知", "试放通知",
+                               "試紮通知", "试扎通知"]),
            containsAny(lower, ["後才收費", "后才收费",
                                "後才收取", "后才收取",
                                "後才付款", "后才付款",

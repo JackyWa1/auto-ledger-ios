@@ -164,6 +164,13 @@ enum TrendCalculator {
         index: Int,
         calendar: Calendar = .current
     ) -> (start: Date, end: Date) {
+        // Round218 fuzz：windowStart 非有限直入以前
+        // calendar 加法回 nil 跌返原 NaN，bucket start／end
+        // 成個 NaN 標籤／入桶全錯（windowStart() round210
+        // 已守、bucketRange 直入漏咗）；壞值跌今日起點。
+        let windowStart = windowStart
+            .timeIntervalSinceReferenceDate.isFinite
+            ? windowStart : calendar.startOfDay(for: Date())
         // Overnight round34：index 極端值乘 7 overflow crash，夾住。
         let index = max(-12000, min(12000, index))
         switch granularity {

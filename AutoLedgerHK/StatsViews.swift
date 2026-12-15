@@ -1130,6 +1130,14 @@ enum DailyAverageCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Int {
+        // Round218 fuzz：referenceDate 非有限以前 components
+        // 全 nil、startOfDay 跟住 NaN，日均窗口對唔上任何
+        // 交易靜靜變零／elapsed 壞值（BudgetCalculator
+        // round214、Trend windowStart round210 已守、日均
+        // 漏咗）；壞值跌今日，同 web elapsedDaysIn 一把尺。
+        let referenceDate = referenceDate
+            .timeIntervalSinceReferenceDate.isFinite
+            ? referenceDate : Date()
         let offset = max(-1200, min(0, monthOffset)) // round34 極端 offset 防 Calendar 跌返今月
         let components = calendar.dateComponents([.year, .month], from: referenceDate)
         let thisMonthStart = calendar.date(from: components)

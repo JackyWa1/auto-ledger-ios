@@ -2607,6 +2607,14 @@ enum ForecastCalculator {
                         recurringRules: [RecurringRule],
                         ledgerName: String,
                         referenceDate: Date = Date()) -> Summary {
+        // Round218 fuzz：referenceDate 非有限以前月份樣本
+        // 經 startOfMonth round210 跌今月、remaining 嗰邊
+        // components nil 回 0，預測兩邊錨唔同一個「今日」
+        // 未到期定期靜靜消失；入口統一跌今日（同
+        // BudgetCalculator round214 一把尺）。
+        let referenceDate = referenceDate
+            .timeIntervalSinceReferenceDate.isFinite
+            ? referenceDate : Date()
         let ledgerTransactions = LedgerStats.inLedger(transactions, ledgerName: ledgerName)
         // Round91 fuzz7：樣本／今月／未到期定期全程
         // 未飽和 Double——以前每月總額先飽和 Int 再入
@@ -3190,6 +3198,22 @@ enum NotificationHelper {
                     && scalar.value != 0x200B
                     && scalar.value != 0xFEFF
                     && scalar.value != 0x00AD
+                    // Round219：通知顯示名 Hangul filler
+                    // ／braille blank／Khmer inherent
+                    // （U+115F／1160／3164／FFA0／2800／
+                    // 17B4／17B5，AI 消毒一早剝）以前唔
+                    // 剝，實質空白檢查亦唔包——淨 filler
+                    // 嘅商戶通知出「支出 HK$68.00・」後面
+                    // 睇唔到名，夾喺名入面原樣帶住。剝走
+                    // 七者，淨 filler 行 fallback；正常
+                    // 商戶名不變，ZWJ 照舊保留。
+                    && scalar.value != 0x115F
+                    && scalar.value != 0x1160
+                    && scalar.value != 0x3164
+                    && scalar.value != 0xFFA0
+                    && scalar.value != 0x2800
+                    && scalar.value != 0x17B4
+                    && scalar.value != 0x17B5
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -4523,6 +4547,7 @@ private struct BackupFlexibleDouble: Decodable {
             // 帶點版排冇點版之前剝，前面要數字／
             // 括號同一把尺，英文字尾巴照舊 throw。
             var debitNegative = false
+            var debitMarkerStripped = false
             for marker in ["DR.", "CR.", "DR", "CR"]
             where cleaned.uppercased().hasSuffix(marker) {
                 let body = String(
@@ -4531,9 +4556,43 @@ private struct BackupFlexibleDouble: Decodable {
                 if let last = body.last,
                    last.isNumber || last == ")" {
                     debitNegative = marker.hasPrefix("DR")
+                    debitMarkerStripped = true
                     cleaned = body
                 }
                 break
+            }
+            // Round219：小數欄 DR／CR 前綴
+            // （"DR 1,280.50"／"CR.68.50"，試算表／
+            // 月結單會計格式；月結單 amountValue
+            // 一早認前綴）以前淨認尾標，Double 解
+            // 唔到，預算／匯率／回贈率欄 lossy 丟棄
+            // 還原唔到。DR 當負數、CR 當正數剝走
+            // 前綴（後面要數字／括號／正負號／貨幣
+            // 標記，"DRAGON" 唔誤中照舊 throw）；
+            // 已剝尾標唔再剝前綴（同月結單一把尺）。
+            if !debitMarkerStripped {
+                for marker in ["DR.", "CR.", "DR", "CR"]
+                where cleaned.uppercased()
+                    .hasPrefix(marker) {
+                    let body = String(
+                        cleaned.dropFirst(marker.count))
+                        .trimmingCharacters(in: .whitespaces)
+                    let bodyUpper = body.uppercased()
+                    if let first = body.first,
+                       first.isNumber || first == "("
+                           || first == "-" || first == "+"
+                           || first == "$" || first == "¥"
+                           || first == "€" || first == "£"
+                           || bodyUpper.hasPrefix("HK$")
+                           || bodyUpper.hasPrefix("US$")
+                           || bodyUpper.hasPrefix("HKD")
+                           || bodyUpper.hasPrefix("USD") {
+                        debitNegative =
+                            marker.hasPrefix("DR")
+                        cleaned = body
+                    }
+                    break
+                }
             }
             // Round203：小數欄會計括號負數＋貨幣標記
             // 喺括號外面（"HK$(1,280.50)"／
@@ -4676,6 +4735,7 @@ private struct BackupFlexibleMinor: Decodable {
             // 表得冇點版，成份備份拒絕。帶點版排
             // 冇點版之前剝，唔誤中英文字。
             var debitNegative = false
+            var debitMarkerStripped = false
             for marker in ["DR.", "CR.", "DR", "CR"]
             where cleaned.uppercased().hasSuffix(marker) {
                 let body = String(
@@ -4684,9 +4744,41 @@ private struct BackupFlexibleMinor: Decodable {
                 if let last = body.last,
                    last.isNumber || last == ")" {
                     debitNegative = marker.hasPrefix("DR")
+                    debitMarkerStripped = true
                     cleaned = body
                 }
                 break
+            }
+            // Round219：整數欄 DR／CR 前綴
+            // （"DR 12,800"／"CR.6800"，同
+            // BackupFlexibleDouble 一把尺；月結單
+            // amountValue 一早認前綴）以前淨認尾標，
+            // 成份備份拒絕、交易全部還原唔到。DR 當
+            // 負數、CR 當正數剝走前綴，唔誤中英文
+            // 字；已剝尾標唔再剝前綴。
+            if !debitMarkerStripped {
+                for marker in ["DR.", "CR.", "DR", "CR"]
+                where cleaned.uppercased()
+                    .hasPrefix(marker) {
+                    let body = String(
+                        cleaned.dropFirst(marker.count))
+                        .trimmingCharacters(in: .whitespaces)
+                    let bodyUpper = body.uppercased()
+                    if let first = body.first,
+                       first.isNumber || first == "("
+                           || first == "-" || first == "+"
+                           || first == "$" || first == "¥"
+                           || first == "€" || first == "£"
+                           || bodyUpper.hasPrefix("HK$")
+                           || bodyUpper.hasPrefix("US$")
+                           || bodyUpper.hasPrefix("HKD")
+                           || bodyUpper.hasPrefix("USD") {
+                        debitNegative =
+                            marker.hasPrefix("DR")
+                        cleaned = body
+                    }
+                    break
+                }
             }
             // Round191：數字欄撇號／底線千分位
             // （"12'800"／"12_800"，瑞士寫法／其他工具
@@ -7832,6 +7924,10 @@ enum StatementImporter {
                "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
                "加元", "新加坡元", "新台幣", "新台币",
                "台幣", "台币", "令吉", "紐元", "纽元",
+               // Round219：緬元／kyat（見
+               // currencyCode）；要排「元」之前，
+               // 唔好剝剩「緬」成欄唔合格。
+               "緬甸元", "緬元", "緬幣", "KYATS", "KYAT",
                "元", "圓", "円", "DR", "CR", ",", " ", "'",
                // Round203：R／蘭特（見 currencyCode）；
                // "R" 排 DR／CR 之後，唔好剝走 DR128
@@ -8498,6 +8594,23 @@ enum StatementImporter {
                 options: .regularExpression) != nil {
             return "BDT"
         }
+        // Round219：緬元／kyat 符號金額以前認唔到
+        // ——AI 一早認 kyat=MMK、後備匯率一早有
+        // MMK，月結單「緬元10000」／「kyat10000」
+        // 金額欄解析跌做 HKD（「緬元」仲俾下面
+        // 「元」當港幣，amountCheck 成欄唔合格）、
+        // 指紋貨幣後綴又冇，金額差幾百倍。kyat 要
+        // 成字先算，Kyatshop 唔誤中；v6 金額 part
+        // 已正規化＋貨幣後綴，唔使升世代，v5 舊
+        // token 表不變，舊庫照擋再匯入。
+        if lower.contains("緬元")
+            || lower.contains("緬甸元")
+            || lower.contains("緬幣")
+            || lower.range(
+                of: "(?<![a-z])kyats?(?![a-z])",
+                options: .regularExpression) != nil {
+            return "MMK"
+        }
         if trimmedUpper == "R"
             || (trimmedUpper.hasPrefix("R")
                 && trimmedUpper.dropFirst(1).first.map {
@@ -8654,6 +8767,10 @@ enum StatementImporter {
                       "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
                       "加元", "新加坡元", "新台幣", "新台币",
                       "台幣", "台币", "令吉", "紐元", "纽元",
+                      // Round219：緬元／kyat（見上）；
+                      // 排「元」之前，唔好剝剩「緬」。
+                      "緬甸元", "緬元", "緬幣", "KYATS",
+                      "KYAT",
                       "元", "圓", "円", ",", " ", "'"] {
             amountCheck = amountCheck.replacingOccurrences(of: token, with: "")
         }
