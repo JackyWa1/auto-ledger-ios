@@ -322,6 +322,19 @@ enum BankMessageParser {
             return (.ignored(reason: AppLanguage.text("似係充電預約／考試報名／疫苗提醒／雲端升級／估價／活動名額狀態通知，未有實際交易，已忽略", "Looks like a charging-reservation / exam-deadline / vaccine-reminder / storage-upgrade / valuation / activity-place notice — ignored")), .failedOrDue)
         }
 
+        // Overnight round125 (t) 條件優惠券／紅包存入、
+        // 英文 spend-to-earn 推廣、零元全數優惠券抵扣、
+        // 第三方直接付款毋須繳付：錢冇經用戶戶口郁，
+        // 以前當收入／支出入帳（優惠券仲揀咗滿額門檻
+        // 當收入）。現金回贈已存入夾滿額雙倍、折後實付、
+        // 診金已付款保險索償中 control 唔入呢度。
+        if isRound125PromoNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係條件優惠／推廣訊息，未有實際交易，已忽略", "Looks like a conditional coupon / promotion notice — ignored")), .promo)
+        }
+        if isRound125NoMoneyNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係零元抵扣／第三方付款通知，未有實際交易，已忽略", "Looks like a zero-amount coupon offset / third-party payment notice — ignored")), .failedOrDue)
+        }
+
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
         // 而且冇強交易字眼（付款成功／已扣賬／簽賬／交易成功／入賬…），成條忽略，
@@ -517,6 +530,10 @@ enum BankMessageParser {
         // 扣賬冇失敗字眼，照常入帳唔受影響。
         if containsAny(lower, failedTransactionKeywords),
            !isBankFeeCharge(lower),
+           // Overnight round125：預授權凍結後實際簽賬已
+           // 扣除係已結算支出，唔俾「預授權」失敗字眼吞
+           // （裸已扣除本來俾 round73 排除表擋住豁免）。
+           !isPreauthActualSettled(lower),
            !containsAny(lower, explicitCompletedTransactionKeywords
                .filter { !["已扣除", "充值成功", "已充值"]
                    .contains($0) }) {
@@ -3065,6 +3082,52 @@ enum BankMessageParser {
             direction = .expense
             directionAmbiguous = false
         }
+        // Overnight round125 方向覆寫：你退回俾商戶／
+        // 買家係俾返出去嘅支出（商戶退回俾你照收入）；
+        // 你透過 PayMe 俾朋友係支出（PayMe轉帳俾朋友
+        // 簡寫照舊轉賬）；薪金已存入夾強積金供款已扣除
+        // 係出糧收入（供款係明細）；英文 spent 夾
+        // cashback tail 係消費支出（cashback-only
+        // credited 照收入）；自己戶口互轉係轉賬。
+        if containsAny(lower, ["你已退回", "你退回"]),
+           containsAny(lower, ["俾商戶", "俾買家", "俾客戶",
+                               "俾賣家", "畀商戶", "畀買家"]),
+           !containsAny(lower, ["俾你", "畀你", "退回你的"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if lower.contains("payme"),
+           containsAny(lower, ["俾朋友", "畀朋友"]),
+           containsAny(lower, ["你已", "已透過", "已支付",
+                               "支付", "俾 hkd", "俾 hk$",
+                               "俾 $", "畀 hkd"]),
+           !containsAny(lower, ["俾你", "畀你"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["薪金", "工資"]),
+           containsAny(lower, ["已存入", "已入賬", "已入帳"]),
+           containsAny(lower, ["強積金供款", "强积金供款"]),
+           containsAny(lower, ["已扣除", "扣除"]),
+           !containsAny(lower, ["外傭", "員工薪金",
+                                "存入強積金戶口",
+                                "存入你的強積金"]) {
+            direction = .income
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["spent", "purchase"]),
+           containsAny(lower, ["cashback", "cash back"]),
+           containsAny(lower, ["earned", "earn", "credited"]),
+           !containsAny(lower, ["register", "terms apply"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["自己戶口互轉", "自己户口互转",
+                               "自己戶口之間轉賬",
+                               "自己戶口之間轉帳"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -4591,6 +4654,11 @@ enum BankMessageParser {
     /// （港幣五百元／港元一千二百蚊）轉做 HKD 500.00，
     /// 等金額抽取認到；冇元／圓／蚊後綴唔轉，唔好將
     /// 港幣五百萬市值之類嘅描述誤當交易金額。
+    /// Overnight round125：元後面嘅角／毫／仙尾
+    /// （一千二百三十四元五角＝1234.50、一百元五毫
+    /// ＝100.50）以前俾丟棄，淨入整數；有角毫尾嘅
+    /// 裸中文金額（冇港幣前綴）一樣認，冇尾照舊唔認
+    /// 裸數，唔好將描述誤當金額。
     private static func normalizingChineseCurrencyAmount(
         _ message: String
     ) -> String {
@@ -4601,6 +4669,41 @@ enum BankMessageParser {
             "柒", "捌", "玖", "拾", "佰", "仟", "万", "亿",
             "两", "贰", "叁", "陆"
         ]
+        // 元／圓／蚊之後嘅小數尾：五角／五毫＝50 仙、
+        // 三毫半＝35 仙、五仙＝5 仙、半＝50 仙。
+        func tailCents(
+            in text: String, from start: String.Index,
+            requireDigit: Bool
+        ) -> (cents: Int, end: String.Index)? {
+            guard start < text.endIndex else { return nil }
+            let first = text[start]
+            if first == "半", !requireDigit {
+                return (50, text.index(after: start))
+            }
+            guard let digit = singleChineseDigit(first),
+                  digit > 0 else { return nil }
+            let unitIndex = text.index(after: start)
+            guard unitIndex < text.endIndex else { return nil }
+            let unit = text[unitIndex]
+            var cents: Int
+            if unit == "角" || unit == "毫" {
+                cents = digit * 10
+            } else if unit == "仙" || unit == "分" {
+                cents = digit
+            } else {
+                return nil
+            }
+            var end = text.index(after: unitIndex)
+            if (unit == "角" || unit == "毫"),
+               end < text.endIndex, text[end] == "半" {
+                cents += 5
+                end = text.index(after: end)
+            }
+            return (cents, end)
+        }
+        func formatted(_ value: Int, _ cents: Int) -> String {
+            "HKD \(value).\(cents < 10 ? "0" : "")\(cents)"
+        }
         var result = message
         for prefix in ["港幣", "港币", "港元"] {
             var searchStart = result.startIndex
@@ -4619,18 +4722,58 @@ enum BankMessageParser {
                    let value = chineseNumeralValue(token),
                    value > 0 {
                     let suffixEnd = result.index(after: end)
+                    let tail = tailCents(
+                        in: result, from: suffixEnd,
+                        requireDigit: false)
+                    let replacement = formatted(
+                        value, tail?.cents ?? 0)
                     result.replaceSubrange(
-                        range.lowerBound..<suffixEnd,
-                        with: "HKD \(value).00")
+                        range.lowerBound..<(tail?.end ?? suffixEnd),
+                        with: replacement)
                     searchStart = result.index(
                         range.lowerBound,
-                        offsetBy: "HKD \(value).00".count,
+                        offsetBy: replacement.count,
                         limitedBy: result.endIndex)
                         ?? result.endIndex
                 } else {
                     searchStart = range.upperBound
                 }
             }
+        }
+        // 裸中文金額＋角毫尾（一百元五角已扣除）：由
+        // 元／圓／蚊向前掃中文數字 token，要有數字角
+        // 毫仙尾先轉，唔好將「一百元」描述當金額。
+        var scan = result.startIndex
+        while scan < result.endIndex {
+            let ch = result[scan]
+            if ["元", "圓", "圆", "蚊"].contains(ch),
+               let tail = tailCents(
+                   in: result,
+                   from: result.index(after: scan),
+                   requireDigit: true) {
+                var tokenStart = scan
+                var token: [Character] = []
+                while tokenStart > result.startIndex {
+                    let prev = result.index(before: tokenStart)
+                    guard numeralChars.contains(result[prev])
+                    else { break }
+                    token.insert(result[prev], at: 0)
+                    tokenStart = prev
+                }
+                if !token.isEmpty,
+                   let value = chineseNumeralValue(token),
+                   value > 0 {
+                    let replacement = formatted(value, tail.cents)
+                    result.replaceSubrange(
+                        tokenStart..<tail.end, with: replacement)
+                    scan = result.index(
+                        tokenStart, offsetBy: replacement.count,
+                        limitedBy: result.endIndex)
+                        ?? result.endIndex
+                    continue
+                }
+            }
+            scan = result.index(after: scan)
         }
         return result
     }
@@ -6979,6 +7122,10 @@ enum BankMessageParser {
                               // 實際存入嗰截先係真郁錢，唔係消費
                               // 總額／禮券額／花紅總額。
                               "實際扣除", "實際支付", "實際存入",
+                              // Overnight round125：原價夾折後
+                              // 已付款，入帳係折後額唔係原價。
+                              "折後", "折後價", "折实", "折實",
+                              "優惠後", "优惠后",
                               // Overnight round105：水費＋排污費明細入帳係
                               // 合共總額，唔係其中一截分項。
                               "合共", "總共", "合計"]
@@ -7018,7 +7165,21 @@ enum BankMessageParser {
         let hasTotalAmount = fullLower.range(
             of: "(合共|總共|合計|合计)[^0-9]{0,12}(hkd|hk\\$|\\$|[0-9])",
             options: .regularExpression) != nil
+        // Overnight round125：訂金已付款、尾數到貨先
+        // 支付，今次入帳係訂金，尾數／合共係未俾嘅
+        // 總額明細（以前尾數／合共贏訂金）。尾數已
+        // 扣除嗰種今次俾尾數照舊 hasPaidTailLabel。
+        let hasFutureTail = hasTailAmount
+            && containsAny(fullLower, [
+                "到貨支付", "到貨時支付", "到貨後支付",
+                "到店支付", "稍後支付", "稍後繳付",
+                "完成後支付", "出發前支付", "入住時支付",
+                "尾數到貨", "尾款到貨", "到貨時繳付"])
+            && containsAny(fullLower, ["訂金", "订金"])
+            && containsAny(fullLower, ["已付款", "已支付",
+                                       "已扣除", "付款成功"])
         let hasPaidTailLabel = hasTailAmount
+            && !hasFutureTail
             && containsAny(fullLower, ["已付款", "付款成功",
                                        "已扣賬", "已扣款",
                                        "已扣除", "已支付",
@@ -7066,9 +7227,38 @@ enum BankMessageParser {
             // v4.1.157 area B probe：訂金＋尾數＋合共明細
             // 入帳係合共總額，訂金／尾數係分項扣分（尾數
             // 加咗 netPay +40 之後以前贏合共，揀錯分項）。
-            (hasTotalAmount
+            (hasTotalAmount && !hasFutureTail
                 ? ["訂金", "订金", "尾數", "尾数",
                    "尾款"] : [], -40),
+            // Overnight round125：未來尾數／合共總額
+            // 扣分，訂金加分（netPay 本身都有訂金，
+            // 呢度確保距離近嗰陣贏合共標籤）。
+            (hasFutureTail
+                ? ["尾數", "尾数", "尾款", "合共", "總共",
+                   "合計", "合计"] : [], -40),
+            // Overnight round125：原價夾折後扣分；
+            // 預授權凍結額夾實際簽賬扣分、實際簽賬
+            // 加分；英文 spent 夾 cashback tail，
+            // earned 嗰截回贈額扣分、spent 消費額加分。
+            (containsAny(fullLower, ["折後", "折實",
+                                     "優惠後"])
+                ? ["原價", "原价"] : [], -40),
+            (containsAny(fullLower, ["實際簽賬",
+                                     "實際簽帳",
+                                     "正式簽賬"])
+                ? ["預授權", "预授权", "授權凍結"]
+                : [], -40),
+            (containsAny(fullLower, ["預授權", "预授权"])
+                ? ["實際簽賬", "實際簽帳", "正式簽賬",
+                   "正式簽帳"] : [], 40),
+            (fullLower.contains("spent")
+                && containsAny(fullLower, ["cashback",
+                                           "cash back"])
+                ? ["earned", "cashback", "cash back"]
+                : [], -40),
+            (containsAny(fullLower, ["cashback",
+                                     "cash back"])
+                ? ["spent"] : [], 40),
             // Overnight round105 probe：有實際繳付／實付標籤
             // 嗰陣，合共係寬減前總額唔係俾出去嗰截，扣分
             // （排 netPayKeywords 之前，距離相同先贏）；冇
@@ -21710,6 +21900,96 @@ enum BankMessageParser {
             return true
         }
         return false
+    }
+
+    /// Overnight round125：條件優惠券／紅包已存入夾
+    /// 滿額先可用／抵扣，係未用嘅條件額唔係現金收入
+    /// （以前仲揀滿額門檻當收入）；英文命令式
+    /// spend…to earn…cashback 夾 register／terms
+    /// 係推廣。現金回贈已存入（滿額雙倍係之後嘅
+    /// 條件）、紅包已領取存入餘額、spent…earned
+    /// cashback 真消費 control 唔入。
+    private static func isRound125PromoNotice(
+        _ lower: String
+    ) -> Bool {
+        if containsAny(lower, ["優惠券", "优惠券", "紅包",
+                               "红包"]),
+           containsAny(lower, ["已存入", "存入電子錢包",
+                               "存入紅包餘額", "存入餘額"]),
+           lower.contains("滿") || lower.contains("满"),
+           containsAny(lower, ["可用", "抵扣", "先可用",
+                               "才可用", "使用"]),
+           !containsAny(lower, ["現金回贈", "现金回赠",
+                                "cashback", "cash back",
+                                "已領取", "已领取",
+                                "實際支付", "實付"]) {
+            return true
+        }
+        if lower.contains("spend"),
+           containsAny(lower, ["to earn", "to get",
+                               "to receive"]),
+           containsAny(lower, ["cashback", "cash back"]),
+           !containsAny(lower, ["spent", "credited",
+                                "charged", "debited",
+                                "payment successful"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Overnight round125：付款 HKD 0 全數優惠券抵扣
+    /// 冇現金郁（原價唔係支出）；保險直接向診所支付／
+    /// 公司代你繳付夾無需／毋須付款，錢唔經用戶戶口。
+    /// 折後實付、診金已付款保險索償中、自付額 control
+    /// 唔入。
+    private static func isRound125NoMoneyNotice(
+        _ lower: String
+    ) -> Bool {
+        let zeroPaid = lower.range(
+            of: "(hkd|hk\\$|\\$)\\s*0(\\.0{1,2})?(?![0-9.])",
+            options: .regularExpression) != nil
+        if zeroPaid,
+           containsAny(lower, ["全數", "全数"]),
+           containsAny(lower, ["優惠券", "优惠券", "禮券",
+                               "礼券", "積分", "积分"]),
+           containsAny(lower, ["抵扣", "抵銷", "抵消"]),
+           !containsAny(lower, ["實付", "实际支付",
+                                "實際支付"]) {
+            return true
+        }
+        if containsAny(lower, ["直接向", "代你繳付",
+                               "代你支付", "代您繳付",
+                               "代您支付", "代你付款"]),
+           containsAny(lower, ["支付", "繳付", "缴付",
+                               "付款"]),
+           containsAny(lower, ["無需繳付", "毋須付款",
+                               "無需付款", "毋須繳付",
+                               "不用繳付", "不用付款",
+                               "无需缴付", "毋须付款",
+                               "no payment required"]),
+           !containsAny(lower, ["自付額", "自付额",
+                                "已存入你的", "已入賬",
+                                "已入帐"]) {
+            return true
+        }
+        return false
+    }
+
+    /// Overnight round125：預授權凍結後實際／正式
+    /// 簽賬已扣除／已扣賬係已結算支出；淨預授權
+    /// 凍結照舊忽略。
+    private static func isPreauthActualSettled(
+        _ lower: String
+    ) -> Bool {
+        containsAny(lower, ["預授權", "预授权", "預先授權",
+                            "pre-authorization",
+                            "preauthorization", "pre-auth"])
+            && containsAny(lower, ["實際簽賬", "实际签账",
+                                   "實際簽帳", "正式簽賬",
+                                   "正式簽帳", "正式扣賬"])
+            && containsAny(lower, ["已扣除", "已扣賬",
+                                   "已扣款", "扣賬成功",
+                                   "簽賬成功"])
     }
 
     /// Overnight round122：交通充電／考試報名／疫苗

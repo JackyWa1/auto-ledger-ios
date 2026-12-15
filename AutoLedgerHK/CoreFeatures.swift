@@ -1987,6 +1987,21 @@ enum AccountBalanceCalculator {
         } ?? preferred
     }
 
+    /// Round126：信用卡還款轉賬來源。以前固定「現金」——
+    /// 現金隱藏咗照扣隱藏戶口，卡名本身係現金就自己轉
+    /// 自己。揀第一個未隱藏、又唔係張卡本身嘅 preset
+    /// （現金優先）；全部 preset 隱藏／撞名先跌返
+    /// defaultAccountName（冇得揀，caller 再驗唔好自轉）。
+    static func repaymentSourceAccountName(
+        cardName: String,
+        hiddenAccounts: [String] = FeatureStore.hiddenAccounts
+    ) -> String {
+        presetAccounts.first {
+            !isHiddenAccount($0, hiddenAccounts: hiddenAccounts)
+                && !matchesAccount($0, cardName)
+        } ?? defaultAccountName(hiddenAccounts: hiddenAccounts)
+    }
+
     static func resetPeriodStart(schedule: String, referenceDate: Date, calendar: Calendar = .current) -> Date? {
         switch normalizedResetSchedule(schedule) {
         case "daily": return calendar.startOfDay(for: referenceDate)
@@ -2008,7 +2023,10 @@ enum AccountBalanceCalculator {
         // 登記。登記優先序：knownAccounts（preset＋自訂清單，
         // 用戶自己入嘅寫法）＞期初 key（排序後第一個，唔受
         // Dictionary 次序影響）＞交易第一次出現嘅寫法。
-        var totals: [String: Int] = [:]
+        // Round126/128：Double 累計、最後先飽和做 Int。
+        // 以前逐筆飽和 Int 加減係次序依賴：封頂額入帳
+        // 之後同額退款排尾，結餘少成筆 cap；排頭就啱。
+        var totals: [String: Double] = [:]
         var displayNames: [String: String] = [:]
         func register(_ raw: String) -> String {
             let name = canonicalAccountName(raw)
@@ -2040,8 +2058,7 @@ enum AccountBalanceCalculator {
             // Overnight round9：結餘加總飽和，唔好俾損壞備份嘅
             // 大額交易逐筆 += 溢出 crash（逐筆換算封頂 1e14，
             // 但筆數夠多照樣爆 Int）。
-            totals[key] = FeatureStore.saturatingAddMinor(
-                totals[key, default: 0],
+            totals[key, default: 0] += Double(
                 FeatureStore.convertedMinor(
                     amountMinor: opening, currencyCode: "HKD"))
         }
@@ -2071,12 +2088,21 @@ enum AccountBalanceCalculator {
             }
             resetKeyPriority[key] = priority
             resetStartByKey[key] = start
+            // Round126：有重置周期嘅戶口就算今期未有交易、
+            // 唔喺 known／期初清單，都要出 $0 行，唔好成行唔見。
+            _ = register(account)
+            if totals[key] == nil { totals[key] = 0 }
         }
         for transaction in transactions
         where transaction.status == .confirmed && !transaction.isTrashed
             && transaction.createdAt <= referenceDate {
-            let converted = FeatureStore.convertedMinor(for: transaction)
+            let converted = Double(
+                FeatureStore.convertedMinor(for: transaction))
             let source = register(transaction.accountName)
+            // Round126：交易全部喺重置周期之前（pre-period）
+            // 嘅戶口都要出 $0 行，唔好因為 include 全 false
+            // 成行消失（known／期初冇佢嗰陣）。
+            if totals[source] == nil { totals[source] = 0 }
             func include(_ key: String) -> Bool {
                 guard let start = resetStartByKey[key] else {
                     return true
@@ -2087,21 +2113,22 @@ enum AccountBalanceCalculator {
             }
             switch transaction.direction {
             case .income:
-                if include(source) { totals[source] = FeatureStore.saturatingAddMinor(totals[source, default: 0], converted) }
+                if include(source) { totals[source, default: 0] += converted }
             case .expense:
-                if include(source) { totals[source] = FeatureStore.saturatingSubtractMinor(totals[source, default: 0], converted) }
+                if include(source) { totals[source, default: 0] -= converted }
             case .transfer:
                 let destinationRaw = transaction.destinationAccount
                 if isBlankAccountName(destinationRaw) {
                     // 未指定目的地 = 錢離開咗已追蹤戶口（轉俾人／外部還款）。
-                    if include(source) { totals[source] = FeatureStore.saturatingSubtractMinor(totals[source, default: 0], converted) }
+                    if include(source) { totals[source, default: 0] -= converted }
                 } else {
                     let destination = register(destinationRaw)
+                    if totals[destination] == nil {
+                        totals[destination] = 0
+                    }
                     if destination != source {
-                        if include(source) { totals[source] = FeatureStore.saturatingSubtractMinor(totals[source, default: 0], converted) }
-                        if include(destination) { totals[destination] = FeatureStore.saturatingAddMinor(totals[destination, default: 0], converted) }
-                    } else if totals[source] == nil {
-                        totals[source] = 0
+                        if include(source) { totals[source, default: 0] -= converted }
+                        if include(destination) { totals[destination, default: 0] += converted }
                     }
                 }
             }
@@ -2112,8 +2139,10 @@ enum AccountBalanceCalculator {
             .filter { !isBlankAccountName($0) }
             .map { accountIdentityKey($0) })
         return totals.filter { !hiddenKeys.contains($0.key) }
-            .map { Balance(name: displayNames[$0.key] ?? $0.key,
-                           balanceMinor: $0.value) }
+            .map { Balance(
+                name: displayNames[$0.key] ?? $0.key,
+                balanceMinor: FeatureStore.saturatingInt(
+                    fromDouble: $0.value)) }
             .sorted {
                 if $0.balanceMinor != $1.balanceMinor {
                     return $0.balanceMinor > $1.balanceMinor
@@ -3245,7 +3274,11 @@ enum NotificationHelper {
                 var seen = Set<String>()
                 var desired: [(card: CardRule, item: CardRepaymentHelper.NotificationPlanItem)] = []
                 if enabled {
-                    for card in FeatureStore.cardRules {
+                    // Round126：隱藏卡唔排還款通知，同
+                    // banner 唔顯示一致；恢復先再排。
+                    for card in FeatureStore.cardRules where
+                        !AccountBalanceCalculator.isHiddenAccount(
+                            card.name) {
                         for item in CardRepaymentHelper.notificationPlan(rule: card)
                         where seen.insert(item.identifier).inserted {
                             // Round6：授權被拒嗰陣唔排 catch-up、唔消耗
@@ -3264,7 +3297,9 @@ enum NotificationHelper {
                 // 嘅週期（包括已補排 catch-up），已還／已刪卡／已過期就清走，
                 // 唔好俾 catch-up marker 保住已還卡嘅已送達提醒。
                 var currentIdentifiers: Set<String> = []
-                for card in FeatureStore.cardRules {
+                for card in FeatureStore.cardRules where
+                    !AccountBalanceCalculator.isHiddenAccount(
+                        card.name) {
                     for item in CardRepaymentHelper.notificationPlan(rule: card, ignoringCatchUpMarkers: true) {
                         currentIdentifiers.insert(item.identifier)
                     }
@@ -5700,7 +5735,12 @@ enum BackupHelper {
         guard let existing = try? context.fetch(descriptor) else {
             return UserFacingError.message(.restoreRead)
         }
-        var byFingerprint: [String: LedgerTransaction] = [:]
+        // Round126：multiset 索引——同一 fingerprint 兩筆
+        // 真交易（同分鐘買兩杯咖啡）備份還原要 2→2。
+        // 以前一 fingerprint 一筆索引，備份第二筆當重複
+        // 跳過變 2→1；庫有 1 筆、備份 2 筆要補返 1 筆，
+        // 再還原同一份就兩筆都對得返唔再加。
+        var byFingerprint: [String: [LedgerTransaction]] = [:]
         // Round64：空指紋唔入索引——以前全部空指紋交易撞埋一齊，
         // 備份入面得第一筆入到，其餘靜靜雞當重複跳過。
         for transaction in existing {
@@ -5708,8 +5748,8 @@ enum BackupHelper {
             // 指紋帶空白都同備份（已 trim）對得返。
             let key = transaction.fingerprint
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty && byFingerprint[key] == nil {
-                byFingerprint[key] = transaction
+            if !key.isEmpty {
+                byFingerprint[key, default: []].append(transaction)
             }
         }
         // ContinuousRound8：帳本清單先按身份去重計好，插入交易
@@ -5734,7 +5774,10 @@ enum BackupHelper {
             let itemFingerprint = item.fingerprint
                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? UUID().uuidString : item.fingerprint
-            if let current = byFingerprint[itemFingerprint] {
+            if var queue = byFingerprint[itemFingerprint],
+               !queue.isEmpty {
+                let current = queue.removeFirst()
+                byFingerprint[itemFingerprint] = queue
                 if mode == .overwrite {
                     // 覆寫：同指紋全欄同步備份編輯（見 applyOverwrite）。
                     // 備份以外嘅交易唔刪，單帳本備份唔會誤刪其他帳本。
@@ -5814,7 +5857,9 @@ enum BackupHelper {
             transaction.aiSuggestedCategoryRaw = item.aiSuggestedCategoryRaw
             transaction.receiptPhotoData = item.receiptPhotoData
             context.insert(transaction)
-            byFingerprint[itemFingerprint] = transaction
+            // 新插入嗰筆唔入 consumable queue：備份入面
+            // 第二筆同指紋要照入（2→2），唔好同啱啱插入
+            // 嗰筆自己撞自己。
             inserted += 1
         }
         // Round6：交易先 save，成功先套用設定／標籤 sidecar。
@@ -6112,12 +6157,10 @@ enum StatementImporter {
         // 兩樣都等 save 成功先套用，save 失敗 rollback 唔留手尾。
         var importedTags: [String: [String]] = [:]
         var importedLedgerNames: [String] = []
-        // v4.1.157 area C：匯出指紋係交易身份，同一檔
-        // 出現兩次（複製行／兩份匯出黐埋）以前兩筆都
-        // 入，庫入面兩筆同指紋，備份還原／標籤 sidecar
-        // 對唔準邊筆。月結單指紋冇身份語意，相同真
-        // 交易照 multiset 入兩筆，唔受影響。
-        var seenExportedFingerprints: Set<String> = []
+        // Round126：匯出指紋都跟 multiset——兩筆同指紋
+        // 真交易匯出再匯入要 2→2（以前 area C 同檔第
+        // 二筆當複製行跳過變 2→1）。庫入面已有幾多筆
+        // 就扣幾多，再入同一檔唔會變 4 筆。
         for line in lines[startIndex...] {
             let fields = splitCSVLine(
                 line, forcedDelimiter: headerDelimiter)
@@ -6179,11 +6222,7 @@ enum StatementImporter {
             // 去重查邊個指紋撞中，標籤就掛去嗰個指紋（舊版
             // 月結單指紋入庫嘅交易都掛得返）。
             var duplicateFingerprint: String? = nil
-            if let exportedFingerprint = exportedFingerprint,
-               !seenExportedFingerprints
-                .insert(exportedFingerprint).inserted {
-                duplicateFingerprint = exportedFingerprint
-            } else if (remainingFingerprints[fingerprint] ?? 0) > 0 {
+            if (remainingFingerprints[fingerprint] ?? 0) > 0 {
                 duplicateFingerprint = fingerprint
             } else if (remainingFingerprints[statementFingerprintValue] ?? 0) > 0 {
                 // 指紋欄俾人改過／舊版匯入用月結單指紋入咗庫。
@@ -13960,7 +13999,7 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
                 fingerprint: fingerprint,
                 source: .manual,
                 status: .pending,
-                accountName: "現金",
+                accountName: AccountBalanceCalculator.defaultAccountName(),
                 note: "Apple Watch 快速記帳"
             )
             transaction.ledgerName = FeatureStore.currentLedger

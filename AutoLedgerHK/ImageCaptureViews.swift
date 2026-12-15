@@ -2130,7 +2130,8 @@ struct ImageCaptureView: View {
             ?? (fields.merchant.isEmpty
                 ? .other
                 : BankMessageParser.category(merchant: fields.merchant, message: ""))
-        accountName = fields.accountName ?? "現金"
+        accountName = fields.accountName
+            ?? AccountBalanceCalculator.defaultAccountName()
         direction = fields.direction ?? .expense
         draftDate = fields.date ?? Date()
         note = t("見圖入帳", "From photo")
@@ -2207,7 +2208,9 @@ struct ImageCaptureView: View {
             needsReview: true,
             source: .manual,
             status: .pending,
-            accountName: accountName.isEmpty ? "現金" : accountName,
+            accountName: accountName.isEmpty
+                ? AccountBalanceCalculator.defaultAccountName()
+                : accountName,
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
             receiptPhotoData: imageJPEGData
         )

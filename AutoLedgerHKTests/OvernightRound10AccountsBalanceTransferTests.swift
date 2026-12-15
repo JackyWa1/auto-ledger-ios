@@ -205,10 +205,12 @@ final class OvernightRound10AccountsBalanceTransferTests: XCTestCase {
             ruleName: "恒生信用卡"))
         XCTAssertTrue(CardRepaymentHelper.canRecordRepaymentTransfer(
             ruleName: "信用卡"))
-        XCTAssertFalse(CardRepaymentHelper.canRecordRepaymentTransfer(
-            ruleName: "現金"))
-        XCTAssertFalse(CardRepaymentHelper.canRecordRepaymentTransfer(
-            ruleName: "Cash"))
+        // Round126：來源避開張卡本身（現金卡由八達通還），
+        // 唔再自己轉自己，可以記錄。
+        XCTAssertTrue(CardRepaymentHelper.canRecordRepaymentTransfer(
+            ruleName: "現金", hiddenAccounts: []))
+        XCTAssertTrue(CardRepaymentHelper.canRecordRepaymentTransfer(
+            ruleName: "Cash", hiddenAccounts: []))
         XCTAssertFalse(CardRepaymentHelper.canRecordRepaymentTransfer(
             ruleName: ""))
         XCTAssertFalse(CardRepaymentHelper.canRecordRepaymentTransfer(

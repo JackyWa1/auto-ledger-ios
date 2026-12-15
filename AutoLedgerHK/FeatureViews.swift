@@ -30,6 +30,11 @@ enum WidgetSnapshot {
         // （冇呢欄）仍然 decode 到；widget 嗰邊 nil 當要核對，
         // 唔俾確認，等 app 刷新快照先放行。
         var needsReview: Bool? = nil
+        // Round126：同 fingerprint＋同秒兩筆真待確認嘅
+        // 第幾筆（0 起）。以前快照按身份去重，widget
+        // 永遠見唔到第二筆；occurrence 跟埋去 widget／
+        // 排隊動作，逐筆確認唔會撞。Optional 兼容舊快照。
+        var occurrence: Int? = nil
     }
     struct RecentItem: Codable {
         var merchant: String
@@ -211,17 +216,20 @@ enum WidgetSnapshot {
         // 快照 JSON／簽名 encode。(3) 空／超長
         // fingerprint 嗰筆唔佔頭 100 個位，俾下一筆
         // 入到 widget（pendingCount 照報全數）。
-        var seenPendingIdentities: Set<String> = []
+        // Round126：同身份唔再去重，逐筆編 occurrence。
+        var pendingOccurrences: [String: Int] = [:]
         let pendingItems = PendingQueue.ordered(pendingTx)
-            .filter { tx in
+            .compactMap { tx -> (LedgerTransaction, Int)? in
                 // Round95 fuzz6：見 pendingSnapshotIdentity。
                 guard let identity = Self.pendingSnapshotIdentity(
                     fingerprint: tx.fingerprint,
                     date: tx.createdAt.timeIntervalSince1970)
-                else { return false }
-                return seenPendingIdentities.insert(identity).inserted
+                else { return nil }
+                let occurrence = pendingOccurrences[identity] ?? 0
+                pendingOccurrences[identity] = occurrence + 1
+                return (tx, occurrence)
             }
-            .prefix(Self.maxPendingSnapshotItems).map { tx in
+            .prefix(Self.maxPendingSnapshotItems).map { tx, occurrence in
             PendingItem(fingerprint: tx.fingerprint,
                         merchant: String(tx.merchant.prefix(24)),
                         minor: FeatureStore.convertedMinor(for: tx),
@@ -231,7 +239,8 @@ enum WidgetSnapshot {
                             tx.displayedCategoryName.prefix(60)),
                         categoryEn: String(DisplayNames.english(
                             tx.displayedCategoryName).prefix(60)),
-                        needsReview: tx.needsReview)
+                        needsReview: tx.needsReview,
+                        occurrence: occurrence)
         }
         // recentTx 已係 top-3 排序好（見上），直接 map。
         let recentItems = recentTx.map { tx in
@@ -434,7 +443,8 @@ enum WidgetSnapshot {
     /// 同 fingerprint 嘅 pending B 一齊確認埋。舊排隊（冇日期）
     /// 只喺得一筆非垃圾桶 match 嗰陣先套用，多筆就唔估、跳過。
     static func queuedWidgetMatch(
-        _ matches: [LedgerTransaction], actionDate: Double?
+        _ matches: [LedgerTransaction], actionDate: Double?,
+        occurrence: Int? = nil
     ) -> LedgerTransaction? {
         let live = matches.filter { !$0.isTrashed }
         if let actionDate {
@@ -454,6 +464,43 @@ enum WidgetSnapshot {
             // 日期唔同先至唔估。
             let exact = live.filter {
                 abs($0.createdAt.timeIntervalSince1970 - actionDate) <= 1
+            }
+            // Round126：有 occurrence 就按同秒候選嘅定序
+            // 揀第 N 筆（同快照編號同一把尺：日期→商戶→
+            // 金額→戶口…），同指紋同秒兩筆唔再當 ambiguous
+            // 成個動作丟棄。候選包已確認（widget 直接寫
+            // store 之後排隊補做學習，嗰筆已 confirmed，
+            // 編號唔可以因為狀態變咗就移位）。
+            if let occurrence {
+                guard occurrence >= 0 else { return nil }
+                let sameSecond = exact.filter {
+                    $0.createdAt.timeIntervalSince1970.rounded()
+                        == actionDate.rounded()
+                }.sorted {
+                    if $0.createdAt != $1.createdAt {
+                        return $0.createdAt < $1.createdAt
+                    }
+                    if $0.merchant != $1.merchant {
+                        return $0.merchant < $1.merchant
+                    }
+                    if $0.amountMinor != $1.amountMinor {
+                        return $0.amountMinor < $1.amountMinor
+                    }
+                    if $0.accountName != $1.accountName {
+                        return $0.accountName < $1.accountName
+                    }
+                    if $0.categoryRaw != $1.categoryRaw {
+                        return $0.categoryRaw < $1.categoryRaw
+                    }
+                    if $0.directionRaw != $1.directionRaw {
+                        return $0.directionRaw < $1.directionRaw
+                    }
+                    return $0.note < $1.note
+                }
+                guard occurrence < sameSecond.count else {
+                    return nil
+                }
+                return sameSecond[occurrence]
             }
             guard let nearest = exact.min(by: {
                 abs($0.createdAt.timeIntervalSince1970 - actionDate)
@@ -585,6 +632,7 @@ enum WidgetSnapshot {
             guard !fingerprint.isEmpty else { continue }
             let actionKey = actionName + "|" + fingerprint
                 + "|" + String(action.date ?? 0)
+                + "|" + String(action.occurrence ?? -1)
             guard seenActions.insert(actionKey).inserted else { continue }
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
@@ -604,9 +652,11 @@ enum WidgetSnapshot {
                 }
             }
             guard let tx = Self.queuedWidgetMatch(
-                matches, actionDate: action.date) else { continue }
+                matches, actionDate: action.date,
+                occurrence: action.occurrence) else { continue }
             let identity = actionName + "|" + tx.fingerprint
                 + "|" + String(tx.createdAt.timeIntervalSince1970)
+                + "|" + String(action.occurrence ?? -1)
             guard appliedIdentities.insert(identity).inserted
             else { continue }
             if actionName == "confirm" {
@@ -674,6 +724,8 @@ enum WidgetSnapshot {
         // Round24：交易日期（epoch 秒），同 fingerprint 一齊做身份；
         // Optional 兼容舊排隊 JSON（冇日期就只喺唯一 match 先套用）。
         var date: Double? = nil
+        // Round126：同指紋同秒第幾筆，Optional 兼容舊 queue。
+        var occurrence: Int? = nil
     }
 
     /// Round18：背景入帳（捷徑 App Intent、Watch 快速記帳）之後即刻
@@ -695,7 +747,7 @@ enum WidgetSnapshot {
 // 哨兵（queuedWidgetMatch 拒絕），唔跌返冇日期後備。
 extension WidgetSnapshot.QueuedAction: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case action, fingerprint, date
+        case action, fingerprint, date, occurrence
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(
@@ -709,6 +761,15 @@ extension WidgetSnapshot.QueuedAction: Decodable {
                 ?? -1
         } else {
             date = nil
+        }
+        // Round126：occurrence 垃圾值當冇（舊行為），
+        // 負數夾做 nil 唔好亂揀筆。
+        if let value = try? container.decodeIfPresent(
+            Int.self, forKey: .occurrence),
+           let value, value >= 0 {
+            occurrence = value
+        } else {
+            occurrence = nil
         }
     }
 

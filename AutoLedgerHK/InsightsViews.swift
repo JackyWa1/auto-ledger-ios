@@ -1572,7 +1572,9 @@ struct MerchantTransactionsSheet: View {
 struct WeeklySavingsSummary: Equatable {
     /// 今週（週一至今日）支出。
     var thisWeekExpenseMinor: Int
-    /// 上週（週一至週日全週）支出。
+    /// 上週同一段 elapsed weekdays（週一至上週同今日
+    /// 星期幾）支出——同今週（週一至今日）公平比較，
+    /// 唔好星期一就同上週全週比話慳咗好多。
     var lastWeekExpenseMinor: Int
     /// 今週使最多嘅分類名（自訂分類名優先）；冇支出時 nil。
     var topCategoryName: String?
@@ -1617,6 +1619,11 @@ enum WeeklySavingsCalculator {
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
         let thisWeekStart = TrendCalculator.mondayOfWeek(containing: referenceDate, calendar: calendar)
         let lastWeekStart = calendar.date(byAdding: .day, value: -7, to: thisWeekStart) ?? thisWeekStart
+        // Round126：上週 elapsed 結束（上週同今日同一
+        // 星期幾嘅翌日零時），同今週日數一致。
+        let lastWeekElapsedEnd = calendar.date(
+            byAdding: .day, value: -7, to: tomorrowStart)
+            ?? thisWeekStart
         let monthComponents = calendar.dateComponents([.year, .month], from: referenceDate)
         let monthStart = calendar.date(from: monthComponents) ?? todayStart
         let nextMonthStart = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
@@ -1680,7 +1687,7 @@ enum WeeklySavingsCalculator {
                     variant, default: 0] += 1
                 categoryTotals[effectiveKey, default: 0] += doubleMinor
             }
-            if date >= lastWeekStart, date < thisWeekStart {
+            if date >= lastWeekStart, date < lastWeekElapsedEnd {
                 lastWeek += doubleMinor
             }
             if date >= monthStart, date < nextMonthStart {

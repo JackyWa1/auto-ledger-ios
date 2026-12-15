@@ -291,7 +291,7 @@ struct ReceiptOCRView: View {
             fingerprint: "receipt-" + UUID().uuidString,
             source: .manual,
             status: .pending,
-            accountName: "現金",
+            accountName: AccountBalanceCalculator.defaultAccountName(),
             note: AppLanguage.text("收據 OCR", "Receipt OCR", code: appLanguage),
             receiptPhotoData: receiptJPEGData
         )
@@ -527,7 +527,7 @@ struct VoiceEntryView: View {
             fingerprint: "voice-" + UUID().uuidString,
             source: .manual,
             status: .pending,
-            accountName: "現金",
+            accountName: AccountBalanceCalculator.defaultAccountName(),
             note: AppLanguage.text("語音入帳", "Voice entry", code: appLanguage)
         )
         transaction.ledgerName = FeatureStore.currentLedger

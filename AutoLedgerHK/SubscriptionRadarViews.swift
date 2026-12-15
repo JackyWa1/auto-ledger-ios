@@ -988,7 +988,10 @@ enum SubscriptionRadar {
             currencyCode: sanitizedCurrencyCode(candidate.currencyCode),
             directionRaw: "expense",
             categoryRaw: category.isEmpty ? "訂閱" : category,
-            accountName: account.isEmpty ? "信用卡" : account,
+            accountName: account.isEmpty
+                ? AccountBalanceCalculator.defaultAccountName(
+                    preferred: "信用卡")
+                : account,
             dayOfMonth: day
         )
         rule.frequencyRaw = sanitizedFrequencyRaw(candidate.frequencyRaw)
@@ -1899,7 +1902,8 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
         currencyCode: String = "HKD",
         cycleRaw: String = "monthly",
         nextDate: Date = Calendar.current.date(byAdding: .month, value: 1, to: Date()) ?? Date(),
-        accountName: String = "信用卡",
+        accountName: String = AccountBalanceCalculator
+            .defaultAccountName(preferred: "信用卡"),
         categoryName: String = "訂閱",
         expiryEnabled: Bool = false,
         expiryDate: Date = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date(),
@@ -1963,12 +1967,15 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
         } else {
             amountText = ""
         }
-        let account: String
+        let preferredAccount: String
         switch catalogEntry.category {
-        case .utilities: account = "銀行"
-        case .transport: account = "八達通"
-        default: account = "信用卡"
+        case .utilities: preferredAccount = "銀行"
+        case .transport: preferredAccount = "八達通"
+        default: preferredAccount = "信用卡"
         }
+        // Round126：目錄預設戶口隱藏咗就揀未隱藏 preset。
+        let account = AccountBalanceCalculator
+            .defaultAccountName(preferred: preferredAccount)
         self.init(
             name: useServiceNameOnly ? catalogEntry.name : catalogEntry.name + " " + plan.name,
             amountText: amountText,
@@ -2025,7 +2032,10 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
         rule.categoryRaw = cleanCategory.isEmpty ? "訂閱" : cleanCategory
         let cleanAccount = LedgerSearch.strippingInvisibleFormatCharacters(
             accountName).trimmingCharacters(in: .whitespacesAndNewlines)
-        rule.accountName = cleanAccount.isEmpty ? "信用卡" : cleanAccount
+        rule.accountName = cleanAccount.isEmpty
+            ? AccountBalanceCalculator.defaultAccountName(
+                preferred: "信用卡")
+            : cleanAccount
         rule.dayOfMonth = min(max(calendar.component(.day, from: nextDate), 1), 28)
         // ContinuousRound7：下次日期冇改過就保留原 anchor
         // （草稿日期可能係夾咗嘅 2 月 28，原定係 31 號）；
@@ -2695,14 +2705,14 @@ struct SubscriptionRadarView: View {
     }
 
     private var accountOptions: [String] {
-        var options = ["現金", "八達通", "信用卡", "銀行", "WeChat Pay", "AlipayHK", "PayMe"]
-        for transaction in transactions where !options.contains(transaction.accountName) {
-            options.append(transaction.accountName)
-        }
-        for rule in rules where !options.contains(rule.accountName) {
-            options.append(rule.accountName)
-        }
-        return options
+        // Round126：訂閱 picker 唔出隱藏戶口（同定期／
+        // 交易編輯器同一把尺）；編輯緊嗰條規則現值就算
+        // 隱藏，editor 嗰邊會補返現值唔變空白。
+        AccountBalanceCalculator.deduplicatedAccountOptions(
+            AccountBalanceCalculator.presetAccounts
+                + transactions.map { $0.accountName }
+                + rules.map { $0.accountName },
+            hiddenAccounts: FeatureStore.hiddenAccounts)
     }
 
     private var categoryOptions: [String] {

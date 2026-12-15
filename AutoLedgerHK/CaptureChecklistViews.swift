@@ -1600,13 +1600,29 @@ enum CardRepaymentHelper {
         return max(owed, 0)
     }
 
-    /// Overnight round10：還款轉賬固定由「現金」轉出；卡規則名
-    /// 本身係現金／Cash／空（canonical 當現金）嗰陣會變自己轉
-    /// 俾自己——結餘唔郁、結欠唔減，但 banner 照標記已還收起，
-    /// 用戶以為還咗。呢種規則唔准經 banner 記錄，要改卡名先。
-    static func canRecordRepaymentTransfer(ruleName: String) -> Bool {
-        !AccountBalanceCalculator.matchesAccount(
-            AccountBalanceCalculator.canonicalAccountName(ruleName), "現金")
+    /// Round126：還款來源跟 repaymentSourceAccountName
+    /// （未隱藏 preset、現金優先、避開張卡本身）——現金
+    /// 隱藏咗唔再扣隱藏戶口，卡名係現金都揀到其他來源。
+    /// 空卡名冇目的地，照舊唔准經 banner 記錄。
+    static func repaymentSourceAccountName(
+        ruleName: String,
+        hiddenAccounts: [String] = FeatureStore.hiddenAccounts
+    ) -> String {
+        AccountBalanceCalculator.repaymentSourceAccountName(
+            cardName: ruleName, hiddenAccounts: hiddenAccounts)
+    }
+
+    static func canRecordRepaymentTransfer(
+        ruleName: String,
+        hiddenAccounts: [String] = FeatureStore.hiddenAccounts
+    ) -> Bool {
+        guard !AccountBalanceCalculator
+            .isBlankAccountName(ruleName) else { return false }
+        return !AccountBalanceCalculator.matchesAccount(
+            repaymentSourceAccountName(
+                ruleName: ruleName,
+                hiddenAccounts: hiddenAccounts),
+            AccountBalanceCalculator.canonicalAccountName(ruleName))
     }
 
     struct DueItem: Identifiable {
@@ -1618,8 +1634,14 @@ enum CardRepaymentHelper {
     }
 
     /// Banner 顯示條件（純邏輯，可 unit test）：有結欠、未還、進入提前提醒窗口。
-    static func dueItems(rules: [CardRule], transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current) -> [DueItem] {
-        rules.compactMap { rule in
+    static func dueItems(rules: [CardRule], transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current, hiddenAccounts: [String] = FeatureStore.hiddenAccounts) -> [DueItem] {
+        // Round126：隱藏咗嘅卡唔出 banner（同戶口頁／
+        // 淨資產唔顯示隱藏戶口一致，web 同一把尺）；
+        // 恢復顯示之後 banner 即刻返嚟。
+        rules.filter {
+            !AccountBalanceCalculator.isHiddenAccount(
+                $0.name, hiddenAccounts: hiddenAccounts)
+        }.compactMap { rule in
             let balance = balanceMinor(rule: rule, transactions: transactions, reference: reference, calendar: calendar)
             guard balance > 0 else { return nil }
             let dueDate = relevantDueDate(for: rule, reference: reference, calendar: calendar)
@@ -1740,6 +1762,14 @@ struct CardRepaymentBannerView: View {
         return CardRepaymentHelper.dueItems(rules: FeatureStore.cardRules, transactions: transactions)
     }
 
+    private var pendingSourceName: String {
+        pendingRule.map {
+            DisplayNames.localized(
+                CardRepaymentHelper.repaymentSourceAccountName(
+                    ruleName: $0.name))
+        } ?? ""
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             ForEach(dueItems) { item in
@@ -1767,9 +1797,11 @@ struct CardRepaymentBannerView: View {
                 pendingRule = nil
             }
         } message: {
+            // Round126：講明實際來源戶口（現金隱藏咗會
+            // 係第一個未隱藏 preset，唔再寫死現金）。
             Text(AppLanguage.text(
-                "會記錄一筆由「現金」轉去呢張卡戶口嘅轉帳，金額等於今期結欠。",
-                "Records a transfer from Cash to this card account for the current balance."
+                "會記錄一筆由「\(pendingSourceName)」轉去呢張卡戶口嘅轉帳，金額等於今期結欠。",
+                "Records a transfer from \(pendingSourceName) to this card account for the current balance."
             ))
         }
         .alert(AppLanguage.text("儲存唔到", "Couldn't save"), isPresented: Binding(
@@ -1836,14 +1868,15 @@ struct CardRepaymentBannerView: View {
             + AppLanguage.text("到期（", " due (") + when + ")"
     }
 
-    /// 標記已還：記錄一筆「現金 → 卡戶口」轉帳（金額 = 今期結欠，顯示貨幣），
-    /// 並記低今期已還，banner 即刻收起。
+    /// 標記已還：記錄一筆「來源戶口 → 卡戶口」轉帳（金額 = 今期結欠，顯示貨幣），
+    /// 並記低今期已還，banner 即刻收起。來源係未隱藏
+    /// preset（現金優先，見 repaymentSourceAccountName）。
     private func markPaid(rule: CardRule) {
         guard CardRepaymentHelper.canRecordRepaymentTransfer(
             ruleName: rule.name) else {
             errorText = AppLanguage.text(
-                "呢張卡嘅名稱同「現金」戶口撞名，還款轉賬會變自己轉俾自己。請喺設定改返卡名再標記已還。",
-                "This card's name clashes with the Cash account, so the repayment would transfer to itself. Rename the card in Settings, then mark it paid.")
+                "呢張卡冇有效名稱，還款轉賬入唔到卡戶口。請喺設定改返卡名再標記已還。",
+                "This card has no valid name, so the repayment cannot reach the card account. Rename the card in Settings, then mark it paid.")
             return
         }
         let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
@@ -1860,7 +1893,8 @@ struct CardRepaymentBannerView: View {
             needsReview: false,
             source: .manual,
             status: .confirmed,
-            accountName: "現金",
+            accountName: CardRepaymentHelper
+                .repaymentSourceAccountName(ruleName: rule.name),
             note: AppLanguage.text("信用卡還款", "Credit card repayment")
         )
         transfer.destinationAccount = rule.name
@@ -2383,7 +2417,7 @@ struct CaptureChecklistView: View {
             needsReview: true,
             source: .manual,
             status: .pending,
-            accountName: "現金",
+            accountName: AccountBalanceCalculator.defaultAccountName(),
             note: AppLanguage.text("捷徑核對頁測試交易，可刪除", "Checklist test transaction — safe to delete")
         )
         transaction.ledgerName = FeatureStore.currentLedger

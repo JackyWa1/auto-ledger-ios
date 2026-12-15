@@ -686,9 +686,13 @@ final class Round8StatsYearSimulationTests: XCTestCase {
                 summary.thisWeekExpenseMinor,
                 bruteRangeTotal(seed, start: weekStart, end: tomorrow),
                 "\(month) 月今週支出")
+            // Round126：上週 elapsed（同今週日數一致）。
+            let lastWeekElapsedEnd = calendar.date(
+                byAdding: .day, value: -7, to: tomorrow) ?? weekStart
             XCTAssertEqual(
                 summary.lastWeekExpenseMinor,
-                bruteRangeTotal(seed, start: lastWeekStart, end: weekStart),
+                bruteRangeTotal(seed, start: lastWeekStart,
+                                end: lastWeekElapsedEnd),
                 "\(month) 月上週支出")
             XCTAssertEqual(summary.monthExpenseMinor,
                            bruteTotal(seed, direction: .expense, month: month),

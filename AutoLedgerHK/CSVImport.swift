@@ -335,6 +335,15 @@ struct ChingCSVRow: Identifiable {
     /// 指紋，第二筆俾當重複唔見）。去重一齊查，舊版匯入過
     /// 嘅同一檔再入唔會重複。
     var previousFingerprint: String = ""
+    /// Round126 以前 v2 指紋（previousFingerprint 而家
+    /// 係 v3 原始欄位版）；去重四代一齊查。
+    var olderFingerprint: String = ""
+
+    /// 去重要查嘅全部指紋（新→舊，唔包空）。
+    var allFingerprints: [String] {
+        [fingerprint, previousFingerprint, olderFingerprint,
+         legacyFingerprint].filter { !$0.isEmpty }
+    }
 }
 
 struct ChingCSVPreview {
@@ -2133,13 +2142,44 @@ enum ChingCSVImporter {
                 note.trimmingCharacters(in: .whitespacesAndNewlines)
             ]
             // Overnight round32：v3 欄位加長度前綴，欄位本身
-            // 含「|」唔會移位同另一筆撞指紋；v2 指紋保留做
-            // previousFingerprint 去重查舊庫。
+            // 含「|」唔會移位同另一筆撞指紋。
             let canonical = canonicalFields
                 .map { String($0.count) + ":" + $0 }
                 .joined(separator: "|")
-            let fingerprint = BankMessageParser.fingerprint(for: "ching-csv-v3|" + canonical)
+            // Round126：v4 指紋欄位先 canonical——分類
+            // 變體（Dining／餐饮／餐飲）、戶口別名（Cash／
+            // 現金）、商戶大小寫／全形／簡繁變體以前指紋
+            // 唔同，同一檔換個寫法再匯入變雙份。v3／v2／
+            // 原文指紋保留做 legacy 去重查舊庫。
+            let canonicalCategory = LedgerStats
+                .categoryIdentityMatch(raw: categoryName)?
+                .rawValue
+                ?? LedgerSearch.identityKey(
+                    LedgerSearch.normalizedCustomCategoryName(
+                        categoryName))
+            let identityFields = [
+                canonicalFields[0], canonicalFields[1],
+                canonicalFields[2], canonicalFields[3],
+                canonicalFields[4], canonicalCategory,
+                AccountBalanceCalculator.accountIdentityKey(
+                    accountName),
+                rawDestination.trimmingCharacters(
+                    in: .whitespacesAndNewlines).isEmpty
+                    ? ""
+                    : AccountBalanceCalculator.accountIdentityKey(
+                        rawDestination),
+                LedgerSearch.identityKey(
+                    merchant.trimmingCharacters(
+                        in: .whitespacesAndNewlines)),
+                canonicalFields[9]
+            ]
+            let fingerprint = BankMessageParser.fingerprint(
+                for: "ching-csv-v4|" + identityFields
+                    .map { String($0.count) + ":" + $0 }
+                    .joined(separator: "|"))
             let previousFingerprint = BankMessageParser.fingerprint(
+                for: "ching-csv-v3|" + canonical)
+            let olderFingerprint = BankMessageParser.fingerprint(
                 for: "ching-csv-v2|"
                     + canonicalFields.joined(separator: "|"))
             let legacyFingerprint = BankMessageParser.fingerprint(for: "ching-csv|" + line)
@@ -2157,7 +2197,8 @@ enum ChingCSVImporter {
                 note: ImportFieldCap.capped(note, 4000),
                 fingerprint: fingerprint,
                 legacyFingerprint: legacyFingerprint,
-                previousFingerprint: previousFingerprint
+                previousFingerprint: previousFingerprint,
+                olderFingerprint: olderFingerprint
             ))
         }
         return (rows: rows, skippedCount: skippedCount)
@@ -2272,17 +2313,11 @@ enum ChingCSVImporter {
         if var remaining = existingFingerprintCounts {
             for row in rows {
                 // 新舊指紋任何一個有剩餘筆數都當重複（舊版匯入
-                // 存嘅係原文指紋），扣一筆。
-                if (remaining[row.fingerprint] ?? 0) > 0 {
-                    remaining[row.fingerprint, default: 0] -= 1
-                    duplicates += 1
-                } else if !row.previousFingerprint.isEmpty
-                            && (remaining[row.previousFingerprint] ?? 0) > 0 {
-                    remaining[row.previousFingerprint, default: 0] -= 1
-                    duplicates += 1
-                } else if !row.legacyFingerprint.isEmpty
-                            && (remaining[row.legacyFingerprint] ?? 0) > 0 {
-                    remaining[row.legacyFingerprint, default: 0] -= 1
+                // 存嘅係舊指紋），扣一筆。
+                if let matched = row.allFingerprints.first(where: {
+                    (remaining[$0] ?? 0) > 0
+                }) {
+                    remaining[matched, default: 0] -= 1
                     duplicates += 1
                 } else {
                     fresh.append(row)
@@ -2291,20 +2326,12 @@ enum ChingCSVImporter {
         } else {
             var seen = existingFingerprints
             for row in rows {
-                if seen.contains(row.fingerprint)
-                    || (!row.previousFingerprint.isEmpty
-                        && seen.contains(row.previousFingerprint))
-                    || (!row.legacyFingerprint.isEmpty
-                        && seen.contains(row.legacyFingerprint)) {
+                if row.allFingerprints.contains(where: {
+                    seen.contains($0)
+                }) {
                     duplicates += 1
                 } else {
-                    seen.insert(row.fingerprint)
-                    if !row.previousFingerprint.isEmpty {
-                        seen.insert(row.previousFingerprint)
-                    }
-                    if !row.legacyFingerprint.isEmpty {
-                        seen.insert(row.legacyFingerprint)
-                    }
+                    seen.formUnion(row.allFingerprints)
                     fresh.append(row)
                 }
             }
@@ -2410,18 +2437,10 @@ enum ChingCSVImporter {
             ? "個人" : normalizedLedger
         var inserted = 0
         for row in preview.freshRows {
-            if (remaining[row.fingerprint] ?? 0) > 0 {
-                remaining[row.fingerprint, default: 0] -= 1
-                continue
-            }
-            if !row.previousFingerprint.isEmpty
-                && (remaining[row.previousFingerprint] ?? 0) > 0 {
-                remaining[row.previousFingerprint, default: 0] -= 1
-                continue
-            }
-            if !row.legacyFingerprint.isEmpty
-                && (remaining[row.legacyFingerprint] ?? 0) > 0 {
-                remaining[row.legacyFingerprint, default: 0] -= 1
+            if let matched = row.allFingerprints.first(where: {
+                (remaining[$0] ?? 0) > 0
+            }) {
+                remaining[matched, default: 0] -= 1
                 continue
             }
             let resolved = resolveCategory(row: row, choices: choices)

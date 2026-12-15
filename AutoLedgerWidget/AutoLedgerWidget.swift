@@ -145,6 +145,9 @@ struct PendingItem: Encodable {
     // fingerprint），淨用清洗版查 store 會對唔上；performer
     // 兩個都試。快照 JSON 本身冇呢欄，sanitizedPending 填。
     var rawFingerprint: String? = nil
+    // Round126：同 fingerprint＋同秒第幾筆（app 快照編號）。
+    // Optional 兼容舊快照；nil 當第 0 筆。
+    var occurrence: Int? = nil
 }
 struct RecentItem: Encodable {
     var merchant: String
@@ -166,6 +169,8 @@ struct QueuedAction: Encodable {
     // WidgetSnapshot.QueuedAction 同步；同 fingerprint 多筆
     // 嗰陣 app 先對得啱嗰一筆，唔會確認埋另一筆 pending）。
     var date: Double? = nil
+    // Round126：同指紋同秒第幾筆，app 套用排隊嗰陣揀啱。
+    var occurrence: Int? = nil
 }
 
 // Round83 fuzz5：快照 JSON 型別變體容錯解碼（同 round79
@@ -295,6 +300,7 @@ extension PendingItem: Decodable {
     private enum CodingKeys: String, CodingKey {
         case fingerprint, merchant, minor, direction, date
         case category, categoryEn, needsReview, rawFingerprint
+        case occurrence
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(
@@ -329,6 +335,14 @@ extension PendingItem: Decodable {
         rawFingerprint = (try? container.decodeIfPresent(
             FlexibleSnapshotString.self,
             forKey: .rawFingerprint))??.value
+        // Round126：occurrence 垃圾／負數當 nil（第 0 筆）。
+        if let value = (try? container.decodeIfPresent(
+            FlexibleSnapshotInt.self, forKey: .occurrence))??.value,
+           value >= 0 {
+            occurrence = value
+        } else {
+            occurrence = nil
+        }
     }
 }
 
@@ -632,11 +646,32 @@ enum SnapshotStore {
     /// （身份真係分唔開）回 nil 唔估；同日期重複行
     /// 拎第一行（身份完全一樣）。
     static func pendingMatchIndex(
-        items: [PendingItem], fingerprint: String, date: Double
+        items: [PendingItem], fingerprint: String, date: Double,
+        occurrence: Int? = nil
     ) -> Int? {
         guard date.isFinite else { return nil }
         let target = cleanedFingerprint(fingerprint)
         guard !target.isEmpty else { return nil }
+        // Round126：有 occurrence 先按編號揀同秒嗰筆，
+        // 同指紋同秒兩筆唔再 ambiguous 成個動作唔做。
+        if let occurrence {
+            guard occurrence >= 0 else { return nil }
+            let sameSecond = items.enumerated().filter {
+                cleanedFingerprint($0.element.fingerprint) == target
+                    && $0.element.date.rounded() == date.rounded()
+            }
+            if let hit = sameSecond.first(where: {
+                ($0.element.occurrence ?? 0) == occurrence
+            }) {
+                return hit.offset
+            }
+            // 快照冇編號（舊版）就跌返下面最近日期邏輯。
+            if sameSecond.contains(where: {
+                $0.element.occurrence != nil
+            }) {
+                return nil
+            }
+        }
         var bestIndex: Int? = nil
         var bestDiff = Double.greatestFiniteMagnitude
         var bestDate = 0.0
@@ -919,8 +954,12 @@ enum SnapshotStore {
             // 真 fingerprint（hash／UUID）遠短過 512。
             guard isValidItemDate(item.date),
                   !fingerprint.isEmpty, fingerprint.count <= 512,
+                  // Round126：身份包 occurrence，同指紋同秒
+                  // 兩筆真待確認兩行都留；舊快照冇編號
+                  // （nil→0）重複行照舊只留第一行。
                   seen.insert(fingerprint + "|"
-                      + String(Int(item.date.rounded()))).inserted
+                      + String(Int(item.date.rounded())) + "|"
+                      + String(max(0, item.occurrence ?? 0))).inserted
             else { return nil }
             var cleaned = item
             cleaned.fingerprint = fingerprint
@@ -1100,7 +1139,7 @@ enum SnapshotStore {
         // 兩筆以前拎第一筆，而家拎最近嗰筆。
         guard let removeIndex = pendingMatchIndex(
             items: items, fingerprint: item.fingerprint,
-            date: item.date) else {
+            date: item.date, occurrence: item.occurrence) else {
             return false
         }
         items.remove(at: removeIndex)
@@ -1194,7 +1233,8 @@ enum SnapshotStore {
         return true
     }
 
-    static func queue(action: String, fingerprint: String, date: Double) {
+    static func queue(action: String, fingerprint: String, date: Double,
+                      occurrence: Int? = nil) {
         // Round83 fuzz5：冇身份／超長 fingerprint 唔排隊，
         // app 嗰邊對唔上只會靜靜丟棄，唔好塞 queue。
         let cleaned = cleanedFingerprint(fingerprint)
@@ -1209,7 +1249,8 @@ enum SnapshotStore {
         actions.append(QueuedAction(
             action: action,
             fingerprint: cleaned,
-            date: date))
+            date: date,
+            occurrence: occurrence))
         if actions.count > 1000 {
             actions.removeFirst(actions.count - 1000)
         }
@@ -1265,7 +1306,8 @@ final class LedgerTransaction {
 
 enum WidgetActionPerformer {
     /// 直接寫共用 store 確認／忽略；掂唔到 store 就排隊等 app 套用。
-    static func perform(action: String, fingerprint rawFingerprint: String, date: Double) {
+    static func perform(action: String, fingerprint rawFingerprint: String, date: Double,
+                        occurrence: Int? = nil) {
         SnapshotStore.lock.lock()
         defer { SnapshotStore.lock.unlock() }
         // Round71 fuzz4：intent 帶入嘅 fingerprint 先清洗
@@ -1281,7 +1323,8 @@ enum WidgetActionPerformer {
         // 日期接近兩筆撳第二筆處理第一筆。
         guard let itemIndex = SnapshotStore.pendingMatchIndex(
             items: entry.pendingItems,
-            fingerprint: fingerprint, date: date)
+            fingerprint: fingerprint, date: date,
+            occurrence: occurrence)
         else { return }
         let item = entry.pendingItems[itemIndex]
         // OvernightD：標咗「請核對」嘅交易唔俾 widget 確認（忽略
@@ -1345,7 +1388,39 @@ enum WidgetActionPerformer {
                     && abs($0.createdAt.timeIntervalSince1970
                            - item.date) <= 1
             }
-            if let nearest = pendingMatches.min(by: {
+            if let occurrence = item.occurrence {
+                // Round126：同秒候選定序揀第 N 筆（同 app
+                // queuedWidgetMatch 一把尺），唔再 ambiguous
+                // 成個動作唔做、第二筆永遠確認唔到。
+                let sameSecond = pendingMatches.filter {
+                    $0.createdAt.timeIntervalSince1970.rounded()
+                        == item.date.rounded()
+                }.sorted {
+                    if $0.createdAt != $1.createdAt {
+                        return $0.createdAt < $1.createdAt
+                    }
+                    if $0.merchant != $1.merchant {
+                        return $0.merchant < $1.merchant
+                    }
+                    if $0.amountMinor != $1.amountMinor {
+                        return $0.amountMinor < $1.amountMinor
+                    }
+                    if $0.accountName != $1.accountName {
+                        return $0.accountName < $1.accountName
+                    }
+                    if $0.categoryRaw != $1.categoryRaw {
+                        return $0.categoryRaw < $1.categoryRaw
+                    }
+                    if $0.directionRaw != $1.directionRaw {
+                        return $0.directionRaw < $1.directionRaw
+                    }
+                    return $0.note < $1.note
+                }
+                if occurrence >= 0,
+                   occurrence < sameSecond.count {
+                    matchedTx = sameSecond[occurrence]
+                }
+            } else if let nearest = pendingMatches.min(by: {
                 abs($0.createdAt.timeIntervalSince1970 - item.date)
                     < abs($1.createdAt.timeIntervalSince1970
                           - item.date)
@@ -1392,7 +1467,8 @@ enum WidgetActionPerformer {
         // 讀唔到）。app 套用嗰陣見到已確認會只補做呢啲，唔會重複入帳。
         // 直接寫唔到 store 嗰陣，排隊就係唯一入帳途徑，一樣要排。
         if !done || action == "confirm" {
-            SnapshotStore.queue(action: action, fingerprint: fingerprint, date: item.date)
+            SnapshotStore.queue(action: action, fingerprint: fingerprint, date: item.date,
+                                occurrence: item.occurrence)
         }
         WidgetCenter.shared.reloadAllTimelines()
     }
@@ -1445,13 +1521,16 @@ struct WidgetConfirmIntent: AppIntent {
     static var isDiscoverable: Bool = false
     @Parameter(title: "Fingerprint") var fingerprint: String
     @Parameter(title: "Date") var date: Double
-    init() { fingerprint = ""; date = 0 }
-    init(fingerprint: String, date: Double) {
+    @Parameter(title: "Occurrence") var occurrence: Int
+    init() { fingerprint = ""; date = 0; occurrence = -1 }
+    init(fingerprint: String, date: Double, occurrence: Int = -1) {
         self.fingerprint = fingerprint
         self.date = date
+        self.occurrence = occurrence
     }
     func perform() async throws -> some IntentResult {
-        WidgetActionPerformer.perform(action: "confirm", fingerprint: fingerprint, date: date)
+        WidgetActionPerformer.perform(action: "confirm", fingerprint: fingerprint, date: date,
+                                      occurrence: occurrence >= 0 ? occurrence : nil)
         return .result()
     }
 }
@@ -1461,13 +1540,16 @@ struct WidgetIgnoreIntent: AppIntent {
     static var isDiscoverable: Bool = false
     @Parameter(title: "Fingerprint") var fingerprint: String
     @Parameter(title: "Date") var date: Double
-    init() { fingerprint = ""; date = 0 }
-    init(fingerprint: String, date: Double) {
+    @Parameter(title: "Occurrence") var occurrence: Int
+    init() { fingerprint = ""; date = 0; occurrence = -1 }
+    init(fingerprint: String, date: Double, occurrence: Int = -1) {
         self.fingerprint = fingerprint
         self.date = date
+        self.occurrence = occurrence
     }
     func perform() async throws -> some IntentResult {
-        WidgetActionPerformer.perform(action: "ignore", fingerprint: fingerprint, date: date)
+        WidgetActionPerformer.perform(action: "ignore", fingerprint: fingerprint, date: date,
+                                      occurrence: occurrence >= 0 ? occurrence : nil)
         return .result()
     }
 }
@@ -1810,7 +1892,7 @@ struct LedgerWidgetView: View {
                             .accessibilityLabel(t("呢筆要請核對，請開 app 逐筆確認",
                                                   "This item needs review — open the app to confirm it"))
                     } else {
-                        Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint, date: item.date)) {
+                        Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint, date: item.date, occurrence: item.occurrence ?? -1)) {
                             Text(t("✓ 確認", "✓ Confirm"))
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(Color(red: 52.0/255, green: 199.0/255, blue: 89.0/255))
@@ -1823,7 +1905,7 @@ struct LedgerWidgetView: View {
                             .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
                                                   "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                     }
-                    Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint, date: item.date)) {
+                    Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint, date: item.date, occurrence: item.occurrence ?? -1)) {
                         Text(t("× 忽略", "× Ignore"))
                             .font(.system(size: 13, weight: .bold)).foregroundStyle(WT.cream)
                             .frame(maxWidth: .infinity).frame(height: 36)

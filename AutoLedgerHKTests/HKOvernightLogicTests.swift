@@ -270,13 +270,15 @@ final class HKOvernightLogicTests: XCTestCase {
         let summary = WeeklySavingsCalculator.summary(
             transactions: transactions, referenceDate: date(2027, 1, 1), calendar: calendar)
         XCTAssertEqual(summary.thisWeekExpenseMinor, 90000)
-        XCTAssertEqual(summary.lastWeekExpenseMinor, 10000)
+        // Round126：上週只計同一段 elapsed weekdays
+        // （週一至週五）；12-27 星期日嗰筆唔入比較。
+        XCTAssertEqual(summary.lastWeekExpenseMinor, 0)
         XCTAssertEqual(summary.topCategoryName, "訂閱")
         XCTAssertEqual(summary.topCategoryMinor, 70000)
         XCTAssertEqual(summary.subscriptionMonthMinor, 40000) // 只計 1 月
         XCTAssertEqual(summary.subscriptionMonthCount, 1)
         XCTAssertEqual(summary.monthExpenseMinor, 120000) // 1 月全部（含未來日子嗰筆）
-        XCTAssertEqual(summary.weekChangeRatio ?? 0, 8.0, accuracy: 0.0001)
+        XCTAssertNil(summary.weekChangeRatio)
     }
 
     func testBudgetCrossYearWeekCountsDecemberDays() {
