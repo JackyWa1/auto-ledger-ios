@@ -2352,6 +2352,14 @@ enum ChingCSVImporter {
         case "RM", "令吉", "馬來西亞令吉",
              "马来西亚令吉", "馬幣", "马币": return "MYR"
         case "₹", "盧比", "卢比", "印度盧比": return "INR"
+        // Round183：₫／Rp 貨幣寫法（parser／月結單
+        // 一早認，Ching 貨幣欄同 Watch 符號貨幣經
+        // 呢度正規化以前認唔到）——Ching「₫」原樣
+        // 存做 currencyCode 換算認唔到，Watch「₫」
+        // 成份 payload 拒絕入唔到帳。trimmed 已
+        // uppercased，Rp 寫做 RP。
+        case "₫", "越南盾": return "VND"
+        case "RP", "印尼盾": return "IDR"
         case "₱", "菲律賓比索", "菲律宾比索": return "PHP"
         case "港币": return "HKD"
         case "人民币": return "CNY"

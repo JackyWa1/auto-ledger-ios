@@ -1182,6 +1182,46 @@ extension WidgetSnapshot.QueuedAction: Decodable {
            double.isFinite {
             return normalizedEpoch(double)
         }
+        // Round183：排隊日期 ISO 字串（其他工具轉手
+        // defaults 將 date 寫成 "2026-12-01T09:00:00
+        // +08:00"／"2026-12-01 09:00:00"，備份日期
+        // 一早認 ISO）以前 Double 解唔到跌 -1 哨兵，
+        // 成個排隊確認俾拒，widget 已樂觀移除嗰筆。
+        // ISO8601（連小數秒）先試，冇時區當香港時間；
+        // 真垃圾照舊 nil 跌哨兵唔估。
+        if let raw = try? container.decode(
+            String.self, forKey: key) {
+            let text = LedgerSearch
+                .strippingInvisibleFormatCharacters(raw)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [
+                .withInternetDateTime,
+                .withFractionalSeconds]
+            let plain = ISO8601DateFormatter()
+            plain.formatOptions = [.withInternetDateTime]
+            if let date = fractional.date(from: text)
+                ?? plain.date(from: text) {
+                return date.timeIntervalSince1970
+            }
+            for format in ["yyyy-MM-dd HH:mm:ss",
+                           "yyyy-MM-dd HH:mm",
+                           "yyyy-MM-dd"] {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(
+                    identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(
+                    identifier: "Asia/Hong_Kong")
+                formatter.dateFormat = format
+                formatter.isLenient = false
+                // 回讀驗證：2026-02-31 唔好寬鬆變 3 月。
+                if let date = formatter.date(from: text),
+                   formatter.string(from: date) == text {
+                    return date.timeIntervalSince1970
+                }
+            }
+        }
         return nil
     }
 }

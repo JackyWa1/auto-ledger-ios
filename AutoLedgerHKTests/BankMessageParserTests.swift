@@ -950,6 +950,40 @@ final class BankMessageParserTests: XCTestCase {
         XCTAssertEqual(stored.direction, .transfer)
     }
 
+    func testRound181PendingNoticesIgnored() {
+        // 候補通知後才扣款收取繳付／優惠送禮券限時推廣。
+        for message in [
+            "戲院候補通知：戲票 HKD 240.00 有位後才扣款，候補成功再通知",
+            "學位候補通知：留位費 HKD 5,000.00 確認入讀後才繳付，候補成功再通知",
+            "酒店候補通知：房費 HKD 2,680.00 有房後才扣款，候補成功再通知",
+            "訂座候補通知：訂金 HKD 1,000.00 有位後才收取，候補成功再通知",
+            "配鏡優惠：買 HKD 2,000.00 眼鏡送 HKD 400.00 禮券，限時推廣",
+            "超市優惠：買 HKD 800.00 貨品送 HKD 100.00 禮券，限時推廣",
+        ] {
+            XCTAssertNil(BankMessageParser.parse(message), message)
+        }
+        // control：真戲票已付款／真超市購物照入。
+        XCTAssertEqual(parsed("戲票 HKD 240.00 已付款，2張戲票每張 HKD 120.00").amountMinor, 24000)
+        XCTAssertEqual(parsed("超市購物 HKD 642.80 已付款，商戶：沙田超市").amountMinor, 64280)
+    }
+
+    func testRound181AmountAndDirection() {
+        // 營具總費贏每套單價；租場費／批發費已轉賬支出；
+        // 傢俬尾數已轉賬夾舊訂金入帳係尾數。
+        let gear = parsed("營具租借費 HKD 900.00 已付款，3套營具每套 HKD 300.00")
+        XCTAssertEqual(gear.amountMinor, 90000)
+        XCTAssertEqual(gear.direction, .expense)
+        let venue = parsed("劇場租場費 HKD 15,000.00 已轉賬，租用劇場演出")
+        XCTAssertEqual(venue.amountMinor, 1500000)
+        XCTAssertEqual(venue.direction, .expense)
+        let wholesale = parsed("鞋履批發費 HKD 24,000.00 已轉賬，批發40對鞋履")
+        XCTAssertEqual(wholesale.amountMinor, 2400000)
+        XCTAssertEqual(wholesale.direction, .expense)
+        let tail = parsed("傢俬尾數 HKD 36,000.00 已轉賬，訂金 HKD 12,000.00 已付")
+        XCTAssertEqual(tail.amountMinor, 3600000)
+        XCTAssertEqual(tail.direction, .expense)
+    }
+
     // MARK: - v4.1.8 本機問答同義詞
 
     func testLocalAIThisMonthSynonyms() {

@@ -1362,7 +1362,11 @@ enum LedgerMonthNavigation {
     }
 
     static func clamped(_ offset: Int, maxOffset: Int) -> Int {
-        min(offset, max(0, maxOffset))
+        // Round182 fuzz：以前只有上限冇下限——offset 去到
+        // -99999 嗰陣 month(byAdding:) 夾 ±12000 顯示照舊，
+        // 但導航狀態卡死，撳下個月要撳返幾萬次先郁。
+        // 同 web changeMonth／normalize -12000 一把尺。
+        max(-12000, min(offset, max(0, maxOffset)))
     }
 }
 
@@ -2288,9 +2292,16 @@ extension TransactionImporter {
         // 清掃認唔出已合併。逐段 identity folding＋剝尾隨
         // 標點先比；用戶否定句（唔係定期交易自動產生嗰種）
         // 成段唔等值、唔係標記開頭，照舊唔中。
+        // Round183：其他工具／手改備註用「 | 」接段
+        // （「旅行 | 定期交易自動產生：<hash>」）以前
+        // 分段表冇 |，成段唔係標記開頭——isRecurring-
+        // Generated 認唔出、合併 hash 回 nil，第二條
+        // 同額訂閱照俾食咗。分段表加 |（四處同一把
+        // 尺：標記／hash／合併搬段／去重）；否定句段
+        // 唔係標記開頭照舊唔中。
         let markerKey = LedgerSearch.identityKey(marker)
         return note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n"))
+            separatedBy: CharacterSet(charactersIn: "・;；\n|"))
             .contains { segment in
                 var key = LedgerSearch.identityKey(segment)
                 while let last = key.last,
@@ -2790,7 +2801,7 @@ extension TransactionImporter {
         _ note: String
     ) -> String? {
         for segment in note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n")) {
+            separatedBy: CharacterSet(charactersIn: "・;；\n|")) {
             // Round175：合併 hash 段變體（全形 hex／冒號、
             // 夾零寬、尾隨句號，其他工具／手改備註常見）
             // 以前 hash 驗證唔過回 nil——keeper 當冇 hash
@@ -2926,7 +2937,7 @@ extension TransactionImporter {
             let key = LedgerSearch.identityKey(segment)
             return keeper.note.components(
                 separatedBy: CharacterSet(
-                    charactersIn: "・;；\n"))
+                    charactersIn: "・;；\n|"))
                 .contains {
                     LedgerSearch.identityKey(
                         $0.trimmingCharacters(
@@ -2934,7 +2945,7 @@ extension TransactionImporter {
                 }
         }
         for segment in loser.note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n")) {
+            separatedBy: CharacterSet(charactersIn: "・;；\n|")) {
             let trimmed = segment.trimmingCharacters(
                 in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,

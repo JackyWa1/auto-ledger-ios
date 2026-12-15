@@ -587,6 +587,12 @@ enum BankMessageParser {
         if isRound177PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係意向登記／待審批狀態通知，未有實際交易，已忽略", "Looks like an intent-registration / pending-approval status notice — ignored")), .failedOrDue)
         }
+        // Round181 corpus27：候補通知有位／有房／有名額後才
+        // 扣款收取繳付／優惠送禮券限時推廣，錢未郁以前靜默
+        // 入帳。
+        if isRound181PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係候補／優惠推廣狀態通知，未有實際交易，已忽略", "Looks like a waitlist / promo status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -2308,6 +2314,15 @@ enum BankMessageParser {
         if containsAny(lower, ["鐘點家務助理", "钟点家务助理",
                                "家務助理費", "家务助理费",
                                "鐘點費", "钟点费"]),
+           containsAny(lower, ["已轉賬", "已转账", "已付款",
+                               "已扣除"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        // Round181 corpus27 方向：租場費／批發費已轉賬係支出
+        // （以前無收款人判 transfer；web 同步覆寫對齊）。
+        if containsAny(lower, ["租場費", "租场费",
+                               "批發費", "批发费"]),
            containsAny(lower, ["已轉賬", "已转账", "已付款",
                                "已扣除"]) {
             direction = .expense
@@ -7867,10 +7882,12 @@ enum BankMessageParser {
             (containsAny(fullLower, ["每日", "每晚", "每堂",
                                      "每位", "每張", "每罐",
                                      "每小時", "每小时",
-                                     "每部", "每次", "每箱", "每名"]) // Round177 corpus26 補每箱／每名
+                                     "每部", "每次", "每箱", "每名",
+                                     "每套"]) // Round177 corpus26 補每箱／每名；Round181 corpus27 補每套
                 ? ["每日", "每晚", "每堂", "每位", "每張",
                    "每罐", "每小時", "每小时",
-                   "每部", "每次", "每箱", "每名"] : [], -80),
+                   "每部", "每次", "每箱", "每名",
+                   "每套"] : [], -80),
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -22472,6 +22489,39 @@ enum BankMessageParser {
                                "健身優惠", "健身优惠"]),
            containsAny(lower, ["限時推廣", "限时推广",
                                "送禮券", "送礼券"]),
+           !completed {
+            return true
+        }
+        return false
+    }
+
+    /// Round181 corpus27：錢未郁狀態通知——(a) 候補通知
+    /// 有位／有房／有名額後才扣款收取繳付、確認入讀後才
+    /// 繳付（戲院／學位／會籍／酒店／訂座候補，以前靜默
+    /// 入帳）；(b) 優惠買嘢送禮券限時推廣（配鏡／戲院／
+    /// 時裝／超市／餐飲，web 以前當支出，雙邊對齊）。
+    /// 真完成字眼放行。
+    private static func isRound181PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取"])
+        if containsAny(lower, ["候補通知", "候补通知",
+                               "候補", "候补"]),
+           containsAny(lower, ["後才扣款", "后才扣款",
+                               "後才收取", "后才收取",
+                               "後才繳付", "后才缴付",
+                               "確認入讀後才", "确认入读后才",
+                               "候補成功再通知",
+                               "候补成功再通知"]),
+           !completed {
+            return true
+        }
+        if containsAny(lower, ["優惠", "优惠"]),
+           containsAny(lower, ["禮券", "礼券"]),
+           containsAny(lower, ["限時推廣", "限时推广"]),
            !completed {
             return true
         }

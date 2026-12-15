@@ -3295,10 +3295,23 @@ enum NotificationHelper {
     static func identifierComponent(
         fingerprint: String
     ) -> String {
+        // Round183：通知 fingerprint 清洗——同一筆
+        // fingerprint 帶首尾空白／夾零寬（損壞還原
+        // 寫入，備份／Widget 身份一早清洗同一把尺）
+        // 以前行 hash、乾淨版原樣，兩種寫法砌出唔同
+        // identifier／異常 marker：重觸發重彈 banner、
+        // 異常重複提醒。先剝不可見＋trim，清洗後
+        // 安全就用清洗版（同乾淨版同一身份）；正常
+        // fingerprint 完全不變，舊 identifier 照對。
+        let cleanedFingerprint = LedgerSearch
+            .strippingInvisibleFormatCharacters(fingerprint)
+            .trimmingCharacters(
+                in: .whitespacesAndNewlines)
         // Round120：Xcode 27 Swift 將 `unsafe` 做咗關鍵字
         // （CI #389 CoreFeatures:2853 Expected expression
         // after 'unsafe'），變量改名，邏輯不變。
-        let hasUnsafeScalars = fingerprint.unicodeScalars.contains {
+        let hasUnsafeScalars = cleanedFingerprint
+            .unicodeScalars.contains {
             CharacterSet.whitespacesAndNewlines.contains($0)
                 || CharacterSet.controlCharacters.contains($0)
                 || (0x200B...0x200F).contains($0.value)
@@ -3306,10 +3319,11 @@ enum NotificationHelper {
                 || (0x2066...0x2069).contains($0.value)
                 || $0.value == 0xFEFF || $0.value == 0x00AD
         }
-        guard fingerprint.count > 128 || hasUnsafeScalars else {
-            return fingerprint
+        guard cleanedFingerprint.count > 128
+                || hasUnsafeScalars else {
+            return cleanedFingerprint
         }
-        return "fp-" + stableHashHex(fingerprint)
+        return "fp-" + stableHashHex(cleanedFingerprint)
     }
 
     static func captureNotificationIdentifier(
@@ -4383,22 +4397,63 @@ private struct BackupFlexibleMinor: Decodable {
             // 全部還原唔到，同 BackupFlexibleDouble
             // 清洗唔一致。剝不可見＋全形摺疊＋去千分位
             // 同空白先解；非整數照舊 throw 唔估數。
-            let trimmed = LedgerSearch
+            // Round183：整數欄字串貨幣標記／括號負數
+            // （"HK$12,800"／"12,800元"／"(1,280)"，
+            // 試算表會計格式轉手常見；月結單 amountValue
+            // 一早認括號負數同貨幣標記）以前 Int／
+            // Double 都解唔到，成份備份拒絕、交易全部
+            // 還原唔到。剝貨幣前後綴、括號當負數先解；
+            // 非整數（"(12.5)"）／垃圾照舊 throw。
+            var cleaned = LedgerSearch
                 .strippingInvisibleFormatCharacters(text)
                 .folding(options: [.widthInsensitive],
                          locale: nil)
-                .filter {
-                    !$0.isWhitespace && $0 != "," && $0 != "，"
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+            var parenthesizedNegative = false
+            if cleaned.hasPrefix("(")
+                && cleaned.hasSuffix(")")
+                && cleaned.count > 2 {
+                parenthesizedNegative = true
+                cleaned = String(cleaned.dropFirst()
+                    .dropLast())
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+            }
+            for prefix in ["HK$", "US$", "NT$", "HKD",
+                           "USD", "$", "¥", "€", "£"] {
+                if cleaned.uppercased()
+                    .hasPrefix(prefix) {
+                    cleaned = String(cleaned
+                        .dropFirst(prefix.count))
+                    break
                 }
+            }
+            for suffix in ["HKD", "USD", "港幣", "港币",
+                           "港元", "元"] {
+                if cleaned.uppercased()
+                    .hasSuffix(suffix) {
+                    cleaned = String(cleaned
+                        .dropLast(suffix.count))
+                    break
+                }
+            }
+            let trimmed = cleaned.filter {
+                !$0.isWhitespace && $0 != ","
+                    && $0 != "，"
+            }
             if let int = Int(trimmed) {
-                value = int
+                value = parenthesizedNegative
+                    ? -abs(int) : int
                 return
             }
             if let double = Double(trimmed),
                double.isFinite, double == double.rounded(),
                double >= Double(Int.min),
                double < Double(Int.max) {
-                value = Int(double)
+                let intValue = Int(double)
+                value = parenthesizedNegative
+                    ? -abs(intValue) : intValue
                 return
             }
         }
@@ -7453,7 +7508,7 @@ enum StatementImporter {
                "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
                "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-               "₩", "฿", "₹", "₱", "港幣", "港币", "港元",
+               "₩", "฿", "₹", "₱", "₫", "RP", "港幣", "港币", "港元",
                "日圓", "日元", "人民幣", "人民币",
                "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
                "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
@@ -8009,8 +8064,27 @@ enum StatementImporter {
             || lower.contains("卢比") { return "INR" }
         if lower.contains("₱") || lower.contains("菲律賓比索")
             || lower.contains("菲律宾比索") { return "PHP" }
+        // Round183：₫／Rp 符號以前認唔到——parser
+        // 一早認 ₫=VND／Rp=IDR，月結單「₫100,000」
+        // 金額欄解析跌做 HKD、指紋貨幣後綴又冇，
+        // 金額差幾百倍。Rp 要貼住數字／空格先算，
+        // 商戶名入面嘅 RP 唔誤中（同 RM 同一把尺）。
+        if lower.contains("₫")
+            || lower.contains("越南盾") { return "VND" }
+        if lower.contains("印尼盾") { return "IDR" }
         let trimmedUpper = text.trimmingCharacters(
             in: .whitespacesAndNewlines).uppercased()
+        if trimmedUpper == "RP"
+            || (trimmedUpper.hasPrefix("RP")
+                && trimmedUpper.dropFirst(2).first.map {
+                    $0.isNumber || $0 == " "
+                } == true)
+            || (trimmedUpper.hasSuffix("RP")
+                && trimmedUpper.dropLast(2).last.map {
+                    $0.isNumber || $0 == " "
+                } == true) {
+            return "IDR"
+        }
         if trimmedUpper == "RM"
             || (trimmedUpper.hasPrefix("RM")
                 && trimmedUpper.dropFirst(2).first.map {
@@ -8122,7 +8196,7 @@ enum StatementImporter {
                       "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
                       "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                       "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-                      "₩", "฿", "₹", "₱", "港幣", "港币", "港元",
+                      "₩", "฿", "₹", "₱", "₫", "RP", "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
                       "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
