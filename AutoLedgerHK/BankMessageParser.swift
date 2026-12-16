@@ -857,6 +857,77 @@ enum BankMessageParser {
                 return len > 0 ? p0NS.substring(with: NSRange(
                     location: start, length: len)).lowercased() : ""
             }
+            // v4.1.193 (Wong 截圖)：真支出 139.04 元夾
+            // 「点击领1元话费券」，計分揀咗券額 1 元。
+            // 券／紅包／返現／回贈額唔係交易金額：最佳
+            // 候選係獎勵額、又有真交易額並列嗰陣，揀
+            // 真交易額。得獎勵額一個（現金回贈已存入）
+            // 唔入呢度；簽賬滿門檻額唔算真交易額。
+            func p0RewardContext(_ c: AmountCandidate) -> Bool {
+                let before = p0Before(c, 24)
+                let after = p0After(c, 14)
+                let afterTrimmed = after.trimmingCharacters(
+                    in: .whitespaces)
+                let rewardAfter = ["話費券", "话费券", "優惠券",
+                                   "优惠券", "現金券", "现金券",
+                                   "禮券", "礼券", "紅包", "红包",
+                                   "券", "cashback", "cash back"]
+                if rewardAfter.contains(where: {
+                    afterTrimmed.hasPrefix($0)
+                }) {
+                    return true
+                }
+                let rewardBeforeTail = ["話費券", "话费券",
+                                        "優惠券", "优惠券",
+                                        "現金券", "现金券",
+                                        "禮券", "礼券", "紅包",
+                                        "红包", "現金回贈",
+                                        "现金回赠", "回贈", "回赠",
+                                        "返現", "返现", "優惠",
+                                        "优惠", "折扣", "cashback",
+                                        "cash back", "點擊領",
+                                        "点击领", "領取", "领取",
+                                        "獲得", "获得", "賺取",
+                                        "赚取", "送", "earned",
+                                        "earn"]
+                let beforeTrimmed = before.trimmingCharacters(
+                    in: .whitespaces)
+                if rewardBeforeTail.contains(where: {
+                    beforeTrimmed.hasSuffix($0)
+                }) {
+                    return true
+                }
+                return containsAny(before, ["券", "紅包", "红包"])
+                    && containsAny(before, ["抵扣", "抵銷",
+                                            "抵消", "已使用"])
+            }
+            func p0GenuineContext(_ c: AmountCandidate) -> Bool {
+                let before = p0Before(c, 24)
+                let beforeTrimmed = before.trimmingCharacters(
+                    in: .whitespaces)
+                if beforeTrimmed.hasSuffix("滿")
+                    || beforeTrimmed.hasSuffix("满") {
+                    return false
+                }
+                let context = before + " " + p0After(c, 10)
+                return containsAny(context, [
+                    "支出", "消費", "消费", "簽賬", "簽帳",
+                    "付款成功", "支付成功", "已付款", "已支付",
+                    "實付", "实付", "實際支付", "实际支付",
+                    "已扣除", "已扣賬", "扣款成功", "交易成功",
+                    "已存入", "已入賬", "已入帐", "退款",
+                    "已退回", "spent", "charged",
+                    "paid successfully", "payment successful"])
+            }
+            let p0RewardOverride: AmountCandidate? = {
+                guard candidates.count > 1,
+                      p0RewardContext(best) else { return nil }
+                return candidates.first {
+                    $0.range.location != best.range.location
+                        && !p0RewardContext($0)
+                        && p0GenuineContext($0)
+                }
+            }()
             let p0TotalPaid = candidates.first { c in
                 containsAny(p0Before(c, 10),
                             ["總計", "總額", "合共", "合計", "總共"])
@@ -865,7 +936,9 @@ enum BankMessageParser {
                                     "由信用卡扣除", "合共已扣除",
                                     "總計已扣除", "已支付"])
             }
-            if let p0TotalPaid, candidates.count > 1 {
+            if let p0RewardOverride {
+                best = p0RewardOverride
+            } else if let p0TotalPaid, candidates.count > 1 {
                 best = p0TotalPaid
             } else if containsAny(lower, ["合共已扣除", "合共扣除",
                                           "總計已扣除"]),
