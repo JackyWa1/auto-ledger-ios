@@ -64,6 +64,14 @@ private enum CurrencyMinorUnits {
                     && !(0x80...0x9F).contains($0.value)
                     && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                     && ($0.value & 0xFFFE) != 0xFFFE
+                    // Round259：其餘 Cf 格式字元同身份表對齊
+                    && !(0x0600...0x0605).contains($0.value)
+                    && $0.value != 0x06DD
+                    && $0.value != 0x070F
+                    && !(0x0890...0x0891).contains($0.value)
+                    && $0.value != 0x08E2
+                    && $0.value != 0x110BD
+                    && $0.value != 0x110CD
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -253,6 +261,31 @@ private enum CurrencyMinorUnits {
             return "QAR"
         case "MEXICANPESO", "MEXICANPESOS",
              "墨西哥比索": return "MXN"
+        // Round259：港人口語貨幣名（歐羅／英磅／
+        // 澳紙／加紙／紐紙／台紙／美鈔／日紙／
+        // 韓紙＋簡體寫法，AI 守衛 Round130 一早
+        // 認）＋其餘貨幣符號（₽／₴／₸／₼／₾／
+        // ֏／₭／₮，AI 符號表一早認）以前存檔／
+        // 快照寫呢啲形認唔到——Widget／Watch 跌
+        // HKD、Watch context 成份拒收。真未知照舊。
+        case "歐羅", "欧罗": return "EUR"
+        case "英磅": return "GBP"
+        case "澳紙", "澳纸": return "AUD"
+        case "加紙", "加纸": return "CAD"
+        case "紐紙", "纽纸": return "NZD"
+        case "台紙", "台纸": return "TWD"
+        case "美鈔", "美钞", "美纸": return "USD"
+        case "日紙", "日纸": return "JPY"
+        case "韓紙", "韩纸": return "KRW"
+        case "港纸": return "HKD"
+        case "₽": return "RUB"
+        case "₴": return "UAH"
+        case "₸": return "KZT"
+        case "₼": return "AZN"
+        case "₾": return "GEL"
+        case "֏": return "AMD"
+        case "₭": return "LAK"
+        case "₮": return "MNT"
         default: return cleaned
         }
     }
@@ -441,6 +474,46 @@ private struct FlexibleSnapshotInt: Decodable {
                     mapped.append(String(scalar.value - 0x09E6))
                 case 0x0E50...0x0E59:
                     mapped.append(String(scalar.value - 0x0E50))
+// Round259：其餘地區數字（老撾／高棉／
+                // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
+                // 數學／分段數字，MMK／KHR 金額日常寫法）
+                // 以前認唔到——金額成行跳過／編號跌哨兵。
+                case 0x0ED0...0x0ED9:
+                    mapped.append(String(scalar.value - 0x0ED0))
+                case 0x17E0...0x17E9:
+                    mapped.append(String(scalar.value - 0x17E0))
+                case 0x1040...0x1049:
+                    mapped.append(String(scalar.value - 0x1040))
+                case 0x0F20...0x0F29:
+                    mapped.append(String(scalar.value - 0x0F20))
+                case 0x1810...0x1819:
+                    mapped.append(String(scalar.value - 0x1810))
+                case 0x0A66...0x0A6F:
+                    mapped.append(String(scalar.value - 0x0A66))
+                case 0x0AE6...0x0AEF:
+                    mapped.append(String(scalar.value - 0x0AE6))
+                case 0x0B66...0x0B6F:
+                    mapped.append(String(scalar.value - 0x0B66))
+                case 0x0BE6...0x0BEF:
+                    mapped.append(String(scalar.value - 0x0BE6))
+                case 0x0C66...0x0C6F:
+                    mapped.append(String(scalar.value - 0x0C66))
+                case 0x0CE6...0x0CEF:
+                    mapped.append(String(scalar.value - 0x0CE6))
+                case 0x0DE6...0x0DEF:
+                    mapped.append(String(scalar.value - 0x0DE6))
+                case 0x1D7CE...0x1D7D7:
+                    mapped.append(String(scalar.value - 0x1D7CE))
+                case 0x1D7D8...0x1D7E1:
+                    mapped.append(String(scalar.value - 0x1D7D8))
+                case 0x1D7E2...0x1D7EB:
+                    mapped.append(String(scalar.value - 0x1D7E2))
+                case 0x1D7EC...0x1D7F5:
+                    mapped.append(String(scalar.value - 0x1D7EC))
+                case 0x1D7F6...0x1D7FF:
+                    mapped.append(String(scalar.value - 0x1D7F6))
+                case 0x1FBF0...0x1FBF9:
+                    mapped.append(String(scalar.value - 0x1FBF0))
                 case 0x066C:
                     mapped.append(",")
                 default:
@@ -516,6 +589,46 @@ private struct FlexibleSnapshotDouble: Decodable {
                     mapped.append(String(scalar.value - 0x09E6))
                 case 0x0E50...0x0E59:
                     mapped.append(String(scalar.value - 0x0E50))
+// Round259：其餘地區數字（老撾／高棉／
+                // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
+                // 數學／分段數字，MMK／KHR 金額日常寫法）
+                // 以前認唔到——金額成行跳過／編號跌哨兵。
+                case 0x0ED0...0x0ED9:
+                    mapped.append(String(scalar.value - 0x0ED0))
+                case 0x17E0...0x17E9:
+                    mapped.append(String(scalar.value - 0x17E0))
+                case 0x1040...0x1049:
+                    mapped.append(String(scalar.value - 0x1040))
+                case 0x0F20...0x0F29:
+                    mapped.append(String(scalar.value - 0x0F20))
+                case 0x1810...0x1819:
+                    mapped.append(String(scalar.value - 0x1810))
+                case 0x0A66...0x0A6F:
+                    mapped.append(String(scalar.value - 0x0A66))
+                case 0x0AE6...0x0AEF:
+                    mapped.append(String(scalar.value - 0x0AE6))
+                case 0x0B66...0x0B6F:
+                    mapped.append(String(scalar.value - 0x0B66))
+                case 0x0BE6...0x0BEF:
+                    mapped.append(String(scalar.value - 0x0BE6))
+                case 0x0C66...0x0C6F:
+                    mapped.append(String(scalar.value - 0x0C66))
+                case 0x0CE6...0x0CEF:
+                    mapped.append(String(scalar.value - 0x0CE6))
+                case 0x0DE6...0x0DEF:
+                    mapped.append(String(scalar.value - 0x0DE6))
+                case 0x1D7CE...0x1D7D7:
+                    mapped.append(String(scalar.value - 0x1D7CE))
+                case 0x1D7D8...0x1D7E1:
+                    mapped.append(String(scalar.value - 0x1D7D8))
+                case 0x1D7E2...0x1D7EB:
+                    mapped.append(String(scalar.value - 0x1D7E2))
+                case 0x1D7EC...0x1D7F5:
+                    mapped.append(String(scalar.value - 0x1D7EC))
+                case 0x1D7F6...0x1D7FF:
+                    mapped.append(String(scalar.value - 0x1D7F6))
+                case 0x1FBF0...0x1FBF9:
+                    mapped.append(String(scalar.value - 0x1FBF0))
                 case 0x066C:
                     mapped.append(",")
                 default:
@@ -699,7 +812,7 @@ private struct FlexibleSnapshotBool: Decodable {
             // 未知字串照舊 throw 唔估。
             if ["true", "yes", "on", "y", "1",
                 "1.0", "是", "有", "✓", "✔",
-                "啟用", "启用", "開", "开", "enabled", "enable", "active", "activate", "activated", // Round255 "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"] // Round247 bool 字跟 SettingsBoolPolicy
+                "啟用", "启用", "開", "开", "enabled", "enable", "active", "activate", "activated", "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"] // Round247 bool 字跟 SettingsBoolPolicy；Round259 還原 Round255 註解食咗嘅表尾
                 .contains(text) {
                 value = true
                 return
@@ -1170,7 +1283,7 @@ enum SnapshotStore {
             // fail-closed 唔露金額。
             if ["false", "no", "off", "n", "0",
                 "0.0", "否", "✗", "✘", "冇", "無",
-                "停用", "關", "关", "", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) { // Round247
+                "停用", "關", "关", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) { // Round247 // P0: empty string removed, unknown/empty hide fails closed
                 return false
             }
             return true
@@ -1234,6 +1347,14 @@ enum SnapshotStore {
                 && !(0x80...0x9F).contains(scalar.value)
                 && !(0xFDD0...0xFDEF).contains(scalar.value) // Round255 noncharacters
                 && (scalar.value & 0xFFFE) != 0xFFFE
+                // Round259：其餘 Cf 格式字元同身份表對齊
+                && !(0x0600...0x0605).contains(scalar.value)
+                && scalar.value != 0x06DD
+                && scalar.value != 0x070F
+                && !(0x0890...0x0891).contains(scalar.value)
+                && scalar.value != 0x08E2
+                && scalar.value != 0x110BD
+                && scalar.value != 0x110CD
         }
         guard substantive else { return "" }
         // Round83 fuzz5：雙向控制（U+202E 等）以前原樣
@@ -1283,6 +1404,14 @@ enum SnapshotStore {
                     && !(0x80...0x9F).contains($0.value)
                     && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                     && ($0.value & 0xFFFE) != 0xFFFE
+                    // Round259：其餘 Cf 格式字元同身份表對齊
+                    && !(0x0600...0x0605).contains($0.value)
+                    && $0.value != 0x06DD
+                    && $0.value != 0x070F
+                    && !(0x0890...0x0891).contains($0.value)
+                    && $0.value != 0x08E2
+                    && $0.value != 0x110BD
+                    && $0.value != 0x110CD
             }))
         let collapsed = stripped
             .split(whereSeparator: { $0.isWhitespace })
@@ -1355,6 +1484,14 @@ enum SnapshotStore {
                 && !(0x80...0x9F).contains($0.value)
                 && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                 && ($0.value & 0xFFFE) != 0xFFFE
+                // Round259：其餘 Cf 格式字元同身份表對齊
+                && !(0x0600...0x0605).contains($0.value)
+                && $0.value != 0x06DD
+                && $0.value != 0x070F
+                && !(0x0890...0x0891).contains($0.value)
+                && $0.value != 0x08E2
+                && $0.value != 0x110BD
+                && $0.value != 0x110CD
         })).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -2464,6 +2601,14 @@ struct LedgerWidgetView: View {
         return money(minor, decimals: false)
     }
 
+    // P0 privacy (2026-12-16): hideBalances 時商戶名同金額
+    // 一齊遮，pending／recent 顯示同 accessibility label
+    // 都唔可以露商戶（以前金額遮咗、商戶照出）。
+    private func displayMerchant(_ raw: String) -> String {
+        if entry.hideBalances { return "****" }
+        return raw.isEmpty ? t("未知商戶", "Unknown") : raw
+    }
+
     @ViewBuilder private var badge: some View {
         if entry.pendingCount > 0 {
             Text(t("待確認 \(entry.pendingCount)", "Pending \(entry.pendingCount)"))
@@ -2610,7 +2755,7 @@ struct LedgerWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let item = entry.currentPending {
                 HStack(spacing: 6) {
-                    Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
+                    Text(displayMerchant(item.merchant))
                         .font(.system(size: 15, weight: .bold)).lineLimit(1)
                         .truncationMode(.tail)
                     // 確認金額要精確到仙，唔好四捨五入做整數俾用家確認；
@@ -2635,8 +2780,8 @@ struct LedgerWidgetView: View {
                     .stroke(WT.orange.opacity(0.3), lineWidth: 1))
                 .privacySensitive()
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(t("待確認：\(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))，第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
-                                      "Pending: \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item)), item \(entry.currentPendingPosition) of \(entry.pendingItems.count)"))
+                .accessibilityLabel(t("待確認：\(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))，第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
+                                      "Pending: \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item)), item \(entry.currentPendingPosition) of \(entry.pendingItems.count)"))
                 HStack(spacing: 7) {
                     Button(intent: WidgetAddIntent()) {
                         Text(t("＋ 記帳", "+ Add"))
@@ -2671,8 +2816,8 @@ struct LedgerWidgetView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 11)
                                     .stroke(WT.boxStroke, lineWidth: 1))
                         }.buttonStyle(.plain)
-                            .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
-                                                  "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
+                            .accessibilityLabel(t("確認 \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
+                                                  "Confirm \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                     }
                     Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint, date: item.date, occurrence: item.occurrence ?? -1)) {
                         Text(t("× 忽略", "× Ignore"))
@@ -2683,8 +2828,8 @@ struct LedgerWidgetView: View {
                             .overlay(RoundedRectangle(cornerRadius: 11)
                                 .stroke(WT.boxStroke, lineWidth: 1))
                     }.buttonStyle(.plain)
-                        .accessibilityLabel(t("忽略 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
-                                              "Ignore \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
+                        .accessibilityLabel(t("忽略 \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
+                                              "Ignore \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2777,7 +2922,7 @@ struct LedgerWidgetView: View {
                             .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 7))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
+                            Text(displayMerchant(item.merchant))
                                 .font(.system(size: 12.5, weight: .bold))
                                 .foregroundStyle(WT.cream).lineLimit(1)
                                 .truncationMode(.tail)
@@ -2793,7 +2938,7 @@ struct LedgerWidgetView: View {
                     }.padding(.vertical, 3)
                     .privacySensitive()
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)，\(recentSubtitle(item))，\((item.direction == "income" ? "+" : "") + moneyShort(item.minor))")
+                    .accessibilityLabel("\(displayMerchant(item.merchant))，\(recentSubtitle(item))，\((item.direction == "income" ? "+" : "") + moneyShort(item.minor))")
                     if index < entry.recentItems.count - 1 {
                         Divider().overlay(Color.white.opacity(0.08))
                     }

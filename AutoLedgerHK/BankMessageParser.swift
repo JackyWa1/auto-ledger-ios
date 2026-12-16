@@ -348,6 +348,18 @@ enum BankMessageParser {
             return (.ignored(reason: AppLanguage.text("似係額度／還款開始／到場繳付／價格提示／指示待成交／分期申請狀態通知，未有實際交易，已忽略", "Looks like a credit-limit / repayment-start / pay-on-arrival / price-drop / pending-order / installment-application notice — ignored")), .failedOrDue)
         }
 
+        // P0 (2026-12-16, rounds441-485): snapshot/limit,
+        // trial-future, security-fraud, failed-rejected and
+        // PayMe payment-request notices must never silent-book.
+        // Guard itself exempts genuine completed transactions
+        // (spend + future cashback / limit-remaining / discounted
+        // paid amount); those book below, with a review flag
+        // added in the late P0 block when snapshot/fraud wording
+        // rides along.
+        if isP0SilentBookingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係額度／保額／市值快照、未來收費、保安詐騙、失敗被拒或付款請求通知，未有實際交易，已忽略", "Looks like a limit / sum-insured / market-value snapshot, future charge, security-fraud, failed/rejected or payment-request notice — ignored")), .failedOrDue)
+        }
+
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
         // 而且冇強交易字眼（付款成功／已扣賬／簽賬／交易成功／入賬…），成條忽略，
@@ -702,6 +714,12 @@ enum BankMessageParser {
         if isRound253PendingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係試鋪／試抽／試黏狀態通知，未有實際交易，已忽略", "Looks like a trial-lay / trial-draw / trial-paste status notice — ignored")), .failedOrDue)
         }
+        // Round257 corpus46：試瓷／試堆／試灰／試蕊／試絨／
+        // 試芯／試草／試扣／試鍱通知確認後才收費收取付款
+        // 扣款、結果再通知，錢未郁以前靜默入帳。
+        if isRound257PendingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係試瓷／試堆／試鍱狀態通知，未有實際交易，已忽略", "Looks like a trial-porcelain / trial-stack / trial-sheet status notice — ignored")), .failedOrDue)
+        }
 
         // 2b. 失敗／退票／應繳／最低還款／結單備妥／未來扣賬通知：
         // 錢未郁過，唔入帳。
@@ -815,8 +833,106 @@ enum BankMessageParser {
                 bestCandidate = candidate
             }
         }
-        guard let best = bestCandidate else {
+        guard var best = bestCandidate else {
             return (.ignored(reason: AppLanguage.text("搵唔到有貨幣標記嘅金額", "No amount with a currency marker found")), .noAmount)
+        }
+        // P0 multi-amount (2026-12-16): labelled paid/current
+        // amount beats contract/instalment total; labelled paid
+        // total beats subtotal/first item; contract total with
+        // only a deposit fraction (訂金三成) books the fraction
+        // with review, never the silent full total.
+        var p0AmountMinorOverride: Int? = nil
+        var p0AmountReview: (String, String)? = nil
+        do {
+            let p0NS = message as NSString
+            func p0Before(_ c: AmountCandidate, _ n: Int) -> String {
+                let start = max(0, c.range.location - n)
+                return p0NS.substring(with: NSRange(
+                    location: start,
+                    length: c.range.location - start)).lowercased()
+            }
+            func p0After(_ c: AmountCandidate, _ n: Int) -> String {
+                let start = c.range.location + c.range.length
+                let len = min(n, p0NS.length - start)
+                return len > 0 ? p0NS.substring(with: NSRange(
+                    location: start, length: len)).lowercased() : ""
+            }
+            let p0TotalPaid = candidates.first { c in
+                containsAny(p0Before(c, 10),
+                            ["總計", "總額", "合共", "合計", "總共"])
+                    && containsAny(p0Before(c, 10) + p0After(c, 18),
+                                   ["已付款", "已扣除", "已扣賬",
+                                    "由信用卡扣除", "合共已扣除",
+                                    "總計已扣除", "已支付"])
+            }
+            if let p0TotalPaid, candidates.count > 1 {
+                best = p0TotalPaid
+            } else if containsAny(lower, ["合共已扣除", "合共扣除",
+                                          "總計已扣除"]),
+                      candidates.count == 2,
+                      candidates[0].currencyCode
+                          == candidates[1].currencyCode {
+                // 已付款 X + 運費 Y，合共已扣除 (no total shown)
+                p0AmountMinorOverride = candidates.reduce(0) {
+                    $0 + $1.amountMinor
+                }
+                p0AmountReview = ("合共扣除金額由分項相加，請核對",
+                                  "Combined deducted amount summed from items — please check")
+            } else if let p0Instalment = candidates.first(where: { c in
+                        containsAny(p0Before(c, 14),
+                                    ["每月分期", "分期金額", "本期分期",
+                                     "本期還款", "本期金額", "首期"])
+                    }),
+                      candidates.count > 1,
+                      containsAny(lower, ["全費", "全額", "分期", "本期"]),
+                      p0Instalment.amountMinor
+                          < (candidates.map { $0.amountMinor }.max() ?? 0) {
+                best = p0Instalment
+                p0AmountReview = ("分期訊息只計本期／首期金額，請核對全費同期數",
+                                  "Instalment message — only the current-period amount is booked, please check the total and term")
+            } else if let p0DepositPaid = candidates.first(where: { c in
+                        containsAny(p0Before(c, 14),
+                                    ["按金", "訂金", "尾數", "尾款"])
+                            && containsAny(
+                                p0Before(c, 20) + p0After(c, 16),
+                                ["已付款", "已繳付", "即日繳付",
+                                 "已扣除", "已付"])
+                    }),
+                      candidates.count > 1 {
+                best = p0DepositPaid
+                if containsAny(lower, ["尾數", "餘款", "尾款", "房價",
+                                       "合約", "全額"]) {
+                    p0AmountReview = ("只計已付訂金／按金／尾數，請核對餘款",
+                                      "Only the paid deposit / balance is booked — please check the remainder")
+                }
+            } else if candidates.count == 1,
+                      containsAny(lower, ["合約", "全額", "全費"]) {
+                let p0Fractions: [(String, Double)] = [
+                    ("訂金一成", 0.1), ("一成訂金", 0.1),
+                    ("訂金兩成", 0.2), ("兩成訂金", 0.2),
+                    ("訂金二成", 0.2), ("二成訂金", 0.2),
+                    ("訂金三成", 0.3), ("三成訂金", 0.3),
+                    ("訂金四成", 0.4), ("四成訂金", 0.4),
+                    ("訂金五成", 0.5), ("五成訂金", 0.5),
+                    ("訂金一半", 0.5), ("一半訂金", 0.5)
+                ]
+                if let p0Fraction = p0Fractions.first(where: {
+                    lower.contains($0.0)
+                }) {
+                    p0AmountMinorOverride = Int(
+                        (Double(best.amountMinor) * p0Fraction.1)
+                            .rounded())
+                    p0AmountReview = ("合約全額只計訂金比例，請核對實際已付訂金",
+                                      "Contract total — only the deposit fraction is booked, please check the actual deposit paid")
+                }
+            } else if candidates.count > 1,
+                      containsAny(lower, ["合約全額", "合約", "全額",
+                                          "全費"]),
+                      containsAny(lower, ["訂金", "尾數", "尾款",
+                                          "按金"]) {
+                p0AmountReview = ("合約全額同訂金／尾數並存，請核對今次實際付款金額",
+                                  "Contract total and deposit/balance both shown — please check the amount actually paid")
+            }
         }
 
         // 純結餘通知：只有結餘金額、冇交易關鍵字。
@@ -2749,6 +2865,24 @@ enum BankMessageParser {
             direction = .expense
             directionAmbiguous = false
         }
+        // Round257 corpus46 方向：刻瓷／堆塑／灰塑／嵌瓷／
+        // 絨花／纏花／通草／盤扣／錘鍱費已轉賬係支出
+        // （以前無收款人判 transfer；web 同步覆寫對齊）。
+        if containsAny(lower, ["刻瓷費", "刻瓷费",
+                               "堆塑費", "堆塑费",
+                               "灰塑費", "灰塑费",
+                               "嵌瓷費", "嵌瓷费",
+                               "絨花費", "绒花费",
+                               "纏花費", "缠花费",
+                               "通草費", "通草费",
+                               "盤扣費", "盘扣费",
+                               "錘鍱費", "锤鍱费"]),
+           containsAny(lower, ["已轉賬", "已转账", "已付款",
+                               "已扣除"]),
+           !containsAny(lower, ["已存入", "存入你的"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
         if containsAny(lower, ["海外簽賬", "海外签账",
                                "海外簽帳", "海外签帐"]),
            containsAny(lower, ["已扣除", "已扣賬", "已扣款"]) {
@@ -4564,6 +4698,130 @@ enum BankMessageParser {
             }
         }
 
+        // P0 direction (2026-12-16, rounds441-485): final
+        // correction after all category overrides, so a stray
+        // refund/cashback/MPF/transfer word cannot flip a
+        // genuine transaction, and refund/receipt wording
+        // cannot be booked as silent expense/transfer.
+        let p0CompletedSpend = containsAny(lower, [
+            "已付款", "付款成功", "已扣賬", "已扣款", "已扣除",
+            "簽賬成功", "已簽賬", "簽帳成功", "已簽帳",
+            "交易成功", "消費成功", "已繳付", "繳付成功",
+            "payment successful", "paid successfully",
+            "card payment", "card purchase"])
+        let p0ActualRefund = containsAny(lower, [
+                "已退款", "退款成功", "已退回", "退回成功",
+                "refund credited", "refunded"])
+            || (containsAny(lower, ["退還", "退費"])
+                && containsAny(lower, ["已存入", "已轉入", "已到賬",
+                                       "已到帳", "已入賬", "已入帳"]))
+        if p0CompletedSpend,
+           containsAny(lower, ["可退款", "可申請退款", "全數退款",
+                               "全額退款", "免費取消並", "refundable"]),
+           !p0ActualRefund {
+            // 已付款 + 可退款/全數退款 wording = still expense.
+            direction = .expense
+            directionAmbiguous = false
+        } else if containsAny(lower, ["退還", "退費"]),
+                  containsAny(lower, ["已存入", "已轉入", "已到賬",
+                                      "已到帳", "已入賬", "已入帳",
+                                      "存入你的", "存入儲蓄",
+                                      "轉入銀行", "轉入你的"]),
+                  !containsAny(lower, ["租客", "對方戶口"]) {
+            direction = .income
+            directionAmbiguous = false
+        } else if containsAny(lower, ["定期存款", "定存"]),
+                  lower.contains("本金"),
+                  containsAny(lower, ["轉回", "轉入", "到期轉",
+                                      "已轉回"]) {
+            // 定存本金轉回活期/往來 = own-money transfer.
+            direction = .transfer
+            directionAmbiguous = false
+        } else if containsAny(lower, ["薪金", "工資", "出糧",
+                                      "salary"]),
+                  containsAny(lower, ["已入賬", "已入帳", "已存入",
+                                      "已匯入", "實收", "net pay"]),
+                  !containsAny(lower, ["強積金提取", "提取強積金",
+                                       "支付員工", "員工薪金已扣除",
+                                       "員工戶口"]) {
+            // Salary with MPF contribution wording stays income.
+            direction = .income
+            directionAmbiguous = false
+        } else if containsAny(lower, ["轉數快", "fps"]),
+                  containsAny(lower, ["已收到", "已收款", "收款成功",
+                                      "收到付款", "付款人"]),
+                  !containsAny(lower, ["付款請求", "請求付款",
+                                       "已扣除", "已扣賬",
+                                       "付款成功"]) {
+            direction = .income
+            directionAmbiguous = false
+        } else if containsAny(lower, ["已匯入", "已撥入",
+                                      "已發放至戶口",
+                                      "已發放至你的戶口"]),
+                  containsAny(lower, ["你的", "至戶口",
+                                      "至你的"]),
+                  !containsAny(lower, ["對方", "收款人戶口"]) {
+            direction = .income
+            directionAmbiguous = false
+        } else if containsAny(lower, ["資助", "津貼", "補貼", "補助",
+                                      "租金收入", "收租"]),
+                  containsAny(lower, ["已存入", "已匯入", "已撥入",
+                                      "已發放", "已入賬", "已到賬"]) {
+            direction = .income
+            directionAmbiguous = false
+        } else if containsAny(lower, ["定期存款利息", "定存利息"]),
+                  containsAny(lower, ["已貸記", "已存入", "已入賬",
+                                      "貸記你的戶口"]) {
+            direction = .income
+            directionAmbiguous = false
+        } else if containsAny(lower, ["櫃員機提款", "atm提款",
+                                      "提款機提款", "提款機提取現金"]),
+                  containsAny(lower, ["已領取", "已提取", "現金已",
+                                      "已完成"]),
+                  !lower.contains("手續費") {
+            direction = .transfer
+            directionAmbiguous = false
+        } else if containsAny(lower, ["儲蓄戶口轉賬", "往來戶口轉賬",
+                                      "自己戶口", "戶口調撥"]),
+                  containsAny(lower, ["至往來戶口", "至儲蓄戶口",
+                                      "已完成", "轉賬成功"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        // Genuine spend + future cashback / discount wording:
+        // expense, never flipped to income or rejected.
+        if p0CompletedSpend,
+           containsAny(lower, ["簽賬", "簽帳", "付款", "消費",
+                               "card payment", "card purchase",
+                               "已付款", "已扣賬"]),
+           containsAny(lower, ["現金回贈", "回贈", "cashback",
+                               "rebate", "優惠", "折後", "折扣"]),
+           containsAny(lower, ["將於", "將會", "will be credited",
+                               "下月", "稍後", "可獲", "折後",
+                               "實付"]),
+           !containsAny(lower, ["回贈已存入", "回贈已入賬",
+                                "已退款", "退款成功"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if let p0AmountReview {
+            reviewReasons.append(AppLanguage.text(
+                p0AmountReview.0, p0AmountReview.1))
+        }
+        // Snapshot/fraud wording riding on a genuine completed
+        // transaction: book it, but never silently.
+        if containsAny(lower, p0SnapshotKeywords + p0FraudKeywords) {
+            reviewReasons.append(AppLanguage.text(
+                "訊息同時有額度／保額／市值／保安等快照字眼，請核對主金額",
+                "Message also shows limit / sum-insured / market-value / security wording — please check the main amount"))
+        }
+        if containsAny(lower, ["退還", "退費"]),
+           direction != .income, !p0ActualRefund {
+            reviewReasons.append(AppLanguage.text(
+                "退還／退費方向請核對",
+                "Refund wording — please check the direction"))
+        }
+
         // 7. 其他不確定因素。
         if best.currencyAmbiguous {
             reviewReasons.append(AppLanguage.text("貨幣符號有歧義（例如 ¥ / 元）", "Currency symbol is ambiguous (e.g. ¥ / 元)"))
@@ -4693,7 +4951,7 @@ enum BankMessageParser {
         let transferPair = direction == .transfer
             ? transferAccounts(merchant: merchant, message: message) : nil
         let parsed = ParsedTransaction(
-            amountMinor: round153SummedMinor ?? best.amountMinor,
+            amountMinor: p0AmountMinorOverride ?? round153SummedMinor ?? best.amountMinor,
             currencyCode: best.currencyCode,
             direction: direction,
             merchant: merchant,
@@ -4707,6 +4965,186 @@ enum BankMessageParser {
             hkdMinor: equivalentHKDMinor
         )
         return (.transaction(parsed), nil)
+    }
+
+    // P0 (2026-12-16) snapshot/limit wording: amounts that
+    // describe a limit, cover, outstanding principal, deposit
+    // principal, accrued benefit or holding value — not money
+    // that moved. Shared by the early reject guard and the
+    // late review flag.
+    private static let p0SnapshotKeywords = [
+        "信用限額", "信用卡限額", "可用額度", "可用信用額",
+        "總額度", "單筆限額", "提款上限", "每日提款上限",
+        "保額", "保障額", "醫療賠償上限", "賠償上限",
+        "尚欠本金", "未償還本金", "尚欠結餘", "信用卡結欠",
+        "定存本金", "定期存款本金", "定期本金",
+        "累算權益", "持有市值", "投資組合市值", "基金市值",
+        "持倉市值", "單位市值", "股票市值", "組合市值", "市值為"
+    ]
+
+    private static let p0FraudKeywords = [
+        "詐騙警告", "詐騙警示", "防騙提示", "安全戶口",
+        "懷疑詐騙", "異常登入", "異常轉賬", "異常交易",
+        "已被攔截", "未授權登入", "因保安原因被凍結",
+        "因保安原因暫時凍結", "因保安原因被暫停",
+        "戶口因保安原因", "信用卡已被暫停使用",
+        "假冒客服", "假冒稅務局", "假冒快遞",
+        "切勿向陌生人轉賬", "偵測到可疑登入", "可疑登入"
+    ]
+
+    /// P0 silent-booking guard (rounds441-485). Rejects only
+    /// clear non-transactions; a genuine completed spend or
+    /// receipt riding with snapshot/fraud/future wording is
+    /// exempt here and flagged for review in the late block.
+    private static func isP0SilentBookingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completedSpend = containsAny(lower, [
+            "已付款", "付款成功", "已扣賬", "已扣款", "已扣除",
+            "簽賬成功", "已簽賬", "交易成功", "消費成功",
+            "已繳付", "繳付成功", "payment successful",
+            "paid successfully"])
+        let completedReceipt = containsAny(lower, [
+            "已入賬", "已入帳", "已存入", "已轉入", "已匯入",
+            "已撥入", "已到賬", "已到帳", "已收款", "已退款",
+            "退款成功", "已退回", "credited", "received"])
+        let anyCompleted = completedSpend || completedReceipt
+            || containsAny(
+                lower, explicitCompletedTransactionKeywords)
+
+        // PayMe / generic payment request: money not yet moved.
+        if containsAny(lower, ["payme"]),
+           containsAny(lower, ["付款請求", "請求付款",
+                               "payment request", "要求你付款",
+                               "請你付款", "向你收款"]),
+           !anyCompleted {
+            return true
+        }
+        // Failed / rejected: clear non-transactions.
+        if containsAny(lower, ["退款被拒", "退款申請被拒",
+                               "支票退票", "被退票", "提款失敗",
+                               "未能提取現金", "未能成功提取",
+                               "授權遭拒", "簽賬被拒", "交易被拒",
+                               "付款被拒", "遭拒"]) {
+            // A deducted dishonour fee is a real expense.
+            if lower.contains("手續費"), completedSpend,
+               !containsAny(lower, ["退款被拒", "退款申請被拒"]) {
+                return false
+            }
+            return true
+        }
+        if containsAny(lower, ["付款未成功", "未成功付款",
+                               "交易未成功"]),
+           containsAny(lower, ["未有扣賬", "未有扣款", "未有扣除",
+                               "沒有扣賬", "no charge"]) {
+            return true
+        }
+        if containsAny(lower, ["payment failed",
+                               "payment was declined",
+                               "transaction declined"]),
+           containsAny(lower, ["no charge", "not charged",
+                               "未有扣"]) {
+            return true
+        }
+        if containsAny(lower, ["訂單已取消", "預訂已取消",
+                               "訂位已取消", "預約已取消"]),
+           containsAny(lower, ["未有收費", "冇收取", "沒有收取",
+                               "未有收取", "no charge"]) {
+            return true
+        }
+        if containsAny(lower, ["付款授權已撤銷", "授權已撤銷"]),
+           containsAny(lower, ["未有收取", "未有扣", "冇收取"]) {
+            return true
+        }
+        if lower.contains("支票"),
+           containsAny(lower, ["被退回", "退票"]),
+           containsAny(lower, ["未有兌現", "存款不足",
+                               "簽名不符"]) {
+            return true
+        }
+        // Security / fraud warnings (genuine completed txn with
+        // a warning footer is exempt, review-flagged later).
+        let fraud = containsAny(lower, p0FraudKeywords)
+            || (lower.contains("保安提示") && lower.contains("涉款"))
+            || (lower.contains("已被凍結") && lower.contains("涉款"))
+        if fraud, !anyCompleted {
+            return true
+        }
+        // Snapshot / limit / outstanding / holding value.
+        // Fixed-deposit principal returning to a current/savings
+        // account is a real transfer, handled in direction.
+        let fixedDepositReturn = containsAny(
+                lower, ["定期存款", "定存", "定期"])
+            && containsAny(lower, ["轉回", "轉入", "到期轉"])
+            && containsAny(lower, ["本金", "到期"])
+        if containsAny(lower, p0SnapshotKeywords),
+           !anyCompleted, !fixedDepositReturn,
+           // Shorthand premium/repayment amount riding with a
+           // snapshot (保費/每月供款 + 保額/尚欠本金): book
+           // with the late review flag instead of rejecting.
+           !containsAny(lower, ["保費", "每月供款", "本期還款",
+                                "還款金額", "供款金額",
+                                "每月還款"]) {
+            return true
+        }
+        // Trial / future charge: not yet debited.
+        if !anyCompleted {
+            if containsAny(lower, [
+                "試用後收費", "試用後將收費", "試用期後收費",
+                "will be charged", "will be debited",
+                "預約轉賬", "預約繳費", "預約付款", "尚未執行",
+                "未有執行", "入住前才扣款", "入住當日才收取",
+                "退房時才收取", "入住時才付款"]) {
+                return true
+            }
+            if lower.contains("試用"),
+               containsAny(lower, ["之後每月", "之後收費",
+                                   "將收費", "免費，之後",
+                                   "免費,之後"]) {
+                return true
+            }
+            if lower.contains("將於"),
+               containsAny(lower, ["扣款", "扣除", "扣賬",
+                                   "收取", "收費"]) {
+                return true
+            }
+            if containsAny(lower, ["下月將收取", "下星期將收取",
+                                   "將收取會員費", "將收取管理費",
+                                   "下月將扣除", "將於下月扣除"]) {
+                return true
+            }
+            if containsAny(lower, ["發票金額", "發票已發出"]),
+               containsAny(lower, ["請於", "請盡快付款",
+                                   "等待客戶付款", "請付款"]) {
+                return true
+            }
+            if containsAny(lower, ["到期未繳", "尚未繳付"]) {
+                return true
+            }
+        }
+        // Clear promo / points-value notices (genuine discounted
+        // paid transactions are completed, exempt above).
+        if !anyCompleted,
+           containsAny(lower, ["立即購買", "限時優惠",
+                               "優惠期至"])
+               || (!anyCompleted && lower.contains("買一送一")
+                   && containsAny(lower, ["立即", "優惠",
+                                          "購買"])) {
+            return true
+        }
+        if !anyCompleted,
+           containsAny(lower, ["里數結餘", "積分結餘", "里數獎賞",
+                               "積分獎賞"]),
+           containsAny(lower, ["約值", "將於年底到期",
+                               "將到期"]) {
+            return true
+        }
+        if !completedSpend,
+           containsAny(lower, ["積分兌換現金券",
+                               "里數兌換現金券"]) {
+            return true
+        }
+        return false
     }
 
     static func isWalletNotification(_ message: String) -> Bool {
@@ -8376,7 +8814,12 @@ enum BankMessageParser {
                                      "每紗", "每抽", "每花", "每填",
                                      "每磚", "每砌", "每影", "每鏤",
                                      "每絲", "每焊", "每點", "每彩",
-                                     "每黏", "每糊"]) // Round253 corpus45 補每金／每鋪／每珠／每綉／每紗／每抽／每花／每填／每磚／每砌／每影／每鏤／每絲／每焊／每點／每彩／每黏／每糊；Round249 corpus44 補每雕／每鑿／每刻／每繪／每染／每漂／每貼／每剪／每織／每繞／每纏／每搗／每鋸／每銼／每鑲／每嵌／每磨／每拋；Round245 corpus43 補每梭／每緯／每經／每綜／每筘／每管／每線／每絞／每疋／每吋／每弦／每柱／每釘／每鈕／每扣／每針腳／每目／每格紋；Round241 corpus42 補每錠／每丸／每滴／每縷／每炷／每瓣／每截／每圓／每孔／每眼／每口／每尾／每峰／每嶺／每窩／每巢／每穴／每鬃；Round237 corpus41 補每擔／每摞／每挑／每垛／每堆／每桶／每盆／每碗／每盅／每甕／每倉／每壇／每庫／每艙／每格／每排／每列／每車；Round233 corpus40 補每顆／每對／每粒／每筐／每片／每袋／每石／每包／每段／每簍／每核／每扎／每貝／每疊／每枝／每碟／每棵／每團；Round229 corpus39 補每盞／每批／每壺／每組／每枚／每籮／每把／每捆／每幅／每屏／每匹／每筒／每托／每根／每樽／每頂／每紮；Round225 corpus38 補每牆／每尊／每束／每柄／每床／每盤；Round221 corpus37 補每框／每龕／每串／每盒／每沓／每方；Round217 corpus36 補每窯／每籠／每齣／每棚／每隊／每鼓／每軸／每架；Round213 corpus35 補每件／每籃／每道／每刀／每缸／每靶／每局／每航段；Round209 corpus34 補每株／每平方呎／每隻／每千針／每潛次／每面／每雙／每艘；Round205 corpus33 補每聯／每座／每爐／每航次／每層／每星期／每節／每檔；Round201 corpus32 補每個／每平方米／每瓶；Round197 corpus31 補每份／每網／每本；Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程；Round189 corpus29 補每噸／每打／每塊／每卷／每呎／每碼／每磅／每公里／每度；Round193 corpus30 補每個月／每間／每板／每櫃／每公斤／每升／每用戶／每席位／每條／每場／每分店／每床位／每戶／每車次／每班次
+                                     "每黏", "每糊",
+                                     "每瓷", "每釉", "每塑", "每坯",
+                                     "每灰", "每圈", "每葉", "每環",
+                                     "每絨", "每簪", "每蕊", "每莖",
+                                     "每通", "每草", "每紐", "每襻",
+                                     "每錘", "每鍱"]) // Round257 corpus46 補每瓷／每釉／每塑／每坯／每灰／每圈／每葉／每環／每絨／每簪／每蕊／每莖／每通／每草／每紐／每襻／每錘／每鍱；Round253 corpus45 補每金／每鋪／每珠／每綉／每紗／每抽／每花／每填／每磚／每砌／每影／每鏤／每絲／每焊／每點／每彩／每黏／每糊；Round249 corpus44 補每雕／每鑿／每刻／每繪／每染／每漂／每貼／每剪／每織／每繞／每纏／每搗／每鋸／每銼／每鑲／每嵌／每磨／每拋；Round245 corpus43 補每梭／每緯／每經／每綜／每筘／每管／每線／每絞／每疋／每吋／每弦／每柱／每釘／每鈕／每扣／每針腳／每目／每格紋；Round241 corpus42 補每錠／每丸／每滴／每縷／每炷／每瓣／每截／每圓／每孔／每眼／每口／每尾／每峰／每嶺／每窩／每巢／每穴／每鬃；Round237 corpus41 補每擔／每摞／每挑／每垛／每堆／每桶／每盆／每碗／每盅／每甕／每倉／每壇／每庫／每艙／每格／每排／每列／每車；Round233 corpus40 補每顆／每對／每粒／每筐／每片／每袋／每石／每包／每段／每簍／每核／每扎／每貝／每疊／每枝／每碟／每棵／每團；Round229 corpus39 補每盞／每批／每壺／每組／每枚／每籮／每把／每捆／每幅／每屏／每匹／每筒／每托／每根／每樽／每頂／每紮；Round225 corpus38 補每牆／每尊／每束／每柄／每床／每盤；Round221 corpus37 補每框／每龕／每串／每盒／每沓／每方；Round217 corpus36 補每窯／每籠／每齣／每棚／每隊／每鼓／每軸／每架；Round213 corpus35 補每件／每籃／每道／每刀／每缸／每靶／每局／每航段；Round209 corpus34 補每株／每平方呎／每隻／每千針／每潛次／每面／每雙／每艘；Round205 corpus33 補每聯／每座／每爐／每航次／每層／每星期／每節／每檔；Round201 corpus32 補每個／每平方米／每瓶；Round197 corpus31 補每份／每網／每本；Round177 corpus26 補每箱／每名；Round181 corpus27 補每套；Round185 corpus28 補每支／每台／每頁／每程；Round189 corpus29 補每噸／每打／每塊／每卷／每呎／每碼／每磅／每公里／每度；Round193 corpus30 補每個月／每間／每板／每櫃／每公斤／每升／每用戶／每席位／每條／每場／每分店／每床位／每戶／每車次／每班次
                 ? ["每日", "每晚", "每堂", "每位", "每張",
                    "每罐", "每小時", "每小时",
                    "每部", "每次", "每箱", "每名",
@@ -8448,7 +8891,12 @@ enum BankMessageParser {
                                      "每紗", "每抽", "每花", "每填",
                                      "每磚", "每砌", "每影", "每鏤",
                                      "每絲", "每焊", "每點", "每彩",
-                                     "每黏", "每糊"] : [], -80), // Round253 corpus45 unit labels; Round249 corpus44 unit labels; Round245 corpus43 unit labels; Round241 corpus42
+                                     "每黏", "每糊",
+                                     "每瓷", "每釉", "每塑", "每坯",
+                                     "每灰", "每圈", "每葉", "每環",
+                                     "每絨", "每簪", "每蕊", "每莖",
+                                     "每通", "每草", "每紐", "每襻",
+                                     "每錘", "每鍱"] : [], -80), // Round257 corpus46 unit labels; Round253 corpus45 unit labels; Round249 corpus44 unit labels; Round245 corpus43 unit labels; Round241 corpus42
             (netPayKeywords, 40),
             // Overnight round65：外幣兌換「已兌換 USD…扣除
             // HKD…」入帳係港幣扣賬額，扣除喺度唔係分拆
@@ -23666,6 +24114,39 @@ enum BankMessageParser {
                                "試焊通知", "试焊通知",
                                "試翠通知", "试翠通知",
                                "試黏通知", "试黏通知"]),
+           containsAny(lower, ["後才收費", "后才收费",
+                               "後才收取", "后才收取",
+                               "後才付款", "后才付款",
+                               "後才扣款", "后才扣款"]),
+           containsAny(lower, ["再通知"]),
+           !completed {
+            return true
+        }
+        return false
+    }
+
+    /// Round257 corpus46：錢未郁狀態通知——試瓷／試堆／
+    /// 試灰／試蕊／試絨／試芯／試草／試扣／試鍱通知確認
+    /// 後才收費收取付款扣款、結果再通知（刻瓷試瓷、堆塑
+    /// 試堆、灰塑試灰、嵌瓷試蕊、絨花試絨、纏花試芯、
+    /// 通草試草、盤扣試扣、錘鍱試鍱，以前靜默入帳）。
+    /// 真完成字眼放行。
+    private static func isRound257PendingNotice(
+        _ lower: String
+    ) -> Bool {
+        let completed = containsAny(lower, [
+            "已存入", "已入賬", "已入帳", "已退回", "已扣除",
+            "已付款", "付款成功", "已繳付", "已缴付", "已放款",
+            "已扣款", "已收取", "已轉賬", "已转账"])
+        if containsAny(lower, ["試瓷通知", "试瓷通知",
+                               "試堆通知", "试堆通知",
+                               "試灰通知", "试灰通知",
+                               "試蕊通知", "试蕊通知",
+                               "試絨通知", "试绒通知",
+                               "試芯通知", "试芯通知",
+                               "試草通知", "试草通知",
+                               "試扣通知", "试扣通知",
+                               "試鍱通知", "试鍱通知"]),
            containsAny(lower, ["後才收費", "后才收费",
                                "後才收取", "后才收取",
                                "後才付款", "后才付款",

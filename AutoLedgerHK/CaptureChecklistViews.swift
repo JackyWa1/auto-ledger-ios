@@ -885,6 +885,12 @@ enum SplitCalculator {
     /// 以前逐份 round、最後一份補齊：hkdMinor=1 分三份會出負數份。
     static func proportionalShares(total: Int, partMinors: [Int], totalMinor: Int) -> [Int] {
         guard !partMinors.isEmpty else { return [] }
+        // P1: negative total (refund hkdMinor) shares keep the sign;
+        // previously returned zeros and the refund vanished on split.
+        if total < 0, total != Int.min, totalMinor > 0 {
+            return proportionalShares(total: -total, partMinors: partMinors,
+                                      totalMinor: totalMinor).map { -$0 }
+        }
         guard total > 0, totalMinor > 0 else {
             return Array(repeating: 0, count: partMinors.count)
         }
@@ -1216,7 +1222,8 @@ struct SplitTransactionView: View {
         // 原交易有原檔港幣金額（hkdMinor）／回贈就按比例分俾各項，
         // 最大餘數法總和必等於原值、唔出負數份（Round8）。
         let partMinors = finalParts.map(\.amountMinor)
-        let hkdShares = transaction.hkdMinor > 0
+        let hkdShares = transaction.hkdMinor != 0
+            && (transaction.hkdMinor > 0) == (transaction.amountMinor > 0)
             ? SplitCalculator.proportionalShares(total: transaction.hkdMinor, partMinors: partMinors, totalMinor: transaction.amountMinor)
             : []
         let cashbackShares = transaction.cashbackMinor > 0
@@ -1686,10 +1693,15 @@ enum CardRepaymentHelper {
     ) -> Bool {
         guard !AccountBalanceCalculator
             .isBlankAccountName(ruleName) else { return false }
+        let source = repaymentSourceAccountName(
+            ruleName: ruleName, hiddenAccounts: hiddenAccounts)
+        // P1: every preset source hidden -> fallback is a hidden
+        // account; recording would deduct a hidden account and mark
+        // paid. Refuse instead (no false paid).
+        guard !AccountBalanceCalculator.isHiddenAccount(
+            source, hiddenAccounts: hiddenAccounts) else { return false }
         return !AccountBalanceCalculator.matchesAccount(
-            repaymentSourceAccountName(
-                ruleName: ruleName,
-                hiddenAccounts: hiddenAccounts),
+            source,
             AccountBalanceCalculator.canonicalAccountName(ruleName))
     }
 
@@ -1949,8 +1961,29 @@ struct CardRepaymentBannerView: View {
             return
         }
         let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
-        guard balance > 0 else { return }
         let dueDate = CardRepaymentHelper.relevantDueDate(for: rule)
+        // P1 idempotent: a second tap / stale dialog must not record a
+        // second transfer or re-mark the cycle.
+        guard !CardRepaymentHelper.isPaid(rule: rule, dueDate: dueDate) else { return }
+        guard balance > 0 else {
+            errorText = AppLanguage.text(
+                "呢張卡今期冇結欠，唔使標記已還。",
+                "This card has no balance due this cycle, so there is nothing to mark paid.")
+            return
+        }
+        // P1: source must actually cover the owed amount; otherwise do
+        // not record a transfer the account cannot fund and do not
+        // mark the cycle paid.
+        let sourceName = CardRepaymentHelper
+            .repaymentSourceAccountName(ruleName: rule.name)
+        let sourceBalance = AccountBalanceCalculator.balanceMinor(
+            forAccount: sourceName, transactions: transactions)
+        guard sourceBalance >= balance else {
+            errorText = AppLanguage.text(
+                "來源戶口結餘唔夠還今期結欠，未記錄轉帳，亦未標記已還。請先入錢去來源戶口，或者手動記錄還款。",
+                "The source account balance does not cover this cycle's balance, so no transfer was recorded and the cycle was not marked paid. Top up the source account first, or record the repayment manually.")
+            return
+        }
         let transfer = LedgerTransaction(
             createdAt: Date(),
             amountMinor: balance,
@@ -1962,8 +1995,7 @@ struct CardRepaymentBannerView: View {
             needsReview: false,
             source: .manual,
             status: .confirmed,
-            accountName: CardRepaymentHelper
-                .repaymentSourceAccountName(ruleName: rule.name),
+            accountName: sourceName,
             note: AppLanguage.text("信用卡還款", "Credit card repayment")
         )
         transfer.destinationAccount = rule.name

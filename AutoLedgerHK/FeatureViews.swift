@@ -195,11 +195,13 @@ enum WidgetSnapshot {
                     // convertedMinor（讀顯示貨幣＋匯率表），
                     // 而 figures 係 widgetSignature 每次 body
                     // 求值都行。結果完全一致。
-                    let inToday = transaction.createdAt >= today
+                    // P1: future-dated rows not yet spent (today/week/month).
+                    let notFuture = transaction.createdAt <= reference
+                    let inToday = notFuture && transaction.createdAt >= today
                         && transaction.createdAt < tomorrow
-                    let inWeek = transaction.createdAt >= weekStart
+                    let inWeek = notFuture && transaction.createdAt >= weekStart
                         && transaction.createdAt < weekEnd
-                    let inMonth = transaction.createdAt >= monthStart
+                    let inMonth = notFuture && transaction.createdAt >= monthStart
                         && transaction.createdAt < nextMonth
                     let isRecentCandidate = transaction.createdAt <= reference
                         && (transaction.createdAt > recentDate
@@ -1108,6 +1110,46 @@ extension WidgetSnapshot.QueuedAction: Decodable {
                 mapped.append(String(scalar.value - 0x09E6))
             case 0x0E50...0x0E59:
                 mapped.append(String(scalar.value - 0x0E50))
+// Round259：其餘地區數字（老撾／高棉／
+            // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
+            // 數學／分段數字，MMK／KHR 金額日常寫法）
+            // 以前認唔到——金額成行跳過／編號跌哨兵。
+            case 0x0ED0...0x0ED9:
+                mapped.append(String(scalar.value - 0x0ED0))
+            case 0x17E0...0x17E9:
+                mapped.append(String(scalar.value - 0x17E0))
+            case 0x1040...0x1049:
+                mapped.append(String(scalar.value - 0x1040))
+            case 0x0F20...0x0F29:
+                mapped.append(String(scalar.value - 0x0F20))
+            case 0x1810...0x1819:
+                mapped.append(String(scalar.value - 0x1810))
+            case 0x0A66...0x0A6F:
+                mapped.append(String(scalar.value - 0x0A66))
+            case 0x0AE6...0x0AEF:
+                mapped.append(String(scalar.value - 0x0AE6))
+            case 0x0B66...0x0B6F:
+                mapped.append(String(scalar.value - 0x0B66))
+            case 0x0BE6...0x0BEF:
+                mapped.append(String(scalar.value - 0x0BE6))
+            case 0x0C66...0x0C6F:
+                mapped.append(String(scalar.value - 0x0C66))
+            case 0x0CE6...0x0CEF:
+                mapped.append(String(scalar.value - 0x0CE6))
+            case 0x0DE6...0x0DEF:
+                mapped.append(String(scalar.value - 0x0DE6))
+            case 0x1D7CE...0x1D7D7:
+                mapped.append(String(scalar.value - 0x1D7CE))
+            case 0x1D7D8...0x1D7E1:
+                mapped.append(String(scalar.value - 0x1D7D8))
+            case 0x1D7E2...0x1D7EB:
+                mapped.append(String(scalar.value - 0x1D7E2))
+            case 0x1D7EC...0x1D7F5:
+                mapped.append(String(scalar.value - 0x1D7EC))
+            case 0x1D7F6...0x1D7FF:
+                mapped.append(String(scalar.value - 0x1D7F6))
+            case 0x1FBF0...0x1FBF9:
+                mapped.append(String(scalar.value - 0x1FBF0))
             case 0x066C:
                 mapped.append(",")
             default:

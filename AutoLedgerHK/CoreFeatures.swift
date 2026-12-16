@@ -1595,7 +1595,13 @@ enum AccountBalanceCalculator {
         "bocom": "bocom", "airstar": "airstar",
         "華僑": "ocbc", "建銀": "ccbasia",
         "nanyang": "ncb", "pao": "paobank",
-        "paob": "paobank"
+        "paob": "paobank",
+        // Overnight round258 fuzz：中信銀行（國際）
+        // ／CNCBI 以前唔喺身份表（web 同步補），
+        // 同本體拆身份；卡照分開。
+        "cncbi": "cncbi",
+        "chinaciticbankinternational": "cncbi",
+        "中信國際": "cncbi", "中信銀行國際": "cncbi"
     ]
 
     /// 銀行身份 key（認唔到回 nil）。公司後綴逐層剝再
@@ -2701,7 +2707,11 @@ enum ForecastCalculator {
                 rules: recurringRules, direction: .income,
                 referenceDate: referenceDate)
         let currentMonth = LedgerFormat.month(byAdding: 0, to: referenceDate)
+        // P1: future-dated confirmed rows are not yet spent; remaining
+        // recurring already accounts for upcoming charges, counting
+        // both double-counts and lets a future row hijack forecast.
         let current = LedgerStats.confirmed(ledgerTransactions, in: currentMonth)
+            .filter { $0.createdAt <= referenceDate }
         let doubleCurrentExpense = LedgerStats.doubleTotal(
             current, direction: .expense)
         let doubleCurrentIncome = LedgerStats.doubleTotal(
@@ -3302,6 +3312,14 @@ enum NotificationHelper {
                     && !(0xFDD0...0xFDEF)
                         .contains(scalar.value)
                     && (scalar.value & 0xFFFE) != 0xFFFE
+                    // Round259：其餘 Cf 格式字元同身份表對齊
+                    && !(0x0600...0x0605).contains(scalar.value)
+                    && scalar.value != 0x06DD
+                    && scalar.value != 0x070F
+                    && !(0x0890...0x0891).contains(scalar.value)
+                    && scalar.value != 0x08E2
+                    && scalar.value != 0x110BD
+                    && scalar.value != 0x110CD
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -3410,7 +3428,9 @@ enum NotificationHelper {
             : (formatted.hasPrefix("HKD ")
                 ? "HK$" + String(formatted.dropFirst("HKD ".count))
                 : formatted)
-        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + displayMerchant(transaction.merchant)
+        // P1: lock-screen notification — hideBalances masks merchant too.
+        let detail = transaction.direction.localizedLabel + " " + amountText + "・"
+            + (FeatureStore.hideBalances ? "****" : displayMerchant(transaction.merchant))
         if transaction.status == .confirmed {
             let title = transaction.direction == .transfer
                 ? AppLanguage.text("轉賬已入帳", "Transfer recorded")
@@ -4017,7 +4037,7 @@ enum NotificationHelper {
                                              currencyCode: newTransaction.currencyCode)
             notify(
                 title: AppLanguage.text("異常消費提醒", "Unusual spending alert"),
-                body: displayMerchant(newTransaction.merchant) + AppLanguage.text(" 支出 ", " spent ") + (FeatureStore.hideBalances ? "****" : LedgerFormat.hkd(amountHKDMinor)) + AppLanguage.text("，請核對。", " — please check."),
+                body: (FeatureStore.hideBalances ? "****" : displayMerchant(newTransaction.merchant)) + AppLanguage.text(" 支出 ", " spent ") + (FeatureStore.hideBalances ? "****" : LedgerFormat.hkd(amountHKDMinor)) + AppLanguage.text("，請核對。", " — please check."),
                 identifier: "anomaly-" + anomalyID
             )
         }
@@ -4032,7 +4052,8 @@ enum NotificationHelper {
         // 只會令人以為啱啱嗰筆令佢超支。異常提醒喺上面，
         // 唔受呢個月份閘門影響。
         let month = LedgerFormat.month(byAdding: 0, to: Date())
-        guard LedgerFormat.isSameMonth(newTransaction.createdAt, as: month) else { return }
+        guard LedgerFormat.isSameMonth(newTransaction.createdAt, as: month),
+              newTransaction.createdAt <= Date() else { return }
         // Round143 fuzz：順手清走舊月份預算 marker
         // （見 staleBudgetAlertKeys），唔好無限累積。
         for staleKey in staleBudgetAlertKeys(
@@ -4055,6 +4076,7 @@ enum NotificationHelper {
             : newTransaction.ledgerName
         let confirmed = LedgerStats.confirmed(
             LedgerStats.inLedger(all, ledgerName: ledgerName), in: month)
+            .filter { $0.createdAt <= Date() }
         if hasMonthlyBudget {
             let expense = LedgerStats.total(confirmed, direction: .expense)
             // v4.1.6：LedgerStats.total 已經係顯示貨幣，預算（HKD 計）要先換算做顯示貨幣先比較。
@@ -4589,7 +4611,7 @@ private struct BackupFlexibleBool: Decodable {
             case "true", "yes", "on", "1", "1.0", "y",
                  "✓", "✔", "是", "有",
                  "啟用", "启用", "開", "开",
-                 "enabled", "enable", "active", "activate", "activated", // Round255 "t", "開啟",
+                 "enabled", "enable", "active", "activate", "activated", "t", "開啟", // Round259：還原 Round255 註解食咗嘅表尾
                  "开启", "開啓", "係", "真",
                  "開著", "开着", "開咗", "開住":
                 value = true
@@ -4944,6 +4966,13 @@ private struct BackupFlexibleDouble: Decodable {
                            "QATARIRIYALS", "QATARIRIYAL",
                            "MEXICAN PESOS", "MEXICAN PESO",
                            "MEXICANPESOS", "MEXICANPESO",
+                           // Round259：口語名／其餘符號前後綴。
+                           "歐羅", "欧罗", "英磅", "澳紙",
+                           "澳纸", "加紙", "加纸", "紐紙",
+                           "纽纸", "台紙", "台纸", "美鈔",
+                           "美钞", "美纸", "日紙", "日纸",
+                           "韓紙", "韩纸", "港纸", "₽",
+                           "₴", "₸", "₼", "₾", "֏", "₭", "₮",
                            "RENMINBI", "HKDOLLARS", "HKDOLLAR",
                            "USDOLLARS", "USDOLLAR",
                            "YUANS", "YUAN", "YENS", "YEN",
@@ -5117,6 +5146,13 @@ private struct BackupFlexibleDouble: Decodable {
                            "QATARIRIYALS", "QATARIRIYAL",
                            "MEXICAN PESOS", "MEXICAN PESO",
                            "MEXICANPESOS", "MEXICANPESO",
+                           // Round259：口語名／其餘符號前後綴。
+                           "歐羅", "欧罗", "英磅", "澳紙",
+                           "澳纸", "加紙", "加纸", "紐紙",
+                           "纽纸", "台紙", "台纸", "美鈔",
+                           "美钞", "美纸", "日紙", "日纸",
+                           "韓紙", "韩纸", "港纸", "₽",
+                           "₴", "₸", "₼", "₾", "֏", "₭", "₮",
                            "瑞典克朗", "挪威克朗",
                            "丹麥克朗", "丹麦克朗",
                            "捷克克朗", "科威特第納爾",
@@ -5593,6 +5629,13 @@ private struct BackupFlexibleMinor: Decodable {
                            "QATARIRIYALS", "QATARIRIYAL",
                            "MEXICAN PESOS", "MEXICAN PESO",
                            "MEXICANPESOS", "MEXICANPESO",
+                           // Round259：口語名／其餘符號前後綴。
+                           "歐羅", "欧罗", "英磅", "澳紙",
+                           "澳纸", "加紙", "加纸", "紐紙",
+                           "纽纸", "台紙", "台纸", "美鈔",
+                           "美钞", "美纸", "日紙", "日纸",
+                           "韓紙", "韩纸", "港纸", "₽",
+                           "₴", "₸", "₼", "₾", "֏", "₭", "₮",
                            "RENMINBI", "HKDOLLARS", "HKDOLLAR",
                            "USDOLLARS", "USDOLLAR",
                            "YUANS", "YUAN", "YENS", "YEN",
@@ -5768,6 +5811,13 @@ private struct BackupFlexibleMinor: Decodable {
                            "QATARIRIYALS", "QATARIRIYAL",
                            "MEXICAN PESOS", "MEXICAN PESO",
                            "MEXICANPESOS", "MEXICANPESO",
+                           // Round259：口語名／其餘符號前後綴。
+                           "歐羅", "欧罗", "英磅", "澳紙",
+                           "澳纸", "加紙", "加纸", "紐紙",
+                           "纽纸", "台紙", "台纸", "美鈔",
+                           "美钞", "美纸", "日紙", "日纸",
+                           "韓紙", "韩纸", "港纸", "₽",
+                           "₴", "₸", "₼", "₾", "֏", "₭", "₮",
                            "瑞典克朗", "挪威克朗",
                            "丹麥克朗", "丹麦克朗",
                            "捷克克朗", "科威特第納爾",
@@ -7631,9 +7681,10 @@ enum BackupHelper {
             }
         }
         assign(\.createdAt, item.createdAt)
-        assign(\.amountMinor, item.amountMinor == Int.min
-            ? FeatureStore.maxConvertedMinor
-            : min(FeatureStore.maxConvertedMinor, abs(item.amountMinor)))
+        // P1: preserve sign — negative refund must stay negative
+        // (abs() flipped it into a positive expense on restore).
+        assign(\.amountMinor, min(FeatureStore.maxConvertedMinor,
+            max(-FeatureStore.maxConvertedMinor, item.amountMinor)))
         let cleanCurrency = item.currencyCode
             .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         assign(\.currencyCode, cleanCurrency.isEmpty ? "HKD" : cleanCurrency)
@@ -7678,7 +7729,7 @@ enum BackupHelper {
                    direction: current.direction,
                    raw: item.destinationAccount))
         assign(\.hkdMinor,
-               min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0)))
+               min(FeatureStore.maxConvertedMinor, max(-FeatureStore.maxConvertedMinor, item.hkdMinor ?? 0)))
         assign(\.isTrashed, item.isTrashed)
         // 未刪但有 trashedAt 係矛盾狀態，清走；已刪冇時間就用
         // 備份時間／而家，保留期唔好一還原就到期俾永久刪除。
@@ -8129,7 +8180,7 @@ enum BackupHelper {
                 .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let transaction = LedgerTransaction(
                 createdAt: item.createdAt,
-                amountMinor: item.amountMinor == Int.min ? FeatureStore.maxConvertedMinor : min(FeatureStore.maxConvertedMinor, abs(item.amountMinor)),
+                amountMinor: min(FeatureStore.maxConvertedMinor, max(-FeatureStore.maxConvertedMinor, item.amountMinor)),
                 currencyCode: cleanCurrency.isEmpty ? "HKD" : cleanCurrency,
                 direction: TransactionDirection(rawValue: item.directionRaw) ?? .expense,
                 merchant: item.merchant,
@@ -8168,7 +8219,7 @@ enum BackupHelper {
             transaction.destinationAccount = restoredDestinationAccount(
                 direction: transaction.direction,
                 raw: item.destinationAccount)
-            transaction.hkdMinor = min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0))
+            transaction.hkdMinor = min(FeatureStore.maxConvertedMinor, max(-FeatureStore.maxConvertedMinor, item.hkdMinor ?? 0))
             transaction.isTrashed = item.isTrashed
             // Round6：isTrashed 但 trashedAt 係 nil（舊備份）以前
             // 一還原就俾 TrashHelper 當「刪咗好耐」即刻永久刪除；
@@ -10297,8 +10348,11 @@ enum StatementImporter {
         let incomeWords: Set<String> = [
             "cr", "credit", "deposit", "deposits", "refund",
             "refunds", "income", "incomes", "moneyin", "in",
+            "salary", "salaries", "wages", "interest", "dividend",
+            "dividends", "bonus", "cashback", "rebate",
             "貸方", "贷方", "貸", "贷", "收入", "存款", "存入",
-            "入款", "入賬", "入帳", "收入退款"
+            "入款", "入賬", "入帳", "收入退款", "薪金", "工資",
+            "工资", "利息", "股息", "獎金", "奖金", "回贈", "回赠"
         ]
         if expenseWords.contains(compact) { return .expense }
         if incomeWords.contains(compact) { return .income }
@@ -10567,6 +10621,16 @@ enum StatementImporter {
         }
         guard let finalAmount = amount else { return nil }
 
+        // P1: an explicit currency column we cannot recognise must not
+        // silently become HKD. Reject the row (counted as skipped).
+        if let currencyIndex = header.currency, currencyIndex < fields.count {
+            let rawCurrency = fields[currencyIndex]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawCurrency.isEmpty,
+               currencyCode(from: rawCurrency) == nil {
+                return nil
+            }
+        }
         var detectedCurrency = "HKD"
         if let currencyIndex = header.currency, currencyIndex < fields.count,
            let found = currencyCode(from: fields[currencyIndex]) {
@@ -10606,6 +10670,20 @@ enum StatementImporter {
             .folding(options: [.widthInsensitive], locale: nil)
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // P1: cancelled/failed/void/declined/reversed rows never moved
+        // money — skip them outright instead of importing as pending
+        // that could later be confirmed. Hold/authorized/processing
+        // stay pending via the status mapping below (not confirmed).
+        let compactStatus = statusText.filter { !$0.isWhitespace }
+        let deadStatusMarkers = [
+            "cancelled", "canceled", "cancel", "failed", "failure",
+            "void", "voided", "declined", "reversed", "reversal",
+            "chargeback", "已取消", "取消", "失敗", "失败", "作廢",
+            "作废", "退回", "沖正", "冲正", "拒付"
+        ]
+        if deadStatusMarkers.contains(where: { compactStatus.contains($0) }) {
+            return nil
+        }
         let cashbackValue = header.cashback.flatMap { index -> Double? in
             guard index < fields.count else { return nil }
             return amountValue(from: fields[index])?.value
@@ -16506,9 +16584,15 @@ enum LocalAIAnswer {
         // 停用同收入規則唔計），唔好將年費當月費。
         if isSubscriptionQuestion(query) {
             let monthlyRuleTotal = SubscriptionDueDate.monthlyTotalMinor(rules: FeatureStore.recurringRules)
-            let ruleCount = FeatureStore.recurringRules.filter { $0.enabled && $0.isExpenseRule }.count
+            let ruleCount = FeatureStore.recurringRules.filter {
+                $0.enabled && $0.isExpenseRule
+                    && !SubscriptionDueDate.isHiddenAccountRule($0)
+            }.count
             let subscriptionSpent = scoped
-                .filter { $0.category == .subscription && $0.direction == .expense }
+                .filter { $0.category == .subscription && $0.direction == .expense
+                    && !AccountBalanceCalculator.isHiddenAccount(
+                        AccountBalanceCalculator.isBlankAccountName($0.accountName)
+                            ? "現金" : $0.accountName) }
                 .reduce(0) {
                     FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
                 }

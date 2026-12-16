@@ -61,6 +61,14 @@ private enum CurrencyMinorUnits {
                     && !(0x80...0x9F).contains($0.value)
                     && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                     && ($0.value & 0xFFFE) != 0xFFFE
+                    // Round259：其餘 Cf 格式字元同身份表對齊
+                    && !(0x0600...0x0605).contains($0.value)
+                    && $0.value != 0x06DD
+                    && $0.value != 0x070F
+                    && !(0x0890...0x0891).contains($0.value)
+                    && $0.value != 0x08E2
+                    && $0.value != 0x110BD
+                    && $0.value != 0x110CD
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -250,6 +258,31 @@ private enum CurrencyMinorUnits {
             return "QAR"
         case "MEXICANPESO", "MEXICANPESOS",
              "墨西哥比索": return "MXN"
+        // Round259：港人口語貨幣名（歐羅／英磅／
+        // 澳紙／加紙／紐紙／台紙／美鈔／日紙／
+        // 韓紙＋簡體寫法，AI 守衛 Round130 一早
+        // 認）＋其餘貨幣符號（₽／₴／₸／₼／₾／
+        // ֏／₭／₮，AI 符號表一早認）以前存檔／
+        // 快照寫呢啲形認唔到——Widget／Watch 跌
+        // HKD、Watch context 成份拒收。真未知照舊。
+        case "歐羅", "欧罗": return "EUR"
+        case "英磅": return "GBP"
+        case "澳紙", "澳纸": return "AUD"
+        case "加紙", "加纸": return "CAD"
+        case "紐紙", "纽纸": return "NZD"
+        case "台紙", "台纸": return "TWD"
+        case "美鈔", "美钞", "美纸": return "USD"
+        case "日紙", "日纸": return "JPY"
+        case "韓紙", "韩纸": return "KRW"
+        case "港纸": return "HKD"
+        case "₽": return "RUB"
+        case "₴": return "UAH"
+        case "₸": return "KZT"
+        case "₼": return "AZN"
+        case "₾": return "GEL"
+        case "֏": return "AMD"
+        case "₭": return "LAK"
+        case "₮": return "MNT"
         default: return cleaned
         }
     }
@@ -457,6 +490,14 @@ struct WatchProvider: TimelineProvider {
                     && !(0x80...0x9F).contains($0.value)
                     && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                     && ($0.value & 0xFFFE) != 0xFFFE
+                    // Round259：其餘 Cf 格式字元同身份表對齊
+                    && !(0x0600...0x0605).contains($0.value)
+                    && $0.value != 0x06DD
+                    && $0.value != 0x070F
+                    && !(0x0890...0x0891).contains($0.value)
+                    && $0.value != 0x08E2
+                    && $0.value != 0x110BD
+                    && $0.value != 0x110CD
                     && !(0xFE00...0xFE0F)
                         .contains($0.value)
                     && !(0x2061...0x2064)
@@ -621,6 +662,14 @@ struct WatchProvider: TimelineProvider {
                             && !(0x80...0x9F).contains($0.value)
                             && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                             && ($0.value & 0xFFFE) != 0xFFFE
+                            // Round259：其餘 Cf 格式字元同身份表對齊
+                            && !(0x0600...0x0605).contains($0.value)
+                            && $0.value != 0x06DD
+                            && $0.value != 0x070F
+                            && !(0x0890...0x0891).contains($0.value)
+                            && $0.value != 0x08E2
+                            && $0.value != 0x110BD
+                            && $0.value != 0x110CD
                             && !(0xFE00...0xFE0F)
                                 .contains($0.value)
                             && !(0x2061...0x2064)
@@ -640,7 +689,7 @@ struct WatchProvider: TimelineProvider {
                 if ["false", "no", "off", "n",
                     "0", "0.0", "\u{5426}", "✗",
                     "✘", "冇", "無", "停用",
-                    "關", "关", "", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) { // Round247
+                    "關", "关", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) { // Round247 // P0: empty string removed, unknown/empty hide fails closed
                     return false
                 }
                 return true

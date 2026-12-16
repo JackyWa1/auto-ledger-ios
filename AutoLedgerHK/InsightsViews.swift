@@ -527,10 +527,13 @@ enum BudgetCalculator {
                   transaction.direction == .expense else { continue }
             // Round136 效能：只換算入到今月／今週／今日嘅
             // 支出，成個歷史舊支出唔好逐筆 convertedMinor。
+            // P1: future-dated rows must not hijack budget spent.
             let inMonth = transaction.createdAt >= monthStart
                 && transaction.createdAt < nextMonthStart
+                && transaction.createdAt <= referenceDate
             let inWeek = transaction.createdAt >= weekStart
                 && transaction.createdAt < tomorrowStart
+                && transaction.createdAt <= referenceDate
             let inToday = transaction.createdAt >= todayStart
                 && transaction.createdAt < tomorrowStart
             guard inMonth || inWeek || inToday else { continue }
@@ -1826,7 +1829,8 @@ enum WeeklySavingsCalculator {
             if date >= lastWeekStart, date < lastWeekElapsedEnd {
                 lastWeek += doubleMinor
             }
-            if date >= monthStart, date < nextMonthStart {
+            if date >= monthStart, date < nextMonthStart,
+               date < tomorrowStart {
                 monthExpense += doubleMinor
                 // 分類身份判定：categoryRaw 寫法變體（「 訂閱 」／
                 // 「订阅」／"Subscriptions"，備份還原）以前 exact
@@ -1839,7 +1843,13 @@ enum WeeklySavingsCalculator {
                 // 「訂閱服務」／「Subscription.」以前呢度三個
                 // exact 變體認唔到，訂閱總額少計，但分類
                 // 總額嗰邊歸訂閱，兩張卡對唔上。
+                // P1 privacy: hidden-account subscriptions excluded
+                // from weekly card total/count.
                 if minor > 0,
+                   !AccountBalanceCalculator.isHiddenAccount(
+                       AccountBalanceCalculator.isBlankAccountName(
+                           transaction.accountName)
+                           ? "現金" : transaction.accountName),
                    LedgerStats.categoryIdentityMatch(
                        raw: transaction.categoryRaw)
                        == .subscription {

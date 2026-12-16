@@ -94,6 +94,18 @@ enum CSVFieldGuard {
                 // 試算表剝走照行公式（同 web 同步）。
                 || (0xFDD0...0xFDEF).contains(scalar.value)
                 || (scalar.value & 0xFFFE) == 0xFFFE
+// Round259：其餘 Unicode Cf 格式字元
+                // （0600–0605／06DD／070F／0890–0891／
+                // 08E2／110BD／110CD）以前唔剝——sender
+                // 夾呢啲字元同冇夾當唔同來源、真重複俾
+                // 跨來源合併食咗，CSV 公式前綴同理。
+                || (0x0600...0x0605).contains(scalar.value)
+                || scalar.value == 0x06DD
+                || scalar.value == 0x070F
+                || (0x0890...0x0891).contains(scalar.value)
+                || scalar.value == 0x08E2
+                || scalar.value == 0x110BD
+                || scalar.value == 0x110CD
         }
     }
 
@@ -194,6 +206,64 @@ enum AmountTextNormalizer {
             case 0x0E50...0x0E59:
                 result.append(Character(
                     UnicodeScalar(scalar.value - 0x0E50 + 0x30)!))
+// Round259：其餘地區數字（老撾／高棉／
+            // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
+            // 數學／分段數字，MMK／KHR 金額日常寫法）
+            // 以前認唔到——金額成行跳過／編號跌哨兵。
+            case 0x0ED0...0x0ED9:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0ED0 + 0x30)!))
+            case 0x17E0...0x17E9:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x17E0 + 0x30)!))
+            case 0x1040...0x1049:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x1040 + 0x30)!))
+            case 0x0F20...0x0F29:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0F20 + 0x30)!))
+            case 0x1810...0x1819:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x1810 + 0x30)!))
+            case 0x0A66...0x0A6F:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0A66 + 0x30)!))
+            case 0x0AE6...0x0AEF:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0AE6 + 0x30)!))
+            case 0x0B66...0x0B6F:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0B66 + 0x30)!))
+            case 0x0BE6...0x0BEF:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0BE6 + 0x30)!))
+            case 0x0C66...0x0C6F:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0C66 + 0x30)!))
+            case 0x0CE6...0x0CEF:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0CE6 + 0x30)!))
+            case 0x0DE6...0x0DEF:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x0DE6 + 0x30)!))
+            case 0x1D7CE...0x1D7D7:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x1D7CE + 0x30)!))
+            case 0x1D7D8...0x1D7E1:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x1D7D8 + 0x30)!))
+            case 0x1D7E2...0x1D7EB:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x1D7E2 + 0x30)!))
+            case 0x1D7EC...0x1D7F5:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x1D7EC + 0x30)!))
+            case 0x1D7F6...0x1D7FF:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x1D7F6 + 0x30)!))
+            case 0x1FBF0...0x1FBF9:
+                result.append(Character(
+                    UnicodeScalar(scalar.value - 0x1FBF0 + 0x30)!))
             case 0x066B: result.append(".")
             case 0x066C: result.append(",")
             case 0x2010, 0x2011, 0x2012, 0x2013, 0x2014,
@@ -2159,6 +2229,15 @@ enum ChingCSVImporter {
                 continue
             }
             let hkdMinor = minorUnits(field(hkdCol), currencyCode: "HKD") ?? 0
+            // P1: unknown currency with no HKD equivalent would convert
+            // at a placeholder 1.0 rate; skip instead of guessing.
+            // Known = fallback rate table + normalised extra codes.
+            let knownCurrencyCodes = Set(FeatureStore.fallbackExchangeRates.keys)
+                .union(["RUB", "UAH", "KZT", "AZN", "GEL", "AMD", "LAK", "MNT"])
+            if !knownCurrencyCodes.contains(currencyCode), hkdMinor == 0 {
+                skippedCount += 1
+                continue
+            }
             let direction: TransactionDirection
             // Round64：中文 Type（收入／轉賬／轉帳）都要認，
             // 以前全部跌做支出，收入變支出、轉賬變支出。
@@ -2188,6 +2267,10 @@ enum ChingCSVImporter {
             switch typeKey {
             case "income", "incomes", "收入", "credit", "cr", "in",
                  "refund", "refunds", "退款", "收入退款",
+                 "salary", "salaries", "wages", "interest", "dividend",
+                 "dividends", "bonus", "cashback", "rebate",
+                 "薪金", "工資", "工资", "利息", "股息", "獎金",
+                 "奖金", "入賬", "入帳", "回贈", "回赠",
                  "deposit", "deposits", "存入", "存款":
                 direction = .income
             case "transfer", "transfers", "轉賬", "轉帳",
@@ -2558,6 +2641,31 @@ enum ChingCSVImporter {
             return "QAR"
         case "墨西哥比索", "MEXICANPESO",
              "MEXICANPESOS": return "MXN"
+        // Round259：港人口語貨幣名（歐羅／英磅／
+        // 澳紙／加紙／紐紙／台紙／美鈔／日紙／
+        // 韓紙＋簡體寫法，AI 守衛 Round130 一早
+        // 認）＋其餘貨幣符號（₽／₴／₸／₼／₾／
+        // ֏／₭／₮，AI 符號表一早認）以前存檔／
+        // 快照寫呢啲形認唔到——Widget／Watch 跌
+        // HKD、Watch context 成份拒收。真未知照舊。
+        case "歐羅", "欧罗": return "EUR"
+        case "英磅": return "GBP"
+        case "澳紙", "澳纸": return "AUD"
+        case "加紙", "加纸": return "CAD"
+        case "紐紙", "纽纸": return "NZD"
+        case "台紙", "台纸": return "TWD"
+        case "美鈔", "美钞", "美纸": return "USD"
+        case "日紙", "日纸": return "JPY"
+        case "韓紙", "韩纸": return "KRW"
+        case "港纸": return "HKD"
+        case "₽": return "RUB"
+        case "₴": return "UAH"
+        case "₸": return "KZT"
+        case "₼": return "AZN"
+        case "₾": return "GEL"
+        case "֏": return "AMD"
+        case "₭": return "LAK"
+        case "₮": return "MNT"
         // Round239：其餘支援貨幣英文長名（澳元／
         // 加元／新加坡元／紐元／菲律賓比索／
         // 印尼盾／越南盾／印度盧比，AI／收據
@@ -3274,6 +3382,34 @@ enum ChingCSVImporter {
             ("QATARIRIYAL", ["QAR"]),
             ("MEXICANPESOS", ["MXN"]),
             ("MEXICANPESO", ["MXN"]),
+            // Round259：口語名／其餘符號標記同貨幣欄對齊。
+            ("歐羅", ["EUR"]),
+            ("欧罗", ["EUR"]),
+            ("英磅", ["GBP"]),
+            ("澳紙", ["AUD"]),
+            ("澳纸", ["AUD"]),
+            ("加紙", ["CAD"]),
+            ("加纸", ["CAD"]),
+            ("紐紙", ["NZD"]),
+            ("纽纸", ["NZD"]),
+            ("台紙", ["TWD"]),
+            ("台纸", ["TWD"]),
+            ("美鈔", ["USD"]),
+            ("美钞", ["USD"]),
+            ("美纸", ["USD"]),
+            ("日紙", ["JPY"]),
+            ("日纸", ["JPY"]),
+            ("韓紙", ["KRW"]),
+            ("韩纸", ["KRW"]),
+            ("港纸", ["HKD"]),
+            ("₽", ["RUB"]),
+            ("₴", ["UAH"]),
+            ("₸", ["KZT"]),
+            ("₼", ["AZN"]),
+            ("₾", ["GEL"]),
+            ("֏", ["AMD"]),
+            ("₭", ["LAK"]),
+            ("₮", ["MNT"]),
             ("AUSTRALIANDOLLARS", ["AUD"]),
             ("AUSTRALIANDOLLAR", ["AUD"]),
             ("CANADIANDOLLARS", ["CAD"]),

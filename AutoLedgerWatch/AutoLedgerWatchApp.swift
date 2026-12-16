@@ -64,6 +64,14 @@ private enum CurrencyMinorUnits {
                     && !(0x80...0x9F).contains($0.value)
                     && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                     && ($0.value & 0xFFFE) != 0xFFFE
+                    // Round259：其餘 Cf 格式字元同身份表對齊
+                    && !(0x0600...0x0605).contains($0.value)
+                    && $0.value != 0x06DD
+                    && $0.value != 0x070F
+                    && !(0x0890...0x0891).contains($0.value)
+                    && $0.value != 0x08E2
+                    && $0.value != 0x110BD
+                    && $0.value != 0x110CD
                     && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
@@ -253,6 +261,31 @@ private enum CurrencyMinorUnits {
             return "QAR"
         case "MEXICANPESO", "MEXICANPESOS",
              "墨西哥比索": return "MXN"
+        // Round259：港人口語貨幣名（歐羅／英磅／
+        // 澳紙／加紙／紐紙／台紙／美鈔／日紙／
+        // 韓紙＋簡體寫法，AI 守衛 Round130 一早
+        // 認）＋其餘貨幣符號（₽／₴／₸／₼／₾／
+        // ֏／₭／₮，AI 符號表一早認）以前存檔／
+        // 快照寫呢啲形認唔到——Widget／Watch 跌
+        // HKD、Watch context 成份拒收。真未知照舊。
+        case "歐羅", "欧罗": return "EUR"
+        case "英磅": return "GBP"
+        case "澳紙", "澳纸": return "AUD"
+        case "加紙", "加纸": return "CAD"
+        case "紐紙", "纽纸": return "NZD"
+        case "台紙", "台纸": return "TWD"
+        case "美鈔", "美钞", "美纸": return "USD"
+        case "日紙", "日纸": return "JPY"
+        case "韓紙", "韩纸": return "KRW"
+        case "港纸": return "HKD"
+        case "₽": return "RUB"
+        case "₴": return "UAH"
+        case "₸": return "KZT"
+        case "₼": return "AZN"
+        case "₾": return "GEL"
+        case "֏": return "AMD"
+        case "₭": return "LAK"
+        case "₮": return "MNT"
         default: return cleaned
         }
     }
@@ -363,6 +396,46 @@ enum WatchAmountParser {
                 mapped.append(String(scalar.value - 0x09E6))
             case 0x0E50...0x0E59:
                 mapped.append(String(scalar.value - 0x0E50))
+// Round259：其餘地區數字（老撾／高棉／
+            // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
+            // 數學／分段數字，MMK／KHR 金額日常寫法）
+            // 以前認唔到——金額成行跳過／編號跌哨兵。
+            case 0x0ED0...0x0ED9:
+                mapped.append(String(scalar.value - 0x0ED0))
+            case 0x17E0...0x17E9:
+                mapped.append(String(scalar.value - 0x17E0))
+            case 0x1040...0x1049:
+                mapped.append(String(scalar.value - 0x1040))
+            case 0x0F20...0x0F29:
+                mapped.append(String(scalar.value - 0x0F20))
+            case 0x1810...0x1819:
+                mapped.append(String(scalar.value - 0x1810))
+            case 0x0A66...0x0A6F:
+                mapped.append(String(scalar.value - 0x0A66))
+            case 0x0AE6...0x0AEF:
+                mapped.append(String(scalar.value - 0x0AE6))
+            case 0x0B66...0x0B6F:
+                mapped.append(String(scalar.value - 0x0B66))
+            case 0x0BE6...0x0BEF:
+                mapped.append(String(scalar.value - 0x0BE6))
+            case 0x0C66...0x0C6F:
+                mapped.append(String(scalar.value - 0x0C66))
+            case 0x0CE6...0x0CEF:
+                mapped.append(String(scalar.value - 0x0CE6))
+            case 0x0DE6...0x0DEF:
+                mapped.append(String(scalar.value - 0x0DE6))
+            case 0x1D7CE...0x1D7D7:
+                mapped.append(String(scalar.value - 0x1D7CE))
+            case 0x1D7D8...0x1D7E1:
+                mapped.append(String(scalar.value - 0x1D7D8))
+            case 0x1D7E2...0x1D7EB:
+                mapped.append(String(scalar.value - 0x1D7E2))
+            case 0x1D7EC...0x1D7F5:
+                mapped.append(String(scalar.value - 0x1D7EC))
+            case 0x1D7F6...0x1D7FF:
+                mapped.append(String(scalar.value - 0x1D7F6))
+            case 0x1FBF0...0x1FBF9:
+                mapped.append(String(scalar.value - 0x1FBF0))
             case 0x066B, 0x3002:
                 mapped.append(".")
             case 0x066C:
@@ -386,7 +459,11 @@ enum WatchAmountParser {
                  0xE0000...0xE007F,
                  0xE0100...0xE01EF,
                  // Round255：noncharacters 同身份表對齊。
-                 0xFDD0...0xFDEF:
+                 0xFDD0...0xFDEF,
+                 // Round259：其餘 Cf 格式字元。
+                 0x0600...0x0605, 0x06DD, 0x070F,
+                 0x0890...0x0891, 0x08E2,
+                 0x110BD, 0x110CD:
                 break
             case let v where (v & 0xFFFE) == 0xFFFE:
                 break
@@ -955,6 +1032,14 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                     && !(0x80...0x9F).contains($0.value)
                     && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                     && ($0.value & 0xFFFE) != 0xFFFE
+                    // Round259：其餘 Cf 格式字元同身份表對齊
+                    && !(0x0600...0x0605).contains($0.value)
+                    && $0.value != 0x06DD
+                    && $0.value != 0x070F
+                    && !(0x0890...0x0891).contains($0.value)
+                    && $0.value != 0x08E2
+                    && $0.value != 0x110BD
+                    && $0.value != 0x110CD
                     && !(0xFE00...0xFE0F)
                         .contains($0.value)
                     && !(0x2061...0x2064)
@@ -1015,6 +1100,14 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                     && !(0x80...0x9F).contains($0.value)
                     && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                     && ($0.value & 0xFFFE) != 0xFFFE
+                    // Round259：其餘 Cf 格式字元同身份表對齊
+                    && !(0x0600...0x0605).contains($0.value)
+                    && $0.value != 0x06DD
+                    && $0.value != 0x070F
+                    && !(0x0890...0x0891).contains($0.value)
+                    && $0.value != 0x08E2
+                    && $0.value != 0x110BD
+                    && $0.value != 0x110CD
                     && !(0xFE00...0xFE0F)
                         .contains($0.value)
                     && !(0x2061...0x2064)
@@ -1146,6 +1239,14 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                         && !(0x80...0x9F).contains($0.value)
                         && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                         && ($0.value & 0xFFFE) != 0xFFFE
+                        // Round259：其餘 Cf 格式字元同身份表對齊
+                        && !(0x0600...0x0605).contains($0.value)
+                        && $0.value != 0x06DD
+                        && $0.value != 0x070F
+                        && !(0x0890...0x0891).contains($0.value)
+                        && $0.value != 0x08E2
+                        && $0.value != 0x110BD
+                        && $0.value != 0x110CD
                         && !(0xFE00...0xFE0F)
                             .contains($0.value)
                         && !(0x2061...0x2064)
@@ -1164,7 +1265,7 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             // 認唔到照舊 fail-closed。
             if ["false", "no", "off", "n", "0",
                 "0.0", "\u{5426}", "✗", "✘",
-                "冇", "無", "停用", "關", "关", "", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"]
+                "冇", "無", "停用", "關", "关", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"] // P0: empty string removed, unknown/empty hide fails closed
                 .contains(text) { // Round247
                 return false
             }
@@ -1236,6 +1337,14 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                         && !(0x80...0x9F).contains($0.value)
                         && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                         && ($0.value & 0xFFFE) != 0xFFFE
+                        // Round259：其餘 Cf 格式字元同身份表對齊
+                        && !(0x0600...0x0605).contains($0.value)
+                        && $0.value != 0x06DD
+                        && $0.value != 0x070F
+                        && !(0x0890...0x0891).contains($0.value)
+                        && $0.value != 0x08E2
+                        && $0.value != 0x110BD
+                        && $0.value != 0x110CD
                 }))
                 .folding(options: [.widthInsensitive],
                          locale: nil)
@@ -1250,7 +1359,7 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
             return ["true", "yes", "on", "y",
                     "1", "1.0", "是", "有", "✓",
                     "✔", "啟用", "启用", "開",
-                    "开", "enabled", "enable", "active", "activate", "activated", // Round255 "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"].contains(text) // Round247
+                    "开", "enabled", "enable", "active", "activate", "activated", "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"].contains(text) // Round247；Round259 還原表尾
         }
         return false
     }
@@ -1466,6 +1575,14 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                             && !(0x80...0x9F).contains($0.value)
                             && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
                             && ($0.value & 0xFFFE) != 0xFFFE
+                            // Round259：其餘 Cf 格式字元同身份表對齊
+                            && !(0x0600...0x0605).contains($0.value)
+                            && $0.value != 0x06DD
+                            && $0.value != 0x070F
+                            && !(0x0890...0x0891).contains($0.value)
+                            && $0.value != 0x08E2
+                            && $0.value != 0x110BD
+                            && $0.value != 0x110CD
                     }))
                     .folding(options: [.widthInsensitive],
                              locale: nil)
@@ -1482,7 +1599,7 @@ final class WatchSessionHelper: NSObject, WCSessionDelegate {
                 if ["true", "yes", "on", "y",
                     "1", "1.0", "\u{662F}", "有",
                     "✓", "✔", "啟用", "启用",
-                    "開", "开", "enabled", "enable", "active", "activate", "activated", // Round255 "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"].contains(text) { // Round247
+                    "開", "开", "enabled", "enable", "active", "activate", "activated", "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"].contains(text) { // Round247；Round259 還原表尾
                     return true
                 }
                 if ["false", "no", "off", "n",
