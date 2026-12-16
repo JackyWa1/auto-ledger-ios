@@ -243,6 +243,31 @@ enum CurrencyMinorUnits {
             return "QAR"
         case "MEXICANPESO", "MEXICANPESOS",
              "墨西哥比索": return "MXN"
+        // Round259：港人口語貨幣名（歐羅／英磅／
+        // 澳紙／加紙／紐紙／台紙／美鈔／日紙／
+        // 韓紙＋簡體寫法，AI 守衛 Round130 一早
+        // 認）＋其餘貨幣符號（₽／₴／₸／₼／₾／
+        // ֏／₭／₮，AI 符號表一早認）以前存檔／
+        // 快照寫呢啲形認唔到——Widget／Watch 跌
+        // HKD、Watch context 成份拒收。真未知照舊。
+        case "歐羅", "欧罗": return "EUR"
+        case "英磅": return "GBP"
+        case "澳紙", "澳纸": return "AUD"
+        case "加紙", "加纸": return "CAD"
+        case "紐紙", "纽纸": return "NZD"
+        case "台紙", "台纸": return "TWD"
+        case "美鈔", "美钞", "美纸": return "USD"
+        case "日紙", "日纸": return "JPY"
+        case "韓紙", "韩纸": return "KRW"
+        case "港纸": return "HKD"
+        case "₽": return "RUB"
+        case "₴": return "UAH"
+        case "₸": return "KZT"
+        case "₼": return "AZN"
+        case "₾": return "GEL"
+        case "֏": return "AMD"
+        case "₭": return "LAK"
+        case "₮": return "MNT"
         default: return cleaned
         }
     }
@@ -1182,6 +1207,18 @@ enum LedgerSearch {
             // noncharacter 唔認泛稱。
             || (0xFDD0...0xFDEF).contains(scalar.value)
             || (scalar.value & 0xFFFE) == 0xFFFE
+// Round259：其餘 Unicode Cf 格式字元
+            // （0600–0605／06DD／070F／0890–0891／
+            // 08E2／110BD／110CD）以前唔剝——sender
+            // 夾呢啲字元同冇夾當唔同來源、真重複俾
+            // 跨來源合併食咗，CSV 公式前綴同理。
+            || (0x0600...0x0605).contains(scalar.value)
+            || scalar.value == 0x06DD
+            || scalar.value == 0x070F
+            || (0x0890...0x0891).contains(scalar.value)
+            || scalar.value == 0x08E2
+            || scalar.value == 0x110BD
+            || scalar.value == 0x110CD
     }
 
     static func strippingInvisibleFormatCharacters(
@@ -1210,6 +1247,28 @@ enum LedgerSearch {
             case 0x0966...0x096F: return scalar.value - 0x0966
             case 0x09E6...0x09EF: return scalar.value - 0x09E6
             case 0x0E50...0x0E59: return scalar.value - 0x0E50
+// Round259：其餘地區數字（老撾／高棉／
+            // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
+            // 數學／分段數字，MMK／KHR 金額日常寫法）
+            // 以前認唔到——金額成行跳過／編號跌哨兵。
+            case 0x0ED0...0x0ED9: return scalar.value - 0x0ED0
+            case 0x17E0...0x17E9: return scalar.value - 0x17E0
+            case 0x1040...0x1049: return scalar.value - 0x1040
+            case 0x0F20...0x0F29: return scalar.value - 0x0F20
+            case 0x1810...0x1819: return scalar.value - 0x1810
+            case 0x0A66...0x0A6F: return scalar.value - 0x0A66
+            case 0x0AE6...0x0AEF: return scalar.value - 0x0AE6
+            case 0x0B66...0x0B6F: return scalar.value - 0x0B66
+            case 0x0BE6...0x0BEF: return scalar.value - 0x0BE6
+            case 0x0C66...0x0C6F: return scalar.value - 0x0C66
+            case 0x0CE6...0x0CEF: return scalar.value - 0x0CE6
+            case 0x0DE6...0x0DEF: return scalar.value - 0x0DE6
+            case 0x1D7CE...0x1D7D7: return scalar.value - 0x1D7CE
+            case 0x1D7D8...0x1D7E1: return scalar.value - 0x1D7D8
+            case 0x1D7E2...0x1D7EB: return scalar.value - 0x1D7E2
+            case 0x1D7EC...0x1D7F5: return scalar.value - 0x1D7EC
+            case 0x1D7F6...0x1D7FF: return scalar.value - 0x1D7F6
+            case 0x1FBF0...0x1FBF9: return scalar.value - 0x1FBF0
             default: return nil
             }
         }
@@ -1951,7 +2010,11 @@ enum TransactionImporter {
                 finalCategory = .transport
             }
             var customName = ""
-            if let learned = FeatureStore.learned(for: finalMerchant) {
+            // v4.1.194：已學規則唔覆寫轉賬／付款方式商戶（八達通→餐飲）
+            let _learnedOk194 = finalDirection != .transfer
+                && !["八達通", "octopus", "樂悠咭", "joyyou"].contains(finalMerchant.lowercased())
+            var _learnedConflict194 = false
+            if _learnedOk194, let learned = FeatureStore.learned(for: finalMerchant) {
                 if let learnedCategory = ExpenseCategory(rawValue: learned.categoryRaw) {
                     finalCategory = learnedCategory
                 } else {
@@ -1963,6 +2026,16 @@ enum TransactionImporter {
                     finalAccount = learned.accountName
                 }
             }
+            if !_learnedOk194, let _l = FeatureStore.learned(for: finalMerchant),
+               ExpenseCategory(rawValue: _l.categoryRaw) != nil,
+               ExpenseCategory(rawValue: _l.categoryRaw) != finalCategory {
+                _learnedConflict194 = true
+            }
+            // v4.1.194 (r686)：擷取入隱藏戶口要待確認，唔好靜靜雞
+            // 入咗淨資產唔計嘅戶口似唔見錢。
+            let _hidden194 = AccountBalanceCalculator.isHiddenAccount(finalAccount)
+                || (!destinationAccount.isEmpty
+                    && AccountBalanceCalculator.isHiddenAccount(destinationAccount))
             // OvernightD：自動確認唔可以繞過「請核對」，亦只限支出——
             // parser 標咗唔肯定、或者方向係收入／轉賬（退款／增值
             // 判錯方向嗰種），一律入待確認俾用戶睇，信任商戶／細額
@@ -1971,7 +2044,7 @@ enum TransactionImporter {
                 merchant: finalMerchant,
                 amountMinor: parsed.amountMinor,
                 currencyCode: parsed.currencyCode,
-                needsReview: parsed.needsReview,
+                needsReview: parsed.needsReview || _learnedConflict194 || _hidden194,
                 direction: finalDirection
             )
             let transaction = LedgerTransaction(
@@ -1984,7 +2057,7 @@ enum TransactionImporter {
                 sender: sender,
                 rawMessage: message,
                 fingerprint: parsed.fingerprint,
-                needsReview: parsed.needsReview && !autoConfirm,
+                needsReview: (parsed.needsReview || _learnedConflict194 || _hidden194) && !autoConfirm,
                 source: source,
                 status: autoConfirm ? .confirmed : .pending,
                 accountName: finalAccount
@@ -2965,7 +3038,18 @@ extension TransactionImporter {
         var finalCategory = category
         var finalAccount = accountName
         var customName = ""
-        if let learned = FeatureStore.learned(for: merchant) {
+        let _learnedOk194b = direction != .transfer
+            && !["八達通", "octopus", "樂悠咭", "joyyou"].contains(merchant.lowercased())
+        var _learnedConflict194b = false
+        if !_learnedOk194b, let _l = FeatureStore.learned(for: merchant),
+           ExpenseCategory(rawValue: _l.categoryRaw) != nil,
+           ExpenseCategory(rawValue: _l.categoryRaw) != finalCategory {
+            _learnedConflict194b = true
+        }
+        let _hidden194b = AccountBalanceCalculator.isHiddenAccount(finalAccount)
+            || (!destinationAccount.isEmpty
+                && AccountBalanceCalculator.isHiddenAccount(destinationAccount))
+        if _learnedOk194b, let learned = FeatureStore.learned(for: merchant) {
             if let learnedCategory = ExpenseCategory(rawValue: learned.categoryRaw) {
                 finalCategory = learnedCategory
             } else {
@@ -2983,7 +3067,7 @@ extension TransactionImporter {
             merchant: merchant,
             amountMinor: amountMinor,
             currencyCode: currencyCode,
-            needsReview: needsReview,
+            needsReview: needsReview || _learnedConflict194b || _hidden194b,
             direction: direction
         )
         let transaction = LedgerTransaction(
@@ -2997,7 +3081,7 @@ extension TransactionImporter {
             sender: sender,
             rawMessage: rawMessage,
             fingerprint: fingerprint,
-            needsReview: needsReview && !autoConfirm,
+            needsReview: (needsReview || _learnedConflict194b || _hidden194b) && !autoConfirm,
             source: .shortcut,
             status: autoConfirm ? .confirmed : .pending,
             accountName: finalAccount
@@ -3852,7 +3936,23 @@ extension TransactionImporter {
                         "crypto account",
                         "virtual card",
                         "supplementary card",
-                        "principal card"
+                        "principal card",
+                        // Round259：其餘泛稱戶口（禮品／
+                        // 儲值／會員卡、積分／里數／
+                        // 交通卡、帳戶寫法變體）以前唔
+                        // 喺表——keeper 唔升級跟實名，
+                        // candidate 反而當實名蓋走現金。
+                        "禮品卡", "儲值卡", "會員卡",
+                        "積分卡", "積分戶口", "積分帳戶",
+                        "里數戶口", "里數帳戶", "交通卡",
+                        "外幣帳戶", "港元帳戶", "港幣帳戶",
+                        "美元帳戶", "企業帳戶", "學生帳戶",
+                        "青年帳戶", "兒童帳戶", "數碼帳戶",
+                        "網上帳戶", "gift card",
+                        "stored value card",
+                        "membership card",
+                        "points account",
+                        "miles account", "transit card"
                     ]
                     let existingKey = LedgerSearch
                         .identityKey(existing.accountName)

@@ -6572,7 +6572,106 @@ enum BackupRestoreMode {
     case overwrite
 }
 
+struct BackupPreview194 {
+    var transactionCount: Int
+    var trashedCount: Int
+    var exportedAt: Date?
+    var version: Int
+    var isSingleLedgerScope: Bool
+}
+
 enum BackupHelper {
+    /// v4.1.194 (r687)：還原確認前先驗證＋預覽。exportedAt
+    /// 解唔到跌 epoch 0 當未知日期，唔好顯示 1970。單帳本檔
+    /// 筆數跟還原實際範圍（宣告帳本）計。
+    static func preview(data: Data) -> BackupPreview194? {
+        guard let backup = decodeBackupFile(data: data),
+              backup.version >= 1,
+              backup.version <= supportedBackupVersion,
+              backup.transactions.count <= maxBackupTransactions else {
+            return nil
+        }
+        var items = backup.transactions
+        if backup.isSingleLedgerScope {
+            let declared = backup.ledgers.filter {
+                !FeatureStore.normalizedLedgerName($0).isEmpty
+            }
+            items = items.filter { item in
+                declared.contains {
+                    FeatureStore.ledgerMatches(item.ledgerName, $0)
+                }
+            }
+        }
+        let exported = backup.exportedAt.timeIntervalSince1970 > 0
+            ? backup.exportedAt : nil
+        return BackupPreview194(
+            transactionCount: items.count,
+            trashedCount: items.filter { $0.isTrashed }.count,
+            exportedAt: exported,
+            version: backup.version,
+            isSingleLedgerScope: backup.isSingleLedgerScope)
+    }
+
+    private static var preRestoreUndoURL: URL? {
+        guard let dir = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let folder = dir.appendingPathComponent("Meowneys", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("pre-restore-undo.json")
+    }
+
+    static var hasPreRestoreUndo: Bool {
+        guard let url = preRestoreUndoURL else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// 還原前存全量快照做 undo。寫唔到就 return false，
+    /// caller 取消還原（fail-closed）。
+    @MainActor
+    static func savePreRestoreUndo(context: ModelContext) -> Bool {
+        guard let url = preRestoreUndoURL,
+              let existing = try? context.fetch(
+                FetchDescriptor<LedgerTransaction>()),
+              let data = makeBackupData(
+                transactions: existing, scope: .allLedgers) else {
+            return false
+        }
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// 用還原前快照覆寫還原，並將目前狀態換入 undo 位。
+    /// 注意：壞還原新插入、快照冇嘅交易唔會自動刪（覆寫
+    /// 語意唔刪備份外交易），訊息會講明。
+    @MainActor
+    static func restorePreRestoreUndo(context: ModelContext) -> String {
+        guard let url = preRestoreUndoURL,
+              let data = try? Data(contentsOf: url) else {
+            return AppLanguage.text(
+                "冇還原前快照可以復原。",
+                "There is no pre-restore snapshot to undo to.")
+        }
+        let current = (try? context.fetch(
+            FetchDescriptor<LedgerTransaction>())).flatMap {
+            makeBackupData(transactions: $0, scope: .allLedgers)
+        }
+        let result = restore(data: data, context: context, mode: .overwrite)
+        if let current = current {
+            try? current.write(
+                to: url, options: [.atomic, .completeFileProtection])
+        }
+        return result + AppLanguage.text(
+            "（已用還原前快照覆寫設定同相同交易；之前還原新加入、快照冇嘅交易唔會自動刪，請自行檢查。）",
+            " (Settings and matching transactions were overwritten from the pre-restore snapshot; transactions newly added by the earlier restore are not auto-deleted — please check.)")
+    }
+
     /// 而家支援嘅最高備份檔版本；版本大過呢個就唔還原。
     static let supportedBackupVersion = 4
     /// Overnight round27：備份檔大小／筆數上限。以前揀咩檔

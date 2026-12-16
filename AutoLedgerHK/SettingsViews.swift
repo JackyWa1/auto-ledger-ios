@@ -179,6 +179,7 @@ enum CSVExportRange: String, CaseIterable, Identifiable {
     case lastMonth
     case last30Days
     case custom
+    case all
 
     var id: String { rawValue }
 
@@ -188,6 +189,7 @@ enum CSVExportRange: String, CaseIterable, Identifiable {
         case .lastMonth: return AppLanguage.text("上個月", "Last month")
         case .last30Days: return AppLanguage.text("最近30日", "Last 30 days")
         case .custom: return AppLanguage.text("自訂日期", "Custom dates")
+        case .all: return AppLanguage.text("全部日期", "All dates")
         }
     }
 }
@@ -207,6 +209,8 @@ enum CSVExporter {
                          customEnd: Date,
                          calendar: Calendar = .current) -> [LedgerTransaction] {
         switch range {
+        case .all:
+            return transactions
         case .thisMonth:
             let start = LedgerFormat.startOfMonth(now)
             let end = LedgerFormat.month(byAdding: 1, to: now)
@@ -667,7 +671,7 @@ Text(t("付款方式第 \(pair.offset + 1) 名：\(DisplayNames.localized(pair.e
 .lineLimit(2)
 .fixedSize(horizontal: false, vertical: true)
 }
-Text(t("共 \(transactions.count) 筆交易（包括待確認，唔包垃圾桶；CSV 包全部帳本，帳本欄有寫明）。帳目資料儲喺部機，建議定期匯出 CSV 備份。", "\(transactions.count) transactions in total (including pending, excluding Trash; the CSV covers all ledgers — see the ledger column). Your ledger is stored on this device — export a CSV backup regularly."))
+Text(t("匯出範圍：\(exportRange.label)，匯出 \(exportFilteredTransactions.count)／共 \(transactions.count) 筆（包括待確認同隱藏戶口 \(exportHiddenCount) 筆，唔包垃圾桶；包全部帳本，帳本欄有寫明）。", "Export range: \(exportRange.label) — exporting \(exportFilteredTransactions.count) of \(transactions.count) transactions (including pending and \(exportHiddenCount) hidden-account rows, excluding Trash; all ledgers, see the ledger column)."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(3)
@@ -753,6 +757,14 @@ exportURL = nil
 exportURL = nil
 }
 }
+}
+
+private var exportHiddenCount: Int {
+exportFilteredTransactions.filter {
+AccountBalanceCalculator.isHiddenAccount($0.accountName)
+|| (!$0.destinationAccount.isEmpty
+&& AccountBalanceCalculator.isHiddenAccount($0.destinationAccount))
+}.count
 }
 
 private var exportFilteredTransactions: [LedgerTransaction] {

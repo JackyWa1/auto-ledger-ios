@@ -2720,6 +2720,8 @@ struct BackupView: View {
     @State private var message = ""
     @State private var pendingRestoreData: Data? = nil
     @State private var showingRestoreChoice = false
+    @State private var pendingRestorePreviewText = ""
+    @State private var hasPreRestoreUndo = BackupHelper.hasPreRestoreUndo
 
     // v4.1.6：備份只包目前帳本嘅交易，唔包其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
@@ -2750,6 +2752,12 @@ struct BackupView: View {
             Section(AppLanguage.text("還原 / 共享帳本", "Restore / Shared Ledger", code: appLanguage)) {
                 Button(AppLanguage.text("匯入備份檔…", "Import Backup File…", code: appLanguage)) {
                     showingImporter = true
+                }
+                if hasPreRestoreUndo {
+                    Button(AppLanguage.text("復原還原前資料", "Undo Last Restore", code: appLanguage)) {
+                        message = BackupHelper.restorePreRestoreUndo(context: modelContext)
+                        hasPreRestoreUndo = BackupHelper.hasPreRestoreUndo
+                    }
                 }
                 Text(AppLanguage.text("揀咗備份檔之後會問你「合併定覆寫」：合併係交易去重加入，設定只合併唔覆寫；覆寫係同指紋交易用備份檔嘅編輯取代（金額／商戶／狀態／刪除等照備份），新交易加入，設定全部用備份檔嘅值取代；備份以外嘅交易唔會刪。共享帳本做法：將備份檔傳畀屋企人（AirDrop/訊息/iCloud Drive 共享資料夾），對方喺度匯入就會合併，重複交易自動略過。證書簽名版用唔到 CloudKit 即時同步，所以用檔案共享代替，唔使開帳戶。", "After you pick a backup file, you'll be asked \"Merge or overwrite?\": Merge adds transactions with duplicates skipped and merges settings without overwriting them; Overwrite replaces matching transactions with the backup's edits (amount, merchant, status, deletion and so on), adds new ones, and replaces all settings with the backup's values; transactions not in the backup are not deleted. To share a ledger: send the backup file to family (AirDrop, Messages, or a shared iCloud Drive folder). When they import it here, transactions merge and duplicates are skipped automatically. The certificate-signed build can't use CloudKit live sync, so file sharing is used instead — no account needed.", code: appLanguage))
                     .font(.caption)
@@ -2788,15 +2796,26 @@ struct BackupView: View {
             }
             Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {
                 pendingRestoreData = nil
+                pendingRestorePreviewText = ""
             }
         } message: {
-            Text(AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：同指紋交易用備份檔嘅編輯取代，新交易加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗；備份以外嘅交易唔會刪。單帳本共享檔例外：揀覆寫都只覆寫交易編輯，設定只合併，唔會清走你嘅設定。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: matching transactions are replaced with the backup's edits, new ones are added, and all settings are replaced with the backup's values — your current settings will be lost. Transactions not in the backup are not deleted. Exception: for a single-ledger shared file, Overwrite only replaces transaction edits — settings are merged, never cleared.", code: appLanguage))
+            Text(pendingRestorePreviewText + AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：同指紋交易用備份檔嘅編輯取代，新交易加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗；備份以外嘅交易唔會刪。單帳本共享檔例外：揀覆寫都只覆寫交易編輯，設定只合併，唔會清走你嘅設定。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: matching transactions are replaced with the backup's edits, new ones are added, and all settings are replaced with the backup's values — your current settings will be lost. Transactions not in the backup are not deleted. Exception: for a single-ledger shared file, Overwrite only replaces transaction edits — settings are merged, never cleared.", code: appLanguage))
         }
     }
 
     private func restorePending(mode: BackupRestoreMode) {
         guard let data = pendingRestoreData else { return }
         pendingRestoreData = nil
+        pendingRestorePreviewText = ""
+        // v4.1.194：還原前先存 undo 快照，存唔到就取消還原。
+        guard BackupHelper.savePreRestoreUndo(context: modelContext) else {
+            message = AppLanguage.text(
+                "存唔到還原前快照，為免冇得復原，已取消還原，現有數據冇變。",
+                "Could not save a pre-restore snapshot, so the restore was cancelled and your data is unchanged.",
+                code: appLanguage)
+            return
+        }
+        hasPreRestoreUndo = true
         message = BackupHelper.restore(data: data, context: modelContext, mode: mode)
     }
 
@@ -2856,7 +2875,53 @@ struct BackupView: View {
                     code: appLanguage)
                 return
             }
-            // v4.1.6：唔喺呢度直接還原，先存起等用戶喺確認對話揀「合併」定「覆寫」。
+            // v4.1.194 (r687)：確認前先驗證，壞檔唔出覆寫對話；
+            // 對話顯示筆數／匯出日期／空檔同舊檔警告。
+            guard let preview = BackupHelper.preview(data: data) else {
+                message = AppLanguage.text(
+                    "檔案格式唔啱，唔係本 app 嘅備份檔，冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。",
+                    "File format doesn't match — this isn't a backup file from this app, so nothing was restored. Please choose a backup exported from Meowneys.",
+                    code: appLanguage)
+                return
+            }
+            var lines: [String] = []
+            lines.append(AppLanguage.text(
+                "備份檔有 \(preview.transactionCount) 筆交易（包括垃圾桶 \(preview.trashedCount) 筆）；你而家有 \(transactions.count) 筆。",
+                "The backup has \(preview.transactionCount) transactions (including \(preview.trashedCount) trashed); you currently have \(transactions.count).",
+                code: appLanguage))
+            if let exportedAt = preview.exportedAt {
+                let formatter = DateFormatter()
+                formatter.dateStyle = .medium
+                formatter.timeStyle = .short
+                lines.append(AppLanguage.text(
+                    "備份匯出日期：\(formatter.string(from: exportedAt))。",
+                    "Backup exported: \(formatter.string(from: exportedAt)).",
+                    code: appLanguage))
+                if exportedAt < Date().addingTimeInterval(-30 * 86_400) {
+                    lines.append(AppLanguage.text(
+                        "警告：呢份備份超過 30 日，可能好舊。",
+                        "Warning: this backup is over 30 days old.",
+                        code: appLanguage))
+                }
+                if exportedAt > Date().addingTimeInterval(86_400) {
+                    lines.append(AppLanguage.text(
+                        "警告：備份日期係未來，檔案可能有問題。",
+                        "Warning: the backup date is in the future.",
+                        code: appLanguage))
+                }
+            } else {
+                lines.append(AppLanguage.text(
+                    "警告：備份檔冇匯出日期，唔知有幾舊。",
+                    "Warning: the backup has no export date.",
+                    code: appLanguage))
+            }
+            if preview.transactionCount == 0 {
+                lines.append(AppLanguage.text(
+                    "警告：呢份備份係空嘅（0 筆交易），覆寫可能清走設定！",
+                    "Warning: this backup is empty (0 transactions); overwriting may clear settings!",
+                    code: appLanguage))
+            }
+            pendingRestorePreviewText = lines.joined(separator: "\n") + "\n\n"
             pendingRestoreData = data
             showingRestoreChoice = true
         case .failure(let error):

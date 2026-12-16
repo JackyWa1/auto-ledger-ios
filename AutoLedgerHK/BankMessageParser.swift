@@ -94,8 +94,17 @@ enum BankMessageParser {
         // 等真交易唔會因為 footer 字眼成條被忽略；刪剩嘅先再判斷係咪 OTP。
         // Overnight round118：港幣中文數字金額（港幣五百元）
         // 先轉做 HKD 500.00，唔好因為冇阿拉伯數字就搵唔到金額。
+        // v4.1.194：OCR 空格金額「HKD 1 28.50」唔好變 HK$1；
+        // 參考編號貼貨幣代碼唔好變天文數字金額。
+        let _ocrFixed = trimmedMessage
+            .replacingOccurrences(
+                of: "(HKD|HK\\$|US\\$|\\$)\\s*(\\d)\\s(\\d{2}\\.\\d{2})",
+                with: "$1 $2$3", options: .regularExpression)
+            .replacingOccurrences(
+                of: "(參考編號|訂單編號)\\s*[:：]?\\s*(HKD|HK\\$|USD|\\$)?\\s*[A-Za-z0-9-]{6,}",
+                with: "參考編號", options: .regularExpression)
         let message = normalizingChineseCurrencyAmount(
-            strippingFooter(trimmedMessage))
+            strippingFooter(_ocrFixed))
         if message.isEmpty {
             if containsAny(trimmedMessage.lowercased(), otpKeywords) {
                 return (.ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored")), .otp)
@@ -186,6 +195,12 @@ enum BankMessageParser {
         // 執行、分期首期已扣賬）唔會俾吞。
         if isBankFintechNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係銀行／電子錢包狀態通知，未有實際交易，已忽略", "Looks like a bank / e-wallet status notice — ignored")), .failedOrDue)
+        }
+        // v4.1.194 (r685/686)：FPS 登記限額／PIN 裝置綁定／QR
+        // 過期待確認／自動增值設定處理中／回贈過期／pending
+        // hold／pre-approved／收款請求，錢未郁唔入帳。
+        if isV194LifecycleNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係登記／保安／QR／自動增值設定狀態通知，未有實際交易，已忽略", "Looks like a registration / security / QR / auto-top-up setting notice — ignored")), .failedOrDue)
         }
         // Overnight round57 (h) 政府公共／醫療／教育／物業
         // 租金／強積金薪酬未郁錢通知：津貼資格可獲未申請、
@@ -1088,6 +1103,7 @@ enum BankMessageParser {
             && !lower.contains("信用卡")
         let isRepaymentOrTopUp = !friendRepaymentReceived
             && !isOctopusFareWithReloadSetting(lower)
+            && !isOctopusFare(lower)
             && (lower.contains("還款") || lower.contains("增值")
             || lower.contains("充值")
             || eWallet == .topUp || eWallet == .withdraw
@@ -3997,9 +4013,7 @@ enum BankMessageParser {
         // (1b) 八達通扣款係車費支出，唔係增值轉賬（「八達通
         // 扣款 HK$0.50（轉乘優惠後）」「八達通扣款 HK$12.50，
         // 餘額 HK$-5，請盡快增值」以前跌做轉賬待確認）。
-        if lower.contains("八達通"), lower.contains("扣款"),
-           !containsAny(lower, ["增值成功", "已增值",
-                                "自動增值成功"]) {
+        if isOctopusFare(lower) {
             direction = .expense
             directionAmbiguous = false
         }
@@ -4140,6 +4154,46 @@ enum BankMessageParser {
                 directionAmbiguous = false
             }
         }
+        // v4.1.194 方向覆寫（r685/686 + 493-688 掃描）
+        if containsAny(lower, ["支付成功", "付款成功", "已付款", "已支付"]),
+           containsAny(lower, ["收款方", "收款人"]),
+           !containsAny(lower, ["已收款", "已收到", "收款成功"]) {
+            direction = .expense; directionAmbiguous = false
+        } else if lower.contains("付款戶口"), lower.contains("收款戶口"),
+                  containsAny(lower, ["轉賬成功", "轉帳成功"]) {
+            direction = .transfer; directionAmbiguous = true
+        } else if containsAny(lower, ["簽賬", "簽帳", "消費", "付款成功", "支付成功", "已付款", "已支付"]),
+                  containsAny(lower, ["退款保障", "可全額退款", "可退款", "退款保證"]),
+                  !containsAny(lower, ["已退款", "退款已", "已退回", "退款成功"]) {
+            direction = .expense; directionAmbiguous = false
+        } else if containsAny(lower, ["已支付", "已付款", "已轉賬", "已轉帳"]),
+                  containsAny(lower, ["俾你", "畀你", "予你", "入你的錢包", "入你錢包"]) {
+            direction = .income; directionAmbiguous = false
+        } else if containsAny(lower, ["轉數快", "fps", "payme"]),
+                  lower.contains("+") {
+            direction = .income; directionAmbiguous = false
+        } else if containsAny(lower, ["現金回贈", "回贈", "返現", "cashback", "cash back"]),
+                  containsAny(lower, ["已到賬", "已到帳", "已存入", "已入賬", "已入帳", "credited"]),
+                  !containsAny(lower, ["簽賬", "簽帳", "消費", "付款成功", "支付成功", "card payment", "will be credited"]) {
+            direction = .income; directionAmbiguous = false
+        } else if containsAny(lower, ["自動增值", "自動充值", "auto top-up", "auto top up"]),
+                  containsAny(lower, ["已付款", "已支付", "付款成功", "支付成功"]),
+                  containsAny(lower, ["予", "俾", "畀"]) {
+            direction = .expense; directionAmbiguous = false
+        } else if containsAny(lower, ["自動增值", "自動充值", "auto top-up", "auto top up"]),
+                  containsAny(lower, ["完成", "成功", "completed", "已由", "已從", "moved from", "轉入"]),
+                  !containsAny(lower, ["失敗", "failed"]) {
+            direction = .transfer; directionAmbiguous = false
+        } else if lower.contains("payment"),
+                  containsAny(lower, ["applied to your credit card", "applied to your card", "posted to your credit card", "posted to your card"]) {
+            direction = .transfer; directionAmbiguous = false
+        } else if lower.contains("refund"),
+                  containsAny(lower, ["issued", "posted", "applied", "back to your card", "back to card", "credited"]),
+                  !containsAny(lower, ["will be", "pending", "申請"]) {
+            direction = .income; directionAmbiguous = false
+        } else if lower.contains("rent"), lower.contains("credited to your account") {
+            direction = .income; directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -4187,7 +4241,7 @@ enum BankMessageParser {
         } else if isFoodDeliveryMerchant && direction == .expense {
             category = .dining
         }
-        if octopusTopUp {
+        if octopusTopUp || isOctopusFare(lower) {
             category = .transport
         }
         // Round24：投資交易分類固定「其他」，唔俾商戶名／全文
@@ -5325,7 +5379,14 @@ enum BankMessageParser {
         ("银联", "銀聯"), ("二维码", "二維碼"),
         ("云闪付", "雲閃付"), ("转数快", "轉數快"),
         // Overnight round4 A6：花呗／借呗簡體，呗唔喺逐字表。
-        ("花呗", "花唄"), ("借呗", "借唄")
+        ("花呗", "花唄"), ("借呗", "借唄"),
+        // v4.1.194 簡體 fold 補齊（r685/686）
+        ("到账", "到賬"), ("实付", "實付"), ("还款", "還款"),
+        ("登记", "登記"), ("绑定", "綁定"), ("设备", "裝置"),
+        ("密码", "密碼"), ("零钱", "零錢"), ("自动充值", "自動充值"),
+        ("已过期", "已過期"), ("拦截", "攔截"), ("异常", "異常"),
+        ("解冻", "解凍"), ("收款请求", "收款請求"),
+        ("请确认", "請確認"), ("工资", "工資"), ("八达通", "八達通")
     ]
 
     /// 無歧義簡體字 → 繁體字逐字表（每項啱啱兩個字：簡體＋
@@ -8039,6 +8100,61 @@ enum BankMessageParser {
                                     "增值已完成", "top-up successful"])
     }
 
+    /// v4.1.194：八達通車費描述（巴士：HK$7.20＋新餘額）係支出，
+    /// 唔係增值。完成式增值贏車費描述，裸「請盡快增值」唔贏。
+    static func isOctopusFare(_ lower: String) -> Bool {
+        guard containsAny(lower, ["八達通", "octopus", "樂悠咭", "joyyou"]) else { return false }
+        if containsAny(lower, ["增值成功", "已增值", "自動增值成功", "top-up successful"]) {
+            return false
+        }
+        let fareLabel = containsAny(lower, [
+            "巴士：", "巴士:", "港鐵：", "港鐵:", "地鐵：", "小巴：", "小巴:",
+            "電車：", "電車:", "渡輪：", "渡輪:", "的士：", "的士:",
+            "bus:", "mtr:", "minibus:", "ferry:", "tram:"])
+        let fareWords = containsAny(lower, ["車費", "船費", "票價", "扣款", "扣賬"])
+        let balanceLine = containsAny(lower, ["新餘額", "餘額為", "餘額为", "new balance", "已扣除"])
+        return fareLabel || (fareWords && (balanceLine || lower.contains("扣款") || lower.contains("扣賬")))
+    }
+
+    /// v4.1.194 lifecycle 守衛（r685/686）
+    static func isV194LifecycleNotice(_ lower: String) -> Bool {
+        let genuineDone = containsAny(lower, ["已存入", "已入賬", "已入帳", "已到賬", "已到帳", "已退回", "已收到", "credited", "posted"])
+            || (lower.contains("settled") && !lower.contains("not been settled") && !lower.contains("not settled"))
+            || (containsAny(lower, ["付款成功", "支付成功", "已付款", "已支付"])
+                && !containsAny(lower, ["請確認", "待確認"]))
+        if genuineDone { return false }
+        if containsAny(lower, ["轉數快", "fps"]),
+           containsAny(lower, ["登記", "識別碼", "proxy", "預設收款"]),
+           containsAny(lower, ["成功", "完成", "取消", "待驗證", "阻止", "registered", "removed", "registration"]) { return true }
+        if containsAny(lower, ["pin", "密碼", "裝置綁定", "device binding", "新裝置"]),
+           containsAny(lower, ["更改", "修改", "重設", "綁定", "changed", "removed", "待驗證", "失敗", "申請"]) { return true }
+        if containsAny(lower, ["二維碼", "qr"]), containsAny(lower, ["已過期", "expired"]) { return true }
+        if containsAny(lower, ["已掃描", "scanned"]), containsAny(lower, ["請確認", "please confirm"]) { return true }
+        if containsAny(lower, ["自動增值", "自動充值", "auto top-up", "auto top up", "auto-top-up"]),
+           containsAny(lower, ["已啟用", "設定", "setting", "處理中", "pending", "processing", "尚未完成", "尚未", "低於", "falls below"]),
+           !containsAny(lower, ["增值完成", "充值成功", "增值成功", "top-up completed", "已增值", "已充值"]) { return true }
+        if containsAny(lower, ["現金回贈", "回贈", "返現", "cashback", "cash back"]),
+           containsAny(lower, ["已過期", "expired", "被取消", "冇款項存入"]) { return true }
+        if containsAny(lower, ["pending authorisation", "pending authorization", "authorisation hold", "authorization hold", "hold has not been settled"]) { return true }
+        if containsAny(lower, ["pre-approved", "pre approved", "預先批核"]),
+           containsAny(lower, ["貸款", "loan", "額度"]) { return true }
+        if lower.contains("收款請求") { return true }
+        if containsAny(lower, ["解凍成功", "凍結", "frozen", "unfrozen"]),
+           containsAny(lower, ["額度", "限額", "恢復"]) { return true }
+        if containsAny(lower, ["境外異常", "異常交易"]),
+           containsAny(lower, ["攔截", "未扣款"]) { return true }
+        if containsAny(lower, ["請確認是否", "confirm whether", "was it you"]),
+           containsAny(lower, ["未確認前", "不會扣賬", "will not be charged"]) { return true }
+        if containsAny(lower, ["將於", "三日後", "日後", "稍後"]),
+           containsAny(lower, ["自動續購", "續購", "自動續費"]),
+           !containsAny(lower, ["已扣除", "已付款", "付款成功"]) { return true }
+        if containsAny(lower, ["支付失敗", "付款失敗", "未能扣除", "未能扣賬"]),
+           !containsAny(lower, ["已扣除", "已扣賬", "付款成功", "支付成功"]) { return true }
+        if containsAny(lower, ["基金轉換", "再投資", "reinvest"]),
+           containsAny(lower, ["無現金", "no cash", "未有現金"]) { return true }
+        return false
+    }
+
     static func isOctopusTopUp(merchant: String, message: String) -> Bool {
         // Round65：八达通增值等簡體寫法先正規化做八達通增值。
         let merchant = normalizingSimplifiedChinese(merchant)
@@ -8058,6 +8174,10 @@ enum BankMessageParser {
         let compact = String(combined.filter { $0.isLetter || $0.isNumber })
         if compact.contains("ocloctopus") {
             return true
+        }
+        // v4.1.194：車費描述贏裸增值字眼／Wallet 證據
+        if isOctopusFare(lower) {
+            return false
         }
         // Round19：樂悠咭係長者八達通，增值同八達通增值一樣係
         // 轉賬唔係消費（用樂悠咭俾車費／買嘢冇增值字眼唔中）。
