@@ -1334,9 +1334,8 @@ enum AIMarkdown {
                    let close = trimmed.firstIndex(of: "]") {
                     let rest = trimmed[trimmed.index(after: close)...]
                     if rest.hasPrefix(":") {
-                        let name = String(trimmed[
-                            trimmed.index(trimmed.startIndex, offsetBy: 2)
-                                ..<close])
+                        let nameStart = trimmed.index(trimmed.startIndex, offsetBy: 2)
+                        let name = String(trimmed[nameStart..<close])
                         kept.append(name + "：" + String(rest.dropFirst())
                             .trimmingCharacters(in: .whitespaces))
                         continue

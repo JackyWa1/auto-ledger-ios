@@ -339,12 +339,13 @@ enum AmountTextNormalizer {
         }
         var converted = token
         converted.replaceSubrange(lastComma...lastComma, with: ".")
+        let dotIndex = converted.lastIndex(of: ".")!
+        let headRange = converted.startIndex..<dotIndex
         converted = converted
             .replacingOccurrences(of: isEuropean ? "." : ",",
                                   with: "",
                                   options: [],
-                                  range: converted.startIndex
-                                      ..< converted.lastIndex(of: ".")!)
+                                  range: headRange)
         return text.replacingCharacters(in: range, with: converted)
     }
 }
