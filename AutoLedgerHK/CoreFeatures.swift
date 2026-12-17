@@ -4305,12 +4305,22 @@ enum RecurringGenerator {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         var changed = false
+        var seenRuleIDs = Set<String>()
+        var totalGenerated = 0
 
         for index in rules.indices {
             let rule = rules[index]
+            // v4.1.197 防彈：重複 rule ID 只行第一條，唔好
+            // 損壞備份倒出幾倍交易／無限推進。
+            if !rule.id.isEmpty {
+                if seenRuleIDs.contains(rule.id) { continue }
+                seenRuleIDs.insert(rule.id)
+            }
+            if totalGenerated >= 500 { break }
             // Round51：淨零寬／格式字元商戶名 trim 完唔空，
             // 以前照產生一筆睇唔到商戶名嘅待確認。
             guard rule.enabled, rule.amountMinor > 0,
+                  rule.amountMinor <= 100_000_000_000,
                   !LedgerSearch.strippingInvisibleFormatCharacters(rule.merchant)
                     .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { continue }
@@ -4318,6 +4328,10 @@ enum RecurringGenerator {
             let frequency = ["daily", "weekly", "monthly", "bimonthly", "yearly"]
                 .contains(rawFrequency) ? rawFrequency : "monthly"
             let anchor = SubscriptionDueDate.anchorDay(for: rule, calendar: calendar)
+            if let nextDate = rule.nextDate {
+                let year = calendar.component(.year, from: nextDate)
+                if year < 1970 || year > 2100 { continue }
+            }
             let cap: Int
             switch frequency {
             case "daily": cap = 366
@@ -4353,11 +4367,14 @@ enum RecurringGenerator {
                                 byAdding: .day, value: -(cap - 1) * step,
                                 to: lastDue) ?? due
                         }
-                        while due <= today {
+                        var guardIterations = 0
+                        while due <= today && guardIterations < cap + 5 {
                             periods.append((due: due, suffix: dayKey(due, calendar: calendar)))
-                            guard let next = calendar.date(byAdding: .day, value: step, to: due)
+                            guard let next = calendar.date(byAdding: .day, value: step, to: due),
+                                  next > due
                             else { break }
                             due = next
+                            guardIterations += 1
                         }
                     }
                     finalNextDate = due
@@ -4424,8 +4441,11 @@ enum RecurringGenerator {
                 }
                 var cursor = start
                 var nextCycleDue: Date? = nil
-                while cursor.year < currentYear
-                    || (cursor.year == currentYear && cursor.month <= currentMonth) {
+                var guardIterations = 0
+                while guardIterations < cap + 5
+                    && (cursor.year < currentYear
+                    || (cursor.year == currentYear && cursor.month <= currentMonth)) {
+                    guardIterations += 1
                     guard let due = clampedDate(
                         year: cursor.year, month: cursor.month,
                         anchorDay: anchor, calendar: calendar) else { break }
@@ -4489,6 +4509,7 @@ enum RecurringGenerator {
             }
 
             if periods.isEmpty { continue }
+            totalGenerated += periods.count
             for period in periods {
                 let fingerprint = "recurring-" + rule.id + "-" + period.suffix
                 let descriptor = FetchDescriptor<LedgerTransaction>(

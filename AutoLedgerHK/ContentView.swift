@@ -8,23 +8,90 @@ import LocalAuthentication
 /// 通知授權），先俾用戶入到 app 匯出備份，再由用戶
 /// 撳掣返正常模式。正常啟動完成（畫面出咗 3 秒）就清
 /// 標記，唔會誤觸。數據唔會俾人刪。
+enum StartupStage: String, CaseIterable, Identifiable {
+    case ledgerUI, widgetQueue, trashCleanup, recurring
+    case cardReminders, widgetSnapshot, watch, notifications
+    var id: String { rawValue }
+    func label(code: String) -> String {
+        switch self {
+        case .ledgerUI: return AppLanguage.text("只開帳目頁", "Ledger UI only", code: code)
+        case .widgetQueue: return AppLanguage.text("Widget 排隊動作", "Widget queued actions", code: code)
+        case .trashCleanup: return AppLanguage.text("垃圾桶清理", "Trash cleanup", code: code)
+        case .recurring: return AppLanguage.text("定期交易產生", "Recurring generation", code: code)
+        case .cardReminders: return AppLanguage.text("信用卡提醒", "Card reminders", code: code)
+        case .widgetSnapshot: return AppLanguage.text("Widget 快照", "Widget snapshot", code: code)
+        case .watch: return AppLanguage.text("Watch 連接", "Watch connection", code: code)
+        case .notifications: return AppLanguage.text("通知授權", "Notification authorization", code: code)
+        }
+    }
+}
+
 enum StartupGuard {
     static let markerKey = "startupLaunchInProgress"
     static let safeModeKey = "startupSafeMode"
+    static let diagnosticKey = "startupDiagnosticLedgerOnly"
+    static let lastStartedKey = "startupLastStartedStage"
+    static let lastCompletedKey = "startupLastCompletedStage"
+    static let completedStagesKey = "startupCompletedStages"
 
-    /// App init 叫一次。回 true = 上次啟動未完成，今次安全模式。
     @discardableResult
     static func beginLaunch(
         defaults: UserDefaults = .standard
     ) -> Bool {
         let previousIncomplete = defaults.bool(forKey: markerKey)
+        if !previousIncomplete {
+            defaults.removeObject(forKey: lastStartedKey)
+            defaults.removeObject(forKey: lastCompletedKey)
+            defaults.removeObject(forKey: completedStagesKey)
+        }
         defaults.set(true, forKey: markerKey)
         defaults.set(previousIncomplete, forKey: safeModeKey)
+        defaults.set(false, forKey: diagnosticKey)
+        defaults.synchronize()
         return previousIncomplete
     }
 
     static var isSafeMode: Bool {
         UserDefaults.standard.bool(forKey: safeModeKey)
+    }
+    static var isDiagnosticLedgerOnly: Bool {
+        UserDefaults.standard.bool(forKey: diagnosticKey)
+    }
+    static var backgroundJobsSuppressed: Bool {
+        isSafeMode || isDiagnosticLedgerOnly
+    }
+    static func setDiagnosticLedgerOnly(_ value: Bool) {
+        UserDefaults.standard.set(value, forKey: diagnosticKey)
+        UserDefaults.standard.synchronize()
+    }
+    static var lastStartedStage: StartupStage? {
+        UserDefaults.standard.string(forKey: lastStartedKey)
+            .flatMap(StartupStage.init(rawValue:))
+    }
+    static var lastCompletedStage: StartupStage? {
+        UserDefaults.standard.string(forKey: lastCompletedKey)
+            .flatMap(StartupStage.init(rawValue:))
+    }
+    static var completedStages: [StartupStage] {
+        (UserDefaults.standard.stringArray(forKey: completedStagesKey) ?? [])
+            .compactMap(StartupStage.init(rawValue:))
+    }
+    static func recordStarted(_ stage: StartupStage) {
+        UserDefaults.standard.set(stage.rawValue, forKey: lastStartedKey)
+        UserDefaults.standard.synchronize()
+    }
+    static func recordCompleted(_ stage: StartupStage) {
+        let defaults = UserDefaults.standard
+        defaults.set(stage.rawValue, forKey: lastCompletedKey)
+        var done = defaults.stringArray(forKey: completedStagesKey) ?? []
+        if !done.contains(stage.rawValue) { done.append(stage.rawValue) }
+        defaults.set(done, forKey: completedStagesKey)
+        defaults.synchronize()
+    }
+    static func run(_ stage: StartupStage, _ work: () -> Void) {
+        recordStarted(stage)
+        work()
+        recordCompleted(stage)
     }
 
     static func markLaunchCompleted(
@@ -32,6 +99,8 @@ enum StartupGuard {
     ) {
         defaults.set(false, forKey: markerKey)
         defaults.set(false, forKey: safeModeKey)
+        defaults.set(false, forKey: diagnosticKey)
+        defaults.synchronize()
     }
 }
 
@@ -157,6 +226,9 @@ struct ContentView: View {
     @State private var didEvaluateOnboarding = false
     // v4.1.196：上次啟動未完成入安全模式。
     @State private var startupSafeMode = StartupGuard.isSafeMode
+    @State private var showingSafeBackup = false
+    @State private var completedStages = StartupGuard.completedStages
+    @Environment(\.modelContext) private var modelContext
 
     /// 外觀設定對應嘅 colorScheme：深色固定深色，淺色固定淺色，跟隨系統就由系統決定。
     private var preferredScheme: ColorScheme? {
@@ -221,7 +293,9 @@ struct ContentView: View {
             // v4.1.196：畫面穩定出咗 3 秒先算啟動完成；
             // 期間 crash，下次開 app 入安全模式。
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if !startupSafeMode {
+            if StartupGuard.isDiagnosticLedgerOnly {
+                StartupGuard.recordCompleted(.ledgerUI)
+            } else if !startupSafeMode {
                 StartupGuard.markLaunchCompleted()
             }
         }
@@ -266,44 +340,134 @@ struct ContentView: View {
         }
     }
 
-    /// v4.1.196 安全模式畫面：唔讀交易、唔行背景工作，
-    /// 淨係俾用戶確認數據仲喺度同返正常模式。
+    /// v4.1.197 安全模式：匯出備份＋分段啟動診斷。
     private var startupSafeModeScreen: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
-            VStack(spacing: 16) {
-                Image(systemName: "shield.fill")
-                    .font(.system(size: 48))
-                    .foregroundStyle(Theme.accent)
-                    .accessibilityHidden(true)
-                Text(AppLanguage.text("安全模式", "Safe mode", code: appLanguage))
-                    .font(.headline)
-                    .foregroundStyle(Theme.text)
-                Text(AppLanguage.text(
-                    "上次開啟未完成，今次跳過咗啟動背景工作，你嘅帳目冇俾人刪。撳下面返正常模式；如果再彈，請先匯出備份。",
-                    "The last launch did not finish, so startup background work was skipped this time. Your ledger has not been deleted. Tap below to return to normal mode; if it crashes again, export a backup first.",
-                    code: appLanguage))
-                    .foregroundStyle(Theme.text)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-                Button(AppLanguage.text("返正常模式", "Return to normal mode", code: appLanguage)) {
-                    StartupGuard.markLaunchCompleted()
-                    startupSafeMode = false
-                    if unlocked {
-                        evaluateOnboarding()
-                        consumePendingDeepLink()
+            ScrollView {
+                VStack(spacing: 14) {
+                    Image(systemName: "shield.fill")
+                        .font(.system(size: 44))
+                        .foregroundStyle(Theme.accent)
+                        .accessibilityHidden(true)
+                    Text(AppLanguage.text("安全模式", "Safe mode", code: appLanguage))
+                        .font(.headline).foregroundStyle(Theme.text)
+                    Text(AppLanguage.text(
+                        "上次開啟未完成，帳目冇俾人刪。先匯出備份，再逐個試下面階段；邊個撳完彈，下次開返呢版會顯示嗰個階段。",
+                        "The last launch did not finish. Your ledger was not deleted. Export a backup first, then try each stage below; if one crashes, this screen will name it next launch.",
+                        code: appLanguage))
+                        .foregroundStyle(Theme.text)
+                        .multilineTextAlignment(.center)
+                    if let started = StartupGuard.lastStartedStage {
+                        Text(AppLanguage.text(
+                            "上次開始但未完成：\(started.label(code: appLanguage))",
+                            "Last started, not completed: \(started.label(code: appLanguage))",
+                            code: appLanguage))
+                            .font(.subheadline.bold()).foregroundStyle(Theme.expense)
+                            .multilineTextAlignment(.center)
+                    }
+                    if let done = StartupGuard.lastCompletedStage {
+                        Text(AppLanguage.text(
+                            "上次完成：\(done.label(code: appLanguage))",
+                            "Last completed: \(done.label(code: appLanguage))",
+                            code: appLanguage))
+                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    }
+                    Button(AppLanguage.text("匯出備份", "Export backup", code: appLanguage)) {
+                        showingSafeBackup = true
+                    }
+                    .font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(Theme.accentFill).clipShape(Capsule())
+                    Button(stageButtonTitle(.ledgerUI)) { openLedgerOnly() }
+                        .font(.headline).foregroundStyle(Theme.text)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(Theme.card).clipShape(Capsule())
+                    ForEach(StartupStage.allCases.filter { $0 != .ledgerUI }) { stage in
+                        Button(stageButtonTitle(stage)) { runStartupStage(stage) }
+                            .foregroundStyle(Theme.text)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Theme.card).clipShape(Capsule())
+                    }
+                    Button(AppLanguage.text("返正常模式（全部啟動工作）", "Return to normal mode (all startup work)", code: appLanguage)) {
+                        StartupGuard.markLaunchCompleted()
+                        startupSafeMode = false
+                        if unlocked {
+                            evaluateOnboarding()
+                            consumePendingDeepLink()
+                        }
+                    }
+                    .font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(Theme.accentFill).clipShape(Capsule())
+                }
+                .padding(24)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .sheet(isPresented: $showingSafeBackup) {
+            NavigationStack {
+                List {
+                    BackupExportSection(
+                        transactions: allTransactions,
+                        currentLedger: FeatureStore.currentLedger,
+                        appLanguage: appLanguage)
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(Theme.background)
+                .navigationTitle(AppLanguage.text("匯出備份", "Export backup", code: appLanguage))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(AppLanguage.text("完成", "Done", code: appLanguage)) {
+                            showingSafeBackup = false
+                        }
                     }
                 }
-                .font(.headline)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .background(Theme.accentFill)
-                .clipShape(Capsule())
-                .frame(minHeight: 44)
             }
-            .padding()
         }
+    }
+
+    private func stageButtonTitle(_ stage: StartupStage) -> String {
+        let done = completedStages.contains(stage)
+        return (done ? "✓ " : "") + AppLanguage.text(
+            "試：", "Try: ", code: appLanguage) + stage.label(code: appLanguage)
+    }
+
+    private func openLedgerOnly() {
+        StartupGuard.recordStarted(.ledgerUI)
+        StartupGuard.setDiagnosticLedgerOnly(true)
+        startupSafeMode = false
+        if unlocked {
+            evaluateOnboarding()
+            consumePendingDeepLink()
+        }
+    }
+
+    private func runStartupStage(_ stage: StartupStage) {
+        StartupGuard.run(stage) {
+            switch stage {
+            case .ledgerUI:
+                break
+            case .widgetQueue:
+                WidgetSnapshot.applyQueuedWidgetActions()
+            case .trashCleanup:
+                TrashHelper.purgeExpired(context: modelContext)
+            case .recurring:
+                RecurringGenerator.generateDue(context: modelContext)
+            case .cardReminders:
+                NotificationHelper.refreshCardReminders()
+            case .widgetSnapshot:
+                WidgetSnapshot.update(transactions: allTransactions)
+            case .watch:
+                PhoneWatchSession.shared.activate()
+            case .notifications:
+                NotificationHelper.requestAuthorization()
+            }
+        }
+        completedStages = StartupGuard.completedStages
     }
 
     private var lockScreen: some View {
@@ -892,22 +1056,22 @@ struct LedgerView: View {
                 consumeWidgetOpenAdd()
                 // v4.1.196：啟動背景工作延遲到第一幀之後，
                 // 安全模式跳過，唔好一開 app 就 crash loop。
-                if !StartupGuard.isSafeMode {
+                if !StartupGuard.backgroundJobsSuppressed {
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 600_000_000)
-                        guard !StartupGuard.isSafeMode else { return }
-                        WidgetSnapshot.applyQueuedWidgetActions()
-                        TrashHelper.purgeExpired(context: modelContext)
-                        RecurringGenerator.generateDue(context: modelContext)
-                        NotificationHelper.refreshCardReminders()
-                        WidgetSnapshot.update(transactions: snapshotTransactions)
+                        guard !StartupGuard.backgroundJobsSuppressed else { return }
+                        StartupGuard.run(.widgetQueue) { WidgetSnapshot.applyQueuedWidgetActions() }
+                        StartupGuard.run(.trashCleanup) { TrashHelper.purgeExpired(context: modelContext) }
+                        StartupGuard.run(.recurring) { RecurringGenerator.generateDue(context: modelContext) }
+                        StartupGuard.run(.cardReminders) { NotificationHelper.refreshCardReminders() }
+                        StartupGuard.run(.widgetSnapshot) { WidgetSnapshot.update(transactions: snapshotTransactions) }
                     }
                 }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
-                    if !StartupGuard.isSafeMode {
-                        WidgetSnapshot.applyQueuedWidgetActions()
+                    if !StartupGuard.backgroundJobsSuppressed {
+                        StartupGuard.run(.widgetQueue) { WidgetSnapshot.applyQueuedWidgetActions() }
                     }
                     consumeDeepLinkResetLedger()
                     consumeDeepLinkOpenPending()
@@ -919,10 +1083,10 @@ struct LedgerView: View {
                     // Round134：定期產生同理——app 留喺記憶體跨過
                     // 到期日／月尾返前景，onAppear 唔再行，以前要
                     // 切 tab 先補產生嗰期（指紋＋推進保證冇重複）。
-                    if !StartupGuard.isSafeMode {
-                        RecurringGenerator.generateDue(context: modelContext)
-                        NotificationHelper.refreshCardReminders()
-                        WidgetSnapshot.update(transactions: snapshotTransactions)
+                    if !StartupGuard.backgroundJobsSuppressed {
+                        StartupGuard.run(.recurring) { RecurringGenerator.generateDue(context: modelContext) }
+                        StartupGuard.run(.cardReminders) { NotificationHelper.refreshCardReminders() }
+                        StartupGuard.run(.widgetSnapshot) { WidgetSnapshot.update(transactions: snapshotTransactions) }
                     }
                 }
             }
@@ -954,15 +1118,18 @@ struct LedgerView: View {
             }
             .onChange(of: currentLedger) { _, newValue in
                 FeatureStore.currentLedger = newValue
-                // Round8：切帳本即刻更新 widget／Watch，唔好留舊帳本數字。
-                WidgetSnapshot.update(transactions: snapshotTransactions)
+                if !StartupGuard.backgroundJobsSuppressed {
+                    WidgetSnapshot.update(transactions: snapshotTransactions)
+                }
             }
             // Round18：唔再另外聽 transactions.count——影響快照嘅
             // 變化（今日支出／待確認／遮罩／貨幣／帳本／語言）
             // 全部入咗 widgetSignature，以前兩邊一齊觸發，
             // 每次入帳 reload widget＋推 Watch 兩次。
             .onChange(of: widgetSignature) { _, _ in
-                WidgetSnapshot.update(transactions: snapshotTransactions)
+                if !StartupGuard.backgroundJobsSuppressed {
+                    WidgetSnapshot.update(transactions: snapshotTransactions)
+                }
             }
             // Round31：sheet 閂咗先消費保留咗嘅深連結／widget
             // 記帳旗——以前撞 sheet 嗰陣 showingPending／

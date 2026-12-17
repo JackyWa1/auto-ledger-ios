@@ -35,8 +35,8 @@ struct AutoLedgerHKApp: App {
             UITestSupport.prepareDefaults()
             StartupGuard.markLaunchCompleted()
         } else if !startupSafeMode {
-            PhoneWatchSession.shared.activate()
-            Self.requestNotificationsIfOnboarded()
+            StartupGuard.run(.watch) { PhoneWatchSession.shared.activate() }
+            StartupGuard.run(.notifications) { Self.requestNotificationsIfOnboarded() }
         }
         #else
         if !startupSafeMode {
@@ -44,8 +44,9 @@ struct AutoLedgerHKApp: App {
             // 同冷啟動第一幀爭資源／撞 crash。
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 800_000_000)
-                PhoneWatchSession.shared.activate()
-                Self.requestNotificationsIfOnboarded()
+                guard !StartupGuard.backgroundJobsSuppressed else { return }
+                StartupGuard.run(.watch) { PhoneWatchSession.shared.activate() }
+                StartupGuard.run(.notifications) { Self.requestNotificationsIfOnboarded() }
             }
         }
         #endif
