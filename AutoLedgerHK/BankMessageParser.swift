@@ -103,8 +103,24 @@ enum BankMessageParser {
             .replacingOccurrences(
                 of: "(參考編號|訂單編號)\\s*[:：]?\\s*(HKD|HK\\$|USD|\\$)?\\s*[A-Za-z0-9-]{6,}",
                 with: "參考編號", options: .regularExpression)
-        let message = normalizingChineseCurrencyAmount(
+        var message = normalizingChineseCurrencyAmount(
             strippingFooter(_ocrFixed))
+        // v4.1.200 amount-choice transforms (web mirror)
+        message = message
+            .replacingOccurrences(of: "低結餘|低余额|(?i)low balance", with: "低額", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)refunded to your ([^.]+)", with: "退款已入賬 $1", options: .regularExpression)
+        if message.range(of: "實付|實際支付|餘額|剩余|剩餘|再付|balance of|remaining|amount paid|支付\\s*(HK\\$|HKD|\\$)|已扣除餘額|charged to your card|paid by", options: [.regularExpression,.caseInsensitive]) != nil {
+            message = message
+                .replacingOccurrences(of: "(優惠券|优惠券|現金券|禮券|礼券|禮品卡|礼品卡|voucher|gift card|coupon|積分|积分|points applied|紅利|红利)[^，。,.]{0,24}?(HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?", with: "優惠抵扣", options: [.regularExpression,.caseInsensitive])
+                .replacingOccurrences(of: "(使用|用)\\s*(HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?\\s*(優惠券|現金券|禮券|禮品卡)", with: "使用優惠抵扣", options: .regularExpression)
+                .replacingOccurrences(of: "(subtotal|小計|小计|原價|原价)\\s*(HK\\$|HKD|\\$)?\\s*[\\d,]+(\\.\\d+)?", with: "小計", options: [.regularExpression,.caseInsensitive])
+                .replacingOccurrences(of: "(餘額|剩余|剩餘)\\s*((HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?)", with: "實付 $2", options: .regularExpression)
+                .replacingOccurrences(of: "已扣除餘額\\s*((HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?)", with: "已扣除實付 $1", options: .regularExpression)
+        }
+        if message.range(of: "(利息|財務費用)[^。]{0,30}(已扣除|已扣賬)", options: .regularExpression) != nil {
+            message = message.replacingOccurrences(of: "(信用卡)?(結欠|賬單結欠|最低還款)\\s*(HK\\$|HKD|\\$)?\\s*[\\d,]+(\\.\\d+)?", with: "結欠", options: .regularExpression)
+        }
+        message = message.replacingOccurrences(of: "([，,；;]\\s*)(如|若|申請|申请)[^。]{0,40}(豁免|退回)[^。]*", with: "", options: .regularExpression)
         if message.isEmpty {
             if containsAny(trimmedMessage.lowercased(), otpKeywords) {
                 return (.ignored(reason: AppLanguage.text("似係驗證碼訊息，已忽略", "Looks like a verification code message — ignored")), .otp)
@@ -145,6 +161,9 @@ enum BankMessageParser {
         // 真完成（已支付／已繳付／已扣款／退款已退回／已還款
         // ／已成交）放行，control 唔吞；八達通車費／券額／
         // v194 lifecycle 唔受影響。
+        if isV200SilentBookingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係未繳／待付／保險通知／重複通知／豁免或未來收費，未有實際交易，已忽略", "Looks like an unpaid / awaiting-payment / insurance / duplicate / waived / future-fee notice — ignored")), .failedOrDue)
+        }
         if isV195SilentBookingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係退款被拒／處理中、零元抵扣、估價報價、未繳應付、出價議價或到期通知，未有實際交易，已忽略", "Looks like a rejected/pending refund, zero offset, quote, unpaid/due, bid/offer or due-date notice — ignored")), .failedOrDue)
         }
@@ -4357,6 +4376,28 @@ enum BankMessageParser {
     /// Simplified input is already folded to Traditional
     /// (退费被拒→退費被拒, 分期申请通过尚未扣款→
     /// 分期申請通過尚未扣款, 免息还款期→免息還款期).
+    // v4.1.200 (2269/2624/2748 web mirror)
+    private static func isV200SilentBookingNotice(_ lower: String) -> Bool {
+        if containsAny(lower, ["請勿重複入賬","请勿重复入账","重複發送","重复发送","duplicate notice","do not record again"]) { return true }
+        let paid = containsAny(lower, ["已付款","已支付","付款成功","支付成功","已扣除","已扣賬","扣款成功","已繳付","實際支付","實付","paid successfully","payment successful","debited","charged to","amount paid"])
+        let moneyIn = containsAny(lower, ["已存入","已入賬","已入帳","已到賬","已收到","已退回","退款成功","credited","posted"])
+        guard !paid, !moneyIn else { return false }
+        return containsAny(lower, [
+            "取藥時繳付","取藥時支付","到藥房取藥","到店付款領取","憑籌號","領藥","處方藥已配好","處方已備妥","藥物已準備好取藥","藥費未繳","應付藥費","prescription is ready","prescription ready","pay at pickup","pay on pickup",
+            "小時內付款","待付款","待支付","送達時收取","cash on delivery","pay within",
+            "買一送一","buy one get one","價格下調至","特價","offer ends",
+            "保費將調整","將調整至","保費預計","預計保費","應繳保費","繳費期限",
+            "索償不獲","不獲批核","理賠申請被拒","申索金額","索償金額","未有賠償","理賠申請審批中",
+            "紅利已宣派","將於周年日派付","紅利已累積","累積紅利","未有提取","購買增額保險",
+            "保單貸款結欠","貸款結欠","已加入貸款結欠","自動保單貸款","未有從戶口扣款","可借保單貸款上限",
+            "退保價值","現金價值","保單價值","累計已繳保費","累計保費","surrender value","cash value",
+            "退保支票","支票將於","has been waived","was waived","fee waived",
+            "手續費改為","手續費由下月起調整","收費改為","will increase to","increasing to"])
+            || (lower.contains("積分") && lower.contains("換購") && lower.contains("價值") && containsAny(lower,["無需付款","未收取現金"]))
+            || (lower.contains("claim") && containsAny(lower,["rejected","denied","no payout","under review"]))
+            || (lower.contains("sale") && lower.contains("now") && lower.contains("was"))
+    }
+
     private static func isV195SilentBookingNotice(
         _ lower: String
     ) -> Bool {

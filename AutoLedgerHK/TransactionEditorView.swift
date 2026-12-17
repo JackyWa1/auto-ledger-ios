@@ -380,6 +380,7 @@ struct TransactionEditorView: View {
     @State private var currencyCode: String
     @State private var category: ExpenseCategory
     @State private var accountName: String
+    @State private var ledgerName: String
     @State private var merchant: String
     @State private var note: String
     @State private var showingCategoryGrid = false
@@ -421,6 +422,7 @@ struct TransactionEditorView: View {
                     ? "HKD" : normalizedCurrency)
             _category = State(initialValue: transaction.category)
             _accountName = State(initialValue: transaction.accountName)
+            _ledgerName = State(initialValue: FeatureStore.normalizedLedgerName(transaction.ledgerName).isEmpty ? FeatureStore.currentLedger : FeatureStore.normalizedLedgerName(transaction.ledgerName))
             _merchant = State(initialValue: transaction.merchant)
             // 轉賬嘅轉入戶口正式存喺 transaction.destinationAccount；
             // 舊資料如果係空，先試下由 note 開頭「轉入：XXX」parse 返出嚟做一次過渡。
@@ -456,6 +458,7 @@ struct TransactionEditorView: View {
             _accountName = State(
                 initialValue: AccountBalanceCalculator
                     .defaultAccountName())
+            _ledgerName = State(initialValue: FeatureStore.currentLedger)
             _merchant = State(initialValue: "")
             _note = State(initialValue: "")
             _tags = State(initialValue: [])
@@ -702,6 +705,14 @@ struct TransactionEditorView: View {
                                         LedgerSearch.normalizedCustomCategoryName(custom.name)))
                                         .tag(LedgerSearch.normalizedCustomCategoryName(custom.name))
                                 }
+                            }
+                        }
+                        Picker(AppLanguage.text("帳本", "Ledger", code: appLanguage), selection: $ledgerName) {
+                            ForEach(FeatureStore.ledgers, id: \.self) { name in
+                                Text(name).tag(name)
+                            }
+                            if !FeatureStore.ledgers.contains(ledgerName) {
+                                Text(ledgerName).tag(ledgerName)
                             }
                         }
                         Picker(AppLanguage.text("戶口", "Account", code: appLanguage), selection: $accountName) {
@@ -1084,6 +1095,7 @@ struct TransactionEditorView: View {
             existing.merchant = finalMerchant
             existing.categoryRaw = category.rawValue
             existing.accountName = accountName
+            existing.ledgerName = ledgerName // v4.1.200 move between ledgers
             existing.note = savedNote
             existing.destinationAccount = savedDestination
             existing.customCategoryName = normalizedCustomCategoryName
@@ -1118,7 +1130,7 @@ struct TransactionEditorView: View {
                 accountName: accountName,
                 note: savedNote
             )
-            newTransaction.ledgerName = FeatureStore.currentLedger
+            newTransaction.ledgerName = ledgerName
             newTransaction.customCategoryName = normalizedCustomCategoryName
             newTransaction.destinationAccount = savedDestination
             if direction == .expense {

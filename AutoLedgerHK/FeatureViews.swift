@@ -1617,6 +1617,7 @@ struct RecurringRulesView: View {
             dayOfMonth: day
         )
         newRule.anchorDay = day
+        newRule.ledgerName = FeatureStore.currentLedger // v4.1.200
         rules.append(newRule)
         FeatureStore.recurringRules = rules
         RecurringGenerator.generateDue(context: modelContext)

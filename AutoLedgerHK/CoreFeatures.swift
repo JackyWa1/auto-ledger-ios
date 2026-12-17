@@ -38,6 +38,7 @@ struct RecurringRule: Codable, Identifiable, Equatable {
     /// 冇呢欄就推唔返 3 月 31／閏年 2 月 29，日子永久漂移做 28。
     /// 舊 JSON／舊備份冇呢欄照解碼（nil = 由 nextDate／dayOfMonth 推斷）。
     var anchorDay: Int? = nil
+    var ledgerName: String? = nil // v4.1.200: rule's own ledger; nil = legacy current
 
     /// Overnight round5 (Part C C12)：備份／手改 JSON 可能寫
     /// "Expense"／" Income "，以前 monthlyTotal 同提醒用 exact
@@ -2522,21 +2523,39 @@ enum ForecastCalculator {
             doubleSamples: incomeSamples)
         let doubleAverageExpense = doubleAverageMinor(
             doubleSamples: expenseSamples)
-        let recurringTotal = SubscriptionDueDate.monthlyTotalMinor(rules: recurringRules)
-        let doubleRemainingExpense = SubscriptionDueDate
-            .remainingThisMonthDoubleMinor(
-                rules: recurringRules, direction: .expense,
-                referenceDate: referenceDate)
-        let doubleRemainingIncome = SubscriptionDueDate
-            .remainingThisMonthDoubleMinor(
-                rules: recurringRules, direction: .income,
-                referenceDate: referenceDate)
+        let ledgerRules = recurringRules.filter { rule in
+            guard let name = rule.ledgerName else { return true }
+            let n = FeatureStore.normalizedLedgerName(name)
+            return n.isEmpty || n == FeatureStore.normalizedLedgerName(ledgerName)
+        }
+        let recurringTotal = SubscriptionDueDate.monthlyTotalMinor(rules: ledgerRules)
         let currentMonth = LedgerFormat.month(byAdding: 0, to: referenceDate)
-        let current = LedgerStats.confirmed(ledgerTransactions, in: currentMonth)
-        let doubleCurrentExpense = LedgerStats.doubleTotal(
-            current, direction: .expense)
-        let doubleCurrentIncome = LedgerStats.doubleTotal(
-            current, direction: .income)
+        // v4.1.200: pending due this month counts; a rule whose occurrence
+        // already exists (confirmed or pending, same merchant+amount) is not remaining.
+        let currentAll = ledgerTransactions.filter {
+            !$0.isTrashed && LedgerFormat.startOfMonth($0.createdAt) == currentMonth
+        }
+        func remaining(_ direction: TransactionDirection) -> Double {
+            ledgerRules.filter { rule in
+                rule.enabled && rule.amountMinor > 0 && rule.normalizedDirection == direction
+                    && !currentAll.contains { txn in
+                        txn.direction == direction
+                            && LedgerSearch.equal(txn.merchant, rule.merchant)
+                            && abs(Double(FeatureStore.convertedMinor(amountMinor: txn.amountMinor, currencyCode: txn.currencyCode))
+                                   - Double(FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode))) < 1
+                    }
+            }.reduce(0.0) { $0 + SubscriptionDueDate.remainingThisMonthDoubleMinor(rules: [$1], direction: direction, referenceDate: referenceDate) }
+        }
+        let doubleRemainingExpense = remaining(.expense)
+        let doubleRemainingIncome = remaining(.income)
+        let current = currentAll.filter { $0.status == .confirmed || $0.status == .pending }
+        // doubleTotal is confirmed-only by design; forecast current includes pending
+        func currentTotal(_ direction: TransactionDirection) -> Double {
+            current.filter { $0.direction == direction }
+                .reduce(0.0) { $0 + Double(FeatureStore.convertedMinor(for: $1)) }
+        }
+        let doubleCurrentExpense = currentTotal(.expense)
+        let doubleCurrentIncome = currentTotal(.income)
         let doublePredictedExpense = doublePredictedMinor(
             average: doubleAverageExpense,
             current: doubleCurrentExpense,
@@ -3133,7 +3152,8 @@ enum NotificationHelper {
             : (formatted.hasPrefix("HKD ")
                 ? "HK$" + String(formatted.dropFirst("HKD ".count))
                 : formatted)
-        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + displayMerchant(transaction.merchant)
+        let ledgerLabel = FeatureStore.normalizedLedgerName(transaction.ledgerName)
+        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + displayMerchant(transaction.merchant) + (ledgerLabel.isEmpty ? "" : AppLanguage.text("・帳本：", " · Ledger: ") + ledgerLabel) // v4.1.200 capture tagging
         if transaction.status == .confirmed {
             let title = transaction.direction == .transfer
                 ? AppLanguage.text("轉賬已入帳", "Transfer recorded")
@@ -4000,7 +4020,7 @@ enum RecurringGenerator {
                     transaction.customCategoryName = ruleCustomCategory
                 }
                 // 定期交易入目前帳本，唔好跌返去預設「個人」帳本唔見咗。
-                transaction.ledgerName = FeatureStore.currentLedger
+                transaction.ledgerName = rule.ledgerName.flatMap { let n = FeatureStore.normalizedLedgerName($0); return n.isEmpty ? nil : n } ?? FeatureStore.currentLedger
                 // 銀行通知可能已經先入咗待確認（同日同額同商戶）：
                 // 行一次合併判斷，合併到就唔好再插多一筆自動產生
                 // （以前直接 insert，Hutchison -148 就係咁變兩筆）。

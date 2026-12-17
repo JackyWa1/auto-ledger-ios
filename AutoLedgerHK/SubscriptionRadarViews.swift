@@ -1161,6 +1161,7 @@ enum SubscriptionRadar {
             dayOfMonth: day
         )
         rule.frequencyRaw = sanitizedFrequencyRaw(candidate.frequencyRaw)
+        rule.ledgerName = FeatureStore.currentLedger // v4.1.200
         rule.nextDate = candidate.nextExpectedDate
         // Round62：候選 nextExpected 已過（鏈尾舊、遲咗確認）
         // 以前原樣入規則，產生器將中間期數逐期倒返入待確認。
@@ -2218,6 +2219,7 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
         // 新規則先預設支出。
         if existing == nil {
             rule.directionRaw = "expense"
+            rule.ledgerName = FeatureStore.currentLedger // v4.1.200
         }
         // Round51：分類／戶口淨零寬／padded 以前原樣入規則。
         let cleanCategory = LedgerSearch.normalizedCustomCategoryName(

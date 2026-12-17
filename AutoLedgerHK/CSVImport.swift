@@ -325,6 +325,7 @@ struct ChingCSVRow: Identifiable {
     var destinationAccount: String
     var merchant: String
     var note: String
+    var status: TransactionStatus = .confirmed // v4.1.200
     var fingerprint: String
     /// Round8 以前用成行原文計嘅舊指紋；已匯入交易存嘅係呢個，
     /// 去重嗰陣新舊一齊查，升級後再入舊檔唔會重複。
@@ -2041,6 +2042,7 @@ enum ChingCSVImporter {
         let toAccountCol = column("to account")
         let noteCol = column("note")
         let descriptionCol = column("description")
+        let statusCol = column("status")
 
         var rows: [ChingCSVRow] = []
         var skippedCount = 0
@@ -2123,6 +2125,13 @@ enum ChingCSVImporter {
                 skippedCount += 1
                 continue
             }
+            // v4.1.200 status: dead rows skipped, unknown -> pending
+            let statusKey = field(statusCol).lowercased()
+            if ["cancelled","canceled","void","voided","deleted","trash","hidden","已取消","作廢","作废","已刪除","已删除","隱藏","隐藏"].contains(statusKey) {
+                skippedCount += 1; continue
+            }
+            let rowStatus: TransactionStatus = ["pending","待確認","待确认"].contains(statusKey) ? .pending
+                : (statusKey.isEmpty || ["confirmed","已確認","已确认"].contains(statusKey) ? .confirmed : .pending)
             let description = field(descriptionCol, preservingPadding: true)
             let note = field(noteCol, preservingPadding: true)
             let categoryName = field(categoryCol)
@@ -2227,6 +2236,7 @@ enum ChingCSVImporter {
                 destinationAccount: ImportFieldCap.capped(destination, 200),
                 merchant: ImportFieldCap.capped(merchant, 500),
                 note: ImportFieldCap.capped(note, 4000),
+                status: rowStatus,
                 fingerprint: fingerprint,
                 legacyFingerprint: legacyFingerprint,
                 previousFingerprint: previousFingerprint,
@@ -2526,7 +2536,7 @@ enum ChingCSVImporter {
                 category: resolved.category,
                 fingerprint: row.fingerprint,
                 source: .csvImport,
-                status: .confirmed,
+                status: row.status,
                 accountName: row.accountName,
                 note: row.note
             )
@@ -3191,6 +3201,14 @@ struct ChingCSVImportPreviewView: View {
                 Text(t("日期：", "Dates: ") + Self.dateText(from) + " → " + Self.dateText(to))
             }
             Text(t("戶口：", "Accounts: ") + preview.accounts.joined(separator: "、"))
+            // v4.1.200 preview totals / status split / currencies
+            Text(t("金額（港幣等值）：支出 HK$", "Amounts (HKD equiv): expense HK$")
+                + String(format: "%.2f", Double(preview.freshRows.filter { $0.direction == .expense }.reduce(0) { $0 + ($1.hkdMinor > 0 ? $1.hkdMinor : FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode)) }) / 100)
+                + t("／收入 HK$", " / income HK$")
+                + String(format: "%.2f", Double(preview.freshRows.filter { $0.direction == .income }.reduce(0) { $0 + ($1.hkdMinor > 0 ? $1.hkdMinor : FeatureStore.convertedMinor(amountMinor: $1.amountMinor, currencyCode: $1.currencyCode)) }) / 100)
+                + t("；已確認 ", "; confirmed ") + String(preview.freshRows.filter { $0.status == .confirmed }.count)
+                + t("／待確認 ", " / pending ") + String(preview.freshRows.filter { $0.status == .pending }.count)
+                + t("；貨幣 ", "; currencies ") + Array(Set(preview.freshRows.map { $0.currencyCode })).sorted().joined(separator: "、"))
             if !preview.newAccounts.isEmpty {
                 Text(t("會新增戶口：", "New accounts: ") + preview.newAccounts.joined(separator: "、"))
                     .foregroundStyle(Theme.secondaryText)
