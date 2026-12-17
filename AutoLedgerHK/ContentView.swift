@@ -227,6 +227,7 @@ struct ContentView: View {
     // v4.1.196：上次啟動未完成入安全模式。
     @State private var startupSafeMode = StartupGuard.isSafeMode
     @State private var showingSafeBackup = false
+    @State private var showingSimpleLedger = false
     @State private var completedStages = StartupGuard.completedStages
     @Environment(\.modelContext) private var modelContext
 
@@ -238,7 +239,9 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             Group {
-                if startupSafeMode {
+                if showingSimpleLedger {
+                    simpleLedgerScreen
+                } else if startupSafeMode {
                     startupSafeModeScreen
                 } else if unlocked {
                     mainTabs
@@ -379,6 +382,13 @@ struct ContentView: View {
                     .font(.headline).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .background(Theme.accentFill).clipShape(Capsule())
+                    Button(AppLanguage.text("簡化帳目頁（只顯示日期／商戶／金額）", "Simplified ledger (date / merchant / amount only)", code: appLanguage)) {
+                        StartupGuard.recordStarted(.ledgerUI)
+                        showingSimpleLedger = true
+                    }
+                    .font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(Theme.accentFill).clipShape(Capsule())
                     Button(stageButtonTitle(.ledgerUI)) { openLedgerOnly() }
                         .font(.headline).foregroundStyle(Theme.text)
                         .frame(maxWidth: .infinity, minHeight: 48)
@@ -407,6 +417,11 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showingSafeBackup) {
+            safeBackupSheet
+        }
+    }
+
+    private var safeBackupSheet: some View {
             NavigationStack {
                 List {
                     BackupExportSection(
@@ -427,7 +442,93 @@ struct ContentView: View {
                     }
                 }
             }
+    }
+
+    /// v4.1.198 簡化帳目頁：繞過正常帳目頁所有複雜組件
+    /// （banner、待確認卡、分類圖示、標籤、篩選、圖表），
+    /// 只顯示日期／商戶／金額，頭 300 筆，每行用序號做
+    /// identity，長文字截斷，壞日期顯示「日期異常」。
+    /// 數據唔刪，撳「返安全模式」隨時返去。
+    private var simpleLedgerScreen: some View {
+        let sorted = allTransactions.sorted {
+            let a = $0.createdAt.timeIntervalSinceReferenceDate
+            let b = $1.createdAt.timeIntervalSinceReferenceDate
+            return (a.isFinite ? a : 0) > (b.isFinite ? b : 0)
         }
+        let rows = Array(sorted.prefix(300))
+        return ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 10) {
+                Text(AppLanguage.text("簡化帳目頁", "Simplified ledger", code: appLanguage))
+                    .font(.headline).foregroundStyle(Theme.text)
+                Text(AppLanguage.text(
+                    "共 \(allTransactions.count) 筆，顯示最新 \(rows.count) 筆。數據冇俾人刪。",
+                    "\(allTransactions.count) transactions, showing latest \(rows.count). Nothing was deleted.",
+                    code: appLanguage))
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    Button(AppLanguage.text("匯出備份", "Export backup", code: appLanguage)) {
+                        showingSafeBackup = true
+                    }
+                    .font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Theme.accentFill).clipShape(Capsule())
+                    Button(AppLanguage.text("返安全模式", "Back to safe mode", code: appLanguage)) {
+                        showingSimpleLedger = false
+                    }
+                    .foregroundStyle(Theme.text)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Theme.card).clipShape(Capsule())
+                }
+                List {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { pair in
+                        let transaction = pair.element
+                        HStack(spacing: 8) {
+                            Text(simpleDateText(transaction.createdAt))
+                                .font(.caption).foregroundStyle(Theme.secondaryText)
+                                .lineLimit(1)
+                            Text(String(transaction.merchant.prefix(40)))
+                                .foregroundStyle(Theme.text).lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text(LedgerTransaction.format(
+                                amountMinor: transaction.amountMinor,
+                                currencyCode: transaction.currencyCode))
+                                .font(.subheadline).foregroundStyle(Theme.text)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                        .listRowBackground(Theme.card)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+            .padding(16)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+        }
+        .sheet(isPresented: $showingSafeBackup) {
+            safeBackupSheet
+        }
+        .task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if showingSimpleLedger {
+                StartupGuard.recordCompleted(.ledgerUI)
+                completedStages = StartupGuard.completedStages
+            }
+        }
+    }
+
+    private func simpleDateText(_ date: Date) -> String {
+        let interval = date.timeIntervalSinceReferenceDate
+        guard interval.isFinite else {
+            return AppLanguage.text("日期異常", "Bad date", code: appLanguage)
+        }
+        let year = Calendar.current.component(.year, from: date)
+        guard (1970...2100).contains(year) else {
+            return AppLanguage.text("日期異常", "Bad date", code: appLanguage)
+        }
+        return LedgerFormat.dateText(date)
     }
 
     private func stageButtonTitle(_ stage: StartupStage) -> String {
@@ -688,6 +789,7 @@ struct LedgerView: View {
     @State private var filterDirection = "全部"
     @State private var filterTag = "全部"
     @State private var jumpToDay: Date? = nil
+    @State private var visibleRowLimit = 300
     @State private var currentLedger = FeatureStore.currentLedger
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
@@ -979,6 +1081,49 @@ struct LedgerView: View {
         return groups
     }
 
+    /// v4.1.198 防彈渲染：每行 identity 加出現序號，
+    /// 重複 persistentModelID／孖生筆都唔會令 List diff
+    /// 撞 identity；數據唔刪、唔去重，只係顯示層唯一化。
+    private struct DisplayRow: Identifiable {
+        var id: String
+        var transaction: LedgerTransaction
+    }
+
+    private func displayRows(for group: DayGroup) -> [DisplayRow] {
+        var seen: [String: Int] = [:]
+        return group.items.map { transaction in
+            let base = "\(transaction.persistentModelID)"
+            let occurrence = seen[base, default: 0]
+            seen[base] = occurrence + 1
+            return DisplayRow(
+                id: "\(base)#\(occurrence)", transaction: transaction)
+        }
+    }
+
+    /// v4.1.198：初次渲染封頂 300 行，撳「顯示更多」先加，
+    /// 避免大量交易一開頁就全量 layout 俾 watchdog 殺。
+    private var cappedDayGroups: [DayGroup] {
+        var remaining = visibleRowLimit
+        var result: [DayGroup] = []
+        for group in visibleDayGroups {
+            if remaining <= 0 { break }
+            if group.items.count <= remaining {
+                result.append(group)
+                remaining -= group.items.count
+            } else {
+                result.append(DayGroup(
+                    day: group.day,
+                    items: Array(group.items.prefix(remaining))))
+                remaining = 0
+            }
+        }
+        return result
+    }
+
+    private var hasMoreRows: Bool {
+        visibleDayGroups.reduce(0) { $0 + $1.items.count } > visibleRowLimit
+    }
+
     /// Round19：每日列表空狀態分類（見 LedgerEmptyStateKind）。
     private var ledgerEmptyKind: LedgerEmptyStateKind {
         LedgerEmptyStateKind.decide(
@@ -1092,7 +1237,13 @@ struct LedgerView: View {
             }
             .onChange(of: monthOffset) { _, _ in
                 jumpToDay = nil
+                visibleRowLimit = 300
             }
+            .onChange(of: searchText) { _, _ in visibleRowLimit = 300 }
+            .onChange(of: filterCategory) { _, _ in visibleRowLimit = 300 }
+            .onChange(of: filterAccount) { _, _ in visibleRowLimit = 300 }
+            .onChange(of: filterTag) { _, _ in visibleRowLimit = 300 }
+            .onChange(of: filterDirection) { _, _ in visibleRowLimit = 300 }
             // Round135：睇緊未來月份嗰陣刪走最新交易／切帳本，
             // 上限縮咗要夾返，唔好停喺冇數據又返唔到今個月嘅
             // 未來月份（下個月掣停用、要逐個月撳返轉頭）。
@@ -1773,14 +1924,15 @@ struct LedgerView: View {
                     }
                     .listRowBackground(Theme.card)
                 }
-                ForEach(visibleDayGroups) { group in
+                ForEach(cappedDayGroups) { group in
                     Section {
                         if group.items.isEmpty {
                             Text(AppLanguage.text("呢日未有已確認交易。", "No confirmed transactions on this day.", code: appLanguage))
                                 .foregroundStyle(Theme.secondaryText)
                                 .listRowBackground(Theme.card)
                         }
-                        ForEach(group.items) { transaction in
+                        ForEach(displayRows(for: group)) { row in
+                            let transaction = row.transaction
                             TransactionRowView(transaction: transaction)
                                 .contentShape(Rectangle())
                                 .onTapGesture {
@@ -1806,6 +1958,18 @@ struct LedgerView: View {
                         dayHeader(group)
                     }
                     .id(group.day)
+                }
+                if hasMoreRows {
+                    Section {
+                        Button(AppLanguage.text("顯示更多", "Show more", code: appLanguage)) {
+                            visibleRowLimit += 300
+                        }
+                        .font(.subheadline).fontWeight(.semibold)
+                        .foregroundStyle(Theme.accent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .id("daily-show-more")
+                    }
+                    .listRowBackground(Theme.card)
                 }
             }
             .listStyle(.insetGrouped)
@@ -2059,9 +2223,10 @@ struct TransactionRowView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .layoutPriority(1)
-                Text(FeatureStore.maskedText(detailText)) // Round131：備註/標籤入面金額字樣一齊遮
+                Text(FeatureStore.maskedText(String(detailText.prefix(160)))) // Round131：備註/標籤入面金額字樣一齊遮；v4.1.198 長備註截斷防 layout 爆
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {

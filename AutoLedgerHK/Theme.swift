@@ -1072,7 +1072,9 @@ struct CategoryIconView: View {
     var body: some View {
         Group {
             if let icon = customIcon, !icon.isEmpty {
-                Text(icon)
+                // v4.1.198：自訂圖示只顯示第一個字元，壞數據
+                // 塞入長字串唔好撐爆每一行 layout。
+                Text(String(icon.prefix(1)))
                     .font(.body)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)

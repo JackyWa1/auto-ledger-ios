@@ -1770,7 +1770,13 @@ enum CardRepaymentHelper {
         // Round126：隱藏咗嘅卡唔出 banner（同戶口頁／
         // 淨資產唔顯示隱藏戶口一致，web 同一把尺）；
         // 恢復顯示之後 banner 即刻返嚟。
-        rules.filter {
+        // v4.1.198：重複 rule ID（還原／匯入）以前令
+        // banner ForEach 撞 identity、每條重複規則仲要全表
+        // 掃一次計結欠——開帳目頁即彈嘅頭號嫌疑。顯示層
+        // 按 ID 去重（第一條為準）＋封頂 200 條，數據唔刪。
+        var seenRuleIDs: Set<String> = []
+        let uniqueRules = rules.filter { seenRuleIDs.insert($0.id).inserted }
+        return Array(uniqueRules.prefix(200)).filter {
             !AccountBalanceCalculator.isHiddenAccount(
                 $0.name, hiddenAccounts: hiddenAccounts)
         }.compactMap { rule in
