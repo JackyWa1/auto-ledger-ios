@@ -238,13 +238,6 @@ enum Theme {
 
 enum LedgerFormat {
     static func startOfMonth(_ date: Date) -> Date {
-        // Round210 fuzz：NaN／inf 日期（損壞備份／直入）以前
-        // components 全 nil、date(from:) 回 nil 再跌返原
-        // NaN 日期，month(byAdding:)／統計月份錨點成個 NaN
-        // 對唔上任何交易；壞值跌今個月，同 mondayOfWeek
-        // round206 一把尺。
-        let date = date.timeIntervalSinceReferenceDate.isFinite
-            ? date : Date()
         let calendar = Calendar.current
         let components = calendar.dateComponents([.year, .month], from: date)
         return calendar.date(from: components) ?? date
@@ -264,15 +257,6 @@ enum LedgerFormat {
 
     /// 兩個月份相差幾多個月，from 早過 to 係正數，例如 2026-10 到 2026-12 回 2。
     static func monthsBetween(_ from: Date, _ to: Date) -> Int {
-        // Round210 fuzz：任一邊 NaN／inf 日期以前 components
-        // year nil 當 0 年計，maxMonthOffset／自動跳月跟住
-        // 去到飽和上限 ±12000（導航卡喺 1000 年外）；壞日期
-        // 當冇得跳，回 0（同 web _anchorDateKey 壞月份唔做
-        // 錨點一把尺）。
-        guard from.timeIntervalSinceReferenceDate.isFinite,
-              to.timeIntervalSinceReferenceDate.isFinite else {
-            return 0
-        }
         let calendar = Calendar.current
         let fromComponents = calendar.dateComponents([.year, .month], from: from)
         let toComponents = calendar.dateComponents([.year, .month], from: to)
@@ -622,67 +606,9 @@ enum LedgerStats {
     static func categorySharePercents(
         doubleTotals: [Double], grandDoubleTotal: Double
     ) -> [Int] {
-        // Round202 fuzz：±inf 分類並存以前正 inf 食晒
-        // 100%（[inf,-inf,300,300] 出 [100,0,0,0]），同
-        // Trend／Forecast round198 一把尺成對相抵、有限
-        // 分類照計、淨低單邊 inf 照平分（同 web 一把尺）。
-        var doubleTotals = doubleTotals
-        var grandDoubleTotal = grandDoubleTotal
-        let positiveInf = doubleTotals.filter {
-            $0 == .infinity
-        }.count
-        let negativeInf = doubleTotals.filter {
-            $0 == -.infinity
-        }.count
-        if positiveInf > 0, negativeInf > 0 {
-            var pairsPositive = min(positiveInf, negativeInf)
-            var pairsNegative = pairsPositive
-            doubleTotals = doubleTotals.map { value in
-                if value == .infinity, pairsPositive > 0 {
-                    pairsPositive -= 1
-                    return 0
-                }
-                if value == -.infinity, pairsNegative > 0 {
-                    pairsNegative -= 1
-                    return 0
-                }
-                return value
-            }
-            grandDoubleTotal = doubleTotals.reduce(0.0, +)
-        }
-        guard grandDoubleTotal > 0, !doubleTotals.isEmpty else {
+        guard grandDoubleTotal > 0, grandDoubleTotal.isFinite,
+              !doubleTotals.isEmpty else {
             return doubleTotals.map { _ in 0 }
-        }
-        // Round150 fuzz：grand=inf（分類總額加總溢出）以前
-        // 成排回 0%，統計分類行全部 0% 同總額對唔上。正 inf
-        // 分類平分 100、其餘 0；有限值溢出按比例縮放再計
-        // （同 web categorySharePercents 一把尺）。
-        if !grandDoubleTotal.isFinite
-            || doubleTotals.contains(where: { !$0.isFinite }) {
-            let infCount = doubleTotals.filter {
-                $0 == .infinity
-            }.count
-            if infCount > 0 {
-                var remaining = 100 - (100 / infCount) * infCount
-                return doubleTotals.map { value in
-                    guard value == .infinity else { return 0 }
-                    let extra = remaining > 0 ? 1 : 0
-                    remaining -= extra
-                    return 100 / infCount + extra
-                }
-            }
-            let scale = doubleTotals
-                .filter { $0.isFinite }
-                .map { abs($0) }.max() ?? 0
-            guard scale > 0 else {
-                return doubleTotals.map { _ in 0 }
-            }
-            let scaled = doubleTotals.map {
-                $0.isFinite ? $0 / scale : 0
-            }
-            return categorySharePercents(
-                doubleTotals: scaled,
-                grandDoubleTotal: scaled.reduce(0.0, +))
         }
         let sum = doubleTotals.reduce(0.0, +)
         // 總和同 grand 對唔上（有負數分類相抵／caller 傳錯）
@@ -1072,9 +998,7 @@ struct CategoryIconView: View {
     var body: some View {
         Group {
             if let icon = customIcon, !icon.isEmpty {
-                // v4.1.198：自訂圖示只顯示第一個字元，壞數據
-                // 塞入長字串唔好撐爆每一行 layout。
-                Text(String(icon.prefix(1)))
+                Text(icon)
                     .font(.body)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)

@@ -22,16 +22,7 @@ enum AISummaryContextAdapter {
     static func summaryContext(transactions: [LedgerTransaction],
                                languageCode: String,
                                reference: Date = Date()) -> String {
-        // P1 privacy: hidden-account subscription entries and hidden
-        // cards never enter the AI summary context sent to Gemini.
-        let entries = transactions.filter { transaction in
-            !(LedgerStats.categoryIdentityMatch(raw: transaction.categoryRaw)
-                == .subscription
-              && AccountBalanceCalculator.isHiddenAccount(
-                    AccountBalanceCalculator.isBlankAccountName(
-                        transaction.accountName)
-                        ? "現金" : transaction.accountName))
-        }.map { transaction in
+        let entries = transactions.map { transaction in
             AISummaryEntry(
                 date: transaction.createdAt,
                 direction: {
@@ -47,9 +38,7 @@ enum AISummaryContextAdapter {
                 isConfirmed: transaction.status == .confirmed,
                 isTrashed: transaction.isTrashed)
         }
-        let cards = FeatureStore.cardRules.filter {
-            !AccountBalanceCalculator.isHiddenAccount($0.name)
-        }.map { rule in
+        let cards = FeatureStore.cardRules.map { rule in
             let dueDate = CardRepaymentHelper.relevantDueDate(
                 for: rule, reference: reference)
             return AISummaryCard(

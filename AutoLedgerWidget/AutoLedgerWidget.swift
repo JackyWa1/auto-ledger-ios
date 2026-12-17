@@ -17,277 +17,20 @@ private enum CurrencyMinorUnits {
             "\u{200F}", "\u{202A}", "\u{202B}", "\u{202C}",
             "\u{202D}", "\u{202E}", "\u{2060}", "\u{2066}",
             "\u{2067}", "\u{2068}", "\u{2069}", "\u{FEFF}",
-            "\u{00AD}",
-            // Round235：同 app LedgerSearch 不可見表
-            // 對齊（ALM／CGJ／蒙古文分隔符／
-            // annotation／變體選擇符／不可見運算
-            // 符），夾呢啲字元嘅貨幣碼以前認唔到
-            // 跌 HKD／兩位小數。
-            "\u{061C}", "\u{034F}", "\u{180E}",
-            "\u{2061}", "\u{2062}", "\u{2063}",
-            "\u{2064}", "\u{FFF9}", "\u{FFFA}",
-            "\u{FFFB}", "\u{FFFC}"
+            "\u{00AD}"
         ]
         // Round71 fuzz4：內部空白（NBSP／thin space 夾喺
         // 代碼中間「HK\u{00A0}D」）以前 trim 唔走，認唔到
         // 貨幣跌 HKD／兩位小數。代碼唔會有空白，一律剝走
         // （同 app CurrencyMinorUnits.normalizedCode 一致）。
-        let cleaned = String(String.UnicodeScalarView(
+        return String(String.UnicodeScalarView(
             currencyCode.unicodeScalars.filter {
                 !invisible.contains($0)
-                    // Round239：不可見範圍同 app
-                    // LedgerSearch 對齊（蒙古文
-                    // FVS／廢棄格式／filler／
-                    // tag／變體補充）——夾呢啲
-                    // 字元嘅貨幣碼以前 extension
-                    // 認唔到跌 HKD／兩位小數，
-                    // Watch context 守衛成份拒收。
-                    && !(0x180B...0x180D).contains($0.value)
-                    && $0.value != 0x180F
-                    && !(0x206A...0x206F).contains($0.value)
-                    && $0.value != 0x115F
-                    && $0.value != 0x1160
-                    && $0.value != 0x3164
-                    && $0.value != 0xFFA0
-                    && $0.value != 0x2800
-                    && $0.value != 0x17B4
-                    && $0.value != 0x17B5
-                    && !(0xE0000...0xE007F).contains($0.value)
-                    && !(0xE0100...0xE01EF).contains($0.value)
-                    // Round251：specials／keycap／format
-                    // controls／C1 同 app identity 表對齊
-                    && !(0xFFF0...0xFFF8).contains($0.value)
-                    && $0.value != 0x20E3
-                    && !(0x1BCA0...0x1BCA3).contains($0.value)
-                    && !(0x1D173...0x1D17A).contains($0.value)
-                    && !(0x13430...0x1343F).contains($0.value)
-                    && !(0x80...0x9F).contains($0.value)
-                    && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
-                    && ($0.value & 0xFFFE) != 0xFFFE
-                    // Round259：其餘 Cf 格式字元同身份表對齊
-                    && !(0x0600...0x0605).contains($0.value)
-                    && $0.value != 0x06DD
-                    && $0.value != 0x070F
-                    && !(0x0890...0x0891).contains($0.value)
-                    && $0.value != 0x08E2
-                    && $0.value != 0x110BD
-                    && $0.value != 0x110CD
-                    && !(0xFE00...0xFE0F).contains($0.value)
                     && !CharacterSet.whitespacesAndNewlines
                         .contains($0)
             }))
             .folding(options: [.widthInsensitive], locale: nil)
             .uppercased()
-        // Round235：符號形貨幣（S$／A$／MOP$／₫
-        // 等）同 app CurrencyMinorUnits
-        // Round226 一把尺——extension copy 以前
-        // 冇同步，快照貨幣寫符號形嗰陣認唔到：
-        // widget／WatchWidget 跌 HKD、₫ 小數位
-        // 跌兩位差 100 倍，Watch context 守衛
-        // （sanitized == normalized）成份拒收、
-        // hide 開關都唔更新。真未知照舊原樣。
-        switch cleaned {
-        case "HK$": return "HKD"
-        case "US$": return "USD"
-        case "NT$": return "TWD"
-        case "S$", "SGD$": return "SGD"
-        case "A$", "AUD$": return "AUD"
-        case "MOP$": return "MOP"
-        case "₫", "VND₫": return "VND"
-        // Round247：其餘符號形貨幣（NZ$／C$／
-        // R$／RM／RP／¥／€／£／₩／฿／₱／₹／
-        // ₺／zł／Kč／៛／৳／RMB，Ching 貨幣欄
-        // 一早認）以前存檔／快照寫符號形認唔到：
-        // IDR 小數位跌兩位差 100 倍、Widget／
-        // Watch 跌 HKD／成份拒收。¥ 跟 Ching
-        // 貨幣欄當 JPY；真未知照舊原樣。
-        case "NZ$": return "NZD"
-        case "C$", "CAD$": return "CAD"
-        case "R$": return "BRL"
-        case "RM": return "MYR"
-        case "RP": return "IDR"
-        case "RMB": return "CNY"
-        case "¥": return "JPY"
-        case "€": return "EUR"
-        case "£": return "GBP"
-        case "₩": return "KRW"
-        case "฿": return "THB"
-        case "₱": return "PHP"
-        case "₹": return "INR"
-        case "₺": return "TRY"
-        case "ZŁ": return "PLN"
-        case "KČ": return "CZK"
-        case "៛": return "KHR"
-        case "৳": return "BDT"
-        // Round251：其餘 Ching 貨幣欄寫法（FT／R／
-        // $／HK／US／円＋中文名／短英文名，同 app
-        // CurrencyMinorUnits 一把尺）以前快照寫
-        // 呢啲形認唔到跌 HKD／context 成份拒收。
-        case "FT": return "HUF"
-        case "R": return "ZAR"
-        case "$", "HK", "港幣", "港元", "港币",
-             "HKDOLLAR", "HKDOLLARS": return "HKD"
-        case "US", "美元", "美金",
-             "USDOLLAR", "USDOLLARS": return "USD"
-        case "円", "日圓", "日元", "日幣", "日圆",
-             "YEN", "YENS": return "JPY"
-        case "人民幣", "人民币", "RENMINBI",
-             "YUAN", "YUANS": return "CNY"
-        case "歐元", "欧元", "EURO", "EUROS":
-            return "EUR"
-        case "英鎊", "英镑": return "GBP"
-        case "韓元", "韓圜", "韓幣", "韩元",
-             "WON", "WONS": return "KRW"
-        case "泰銖", "泰幣", "泰铢",
-             "BAHT", "BAHTS": return "THB"
-        case "澳門幣", "澳門元", "澳门币", "澳门元",
-             "PATACA", "PATACAS": return "MOP"
-        case "澳元": return "AUD"
-        case "加元": return "CAD"
-        case "新加坡元", "新加坡幣": return "SGD"
-        case "新台幣", "台幣", "新台币", "台币":
-            return "TWD"
-        case "越南盾", "DONG": return "VND"
-        // Round255：其餘 Ching 貨幣欄長名／短名／
-        // 中文長名（Australian dollars／ringgit／
-        // zloty／紐元／令吉／盧比／澳大利亞元等）
-        // 以前存檔／快照寫呢啲形認唔到——Widget／
-        // Watch 跌 HKD、Watch context 成份拒收、
-        // IDR 小數位跌兩位；Ching 貨幣欄一早認。
-        // 真未知照舊原樣，淨克朗／比索／第納爾／
-        // 里亞爾多國共用照舊唔估。
-        case "HONGKONGDOLLAR", "HONGKONGDOLLARS",
-             "港紙": return "HKD"
-        case "美紙": return "USD"
-        case "JAPANESEYEN", "JAPANESEYENS": return "JPY"
-        case "CHINESEYUAN", "CHINESEYUANS",
-             "人仔": return "CNY"
-        case "BRITISHPOUND", "BRITISHPOUNDS",
-             "POUNDSTERLING": return "GBP"
-        case "SOUTHKOREANWON", "SOUTHKOREANWONS",
-             "韓圓", "韩圆", "韩币": return "KRW"
-        case "THAIBAHT", "THAIBAHTS",
-             "泰币": return "THB"
-        case "MACANESEPATACA", "MACANESEPATACAS":
-            return "MOP"
-        case "AUSTRALIANDOLLAR", "AUSTRALIANDOLLARS",
-             "澳幣", "澳币", "澳大利亞元",
-             "澳大利亚元", "澳洲元": return "AUD"
-        case "CANADIANDOLLAR", "CANADIANDOLLARS",
-             "加幣", "加币", "加拿大元": return "CAD"
-        case "SINGAPOREDOLLAR", "SINGAPOREDOLLARS",
-             "新加坡币", "坡幣", "坡币", "坡紙":
-            return "SGD"
-        case "TAIWANDOLLAR", "TAIWANDOLLARS",
-             "臺幣": return "TWD"
-        case "VIETNAMESEDONG": return "VND"
-        case "NEWZEALANDDOLLAR", "NEWZEALANDDOLLARS",
-             "紐元", "紐幣", "纽元", "纽币",
-             "新西蘭元", "新西兰元": return "NZD"
-        case "SWISSFRANC", "SWISSFRANCS",
-             "FRANC", "FRANCS", "瑞士法郎", "法郎":
-            return "CHF"
-        case "MALAYSIANRINGGIT", "MALAYSIANRINGGITS",
-             "RINGGIT", "RINGGITS", "令吉", "馬幣",
-             "马币", "馬來西亞令吉",
-             "马来西亚令吉": return "MYR"
-        case "PHILIPPINEPESO", "PHILIPPINEPESOS",
-             "菲律賓比索", "菲律宾比索": return "PHP"
-        case "INDONESIANRUPIAH", "RUPIAH", "RUPIAHS",
-             "印尼盾", "印度尼西亞盾",
-             "印度尼西亚盾": return "IDR"
-        case "INDIANRUPEE", "INDIANRUPEES",
-             "RUPEE", "RUPEES", "盧比", "卢比",
-             "印度盧比", "印度卢比": return "INR"
-        case "UAEDIRHAM", "UAEDIRHAMS",
-             "DIRHAM", "DIRHAMS", "迪拉姆",
-             "阿聯酋迪拉姆", "阿联酋迪拉姆":
-            return "AED"
-        case "POLISHZLOTY", "POLISHZLOTYS",
-             "ZLOTY", "ZLOTYS", "茲羅提", "兹罗提",
-             "波蘭茲羅提", "波兰兹罗提": return "PLN"
-        case "CZECHKORUNA", "CZECHKORUNAS",
-             "KORUNA", "KORUNAS", "捷克克朗":
-            return "CZK"
-        case "HUNGARIANFORINT", "HUNGARIANFORINTS",
-             "FORINT", "FORINTS", "福林",
-             "匈牙利福林": return "HUF"
-        case "TURKISHLIRA", "TURKISHLIRAS",
-             "LIRA", "LIRAS", "里拉", "土耳其里拉":
-            return "TRY"
-        case "SOUTHAFRICANRAND", "SOUTHAFRICANRANDS",
-             "RAND", "RANDS", "蘭特", "兰特",
-             "南非蘭特", "南非兰特": return "ZAR"
-        case "BRAZILIANREAL", "BRAZILIANREAIS",
-             "REAL", "REAIS", "雷亞爾", "雷亚尔",
-             "巴西雷亞爾", "巴西雷亚尔": return "BRL"
-        case "CAMBODIANRIEL", "CAMBODIANRIELS",
-             "RIEL", "RIELS", "瑞爾", "瑞尔",
-             "柬埔寨瑞爾", "柬埔寨瑞尔": return "KHR"
-        case "BANGLADESHITAKA", "BANGLADESHITAKAS",
-             "TAKA", "TAKAS", "塔卡", "孟加拉塔卡":
-            return "BDT"
-        case "MYANMARKYAT", "MYANMARKYATS",
-             "KYAT", "KYATS", "緬元", "緬幣",
-             "缅元", "缅币", "緬甸元", "缅甸元":
-            return "MMK"
-        case "BRUNEIDOLLAR", "BRUNEIDOLLARS",
-             "汶萊元", "文萊元", "汶萊幣", "汶幣",
-             "汶莱元", "文莱元", "汶币": return "BND"
-        case "SRILANKARUPEE", "SRILANKARUPEES",
-             "斯里蘭卡盧比", "斯里兰卡卢比":
-            return "LKR"
-        case "PAKISTANRUPEE", "PAKISTANRUPEES",
-             "巴基斯坦盧比", "巴基斯坦卢比":
-            return "PKR"
-        case "SWEDISHKRONA", "SWEDISHKRONAS",
-             "瑞典克朗": return "SEK"
-        case "NORWEGIANKRONE", "NORWEGIANKRONER",
-             "挪威克朗": return "NOK"
-        case "DANISHKRONE", "DANISHKRONER",
-             "丹麥克朗", "丹麦克朗": return "DKK"
-        case "KUWAITIDINAR", "KUWAITIDINARS",
-             "科威特第納爾", "科威特第纳尔":
-            return "KWD"
-        case "BAHRAINIDINAR", "BAHRAINIDINARS",
-             "巴林第納爾", "巴林第纳尔": return "BHD"
-        case "OMANIRIAL", "OMANIRIALS",
-             "阿曼里亞爾", "阿曼里亚尔": return "OMR"
-        case "SAUDIRIYAL", "SAUDIRIYALS",
-             "沙特里亞爾", "沙地里亞爾",
-             "沙特里亚尔": return "SAR"
-        case "QATARIRIYAL", "QATARIRIYALS",
-             "卡塔爾里亞爾", "卡塔尔里亚尔":
-            return "QAR"
-        case "MEXICANPESO", "MEXICANPESOS",
-             "墨西哥比索": return "MXN"
-        // Round259：港人口語貨幣名（歐羅／英磅／
-        // 澳紙／加紙／紐紙／台紙／美鈔／日紙／
-        // 韓紙＋簡體寫法，AI 守衛 Round130 一早
-        // 認）＋其餘貨幣符號（₽／₴／₸／₼／₾／
-        // ֏／₭／₮，AI 符號表一早認）以前存檔／
-        // 快照寫呢啲形認唔到——Widget／Watch 跌
-        // HKD、Watch context 成份拒收。真未知照舊。
-        case "歐羅", "欧罗": return "EUR"
-        case "英磅": return "GBP"
-        case "澳紙", "澳纸": return "AUD"
-        case "加紙", "加纸": return "CAD"
-        case "紐紙", "纽纸": return "NZD"
-        case "台紙", "台纸": return "TWD"
-        case "美鈔", "美钞", "美纸": return "USD"
-        case "日紙", "日纸": return "JPY"
-        case "韓紙", "韩纸": return "KRW"
-        case "港纸": return "HKD"
-        case "₽": return "RUB"
-        case "₴": return "UAH"
-        case "₸": return "KZT"
-        case "₼": return "AZN"
-        case "₾": return "GEL"
-        case "֏": return "AMD"
-        case "₭": return "LAK"
-        case "₮": return "MNT"
-        default: return cleaned
-        }
     }
 
     // Round83 fuzz5：支援貨幣白名單（同 app
@@ -454,78 +197,9 @@ private struct FlexibleSnapshotInt: Decodable {
             return
         }
         if let raw = try? container.decode(String.self) {
-            // Round251：快照整數字串地區數字／夾
-            // 不可見／撇號底線千分位（備份
-            // BackupFlexibleMinor 一早認）以前
-            // 解唔到成筆待確認俾丟棄，badge 有數
-            // 清單冇嗰筆。剝不可見＋地區數字映射
-            // ＋淨剝數字之間撇號／底線先解。
-            var mapped = ""
-            for scalar in SnapshotStore
-                .cleanedFingerprint(raw).unicodeScalars {
-                switch scalar.value {
-                case 0x0660...0x0669:
-                    mapped.append(String(scalar.value - 0x0660))
-                case 0x06F0...0x06F9:
-                    mapped.append(String(scalar.value - 0x06F0))
-                case 0x0966...0x096F:
-                    mapped.append(String(scalar.value - 0x0966))
-                case 0x09E6...0x09EF:
-                    mapped.append(String(scalar.value - 0x09E6))
-                case 0x0E50...0x0E59:
-                    mapped.append(String(scalar.value - 0x0E50))
-// Round259：其餘地區數字（老撾／高棉／
-                // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
-                // 數學／分段數字，MMK／KHR 金額日常寫法）
-                // 以前認唔到——金額成行跳過／編號跌哨兵。
-                case 0x0ED0...0x0ED9:
-                    mapped.append(String(scalar.value - 0x0ED0))
-                case 0x17E0...0x17E9:
-                    mapped.append(String(scalar.value - 0x17E0))
-                case 0x1040...0x1049:
-                    mapped.append(String(scalar.value - 0x1040))
-                case 0x0F20...0x0F29:
-                    mapped.append(String(scalar.value - 0x0F20))
-                case 0x1810...0x1819:
-                    mapped.append(String(scalar.value - 0x1810))
-                case 0x0A66...0x0A6F:
-                    mapped.append(String(scalar.value - 0x0A66))
-                case 0x0AE6...0x0AEF:
-                    mapped.append(String(scalar.value - 0x0AE6))
-                case 0x0B66...0x0B6F:
-                    mapped.append(String(scalar.value - 0x0B66))
-                case 0x0BE6...0x0BEF:
-                    mapped.append(String(scalar.value - 0x0BE6))
-                case 0x0C66...0x0C6F:
-                    mapped.append(String(scalar.value - 0x0C66))
-                case 0x0CE6...0x0CEF:
-                    mapped.append(String(scalar.value - 0x0CE6))
-                case 0x0DE6...0x0DEF:
-                    mapped.append(String(scalar.value - 0x0DE6))
-                case 0x1D7CE...0x1D7D7:
-                    mapped.append(String(scalar.value - 0x1D7CE))
-                case 0x1D7D8...0x1D7E1:
-                    mapped.append(String(scalar.value - 0x1D7D8))
-                case 0x1D7E2...0x1D7EB:
-                    mapped.append(String(scalar.value - 0x1D7E2))
-                case 0x1D7EC...0x1D7F5:
-                    mapped.append(String(scalar.value - 0x1D7EC))
-                case 0x1D7F6...0x1D7FF:
-                    mapped.append(String(scalar.value - 0x1D7F6))
-                case 0x1FBF0...0x1FBF9:
-                    mapped.append(String(scalar.value - 0x1FBF0))
-                case 0x066C:
-                    mapped.append(",")
-                default:
-                    mapped.unicodeScalars.append(scalar)
-                }
-            }
-            let text = mapped
+            let text = raw
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(
-                    of: "(?<=\\d)['’_](?=\\d)", with: "",
-                    options: .regularExpression)
                 .replacingOccurrences(of: ",", with: "")
             if let int = Int(text) {
                 value = int
@@ -548,192 +222,19 @@ private struct FlexibleSnapshotDouble: Decodable {
     var value: Double
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        // Round251：快照日期毫秒／微秒／納秒
-        // epoch 同 ISO 字串（app 排隊日期
-        // Round179–191 一早認）以前照當秒／
-        // 解唔到，isValidItemDate 判無效成筆
-        // 待確認俾丟棄。秒／毫秒／微秒／納秒
-        // 範圍唔重疊逐級除返；ISO 冇時區當
-        // 香港時間；真垃圾照舊 throw 丟嗰筆。
-        func normalizedEpoch(_ raw: Double) -> Double {
-            if raw >= 100_000_000_000_000_000 {
-                return raw / 1_000_000_000
-            }
-            if raw >= 100_000_000_000_000 {
-                return raw / 1_000_000
-            }
-            return raw >= 100_000_000_000
-                ? raw / 1000 : raw
-        }
         if let double = try? container.decode(Double.self),
            double.isFinite {
-            value = normalizedEpoch(double)
+            value = double
             return
         }
-        if let raw = try? container.decode(String.self) {
-            // Round255：快照日期地區數字／撇號底線
-            // 千分位 epoch（FlexibleSnapshotInt
-            // Round251 一早認）以前 Double／日期
-            // 格式解唔到，成筆待確認俾丟棄。
-            var mapped = ""
-            for scalar in SnapshotStore
-                .cleanedFingerprint(raw).unicodeScalars {
-                switch scalar.value {
-                case 0x0660...0x0669:
-                    mapped.append(String(scalar.value - 0x0660))
-                case 0x06F0...0x06F9:
-                    mapped.append(String(scalar.value - 0x06F0))
-                case 0x0966...0x096F:
-                    mapped.append(String(scalar.value - 0x0966))
-                case 0x09E6...0x09EF:
-                    mapped.append(String(scalar.value - 0x09E6))
-                case 0x0E50...0x0E59:
-                    mapped.append(String(scalar.value - 0x0E50))
-// Round259：其餘地區數字（老撾／高棉／
-                // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
-                // 數學／分段數字，MMK／KHR 金額日常寫法）
-                // 以前認唔到——金額成行跳過／編號跌哨兵。
-                case 0x0ED0...0x0ED9:
-                    mapped.append(String(scalar.value - 0x0ED0))
-                case 0x17E0...0x17E9:
-                    mapped.append(String(scalar.value - 0x17E0))
-                case 0x1040...0x1049:
-                    mapped.append(String(scalar.value - 0x1040))
-                case 0x0F20...0x0F29:
-                    mapped.append(String(scalar.value - 0x0F20))
-                case 0x1810...0x1819:
-                    mapped.append(String(scalar.value - 0x1810))
-                case 0x0A66...0x0A6F:
-                    mapped.append(String(scalar.value - 0x0A66))
-                case 0x0AE6...0x0AEF:
-                    mapped.append(String(scalar.value - 0x0AE6))
-                case 0x0B66...0x0B6F:
-                    mapped.append(String(scalar.value - 0x0B66))
-                case 0x0BE6...0x0BEF:
-                    mapped.append(String(scalar.value - 0x0BE6))
-                case 0x0C66...0x0C6F:
-                    mapped.append(String(scalar.value - 0x0C66))
-                case 0x0CE6...0x0CEF:
-                    mapped.append(String(scalar.value - 0x0CE6))
-                case 0x0DE6...0x0DEF:
-                    mapped.append(String(scalar.value - 0x0DE6))
-                case 0x1D7CE...0x1D7D7:
-                    mapped.append(String(scalar.value - 0x1D7CE))
-                case 0x1D7D8...0x1D7E1:
-                    mapped.append(String(scalar.value - 0x1D7D8))
-                case 0x1D7E2...0x1D7EB:
-                    mapped.append(String(scalar.value - 0x1D7E2))
-                case 0x1D7EC...0x1D7F5:
-                    mapped.append(String(scalar.value - 0x1D7EC))
-                case 0x1D7F6...0x1D7FF:
-                    mapped.append(String(scalar.value - 0x1D7F6))
-                case 0x1FBF0...0x1FBF9:
-                    mapped.append(String(scalar.value - 0x1FBF0))
-                case 0x066C:
-                    mapped.append(",")
-                default:
-                    mapped.unicodeScalars.append(scalar)
-                }
-            }
-            let text = mapped
-                .folding(options: [.widthInsensitive],
-                         locale: nil)
-                .trimmingCharacters(
-                    in: .whitespacesAndNewlines)
-                .replacingOccurrences(
-                    of: "(?<=\\d)['’_](?=\\d)", with: "",
-                    options: .regularExpression)
-                .replacingOccurrences(of: ",", with: "")
-            if let double = Double(text), double.isFinite {
-                value = normalizedEpoch(double)
-                return
-            }
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [
-                .withInternetDateTime, .withFractionalSeconds]
-            let plain = ISO8601DateFormatter()
-            plain.formatOptions = [.withInternetDateTime]
-            if let date = fractional.date(from: text)
-                ?? plain.date(from: text) {
-                value = date.timeIntervalSince1970
-                return
-            }
-            // Round255：快照日期格式跟返 app 排隊
-            // 日期表（點號／中文／香港日月年／
-            // 兩位年，Round195–223 一早認）以前
-            // widget 得年行先六式，呢啲寫法成筆
-            // 待確認俾丟棄。香港解法日行先，唔估
-            // 美式；回讀驗證照舊拒 31/02。
-            for format in ["yyyy-MM-dd HH:mm:ss",
-                           "yyyy-MM-dd HH:mm",
-                           "yyyy-MM-dd",
-                           "yyyy/MM/dd HH:mm:ss",
-                           "yyyy/MM/dd HH:mm",
-                           "yyyy/MM/dd",
-                           "yyyy.MM.dd HH:mm:ss",
-                           "yyyy.MM.dd HH:mm",
-                           "yyyy.MM.dd",
-                           "yyyy年MM月dd日 HH:mm:ss",
-                           "yyyy年MM月dd日 HH:mm",
-                           "yyyy年MM月dd日",
-                           "dd/MM/yyyy HH:mm:ss",
-                           "dd/MM/yyyy HH:mm",
-                           "dd/MM/yyyy",
-                           "dd-MM-yyyy HH:mm:ss",
-                           "dd-MM-yyyy HH:mm",
-                           "dd-MM-yyyy",
-                           "dd.MM.yyyy HH:mm:ss",
-                           "dd.MM.yyyy HH:mm",
-                           "dd.MM.yyyy",
-                           "dd/MM/yy HH:mm:ss",
-                           "dd/MM/yy HH:mm",
-                           "dd/MM/yy",
-                           "dd-MM-yy HH:mm:ss",
-                           "dd-MM-yy HH:mm",
-                           "dd-MM-yy",
-                           "dd.MM.yy HH:mm:ss",
-                           "dd.MM.yy HH:mm",
-                           "dd.MM.yy"] {
-                let formatter = DateFormatter()
-                formatter.locale =
-                    Locale(identifier: "en_US_POSIX")
-                formatter.timeZone =
-                    TimeZone(identifier: "Asia/Hong_Kong")
-                formatter.dateFormat = format
-                formatter.isLenient = false
-                if let date = formatter.date(from: text) {
-                    // 回讀年月日，唔俾 2026-02-31 變 3 月。
-                    var calendar =
-                        Calendar(identifier: .gregorian)
-                    calendar.timeZone =
-                        TimeZone(identifier: "Asia/Hong_Kong")
-                        ?? .current
-                    let parts = text.components(
-                        separatedBy:
-                            CharacterSet.decimalDigits.inverted)
-                        .filter { !$0.isEmpty }
-                        .compactMap { Int($0) }
-                    let comps = calendar.dateComponents(
-                        [.year, .month, .day], from: date)
-                    // Round255：日行先格式回讀次序跟格式，
-                    // 兩位年補 2000。
-                    let expected: (Int, Int, Int)? =
-                        parts.count >= 3
-                        ? (format.hasPrefix("dd")
-                           ? ((parts[2] < 100
-                               ? parts[2] + 2000 : parts[2]),
-                              parts[1], parts[0])
-                           : (parts[0], parts[1], parts[2]))
-                        : nil
-                    if let expected,
-                       comps.year == expected.0,
-                       comps.month == expected.1,
-                       comps.day == expected.2 {
-                        value = date.timeIntervalSince1970
-                        return
-                    }
-                }
-            }
+        if let raw = try? container.decode(String.self),
+           let double = Double(raw
+               .folding(options: [.widthInsensitive], locale: nil)
+               .trimmingCharacters(
+                   in: .whitespacesAndNewlines)),
+           double.isFinite {
+            value = double
+            return
         }
         throw DecodingError.dataCorruptedError(
             in: container, debugDescription: "not a number")
@@ -748,27 +249,14 @@ private struct FlexibleSnapshotString: Decodable {
             value = string
             return
         }
-        // Round251：快照字串欄 bool／非整數
-        // 小數（備份 BackupFlexibleString
-        // 一早照字面轉文字）以前解唔到——
-        // 商戶變空、fingerprint 成筆丟棄。
-        if let bool = try? container.decode(Bool.self) {
-            value = bool ? "true" : "false"
-            return
-        }
         if let int = try? container.decode(Int.self) {
             value = String(int)
             return
         }
         if let double = try? container.decode(Double.self),
-           double.isFinite {
-            if double == double.rounded(),
-               double >= Double(Int.min),
-               double < Double(Int.max) {
-                value = String(Int(double))
-            } else {
-                value = String(double)
-            }
+           double.isFinite, double == double.rounded(),
+           abs(double) < 1e15 {
+            value = String(Int(double))
             return
         }
         throw DecodingError.dataCorruptedError(
@@ -789,37 +277,16 @@ private struct FlexibleSnapshotBool: Decodable {
             value = int == 1
             return
         }
-        // Round251：needsReview 寫成 1.0／0.0
-        // （備份 BackupFlexibleBool 一早認）
-        // 以前解唔到跌 fail-closed 當要核對，
-        // widget 永遠確認唔到嗰筆。
-        if let double = try? container.decode(Double.self),
-           double == 0 || double == 1 {
-            value = double == 1
-            return
-        }
         if let raw = try? container.decode(String.self) {
             let text = SnapshotStore.cleanedFingerprint(raw)
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
-            // Round239：bool 字串寫法同備份
-            // BackupFlexibleBool 一把尺
-            // （on／y／1.0／✓／啟用／開 對
-            // off／n／0.0／✗／停用／關）
-            // ——以前 needsReview 寫「off」
-            // 解碼 throw，成行待確認唔出；
-            // 未知字串照舊 throw 唔估。
-            if ["true", "yes", "on", "y", "1",
-                "1.0", "是", "有", "✓", "✔",
-                "啟用", "启用", "開", "开", "enabled", "enable", "active", "activate", "activated", "t", "開啟", "开启", "開啓", "係", "真", "開著", "开着", "開咗", "開住"] // Round247 bool 字跟 SettingsBoolPolicy；Round259 還原 Round255 註解食咗嘅表尾
-                .contains(text) {
+            if ["true", "yes", "1", "是"].contains(text) {
                 value = true
                 return
             }
-            if ["false", "no", "off", "n", "0",
-                "0.0", "否", "✗", "✘", "冇", "無",
-                "停用", "關", "关", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) {
+            if ["false", "no", "0", "否"].contains(text) {
                 value = false
                 return
             }
@@ -1274,16 +741,7 @@ enum SnapshotStore {
                 .trimmingCharacters(
                     in: .whitespacesAndNewlines)
                 .lowercased()
-            // Round239：bool 字串寫法同備份
-            // BackupFlexibleBool 一把尺
-            // （off／n／0.0／✗／冇／無／
-            // 停用／關）——以前 hide 寫
-            // 「off」跌 fail-closed 遮金額，
-            // 關咗隱藏都仲遮；認唔到照舊
-            // fail-closed 唔露金額。
-            if ["false", "no", "off", "n", "0",
-                "0.0", "否", "✗", "✘", "冇", "無",
-                "停用", "關", "关", "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×", "關閉", "关闭", "唔係", "假", "關著", "关着", "閂", "熄", "閂咗", "關住", "关住"].contains(text) { // Round247 // P0: empty string removed, unknown/empty hide fails closed
+            if ["false", "no", "0", "否", ""].contains(text) {
                 return false
             }
             return true
@@ -1303,58 +761,6 @@ enum SnapshotStore {
                 && !(0xFE00...0xFE0F).contains(scalar.value)
                 && scalar.value != 0xFEFF
                 && scalar.value != 0x00AD
-                // Round231：annotation／object replacement
-                // （U+FFF9–FFFC，通知 Round223 已剝）唔算
-                // 實質內容——淨呢啲字元嘅商戶以前出睇唔到
-                // 嘅名，唔行「未知商戶」fallback。
-                && !(0xFFF9...0xFFFC).contains(scalar.value)
-                // Round235：同通知 sanitizedDisplayName
-                // 一把尺——ALM／CGJ／蒙古文 FVS／
-                // 分隔符／廢棄格式／Hangul／braille／
-                // Khmer filler 以前算實質內容又唔剝，
-                // 淨 filler 商戶出睇唔到嘅名唔行
-                // fallback，夾喺名入面原樣帶住。
-                && scalar.value != 0x061C
-                && scalar.value != 0x034F
-                && !(0x180B...0x180D).contains(scalar.value)
-                && scalar.value != 0x180E
-                && scalar.value != 0x180F
-                && !(0x206A...0x206F).contains(scalar.value)
-                && scalar.value != 0x115F
-                && scalar.value != 0x1160
-                && scalar.value != 0x3164
-                && scalar.value != 0xFFA0
-                && scalar.value != 0x2800
-                && scalar.value != 0x17B4
-                && scalar.value != 0x17B5
-                // Round243：tag／變體補充
-                // （E0000–E007F／E0100–
-                // E01EF，貨幣清洗 Round239
-                // 一早剝）唔算實質內容——淨
-                // tag 商戶以前出睇唔到嘅名
-                // 唔行 fallback。
-                && !(0xE0000...0xE007F)
-                    .contains(scalar.value)
-                && !(0xE0100...0xE01EF)
-                    .contains(scalar.value)
-                // Round251：specials／keycap／format
-                // controls／C1 同 app identity 表對齊
-                && !(0xFFF0...0xFFF8).contains(scalar.value)
-                && scalar.value != 0x20E3
-                && !(0x1BCA0...0x1BCA3).contains(scalar.value)
-                && !(0x1D173...0x1D17A).contains(scalar.value)
-                && !(0x13430...0x1343F).contains(scalar.value)
-                && !(0x80...0x9F).contains(scalar.value)
-                && !(0xFDD0...0xFDEF).contains(scalar.value) // Round255 noncharacters
-                && (scalar.value & 0xFFFE) != 0xFFFE
-                // Round259：其餘 Cf 格式字元同身份表對齊
-                && !(0x0600...0x0605).contains(scalar.value)
-                && scalar.value != 0x06DD
-                && scalar.value != 0x070F
-                && !(0x0890...0x0891).contains(scalar.value)
-                && scalar.value != 0x08E2
-                && scalar.value != 0x110BD
-                && scalar.value != 0x110CD
         }
         guard substantive else { return "" }
         // Round83 fuzz5：雙向控制（U+202E 等）以前原樣
@@ -1368,50 +774,6 @@ enum SnapshotStore {
                     && !(0x2066...0x2069).contains($0.value)
                     && $0.value != 0x200E && $0.value != 0x200F
                     && $0.value != 0x061C
-                    // Round231：夾喺名入面嘅 annotation
-                    // 一併剝走（見上）。
-                    && !(0xFFF9...0xFFFC).contains($0.value)
-                    // Round235：夾喺名入面嘅 CGJ／
-                    // 蒙古文／廢棄格式／filler 一併
-                    // 剝走（見上）；ZWJ／變體選擇符
-                    // 照舊保留。
-                    && $0.value != 0x034F
-                    && !(0x180B...0x180D).contains($0.value)
-                    && $0.value != 0x180E
-                    && $0.value != 0x180F
-                    && !(0x206A...0x206F).contains($0.value)
-                    && $0.value != 0x115F
-                    && $0.value != 0x1160
-                    && $0.value != 0x3164
-                    && $0.value != 0xFFA0
-                    && $0.value != 0x2800
-                    && $0.value != 0x17B4
-                    && $0.value != 0x17B5
-                    // Round243：夾喺名入面
-                    // 嘅 tag／變體補充一併
-                    // 剝走（見上）。
-                    && !(0xE0000...0xE007F)
-                        .contains($0.value)
-                    && !(0xE0100...0xE01EF)
-                        .contains($0.value)
-                    // Round251：specials／keycap／format
-                    // controls／C1 同 app identity 表對齊
-                    && !(0xFFF0...0xFFF8).contains($0.value)
-                    && $0.value != 0x20E3
-                    && !(0x1BCA0...0x1BCA3).contains($0.value)
-                    && !(0x1D173...0x1D17A).contains($0.value)
-                    && !(0x13430...0x1343F).contains($0.value)
-                    && !(0x80...0x9F).contains($0.value)
-                    && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
-                    && ($0.value & 0xFFFE) != 0xFFFE
-                    // Round259：其餘 Cf 格式字元同身份表對齊
-                    && !(0x0600...0x0605).contains($0.value)
-                    && $0.value != 0x06DD
-                    && $0.value != 0x070F
-                    && !(0x0890...0x0891).contains($0.value)
-                    && $0.value != 0x08E2
-                    && $0.value != 0x110BD
-                    && $0.value != 0x110CD
             }))
         let collapsed = stripped
             .split(whereSeparator: { $0.isWhitespace })
@@ -1441,57 +803,6 @@ enum SnapshotStore {
                 && !(0x2066...0x2069).contains($0.value)
                 && !(0xFE00...0xFE0F).contains($0.value)
                 && $0.value != 0xFEFF && $0.value != 0x00AD
-                // Round235：ALM／CGJ／蒙古文分隔符／
-                // annotation 以前唔剝——fingerprint
-                // 夾呢啲字元同 store 原值 exact 對
-                // 唔上，樂觀移除咗但帳入唔到；
-                // snapshotBool 共用呢度清洗，
-                // 「false\u{061C}」以前對唔上 false
-                // 表跌 fail-closed 遮金額，同
-                // WatchWidget Round231 唔一致。
-                && $0.value != 0x061C
-                && $0.value != 0x034F
-                && $0.value != 0x180E
-                && !(0xFFF9...0xFFFC).contains($0.value)
-                // Round243：蒙古文 FVS／廢棄
-                // 格式／filler／tag／變體
-                // 補充以前唔剝——fingerprint
-                // 夾呢啲字元同 store exact
-                // 對唔上樂觀移除咗但帳入唔
-                // 到；snapshotBool 共用清洗，
-                // 「false+tag」以前跌
-                // fail-closed 遮金額，同貨幣
-                // 清洗 Round239 唔一致。
-                && !(0x180B...0x180D).contains($0.value)
-                && $0.value != 0x180F
-                && !(0x206A...0x206F).contains($0.value)
-                && $0.value != 0x115F
-                && $0.value != 0x1160
-                && $0.value != 0x3164
-                && $0.value != 0xFFA0
-                && $0.value != 0x2800
-                && $0.value != 0x17B4
-                && $0.value != 0x17B5
-                && !(0xE0000...0xE007F).contains($0.value)
-                && !(0xE0100...0xE01EF).contains($0.value)
-                // Round251：specials／keycap／format
-                // controls／C1 同 app identity 表對齊
-                && !(0xFFF0...0xFFF8).contains($0.value)
-                && $0.value != 0x20E3
-                && !(0x1BCA0...0x1BCA3).contains($0.value)
-                && !(0x1D173...0x1D17A).contains($0.value)
-                && !(0x13430...0x1343F).contains($0.value)
-                && !(0x80...0x9F).contains($0.value)
-                && !(0xFDD0...0xFDEF).contains($0.value) // Round255 noncharacters
-                && ($0.value & 0xFFFE) != 0xFFFE
-                // Round259：其餘 Cf 格式字元同身份表對齊
-                && !(0x0600...0x0605).contains($0.value)
-                && $0.value != 0x06DD
-                && $0.value != 0x070F
-                && !(0x0890...0x0891).contains($0.value)
-                && $0.value != 0x08E2
-                && $0.value != 0x110BD
-                && $0.value != 0x110CD
         })).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -2019,40 +1330,6 @@ final class LedgerTransaction {
 }
 
 enum WidgetActionPerformer {
-    /// Round171：收據抽樣身份，同 app
-    /// NotificationHelper.receiptIdentityComponent
-    /// 同一把尺（byte 數＋頭／中／尾抽樣 FNV hash），
-    /// occurrence 定序兩邊先揀同一筆。widget target
-    /// 唔可以共用 app 檔案，呢度係同步 copy。
-    /// Round175：同 app 一齊改四分位五窗，唔好兩邊
-    /// 定序揀唔同筆。
-    static func receiptIdentityComponent(
-        _ data: Data?
-    ) -> String {
-        guard let data, !data.isEmpty else {
-            return String(data?.count ?? -1)
-        }
-        var sample = data.prefix(4096) + data.suffix(4096)
-        if data.count > 8192 {
-            // Round175：四分位五窗，同 app 同一把尺。
-            let span = data.count - 4096
-            sample = Data()
-            for numerator in 0...4 {
-                let start = span * numerator / 4
-                sample += data.dropFirst(start).prefix(4096)
-            }
-        }
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in sample.map({
-            String(format: "%02x", $0)
-        }).joined().utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x100000001b3
-        }
-        return String(data.count) + "-"
-            + String(hash, radix: 16)
-    }
-
     /// 直接寫共用 store 確認／忽略；掂唔到 store 就排隊等 app 套用。
     static func perform(action: String, fingerprint rawFingerprint: String, date: Double,
                         occurrence: Int? = nil) {
@@ -2138,17 +1415,11 @@ enum WidgetActionPerformer {
             // >0 或者 exact 同秒多過一筆）先全表掃清洗等值
             // 補齊個池；單筆 occurrence 0 唔使掃（清洗孖生
             // 排前面嘅話快照編號唔會係 0）。
-            // Round159：occurrence 0 都要掃——快照指紋超長
-            // 嗰陣 figures 寫清洗版（rawFingerprint 對唔返
-            // store 變體原文），變體孖生筆排 0、乾淨嗰筆
-            // 排 1，用戶處理變體嗰筆 exact 淨拎到乾淨嗰筆，
-            // 舊條件唔掃就直接寫錯筆入 store（app queue
-            // 同一修復）。帶 occurrence 就補齊成個池。
             let exactSameSecondCount = matches.filter {
                 $0.createdAt.timeIntervalSince1970.rounded()
                     == item.date.rounded()
             }.count
-            if item.occurrence != nil
+            if (item.occurrence ?? 0) > 0
                 || exactSameSecondCount > 1 {
                 let all = (try? context.fetch(
                     FetchDescriptor<LedgerTransaction>())) ?? []
@@ -2252,71 +1523,11 @@ enum WidgetActionPerformer {
                     if $0.tags != $1.tags {
                         return $0.tags < $1.tags
                     }
-                    // Round171：同 app occurrenceOrder
-                    // 一把尺——可選欄 nil 同空字串分開定序。
-                    if ($0.cardLast4 == nil)
-                        != ($1.cardLast4 == nil) {
-                        return $0.cardLast4 == nil
-                    }
                     if ($0.cardLast4 ?? "") != ($1.cardLast4 ?? "") {
                         return ($0.cardLast4 ?? "")
                             < ($1.cardLast4 ?? "")
                     }
-                    if ($0.sender == nil)
-                        != ($1.sender == nil) {
-                        return $0.sender == nil
-                    }
-                    if ($0.sender ?? "") != ($1.sender ?? "") {
-                        return ($0.sender ?? "")
-                            < ($1.sender ?? "")
-                    }
-                    // Round163：同 app occurrenceOrder
-                    // 一把尺——淨差 AI 建議／原文／收據相
-                    // 嘅孖生筆定序唔跟 fetch 次序。
-                    if $0.aiSuggestedCategoryRaw
-                        != $1.aiSuggestedCategoryRaw {
-                        return $0.aiSuggestedCategoryRaw
-                            < $1.aiSuggestedCategoryRaw
-                    }
-                    if ($0.rawMessage == nil)
-                        != ($1.rawMessage == nil) {
-                        return $0.rawMessage == nil
-                    }
-                    if ($0.rawMessage ?? "")
-                        != ($1.rawMessage ?? "") {
-                        return ($0.rawMessage ?? "")
-                            < ($1.rawMessage ?? "")
-                    }
-                    // Round167：同 app occurrenceOrder
-                    // 一把尺——變體指紋／trashedAt 孖生筆
-                    // 定序唔跟 fetch 次序。
-                    if $0.fingerprint != $1.fingerprint {
-                        return $0.fingerprint < $1.fingerprint
-                    }
-                    let firstTrashed = $0.trashedAt?
-                        .timeIntervalSince1970 ?? -1
-                    let secondTrashed = $1.trashedAt?
-                        .timeIntervalSince1970 ?? -1
-                    if firstTrashed != secondTrashed {
-                        return firstTrashed < secondTrashed
-                    }
-                    // Round171：同 app occurrenceOrder
-                    // 一把尺——收據 byte 數相同再比抽樣
-                    // 身份，同大小唔同相定序唔跟 fetch。
-                    let firstReceiptCount =
-                        $0.receiptPhotoData?.count ?? -1
-                    let secondReceiptCount =
-                        $1.receiptPhotoData?.count ?? -1
-                    if firstReceiptCount != secondReceiptCount {
-                        return firstReceiptCount
-                            < secondReceiptCount
-                    }
-                    return WidgetActionPerformer
-                        .receiptIdentityComponent(
-                            $0.receiptPhotoData)
-                        < WidgetActionPerformer
-                            .receiptIdentityComponent(
-                                $1.receiptPhotoData)
+                    return ($0.sender ?? "") < ($1.sender ?? "")
                 }
                 if occurrence >= 0,
                    occurrence < sameSecond.count {
@@ -2601,14 +1812,6 @@ struct LedgerWidgetView: View {
         return money(minor, decimals: false)
     }
 
-    // P0 privacy (2026-12-16): hideBalances 時商戶名同金額
-    // 一齊遮，pending／recent 顯示同 accessibility label
-    // 都唔可以露商戶（以前金額遮咗、商戶照出）。
-    private func displayMerchant(_ raw: String) -> String {
-        if entry.hideBalances { return "****" }
-        return raw.isEmpty ? t("未知商戶", "Unknown") : raw
-    }
-
     @ViewBuilder private var badge: some View {
         if entry.pendingCount > 0 {
             Text(t("待確認 \(entry.pendingCount)", "Pending \(entry.pendingCount)"))
@@ -2755,7 +1958,7 @@ struct LedgerWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let item = entry.currentPending {
                 HStack(spacing: 6) {
-                    Text(displayMerchant(item.merchant))
+                    Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
                         .font(.system(size: 15, weight: .bold)).lineLimit(1)
                         .truncationMode(.tail)
                     // 確認金額要精確到仙，唔好四捨五入做整數俾用家確認；
@@ -2780,8 +1983,8 @@ struct LedgerWidgetView: View {
                     .stroke(WT.orange.opacity(0.3), lineWidth: 1))
                 .privacySensitive()
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(t("待確認：\(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))，第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
-                                      "Pending: \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item)), item \(entry.currentPendingPosition) of \(entry.pendingItems.count)"))
+                .accessibilityLabel(t("待確認：\(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))，第 \(entry.currentPendingPosition) / \(entry.pendingItems.count) 筆",
+                                      "Pending: \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item)), item \(entry.currentPendingPosition) of \(entry.pendingItems.count)"))
                 HStack(spacing: 7) {
                     Button(intent: WidgetAddIntent()) {
                         Text(t("＋ 記帳", "+ Add"))
@@ -2816,8 +2019,8 @@ struct LedgerWidgetView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 11)
                                     .stroke(WT.boxStroke, lineWidth: 1))
                         }.buttonStyle(.plain)
-                            .accessibilityLabel(t("確認 \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
-                                                  "Confirm \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
+                            .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
+                                                  "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                     }
                     Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint, date: item.date, occurrence: item.occurrence ?? -1)) {
                         Text(t("× 忽略", "× Ignore"))
@@ -2828,8 +2031,8 @@ struct LedgerWidgetView: View {
                             .overlay(RoundedRectangle(cornerRadius: 11)
                                 .stroke(WT.boxStroke, lineWidth: 1))
                     }.buttonStyle(.plain)
-                        .accessibilityLabel(t("忽略 \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
-                                              "Ignore \(displayMerchant(item.merchant)) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
+                        .accessibilityLabel(t("忽略 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
+                                              "Ignore \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2922,7 +2125,7 @@ struct LedgerWidgetView: View {
                             .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 7))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(displayMerchant(item.merchant))
+                            Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
                                 .font(.system(size: 12.5, weight: .bold))
                                 .foregroundStyle(WT.cream).lineLimit(1)
                                 .truncationMode(.tail)
@@ -2938,7 +2141,7 @@ struct LedgerWidgetView: View {
                     }.padding(.vertical, 3)
                     .privacySensitive()
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(displayMerchant(item.merchant))，\(recentSubtitle(item))，\((item.direction == "income" ? "+" : "") + moneyShort(item.minor))")
+                    .accessibilityLabel("\(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)，\(recentSubtitle(item))，\((item.direction == "income" ? "+" : "") + moneyShort(item.minor))")
                     if index < entry.recentItems.count - 1 {
                         Divider().overlay(Color.white.opacity(0.08))
                     }

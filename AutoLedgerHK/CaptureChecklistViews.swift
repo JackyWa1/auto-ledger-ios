@@ -791,58 +791,6 @@ enum SplitCalculator {
             let minor = NSDecimalNumber(decimal: rounded).intValue
             return minor > 0 ? minor : nil
         }
-        // v4.1.195：阿拉伯數字＋中文量級（5千＝5000、
-        // 5萬＝50000、1.5萬＝15000）。以前跌落中文
-        // fallback，裸數字分支食頭「5」當 $5 靜靜入錯數
-        // （差一千／一萬倍）。乾淨寫法先計；複合／壞寫法
-        // （5萬5千／12千34）回 nil 等用戶改，唔好食前綴。
-        // 純中文寫法（五千／五萬）照舊行下面 fallback。
-        if unsigned.range(
-            of: "^[0-9]+(\\.[0-9]+)?[千萬万億亿](蚊|元|圓|正|整)?$",
-            options: .regularExpression) != nil {
-            let unitMultipliers: [(String, Decimal)] = [
-                ("億", 100_000_000), ("亿", 100_000_000),
-                ("萬", 10_000), ("万", 10_000),
-                ("千", 1_000)
-            ]
-            for (unit, multiplier) in unitMultipliers
-            where unsigned.contains(unit) {
-                var numberText = unsigned
-                for suffix in ["蚊", "元", "圓", "正", "整"]
-                where numberText.hasSuffix(suffix) {
-                    numberText = String(numberText.dropLast())
-                }
-                numberText = String(
-                    numberText.dropLast())
-                guard numberText.count <= 40,
-                      let value = Decimal(
-                        string: numberText,
-                        locale: Locale(
-                            identifier: "en_US_POSIX")),
-                      value > 0, !value.isNaN else {
-                    return nil
-                }
-                var scaled = value * multiplier
-                for _ in 0..<exponent { scaled *= 10 }
-                var rounded = Decimal()
-                NSDecimalRound(&rounded, &scaled, 0, .plain)
-                guard !rounded.isNaN, rounded > 0,
-                      rounded <= Decimal(Int.max) else {
-                    return nil
-                }
-                let minor = NSDecimalNumber(
-                    decimal: rounded).intValue
-                return minor > 0 ? minor : nil
-            }
-            return nil
-        }
-        if let first = unsigned.first, first.isNumber,
-           first.isASCII,
-           unsigned.contains(where: {
-               "千萬万億亿".contains($0)
-           }) {
-            return nil
-        }
         // 似數字但寫法壞咗（12abc／12.34.56／1,2,3／inf／nan）：
         // 唔好 fallback 中文 parser 食前綴，寧願叫用戶改。
         // Overnight round52：空格／底線／斜線夾雜嘅數字垃圾
@@ -937,12 +885,6 @@ enum SplitCalculator {
     /// 以前逐份 round、最後一份補齊：hkdMinor=1 分三份會出負數份。
     static func proportionalShares(total: Int, partMinors: [Int], totalMinor: Int) -> [Int] {
         guard !partMinors.isEmpty else { return [] }
-        // P1: negative total (refund hkdMinor) shares keep the sign;
-        // previously returned zeros and the refund vanished on split.
-        if total < 0, total != Int.min, totalMinor > 0 {
-            return proportionalShares(total: -total, partMinors: partMinors,
-                                      totalMinor: totalMinor).map { -$0 }
-        }
         guard total > 0, totalMinor > 0 else {
             return Array(repeating: 0, count: partMinors.count)
         }
@@ -1274,8 +1216,7 @@ struct SplitTransactionView: View {
         // 原交易有原檔港幣金額（hkdMinor）／回贈就按比例分俾各項，
         // 最大餘數法總和必等於原值、唔出負數份（Round8）。
         let partMinors = finalParts.map(\.amountMinor)
-        let hkdShares = transaction.hkdMinor != 0
-            && (transaction.hkdMinor > 0) == (transaction.amountMinor > 0)
+        let hkdShares = transaction.hkdMinor > 0
             ? SplitCalculator.proportionalShares(total: transaction.hkdMinor, partMinors: partMinors, totalMinor: transaction.amountMinor)
             : []
         let cashbackShares = transaction.cashbackMinor > 0
@@ -1403,16 +1344,6 @@ enum CardRepaymentHelper {
     /// 以前 plan 每次 refresh（帳目頁 onAppear）都重新產生「1 分鐘後」補排，
     /// 通知送達／俾用戶清走之後再開 app 又再彈，同一週期無限重複。
     static let catchUpNotifiedKey = "cardReminderCatchUpNotified"
-
-    /// Round222 fuzz：reference 非有限（NaN／inf，損壞備份／
-    /// 直入）以前截數／還款日推算成個 NaN、結欠 createdAt
-    /// <= NaN 全 false 靜靜變零、通知計劃 fire > NaN 全
-    /// false；同 BudgetCalculator round214 一把尺壞值跌今日，
-    /// 各入口共用。
-    private static func saneReference(_ reference: Date) -> Date {
-        reference.timeIntervalSinceReferenceDate.isFinite
-            ? reference : Date()
-    }
 
     // MARK: 提前提醒日數（rule.id -> 日數）
 
@@ -1588,7 +1519,6 @@ enum CardRepaymentHelper {
 
     /// 某個月入面指定日子（超出當月日數就夾到月尾，例如 31 號遇上 2 月）。
     static func date(day: Int, inMonthOf reference: Date, calendar: Calendar = .current) -> Date {
-        let reference = saneReference(reference)
         let components = calendar.dateComponents([.year, .month], from: reference)
         var first = DateComponents()
         first.year = components.year
@@ -1605,7 +1535,6 @@ enum CardRepaymentHelper {
 
     /// 最近一次截數日（今日或之前）。
     static func statementDate(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Date {
-        let reference = saneReference(reference)
         let today = calendar.startOfDay(for: reference)
         let candidate = date(day: rule.statementDay, inMonthOf: today, calendar: calendar)
         if candidate <= today { return candidate }
@@ -1616,7 +1545,6 @@ enum CardRepaymentHelper {
     /// 今期要跟進嘅還款日：未到就係今個月還款日；啱啱過咗（14 日內）又未還，
     /// 就繼續顯示嗰個已逾期還款日；再舊就跳去下個月。
     static func relevantDueDate(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Date {
-        let reference = saneReference(reference)
         let today = calendar.startOfDay(for: reference)
         let candidate = date(day: rule.dueDay, inMonthOf: today, calendar: calendar)
         // 跨月逾期：上個月還款日過咗 14 日內又未還，唔好因為今個月還款日未到就唔見咗。
@@ -1639,7 +1567,6 @@ enum CardRepaymentHelper {
 
     /// 距離還款日幾多日：正數 = 仲有，0 = 今日，負數 = 已逾期。
     static func daysUntilDue(for rule: CardRule, reference: Date = Date(), calendar: Calendar = .current) -> Int {
-        let reference = saneReference(reference)
         let today = calendar.startOfDay(for: reference)
         let due = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         return calendar.dateComponents([.day], from: today, to: due).day ?? 0
@@ -1649,7 +1576,6 @@ enum CardRepaymentHelper {
 
     /// 今期截數日：還款日之前最近一次截數（截數 25／還款 15 會係上月 25）。
     static func statementDateForDueDate(rule: CardRule, dueDate: Date, calendar: Calendar = .current) -> Date {
-        let dueDate = saneReference(dueDate)
         let dayBeforeDue = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: dueDate)) ?? dueDate
         return statementDate(for: rule, reference: dayBeforeDue, calendar: calendar)
     }
@@ -1664,7 +1590,6 @@ enum CardRepaymentHelper {
     /// 唔扣今期。結果唔會負數（還多咗／退款多過支出當零結欠）。
     /// 戶口名經正規化比較（"信用卡 "／"Credit Card" 同一張卡）。
     static func balanceMinor(rule: CardRule, transactions: [LedgerTransaction], reference: Date = Date(), calendar: Calendar = .current, ledgerName: String? = nil) -> Int {
-        let reference = saneReference(reference)
         let dueDate = relevantDueDate(for: rule, reference: reference, calendar: calendar)
         let statement = statementDateForDueDate(rule: rule, dueDate: dueDate, calendar: calendar)
         let previousStatementMonth = calendar.date(byAdding: .month, value: -1, to: statement) ?? statement
@@ -1745,15 +1670,10 @@ enum CardRepaymentHelper {
     ) -> Bool {
         guard !AccountBalanceCalculator
             .isBlankAccountName(ruleName) else { return false }
-        let source = repaymentSourceAccountName(
-            ruleName: ruleName, hiddenAccounts: hiddenAccounts)
-        // P1: every preset source hidden -> fallback is a hidden
-        // account; recording would deduct a hidden account and mark
-        // paid. Refuse instead (no false paid).
-        guard !AccountBalanceCalculator.isHiddenAccount(
-            source, hiddenAccounts: hiddenAccounts) else { return false }
         return !AccountBalanceCalculator.matchesAccount(
-            source,
+            repaymentSourceAccountName(
+                ruleName: ruleName,
+                hiddenAccounts: hiddenAccounts),
             AccountBalanceCalculator.canonicalAccountName(ruleName))
     }
 
@@ -1770,13 +1690,7 @@ enum CardRepaymentHelper {
         // Round126：隱藏咗嘅卡唔出 banner（同戶口頁／
         // 淨資產唔顯示隱藏戶口一致，web 同一把尺）；
         // 恢復顯示之後 banner 即刻返嚟。
-        // v4.1.198：重複 rule ID（還原／匯入）以前令
-        // banner ForEach 撞 identity、每條重複規則仲要全表
-        // 掃一次計結欠——開帳目頁即彈嘅頭號嫌疑。顯示層
-        // 按 ID 去重（第一條為準）＋封頂 200 條，數據唔刪。
-        var seenRuleIDs: Set<String> = []
-        let uniqueRules = rules.filter { seenRuleIDs.insert($0.id).inserted }
-        return Array(uniqueRules.prefix(200)).filter {
+        rules.filter {
             !AccountBalanceCalculator.isHiddenAccount(
                 $0.name, hiddenAccounts: hiddenAccounts)
         }.compactMap { rule in
@@ -1813,7 +1727,6 @@ enum CardRepaymentHelper {
     /// ignoringCatchUpMarkers 只俾 refresh 計「已送達邊啲仲有效」用：
     /// 已補排但未還／未刪嘅週期保留已送達提醒，已還／已刪／已過期就清。
     static func notificationPlan(rule: CardRule, reference: Date = Date(), calendar: Calendar = .current, cycles: Int = 3, ignoringCatchUpMarkers: Bool = false) -> [NotificationPlanItem] {
-        let reference = saneReference(reference)
         let today = calendar.startOfDay(for: reference)
         let catchUpDone: Set<String> = ignoringCatchUpMarkers ? [] : catchUpNotifiedIdentifiers
         var items: [NotificationPlanItem] = []
@@ -2019,38 +1932,8 @@ struct CardRepaymentBannerView: View {
             return
         }
         let balance = CardRepaymentHelper.balanceMinor(rule: rule, transactions: transactions)
+        guard balance > 0 else { return }
         let dueDate = CardRepaymentHelper.relevantDueDate(for: rule)
-        // P1 idempotent: a second tap / stale dialog must not record a
-        // second transfer or re-mark the cycle.
-        guard !CardRepaymentHelper.isPaid(rule: rule, dueDate: dueDate) else { return }
-        guard balance > 0 else {
-            errorText = AppLanguage.text(
-                "呢張卡今期冇結欠，唔使標記已還。",
-                "This card has no balance due this cycle, so there is nothing to mark paid.")
-            return
-        }
-        // P1: source must actually cover the owed amount; otherwise do
-        // not record a transfer the account cannot fund and do not
-        // mark the cycle paid.
-        let sourceName = CardRepaymentHelper
-            .repaymentSourceAccountName(ruleName: rule.name)
-        // v4.1.195：全部 preset 隱藏／撞名嗰陣來源可能跌返
-        // 張卡自己——自轉賬還唔到錢，擋走等用戶手動記錄。
-        guard !AccountBalanceCalculator.matchesAccount(
-            sourceName, rule.name) else {
-            errorText = AppLanguage.text(
-                "搵唔到卡以外嘅來源戶口，未記錄還款轉賬。請先恢復一個戶口，或者手動記錄還款。",
-                "No source account other than the card itself is available, so no repayment transfer was recorded. Restore an account first, or record the repayment manually.")
-            return
-        }
-        let sourceBalance = AccountBalanceCalculator.balanceMinor(
-            forAccount: sourceName, transactions: transactions)
-        guard sourceBalance >= balance else {
-            errorText = AppLanguage.text(
-                "來源戶口結餘唔夠還今期結欠，未記錄轉帳，亦未標記已還。請先入錢去來源戶口，或者手動記錄還款。",
-                "The source account balance does not cover this cycle's balance, so no transfer was recorded and the cycle was not marked paid. Top up the source account first, or record the repayment manually.")
-            return
-        }
         let transfer = LedgerTransaction(
             createdAt: Date(),
             amountMinor: balance,
@@ -2062,7 +1945,8 @@ struct CardRepaymentBannerView: View {
             needsReview: false,
             source: .manual,
             status: .confirmed,
-            accountName: sourceName,
+            accountName: CardRepaymentHelper
+                .repaymentSourceAccountName(ruleName: rule.name),
             note: AppLanguage.text("信用卡還款", "Credit card repayment")
         )
         transfer.destinationAccount = rule.name
@@ -2296,24 +2180,20 @@ struct CaptureChecklistView: View {
                 title: AppLanguage.text("已安裝自動記帳捷徑", "Auto-logging Shortcut installed"),
                 detail: AppLanguage.text("喺「捷徑」app 入面見到 Meowneys 記帳捷徑", "The Meowneys logging Shortcut is in the Shortcuts app")
             ),
-            // v4.1.195：同 ShortcutSetupView 對返——觸發係
-            // 「通知」同「錢包點卡」兩個自動化，唔係「App
-            // 已開啟」；以前核對頁教學叫揀 App 觸發＋已開啟，
-            // 跟住做永遠擷取唔到交易。
             ManualItem(
                 id: "automationTriggerApps",
-                title: AppLanguage.text("通知／錢包自動化觸發已揀好", "Notification / Wallet automation triggers chosen"),
-                detail: AppLanguage.text("通知自動化揀銀行／支付 app（AlipayHK、WeChat、PayMe、八達通、Mox、HSBC 等預選名單）；錢包自動化揀「點一下任何卡」或者指定卡。每張卡只揀一個主要觸發，唔好通知同點卡一齊開入兩筆", "Notifications automation: pick your bank/payment apps (pre-selected list includes AlipayHK, WeChat, PayMe, Octopus, Mox, HSBC etc.). Wallet automation: “Tap any card” or a specific card. Pick one primary trigger per card — don't enable both notifications and card tap, or purchases may record twice")
+                title: AppLanguage.text("自動化觸發 app 已揀好", "Automation trigger apps chosen"),
+                detail: AppLanguage.text("只揀銀行／支付 app，唔好揀「任何 app」", "Only bank/payment apps — not “any app”")
             ),
             ManualItem(
                 id: "runImmediately",
-                title: AppLanguage.text("已關「執行前確認」／開「立即執行」", "“Confirm Before Run” off / “Run Immediately” on"),
-                detail: AppLanguage.text("iOS 27：關「執行前確認」（Confirm Before Run），再喺 ⓘ →「私隱」開「鎖定時允許執行」；iOS 26 或之前：揀「立即執行」，唔好揀「執行前詢問」。自動化唔使每次撳確認先行", "iOS 27: turn off “Confirm Before Run”, then ⓘ → Privacy → turn on “Allow Running When Locked”. iOS 26 or earlier: choose “Run Immediately”, not “Ask Before Running”. The automation runs without asking each time")
+                title: AppLanguage.text("已開「立即執行」", "“Run Immediately” is on"),
+                detail: AppLanguage.text("自動化唔使每次撳確認先行", "The automation runs without asking each time")
             ),
             ManualItem(
-                id: "automationFieldsConnected",
-                title: AppLanguage.text("自動化欄位已接好", "Automation fields connected"),
-                detail: AppLanguage.text("通知自動化：「Body」→「內文」必須接（Title／Subtitle／App 建議接埋），金額／商戶等欄留空。錢包自動化：「金額」必須接，商戶／卡或票證建議接埋，其餘留空", "Notifications automation: “Body” → “Body” is required (Title / Subtitle / App recommended); leave Amount / Merchant etc. blank. Wallet automation: “Amount” is required (Merchant / Card recommended); leave the rest blank")
+                id: "notifyWhenRunOff",
+                title: AppLanguage.text("已關「執行時通知」", "“Notify When Run” is off"),
+                detail: AppLanguage.text("唔會每次擷取都彈捷徑通知", "No Shortcut banner on every capture")
             ),
             ManualItem(
                 id: "realTransactionTested",
@@ -2678,35 +2558,31 @@ struct CaptureChecklistView: View {
         }
     }
 
-    // v4.1.195：教學步驟同 ShortcutSetupView 一致（通知＋
-    // 錢包點卡兩個自動化、「記錄交易」動作、欄位接法）。
-    // 以前寫「App 觸發＋已開啟＋執行時通知」，同正確設定
-    // 完全唔同，跟住做擷取唔到。
     private var tutorialSteps: [String] {
         [
             AppLanguage.text(
-                "喺 Meowneys 設定撳「一鍵設定自動記帳」，撳「加入完整版捷徑（一撳加入）」加入捷徑。",
-                "In Meowneys Settings, tap the one-tap auto-logging setup, then “Add the full Shortcut (one tap)”."
+                "喺 Meowneys 設定撳「一鍵設定自動記帳捷徑」，跟住加入捷徑。",
+                "In Meowneys Settings, tap the one-tap Shortcut setup and add the Shortcut."
             ),
             AppLanguage.text(
-                "自動化一（通知）：開「捷徑」app。iOS 27 去「資料庫 → 自動化」撳「＋」（見到「描述捷徑」就撳「編輯」）；iOS 26 或之前去底部「自動化」→ 右上角「＋」。揀「通知」觸發，app 用預選名單（AlipayHK、WeChat、PayMe、八達通、支付寶、銀包、Mox、ZA Bank、HSBC、恒生、BOCHK、渣打、DBS、訊息、拼多多、淘寶），冇裝嘅唔使理；可以加標題／內文包含「付款」或「簽賬」篩走推廣。",
-                "Automation 1 (Notifications): open Shortcuts. On iOS 27 go to “Library → Automation” → “+” (tap “Edit” if you see “Describe a Shortcut”); on iOS 26 or earlier use “Automation” at the bottom → “+”. Choose the “Notifications” trigger with the pre-selected apps (AlipayHK, WeChat, PayMe, Octopus, Alipay, Wallet, Mox, ZA Bank, HSBC, Hang Seng, BOCHK, Standard Chartered, DBS, Messages, Pinduoduo, Taobao) — apps you haven't installed can be ignored. Optionally filter title/body containing “付款” or “簽賬” to weed out promos."
+                "開「捷徑」app →「自動化」→「＋」→「App」，只揀你嘅銀行／支付 app。",
+                "Open Shortcuts → Automation → + → App, and pick only your bank/payment apps."
             ),
             AppLanguage.text(
-                "唔好要佢問先執行：iOS 27 撳觸發步驟右邊箭咀，關「執行前確認」（Confirm Before Run），再撳 ⓘ →「私隱」開「鎖定時允許執行」（Allow Running When Locked）；iOS 26 或之前揀「立即執行」，唔好揀「執行前詢問」。",
-                "Don't make it ask first: on iOS 27 tap the arrow beside the trigger step and turn off “Confirm Before Run”, then tap ⓘ → “Privacy” and turn on “Allow Running When Locked”; on iOS 26 or earlier choose “Run Immediately”, not “Ask Before Running”."
+                "揀「已開啟」做觸發，動作揀 Meowneys 記帳捷徑。",
+                "Choose “Is Opened” as the trigger and the Meowneys logging Shortcut as the action."
             ),
             AppLanguage.text(
-                "加動作：搜尋「記錄交易」，加入本 app 嘅「記錄交易」動作（iOS 26 或之前先撳「下一步」→「新增空白捷徑」）。接欄位：「Body」→「內文」必須接；「Title」→「標題」、「Subtitle」→「副標題」、「App」→「App 名稱」建議接埋。「金額／商戶／卡或票證／名稱／日期」留空。完成儲存。",
-                "Add the action: search for “Record Transaction” and add this app's action (on iOS 26 or earlier tap “Next” → “New Blank Automation” first). Connect fields: “Body” → “Body” is required; “Title”, “Subtitle” and “App” are recommended. Leave “Amount / Merchant / Card / Name / Date” blank. Save."
+                "開「立即執行」，關「執行時通知」，儲存自動化。",
+                "Turn on “Run Immediately”, turn off “Notify When Run”, then save."
             ),
             AppLanguage.text(
-                "自動化二（錢包點卡，八達通／Apple Pay）：同樣開新自動化，揀「錢包」→「點一下任何卡」（或者指定卡），一樣關「執行前確認」／揀「立即執行」，加「記錄交易」動作，接「金額」→「數量／金額」（必須）、「商戶」同「卡或票證」建議接埋，其餘欄留空，儲存。每張卡只揀一個主要觸發：用咗點卡就將嗰間銀行 app 由通知名單移除，唔好入兩筆。",
-                "Automation 2 (Wallet card tap, Octopus / Apple Pay): create another automation, choose “Wallet” → “Tap any card” (or a specific card), turn off “Confirm Before Run” / choose “Run Immediately” as above, add “Record Transaction”, connect “Amount” (required), “Merchant” and “Card” (recommended), leave the rest blank, and save. Pick one primary trigger per card: if you use card tap, remove that bank's app from the notifications list so purchases don't record twice."
+                "真金白銀碌一次卡／轉一次帳，返 Meowneys 睇待確認隊列有冇嗰筆。",
+                "Make one real payment, then check Meowneys's pending queue for it."
             ),
             AppLanguage.text(
-                "真金白銀碌一次卡／轉一次帳，返 Meowneys 睇待確認隊列有冇嗰筆（自動化只處理設定好之後嘅新通知／新交易，舊嘅唔會補入）。確認無誤之後，返嚟呢頁逐項勾選，進度環去到 10/10 就完成。",
-                "Make one real payment, then check Meowneys's pending queue for it (automations only handle new notifications/transactions after setup — older ones are not imported). Once it works, tick every item here until the ring reaches 10/10."
+                "確認無誤之後，返嚟呢頁逐項勾選，進度環去到 10/10 就完成。",
+                "Once it works, tick every item here until the ring reaches 10/10."
             ),
         ]
     }

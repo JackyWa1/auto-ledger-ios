@@ -55,221 +55,13 @@ enum CurrencyMinorUnits {
         // ／「J P Y」（月結單複製／手改 defaults）以前 trim 完
         // 仲係四個字，匯率／小數位認唔到跌後備。空白一律剝走
         // （連 NBSP／thin space，whitespacesAndNewlines 包埋）。
-        let cleaned = String(LedgerSearch
+        return String(LedgerSearch
             .strippingInvisibleFormatCharacters(currencyCode)
             .folding(options: [.widthInsensitive], locale: nil)
             .unicodeScalars.filter {
                 !CharacterSet.whitespacesAndNewlines.contains($0)
             }.map(Character.init))
             .uppercased()
-        // Round226 fuzz：存檔貨幣寫符號形（S$／A$／MOP$／₫，
-        // 匯入正規化 Ching normalizedCurrencyCode 一早認、
-        // 直入換算呢度漏咗）以前匯率跌 1.0 佔位、VND 小數位
-        // 跌兩位，結餘／統計差成倍。同 web canonicalCurrency
-        // 一把尺認返代碼；真未知照舊原樣保留。
-        switch cleaned {
-        case "HK$": return "HKD"
-        case "US$": return "USD"
-        case "NT$": return "TWD"
-        case "S$", "SGD$": return "SGD"
-        case "A$", "AUD$": return "AUD"
-        case "MOP$": return "MOP"
-        case "₫", "VND₫": return "VND"
-        // Round247：其餘符號形貨幣（NZ$／C$／
-        // R$／RM／RP／¥／€／£／₩／฿／₱／₹／
-        // ₺／zł／Kč／៛／৳／RMB，Ching 貨幣欄
-        // 一早認）以前存檔／快照寫符號形認唔到：
-        // IDR 小數位跌兩位差 100 倍、Widget／
-        // Watch 跌 HKD／成份拒收。¥ 跟 Ching
-        // 貨幣欄當 JPY；真未知照舊原樣。
-        case "NZ$": return "NZD"
-        case "C$", "CAD$": return "CAD"
-        case "R$": return "BRL"
-        case "RM": return "MYR"
-        case "RP": return "IDR"
-        case "RMB": return "CNY"
-        case "¥": return "JPY"
-        case "€": return "EUR"
-        case "£": return "GBP"
-        case "₩": return "KRW"
-        case "฿": return "THB"
-        case "₱": return "PHP"
-        case "₹": return "INR"
-        case "₺": return "TRY"
-        case "ZŁ": return "PLN"
-        case "KČ": return "CZK"
-        case "៛": return "KHR"
-        case "৳": return "BDT"
-        // Round251：其餘 Ching 貨幣欄寫法（FT／R／
-        // $／HK／US／円＋中文名／短英文名）以前
-        // 存檔／快照寫呢啲形認唔到——Widget／
-        // Watch 跌 HKD、Watch context 成份拒收；
-        // Ching 貨幣欄一早認。真未知照舊原樣。
-        case "FT": return "HUF"
-        case "R": return "ZAR"
-        case "$", "HK", "港幣", "港元", "港币",
-             "HKDOLLAR", "HKDOLLARS": return "HKD"
-        case "US", "美元", "美金",
-             "USDOLLAR", "USDOLLARS": return "USD"
-        case "円", "日圓", "日元", "日幣", "日圆",
-             "YEN", "YENS": return "JPY"
-        case "人民幣", "人民币", "RENMINBI",
-             "YUAN", "YUANS": return "CNY"
-        case "歐元", "欧元", "EURO", "EUROS":
-            return "EUR"
-        case "英鎊", "英镑": return "GBP"
-        case "韓元", "韓圜", "韓幣", "韩元",
-             "WON", "WONS": return "KRW"
-        case "泰銖", "泰幣", "泰铢",
-             "BAHT", "BAHTS": return "THB"
-        case "澳門幣", "澳門元", "澳门币", "澳门元",
-             "PATACA", "PATACAS": return "MOP"
-        case "澳元": return "AUD"
-        case "加元": return "CAD"
-        case "新加坡元", "新加坡幣": return "SGD"
-        case "新台幣", "台幣", "新台币", "台币":
-            return "TWD"
-        case "越南盾", "DONG": return "VND"
-        // Round255：其餘 Ching 貨幣欄長名／短名／
-        // 中文長名（Australian dollars／ringgit／
-        // zloty／紐元／令吉／盧比／澳大利亞元等）
-        // 以前存檔／快照寫呢啲形認唔到——Widget／
-        // Watch 跌 HKD、Watch context 成份拒收、
-        // IDR 小數位跌兩位；Ching 貨幣欄一早認。
-        // 真未知照舊原樣，淨克朗／比索／第納爾／
-        // 里亞爾多國共用照舊唔估。
-        case "HONGKONGDOLLAR", "HONGKONGDOLLARS",
-             "港紙": return "HKD"
-        case "美紙": return "USD"
-        case "JAPANESEYEN", "JAPANESEYENS": return "JPY"
-        case "CHINESEYUAN", "CHINESEYUANS",
-             "人仔": return "CNY"
-        case "BRITISHPOUND", "BRITISHPOUNDS",
-             "POUNDSTERLING": return "GBP"
-        case "SOUTHKOREANWON", "SOUTHKOREANWONS",
-             "韓圓", "韩圆", "韩币": return "KRW"
-        case "THAIBAHT", "THAIBAHTS",
-             "泰币": return "THB"
-        case "MACANESEPATACA", "MACANESEPATACAS":
-            return "MOP"
-        case "AUSTRALIANDOLLAR", "AUSTRALIANDOLLARS",
-             "澳幣", "澳币", "澳大利亞元",
-             "澳大利亚元", "澳洲元": return "AUD"
-        case "CANADIANDOLLAR", "CANADIANDOLLARS",
-             "加幣", "加币", "加拿大元": return "CAD"
-        case "SINGAPOREDOLLAR", "SINGAPOREDOLLARS",
-             "新加坡币", "坡幣", "坡币", "坡紙":
-            return "SGD"
-        case "TAIWANDOLLAR", "TAIWANDOLLARS",
-             "臺幣": return "TWD"
-        case "VIETNAMESEDONG": return "VND"
-        case "NEWZEALANDDOLLAR", "NEWZEALANDDOLLARS",
-             "紐元", "紐幣", "纽元", "纽币",
-             "新西蘭元", "新西兰元": return "NZD"
-        case "SWISSFRANC", "SWISSFRANCS",
-             "FRANC", "FRANCS", "瑞士法郎", "法郎":
-            return "CHF"
-        case "MALAYSIANRINGGIT", "MALAYSIANRINGGITS",
-             "RINGGIT", "RINGGITS", "令吉", "馬幣",
-             "马币", "馬來西亞令吉",
-             "马来西亚令吉": return "MYR"
-        case "PHILIPPINEPESO", "PHILIPPINEPESOS",
-             "菲律賓比索", "菲律宾比索": return "PHP"
-        case "INDONESIANRUPIAH", "RUPIAH", "RUPIAHS",
-             "印尼盾", "印度尼西亞盾",
-             "印度尼西亚盾": return "IDR"
-        case "INDIANRUPEE", "INDIANRUPEES",
-             "RUPEE", "RUPEES", "盧比", "卢比",
-             "印度盧比", "印度卢比": return "INR"
-        case "UAEDIRHAM", "UAEDIRHAMS",
-             "DIRHAM", "DIRHAMS", "迪拉姆",
-             "阿聯酋迪拉姆", "阿联酋迪拉姆":
-            return "AED"
-        case "POLISHZLOTY", "POLISHZLOTYS",
-             "ZLOTY", "ZLOTYS", "茲羅提", "兹罗提",
-             "波蘭茲羅提", "波兰兹罗提": return "PLN"
-        case "CZECHKORUNA", "CZECHKORUNAS",
-             "KORUNA", "KORUNAS", "捷克克朗":
-            return "CZK"
-        case "HUNGARIANFORINT", "HUNGARIANFORINTS",
-             "FORINT", "FORINTS", "福林",
-             "匈牙利福林": return "HUF"
-        case "TURKISHLIRA", "TURKISHLIRAS",
-             "LIRA", "LIRAS", "里拉", "土耳其里拉":
-            return "TRY"
-        case "SOUTHAFRICANRAND", "SOUTHAFRICANRANDS",
-             "RAND", "RANDS", "蘭特", "兰特",
-             "南非蘭特", "南非兰特": return "ZAR"
-        case "BRAZILIANREAL", "BRAZILIANREAIS",
-             "REAL", "REAIS", "雷亞爾", "雷亚尔",
-             "巴西雷亞爾", "巴西雷亚尔": return "BRL"
-        case "CAMBODIANRIEL", "CAMBODIANRIELS",
-             "RIEL", "RIELS", "瑞爾", "瑞尔",
-             "柬埔寨瑞爾", "柬埔寨瑞尔": return "KHR"
-        case "BANGLADESHITAKA", "BANGLADESHITAKAS",
-             "TAKA", "TAKAS", "塔卡", "孟加拉塔卡":
-            return "BDT"
-        case "MYANMARKYAT", "MYANMARKYATS",
-             "KYAT", "KYATS", "緬元", "緬幣",
-             "缅元", "缅币", "緬甸元", "缅甸元":
-            return "MMK"
-        case "BRUNEIDOLLAR", "BRUNEIDOLLARS",
-             "汶萊元", "文萊元", "汶萊幣", "汶幣",
-             "汶莱元", "文莱元", "汶币": return "BND"
-        case "SRILANKARUPEE", "SRILANKARUPEES",
-             "斯里蘭卡盧比", "斯里兰卡卢比":
-            return "LKR"
-        case "PAKISTANRUPEE", "PAKISTANRUPEES",
-             "巴基斯坦盧比", "巴基斯坦卢比":
-            return "PKR"
-        case "SWEDISHKRONA", "SWEDISHKRONAS",
-             "瑞典克朗": return "SEK"
-        case "NORWEGIANKRONE", "NORWEGIANKRONER",
-             "挪威克朗": return "NOK"
-        case "DANISHKRONE", "DANISHKRONER",
-             "丹麥克朗", "丹麦克朗": return "DKK"
-        case "KUWAITIDINAR", "KUWAITIDINARS",
-             "科威特第納爾", "科威特第纳尔":
-            return "KWD"
-        case "BAHRAINIDINAR", "BAHRAINIDINARS",
-             "巴林第納爾", "巴林第纳尔": return "BHD"
-        case "OMANIRIAL", "OMANIRIALS",
-             "阿曼里亞爾", "阿曼里亚尔": return "OMR"
-        case "SAUDIRIYAL", "SAUDIRIYALS",
-             "沙特里亞爾", "沙地里亞爾",
-             "沙特里亚尔": return "SAR"
-        case "QATARIRIYAL", "QATARIRIYALS",
-             "卡塔爾里亞爾", "卡塔尔里亚尔":
-            return "QAR"
-        case "MEXICANPESO", "MEXICANPESOS",
-             "墨西哥比索": return "MXN"
-        // Round259：港人口語貨幣名（歐羅／英磅／
-        // 澳紙／加紙／紐紙／台紙／美鈔／日紙／
-        // 韓紙＋簡體寫法，AI 守衛 Round130 一早
-        // 認）＋其餘貨幣符號（₽／₴／₸／₼／₾／
-        // ֏／₭／₮，AI 符號表一早認）以前存檔／
-        // 快照寫呢啲形認唔到——Widget／Watch 跌
-        // HKD、Watch context 成份拒收。真未知照舊。
-        case "歐羅", "欧罗": return "EUR"
-        case "英磅": return "GBP"
-        case "澳紙", "澳纸": return "AUD"
-        case "加紙", "加纸": return "CAD"
-        case "紐紙", "纽纸": return "NZD"
-        case "台紙", "台纸": return "TWD"
-        case "美鈔", "美钞", "美纸": return "USD"
-        case "日紙", "日纸": return "JPY"
-        case "韓紙", "韩纸": return "KRW"
-        case "港纸": return "HKD"
-        case "₽": return "RUB"
-        case "₴": return "UAH"
-        case "₸": return "KZT"
-        case "₼": return "AZN"
-        case "₾": return "GEL"
-        case "֏": return "AMD"
-        case "₭": return "LAK"
-        case "₮": return "MNT"
-        default: return cleaned
-        }
     }
 
     static func exponent(for currencyCode: String) -> Int {
@@ -1158,67 +950,6 @@ enum LedgerSearch {
             || (0xFE00...0xFE0F).contains(scalar.value)
             || scalar.value == 0xFEFF
             || scalar.value == 0x00AD
-            // Round235：身份不可見表同通知／AI 消毒／
-            // web stripInvisibleFormat 對齊——ALM
-            // （061C）、CGJ（034F）、蒙古文 FVS／
-            // 分隔符（180B–180F）、廢棄格式
-            // （206A–206F）、Hangul／braille／
-            // Khmer filler（115F／1160／3164／
-            // FFA0／2800／17B4／17B5）、annotation
-            // （FFF9–FFFC）、tag／變體補充
-            // （E0000–E007F／E0100–E01EF）以前唔
-            // 剝——sender「Mox\u{061C}」同「Mox」
-            // 當唔同來源、真重複消費俾跨來源合併
-            // 食咗；泛稱戶口「現金\u{FFF9}」唔認
-            // 泛稱、合併唔跟實名戶口；淨 filler
-            // 分類／帳本名變睇唔到嘅身份。剝走
-            // 先比，儲存同顯示名唔改。
-            || scalar.value == 0x061C
-            || scalar.value == 0x034F
-            || (0x180B...0x180F).contains(scalar.value)
-            || (0x206A...0x206F).contains(scalar.value)
-            || scalar.value == 0x115F
-            || scalar.value == 0x1160
-            || scalar.value == 0x3164
-            || scalar.value == 0xFFA0
-            || scalar.value == 0x2800
-            || scalar.value == 0x17B4
-            || scalar.value == 0x17B5
-            || (0xFFF9...0xFFFC).contains(scalar.value)
-            || (0xE0000...0xE007F).contains(scalar.value)
-            || (0xE0100...0xE01EF).contains(scalar.value)
-            // Round251：specials／keycap／format
-            // controls／C1（CSV 守衛 Round247 一早
-            // 認、web stripInvisibleFormat 一早剝）
-            // 以前身份表唔剝——sender「Mox+FFF0」
-            // 同「Mox」當唔同來源、真重複消費俾
-            // 跨來源合併食咗；泛稱戶口「現金+keycap」
-            // 唔認泛稱、合併唔跟實名戶口。
-            || (0xFFF0...0xFFF8).contains(scalar.value)
-            || scalar.value == 0x20E3
-            || (0x1BCA0...0x1BCA3).contains(scalar.value)
-            || (0x1D173...0x1D17A).contains(scalar.value)
-            || (0x13430...0x1343F).contains(scalar.value)
-            || (0x80...0x9F).contains(scalar.value)
-            // Round255：noncharacters（FDD0–FDEF／
-            // FFFE／FFFF 及各 plane 尾）以前唔剝——
-            // sender「Mox+FDD0」同「Mox」當唔同來源、
-            // 真重複俾跨來源合併食咗，泛稱戶口夾
-            // noncharacter 唔認泛稱。
-            || (0xFDD0...0xFDEF).contains(scalar.value)
-            || (scalar.value & 0xFFFE) == 0xFFFE
-// Round259：其餘 Unicode Cf 格式字元
-            // （0600–0605／06DD／070F／0890–0891／
-            // 08E2／110BD／110CD）以前唔剝——sender
-            // 夾呢啲字元同冇夾當唔同來源、真重複俾
-            // 跨來源合併食咗，CSV 公式前綴同理。
-            || (0x0600...0x0605).contains(scalar.value)
-            || scalar.value == 0x06DD
-            || scalar.value == 0x070F
-            || (0x0890...0x0891).contains(scalar.value)
-            || scalar.value == 0x08E2
-            || scalar.value == 0x110BD
-            || scalar.value == 0x110CD
     }
 
     static func strippingInvisibleFormatCharacters(
@@ -1247,28 +978,6 @@ enum LedgerSearch {
             case 0x0966...0x096F: return scalar.value - 0x0966
             case 0x09E6...0x09EF: return scalar.value - 0x09E6
             case 0x0E50...0x0E59: return scalar.value - 0x0E50
-// Round259：其餘地區數字（老撾／高棉／
-            // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
-            // 數學／分段數字，MMK／KHR 金額日常寫法）
-            // 以前認唔到——金額成行跳過／編號跌哨兵。
-            case 0x0ED0...0x0ED9: return scalar.value - 0x0ED0
-            case 0x17E0...0x17E9: return scalar.value - 0x17E0
-            case 0x1040...0x1049: return scalar.value - 0x1040
-            case 0x0F20...0x0F29: return scalar.value - 0x0F20
-            case 0x1810...0x1819: return scalar.value - 0x1810
-            case 0x0A66...0x0A6F: return scalar.value - 0x0A66
-            case 0x0AE6...0x0AEF: return scalar.value - 0x0AE6
-            case 0x0B66...0x0B6F: return scalar.value - 0x0B66
-            case 0x0BE6...0x0BEF: return scalar.value - 0x0BE6
-            case 0x0C66...0x0C6F: return scalar.value - 0x0C66
-            case 0x0CE6...0x0CEF: return scalar.value - 0x0CE6
-            case 0x0DE6...0x0DEF: return scalar.value - 0x0DE6
-            case 0x1D7CE...0x1D7D7: return scalar.value - 0x1D7CE
-            case 0x1D7D8...0x1D7E1: return scalar.value - 0x1D7D8
-            case 0x1D7E2...0x1D7EB: return scalar.value - 0x1D7E2
-            case 0x1D7EC...0x1D7F5: return scalar.value - 0x1D7EC
-            case 0x1D7F6...0x1D7FF: return scalar.value - 0x1D7F6
-            case 0x1FBF0...0x1FBF9: return scalar.value - 0x1FBF0
             default: return nil
             }
         }
@@ -1653,11 +1362,7 @@ enum LedgerMonthNavigation {
     }
 
     static func clamped(_ offset: Int, maxOffset: Int) -> Int {
-        // Round182 fuzz：以前只有上限冇下限——offset 去到
-        // -99999 嗰陣 month(byAdding:) 夾 ±12000 顯示照舊，
-        // 但導航狀態卡死，撳下個月要撳返幾萬次先郁。
-        // 同 web changeMonth／normalize -12000 一把尺。
-        max(-12000, min(offset, max(0, maxOffset)))
+        min(offset, max(0, maxOffset))
     }
 }
 
@@ -2031,11 +1736,6 @@ enum TransactionImporter {
                ExpenseCategory(rawValue: _l.categoryRaw) != finalCategory {
                 _learnedConflict194 = true
             }
-            // v4.1.194 (r686)：擷取入隱藏戶口要待確認，唔好靜靜雞
-            // 入咗淨資產唔計嘅戶口似唔見錢。
-            let _hidden194 = AccountBalanceCalculator.isHiddenAccount(finalAccount)
-                || (!destinationAccount.isEmpty
-                    && AccountBalanceCalculator.isHiddenAccount(destinationAccount))
             // OvernightD：自動確認唔可以繞過「請核對」，亦只限支出——
             // parser 標咗唔肯定、或者方向係收入／轉賬（退款／增值
             // 判錯方向嗰種），一律入待確認俾用戶睇，信任商戶／細額
@@ -2044,7 +1744,7 @@ enum TransactionImporter {
                 merchant: finalMerchant,
                 amountMinor: parsed.amountMinor,
                 currencyCode: parsed.currencyCode,
-                needsReview: parsed.needsReview || _learnedConflict194 || _hidden194,
+                needsReview: parsed.needsReview || _learnedConflict194,
                 direction: finalDirection
             )
             let transaction = LedgerTransaction(
@@ -2057,7 +1757,7 @@ enum TransactionImporter {
                 sender: sender,
                 rawMessage: message,
                 fingerprint: parsed.fingerprint,
-                needsReview: (parsed.needsReview || _learnedConflict194 || _hidden194) && !autoConfirm,
+                needsReview: (parsed.needsReview || _learnedConflict194) && !autoConfirm,
                 source: source,
                 status: autoConfirm ? .confirmed : .pending,
                 accountName: finalAccount
@@ -2597,88 +2297,9 @@ extension TransactionImporter {
         // 清掃認唔出已合併。逐段 identity folding＋剝尾隨
         // 標點先比；用戶否定句（唔係定期交易自動產生嗰種）
         // 成段唔等值、唔係標記開頭，照舊唔中。
-        // Round183：其他工具／手改備註用「 | 」接段
-        // （「旅行 | 定期交易自動產生：<hash>」）以前
-        // 分段表冇 |，成段唔係標記開頭——isRecurring-
-        // Generated 認唔出、合併 hash 回 nil，第二條
-        // 同額訂閱照俾食咗。分段表加 |（四處同一把
-        // 尺：標記／hash／合併搬段／去重）；否定句段
-        // 唔係標記開頭照舊唔中。
-        // Round187：其他工具／手改備註用 bullet／
-        // 中點接段（「旅行 • 定期交易自動產生：<hash>」
-        // ／「旅行·定期…」）以前分段表冇 •／·，成段
-        // 唔係標記開頭——isRecurringGenerated 認唔出、
-        // hash 回 nil，第二條同額訂閱照俾食咗（同
-        // Round183 pipe 接段同一漏網）。分段表加
-        // ·•（四處同一把尺）；否定句段照舊唔中。
-        // Round191：其他工具／手改備註用頓號／全形
-        // 逗號接段（「旅行、定期交易自動產生：<hash>」
-        // ／「旅行，定期…」）以前分段表冇 、，，成段
-        // 唔係標記開頭——isRecurringGenerated 認唔出、
-        // hash 回 nil，第二條同額訂閱照俾食咗（同
-        // Round183／187 接段同一漏網）。分段表加
-        // 、，（四處同一把尺）；否定句段照舊唔中。
-        // Round195：其他工具／手改備註用 em／en dash
-        // 接段（「旅行 — 定期交易自動產生：<hash>」／
-        // 「旅行–定期…」）以前分段表冇 —／–，成段唔係
-        // 標記開頭——isRecurringGenerated 認唔出、hash
-        // 回 nil，第二條同額訂閱照俾食咗（同 Round183／
-        // 187／191 接段同一漏網）。分段表加 —–（四處
-        // 同一把尺）；否定句段照舊唔中。半形連字號唔加
-        // （日期／商戶名入面常見，唔拆）。
-        // Round199：其他工具／手改備註用句號接段
-        // （「旅行。定期交易自動產生：<hash>」）以前
-        // 分段表冇 。，成段唔係標記開頭——
-        // isRecurringGenerated 認唔出、hash 回 nil，
-        // 第二條同額訂閱照俾食咗（同 Round183／187／
-        // 191／195 接段同一漏網）。分段表加 。（四處
-        // 同一把尺）；否定句段照舊唔中。
-        // Round203：其他工具／手改備註用感嘆／問號
-        // 接段（「旅行！定期交易自動產生：<hash>」／
-        // 「旅行？定期…」）以前分段表冇 ！？，成段
-        // 唔係標記開頭——isRecurringGenerated 認唔
-        // 出、hash 回 nil，第二條同額訂閱照俾食咗
-        // （同 Round199 句號接段同一漏網）。分段表
-        // 加 ！？（四處同一把尺）；否定句段照舊唔中。
-        // Round211：其他工具／手改備註用反斜線接段
-        // （「旅行\定期交易自動產生：<hash>」／
-        // 「旅行＼定期…」，Windows 工具轉手常見）以前
-        // 分段表冇 \／＼，成段唔係標記開頭——
-        // isRecurringGenerated 認唔出、hash 回 nil，
-        // 第二條同額訂閱照俾食咗（同 Round207 斜線
-        // 接段同一漏網）。分段表加 \＼（四處同一把
-        // 尺）；否定句段照舊唔中。
-        // Round207：其他工具／手改備註用斜線接段
-        // （「旅行/定期交易自動產生：<hash>」／
-        // 「旅行／定期…」）以前分段表冇 /／，成段唔係
-        // 標記開頭——isRecurringGenerated 認唔出、hash
-        // 回 nil，第二條同額訂閱照俾食咗（同 Round203
-        // 感嘆／問號接段同一漏網）。分段表加 /／（四處
-        // 同一把尺）；否定句段照舊唔中。
-        // Round215：其他工具／手改備註用 & 接段
-        // （「旅行 & 定期交易自動產生：<hash>」／
-        // 「旅行＆定期…」）以前分段表冇 &／＆，成段
-        // 唔係標記開頭——isRecurringGenerated 認唔
-        // 出、hash 回 nil，第二條同額訂閱照俾食咗
-        // （同 Round211 反斜線接段同一漏網）。分段
-        // 表加 &＆（四處同一把尺）；否定句段照舊唔中。
-        // Round219：其他工具／手改備註用方括號註解
-        // 接段（「旅行【定期交易自動產生：<hash>】」）
-        // 以前分段表冇【】，成段唔係標記開頭——
-        // isRecurringGenerated 認唔出、hash 回 nil，
-        // 第二條同額訂閱照俾食咗（同 Round215 &
-        // 接段同一漏網）。分段表加【】（四處同一把
-        // 尺）；否定句段照舊唔中。
-        // Round223：其他工具／手改備註用引號註解
-        // 接段（「旅行「定期交易自動產生：<hash>」」／
-        // 『…』）以前分段表冇「」『』，成段唔係標記
-        // 開頭——isRecurringGenerated 認唔出、hash
-        // 回 nil，第二條同額訂閱照俾食咗（同 Round219
-        // 方括號接段同一漏網）。分段表加「」『』（四處
-        // 同一把尺）；否定句段照舊唔中。
         let markerKey = LedgerSearch.identityKey(marker)
         return note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–。！？/／\\＼&＆【】「」『』"))
+            separatedBy: CharacterSet(charactersIn: "・;；\n"))
             .contains { segment in
                 var key = LedgerSearch.identityKey(segment)
                 while let last = key.last,
@@ -3038,6 +2659,7 @@ extension TransactionImporter {
         var finalCategory = category
         var finalAccount = accountName
         var customName = ""
+        // v4.1.194：已學規則唔覆寫轉賬／付款方式商戶（八達通→餐飲）
         let _learnedOk194b = direction != .transfer
             && !["八達通", "octopus", "樂悠咭", "joyyou"].contains(merchant.lowercased())
         var _learnedConflict194b = false
@@ -3046,9 +2668,6 @@ extension TransactionImporter {
            ExpenseCategory(rawValue: _l.categoryRaw) != finalCategory {
             _learnedConflict194b = true
         }
-        let _hidden194b = AccountBalanceCalculator.isHiddenAccount(finalAccount)
-            || (!destinationAccount.isEmpty
-                && AccountBalanceCalculator.isHiddenAccount(destinationAccount))
         if _learnedOk194b, let learned = FeatureStore.learned(for: merchant) {
             if let learnedCategory = ExpenseCategory(rawValue: learned.categoryRaw) {
                 finalCategory = learnedCategory
@@ -3067,7 +2686,7 @@ extension TransactionImporter {
             merchant: merchant,
             amountMinor: amountMinor,
             currencyCode: currencyCode,
-            needsReview: needsReview || _learnedConflict194b || _hidden194b,
+            needsReview: needsReview || _learnedConflict194b,
             direction: direction
         )
         let transaction = LedgerTransaction(
@@ -3081,7 +2700,7 @@ extension TransactionImporter {
             sender: sender,
             rawMessage: rawMessage,
             fingerprint: fingerprint,
-            needsReview: (needsReview || _learnedConflict194b || _hidden194b) && !autoConfirm,
+            needsReview: (needsReview || _learnedConflict194b) && !autoConfirm,
             source: .shortcut,
             status: autoConfirm ? .confirmed : .pending,
             accountName: finalAccount
@@ -3160,198 +2779,6 @@ extension TransactionImporter {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .hasPrefix("recurring-")
-    }
-
-    /// Round159：銀行 keeper 合併 generated candidate 之後，
-    /// generated 嘅 recurring 指紋本身會隨 candidate 丟棄——
-    /// 之後分唔開「產生器重跑同一規則」同「第二條同額同商戶
-    /// 訂閱（第二條電話線）嘅 generated candidate」，兩者以前
-    /// 一律行訂閱路徑俾 keeper 食咗，第二條線靜靜唔見
-    /// （Round151／155 只擋 generated keeper 食銀行 candidate，
-    /// 銀行 keeper 呢邊係對稱漏網）。合併嗰陣將 generated
-    /// 指紋嘅穩定 hash 寫入備註標記段
-    /// （「定期交易自動產生：<hash>」，noteHasMarker 前綴規則
-    /// 照認、拆件清洗照剝走成段）；之後 candidate generated
-    /// hash 相同先係重跑照合併，唔同就係另一條訂閱入待確認。
-    /// 舊 keeper 冇 hash（升級前合併）維持舊行為：generated
-    /// candidate 照合併（重跑唔變兩筆），唔估佢係邊條線。
-    static func recurringFingerprintHash(
-        _ fingerprint: String
-    ) -> String {
-        NotificationHelper.stableHashHex(
-            LedgerSearch.strippingInvisibleFormatCharacters(
-                fingerprint)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased())
-    }
-
-    static func mergedRecurringFingerprintHash(
-        _ note: String
-    ) -> String? {
-        for segment in note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–。！？/／\\＼&＆【】「」『』")) {
-            // Round175：合併 hash 段變體（全形 hex／冒號、
-            // 夾零寬、尾隨句號，其他工具／手改備註常見）
-            // 以前 hash 驗證唔過回 nil——keeper 當冇 hash
-            // 舊版，第二條同額訂閱 generated candidate
-            // 照俾訂閱路徑食咗（Round159 修復俾變體繞過，
-            // 同 noteHasMarker Round77 變體同一類）。先剝
-            // 不可見＋全形摺疊，hash 尾隨標點剝走先驗。
-            // Round179：合併 hash 簡體標記——noteHasMarker
-            // 用 identityKey 認簡體「定期交易自动产生」
-            // 做標記（isRecurringGenerated true），但呢度
-            // 前綴 exact 繁體對唔上回 nil，keeper 當冇
-            // hash 舊版，第二條同額訂閱照俾食咗；冒號前
-            // 夾空格（手改常見）同理。成段行 identityKey
-            // （簡繁／全形／零寬 folding 同 noteHasMarker
-            // 一把尺）再壓走空白先對前綴；否定句成段
-            // 唔係標記開頭，照舊唔中。
-            let trimmed = LedgerSearch.identityKey(segment)
-                .filter { !$0.isWhitespace }
-            for separator in ["：", ":"] {
-                let prefix = "定期交易自動產生" + separator
-                if trimmed.hasPrefix(prefix) {
-                    var hash = String(trimmed.dropFirst(
-                        prefix.count))
-                        .trimmingCharacters(
-                            in: .whitespacesAndNewlines)
-                        .lowercased()
-                    while let last = hash.last,
-                          "。．.!！".contains(last) {
-                        hash.removeLast()
-                    }
-                    if !hash.isEmpty,
-                       hash.allSatisfy({
-                           $0.isASCII
-                               && ($0.isNumber
-                                   || ("a"..."f").contains($0))
-                       }) {
-                        return hash
-                    }
-                }
-            }
-        }
-        return nil
-    }
-
-    /// Round163：合併 keeper 唔好丟 loser 先有嘅欄位。
-    /// 以前 mergeDuplicateIfNeeded 只補 cardLast4／sender／
-    /// rawMessage／hkdMinor／destination，清掃路徑連
-    /// hkdMinor／destination 都冇補——已確認 generated
-    /// keeper 配銀行 loser 嗰陣，外幣原檔港幣金額跌返
-    /// 估算匯率、用戶喺待確認補嘅標籤／AA 分帳／備註／
-    /// AI 建議／收據相全部隨 loser 入垃圾桶唔見。
-    /// 空欄先填、標籤 union（model 欄即刻寫，sidecar
-    /// 回傳俾 caller save 成功先套用，save 失敗唔留手尾）；
-    /// 兩邊都有保留 keeper。備註只搬用戶段，系統標記段
-    /// （定期／已合併／退款配對）唔重複搬。
-    @MainActor
-    static func transferMergedFields(
-        keeper: LedgerTransaction, loser: LedgerTransaction
-    ) -> [String] {
-        // Round167：keeper 欄位係空白字串／零寬（損壞匯入
-        // 寫入，唔係 nil／空字串）以前當「已有值」——
-        // cardLast4／sender／rawMessage 兩條合併路徑淨
-        // check nil，splitInfo／AI 建議／目的地淨 check
-        // isEmpty，loser 嗰份真值隨垃圾桶唔見，keeper
-        // 留住睇唔到嘅空白。實質空白當空欄填 loser 值；
-        // 收據相空 Data（0 byte）同理唔擋 loser 張相。
-        func isBlankMergedField(_ value: String?) -> Bool {
-            LedgerSearch.strippingInvisibleFormatCharacters(
-                value ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .isEmpty
-        }
-        if isBlankMergedField(keeper.cardLast4),
-           !isBlankMergedField(loser.cardLast4) {
-            keeper.cardLast4 = loser.cardLast4
-        }
-        if isBlankMergedField(keeper.sender),
-           !isBlankMergedField(loser.sender) {
-            keeper.sender = loser.sender
-        }
-        if isBlankMergedField(keeper.rawMessage),
-           !isBlankMergedField(loser.rawMessage) {
-            keeper.rawMessage = loser.rawMessage
-        }
-        // Round171：keeper hkdMinor／cashbackMinor 係負數
-        // （損壞匯入寫入，唔係 0=冇）以前 ==0 檢查當已有
-        // 值，loser 真值隨垃圾桶唔見、keeper 留住負數
-        // 毒統計（同 Round167 空白欄同一類）。非正數當
-        // 空欄填 loser 正值；keeper 正值唔俾蓋走。
-        if keeper.hkdMinor <= 0 && loser.hkdMinor > 0 {
-            keeper.hkdMinor = loser.hkdMinor
-        }
-        if isBlankMergedField(keeper.destinationAccount)
-            && !isBlankMergedField(loser.destinationAccount)
-            && keeper.direction == .transfer {
-            keeper.destinationAccount = loser.destinationAccount
-        }
-        if isBlankMergedField(keeper.splitInfo)
-            && !isBlankMergedField(loser.splitInfo) {
-            keeper.splitInfo = loser.splitInfo
-        }
-        if isBlankMergedField(keeper.aiSuggestedCategoryRaw)
-            && !isBlankMergedField(loser.aiSuggestedCategoryRaw) {
-            keeper.aiSuggestedCategoryRaw =
-                loser.aiSuggestedCategoryRaw
-        }
-        if LedgerSearch.normalizedCustomCategoryName(
-                keeper.customCategoryName).isEmpty {
-            let loserCustom = LedgerSearch
-                .normalizedCustomCategoryName(
-                    loser.customCategoryName)
-            if !loserCustom.isEmpty {
-                keeper.customCategoryName = loserCustom
-            }
-        }
-        if keeper.cashbackMinor <= 0
-            && loser.cashbackMinor > 0 {
-            keeper.cashbackMinor = loser.cashbackMinor
-        }
-        if (keeper.receiptPhotoData?.isEmpty ?? true)
-            && !(loser.receiptPhotoData?.isEmpty ?? true) {
-            keeper.receiptPhotoData = loser.receiptPhotoData
-        }
-        let markers = ["定期交易自動產生", "已合併重複通知",
-                       "已退款配對", "退款配對"]
-        // Round171：備註去重以前用 keeper.note.contains
-        // 子串比——loser 用戶段「旅行」係 keeper 段
-        // 「旅行團」嘅子串就當已存在，成段隨垃圾桶唔見。
-        // 改逐段身份比（簡繁／大小寫變體都算同一段，
-        // 唔重複搬）；keeper 備註實質空白（唔係空字串）
-        // 亦唔好砌出「  ・段」。
-        func keeperNoteHasSegment(_ segment: String) -> Bool {
-            let key = LedgerSearch.identityKey(segment)
-            return keeper.note.components(
-                separatedBy: CharacterSet(
-                    charactersIn: "・;；\n|·•、，—–。！？/／\\＼&＆【】「」『』"))
-                .contains {
-                    LedgerSearch.identityKey(
-                        $0.trimmingCharacters(
-                            in: .whitespacesAndNewlines)) == key
-                }
-        }
-        for segment in loser.note.components(
-            separatedBy: CharacterSet(charactersIn: "・;；\n|·•、，—–。！？/／\\＼&＆【】「」『』")) {
-            let trimmed = segment.trimmingCharacters(
-                in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty,
-                  !markers.contains(where: {
-                      noteHasMarker(trimmed, $0)
-                  }),
-                  !keeperNoteHasSegment(trimmed) else { continue }
-            keeper.note = keeper.note.trimmingCharacters(
-                in: .whitespacesAndNewlines).isEmpty
-                ? trimmed : keeper.note + "・" + trimmed
-        }
-        let mergedTags = TagStore.cleanedTags(
-            BackupHelper.mergedTags(for: keeper)
-                + BackupHelper.mergedTags(for: loser))
-        if !mergedTags.isEmpty {
-            keeper.tags = BackupHelper.encodeTags(mergedTags)
-        }
-        return mergedTags
     }
 
     /// 同一筆消費同時有點卡同通知，合併唔重複入。四條路徑：
@@ -3559,58 +2986,6 @@ extension TransactionImporter {
             // 對銀行通知唔再行訂閱路徑；產生器重跑（candidate 真
             // 指紋對 keeper 備註標記）仍然合併，唔會變返兩筆。
             // 唔受 30 分鐘窗限制；其他路徑照舊 30 分鐘。
-            // Round151：generated keeper 本身已經合併過一次
-            // （備註帶「已合併重複通知」、指紋仍係 recurring-）
-            // 嗰陣，同日第二筆同額同商戶銀行扣款（第二條
-            // 電話線）以前照行訂閱路徑俾食——SliceD 只擋咗
-            // 銀行 keeper（指紋唔係 recurring-）嗰種，generated
-            // keeper 漏咗。已經消耗咗一筆銀行通知嘅 generated
-            // 唔可以再食；產生器重跑 candidate 對銀行 keeper
-            // 照合併（candidate 係 recurring 嗰邊，唔受影響）。
-            let alreadyMergedGeneratedKeeper =
-                hasRecurringFingerprint(existing)
-                && !hasRecurringFingerprint(candidate)
-                && noteHasMarker(existing.note, "已合併重複通知")
-            // Round155：alreadyMergedGeneratedKeeper 唔止
-            // 訂閱路徑唔食——以前 legacy／跨來源／八達通
-            // 路徑照行，第二條電話線扣款只要 sender 唔同
-            // （第一筆銀行 app 通知、第二筆 Wallet／另一
-            // 銀行 app）兼 30 分鐘內，照俾 crossSourceMerge
-            // 食咗，同 Round151「已消耗一筆銀行通知嘅
-            // generated 唔再食第二筆」意圖矛盾。keeper
-            // 已經代表咗一筆付款，之後同額同商戶 candidate
-            // 一律當另一筆真交易入待確認（寧入多一筆俾
-            // 用戶忽略，都唔靜默食真扣款）；產生器重跑
-            // candidate 對銀行 keeper 唔受影響（嗰邊
-            // existing 唔係 recurring 指紋）。
-            if alreadyMergedGeneratedKeeper { continue }
-            // Round159：對稱漏網——銀行 keeper 已經合併過
-            // generated（備註雙標記、指紋唔係 recurring-）
-            // 之後，(a) 第二條訂閱嘅 generated candidate 照行
-            // 訂閱路徑俾食；(b) 第二條線銀行扣款只要 sender
-            // 唔同兼 30 分鐘內，照俾 crossSource 食。keeper
-            // 已經代表 generated＋銀行兩個來源，之後任何
-            // candidate 都係新一筆，唯獨產生器重跑同一規則
-            // （hash 對得返，見 mergedRecurringFingerprintHash）
-            // 先照合併；舊 keeper 冇 hash 嗰陣 generated
-            // candidate 維持舊行為（重跑唔變兩筆），銀行
-            // candidate 一律入待確認（同 Round155 取捨一致：
-            // 寧入多一筆俾用戶忽略，唔靜默食真扣款）。
-            let alreadyMergedBankKeeper =
-                !hasRecurringFingerprint(existing)
-                && noteHasMarker(existing.note, "定期交易自動產生")
-                && noteHasMarker(existing.note, "已合併重複通知")
-            if alreadyMergedBankKeeper {
-                let recordedHash =
-                    mergedRecurringFingerprintHash(existing.note)
-                let isGeneratorRerun =
-                    hasRecurringFingerprint(candidate)
-                    && (recordedHash == nil
-                        || recordedHash
-                            == recurringFingerprintHash(
-                                candidate.fingerprint))
-                if !isGeneratorRerun { continue }
-            }
             let subscriptionMerge = hasRecurringFingerprint(existing)
                     != hasRecurringFingerprint(candidate)
                 && sameDirection
@@ -3784,175 +3159,10 @@ extension TransactionImporter {
                 // candidate——以前合併保留現金戶口，結餘
                 // 扣錯邊、candidate 嗰邊實名戶口又冇咗
                 // 呢筆。兩邊都實名唔郁（保留 existing）。
-                // Round227：泛稱戶口升級唔再綁 merchantUpgraded
-                // ——兩邊都係真商戶相近（麥當勞對 MCDONALD'S）
-                // 嗰陣商戶冇升級，keeper 戶口仲係推斷嘅現金／
-                // 信用卡、candidate 有實名戶口（匯豐信用卡）
-                // 以前照俾丟棄，結餘扣錯邊。泛稱→實名先跟，
-                // 兩邊實名照舊保留 keeper；八達通路徑唔受影響。
-                if !octopusTopUpPair {
-                    // Round231：泛稱加戶口後綴寫法
-                    // （現金戶口／銀行戶口／信用卡戶口／
-                    // cash account，canonical 戶口表
-                    // 一早映射做泛稱）以前唔喺表入面——
-                    // keeper 係「銀行戶口」唔升級跟實名，
-                    // candidate 係「銀行戶口」反而當實名
-                    // 蓋走 keeper 現金，兩邊都錯。
+                if merchantUpgraded && !octopusTopUpPair {
                     let genericAccounts: Set<String> = [
                         "", "現金", "信用卡", "銀行",
-                        "cash", "credit card", "bank",
-                        "現金戶口", "銀行戶口", "信用卡戶口",
-                        "現金帳戶", "銀行帳戶", "信用卡帳戶",
-                        "cash account", "bank account",
-                        "credit card account", "credit cards",
-                        // Round239：泛稱戶口類型名
-                        // （儲蓄／綜合／往來／活期／
-                        // 定期戶口，canonical 後綴表
-                        // 一早當類型後綴剝）以前唔喺
-                        // 表——keeper 係「儲蓄戶口」
-                        // 唔升級跟 candidate 實名
-                        // 「匯豐儲蓄戶口」，candidate
-                        // 係「儲蓄戶口」反而當實名蓋
-                        // 走 keeper 現金，兩邊都錯。
-                        "儲蓄戶口", "儲蓄帳戶", "綜合戶口",
-                        "往來戶口", "活期戶口", "定期戶口",
-                        "savings account",
-                        "current account",
-                        "checking account",
-                        // Round243：其餘泛稱戶口
-                        // 類型名（支票／外幣／
-                        // 港元／美元／存款戶口，
-                        // canonical 類型後綴表
-                        // 一早有支票／外幣／港元
-                        // ／美元；扣賬卡／借記卡
-                        // ／預付卡／電子錢包／
-                        // 錢包，非商戶表一早當
-                        // 泛稱）以前唔喺表——
-                        // keeper「支票戶口」唔
-                        // 升級跟 candidate 實名
-                        // 「匯豐支票戶口」，
-                        // candidate「電子錢包」
-                        // 反而當實名蓋走 keeper
-                        // 現金，兩邊都錯。兩邊
-                        // 實名照舊保留 keeper。
-                        "支票戶口", "支票帳戶",
-                        "支票賬戶", "外幣戶口",
-                        "外幣帳戶", "港元戶口",
-                        "港幣戶口", "美元戶口",
-                        "存款戶口", "存款帳戶",
-                        "扣賬卡", "扣帳卡",
-                        "借記卡", "預付卡",
-                        "電子錢包", "錢包",
-                        "儲蓄", "活期", "定期",
-                        "cheque account",
-                        "deposit account",
-                        "foreign currency account",
-                        "debit card",
-                        "prepaid card",
-                        "e-wallet", "ewallet",
-                        "wallet",
-                        // Round247：其餘泛稱戶口
-                        // 類型名（投資／證券／
-                        // 按揭／貸款戶口、活期／
-                        // 定期／儲蓄存款）以前唔
-                        // 喺表——keeper「證券戶口」
-                        // 唔升級跟實名，candidate
-                        // 「投資戶口」反而當實名蓋
-                        // 走 keeper 現金。兩邊實名
-                        // 照舊保留 keeper。
-                        "投資戶口", "投資帳戶",
-                        "證券戶口", "證券帳戶",
-                        "證券賬戶", "按揭戶口",
-                        "貸款戶口", "貸款帳戶",
-                        "活期存款", "定期存款",
-                        "儲蓄存款",
-                        "investment account",
-                        "securities account",
-                        "mortgage account",
-                        "loan account", "savings",
-                        "current", "cheque",
-                        "checking", "deposit",
-                        // Round251：其餘泛稱戶口類型名
-                        // （強積金／退休／保險／基金／
-                        // 股票／外匯／聯名戶口）以前唔
-                        // 喺表——keeper「強積金戶口」唔
-                        // 升級跟 candidate 實名，candidate
-                        // 「保險戶口」反而當實名蓋走
-                        // keeper 現金。兩邊實名照舊保留。
-                        "強積金戶口", "強積金帳戶",
-                        "強積金", "退休金戶口",
-                        "退休戶口", "保險戶口",
-                        "保險帳戶", "基金戶口",
-                        "股票戶口", "外匯戶口",
-                        "聯名戶口", "信託戶口",
-                        "mpf account", "mpf",
-                        "pension account",
-                        "insurance account",
-                        "fund account",
-                        "brokerage account",
-                        "trading account",
-                        "margin account",
-                        "joint account",
-                        "trust account",
-                        // Round255：其餘泛稱戶口變體
-                        // （綜合／往來／活期／定期／
-                        // 按揭／退休／基金／股票／
-                        // 外匯／聯名／信託帳戶寫法、
-                        // 簡體 folding 後强積金／综合
-                        // 帳戶、個人／公司／學生／
-                        // 數碼／期貨／期權／債券／
-                        // 加密貨幣／港股美股戶口、
-                        // 主卡／附屬卡／虛擬卡）以前
-                        // 唔喺表——keeper 唔升級跟實名，
-                        // candidate 反而當實名蓋走
-                        // keeper 現金。兩邊實名保留。
-                        "綜合帳戶", "綜合賬戶",
-                        "往來帳戶", "活期帳戶",
-                        "定期帳戶", "按揭帳戶",
-                        "退休帳戶", "退休金帳戶",
-                        "基金帳戶", "股票帳戶",
-                        "外匯帳戶", "聯名帳戶",
-                        "信託帳戶", "强積金帳戶",
-                        "强積金戶口", "综合帳戶",
-                        "个人帳戶", "個人戶口",
-                        "個人帳戶", "公司戶口",
-                        "公司帳戶", "企業戶口",
-                        "學生戶口", "青年戶口",
-                        "兒童戶口", "數碼戶口",
-                        "網上戶口", "期貨戶口",
-                        "期權戶口", "債券戶口",
-                        "加密貨幣戶口", "港股戶口",
-                        "美股戶口", "主卡", "附屬卡",
-                        "虛擬卡", "personal account",
-                        "business account",
-                        "corporate account",
-                        "student account",
-                        "youth account",
-                        "digital account",
-                        "online account",
-                        "futures account",
-                        "options account",
-                        "bond account",
-                        "crypto account",
-                        "virtual card",
-                        "supplementary card",
-                        "principal card",
-                        // Round259：其餘泛稱戶口（禮品／
-                        // 儲值／會員卡、積分／里數／
-                        // 交通卡、帳戶寫法變體）以前唔
-                        // 喺表——keeper 唔升級跟實名，
-                        // candidate 反而當實名蓋走現金。
-                        "禮品卡", "儲值卡", "會員卡",
-                        "積分卡", "積分戶口", "積分帳戶",
-                        "里數戶口", "里數帳戶", "交通卡",
-                        "外幣帳戶", "港元帳戶", "港幣帳戶",
-                        "美元帳戶", "企業帳戶", "學生帳戶",
-                        "青年帳戶", "兒童帳戶", "數碼帳戶",
-                        "網上帳戶", "gift card",
-                        "stored value card",
-                        "membership card",
-                        "points account",
-                        "miles account", "transit card"
+                        "cash", "credit card", "bank"
                     ]
                     let existingKey = LedgerSearch
                         .identityKey(existing.accountName)
@@ -3992,11 +3202,6 @@ extension TransactionImporter {
                     && existing.direction == .transfer {
                     existing.destinationAccount = candidate.destinationAccount
                 }
-                // Round163：candidate 先有嘅標籤／分帳／備註等
-                // 一併搬入 keeper（見 transferMergedFields）；
-                // sidecar 標籤 save 成功先寫。
-                let mergedTagsToApply = transferMergedFields(
-                    keeper: existing, loser: candidate)
                 if subscriptionMerge && existingGenerated && !candidateGenerated {
                     // 保留嗰筆係自動產生，時間係開 app 嗰刻唔係扣款時間：
                     // 用返銀行通知嗰個時間；商戶／分類／戶口保留規則嗰套
@@ -4037,18 +3242,8 @@ extension TransactionImporter {
                     // 保留嗰筆係銀行紀錄嗰陣都帶住訂閱標記，俾清掃／
                     // 產生器重跑認得出已經合併過（OvernightD：標記本身
                     // 唔再令佢可以再食同日第二筆銀行通知）。
-                    // Round159：candidate 係 generated 嗰陣標記段
-                    // 帶埋佢指紋 hash，之後分得開重跑同第二條
-                    // 訂閱（見 mergedRecurringFingerprintHash）；
-                    // existing 本身係 generated 就唔使（指紋仲喺度）。
-                    let marker = hasRecurringFingerprint(candidate)
-                        && !hasRecurringFingerprint(existing)
-                        ? "定期交易自動產生："
-                            + recurringFingerprintHash(
-                                candidate.fingerprint)
-                        : "定期交易自動產生"
                     existing.note = existing.note.isEmpty
-                        ? marker : existing.note + "・" + marker
+                        ? "定期交易自動產生" : existing.note + "・定期交易自動產生"
                 }
                 if !noteHasMarker(existing.note, "已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
@@ -4064,9 +3259,6 @@ extension TransactionImporter {
                     // 好過靜默食咗）；caller save 再失敗會照報錯。
                     context.rollback()
                     return nil
-                }
-                if !mergedTagsToApply.isEmpty {
-                    TagStore.setTags(mergedTagsToApply, for: existing)
                 }
                 // Round9：合併可能將 pending 升級做已確認，預算總額即刻變——
                 // 以前直接 return duplicate 唔 check，跨預算嗰刻漏彈。
@@ -4106,15 +3298,7 @@ extension TransactionImporter {
         // 以前備註帶標記嘅 keeper 都係觸發者，同日第二筆同額同商戶
         // 銀行扣款會俾清掃合併入垃圾桶（連環食）。keeper 做對手
         // 仍然得（產生器重跑出嚟嘅真指紋 duplicate 配返 keeper）。
-        // Round151：已經合併過銀行通知嘅 generated（備註
-        // 帶「已合併重複通知」）唔再做清掃觸發者——以前
-        // 同日第二筆同額銀行扣款會俾清掃配返佢，其中一筆
-        // 掉垃圾桶食咗。產生器重跑 duplicate（備註淨係
-        // 「定期交易自動產生」）照掃、照合併入銀行 keeper。
-        let generatedRecords = fetched.filter {
-            hasRecurringFingerprint($0)
-                && !noteHasMarker($0.note, "已合併重複通知")
-        }
+        let generatedRecords = fetched.filter { hasRecurringFingerprint($0) }
         if generatedRecords.isEmpty { return }
         let calendar = Calendar.current
         var changed = false
@@ -4123,8 +3307,6 @@ extension TransactionImporter {
         // 第一個 generated 合併完，第二個 generated 以前會再
         // 配返同一 keeper，將第二個訂閱都掉垃圾桶食咗。
         var consumedCounterparts: Set<ObjectIdentifier> = []
-        // Round163：清掃標籤 sidecar 轉移等 save 成功先套用。
-        var tagTransfers: [(LedgerTransaction, [String])] = []
         for generated in generatedRecords where !generated.isTrashed && generated.amountMinor > 0 {
             let amountMinor = generated.amountMinor
             let dayStart = calendar.startOfDay(for: generated.createdAt)
@@ -4175,19 +3357,6 @@ extension TransactionImporter {
                             candidate: generated.createdAt,
                             calendar: calendar)
                         && !(other.status == .confirmed && generated.status == .confirmed)
-                        // Round159：對手係已合併 generated 嘅
-                        // 銀行 keeper（雙標記）嗰陣，hash 唔同
-                        // 嘅 generated 係第二條訂閱，唔可以俾
-                        // 清掃配返 keeper 掉垃圾桶；hash 相同
-                        // （重跑 duplicate）／舊 keeper 冇 hash
-                        // 照舊合併（見 mergeDuplicateIfNeeded）。
-                        && !(noteHasMarker(other.note, "定期交易自動產生")
-                            && noteHasMarker(other.note, "已合併重複通知")
-                            && mergedRecurringFingerprintHash(other.note)
-                                .map {
-                                    $0 != recurringFingerprintHash(
-                                        generated.fingerprint)
-                                } ?? false)
                 }
                 .min {
                     let firstInterval = abs($0.createdAt.timeIntervalSince(generated.createdAt))
@@ -4213,13 +3382,6 @@ extension TransactionImporter {
             if keeper.rawMessage == nil && loser.rawMessage != nil {
                 keeper.rawMessage = loser.rawMessage
             }
-            // Round163：loser 先有嘅 hkdMinor／標籤／分帳／
-            // 備註等搬入 keeper，唔好隨垃圾桶唔見。
-            let mergedTags = transferMergedFields(
-                keeper: keeper, loser: loser)
-            if !mergedTags.isEmpty {
-                tagTransfers.append((keeper, mergedTags))
-            }
             if keeper === generated {
                 // 保留自動產生嗰筆嗰陣，時間用返銀行扣款時間。
                 keeper.createdAt = counterpart.createdAt
@@ -4233,18 +3395,8 @@ extension TransactionImporter {
                 keeper.needsReview = true
             }
             if !noteHasMarker(keeper.note, "定期交易自動產生") {
-                // Round159：keeper 係銀行嗰筆嗰陣標記段帶
-                // generated 指紋 hash（同 mergeDuplicateIfNeeded
-                // 一把尺），之後第二條訂閱 generated 唔會俾
-                // 清掃／merge 食咗；keeper 本身係 generated
-                // 就唔使（指紋仲喺度）。
-                let marker = keeper === generated
-                    ? "定期交易自動產生"
-                    : "定期交易自動產生："
-                        + recurringFingerprintHash(
-                            generated.fingerprint)
                 keeper.note = keeper.note.isEmpty
-                    ? marker : keeper.note + "・" + marker
+                    ? "定期交易自動產生" : keeper.note + "・定期交易自動產生"
             }
             if !noteHasMarker(keeper.note, "已合併重複通知") {
                 keeper.note = keeper.note.isEmpty
@@ -4256,9 +3408,6 @@ extension TransactionImporter {
         if changed {
             do {
                 try context.save()
-                for (keeper, tags) in tagTransfers {
-                    TagStore.setTags(tags, for: keeper)
-                }
             } catch {
                 // Round37：清掃 save 失敗要 rollback，唔好將
                 // loser 掉垃圾桶／keeper 改動留喺 context 等

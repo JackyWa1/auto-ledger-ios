@@ -2187,18 +2187,6 @@ struct ImageCaptureView: View {
             errorMessage = t("金額唔啱，請填啱金額先入帳。", "Invalid amount — please enter a valid amount first.")
             return
         }
-        // v4.1.195：自轉賬守衛同編輯頁同一把尺——解析出
-        // 嘅目的地同來源係同一戶口（別名都算）唔好入帳，
-        // 結餘淨額零、用戶以為轉走咗。
-        if TransactionEditorView.isSelfTransfer(
-            direction: direction,
-            source: accountName.isEmpty
-                ? AccountBalanceCalculator.defaultAccountName()
-                : accountName,
-            destination: draftDestinationAccount) {
-            errorMessage = t("轉賬來源同目的地係同一戶口，冇入帳。請改返其中一個戶口先儲存。", "Transfer source and destination are the same account — not saved. Change one of the accounts first.")
-            return
-        }
         // 貼上文字草稿用原訊息指紋去重（同 TransactionImporter 一致，
         // 垃圾桶入面嗰筆都擋）：同一條訊息貼兩次唔入兩筆。
         if let draftFingerprint = draftFingerprint,

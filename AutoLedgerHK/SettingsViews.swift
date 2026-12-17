@@ -179,7 +179,6 @@ enum CSVExportRange: String, CaseIterable, Identifiable {
     case lastMonth
     case last30Days
     case custom
-    case all
 
     var id: String { rawValue }
 
@@ -189,7 +188,6 @@ enum CSVExportRange: String, CaseIterable, Identifiable {
         case .lastMonth: return AppLanguage.text("上個月", "Last month")
         case .last30Days: return AppLanguage.text("最近30日", "Last 30 days")
         case .custom: return AppLanguage.text("自訂日期", "Custom dates")
-        case .all: return AppLanguage.text("全部日期", "All dates")
         }
     }
 }
@@ -209,8 +207,6 @@ enum CSVExporter {
                          customEnd: Date,
                          calendar: Calendar = .current) -> [LedgerTransaction] {
         switch range {
-        case .all:
-            return transactions
         case .thisMonth:
             let start = LedgerFormat.startOfMonth(now)
             let end = LedgerFormat.month(byAdding: 1, to: now)
@@ -671,7 +667,7 @@ Text(t("付款方式第 \(pair.offset + 1) 名：\(DisplayNames.localized(pair.e
 .lineLimit(2)
 .fixedSize(horizontal: false, vertical: true)
 }
-Text(t("匯出範圍：\(exportRange.label)，匯出 \(exportFilteredTransactions.count)／共 \(transactions.count) 筆（包括待確認同隱藏戶口 \(exportHiddenCount) 筆，唔包垃圾桶；包全部帳本，帳本欄有寫明）。", "Export range: \(exportRange.label) — exporting \(exportFilteredTransactions.count) of \(transactions.count) transactions (including pending and \(exportHiddenCount) hidden-account rows, excluding Trash; all ledgers, see the ledger column)."))
+Text(t("共 \(transactions.count) 筆交易（包括待確認，唔包垃圾桶；CSV 包全部帳本，帳本欄有寫明）。帳目資料儲喺部機，建議定期匯出 CSV 備份。", "\(transactions.count) transactions in total (including pending, excluding Trash; the CSV covers all ledgers — see the ledger column). Your ledger is stored on this device — export a CSV backup regularly."))
 .font(.caption)
 .foregroundStyle(Theme.secondaryText)
 .lineLimit(3)
@@ -759,14 +755,6 @@ exportURL = nil
 }
 }
 
-private var exportHiddenCount: Int {
-exportFilteredTransactions.filter {
-AccountBalanceCalculator.isHiddenAccount($0.accountName)
-|| (!$0.destinationAccount.isEmpty
-&& AccountBalanceCalculator.isHiddenAccount($0.destinationAccount))
-}.count
-}
-
 private var exportFilteredTransactions: [LedgerTransaction] {
 CSVExporter.filtered(transactions, range: exportRange,
 customStart: customExportStart, customEnd: customExportEnd)
@@ -840,17 +828,6 @@ enum CategorySavePolicy {
                          builtInNames: Set<String>) -> Decision {
         if let oldName, builtInNames.contains(oldName), savedName != oldName {
             return .builtInRename
-        }
-        // v4.1.195：內置分類別名唔可以做自訂名——新增／
-        // 改名做「飲食／Dining／餐饮／工資」呢啲別名，以前
-        // 照俾，結果同內置餐飲／薪金拆做兩個分類（統計歸
-        // 內置、顯示行自訂名、預算對唔上）。改緊嗰個本身
-        // 係別名舊名、淨改圖示／顏色（savedName == oldName）
-        // 照俾；由別名改去真自訂名亦照俾（修返分叉）。
-        if savedName != oldName,
-           LedgerStats.categoryIdentityMatch(
-               raw: savedName) != nil {
-            return .duplicateName
         }
         // 改緊嗰個本身唔算重名（改圖示／顏色照存）。
         let isDuplicate = existingNames.contains {
@@ -1179,7 +1156,7 @@ struct CategoryListView: View {
             existingNames: previous.map(\.name),
             builtInNames: Set(ExpenseCategory.allCases.map(\.rawValue))) {
         case .duplicateName:
-            saveError = t("已經有一個叫「\(saved.name)」嘅分類（或者佢係內置分類嘅別名），請改另一個名。", "A category named \"\(saved.name)\" already exists (or it is an alias of a built-in category). Please choose another name.")
+            saveError = t("已經有一個叫「\(saved.name)」嘅分類，請改另一個名。", "A category named \"\(saved.name)\" already exists. Please choose another name.")
             return
         case .builtInRename:
             saveError = t("內置分類唔可以改名，只可以換圖示同顏色。", "Built-in categories can't be renamed — only their icon and colour can change.")

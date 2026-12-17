@@ -130,32 +130,6 @@ enum CategoryBudgetStore {
         }
     }
 
-    /// v4.1.195：自訂分類改名時遷移舊預算 key。預算而家
-    /// 只支援內置分類（sanitized 會丟自訂 key），但舊版／
-    /// 備份可能存咗自訂名 key 喺原始 JSON 入面——改名唔
-    /// 遷移，嗰格預算就永遠掛喺舊名。原始 dict 逐格原樣
-    /// 保留（唔經 sanitized，唔好順手丟走其他格），只改
-    /// key 名；新 key 已有值就唔覆寫。內置分類／別名 key
-    /// 唔經呢度（caller 守衛），唔好將餐飲預算搬去自訂名。
-    static func renameBudgetKey(from oldName: String,
-                                to newName: String,
-                                defaults: UserDefaults = .standard) {
-        guard oldName != newName,
-              let data = defaults.data(forKey: key),
-              let object = try? JSONSerialization.jsonObject(
-                with: data),
-              var dict = object as? [String: Any],
-              let value = dict[oldName] else { return }
-        dict.removeValue(forKey: oldName)
-        if dict[newName] == nil {
-            dict[newName] = value
-        }
-        if let encoded = try? JSONSerialization.data(
-            withJSONObject: dict) {
-            defaults.set(encoded, forKey: key)
-        }
-    }
-
     /// 港幣金額 → minor units（消毒後先叫，唔會 overflow）。
     static func budgetMinor(hkd: Double) -> Int {
         guard hkd.isFinite, hkd > 0 else { return 0 }
@@ -226,50 +200,13 @@ enum CategoryBudgetStore {
             doubleSpentMinor ?? Double(spentMinor)
         }
         var percent: Double {
-            // Round150 fuzz：未飽和已花有限大額除細預算可以
-            // 溢出 inf 出「inf%」；封頂 Int.max 量級，排序照舊。
-            guard budgetDisplayMinor > 0,
-                  !effectiveDoubleSpent.isNaN else { return 0 }
-            // Round154 fuzz：淨退款分類 percent 以前出負數
-            // （-30%），同 web budgetPct 夾 0 一把尺；排序
-            // 次序靠 statuses 次鍵 doubleSpent 保留。
-            return max(0, min(
-                effectiveDoubleSpent
-                    / Double(budgetDisplayMinor) * 100.0,
-                Double(Int.max)))
-        }
-        /// Round166 fuzz：排序用未封頂比例——percent 顯示
-        /// 封頂 Int.max（round150）之後，兩類都爆 cap 嗰陣
-        /// percent 同分、次鍵跟已花絕對值排，預算細嗰類
-        /// 真比例大好多都排後。NaN 當 0，同 percent 一把尺。
-        var sortRatio: Double {
-            guard budgetDisplayMinor > 0,
-                  !effectiveDoubleSpent.isNaN else { return 0 }
-            // Round178 fuzz：未飽和已花 ±inf（直接入 Status，
-            // statuses() 一早夾 Int.max 量級）以前 sortRatio
-            // 出 ±inf，排序同 percent 封頂 Int.max 對唔上；
-            // 夾返 ±Int.max 量級，次序不變。
-            // 有限 >Int.max 真額照留（round166 未封頂排序），
-            // 只夾 ±inf。
-            let spent: Double
-            if effectiveDoubleSpent == .infinity {
-                spent = Double(Int.max)
-            } else if effectiveDoubleSpent == -.infinity {
-                spent = -Double(Int.max)
-            } else {
-                spent = effectiveDoubleSpent
-            }
-            return spent / Double(budgetDisplayMinor)
+            budgetDisplayMinor > 0
+                ? effectiveDoubleSpent / Double(budgetDisplayMinor) * 100.0
+                : 0
         }
         var remainingMinor: Int {
-            // Round162 fuzz：跟未飽和已花計——真額 >Int.max
-            // 嗰陣用飽和 spentMinor 計剩額，超支額俾夾細
-            // 成倍（percent 一早跟真額，剩額漏咗）。
-            // NaN 已花當 0，同 percent 一把尺。
-            let spent = effectiveDoubleSpent.isNaN
-                ? 0 : effectiveDoubleSpent
-            return FeatureStore.saturatingInt(
-                fromDouble: Double(budgetDisplayMinor) - spent)
+            FeatureStore.saturatingSubtractMinor(
+                budgetDisplayMinor, spentMinor)
         }
     }
 
@@ -314,21 +251,11 @@ enum CategoryBudgetStore {
             let budgetDisplayMinor = convert(budgetMinor(hkd: hkd))
             guard budgetDisplayMinor > 0 else { continue }
             // Round142 fuzz：變體格有限值加總可以溢出 inf，
-            // percent 之後出「inf%」、排序亦亂。±inf 夾
-            // Int.max 量級。Round150：有限 >Int.max 真額
-            // 照留（同 BudgetCalculator 一把尺），percent／
-            // 排序跟真額，spent 顯示先飽和。
-            let rawDoubleSpent = canonicalTotals[raw] ?? 0
-            let doubleSpent: Double
-            if rawDoubleSpent == .infinity {
-                doubleSpent = Double(Int.max)
-            } else if rawDoubleSpent == -.infinity {
-                doubleSpent = Double(Int.min)
-            } else if rawDoubleSpent.isNaN {
-                doubleSpent = 0
-            } else {
-                doubleSpent = rawDoubleSpent
-            }
+            // percent 之後出「inf%」、排序亦亂。夾喺 Int.max
+            // 量級（spent 本身一早飽和），level／排序照舊。
+            let doubleSpent = min(
+                Double(Int.max),
+                max(Double(Int.min), canonicalTotals[raw] ?? 0))
             let spent = FeatureStore.saturatingInt(
                 fromDouble: doubleSpent)
             // 同總預算提醒同一判定（80% / 100%），唔另寫一套。
@@ -343,16 +270,7 @@ enum CategoryBudgetStore {
                                  doubleSpentMinor: doubleSpent))
         }
         result.sort {
-            // Round166：跟未封頂 sortRatio 排（percent 顯示
-            // 封頂後同分嗰陣唔好跟已花絕對值）；淨退款
-            // ratio 負數，次序同 round154 跟真額一致（同
-            // 預算嗰陣），唔跌返分類名次序。
-            if $0.sortRatio != $1.sortRatio {
-                return $0.sortRatio > $1.sortRatio
-            }
-            if $0.effectiveDoubleSpent != $1.effectiveDoubleSpent {
-                return $0.effectiveDoubleSpent > $1.effectiveDoubleSpent
-            }
+            if $0.percent != $1.percent { return $0.percent > $1.percent }
             return $0.category.rawValue < $1.category.rawValue
         }
         return result

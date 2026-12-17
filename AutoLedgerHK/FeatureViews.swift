@@ -115,18 +115,6 @@ enum WidgetSnapshot {
         var recentMerchant = ""
         var recentExpense = 0
         var recentDate = Date.distantPast
-        // Round155：最近支出同秒孖生筆 tie-break 用
-        // fingerprint（同 recentTx top-3 同一把尺）——
-        // 以前淨 date >，邊筆做 recentMerchant 跟
-        // fetch 次序，widget「最近」同 recentItems[0]
-        // 可以係唔同筆、每次刷新跳嚟跳去。
-        var recentFingerprint = ""
-        // Round163：同日期同 fingerprint 孖生筆（split／
-        // 批量匯入）Round155 嘅 fingerprint tie-break
-        // 分唔開，最近支出同 recentItems 次序跟 fetch
-        // 次序跳。留住現任最近嗰筆，同日期同指紋再用
-        // occurrenceOrder 定序（同 recentTx 插入同一把尺）。
-        var recentReference: LedgerTransaction? = nil
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? today
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? tomorrow
         // Round7 統計審核：今週跟統計頁／預算卡／LocalAI 一律星期一
@@ -169,19 +157,9 @@ enum WidgetSnapshot {
                 if transaction.createdAt <= reference {
                     // 插入 top-3：搵第一個「應該排喺佢後面」嘅位置。
                     let insertIndex = recentTx.firstIndex {
-                        if transaction.createdAt != $0.createdAt {
-                            return transaction.createdAt
-                                > $0.createdAt
-                        }
-                        if transaction.fingerprint
-                            != $0.fingerprint {
-                            return transaction.fingerprint
-                                < $0.fingerprint
-                        }
-                        // Round163：同日期同指紋孖生筆定序
-                        // 唔跟 fetch 次序（見 recentReference）。
-                        return Self.occurrenceOrder(
-                            transaction, $0)
+                        transaction.createdAt != $0.createdAt
+                            ? transaction.createdAt > $0.createdAt
+                            : transaction.fingerprint < $0.fingerprint
                     } ?? recentTx.count
                     if insertIndex < 3 {
                         recentTx.insert(transaction, at: insertIndex)
@@ -195,25 +173,14 @@ enum WidgetSnapshot {
                     // convertedMinor（讀顯示貨幣＋匯率表），
                     // 而 figures 係 widgetSignature 每次 body
                     // 求值都行。結果完全一致。
-                    // P1: future-dated rows not yet spent (today/week/month).
-                    let notFuture = transaction.createdAt <= reference
-                    let inToday = notFuture && transaction.createdAt >= today
+                    let inToday = transaction.createdAt >= today
                         && transaction.createdAt < tomorrow
-                    let inWeek = notFuture && transaction.createdAt >= weekStart
+                    let inWeek = transaction.createdAt >= weekStart
                         && transaction.createdAt < weekEnd
-                    let inMonth = notFuture && transaction.createdAt >= monthStart
+                    let inMonth = transaction.createdAt >= monthStart
                         && transaction.createdAt < nextMonth
                     let isRecentCandidate = transaction.createdAt <= reference
-                        && (transaction.createdAt > recentDate
-                            || (transaction.createdAt == recentDate
-                                && (transaction.fingerprint
-                                        < recentFingerprint
-                                    || (transaction.fingerprint
-                                            == recentFingerprint
-                                        && (recentReference.map {
-                                            Self.occurrenceOrder(
-                                                transaction, $0)
-                                        } ?? false)))))
+                        && transaction.createdAt > recentDate
                     if inToday || inWeek || inMonth || isRecentCandidate {
                     let converted = FeatureStore.convertedMinor(for: transaction)
                     if inToday {
@@ -255,8 +222,6 @@ enum WidgetSnapshot {
                     }
                     if isRecentCandidate {
                         recentDate = transaction.createdAt
-                        recentFingerprint = transaction.fingerprint
-                        recentReference = transaction
                         recentMerchant = String(transaction.merchant.prefix(24))
                         recentExpense = converted
                     }
@@ -621,74 +586,10 @@ enum WidgetSnapshot {
         if first.tags != second.tags {
             return first.tags < second.tags
         }
-        // Round171：可選欄 nil 同空字串以前 ?? "" 定序
-        // 分唔開——淨差 cardLast4／sender／rawMessage
-        // 係 nil 定 "" 嘅孖生筆跟 fetch 次序，快照
-        // 編號／performer／排隊套用可以揀唔同筆
-        // （widget extension 同一份同步）。nil 排先，
-        // 之後先比真值。
-        if (first.cardLast4 == nil) != (second.cardLast4 == nil) {
-            return first.cardLast4 == nil
-        }
         if (first.cardLast4 ?? "") != (second.cardLast4 ?? "") {
             return (first.cardLast4 ?? "") < (second.cardLast4 ?? "")
         }
-        if (first.sender == nil) != (second.sender == nil) {
-            return first.sender == nil
-        }
-        if (first.sender ?? "") != (second.sender ?? "") {
-            return (first.sender ?? "") < (second.sender ?? "")
-        }
-        // Round163：淨差 AI 建議／原文／收據相嘅孖生筆
-        // 以前定序跟輸入次序——快照編號、widget performer、
-        // 排隊套用三邊 fetch 次序可以唔同，occurrence
-        // 揀錯筆（同 Round140 補狀態欄同一類漏網，
-        // widget extension 同一份要同步）。收據只比
-        // byte 數，唔逐 byte 比成張相。
-        if first.aiSuggestedCategoryRaw
-            != second.aiSuggestedCategoryRaw {
-            return first.aiSuggestedCategoryRaw
-                < second.aiSuggestedCategoryRaw
-        }
-        if (first.rawMessage == nil)
-            != (second.rawMessage == nil) {
-            return first.rawMessage == nil
-        }
-        if (first.rawMessage ?? "") != (second.rawMessage ?? "") {
-            return (first.rawMessage ?? "")
-                < (second.rawMessage ?? "")
-        }
-        // Round167：清洗後同一身份嘅變體指紋孖生筆
-        // （一筆 padded／夾零寬、一筆乾淨）同淨差
-        // trashedAt 嘅孖生筆以前定序跟 fetch 次序——
-        // 快照編號、performer、排隊套用三邊可以揀
-        // 唔同筆（同 Round140／163 補欄同一類漏網，
-        // widget extension 同一份要同步）。指紋原文
-        // 同 trashedAt epoch 入定序尾。
-        if first.fingerprint != second.fingerprint {
-            return first.fingerprint < second.fingerprint
-        }
-        let firstTrashed = first.trashedAt?
-            .timeIntervalSince1970 ?? -1
-        let secondTrashed = second.trashedAt?
-            .timeIntervalSince1970 ?? -1
-        if firstTrashed != secondTrashed {
-            return firstTrashed < secondTrashed
-        }
-        // Round171：收據以前淨比 byte 數——同大小、
-        // 內容唔同（連中段唔同）嘅孖生筆定序跟 fetch
-        // 次序。byte 數相同再比抽樣身份（同通知
-        // receiptIdentityComponent 一把尺，widget
-        // extension 有同一份算法）。
-        let firstReceiptCount = first.receiptPhotoData?.count ?? -1
-        let secondReceiptCount = second.receiptPhotoData?.count ?? -1
-        if firstReceiptCount != secondReceiptCount {
-            return firstReceiptCount < secondReceiptCount
-        }
-        return NotificationHelper.receiptIdentityComponent(
-                first.receiptPhotoData)
-            < NotificationHelper.receiptIdentityComponent(
-                second.receiptPhotoData)
+        return (first.sender ?? "") < (second.sender ?? "")
     }
 
     /// Round24：排隊動作身份。fingerprint 唔再係唯一身份——
@@ -870,14 +771,6 @@ enum WidgetSnapshot {
         // 清洗等值（store fingerprint 帶空白／零寬），
         // 結果 cache 住唔好逐筆重掃。
         var fallbackTransactions: [LedgerTransaction]? = nil
-        // Round151：fetch 失敗唔可以當「冇 match」——以前
-        // exact／fallback fetch 失敗都跌做空陣列，嗰筆
-        // 排隊確認／忽略跳過之後成份 queue 照清走，
-        // widget 已經樂觀移除咗嗰筆，動作靜靜唔見。
-        // fetch 失敗嗰筆跳過、成份 queue 保留下次再套用
-        // （已套用嗰啲重試係冪等：已確認再確認只補學習／
-        // 回贈重計、已掉垃圾桶嘅忽略 match 唔到）。
-        var queueFetchFailed = false
         for action in actions {
             guard let actionName = Self.normalizedQueuedAction(
                 action.action) else { continue }
@@ -894,11 +787,7 @@ enum WidgetSnapshot {
             // Round24：用 fingerprint＋日期對啱嗰一筆（見
             // queuedWidgetMatch），唔好揀第一筆 pending 將同
             // fingerprint 嘅另一筆一齊確認／忽略。
-            guard var matches = try? context.fetch(descriptor)
-            else {
-                queueFetchFailed = true
-                continue
-            }
+            var matches = (try? context.fetch(descriptor)) ?? []
             // Round140：occurrence 池係清洗身份（figures
             // 分組）——孖生筆一筆 fingerprint 帶空白／
             // 零寬、一筆冇，exact fetch 只拎到一邊，
@@ -906,15 +795,6 @@ enum WidgetSnapshot {
             // 同一修復）。有孖生跡象（occurrence >0 或
             // exact 同秒多筆）或者 exact 完全冇，先全表
             // 掃清洗等值補齊；單筆 occurrence 0 唔掃。
-            // Round159：occurrence 0 都要掃——變體指紋孖生
-            // 筆排 occurrence 0、乾淨嗰筆排 1 嗰陣，用戶喺
-            // widget 處理變體嗰筆，queue 只帶清洗版指紋，
-            // exact fetch 淨拎到乾淨嗰筆（同秒得一筆、
-            // occurrence 0），舊條件唔掃，queuedWidgetMatch
-            // 就揀咗乾淨孖生筆確認／忽略錯筆。只要動作帶
-            // occurrence（快照編號語意）就補齊成個池；
-            // fallback 全表 fetch 有 cache，一次套用最多掃
-            // 一次。冇 occurrence 嘅舊 queue 維持舊行為。
             let exactSameSecondCount = action.date.map { date in
                 matches.filter {
                     $0.createdAt.timeIntervalSince1970.rounded()
@@ -922,16 +802,11 @@ enum WidgetSnapshot {
                 }.count
             } ?? 0
             if matches.isEmpty
-                || action.occurrence != nil
+                || (action.occurrence ?? 0) > 0
                 || exactSameSecondCount > 1 {
                 if fallbackTransactions == nil {
-                    guard let fallback = try? context.fetch(
-                        FetchDescriptor<LedgerTransaction>())
-                    else {
-                        queueFetchFailed = true
-                        continue
-                    }
-                    fallbackTransactions = fallback
+                    fallbackTransactions = (try? context.fetch(
+                        FetchDescriptor<LedgerTransaction>())) ?? []
                 }
                 var seenObjects = Set(matches.map {
                     ObjectIdentifier($0)
@@ -994,10 +869,7 @@ enum WidgetSnapshot {
                 return
             }
         }
-        if queueFetchFailed {
-            // Round151：保留成份原 queue 下次再套用（見上），
-            // 唔清走、唔好淨保留 remaining 嗰批。
-        } else if remainingActions.isEmpty {
+        if remainingActions.isEmpty {
             defaults.removeObject(forKey: "widgetQueuedActionsJSON")
         } else if let data = try? JSONEncoder().encode(
             remainingActions),
@@ -1042,13 +914,7 @@ enum WidgetSnapshot {
             \.fingerprint, \.needsReview, \.statusRaw,
             \.ledgerName, \.customCategoryName, \.isTrashed
         ]
-        // Round151：fetch 失敗唔可以當「冇交易」寫快照——
-        // 以前跌做空陣列，update 將 widget／Watch 今日／
-        // 本週／本月／待確認全部寫做 0，啱嘅快照俾一次
-        // 暫時性讀取失敗洗走。讀唔到就保留舊快照唔郁。
-        guard let transactions = try? context.fetch(descriptor) else {
-            return
-        }
+        let transactions = (try? context.fetch(descriptor)) ?? []
         update(transactions: transactions)
     }
 }
@@ -1089,76 +955,6 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         }
     }
 
-    // Round255：排隊編號／日期地區數字映射
-    // （widget FlexibleSnapshotInt Round251／
-    // Double Round255 一早認）以前阿拉伯／
-    // 波斯／泰文數字編號跌 nil、日期跌 -1
-    // 哨兵，widget 已樂觀移除嗰筆確認唔見。
-    private static func mappingRegionalDigits(
-        _ raw: String
-    ) -> String {
-        var mapped = ""
-        for scalar in raw.unicodeScalars {
-            switch scalar.value {
-            case 0x0660...0x0669:
-                mapped.append(String(scalar.value - 0x0660))
-            case 0x06F0...0x06F9:
-                mapped.append(String(scalar.value - 0x06F0))
-            case 0x0966...0x096F:
-                mapped.append(String(scalar.value - 0x0966))
-            case 0x09E6...0x09EF:
-                mapped.append(String(scalar.value - 0x09E6))
-            case 0x0E50...0x0E59:
-                mapped.append(String(scalar.value - 0x0E50))
-// Round259：其餘地區數字（老撾／高棉／
-            // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
-            // 數學／分段數字，MMK／KHR 金額日常寫法）
-            // 以前認唔到——金額成行跳過／編號跌哨兵。
-            case 0x0ED0...0x0ED9:
-                mapped.append(String(scalar.value - 0x0ED0))
-            case 0x17E0...0x17E9:
-                mapped.append(String(scalar.value - 0x17E0))
-            case 0x1040...0x1049:
-                mapped.append(String(scalar.value - 0x1040))
-            case 0x0F20...0x0F29:
-                mapped.append(String(scalar.value - 0x0F20))
-            case 0x1810...0x1819:
-                mapped.append(String(scalar.value - 0x1810))
-            case 0x0A66...0x0A6F:
-                mapped.append(String(scalar.value - 0x0A66))
-            case 0x0AE6...0x0AEF:
-                mapped.append(String(scalar.value - 0x0AE6))
-            case 0x0B66...0x0B6F:
-                mapped.append(String(scalar.value - 0x0B66))
-            case 0x0BE6...0x0BEF:
-                mapped.append(String(scalar.value - 0x0BE6))
-            case 0x0C66...0x0C6F:
-                mapped.append(String(scalar.value - 0x0C66))
-            case 0x0CE6...0x0CEF:
-                mapped.append(String(scalar.value - 0x0CE6))
-            case 0x0DE6...0x0DEF:
-                mapped.append(String(scalar.value - 0x0DE6))
-            case 0x1D7CE...0x1D7D7:
-                mapped.append(String(scalar.value - 0x1D7CE))
-            case 0x1D7D8...0x1D7E1:
-                mapped.append(String(scalar.value - 0x1D7D8))
-            case 0x1D7E2...0x1D7EB:
-                mapped.append(String(scalar.value - 0x1D7E2))
-            case 0x1D7EC...0x1D7F5:
-                mapped.append(String(scalar.value - 0x1D7EC))
-            case 0x1D7F6...0x1D7FF:
-                mapped.append(String(scalar.value - 0x1D7F6))
-            case 0x1FBF0...0x1FBF9:
-                mapped.append(String(scalar.value - 0x1FBF0))
-            case 0x066C:
-                mapped.append(",")
-            default:
-                mapped.unicodeScalars.append(scalar)
-            }
-        }
-        return mapped
-    }
-
     private static func flexibleString(
         _ container: KeyedDecodingContainer<CodingKeys>,
         key: CodingKeys
@@ -1167,28 +963,15 @@ extension WidgetSnapshot.QueuedAction: Decodable {
             String.self, forKey: key) {
             return string
         }
-        // Round251：排隊字串欄 bool／非整數
-        // 小數（備份 BackupFlexibleString／
-        // widget FlexibleSnapshotString 一把
-        // 尺）以前成筆排隊動作俾丟棄，widget
-        // 已樂觀移除嗰筆確認靜靜唔見。
-        if let bool = try? container.decode(
-            Bool.self, forKey: key) {
-            return bool ? "true" : "false"
-        }
         if let int = try? container.decode(
             Int.self, forKey: key) {
             return String(int)
         }
         if let double = try? container.decode(
             Double.self, forKey: key),
-           double.isFinite {
-            if double == double.rounded(),
-               double >= Double(Int.min),
-               double < Double(Int.max) {
-                return String(Int(double))
-            }
-            return String(double)
+           double.isFinite, double == double.rounded(),
+           abs(double) < 1e15 {
+            return String(Int(double))
         }
         throw DecodingError.dataCorruptedError(
             forKey: key, in: container,
@@ -1211,20 +994,9 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         }
         if let raw = try? container.decode(
             String.self, forKey: key) {
-            // Round175：排隊日期／編號字串變體（夾零寬
-            // 編號 "​１"）以前 Int／Double 解唔到跌 nil，
-            // 同指紋同秒兩筆當 ambiguous 成個排隊動作
-            // 丟棄。剝不可見先解，同 fingerprint 清洗
-            // 同一把尺。
-            // Round255：地區數字／撇號底線千分位
-            // 同 widget FlexibleSnapshotInt 一把尺。
-            let text = mappingRegionalDigits(LedgerSearch
-                .strippingInvisibleFormatCharacters(raw))
+            let text = raw
                 .folding(options: [.widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(
-                    of: "(?<=\\d)['’_](?=\\d)", with: "",
-                    options: .regularExpression)
                 .replacingOccurrences(of: ",", with: "")
             if let int = Int(text) { return int }
             if let double = Double(text), double.isFinite,
@@ -1241,219 +1013,18 @@ extension WidgetSnapshot.QueuedAction: Decodable {
         _ container: KeyedDecodingContainer<CodingKeys>,
         key: CodingKeys
     ) -> Double? {
-        // Round179：排隊日期毫秒 epoch——其他工具轉手
-        // defaults 將 date 寫成毫秒（1797000000000，
-        // 備份日期一早認毫秒）以前照當秒，queuedWidgetMatch
-        // 永遠對唔上交易日期，成個排隊確認俾丟棄，
-        // widget 已樂觀移除嗰筆。毫秒範圍同秒範圍唔
-        // 重疊（同備份 epoch 同一把尺 1e11），除返
-        // 1000；正常秒數不變。
-        func normalizedEpoch(_ value: Double) -> Double {
-            // Round187：排隊日期微秒／納秒 epoch——
-            // 其他工具轉手 defaults 將 date 寫成微秒
-            // （1797000000000000）／納秒（Python／
-            // JS 高精度時間戳）以前除 1000 當毫秒，
-            // queuedWidgetMatch 永遠對唔上交易日期，
-            // 成個排隊確認俾丟棄，widget 已樂觀移除
-            // 嗰筆。秒／毫秒／微秒／納秒範圍唔重疊
-            // （1e11／1e14／1e17 分界），逐級除返；
-            // 正常秒數不變，垃圾照舊哨兵。
-            if value >= 100_000_000_000_000_000 {
-                return value / 1_000_000_000
-            }
-            if value >= 100_000_000_000_000 {
-                return value / 1_000_000
-            }
-            return value >= 100_000_000_000
-                ? value / 1000 : value
-        }
         if let double = try? container.decode(
             Double.self, forKey: key), double.isFinite {
-            return normalizedEpoch(double)
+            return double
         }
         if let raw = try? container.decode(
             String.self, forKey: key),
-           // Round175：排隊日期／編號字串變體（千分位
-           // "1,797,000,000"／夾零寬 epoch，其他工具
-           // 轉手 defaults 常見）以前 Double 解唔到，
-           // date 跌 -1 哨兵成個排隊確認俾拒，widget
-           // 已樂觀移除嗰筆。剝不可見＋去千分位先解；
-           // 真垃圾值照舊 nil 跌哨兵唔估。
-           let double = Double(mappingRegionalDigits(
-               LedgerSearch
-               .strippingInvisibleFormatCharacters(raw))
+           let double = Double(raw
                .folding(options: [.widthInsensitive], locale: nil)
                .trimmingCharacters(
-                   in: .whitespacesAndNewlines)
-               .replacingOccurrences(
-                   of: "(?<=\\d)['’_](?=\\d)", with: "",
-                   options: .regularExpression)
-               .replacingOccurrences(of: ",", with: "")),
+                   in: .whitespacesAndNewlines)),
            double.isFinite {
-            return normalizedEpoch(double)
-        }
-        // Round183：排隊日期 ISO 字串（其他工具轉手
-        // defaults 將 date 寫成 "2026-12-01T09:00:00
-        // +08:00"／"2026-12-01 09:00:00"，備份日期
-        // 一早認 ISO）以前 Double 解唔到跌 -1 哨兵，
-        // 成個排隊確認俾拒，widget 已樂觀移除嗰筆。
-        // ISO8601（連小數秒）先試，冇時區當香港時間；
-        // 真垃圾照舊 nil 跌哨兵唔估。
-        if let raw = try? container.decode(
-            String.self, forKey: key) {
-            // Round255：日期字串地區數字／全形
-            // （widget FlexibleSnapshotDouble
-            // 一把尺）以前格式表解唔到跌哨兵。
-            let text = mappingRegionalDigits(LedgerSearch
-                .strippingInvisibleFormatCharacters(raw))
-                .folding(options: [.widthInsensitive],
-                         locale: nil)
-                .trimmingCharacters(
-                    in: .whitespacesAndNewlines)
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [
-                .withInternetDateTime,
-                .withFractionalSeconds]
-            let plain = ISO8601DateFormatter()
-            plain.formatOptions = [.withInternetDateTime]
-            if let date = fractional.date(from: text)
-                ?? plain.date(from: text) {
-                return date.timeIntervalSince1970
-            }
-            // Round191：排隊日期斜線寫法（其他工具
-            // 轉手 defaults 將 date 寫成
-            // "2026/12/01 09:00:00"，備份日期一早認
-            // yyyy/MM/dd）以前格式表冇斜線，跌 -1
-            // 哨兵成個排隊確認俾拒，widget 已樂觀
-            // 移除嗰筆。冇時區當香港時間＋回讀驗證
-            // 同上；真垃圾照舊哨兵。
-            for format in ["yyyy-MM-dd HH:mm:ss",
-                           "yyyy-MM-dd HH:mm",
-                           "yyyy-MM-dd",
-                           "yyyy/MM/dd HH:mm:ss",
-                           "yyyy/MM/dd HH:mm",
-                           "yyyy/MM/dd",
-                           // Round195：排隊日期點號寫法
-                           // （"2026.12.01 09:00:00"，其他
-                           // 工具轉手 defaults；月結單／
-                           // Ching 日期一早認 yyyy.MM.dd）
-                           // 以前格式表冇點號，跌 -1 哨兵
-                           // 成個排隊確認俾拒，widget 已
-                           // 樂觀移除嗰筆。冇時區當香港
-                           // 時間＋回讀驗證同上；真垃圾
-                           // 照舊哨兵。
-                           "yyyy.MM.dd HH:mm:ss",
-                           "yyyy.MM.dd HH:mm",
-                           "yyyy.MM.dd",
-                           // Round199：排隊日期中文寫法
-                           // （"2026年12月01日 09:00:00"，
-                           // 其他工具轉手 defaults；月結
-                           // 單／Ching 日期一早認
-                           // yyyy年M月d日）以前格式表冇
-                           // 中文，跌 -1 哨兵成個排隊確認
-                           // 俾拒，widget 已樂觀移除嗰筆。
-                           // 冇時區當香港時間＋回讀驗證
-                           // 同上；真垃圾照舊哨兵。
-                           "yyyy年MM月dd日 HH:mm:ss",
-                           "yyyy年MM月dd日 HH:mm",
-                           "yyyy年MM月dd日",
-                           // Round203：排隊日期香港日／月／
-                           // 年斜線寫法（"01/12/2026
-                           // 09:00:00"，其他工具轉手
-                           // defaults；月結單／Ching 日期
-                           // 一早認 dd/MM/yyyy）以前格式表
-                           // 得年行先，跌 -1 哨兵成個排隊
-                           // 確認俾拒，widget 已樂觀移除嗰
-                           // 筆。香港解法日行先（同月結單
-                           // 一把尺，唔估美式），冇時區當
-                           // 香港時間＋回讀驗證同上；
-                           // 31/02/2026／真垃圾照舊哨兵。
-                           "dd/MM/yyyy HH:mm:ss",
-                           "dd/MM/yyyy HH:mm",
-                           "dd/MM/yyyy",
-                           // Round207：排隊日期香港日-月-年
-                           // 橫線寫法（"01-12-2026
-                           // 09:00:00"，其他工具轉手
-                           // defaults；月結單／Ching 日期
-                           // 一早認 dd-MM-yyyy）以前格式
-                           // 表得年行先橫線，跌 -1 哨兵，
-                           // 成個排隊確認俾拒，widget 已
-                           // 樂觀移除嗰筆。香港解法日行先
-                           // （唔估美式），冇時區當香港
-                           // 時間＋回讀驗證同上；
-                           // 31-02-2026／真垃圾照舊哨兵。
-                           "dd-MM-yyyy HH:mm:ss",
-                           "dd-MM-yyyy HH:mm",
-                           "dd-MM-yyyy",
-                           // Round211：排隊日期香港日.月.年
-                           // 點號寫法（"01.12.2026
-                           // 09:00:00"，其他工具轉手
-                           // defaults；Ching 日期一早認
-                           // dd.MM.yyyy）以前格式表得年行
-                           // 先點號，跌 -1 哨兵，成個排隊
-                           // 確認俾拒，widget 已樂觀移除
-                           // 嗰筆。香港解法日行先（唔估
-                           // 美式），冇時區當香港時間＋
-                           // 回讀驗證同上；31.02.2026／
-                           // 真垃圾照舊哨兵。
-                           "dd.MM.yyyy HH:mm:ss",
-                           "dd.MM.yyyy HH:mm",
-                           "dd.MM.yyyy",
-                           // Round215：排隊日期香港
-                           // 日／月／兩位年斜線寫法
-                           // （"01/12/26 09:00:00"，其他
-                           // 工具轉手 defaults；月結單／
-                           // Ching 日期一早認 dd/MM/yy）
-                           // 以前格式表得四位年，跌 -1
-                           // 哨兵成個排隊確認俾拒，widget
-                           // 已樂觀移除嗰筆。香港解法日行
-                           // 先（唔估美式），冇時區當香港
-                           // 時間＋回讀驗證同上；
-                           // 31/02/26／真垃圾照舊哨兵。
-                           "dd/MM/yy HH:mm:ss",
-                           "dd/MM/yy HH:mm",
-                           "dd/MM/yy",
-                           // Round219：排隊日期香港
-                           // 日-月-兩位年橫線寫法
-                           // （"01-12-26 09:00:00"，其他
-                           // 工具轉手 defaults；dd-MM-yyyy
-                           // 同 dd/MM/yy 一早認）以前格式
-                           // 表得四位年橫線，跌 -1 哨兵，
-                           // 成個排隊確認俾拒，widget 已
-                           // 樂觀移除嗰筆。香港解法日行先
-                           // （唔估美式），冇時區當香港
-                           // 時間＋回讀驗證同上；
-                           // 31-02-26／真垃圾照舊哨兵。
-                           "dd-MM-yy HH:mm:ss",
-                           "dd-MM-yy HH:mm",
-                           "dd-MM-yy",
-                           // Round223：排隊日期香港
-                           // 日.月.兩位年點號寫法
-                           // （"01.12.26 09:00:00"，其他
-                           // 工具轉手 defaults；dd.MM.yyyy
-                           // 同 dd/MM/yy 一早認）以前格式
-                           // 表得四位年點號，跌 -1 哨兵成
-                           // 個排隊確認俾拒，widget 已樂觀
-                           // 移除嗰筆。香港解法日行先（唔估
-                           // 美式），冇時區當香港時間＋回讀
-                           // 驗證同上；31.02.26／真垃圾照舊
-                           // 哨兵。
-                           "dd.MM.yy HH:mm:ss",
-                           "dd.MM.yy HH:mm",
-                           "dd.MM.yy"] {
-                let formatter = DateFormatter()
-                formatter.locale = Locale(
-                    identifier: "en_US_POSIX")
-                formatter.timeZone = TimeZone(
-                    identifier: "Asia/Hong_Kong")
-                formatter.dateFormat = format
-                formatter.isLenient = false
-                // 回讀驗證：2026-02-31 唔好寬鬆變 3 月。
-                if let date = formatter.date(from: text),
-                   formatter.string(from: date) == text {
-                    return date.timeIntervalSince1970
-                }
-            }
+            return double
         }
         return nil
     }
@@ -2493,18 +2064,8 @@ struct ForecastView: View {
         lines.append(AppLanguage.text("過去 3 個月平均支出：", "Average expenses (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.averageExpenseMinor))
         lines.append(AppLanguage.text("每月定期支出合計：", "Monthly recurring expenses: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.recurringMonthlyMinor))
         lines.append(AppLanguage.text("今個月已支出：", "Spent so far this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.currentExpenseMinor))
-        // v4.1.195：現結餘係月尾預測嘅底（期初＋已確認），
-        // 出埋嚟用戶先對得返戶口頁淨資產。
-        lines.append(AppLanguage.text("現時結餘（期初加已確認）：", "Current balance (opening + confirmed): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.currentBalanceMinor))
         if summary.remainingRecurringExpenseMinor > 0 {
             lines.append(AppLanguage.text("今個月仲有定期支出未扣：", "Recurring expenses still due this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.remainingRecurringExpenseMinor))
-        }
-        if summary.remainingRecurringIncomeMinor > 0 {
-            lines.append(AppLanguage.text("今個月仲有定期收入未入（例如未出糧）：", "Recurring income still due this month (e.g. salary): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.remainingRecurringIncomeMinor))
-        }
-        if summary.duePendingExpenseMinor != 0
-            || summary.duePendingIncomeMinor != 0 {
-            lines.append(AppLanguage.text("到期／今個月到期嘅待確認（收入 ", "Due pending items (income ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.duePendingIncomeMinor) + AppLanguage.text("、支出 ", ", expenses ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.duePendingExpenseMinor) + AppLanguage.text("）已計入預測，確認咗先會郁現結餘。", ") are included in the forecast; they move your balance once confirmed.", code: appLanguage))
         }
         lines.append(AppLanguage.text("預測今個月總支出約：", "Predicted total spending this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.predictedExpenseMinor))
         lines.append(AppLanguage.text("預測月尾結餘約：", "Predicted end-of-month balance: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.predictedBalanceMinor))
@@ -2520,7 +2081,7 @@ struct ForecastView: View {
                 ForEach(forecastLines, id: \.self) { line in
                     Text(line)
                 }
-                Text(AppLanguage.text("月尾結餘以現時結餘做底，加過去 3 個月平均、未到期定期同到期待確認推算，只供參考。暫停咗嘅定期同隱藏戶口唔計。", "End-of-month balance starts from your current balance, plus past-3-month averages, recurring items still due and due pending items. For reference only. Paused recurring rules and hidden accounts are excluded.", code: appLanguage))
+                Text(AppLanguage.text("用過去 3 個月平均同定期支出推算，只供參考。", "Estimated from the past 3 months' averages and recurring expenses. For reference only.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -2730,8 +2291,6 @@ struct BackupView: View {
     @State private var message = ""
     @State private var pendingRestoreData: Data? = nil
     @State private var showingRestoreChoice = false
-    @State private var pendingRestorePreviewText = ""
-    @State private var hasPreRestoreUndo = BackupHelper.hasPreRestoreUndo
 
     // v4.1.6：備份只包目前帳本嘅交易，唔包其他帳本。
     private var ledgerTransactions: [LedgerTransaction] {
@@ -2762,12 +2321,6 @@ struct BackupView: View {
             Section(AppLanguage.text("還原 / 共享帳本", "Restore / Shared Ledger", code: appLanguage)) {
                 Button(AppLanguage.text("匯入備份檔…", "Import Backup File…", code: appLanguage)) {
                     showingImporter = true
-                }
-                if hasPreRestoreUndo {
-                    Button(AppLanguage.text("復原還原前資料", "Undo Last Restore", code: appLanguage)) {
-                        message = BackupHelper.restorePreRestoreUndo(context: modelContext)
-                        hasPreRestoreUndo = BackupHelper.hasPreRestoreUndo
-                    }
                 }
                 Text(AppLanguage.text("揀咗備份檔之後會問你「合併定覆寫」：合併係交易去重加入，設定只合併唔覆寫；覆寫係同指紋交易用備份檔嘅編輯取代（金額／商戶／狀態／刪除等照備份），新交易加入，設定全部用備份檔嘅值取代；備份以外嘅交易唔會刪。共享帳本做法：將備份檔傳畀屋企人（AirDrop/訊息/iCloud Drive 共享資料夾），對方喺度匯入就會合併，重複交易自動略過。證書簽名版用唔到 CloudKit 即時同步，所以用檔案共享代替，唔使開帳戶。", "After you pick a backup file, you'll be asked \"Merge or overwrite?\": Merge adds transactions with duplicates skipped and merges settings without overwriting them; Overwrite replaces matching transactions with the backup's edits (amount, merchant, status, deletion and so on), adds new ones, and replaces all settings with the backup's values; transactions not in the backup are not deleted. To share a ledger: send the backup file to family (AirDrop, Messages, or a shared iCloud Drive folder). When they import it here, transactions merge and duplicates are skipped automatically. The certificate-signed build can't use CloudKit live sync, so file sharing is used instead — no account needed.", code: appLanguage))
                     .font(.caption)
@@ -2806,26 +2359,15 @@ struct BackupView: View {
             }
             Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {
                 pendingRestoreData = nil
-                pendingRestorePreviewText = ""
             }
         } message: {
-            Text(pendingRestorePreviewText + AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：同指紋交易用備份檔嘅編輯取代，新交易加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗；備份以外嘅交易唔會刪。單帳本共享檔例外：揀覆寫都只覆寫交易編輯，設定只合併，唔會清走你嘅設定。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: matching transactions are replaced with the backup's edits, new ones are added, and all settings are replaced with the backup's values — your current settings will be lost. Transactions not in the backup are not deleted. Exception: for a single-ledger shared file, Overwrite only replaces transaction edits — settings are merged, never cleared.", code: appLanguage))
+            Text(AppLanguage.text("合併：交易去重加入，設定只合併，唔會覆寫你而家嘅設定。覆寫：同指紋交易用備份檔嘅編輯取代，新交易加入，設定全部用備份檔嘅值取代，你而家嘅設定會冇咗；備份以外嘅交易唔會刪。單帳本共享檔例外：揀覆寫都只覆寫交易編輯，設定只合併，唔會清走你嘅設定。", "Merge: transactions are added with duplicates skipped, and settings are only merged — your current settings are not overwritten. Overwrite: matching transactions are replaced with the backup's edits, new ones are added, and all settings are replaced with the backup's values — your current settings will be lost. Transactions not in the backup are not deleted. Exception: for a single-ledger shared file, Overwrite only replaces transaction edits — settings are merged, never cleared.", code: appLanguage))
         }
     }
 
     private func restorePending(mode: BackupRestoreMode) {
         guard let data = pendingRestoreData else { return }
         pendingRestoreData = nil
-        pendingRestorePreviewText = ""
-        // v4.1.194：還原前先存 undo 快照，存唔到就取消還原。
-        guard BackupHelper.savePreRestoreUndo(context: modelContext) else {
-            message = AppLanguage.text(
-                "存唔到還原前快照，為免冇得復原，已取消還原，現有數據冇變。",
-                "Could not save a pre-restore snapshot, so the restore was cancelled and your data is unchanged.",
-                code: appLanguage)
-            return
-        }
-        hasPreRestoreUndo = true
         message = BackupHelper.restore(data: data, context: modelContext, mode: mode)
     }
 
@@ -2885,53 +2427,7 @@ struct BackupView: View {
                     code: appLanguage)
                 return
             }
-            // v4.1.194 (r687)：確認前先驗證，壞檔唔出覆寫對話；
-            // 對話顯示筆數／匯出日期／空檔同舊檔警告。
-            guard let preview = BackupHelper.preview(data: data) else {
-                message = AppLanguage.text(
-                    "檔案格式唔啱，唔係本 app 嘅備份檔，冇還原任何數據。請揀返 Meowneys 匯出嘅備份檔。",
-                    "File format doesn't match — this isn't a backup file from this app, so nothing was restored. Please choose a backup exported from Meowneys.",
-                    code: appLanguage)
-                return
-            }
-            var lines: [String] = []
-            lines.append(AppLanguage.text(
-                "備份檔有 \(preview.transactionCount) 筆交易（包括垃圾桶 \(preview.trashedCount) 筆）；你而家有 \(transactions.count) 筆。",
-                "The backup has \(preview.transactionCount) transactions (including \(preview.trashedCount) trashed); you currently have \(transactions.count).",
-                code: appLanguage))
-            if let exportedAt = preview.exportedAt {
-                let formatter = DateFormatter()
-                formatter.dateStyle = .medium
-                formatter.timeStyle = .short
-                lines.append(AppLanguage.text(
-                    "備份匯出日期：\(formatter.string(from: exportedAt))。",
-                    "Backup exported: \(formatter.string(from: exportedAt)).",
-                    code: appLanguage))
-                if exportedAt < Date().addingTimeInterval(-30 * 86_400) {
-                    lines.append(AppLanguage.text(
-                        "警告：呢份備份超過 30 日，可能好舊。",
-                        "Warning: this backup is over 30 days old.",
-                        code: appLanguage))
-                }
-                if exportedAt > Date().addingTimeInterval(86_400) {
-                    lines.append(AppLanguage.text(
-                        "警告：備份日期係未來，檔案可能有問題。",
-                        "Warning: the backup date is in the future.",
-                        code: appLanguage))
-                }
-            } else {
-                lines.append(AppLanguage.text(
-                    "警告：備份檔冇匯出日期，唔知有幾舊。",
-                    "Warning: the backup has no export date.",
-                    code: appLanguage))
-            }
-            if preview.transactionCount == 0 {
-                lines.append(AppLanguage.text(
-                    "警告：呢份備份係空嘅（0 筆交易），覆寫可能清走設定！",
-                    "Warning: this backup is empty (0 transactions); overwriting may clear settings!",
-                    code: appLanguage))
-            }
-            pendingRestorePreviewText = lines.joined(separator: "\n") + "\n\n"
+            // v4.1.6：唔喺呢度直接還原，先存起等用戶喺確認對話揀「合併」定「覆寫」。
             pendingRestoreData = data
             showingRestoreChoice = true
         case .failure(let error):
@@ -3165,8 +2661,8 @@ struct CustomCategoriesView: View {
             builtInNames: Set(ExpenseCategory.allCases.map(\.rawValue))) {
         case .duplicateName:
             message = AppLanguage.text(
-                "已經有一個叫「\(saved.name)」嘅分類（或者佢係內置分類嘅別名），請改另一個名。",
-                "A category named \"\(saved.name)\" already exists (or it is an alias of a built-in category). Please choose another name.",
+                "已經有一個叫「\(saved.name)」嘅分類，請改另一個名。",
+                "A category named \"\(saved.name)\" already exists. Please choose another name.",
                 code: appLanguage)
             return
         case .builtInRename:

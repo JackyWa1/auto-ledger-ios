@@ -15,9 +15,6 @@ struct AutoLedgerHKApp: App {
     }()
 
     init() {
-        // v4.1.196：上次啟動未完成就安全模式，跳過 Watch／
-        // 通知授權等啟動工作，先入到 app。
-        let startupSafeMode = StartupGuard.beginLaunch()
         // Overnight round87 fuzz4：私隱 bool 變體寫法
         // （"是"/"on"/數字）寫返真 Bool，令 @AppStorage
         // 讀者（隱私遮蓋、列表金額、設定開關）同
@@ -33,22 +30,13 @@ struct AutoLedgerHKApp: App {
         if UITestSupport.isEnabled {
             // 截圖測試：固定設定，唔彈通知授權框遮住畫面。
             UITestSupport.prepareDefaults()
-            StartupGuard.markLaunchCompleted()
-        } else if !startupSafeMode {
-            StartupGuard.run(.watch) { PhoneWatchSession.shared.activate() }
-            StartupGuard.run(.notifications) { Self.requestNotificationsIfOnboarded() }
+        } else {
+            PhoneWatchSession.shared.activate()
+            Self.requestNotificationsIfOnboarded()
         }
         #else
-        if !startupSafeMode {
-            // v4.1.196：延遲少少先啟動 Watch／通知，唔好
-            // 同冷啟動第一幀爭資源／撞 crash。
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 800_000_000)
-                guard !StartupGuard.backgroundJobsSuppressed else { return }
-                StartupGuard.run(.watch) { PhoneWatchSession.shared.activate() }
-                StartupGuard.run(.notifications) { Self.requestNotificationsIfOnboarded() }
-            }
-        }
+        PhoneWatchSession.shared.activate()
+        Self.requestNotificationsIfOnboarded()
         #endif
     }
 

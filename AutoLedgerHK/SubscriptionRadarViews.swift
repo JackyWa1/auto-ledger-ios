@@ -478,13 +478,7 @@ enum SubscriptionRadar {
                     directionRaw: transaction.directionRaw)
                 confirmedExpenseCache[rawPair] = isConfirmedExpense
             }
-            // P1 privacy: hidden-account transactions never feed radar
-            // candidates (merchant would leak). Blank account = 現金.
-            guard !AccountBalanceCalculator.isHiddenAccount(
-                    AccountBalanceCalculator.isBlankAccountName(
-                        transaction.accountName)
-                        ? "現金" : transaction.accountName)
-                && isConfirmedExpense
+            guard isConfirmedExpense
                 && !transaction.isTrashed
                 && transaction.trashedAt == nil
                 // Round62：負額（退款／回贈入支出方向）以前當
@@ -1661,31 +1655,13 @@ enum SubscriptionDueDate {
         }
     }
 
-    /// P1 privacy: rule on a hidden account is excluded from every
-    /// total/forecast/AI surface (banner already filtered, round134).
-    /// Blank account = generator default 信用卡, same ruler as banner.
-    static func isHiddenAccountRule(
-        _ rule: RecurringRule,
-        hiddenAccounts: [String] = FeatureStore.hiddenAccounts
-    ) -> Bool {
-        AccountBalanceCalculator.isHiddenAccount(
-            LedgerSearch.strippingInvisibleFormatCharacters(rule.accountName)
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "信用卡" : rule.accountName,
-            hiddenAccounts: hiddenAccounts)
-    }
-
-    static func monthlyTotalMinor(
-        rules: [RecurringRule],
-        hiddenAccounts: [String] = FeatureStore.hiddenAccounts
-    ) -> Int {
+    static func monthlyTotalMinor(rules: [RecurringRule]) -> Int {
         // Overnight round9：規則數量／金額異常（損壞備份）嗰陣
         // 逐條 += 可以溢出 crash 訂閱頁／LocalAI／預測。
         // Overnight round45：金額 <= 0 嘅規則產生器一律跳過，
         // 以前負數規則照入每月等值，訂閱總額俾佢拉低甚至變負，
         // 同實際會扣嘅錢對唔上。總額同產生器同一把尺。
-        rules.filter { $0.enabled && $0.isExpenseRule && $0.amountMinor > 0
-            && !isHiddenAccountRule($0, hiddenAccounts: hiddenAccounts) }
+        rules.filter { $0.enabled && $0.isExpenseRule && $0.amountMinor > 0 }
             .reduce(0) {
                 FeatureStore.saturatingAddMinor(
                     $0, monthlyEquivalentMinor(for: $1))
@@ -1738,7 +1714,6 @@ enum SubscriptionDueDate {
         var total = 0.0
         for rule in rules where rule.enabled
             && rule.amountMinor > 0
-            && !isHiddenAccountRule(rule)
             && rule.normalizedDirection == direction {
             if rule.nextDate == nil,
                legacyRuleNotDueThisMonth(
@@ -2845,7 +2820,7 @@ struct SubscriptionReminderBannerView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(t("隱藏 \((FeatureStore.hideBalances ? "****" : item.rule.merchant)) 提醒", "Hide the \((FeatureStore.hideBalances ? "****" : item.rule.merchant)) reminder"))
+                    .accessibilityLabel(t("隱藏 \(item.rule.merchant) 提醒", "Hide the \(item.rule.merchant) reminder"))
                 }
                 .padding(.leading, 10)
                 .padding(.vertical, 2)
@@ -2892,7 +2867,7 @@ struct SubscriptionReminderBannerView: View {
         let amount = FeatureStore.maskedBalanceText(
             FeatureStore.convertedMinor(amountMinor: item.rule.amountMinor, currencyCode: item.rule.currencyCode)
         )
-        var text = (FeatureStore.hideBalances ? "****" : item.rule.merchant) + " " + action + " " + formatter.string(from: item.date)
+        var text = item.rule.merchant + " " + action + " " + formatter.string(from: item.date)
             + "（" + when + "）・" + amount
         let others = dueItems.count - 1
         if others > 0 {

@@ -58,10 +58,6 @@ struct StatsView: View {
     }
 
     private static func mondayOfWeek(containing date: Date) -> Date {
-        // Round206 fuzz：同 TrendCalculator.mondayOfWeek 一把
-        // 尺，NaN／inf 日期跌今日嗰週，唔好統計週窗口變 NaN。
-        let date = date.timeIntervalSinceReferenceDate.isFinite
-            ? date : Date()
         let calendar = Calendar.current
         let weekday = calendar.component(.weekday, from: date)
         let daysFromMonday = (weekday + 5) % 7
@@ -838,14 +834,8 @@ enum StatsChartMath {
             ]
             for unit in units
             where abs(dollars) >= unit.scale * 0.999995 {
-                // Round170 fuzz：負額以前出「$-1.5M」，負號
-                // 夾喺 $ 同數字中間，同 web round166 柱頂
-                // 「-$1.5M」同小額嗰邊「-12」都對唔上；
-                // 符號行先、絕對值跟後。
                 var text = String(
-                    format: "%@$%.2f%@",
-                    dollars < 0 ? "-" : "",
-                    abs(dollars) / unit.scale,
+                    format: "$%.2f%@", dollars / unit.scale,
                     unit.suffix)
                 if text.hasSuffix("0" + unit.suffix) {
                     text = String(text.dropLast(2)) + unit.suffix
@@ -1130,14 +1120,6 @@ enum DailyAverageCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Int {
-        // Round218 fuzz：referenceDate 非有限以前 components
-        // 全 nil、startOfDay 跟住 NaN，日均窗口對唔上任何
-        // 交易靜靜變零／elapsed 壞值（BudgetCalculator
-        // round214、Trend windowStart round210 已守、日均
-        // 漏咗）；壞值跌今日，同 web elapsedDaysIn 一把尺。
-        let referenceDate = referenceDate
-            .timeIntervalSinceReferenceDate.isFinite
-            ? referenceDate : Date()
         let offset = max(-1200, min(0, monthOffset)) // round34 極端 offset 防 Calendar 跌返今月
         let components = calendar.dateComponents([.year, .month], from: referenceDate)
         let thisMonthStart = calendar.date(from: components)
@@ -1236,20 +1218,10 @@ struct AIInsightsView: View {
         // 兩月都飽和 Int.max 嗰陣以前變化率出 0%。
         let previous = LedgerStats.doubleTotal(
             previousMonthConfirmed, direction: .expense)
-        guard previous > 0, previous.isFinite else { return 0 }
+        guard previous > 0 else { return 0 }
         let current = LedgerStats.doubleTotal(
             currentMonthConfirmed, direction: .expense)
-        guard current.isFinite else {
-            if current.isNaN { return 0 }
-            return current > 0
-                ? Double(Int.max) : -Double(Int.max)
-        }
-        // Round174 fuzz：上月 1 仙、今月大額嗰陣 stat card
-        // 「對比上月」出天文 % 撐爆版面（usedPercent
-        // round170 已夾，呢處漏咗）；同把尺夾 ±Int.max。
-        return max(-Double(Int.max), min(
-            (current - previous) / previous * 100.0,
-            Double(Int.max)))
+        return (current - previous) / previous * 100.0
     }
 
     private var dailyAverageMinor: Int {
@@ -1357,15 +1329,8 @@ struct AIInsightsView: View {
             let increase = FeatureStore.saturatingInt(
                 fromDouble: doubleIncrease)
             if doubleIncrease > 0 {
-                // Round174 fuzz：上月嗰類 1 仙、今月大額升幅
-                // % 天文數字撐爆提示句；同 monthChangePercent
-                // 一把尺夾 Int.max，NaN 當冇百分比。
-                let rawPercent = previousTotal > 0
-                    ? doubleIncrease / previousTotal * 100.0
-                    : Double.nan
-                let percent: Double? = rawPercent.isNaN
-                    ? nil
-                    : min(rawPercent, Double(Int.max))
+                let percent: Double? = previousTotal > 0
+                    ? doubleIncrease / previousTotal * 100.0 : nil
                 if let existing = best {
                     if doubleIncrease > existing.doubleIncrease {
                         best = CategoryIncrease(category: item.category, increase: increase, doubleIncrease: doubleIncrease, percent: percent, previousWasNegative: previousTotal < 0)
@@ -1583,7 +1548,7 @@ struct AIInsightsView: View {
             statCard(title: aiMonthOffset == 0 ? t("本月支出", "Spending this month") : monthLabel + t("支出", " spending"), value: FeatureStore.maskedBalanceText(currentMonthExpenseMinor))
             statCard(title: t("對比上月", "Vs last month"), value: hideBalances ? "****" : (previousMonthExpenseMinor > 0 ? String(format: "%+.1f%%", monthChangePercent) : t("冇紀錄", "No data")))
             statCard(title: t("每日平均", "Daily average"), value: FeatureStore.maskedBalanceText(dailyAverageMinor))
-            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (aiMonthOffset != 0 ? "—" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", BudgetCalculator.usedPercent(doubleSpentMinor: currentMonthDoubleExpenseMinor, budgetMinor: budgetDisplayMinor)) : t("未設定", "Not set")))) // Round170：同 hero 一把尺夾 0...Int.max，淨退款唔出負 %、大額唔出 inf%
+            statCard(title: t("預算使用", "Budget used"), value: hideBalances ? "****" : (aiMonthOffset != 0 ? "—" : (budgetDisplayMinor > 0 ? String(format: "%.0f%%", currentMonthDoubleExpenseMinor / Double(budgetDisplayMinor) * 100.0) : t("未設定", "Not set"))))
         }
     }
 
@@ -1687,16 +1652,7 @@ struct AIInsightsView: View {
                 HStack(alignment: .top) {
                     if message.isUser { Spacer(minLength: 40) }
                     VStack(alignment: message.isUser ? .trailing : .leading, spacing: 3) {
-                        // Round236：AI 回覆行 markdown（表格/code/粗體），用戶原文照純文字
-                        Group {
-                            if message.isUser {
-                                Text(message.text)
-                            } else {
-                                AIMarkdownText(text: message.text,
-                                               font: .subheadline,
-                                               tableFont: .caption)
-                            }
-                        }
+                        Text(message.text)
                             .font(.subheadline)
                             .foregroundStyle(message.isUser ? Color.white : Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1843,14 +1799,7 @@ struct AIInsightsView: View {
             if hideBalances {
                 parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor))
             } else {
-                // Round154 fuzz：淨退款月 usedPercent 以前出
-                // 負數、有限大額除細預算溢出 inf 出「inf%」；
-                // 夾 0...Int.max（同分類預算 percent 一把尺）。
-                // Round170：抽去 BudgetCalculator.usedPercent，
-                // stat card 同 hero 共用，唔好一邊夾一邊漏。
-                let usedPercent = BudgetCalculator.usedPercent(
-                    doubleSpentMinor: currentMonthDoubleExpenseMinor,
-                    budgetMinor: budgetDisplayMinor)
+                let usedPercent = currentMonthDoubleExpenseMinor / Double(budgetDisplayMinor) * 100.0
                 parts.append(t("預算 ", "Budget ") + FeatureStore.maskedBalanceText(budgetDisplayMinor) + String(format: t("・用咗 %.0f%%", " · %.0f%% used"), usedPercent))
             }
         }
@@ -2126,9 +2075,6 @@ struct AccountsView: View {
     private struct AccountBalance: Identifiable {
         var name: String
         var balance: Int
-        // Round158 fuzz：未飽和結餘跟埋入嚟，總數 totals()
-        // 先跟真額加，唔好 mapping 嗰陣跌返飽和 Int。
-        var doubleBalance: Double? = nil
         var id: String { name }
     }
 
@@ -2139,7 +2085,7 @@ struct AccountsView: View {
         let calculated = AccountBalanceCalculator.balances(
             transactions: ledgerTransactions,
             knownAccounts: AccountBalanceCalculator.presetAccounts + customAccounts
-        ).map { AccountBalance(name: $0.name, balance: $0.balanceMinor, doubleBalance: $0.doubleBalanceMinor) }
+        ).map { AccountBalance(name: $0.name, balance: $0.balanceMinor) }
         if hideBalances {
             // Round10：隱藏結餘嗰陣唔可以按結餘排序——次序本身就洩露邊個戶口多錢。
             let presetOrder = AccountBalanceCalculator.presetAccounts
@@ -2164,8 +2110,7 @@ struct AccountsView: View {
         let totals = AccountBalanceCalculator.totals(
             balances: currentBalances.map {
                 AccountBalanceCalculator.Balance(
-                    name: $0.name, balanceMinor: $0.balance,
-                    doubleBalanceMinor: $0.doubleBalance)
+                    name: $0.name, balanceMinor: $0.balance)
             })
         let netAssets = totals.netMinor
         let totalAssets = totals.assetsMinor
@@ -2313,9 +2258,6 @@ struct AccountsView: View {
                                             !AccountBalanceCalculator.isBlankAccountName($0)
                                                 && !AccountBalanceCalculator.matchesAccount($0, name)
                                         }
-                                        // v4.1.195：恢復卡戶口要即刻重排還款提醒，
-                                        // 唔好等下次開 app／入帳先有提醒。
-                                        NotificationHelper.refreshCardReminders()
                                         customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
                                     } }
                             }
@@ -2471,9 +2413,6 @@ struct AccountsView: View {
                 UserDefaults.standard.set(customAccounts,
                                           forKey: "customAccounts")
             }
-            // v4.1.195：經新增戶口恢復隱藏卡，同恢復掣一樣
-            // 即刻重排還款提醒。
-            NotificationHelper.refreshCardReminders()
             newAccountName = ""
             addAccountError = nil
             showingAddAccount = false
@@ -2609,9 +2548,6 @@ struct AccountDetailSheet: View { // reset+hide
                         FeatureStore.hiddenAccounts = AccountBalanceCalculator
                             .normalizedHiddenAccounts(
                                 FeatureStore.hiddenAccounts + [accountName])
-                        // v4.1.195：隱藏卡戶口即刻清走已排還款
-                        // 提醒，唔好隱藏完仲彈還款通知。
-                        NotificationHelper.refreshCardReminders()
                         dismiss()
                     }
                     Button(AppLanguage.text("儲存期初結餘", "Save opening balance", code: appLanguage)) {

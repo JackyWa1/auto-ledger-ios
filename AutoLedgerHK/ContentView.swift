@@ -2,108 +2,6 @@ import SwiftUI
 import SwiftData
 import LocalAuthentication
 
-/// v4.1.196 啟動防彈：上次啟動未完成（開 app 即彈／
-/// 啟動途中俾系統殺）就入安全模式——唔行啟動背景工作
-/// （訂閱產生、卡提醒、Widget 快照、垃圾桶清理、Watch、
-/// 通知授權），先俾用戶入到 app 匯出備份，再由用戶
-/// 撳掣返正常模式。正常啟動完成（畫面出咗 3 秒）就清
-/// 標記，唔會誤觸。數據唔會俾人刪。
-enum StartupStage: String, CaseIterable, Identifiable {
-    case ledgerUI, widgetQueue, trashCleanup, recurring
-    case cardReminders, widgetSnapshot, watch, notifications
-    var id: String { rawValue }
-    func label(code: String) -> String {
-        switch self {
-        case .ledgerUI: return AppLanguage.text("只開帳目頁", "Ledger UI only", code: code)
-        case .widgetQueue: return AppLanguage.text("Widget 排隊動作", "Widget queued actions", code: code)
-        case .trashCleanup: return AppLanguage.text("垃圾桶清理", "Trash cleanup", code: code)
-        case .recurring: return AppLanguage.text("定期交易產生", "Recurring generation", code: code)
-        case .cardReminders: return AppLanguage.text("信用卡提醒", "Card reminders", code: code)
-        case .widgetSnapshot: return AppLanguage.text("Widget 快照", "Widget snapshot", code: code)
-        case .watch: return AppLanguage.text("Watch 連接", "Watch connection", code: code)
-        case .notifications: return AppLanguage.text("通知授權", "Notification authorization", code: code)
-        }
-    }
-}
-
-enum StartupGuard {
-    static let markerKey = "startupLaunchInProgress"
-    static let safeModeKey = "startupSafeMode"
-    static let diagnosticKey = "startupDiagnosticLedgerOnly"
-    static let lastStartedKey = "startupLastStartedStage"
-    static let lastCompletedKey = "startupLastCompletedStage"
-    static let completedStagesKey = "startupCompletedStages"
-
-    @discardableResult
-    static func beginLaunch(
-        defaults: UserDefaults = .standard
-    ) -> Bool {
-        let previousIncomplete = defaults.bool(forKey: markerKey)
-        if !previousIncomplete {
-            defaults.removeObject(forKey: lastStartedKey)
-            defaults.removeObject(forKey: lastCompletedKey)
-            defaults.removeObject(forKey: completedStagesKey)
-        }
-        defaults.set(true, forKey: markerKey)
-        defaults.set(previousIncomplete, forKey: safeModeKey)
-        defaults.set(false, forKey: diagnosticKey)
-        defaults.synchronize()
-        return previousIncomplete
-    }
-
-    static var isSafeMode: Bool {
-        UserDefaults.standard.bool(forKey: safeModeKey)
-    }
-    static var isDiagnosticLedgerOnly: Bool {
-        UserDefaults.standard.bool(forKey: diagnosticKey)
-    }
-    static var backgroundJobsSuppressed: Bool {
-        isSafeMode || isDiagnosticLedgerOnly
-    }
-    static func setDiagnosticLedgerOnly(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: diagnosticKey)
-        UserDefaults.standard.synchronize()
-    }
-    static var lastStartedStage: StartupStage? {
-        UserDefaults.standard.string(forKey: lastStartedKey)
-            .flatMap(StartupStage.init(rawValue:))
-    }
-    static var lastCompletedStage: StartupStage? {
-        UserDefaults.standard.string(forKey: lastCompletedKey)
-            .flatMap(StartupStage.init(rawValue:))
-    }
-    static var completedStages: [StartupStage] {
-        (UserDefaults.standard.stringArray(forKey: completedStagesKey) ?? [])
-            .compactMap(StartupStage.init(rawValue:))
-    }
-    static func recordStarted(_ stage: StartupStage) {
-        UserDefaults.standard.set(stage.rawValue, forKey: lastStartedKey)
-        UserDefaults.standard.synchronize()
-    }
-    static func recordCompleted(_ stage: StartupStage) {
-        let defaults = UserDefaults.standard
-        defaults.set(stage.rawValue, forKey: lastCompletedKey)
-        var done = defaults.stringArray(forKey: completedStagesKey) ?? []
-        if !done.contains(stage.rawValue) { done.append(stage.rawValue) }
-        defaults.set(done, forKey: completedStagesKey)
-        defaults.synchronize()
-    }
-    static func run(_ stage: StartupStage, _ work: () -> Void) {
-        recordStarted(stage)
-        work()
-        recordCompleted(stage)
-    }
-
-    static func markLaunchCompleted(
-        defaults: UserDefaults = .standard
-    ) {
-        defaults.set(false, forKey: markerKey)
-        defaults.set(false, forKey: safeModeKey)
-        defaults.set(false, forKey: diagnosticKey)
-        defaults.synchronize()
-    }
-}
-
 /// Round8：app 鎖純邏輯（方便 unit test）。
 /// 以前解鎖一次之後成個 process 都唔再鎖，app 退到背景再返嚟
 /// 唔使驗證，同設定頁「每次開 app 都要驗證」講法唔符。
@@ -224,12 +122,6 @@ struct ContentView: View {
     @AppStorage("pendingDeepLinkAt") private var pendingDeepLinkAt: Double = 0
     @State private var showingOnboarding = false
     @State private var didEvaluateOnboarding = false
-    // v4.1.196：上次啟動未完成入安全模式。
-    @State private var startupSafeMode = StartupGuard.isSafeMode
-    @State private var showingSafeBackup = false
-    @State private var showingSimpleLedger = false
-    @State private var completedStages = StartupGuard.completedStages
-    @Environment(\.modelContext) private var modelContext
 
     /// 外觀設定對應嘅 colorScheme：深色固定深色，淺色固定淺色，跟隨系統就由系統決定。
     private var preferredScheme: ColorScheme? {
@@ -239,11 +131,7 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             Group {
-                if showingSimpleLedger {
-                    simpleLedgerScreen
-                } else if startupSafeMode {
-                    startupSafeModeScreen
-                } else if unlocked {
+                if unlocked {
                     mainTabs
                 } else {
                     lockScreen
@@ -282,24 +170,11 @@ struct ContentView: View {
             OnboardingView()
         }
         .onAppear {
-            if startupSafeMode {
-                return
-            }
             if !unlocked {
                 authenticate()
             } else {
                 evaluateOnboarding()
                 consumePendingDeepLink()
-            }
-        }
-        .task {
-            // v4.1.196：畫面穩定出咗 3 秒先算啟動完成；
-            // 期間 crash，下次開 app 入安全模式。
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if StartupGuard.isDiagnosticLedgerOnly {
-                StartupGuard.recordCompleted(.ledgerUI)
-            } else if !startupSafeMode {
-                StartupGuard.markLaunchCompleted()
             }
         }
         .onChange(of: unlocked) { _, isUnlocked in
@@ -341,234 +216,6 @@ struct ContentView: View {
                 authenticate()
             }
         }
-    }
-
-    /// v4.1.197 安全模式：匯出備份＋分段啟動診斷。
-    private var startupSafeModeScreen: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 14) {
-                    Image(systemName: "shield.fill")
-                        .font(.system(size: 44))
-                        .foregroundStyle(Theme.accent)
-                        .accessibilityHidden(true)
-                    Text(AppLanguage.text("安全模式", "Safe mode", code: appLanguage))
-                        .font(.headline).foregroundStyle(Theme.text)
-                    Text(AppLanguage.text(
-                        "上次開啟未完成，帳目冇俾人刪。先匯出備份，再逐個試下面階段；邊個撳完彈，下次開返呢版會顯示嗰個階段。",
-                        "The last launch did not finish. Your ledger was not deleted. Export a backup first, then try each stage below; if one crashes, this screen will name it next launch.",
-                        code: appLanguage))
-                        .foregroundStyle(Theme.text)
-                        .multilineTextAlignment(.center)
-                    if let started = StartupGuard.lastStartedStage {
-                        Text(AppLanguage.text(
-                            "上次開始但未完成：\(started.label(code: appLanguage))",
-                            "Last started, not completed: \(started.label(code: appLanguage))",
-                            code: appLanguage))
-                            .font(.subheadline.bold()).foregroundStyle(Theme.expense)
-                            .multilineTextAlignment(.center)
-                    }
-                    if let done = StartupGuard.lastCompletedStage {
-                        Text(AppLanguage.text(
-                            "上次完成：\(done.label(code: appLanguage))",
-                            "Last completed: \(done.label(code: appLanguage))",
-                            code: appLanguage))
-                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
-                    }
-                    Button(AppLanguage.text("匯出備份", "Export backup", code: appLanguage)) {
-                        showingSafeBackup = true
-                    }
-                    .font(.headline).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(Theme.accentFill).clipShape(Capsule())
-                    Button(AppLanguage.text("簡化帳目頁（只顯示日期／商戶／金額）", "Simplified ledger (date / merchant / amount only)", code: appLanguage)) {
-                        StartupGuard.recordStarted(.ledgerUI)
-                        showingSimpleLedger = true
-                    }
-                    .font(.headline).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(Theme.accentFill).clipShape(Capsule())
-                    Button(stageButtonTitle(.ledgerUI)) { openLedgerOnly() }
-                        .font(.headline).foregroundStyle(Theme.text)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(Theme.card).clipShape(Capsule())
-                    ForEach(StartupStage.allCases.filter { $0 != .ledgerUI }) { stage in
-                        Button(stageButtonTitle(stage)) { runStartupStage(stage) }
-                            .foregroundStyle(Theme.text)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(Theme.card).clipShape(Capsule())
-                    }
-                    Button(AppLanguage.text("返正常模式（全部啟動工作）", "Return to normal mode (all startup work)", code: appLanguage)) {
-                        StartupGuard.markLaunchCompleted()
-                        startupSafeMode = false
-                        if unlocked {
-                            evaluateOnboarding()
-                            consumePendingDeepLink()
-                        }
-                    }
-                    .font(.headline).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(Theme.accentFill).clipShape(Capsule())
-                }
-                .padding(24)
-                .frame(maxWidth: 560)
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .sheet(isPresented: $showingSafeBackup) {
-            safeBackupSheet
-        }
-    }
-
-    private var safeBackupSheet: some View {
-            NavigationStack {
-                List {
-                    BackupExportSection(
-                        transactions: allTransactions,
-                        currentLedger: FeatureStore.currentLedger,
-                        appLanguage: appLanguage)
-                }
-                .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
-                .background(Theme.background)
-                .navigationTitle(AppLanguage.text("匯出備份", "Export backup", code: appLanguage))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(AppLanguage.text("完成", "Done", code: appLanguage)) {
-                            showingSafeBackup = false
-                        }
-                    }
-                }
-            }
-    }
-
-    /// v4.1.198 簡化帳目頁：繞過正常帳目頁所有複雜組件
-    /// （banner、待確認卡、分類圖示、標籤、篩選、圖表），
-    /// 只顯示日期／商戶／金額，頭 300 筆，每行用序號做
-    /// identity，長文字截斷，壞日期顯示「日期異常」。
-    /// 數據唔刪，撳「返安全模式」隨時返去。
-    private var simpleLedgerScreen: some View {
-        let sorted = allTransactions.sorted {
-            let a = $0.createdAt.timeIntervalSinceReferenceDate
-            let b = $1.createdAt.timeIntervalSinceReferenceDate
-            return (a.isFinite ? a : 0) > (b.isFinite ? b : 0)
-        }
-        let rows = Array(sorted.prefix(300))
-        return ZStack {
-            Theme.background.ignoresSafeArea()
-            VStack(spacing: 10) {
-                Text(AppLanguage.text("簡化帳目頁", "Simplified ledger", code: appLanguage))
-                    .font(.headline).foregroundStyle(Theme.text)
-                Text(AppLanguage.text(
-                    "共 \(allTransactions.count) 筆，顯示最新 \(rows.count) 筆。數據冇俾人刪。",
-                    "\(allTransactions.count) transactions, showing latest \(rows.count). Nothing was deleted.",
-                    code: appLanguage))
-                    .font(.caption).foregroundStyle(Theme.secondaryText)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 10) {
-                    Button(AppLanguage.text("匯出備份", "Export backup", code: appLanguage)) {
-                        showingSafeBackup = true
-                    }
-                    .font(.headline).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Theme.accentFill).clipShape(Capsule())
-                    Button(AppLanguage.text("返安全模式", "Back to safe mode", code: appLanguage)) {
-                        showingSimpleLedger = false
-                    }
-                    .foregroundStyle(Theme.text)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Theme.card).clipShape(Capsule())
-                }
-                List {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { pair in
-                        let transaction = pair.element
-                        HStack(spacing: 8) {
-                            Text(simpleDateText(transaction.createdAt))
-                                .font(.caption).foregroundStyle(Theme.secondaryText)
-                                .lineLimit(1)
-                            Text(String(transaction.merchant.prefix(40)))
-                                .foregroundStyle(Theme.text).lineLimit(1)
-                            Spacer(minLength: 8)
-                            Text(LedgerTransaction.format(
-                                amountMinor: transaction.amountMinor,
-                                currencyCode: transaction.currencyCode))
-                                .font(.subheadline).foregroundStyle(Theme.text)
-                                .lineLimit(1).minimumScaleFactor(0.7)
-                        }
-                        .listRowBackground(Theme.card)
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-            }
-            .padding(16)
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
-        }
-        .sheet(isPresented: $showingSafeBackup) {
-            safeBackupSheet
-        }
-        .task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if showingSimpleLedger {
-                StartupGuard.recordCompleted(.ledgerUI)
-                completedStages = StartupGuard.completedStages
-            }
-        }
-    }
-
-    private func simpleDateText(_ date: Date) -> String {
-        let interval = date.timeIntervalSinceReferenceDate
-        guard interval.isFinite else {
-            return AppLanguage.text("日期異常", "Bad date", code: appLanguage)
-        }
-        let year = Calendar.current.component(.year, from: date)
-        guard (1970...2100).contains(year) else {
-            return AppLanguage.text("日期異常", "Bad date", code: appLanguage)
-        }
-        return LedgerFormat.dateText(date)
-    }
-
-    private func stageButtonTitle(_ stage: StartupStage) -> String {
-        let done = completedStages.contains(stage)
-        return (done ? "✓ " : "") + AppLanguage.text(
-            "試：", "Try: ", code: appLanguage) + stage.label(code: appLanguage)
-    }
-
-    private func openLedgerOnly() {
-        StartupGuard.recordStarted(.ledgerUI)
-        StartupGuard.setDiagnosticLedgerOnly(true)
-        startupSafeMode = false
-        if unlocked {
-            evaluateOnboarding()
-            consumePendingDeepLink()
-        }
-    }
-
-    private func runStartupStage(_ stage: StartupStage) {
-        StartupGuard.run(stage) {
-            switch stage {
-            case .ledgerUI:
-                break
-            case .widgetQueue:
-                WidgetSnapshot.applyQueuedWidgetActions()
-            case .trashCleanup:
-                TrashHelper.purgeExpired(context: modelContext)
-            case .recurring:
-                RecurringGenerator.generateDue(context: modelContext)
-            case .cardReminders:
-                NotificationHelper.refreshCardReminders()
-            case .widgetSnapshot:
-                WidgetSnapshot.update(transactions: allTransactions)
-            case .watch:
-                PhoneWatchSession.shared.activate()
-            case .notifications:
-                NotificationHelper.requestAuthorization()
-            }
-        }
-        completedStages = StartupGuard.completedStages
     }
 
     private var lockScreen: some View {
@@ -789,7 +436,6 @@ struct LedgerView: View {
     @State private var filterDirection = "全部"
     @State private var filterTag = "全部"
     @State private var jumpToDay: Date? = nil
-    @State private var visibleRowLimit = 300
     @State private var currentLedger = FeatureStore.currentLedger
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
@@ -1081,49 +727,6 @@ struct LedgerView: View {
         return groups
     }
 
-    /// v4.1.198 防彈渲染：每行 identity 加出現序號，
-    /// 重複 persistentModelID／孖生筆都唔會令 List diff
-    /// 撞 identity；數據唔刪、唔去重，只係顯示層唯一化。
-    private struct DisplayRow: Identifiable {
-        var id: String
-        var transaction: LedgerTransaction
-    }
-
-    private func displayRows(for group: DayGroup) -> [DisplayRow] {
-        var seen: [String: Int] = [:]
-        return group.items.map { transaction in
-            let base = "\(transaction.persistentModelID)"
-            let occurrence = seen[base, default: 0]
-            seen[base] = occurrence + 1
-            return DisplayRow(
-                id: "\(base)#\(occurrence)", transaction: transaction)
-        }
-    }
-
-    /// v4.1.198：初次渲染封頂 300 行，撳「顯示更多」先加，
-    /// 避免大量交易一開頁就全量 layout 俾 watchdog 殺。
-    private var cappedDayGroups: [DayGroup] {
-        var remaining = visibleRowLimit
-        var result: [DayGroup] = []
-        for group in visibleDayGroups {
-            if remaining <= 0 { break }
-            if group.items.count <= remaining {
-                result.append(group)
-                remaining -= group.items.count
-            } else {
-                result.append(DayGroup(
-                    day: group.day,
-                    items: Array(group.items.prefix(remaining))))
-                remaining = 0
-            }
-        }
-        return result
-    }
-
-    private var hasMoreRows: Bool {
-        visibleDayGroups.reduce(0) { $0 + $1.items.count } > visibleRowLimit
-    }
-
     /// Round19：每日列表空狀態分類（見 LedgerEmptyStateKind）。
     private var ledgerEmptyKind: LedgerEmptyStateKind {
         LedgerEmptyStateKind.decide(
@@ -1196,28 +799,18 @@ struct LedgerView: View {
                         }
                     }
                 }
+                WidgetSnapshot.applyQueuedWidgetActions()
                 consumeDeepLinkResetLedger()
                 consumeDeepLinkOpenPending()
                 consumeWidgetOpenAdd()
-                // v4.1.196：啟動背景工作延遲到第一幀之後，
-                // 安全模式跳過，唔好一開 app 就 crash loop。
-                if !StartupGuard.backgroundJobsSuppressed {
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 600_000_000)
-                        guard !StartupGuard.backgroundJobsSuppressed else { return }
-                        StartupGuard.run(.widgetQueue) { WidgetSnapshot.applyQueuedWidgetActions() }
-                        StartupGuard.run(.trashCleanup) { TrashHelper.purgeExpired(context: modelContext) }
-                        StartupGuard.run(.recurring) { RecurringGenerator.generateDue(context: modelContext) }
-                        StartupGuard.run(.cardReminders) { NotificationHelper.refreshCardReminders() }
-                        StartupGuard.run(.widgetSnapshot) { WidgetSnapshot.update(transactions: snapshotTransactions) }
-                    }
-                }
+                TrashHelper.purgeExpired(context: modelContext)
+                RecurringGenerator.generateDue(context: modelContext)
+                NotificationHelper.refreshCardReminders()
+                WidgetSnapshot.update(transactions: snapshotTransactions)
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
-                    if !StartupGuard.backgroundJobsSuppressed {
-                        StartupGuard.run(.widgetQueue) { WidgetSnapshot.applyQueuedWidgetActions() }
-                    }
+                    WidgetSnapshot.applyQueuedWidgetActions()
                     consumeDeepLinkResetLedger()
                     consumeDeepLinkOpenPending()
                     consumeWidgetOpenAdd()
@@ -1228,22 +821,14 @@ struct LedgerView: View {
                     // Round134：定期產生同理——app 留喺記憶體跨過
                     // 到期日／月尾返前景，onAppear 唔再行，以前要
                     // 切 tab 先補產生嗰期（指紋＋推進保證冇重複）。
-                    if !StartupGuard.backgroundJobsSuppressed {
-                        StartupGuard.run(.recurring) { RecurringGenerator.generateDue(context: modelContext) }
-                        StartupGuard.run(.cardReminders) { NotificationHelper.refreshCardReminders() }
-                        StartupGuard.run(.widgetSnapshot) { WidgetSnapshot.update(transactions: snapshotTransactions) }
-                    }
+                    RecurringGenerator.generateDue(context: modelContext)
+                    NotificationHelper.refreshCardReminders()
+                    WidgetSnapshot.update(transactions: snapshotTransactions)
                 }
             }
             .onChange(of: monthOffset) { _, _ in
                 jumpToDay = nil
-                visibleRowLimit = 300
             }
-            .onChange(of: searchText) { _, _ in visibleRowLimit = 300 }
-            .onChange(of: filterCategory) { _, _ in visibleRowLimit = 300 }
-            .onChange(of: filterAccount) { _, _ in visibleRowLimit = 300 }
-            .onChange(of: filterTag) { _, _ in visibleRowLimit = 300 }
-            .onChange(of: filterDirection) { _, _ in visibleRowLimit = 300 }
             // Round135：睇緊未來月份嗰陣刪走最新交易／切帳本，
             // 上限縮咗要夾返，唔好停喺冇數據又返唔到今個月嘅
             // 未來月份（下個月掣停用、要逐個月撳返轉頭）。
@@ -1269,18 +854,15 @@ struct LedgerView: View {
             }
             .onChange(of: currentLedger) { _, newValue in
                 FeatureStore.currentLedger = newValue
-                if !StartupGuard.backgroundJobsSuppressed {
-                    WidgetSnapshot.update(transactions: snapshotTransactions)
-                }
+                // Round8：切帳本即刻更新 widget／Watch，唔好留舊帳本數字。
+                WidgetSnapshot.update(transactions: snapshotTransactions)
             }
             // Round18：唔再另外聽 transactions.count——影響快照嘅
             // 變化（今日支出／待確認／遮罩／貨幣／帳本／語言）
             // 全部入咗 widgetSignature，以前兩邊一齊觸發，
             // 每次入帳 reload widget＋推 Watch 兩次。
             .onChange(of: widgetSignature) { _, _ in
-                if !StartupGuard.backgroundJobsSuppressed {
-                    WidgetSnapshot.update(transactions: snapshotTransactions)
-                }
+                WidgetSnapshot.update(transactions: snapshotTransactions)
             }
             // Round31：sheet 閂咗先消費保留咗嘅深連結／widget
             // 記帳旗——以前撞 sheet 嗰陣 showingPending／
@@ -1924,15 +1506,14 @@ struct LedgerView: View {
                     }
                     .listRowBackground(Theme.card)
                 }
-                ForEach(cappedDayGroups) { group in
+                ForEach(visibleDayGroups) { group in
                     Section {
                         if group.items.isEmpty {
                             Text(AppLanguage.text("呢日未有已確認交易。", "No confirmed transactions on this day.", code: appLanguage))
                                 .foregroundStyle(Theme.secondaryText)
                                 .listRowBackground(Theme.card)
                         }
-                        ForEach(displayRows(for: group)) { row in
-                            let transaction = row.transaction
+                        ForEach(group.items) { transaction in
                             TransactionRowView(transaction: transaction)
                                 .contentShape(Rectangle())
                                 .onTapGesture {
@@ -1958,18 +1539,6 @@ struct LedgerView: View {
                         dayHeader(group)
                     }
                     .id(group.day)
-                }
-                if hasMoreRows {
-                    Section {
-                        Button(AppLanguage.text("顯示更多", "Show more", code: appLanguage)) {
-                            visibleRowLimit += 300
-                        }
-                        .font(.subheadline).fontWeight(.semibold)
-                        .foregroundStyle(Theme.accent)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .id("daily-show-more")
-                    }
-                    .listRowBackground(Theme.card)
                 }
             }
             .listStyle(.insetGrouped)
@@ -2223,10 +1792,9 @@ struct TransactionRowView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .layoutPriority(1)
-                Text(FeatureStore.maskedText(String(detailText.prefix(160)))) // Round131：備註/標籤入面金額字樣一齊遮；v4.1.198 長備註截斷防 layout 爆
+                Text(FeatureStore.maskedText(detailText)) // Round131：備註/標籤入面金額字樣一齊遮
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
-                    .lineLimit(2)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {

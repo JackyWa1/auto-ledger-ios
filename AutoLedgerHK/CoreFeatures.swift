@@ -589,49 +589,16 @@ enum FeatureStore {
     /// 自訂分類改名同步：交易 customCategoryName + 商戶學習規則一齊改，持久化。
     /// Round6：回傳成功與否，caller 失敗嗰陣要還原分類清單＋出訊息，
     /// 唔好清單改咗名、交易仲係舊名。
-    /// v4.1.195：別名分叉——以前只改 customCategoryName
-    /// exact 相等嗰啲交易同 learnedMap 前綴，categoryRaw
-    /// 寫住舊自訂名（匯入）、訂閱規則 categoryRaw、分類
-    /// 預算舊 key、垃圾桶交易（custom 名變體寫法）全部留
-    /// 舊名，改完名同一個分類拆兩邊。而家一併遷移：
-    /// (1) customCategoryName 身份相等（連垃圾桶）；
-    /// (2) 冇自訂名但 categoryRaw 身份相等舊名嘅交易
-    ///     （只限舊名唔係內置分類別名——「飲食」嗰啲係
-    ///     餐飲別名，唔可以俾自訂改名搶走）；
-    /// (3) 商戶學習規則分類段身份相等；
-    /// (4) 訂閱規則 categoryRaw（同 (2) 同一守衛）；
-    /// (5) 分類預算原始 key（同 (2) 同一守衛）。
     @discardableResult
     static func renameCustomCategory(from oldName: String, to newName: String, context: ModelContext) -> Bool {
         guard !oldName.isEmpty, oldName != newName else { return true }
-        let oldIsBuiltInAlias = LedgerStats
-            .categoryIdentityMatch(raw: oldName) != nil
-        // 全表 fetch 再身份比對：predicate exact 捉唔到
-        // padded／大小寫／全形變體寫法。改名係低頻操作，
-        // 全表掃一次可接受；垃圾桶交易一併包埋，還原返
-        // 出嚟唔好變返舊名。
-        guard let rows = try? context.fetch(
-            FetchDescriptor<LedgerTransaction>()) else {
-            return false
-        }
-        for row in rows {
-            let custom = LedgerSearch
-                .normalizedCustomCategoryName(
-                    row.customCategoryName)
-            if !custom.isEmpty,
-               LedgerSearch.equal(custom, oldName) {
-                row.customCategoryName = newName
-            } else if custom.isEmpty, !oldIsBuiltInAlias,
-                      LedgerSearch.equal(
-                        row.categoryRaw, oldName) {
-                // categoryRaw 寫住自訂名（匯入路徑）：補返
-                // customCategoryName 做新名，categoryRaw
-                // 保留做統計歸屬（同其他自訂交易一致）。
-                row.customCategoryName = newName
-            }
-        }
+        let descriptor = FetchDescriptor<LedgerTransaction>(
+            predicate: #Predicate { $0.customCategoryName == oldName }
+        )
         // Round6：交易改名 save 成功先更新商戶學習規則；以前
         // save 失敗都照改規則，兩邊指住唔同分類名。
+        guard let rows = try? context.fetch(descriptor) else { return false }
+        for row in rows { row.customCategoryName = newName }
         do {
             try context.save()
         } catch {
@@ -639,33 +606,10 @@ enum FeatureStore {
             return false
         }
         var map = learnedMap
-        for (key, value) in map {
-            // value 係「分類|戶口」；分類段身份相等先改，
-            // 變體寫法（padded／大小寫）以前前綴對唔上漏改。
-            let parts = value.split(
-                separator: "|", maxSplits: 1,
-                omittingEmptySubsequences: false)
-            guard parts.count == 2,
-                  LedgerSearch.equal(String(parts[0]), oldName)
-            else { continue }
-            map[key] = newName + "|" + String(parts[1])
+        for (key, value) in map where value.hasPrefix(oldName + "|") {
+            map[key] = newName + String(value.dropFirst(oldName.count))
         }
         learnedMap = map
-        if !oldIsBuiltInAlias {
-            var rules = recurringRules
-            var rulesChanged = false
-            for index in rules.indices
-            where LedgerSearch.equal(
-                rules[index].categoryRaw, oldName) {
-                rules[index].categoryRaw = newName
-                rulesChanged = true
-            }
-            if rulesChanged {
-                recurringRules = rules
-            }
-            CategoryBudgetStore.renameBudgetKey(
-                from: oldName, to: newName)
-        }
         return true
     }
 
@@ -1469,15 +1413,6 @@ enum AccountBalanceCalculator {
     struct Balance: Identifiable, Equatable {
         var name: String
         var balanceMinor: Int
-        /// Round158 fuzz：未飽和結餘（排序／總資產／淨值用）。
-        /// balanceMinor 飽和到 Int.max 之後，兩戶口真額差一倍
-        /// 都同值，排序跟名唔跟真額；總數飽和逐個加又次序
-        /// 依賴（Int.max+Int.max 飽和再加 Int.min 出 -1，
-        /// 調轉次序出 Int.max-1）。
-        var doubleBalanceMinor: Double? = nil
-        var effectiveDoubleBalance: Double {
-            doubleBalanceMinor ?? Double(balanceMinor)
-        }
         var id: String { name }
     }
 
@@ -1616,48 +1551,7 @@ enum AccountBalanceCalculator {
         "antbank": "antbank", "螞蟻銀行": "antbank",
         "fusionbank": "fusionbank", "富融銀行": "fusionbank",
         "paobank": "paobank", "平安壹賬通銀行": "paobank",
-        "airstarbank": "airstar", "天星銀行": "airstar",
-        // Overnight round238 fuzz：web 一早認、app 漏咗嘅
-        // 全名／簡稱以前拆身份——Chiyu Banking
-        // Corporation／ICBC Asia／CCB Asia／Ping An
-        // OneConnect 英文全名，螞蟻／富融／天星／大眾／
-        // 集友／南洋／花旗／永隆簡稱（web canonical
-        // 跌返簡稱本身、app 只認「…銀行」全名）。
-        // 平安壹帳通要用帳：identityKey 將賬 folding
-        // 做帳，舊 key「平安壹賬通銀行」永遠查唔中，
-        // PAO Bank 同中文名一直係兩個戶口。
-        "chiyubankingcorporation": "chiyu",
-        "chiyubanking": "chiyu",
-        "industrialandcommercialbankofchinaasia": "icbcasia",
-        "chinaconstructionbankasia": "ccbasia",
-        "pinganoneconnectbank": "paobank",
-        "平安壹帳通銀行": "paobank",
-        "平安壹帳通": "paobank",
-        "螞蟻": "antbank", "富融": "fusionbank",
-        // Overnight round250 fuzz：Oversea-Chinese
-        // Banking Corporation (Hong Kong) Limited
-        // 以前剝完後綴剩 overseachinesebanking
-        // 查唔到表，同 OCBC 拆身份（web 別名拼錯
-        // overseas 一齊修）；卡照分開。
-        "overseachinesebanking": "ocbc",
-        "天星": "airstar", "大眾": "publicbank",
-        "集友": "chiyu", "南洋": "ncb",
-        "花旗": "citi", "永隆": "winglung",
-        // Overnight round254 fuzz：簡稱身份 web/app
-        // 唔齊——BOCOM／Airstar／華僑／建銀／
-        // Nanyang web 認、app 拆身份；PAO／PAOB
-        // 兩邊都漏（web 同步補 scb／ncb／pao，
-        // app 一早認 scb／ncb）；卡照分開。
-        "bocom": "bocom", "airstar": "airstar",
-        "華僑": "ocbc", "建銀": "ccbasia",
-        "nanyang": "ncb", "pao": "paobank",
-        "paob": "paobank",
-        // Overnight round258 fuzz：中信銀行（國際）
-        // ／CNCBI 以前唔喺身份表（web 同步補），
-        // 同本體拆身份；卡照分開。
-        "cncbi": "cncbi",
-        "chinaciticbankinternational": "cncbi",
-        "中信國際": "cncbi", "中信銀行國際": "cncbi"
+        "airstarbank": "airstar", "天星銀行": "airstar"
     ]
 
     /// 銀行身份 key（認唔到回 nil）。公司後綴逐層剝再
@@ -1679,12 +1573,7 @@ enum AccountBalanceCalculator {
             return hit
         }
         let corporateSuffixes = [
-            // Overnight round238 fuzz：股份有限公司要
-            // 行先過有限公司，唔係恒生銀行股份有限
-            // 公司剝剩「恒生銀行股份」查唔到表，
-            // 同恒生拆身份（web 同步修）。
-            "股份有限公司", "有限公司", "limited",
-            "corporation", "company",
+            "有限公司", "limited", "corporation", "company",
             "hongkong", "香港", "ltd", "hk"
         ]
         var stripped = true
@@ -1703,16 +1592,6 @@ enum AccountBalanceCalculator {
                 if let hit = bankIdentityAliases[compact] {
                     return hit
                 }
-                // Overnight round246 fuzz：The Bank of
-                // East Asia, Limited／The Shanghai
-                // Commercial Bank Limited 剝完公司後綴
-                // 剩 the… 查唔到表，同本體拆身份
-                // （web 認到）；剝 the 後查到表先算。
-                if compact.hasPrefix("the"),
-                   let hit = bankIdentityAliases[
-                       String(compact.dropFirst(3))] {
-                    return hit
-                }
                 break
             }
         }
@@ -1721,13 +1600,6 @@ enum AccountBalanceCalculator {
             let remaining = String(
                 compact.dropLast(suffix.count))
             if let hit = bankIdentityAliases[remaining] {
-                return hit
-            }
-            // Round246：The … Bank 剝 bank 後剩
-            // the… 同上，剝 the 查到表先算。
-            if remaining.hasPrefix("the"),
-               let hit = bankIdentityAliases[
-                   String(remaining.dropFirst(3))] {
                 return hit
             }
         }
@@ -2155,13 +2027,6 @@ enum AccountBalanceCalculator {
     }
 
     static func resetPeriodStart(schedule: String, referenceDate: Date, calendar: Calendar = .current) -> Date? {
-        // Round214 fuzz：referenceDate 非有限（NaN／inf）以前
-        // daily 回 NaN 起點、monthly／yearly 回 nil 令重置
-        // 戶口靜靜變唔重置；同 web 錨點／TrendCalculator
-        // .windowStart round210 一把尺，壞值跌今日。
-        let referenceDate = referenceDate
-            .timeIntervalSinceReferenceDate.isFinite
-            ? referenceDate : Date()
         switch normalizedResetSchedule(schedule) {
         case "daily": return calendar.startOfDay(for: referenceDate)
         case "monthly": return calendar.date(from: calendar.dateComponents([.year, .month], from: referenceDate))
@@ -2178,13 +2043,6 @@ enum AccountBalanceCalculator {
         hiddenAccounts: [String] = FeatureStore.hiddenAccounts,
         calendar: Calendar = .current
     ) -> [Balance] {
-        // Round214 fuzz：referenceDate 非有限以前
-        // createdAt <= NaN 全 false，全部交易跌出結餘
-        // （淨資產靜靜得返期初）；壞值跌今日，同
-        // resetPeriodStart 一把尺。
-        let referenceDate = referenceDate
-            .timeIntervalSinceReferenceDate.isFinite
-            ? referenceDate : Date()
         // ContinuousRound8：totals 以身份 key 入帳，顯示名另表
         // 登記。登記優先序：knownAccounts（preset＋自訂清單，
         // 用戶自己入嘅寫法）＞期初 key（排序後第一個，唔受
@@ -2214,26 +2072,20 @@ enum AccountBalanceCalculator {
         }
         // 期初：同一戶口唔同寫法嘅 key 先以港幣加總、換算一次，
         // 唔好逐個 key 換算再加（捨入會差一仙）。
-        // Round162 fuzz：alias 期初逐格飽和加係次序依賴——
-        // [cap, cap, -cap] 逐格夾出 0、調轉次序出 cap，
-        // 同 round158 totals 一類漏網。逐格封頂、Double
-        // 加總、最後先夾返 ±maxConvertedMinor。
-        var openingHKDDouble: [String: Double] = [:]
+        var openingHKD: [String: Int] = [:]
         for account in openingBalances.keys.sorted() {
             let key = register(account)
             // Overnight round5 (Part C C11)：損壞備份兩個 alias
             // key 各 Int.max，以前 += 直接溢出 crash 戶口頁。
+            // 逐個封頂再飽和加總（同 maxConvertedMinor 一致）。
             let capped = min(FeatureStore.maxConvertedMinor,
                              max(-FeatureStore.maxConvertedMinor,
                                  openingBalances[account] ?? 0))
-            openingHKDDouble[key, default: 0] += Double(capped)
+            openingHKD[key] = min(
+                FeatureStore.maxConvertedMinor,
+                max(-FeatureStore.maxConvertedMinor,
+                    (openingHKD[key] ?? 0) + capped))
         }
-        let openingHKD: [String: Int] = openingHKDDouble
-            .mapValues {
-                Int(min(Double(FeatureStore.maxConvertedMinor),
-                        max(-Double(
-                            FeatureStore.maxConvertedMinor), $0)))
-            }
         for (key, opening) in openingHKD {
             // Overnight round9：結餘加總飽和，唔好俾損壞備份嘅
             // 大額交易逐筆 += 溢出 crash（逐筆換算封頂 1e14，
@@ -2322,13 +2174,10 @@ enum AccountBalanceCalculator {
             .map { Balance(
                 name: displayNames[$0.key] ?? $0.key,
                 balanceMinor: FeatureStore.saturatingInt(
-                    fromDouble: $0.value),
-                doubleBalanceMinor: $0.value) }
+                    fromDouble: $0.value)) }
             .sorted {
-                if $0.effectiveDoubleBalance
-                    != $1.effectiveDoubleBalance {
-                    return $0.effectiveDoubleBalance
-                        > $1.effectiveDoubleBalance
+                if $0.balanceMinor != $1.balanceMinor {
+                    return $0.balanceMinor > $1.balanceMinor
                 }
                 return $0.name < $1.name
             }
@@ -2345,18 +2194,14 @@ enum AccountBalanceCalculator {
         // 空 key 當現金（同 balances() register 一致），所以用
         // 身份 key 直接比，唔用 matchesAccount 嘅空字串守衛。
         let key = accountIdentityKey(account)
-        // Round162 fuzz：同 balances() 一把尺——逐格封頂、
-        // Double 加總、最後先夾。以前逐格飽和加兼跟
-        // Dictionary 次序，[cap, cap, -cap] 結果隨機。
-        let doubleSum = openingBalances.reduce(0.0) { sum, entry in
+        // 同 balances() 一樣封頂飽和，損壞備份唔可以溢出 crash。
+        return openingBalances.reduce(0) { sum, entry in
             guard accountIdentityKey(entry.key) == key else { return sum }
             let capped = min(FeatureStore.maxConvertedMinor,
                              max(-FeatureStore.maxConvertedMinor, entry.value))
-            return sum + Double(capped)
+            return min(FeatureStore.maxConvertedMinor,
+                       max(-FeatureStore.maxConvertedMinor, sum + capped))
         }
-        return Int(min(Double(FeatureStore.maxConvertedMinor),
-                       max(-Double(FeatureStore.maxConvertedMinor),
-                           doubleSum)))
     }
 
     /// 寫入期初結餘：清走同一戶口嘅別名 key 再寫正規名，
@@ -2426,10 +2271,9 @@ enum AccountBalanceCalculator {
         openingBalances: [String: Int] = FeatureStore.openingBalances,
         referenceDate: Date = Date()
     ) -> Int {
-        totals(balances: balances(
-            transactions: transactions,
-            openingBalances: openingBalances,
-            referenceDate: referenceDate)).netMinor
+        balances(transactions: transactions, openingBalances: openingBalances,
+                 referenceDate: referenceDate)
+            .reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
     }
 
     /// Overnight round10：戶口頁總資產／負債／淨值飽和加總。
@@ -2438,40 +2282,22 @@ enum AccountBalanceCalculator {
     /// 同 LocalAI 已經飽和嘅版本亦對唔上。正常數值結果不變。
     static func totals(balances: [Balance])
         -> (netMinor: Int, assetsMinor: Int, liabilitiesMinor: Int) {
-        // Round158 fuzz：Double 累計、最後先飽和（同 round78
-        // 統計／round146 結餘一把尺）——飽和 Int 逐個加次序
-        // 依賴：[Int.max, Int.max, Int.min] 出 -1，調轉次序
-        // 出 Int.max-1，戶口頁淨值跟排序次序跳。
-        var net = 0.0
-        var assets = 0.0
-        var liabilities = 0.0
+        var net = 0
+        var assets = 0
+        var liabilities = 0
         for balance in balances {
-            // Round190 fuzz：結餘損壞成 ±inf 並存嗰陣 net
-            // inf + (-inf) = NaN，saturatingInt 出 0，但
-            // assets／liabilities 各自飽和 Int.max，淨值同
-            // 兩邊對唔上。同 CategoryBudgets round178 一把
-            // 尺：只夾 ±inf 到 ±Int.max 量級，有限大額照留。
-            let rawValue = balance.effectiveDoubleBalance
-            guard !rawValue.isNaN else { continue }
-            let value: Double
-            if rawValue == .infinity {
-                value = Double(Int.max)
-            } else if rawValue == -.infinity {
-                value = -Double(Int.max)
-            } else {
-                value = rawValue
-            }
-            net += value
-            if value > 0 {
-                assets += value
-            } else if value < 0 {
-                liabilities += -value
+            net = FeatureStore.saturatingAddMinor(net, balance.balanceMinor)
+            if balance.balanceMinor > 0 {
+                assets = FeatureStore.saturatingAddMinor(
+                    assets, balance.balanceMinor)
+            } else if balance.balanceMinor < 0 {
+                liabilities = FeatureStore.saturatingAddMinor(
+                    liabilities,
+                    FeatureStore.saturatingSubtractMinor(
+                        0, balance.balanceMinor))
             }
         }
-        return (
-            FeatureStore.saturatingInt(fromDouble: net),
-            FeatureStore.saturatingInt(fromDouble: assets),
-            FeatureStore.saturatingInt(fromDouble: liabilities))
+        return (net, assets, liabilities)
     }
 
     /// Overnight round10：交易係咪屬於呢個戶口（詳情列表用）。
@@ -2632,16 +2458,6 @@ enum ForecastCalculator {
         var currentExpenseMinor: Int
         var predictedExpenseMinor: Int
         var predictedBalanceMinor: Int
-        /// v4.1.195：現時結餘（期初＋已確認到今日，同戶口頁
-        /// 淨資產同一把尺：隱藏戶口唔入、未來已確認未計）。
-        /// predictedBalance 以呢個做底加今個月剩餘現金流，
-        /// 以前淨係預測收入減預測支出，結餘大嘅用戶月尾
-        /// 預測同實際戶口差成個現結餘。
-        var currentBalanceMinor: Int = 0
-        /// 已到期／今個月內到期嘅待確認收入／支出（未入
-        /// 現結餘，確認咗就會郁結餘，所以入預測）。
-        var duePendingIncomeMinor: Int = 0
-        var duePendingExpenseMinor: Int = 0
     }
 
     /// 樣本平均（截尾，同舊整數除法一致；Double 加總避飽和）。
@@ -2663,44 +2479,15 @@ enum ForecastCalculator {
         doubleSamples: [Double]
     ) -> Double {
         guard !doubleSamples.isEmpty else { return 0 }
-        // Round194 fuzz：一個 NaN 樣本（損壞 caller）以前
-        // 毒晒成個平均回 0，其餘月份有數都預測變零；
-        // 同 TrendCalculator round186 一把尺 NaN 樣本當 0，
-        // 樣本數不變，±inf 照舊保留俾下面飽和處理。
-        // Round198 fuzz：+inf 同 -inf 樣本並存以前加總
-        // NaN、逐個除再加都 NaN，平均回 0，有限樣本
-        // 救唔返（round194 修 NaN 樣本、±inf 相抵
-        // 漏咗）。±inf 成對相抵（樣本數不變），淨低
-        // 單邊 inf 照回 ±inf 飽和（round158/194
-        // 期望不變）；夾 Int.max 量級再除會令單邊
-        // inf 平均得返一半，唔用嗰把尺。
-        let positiveInfCount = doubleSamples.filter {
-            $0 == .infinity
-        }.count
-        let negativeInfCount = doubleSamples.filter {
-            $0 == -.infinity
-        }.count
-        if positiveInfCount > negativeInfCount {
-            return .infinity
-        }
-        if negativeInfCount > positiveInfCount {
-            return -.infinity
-        }
-        let samples = doubleSamples.map {
-            $0.isNaN || $0.isInfinite ? 0.0 : $0
-        }
-        let count = Double(samples.count)
-        let sum = samples.reduce(0.0, +)
+        let count = Double(doubleSamples.count)
+        let sum = doubleSamples.reduce(0.0, +)
         // v4.1.157 area C：樣本加總溢出 inf（幾個月真額
         // 各接近 Double 上限）以前平均回 0，預測跟住
         // 變零；溢出嗰陣逐個先除再加，平均照計到。
         let mean = sum.isFinite
             ? sum / count
-            : samples.reduce(0.0) { $0 + $1 / count }
-        // Round158 fuzz：樣本係 +inf（損壞 caller）以前平均回 0、
-        // 預測變零；inf 照留俾 saturatingInt 夾 Int.max，NaN
-        // （+inf 同 -inf 相抵）先回 0。
-        return mean.isNaN ? 0 : mean.rounded(.towardZero)
+            : doubleSamples.reduce(0.0) { $0 + $1 / count }
+        return mean.isFinite ? mean.rounded(.towardZero) : 0
     }
 
     /// 預測嗰邊取較大：平均 vs 今月已計＋未到期定期，
@@ -2709,69 +2496,14 @@ enum ForecastCalculator {
     static func doublePredictedMinor(
         average: Double, current: Double, remaining: Double
     ) -> Double {
-        // Round158 fuzz：NaN 邊以前 max() 跟參數次序回 NaN，
-        // 預測／結餘成個變 NaN 再飽和做 0；NaN 邊當冇數，
-        // 另一邊照計，兩邊都 NaN 先回 0。
-        // Round162 fuzz：兩邊真係 -inf（損壞 caller）以前
-        // 俾哨兵值食咗回 0，預測變零唔係飽和 Int.min；
-        // 分開記 NaN，兩邊都 NaN 先回 0。
-        // Round194 fuzz：current／remaining 其中一邊 NaN
-        // 以前成邊 currentTotal 變 NaN 俾當冇數，已知嗰邊
-        // （例如未到期定期全額）都救唔返；NaN 組件當 0，
-        // 另一組件照計，兩邊全 NaN 先至跟下面回 0。
-        let currentTotal = (current.isNaN ? 0 : current)
-            + (remaining.isNaN ? 0 : remaining)
-        if average.isNaN && current.isNaN
-            && remaining.isNaN { return 0 }
-        let averageSide = average.isNaN
-            ? -Double.infinity : average
-        let currentSide = currentTotal.isNaN
-            ? -Double.infinity : currentTotal
-        // （currentTotal 得返 +inf 同 -inf 相抵先會 NaN，
-        // 同 round162 兩邊 -inf 語意一致。）
-        return max(averageSide, currentSide)
+        max(average, current + remaining)
     }
 
     static func summary(transactions: [LedgerTransaction],
                         recurringRules: [RecurringRule],
                         ledgerName: String,
                         referenceDate: Date = Date()) -> Summary {
-        // Round218 fuzz：referenceDate 非有限以前月份樣本
-        // 經 startOfMonth round210 跌今月、remaining 嗰邊
-        // components nil 回 0，預測兩邊錨唔同一個「今日」
-        // 未到期定期靜靜消失；入口統一跌今日（同
-        // BudgetCalculator round214 一把尺）。
-        let referenceDate = referenceDate
-            .timeIntervalSinceReferenceDate.isFinite
-            ? referenceDate : Date()
         let ledgerTransactions = LedgerStats.inLedger(transactions, ledgerName: ledgerName)
-        // v4.1.195：隱藏戶口交易唔入預測樣本／今月／待確認
-        // （訂閱規則一早經 isHiddenAccountRule 排除，交易呢邊
-        // 漏咗——隱藏卡嘅支出照推高預測，戶口頁淨資產又冇佢，
-        // 兩邊對唔上）。空白戶口當現金（同 balances 一把尺），
-        // 現金隱藏咗嗰陣空白戶口交易一樣排除。
-        let visibleTransactions = ledgerTransactions.filter {
-            !AccountBalanceCalculator.isHiddenAccount(
-                AccountBalanceCalculator
-                    .canonicalAccountName($0.accountName))
-        }
-        // v4.1.195：現結餘同戶口頁同一把尺——balances()
-        // 期初＋已確認到今日、隱藏戶口唔入合計、未來已確認
-        // 未計、重置周期照跟。傳入未篩隱藏嘅帳本交易，
-        // balances() 自己排除隱藏戶口總額（轉去隱藏戶口
-        // 來源照扣，同戶口頁一致）。
-        let doubleCurrentBalance = AccountBalanceCalculator
-            .balances(transactions: ledgerTransactions,
-                      referenceDate: referenceDate)
-            .reduce(0.0) { sum, balance in
-                let value = balance.effectiveDoubleBalance
-                guard !value.isNaN else { return sum }
-                let clamped = value.isInfinite
-                    ? (value > 0 ? Double(Int.max)
-                                 : -Double(Int.max))
-                    : value
-                return sum + clamped
-            }
         // Round91 fuzz7：樣本／今月／未到期定期全程
         // 未飽和 Double——以前每月總額先飽和 Int 再入
         // 樣本平均、預測兩邊飽和先比大小、結餘飽和先
@@ -2782,7 +2514,7 @@ enum ForecastCalculator {
         var expenseSamples: [Double] = []
         for offset in [-3, -2, -1] {
             let month = LedgerFormat.month(byAdding: offset, to: referenceDate)
-            let confirmed = LedgerStats.confirmed(visibleTransactions, in: month)
+            let confirmed = LedgerStats.confirmed(ledgerTransactions, in: month)
             incomeSamples.append(LedgerStats.doubleTotal(confirmed, direction: .income))
             expenseSamples.append(LedgerStats.doubleTotal(confirmed, direction: .expense))
         }
@@ -2800,59 +2532,19 @@ enum ForecastCalculator {
                 rules: recurringRules, direction: .income,
                 referenceDate: referenceDate)
         let currentMonth = LedgerFormat.month(byAdding: 0, to: referenceDate)
-        // P1: future-dated confirmed rows are not yet spent; remaining
-        // recurring already accounts for upcoming charges, counting
-        // both double-counts and lets a future row hijack forecast.
-        let current = LedgerStats.confirmed(visibleTransactions, in: currentMonth)
-            .filter { $0.createdAt <= referenceDate }
+        let current = LedgerStats.confirmed(ledgerTransactions, in: currentMonth)
         let doubleCurrentExpense = LedgerStats.doubleTotal(
             current, direction: .expense)
         let doubleCurrentIncome = LedgerStats.doubleTotal(
             current, direction: .income)
-        // v4.1.195：到期待確認入預測。定期產生器出咗嘅
-        // 待確認（到期日已過）同今個月內到期嘅待確認，
-        // 確認咗就會郁現結餘；以前成份唔計，月尾預測
-        // 漏咗已經排隊等確認嗰啲錢。remaining 只數下次
-        // 到期（>= 今日）嗰啲期，同已產生待確認唔重疊，
-        // 唔會雙計。轉賬待確認淨額視乎目的地（空＝轉出
-        // 外部、隱藏目的地唔入淨資產），唔估，唔入呢度。
-        // 下個月先到期嘅待確認唔入今個月預測。
-        let nextMonthStart = LedgerFormat.month(
-            byAdding: 1, to: referenceDate)
-        var doubleDuePendingIncome = 0.0
-        var doubleDuePendingExpense = 0.0
-        for transaction in visibleTransactions
-        where transaction.status == .pending
-            && !transaction.isTrashed
-            && transaction.createdAt < nextMonthStart {
-            let converted = Double(
-                FeatureStore.convertedMinor(for: transaction))
-            switch transaction.direction {
-            case .income:
-                doubleDuePendingIncome += converted
-            case .expense:
-                doubleDuePendingExpense += converted
-            case .transfer:
-                break
-            }
-        }
         let doublePredictedExpense = doublePredictedMinor(
             average: doubleAverageExpense,
             current: doubleCurrentExpense,
-            remaining: doubleRemainingExpense
-                + doubleDuePendingExpense)
+            remaining: doubleRemainingExpense)
         let doublePredictedIncome = doublePredictedMinor(
             average: doubleAverageIncome,
             current: doubleCurrentIncome,
-            remaining: doubleRemainingIncome
-                + doubleDuePendingIncome)
-        // v4.1.195：月尾結餘＝現結餘＋今個月剩餘預測
-        // 現金流（預測總額減已入帳嗰部份）。以前淨係
-        // 預測收入減預測支出，係「今個月淨流」唔係結餘，
-        // 用戶有十萬結餘都顯示月尾得返幾千。
-        let doublePredictedBalance = doubleCurrentBalance
-            + (doublePredictedIncome - doubleCurrentIncome)
-            - (doublePredictedExpense - doubleCurrentExpense)
+            remaining: doubleRemainingIncome)
         return Summary(
             averageIncomeMinor: FeatureStore.saturatingInt(
                 fromDouble: doubleAverageIncome),
@@ -2870,13 +2562,8 @@ enum ForecastCalculator {
             predictedExpenseMinor: FeatureStore.saturatingInt(
                 fromDouble: doublePredictedExpense),
             predictedBalanceMinor: FeatureStore.saturatingInt(
-                fromDouble: doublePredictedBalance),
-            currentBalanceMinor: FeatureStore.saturatingInt(
-                fromDouble: doubleCurrentBalance),
-            duePendingIncomeMinor: FeatureStore.saturatingInt(
-                fromDouble: doubleDuePendingIncome),
-            duePendingExpenseMinor: FeatureStore.saturatingInt(
-                fromDouble: doubleDuePendingExpense)
+                fromDouble: doublePredictedIncome
+                    - doublePredictedExpense)
         )
     }
 }
@@ -3338,122 +3025,6 @@ enum NotificationHelper {
                     && !(0x2066...0x2069).contains(scalar.value)
                     && scalar.value != 0x200E
                     && scalar.value != 0x200F
-                    // Round191：通知顯示名阿拉伯字母標記
-                    // （U+061C，同 200E／200F 一樣係
-                    // 雙向控制字元）以前唔剝——淨 ALM 嘅
-                    // 商戶 trim 完唔空，通知出「支出
-                    // HK$68.00・」後面睇唔到名，夾喺名
-                    // 入面仲可以重排通知內文偽造金額行。
-                    && scalar.value != 0x061C
-                    // Round195：通知顯示名廢棄格式字元
-                    // （U+206A–206F，AI 消毒一早剝）以前
-                    // 唔剝——淨呢啲字元嘅商戶實質空白檢查
-                    // 亦唔包，通知出睇唔到名，夾喺名入面
-                    // 仲可以影響雙向排版偽造金額行。剝走
-                    // 206A–206F，淨廢棄字元行 fallback 名；
-                    // 正常商戶名不變。
-                    && !(0x206A...0x206F).contains(scalar.value)
-                    // Round199：通知顯示名 combining
-                    // grapheme joiner（U+034F，AI 消毒
-                    // 一早剝）以前唔剝——淨 CGJ 嘅商戶
-                    // 實質空白檢查亦唔包，通知出「支出
-                    // HK$68.00・」後面睇唔到名。剝走
-                    // 034F，淨 CGJ 行 fallback 名；
-                    // 正常商戶名不變。
-                    && scalar.value != 0x034F
-                    // Round203：通知顯示名蒙古文元音分隔
-                    // 符（U+180E，AI 消毒一早剝）以前唔
-                    // 剝——淨 U+180E 嘅商戶實質空白檢查
-                    // 亦唔包，通知出「支出 HK$68.00・」
-                    // 後面睇唔到名。剝走 180E，淨呢個字
-                    // 元行 fallback 名；正常商戶名不變。
-                    && scalar.value != 0x180E
-                    // Round207：通知顯示名蒙古文自由變體
-                    // 選擇符（U+180B–180D／180F，AI 消毒
-                    // 一早剝）以前唔剝——淨 FVS 嘅商戶
-                    // 實質空白檢查亦唔包，通知出「支出
-                    // HK$68.00・」後面睇唔到名。剝走
-                    // 180B–180D／180F，淨 FVS 行 fallback
-                    // 名；正常商戶名不變。
-                    && !(0x180B...0x180D)
-                        .contains(scalar.value)
-                    && scalar.value != 0x180F
-                    // Round211：通知顯示名 word joiner／
-                    // 不可見運算符（U+2060–2064，AI 消毒
-                    // 一早剝、實質空白檢查亦包）以前夾喺
-                    // 名入面唔剝——collapsed 原樣帶住，
-                    // 可以黏住通知內文影響斷行／排版。
-                    // 剝走 2060–2064，淨呢啲字元照舊
-                    // fallback，正常商戶名不變。
-                    && !(0x2060...0x2064)
-                        .contains(scalar.value)
-                    // Round215：通知顯示名零寬空格／
-                    // BOM／soft hyphen（U+200B／FEFF／
-                    // 00AD，實質空白檢查一早包、AI 消毒
-                    // 一早剝）以前夾喺名入面唔剝——
-                    // collapsed 原樣帶住，soft hyphen
-                    // 斷行嗰陣仲會出個假連字號。剝走
-                    // 三者，淨呢啲字元照舊 fallback；
-                    // ZWJ／ZWNJ 保留（emoji／阿拉伯文
-                    // 商戶名唔拆散，Round55 設計）。
-                    && scalar.value != 0x200B
-                    && scalar.value != 0xFEFF
-                    && scalar.value != 0x00AD
-                    // Round219：通知顯示名 Hangul filler
-                    // ／braille blank／Khmer inherent
-                    // （U+115F／1160／3164／FFA0／2800／
-                    // 17B4／17B5，AI 消毒一早剝）以前唔
-                    // 剝，實質空白檢查亦唔包——淨 filler
-                    // 嘅商戶通知出「支出 HK$68.00・」後面
-                    // 睇唔到名，夾喺名入面原樣帶住。剝走
-                    // 七者，淨 filler 行 fallback；正常
-                    // 商戶名不變，ZWJ 照舊保留。
-                    && scalar.value != 0x115F
-                    && scalar.value != 0x1160
-                    && scalar.value != 0x3164
-                    && scalar.value != 0xFFA0
-                    && scalar.value != 0x2800
-                    && scalar.value != 0x17B4
-                    && scalar.value != 0x17B5
-                    // Round223：通知顯示名 interlinear
-                    // annotation／object replacement
-                    // （U+FFF9–FFFC，AI 消毒一早剝 FFFC）
-                    // 以前唔剝，實質空白檢查亦唔包——淨
-                    // annotation 嘅商戶通知出睇唔到名，夾
-                    // 喺名入面原樣帶住。剝走四者，淨呢啲
-                    // 字元行 fallback；ZWJ 照舊保留。
-                    && !(0xFFF9...0xFFFC)
-                        .contains(scalar.value)
-                    // Round251：通知顯示名 specials／
-                    // keycap／format controls／C1
-                    // （身份表同 CSV 守衛一早剝）以前
-                    // 夾喺名入面原樣帶住、淨呢啲字元
-                    // 實質空白檢查靠身份表先 fallback。
-                    && !(0xFFF0...0xFFF8)
-                        .contains(scalar.value)
-                    && scalar.value != 0x20E3
-                    && !(0x1BCA0...0x1BCA3)
-                        .contains(scalar.value)
-                    && !(0x1D173...0x1D17A)
-                        .contains(scalar.value)
-                    && !(0x13430...0x1343F)
-                        .contains(scalar.value)
-                    && !(0x80...0x9F)
-                        .contains(scalar.value)
-                    // Round255：noncharacters 同身份表對齊，
-                    // 夾喺名入面原樣帶住、淨呢啲字元靠
-                    // 身份表先 fallback。
-                    && !(0xFDD0...0xFDEF)
-                        .contains(scalar.value)
-                    && (scalar.value & 0xFFFE) != 0xFFFE
-                    // Round259：其餘 Cf 格式字元同身份表對齊
-                    && !(0x0600...0x0605).contains(scalar.value)
-                    && scalar.value != 0x06DD
-                    && scalar.value != 0x070F
-                    && !(0x0890...0x0891).contains(scalar.value)
-                    && scalar.value != 0x08E2
-                    && scalar.value != 0x110BD
-                    && scalar.value != 0x110CD
             }))
         let collapsed = withoutBidi
             .components(separatedBy: .whitespacesAndNewlines)
@@ -3562,9 +3133,7 @@ enum NotificationHelper {
             : (formatted.hasPrefix("HKD ")
                 ? "HK$" + String(formatted.dropFirst("HKD ".count))
                 : formatted)
-        // P1: lock-screen notification — hideBalances masks merchant too.
-        let detail = transaction.direction.localizedLabel + " " + amountText + "・"
-            + (FeatureStore.hideBalances ? "****" : displayMerchant(transaction.merchant))
+        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + displayMerchant(transaction.merchant)
         if transaction.status == .confirmed {
             let title = transaction.direction == .transfer
                 ? AppLanguage.text("轉賬已入帳", "Transfer recorded")
@@ -3634,47 +3203,20 @@ enum NotificationHelper {
         // marker 當同一筆。負數改 floor 整秒（-0.5 →
         // "-1-500"），正數／整秒格式完全不變，舊
         // identifier／marker 照對得上。
-        // Round179：通知身份微秒——同一毫秒入面
-        // .1004 同 .1009 兩筆真交易（批量匯入小數秒
-        // 日期）以前毫秒截斷砌同一身份，第二條通知
-        // 取代第一條、異常 marker 當已提醒，同
-        // Round167／171 小數秒截斷同一漏網。唔係整
-        // 毫秒先加微秒段（"us" 後綴分開毫秒格式）；
-        // 整毫秒／整秒格式完全不變，舊 marker 照對。
-        let floored = seconds.rounded(.down)
-        let microseconds = Int(
-            ((seconds - floored) * 1_000_000).rounded())
-        if microseconds >= 1_000_000 {
-            // 小數部分四捨五入到成秒：用下一整秒身份，
-            // 唔好同截斷整秒嗰筆撞。
-            return String(Int(floored) + 1)
+        if seconds < 0 {
+            let floored = seconds.rounded(.down)
+            let milliseconds = Int(
+                (seconds - floored) * 1000)
+            guard milliseconds > 0 else {
+                return String(whole)
+            }
+            return String(Int(floored)) + "-"
+                + String(milliseconds)
         }
-        guard microseconds > 0 else {
-            return String(seconds < 0
-                ? Int(floored) : whole)
-        }
-        let base = seconds < 0 ? Int(floored) : whole
-        // Round187：通知身份納秒——同一微秒入面
-        // .1000006 同 .1000009 兩筆真交易（批量匯入
-        // 納秒級日期）以前微秒四捨五入砌同一身份，
-        // 第二條通知取代第一條、異常 marker 當已
-        // 提醒，同 Round179 微秒同一漏網再深一層。
-        // 距最近微秒 >150ns 先加納秒段（「ns」後綴
-        // 分開微秒格式；150ns 容忍 epoch Double 本身
-        // 約 ±119ns 表示誤差，整毫秒／整微秒格式
-        // 完全不變，舊 marker 照對）。
-        let nanoseconds = Int(
-            ((seconds - floored) * 1_000_000_000).rounded())
-        if abs(nanoseconds - microseconds * 1000) > 150 {
-            return String(base) + "-"
-                + String(nanoseconds) + "ns"
-        }
-        if microseconds % 1000 == 0 {
-            return String(base) + "-"
-                + String(microseconds / 1000)
-        }
-        return String(base) + "-"
-            + String(microseconds) + "us"
+        let milliseconds = Int(
+            abs(seconds - Double(whole)) * 1000)
+        guard milliseconds > 0 else { return String(whole) }
+        return String(whole) + "-" + String(milliseconds)
     }
 
     /// Round95 fuzz6：穩定 hash（FNV-1a 64-bit，唔用
@@ -3698,23 +3240,10 @@ enum NotificationHelper {
     static func identifierComponent(
         fingerprint: String
     ) -> String {
-        // Round183：通知 fingerprint 清洗——同一筆
-        // fingerprint 帶首尾空白／夾零寬（損壞還原
-        // 寫入，備份／Widget 身份一早清洗同一把尺）
-        // 以前行 hash、乾淨版原樣，兩種寫法砌出唔同
-        // identifier／異常 marker：重觸發重彈 banner、
-        // 異常重複提醒。先剝不可見＋trim，清洗後
-        // 安全就用清洗版（同乾淨版同一身份）；正常
-        // fingerprint 完全不變，舊 identifier 照對。
-        let cleanedFingerprint = LedgerSearch
-            .strippingInvisibleFormatCharacters(fingerprint)
-            .trimmingCharacters(
-                in: .whitespacesAndNewlines)
         // Round120：Xcode 27 Swift 將 `unsafe` 做咗關鍵字
         // （CI #389 CoreFeatures:2853 Expected expression
         // after 'unsafe'），變量改名，邏輯不變。
-        let hasUnsafeScalars = cleanedFingerprint
-            .unicodeScalars.contains {
+        let hasUnsafeScalars = fingerprint.unicodeScalars.contains {
             CharacterSet.whitespacesAndNewlines.contains($0)
                 || CharacterSet.controlCharacters.contains($0)
                 || (0x200B...0x200F).contains($0.value)
@@ -3722,11 +3251,10 @@ enum NotificationHelper {
                 || (0x2066...0x2069).contains($0.value)
                 || $0.value == 0xFEFF || $0.value == 0x00AD
         }
-        guard cleanedFingerprint.count > 128
-                || hasUnsafeScalars else {
-            return cleanedFingerprint
+        guard fingerprint.count > 128 || hasUnsafeScalars else {
+            return fingerprint
         }
-        return "fp-" + stableHashHex(cleanedFingerprint)
+        return "fp-" + stableHashHex(fingerprint)
     }
 
     static func captureNotificationIdentifier(
@@ -3759,94 +3287,12 @@ enum NotificationHelper {
             transaction.ledgerName,
             transaction.note,
             transaction.sourceRaw,
-            // Round171：可選欄 nil 同空字串以前 ?? "" 砌埋
-            // 同一身份——同 fingerprint 同毫秒、淨差
-            // cardLast4／sender／rawMessage 係 nil 定 ""
-            // 嘅兩筆真交易通知互相取代、異常 marker 當
-            // 已提醒。nil 加專屬標記同真空字串分開；
-            // hash 值再變，舊 marker 最多再提醒一次。
-            transaction.cardLast4.map { "v:" + $0 } ?? "\u{0}nil",
-            transaction.sender.map { "v:" + $0 } ?? "\u{0}nil",
+            transaction.cardLast4 ?? "",
+            transaction.sender ?? "",
             transaction.splitInfo,
-            String(transaction.cashbackMinor),
-            // Round155：tags 欄以前唔入身份——同
-            // fingerprint 同毫秒、其他欄全同、淨係標籤
-            // 唔同嘅兩筆真交易（CSV／備份匯入孖生筆）
-            // 通知互相取代、異常 marker 當已提醒。
-            // hash 值再變，舊 marker 最多再提醒一次
-            // （同 Round140／151 改身份取捨）。
-            transaction.tags,
-            // Round159：aiSuggestedCategoryRaw 以前唔入
-            // 身份——同 fingerprint 同毫秒、其他欄全同、
-            // 淨係 AI 建議分類唔同嘅兩筆真交易（分類同
-            // 係「其他」、建議一個餐飲一個交通）通知互相
-            // 取代、異常 marker 當已提醒，同 Round155
-            // tags 同一類漏網。hash 值再變，舊 marker
-            // 最多再提醒一次（同 Round140／151／155 取捨）。
-            transaction.aiSuggestedCategoryRaw,
-            // Round163：rawMessage／收據相以前唔入身份——
-            // 同 fingerprint 同毫秒、其他欄全同、淨係原文
-            // （結餘行唔同）或者有冇收據相唔同嘅兩筆真
-            // 交易通知互相取代、異常 marker 當已提醒，
-            // 同 Round155 tags／Round159 AI 建議同一類
-            // 漏網。收據只計 byte 數唔 hash 成張相（身份
-            // 喺預算檢查逐筆計，hash 1.5MB 太貴）；hash
-            // 值再變，舊 marker 最多再提醒一次。
-            transaction.rawMessage.map { "v:" + $0 }
-                ?? "\u{0}nil",
-            // Round167：收據淨計 byte 數以前令同大小、
-            // 內容唔同嘅兩張收據孖生筆身份撞埋（第二條
-            // 通知取代第一條）。頭尾各抽 4KB 做穩定
-            // hash（唔 hash 成張 1.5MB，身份逐筆計都
-            // 有界），同大小唔同相分得開；hash 值再變，
-            // 舊異常 marker 最多再提醒一次。
-            receiptIdentityComponent(
-                transaction.receiptPhotoData)
+            String(transaction.cashbackMinor)
         ]
-        // Round151：欄位逐個加長度前綴先 hash——以前用
-        // \u{1} 直駁，商戶／備註夾住 \u{1} 嗰陣欄位邊界
-        // 可以移位（商戶「a\u{1}b」+金額欄對商戶「a」+
-        // 下一欄「b\u{1}…」砌出同一串），同 fingerprint
-        // 同毫秒兩筆真交易通知互相取代、異常 marker 當
-        // 已提醒。長度前綴同備份衍生指紋同一把尺；hash
-        // 值全變，舊異常 marker 對唔上嗰筆最多再提醒
-        // 一次（同 Round140 改身份取捨）。
-        return stableHashHex(fields
-            .map { String($0.count) + ":" + $0 }
-            .joined(separator: "|"))
-    }
-
-    /// Round167：收據身份（byte 數＋頭尾抽樣 hash）。
-    /// Round171：大過 8KB 嘅收據淨差中段（總額行喺相
-    /// 中間）以前頭尾抽樣睇唔到，同大小孖生筆身份
-    /// 撞埋；加中段 4KB 抽樣，身份逐筆計仍然有界。
-    /// 細相（≤8KB）抽樣不變，舊 marker 照對得返。
-    /// Round175：大收據抽樣加四分位——頭／中／尾三窗
-    /// 之間四分一同四分三位置（20KB 相第 5KB／14KB，
-    /// 明細行常見位置）淨差嗰陣仍然睇唔到，同大小
-    /// 孖生筆身份撞埋、第二條通知取代第一條。改五窗
-    /// （0／1/4／1/2／3/4／尾，各 4KB，逐筆仍然有界）；
-    /// hash 值再變，舊異常 marker 最多再提醒一次。
-    static func receiptIdentityComponent(
-        _ data: Data?
-    ) -> String {
-        guard let data, !data.isEmpty else {
-            return String(data?.count ?? -1)
-        }
-        var sample = data.prefix(4096) + data.suffix(4096)
-        if data.count > 8192 {
-            // Round175：四分位五窗（見上）。
-            let span = data.count - 4096
-            sample = Data()
-            for numerator in 0...4 {
-                let start = span * numerator / 4
-                sample += data.dropFirst(start).prefix(4096)
-            }
-        }
-        return String(data.count) + "-"
-            + stableHashHex(sample.map {
-                String(format: "%02x", $0)
-            }.joined())
+        return stableHashHex(fields.joined(separator: "\u{1}"))
     }
 
     static func captureNotificationIdentifier(
@@ -4171,7 +3617,7 @@ enum NotificationHelper {
                                              currencyCode: newTransaction.currencyCode)
             notify(
                 title: AppLanguage.text("異常消費提醒", "Unusual spending alert"),
-                body: (FeatureStore.hideBalances ? "****" : displayMerchant(newTransaction.merchant)) + AppLanguage.text(" 支出 ", " spent ") + (FeatureStore.hideBalances ? "****" : LedgerFormat.hkd(amountHKDMinor)) + AppLanguage.text("，請核對。", " — please check."),
+                body: displayMerchant(newTransaction.merchant) + AppLanguage.text(" 支出 ", " spent ") + (FeatureStore.hideBalances ? "****" : LedgerFormat.hkd(amountHKDMinor)) + AppLanguage.text("，請核對。", " — please check."),
                 identifier: "anomaly-" + anomalyID
             )
         }
@@ -4186,8 +3632,7 @@ enum NotificationHelper {
         // 只會令人以為啱啱嗰筆令佢超支。異常提醒喺上面，
         // 唔受呢個月份閘門影響。
         let month = LedgerFormat.month(byAdding: 0, to: Date())
-        guard LedgerFormat.isSameMonth(newTransaction.createdAt, as: month),
-              newTransaction.createdAt <= Date() else { return }
+        guard LedgerFormat.isSameMonth(newTransaction.createdAt, as: month) else { return }
         // Round143 fuzz：順手清走舊月份預算 marker
         // （見 staleBudgetAlertKeys），唔好無限累積。
         for staleKey in staleBudgetAlertKeys(
@@ -4210,7 +3655,6 @@ enum NotificationHelper {
             : newTransaction.ledgerName
         let confirmed = LedgerStats.confirmed(
             LedgerStats.inLedger(all, ledgerName: ledgerName), in: month)
-            .filter { $0.createdAt <= Date() }
         if hasMonthlyBudget {
             let expense = LedgerStats.total(confirmed, direction: .expense)
             // v4.1.6：LedgerStats.total 已經係顯示貨幣，預算（HKD 計）要先換算做顯示貨幣先比較。
@@ -4305,22 +3749,12 @@ enum RecurringGenerator {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         var changed = false
-        var seenRuleIDs = Set<String>()
-        var totalGenerated = 0
 
         for index in rules.indices {
             let rule = rules[index]
-            // v4.1.197 防彈：重複 rule ID 只行第一條，唔好
-            // 損壞備份倒出幾倍交易／無限推進。
-            if !rule.id.isEmpty {
-                if seenRuleIDs.contains(rule.id) { continue }
-                seenRuleIDs.insert(rule.id)
-            }
-            if totalGenerated >= 500 { break }
             // Round51：淨零寬／格式字元商戶名 trim 完唔空，
             // 以前照產生一筆睇唔到商戶名嘅待確認。
             guard rule.enabled, rule.amountMinor > 0,
-                  rule.amountMinor <= 100_000_000_000,
                   !LedgerSearch.strippingInvisibleFormatCharacters(rule.merchant)
                     .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { continue }
@@ -4328,10 +3762,6 @@ enum RecurringGenerator {
             let frequency = ["daily", "weekly", "monthly", "bimonthly", "yearly"]
                 .contains(rawFrequency) ? rawFrequency : "monthly"
             let anchor = SubscriptionDueDate.anchorDay(for: rule, calendar: calendar)
-            if let nextDate = rule.nextDate {
-                let year = calendar.component(.year, from: nextDate)
-                if year < 1970 || year > 2100 { continue }
-            }
             let cap: Int
             switch frequency {
             case "daily": cap = 366
@@ -4367,14 +3797,11 @@ enum RecurringGenerator {
                                 byAdding: .day, value: -(cap - 1) * step,
                                 to: lastDue) ?? due
                         }
-                        var guardIterations = 0
-                        while due <= today && guardIterations < cap + 5 {
+                        while due <= today {
                             periods.append((due: due, suffix: dayKey(due, calendar: calendar)))
-                            guard let next = calendar.date(byAdding: .day, value: step, to: due),
-                                  next > due
+                            guard let next = calendar.date(byAdding: .day, value: step, to: due)
                             else { break }
                             due = next
-                            guardIterations += 1
                         }
                     }
                     finalNextDate = due
@@ -4441,11 +3868,8 @@ enum RecurringGenerator {
                 }
                 var cursor = start
                 var nextCycleDue: Date? = nil
-                var guardIterations = 0
-                while guardIterations < cap + 5
-                    && (cursor.year < currentYear
-                    || (cursor.year == currentYear && cursor.month <= currentMonth)) {
-                    guardIterations += 1
+                while cursor.year < currentYear
+                    || (cursor.year == currentYear && cursor.month <= currentMonth) {
                     guard let due = clampedDate(
                         year: cursor.year, month: cursor.month,
                         anchorDay: anchor, calendar: calendar) else { break }
@@ -4509,7 +3933,6 @@ enum RecurringGenerator {
             }
 
             if periods.isEmpty { continue }
-            totalGenerated += periods.count
             for period in periods {
                 let fingerprint = "recurring-" + rule.id + "-" + period.suffix
                 let descriptor = FetchDescriptor<LedgerTransaction>(
@@ -4687,29 +4110,14 @@ private struct BackupFlexibleString: Decodable {
             value = text
             return
         }
-        // Round231：字串欄寫成 bool／小數（試算表轉手
-        // merchant true／12.5、cardLast4 1234.5）以前
-        // 一欄唔啱成份備份拒絕，交易全部還原唔到；
-        // web normalize 一早照收做文字。bool／有限
-        // 小數寫法無歧義，照字面轉文字；物件／陣列
-        // 照舊 throw 唔估。
-        if let bool = try? container.decode(Bool.self) {
-            value = bool ? "true" : "false"
-            return
-        }
         if let int = try? container.decode(Int.self) {
             value = String(int)
             return
         }
         if let double = try? container.decode(Double.self),
-           double.isFinite {
-            if double == double.rounded(),
-               double >= Double(Int.min),
-               double < Double(Int.max) {
-                value = String(Int(double))
-            } else {
-                value = String(double)
-            }
+           double.isFinite, double == double.rounded(),
+           double >= Double(Int.min), double < Double(Int.max) {
+            value = String(Int(double))
             return
         }
         throw DecodingError.dataCorruptedError(
@@ -4734,18 +4142,6 @@ private struct BackupFlexibleBool: Decodable {
                 in: container,
                 debugDescription: "Non-boolean backup field")
         }
-        // Round179：備份 bool 試算表寫法——其他工具經
-        // 試算表轉手將 bool 寫成 1.0／0.0（數字）以前
-        // Int 解唔到、成份備份拒絕、交易全部還原唔到，
-        // 同 BackupFlexibleMinor 認 12800.0 唔一致。
-        // 啱啱 0／1 先收，其他數值照舊 throw 唔估。
-        if let double = try? container.decode(Double.self) {
-            if double == 0 { value = false; return }
-            if double == 1 { value = true; return }
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Non-boolean backup field")
-        }
         if let text = try? container.decode(String.self) {
             let cleaned = LedgerSearch
                 .strippingInvisibleFormatCharacters(text)
@@ -4753,31 +4149,12 @@ private struct BackupFlexibleBool: Decodable {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
             switch cleaned {
-            // Round179：同上，字串版試算表寫法
-            // （"1.0"／"y"／"✓" 對 "0.0"／"n"／"✗"）
-            // 以前認唔到成份拒絕；未知字串照舊 throw。
-            // Round247：bool 字串跟返
-            // SettingsBoolPolicy（enable／t／
-            // 開啟／係／真／開住 對 disable／
-            // f／×／關閉／唔係／假／閂）——
-            // 以前備份寫「enabled」成份拒絕、
-            // Widget needsReview 寫「disabled」
-            // 當要核對；未知照舊 throw。
-            case "true", "yes", "on", "1", "1.0", "y",
-                 "✓", "✔", "是", "有",
-                 "啟用", "启用", "開", "开",
-                 "enabled", "enable", "active", "activate", "activated", "t", "開啟", // Round259：還原 Round255 註解食咗嘅表尾
-                 "开启", "開啓", "係", "真",
-                 "開著", "开着", "開咗", "開住":
+            case "true", "yes", "on", "1", "是", "有",
+                 "啟用", "启用", "開", "开":
                 value = true
                 return
-            case "false", "no", "off", "0", "0.0", "n",
-                 "✗", "✘", "否", "冇", "無",
-                 "停用", "關", "关",
-                 "disabled", "disable", "inactive", "deactivate", "deactivated", "f", "×",
-                 "關閉", "关闭", "唔係", "假",
-                 "關著", "关着", "閂", "熄",
-                 "閂咗", "關住", "关住":
+            case "false", "no", "off", "0", "否", "冇", "無",
+                 "停用", "關", "关":
                 value = false
                 return
             default:
@@ -4801,637 +4178,25 @@ private struct BackupFlexibleDouble: Decodable {
             return
         }
         if let text = try? container.decode(String.self) {
-            // Round199：數字欄地區數字（阿拉伯
-            // 「١٫٤٤」／波斯／泰文，月結單
-            // amountValue 一早經 AmountTextNormalizer
-            // 認）以前 Double 解唔到，匯率／預算欄
-            // lossy 丟棄還原唔到。先正規化地區數字／
-            // 阿拉伯小數千分位先解；垃圾照舊 throw
-            // （同 BackupFlexibleMinor 一把尺）。
-            var cleaned = AmountTextNormalizer.normalized(
-                LedgerSearch
+            var cleaned = LedgerSearch
                 .strippingInvisibleFormatCharacters(text)
                 .folding(options: [.widthInsensitive], locale: nil)
-                .trimmingCharacters(in: .whitespacesAndNewlines))
-            // Round207：小數欄 unicode 負號／尾隨負號
-            // （"−1,280.50"／"1,280.50-"，試算表／
-            // 月結單會計格式；整數欄 BackupFlexibleMinor
-            // Round187 一早認）以前 Double 解唔到，預算／
-            // 匯率／回贈率欄 lossy 丟棄還原唔到。unicode
-            // 負號摺做 ASCII、尾隨負號當負數（同 Minor
-            // 同一把尺）；雙尾隨負號 "1280.50--" 照舊
-            // throw 唔估。
-            cleaned = cleaned.replacingOccurrences(
-                of: "\u{2212}", with: "-")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if cleaned.hasSuffix("%") {
                 cleaned = String(cleaned.dropLast())
                     .trimmingCharacters(in: .whitespaces)
             }
-            // Round211：小數欄 DR／CR 尾標（"1,280.50
-            // DR"／"68.50CR"，試算表／月結單會計格式；
-            // 月結單 amountValue 一早認 DR=支出／
-            // CR=收入）以前 Double 解唔到，預算／匯率／
-            // 回贈率欄 lossy 丟棄還原唔到。DR 當負數、
-            // CR 當正數剝走尾標（前面要係數字／括號，
-            // "1280.50DRAGON" 唔誤中照舊 throw）。
-            // Round215：小數欄帶點 DR.／CR. 尾標
-            // （"1,280.50 DR."／"68.50CR."，月結單
-            // amountValue 一早認帶點寫法）以前尾標
-            // 表得冇點版，Double 解唔到 lossy 丟棄。
-            // 帶點版排冇點版之前剝，前面要數字／
-            // 括號同一把尺，英文字尾巴照舊 throw。
-            // Round223：小數欄 DEBIT／CREDIT 全字
-            // 前後綴（"DEBIT 1,280.50"／"68.50
-            // CREDIT"，試算表／月結單方向欄一早認
-            // 全字）以前淨認 DR／CR 縮寫，Double 解
-            // 唔到 lossy 丟棄還原唔到。全字入同一
-            // marker 表，前面／後面要數字／括號同一
-            // 把尺，"CREDITCARD"／"DEBITS" 唔誤中
-            // 照舊 throw。
-            var debitNegative = false
-            var debitMarkerStripped = false
-            for marker in ["DR.", "CR.", "DEBIT", "CREDIT", "DR", "CR"]
-            where cleaned.uppercased().hasSuffix(marker) {
-                let body = String(
-                    cleaned.dropLast(marker.count))
-                    .trimmingCharacters(in: .whitespaces)
-                if let last = body.last,
-                   last.isNumber || last == ")" {
-                    debitNegative = marker.hasPrefix("DR")
-                        || marker == "DEBIT"
-                    debitMarkerStripped = true
-                    cleaned = body
-                }
-                break
-            }
-            // Round219：小數欄 DR／CR 前綴
-            // （"DR 1,280.50"／"CR.68.50"，試算表／
-            // 月結單會計格式；月結單 amountValue
-            // 一早認前綴）以前淨認尾標，Double 解
-            // 唔到，預算／匯率／回贈率欄 lossy 丟棄
-            // 還原唔到。DR 當負數、CR 當正數剝走
-            // 前綴（後面要數字／括號／正負號／貨幣
-            // 標記，"DRAGON" 唔誤中照舊 throw）；
-            // 已剝尾標唔再剝前綴（同月結單一把尺）。
-            if !debitMarkerStripped {
-                for marker in ["DR.", "CR.", "DEBIT", "CREDIT", "DR", "CR"]
-                where cleaned.uppercased()
-                    .hasPrefix(marker) {
-                    let body = String(
-                        cleaned.dropFirst(marker.count))
-                        .trimmingCharacters(in: .whitespaces)
-                    let bodyUpper = body.uppercased()
-                    if let first = body.first,
-                       first.isNumber || first == "("
-                           || first == "-" || first == "+"
-                           || first == "$" || first == "¥"
-                           || first == "€" || first == "£"
-                           || bodyUpper.hasPrefix("HK$")
-                           || bodyUpper.hasPrefix("US$")
-                           || bodyUpper.hasPrefix("HKD")
-                           || bodyUpper.hasPrefix("USD") {
-                        debitNegative =
-                            marker.hasPrefix("DR")
-                            || marker == "DEBIT"
-                        cleaned = body
-                    }
-                    break
-                }
-            }
-            // Round203：小數欄會計括號負數＋貨幣標記
-            // 喺括號外面（"HK$(1,280.50)"／
-            // "(1,280.50)元"，試算表格式；整數欄
-            // BackupFlexibleMinor Round183／195 一早
-            // 認）以前 Double 解唔到，預算／匯率／
-            // 回贈率欄 lossy 丟棄還原唔到。剝括號同
-            // 貨幣前後綴（同 Minor 同一把尺）先解，
-            // 括號當負數；雙括號 "HK$((1,280.50))"
-            // 照舊 throw 唔估。
-            var parenthesizedNegative = false
-            if cleaned.hasPrefix("(")
-                && cleaned.hasSuffix(")")
-                && cleaned.count > 2 {
-                parenthesizedNegative = true
-                cleaned = String(cleaned.dropFirst()
-                    .dropLast())
-                    .trimmingCharacters(
-                        in: .whitespacesAndNewlines)
-            }
-            // Round239：數字欄貨幣標記跟返
-            // Ching／月結單（S$／A$／MOP$／
-            // R$／RM／Rp／₫／₺／zł／Kč／៛／
-            // ৳／₹／₱／₩／฿）——以前試算表
-            // 轉手 amountMinor 寫「S$12,800」
-            // ／「₫100000」解唔到，成份備份
-            // 拒絕／欄位 lossy 丟棄，HK$ 一早
-            // 認。淨 R／FT 歧義照舊唔剝。
-            // Round243：數字欄中文貨幣前綴
-            // （「港幣12,800」／「澳元12,800」
-            // ／「新加坡元12,800」，試算表
-            // 轉手常見；Ching 金額標記一早
-            // 認中文前綴，備份後綴 Round239
-            // 一早認）以前前綴表淨符號／
-            // 代碼，解唔到成份備份拒絕／
-            // 欄位 lossy 丟棄。長名排短名
-            // （元）之前，垃圾照舊 throw。
-            for prefix in [// Round255：中文長名／口語前綴排短名之前
-                           "澳大利亞元", "澳大利亚元", "澳洲元",
-                           "加拿大元", "新西蘭元",
-                           "新西兰元", "印度尼西亞盾",
-                           "印度尼西亚盾", "馬來西亞令吉",
-                           "马来西亚令吉", "波蘭茲羅提",
-                           "波兰兹罗提", "韓圓", "韩圆",
-                           "坡幣", "新加坡币", "港紙",
-                           "美紙", "坡紙", "人仔", "臺幣",
-                           "斯里蘭卡盧比",
-                           "巴基斯坦盧比", "印度盧比",
-                           "菲律賓比索", "柬埔寨瑞爾",
-                           "孟加拉塔卡", "阿聯酋迪拉姆",
-                           "匈牙利福林", "巴西雷亞爾",
-                           "南非蘭特", "土耳其里拉",
-                           "瑞典克朗", "挪威克朗",
-                           "丹麥克朗", "丹麦克朗",
-                           "捷克克朗", "科威特第納爾",
-                           "巴林第納爾", "阿曼里亞爾",
-                           "沙特里亞爾", "卡塔爾里亞爾",
-                           "墨西哥比索", "新加坡元",
-                           "新加坡幣", "澳門幣",
-                           "澳門元", "新台幣", "新台币",
-                           "越南盾", "印尼盾", "緬甸元",
-                           "汶萊元", "文萊元",
-                           "瑞士法郎", "人民幣",
-                           "人民币", "瑞爾", "塔卡",
-                           "迪拉姆", "福林", "雷亞爾",
-                           "蘭特", "里拉", "茲羅提",
-                           "盧比", "卢比", "緬元",
-                           "緬幣", "汶幣", "澳元",
-                           "加元", "紐元", "美元",
-                           "美金", "日圓", "日元",
-                           "日幣", "歐元", "欧元",
-                           "英鎊", "英镑", "韓元",
-                           "韩元", "泰銖", "泰铢",
-                           "台幣", "台币", "令吉",
-                           "港幣", "港币", "港元",
-                           // Round247：簡體貨幣名前綴
-                           // （澳门币／缅甸元／瑞尔等，
-                           // Ching 貨幣欄一早認）以前
-                           // 解唔到成份拒絕／lossy 丟棄。
-                           "斯里兰卡卢比", "巴基斯坦卢比",
-                           "印度卢比", "菲律宾比索",
-                           "柬埔寨瑞尔", "孟加拉塔卡",
-                           "阿联酋迪拉姆", "匈牙利福林",
-                           "巴西雷亚尔", "南非兰特",
-                           "土耳其里拉", "捷克克朗",
-                           "科威特第纳尔", "巴林第纳尔",
-                           "阿曼里亚尔", "沙特里亚尔",
-                           "卡塔尔里亚尔", "墨西哥比索",
-                           "澳门币", "澳门元",
-                           "缅甸元", "汶莱元",
-                           "文莱元", "瑞尔", "雷亚尔",
-                           "兰特", "兹罗提", "缅元",
-                           "缅币", "汶币", "纽元",
-                           "日圆", "韩币", "泰币",
-                           "元"] {
-                if cleaned.uppercased()
-                    .hasPrefix(prefix) {
-                    cleaned = String(cleaned
-                        .dropFirst(prefix.count))
-                    break
-                }
-            }
-            // Round247：數字欄貨幣代碼前綴
-            // （AUD／EUR／JPY 等支援代碼，
-            // Ching 金額標記一早認）以前淨認
-            // HKD／USD，試算表轉手「AUD12,800」
-            // 解唔到成份拒絕／lossy 丟棄。
-            // Round251：數字欄英文短貨幣名前綴
-            // （renminbi／yen／won／baht／euro／
-            // forint／real／rand 等，Ching 金額
-            // 標記一早認）以前「YEN12800」解唔到
-            // 成份拒絕／lossy 丟棄；HK/US dollar
-            // 排 HKD／USD 代碼之前唔好剝剩尾巴。
-            for prefix in [// Round255：英文長名前綴（Australian dollars 等，Ching 金額標記一早認）
-                           "AUSTRALIAN DOLLARS", "AUSTRALIAN DOLLAR",
-                           "AUSTRALIANDOLLARS",
-                           "AUSTRALIANDOLLAR",
-                           "HONG KONG DOLLARS",
-                           "HONG KONG DOLLAR",
-                           "HONGKONGDOLLARS",
-                           "HONGKONGDOLLAR",
-                           "CANADIAN DOLLARS",
-                           "CANADIAN DOLLAR",
-                           "CANADIANDOLLARS",
-                           "CANADIANDOLLAR",
-                           "SINGAPORE DOLLARS",
-                           "SINGAPORE DOLLAR",
-                           "SINGAPOREDOLLARS",
-                           "SINGAPOREDOLLAR",
-                           "NEW ZEALAND DOLLARS",
-                           "NEW ZEALAND DOLLAR",
-                           "NEWZEALANDDOLLARS",
-                           "NEWZEALANDDOLLAR",
-                           "TAIWAN DOLLARS", "TAIWAN DOLLAR",
-                           "TAIWANDOLLARS", "TAIWANDOLLAR",
-                           "SOUTH KOREAN WONS",
-                           "SOUTH KOREAN WON",
-                           "SOUTHKOREANWONS",
-                           "SOUTHKOREANWON",
-                           "JAPANESE YENS", "JAPANESE YEN",
-                           "JAPANESEYENS", "JAPANESEYEN",
-                           "CHINESE YUANS", "CHINESE YUAN",
-                           "CHINESEYUANS", "CHINESEYUAN",
-                           "THAI BAHTS", "THAI BAHT",
-                           "THAIBAHTS", "THAIBAHT",
-                           "BRITISH POUNDS", "BRITISH POUND",
-                           "BRITISHPOUNDS", "BRITISHPOUND",
-                           "MACANESE PATACAS",
-                           "MACANESE PATACA",
-                           "MACANESEPATACAS",
-                           "MACANESEPATACA",
-                           "VIETNAMESE DONG",
-                           "VIETNAMESEDONG",
-                           "POLISH ZLOTYS", "POLISH ZLOTY",
-                           "POLISHZLOTYS", "POLISHZLOTY",
-                           "CZECH KORUNAS", "CZECH KORUNA",
-                           "CZECHKORUNAS", "CZECHKORUNA",
-                           "HUNGARIAN FORINTS",
-                           "HUNGARIAN FORINT",
-                           "HUNGARIANFORINTS",
-                           "HUNGARIANFORINT",
-                           "TURKISH LIRAS", "TURKISH LIRA",
-                           "TURKISHLIRAS", "TURKISHLIRA",
-                           "SOUTH AFRICAN RANDS",
-                           "SOUTH AFRICAN RAND",
-                           "SOUTHAFRICANRANDS",
-                           "SOUTHAFRICANRAND",
-                           "BRAZILIAN REAIS",
-                           "BRAZILIAN REAL",
-                           "BRAZILIANREAIS", "BRAZILIANREAL",
-                           "CAMBODIAN RIELS",
-                           "CAMBODIAN RIEL",
-                           "CAMBODIANRIELS", "CAMBODIANRIEL",
-                           "SWISS FRANCS", "SWISS FRANC",
-                           "SWISSFRANCS", "SWISSFRANC",
-                           "MALAYSIAN RINGGITS",
-                           "MALAYSIAN RINGGIT",
-                           "MALAYSIANRINGGITS",
-                           "MALAYSIANRINGGIT",
-                           "PHILIPPINE PESOS",
-                           "PHILIPPINE PESO",
-                           "PHILIPPINEPESOS",
-                           "PHILIPPINEPESO",
-                           "INDONESIAN RUPIAH",
-                           "INDONESIANRUPIAH", "RUPIAHS",
-                           "RUPIAH", "INDIAN RUPEES",
-                           "INDIAN RUPEE", "INDIANRUPEES",
-                           "INDIANRUPEE", "UAE DIRHAMS",
-                           "UAE DIRHAM", "UAEDIRHAMS",
-                           "UAEDIRHAM", "BANGLADESHI TAKAS",
-                           "BANGLADESHI TAKA",
-                           "BANGLADESHITAKAS",
-                           "BANGLADESHITAKA",
-                           "MYANMAR KYATS", "MYANMAR KYAT",
-                           "MYANMARKYATS", "MYANMARKYAT",
-                           "BRUNEI DOLLARS", "BRUNEI DOLLAR",
-                           "BRUNEIDOLLARS", "BRUNEIDOLLAR",
-                           "SRI LANKA RUPEES",
-                           "SRI LANKA RUPEE",
-                           "SRILANKARUPEES", "SRILANKARUPEE",
-                           "PAKISTAN RUPEES",
-                           "PAKISTAN RUPEE",
-                           "PAKISTANRUPEES", "PAKISTANRUPEE",
-                           "SWEDISH KRONAS", "SWEDISH KRONA",
-                           "SWEDISHKRONAS", "SWEDISHKRONA",
-                           "NORWEGIAN KRONER",
-                           "NORWEGIAN KRONE",
-                           "NORWEGIANKRONER",
-                           "NORWEGIANKRONE",
-                           "DANISH KRONER", "DANISH KRONE",
-                           "DANISHKRONER", "DANISHKRONE",
-                           "KUWAITI DINARS", "KUWAITI DINAR",
-                           "KUWAITIDINARS", "KUWAITIDINAR",
-                           "BAHRAINI DINARS",
-                           "BAHRAINI DINAR",
-                           "BAHRAINIDINARS", "BAHRAINIDINAR",
-                           "OMANI RIALS", "OMANI RIAL",
-                           "OMANIRIALS", "OMANIRIAL",
-                           "SAUDI RIYALS", "SAUDI RIYAL",
-                           "SAUDIRIYALS", "SAUDIRIYAL",
-                           "QATARI RIYALS", "QATARI RIYAL",
-                           "QATARIRIYALS", "QATARIRIYAL",
-                           "MEXICAN PESOS", "MEXICAN PESO",
-                           "MEXICANPESOS", "MEXICANPESO",
-                           // Round259：口語名／其餘符號前後綴。
-                           "歐羅", "欧罗", "英磅", "澳紙",
-                           "澳纸", "加紙", "加纸", "紐紙",
-                           "纽纸", "台紙", "台纸", "美鈔",
-                           "美钞", "美纸", "日紙", "日纸",
-                           "韓紙", "韩纸", "港纸", "₽",
-                           "₴", "₸", "₼", "₾", "֏", "₭", "₮",
-                           "RENMINBI", "HKDOLLARS", "HKDOLLAR",
-                           "USDOLLARS", "USDOLLAR",
-                           "YUANS", "YUAN", "YENS", "YEN",
-                           "WONS", "WON", "BAHTS", "BAHT",
-                           "EUROS", "EURO", "FRANCS",
-                           "FRANC", "RINGGITS", "RINGGIT",
-                           "RUPEES", "RUPEE", "DIRHAMS",
-                           "DIRHAM", "FORINTS", "FORINT",
-                           "REAIS", "REAL", "RANDS", "RAND",
-                           "RIELS", "RIEL", "TAKAS", "TAKA",
-                           "KYATS", "KYAT", "ZLOTYS",
-                           "ZLOTY", "KORUNAS", "KORUNA",
-                           "LIRAS", "LIRA", "DONG",
-                           "PATACAS", "PATACA",
-                           "POUNDSSTERLING", "POUNDS STERLING",
-                           "HK DOLLARS", "HK DOLLAR",
-                           "US DOLLARS", "US DOLLAR", "HK$", "US$", "NT$",
-                           "MOP$", "NZ$", "S$", "A$",
-                           "C$", "R$", "HKD", "USD",
-                           "AUD", "EUR", "JPY", "CNY",
-                           "GBP", "KRW", "THB", "TWD",
-                           "SGD", "MOP", "VND", "CAD",
-                           "NZD", "CHF", "MYR", "PHP",
-                           "IDR", "INR", "AED", "KWD",
-                           "BHD", "OMR", "SEK", "NOK",
-                           "DKK", "PLN", "CZK", "HUF",
-                           "TRY", "ZAR", "MXN", "BRL",
-                           "SAR", "QAR", "LKR", "PKR",
-                           "BDT", "MMK", "KHR", "BND",
-                           "RMB", "RM", "RP",
-                           "$", "¥", "€",
-                           "£", "₫", "₺", "ZŁ", "KČ",
-                           "៛", "৳", "₹", "₱", "₩",
-                           "฿"] {
+            for prefix in ["HK$", "US$", "$"] {
                 if cleaned.uppercased().hasPrefix(prefix) {
                     cleaned = String(cleaned.dropFirst(prefix.count))
                     break
                 }
             }
-            // Round239：數字欄貨幣後綴跟返
-            // 前綴（澳元／新加坡元／越南盾／
-            // 里拉／福林／雷亞爾／蘭特／
-            // 迪拉姆／瑞爾／塔卡／緬元／
-            // 汶萊元／盧比／符號形）——以前
-            // 「12,800澳元」解唔到，長名排
-            // 淨「元」之前唔好剝剩國名。
-            // Round243：數字欄中文貨幣後綴
-            // 補返美元／日圓／歐元／英鎊／
-            // 韓元／泰銖／台幣／令吉／
-            // 瑞士法郎／人民幣／克朗／
-            // 第納爾／里亞爾／比索長名
-            // ——以前「12,800美元」解唔到，
-            // 同前綴／Ching 唔一致；長名
-            // 排淨「元」之前。
-            for suffix in [// Round255：長名後綴排短名之前（12,800 Australian dollars／澳大利亞元）
-                           "澳大利亞元", "澳大利亚元", "澳洲元",
-                           "加拿大元", "新西蘭元",
-                           "新西兰元", "印度尼西亞盾",
-                           "印度尼西亚盾", "馬來西亞令吉",
-                           "马来西亚令吉", "波蘭茲羅提",
-                           "波兰兹罗提", "韓圓", "韩圆",
-                           "坡幣", "新加坡币", "港紙",
-                           "美紙", "坡紙", "人仔", "臺幣",
-                           "AUSTRALIAN DOLLARS", "AUSTRALIAN DOLLAR",
-                           "AUSTRALIANDOLLARS",
-                           "AUSTRALIANDOLLAR",
-                           "HONG KONG DOLLARS",
-                           "HONG KONG DOLLAR",
-                           "HONGKONGDOLLARS",
-                           "HONGKONGDOLLAR",
-                           "CANADIAN DOLLARS",
-                           "CANADIAN DOLLAR",
-                           "CANADIANDOLLARS",
-                           "CANADIANDOLLAR",
-                           "SINGAPORE DOLLARS",
-                           "SINGAPORE DOLLAR",
-                           "SINGAPOREDOLLARS",
-                           "SINGAPOREDOLLAR",
-                           "NEW ZEALAND DOLLARS",
-                           "NEW ZEALAND DOLLAR",
-                           "NEWZEALANDDOLLARS",
-                           "NEWZEALANDDOLLAR",
-                           "TAIWAN DOLLARS", "TAIWAN DOLLAR",
-                           "TAIWANDOLLARS", "TAIWANDOLLAR",
-                           "SOUTH KOREAN WONS",
-                           "SOUTH KOREAN WON",
-                           "SOUTHKOREANWONS",
-                           "SOUTHKOREANWON",
-                           "JAPANESE YENS", "JAPANESE YEN",
-                           "JAPANESEYENS", "JAPANESEYEN",
-                           "CHINESE YUANS", "CHINESE YUAN",
-                           "CHINESEYUANS", "CHINESEYUAN",
-                           "THAI BAHTS", "THAI BAHT",
-                           "THAIBAHTS", "THAIBAHT",
-                           "BRITISH POUNDS", "BRITISH POUND",
-                           "BRITISHPOUNDS", "BRITISHPOUND",
-                           "MACANESE PATACAS",
-                           "MACANESE PATACA",
-                           "MACANESEPATACAS",
-                           "MACANESEPATACA",
-                           "VIETNAMESE DONG",
-                           "VIETNAMESEDONG",
-                           "POLISH ZLOTYS", "POLISH ZLOTY",
-                           "POLISHZLOTYS", "POLISHZLOTY",
-                           "CZECH KORUNAS", "CZECH KORUNA",
-                           "CZECHKORUNAS", "CZECHKORUNA",
-                           "HUNGARIAN FORINTS",
-                           "HUNGARIAN FORINT",
-                           "HUNGARIANFORINTS",
-                           "HUNGARIANFORINT",
-                           "TURKISH LIRAS", "TURKISH LIRA",
-                           "TURKISHLIRAS", "TURKISHLIRA",
-                           "SOUTH AFRICAN RANDS",
-                           "SOUTH AFRICAN RAND",
-                           "SOUTHAFRICANRANDS",
-                           "SOUTHAFRICANRAND",
-                           "BRAZILIAN REAIS",
-                           "BRAZILIAN REAL",
-                           "BRAZILIANREAIS", "BRAZILIANREAL",
-                           "CAMBODIAN RIELS",
-                           "CAMBODIAN RIEL",
-                           "CAMBODIANRIELS", "CAMBODIANRIEL",
-                           "SWISS FRANCS", "SWISS FRANC",
-                           "SWISSFRANCS", "SWISSFRANC",
-                           "MALAYSIAN RINGGITS",
-                           "MALAYSIAN RINGGIT",
-                           "MALAYSIANRINGGITS",
-                           "MALAYSIANRINGGIT",
-                           "PHILIPPINE PESOS",
-                           "PHILIPPINE PESO",
-                           "PHILIPPINEPESOS",
-                           "PHILIPPINEPESO",
-                           "INDONESIAN RUPIAH",
-                           "INDONESIANRUPIAH", "RUPIAHS",
-                           "RUPIAH", "INDIAN RUPEES",
-                           "INDIAN RUPEE", "INDIANRUPEES",
-                           "INDIANRUPEE", "UAE DIRHAMS",
-                           "UAE DIRHAM", "UAEDIRHAMS",
-                           "UAEDIRHAM", "BANGLADESHI TAKAS",
-                           "BANGLADESHI TAKA",
-                           "BANGLADESHITAKAS",
-                           "BANGLADESHITAKA",
-                           "MYANMAR KYATS", "MYANMAR KYAT",
-                           "MYANMARKYATS", "MYANMARKYAT",
-                           "BRUNEI DOLLARS", "BRUNEI DOLLAR",
-                           "BRUNEIDOLLARS", "BRUNEIDOLLAR",
-                           "SRI LANKA RUPEES",
-                           "SRI LANKA RUPEE",
-                           "SRILANKARUPEES", "SRILANKARUPEE",
-                           "PAKISTAN RUPEES",
-                           "PAKISTAN RUPEE",
-                           "PAKISTANRUPEES", "PAKISTANRUPEE",
-                           "SWEDISH KRONAS", "SWEDISH KRONA",
-                           "SWEDISHKRONAS", "SWEDISHKRONA",
-                           "NORWEGIAN KRONER",
-                           "NORWEGIAN KRONE",
-                           "NORWEGIANKRONER",
-                           "NORWEGIANKRONE",
-                           "DANISH KRONER", "DANISH KRONE",
-                           "DANISHKRONER", "DANISHKRONE",
-                           "KUWAITI DINARS", "KUWAITI DINAR",
-                           "KUWAITIDINARS", "KUWAITIDINAR",
-                           "BAHRAINI DINARS",
-                           "BAHRAINI DINAR",
-                           "BAHRAINIDINARS", "BAHRAINIDINAR",
-                           "OMANI RIALS", "OMANI RIAL",
-                           "OMANIRIALS", "OMANIRIAL",
-                           "SAUDI RIYALS", "SAUDI RIYAL",
-                           "SAUDIRIYALS", "SAUDIRIYAL",
-                           "QATARI RIYALS", "QATARI RIYAL",
-                           "QATARIRIYALS", "QATARIRIYAL",
-                           "MEXICAN PESOS", "MEXICAN PESO",
-                           "MEXICANPESOS", "MEXICANPESO",
-                           // Round259：口語名／其餘符號前後綴。
-                           "歐羅", "欧罗", "英磅", "澳紙",
-                           "澳纸", "加紙", "加纸", "紐紙",
-                           "纽纸", "台紙", "台纸", "美鈔",
-                           "美钞", "美纸", "日紙", "日纸",
-                           "韓紙", "韩纸", "港纸", "₽",
-                           "₴", "₸", "₼", "₾", "֏", "₭", "₮",
-                           "瑞典克朗", "挪威克朗",
-                           "丹麥克朗", "丹麦克朗",
-                           "捷克克朗", "科威特第納爾",
-                           "巴林第納爾", "阿曼里亞爾",
-                           "沙特里亞爾", "卡塔爾里亞爾",
-                           "墨西哥比索", "瑞士法郎",
-                           // Round247：簡體貨幣名後綴
-                           // 同前綴一把尺，排淨「元」前。
-                           "斯里兰卡卢比", "巴基斯坦卢比",
-                           "印度卢比", "菲律宾比索",
-                           "柬埔寨瑞尔", "孟加拉塔卡",
-                           "阿联酋迪拉姆", "匈牙利福林",
-                           "巴西雷亚尔", "南非兰特",
-                           "土耳其里拉", "捷克克朗",
-                           "科威特第纳尔", "巴林第纳尔",
-                           "阿曼里亚尔", "沙特里亚尔",
-                           "卡塔尔里亚尔", "墨西哥比索",
-                           "澳门币", "澳门元",
-                           "缅甸元", "汶莱元",
-                           "文莱元", "瑞尔", "雷亚尔",
-                           "兰特", "兹罗提", "缅元",
-                           "缅币", "汶币", "纽元",
-                           "日圆", "韩币", "泰币",
-                           "人民幣", "人民币",
-                           "美元", "美金", "日圓",
-                           "日元", "日幣", "歐元",
-                           "欧元", "英鎊", "英镑",
-                           "韓元", "韩元", "泰銖",
-                           "泰铢", "台幣", "台币",
-                           "令吉", "斯里蘭卡盧比",
-                           "巴基斯坦盧比", "印度盧比",
-                           "菲律賓比索", "柬埔寨瑞爾",
-                           "孟加拉塔卡", "阿聯酋迪拉姆",
-                           "匈牙利福林", "巴西雷亞爾",
-                           "南非蘭特", "土耳其里拉",
-                           "新加坡元", "新加坡幣",
-                           "澳門幣", "澳門元", "新台幣", "新台币",
-                           "越南盾", "印尼盾", "緬甸元",
-                           "汶萊元", "文萊元", "瑞爾",
-                           "塔卡", "迪拉姆", "福林",
-                           "雷亞爾", "蘭特", "里拉",
-                           "茲羅提", "盧比", "卢比",
-                           "緬元", "緬幣", "汶幣",
-                           "澳元", "加元", "紐元",
-                           "港幣", "港币", "港元",
-                           "HKD", "USD", "AUD", "EUR", "JPY", "CNY",
-                           "GBP", "KRW", "THB", "TWD",
-                           "SGD", "MOP", "VND", "CAD",
-                           "NZD", "CHF", "MYR", "PHP",
-                           "IDR", "INR", "AED", "KWD",
-                           "BHD", "OMR", "SEK", "NOK",
-                           "DKK", "PLN", "CZK", "HUF",
-                           "TRY", "ZAR", "MXN", "BRL",
-                           "SAR", "QAR", "LKR", "PKR",
-                           "BDT", "MMK", "KHR", "BND",
-                           "RMB", "RENMINBI", "HKDOLLARS", "HKDOLLAR",
-                           "USDOLLARS", "USDOLLAR",
-                           "YUANS", "YUAN", "YENS", "YEN",
-                           "WONS", "WON", "BAHTS", "BAHT",
-                           "EUROS", "EURO", "FRANCS",
-                           "FRANC", "RINGGITS", "RINGGIT",
-                           "RUPEES", "RUPEE", "DIRHAMS",
-                           "DIRHAM", "FORINTS", "FORINT",
-                           "REAIS", "REAL", "RANDS", "RAND",
-                           "RIELS", "RIEL", "TAKAS", "TAKA",
-                           "KYATS", "KYAT", "ZLOTYS",
-                           "ZLOTY", "KORUNAS", "KORUNA",
-                           "LIRAS", "LIRA", "DONG",
-                           "PATACAS", "PATACA",
-                           "POUNDSSTERLING", "POUNDS STERLING",
-                           "HK DOLLARS", "HK DOLLAR",
-                           "US DOLLARS", "US DOLLAR", 
-                           "MOP$", "NZ$",
-                           "HK$", "US$", "NT$", "S$",
-                           "A$", "C$", "R$",
-                           // Round251：數字欄貨幣後綴
-                           // 補返 RM／Rp／zł／Kč／$
-                           // （前綴一早認）以前
-                           // 「12800RM」解唔到成份拒絕
-                           // ／lossy 丟棄；$ 排 HK$ 等
-                           // 之後唔好淨剝尾符號。
-                           "RM", "RP", "ZŁ", "KČ", "$",
-                           "₫", "₺",
-                           "៛", "৳", "₹", "₱", "₩",
-                           "฿", "€", "£", "¥", "元"] {
-                if cleaned.uppercased().hasSuffix(suffix) {
-                    cleaned = String(cleaned
-                        .dropLast(suffix.count))
-                    break
-                }
-            }
-            cleaned = cleaned.trimmingCharacters(
-                in: .whitespacesAndNewlines)
-            if cleaned.hasPrefix("(")
-                && cleaned.hasSuffix(")")
-                && cleaned.count > 2 {
-                parenthesizedNegative = true
-                cleaned = String(cleaned.dropFirst()
-                    .dropLast())
-                    .trimmingCharacters(
-                        in: .whitespacesAndNewlines)
-            }
-            // Round191：數字欄撇號／底線千分位
-            // （"12'800.5"，瑞士／試算表寫法；月結單
-            // amountValue 一早剝撇號）以前 Double 解
-            // 唔到，預算／匯率欄 lossy 丟棄還原唔到。
-            // 淨剝夾喺數字之間嘅撇號／底線，垃圾照舊
-            // throw 唔估（同 BackupFlexibleMinor 一把尺）。
-            cleaned = cleaned.replacingOccurrences(
-                of: "(?<=\\d)['’_](?=\\d)", with: "",
-                options: .regularExpression)
             cleaned = cleaned.filter {
                 !$0.isWhitespace && $0 != "," && $0 != "，"
             }
-            // Round207：尾隨負號（見上）。
-            var trailingNegative = false
-            if cleaned.hasSuffix("-"), cleaned.count > 1 {
-                trailingNegative = true
-                cleaned = String(cleaned.dropLast())
-            }
             if let double = Double(cleaned), double.isFinite {
-                value = parenthesizedNegative
-                    || trailingNegative || debitNegative
-                    ? -abs(double) : double
+                value = double
                 return
             }
         }
@@ -5457,655 +4222,17 @@ private struct BackupFlexibleMinor: Decodable {
             return
         }
         if let text = try? container.decode(String.self) {
-            // Round175：整數欄字串全形數字／千分位／夾
-            // 零寬（"１２，８００"／"12,800"，其他工具
-            // 匯出常見；定期規則嗰邊一早認千分位）以前
-            // Int／Double 都解唔到，成份備份拒絕、交易
-            // 全部還原唔到，同 BackupFlexibleDouble
-            // 清洗唔一致。剝不可見＋全形摺疊＋去千分位
-            // 同空白先解；非整數照舊 throw 唔估數。
-            // Round183：整數欄字串貨幣標記／括號負數
-            // （"HK$12,800"／"12,800元"／"(1,280)"，
-            // 試算表會計格式轉手常見；月結單 amountValue
-            // 一早認括號負數同貨幣標記）以前 Int／
-            // Double 都解唔到，成份備份拒絕、交易全部
-            // 還原唔到。剝貨幣前後綴、括號當負數先解；
-            // 非整數（"(12.5)"）／垃圾照舊 throw。
-            // Round187：整數欄字串尾隨負號／unicode 負號
-            // （"1,280-"／"−1,280"，試算表／月結單
-            // 會計格式；月結單 amountValue 一早認尾隨
-            // 負號）以前 Int／Double 都解唔到，成份
-            // 備份拒絕、交易全部還原唔到。unicode 負號
-            // 摺做 ASCII、尾隨負號當負數；雙尾隨負號
-            // （"1280--"）照舊 throw 唔估。
-            // Round199：整數欄地區數字（阿拉伯
-            // 「١٢٬٨٠٠」／波斯／泰文，月結單
-            // amountValue 一早經 AmountTextNormalizer
-            // 認）以前 Int／Double 都解唔到，成份
-            // 備份拒絕、交易全部還原唔到。先正規化
-            // 地區數字／阿拉伯小數千分位先解；
-            // 非整數（「١٢٫٥」）照舊 throw 唔估。
-            var cleaned = AmountTextNormalizer.normalized(
-                LedgerSearch
-                .strippingInvisibleFormatCharacters(text)
-                .folding(options: [.widthInsensitive],
-                         locale: nil)
-                .trimmingCharacters(
-                    in: .whitespacesAndNewlines))
-            cleaned = cleaned.replacingOccurrences(
-                of: "\u{2212}", with: "-")
-            // Round211：整數欄 DR／CR 尾標（"12,800
-            // DR"／"6800CR"，同 BackupFlexibleDouble
-            // 一把尺；月結單 amountValue 一早認）以前
-            // Int／Double 都解唔到，成份備份拒絕、交易
-            // 全部還原唔到。DR 當負數、CR 當正數剝走
-            // 尾標（前面要係數字／括號，唔誤中英文字）。
-            // Round215：整數欄帶點 DR.／CR. 尾標
-            // （"12,800 DR."／"6800CR."，同
-            // BackupFlexibleDouble 一把尺）以前尾標
-            // 表得冇點版，成份備份拒絕。帶點版排
-            // 冇點版之前剝，唔誤中英文字。
-            // Round223：整數欄 DEBIT／CREDIT 全字
-            // 前後綴（"DEBIT 12,800"／"6800 CREDIT"，
-            // 同 BackupFlexibleDouble 一把尺）以前淨
-            // 認 DR／CR 縮寫，成份備份拒絕、交易全部
-            // 還原唔到。全字入同一 marker 表，唔誤中
-            // 英文字尾巴。
-            var debitNegative = false
-            var debitMarkerStripped = false
-            for marker in ["DR.", "CR.", "DEBIT", "CREDIT", "DR", "CR"]
-            where cleaned.uppercased().hasSuffix(marker) {
-                let body = String(
-                    cleaned.dropLast(marker.count))
-                    .trimmingCharacters(in: .whitespaces)
-                if let last = body.last,
-                   last.isNumber || last == ")" {
-                    debitNegative = marker.hasPrefix("DR")
-                        || marker == "DEBIT"
-                    debitMarkerStripped = true
-                    cleaned = body
-                }
-                break
-            }
-            // Round219：整數欄 DR／CR 前綴
-            // （"DR 12,800"／"CR.6800"，同
-            // BackupFlexibleDouble 一把尺；月結單
-            // amountValue 一早認前綴）以前淨認尾標，
-            // 成份備份拒絕、交易全部還原唔到。DR 當
-            // 負數、CR 當正數剝走前綴，唔誤中英文
-            // 字；已剝尾標唔再剝前綴。
-            if !debitMarkerStripped {
-                for marker in ["DR.", "CR.", "DEBIT", "CREDIT", "DR", "CR"]
-                where cleaned.uppercased()
-                    .hasPrefix(marker) {
-                    let body = String(
-                        cleaned.dropFirst(marker.count))
-                        .trimmingCharacters(in: .whitespaces)
-                    let bodyUpper = body.uppercased()
-                    if let first = body.first,
-                       first.isNumber || first == "("
-                           || first == "-" || first == "+"
-                           || first == "$" || first == "¥"
-                           || first == "€" || first == "£"
-                           || bodyUpper.hasPrefix("HK$")
-                           || bodyUpper.hasPrefix("US$")
-                           || bodyUpper.hasPrefix("HKD")
-                           || bodyUpper.hasPrefix("USD") {
-                        debitNegative =
-                            marker.hasPrefix("DR")
-                            || marker == "DEBIT"
-                        cleaned = body
-                    }
-                    break
-                }
-            }
-            // Round191：數字欄撇號／底線千分位
-            // （"12'800"／"12_800"，瑞士寫法／其他工具
-            // 數字字面值；月結單 amountValue 一早剝
-            // 撇號）以前 Int／Double 都解唔到，成份
-            // 備份拒絕、交易全部還原唔到。淨剝夾喺
-            // 數字之間嘅撇號／底線；"12__800"／
-            // "'12800" 照舊 throw 唔估。
-            cleaned = cleaned.replacingOccurrences(
-                of: "(?<=\\d)['’_](?=\\d)", with: "",
-                options: .regularExpression)
-            var parenthesizedNegative = false
-            var trailingNegative = false
-            if cleaned.hasPrefix("(")
-                && cleaned.hasSuffix(")")
-                && cleaned.count > 2 {
-                parenthesizedNegative = true
-                cleaned = String(cleaned.dropFirst()
-                    .dropLast())
-                    .trimmingCharacters(
-                        in: .whitespacesAndNewlines)
-            }
-            // Round239：數字欄貨幣標記跟返
-            // Ching／月結單（S$／A$／MOP$／
-            // R$／RM／Rp／₫／₺／zł／Kč／៛／
-            // ৳／₹／₱／₩／฿）——以前試算表
-            // 轉手 amountMinor 寫「S$12,800」
-            // ／「₫100000」解唔到，成份備份
-            // 拒絕／欄位 lossy 丟棄，HK$ 一早
-            // 認。淨 R／FT 歧義照舊唔剝。
-            // Round243：數字欄中文貨幣前綴
-            // （「港幣12,800」／「澳元12,800」
-            // ／「新加坡元12,800」，試算表
-            // 轉手常見；Ching 金額標記一早
-            // 認中文前綴，備份後綴 Round239
-            // 一早認）以前前綴表淨符號／
-            // 代碼，解唔到成份備份拒絕／
-            // 欄位 lossy 丟棄。長名排短名
-            // （元）之前，垃圾照舊 throw。
-            for prefix in [// Round255：中文長名／口語前綴排短名之前
-                           "澳大利亞元", "澳大利亚元", "澳洲元",
-                           "加拿大元", "新西蘭元",
-                           "新西兰元", "印度尼西亞盾",
-                           "印度尼西亚盾", "馬來西亞令吉",
-                           "马来西亚令吉", "波蘭茲羅提",
-                           "波兰兹罗提", "韓圓", "韩圆",
-                           "坡幣", "新加坡币", "港紙",
-                           "美紙", "坡紙", "人仔", "臺幣",
-                           "斯里蘭卡盧比",
-                           "巴基斯坦盧比", "印度盧比",
-                           "菲律賓比索", "柬埔寨瑞爾",
-                           "孟加拉塔卡", "阿聯酋迪拉姆",
-                           "匈牙利福林", "巴西雷亞爾",
-                           "南非蘭特", "土耳其里拉",
-                           "瑞典克朗", "挪威克朗",
-                           "丹麥克朗", "丹麦克朗",
-                           "捷克克朗", "科威特第納爾",
-                           "巴林第納爾", "阿曼里亞爾",
-                           "沙特里亞爾", "卡塔爾里亞爾",
-                           "墨西哥比索", "新加坡元",
-                           "新加坡幣", "澳門幣",
-                           "澳門元", "新台幣", "新台币",
-                           "越南盾", "印尼盾", "緬甸元",
-                           "汶萊元", "文萊元",
-                           "瑞士法郎", "人民幣",
-                           "人民币", "瑞爾", "塔卡",
-                           "迪拉姆", "福林", "雷亞爾",
-                           "蘭特", "里拉", "茲羅提",
-                           "盧比", "卢比", "緬元",
-                           "緬幣", "汶幣", "澳元",
-                           "加元", "紐元", "美元",
-                           "美金", "日圓", "日元",
-                           "日幣", "歐元", "欧元",
-                           "英鎊", "英镑", "韓元",
-                           "韩元", "泰銖", "泰铢",
-                           "台幣", "台币", "令吉",
-                           "港幣", "港币", "港元",
-                           // Round247：簡體貨幣名前綴
-                           // （澳门币／缅甸元／瑞尔等，
-                           // Ching 貨幣欄一早認）以前
-                           // 解唔到成份拒絕／lossy 丟棄。
-                           "斯里兰卡卢比", "巴基斯坦卢比",
-                           "印度卢比", "菲律宾比索",
-                           "柬埔寨瑞尔", "孟加拉塔卡",
-                           "阿联酋迪拉姆", "匈牙利福林",
-                           "巴西雷亚尔", "南非兰特",
-                           "土耳其里拉", "捷克克朗",
-                           "科威特第纳尔", "巴林第纳尔",
-                           "阿曼里亚尔", "沙特里亚尔",
-                           "卡塔尔里亚尔", "墨西哥比索",
-                           "澳门币", "澳门元",
-                           "缅甸元", "汶莱元",
-                           "文莱元", "瑞尔", "雷亚尔",
-                           "兰特", "兹罗提", "缅元",
-                           "缅币", "汶币", "纽元",
-                           "日圆", "韩币", "泰币",
-                           "元"] {
-                if cleaned.uppercased()
-                    .hasPrefix(prefix) {
-                    cleaned = String(cleaned
-                        .dropFirst(prefix.count))
-                    break
-                }
-            }
-            // Round247：數字欄貨幣代碼前綴
-            // （AUD／EUR／JPY 等支援代碼，
-            // Ching 金額標記一早認）以前淨認
-            // HKD／USD，試算表轉手「AUD12,800」
-            // 解唔到成份拒絕／lossy 丟棄。
-            // Round251：數字欄英文短貨幣名前綴
-            // （renminbi／yen／won／baht／euro／
-            // forint／real／rand 等，Ching 金額
-            // 標記一早認）以前「YEN12800」解唔到
-            // 成份拒絕／lossy 丟棄；HK/US dollar
-            // 排 HKD／USD 代碼之前唔好剝剩尾巴。
-            for prefix in [// Round255：英文長名前綴（Australian dollars 等，Ching 金額標記一早認）
-                           "AUSTRALIAN DOLLARS", "AUSTRALIAN DOLLAR",
-                           "AUSTRALIANDOLLARS",
-                           "AUSTRALIANDOLLAR",
-                           "HONG KONG DOLLARS",
-                           "HONG KONG DOLLAR",
-                           "HONGKONGDOLLARS",
-                           "HONGKONGDOLLAR",
-                           "CANADIAN DOLLARS",
-                           "CANADIAN DOLLAR",
-                           "CANADIANDOLLARS",
-                           "CANADIANDOLLAR",
-                           "SINGAPORE DOLLARS",
-                           "SINGAPORE DOLLAR",
-                           "SINGAPOREDOLLARS",
-                           "SINGAPOREDOLLAR",
-                           "NEW ZEALAND DOLLARS",
-                           "NEW ZEALAND DOLLAR",
-                           "NEWZEALANDDOLLARS",
-                           "NEWZEALANDDOLLAR",
-                           "TAIWAN DOLLARS", "TAIWAN DOLLAR",
-                           "TAIWANDOLLARS", "TAIWANDOLLAR",
-                           "SOUTH KOREAN WONS",
-                           "SOUTH KOREAN WON",
-                           "SOUTHKOREANWONS",
-                           "SOUTHKOREANWON",
-                           "JAPANESE YENS", "JAPANESE YEN",
-                           "JAPANESEYENS", "JAPANESEYEN",
-                           "CHINESE YUANS", "CHINESE YUAN",
-                           "CHINESEYUANS", "CHINESEYUAN",
-                           "THAI BAHTS", "THAI BAHT",
-                           "THAIBAHTS", "THAIBAHT",
-                           "BRITISH POUNDS", "BRITISH POUND",
-                           "BRITISHPOUNDS", "BRITISHPOUND",
-                           "MACANESE PATACAS",
-                           "MACANESE PATACA",
-                           "MACANESEPATACAS",
-                           "MACANESEPATACA",
-                           "VIETNAMESE DONG",
-                           "VIETNAMESEDONG",
-                           "POLISH ZLOTYS", "POLISH ZLOTY",
-                           "POLISHZLOTYS", "POLISHZLOTY",
-                           "CZECH KORUNAS", "CZECH KORUNA",
-                           "CZECHKORUNAS", "CZECHKORUNA",
-                           "HUNGARIAN FORINTS",
-                           "HUNGARIAN FORINT",
-                           "HUNGARIANFORINTS",
-                           "HUNGARIANFORINT",
-                           "TURKISH LIRAS", "TURKISH LIRA",
-                           "TURKISHLIRAS", "TURKISHLIRA",
-                           "SOUTH AFRICAN RANDS",
-                           "SOUTH AFRICAN RAND",
-                           "SOUTHAFRICANRANDS",
-                           "SOUTHAFRICANRAND",
-                           "BRAZILIAN REAIS",
-                           "BRAZILIAN REAL",
-                           "BRAZILIANREAIS", "BRAZILIANREAL",
-                           "CAMBODIAN RIELS",
-                           "CAMBODIAN RIEL",
-                           "CAMBODIANRIELS", "CAMBODIANRIEL",
-                           "SWISS FRANCS", "SWISS FRANC",
-                           "SWISSFRANCS", "SWISSFRANC",
-                           "MALAYSIAN RINGGITS",
-                           "MALAYSIAN RINGGIT",
-                           "MALAYSIANRINGGITS",
-                           "MALAYSIANRINGGIT",
-                           "PHILIPPINE PESOS",
-                           "PHILIPPINE PESO",
-                           "PHILIPPINEPESOS",
-                           "PHILIPPINEPESO",
-                           "INDONESIAN RUPIAH",
-                           "INDONESIANRUPIAH", "RUPIAHS",
-                           "RUPIAH", "INDIAN RUPEES",
-                           "INDIAN RUPEE", "INDIANRUPEES",
-                           "INDIANRUPEE", "UAE DIRHAMS",
-                           "UAE DIRHAM", "UAEDIRHAMS",
-                           "UAEDIRHAM", "BANGLADESHI TAKAS",
-                           "BANGLADESHI TAKA",
-                           "BANGLADESHITAKAS",
-                           "BANGLADESHITAKA",
-                           "MYANMAR KYATS", "MYANMAR KYAT",
-                           "MYANMARKYATS", "MYANMARKYAT",
-                           "BRUNEI DOLLARS", "BRUNEI DOLLAR",
-                           "BRUNEIDOLLARS", "BRUNEIDOLLAR",
-                           "SRI LANKA RUPEES",
-                           "SRI LANKA RUPEE",
-                           "SRILANKARUPEES", "SRILANKARUPEE",
-                           "PAKISTAN RUPEES",
-                           "PAKISTAN RUPEE",
-                           "PAKISTANRUPEES", "PAKISTANRUPEE",
-                           "SWEDISH KRONAS", "SWEDISH KRONA",
-                           "SWEDISHKRONAS", "SWEDISHKRONA",
-                           "NORWEGIAN KRONER",
-                           "NORWEGIAN KRONE",
-                           "NORWEGIANKRONER",
-                           "NORWEGIANKRONE",
-                           "DANISH KRONER", "DANISH KRONE",
-                           "DANISHKRONER", "DANISHKRONE",
-                           "KUWAITI DINARS", "KUWAITI DINAR",
-                           "KUWAITIDINARS", "KUWAITIDINAR",
-                           "BAHRAINI DINARS",
-                           "BAHRAINI DINAR",
-                           "BAHRAINIDINARS", "BAHRAINIDINAR",
-                           "OMANI RIALS", "OMANI RIAL",
-                           "OMANIRIALS", "OMANIRIAL",
-                           "SAUDI RIYALS", "SAUDI RIYAL",
-                           "SAUDIRIYALS", "SAUDIRIYAL",
-                           "QATARI RIYALS", "QATARI RIYAL",
-                           "QATARIRIYALS", "QATARIRIYAL",
-                           "MEXICAN PESOS", "MEXICAN PESO",
-                           "MEXICANPESOS", "MEXICANPESO",
-                           // Round259：口語名／其餘符號前後綴。
-                           "歐羅", "欧罗", "英磅", "澳紙",
-                           "澳纸", "加紙", "加纸", "紐紙",
-                           "纽纸", "台紙", "台纸", "美鈔",
-                           "美钞", "美纸", "日紙", "日纸",
-                           "韓紙", "韩纸", "港纸", "₽",
-                           "₴", "₸", "₼", "₾", "֏", "₭", "₮",
-                           "RENMINBI", "HKDOLLARS", "HKDOLLAR",
-                           "USDOLLARS", "USDOLLAR",
-                           "YUANS", "YUAN", "YENS", "YEN",
-                           "WONS", "WON", "BAHTS", "BAHT",
-                           "EUROS", "EURO", "FRANCS",
-                           "FRANC", "RINGGITS", "RINGGIT",
-                           "RUPEES", "RUPEE", "DIRHAMS",
-                           "DIRHAM", "FORINTS", "FORINT",
-                           "REAIS", "REAL", "RANDS", "RAND",
-                           "RIELS", "RIEL", "TAKAS", "TAKA",
-                           "KYATS", "KYAT", "ZLOTYS",
-                           "ZLOTY", "KORUNAS", "KORUNA",
-                           "LIRAS", "LIRA", "DONG",
-                           "PATACAS", "PATACA",
-                           "POUNDSSTERLING", "POUNDS STERLING",
-                           "HK DOLLARS", "HK DOLLAR",
-                           "US DOLLARS", "US DOLLAR", "HK$", "US$", "NT$",
-                           "MOP$", "NZ$", "S$", "A$",
-                           "C$", "R$", "HKD", "USD",
-                           "AUD", "EUR", "JPY", "CNY",
-                           "GBP", "KRW", "THB", "TWD",
-                           "SGD", "MOP", "VND", "CAD",
-                           "NZD", "CHF", "MYR", "PHP",
-                           "IDR", "INR", "AED", "KWD",
-                           "BHD", "OMR", "SEK", "NOK",
-                           "DKK", "PLN", "CZK", "HUF",
-                           "TRY", "ZAR", "MXN", "BRL",
-                           "SAR", "QAR", "LKR", "PKR",
-                           "BDT", "MMK", "KHR", "BND",
-                           "RMB", "RM", "RP",
-                           "$", "¥", "€",
-                           "£", "₫", "₺", "ZŁ", "KČ",
-                           "៛", "৳", "₹", "₱", "₩",
-                           "฿"] {
-                if cleaned.uppercased()
-                    .hasPrefix(prefix) {
-                    cleaned = String(cleaned
-                        .dropFirst(prefix.count))
-                    break
-                }
-            }
-            // Round239：數字欄貨幣後綴跟返
-            // 前綴（澳元／新加坡元／越南盾／
-            // 里拉／福林／雷亞爾／蘭特／
-            // 迪拉姆／瑞爾／塔卡／緬元／
-            // 汶萊元／盧比／符號形）——以前
-            // 「12,800澳元」解唔到，長名排
-            // 淨「元」之前唔好剝剩國名。
-            // Round243：數字欄中文貨幣後綴
-            // 補返美元／日圓／歐元／英鎊／
-            // 韓元／泰銖／台幣／令吉／
-            // 瑞士法郎／人民幣／克朗／
-            // 第納爾／里亞爾／比索長名
-            // ——以前「12,800美元」解唔到，
-            // 同前綴／Ching 唔一致；長名
-            // 排淨「元」之前。
-            for suffix in [// Round255：長名後綴排短名之前（12,800 Australian dollars／澳大利亞元）
-                           "澳大利亞元", "澳大利亚元", "澳洲元",
-                           "加拿大元", "新西蘭元",
-                           "新西兰元", "印度尼西亞盾",
-                           "印度尼西亚盾", "馬來西亞令吉",
-                           "马来西亚令吉", "波蘭茲羅提",
-                           "波兰兹罗提", "韓圓", "韩圆",
-                           "坡幣", "新加坡币", "港紙",
-                           "美紙", "坡紙", "人仔", "臺幣",
-                           "AUSTRALIAN DOLLARS", "AUSTRALIAN DOLLAR",
-                           "AUSTRALIANDOLLARS",
-                           "AUSTRALIANDOLLAR",
-                           "HONG KONG DOLLARS",
-                           "HONG KONG DOLLAR",
-                           "HONGKONGDOLLARS",
-                           "HONGKONGDOLLAR",
-                           "CANADIAN DOLLARS",
-                           "CANADIAN DOLLAR",
-                           "CANADIANDOLLARS",
-                           "CANADIANDOLLAR",
-                           "SINGAPORE DOLLARS",
-                           "SINGAPORE DOLLAR",
-                           "SINGAPOREDOLLARS",
-                           "SINGAPOREDOLLAR",
-                           "NEW ZEALAND DOLLARS",
-                           "NEW ZEALAND DOLLAR",
-                           "NEWZEALANDDOLLARS",
-                           "NEWZEALANDDOLLAR",
-                           "TAIWAN DOLLARS", "TAIWAN DOLLAR",
-                           "TAIWANDOLLARS", "TAIWANDOLLAR",
-                           "SOUTH KOREAN WONS",
-                           "SOUTH KOREAN WON",
-                           "SOUTHKOREANWONS",
-                           "SOUTHKOREANWON",
-                           "JAPANESE YENS", "JAPANESE YEN",
-                           "JAPANESEYENS", "JAPANESEYEN",
-                           "CHINESE YUANS", "CHINESE YUAN",
-                           "CHINESEYUANS", "CHINESEYUAN",
-                           "THAI BAHTS", "THAI BAHT",
-                           "THAIBAHTS", "THAIBAHT",
-                           "BRITISH POUNDS", "BRITISH POUND",
-                           "BRITISHPOUNDS", "BRITISHPOUND",
-                           "MACANESE PATACAS",
-                           "MACANESE PATACA",
-                           "MACANESEPATACAS",
-                           "MACANESEPATACA",
-                           "VIETNAMESE DONG",
-                           "VIETNAMESEDONG",
-                           "POLISH ZLOTYS", "POLISH ZLOTY",
-                           "POLISHZLOTYS", "POLISHZLOTY",
-                           "CZECH KORUNAS", "CZECH KORUNA",
-                           "CZECHKORUNAS", "CZECHKORUNA",
-                           "HUNGARIAN FORINTS",
-                           "HUNGARIAN FORINT",
-                           "HUNGARIANFORINTS",
-                           "HUNGARIANFORINT",
-                           "TURKISH LIRAS", "TURKISH LIRA",
-                           "TURKISHLIRAS", "TURKISHLIRA",
-                           "SOUTH AFRICAN RANDS",
-                           "SOUTH AFRICAN RAND",
-                           "SOUTHAFRICANRANDS",
-                           "SOUTHAFRICANRAND",
-                           "BRAZILIAN REAIS",
-                           "BRAZILIAN REAL",
-                           "BRAZILIANREAIS", "BRAZILIANREAL",
-                           "CAMBODIAN RIELS",
-                           "CAMBODIAN RIEL",
-                           "CAMBODIANRIELS", "CAMBODIANRIEL",
-                           "SWISS FRANCS", "SWISS FRANC",
-                           "SWISSFRANCS", "SWISSFRANC",
-                           "MALAYSIAN RINGGITS",
-                           "MALAYSIAN RINGGIT",
-                           "MALAYSIANRINGGITS",
-                           "MALAYSIANRINGGIT",
-                           "PHILIPPINE PESOS",
-                           "PHILIPPINE PESO",
-                           "PHILIPPINEPESOS",
-                           "PHILIPPINEPESO",
-                           "INDONESIAN RUPIAH",
-                           "INDONESIANRUPIAH", "RUPIAHS",
-                           "RUPIAH", "INDIAN RUPEES",
-                           "INDIAN RUPEE", "INDIANRUPEES",
-                           "INDIANRUPEE", "UAE DIRHAMS",
-                           "UAE DIRHAM", "UAEDIRHAMS",
-                           "UAEDIRHAM", "BANGLADESHI TAKAS",
-                           "BANGLADESHI TAKA",
-                           "BANGLADESHITAKAS",
-                           "BANGLADESHITAKA",
-                           "MYANMAR KYATS", "MYANMAR KYAT",
-                           "MYANMARKYATS", "MYANMARKYAT",
-                           "BRUNEI DOLLARS", "BRUNEI DOLLAR",
-                           "BRUNEIDOLLARS", "BRUNEIDOLLAR",
-                           "SRI LANKA RUPEES",
-                           "SRI LANKA RUPEE",
-                           "SRILANKARUPEES", "SRILANKARUPEE",
-                           "PAKISTAN RUPEES",
-                           "PAKISTAN RUPEE",
-                           "PAKISTANRUPEES", "PAKISTANRUPEE",
-                           "SWEDISH KRONAS", "SWEDISH KRONA",
-                           "SWEDISHKRONAS", "SWEDISHKRONA",
-                           "NORWEGIAN KRONER",
-                           "NORWEGIAN KRONE",
-                           "NORWEGIANKRONER",
-                           "NORWEGIANKRONE",
-                           "DANISH KRONER", "DANISH KRONE",
-                           "DANISHKRONER", "DANISHKRONE",
-                           "KUWAITI DINARS", "KUWAITI DINAR",
-                           "KUWAITIDINARS", "KUWAITIDINAR",
-                           "BAHRAINI DINARS",
-                           "BAHRAINI DINAR",
-                           "BAHRAINIDINARS", "BAHRAINIDINAR",
-                           "OMANI RIALS", "OMANI RIAL",
-                           "OMANIRIALS", "OMANIRIAL",
-                           "SAUDI RIYALS", "SAUDI RIYAL",
-                           "SAUDIRIYALS", "SAUDIRIYAL",
-                           "QATARI RIYALS", "QATARI RIYAL",
-                           "QATARIRIYALS", "QATARIRIYAL",
-                           "MEXICAN PESOS", "MEXICAN PESO",
-                           "MEXICANPESOS", "MEXICANPESO",
-                           // Round259：口語名／其餘符號前後綴。
-                           "歐羅", "欧罗", "英磅", "澳紙",
-                           "澳纸", "加紙", "加纸", "紐紙",
-                           "纽纸", "台紙", "台纸", "美鈔",
-                           "美钞", "美纸", "日紙", "日纸",
-                           "韓紙", "韩纸", "港纸", "₽",
-                           "₴", "₸", "₼", "₾", "֏", "₭", "₮",
-                           "瑞典克朗", "挪威克朗",
-                           "丹麥克朗", "丹麦克朗",
-                           "捷克克朗", "科威特第納爾",
-                           "巴林第納爾", "阿曼里亞爾",
-                           "沙特里亞爾", "卡塔爾里亞爾",
-                           "墨西哥比索", "瑞士法郎",
-                           // Round247：簡體貨幣名後綴
-                           // 同前綴一把尺，排淨「元」前。
-                           "斯里兰卡卢比", "巴基斯坦卢比",
-                           "印度卢比", "菲律宾比索",
-                           "柬埔寨瑞尔", "孟加拉塔卡",
-                           "阿联酋迪拉姆", "匈牙利福林",
-                           "巴西雷亚尔", "南非兰特",
-                           "土耳其里拉", "捷克克朗",
-                           "科威特第纳尔", "巴林第纳尔",
-                           "阿曼里亚尔", "沙特里亚尔",
-                           "卡塔尔里亚尔", "墨西哥比索",
-                           "澳门币", "澳门元",
-                           "缅甸元", "汶莱元",
-                           "文莱元", "瑞尔", "雷亚尔",
-                           "兰特", "兹罗提", "缅元",
-                           "缅币", "汶币", "纽元",
-                           "日圆", "韩币", "泰币",
-                           "人民幣", "人民币",
-                           "美元", "美金", "日圓",
-                           "日元", "日幣", "歐元",
-                           "欧元", "英鎊", "英镑",
-                           "韓元", "韩元", "泰銖",
-                           "泰铢", "台幣", "台币",
-                           "令吉", "斯里蘭卡盧比",
-                           "巴基斯坦盧比", "印度盧比",
-                           "菲律賓比索", "柬埔寨瑞爾",
-                           "孟加拉塔卡", "阿聯酋迪拉姆",
-                           "匈牙利福林", "巴西雷亞爾",
-                           "南非蘭特", "土耳其里拉",
-                           "新加坡元", "新加坡幣",
-                           "澳門幣", "澳門元", "新台幣", "新台币",
-                           "越南盾", "印尼盾", "緬甸元",
-                           "汶萊元", "文萊元", "瑞爾",
-                           "塔卡", "迪拉姆", "福林",
-                           "雷亞爾", "蘭特", "里拉",
-                           "茲羅提", "盧比", "卢比",
-                           "緬元", "緬幣", "汶幣",
-                           "澳元", "加元", "紐元",
-                           "港幣", "港币", "港元",
-                           "HKD", "USD", "AUD", "EUR", "JPY", "CNY",
-                           "GBP", "KRW", "THB", "TWD",
-                           "SGD", "MOP", "VND", "CAD",
-                           "NZD", "CHF", "MYR", "PHP",
-                           "IDR", "INR", "AED", "KWD",
-                           "BHD", "OMR", "SEK", "NOK",
-                           "DKK", "PLN", "CZK", "HUF",
-                           "TRY", "ZAR", "MXN", "BRL",
-                           "SAR", "QAR", "LKR", "PKR",
-                           "BDT", "MMK", "KHR", "BND",
-                           "RMB", "RENMINBI", "HKDOLLARS", "HKDOLLAR",
-                           "USDOLLARS", "USDOLLAR",
-                           "YUANS", "YUAN", "YENS", "YEN",
-                           "WONS", "WON", "BAHTS", "BAHT",
-                           "EUROS", "EURO", "FRANCS",
-                           "FRANC", "RINGGITS", "RINGGIT",
-                           "RUPEES", "RUPEE", "DIRHAMS",
-                           "DIRHAM", "FORINTS", "FORINT",
-                           "REAIS", "REAL", "RANDS", "RAND",
-                           "RIELS", "RIEL", "TAKAS", "TAKA",
-                           "KYATS", "KYAT", "ZLOTYS",
-                           "ZLOTY", "KORUNAS", "KORUNA",
-                           "LIRAS", "LIRA", "DONG",
-                           "PATACAS", "PATACA",
-                           "POUNDSSTERLING", "POUNDS STERLING",
-                           "HK DOLLARS", "HK DOLLAR",
-                           "US DOLLARS", "US DOLLAR", 
-                           "MOP$", "NZ$",
-                           "HK$", "US$", "NT$", "S$",
-                           "A$", "C$", "R$",
-                           // Round251：數字欄貨幣後綴
-                           // 補返 RM／Rp／zł／Kč／$
-                           // （前綴一早認）以前
-                           // 「12800RM」解唔到成份拒絕
-                           // ／lossy 丟棄；$ 排 HK$ 等
-                           // 之後唔好淨剝尾符號。
-                           "RM", "RP", "ZŁ", "KČ", "$",
-                           "₫", "₺",
-                           "៛", "৳", "₹", "₱", "₩",
-                           "฿", "€", "£", "¥", "元"] {
-                if cleaned.uppercased()
-                    .hasSuffix(suffix) {
-                    cleaned = String(cleaned
-                        .dropLast(suffix.count))
-                    break
-                }
-            }
-            // Round195：貨幣標記喺括號外面嘅會計負數
-            // （"HK$(12,800)"／"(1,280)元"，試算表格式；
-            // 月結單 amountValue 一早認 HK$(128)）以前
-            // 括號檢查喺剝貨幣標記之前，剝完剩 "(12,800)"
-            // Int／Double 都解唔到，成份備份拒絕、交易
-            // 全部還原唔到。剝完前後綴再驗一次括號；
-            // 雙括號／非整數照舊 throw 唔估。
-            cleaned = cleaned.trimmingCharacters(
+            let trimmed = text.trimmingCharacters(
                 in: .whitespacesAndNewlines)
-            if cleaned.hasPrefix("(")
-                && cleaned.hasSuffix(")")
-                && cleaned.count > 2 {
-                parenthesizedNegative = true
-                cleaned = String(cleaned.dropFirst()
-                    .dropLast())
-                    .trimmingCharacters(
-                        in: .whitespacesAndNewlines)
-            }
-            var trimmed = cleaned.filter {
-                !$0.isWhitespace && $0 != ","
-                    && $0 != "，"
-            }
-            // Round187：尾隨負號（見上）。
-            if trimmed.hasSuffix("-"), trimmed.count > 1 {
-                trailingNegative = true
-                trimmed = String(trimmed.dropLast())
-            }
             if let int = Int(trimmed) {
-                value = parenthesizedNegative
-                    || trailingNegative || debitNegative
-                    ? -abs(int) : int
+                value = int
                 return
             }
             if let double = Double(trimmed),
                double.isFinite, double == double.rounded(),
                double >= Double(Int.min),
                double < Double(Int.max) {
-                let intValue = Int(double)
-                value = parenthesizedNegative
-                    || trailingNegative || debitNegative
-                    ? -abs(intValue) : intValue
+                value = Int(double)
                 return
             }
         }
@@ -6221,12 +4348,8 @@ extension TransactionBackup {
         cardLast4 = try decodeText(.cardLast4)
         sender = try decodeText(.sender)
         rawMessage = try decodeText(.rawMessage)
-        // Round163：fingerprint 欄缺失／null 以前俾隨機
-        // UUID——同一份備份還原兩次，嗰筆每次都係新身份
-        // 重複入帳（空字串一早行 Round147 內容衍生指紋，
-        // 缺欄反而漏咗）。缺欄當空，衍生身份同一把尺，
-        // 再還原 multiset 照擋、標籤掛得返。
-        fingerprint = try decodeText(.fingerprint) ?? ""
+        fingerprint = try decodeText(.fingerprint)
+            ?? UUID().uuidString
         needsReview = try decodeBool(.needsReview) ?? false
         sourceRaw = try decodeText(.sourceRaw) ?? "manual"
         statusRaw = try decodeText(.statusRaw) ?? "confirmed"
@@ -6250,14 +4373,7 @@ extension TransactionBackup {
         destinationAccount = try decodeText(.destinationAccount) ?? ""
         hkdMinor = try decodeMinor(.hkdMinor)
         isTrashed = try decodeBool(.isTrashed) ?? false
-        // Round167：trashedAt 只係垃圾桶保留期資訊——
-        // 寫爛咗（其他工具寫 bool／垃圾字串）以前
-        // decodeIfPresent throw，成份備份拒絕、交易
-        // 全部還原唔到，同 exportedAt lossy 同一道理。
-        // 解唔到當冇時間，還原嗰邊 isTrashed 嗰筆會用
-        // 還原時刻起計保留期，唔會即刻俾永久刪除。
-        trashedAt = (try? container.decodeIfPresent(
-            Date.self, forKey: .trashedAt)) ?? nil
+        trashedAt = try container.decodeIfPresent(Date.self, forKey: .trashedAt)
         aiSuggestedCategoryRaw = try decodeText(.aiSuggestedCategoryRaw) ?? ""
         receiptPhotoData = nil
     }
@@ -6727,106 +4843,7 @@ enum BackupRestoreMode {
     case overwrite
 }
 
-struct BackupPreview194 {
-    var transactionCount: Int
-    var trashedCount: Int
-    var exportedAt: Date?
-    var version: Int
-    var isSingleLedgerScope: Bool
-}
-
 enum BackupHelper {
-    /// v4.1.194 (r687)：還原確認前先驗證＋預覽。exportedAt
-    /// 解唔到跌 epoch 0 當未知日期，唔好顯示 1970。單帳本檔
-    /// 筆數跟還原實際範圍（宣告帳本）計。
-    static func preview(data: Data) -> BackupPreview194? {
-        guard let backup = decodeBackupFile(data: data),
-              backup.version >= 1,
-              backup.version <= supportedBackupVersion,
-              backup.transactions.count <= maxBackupTransactions else {
-            return nil
-        }
-        var items = backup.transactions
-        if backup.isSingleLedgerScope {
-            let declared = backup.ledgers.filter {
-                !FeatureStore.normalizedLedgerName($0).isEmpty
-            }
-            items = items.filter { item in
-                declared.contains {
-                    FeatureStore.ledgerMatches(item.ledgerName, $0)
-                }
-            }
-        }
-        let exported = backup.exportedAt.timeIntervalSince1970 > 0
-            ? backup.exportedAt : nil
-        return BackupPreview194(
-            transactionCount: items.count,
-            trashedCount: items.filter { $0.isTrashed }.count,
-            exportedAt: exported,
-            version: backup.version,
-            isSingleLedgerScope: backup.isSingleLedgerScope)
-    }
-
-    private static var preRestoreUndoURL: URL? {
-        guard let dir = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let folder = dir.appendingPathComponent("Meowneys", isDirectory: true)
-        try? FileManager.default.createDirectory(
-            at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("pre-restore-undo.json")
-    }
-
-    static var hasPreRestoreUndo: Bool {
-        guard let url = preRestoreUndoURL else { return false }
-        return FileManager.default.fileExists(atPath: url.path)
-    }
-
-    /// 還原前存全量快照做 undo。寫唔到就 return false，
-    /// caller 取消還原（fail-closed）。
-    @MainActor
-    static func savePreRestoreUndo(context: ModelContext) -> Bool {
-        guard let url = preRestoreUndoURL,
-              let existing = try? context.fetch(
-                FetchDescriptor<LedgerTransaction>()),
-              let data = makeBackupData(
-                transactions: existing, scope: .allLedgers) else {
-            return false
-        }
-        do {
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    /// 用還原前快照覆寫還原，並將目前狀態換入 undo 位。
-    /// 注意：壞還原新插入、快照冇嘅交易唔會自動刪（覆寫
-    /// 語意唔刪備份外交易），訊息會講明。
-    @MainActor
-    static func restorePreRestoreUndo(context: ModelContext) -> String {
-        guard let url = preRestoreUndoURL,
-              let data = try? Data(contentsOf: url) else {
-            return AppLanguage.text(
-                "冇還原前快照可以復原。",
-                "There is no pre-restore snapshot to undo to.")
-        }
-        let current = (try? context.fetch(
-            FetchDescriptor<LedgerTransaction>())).flatMap {
-            makeBackupData(transactions: $0, scope: .allLedgers)
-        }
-        let result = restore(data: data, context: context, mode: .overwrite)
-        if let current = current {
-            try? current.write(
-                to: url, options: [.atomic, .completeFileProtection])
-        }
-        return result + AppLanguage.text(
-            "（已用還原前快照覆寫設定同相同交易；之前還原新加入、快照冇嘅交易唔會自動刪，請自行檢查。）",
-            " (Settings and matching transactions were overwritten from the pre-restore snapshot; transactions newly added by the earlier restore are not auto-deleted — please check.)")
-    }
-
     /// 而家支援嘅最高備份檔版本；版本大過呢個就唔還原。
     static let supportedBackupVersion = 4
     /// Overnight round27：備份檔大小／筆數上限。以前揀咩檔
@@ -7405,32 +5422,7 @@ enum BackupHelper {
             "yyyy-MM-dd'T'HH:mm:ss.SSS",
             "yyyy-MM-dd'T'HH:mm:ss XXX",
             "dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm",
-            "dd/MM/yyyy", "dd-MM-yyyy",
-            // Round227：備份日期香港 dd-MM-yyyy 帶時間／
-            // dd.MM.yyyy／兩位年（dd/MM/yy、dd-MM-yy、
-            // dd.MM.yy）寫法（Widget 排隊 Round211-223、
-            // 月結單一早認）以前格式表冇，成份備份解碼
-            // 失敗還原唔到。香港日行先＋回讀驗證（yy
-            // 年份回讀比 %100，31.02.26 唔變 3 月）。
-            "dd-MM-yyyy HH:mm:ss", "dd-MM-yyyy HH:mm",
-            "dd.MM.yyyy HH:mm:ss", "dd.MM.yyyy HH:mm",
-            "dd.MM.yyyy",
-            "dd/MM/yy HH:mm:ss", "dd/MM/yy HH:mm",
-            "dd/MM/yy",
-            "dd-MM-yy HH:mm:ss", "dd-MM-yy HH:mm",
-            "dd-MM-yy",
-            "dd.MM.yy HH:mm:ss", "dd.MM.yy HH:mm",
-            "dd.MM.yy",
-            // Round235：備份日期 yyyy.MM.dd／
-            // yyyy年M月d日／yyyyMMdd 寫法（Ching／
-            // 月結單一早認）以前格式表冇，成份備份
-            // 解碼失敗還原唔到。yyyyMMdd 回讀按
-            // 八位拆年月日（見下），20260231 照
-            // 舊拒。
-            "yyyy.MM.dd HH:mm:ss", "yyyy.MM.dd HH:mm",
-            "yyyy.MM.dd",
-            "yyyy年M月d日 HH:mm:ss", "yyyy年M月d日 HH:mm",
-            "yyyy年M月d日", "yyyyMMdd"
+            "dd/MM/yyyy", "dd-MM-yyyy"
         ].map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -7534,35 +5526,11 @@ enum BackupHelper {
                     if hasTimezone { return date }
                     let components = calendar.dateComponents(
                         [.year, .month, .day], from: date)
-                    // Round235：yyyyMMdd 數字組得一個
-                    // 八位數，回讀拆年月日先比，唔好
-                    // 永遠對唔上跌去 throw；壞日期
-                    // （20260231）formatter 變 3 月
-                    // 回讀唔同照舊拒。
-                    if format == "yyyyMMdd",
-                       numbers.count == 1,
-                       numbers[0] >= 10_000_000 {
-                        let packed = numbers[0]
-                        if components.year == packed / 10_000,
-                           components.month
-                               == (packed / 100) % 100,
-                           components.day == packed % 100 {
-                            return date
-                        }
-                        continue
-                    }
                     if numbers.count >= 3 {
                         let expected = format.hasPrefix("dd")
                             ? (numbers[2], numbers[1], numbers[0])
                             : (numbers[0], numbers[1], numbers[2])
-                        // Round227：yy 兩位年回讀比 %100
-                        // （26 對 2026），唔好永遠對唔上
-                        // 跌去 throw；yyyy 照舊全年比。
-                        let yearMatches = format.contains("yyyy")
-                            ? components.year == expected.0
-                            : components.year.map { $0 % 100 }
-                                == expected.0
-                        if yearMatches,
+                        if components.year == expected.0,
                            components.month == expected.1,
                            components.day == expected.2 {
                             return date
@@ -7935,10 +5903,9 @@ enum BackupHelper {
             }
         }
         assign(\.createdAt, item.createdAt)
-        // P1: preserve sign — negative refund must stay negative
-        // (abs() flipped it into a positive expense on restore).
-        assign(\.amountMinor, min(FeatureStore.maxConvertedMinor,
-            max(-FeatureStore.maxConvertedMinor, item.amountMinor)))
+        assign(\.amountMinor, item.amountMinor == Int.min
+            ? FeatureStore.maxConvertedMinor
+            : min(FeatureStore.maxConvertedMinor, abs(item.amountMinor)))
         let cleanCurrency = item.currencyCode
             .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         assign(\.currencyCode, cleanCurrency.isEmpty ? "HKD" : cleanCurrency)
@@ -7983,7 +5950,7 @@ enum BackupHelper {
                    direction: current.direction,
                    raw: item.destinationAccount))
         assign(\.hkdMinor,
-               min(FeatureStore.maxConvertedMinor, max(-FeatureStore.maxConvertedMinor, item.hkdMinor ?? 0)))
+               min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0)))
         assign(\.isTrashed, item.isTrashed)
         // 未刪但有 trashedAt 係矛盾狀態，清走；已刪冇時間就用
         // 備份時間／而家，保留期唔好一還原就到期俾永久刪除。
@@ -8011,37 +5978,11 @@ enum BackupHelper {
     static func restoredFingerprint(
         for item: TransactionBackup
     ) -> String {
-        derivedRestoredFingerprint(for: item, legacy: false)
-    }
-
-    /// Round171：舊版衍生指紋（日期淨計 epoch 秒），
-    /// 還原去重做後備查舊庫用，見 restore。
-    static func legacyRestoredFingerprint(
-        for item: TransactionBackup
-    ) -> String {
-        derivedRestoredFingerprint(for: item, legacy: true)
-    }
-
-    private static func derivedRestoredFingerprint(
-        for item: TransactionBackup, legacy: Bool
-    ) -> String {
         let trimmed = item.fingerprint
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        // Round171：衍生指紋日期以前淨計 epoch 秒（Int
-        // 截斷）——空指紋備份同一秒 .100 同 .900 兩筆
-        // 真交易衍生同一身份，multiset 第二筆俾當重複
-        // 食咗（同 Round167 Ching v6 同一漏網，備份呢邊
-        // 補返）。非整秒計 epoch 毫秒；整秒維持秒 part，
-        // 舊衍生身份照撞得返。舊版已入庫嘅小數秒筆
-        // 存嘅係秒版身份，restore 用 legacy 後備查，
-        // 配對成功 canonicalize 做新身份，唔會重複入。
-        let epoch = item.createdAt.timeIntervalSince1970
-        let datePart = !legacy && epoch != epoch.rounded()
-            ? "ms:" + String(Int((epoch * 1000).rounded()))
-            : String(Int(epoch))
         let fields = [
-            datePart,
+            String(Int(item.createdAt.timeIntervalSince1970)),
             String(item.amountMinor),
             item.currencyCode,
             item.directionRaw,
@@ -8062,23 +6003,6 @@ enum BackupHelper {
                 .joined(separator: "|"))
     }
 
-    /// Round155：備份指紋身份清洗（唯一算法）。
-    /// sanitizedBackupItem 同 restore 嘅現有庫索引共用
-    /// ——以前索引 key 淨 trim，庫入面舊交易指紋夾零寬
-    /// （「a\u{200B}bc」）或者超長（>512）嗰陣，備份嗰邊
-    /// 清洗做「abc」／backup-long- hash，索引對唔上，
-    /// 同一筆還原變新增重複（覆寫模式仲入多一筆唔覆寫
-    /// 原筆）。兩邊同一把尺先對得返。
-    static func cleanedBackupFingerprint(_ raw: String) -> String {
-        let cleaned = LedgerSearch
-            .strippingInvisibleFormatCharacters(raw)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.count <= 512
-            ? cleaned
-            : "backup-long-" + NotificationHelper.stableHashHex(
-                cleaned)
-    }
-
     static func sanitizedBackupItem(
         _ item: TransactionBackup, reference: Date = Date()
     ) -> TransactionBackup {
@@ -8094,22 +6018,9 @@ enum BackupHelper {
         // 入庫，同原交易（無空白）指紋對唔上，還原變
         // 重複新增、標籤 sidecar 掛錯 key。身份欄 trim
         // 先封頂（商戶／備註 padding 係內容，唔郁）。
-        // Round151：(1) 夾零寬／不可見字元嘅指紋變體
-        // （「a\u{200B}bc」對「abc」）以前 trim 唔走，
-        // 同一筆還原變兩筆；淨不可見指紋以前當真身份
-        // 入庫，唔行 Round147 衍生身份。而家同其他身份
-        // 清洗同一把尺，淨不可見變空、行衍生指紋。
-        // (2) 超過 512 字嘅指紋以前直接截斷——兩筆只係
-        // 512 字之後唔同嘅真交易撞埋同一身份，第二筆
-        // 俾當重複跳過（覆寫模式仲會覆寫錯筆）。超長
-        // 改用全字串穩定 hash 做身份，唔同就唔同、同一
-        // 份檔再還原對得返自己。注意：舊版已截斷入庫
-        // 嘅超長指紋對唔上新 hash，升級後第一次還原嗰
-        // 啲筆可能入多一次（同 Round147 空指紋取捨）。
-        // Round155：清洗算法抽做 cleanedBackupFingerprint，
-        // restore 索引共用同一把尺（見上）。
-        item.fingerprint = cleanedBackupFingerprint(
-            item.fingerprint)
+        item.fingerprint = capped(
+            item.fingerprint.trimmingCharacters(
+                in: .whitespacesAndNewlines), 512)
         // Overnight round69 fuzz5：enum／貨幣／分類變體
         // 正規化——手改／其他工具備份寫 directionRaw
         // 「Income」／「收入」、statusRaw「已確認」、
@@ -8121,25 +6032,6 @@ enum BackupHelper {
         // （overwrite 保留現值語意唔變）。
         item.currencyCode = ChingCSVImporter
             .normalizedCurrencyCode(item.currencyCode)
-        // v4.1.195：未知貨幣（冇匯率表、又冇原檔港幣額）
-        // 以前原樣入庫，換算跌 1.0 佔位匯率靜靜當港幣計
-        // （CSV 匯入一早跳過呢種行，備份漏咗）。備份唔丟
-        // 交易、唔改做 HKD 估數：保留原貨幣代碼，標
-        // needsReview 等用戶核對／改貨幣。有 hkdMinor
-        // 原檔額就照用嗰個數，唔使標。已知清單同 CSV
-        // 匯入同一把尺（fallback 匯率表＋額外代碼）。
-        // exchangeRates getter 已合併 fallback＋用戶儲存表，
-        // 用戶自己加咗匯率嘅貨幣唔算未知。逐筆查表，唔砌
-        // Set（20 萬筆備份唔好逐筆重砌已知清單）。
-        let extraKnownCurrencies: Set<String> = [
-            "RUB", "UAH", "KZT", "AZN", "GEL", "AMD", "LAK", "MNT"
-        ]
-        if !item.currencyCode.isEmpty,
-           FeatureStore.exchangeRates[item.currencyCode] == nil,
-           !extraKnownCurrencies.contains(item.currencyCode),
-           (item.hkdMinor ?? 0) == 0 {
-            item.needsReview = true
-        }
         item.directionRaw = RecurringRule
             .canonicalDirection(item.directionRaw)?.rawValue
             ?? capped(item.directionRaw, 32)
@@ -8340,12 +6232,8 @@ enum BackupHelper {
         for transaction in existing {
             // Overnight round79 fuzz6：索引 key trim，舊庫
             // 指紋帶空白都同備份（已 trim）對得返。
-            // Round155：key 跟備份清洗同一把尺（剝不可見
-            // ＋超長 hash，見 cleanedBackupFingerprint），
-            // 唔係舊庫夾零寬／超長指紋嗰筆還原對唔上、
-            // 變新增重複。
-            let key = cleanedBackupFingerprint(
-                transaction.fingerprint)
+            let key = transaction.fingerprint
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty {
                 byFingerprint[key, default: []].append(transaction)
             }
@@ -8382,44 +6270,18 @@ enum BackupHelper {
             // 同一份備份再還原唔重複入帳。
             // 金額消毒（負數取絕對值、封頂），唔俾損壞備份毒統計。
             let itemFingerprint = restoredFingerprint(for: item)
-            // Round171：新衍生身份查唔到先查舊秒版身份
-            // （舊版入庫嘅小數秒空指紋筆），配對成功下面
-            // canonicalize 做新身份；兩代各自 multiset
-            // 扣數，小數秒孖生筆唔會俾舊身份食埋一筆。
-            let legacyFingerprint = legacyRestoredFingerprint(
-                for: item)
-            let matchedFingerprint = [itemFingerprint,
-                                      legacyFingerprint]
-                .first {
-                    (consumedByFingerprint[$0] ?? 0)
-                        < (byFingerprint[$0]?.count ?? 0)
-                }
-            if let matchedFingerprint,
-               let queue = byFingerprint[matchedFingerprint] {
+            if let queue = byFingerprint[itemFingerprint],
+               (consumedByFingerprint[itemFingerprint] ?? 0)
+                   < queue.count {
                 let consumed = consumedByFingerprint[
-                    matchedFingerprint] ?? 0
-                consumedByFingerprint[matchedFingerprint] =
-                    consumed + 1
+                    itemFingerprint] ?? 0
+                consumedByFingerprint[itemFingerprint] = consumed + 1
                 let current = queue[consumed]
-                // Round159：配對到嘅舊筆指紋可能係變體寫法
-                // （夾零寬／padded／超長原文，Round155 索引
-                // 清洗先對得返）——以前還原完儲存指紋照舊
-                // 變體，標籤 sidecar 用備份清洗版做 key
-                // 掛唔返嗰筆（TagStore exact 查指紋）、之後
-                // CSV／capture exact 去重亦對唔上。配對成功
-                // 就 canonicalize 做備份嗰個身份，標籤同
-                // 之後所有 exact 路徑同一把尺。
-                let fingerprintCanonicalized =
-                    current.fingerprint != itemFingerprint
-                if fingerprintCanonicalized {
-                    current.fingerprint = itemFingerprint
-                }
                 if mode == .overwrite {
                     // 覆寫：同指紋全欄同步備份編輯（見 applyOverwrite）。
                     // 備份以外嘅交易唔刪，單帳本備份唔會誤刪其他帳本。
                     if applyOverwrite(item, to: current,
-                                      ledgerDisplayNames: ledgerDisplayNames)
-                        || fingerprintCanonicalized {
+                                      ledgerDisplayNames: ledgerDisplayNames) {
                         updated += 1
                     }
                     continue
@@ -8430,7 +6292,7 @@ enum BackupHelper {
                 // 冇 updatedAt 唔可以 last-write-wins（舊備份會還原
                 // 走新修改），只套用唔會遺失資訊嘅單向更新：
                 // 待確認→已確認、未刪→已刪、AA 資料空→有。
-                var changed = fingerprintCanonicalized
+                var changed = false
                 if current.status == .pending,
                    TransactionStatus(rawValue: item.statusRaw) == .confirmed {
                     current.status = .confirmed
@@ -8453,7 +6315,7 @@ enum BackupHelper {
                 .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let transaction = LedgerTransaction(
                 createdAt: item.createdAt,
-                amountMinor: min(FeatureStore.maxConvertedMinor, max(-FeatureStore.maxConvertedMinor, item.amountMinor)),
+                amountMinor: item.amountMinor == Int.min ? FeatureStore.maxConvertedMinor : min(FeatureStore.maxConvertedMinor, abs(item.amountMinor)),
                 currencyCode: cleanCurrency.isEmpty ? "HKD" : cleanCurrency,
                 direction: TransactionDirection(rawValue: item.directionRaw) ?? .expense,
                 merchant: item.merchant,
@@ -8492,7 +6354,7 @@ enum BackupHelper {
             transaction.destinationAccount = restoredDestinationAccount(
                 direction: transaction.direction,
                 raw: item.destinationAccount)
-            transaction.hkdMinor = min(FeatureStore.maxConvertedMinor, max(-FeatureStore.maxConvertedMinor, item.hkdMinor ?? 0))
+            transaction.hkdMinor = min(FeatureStore.maxConvertedMinor, max(0, item.hkdMinor ?? 0))
             transaction.isTrashed = item.isTrashed
             // Round6：isTrashed 但 trashedAt 係 nil（舊備份）以前
             // 一還原就俾 TrashHelper 當「刪咗好耐」即刻永久刪除；
@@ -8814,21 +6676,8 @@ enum StatementImporter {
             FetchDescriptor<LedgerTransaction>()) else {
             return UserFacingError.message(.importRead)
         }
-        // Round159：索引 key 跟備份清洗同一把尺——庫入面
-        // 舊交易指紋夾零寬／padded（損壞匯入／舊備份還原）
-        // 以前 exact key 對唔上 CSV 乾淨指紋，同一檔再匯入
-        // 成筆重複（備份還原 Round155 修咗，月結單漏咗）。
-        // 實際儲存指紋另排 queue：標籤 sidecar 要掛返嗰筆
-        // 真指紋（TagStore exact 查），唔好掛清洗版掛唔到。
-        var remainingActualFingerprints: [String: [String]] = [:]
-        var consumedActualFingerprints: [String: Int] = [:]
         for transaction in existingTransactions {
-            let key = BackupHelper.cleanedBackupFingerprint(
-                transaction.fingerprint)
-            guard !key.isEmpty else { continue }
-            remainingFingerprints[key, default: 0] += 1
-            remainingActualFingerprints[key, default: []]
-                .append(transaction.fingerprint)
+            remainingFingerprints[transaction.fingerprint, default: 0] += 1
         }
         if startIndex >= lines.count {
             return AppLanguage.text("檔案得表頭，冇交易行，冇匯入任何數據。請確認揀啱月份嘅月結單再試。", "The file only has a header and no transaction rows — nothing was imported. Check you picked the right month's statement and try again.")
@@ -8897,22 +6746,7 @@ enum StatementImporter {
             // 唔會重複。parts 只計一次出兩個指紋。
             let statementFingerprints = statementFingerprints(fields: fields)
             let statementFingerprintValue = statementFingerprints.current
-            // Round151：v2（previous）同 v1（legacy）一齊查
-            // 舊庫，升級後再入同一檔唔重複。
-            // Round155：v4 做 current，v3／v2／v1 全部
-            // 照查舊庫（previous／older／legacy）。
-            // Round171：v5 做 current，v4／v3／v2／v1 全部
-            // 照查舊庫（previous／older／oldest／legacy），
-            // 升 v5 唔會唔認舊筆再入同一檔變重複。
-            // Round179：v6 做 current，v5／v4／v3／v2／v1
-            // 全部照查舊庫（previous／older／oldest／
-            // ancient／legacy），升 v6 唔會唔認舊筆再入
-            // 同一檔變重複。
-            let previousStatementFingerprint = statementFingerprints.previous
-            let olderStatementFingerprint = statementFingerprints.older
-            let oldestStatementFingerprint = statementFingerprints.oldest
-            let ancientStatementFingerprint = statementFingerprints.ancient
-            let legacyStatementFingerprint = statementFingerprints.legacy
+            let previousStatementFingerprint = statementFingerprints.legacy
             let legacyFingerprint = BankMessageParser.fingerprint(for: "statement|" + line)
             let exportedFingerprint = sanitizedExportedFingerprint(parsed.fingerprint)
             let fingerprint = exportedFingerprint ?? statementFingerprintValue
@@ -8926,14 +6760,6 @@ enum StatementImporter {
                 duplicateFingerprint = statementFingerprintValue
             } else if (remainingFingerprints[previousStatementFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = previousStatementFingerprint
-            } else if (remainingFingerprints[olderStatementFingerprint] ?? 0) > 0 {
-                duplicateFingerprint = olderStatementFingerprint
-            } else if (remainingFingerprints[oldestStatementFingerprint] ?? 0) > 0 {
-                duplicateFingerprint = oldestStatementFingerprint
-            } else if (remainingFingerprints[ancientStatementFingerprint] ?? 0) > 0 {
-                duplicateFingerprint = ancientStatementFingerprint
-            } else if (remainingFingerprints[legacyStatementFingerprint] ?? 0) > 0 {
-                duplicateFingerprint = legacyStatementFingerprint
             } else if (remainingFingerprints[legacyFingerprint] ?? 0) > 0 {
                 duplicateFingerprint = legacyFingerprint
             }
@@ -8942,19 +6768,7 @@ enum StatementImporter {
             // 去重跳過就唔見。save 成功先寫 sidecar。
             let rowTags = BackupHelper.decodeTags(parsed.tags)
             if !rowTags.isEmpty {
-                // Round159：重複行標籤掛返庫入面嗰筆嘅實際
-                // 指紋（可能係變體寫法，見索引清洗），唔好
-                // 掛清洗版 key 令標籤喺 UI 唔見。
-                var tagKey = duplicateFingerprint ?? fingerprint
-                if let duplicateFingerprint,
-                   let actualQueue = remainingActualFingerprints[
-                       duplicateFingerprint] {
-                    let consumed = consumedActualFingerprints[
-                        duplicateFingerprint] ?? 0
-                    if consumed < actualQueue.count {
-                        tagKey = actualQueue[consumed]
-                    }
-                }
+                let tagKey = duplicateFingerprint ?? fingerprint
                 var merged = importedTags[tagKey] ?? []
                 for tag in rowTags where !merged.contains(tag) {
                     merged.append(tag)
@@ -8966,8 +6780,6 @@ enum StatementImporter {
                 if (remainingFingerprints[duplicateFingerprint] ?? 0) > 0 {
                     remainingFingerprints[duplicateFingerprint,
                                           default: 0] -= 1
-                    consumedActualFingerprints[duplicateFingerprint,
-                                               default: 0] += 1
                 }
                 duplicates += 1
                 continue
@@ -9182,263 +6994,46 @@ enum StatementImporter {
 
     private static func statementFingerprints(
         fields: [String]
-    ) -> (current: String, previous: String, older: String,
-          oldest: String, ancient: String, legacy: String) {
-        // Round151 v3：(1) 文字欄用 identityKey 正規化
-        // （簡繁／全形／零寬／重音 folding，同 Ching v4
-        // 指紋一把尺）——以前淨 lowercased，同一檔商戶
-        // 寫法由簡體變繁體（銀行改版／Excel 轉換）再匯入
-        // 就成筆重複。(2) 金額用三位小數——以前 %.2f，
-        // 三位小數貨幣（KWD 12.345 對 12.346）／結餘欄
-        // 第三位唔同嘅兩筆撞同一指紋。v2／v1 舊指紋
-        // 照計做 previous／legacy，去重查舊庫用，升級後
-        // 再入同一檔唔重複；新入帳存 v3。
-        // Round155 v4：(1) 日期欄帶時間嗰陣 v3 淨計到日
-        // ——同日同商戶同金額、朝早同下晝兩筆真交易
-        // （冇結餘欄分）指紋撞埋，先入朝早嗰筆之後下晝
-        // 嗰筆俾當重複靜靜食咗。v4 非午夜時間計 epoch
-        // 毫秒；午夜／淨日期維持日 part，兩種寫法照撞
-        // 得返。(2) 金額 %.6f——四位小數以上（匯率／
-        // 結餘欄 12.34561 對 12.34562）以前 %.3f 撞。
-        // v3／v2／v1 照計做 previous／older／legacy
-        // 查舊庫；代價係 v4 入庫後同一檔改做淨日期寫法
-        // 再入會多一筆待確認（寧入多，唔靜默食真交易，
-        // 同 Ching 指紋計 epoch 秒同一把尺）。
-        // Round171 v5：金額欄貨幣標記入指紋——v4 金額
-        // part 淨計數值＋DR/CR，「USD 100.00」同
-        // 「HKD 100.00」同日同商戶兩筆真交易指紋撞埋，
-        // 第二筆俾當重複靜靜食咗（解析嗰邊貨幣明明
-        // 分得開）。v5 金額 part 加正規化貨幣代碼
-        // （HK$／HKD 同一碼、裸 $ 當 HKD 同解析預設
-        // 一致、¥ 當 JPY）；冇標記維持 v4 part。
-        // v4／v3／v2／v1 照計做 previous／older／
-        // oldest／legacy 查舊庫。
-        // Round179：月結單 v6——€／£／₩／฿／₹／₱ 符號
-        // 金額（同 SEK／NZD 等 amountValue 認得嘅貨幣
-        // 代碼）以前 isAmountLikeField token 表冇，
-        // 指紋行文字 part：「€100.00」同「€100.0」同一
-        // 檔換寫法再匯入成筆重複；currencyCode 亦唔認
-        // €／£／₩／฿，解析嗰邊金額跌做 HKD。v6 金額
-        // part 跟 amountValue 同一把尺正規化＋符號貨幣
-        // 後綴；v5 part 用舊 token 表計（舊庫照擋再
-        // 匯入），v4／v3／v2／v1 照計查舊庫。
-        var pairs = fields.map {
-            field -> (v2: String, v3: String, v4: String,
-                      v5: String, v6: String) in
+    ) -> (current: String, legacy: String) {
+        var parts = fields.map { field -> String in
             let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
             if let date = dateValue(from: trimmed) {
-                let part = "d:" + fingerprintDateFormatter.string(from: date)
-                var hkCalendar = Calendar(identifier: .gregorian)
-                hkCalendar.timeZone = TimeZone(
-                    identifier: "Asia/Hong_Kong") ?? .current
-                let time = hkCalendar.dateComponents(
-                    [.hour, .minute, .second, .nanosecond],
-                    from: date)
-                let isMidnight = time.hour == 0
-                    && time.minute == 0 && time.second == 0
-                    && (time.nanosecond ?? 0) == 0
-                let v4Part = isMidnight
-                    ? part
-                    : "dt:" + String(Int(
-                        (date.timeIntervalSince1970 * 1000)
-                            .rounded()))
-                return (part, part, v4Part, v4Part, v4Part)
+                return "d:" + fingerprintDateFormatter.string(from: date)
             }
-            let old = trimmed.lowercased()
-                .components(separatedBy: .whitespacesAndNewlines)
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-            let new = LedgerSearch.identityKey(trimmed)
-                .components(separatedBy: .whitespacesAndNewlines)
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
             if isAmountLikeField(trimmed), let amount = amountValue(from: trimmed) {
-                let hintSuffix = amount.directionHint.map {
-                    $0 == .expense ? "dr" : "cr"
-                } ?? ""
-                let v4Amount = "a:" + String(
-                    format: "%.6f", amount.value) + hintSuffix
-                let currencySuffix = currencyCode(from: trimmed)
-                    .map { ":" + $0 }
-                    ?? (trimmed.contains("$") ? ":HKD" : "")
-                // Round179：舊 token 表唔認嘅金額欄，舊
-                // 世代 part 係文字 part，照舊計俾舊庫對。
-                guard isAmountLikeField(trimmed, legacy: true)
-                else {
-                    return (old, new, new, new,
-                            v4Amount + currencySuffix)
+                var part = "a:" + String(format: "%.2f", amount.value)
+                if let hint = amount.directionHint {
+                    part += hint == .expense ? "dr" : "cr"
                 }
-                return (
-                    "a:" + String(format: "%.2f", amount.value) + hintSuffix,
-                    "a:" + String(format: "%.3f", amount.value) + hintSuffix,
-                    v4Amount,
-                    v4Amount + currencySuffix,
-                    v4Amount + currencySuffix)
+                return part
             }
-            return (old, new, new, new, new)
+            return trimmed.lowercased()
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
         }
-        while pairs.last?.v2 == "" && pairs.last?.v3 == ""
-            && pairs.last?.v4 == "" && pairs.last?.v5 == ""
-            && pairs.last?.v6 == "" {
-            pairs.removeLast()
-        }
+        while parts.last == "" { parts.removeLast() }
         // Overnight round32：欄位加長度前綴，商戶／備註含
         // 「|」唔會移位同另一筆撞指紋（「a|b」+「c」vs
         // 「a」+「b|c」以前同指紋，第二筆俾當重複唔見）；
         // legacy 係舊版 join 指紋，去重查舊庫用。
-        func canonical(_ parts: [String]) -> String {
-            parts.map { String($0.count) + ":" + $0 }
-                .joined(separator: "|")
-        }
-        let oldParts = pairs.map { $0.v2 }
+        let canonical = parts
+            .map { String($0.count) + ":" + $0 }
+            .joined(separator: "|")
         return (
             current: BankMessageParser.fingerprint(
-                for: "statement-v6|" + canonical(pairs.map { $0.v6 })),
-            previous: BankMessageParser.fingerprint(
-                for: "statement-v5|" + canonical(pairs.map { $0.v5 })),
-            older: BankMessageParser.fingerprint(
-                for: "statement-v4|" + canonical(pairs.map { $0.v4 })),
-            oldest: BankMessageParser.fingerprint(
-                for: "statement-v3|" + canonical(pairs.map { $0.v3 })),
-            ancient: BankMessageParser.fingerprint(
-                for: "statement-v2|" + canonical(oldParts)),
+                for: "statement-v2|" + canonical),
             legacy: BankMessageParser.fingerprint(
-                for: "statement|" + oldParts.joined(separator: "|")))
+                for: "statement|" + parts.joined(separator: "|")))
     }
 
     /// 成個欄位係咪純金額寫法（貨幣標記／DR/CR／千分位以外冇其他文字），
     /// 先可以喺指紋入面正規化，唔好將「Shop 123」變成金額。
-    private static func isAmountLikeField(
-        _ field: String, legacy: Bool = false
-    ) -> Bool {
+    private static func isAmountLikeField(_ field: String) -> Bool {
         var text = field.uppercased()
-        // Round179：token 表跟 amountValue 同一把尺
-        // （€／£／₩／฿／₹／₱ 符號＋SEK／NZD 等代碼
-        // ＋中文貨幣名）；legacy 係 v5 以前舊表，計舊
-        // 世代指紋 part 用，唔好改。
-        let tokens = legacy
-            ? ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP", "KRW",
-               "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "HK$", "US$", "NT$",
-               "$", "¥", "DR", "CR", ",", " ", "(", ")"]
-            : ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP",
-               "KRW", "THB", "AUD", "CAD", "SGD", "TWD", "MOP",
-               "NZD", "CHF", "MYR", "PHP", "IDR", "VND", "INR",
-               "AED", "KWD", "BHD", "OMR", "SEK", "NOK", "DKK",
-               "PLN", "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL",
-               "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
-               "BND",
-               // Round239：英文長名 token（見
-               // currencyCode），排淨 R 之前，
-               // 唔好剝走 AUSTRALIAN 嘅 R 成欄
-               // 唔合格。
-               "AUSTRALIAN DOLLARS", "AUSTRALIAN DOLLAR",
-               "CANADIAN DOLLARS", "CANADIAN DOLLAR",
-               "SINGAPORE DOLLARS", "SINGAPORE DOLLAR",
-               "NEW ZEALAND DOLLARS",
-               "NEW ZEALAND DOLLAR",
-               "PHILIPPINE PESOS", "PHILIPPINE PESO",
-               "INDONESIAN RUPIAH", "RUPIAH",
-               "VIETNAMESE DONG",
-               "INDIAN RUPEES", "INDIAN RUPEE",
-               // Round243：其餘英文長名
-               // token（見 currencyCode），
-               // 排淨 R 之前唔好剝爛長名。
-               "POLISH ZLOTYS", "POLISH ZLOTY",
-               "CZECH KORUNAS", "CZECH KORUNA",
-               "HUNGARIAN FORINTS",
-               "HUNGARIAN FORINT", "FORINTS",
-               "FORINT", "TURKISH LIRAS",
-               "TURKISH LIRA",
-               "SOUTH AFRICAN RANDS",
-               "SOUTH AFRICAN RAND",
-               "BRAZILIAN REAIS",
-               "BRAZILIAN REAL",
-               "CAMBODIAN RIELS",
-               "CAMBODIAN RIEL",
-               "SWISS FRANCS", "SWISS FRANC",
-               "TAIWAN DOLLARS",
-               "TAIWAN DOLLAR",
-               "MALAYSIAN RINGGITS", "MALAYSIAN RINGGIT",
-               "THAI BAHTS", "THAI BAHT", "SOUTH KOREAN WONS", "SOUTH KOREAN WON",
-               "JAPANESE YENS", "JAPANESE YEN", "CHINESE YUANS", "CHINESE YUAN",
-               "BRITISH POUNDS",
-               "BRITISH POUND",
-               "POUND STERLING",
-               "HONG KONG DOLLARS",
-               "HONG KONG DOLLAR",
-               "MACANESE PATACAS",
-               "MACANESE PATACA",
-               "BANGLADESHI TAKAS",
-               "BANGLADESHI TAKA",
-               "MYANMAR KYATS", "MYANMAR KYAT",
-               "波蘭茲羅提", "波兰兹罗提",
-               "HK$", "US$", "NT$", "MOP$", "NZ$",
-               "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-               "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
-               "茲羅提", "兹罗提", "捷克克朗", "里拉",
-               "匈牙利福林", "福林", "R$",
-               "巴西雷亞爾", "雷亞爾",
-               "港幣", "港币", "港元",
-               "日圓", "日元", "人民幣", "人民币",
-               "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
-               "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
-               "加元", "新加坡元", "新台幣", "新台币",
-               "台幣", "台币", "令吉", "紐元", "纽元",
-               // Round219：緬元／kyat（見
-               // currencyCode）；要排「元」之前，
-               // 唔好剝剩「緬」成欄唔合格。
-               "緬甸元", "緬元", "緬幣", "KYATS", "KYAT",
-               // Round223：汶萊元／brunei dollar（見
-               // currencyCode）；排「元」之前，唔好剝
-               // 剩「汶萊」成欄唔合格。
-               "汶萊元", "文萊元", "汶萊幣", "汶幣",
-               "BRUNEI DOLLARS", "BRUNEI DOLLAR",
-               // Round227：斯里蘭卡／巴基斯坦盧比
-               // 長名排淨「盧比」之前，唔好剝剩國名
-               // 成欄唔合格；淨盧比 token 一併補
-               // （currencyCode 一早認 INR，金額欄
-               // 以前成欄唔合格）。
-               "斯里蘭卡盧比", "斯里兰卡卢比",
-               "SRI LANKA RUPEES", "SRI LANKA RUPEE",
-               "巴基斯坦盧比", "巴基斯坦卢比",
-               "PAKISTAN RUPEES", "PAKISTAN RUPEE",
-               "印度盧比", "盧比", "卢比",
-               // Round235：長名貨幣 token（見
-               // currencyCode），唔加成欄唔合格。
-               "瑞典克朗", "SWEDISH KRONAS",
-               "SWEDISH KRONA", "挪威克朗",
-               "NORWEGIAN KRONER", "NORWEGIAN KRONE",
-               "丹麥克朗", "丹麦克朗",
-               "DANISH KRONER", "DANISH KRONE",
-               "科威特第納爾", "科威特第纳尔",
-               "KUWAITI DINARS", "KUWAITI DINAR",
-               "巴林第納爾", "巴林第纳尔",
-               "BAHRAINI DINARS", "BAHRAINI DINAR",
-               "阿曼里亞爾", "阿曼里亚尔",
-               "OMANI RIALS", "OMANI RIAL",
-               "沙特里亞爾", "沙地里亞爾",
-               "沙特里亚尔", "SAUDI RIYALS",
-               "SAUDI RIYAL", "卡塔爾里亞爾",
-               "卡塔尔里亚尔", "QATARI RIYALS",
-               "QATARI RIYAL", "墨西哥比索",
-               "MEXICAN PESOS", "MEXICAN PESO",
-               "元", "圓", "円", "DR", "CR", ",", " ", "'",
-               // Round203：R／蘭特（見 currencyCode）；
-               // "R" 排 DR／CR 之後，唔好剝走 DR128
-               // 嘅 R 令方向金額唔合格。
-               "(", ")", "南非蘭特", "蘭特", "R",
-               // Round207：迪拉姆（見 currencyCode）。
-               "阿聯酋迪拉姆", "迪拉姆", "DIRHAMS",
-               "DIRHAM",
-               // Round211：៛／瑞爾（見 currencyCode）；
-               // 長名排短名之前。
-               "៛", "柬埔寨瑞爾", "瑞爾", "RIELS",
-               "RIEL",
-               // Round215：৳／塔卡（見 currencyCode）；
-               // 長名排短名之前。
-               "৳", "孟加拉塔卡", "塔卡", "TAKAS",
-               "TAKA"]
-        for token in tokens {
+        for token in ["HKD", "USD", "JPY", "CNY", "RMB", "EUR", "GBP", "KRW",
+                      "THB", "AUD", "CAD", "SGD", "TWD", "MOP", "HK$", "US$", "NT$",
+                      "$", "¥", "DR", "CR", ",", " ", "(", ")"] {
             text = text.replacingOccurrences(of: token, with: "")
         }
         return !text.isEmpty && text.allSatisfy { "0123456789.-+".contains($0) }
@@ -9898,16 +7493,7 @@ enum StatementImporter {
     /// 匯出指紋欄消毒：空白／超長／含空白字元當冇指紋欄，
     /// 跌返月結單指紋，唔俾損壞 CSV 寫入古怪身份。
     static func sanitizedExportedFingerprint(_ raw: String) -> String? {
-        // Round159：指紋欄夾零寬／不可見字元以前原樣入庫
-        // （唔係 whitespace，守衛擋唔到）——同庫入面乾淨
-        // 版對唔上，匯出再匯入成筆重複，標籤 key 亦掛錯。
-        // 跟備份清洗同一把尺（剝不可見＋trim）先驗長度／
-        // 內部空白；淨不可見變空當冇指紋欄，跌返月結單
-        // 指紋。超長清洗版唔行 backup-long hash（匯出指紋
-        // 上限 256，超咗當唔合格照舊）。
-        let trimmed = LedgerSearch
-            .strippingInvisibleFormatCharacters(raw)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 256,
               trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
         else { return nil }
@@ -9961,42 +7547,6 @@ enum StatementImporter {
             || lower.contains("泰币") { return "THB" }
         if lower.contains("澳門幣") || lower.contains("澳门币") || lower.contains("澳門元")
             || lower.contains("澳门元") { return "MOP" }
-        // Round239：英文長名（australian／
-        // canadian／singapore／new zealand
-        // dollar、philippine peso、indonesian
-        // rupiah、vietnamese dong、indian
-        // rupee，AI／收據一早認）以前月結單
-        // 金額欄解析跌做 HKD（amountCheck 仲
-        // 會成欄唔合格）、指紋貨幣後綴又冇，
-        // 金額差幾倍。淨「比索／盾」多國共用
-        // 照舊唔估；v6 金額 part 已正規化＋
-        // 貨幣後綴，唔使升世代，v5 舊 token
-        // 表不變，舊庫照擋再匯入。
-        if lower.contains("australian dollar") {
-            return "AUD"
-        }
-        if lower.contains("canadian dollar") {
-            return "CAD"
-        }
-        if lower.contains("singapore dollar") {
-            return "SGD"
-        }
-        if lower.contains("new zealand dollar") {
-            return "NZD"
-        }
-        if lower.contains("philippine peso") {
-            return "PHP"
-        }
-        if lower.contains("indonesian rupiah")
-            || lower.contains("rupiah") {
-            return "IDR"
-        }
-        if lower.contains("vietnamese dong") {
-            return "VND"
-        }
-        if lower.contains("indian rupee") {
-            return "INR"
-        }
         if lower.contains("澳元") || lower.contains("澳幣") || lower.contains("澳币")
             || lower.contains("a$") { return "AUD" }
         if lower.contains("加元") || lower.contains("加幣") || lower.contains("加币")
@@ -10010,322 +7560,12 @@ enum StatementImporter {
         if lower.contains("瑞士法郎") { return "CHF" }
         if lower.contains("令吉") || lower.contains("馬幣")
             || lower.contains("马币") { return "MYR" }
-        // Round179：€／£／₩／฿ 符號以前認唔到——
-        // 「€100」金額欄解析跌做 HKD、指紋貨幣後綴
-        // 又冇，同 Ching normalizedCurrencyCode 唔
-        // 一致（嗰邊一早認符號）。
-        if lower.contains("€") { return "EUR" }
-        if lower.contains("£") { return "GBP" }
-        if lower.contains("₩") { return "KRW" }
-        if lower.contains("฿") { return "THB" }
-        // Round227：斯里蘭卡／巴基斯坦盧比長名
-        // 以前俾下面淨「盧比」當 INR（後備匯率一早
-        // 有 LKR／PKR，金額差幾倍）；長名要排淨
-        // 盧比之前認。淨盧比照舊 INR（多國共用
-        // 唔估嗰陣維持既有約定）；v6 已正規化＋
-        // 貨幣後綴唔使升世代，v5 舊 token 表不變。
-        if lower.contains("斯里蘭卡盧比")
-            || lower.contains("斯里兰卡卢比")
-            || lower.contains("sri lanka rupee") {
-            return "LKR"
-        }
-        if lower.contains("巴基斯坦盧比")
-            || lower.contains("巴基斯坦卢比")
-            || lower.contains("pakistan rupee") {
-            return "PKR"
-        }
         if lower.contains("₹") || lower.contains("盧比")
             || lower.contains("卢比") { return "INR" }
         if lower.contains("₱") || lower.contains("菲律賓比索")
             || lower.contains("菲律宾比索") { return "PHP" }
-        // Round183：₫／Rp 符號以前認唔到——parser
-        // 一早認 ₫=VND／Rp=IDR，月結單「₫100,000」
-        // 金額欄解析跌做 HKD、指紋貨幣後綴又冇，
-        // 金額差幾百倍。Rp 要貼住數字／空格先算，
-        // 商戶名入面嘅 RP 唔誤中（同 RM 同一把尺）。
-        if lower.contains("₫")
-            || lower.contains("越南盾") { return "VND" }
-        if lower.contains("印尼盾") { return "IDR" }
-        // Round187：₺／里拉符號以前認唔到——AI 嗰邊
-        // 一早認 ₺=TRY，月結單「₺100.00」金額欄解析
-        // 跌做 HKD（amountCheck 仲會成欄唔合格）、
-        // 指紋貨幣後綴又冇，金額差成倍。v6 金額 part
-        // 已正規化＋貨幣後綴，唔使升世代；v5 舊 token
-        // 表不變，舊庫照擋再匯入。
-        if lower.contains("₺") || lower.contains("里拉") {
-            return "TRY"
-        }
-        // Round191：zł／Kč 符號以前認唔到——AI 嗰邊
-        // 一早認 zł=PLN／Kč=CZK，月結單「zł100.00」
-        // ／「100 Kč」金額欄解析跌做 HKD（amountCheck
-        // 仲會成欄唔合格）、指紋貨幣後綴又冇，金額
-        // 差幾倍。v6 金額 part 已正規化＋貨幣後綴，
-        // 唔使升世代；v5 舊 token 表不變，舊庫照擋
-        // 再匯入。淨「克朗」唔認（SEK／NOK／DKK／
-        // CZK 都有克朗，唔估）。
-        if lower.contains("zł") || lower.contains("茲羅提")
-            || lower.contains("兹罗提") { return "PLN" }
-        if lower.contains("kč")
-            || lower.contains("捷克克朗") { return "CZK" }
-        // Round195：Ft／福林符號以前認唔到——AI 一早認
-        // forint=HUF，月結單「Ft1000.00」／「1000 Ft」
-        // 金額欄解析跌做 HKD（amountCheck 仲會成欄唔
-        // 合格）、指紋貨幣後綴又冇，金額差幾十倍。Ft
-        // 要貼住數字／空格先算（同 Rp／RM 同一把尺），
-        // 商戶名 FTSE 唔誤中；v6 金額 part 已正規化＋
-        // 貨幣後綴，唔使升世代，v5 舊 token 表不變，
-        // 舊庫照擋再匯入。
-        if lower.contains("福林") { return "HUF" }
         let trimmedUpper = text.trimmingCharacters(
             in: .whitespacesAndNewlines).uppercased()
-        if trimmedUpper == "FT"
-            || (trimmedUpper.hasPrefix("FT")
-                && trimmedUpper.dropFirst(2).first.map {
-                    $0.isNumber || $0 == " "
-                } == true)
-            || (trimmedUpper.hasSuffix("FT")
-                && trimmedUpper.dropLast(2).last.map {
-                    $0.isNumber || $0 == " "
-                } == true) {
-            return "HUF"
-        }
-        // Round199：R$／雷亞爾符號以前認唔到——
-        // AI 一早認 real=BRL，月結單「R$100.00」
-        // 金額欄解析跌做 HKD（amountCheck 仲會成
-        // 欄唔合格，$ 後綴指紋仲當 HKD）、指紋
-        // 貨幣後綴又冇，金額差幾倍。v6 金額 part
-        // 已正規化＋貨幣後綴，唔使升世代；v5 舊
-        // token 表不變，舊庫照擋再匯入。
-        if lower.contains("r$")
-            || lower.contains("雷亞爾") { return "BRL" }
-        // Round203：R／蘭特符號以前認唔到——AI 一早
-        // 認 rand=ZAR，月結單「R100.00」／
-        // 「南非蘭特50」金額欄解析跌做 HKD
-        // （amountCheck 仲會成欄唔合格）、指紋貨幣
-        // 後綴又冇，金額差幾倍。R 要貼住數字／空格
-        // 先算（同 Ft／Rp 同一把尺，R$ 上面已先認
-        // BRL，RP／RM 跟住唔誤中）；v6 金額 part
-        // 已正規化＋貨幣後綴，唔使升世代；v5 舊
-        // token 表不變，舊庫照擋再匯入。
-        if lower.contains("蘭特") { return "ZAR" }
-        // Round207：迪拉姆符號金額以前認唔到——parser
-        // 一早認迪拉姆=AED、AI 一早認 dirham，月結單
-        // 「迪拉姆100.00」金額欄解析跌做 HKD
-        // （amountCheck 仲會成欄唔合格）、指紋貨幣後綴
-        // 又冇，金額差幾倍。v6 金額 part 已正規化＋
-        // 貨幣後綴，唔使升世代；v5 舊 token 表不變，
-        // 舊庫照擋再匯入。
-        if lower.contains("迪拉姆")
-            || lower.contains("dirham") { return "AED" }
-        // Round211：៛／瑞爾符號金額以前認唔到——AI
-        // 一早認 riel=KHR、後備匯率一早有 KHR，月結
-        // 單「៛10000」／「瑞爾10000」金額欄解析跌做
-        // HKD（amountCheck 仲會成欄唔合格）、指紋貨幣
-        // 後綴又冇，金額差幾百倍。v6 金額 part 已
-        // 正規化＋貨幣後綴，唔使升世代；v5 舊 token
-        // 表不變，舊庫照擋再匯入。
-        if lower.contains("៛") || lower.contains("瑞爾")
-            || lower.contains("riel") { return "KHR" }
-        // Round215：৳／塔卡符號金額以前認唔到——AI
-        // 一早認 taka=BDT、後備匯率一早有 BDT，月結
-        // 單「৳100.00」／「塔卡100.00」金額欄解析跌
-        // 做 HKD（amountCheck 仲會成欄唔合格）、指紋
-        // 貨幣後綴又冇，金額差十幾倍。taka 要成字
-        // 先算，Takashimaya 唔誤中；v6 金額 part 已
-        // 正規化＋貨幣後綴，唔使升世代，v5 舊 token
-        // 表不變，舊庫照擋再匯入。
-        if lower.contains("৳") || lower.contains("塔卡")
-            || lower.range(
-                of: "(?<![a-z])takas?(?![a-z])",
-                options: .regularExpression) != nil {
-            return "BDT"
-        }
-        // Round219：緬元／kyat 符號金額以前認唔到
-        // ——AI 一早認 kyat=MMK、後備匯率一早有
-        // MMK，月結單「緬元10000」／「kyat10000」
-        // 金額欄解析跌做 HKD（「緬元」仲俾下面
-        // 「元」當港幣，amountCheck 成欄唔合格）、
-        // 指紋貨幣後綴又冇，金額差幾百倍。kyat 要
-        // 成字先算，Kyatshop 唔誤中；v6 金額 part
-        // 已正規化＋貨幣後綴，唔使升世代，v5 舊
-        // token 表不變，舊庫照擋再匯入。
-        if lower.contains("緬元")
-            || lower.contains("緬甸元")
-            || lower.contains("緬幣")
-            || lower.range(
-                of: "(?<![a-z])kyats?(?![a-z])",
-                options: .regularExpression) != nil {
-            return "MMK"
-        }
-        // Round223：汶萊元／brunei dollar 符號金額
-        // 以前認唔到——AI 一早認 brunei dollar=BND、
-        // 後備匯率一早有 BND，月結單「汶萊元100.00」
-        // 金額欄解析跌做 HKD（「汶萊元」仲俾下面
-        // 「元」當港幣，amountCheck 成欄唔合格）、
-        // 指紋貨幣後綴又冇，金額差幾倍。v6 金額
-        // part 已正規化＋貨幣後綴，唔使升世代，v5
-        // 舊 token 表不變，舊庫照擋再匯入。
-        if lower.contains("汶萊元")
-            || lower.contains("文萊元")
-            || lower.contains("汶萊幣")
-            || lower.contains("汶幣")
-            || lower.contains("brunei dollar") {
-            return "BND"
-        }
-        // Round235：其餘支援貨幣長名（瑞典／挪威／
-        // 丹麥克朗、科威特／巴林第納爾、阿曼／
-        // 沙特／卡塔爾里亞爾、墨西哥比索，後備
-        // 匯率一早有 SEK／NOK／DKK／KWD／BHD／
-        // OMR／SAR／QAR／MXN）以前月結單金額欄
-        // 解析跌做 HKD（amountCheck 仲會成欄唔
-        // 合格）、指紋貨幣後綴又冇，金額差幾倍。
-        // 淨「克朗／第納爾／里亞爾／比索」多國
-        // 共用照舊唔估；v6 金額 part 已正規化＋
-        // 貨幣後綴，唔使升世代，v5 舊 token 表
-        // 不變，舊庫照擋再匯入。
-        if lower.contains("瑞典克朗")
-            || lower.contains("swedish krona") {
-            return "SEK"
-        }
-        if lower.contains("挪威克朗")
-            || lower.contains("norwegian krone") {
-            return "NOK"
-        }
-        if lower.contains("丹麥克朗")
-            || lower.contains("丹麦克朗")
-            || lower.contains("danish krone") {
-            return "DKK"
-        }
-        if lower.contains("科威特第納爾")
-            || lower.contains("科威特第纳尔")
-            || lower.contains("kuwaiti dinar") {
-            return "KWD"
-        }
-        if lower.contains("巴林第納爾")
-            || lower.contains("巴林第纳尔")
-            || lower.contains("bahraini dinar") {
-            return "BHD"
-        }
-        if lower.contains("阿曼里亞爾")
-            || lower.contains("阿曼里亚尔")
-            || lower.contains("omani rial") {
-            return "OMR"
-        }
-        if lower.contains("沙特里亞爾")
-            || lower.contains("沙地里亞爾")
-            || lower.contains("沙特里亚尔")
-            || lower.contains("saudi riyal") {
-            return "SAR"
-        }
-        if lower.contains("卡塔爾里亞爾")
-            || lower.contains("卡塔尔里亚尔")
-            || lower.contains("qatari riyal") {
-            return "QAR"
-        }
-        if lower.contains("墨西哥比索")
-            || lower.contains("mexican peso") {
-            return "MXN"
-        }
-        // Round243：其餘支援貨幣英文長名
-        // （polish zloty／czech koruna／
-        // hungarian forint／turkish lira／
-        // south african rand／brazilian
-        // real／cambodian riel／swiss
-        // franc／taiwan dollar／malaysian
-        // ringgit／thai baht／south
-        // korean won／japanese yen／
-        // chinese yuan／british pound／
-        // hong kong dollar／macanese
-        // pataca／bangladeshi taka／
-        // myanmar kyat，後備匯率一早有）
-        // 以前月結單金額欄解析跌做 HKD
-        // （amountCheck 成欄唔合格）、
-        // 指紋貨幣後綴又冇，金額差幾倍。
-        // v6 已正規化＋貨幣後綴唔使升
-        // 世代，v5 舊 token 表不變。
-        if lower.contains("polish zloty")
-            || lower.contains("波蘭茲羅提") {
-            return "PLN"
-        }
-        if lower.contains("czech koruna") {
-            return "CZK"
-        }
-        if lower.contains("hungarian forint")
-            || lower.contains("forint") {
-            return "HUF"
-        }
-        if lower.contains("turkish lira") {
-            return "TRY"
-        }
-        if lower.contains("south african rand") {
-            return "ZAR"
-        }
-        if lower.contains("brazilian real")
-            || lower.contains("brazilian reais") {
-            return "BRL"
-        }
-        if lower.contains("cambodian riel") {
-            return "KHR"
-        }
-        if lower.contains("swiss franc") {
-            return "CHF"
-        }
-        if lower.contains("taiwan dollar") {
-            return "TWD"
-        }
-        if lower.contains("malaysian ringgit") {
-            return "MYR"
-        }
-        if lower.contains("thai baht") {
-            return "THB"
-        }
-        if lower.contains("south korean won") {
-            return "KRW"
-        }
-        if lower.contains("japanese yen") {
-            return "JPY"
-        }
-        if lower.contains("chinese yuan") {
-            return "CNY"
-        }
-        if lower.contains("british pound")
-            || lower.contains("pound sterling") {
-            return "GBP"
-        }
-        if lower.contains("hong kong dollar") {
-            return "HKD"
-        }
-        if lower.contains("macanese pataca") {
-            return "MOP"
-        }
-        if lower.contains("bangladeshi taka") {
-            return "BDT"
-        }
-        if lower.contains("myanmar kyat") {
-            return "MMK"
-        }
-        if trimmedUpper == "R"
-            || (trimmedUpper.hasPrefix("R")
-                && trimmedUpper.dropFirst(1).first.map {
-                    $0.isNumber || $0 == " "
-                } == true)
-            || (trimmedUpper.hasSuffix("R")
-                && trimmedUpper.dropLast(1).last.map {
-                    $0.isNumber || $0 == " "
-                } == true) {
-            return "ZAR"
-        }
-        if trimmedUpper == "RP"
-            || (trimmedUpper.hasPrefix("RP")
-                && trimmedUpper.dropFirst(2).first.map {
-                    $0.isNumber || $0 == " "
-                } == true)
-            || (trimmedUpper.hasSuffix("RP")
-                && trimmedUpper.dropLast(2).last.map {
-                    $0.isNumber || $0 == " "
-                } == true) {
-            return "IDR"
-        }
         if trimmedUpper == "RM"
             || (trimmedUpper.hasPrefix("RM")
                 && trimmedUpper.dropFirst(2).first.map {
@@ -10435,120 +7675,14 @@ enum StatementImporter {
                       "AED", "KWD", "BHD", "OMR", "SEK", "NOK", "DKK",
                       "PLN", "CZK", "HUF", "TRY", "ZAR", "MXN", "BRL",
                       "SAR", "QAR", "LKR", "PKR", "BDT", "MMK", "KHR",
-                      "BND",
-                      // Round239：英文長名 token
-                      // （見 currencyCode），排淨
-                      // R 之前，唔加成欄唔合格。
-                      "AUSTRALIAN DOLLARS",
-                      "AUSTRALIAN DOLLAR",
-                      "CANADIAN DOLLARS",
-                      "CANADIAN DOLLAR",
-                      "SINGAPORE DOLLARS",
-                      "SINGAPORE DOLLAR",
-                      "NEW ZEALAND DOLLARS",
-                      "NEW ZEALAND DOLLAR",
-                      "PHILIPPINE PESOS",
-                      "PHILIPPINE PESO",
-                      "INDONESIAN RUPIAH", "RUPIAH",
-                      "VIETNAMESE DONG",
-                      "INDIAN RUPEES", "INDIAN RUPEE",
-                      // Round243：其餘英文長名
-                      // token（見 currencyCode），
-                      // 排淨 R 之前唔好剝爛長名。
-                      "POLISH ZLOTYS", "POLISH ZLOTY",
-                      "CZECH KORUNAS", "CZECH KORUNA",
-                      "HUNGARIAN FORINTS",
-                      "HUNGARIAN FORINT", "FORINTS",
-                      "FORINT", "TURKISH LIRAS",
-                      "TURKISH LIRA",
-                      "SOUTH AFRICAN RANDS",
-                      "SOUTH AFRICAN RAND",
-                      "BRAZILIAN REAIS",
-                      "BRAZILIAN REAL",
-                      "CAMBODIAN RIELS",
-                      "CAMBODIAN RIEL",
-                      "SWISS FRANCS", "SWISS FRANC",
-                      "TAIWAN DOLLARS",
-                      "TAIWAN DOLLAR",
-                      "MALAYSIAN RINGGITS", "MALAYSIAN RINGGIT",
-                      "THAI BAHTS", "THAI BAHT", "SOUTH KOREAN WONS", "SOUTH KOREAN WON",
-                      "JAPANESE YENS", "JAPANESE YEN", "CHINESE YUANS", "CHINESE YUAN",
-                      "BRITISH POUNDS",
-                      "BRITISH POUND",
-                      "POUND STERLING",
-                      "HONG KONG DOLLARS",
-                      "HONG KONG DOLLAR",
-                      "MACANESE PATACAS",
-                      "MACANESE PATACA",
-                      "BANGLADESHI TAKAS",
-                      "BANGLADESHI TAKA",
-                      "MYANMAR KYATS", "MYANMAR KYAT",
-                      "波蘭茲羅提", "波兰兹罗提",
-                      "HK$", "US$", "NT$", "MOP$", "NZ$",
+                      "BND", "HK$", "US$", "NT$", "MOP$", "NZ$",
                       "S$", "A$", "C$", "RM", "$", "¥", "€", "£",
-                      "₩", "฿", "₹", "₱", "₫", "₺", "RP", "ZŁ", "KČ", "FT",
-                      "茲羅提", "兹罗提", "捷克克朗", "里拉",
-                      "匈牙利福林", "福林", "R$",
-                      "巴西雷亞爾", "雷亞爾",
-                      // Round203：R／蘭特（見上）；R$ 排
-                      // R 之前，唔好將 R$100 剝剩 $100。
-                      "南非蘭特", "蘭特", "R",
-                      // Round207：迪拉姆（見上）；長名
-                      // 排短名之前，唔好剝剩「阿聯酋」。
-                      "阿聯酋迪拉姆", "迪拉姆", "DIRHAMS",
-                      "DIRHAM",
-                      // Round211：៛／瑞爾（見上）。
-                      "៛", "柬埔寨瑞爾", "瑞爾", "RIELS",
-                      "RIEL",
-                      // Round215：৳／塔卡（見上）。
-                      "৳", "孟加拉塔卡", "塔卡", "TAKAS",
-                      "TAKA",
-                      "港幣", "港币", "港元",
+                      "₩", "฿", "₹", "₱", "港幣", "港币", "港元",
                       "日圓", "日元", "人民幣", "人民币",
                       "歐元", "欧元", "英鎊", "英镑", "韓元", "韩元",
                       "泰銖", "泰铢", "澳門幣", "澳门币", "澳元",
                       "加元", "新加坡元", "新台幣", "新台币",
                       "台幣", "台币", "令吉", "紐元", "纽元",
-                      // Round219：緬元／kyat（見上）；
-                      // 排「元」之前，唔好剝剩「緬」。
-                      "緬甸元", "緬元", "緬幣", "KYATS",
-                      "KYAT",
-                      // Round223：汶萊元／brunei
-                      // dollar（見上）；排「元」之前，
-                      // 唔好剝剩「汶萊」。
-                      "汶萊元", "文萊元", "汶萊幣", "汶幣",
-                      "BRUNEI DOLLARS", "BRUNEI DOLLAR",
-                      // Round227：同上，長名排淨
-                      // 「盧比」之前。
-                      "斯里蘭卡盧比", "斯里兰卡卢比",
-                      "SRI LANKA RUPEES",
-                      "SRI LANKA RUPEE",
-                      "巴基斯坦盧比", "巴基斯坦卢比",
-                      "PAKISTAN RUPEES",
-                      "PAKISTAN RUPEE",
-                      "印度盧比", "盧比", "卢比",
-                      // Round235：長名貨幣 token
-                      // （見 currencyCode），唔加
-                      // 成欄唔合格跳過。
-                      "瑞典克朗", "SWEDISH KRONAS",
-                      "SWEDISH KRONA", "挪威克朗",
-                      "NORWEGIAN KRONER",
-                      "NORWEGIAN KRONE", "丹麥克朗",
-                      "丹麦克朗", "DANISH KRONER",
-                      "DANISH KRONE", "科威特第納爾",
-                      "科威特第纳尔",
-                      "KUWAITI DINARS", "KUWAITI DINAR",
-                      "巴林第納爾", "巴林第纳尔",
-                      "BAHRAINI DINARS",
-                      "BAHRAINI DINAR", "阿曼里亞爾",
-                      "阿曼里亚尔", "OMANI RIALS",
-                      "OMANI RIAL", "沙特里亞爾",
-                      "沙地里亞爾", "沙特里亚尔",
-                      "SAUDI RIYALS", "SAUDI RIYAL",
-                      "卡塔爾里亞爾", "卡塔尔里亚尔",
-                      "QATARI RIYALS", "QATARI RIYAL",
-                      "墨西哥比索", "MEXICAN PESOS",
-                      "MEXICAN PESO",
                       "元", "圓", "円", ",", " ", "'"] {
             amountCheck = amountCheck.replacingOccurrences(of: token, with: "")
         }
@@ -10621,11 +7755,8 @@ enum StatementImporter {
         let incomeWords: Set<String> = [
             "cr", "credit", "deposit", "deposits", "refund",
             "refunds", "income", "incomes", "moneyin", "in",
-            "salary", "salaries", "wages", "interest", "dividend",
-            "dividends", "bonus", "cashback", "rebate",
             "貸方", "贷方", "貸", "贷", "收入", "存款", "存入",
-            "入款", "入賬", "入帳", "收入退款", "薪金", "工資",
-            "工资", "利息", "股息", "獎金", "奖金", "回贈", "回赠"
+            "入款", "入賬", "入帳", "收入退款"
         ]
         if expenseWords.contains(compact) { return .expense }
         if incomeWords.contains(compact) { return .income }
@@ -10894,16 +8025,6 @@ enum StatementImporter {
         }
         guard let finalAmount = amount else { return nil }
 
-        // P1: an explicit currency column we cannot recognise must not
-        // silently become HKD. Reject the row (counted as skipped).
-        if let currencyIndex = header.currency, currencyIndex < fields.count {
-            let rawCurrency = fields[currencyIndex]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !rawCurrency.isEmpty,
-               currencyCode(from: rawCurrency) == nil {
-                return nil
-            }
-        }
         var detectedCurrency = "HKD"
         if let currencyIndex = header.currency, currencyIndex < fields.count,
            let found = currencyCode(from: fields[currencyIndex]) {
@@ -10943,20 +8064,6 @@ enum StatementImporter {
             .folding(options: [.widthInsensitive], locale: nil)
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        // P1: cancelled/failed/void/declined/reversed rows never moved
-        // money — skip them outright instead of importing as pending
-        // that could later be confirmed. Hold/authorized/processing
-        // stay pending via the status mapping below (not confirmed).
-        let compactStatus = statusText.filter { !$0.isWhitespace }
-        let deadStatusMarkers = [
-            "cancelled", "canceled", "cancel", "failed", "failure",
-            "void", "voided", "declined", "reversed", "reversal",
-            "chargeback", "已取消", "取消", "失敗", "失败", "作廢",
-            "作废", "退回", "沖正", "冲正", "拒付"
-        ]
-        if deadStatusMarkers.contains(where: { compactStatus.contains($0) }) {
-            return nil
-        }
         let cashbackValue = header.cashback.flatMap { index -> Double? in
             guard index < fields.count else { return nil }
             return amountValue(from: fields[index])?.value
@@ -16649,14 +13756,15 @@ enum LocalAIAnswer {
         // 同戶口頁可以差一筆轉出外部嘅錢。
         if isNetAssetsQuestion(query) {
             let balances = AccountBalanceCalculator.balances(transactions: transactions, referenceDate: now)
-            // Round158 fuzz：同戶口頁 totals() 一把尺（未飽和
-            // Double 加總），唔好飽和逐個加次序依賴。
-            let balanceTotals = AccountBalanceCalculator.totals(
-                balances: balances)
-            let netAssets = balanceTotals.netMinor
+            let netAssets = balances.reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
             if query.contains("總資產") || query.contains("total assets") {
-                let assets = balanceTotals.assetsMinor
-                let liabilities = balanceTotals.liabilitiesMinor
+                let assets = balances.filter { $0.balanceMinor > 0 }
+                    .reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
+                let liabilities = balances.filter { $0.balanceMinor < 0 }
+                    .reduce(0) {
+                        FeatureStore.saturatingAddMinor(
+                            $0, FeatureStore.saturatingSubtractMinor(0, $1.balanceMinor))
+                    }
                 if en {
                     return "Total assets " + FeatureStore.maskedBalanceText(assets)
                         + ", liabilities " + FeatureStore.maskedBalanceText(liabilities)
@@ -16704,10 +13812,12 @@ enum LocalAIAnswer {
                 return "帳目入面冇「" + unknown + "」呢個戶口，答唔到佢嘅結餘。你可以問我淨資產，或者喺戶口頁核對戶口名。"
             }
             let balances = AccountBalanceCalculator.balances(transactions: transactions, referenceDate: now)
-            let balanceTotals = AccountBalanceCalculator.totals(
-                balances: balances)
-            let netAssets = balanceTotals.netMinor
-            let liabilities = balanceTotals.liabilitiesMinor
+            let netAssets = balances.reduce(0) { FeatureStore.saturatingAddMinor($0, $1.balanceMinor) }
+            let liabilities = balances.filter { $0.balanceMinor < 0 }
+                .reduce(0) {
+                    FeatureStore.saturatingAddMinor(
+                        $0, FeatureStore.saturatingSubtractMinor(0, $1.balanceMinor))
+                }
             if en {
                 return "Your total balance (net assets) is " + FeatureStore.maskedBalanceText(netAssets)
                     + (liabilities > 0 ? ", with liabilities of " + FeatureStore.maskedBalanceText(liabilities) : "") + "."
@@ -16729,8 +13839,12 @@ enum LocalAIAnswer {
             || query.contains("due date") {
             let balances = AccountBalanceCalculator.balances(
                 transactions: transactions, referenceDate: now)
-            let liabilities = AccountBalanceCalculator.totals(
-                balances: balances).liabilitiesMinor
+            let liabilities = balances.filter { $0.balanceMinor < 0 }
+                .reduce(0) {
+                    FeatureStore.saturatingAddMinor(
+                        $0, FeatureStore.saturatingSubtractMinor(
+                            0, $1.balanceMinor))
+                }
             if en {
                 return liabilities > 0
                     ? "You currently owe " + FeatureStore.maskedBalanceText(liabilities) + " in total (negative account balances). For exact due dates, check the credit card repayment reminders."
@@ -16857,15 +13971,9 @@ enum LocalAIAnswer {
         // 停用同收入規則唔計），唔好將年費當月費。
         if isSubscriptionQuestion(query) {
             let monthlyRuleTotal = SubscriptionDueDate.monthlyTotalMinor(rules: FeatureStore.recurringRules)
-            let ruleCount = FeatureStore.recurringRules.filter {
-                $0.enabled && $0.isExpenseRule
-                    && !SubscriptionDueDate.isHiddenAccountRule($0)
-            }.count
+            let ruleCount = FeatureStore.recurringRules.filter { $0.enabled && $0.isExpenseRule }.count
             let subscriptionSpent = scoped
-                .filter { $0.category == .subscription && $0.direction == .expense
-                    && !AccountBalanceCalculator.isHiddenAccount(
-                        AccountBalanceCalculator.isBlankAccountName($0.accountName)
-                            ? "現金" : $0.accountName) }
+                .filter { $0.category == .subscription && $0.direction == .expense }
                 .reduce(0) {
                     FeatureStore.saturatingAddMinor($0, FeatureStore.convertedMinor(for: $1))
                 }
@@ -17446,61 +14554,15 @@ struct WatchExpensePayload: Equatable {
         // Round55 fuzz3：貨幣變體（全形「ＪＰＹ」／零寬夾雜）
         // 以前認唔到靜靜當 HKD 入帳，金額差成廿倍；用
         // CurrencyMinorUnits.normalizedCode 同全 app 同一把尺。
-        // Round155：貨幣欄有值但認唔到（損壞／偽造
-        // payload 寫「JPX」）以前靜靜當 HKD——Watch
-        // 畫面照 JPY 入數，入帳變 HKD 差成廿倍，同上面
-        // 型別錯成份拒同一道理。缺欄／空字串（舊版）
-        // 先當 HKD；有值認唔到回 nil，Watch 保留金額。
-        // Round163：貨幣欄存在但淨係空白／零寬（損壞
-        // payload）以前正規化變空、跌返 HKD 靜靜入帳——
-        // Watch 畫面係 JPY 嗰陣金額差成廿倍，同「JPX」
-        // 認唔到成份拒同一道理。缺欄／真空字串（舊版）
-        // 先當 HKD。
-        let rawCurrencyText = payload["watchCurrency"] as? String
         let rawCurrency = CurrencyMinorUnits.normalizedCode(
-            rawCurrencyText ?? "HKD")
-        if let rawCurrencyText, !rawCurrencyText.isEmpty,
-           rawCurrency.isEmpty {
-            return nil
-        }
-        // Round179：Watch 貨幣符號寫法（"HK$"／"¥"／
-        // "€"／"S$"／「港幣」，其他工具轉手／顯示貨幣
-        // 寫成符號）以前 normalizedCode 認唔到做代碼，
-        // 成份 payload 拒絕、Watch 金額入唔到帳；月結
-        // 單／Ching／備份一早認符號。代碼認唔到先經
-        // Ching 正規化再查白名單；真未知（"JPX"）照舊
-        // 成份拒，唔靜靜當 HKD。
-        let symbolCurrency = ChingCSVImporter
-            .normalizedCurrencyCode(rawCurrencyText ?? "")
-        let resolvedCurrency = supportedCurrencies
-            .contains(rawCurrency)
-            ? rawCurrency : symbolCurrency
-        if !rawCurrency.isEmpty,
-           !supportedCurrencies.contains(resolvedCurrency) {
-            return nil
-        }
-        let currencyCode = supportedCurrencies.contains(resolvedCurrency) ? resolvedCurrency : "HKD"
-        // Round155：商戶欄存在但型別唔啱（數字／Bool）
-        // 以前 as? String 失敗靜靜用「Apple Watch」入帳，
-        // 同貨幣型別錯成份拒唔一致；缺欄先用預設名。
-        if let merchantValue = payload["watchMerchant"],
-           !(merchantValue is String) {
-            return nil
-        }
+            payload["watchCurrency"] as? String ?? "HKD")
+        let currencyCode = supportedCurrencies.contains(rawCurrency) ? rawCurrency : "HKD"
         // Round55 fuzz3：淨不可見商戶以前原樣入帳（睇唔到
         // 名嘅待確認），夾換行／雙向控制亦原樣存；同通知
         // 顯示名同一把清洗，實質空白用返 "Apple Watch"。
-        // Round167：商戶封頂 60 以前令頭 60 字相同、
-        // 之後先唔同嘅兩個商戶（同 ID 碰撞／改名重試）
-        // 截到一模一樣，isRetryMatch 當真重試回
-        // duplicate，第二筆靜靜唔見。封頂跟匯入商戶
-        // 上限 500，正常 Watch 商戶名遠低過，防重
-        // 身份唔再俾截斷食走尾段。
-        let sanitizedMerchant = NotificationHelper
-            .sanitizedDisplayName(
-                payload["watchMerchant"] as? String ?? "")
-        let merchant = sanitizedMerchant
-            .map { String($0.prefix(500)) } ?? "Apple Watch"
+        let merchant = NotificationHelper.sanitizedDisplayName(
+            payload["watchMerchant"] as? String ?? "")
+            .map { String($0.prefix(60)) } ?? "Apple Watch"
         // Round55 fuzz3：ID 夾零寬／全形（複製貼上常見）
         // 以前驗證失敗，每次重試都俾新 UUID 做 fingerprint，
         // phone 防重失效、同一筆入兩次。而家先剝不可見＋
@@ -17511,25 +14573,6 @@ struct WatchExpensePayload: Equatable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let validID = !rawID.isEmpty && rawID.count <= 64
             && rawID.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
-        // Round175：Watch ID 係 UUID 變體寫法（"{...}"／
-        // "urn:uuid:..."／連字號前後夾空格，複製貼上／
-        // 其他工具轉手常見）以前 validID 唔過，行穩定
-        // hash 砌另一條 fingerprint——同一筆重試換個
-        // 寫法就入第二筆，防重失效（同 Round71 UUID
-        // 大小寫變體同一類）。認得係 UUID 變體就
-        // canonical 做大階 uuidString，同正常寫法同一
-        // fingerprint；非 UUID 變體照舊行 hash。
-        let uuidVariantID: String? = {
-            var text = rawID
-            if text.lowercased().hasPrefix("urn:uuid:") {
-                text = String(text.dropFirst("urn:uuid:".count))
-            }
-            if text.hasPrefix("{"), text.hasSuffix("}") {
-                text = String(text.dropFirst().dropLast())
-            }
-            text = text.filter { !$0.isWhitespace }
-            return UUID(uuidString: text)?.uuidString
-        }()
         // Round71 fuzz4：UUID 大小寫變體（全形摺疊／複製
         // 貼上變細階）以前砌出唔同 fingerprint，同一筆
         // 重試入兩次。認得係 UUID 就 canonical 做大階
@@ -17542,19 +14585,12 @@ struct WatchExpensePayload: Equatable {
         // 自己；真係冇 ID（舊版／空字串）先俾新 UUID，
         // 唔好唔同筆共用同一空 ID 互相食咗。
         let canonicalID: String
-        if let uuidVariantID {
-            canonicalID = uuidVariantID
-        } else if validID {
+        if validID {
             canonicalID = UUID(uuidString: rawID)?.uuidString
                 ?? rawID
         } else if rawID.isEmpty,
                   payload["watchExpenseID"] == nil
-                    || (payload["watchExpenseID"] as? String) == "" {
-            // Round163：ID 存在但淨係空白／零寬以前同缺欄
-            // 一樣每次俾新 UUID——回覆唔見咗重試就入第二
-            // 筆，防重失效。真缺欄／真空字串（舊版）先俾
-            // 新 UUID；空白 ID 行下面穩定 hash，同一
-            // payload 重試對得返自己。
+                    || payload["watchExpenseID"] is String {
             canonicalID = UUID().uuidString
         } else {
             canonicalID = "id-" + NotificationHelper
@@ -17563,22 +14599,7 @@ struct WatchExpensePayload: Equatable {
                         payload["watchExpenseID"] ?? "")
                     : rawID)
         }
-        // Round171：商戶超過 500 字嗰陣顯示名截到 500，
-        // 頭 500 字相同、尾段先唔同嘅兩個商戶（同 ID
-        // 碰撞／改名重試）截完一模一樣，isRetryMatch
-        // 當真重試回 duplicate，第二筆靜靜唔見（同
-        // Round167 60 字截斷同一漏網，500 封頂之後
-        // 仍然存在）。超長商戶嘅 fingerprint 加全名
-        // 身份 hash：同一全名重試砌返同一 fingerprint
-        // 照去重，尾段唔同就係另一筆入新帳；正常長度
-        // fingerprint 不變，舊筆照對得返。
-        var fingerprint = "watch-" + canonicalID
-        if let sanitizedMerchant,
-           sanitizedMerchant.count > 500 {
-            fingerprint += "-m" + NotificationHelper
-                .stableHashHex(LedgerSearch.identityKey(
-                    sanitizedMerchant))
-        }
+        let fingerprint = "watch-" + canonicalID
         return WatchExpensePayload(amountMinor: amountMinor, currencyCode: currencyCode,
                                    merchant: merchant, fingerprint: fingerprint)
     }
@@ -17768,16 +14789,8 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
                         $0.fingerprint == candidate
                     }
                 )
-                // Round151：候選指紋 fetch 失敗唔可以當
-                // 「冇呢筆」照入——以前跌做空陣列，同一 ID
-                // 重試（回覆唔見咗）喺 fetch 暫時失敗嗰陣
-                // 入多一筆，防重失效。讀唔到就回失敗，
-                // Watch 保留金額用同一 ID 重試。
-                guard let existing = try? context.fetch(descriptor)
-                else {
-                    reply?(["ok": false])
-                    return
-                }
+                let existing = (try? context.fetch(descriptor))
+                    ?? []
                 if existing.isEmpty {
                     fingerprint = candidate
                     break

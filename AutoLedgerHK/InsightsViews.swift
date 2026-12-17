@@ -108,12 +108,6 @@ enum TrendCalculator {
 
     /// 週一做一週起點。
     static func mondayOfWeek(containing date: Date, calendar: Calendar = .current) -> Date {
-        // Round206 fuzz：NaN／inf 日期（損壞備份／直入）以前
-        // 週起點跟住 NaN，趨勢／預算／每週卡窗口全部對唔上
-        // 任何交易靜靜變零；壞值跌今日嗰週，同 web mondayOf
-        // round206 一把尺。
-        let date = date.timeIntervalSinceReferenceDate.isFinite
-            ? date : Date()
         let day = calendar.startOfDay(for: date)
         let weekday = calendar.component(.weekday, from: day) // 1 = 星期日
         let daysFromMonday = (weekday + 5) % 7
@@ -133,13 +127,6 @@ enum TrendCalculator {
         // 會 Int overflow crash；窗口最多去返 1200 個（月粒度
         // =100 年），再舊都冇數據意義。
         let offset = max(-1200, min(0, windowOffset))
-        // Round210 fuzz：referenceDate NaN／inf 以前日粒度
-        // startOfDay 跟住 NaN、月粒度 components 全 nil，
-        // 趨勢窗口成個 NaN 靜靜變零（週粒度 mondayOfWeek
-        // round206 已修、日／月漏咗）；壞值跌今日窗口。
-        let referenceDate =
-            referenceDate.timeIntervalSinceReferenceDate.isFinite
-            ? referenceDate : Date()
         switch granularity {
         case .day:
             let today = calendar.startOfDay(for: referenceDate)
@@ -164,13 +151,6 @@ enum TrendCalculator {
         index: Int,
         calendar: Calendar = .current
     ) -> (start: Date, end: Date) {
-        // Round218 fuzz：windowStart 非有限直入以前
-        // calendar 加法回 nil 跌返原 NaN，bucket start／end
-        // 成個 NaN 標籤／入桶全錯（windowStart() round210
-        // 已守、bucketRange 直入漏咗）；壞值跌今日起點。
-        let windowStart = windowStart
-            .timeIntervalSinceReferenceDate.isFinite
-            ? windowStart : calendar.startOfDay(for: Date())
         // Overnight round34：index 極端值乘 7 overflow crash，夾住。
         let index = max(-12000, min(12000, index))
         switch granularity {
@@ -288,29 +268,8 @@ enum TrendCalculator {
         // Round78 fuzz6：總額／平均／最高全部跟未飽和
         // Double——以前 total 飽和逐 bucket 加，退款 bucket
         // 排尾同排頭總額唔同；最高同額飽和跟次序揀。
-        // Round186 fuzz：一個 bucket doubleTotal 損壞成 NaN
-        // 以前毒死成個總額／平均（saturatingInt(NaN)=0，
-        // 其他 bucket 有數都出 0），maxBucket 首項係 NaN
-        // 嗰陣比較永遠 false 揀唔走。同 CategoryBudgets
-        // round178 NaN 守衛一把尺：NaN 當 0，±inf 照飽和。
-        let sanitized: (TrendBucket) -> Double = {
-            // Round198 fuzz：+inf 同 -inf bucket 並存以前
-            // doubleTotal=inf+(-inf)=NaN，總額飽和做 0、
-            // doubleAverage 出 NaN（平均線比例跟住爛），
-            // 有限 bucket 都救唔返。同 totals round190
-            // 一把尺只夾 ±inf 到 ±Int.max 量級，有限
-            // 大額照留，單邊 inf 照飽和 Int.max。
-            if $0.effectiveDoubleTotal.isNaN { return 0 }
-            if $0.effectiveDoubleTotal == .infinity {
-                return Double(Int.max)
-            }
-            if $0.effectiveDoubleTotal == -.infinity {
-                return Double(Int.min)
-            }
-            return $0.effectiveDoubleTotal
-        }
         let doubleTotal = buckets.reduce(0.0) {
-            $0 + sanitized($1)
+            $0 + $1.effectiveDoubleTotal
         }
         let total = FeatureStore.saturatingInt(fromDouble: doubleTotal)
         // Overnight round22：total 飽和到 Int.max 嗰陣
@@ -327,7 +286,8 @@ enum TrendCalculator {
         var maxBucket: TrendBucket? = nil
         for bucket in buckets {
             if let current = maxBucket {
-                if sanitized(bucket) > sanitized(current) {
+                if bucket.effectiveDoubleTotal
+                    > current.effectiveDoubleTotal {
                     maxBucket = bucket
                 }
             } else {
@@ -408,32 +368,20 @@ enum BudgetCalculator {
         doubleWeekSpentMinor: Double? = nil,
         doubleTodaySpentMinor: Double? = nil
     ) -> Result {
-        // Round214 fuzz：referenceDate 非有限以前
-        // daysInMonth 跌 30、dayOfMonth 壞值令剩餘日數
-        // 亂、週窗口 mondayOfWeek round206 跌今日但
-        // 月份日數跟 NaN，兩邊對唔上；壞值跌今日。
-        let referenceDate = referenceDate
-            .timeIntervalSinceReferenceDate.isFinite
-            ? referenceDate : Date()
         // Overnight round34：負月預算（損壞 defaults／備份）以前
         // 計出負週／日預算兼 remaining 更負；冇預算就係 0。
         let monthlyBudgetMinor = max(0, monthlyBudgetMinor)
         // Round142 fuzz：未飽和已花 NaN 以前令 remaining／
         // 日預算變 0、percent 出「nan%」、超支判斷當冇事；
         // inf 就 percent 出「inf%」。NaN 跌返飽和 Int 已花，
-        // ±inf 夾 Int.max 量級。
-        // Round150 fuzz：有限但 >Int.max 嘅真額（round146
-        // 92,300 筆封頂額嗰種）以前一齊夾走，日預算每日要
-        // 慳返嘅數少一半、percent 夾細，同 round78/91
-        // 「未飽和跟真額」原則打架。有限照留，顯示先飽和。
+        // 有限夾喺 Int.max 量級（顯示本身一早飽和）。
         func sanitizedSpent(_ value: Double?,
                             fallback: Int) -> Double {
             guard let value, !value.isNaN else {
                 return Double(fallback)
             }
-            if value == .infinity { return Double(Int.max) }
-            if value == -.infinity { return Double(Int.min) }
-            return value
+            return min(Double(Int.max),
+                       max(Double(Int.min), value))
         }
         let doubleMonthSpentMinor = sanitizedSpent(
             doubleMonthSpentMinor, fallback: monthSpentMinor)
@@ -497,12 +445,6 @@ enum BudgetCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Result {
-        // Round214：同純邏輯版一把尺，壞 referenceDate
-        // 跌今日，唔好 monthStart 跌 todayStart 但
-        // weekStart／todayStart 跟 NaN 各行各路。
-        let referenceDate = referenceDate
-            .timeIntervalSinceReferenceDate.isFinite
-            ? referenceDate : Date()
         let budgetHKD = UserDefaults.standard.double(forKey: "monthlyBudgetHKD")
         // Round7：共用 budgetDisplayMinor（四捨五入＋封頂）——以前
         // 損壞備份嘅天文數字預算會令 Int() 溢出 crash 統計頁。
@@ -527,13 +469,10 @@ enum BudgetCalculator {
                   transaction.direction == .expense else { continue }
             // Round136 效能：只換算入到今月／今週／今日嘅
             // 支出，成個歷史舊支出唔好逐筆 convertedMinor。
-            // P1: future-dated rows must not hijack budget spent.
             let inMonth = transaction.createdAt >= monthStart
                 && transaction.createdAt < nextMonthStart
-                && transaction.createdAt <= referenceDate
             let inWeek = transaction.createdAt >= weekStart
                 && transaction.createdAt < tomorrowStart
-                && transaction.createdAt <= referenceDate
             let inToday = transaction.createdAt >= todayStart
                 && transaction.createdAt < tomorrowStart
             guard inMonth || inWeek || inToday else { continue }
@@ -556,7 +495,7 @@ enum BudgetCalculator {
         )
     }
 
-    /// 進度比例（0...1 夾好俾進度條用；預算 ≤ 0 而已花 >0 填滿，見下）。
+    /// 進度比例（0...1 夾好俾進度條用；預算 ≤ 0 時回 0）。
     static func progressFraction(spentMinor: Int, budgetMinor: Int) -> Double {
         progressFraction(
             doubleSpentMinor: Double(spentMinor),
@@ -569,49 +508,11 @@ enum BudgetCalculator {
     static func progressFraction(
         doubleSpentMinor: Double, budgetMinor: Int
     ) -> Double {
-        // Round150 fuzz：+inf 已花以前回 0（條空咗扮未用），
-        // 爆晒應該填滿；NaN／-inf 先回 0。
-        // Round162 fuzz：預算啱啱 0（已花＝月預算令日預算
-        // 歸零／週預算捨入做 0）但已花 >0 以前回 0，條
-        // 空咗扮未用（web round154 零 cap 已填滿、負預算
-        // budgetRow 一早填滿，唯獨零漏咗）。cap ≤0 而
-        // 已花 >0 即爆晒填滿；已花 ≤0 先回 0。
-        guard !doubleSpentMinor.isNaN else { return 0 }
-        guard budgetMinor > 0 else {
-            return doubleSpentMinor > 0 ? 1 : 0
+        guard budgetMinor > 0, doubleSpentMinor.isFinite else {
+            return 0
         }
-        if doubleSpentMinor == .infinity { return 1 }
         return min(1.0, max(
             0.0, doubleSpentMinor / Double(budgetMinor)))
-    }
-
-    /// Round166 fuzz：預算行超支色判定。以前 budgetMinor
-    /// <= 0 一律紅——日預算啱啱歸零、今日未花（或者淨
-    /// 退款）嗰陣條空咗但顏色紅，睇落似爆晒。負預算
-    /// （本月已超支）照紅；零預算要已花 >0 先紅；正預算
-    /// 已花 >= 預算（100%）紅，同舊行為一致。NaN 唔紅。
-    static func isOverCap(
-        doubleSpentMinor: Double, budgetMinor: Int
-    ) -> Bool {
-        guard !doubleSpentMinor.isNaN else { return false }
-        if budgetMinor < 0 { return true }
-        if budgetMinor == 0 { return doubleSpentMinor > 0 }
-        return doubleSpentMinor >= Double(budgetMinor)
-    }
-
-    /// Round170 fuzz：預算使用 % 文字共用一把尺。AI hero
-    /// round154 已夾 0...Int.max（淨退款負 %／有限大額除
-    /// 細預算 inf%），但同一版 stat card「預算使用」漏咗，
-    /// 照出「-13%」／「inf%」。NaN 當 0、預算 <=0 回 0
-    /// （caller 出「未設定」），同分類預算 percent 一把尺。
-    static func usedPercent(
-        doubleSpentMinor: Double, budgetMinor: Int
-    ) -> Double {
-        guard budgetMinor > 0,
-              !doubleSpentMinor.isNaN else { return 0 }
-        return max(0, min(
-            doubleSpentMinor / Double(budgetMinor) * 100.0,
-            Double(Int.max)))
     }
 }
 
@@ -1722,22 +1623,10 @@ struct WeeklySavingsSummary: Equatable {
     /// 今週比上週變化比例；上週零支出時 nil。
     var weekChangeRatio: Double? {
         let last = effectiveDoubleLastWeek
-        guard last > 0, last.isFinite,
-              effectiveDoubleThisWeek.isFinite else { return nil }
+        guard last > 0 else { return nil }
         // Round67 fuzz5：差額用 Double 計。Round78：分子
         // 分母都用未飽和總額，唔好飽和咗先除。
-        // Round174 fuzz：上週 1 仙、今週大額嗰陣比例天文
-        // 數字，changeText 出「▲ 100000000000%」撐爆版面；
-        // NaN／inf 總額出「nan%／inf%」。同 usedPercent
-        // round170 一把尺夾到顯示 % 唔過 Int.max。
-        let ratio = (effectiveDoubleThisWeek - last) / last
-        guard ratio.isFinite else {
-            return ratio > 0
-                ? Double(Int.max) / 100.0
-                : -Double(Int.max) / 100.0
-        }
-        return max(-Double(Int.max) / 100.0,
-                   min(ratio, Double(Int.max) / 100.0))
+        return (effectiveDoubleThisWeek - last) / last
     }
 }
 
@@ -1747,13 +1636,6 @@ enum WeeklySavingsCalculator {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> WeeklySavingsSummary {
-        // Round222 fuzz：referenceDate 非有限以前 mondayOfWeek
-        // （round206 已守）跌今日、但 todayStart／monthStart
-        // 跟 NaN，今週窗口同月份樣本對唔上靜靜變零；同
-        // BudgetCalculator round214 一把尺壞值跌今日。
-        let referenceDate = referenceDate
-            .timeIntervalSinceReferenceDate.isFinite
-            ? referenceDate : Date()
         let todayStart = calendar.startOfDay(for: referenceDate)
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
         let thisWeekStart = TrendCalculator.mondayOfWeek(containing: referenceDate, calendar: calendar)
@@ -1829,8 +1711,7 @@ enum WeeklySavingsCalculator {
             if date >= lastWeekStart, date < lastWeekElapsedEnd {
                 lastWeek += doubleMinor
             }
-            if date >= monthStart, date < nextMonthStart,
-               date < tomorrowStart {
+            if date >= monthStart, date < nextMonthStart {
                 monthExpense += doubleMinor
                 // 分類身份判定：categoryRaw 寫法變體（「 訂閱 」／
                 // 「订阅」／"Subscriptions"，備份還原）以前 exact
@@ -1843,13 +1724,7 @@ enum WeeklySavingsCalculator {
                 // 「訂閱服務」／「Subscription.」以前呢度三個
                 // exact 變體認唔到，訂閱總額少計，但分類
                 // 總額嗰邊歸訂閱，兩張卡對唔上。
-                // P1 privacy: hidden-account subscriptions excluded
-                // from weekly card total/count.
                 if minor > 0,
-                   !AccountBalanceCalculator.isHiddenAccount(
-                       AccountBalanceCalculator.isBlankAccountName(
-                           transaction.accountName)
-                           ? "現金" : transaction.accountName),
                    LedgerStats.categoryIdentityMatch(
                        raw: transaction.categoryRaw)
                        == .subscription {
@@ -2217,15 +2092,13 @@ struct BudgetDayWeekMonthCardView: View {
                     budgetMinor: budgetMinor))
         let percentText = hideBalances ? "****"
             : (budgetMinor > 0
-                ? String(format: "%.0f%%", max(0, min(doubleSpentMinor / Double(budgetMinor) * 100, Double(Int.max)))) // Round154：淨退款 percent 以前出負數，同 web 夾 0 一把尺
+                ? String(format: "%.0f%%", doubleSpentMinor / Double(budgetMinor) * 100)
                 : "—")
         let barColor: Color = hideBalances
             ? Theme.accent
-            : (BudgetCalculator.isOverCap(
-                doubleSpentMinor: doubleSpentMinor,
-                budgetMinor: budgetMinor)
+            : (budgetMinor <= 0 || doubleSpentMinor >= Double(budgetMinor)
                 ? Theme.expense
-                : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income)) // Round166：零預算未花唔再紅條空扮爆晒
+                : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income))
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(title)

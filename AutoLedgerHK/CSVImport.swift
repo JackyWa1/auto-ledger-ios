@@ -32,80 +32,9 @@ enum CSVFieldGuard {
     static func isInvisiblePrefix(_ character: Character) -> Bool {
         character.unicodeScalars.allSatisfy { scalar in
             scalar.value <= 0x1F || scalar.value == 0x7F
-                // Round251：C1 控制同 C0 一樣守衛。
-                || (0x80...0x9F).contains(scalar.value)
                 || scalar.value == 0x00AD || scalar.value == 0x180E
                 || (0x200B...0x200F).contains(scalar.value)
                 || scalar.value == 0x2060 || scalar.value == 0xFEFF
-                // Round231：雙向控制／isolate／ALM／
-                // annotation（U+202A–202E、2066–2069、
-                // 061C、FFF9–FFFC）同變體選擇符喺公式
-                // 符號之前，以前唔算不可見前綴，匯出唔加
-                // 引號，試算表剝走照行公式（同 web
-                // _csvCell／unformula 同步）。
-                || (0x202A...0x202E).contains(scalar.value)
-                || (0x2066...0x2069).contains(scalar.value)
-                || scalar.value == 0x061C
-                || (0xFFF9...0xFFFC).contains(scalar.value)
-                || (0xFE00...0xFE0F).contains(scalar.value)
-                // Round235：CGJ（034F）、蒙古文
-                // FVS／分隔符（180B–180D／180F）、
-                // 不可見運算符（2061–2064）、廢棄
-                // 格式（206A–206F）喺公式符號之前
-                // 以前唔算不可見前綴（通知／AI 消毒
-                // 一早剝），匯出唔加引號、試算表剝
-                // 走照行公式（同 web _csvCell／
-                // unformula 同步）。
-                || scalar.value == 0x034F
-                || (0x180B...0x180D).contains(scalar.value)
-                || scalar.value == 0x180F
-                || (0x2061...0x2064).contains(scalar.value)
-                || (0x206A...0x206F).contains(scalar.value)
-                // Round243：Hangul／braille／Khmer
-                // filler、tag／變體補充（身份不可見
-                // 表 Round235 一早剝）喺公式符號之前
-                // 以前唔算不可見前綴，匯出唔加引號、
-                // 試算表剝走照行公式（同 web
-                // _csvCell／unformula 同步）。
-                || scalar.value == 0x115F
-                || scalar.value == 0x1160
-                || scalar.value == 0x3164
-                || scalar.value == 0xFFA0
-                || scalar.value == 0x2800
-                || scalar.value == 0x17B4
-                || scalar.value == 0x17B5
-                || (0xE0000...0xE007F).contains(scalar.value)
-                || (0xE0100...0xE01EF).contains(scalar.value)
-                // Round247：specials（FFF0–FFF8）、
-                // keycap（20E3）、shorthand／musical／
-                // egyptian format controls（1BCA0–
-                // 1BCA3／1D173–1D17A／13430–1343F）
-                // 喺公式符號之前以前唔算不可見前綴，
-                // 匯出唔加引號、試算表剝走照行公式
-                // （同 web _csvCell／unformula 同步）。
-                || (0xFFF0...0xFFF8).contains(scalar.value)
-                || scalar.value == 0x20E3
-                || (0x1BCA0...0x1BCA3).contains(scalar.value)
-                || (0x1D173...0x1D17A).contains(scalar.value)
-                || (0x13430...0x1343F).contains(scalar.value)
-                // Round255：noncharacters（FDD0–FDEF／
-                // FFFE／FFFF 及各 plane 尾）喺公式符號
-                // 之前以前唔算不可見前綴，匯出唔加引號、
-                // 試算表剝走照行公式（同 web 同步）。
-                || (0xFDD0...0xFDEF).contains(scalar.value)
-                || (scalar.value & 0xFFFE) == 0xFFFE
-// Round259：其餘 Unicode Cf 格式字元
-                // （0600–0605／06DD／070F／0890–0891／
-                // 08E2／110BD／110CD）以前唔剝——sender
-                // 夾呢啲字元同冇夾當唔同來源、真重複俾
-                // 跨來源合併食咗，CSV 公式前綴同理。
-                || (0x0600...0x0605).contains(scalar.value)
-                || scalar.value == 0x06DD
-                || scalar.value == 0x070F
-                || (0x0890...0x0891).contains(scalar.value)
-                || scalar.value == 0x08E2
-                || scalar.value == 0x110BD
-                || scalar.value == 0x110CD
         }
     }
 
@@ -118,11 +47,7 @@ enum CSVFieldGuard {
             rest = rest.dropFirst()
         }
         guard let first = rest.first else { return false }
-        // Round227：|／% 開頭同 =+-@ 一樣係試算表公式／
-        // DDE 向量（Round151 起記錄要同 web 同步，今輪
-        // 兩邊一齊加）；匯出加引號、匯入剝返一個，
-        // round-trip 不變，純數字照舊唔加。
-        return "=+-@|%".contains(first)
+        return "=+-@".contains(first)
     }
 
     /// 匯出：公式型（純數字除外）加前置單引號。
@@ -206,64 +131,6 @@ enum AmountTextNormalizer {
             case 0x0E50...0x0E59:
                 result.append(Character(
                     UnicodeScalar(scalar.value - 0x0E50 + 0x30)!))
-// Round259：其餘地區數字（老撾／高棉／
-            // 緬甸／藏文／蒙古文／印度各文／僧伽羅／
-            // 數學／分段數字，MMK／KHR 金額日常寫法）
-            // 以前認唔到——金額成行跳過／編號跌哨兵。
-            case 0x0ED0...0x0ED9:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0ED0 + 0x30)!))
-            case 0x17E0...0x17E9:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x17E0 + 0x30)!))
-            case 0x1040...0x1049:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x1040 + 0x30)!))
-            case 0x0F20...0x0F29:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0F20 + 0x30)!))
-            case 0x1810...0x1819:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x1810 + 0x30)!))
-            case 0x0A66...0x0A6F:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0A66 + 0x30)!))
-            case 0x0AE6...0x0AEF:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0AE6 + 0x30)!))
-            case 0x0B66...0x0B6F:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0B66 + 0x30)!))
-            case 0x0BE6...0x0BEF:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0BE6 + 0x30)!))
-            case 0x0C66...0x0C6F:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0C66 + 0x30)!))
-            case 0x0CE6...0x0CEF:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0CE6 + 0x30)!))
-            case 0x0DE6...0x0DEF:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x0DE6 + 0x30)!))
-            case 0x1D7CE...0x1D7D7:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x1D7CE + 0x30)!))
-            case 0x1D7D8...0x1D7E1:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x1D7D8 + 0x30)!))
-            case 0x1D7E2...0x1D7EB:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x1D7E2 + 0x30)!))
-            case 0x1D7EC...0x1D7F5:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x1D7EC + 0x30)!))
-            case 0x1D7F6...0x1D7FF:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x1D7F6 + 0x30)!))
-            case 0x1FBF0...0x1FBF9:
-                result.append(Character(
-                    UnicodeScalar(scalar.value - 0x1FBF0 + 0x30)!))
             case 0x066B: result.append(".")
             case 0x066C: result.append(",")
             case 0x2010, 0x2011, 0x2012, 0x2013, 0x2014,
@@ -339,13 +206,12 @@ enum AmountTextNormalizer {
         }
         var converted = token
         converted.replaceSubrange(lastComma...lastComma, with: ".")
-        let dotIndex = converted.lastIndex(of: ".")!
-        let headRange = converted.startIndex..<dotIndex
         converted = converted
             .replacingOccurrences(of: isEuropean ? "." : ",",
                                   with: "",
                                   options: [],
-                                  range: headRange)
+                                  range: converted.startIndex
+                                      ..< converted.lastIndex(of: ".")!)
         return text.replacingCharacters(in: range, with: converted)
     }
 }
@@ -472,26 +338,11 @@ struct ChingCSVRow: Identifiable {
     /// Round126 以前 v2 指紋（previousFingerprint 而家
     /// 係 v3 原始欄位版）；去重四代一齊查。
     var olderFingerprint: String = ""
-    /// Round163 以前 v2 指紋（previous 而家係 v4、
-    /// older 係 v3）；去重五代一齊查，唔好升 v5 就
-    /// 唔認舊庫 v2 筆再入同一檔變重複。
-    var oldestFingerprint: String = ""
-    /// Round167 以前 v2 指紋（previous 而家係 v5、
-    /// older 係 v4、oldest 係 v3）；去重六代一齊查，
-    /// 唔好升 v6 就唔認舊庫 v2 筆再入同一檔變重複。
-    var ancientFingerprint: String = ""
-    /// Round175 以前 v2 指紋（previous 而家係 v6、
-    /// older 係 v5、oldest 係 v4、ancient 係 v3）；
-    /// 去重七代一齊查，唔好升 v7 就唔認舊庫 v2 筆
-    /// 再入同一檔變重複。
-    var archaicFingerprint: String = ""
 
     /// 去重要查嘅全部指紋（新→舊，唔包空）。
     var allFingerprints: [String] {
         [fingerprint, previousFingerprint, olderFingerprint,
-         oldestFingerprint, ancientFingerprint,
-         archaicFingerprint, legacyFingerprint]
-            .filter { !$0.isEmpty }
+         legacyFingerprint].filter { !$0.isEmpty }
     }
 }
 
@@ -2230,15 +2081,6 @@ enum ChingCSVImporter {
                 continue
             }
             let hkdMinor = minorUnits(field(hkdCol), currencyCode: "HKD") ?? 0
-            // P1: unknown currency with no HKD equivalent would convert
-            // at a placeholder 1.0 rate; skip instead of guessing.
-            // Known = fallback rate table + normalised extra codes.
-            let knownCurrencyCodes = Set(FeatureStore.fallbackExchangeRates.keys)
-                .union(["RUB", "UAH", "KZT", "AZN", "GEL", "AMD", "LAK", "MNT"])
-            if !knownCurrencyCodes.contains(currencyCode), hkdMinor == 0 {
-                skippedCount += 1
-                continue
-            }
             let direction: TransactionDirection
             // Round64：中文 Type（收入／轉賬／轉帳）都要認，
             // 以前全部跌做支出，收入變支出、轉賬變支出。
@@ -2268,10 +2110,6 @@ enum ChingCSVImporter {
             switch typeKey {
             case "income", "incomes", "收入", "credit", "cr", "in",
                  "refund", "refunds", "退款", "收入退款",
-                 "salary", "salaries", "wages", "interest", "dividend",
-                 "dividends", "bonus", "cashback", "rebate",
-                 "薪金", "工資", "工资", "利息", "股息", "獎金",
-                 "奖金", "入賬", "入帳", "回贈", "回赠",
                  "deposit", "deposits", "存入", "存款":
                 direction = .income
             case "transfer", "transfers", "轉賬", "轉帳",
@@ -2367,62 +2205,13 @@ enum ChingCSVImporter {
                         in: .whitespacesAndNewlines)),
                 canonicalFields[9]
             ]
-            // Round163：v5 備註欄都行 identityKey——v4
-            // 分類／戶口／目的地／商戶全部身份 folding，
-            // 唯獨備註用原文（canonicalFields[9]），同一
-            // 檔備註簡體變繁體／大小寫／全形變體（銀行
-            // 改版／Excel 轉換）再匯入就成筆重複。v4／
-            // v3／v2／原文指紋保留做 previous／older／
-            // oldest／legacy，舊庫照擋再匯入。
-            var v5Fields = identityFields
-            v5Fields[9] = LedgerSearch.identityKey(
-                canonicalFields[9])
-            // Round167：v6 日期欄帶小數秒嗰陣計 epoch
-            // 毫秒——v5 日期淨計 epoch 秒（Int 截斷），
-            // 同一秒 .100 同 .900 兩筆真交易（ISO 小數秒
-            // 匯出）指紋撞埋，第二筆俾當重複靜靜食咗，
-            // 同月結單 v4 毫秒同一把尺。整秒日期維持
-            // 秒 part，舊檔寫法照撞得返；v5／v4／v3／v2／
-            // 原文保留做 previous／older／oldest／
-            // ancient／legacy 六代一齊查舊庫。
-            var v6Fields = v5Fields
-            let epoch = date.timeIntervalSince1970
-            if epoch != epoch.rounded() {
-                v6Fields[0] = "ms:"
-                    + String(Int((epoch * 1000).rounded()))
-            }
-            // Round175：v7 商戶欄換行統一——canonicalFields
-            // 商戶一早行 normalizedNewlines（Round147），
-            // 但 identityFields 商戶用原文 trim 後 identityKey，
-            // 引號內多行商戶俾 Excel 另存 CRLF↔LF 之後
-            // v6 指紋唔同，同一檔再匯入成筆重複（備註欄
-            // v5 一早用 canonicalFields 統一咗，商戶漏咗）。
-            // v7 商戶用 canonicalFields[8]（已統一換行）
-            // 再 identityKey；v6／v5／v4／v3／v2／原文
-            // 保留做 previous／older／oldest／ancient／
-            // archaic／legacy 七代一齊查舊庫。
-            var v7Fields = v6Fields
-            v7Fields[8] = LedgerSearch.identityKey(
-                canonicalFields[8])
             let fingerprint = BankMessageParser.fingerprint(
-                for: "ching-csv-v7|" + v7Fields
-                    .map { String($0.count) + ":" + $0 }
-                    .joined(separator: "|"))
-            let previousFingerprint = BankMessageParser.fingerprint(
-                for: "ching-csv-v6|" + v6Fields
-                    .map { String($0.count) + ":" + $0 }
-                    .joined(separator: "|"))
-            let olderFingerprint = BankMessageParser.fingerprint(
-                for: "ching-csv-v5|" + v5Fields
-                    .map { String($0.count) + ":" + $0 }
-                    .joined(separator: "|"))
-            let oldestFingerprint = BankMessageParser.fingerprint(
                 for: "ching-csv-v4|" + identityFields
                     .map { String($0.count) + ":" + $0 }
                     .joined(separator: "|"))
-            let ancientFingerprint = BankMessageParser.fingerprint(
+            let previousFingerprint = BankMessageParser.fingerprint(
                 for: "ching-csv-v3|" + canonical)
-            let archaicFingerprint = BankMessageParser.fingerprint(
+            let olderFingerprint = BankMessageParser.fingerprint(
                 for: "ching-csv-v2|"
                     + canonicalFields.joined(separator: "|"))
             let legacyFingerprint = BankMessageParser.fingerprint(for: "ching-csv|" + line)
@@ -2441,10 +2230,7 @@ enum ChingCSVImporter {
                 fingerprint: fingerprint,
                 legacyFingerprint: legacyFingerprint,
                 previousFingerprint: previousFingerprint,
-                olderFingerprint: olderFingerprint,
-                oldestFingerprint: oldestFingerprint,
-                ancientFingerprint: ancientFingerprint,
-                archaicFingerprint: archaicFingerprint
+                olderFingerprint: olderFingerprint
             ))
         }
         return (rows: rows, skippedCount: skippedCount)
@@ -2473,7 +2259,7 @@ enum ChingCSVImporter {
         case "RMB", "CNY", "人民幣": return "CNY"
         case "€", "EUR", "歐元": return "EUR"
         case "£", "GBP", "英鎊": return "GBP"
-        case "₩", "KRW", "韓元", "韓圓", "韓圜": return "KRW"
+        case "₩", "KRW", "韓元", "韓圓": return "KRW"
         case "฿", "THB", "泰銖": return "THB"
         case "MOP", "澳門幣": return "MOP"
         case "AUD", "澳元": return "AUD"
@@ -2499,254 +2285,7 @@ enum ChingCSVImporter {
         case "RM", "令吉", "馬來西亞令吉",
              "马来西亚令吉", "馬幣", "马币": return "MYR"
         case "₹", "盧比", "卢比", "印度盧比": return "INR"
-        // Round183：₫／Rp 貨幣寫法（parser／月結單
-        // 一早認，Ching 貨幣欄同 Watch 符號貨幣經
-        // 呢度正規化以前認唔到）——Ching「₫」原樣
-        // 存做 currencyCode 換算認唔到，Watch「₫」
-        // 成份 payload 拒絕入唔到帳。trimmed 已
-        // uppercased，Rp 寫做 RP。
-        case "₫", "越南盾": return "VND"
-        case "RP", "印尼盾": return "IDR"
         case "₱", "菲律賓比索", "菲律宾比索": return "PHP"
-        // Round187：₺／里拉貨幣寫法（AI／月結單一早
-        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
-        // 正規化以前認唔到）——Ching「₺」原樣存做
-        // currencyCode 換算認唔到，Watch「₺」成份
-        // payload 拒絕入唔到帳。真未知照舊保留／拒。
-        case "₺", "土耳其里拉", "里拉": return "TRY"
-        // Round191：zł／Kč 貨幣寫法（AI／月結單一早
-        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
-        // 正規化以前認唔到）——Ching「zł」原樣存做
-        // currencyCode 換算認唔到，Watch「zł」成份
-        // payload 拒絕入唔到帳。trimmed 已
-        // uppercased，zł／Kč 寫做 ZŁ／KČ。淨「克朗」
-        // 唔認（多國克朗，唔估）；真未知照舊保留／拒。
-        case "ZŁ", "茲羅提", "兹罗提": return "PLN"
-        case "KČ", "捷克克朗": return "CZK"
-        // Round195：Ft／福林貨幣寫法（AI／月結單一早
-        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
-        // 正規化以前認唔到）——Ching「Ft」原樣存做
-        // currencyCode 換算認唔到，Watch「Ft」成份
-        // payload 拒絕入唔到帳。trimmed 已 uppercased，
-        // Ft／forint 寫做 FT／FORINT；真未知照舊保留／拒。
-        case "FT", "福林", "匈牙利福林",
-             "FORINT", "FORINTS": return "HUF"
-        // Round199：R$／雷亞爾貨幣寫法（AI／月結
-        // 單一早認，Ching 貨幣欄同 Watch 符號貨幣
-        // 經呢度正規化以前認唔到）——Ching「R$」
-        // 原樣存做 currencyCode 換算認唔到，Watch
-        // 「R$」成份 payload 拒絕入唔到帳。真未知
-        // 照舊保留／拒，字串金額照舊拒（Round43）。
-        case "R$", "雷亞爾", "巴西雷亞爾",
-             "REAL", "REAIS": return "BRL"
-        // Round203：R／蘭特貨幣寫法（AI／月結單一早
-        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
-        // 正規化以前認唔到）——Ching「R」原樣存做
-        // currencyCode 換算認唔到，Watch「R」成份
-        // payload 拒絕入唔到帳。trimmed 已
-        // uppercased，rand 寫做 RAND；真未知照舊
-        // 保留／拒，字串金額照舊拒（Round43）。
-        case "R", "蘭特", "南非蘭特",
-             "RAND", "RANDS": return "ZAR"
-        // Round207：迪拉姆貨幣寫法（parser／月結單／
-        // AI 一早認，Ching 貨幣欄同 Watch 符號貨幣經
-        // 呢度正規化以前認唔到）——Ching「迪拉姆」原樣
-        // 存做 currencyCode 換算認唔到，Watch「迪拉姆」
-        // 成份 payload 拒絕入唔到帳。DIRHAM 一早認；
-        // 真未知照舊保留／拒，字串金額照舊拒
-        // （Round43）。
-        case "迪拉姆", "阿聯酋迪拉姆",
-             "阿联酋迪拉姆": return "AED"
-        // Round211：៛／瑞爾貨幣寫法（AI／月結單一早
-        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
-        // 正規化以前認唔到）——Ching「៛」原樣存做
-        // currencyCode 換算認唔到，Watch「៛」成份
-        // payload 拒絕入唔到帳。trimmed 已
-        // uppercased，riel 寫做 RIEL；真未知照舊
-        // 保留／拒，字串金額照舊拒（Round43）。
-        case "៛", "瑞爾", "柬埔寨瑞爾",
-             "RIEL", "RIELS": return "KHR"
-        // Round215：৳／塔卡貨幣寫法（AI／月結單一早
-        // 認，Ching 貨幣欄同 Watch 符號貨幣經呢度
-        // 正規化以前認唔到）——Ching「৳」原樣存做
-        // currencyCode 換算認唔到，Watch「৳」成份
-        // payload 拒絕入唔到帳。trimmed 已
-        // uppercased，taka 寫做 TAKA；真未知照舊
-        // 保留／拒，字串金額照舊拒（Round43）。
-        case "৳", "塔卡", "孟加拉塔卡",
-             "TAKA", "TAKAS": return "BDT"
-        // Round219：緬元／kyat 貨幣寫法（AI／月結
-        // 單一早認，Ching 貨幣欄同 Watch 符號貨幣
-        // 經呢度正規化以前認唔到）——Ching「緬元」
-        // 原樣存做 currencyCode 換算認唔到，Watch
-        // 「kyat」成份 payload 拒絕入唔到帳。trimmed
-        // 已 uppercased，kyat 寫做 KYAT；真未知照舊
-        // 保留／拒，字串金額照舊拒（Round43）。
-        case "緬元", "緬甸元", "緬幣",
-             "KYAT", "KYATS": return "MMK"
-        // Round223：汶萊元／brunei dollar 貨幣寫法
-        // （AI／月結單一早認，Ching 貨幣欄同 Watch
-        // 符號貨幣經呢度正規化以前認唔到）——Ching
-        // 「汶萊元」原樣存做 currencyCode 換算認唔
-        // 到，Watch「brunei dollar」成份 payload
-        // 拒絕入唔到帳。trimmed 已 uppercased＋去空
-        // 格，brunei dollar 寫做 BRUNEIDOLLAR；真
-        // 未知照舊保留／拒，字串金額照舊拒
-        // （Round43）。
-        case "汶萊元", "文萊元", "汶萊幣", "汶幣",
-             "BRUNEIDOLLAR", "BRUNEIDOLLARS":
-            return "BND"
-        // Round227：斯里蘭卡／巴基斯坦盧比長名貨幣
-        // 寫法（後備匯率一早有 LKR／PKR，淨「盧比」
-        // 一早當 INR）——Ching「斯里蘭卡盧比」以前
-        // 原樣存做 currencyCode 換算認唔到，Watch
-        // 同寫法成份 payload 拒絕。trimmed 已
-        // uppercased＋去空格，英文長名寫做
-        // SRILANKARUPEE；淨盧比照舊 INR，真未知
-        // 照舊保留／拒，字串金額照舊拒（Round43）。
-        case "斯里蘭卡盧比", "斯里兰卡卢比",
-             "SRILANKARUPEE", "SRILANKARUPEES":
-            return "LKR"
-        case "巴基斯坦盧比", "巴基斯坦卢比",
-             "PAKISTANRUPEE", "PAKISTANRUPEES":
-            return "PKR"
-        // Round235：其餘支援貨幣長名（瑞典／挪威／
-        // 丹麥克朗、科威特／巴林第納爾、阿曼／
-        // 沙特／卡塔爾里亞爾、墨西哥比索，後備
-        // 匯率一早有 SEK／NOK／DKK／KWD／BHD／
-        // OMR／SAR／QAR／MXN）以前原樣存做
-        // currencyCode 換算認唔到，Watch 同寫法
-        // 成份 payload 拒絕。trimmed 已 uppercased
-        // ＋去空格，英文長名寫做 SWEDISHKRONA；
-        // 淨「克朗／第納爾／里亞爾／比索」多國
-        // 共用照舊唔估，真未知照舊保留／拒。
-        case "瑞典克朗", "SWEDISHKRONA",
-             "SWEDISHKRONAS": return "SEK"
-        case "挪威克朗", "NORWEGIANKRONE",
-             "NORWEGIANKRONER": return "NOK"
-        case "丹麥克朗", "丹麦克朗", "DANISHKRONE",
-             "DANISHKRONER": return "DKK"
-        case "科威特第納爾", "科威特第纳尔",
-             "KUWAITIDINAR", "KUWAITIDINARS":
-            return "KWD"
-        case "巴林第納爾", "巴林第纳尔",
-             "BAHRAINIDINAR", "BAHRAINIDINARS":
-            return "BHD"
-        case "阿曼里亞爾", "阿曼里亚尔",
-             "OMANIRIAL", "OMANIRIALS": return "OMR"
-        case "沙特里亞爾", "沙地里亞爾",
-             "沙特里亚尔", "SAUDIRIYAL",
-             "SAUDIRIYALS": return "SAR"
-        case "卡塔爾里亞爾", "卡塔尔里亚尔",
-             "QATARIRIYAL", "QATARIRIYALS":
-            return "QAR"
-        case "墨西哥比索", "MEXICANPESO",
-             "MEXICANPESOS": return "MXN"
-        // Round259：港人口語貨幣名（歐羅／英磅／
-        // 澳紙／加紙／紐紙／台紙／美鈔／日紙／
-        // 韓紙＋簡體寫法，AI 守衛 Round130 一早
-        // 認）＋其餘貨幣符號（₽／₴／₸／₼／₾／
-        // ֏／₭／₮，AI 符號表一早認）以前存檔／
-        // 快照寫呢啲形認唔到——Widget／Watch 跌
-        // HKD、Watch context 成份拒收。真未知照舊。
-        case "歐羅", "欧罗": return "EUR"
-        case "英磅": return "GBP"
-        case "澳紙", "澳纸": return "AUD"
-        case "加紙", "加纸": return "CAD"
-        case "紐紙", "纽纸": return "NZD"
-        case "台紙", "台纸": return "TWD"
-        case "美鈔", "美钞", "美纸": return "USD"
-        case "日紙", "日纸": return "JPY"
-        case "韓紙", "韩纸": return "KRW"
-        case "港纸": return "HKD"
-        case "₽": return "RUB"
-        case "₴": return "UAH"
-        case "₸": return "KZT"
-        case "₼": return "AZN"
-        case "₾": return "GEL"
-        case "֏": return "AMD"
-        case "₭": return "LAK"
-        case "₮": return "MNT"
-        // Round239：其餘支援貨幣英文長名（澳元／
-        // 加元／新加坡元／紐元／菲律賓比索／
-        // 印尼盾／越南盾／印度盧比，AI／收據
-        // detectCurrency 一早認 australian／
-        // canadian／singapore／new zealand
-        // dollar）以前原樣存做 currencyCode
-        // 換算認唔到，Watch 同寫法成份 payload
-        // 拒絕。trimmed 已 uppercased＋去空格，
-        // 英文長名寫做 AUSTRALIANDOLLAR；淨
-        // 「比索／盾」多國共用照舊唔估，真未知
-        // 照舊保留／拒，字串金額照舊拒。
-        case "AUSTRALIANDOLLAR",
-             "AUSTRALIANDOLLARS": return "AUD"
-        case "CANADIANDOLLAR",
-             "CANADIANDOLLARS": return "CAD"
-        case "SINGAPOREDOLLAR",
-             "SINGAPOREDOLLARS": return "SGD"
-        case "NEWZEALANDDOLLAR",
-             "NEWZEALANDDOLLARS": return "NZD"
-        case "PHILIPPINEPESO",
-             "PHILIPPINEPESOS": return "PHP"
-        case "INDONESIANRUPIAH", "RUPIAH",
-             "RUPIAHS": return "IDR"
-        case "VIETNAMESEDONG": return "VND"
-        case "INDIANRUPEE",
-             "INDIANRUPEES": return "INR"
-        // Round243：其餘支援貨幣英文長名
-        // （polish zloty／czech koruna／
-        // hungarian forint／turkish lira／
-        // south african rand／brazilian
-        // real／cambodian riel／swiss
-        // franc／taiwan dollar／malaysian
-        // ringgit／thai baht／south korean
-        // won／japanese yen／chinese yuan／
-        // british pound／hong kong dollar／
-        // macanese pataca／bangladeshi
-        // taka／myanmar kyat／uae dirham，
-        // 後備匯率一早有）以前原樣存做
-        // currencyCode 換算認唔到，Watch
-        // 同寫法成份 payload 拒絕。trimmed
-        // 已 uppercased＋去空格＋封 16，
-        // 超 16 嘅複數截到單數照認；淨
-        // 「克朗／里拉」以外多國共用名
-        // 照舊唔估（里拉／福林一早認）。
-        case "波蘭茲羅提", "波兰兹罗提",
-             "POLISHZLOTY", "POLISHZLOTYS":
-            return "PLN"
-        case "CZECHKORUNA", "CZECHKORUNAS":
-            return "CZK"
-        case "HUNGARIANFORINT",
-             "HUNGARIANFORINTS": return "HUF"
-        case "TURKISHLIRA", "TURKISHLIRAS":
-            return "TRY"
-        case "SOUTHAFRICANRAND": return "ZAR"
-        case "BRAZILIANREAL",
-             "BRAZILIANREAIS": return "BRL"
-        case "CAMBODIANRIEL",
-             "CAMBODIANRIELS": return "KHR"
-        case "SWISSFRANC", "SWISSFRANCS":
-            return "CHF"
-        case "TAIWANDOLLAR", "TAIWANDOLLARS":
-            return "TWD"
-        case "MALAYSIANRINGGIT": return "MYR"
-        case "THAIBAHT", "THAIBAHTS": return "THB" // Round247 複數
-        case "SOUTHKOREANWON",
-             "SOUTHKOREANWONS": return "KRW"
-        case "JAPANESEYEN", "JAPANESEYENS": return "JPY"
-        case "CHINESEYUAN", "CHINESEYUANS": return "CNY"
-        case "BRITISHPOUND", "BRITISHPOUNDS",
-             "POUNDSTERLING": return "GBP"
-        case "HONGKONGDOLLAR",
-             "HONGKONGDOLLARS": return "HKD"
-        case "MACANESEPATACA",
-             "MACANESEPATACAS": return "MOP"
-        case "BANGLADESHITAKA",
-             "BANGLADESHITAKAS": return "BDT"
-        case "MYANMARKYAT", "MYANMARKYATS":
-            return "MMK"
-        case "UAEDIRHAM", "UAEDIRHAMS":
-            return "AED"
         case "港币": return "HKD"
         case "人民币": return "CNY"
         case "欧元": return "EUR"
@@ -2758,52 +2297,14 @@ enum ChingCSVImporter {
         case "瑞士法郎", "法郎": return "CHF"
         case "HKDOLLAR", "HKDOLLARS": return "HKD"
         case "USDOLLAR", "USDOLLARS": return "USD"
-        case "YEN", "YENS": return "JPY"
+        case "YEN": return "JPY"
         case "EURO", "EUROS": return "EUR"
-        case "WON", "WONS": return "KRW"
-        case "BAHT", "BAHTS": return "THB"
-        case "RINGGIT", "RINGGITS": return "MYR"
+        case "WON": return "KRW"
+        case "BAHT": return "THB"
+        case "RINGGIT": return "MYR"
         case "RUPEE", "RUPEES": return "INR"
-        case "DIRHAM", "DIRHAMS": return "AED"
+        case "DIRHAM": return "AED"
         case "FRANC", "FRANCS": return "CHF"
-        // Round251：短英文貨幣名（renminbi／yuan／
-        // zloty／koruna／lira／dong／pataca／
-        // pounds sterling，AI／收據 detectCurrency
-        // 一早認 renminbi／yuan／pataca／dong／
-        // zloty／lira）以前原樣存做 currencyCode
-        // 換算認唔到，Watch 同寫法成份拒收；淨
-        // 「克朗／比索／第納爾／里亞爾」多國
-        // 共用照舊唔估（lira 跟中文里拉當 TRY）。
-        case "RENMINBI", "YUAN", "YUANS": return "CNY"
-        case "ZLOTY", "ZLOTYS": return "PLN"
-        case "KORUNA", "KORUNAS": return "CZK"
-        case "LIRA", "LIRAS": return "TRY"
-        case "DONG": return "VND"
-        case "PATACA", "PATACAS": return "MOP"
-        case "POUNDSSTERLING": return "GBP"
-        // Round255：中文長名／口語貨幣名（澳大利亞元／
-        // 澳洲元／加拿大元／新西蘭元／印度尼西亞盾／
-        // 港紙／美紙／坡紙／人仔／臺幣／新加坡币／
-        // 簡體長名）以前原樣存做 currencyCode 換算
-        // 認唔到，Watch 同寫法成份拒收；金額標記／
-        // normalizedCode 一早認部分。真未知照舊保留。
-        case "澳大利亞元", "澳大利亚元", "澳洲元":
-            return "AUD"
-        case "加拿大元": return "CAD"
-        case "新西蘭元", "新西兰元": return "NZD"
-        case "印度尼西亞盾", "印度尼西亚盾":
-            return "IDR"
-        case "印度卢比": return "INR"
-        case "南非兰特": return "ZAR"
-        case "巴西雷亚尔": return "BRL"
-        case "柬埔寨瑞尔": return "KHR"
-        case "缅甸元": return "MMK"
-        case "汶莱元", "文莱元": return "BND"
-        case "港紙": return "HKD"
-        case "美紙": return "USD"
-        case "坡紙", "新加坡币": return "SGD"
-        case "人仔": return "CNY"
-        case "臺幣": return "TWD"
         default:
             let knownCodes: Set<String> = [
                 "HKD", "USD", "JPY", "CNY", "EUR", "GBP", "KRW",
@@ -2841,23 +2342,7 @@ enum ChingCSVImporter {
         // 以前 Set 語義：同檔相同行第二筆判重複。
         var fresh: [ChingCSVRow] = []
         var duplicates = 0
-        // Round159：現有指紋索引 key 跟備份清洗同一把尺——
-        // 庫入面舊交易指紋夾零寬／padded 以前 exact key 對
-        // 唔上 Ching 行乾淨指紋，同一檔再匯入成筆重複
-        // （月結單／備份還原同一漏網，Ching 呢邊補返）。
-        // caller 傳 exact key 照收，呢度合併清洗後筆數。
-        let cleanedCounts = existingFingerprintCounts.map { counts in
-            var cleaned: [String: Int] = [:]
-            for (fingerprint, count) in counts {
-                let key = BackupHelper.cleanedBackupFingerprint(
-                    fingerprint)
-                if !key.isEmpty {
-                    cleaned[key, default: 0] += count
-                }
-            }
-            return cleaned
-        }
-        if var remaining = cleanedCounts {
+        if var remaining = existingFingerprintCounts {
             for row in rows {
                 // 新舊指紋任何一個有剩餘筆數都當重複（舊版匯入
                 // 存嘅係舊指紋），扣一筆。
@@ -2871,9 +2356,7 @@ enum ChingCSVImporter {
                 }
             }
         } else {
-            var seen = Set(existingFingerprints.map {
-                BackupHelper.cleanedBackupFingerprint($0)
-            }.filter { !$0.isEmpty })
+            var seen = existingFingerprints
             for row in rows {
                 if row.allFingerprints.contains(where: {
                     seen.contains($0)
@@ -3005,13 +2488,7 @@ enum ChingCSVImporter {
         // 已經夠，照樣全部跳過。
         var remaining: [String: Int] = [:]
         for transaction in existing {
-            // Round159：同 preview 一把尺，索引 key 清洗
-            // （見 preview），變體指紋舊筆照擋再匯入。
-            let key = BackupHelper.cleanedBackupFingerprint(
-                transaction.fingerprint)
-            if !key.isEmpty {
-                remaining[key, default: 0] += 1
-            }
+            remaining[transaction.fingerprint, default: 0] += 1
         }
         // 帳本名正規化：padding 帳本名入嘅交易會變孤兒。
         let normalizedLedger = FeatureStore.normalizedLedgerName(ledgerName)
@@ -3235,10 +2712,6 @@ enum ChingCSVImporter {
         // 中文標記前綴（「港幣128」）以前剝唔到成行跳過，
         // 一併認埋。
         let currencyTokens: [(token: String, codes: Set<String>?)] = [
-            // Round251：HK/US dollar 標記排 HKD／USD
-            // 代碼之前，唔好剝剩「OLLARS」成行壞行。
-            ("HKDOLLARS", ["HKD"]), ("HKDOLLAR", ["HKD"]),
-            ("USDOLLARS", ["USD"]), ("USDOLLAR", ["USD"]),
             ("HK$", ["HKD"]), ("US$", ["USD"]), ("NT$", ["TWD"]),
             ("MOP$", ["MOP"]), ("HKD", ["HKD"]), ("USD", ["USD"]),
             ("JPY", ["JPY"]), ("CNY", ["CNY"]), ("RMB", ["CNY"]),
@@ -3297,235 +2770,6 @@ enum ChingCSVImporter {
             ("新加坡幣", ["SGD"]),
             ("澳門元", ["MOP"]), ("人仔", ["CNY"]),
             ("臺幣", ["TWD"]),
-            // Round239：金額標記表跟返貨幣欄／
-            // 月結單（Round183–235 嘅 ₫／Rp／₺／
-            // zł／Kč／Ft／R$／៛／৳ 符號同長名）
-            // ——以前 Currency 欄寫 VND、金額寫
-            // 「₫100,000」剝唔到標記成行計壞行，
-            // 「瑞典克朗128」同理，貨幣欄認得但
-            // 金額欄認唔到。長名排短名（元／
-            // 盧比）之前，R$／RP／RM 排淨 R
-            // 之前；標記貨幣唔符照舊拒絕成行。
-            ("斯里蘭卡盧比", ["LKR"]),
-            ("斯里兰卡卢比", ["LKR"]),
-            ("巴基斯坦盧比", ["PKR"]),
-            ("巴基斯坦卢比", ["PKR"]),
-            ("印度盧比", ["INR"]), ("盧比", ["INR"]),
-            ("卢比", ["INR"]),
-            ("菲律賓比索", ["PHP"]),
-            ("菲律宾比索", ["PHP"]),
-            ("瑞典克朗", ["SEK"]), ("挪威克朗", ["NOK"]),
-            ("丹麥克朗", ["DKK"]), ("丹麦克朗", ["DKK"]),
-            ("捷克克朗", ["CZK"]),
-            ("科威特第納爾", ["KWD"]),
-            ("科威特第纳尔", ["KWD"]),
-            ("巴林第納爾", ["BHD"]),
-            ("巴林第纳尔", ["BHD"]),
-            ("阿曼里亞爾", ["OMR"]),
-            ("阿曼里亚尔", ["OMR"]),
-            ("沙特里亞爾", ["SAR"]),
-            ("沙地里亞爾", ["SAR"]),
-            ("沙特里亚尔", ["SAR"]),
-            ("卡塔爾里亞爾", ["QAR"]),
-            ("卡塔尔里亚尔", ["QAR"]),
-            ("墨西哥比索", ["MXN"]),
-            ("柬埔寨瑞爾", ["KHR"]), ("瑞爾", ["KHR"]),
-            ("孟加拉塔卡", ["BDT"]), ("塔卡", ["BDT"]),
-            ("阿聯酋迪拉姆", ["AED"]),
-            ("阿联酋迪拉姆", ["AED"]), ("迪拉姆", ["AED"]),
-            ("匈牙利福林", ["HUF"]), ("福林", ["HUF"]),
-            ("巴西雷亞爾", ["BRL"]), ("雷亞爾", ["BRL"]),
-            ("南非蘭特", ["ZAR"]), ("蘭特", ["ZAR"]),
-            ("土耳其里拉", ["TRY"]), ("里拉", ["TRY"]),
-            // Round255：長名標記排短名之前＋中文長名／
-            // 簡體長名（波蘭茲羅提後綴以前俾茲羅提先
-            // 剝剩「波蘭」成行壞行；澳大利亞元／
-            // 馬來西亞令吉／韓圓／坡幣／新加坡币等
-            // 以前剝唔到／俾元尾剝剩國名拒絕）。
-            // 標記唔符照舊拒。
-            ("波蘭茲羅提", ["PLN"]),
-            ("波兰兹罗提", ["PLN"]),
-            ("澳大利亞元", ["AUD"]),
-            ("澳大利亚元", ["AUD"]), ("澳洲元", ["AUD"]),
-            ("加拿大元", ["CAD"]),
-            ("新西蘭元", ["NZD"]), ("新西兰元", ["NZD"]),
-            ("印度尼西亞盾", ["IDR"]),
-            ("印度尼西亚盾", ["IDR"]),
-            ("印度卢比", ["INR"]),
-            ("馬來西亞令吉", ["MYR"]),
-            ("马来西亚令吉", ["MYR"]),
-            ("南非兰特", ["ZAR"]),
-            ("巴西雷亚尔", ["BRL"]),
-            ("柬埔寨瑞尔", ["KHR"]),
-            ("缅甸元", ["MMK"]),
-            ("汶莱元", ["BND"]), ("文莱元", ["BND"]),
-            ("韓圓", ["KRW"]), ("韩圆", ["KRW"]),
-            ("坡幣", ["SGD"]), ("新加坡币", ["SGD"]),
-            ("茲羅提", ["PLN"]), ("兹罗提", ["PLN"]),
-            ("越南盾", ["VND"]), ("印尼盾", ["IDR"]),
-            ("緬甸元", ["MMK"]), ("緬元", ["MMK"]),
-            ("緬幣", ["MMK"]),
-            ("汶萊元", ["BND"]), ("文萊元", ["BND"]),
-            ("汶萊幣", ["BND"]), ("汶幣", ["BND"]),
-            ("SWEDISHKRONAS", ["SEK"]),
-            ("SWEDISHKRONA", ["SEK"]),
-            ("NORWEGIANKRONER", ["NOK"]),
-            ("NORWEGIANKRONE", ["NOK"]),
-            ("DANISHKRONER", ["DKK"]),
-            ("DANISHKRONE", ["DKK"]),
-            ("KUWAITIDINARS", ["KWD"]),
-            ("KUWAITIDINAR", ["KWD"]),
-            ("BAHRAINIDINARS", ["BHD"]),
-            ("BAHRAINIDINAR", ["BHD"]),
-            ("OMANIRIALS", ["OMR"]), ("OMANIRIAL", ["OMR"]),
-            ("SAUDIRIYALS", ["SAR"]), ("SAUDIRIYAL", ["SAR"]),
-            ("QATARIRIYALS", ["QAR"]),
-            ("QATARIRIYAL", ["QAR"]),
-            ("MEXICANPESOS", ["MXN"]),
-            ("MEXICANPESO", ["MXN"]),
-            // Round259：口語名／其餘符號標記同貨幣欄對齊。
-            ("歐羅", ["EUR"]),
-            ("欧罗", ["EUR"]),
-            ("英磅", ["GBP"]),
-            ("澳紙", ["AUD"]),
-            ("澳纸", ["AUD"]),
-            ("加紙", ["CAD"]),
-            ("加纸", ["CAD"]),
-            ("紐紙", ["NZD"]),
-            ("纽纸", ["NZD"]),
-            ("台紙", ["TWD"]),
-            ("台纸", ["TWD"]),
-            ("美鈔", ["USD"]),
-            ("美钞", ["USD"]),
-            ("美纸", ["USD"]),
-            ("日紙", ["JPY"]),
-            ("日纸", ["JPY"]),
-            ("韓紙", ["KRW"]),
-            ("韩纸", ["KRW"]),
-            ("港纸", ["HKD"]),
-            ("₽", ["RUB"]),
-            ("₴", ["UAH"]),
-            ("₸", ["KZT"]),
-            ("₼", ["AZN"]),
-            ("₾", ["GEL"]),
-            ("֏", ["AMD"]),
-            ("₭", ["LAK"]),
-            ("₮", ["MNT"]),
-            ("AUSTRALIANDOLLARS", ["AUD"]),
-            ("AUSTRALIANDOLLAR", ["AUD"]),
-            ("CANADIANDOLLARS", ["CAD"]),
-            ("CANADIANDOLLAR", ["CAD"]),
-            ("SINGAPOREDOLLARS", ["SGD"]),
-            ("SINGAPOREDOLLAR", ["SGD"]),
-            ("NEWZEALANDDOLLARS", ["NZD"]),
-            ("NEWZEALANDDOLLAR", ["NZD"]),
-            ("PHILIPPINEPESOS", ["PHP"]),
-            ("PHILIPPINEPESO", ["PHP"]),
-            ("INDONESIANRUPIAH", ["IDR"]),
-            ("RUPIAH", ["IDR"]),
-            ("VIETNAMESEDONG", ["VND"]),
-            ("INDIANRUPEES", ["INR"]),
-            ("INDIANRUPEE", ["INR"]),
-            ("SRILANKARUPEES", ["LKR"]),
-            ("SRILANKARUPEE", ["LKR"]),
-            ("PAKISTANRUPEES", ["PKR"]),
-            ("PAKISTANRUPEE", ["PKR"]),
-            ("BRUNEIDOLLARS", ["BND"]),
-            ("BRUNEIDOLLAR", ["BND"]),
-            // Round243：金額標記表跟返貨幣欄
-            // 其餘英文長名（見上）——以前
-            // Currency PLN、金額寫「Polish
-            // zloty 128」剝唔到標記成行計
-            // 壞行，貨幣欄認得但金額欄認
-            // 唔到。長名排淨 R／短名之前；
-            // 標記貨幣唔符照舊拒絕成行。
-            ("波蘭茲羅提", ["PLN"]),
-            ("波兰兹罗提", ["PLN"]),
-            ("POLISHZLOTYS", ["PLN"]),
-            ("POLISHZLOTY", ["PLN"]),
-            ("CZECHKORUNAS", ["CZK"]),
-            ("CZECHKORUNA", ["CZK"]),
-            ("HUNGARIANFORINTS", ["HUF"]),
-            ("HUNGARIANFORINT", ["HUF"]),
-            ("TURKISHLIRAS", ["TRY"]),
-            ("TURKISHLIRA", ["TRY"]),
-            ("SOUTHAFRICANRANDS", ["ZAR"]),
-            ("SOUTHAFRICANRAND", ["ZAR"]),
-            ("BRAZILIANREAIS", ["BRL"]),
-            ("BRAZILIANREAL", ["BRL"]),
-            ("CAMBODIANRIELS", ["KHR"]),
-            ("CAMBODIANRIEL", ["KHR"]),
-            ("SWISSFRANCS", ["CHF"]),
-            ("SWISSFRANC", ["CHF"]),
-            ("TAIWANDOLLARS", ["TWD"]),
-            ("TAIWANDOLLAR", ["TWD"]),
-            ("MALAYSIANRINGGITS", ["MYR"]),
-            ("MALAYSIANRINGGIT", ["MYR"]),
-            ("THAIBAHTS", ["THB"]),
-            ("THAIBAHT", ["THB"]), // Round247 複數標記
-            ("SOUTHKOREANWONS", ["KRW"]),
-            ("SOUTHKOREANWON", ["KRW"]),
-            ("JAPANESEYENS", ["JPY"]),
-            ("JAPANESEYEN", ["JPY"]),
-            ("CHINESEYUANS", ["CNY"]),
-            ("CHINESEYUAN", ["CNY"]),
-            ("BRITISHPOUNDS", ["GBP"]),
-            ("BRITISHPOUND", ["GBP"]),
-            ("POUNDSTERLING", ["GBP"]),
-            ("HONGKONGDOLLARS", ["HKD"]),
-            ("HONGKONGDOLLAR", ["HKD"]),
-            ("MACANESEPATACAS", ["MOP"]),
-            ("MACANESEPATACA", ["MOP"]),
-            ("BANGLADESHITAKAS", ["BDT"]),
-            ("BANGLADESHITAKA", ["BDT"]),
-            ("MYANMARKYATS", ["MMK"]),
-            ("MYANMARKYAT", ["MMK"]),
-            ("UAEDIRHAMS", ["AED"]),
-            ("UAEDIRHAM", ["AED"]),
-            ("DIRHAMS", ["AED"]), ("DIRHAM", ["AED"]),
-            // Round247：短名標記（yen／won／baht／
-            // ringgit／euro／franc，貨幣欄一早認）
-            // 以前金額欄剝唔到成行計壞行；複數排
-            // 單數之前，標記唔符照舊拒。
-            ("YENS", ["JPY"]), ("YEN", ["JPY"]),
-            ("WONS", ["KRW"]), ("WON", ["KRW"]),
-            ("BAHTS", ["THB"]), ("BAHT", ["THB"]),
-            ("RINGGITS", ["MYR"]),
-            ("RINGGIT", ["MYR"]),
-            ("EUROS", ["EUR"]), ("EURO", ["EUR"]),
-            ("FRANCS", ["CHF"]), ("FRANC", ["CHF"]),
-            ("RIELS", ["KHR"]), ("RIEL", ["KHR"]),
-            ("TAKAS", ["BDT"]), ("TAKA", ["BDT"]),
-            ("KYATS", ["MMK"]), ("KYAT", ["MMK"]),
-            // Round251：短英文／簡體標記（forint／
-            // real／rand／rupee／renminbi／yuan／
-            // zloty／koruna／lira／dong／pataca，
-            // 貨幣欄一早認）以前金額欄剝唔到成行
-            // 計壞行；簡體澳门元／韩币／泰币／
-            // 日圆／澳币等同理。複數排單數之前，
-            // 標記唔符照舊拒。
-            ("FORINTS", ["HUF"]), ("FORINT", ["HUF"]),
-            ("REAIS", ["BRL"]), ("REAL", ["BRL"]),
-            ("RANDS", ["ZAR"]), ("RAND", ["ZAR"]),
-            ("RUPEES", ["INR"]), ("RUPEE", ["INR"]),
-            ("RENMINBI", ["CNY"]),
-            ("YUANS", ["CNY"]), ("YUAN", ["CNY"]),
-            ("ZLOTYS", ["PLN"]), ("ZLOTY", ["PLN"]),
-            ("KORUNAS", ["CZK"]), ("KORUNA", ["CZK"]),
-            ("LIRAS", ["TRY"]), ("LIRA", ["TRY"]),
-            ("DONG", ["VND"]),
-            ("PATACAS", ["MOP"]), ("PATACA", ["MOP"]),
-            ("POUNDSSTERLING", ["GBP"]),
-            ("澳门元", ["MOP"]), ("韩币", ["KRW"]),
-            ("泰币", ["THB"]), ("日圆", ["JPY"]),
-            ("日币", ["JPY"]), ("澳币", ["AUD"]),
-            ("加币", ["CAD"]), ("纽币", ["NZD"]),
-            ("马币", ["MYR"]), ("新加坡币", ["SGD"]),
-            ("₫", ["VND"]), ("₺", ["TRY"]),
-            ("៛", ["KHR"]), ("৳", ["BDT"]),
-            ("ZŁ", ["PLN"]), ("KČ", ["CZK"]),
-            ("FT", ["HUF"]), ("R$", ["BRL"]),
-            ("RP", ["IDR"]), ("R", ["ZAR"]),
             ("¥", ["JPY", "CNY"]), ("€", ["EUR"]), ("£", ["GBP"]),
             ("₩", ["KRW"]), ("฿", ["THB"]),
             // Overnight round111 final fuzz：「128蚊／128文」
@@ -3799,18 +3043,11 @@ enum ChingCSVImporter {
             if (char == "," || char == ";" || char == "\t"
                 || char == "|") && !inQuotes {
                 atFieldStart = true
-            } else if char != "\u{FEFF}"
-                        && !char.unicodeScalars.allSatisfy({
-                            CharacterSet.whitespaces.contains($0)
-                        }) {
+            } else if char != " " && char != "\t"
+                        && char != "\u{FEFF}" && char != "\u{00A0}" {
                 // Round147：BOM／NBSP 喺引號欄之前（Excel
                 // BOM＋引號 header）以前令 atFieldStart 跌
                 // false，引號變普通文字，header 認唔到。
-                // Round231：其他 unicode 空白（em space
-                // U+2003／全形空格 U+3000，PDF／試算表
-                // 轉手）同理，以前淨認 space／tab／NBSP，
-                // 引號欄俾當普通文字、欄內逗號照切壞行
-                // （web parseCSV 用 \s 一早認晒）。
                 atFieldStart = false
             }
             current.append(char)
@@ -3884,24 +3121,18 @@ enum ChingCSVImporter {
                 continue
             }
             if afterClosingQuote
-                && character.unicodeScalars.allSatisfy({
-                    CharacterSet.whitespaces.contains($0)
-                }) {
-                // Round231：閉引號後 unicode 空白同
-                // space／tab 一把尺（見 splitCSVRecords）。
+                && (character == " " || character == "\t") {
                 // 閉引號後空白：欄尾就係格式空白（丟棄），
                 // 之後仲有文字就係內容一部分（"abc" def）。
                 pendingSpaces.append(character)
                 index = line.index(after: index)
                 continue
             }
-            if character != "\u{FEFF}"
-                && !character.unicodeScalars.allSatisfy({
-                    CharacterSet.whitespaces.contains($0)
-                }) {
+            if character != " " && character != "\t"
+                && character != "\u{FEFF}"
+                && character != "\u{00A0}" {
                 // Round147：BOM／NBSP 唔好食走欄首引號身份
                 // （同 splitCSVRecords 一把尺）。
-                // Round231：unicode 空白同理。
                 atFieldStart = false
                 if afterClosingQuote {
                     current += pendingSpaces
