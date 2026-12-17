@@ -134,6 +134,21 @@ enum BankMessageParser {
 
         let hasTransactionKeyword = hasTransactionKeywordForOTP
 
+        // v4.1.195：否定／未來退款、零元全數抵扣、會籍暫停、
+        // 估價報價、到場付款、未繳、裸應付、剩餘未使用、二手
+        // 出價議價、提現失敗／處理中、信用卡到期免息通知、
+        // 按揭放款入賣方律師樓、保險寬限／lapse、入學按金
+        // 未繳、電匯／限價兌換、投資加密未成交——錢未郁或者
+        // 唔係用戶嘅錢，唔可以俾下面「原付款成功／已扣除」
+        // 等完成字眼豁免靜默入帳（例如退款處理中夾原付款
+        // 成功、退款手續費已扣除夾退款處理中）。守衛自己認
+        // 真完成（已支付／已繳付／已扣款／退款已退回／已還款
+        // ／已成交）放行，control 唔吞；八達通車費／券額／
+        // v194 lifecycle 唔受影響。
+        if isV195SilentBookingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係退款被拒／處理中、零元抵扣、估價報價、未繳應付、出價議價或到期通知，未有實際交易，已忽略", "Looks like a rejected/pending refund, zero offset, quote, unpaid/due, bid/offer or due-date notice — ignored")), .failedOrDue)
+        }
+
         // Round65 P0：錢未郁／未完成授權／指示設定／額度批核，
         // 唔係交易，成條 hard ignore（金額欄位 fallback 都唔可以
         // 救返）。四類都要排喺推廣／明確完成豁免之前判：例如
@@ -943,6 +958,80 @@ enum BankMessageParser {
                         && p0GenuineContext($0)
                 }
             }()
+            // v4.1.195 amount choice: labelled paid/received
+            // share beats total/original (AA 已付88總額352,
+            // coupon 實付150原價200, refund 實退480);
+            // paid deposit beats balance-due/total
+            // (訂金200已支付尾數250, 總額450訂金200已付
+            // 尾數250) unless the balance itself is the
+            // completed payment (old 已付訂金 + 尾款已付款
+            // keeps existing tail behaviour); per-period
+            // instalment already deducted beats total-first
+            // (總額3600分6期每期600已扣).
+            func v195Labelled(_ c: AmountCandidate,
+                              _ labels: [String]) -> Bool {
+                containsAny(p0Before(c, 16), labels)
+            }
+            func v195CompletedNear(_ c: AmountCandidate) -> Bool {
+                containsAny(p0Before(c, 20) + p0After(c, 18), [
+                    "已支付", "已付款", "付款成功", "支付成功",
+                    "已付", "已扣除", "已扣賬", "已扣款",
+                    "扣款成功", "已扣", "已繳付", "已收到",
+                    "已收款", "收款成功", "已存入", "已入賬",
+                    "已轉賬", "實付", "實收", "實退"])
+            }
+            let v195TotalLabels = [
+                "總額", "總計", "合共", "合計", "總共", "全額",
+                "總費用", "原價", "總價", "消費總額"]
+            let v195PaidShare: AmountCandidate? = {
+                guard candidates.count > 1,
+                      candidates.contains(where: {
+                          v195Labelled($0, v195TotalLabels)
+                      }) else { return nil }
+                return candidates.first {
+                    v195Labelled($0, [
+                        "已付", "實付", "實際支付", "已收",
+                        "實收", "實退", "你嗰份", "你的份額",
+                        "自己嗰份"])
+                        && !v195Labelled($0, v195TotalLabels)
+                }
+            }()
+            let v195BalancePaid = candidates.contains {
+                v195Labelled($0, ["尾數", "尾款", "餘款"])
+                    && containsAny(
+                        p0Before($0, 20) + p0After($0, 18), [
+                            "已付款", "已支付", "付款成功",
+                            "已扣除", "已扣賬", "已轉賬",
+                            "今次支付"])
+                    && !containsAny(lower, [
+                        "尾數未付", "尾數尚未", "尾款未付",
+                        "尾數到貨", "尾數稍後"])
+            }
+            let v195DepositPaid: AmountCandidate? = {
+                guard candidates.count > 1, !v195BalancePaid,
+                      candidates.contains(where: {
+                          v195Labelled($0, [
+                              "尾數", "尾款", "餘款", "總額",
+                              "合共", "全額"])
+                      }) else { return nil }
+                return candidates.first {
+                    v195Labelled($0, ["訂金", "按金"])
+                        && v195CompletedNear($0)
+                }
+            }()
+            let v195InstalmentPaid: AmountCandidate? = {
+                guard candidates.count > 1,
+                      lower.contains("分期")
+                          || lower.contains("每期")
+                else { return nil }
+                return candidates.first {
+                    v195Labelled($0, [
+                        "每期", "本期", "每月分期", "分期金額",
+                        "本期分期", "本期還款", "首期"])
+                        && v195CompletedNear($0)
+                        && !v195Labelled($0, ["總額", "全額"])
+                }
+            }()
             let p0TotalPaid = candidates.first { c in
                 containsAny(p0Before(c, 10),
                             ["總計", "總額", "合共", "合計", "總共"])
@@ -953,6 +1042,21 @@ enum BankMessageParser {
             }
             if let p0RewardOverride {
                 best = p0RewardOverride
+            } else if let v195InstalmentPaid {
+                best = v195InstalmentPaid
+                p0AmountReview = ("分期訊息只計本期／每期已扣金額，請核對總額同期數",
+                                  "Instalment message — only the deducted per-period amount is booked, please check the total and term")
+            } else if let v195DepositPaid {
+                best = v195DepositPaid
+                p0AmountReview = ("只計已付／已收訂金，請核對尾數同總額",
+                                  "Only the paid/received deposit is booked — please check the balance and total")
+            } else if let v195PaidShare {
+                best = v195PaidShare
+                if containsAny(lower, ["aa", "夾錢", "分攤",
+                                       "總額", "原價"]) {
+                    p0AmountReview = ("只計已付／實付份額，請核對總額",
+                                      "Only the paid share / actual paid amount is booked — please check the total")
+                }
             } else if let p0TotalPaid, candidates.count > 1 {
                 best = p0TotalPaid
             } else if containsAny(lower, ["合共已扣除", "合共扣除",
@@ -969,7 +1073,8 @@ enum BankMessageParser {
             } else if let p0Instalment = candidates.first(where: { c in
                         containsAny(p0Before(c, 14),
                                     ["每月分期", "分期金額", "本期分期",
-                                     "本期還款", "本期金額", "首期"])
+                                     "本期還款", "本期金額", "首期",
+                                     "每期"])
                     }),
                       candidates.count > 1,
                       containsAny(lower, ["全費", "全額", "分期", "本期"]),
@@ -4915,6 +5020,109 @@ enum BankMessageParser {
             direction = .transfer
             directionAmbiguous = false
         }
+        // v4.1.195 direction: withdrawal success is own-money
+        // transfer (not expense/income); seller receiving
+        // deposit/balance or a completed sale is income;
+        // genuine second-hand purchase paid is expense;
+        // credit-card repayment done is transfer even with
+        // minimum/due wording riding along.
+        if containsAny(lower, [
+            "提現成功", "提現已成功", "withdrawal successful",
+            "withdrawal completed"]),
+           !containsAny(lower, ["提現手續費", "提現失敗"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        } else if containsAny(lower, [
+            "買家已付款", "買家付款成功", "買家已支付",
+            "買家已付訂金", "買家已付尾數"]),
+           !containsAny(lower, ["你已付款俾買家", "退款俾買家"]) {
+            direction = .income
+            directionAmbiguous = false
+            if category == .salary { category = .other }
+        } else if containsAny(lower, [
+            "賣家", "出售", "已售出", "二手"]),
+           containsAny(lower, [
+            "收到訂金", "收到尾數", "收到尾款", "已收到",
+            "收款成功", "已收款", "已存入你的", "已入賬",
+            "已到賬"]),
+           !containsAny(lower, [
+            "尚未收到", "未收到", "尚未存入", "提現"]) {
+            direction = .income
+            directionAmbiguous = false
+            if category == .salary { category = .other }
+        } else if containsAny(lower, [
+            "二手", "購買二手", "二手購買"]),
+           containsAny(lower, [
+            "已付款", "付款成功", "已支付", "支付成功",
+            "已扣除", "訂金已支付", "已付訂金"]),
+           !containsAny(lower, [
+            "買家已付款", "已收到", "收款成功"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["分期", "每期"]),
+           containsAny(lower, [
+            "已扣", "已扣除", "已扣賬", "扣款成功",
+            "已支付", "已付款"]),
+           !lower.contains("信用卡") {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["訂金", "按金"]),
+           containsAny(lower, [
+            "已支付", "已付款", "付款成功", "已付",
+            "已扣除"]),
+           !containsAny(lower, [
+            "收到訂金", "已收到", "買家已付", "賣家已收到",
+            "收款成功", "已存入你的", "已退回", "退款"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, ["aa", "夾錢", "分攤", "食飯"]),
+           containsAny(lower, ["已付", "實付"]),
+           !containsAny(lower, ["已收", "實收", "收到"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
+        if containsAny(lower, [
+            "信用卡還款", "還卡數", "已還款", "還款成功",
+            "還款已成功"]),
+           containsAny(lower, [
+            "已還款", "還款成功", "還款已成功", "已清還",
+            "還卡數成功", "自動還款已扣除"]),
+           !containsAny(lower, [
+            "按揭", "私人貸款", "貸款供款", "供樓"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        }
+        // Statement due wording riding on a genuine spend,
+        // bare instalment total+period without a deduction,
+        // or processing wording with money already deducted:
+        // book, but never silently.
+        if direction == .expense,
+           containsAny(lower, [
+            "到期還款日", "免息還款期", "最低還款",
+            "結欠"]) {
+            reviewReasons.append(AppLanguage.text(
+                "訊息同時有信用卡到期／免息／最低還款字眼，請核對主金額",
+                "Message also shows credit-card due / interest-free / minimum-payment wording — please check the main amount"))
+        }
+        if lower.contains("分期"),
+           containsAny(lower, ["總額", "全額", "總計"]),
+           containsAny(lower, ["每期", "本期"]),
+           !containsAny(lower, [
+            "已扣", "已扣除", "已扣賬", "扣款成功",
+            "已支付", "已付款"]) {
+            reviewReasons.append(AppLanguage.text(
+                "分期總額同每期金額並存，未見已扣字眼，請核對今次金額",
+                "Instalment total and per-period amount both shown with no deduction wording — please check this period's amount"))
+        }
+        if containsAny(lower, ["扣款處理中", "付款處理中"]),
+           containsAny(lower, ["已扣除", "已扣賬", "已扣款"]) {
+            reviewReasons.append(AppLanguage.text(
+                "訊息同時有處理中同已扣除字眼，請核對",
+                "Message shows both processing and deducted wording — please check"))
+        }
         // Genuine spend + future cashback / discount wording:
         // expense, never flipped to income or rejected.
         if p0CompletedSpend,
@@ -5269,6 +5477,310 @@ enum BankMessageParser {
         if !completedSpend,
            containsAny(lower, ["積分兌換現金券",
                                "里數兌換現金券"]) {
+            return true
+        }
+        return false
+    }
+
+    /// v4.1.195 silent-booking guard. Rejects clear
+    /// non-transactions even when an original-payment or
+    /// fee-deducted completion word rides along; genuine
+    /// completed controls (paid / settled / refund credited /
+    /// repayment / executed) are exempt per-section below.
+    /// Simplified input is already folded to Traditional
+    /// (退费被拒→退費被拒, 分期申请通过尚未扣款→
+    /// 分期申請通過尚未扣款, 免息还款期→免息還款期).
+    private static func isV195SilentBookingNotice(
+        _ lower: String
+    ) -> Bool {
+        let paid = containsAny(lower, [
+            "已支付", "已付款", "付款成功", "支付成功",
+            "已扣款", "已扣賬", "已扣除", "扣款成功",
+            "扣賬成功", "已繳付", "繳付成功", "已繳納",
+            "已繳費", "繳費成功", "已付訂金", "訂金已付",
+            "已自動扣除", "自動扣除成功", "已自動繳付",
+            "已成功繳付", "成功繳付", "已成功繳費",
+            "還款成功", "已還款", "已清還",
+            "已轉賬", "轉賬成功",
+            "paid successfully", "payment successful"])
+        let received = containsAny(lower, [
+            "已收到", "已收款", "收款成功", "已存入",
+            "已入賬", "已入帳", "已到賬", "已到帳", "已轉入",
+            "已抵扣",
+            "credited", "received"])
+        let refundCredited = containsAny(lower, [
+            "已退款", "退款成功", "已退回", "退回成功",
+            "退款已入賬", "退款已入帳", "refund credited",
+            "refunded"])
+            || (containsAny(lower, ["退款", "退費", "退還"])
+                && containsAny(lower, [
+                    "已存入", "已入賬", "已入帳", "已到賬",
+                    "已到帳", "存入你的", "存入你嘅"]))
+        let executed = containsAny(lower, [
+            "已成交", "成交金額", "成交總額", "總成交金額",
+            "部分成交", "買入成功",
+            "賣出成功", "已買入", "已賣出", "已售出",
+            "兌換成功", "已兌換", "匯款成功", "已匯出",
+            "電匯成功", "executed", "order filled"])
+
+        // Negated refund: never income. A later actual
+        // credit explicitly overriding the rejection books.
+        if containsAny(lower, [
+            "不予退回", "不予退款", "恕不退款", "恕不退還",
+            "不獲退款", "不獲退還", "概不退還", "概不退款",
+            "退費被拒", "退款被拒", "退款申請被拒",
+            "退還被拒", "拒絕退款", "退款遭拒", "退費遭拒",
+            "refund rejected", "refund denied",
+            "refund declined"]),
+           !containsAny(lower, [
+            "現已退回", "其後已退回", "最終已退回",
+            "現已退款", "其後已退款"]) {
+            return true
+        }
+        // Future / processing refund: not yet income, even
+        // if the original payment succeeded or a refund fee
+        // was already deducted (gross must not book).
+        if containsAny(lower, [
+            "將全數退回", "將全額退回", "將退回", "將會退回",
+            "將退還", "將會退款", "稍後退回", "退款處理中",
+            "退費處理中", "退還處理中", "退款正在處理",
+            "退款待處理", "待退款", "refund pending",
+            "refund processing", "will be refunded"]),
+           !refundCredited {
+            return true
+        }
+        if containsAny(lower, ["退款", "退費", "退還"]),
+           containsAny(lower, ["預計", "預期", "將於", "將會"]),
+           containsAny(lower, [
+            "到賬", "到帳", "入賬", "入帳", "退回", "退還"]),
+           !refundCredited {
+            return true
+        }
+        // Generic expected receipt is not income yet.
+        if containsAny(lower, ["預計", "預期"]),
+           containsAny(lower, ["到賬", "到帳"]),
+           !received, !paid, !executed,
+           !containsAny(lower, [
+            "已扣除", "戶口扣除", "已匯出",
+            "已成功匯出", "從你的戶口扣除"]) {
+            return true
+        }
+        // Zero paid / full coupon-points offset: the full
+        // amount is not an expense. A separately paid
+        // delivery/other charge still books.
+        let zeroPaid = lower.range(
+            of: "(實付|實付金額|付款|應付|應繳|支付)"
+                + "\\s*(hkd|hk\\$|\\$|港幣|港元)?\\s*"
+                + "0(\\.0{1,2})?(?![0-9.])",
+            options: .regularExpression) != nil
+        if zeroPaid,
+           !containsAny(lower, [
+            "運費已支付", "運費已付款", "另付", "另外支付",
+            "另外付款"]) {
+            return true
+        }
+        if containsAny(lower, [
+            "全數抵扣", "全額抵扣", "全數抵銷", "全額抵銷",
+            "積分全數抵扣", "優惠券全數抵扣"]),
+           containsAny(lower, [
+            "實付0", "實付 0", "實付$0", "實付 $0",
+            "無需付款", "毋須付款", "不用付款", "付款0",
+            "付款 0"]),
+           !containsAny(lower, ["運費已", "另付", "另外支付"]) {
+            return true
+        }
+        // Membership paused / pending debit / skip-cancel
+        // this month: no silent expense. A current period
+        // already deducted (paid) still books.
+        if containsAny(lower, [
+            "已暫停下期不扣", "暫停下期不扣", "下期不扣",
+            "下期不會扣", "不會扣款", "暫停扣款",
+            "會籍已暫停", "會員已暫停", "訂閱已暫停",
+            "已暫停會籍", "已暫停訂閱", "取消本月",
+            "跳過本月", "已跳過本月", "本月已取消",
+            "本月跳過", "skip this month",
+            "membership paused", "subscription paused"]),
+           !paid {
+            return true
+        }
+        if containsAny(lower, [
+            "扣款處理中", "付款處理中", "繳費處理中",
+            "待審批後扣除", "審批後扣除", "批核後扣除",
+            "待批核後扣除"]),
+           !containsAny(lower, [
+            "已扣除", "已扣賬", "已扣款", "扣款成功"]) {
+            return true
+        }
+        // Quote / estimate / pay-on-arrival / unpaid /
+        // estimated cost / bare amount-due / unused
+        // remainder. Genuine paid controls (incl. deposit
+        // paid with balance still due) book below.
+        if containsAny(lower, [
+            "估價", "報價", "估算費用", "預計費用",
+            "預估費用", "預計收費", "預計金額"]),
+           !paid, !received {
+            return true
+        }
+        if containsAny(lower, [
+            "到場付款", "到場時付款", "到場繳付",
+            "到場時繳付", "到店時支付", "到店支付",
+            "到店付款", "到店時付款", "入住時支付",
+            "取貨時付款", "送達時付款", "pay on arrival",
+            "pay at store"]),
+           !paid {
+            return true
+        }
+        if containsAny(lower, [
+            "尚未繳付", "未繳付", "尚未繳納", "尚未付款",
+            "未付款", "尚未支付", "未支付", "尚未扣款",
+            "未扣款", "尚未扣除", "未繳金額", "尚欠金額"]),
+           !paid {
+            return true
+        }
+        if lower.contains("未繳"), !paid,
+           !containsAny(lower, ["未繳費記錄已清除"]) {
+            return true
+        }
+        if containsAny(lower, [
+            "應付金額", "應繳金額", "應付", "應繳"]),
+           !paid, !received, !executed,
+           !containsAny(lower, [
+            "應付賬款已", "應付帳款已"]) {
+            return true
+        }
+        if containsAny(lower, [
+            "剩餘未使用", "尚餘未使用", "未使用餘額",
+            "剩餘價值", "套票剩餘", "剩餘堂數價值",
+            "unused balance", "remaining unused"]),
+           !paid, !received {
+            return true
+        }
+        // Second-hand bidding / negotiation lifecycle.
+        if containsAny(lower, [
+            "出價", "議價", "還價", "賣家拒絕", "買家拒絕",
+            "拒絕出價", "拒絕議價", "拒絕還價",
+            "撤回出價", "出價已撤回", "撤回議價",
+            "offer rejected", "bid rejected",
+            "withdrew the offer", "withdrew offer",
+            "offer withdrawn", "your bid", "bid of"]),
+           !paid, !received {
+            return true
+        }
+        if containsAny(lower, ["offered", "withdrew"]),
+           containsAny(lower, [
+            "hkd", "hk$", "$", "seller", "buyer", "賣家",
+            "買家", "accept", "decline"]),
+           !paid, !received {
+            return true
+        }
+        // Withdrawal failed / processing: not income.
+        if containsAny(lower, [
+            "提現失敗", "提現處理中", "提現申請處理中",
+            "withdrawal failed", "withdrawal processing",
+            "withdrawal pending"]),
+           !containsAny(lower, [
+            "提現成功", "已存入你的銀行", "已存入銀行"]) {
+            return true
+        }
+        // Credit-card due-date / interest-free / minimum
+        // notice. Genuine repayment books as transfer;
+        // a genuine spend riding with statement wording
+        // books as expense (review-flagged late).
+        let repaymentDone = containsAny(lower, [
+            "已還款", "還款成功", "還款已成功", "已清還",
+            "清還成功", "已還卡數", "還卡數成功",
+            "自動還款已扣除", "repayment successful",
+            "payment received"])
+        if containsAny(lower, [
+            "到期還款日", "還款到期日", "免息還款期",
+            "免息期", "最低還款", "minimum payment"]),
+           containsAny(lower, [
+            "信用卡", "結單", "賬單", "帳單", "結欠",
+            "應繳", "免息", "到期", "請於", "須於",
+            "credit card", "statement"]),
+           !repaymentDone,
+           !containsAny(lower, [
+            "簽賬", "簽帳", "已扣賬", "付款成功",
+            "消費成功"]) {
+            return true
+        }
+        if lower.contains("結欠"),
+           containsAny(lower, ["免息", "到期還款", "最低還款"]),
+           !repaymentDone,
+           !containsAny(lower, ["簽賬", "簽帳", "已扣賬"]) {
+            return true
+        }
+        // Mortgage disbursement to seller / solicitor is
+        // not the user's expense or income.
+        if containsAny(lower, ["按揭放款", "放款已存入",
+                               "貸款放款"]),
+           containsAny(lower, [
+            "賣方", "律師樓", "律師", "solicitor",
+            "seller"]),
+           !containsAny(lower, [
+            "供款已扣除", "還款成功", "已還款"]) {
+            return true
+        }
+        // Insurance grace / lapsed / unpaid premium.
+        if containsAny(lower, [
+            "保單", "保費", "保險", "policy", "premium"]),
+           containsAny(lower, [
+            "寬限期", "尚欠保費", "欠繳保費", "未繳金額",
+            "保單已lapse", "保單已 lapse", "已lapse",
+            "lapsed", "保單已失效", "保單失效"]),
+           !paid {
+            return true
+        }
+        // Education admission / holding deposit unpaid or
+        // pay-by-deadline.
+        if containsAny(lower, [
+            "入學按金", "留位訂金", "留位費", "入學訂金"]),
+           containsAny(lower, [
+            "尚未繳付", "未繳", "截止日前付款",
+            "截止前付款", "請於", "須於", "到期前繳付"]),
+           !paid {
+            return true
+        }
+        // FX / remittance lifecycle and rate quotes.
+        if containsAny(lower, [
+            "電匯處理中", "匯款處理中", "電匯申請",
+            "限價兌換已取消", "兌換已取消", "限價兌換",
+            "匯率報價", "兌換報價", "rate quote"]),
+           !executed,
+           !containsAny(lower, [
+            "已扣除", "戶口扣除", "已匯出", "匯款成功"]) {
+            return true
+        }
+        if containsAny(lower, ["兌換", "匯款", "電匯"]),
+           containsAny(lower, ["未成交", "待成交", "已取消"]),
+           !executed {
+            return true
+        }
+        // Investment / crypto lifecycle; executed trades
+        // keep existing behaviour.
+        if containsAny(lower, [
+            "股票", "基金", "加密貨幣", "比特幣", "證券",
+            "買入", "賣出", "認購", "申購", "贖回",
+            "限價", "crypto", "bitcoin"]),
+           containsAny(lower, [
+            "申請已提交", "申請處理中", "處理中",
+            "已取消", "取消指示", "報價", "未成交",
+            "待成交", "指示已提交", "申請中", "待批核"]),
+           !executed,
+           !containsAny(lower, [
+            "已扣除", "已存入", "已入賬", "已入帳"]) {
+            return true
+        }
+        // Instalment approved but not yet debited / future
+        // periods only. Per-period already deducted books
+        // the per-period amount (amount override below).
+        if lower.contains("分期"),
+           containsAny(lower, [
+            "申請通過", "申請已批核", "已批核", "批核通過",
+            "申請中", "待批核", "尚未扣款", "未扣款",
+            "下月開始", "首期將於", "將於下月扣除",
+            "下期開始扣除"]),
+           !paid {
             return true
         }
         return false

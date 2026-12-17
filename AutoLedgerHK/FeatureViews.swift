@@ -2493,8 +2493,18 @@ struct ForecastView: View {
         lines.append(AppLanguage.text("過去 3 個月平均支出：", "Average expenses (past 3 months): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.averageExpenseMinor))
         lines.append(AppLanguage.text("每月定期支出合計：", "Monthly recurring expenses: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.recurringMonthlyMinor))
         lines.append(AppLanguage.text("今個月已支出：", "Spent so far this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.currentExpenseMinor))
+        // v4.1.195：現結餘係月尾預測嘅底（期初＋已確認），
+        // 出埋嚟用戶先對得返戶口頁淨資產。
+        lines.append(AppLanguage.text("現時結餘（期初加已確認）：", "Current balance (opening + confirmed): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.currentBalanceMinor))
         if summary.remainingRecurringExpenseMinor > 0 {
             lines.append(AppLanguage.text("今個月仲有定期支出未扣：", "Recurring expenses still due this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.remainingRecurringExpenseMinor))
+        }
+        if summary.remainingRecurringIncomeMinor > 0 {
+            lines.append(AppLanguage.text("今個月仲有定期收入未入（例如未出糧）：", "Recurring income still due this month (e.g. salary): ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.remainingRecurringIncomeMinor))
+        }
+        if summary.duePendingExpenseMinor != 0
+            || summary.duePendingIncomeMinor != 0 {
+            lines.append(AppLanguage.text("到期／今個月到期嘅待確認（收入 ", "Due pending items (income ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.duePendingIncomeMinor) + AppLanguage.text("、支出 ", ", expenses ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.duePendingExpenseMinor) + AppLanguage.text("）已計入預測，確認咗先會郁現結餘。", ") are included in the forecast; they move your balance once confirmed.", code: appLanguage))
         }
         lines.append(AppLanguage.text("預測今個月總支出約：", "Predicted total spending this month: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.predictedExpenseMinor))
         lines.append(AppLanguage.text("預測月尾結餘約：", "Predicted end-of-month balance: ", code: appLanguage) + FeatureStore.maskedBalanceText(summary.predictedBalanceMinor))
@@ -2510,7 +2520,7 @@ struct ForecastView: View {
                 ForEach(forecastLines, id: \.self) { line in
                     Text(line)
                 }
-                Text(AppLanguage.text("用過去 3 個月平均同定期支出推算，只供參考。", "Estimated from the past 3 months' averages and recurring expenses. For reference only.", code: appLanguage))
+                Text(AppLanguage.text("月尾結餘以現時結餘做底，加過去 3 個月平均、未到期定期同到期待確認推算，只供參考。暫停咗嘅定期同隱藏戶口唔計。", "End-of-month balance starts from your current balance, plus past-3-month averages, recurring items still due and due pending items. For reference only. Paused recurring rules and hidden accounts are excluded.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -3155,8 +3165,8 @@ struct CustomCategoriesView: View {
             builtInNames: Set(ExpenseCategory.allCases.map(\.rawValue))) {
         case .duplicateName:
             message = AppLanguage.text(
-                "已經有一個叫「\(saved.name)」嘅分類，請改另一個名。",
-                "A category named \"\(saved.name)\" already exists. Please choose another name.",
+                "已經有一個叫「\(saved.name)」嘅分類（或者佢係內置分類嘅別名），請改另一個名。",
+                "A category named \"\(saved.name)\" already exists (or it is an alias of a built-in category). Please choose another name.",
                 code: appLanguage)
             return
         case .builtInRename:

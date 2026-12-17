@@ -841,6 +841,17 @@ enum CategorySavePolicy {
         if let oldName, builtInNames.contains(oldName), savedName != oldName {
             return .builtInRename
         }
+        // v4.1.195：內置分類別名唔可以做自訂名——新增／
+        // 改名做「飲食／Dining／餐饮／工資」呢啲別名，以前
+        // 照俾，結果同內置餐飲／薪金拆做兩個分類（統計歸
+        // 內置、顯示行自訂名、預算對唔上）。改緊嗰個本身
+        // 係別名舊名、淨改圖示／顏色（savedName == oldName）
+        // 照俾；由別名改去真自訂名亦照俾（修返分叉）。
+        if savedName != oldName,
+           LedgerStats.categoryIdentityMatch(
+               raw: savedName) != nil {
+            return .duplicateName
+        }
         // 改緊嗰個本身唔算重名（改圖示／顏色照存）。
         let isDuplicate = existingNames.contains {
             $0 != oldName && LedgerSearch.equal($0, savedName)
@@ -1168,7 +1179,7 @@ struct CategoryListView: View {
             existingNames: previous.map(\.name),
             builtInNames: Set(ExpenseCategory.allCases.map(\.rawValue))) {
         case .duplicateName:
-            saveError = t("已經有一個叫「\(saved.name)」嘅分類，請改另一個名。", "A category named \"\(saved.name)\" already exists. Please choose another name.")
+            saveError = t("已經有一個叫「\(saved.name)」嘅分類（或者佢係內置分類嘅別名），請改另一個名。", "A category named \"\(saved.name)\" already exists (or it is an alias of a built-in category). Please choose another name.")
             return
         case .builtInRename:
             saveError = t("內置分類唔可以改名，只可以換圖示同顏色。", "Built-in categories can't be renamed — only their icon and colour can change.")

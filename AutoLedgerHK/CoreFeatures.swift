@@ -589,16 +589,49 @@ enum FeatureStore {
     /// 自訂分類改名同步：交易 customCategoryName + 商戶學習規則一齊改，持久化。
     /// Round6：回傳成功與否，caller 失敗嗰陣要還原分類清單＋出訊息，
     /// 唔好清單改咗名、交易仲係舊名。
+    /// v4.1.195：別名分叉——以前只改 customCategoryName
+    /// exact 相等嗰啲交易同 learnedMap 前綴，categoryRaw
+    /// 寫住舊自訂名（匯入）、訂閱規則 categoryRaw、分類
+    /// 預算舊 key、垃圾桶交易（custom 名變體寫法）全部留
+    /// 舊名，改完名同一個分類拆兩邊。而家一併遷移：
+    /// (1) customCategoryName 身份相等（連垃圾桶）；
+    /// (2) 冇自訂名但 categoryRaw 身份相等舊名嘅交易
+    ///     （只限舊名唔係內置分類別名——「飲食」嗰啲係
+    ///     餐飲別名，唔可以俾自訂改名搶走）；
+    /// (3) 商戶學習規則分類段身份相等；
+    /// (4) 訂閱規則 categoryRaw（同 (2) 同一守衛）；
+    /// (5) 分類預算原始 key（同 (2) 同一守衛）。
     @discardableResult
     static func renameCustomCategory(from oldName: String, to newName: String, context: ModelContext) -> Bool {
         guard !oldName.isEmpty, oldName != newName else { return true }
-        let descriptor = FetchDescriptor<LedgerTransaction>(
-            predicate: #Predicate { $0.customCategoryName == oldName }
-        )
+        let oldIsBuiltInAlias = LedgerStats
+            .categoryIdentityMatch(raw: oldName) != nil
+        // 全表 fetch 再身份比對：predicate exact 捉唔到
+        // padded／大小寫／全形變體寫法。改名係低頻操作，
+        // 全表掃一次可接受；垃圾桶交易一併包埋，還原返
+        // 出嚟唔好變返舊名。
+        guard let rows = try? context.fetch(
+            FetchDescriptor<LedgerTransaction>()) else {
+            return false
+        }
+        for row in rows {
+            let custom = LedgerSearch
+                .normalizedCustomCategoryName(
+                    row.customCategoryName)
+            if !custom.isEmpty,
+               LedgerSearch.equal(custom, oldName) {
+                row.customCategoryName = newName
+            } else if custom.isEmpty, !oldIsBuiltInAlias,
+                      LedgerSearch.equal(
+                        row.categoryRaw, oldName) {
+                // categoryRaw 寫住自訂名（匯入路徑）：補返
+                // customCategoryName 做新名，categoryRaw
+                // 保留做統計歸屬（同其他自訂交易一致）。
+                row.customCategoryName = newName
+            }
+        }
         // Round6：交易改名 save 成功先更新商戶學習規則；以前
         // save 失敗都照改規則，兩邊指住唔同分類名。
-        guard let rows = try? context.fetch(descriptor) else { return false }
-        for row in rows { row.customCategoryName = newName }
         do {
             try context.save()
         } catch {
@@ -606,10 +639,33 @@ enum FeatureStore {
             return false
         }
         var map = learnedMap
-        for (key, value) in map where value.hasPrefix(oldName + "|") {
-            map[key] = newName + String(value.dropFirst(oldName.count))
+        for (key, value) in map {
+            // value 係「分類|戶口」；分類段身份相等先改，
+            // 變體寫法（padded／大小寫）以前前綴對唔上漏改。
+            let parts = value.split(
+                separator: "|", maxSplits: 1,
+                omittingEmptySubsequences: false)
+            guard parts.count == 2,
+                  LedgerSearch.equal(String(parts[0]), oldName)
+            else { continue }
+            map[key] = newName + "|" + String(parts[1])
         }
         learnedMap = map
+        if !oldIsBuiltInAlias {
+            var rules = recurringRules
+            var rulesChanged = false
+            for index in rules.indices
+            where LedgerSearch.equal(
+                rules[index].categoryRaw, oldName) {
+                rules[index].categoryRaw = newName
+                rulesChanged = true
+            }
+            if rulesChanged {
+                recurringRules = rules
+            }
+            CategoryBudgetStore.renameBudgetKey(
+                from: oldName, to: newName)
+        }
         return true
     }
 
@@ -2576,6 +2632,16 @@ enum ForecastCalculator {
         var currentExpenseMinor: Int
         var predictedExpenseMinor: Int
         var predictedBalanceMinor: Int
+        /// v4.1.195：現時結餘（期初＋已確認到今日，同戶口頁
+        /// 淨資產同一把尺：隱藏戶口唔入、未來已確認未計）。
+        /// predictedBalance 以呢個做底加今個月剩餘現金流，
+        /// 以前淨係預測收入減預測支出，結餘大嘅用戶月尾
+        /// 預測同實際戶口差成個現結餘。
+        var currentBalanceMinor: Int = 0
+        /// 已到期／今個月內到期嘅待確認收入／支出（未入
+        /// 現結餘，確認咗就會郁結餘，所以入預測）。
+        var duePendingIncomeMinor: Int = 0
+        var duePendingExpenseMinor: Int = 0
     }
 
     /// 樣本平均（截尾，同舊整數除法一致；Double 加總避飽和）。
@@ -2679,6 +2745,33 @@ enum ForecastCalculator {
             .timeIntervalSinceReferenceDate.isFinite
             ? referenceDate : Date()
         let ledgerTransactions = LedgerStats.inLedger(transactions, ledgerName: ledgerName)
+        // v4.1.195：隱藏戶口交易唔入預測樣本／今月／待確認
+        // （訂閱規則一早經 isHiddenAccountRule 排除，交易呢邊
+        // 漏咗——隱藏卡嘅支出照推高預測，戶口頁淨資產又冇佢，
+        // 兩邊對唔上）。空白戶口當現金（同 balances 一把尺），
+        // 現金隱藏咗嗰陣空白戶口交易一樣排除。
+        let visibleTransactions = ledgerTransactions.filter {
+            !AccountBalanceCalculator.isHiddenAccount(
+                AccountBalanceCalculator
+                    .canonicalAccountName($0.accountName))
+        }
+        // v4.1.195：現結餘同戶口頁同一把尺——balances()
+        // 期初＋已確認到今日、隱藏戶口唔入合計、未來已確認
+        // 未計、重置周期照跟。傳入未篩隱藏嘅帳本交易，
+        // balances() 自己排除隱藏戶口總額（轉去隱藏戶口
+        // 來源照扣，同戶口頁一致）。
+        let doubleCurrentBalance = AccountBalanceCalculator
+            .balances(transactions: ledgerTransactions,
+                      referenceDate: referenceDate)
+            .reduce(0.0) { sum, balance in
+                let value = balance.effectiveDoubleBalance
+                guard !value.isNaN else { return sum }
+                let clamped = value.isInfinite
+                    ? (value > 0 ? Double(Int.max)
+                                 : -Double(Int.max))
+                    : value
+                return sum + clamped
+            }
         // Round91 fuzz7：樣本／今月／未到期定期全程
         // 未飽和 Double——以前每月總額先飽和 Int 再入
         // 樣本平均、預測兩邊飽和先比大小、結餘飽和先
@@ -2689,7 +2782,7 @@ enum ForecastCalculator {
         var expenseSamples: [Double] = []
         for offset in [-3, -2, -1] {
             let month = LedgerFormat.month(byAdding: offset, to: referenceDate)
-            let confirmed = LedgerStats.confirmed(ledgerTransactions, in: month)
+            let confirmed = LedgerStats.confirmed(visibleTransactions, in: month)
             incomeSamples.append(LedgerStats.doubleTotal(confirmed, direction: .income))
             expenseSamples.append(LedgerStats.doubleTotal(confirmed, direction: .expense))
         }
@@ -2710,20 +2803,56 @@ enum ForecastCalculator {
         // P1: future-dated confirmed rows are not yet spent; remaining
         // recurring already accounts for upcoming charges, counting
         // both double-counts and lets a future row hijack forecast.
-        let current = LedgerStats.confirmed(ledgerTransactions, in: currentMonth)
+        let current = LedgerStats.confirmed(visibleTransactions, in: currentMonth)
             .filter { $0.createdAt <= referenceDate }
         let doubleCurrentExpense = LedgerStats.doubleTotal(
             current, direction: .expense)
         let doubleCurrentIncome = LedgerStats.doubleTotal(
             current, direction: .income)
+        // v4.1.195：到期待確認入預測。定期產生器出咗嘅
+        // 待確認（到期日已過）同今個月內到期嘅待確認，
+        // 確認咗就會郁現結餘；以前成份唔計，月尾預測
+        // 漏咗已經排隊等確認嗰啲錢。remaining 只數下次
+        // 到期（>= 今日）嗰啲期，同已產生待確認唔重疊，
+        // 唔會雙計。轉賬待確認淨額視乎目的地（空＝轉出
+        // 外部、隱藏目的地唔入淨資產），唔估，唔入呢度。
+        // 下個月先到期嘅待確認唔入今個月預測。
+        let nextMonthStart = LedgerFormat.month(
+            byAdding: 1, to: referenceDate)
+        var doubleDuePendingIncome = 0.0
+        var doubleDuePendingExpense = 0.0
+        for transaction in visibleTransactions
+        where transaction.status == .pending
+            && !transaction.isTrashed
+            && transaction.createdAt < nextMonthStart {
+            let converted = Double(
+                FeatureStore.convertedMinor(for: transaction))
+            switch transaction.direction {
+            case .income:
+                doubleDuePendingIncome += converted
+            case .expense:
+                doubleDuePendingExpense += converted
+            case .transfer:
+                break
+            }
+        }
         let doublePredictedExpense = doublePredictedMinor(
             average: doubleAverageExpense,
             current: doubleCurrentExpense,
-            remaining: doubleRemainingExpense)
+            remaining: doubleRemainingExpense
+                + doubleDuePendingExpense)
         let doublePredictedIncome = doublePredictedMinor(
             average: doubleAverageIncome,
             current: doubleCurrentIncome,
-            remaining: doubleRemainingIncome)
+            remaining: doubleRemainingIncome
+                + doubleDuePendingIncome)
+        // v4.1.195：月尾結餘＝現結餘＋今個月剩餘預測
+        // 現金流（預測總額減已入帳嗰部份）。以前淨係
+        // 預測收入減預測支出，係「今個月淨流」唔係結餘，
+        // 用戶有十萬結餘都顯示月尾得返幾千。
+        let doublePredictedBalance = doubleCurrentBalance
+            + (doublePredictedIncome - doubleCurrentIncome)
+            - (doublePredictedExpense - doubleCurrentExpense)
         return Summary(
             averageIncomeMinor: FeatureStore.saturatingInt(
                 fromDouble: doubleAverageIncome),
@@ -2741,8 +2870,13 @@ enum ForecastCalculator {
             predictedExpenseMinor: FeatureStore.saturatingInt(
                 fromDouble: doublePredictedExpense),
             predictedBalanceMinor: FeatureStore.saturatingInt(
-                fromDouble: doublePredictedIncome
-                    - doublePredictedExpense)
+                fromDouble: doublePredictedBalance),
+            currentBalanceMinor: FeatureStore.saturatingInt(
+                fromDouble: doubleCurrentBalance),
+            duePendingIncomeMinor: FeatureStore.saturatingInt(
+                fromDouble: doubleDuePendingIncome),
+            duePendingExpenseMinor: FeatureStore.saturatingInt(
+                fromDouble: doubleDuePendingExpense)
         )
     }
 }
@@ -7966,6 +8100,25 @@ enum BackupHelper {
         // （overwrite 保留現值語意唔變）。
         item.currencyCode = ChingCSVImporter
             .normalizedCurrencyCode(item.currencyCode)
+        // v4.1.195：未知貨幣（冇匯率表、又冇原檔港幣額）
+        // 以前原樣入庫，換算跌 1.0 佔位匯率靜靜當港幣計
+        // （CSV 匯入一早跳過呢種行，備份漏咗）。備份唔丟
+        // 交易、唔改做 HKD 估數：保留原貨幣代碼，標
+        // needsReview 等用戶核對／改貨幣。有 hkdMinor
+        // 原檔額就照用嗰個數，唔使標。已知清單同 CSV
+        // 匯入同一把尺（fallback 匯率表＋額外代碼）。
+        // exchangeRates getter 已合併 fallback＋用戶儲存表，
+        // 用戶自己加咗匯率嘅貨幣唔算未知。逐筆查表，唔砌
+        // Set（20 萬筆備份唔好逐筆重砌已知清單）。
+        let extraKnownCurrencies: Set<String> = [
+            "RUB", "UAH", "KZT", "AZN", "GEL", "AMD", "LAK", "MNT"
+        ]
+        if !item.currencyCode.isEmpty,
+           FeatureStore.exchangeRates[item.currencyCode] == nil,
+           !extraKnownCurrencies.contains(item.currencyCode),
+           (item.hkdMinor ?? 0) == 0 {
+            item.needsReview = true
+        }
         item.directionRaw = RecurringRule
             .canonicalDirection(item.directionRaw)?.rawValue
             ?? capped(item.directionRaw, 32)

@@ -130,6 +130,32 @@ enum CategoryBudgetStore {
         }
     }
 
+    /// v4.1.195：自訂分類改名時遷移舊預算 key。預算而家
+    /// 只支援內置分類（sanitized 會丟自訂 key），但舊版／
+    /// 備份可能存咗自訂名 key 喺原始 JSON 入面——改名唔
+    /// 遷移，嗰格預算就永遠掛喺舊名。原始 dict 逐格原樣
+    /// 保留（唔經 sanitized，唔好順手丟走其他格），只改
+    /// key 名；新 key 已有值就唔覆寫。內置分類／別名 key
+    /// 唔經呢度（caller 守衛），唔好將餐飲預算搬去自訂名。
+    static func renameBudgetKey(from oldName: String,
+                                to newName: String,
+                                defaults: UserDefaults = .standard) {
+        guard oldName != newName,
+              let data = defaults.data(forKey: key),
+              let object = try? JSONSerialization.jsonObject(
+                with: data),
+              var dict = object as? [String: Any],
+              let value = dict[oldName] else { return }
+        dict.removeValue(forKey: oldName)
+        if dict[newName] == nil {
+            dict[newName] = value
+        }
+        if let encoded = try? JSONSerialization.data(
+            withJSONObject: dict) {
+            defaults.set(encoded, forKey: key)
+        }
+    }
+
     /// 港幣金額 → minor units（消毒後先叫，唔會 overflow）。
     static func budgetMinor(hkd: Double) -> Int {
         guard hkd.isFinite, hkd > 0 else { return 0 }

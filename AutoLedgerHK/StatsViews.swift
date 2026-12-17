@@ -2313,6 +2313,9 @@ struct AccountsView: View {
                                             !AccountBalanceCalculator.isBlankAccountName($0)
                                                 && !AccountBalanceCalculator.matchesAccount($0, name)
                                         }
+                                        // v4.1.195：恢復卡戶口要即刻重排還款提醒，
+                                        // 唔好等下次開 app／入帳先有提醒。
+                                        NotificationHelper.refreshCardReminders()
                                         customAccounts = UserDefaults.standard.stringArray(forKey: "customAccounts") ?? []
                                     } }
                             }
@@ -2468,6 +2471,9 @@ struct AccountsView: View {
                 UserDefaults.standard.set(customAccounts,
                                           forKey: "customAccounts")
             }
+            // v4.1.195：經新增戶口恢復隱藏卡，同恢復掣一樣
+            // 即刻重排還款提醒。
+            NotificationHelper.refreshCardReminders()
             newAccountName = ""
             addAccountError = nil
             showingAddAccount = false
@@ -2603,6 +2609,9 @@ struct AccountDetailSheet: View { // reset+hide
                         FeatureStore.hiddenAccounts = AccountBalanceCalculator
                             .normalizedHiddenAccounts(
                                 FeatureStore.hiddenAccounts + [accountName])
+                        // v4.1.195：隱藏卡戶口即刻清走已排還款
+                        // 提醒，唔好隱藏完仲彈還款通知。
+                        NotificationHelper.refreshCardReminders()
                         dismiss()
                     }
                     Button(AppLanguage.text("儲存期初結餘", "Save opening balance", code: appLanguage)) {
