@@ -2,6 +2,39 @@ import SwiftUI
 import SwiftData
 import LocalAuthentication
 
+/// v4.1.196 啟動防彈：上次啟動未完成（開 app 即彈／
+/// 啟動途中俾系統殺）就入安全模式——唔行啟動背景工作
+/// （訂閱產生、卡提醒、Widget 快照、垃圾桶清理、Watch、
+/// 通知授權），先俾用戶入到 app 匯出備份，再由用戶
+/// 撳掣返正常模式。正常啟動完成（畫面出咗 3 秒）就清
+/// 標記，唔會誤觸。數據唔會俾人刪。
+enum StartupGuard {
+    static let markerKey = "startupLaunchInProgress"
+    static let safeModeKey = "startupSafeMode"
+
+    /// App init 叫一次。回 true = 上次啟動未完成，今次安全模式。
+    @discardableResult
+    static func beginLaunch(
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        let previousIncomplete = defaults.bool(forKey: markerKey)
+        defaults.set(true, forKey: markerKey)
+        defaults.set(previousIncomplete, forKey: safeModeKey)
+        return previousIncomplete
+    }
+
+    static var isSafeMode: Bool {
+        UserDefaults.standard.bool(forKey: safeModeKey)
+    }
+
+    static func markLaunchCompleted(
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(false, forKey: markerKey)
+        defaults.set(false, forKey: safeModeKey)
+    }
+}
+
 /// Round8：app 鎖純邏輯（方便 unit test）。
 /// 以前解鎖一次之後成個 process 都唔再鎖，app 退到背景再返嚟
 /// 唔使驗證，同設定頁「每次開 app 都要驗證」講法唔符。
@@ -122,6 +155,8 @@ struct ContentView: View {
     @AppStorage("pendingDeepLinkAt") private var pendingDeepLinkAt: Double = 0
     @State private var showingOnboarding = false
     @State private var didEvaluateOnboarding = false
+    // v4.1.196：上次啟動未完成入安全模式。
+    @State private var startupSafeMode = StartupGuard.isSafeMode
 
     /// 外觀設定對應嘅 colorScheme：深色固定深色，淺色固定淺色，跟隨系統就由系統決定。
     private var preferredScheme: ColorScheme? {
@@ -131,7 +166,9 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             Group {
-                if unlocked {
+                if startupSafeMode {
+                    startupSafeModeScreen
+                } else if unlocked {
                     mainTabs
                 } else {
                     lockScreen
@@ -170,11 +207,22 @@ struct ContentView: View {
             OnboardingView()
         }
         .onAppear {
+            if startupSafeMode {
+                return
+            }
             if !unlocked {
                 authenticate()
             } else {
                 evaluateOnboarding()
                 consumePendingDeepLink()
+            }
+        }
+        .task {
+            // v4.1.196：畫面穩定出咗 3 秒先算啟動完成；
+            // 期間 crash，下次開 app 入安全模式。
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !startupSafeMode {
+                StartupGuard.markLaunchCompleted()
             }
         }
         .onChange(of: unlocked) { _, isUnlocked in
@@ -215,6 +263,46 @@ struct ContentView: View {
             } else if phase == .active && !unlocked {
                 authenticate()
             }
+        }
+    }
+
+    /// v4.1.196 安全模式畫面：唔讀交易、唔行背景工作，
+    /// 淨係俾用戶確認數據仲喺度同返正常模式。
+    private var startupSafeModeScreen: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 16) {
+                Image(systemName: "shield.fill")
+                    .font(.system(size: 48))
+                    .foregroundStyle(Theme.accent)
+                    .accessibilityHidden(true)
+                Text(AppLanguage.text("安全模式", "Safe mode", code: appLanguage))
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+                Text(AppLanguage.text(
+                    "上次開啟未完成，今次跳過咗啟動背景工作，你嘅帳目冇俾人刪。撳下面返正常模式；如果再彈，請先匯出備份。",
+                    "The last launch did not finish, so startup background work was skipped this time. Your ledger has not been deleted. Tap below to return to normal mode; if it crashes again, export a backup first.",
+                    code: appLanguage))
+                    .foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                Button(AppLanguage.text("返正常模式", "Return to normal mode", code: appLanguage)) {
+                    StartupGuard.markLaunchCompleted()
+                    startupSafeMode = false
+                    if unlocked {
+                        evaluateOnboarding()
+                        consumePendingDeepLink()
+                    }
+                }
+                .font(.headline)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .background(Theme.accentFill)
+                .clipShape(Capsule())
+                .frame(minHeight: 44)
+            }
+            .padding()
         }
     }
 
@@ -799,18 +887,28 @@ struct LedgerView: View {
                         }
                     }
                 }
-                WidgetSnapshot.applyQueuedWidgetActions()
                 consumeDeepLinkResetLedger()
                 consumeDeepLinkOpenPending()
                 consumeWidgetOpenAdd()
-                TrashHelper.purgeExpired(context: modelContext)
-                RecurringGenerator.generateDue(context: modelContext)
-                NotificationHelper.refreshCardReminders()
-                WidgetSnapshot.update(transactions: snapshotTransactions)
+                // v4.1.196：啟動背景工作延遲到第一幀之後，
+                // 安全模式跳過，唔好一開 app 就 crash loop。
+                if !StartupGuard.isSafeMode {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 600_000_000)
+                        guard !StartupGuard.isSafeMode else { return }
+                        WidgetSnapshot.applyQueuedWidgetActions()
+                        TrashHelper.purgeExpired(context: modelContext)
+                        RecurringGenerator.generateDue(context: modelContext)
+                        NotificationHelper.refreshCardReminders()
+                        WidgetSnapshot.update(transactions: snapshotTransactions)
+                    }
+                }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
-                    WidgetSnapshot.applyQueuedWidgetActions()
+                    if !StartupGuard.isSafeMode {
+                        WidgetSnapshot.applyQueuedWidgetActions()
+                    }
                     consumeDeepLinkResetLedger()
                     consumeDeepLinkOpenPending()
                     consumeWidgetOpenAdd()
@@ -821,9 +919,11 @@ struct LedgerView: View {
                     // Round134：定期產生同理——app 留喺記憶體跨過
                     // 到期日／月尾返前景，onAppear 唔再行，以前要
                     // 切 tab 先補產生嗰期（指紋＋推進保證冇重複）。
-                    RecurringGenerator.generateDue(context: modelContext)
-                    NotificationHelper.refreshCardReminders()
-                    WidgetSnapshot.update(transactions: snapshotTransactions)
+                    if !StartupGuard.isSafeMode {
+                        RecurringGenerator.generateDue(context: modelContext)
+                        NotificationHelper.refreshCardReminders()
+                        WidgetSnapshot.update(transactions: snapshotTransactions)
+                    }
                 }
             }
             .onChange(of: monthOffset) { _, _ in
