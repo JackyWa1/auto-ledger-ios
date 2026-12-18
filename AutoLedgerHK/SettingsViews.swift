@@ -1435,7 +1435,20 @@ struct ShortcutSetupView: View {
                     }
                     .listRowBackground(Theme.card)
 
-                    Section(t("自動化一：通知（AlipayHK／Mox／WeChat 等）", "Automation 1: Notifications (AlipayHK / Mox / WeChat etc.)")) {
+                    Section(t("圖文教學（跟住紅圈撳）", "Picture guide (follow the red circles)")) {
+                        Text(t("先撳上面「加入完整版捷徑」，錢包點卡同銀行通知兩個觸發已經預設好，唔使自己加。跟住下面六格圖逐格做就得。（圖中文字係中文，英文步驟寫喺每格下面。）", "First tap \"Add the full Shortcut\" above — the wallet-tap and bank-notification triggers are already set up inside it. Then follow the six pictures below. (Picture text is Chinese; English steps are written under each picture.)"))
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                        guideImage(1, t("長按 Meowneys，撳「編輯」入去設定。", "Long-press Meowneys, then tap Edit."))
+                        guideImage(2, t("兩個觸發已預設好，撳紅圈逐個展開。", "Both triggers are pre-set — tap the red circles to expand each one."))
+                        guideImage(3, t("展開「點一下任何卡」。", "Expand \"Tap any card\"."))
+                        guideImage(4, t("「已啟用」開到綠色，「通知」保持關閉。", "Turn Enabled on (green); keep Notify off."))
+                        guideImage(5, t("通知觸發一樣咁開：已啟用開、通知關。", "Do the same for the notification trigger: Enabled on, Notify off."))
+                        guideImage(6, t("去自動化清單，Meowneys 兩行都係綠色就完成。", "In the Automation list, both Meowneys rows green means done."))
+                    }
+                    .listRowBackground(Theme.card)
+
+                    Section(t("手動設定（後備）一：通知（AlipayHK／Mox／WeChat 等）", "Manual setup (fallback) 1: Notifications (AlipayHK / Mox / WeChat etc.)")) {
                         stepRow(1, t("開「捷徑」。iOS 27：去「資料庫 → 自動化」撳「＋」（見到「描述捷徑」畫面就撳「編輯」）；iOS 26 或之前：底部「自動化」→ 右上角「＋」。", "Open \"Shortcuts\". On iOS 27 go to \"Library → Automation\" and tap \"+\" (tap \"Edit\" if you see the \"Describe a Shortcut\" screen); on iOS 26 or earlier use \"Automation\" at the bottom → \"+\" at the top right."))
                         stepRow(2, t("揀「通知」（如果搵唔到，代表你部機 iOS 版本未有呢個觸發，改用下面錢包點卡或者訊息自動化）。", "Choose \"Notifications\" (if you can't find it, your iOS version doesn't have this trigger — use the wallet card-tap or Messages automation below instead)."))
                         stepRow(3, t("App 預選名單：AlipayHK、WeChat、PayMe、八達通、支付寶、銀包、Mox、ZA Bank、HSBC、恒生、BOCHK、渣打、DBS、訊息、拼多多、淘寶。你冇裝嘅 app 唔使理，唔會觸發，亦唔影響其他 app。可以再加標題／內文包含「付款」或者「簽賬」嘅篩選，篩走推廣通知。", "Pre-selected apps: AlipayHK, WeChat, PayMe, Octopus, Alipay, Wallet, Mox, ZA Bank, HSBC, Hang Seng, BOCHK, Standard Chartered, DBS, Messages, Pinduoduo, Taobao. Apps you haven't installed can be ignored — they won't trigger and won't affect other apps. You can also add a title/body filter containing \"付款\" or \"簽賬\" to weed out promo notifications."))
@@ -1446,7 +1459,7 @@ struct ShortcutSetupView: View {
                     }
                     .listRowBackground(Theme.card)
 
-                    Section(t("自動化二：錢包點卡（八達通／Apple Pay）", "Automation 2: Wallet card tap (Octopus / Apple Pay)")) {
+                    Section(t("手動設定（後備）二：錢包點卡（八達通／Apple Pay）", "Manual setup (fallback) 2: Wallet card tap (Octopus / Apple Pay)")) {
                         stepRow(1, t("開「捷徑」。iOS 27：去「資料庫 → 自動化」撳「＋」（見到「描述捷徑」畫面就撳「編輯」）；iOS 26 或之前：底部「自動化」→ 右上角「＋」。", "Open \"Shortcuts\". On iOS 27 go to \"Library → Automation\" and tap \"+\" (tap \"Edit\" if you see the \"Describe a Shortcut\" screen); on iOS 26 or earlier use \"Automation\" at the bottom → \"+\" at the top right."))
                         stepRow(2, t("揀「錢包」，再揀「點一下任何卡」（或者揀指定嗰張八達通／信用卡）。", "Choose \"Wallet\", then \"Tap any card\" (or pick a specific Octopus / credit card)."))
                         stepRow(3, t("唔好要佢問先執行：iOS 27 撳觸發步驟右邊箭咀，關「執行前確認」（Confirm Before Run），再撳 ⓘ →「私隱」開「鎖定時允許執行」（Allow Running When Locked）；iOS 26 或之前揀「立即執行」，唔好揀「執行前詢問」。", "Don't make it ask first: on iOS 27 tap the arrow beside the trigger step and turn off \"Confirm Before Run\", then tap ⓘ → \"Privacy\" and turn on \"Allow Running When Locked\"; on iOS 26 or earlier choose \"Run Immediately\", not \"Ask Before Running\"."))
@@ -1505,6 +1518,21 @@ Label(t("唔好雙重觸發：同一筆 Apple Pay／拍卡消費，錢包點卡�
                 .foregroundStyle(Theme.text)
         }
         .padding(.vertical, 2)
+    }
+
+    private func guideImage(_ step: Int, _ caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image("GuideStep\(step)")
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .accessibilityLabel(caption)
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+        }
+        .padding(.vertical, 4)
     }
 }
 

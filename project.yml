@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.202"
-    CURRENT_PROJECT_VERSION: "200"
+    MARKETING_VERSION: "4.1.203"
+    CURRENT_PROJECT_VERSION: "201"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -78,6 +78,12 @@ targets:
           decode_asset "$SRCROOT/AutoLedgerHK/AssetData/MeowneyLogo-512.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/MeowneyLogo.imageset/MeowneyLogo-512.png"
           decode_asset "$SRCROOT/AutoLedgerHK/AssetData/MeowneyWordmark@2x.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/MeowneyWordmark.imageset/MeowneyWordmark@2x.png"
           decode_asset "$SRCROOT/AutoLedgerHK/AssetData/MeowneyWordmark@3x.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/MeowneyWordmark.imageset/MeowneyWordmark@3x.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/GuideStep1.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/GuideStep1.imageset/GuideStep1.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/GuideStep2.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/GuideStep2.imageset/GuideStep2.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/GuideStep3.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/GuideStep3.imageset/GuideStep3.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/GuideStep4.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/GuideStep4.imageset/GuideStep4.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/GuideStep5.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/GuideStep5.imageset/GuideStep5.png"
+          decode_asset "$SRCROOT/AutoLedgerHK/AssetData/GuideStep6.png.b64" "$SRCROOT/AutoLedgerHK/Assets.xcassets/GuideStep6.imageset/GuideStep6.png"
     dependencies:
       - target: AutoLedgerWidget
         embed: true

@@ -1068,10 +1068,11 @@ struct SubscriptionListView: View {
     }
 }
 
-// MARK: - 待確認交易 sheet（純睇，唔改狀態、唔刪除）
+// MARK: - 待確認交易 sheet（v4.1.203：卡上直接確認入帳／刪除／編輯）
 
 struct PendingTransactionsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
     // v4.1.2：唔再自己用 @Query 查一次（佢嘅帳本／狀態篩選同主頁對唔上，
     // 先至顯示「冇待確認交易」）。直接用主頁傳入嘅同一個 pending list，
     // 主頁已經按當前帳本、待確認狀態、排除垃圾桶篩好，sheet 唔再自己篩。
@@ -1084,7 +1085,8 @@ struct PendingTransactionsView: View {
 
     private var pending: [LedgerTransaction] {
         // Round7：同主頁一致 FIFO 排序（最舊行先）。
-        PendingQueue.ordered(transactions)
+        // v4.1.203：卡上確認／刪除後即刻喺呢版消失，唔等主頁重傳。
+        PendingQueue.ordered(transactions.filter { $0.status == .pending && !$0.isTrashed })
     }
 
     var body: some View {
@@ -1106,7 +1108,7 @@ struct PendingTransactionsView: View {
                             ForEach(pending) { transaction in
                                 pendingCard(transaction)
                             }
-                            Text(AppLanguage.text("呢版只係睇，唔會改動任何紀錄。唔要嘅交易請返去主頁撳 ✕，會移去垃圾桶，3 日內可以喺設定還原。", "This page is view-only and changes nothing. To discard a transaction, go back to the Ledger tab and tap ✕ — it moves to Trash, where you can restore it within 3 days from Settings.", code: appLanguage))
+                            Text(AppLanguage.text("撳「確認入帳」即刻正式入帳；「刪除」會移去垃圾桶，3 日內可以喺設定還原。", "Tap Confirm to post it into your ledger; Delete moves it to Trash, where you can restore it within 3 days from Settings.", code: appLanguage))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                                 .multilineTextAlignment(.center)
@@ -1177,17 +1179,46 @@ struct PendingTransactionsView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(3)
             }
-            // 呢版純睇：唔設略過 / 快速新增，唔改狀態、唔刪除。
-            // 要確認或者唔要，返去主頁待確認卡處理；唔要嘅會移去垃圾桶，3 日內可以還原。
-            HStack(spacing: 10) {
+            // v4.1.203（Wong 要求）：卡上直接確認入帳／刪除，唔使入編輯。
+            // 語意跟主頁一致：確認＝正式入帳；刪除＝移去垃圾桶（3 日還原），唔彈確認框。
+            HStack(spacing: 8) {
+                Button {
+                    confirmTransaction(transaction)
+                } label: {
+                    Label(AppLanguage.text("確認入帳", "Confirm", code: appLanguage), systemImage: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Theme.accentFill)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
                 Button {
                     editingTransaction = transaction
                 } label: {
                     Label(AppLanguage.text("編輯", "Edit", code: appLanguage), systemImage: "pencil")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(Theme.cardLight)
                         .foregroundStyle(.orange)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                Button {
+                    trashTransaction(transaction)
+                } label: {
+                    Label(AppLanguage.text("刪除", "Delete", code: appLanguage), systemImage: "trash")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Theme.cardLight)
+                        .foregroundStyle(.red)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }
@@ -1196,6 +1227,39 @@ struct PendingTransactionsView: View {
         .padding(14)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    // v4.1.203：跟主頁 confirmTransaction 同一語意（guard／回贈／
+    // 儲存失敗 rollback／商戶學習／預算異常檢查），唔另創流程。
+    private func confirmTransaction(_ transaction: LedgerTransaction) {
+        guard PendingQueue.canConfirm(
+            status: transaction.status, isTrashed: transaction.isTrashed)
+        else { return }
+        transaction.status = .confirmed
+        transaction.needsReview = false
+        transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            return
+        }
+        if ConfirmLearningPolicy.shouldLearn(direction: transaction.direction) {
+            FeatureStore.learn(merchant: transaction.merchant, categoryRaw: transaction.displayedCategoryName, accountName: transaction.accountName)
+        }
+        NotificationHelper.checkBudgetAndAnomaly(context: modelContext, newTransaction: transaction)
+    }
+
+    private func trashTransaction(_ transaction: LedgerTransaction) {
+        guard PendingQueue.canConfirm(
+            status: transaction.status, isTrashed: transaction.isTrashed)
+        else { return }
+        transaction.moveToTrash()
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+        }
     }
 }
 
