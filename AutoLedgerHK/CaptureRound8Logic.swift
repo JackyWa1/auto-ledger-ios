@@ -218,7 +218,7 @@ enum ReceiptOCRTextParser {
     // 小計 100、折扣後總計 90 會入 100。
     private static let tier1Labels = ["轉賬金額", "轉帳金額", "转账金额", "交易金額",
                                       "總計", "总计", "合計", "合共", "應付總額", "应付总额",
-                                      "實付", "实付", "付款總額", "退款金額", "退款總額",
+                                      "實際應付", "实际应付", "實付", "实付", "付款總額", "退款金額", "退款總額",
                                       // Round133：退貨金額以前只中
                                       // tier3「金額」兼唔判退款。
                                       "退貨金額", "退货金额", "退貨總額",
@@ -376,6 +376,16 @@ enum ReceiptOCRTextParser {
                 }
             }
             if let lastFound = lastFound { return lastFound }
+        }
+        // v4.1.202 百佳小計-only 收據：冇總計標籤嗰陣小計係總額，
+        // 唔好跌去禮券／付款腿面額。
+        for line in lines {
+            let lower = line.lowercased()
+            guard lower.contains("小計") || lower.contains("小计") || lower.contains("subtotal") else { continue }
+            if lower.contains("禮券") || lower.contains("現金券") || lower.contains("voucher") { continue }
+            if let found = amountNumber(in: line, allowPlainInteger: true, currencyCode: currencyCode) {
+                return found
+            }
         }
         // 後備：全篇似金額格式嘅數字揀最大，忽略小計／稅／折扣等行。
         var largest: Amount? = nil
@@ -758,7 +768,7 @@ enum ReceiptOCRTextParser {
         // 月名縮寫點（Dec. 15, 2026）、連字號分隔
         // （15-Dec-2026）同冇「日」尾（2026年12月15）
         // 以前抽唔到日期跌返今日。
-        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})|([0-9]{1,2})[-/]([0-9]{1,2})[-/](20[0-9]{2})|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})[日號]?|([0-9]{1,2})(?:st|nd|rd|th)?[ -](jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ ,-]+(20[0-9]{2})|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? ([0-9]{1,2})(?:st|nd|rd|th)?,? (20[0-9]{2})"#
+        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})|([0-9]{1,2})[-/]([0-9]{1,2})[-/](20[0-9]{2})|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})[日號]?|([0-9]{1,2})(?:st|nd|rd|th)?[ -](jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ ,-]+(20[0-9]{2})|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? ([0-9]{1,2})(?:st|nd|rd|th)?,? (20[0-9]{2})|(?<![0-9])(20[0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])|(?<![0-9])([0-9]{2})([0-9]{2})(20[0-9]{2})(?![0-9])"#
         guard let regex = try? NSRegularExpression(
             pattern: pattern, options: .caseInsensitive) else { return nil }
         let nsText = normalized as NSString
@@ -768,7 +778,8 @@ enum ReceiptOCRTextParser {
                             // 唔喺表，限期日俾拎咗做交易日。
                             "期限", "最後付款",
                             "due", "expiry", "expire", "expiration",
-                            "valid", "birth"]
+                            "valid", "birth", "編號", "卡號", "電話",
+                            "reference", "card no"]
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Hong_Kong") ?? .current
         for match in regex.matches(in: normalized,
@@ -837,8 +848,14 @@ enum ReceiptOCRTextParser {
                 year = y; month = group(8); day = group(9)
             } else if let y = group(12) {
                 year = y; month = monthGroup(11); day = group(10)
+            } else if let y = group(15) {
+                year = y; month = monthGroup(13); day = group(14)
+            } else if let y = group(16) {
+                // v4.1.202 牛奶公司系 YYYYMMDD 無分隔符
+                year = y; month = group(17); day = group(18)
             } else {
-                year = group(15); month = monthGroup(13); day = group(14)
+                // v4.1.202 DDMMYYYY 無分隔符（01112025）
+                day = group(19); month = group(20); year = group(21)
             }
             guard let year = year, let month = month, let day = day,
                   (1...12).contains(month), (1...31).contains(day) else { continue }

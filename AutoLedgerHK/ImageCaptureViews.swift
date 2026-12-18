@@ -1405,7 +1405,7 @@ enum GeminiReceiptParser {
 /// 唔係交易日期，跳過；未來超過 2 日／2000 年之前唔用。
 enum PastedTextDateParser {
     static func extractDate(from text: String, now: Date = Date()) -> Date? {
-        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})(?:[ T]([0-9]{1,2}):([0-9]{2}))?|([0-9]{1,2})/([0-9]{1,2})/(20[0-9]{2})(?:[ T]([0-9]{1,2}):([0-9]{2}))?|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})日(?:\s*([0-9]{1,2}):([0-9]{2}))?"#
+        let pattern = #"(20[0-9]{2})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})(?:[ T]([0-9]{1,2}):([0-9]{2}))?|([0-9]{1,2})/([0-9]{1,2})/(20[0-9]{2})(?:[ T]([0-9]{1,2}):([0-9]{2}))?|(20[0-9]{2})年([0-9]{1,2})月([0-9]{1,2})日(?:\s*([0-9]{1,2}):([0-9]{2}))?|(?<![0-9])(20[0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])|(?<![0-9])([0-9]{2})([0-9]{2})(20[0-9]{2})(?![0-9])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let nsText = text as NSString
         let skipKeywords = ["到期", "還款日", "繳費限期", "付款限期", "有效期", "生日",
@@ -1440,6 +1440,12 @@ enum PastedTextDateParser {
             } else if let y = group(11) {
                 year = y; month = group(12); day = group(13)
                 hour = group(14) ?? 12; minute = group(15) ?? 0
+            } else if let y = group(16) {
+                year = y; month = group(17); day = group(18)
+                hour = 12; minute = 0
+            } else if let y = group(21) {
+                day = group(19); month = group(20); year = y
+                hour = 12; minute = 0
             } else {
                 continue
             }

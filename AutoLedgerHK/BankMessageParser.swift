@@ -109,7 +109,7 @@ enum BankMessageParser {
         message = message
             .replacingOccurrences(of: "低結餘|低余额|(?i)low balance", with: "低額", options: .regularExpression)
             .replacingOccurrences(of: "(?i)refunded to your ([^.]+)", with: "退款已入賬 $1", options: .regularExpression)
-        if message.range(of: "實付|實際支付|餘額|剩余|剩餘|再付|balance of|remaining|amount paid|支付\\s*(HK\\$|HKD|\\$)|已扣除餘額|charged to your card|paid by", options: [.regularExpression,.caseInsensitive]) != nil {
+        if message.range(of: "實付|實際支付|實際應付|應付總額|餘額|剩余|剩餘|再付|balance of|remaining|amount paid|支付\\s*(HK\\$|HKD|\\$)|已扣除餘額|charged to your card|paid by", options: [.regularExpression,.caseInsensitive]) != nil {
             message = message
                 .replacingOccurrences(of: "(優惠券|优惠券|現金券|禮券|礼券|禮品卡|礼品卡|voucher|gift card|coupon|積分|积分|points applied|紅利|红利)[^，。,.]{0,24}?(HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?", with: "優惠抵扣", options: [.regularExpression,.caseInsensitive])
                 .replacingOccurrences(of: "(使用|用)\\s*(HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?\\s*(優惠券|現金券|禮券|禮品卡)", with: "使用優惠抵扣", options: .regularExpression)
@@ -117,7 +117,11 @@ enum BankMessageParser {
                 .replacingOccurrences(of: "(餘額|剩余|剩餘)\\s*((HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?)", with: "實付 $2", options: .regularExpression)
                 .replacingOccurrences(of: "已扣除餘額\\s*((HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?)", with: "已扣除實付 $1", options: .regularExpression)
         }
-        if message.range(of: "(利息|財務費用)[^。]{0,30}(已扣除|已扣賬)", options: .regularExpression) != nil {
+        // v4.1.202 receipt bare label amounts + actual payable
+        message = message.replacingOccurrences(
+            of: "(實際應付|實際支付|實付|總計|合計|合共|小計|總金額|應付總額|應付|總額)\\s*[:：]?\\s*(\\d[\\d,]*(\\.\\d{1,2})?)(?![\\d/])",
+            with: "$1 HK$$2", options: .regularExpression)
+                if message.range(of: "(利息|財務費用)[^。]{0,30}(已扣除|已扣賬)", options: .regularExpression) != nil {
             message = message.replacingOccurrences(of: "(信用卡)?(結欠|賬單結欠|最低還款)\\s*(HK\\$|HKD|\\$)?\\s*[\\d,]+(\\.\\d+)?", with: "結欠", options: .regularExpression)
         }
         message = message.replacingOccurrences(of: "([，,；;]\\s*)(如|若|申請|申请)[^。]{0,40}(豁免|退回)[^。]*", with: "", options: .regularExpression)

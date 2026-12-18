@@ -9,7 +9,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.201"
+    MARKETING_VERSION: "4.1.202"
     CURRENT_PROJECT_VERSION: "200"
     TARGETED_DEVICE_FAMILY: "1,2"
 
