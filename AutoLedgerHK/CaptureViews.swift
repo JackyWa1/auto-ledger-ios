@@ -13,7 +13,9 @@ struct ReceiptOCRView: View {
     @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
     @AppStorage("appLanguage") private var appLanguage = "system"
-    @State private var pickerItem: PhotosPickerItem? = nil
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var batchProgress = ""
+    @State private var batchResults: [String] = []
     @State private var recognizedText = ""
     @State private var merchant = ""
     @State private var amountText = ""
@@ -60,8 +62,14 @@ struct ReceiptOCRView: View {
             Theme.background.ignoresSafeArea()
             Form {
                 Section(AppLanguage.text("收據相片", "Receipt photo", code: appLanguage)) {
-                    PhotosPicker(selection: $pickerItem, matching: .images) {
-                        Label(AppLanguage.text("揀收據相片", "Choose receipt photo", code: appLanguage), systemImage: "photo.on.rectangle")
+                    PhotosPicker(selection: $pickerItems, maxSelectionCount: 10, matching: .images) {
+                        Label(AppLanguage.text("揀收據相片（可批次揀最多 10 張）", "Choose receipt photos (batch, up to 10)", code: appLanguage), systemImage: "photo.on.rectangle")
+                    }
+                    if !batchProgress.isEmpty {
+                        HStack(spacing: 8) { ProgressView(); Text(batchProgress).font(.caption).foregroundStyle(Theme.secondaryText) }
+                    }
+                    ForEach(batchResults, id: \.self) { line in
+                        Text(line).font(.caption).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
                     }
                     Text(AppLanguage.text("用 iPhone 本機 Vision 文字辨識，唔上傳。辨識完請核對金額先入帳。", "On-device Vision text recognition — nothing is uploaded. Please check the amount before saving.", code: appLanguage))
                         .font(.caption)
@@ -151,10 +159,14 @@ struct ReceiptOCRView: View {
                 .accessibilityLabel(AppLanguage.text("入帳（待確認）", "Save (pending)", code: appLanguage))
             }
         }
-        .onChange(of: pickerItem) { _, newItem in
-            guard let newItem = newItem else { return }
+        .onChange(of: pickerItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
             Task {
-                await recognize(item: newItem)
+                if newItems.count == 1, let only = newItems.first {
+                    await recognize(item: only)
+                } else {
+                    await processBatchOCR(Array(newItems.prefix(10)))
+                }
             }
         }
         .onChange(of: currencyCode) { oldCode, newCode in
@@ -167,6 +179,43 @@ struct ReceiptOCRView: View {
                 amountText = converted
             }
         }
+    }
+
+
+    // v4.1.201 批次 OCR：逐張辨識、逐張入待確認；失敗唔阻其他；
+    // saveGuard 簽名去重（同批重複／已入過跳過）。
+    private func processBatchOCR(_ items: [PhotosPickerItem]) async {
+        batchResults = []
+        var saved = 0
+        for (index, item) in items.enumerated() {
+            batchProgress = AppLanguage.text("批次辨識緊 \(index + 1)/\(items.count)…", "Batch reading \(index + 1)/\(items.count)…", code: appLanguage)
+            let label = AppLanguage.text("第 \(index + 1)/\(items.count) 張", "Photo \(index + 1)/\(items.count)", code: appLanguage)
+            await recognize(item: item)
+            guard let amountMinor = draftAmountMinor, amountMinor > 0 else {
+                batchResults.append(label + AppLanguage.text("：辨識失敗／抽唔到金額，跳過（其他照處理）。", ": recognition failed / no amount, skipped (others continue).", code: appLanguage))
+                continue
+            }
+            if let sig = draftSignature, saveGuard.alreadySaved(sig) {
+                batchResults.append(label + AppLanguage.text("：疑似重複，跳過冇入帳。", ": likely duplicate, skipped.", code: appLanguage))
+                continue
+            }
+            // 對現有交易去重（同商戶同金額同分鐘簽名）
+            let existing = Set(FeatureStore.inCurrentLedger(transactions).filter { !$0.isTrashed }
+                .map { CaptureSaveGuard.signature(merchant: $0.merchant, amountMinor: $0.amountMinor, currencyCode: $0.currencyCode, date: $0.createdAt, direction: $0.direction) })
+            if let sig = draftSignature, existing.contains(sig) {
+                batchResults.append(label + AppLanguage.text("：同現有紀錄重複，跳過冇入帳。", ": duplicates an existing record, skipped.", code: appLanguage))
+                continue
+            }
+            saveTransaction()
+            if let sig = draftSignature, saveGuard.alreadySaved(sig) {
+                saved += 1
+                batchResults.append(label + "：✓ " + merchant + " " + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: currencyCode)) + AppLanguage.text(" 已入待確認", " added to pending", code: appLanguage))
+            } else {
+                batchResults.append(label + AppLanguage.text("：儲存失敗，跳過。", ": save failed, skipped.", code: appLanguage))
+            }
+        }
+        batchProgress = ""
+        message = AppLanguage.text("批次完成：\(saved)/\(items.count) 張已入待確認，失敗／重複見上面逐張結果。", "Batch done: \(saved)/\(items.count) added to pending; failures/duplicates listed above.", code: appLanguage)
     }
 
     private func recognize(item: PhotosPickerItem) async {

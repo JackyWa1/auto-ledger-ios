@@ -1483,7 +1483,9 @@ struct ImageCaptureView: View {
     @Query(sort: \LedgerTransaction.createdAt, order: .reverse)
     private var transactions: [LedgerTransaction]
 
-    @State private var pickerItem: PhotosPickerItem? = nil
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var batchProgress = ""
+    @State private var batchResults: [String] = []
     @State private var showCamera = false
     @State private var imageJPEGData: Data? = nil
     @State private var isRecognizing = false
@@ -1651,10 +1653,14 @@ struct ImageCaptureView: View {
                 showPasteForm = true
             }
         }
-        .onChange(of: pickerItem) { _, newItem in
-            guard let newItem = newItem else { return }
+        .onChange(of: pickerItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
             Task { @MainActor in
-                await loadPickedPhoto(newItem)
+                if newItems.count == 1, let only = newItems.first {
+                    await loadPickedPhoto(only)
+                } else {
+                    await processBatchPhotos(Array(newItems.prefix(10)))
+                }
             }
         }
         .onChange(of: currencyCode) { oldCode, newCode in
@@ -1692,11 +1698,11 @@ struct ImageCaptureView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .accessibilityLabel(t("已揀嘅收據相片", "Selected receipt photo"))
             }
-            PhotosPicker(selection: $pickerItem, matching: .images) {
+            PhotosPicker(selection: $pickerItems, maxSelectionCount: 10, matching: .images) {
                 Label(
                     imageJPEGData == nil
-                        ? t("揀相片", "Choose a photo")
-                        : t("換一張相", "Choose another photo"),
+                        ? t("揀相片（可批次揀最多 10 張）", "Choose photos (batch, up to 10)")
+                        : t("換相／批次揀最多 10 張", "Choose another / batch up to 10"),
                     systemImage: "photo.on.rectangle"
                 )
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -1724,6 +1730,16 @@ struct ImageCaptureView: View {
                 .disabled(isRecognizing)
             }
             #endif
+            if !batchProgress.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(batchProgress).font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+            }
+            ForEach(batchResults, id: \.self) { line in
+                Text(line).font(.caption).foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if isRecognizing {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -1940,6 +1956,95 @@ struct ImageCaptureView: View {
     }
 
     // MARK: - 相片處理
+
+
+    // v4.1.201 批次揀相：逐張辨識、逐張入待確認；失敗標明唔阻其他；
+    // 同商戶同金額同分鐘（CaptureSaveGuard 簽名）對現有交易＋本批去重。
+    @MainActor
+    private func processBatchPhotos(_ items: [PhotosPickerItem]) async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        batchResults = []
+        errorMessage = ""; statusMessage = ""; hasDraft = false
+        guard pinGate.unlocked else {
+            batchResults = items.indices.map { i in
+                t("第 \(i + 1)/\(items.count) 張：Gemini 未解鎖，冇上傳、冇入帳。",
+                  "Photo \(i + 1)/\(items.count): Gemini locked — not uploaded, not saved.")
+            }
+            return
+        }
+        isRecognizing = true
+        defer { if generation == loadGeneration { isRecognizing = false; batchProgress = "" } }
+        var seen = Set(FeatureStore.inCurrentLedger(transactions)
+            .filter { !$0.isTrashed }
+            .map { CaptureSaveGuard.signature(merchant: $0.merchant, amountMinor: $0.amountMinor, currencyCode: $0.currencyCode, date: $0.createdAt, direction: $0.direction) })
+        var seenImages = Set<Data>()
+        var saved = 0
+        for (index, item) in items.enumerated() {
+            guard generation == loadGeneration else { return }
+            batchProgress = t("批次辨識緊 \(index + 1)/\(items.count)…",
+                              "Batch reading \(index + 1)/\(items.count)…")
+            let label = t("第 \(index + 1)/\(items.count) 張", "Photo \(index + 1)/\(items.count)")
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  data.count <= 64 * 1024 * 1024,
+                  let image = UIImage(data: data),
+                  let jpeg = Self.downscaledJPEGData(from: image) else {
+                batchResults.append(label + t("：讀唔到相片，跳過。", ": couldn't read photo, skipped."))
+                continue
+            }
+            if seenImages.contains(jpeg) {
+                batchResults.append(label + t("：同批入面重複相片，跳過。", ": duplicate photo in this batch, skipped."))
+                continue
+            }
+            seenImages.insert(jpeg)
+            imageJPEGData = jpeg
+            let outcome = await Self.geminiVisionReply(jpegData: jpeg)
+            guard generation == loadGeneration else { return }
+            guard case .success(let replyText) = outcome,
+                  let fields = GeminiReceiptParser.parse(replyText),
+                  !fields.isEmptyDraft,
+                  let amountMinor = fields.amountMinor, amountMinor > 0 else {
+                batchResults.append(label + t("：辨識失敗／抽唔到金額，跳過（其他照處理）。",
+                                              ": recognition failed / no amount, skipped (others continue)."))
+                continue
+            }
+            let direction = fields.direction ?? .expense
+            let date = fields.date ?? Date()
+            let merchantName = fields.merchant.isEmpty ? BankMessageParser.unknownMerchant : fields.merchant
+            let signature = CaptureSaveGuard.signature(merchant: merchantName, amountMinor: amountMinor, currencyCode: fields.currencyCode, date: date, direction: direction)
+            if seen.contains(signature) {
+                batchResults.append(label + t("：疑似重複（同商戶同金額），跳過冇入帳。",
+                                              ": likely duplicate (same merchant and amount), skipped."))
+                continue
+            }
+            let transaction = LedgerTransaction(
+                createdAt: date, amountMinor: amountMinor, currencyCode: fields.currencyCode,
+                direction: direction, merchant: merchantName,
+                category: fields.category ?? BankMessageParser.category(merchant: merchantName, message: ""),
+                rawMessage: nil, fingerprint: UUID().uuidString, needsReview: true,
+                source: .manual, status: .pending,
+                accountName: fields.accountName ?? AccountBalanceCalculator.defaultAccountName(),
+                note: t("見圖入帳（批次）", "From photo (batch)"), receiptPhotoData: jpeg)
+            transaction.ledgerName = FeatureStore.currentLedger
+            modelContext.insert(transaction)
+            do {
+                try modelContext.save()
+            } catch {
+                modelContext.rollback()
+                batchResults.append(label + t("：儲存失敗，跳過。", ": save failed, skipped."))
+                continue
+            }
+            seen.insert(signature)
+            saved += 1
+            batchResults.append(label + "：✓ " + merchantName + " "
+                + FeatureStore.maskedBalanceText(FeatureStore.convertedMinor(amountMinor: amountMinor, currencyCode: fields.currencyCode))
+                + t(" 已入待確認", " added to pending"))
+        }
+        batchProgress = ""
+        statusMessage = t("批次完成：\(saved)/\(items.count) 張已入待確認，失敗／重複見上面逐張結果。",
+                          "Batch done: \(saved)/\(items.count) added to pending; failures/duplicates listed above.")
+        if saved > 0 { onSaved?() }
+    }
 
     @MainActor
     private func loadPickedPhoto(_ item: PhotosPickerItem) async {
@@ -2274,7 +2379,7 @@ struct ImageCaptureView: View {
     }
 
     private func resetAfterSave() {
-        pickerItem = nil
+        pickerItems = []
         imageJPEGData = nil
         hasDraft = false
         errorMessage = ""
