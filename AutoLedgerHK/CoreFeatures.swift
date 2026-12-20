@@ -268,6 +268,10 @@ extension RecurringRule {
     enum CodingKeys: String, CodingKey {
         case id, merchant, amountMinor, currencyCode, directionRaw, categoryRaw
         case accountName, dayOfMonth, lastGeneratedMonth, enabled, frequencyRaw, nextDate, anchorDay
+        // v4.1.204 area C（5277）：ledgerName 以前唔入 CodingKeys，
+        // 備份還原／UserDefaults 來回即失帳本歸屬，規則跌返目前
+        // 帳本產生。舊 JSON 冇呢欄照解碼做 nil。
+        case ledgerName
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -419,6 +423,12 @@ extension RecurringRule {
         }
         anchorDay = present(.anchorDay)
             ? try intValue(.anchorDay, default: 1) : nil
+        ledgerName = present(.ledgerName)
+            ? try stringValue(.ledgerName, default: "") : nil
+        if ledgerName?.trimmingCharacters(
+            in: .whitespacesAndNewlines).isEmpty == true {
+            ledgerName = nil
+        }
     }
 }
 
@@ -845,6 +855,34 @@ enum FeatureStore {
     static var recurringRules: [RecurringRule] {
         get { load([RecurringRule].self, key: "recurringRules") ?? [] }
         set { save(newValue, key: "recurringRules") }
+    }
+
+    /// v4.1.204 area C（5341）：已刪定期規則 tombstone（rule id
+    /// 清單）。以前刪規則冇留記錄，merge 舊備份嗰陣備份嗰條照
+    /// 入返（enabled 原樣）再補產生洪水，同用戶刪除意圖相反。
+    /// 刪除入口記錄 id；merge 還原篩走 tombstone 入面又唔喺
+    /// 本地嘅規則；overwrite 係用戶明選覆寫，照還原並清走嗰啲
+    /// id 嘅 tombstone。上限 500，舊嘅先淘汰。
+    static var deletedRecurringRuleIDs: [String] {
+        get { defaults.stringArray(forKey: "deletedRecurringRuleIDs") ?? [] }
+        set {
+            defaults.set(
+                Array(newValue.suffix(500)),
+                forKey: "deletedRecurringRuleIDs")
+        }
+    }
+
+    static func recordDeletedRecurringRule(id: String) {
+        guard !id.isEmpty else { return }
+        var ids = deletedRecurringRuleIDs.filter { $0 != id }
+        ids.append(id)
+        deletedRecurringRuleIDs = ids
+    }
+
+    static func clearDeletedRecurringRuleIDs(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        deletedRecurringRuleIDs = deletedRecurringRuleIDs
+            .filter { !ids.contains($0) }
     }
 
     static var cardRules: [CardRule] {
@@ -2536,15 +2574,49 @@ enum ForecastCalculator {
             !$0.isTrashed && LedgerFormat.startOfMonth($0.createdAt) == currentMonth
         }
         func remaining(_ direction: TransactionDirection) -> Double {
-            ledgerRules.filter { rule in
-                rule.enabled && rule.amountMinor > 0 && rule.normalizedDirection == direction
-                    && !currentAll.contains { txn in
-                        txn.direction == direction
-                            && LedgerSearch.equal(txn.merchant, rule.merchant)
-                            && abs(Double(FeatureStore.convertedMinor(amountMinor: txn.amountMinor, currencyCode: txn.currencyCode))
-                                   - Double(FeatureStore.convertedMinor(amountMinor: rule.amountMinor, currencyCode: rule.currencyCode))) < 1
+            // v4.1.204 area C（5341）：守衛以前要商戶全等＋金額
+            // 差 <1 minor——加價 98→108 已確認嗰期照計 remaining
+            // （預測 206，真值 108），Netflix.com 後綴亦對唔上。
+            // 商戶經 chargeGuardMerchantMatches 正規化，金額
+            // 0.5–3 倍內當同一期；配對消耗，一筆扣款只擋一條
+            // 規則，兩條相同規則唔會一筆擋晒。同 web 一把尺。
+            var usedTxnIndices: Set<Int> = []
+            var total = 0.0
+            for rule in ledgerRules where rule.enabled
+                && rule.amountMinor > 0
+                && rule.normalizedDirection == direction {
+                let ruleMinor = Double(FeatureStore.convertedMinor(
+                    amountMinor: rule.amountMinor,
+                    currencyCode: rule.currencyCode))
+                var chargedIndex: Int? = nil
+                if ruleMinor > 0 {
+                    for (index, txn) in currentAll.enumerated()
+                    where !usedTxnIndices.contains(index)
+                        && txn.direction == direction
+                        && SubscriptionDueDate
+                            .chargeGuardMerchantMatches(
+                                txn.merchant, rule.merchant) {
+                        let txnMinor = Double(FeatureStore
+                            .convertedMinor(
+                                amountMinor: txn.amountMinor,
+                                currencyCode: txn.currencyCode))
+                        if txnMinor >= ruleMinor * 0.5
+                            && txnMinor <= ruleMinor * 3 {
+                            chargedIndex = index
+                            break
+                        }
                     }
-            }.reduce(0.0) { $0 + SubscriptionDueDate.remainingThisMonthDoubleMinor(rules: [$1], direction: direction, referenceDate: referenceDate) }
+                }
+                if let chargedIndex = chargedIndex {
+                    usedTxnIndices.insert(chargedIndex)
+                } else {
+                    total += SubscriptionDueDate
+                        .remainingThisMonthDoubleMinor(
+                            rules: [rule], direction: direction,
+                            referenceDate: referenceDate)
+                }
+            }
+            return total
         }
         let doubleRemainingExpense = remaining(.expense)
         let doubleRemainingIncome = remaining(.income)
@@ -4594,7 +4666,18 @@ extension BackupPreferences {
         featureBudgetEnabled = bool(.featureBudgetEnabled)
         featureSubscriptionsEnabled = bool(
             .featureSubscriptionsEnabled)
-        aiAutoClassifyEnabled = bool(.aiAutoClassifyEnabled)
+        // v4.1.204（round5237）：AI 分類開關有寫但解唔到
+        // （垃圾值）fail-closed 關，唔好保留現值靜靜外傳
+        // 商戶名；缺欄先保留現值（同 hideBalances 寫法）。
+        if let decoded = bool(.aiAutoClassifyEnabled) {
+            aiAutoClassifyEnabled = decoded
+        } else if container.contains(.aiAutoClassifyEnabled),
+                  (try? container.decodeNil(
+                    forKey: .aiAutoClassifyEnabled)) != true {
+            aiAutoClassifyEnabled = false
+        } else {
+            aiAutoClassifyEnabled = nil
+        }
         subscriptionReminderEnabled = bool(
             .subscriptionReminderEnabled)
         categoryBudgetsHKD = (try? container.decodeIfPresent(
@@ -6418,8 +6501,18 @@ enum BackupHelper {
                     normalizedCustomCategories(backup.customCategories)
             }
             if backup.presentCoreFields.contains("recurringRules") {
-                FeatureStore.recurringRules =
-                    normalizedRecurringRules(backup.recurringRules)
+                // v4.1.204 area C（5341）：覆寫係用戶明選，tombstone
+                // 唔擋還原（還原完清走嗰啲 id，唔好之後 merge 又
+                // 篩走本地有嘅規則）；但舊備份規則 nextDate 停喺
+                // 備份時刻，一律封頂最多補最近 3 期，唔倒洪水。
+                // 缺欄（presentCoreFields 冇 recurringRules）保留
+                // 現有、真空 [] 照清，唔會復活示範規則（5277）。
+                let restoredRules = normalizedRecurringRules(
+                    backup.recurringRules)
+                    .map { SubscriptionDueDate.cappingRestoredBacklog($0) }
+                FeatureStore.recurringRules = restoredRules
+                FeatureStore.clearDeletedRecurringRuleIDs(
+                    Set(restoredRules.map { $0.id }))
             }
             if backup.presentCoreFields.contains("cardRules") {
                 FeatureStore.cardRules =
@@ -6489,8 +6582,26 @@ enum BackupHelper {
             // 現有清單入面嘅空白／重複一併清走。
             FeatureStore.customCategories = normalizedCustomCategories(
                 FeatureStore.customCategories + backup.customCategories)
+            // v4.1.204 area C（5341）：merge 唔復活已刪規則——
+            // tombstone 入面又唔喺本地嘅備份規則篩走；真係新
+            // 帶入嘅規則封頂最多補最近 3 期（舊備份唔倒洪水），
+            // 本地已有規則原封不動（現有優先語意不變）。
+            let existingRules = FeatureStore.recurringRules
+            let existingRuleIDs = Set(existingRules.map { $0.id })
+            let tombstonedRuleIDs = Set(
+                FeatureStore.deletedRecurringRuleIDs)
+            let incomingRules = backup.recurringRules
+                .filter {
+                    existingRuleIDs.contains($0.id)
+                        || !tombstonedRuleIDs.contains($0.id)
+                }
+                .map { rule in
+                    existingRuleIDs.contains(rule.id)
+                        ? rule
+                        : SubscriptionDueDate.cappingRestoredBacklog(rule)
+                }
             FeatureStore.recurringRules = normalizedRecurringRules(
-                FeatureStore.recurringRules + backup.recurringRules)
+                existingRules + incomingRules)
             FeatureStore.cardRules = normalizedCardRules(
                 FeatureStore.cardRules + backup.cardRules)
             FeatureStore.savingsGoals = normalizedSavingsGoals(

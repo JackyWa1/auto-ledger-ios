@@ -1454,6 +1454,211 @@ enum SubscriptionDueDate {
         return resumed
     }
 
+    /// v4.1.204 area C（5133／4935）：週期長短排序，轉短週期
+    /// 先要重計到期日（見 cycleSwitchNextDate）。
+    static func frequencyRank(_ raw: String) -> Int {
+        switch RecurringRule.canonicalFrequencyRaw(raw) {
+        case "daily": return 1
+        case "weekly": return 2
+        case "bimonthly": return 4
+        case "yearly": return 5
+        default: return 3 // monthly／未知
+        }
+    }
+
+    /// v4.1.204 area C（5133／4935）：年費轉月費（或任何長週期
+    /// 轉短週期）而下次扣款日冇改過嗰陣，草稿日期係舊週期到期
+    /// 日（年費最遠 12 個月後），照存 nextDate 會令規則死寂到
+    /// 嗰日先再產生——用戶以為轉咗月費，其實成年冇扣款提醒。
+    /// 跟 anchor 日子重計新週期下一期：月／雙月＝今個月 anchor
+    /// 日（過咗推一期）、週＝下一個同 weekday、日＝今日。唔係
+    /// 轉短週期就回 nil，呼叫方照用草稿日期（用戶改過日期亦
+    /// 唔行呢度，makeRule 把關）。
+    static func cycleSwitchNextDate(
+        existing: RecurringRule, newFrequencyRaw: String,
+        from reference: Date = Date(), calendar: Calendar = .current
+    ) -> Date? {
+        let newFrequency = RecurringRule.canonicalFrequencyRaw(newFrequencyRaw)
+        guard frequencyRank(newFrequency)
+                < frequencyRank(existing.normalizedFrequencyRaw)
+        else { return nil }
+        let today = calendar.startOfDay(for: reference)
+        let anchor = anchorDay(for: existing, calendar: calendar)
+        switch newFrequency {
+        case "daily":
+            return today
+        case "weekly":
+            let targetWeekday = existing.nextDate.map {
+                calendar.component(.weekday, from: $0)
+            } ?? calendar.component(.weekday, from: today)
+            let delta = (targetWeekday
+                - calendar.component(.weekday, from: today) + 7) % 7
+            return calendar.date(
+                byAdding: .day, value: delta, to: today) ?? today
+        default: // monthly / bimonthly
+            let components = calendar.dateComponents(
+                [.year, .month], from: reference)
+            var date = clampedDate(
+                year: components.year ?? 2000,
+                month: components.month ?? 1,
+                day: anchor, calendar: calendar) ?? today
+            if date < today {
+                date = advancedDate(
+                    from: date, frequencyRaw: newFrequency,
+                    anchorDay: anchor, calendar: calendar)
+            }
+            return date
+        }
+    }
+
+    /// advancedDate 嘅逆運算：由一個到期日退返上一期，anchor
+    /// 日子夾月尾（3 月 31 退 2 月 28，再退 1 月 31）。
+    static func previousDate(
+        from date: Date, frequencyRaw: String,
+        anchorDay: Int? = nil, calendar: Calendar = .current
+    ) -> Date {
+        let start = calendar.startOfDay(for: date)
+        let anchor = anchorDay
+            ?? calendar.component(.day, from: start)
+        let components = calendar.dateComponents(
+            [.year, .month], from: start)
+        let year = components.year ?? 2000
+        let month = components.month ?? 1
+        switch RecurringRule.canonicalFrequencyRaw(frequencyRaw) {
+        case "daily":
+            return calendar.date(byAdding: .day, value: -1, to: start) ?? start
+        case "weekly":
+            return calendar.date(byAdding: .day, value: -7, to: start) ?? start
+        case "yearly":
+            return clampedDate(
+                year: year - 1, month: month,
+                day: anchor, calendar: calendar) ?? start
+        case "bimonthly":
+            var prevYear = year
+            var prevMonth = month - 2
+            if prevMonth < 1 { prevMonth += 12; prevYear -= 1 }
+            return clampedDate(
+                year: prevYear, month: prevMonth,
+                day: anchor, calendar: calendar) ?? start
+        default: // monthly
+            var prevYear = year
+            var prevMonth = month - 1
+            if prevMonth < 1 { prevMonth = 12; prevYear -= 1 }
+            return clampedDate(
+                year: prevYear, month: prevMonth,
+                day: anchor, calendar: calendar) ?? start
+        }
+    }
+
+    /// v4.1.204 area C（5341）：備份還原帶入嘅規則唔好一次過
+    /// 補產生洪水。以前還原唔經 resumedRule，nextDate／
+    /// lastGeneratedMonth 停喺備份時刻，舊 3 年月費備份一開
+    /// app 就倒約 36 筆待確認（產生器 cap 120 期）。還原嗰陣
+    /// 將到期推前到最多補最近 3 期（今期＋之前兩期）：指紋擋
+    /// 到嘅期唔重入、真係漏咗嘅最近期數照補，更舊嘅當已處理
+    /// 唔追溯。停用規則唔郁（重新啟用 resumedRule 會滾去未來
+    /// 第一期，唔補停用期）；未到期規則原封不動。
+    static func cappingRestoredBacklog(
+        _ rule: RecurringRule, from reference: Date = Date(),
+        calendar: Calendar = .current
+    ) -> RecurringRule {
+        guard rule.enabled else { return rule }
+        var capped = rule
+        let today = calendar.startOfDay(for: reference)
+        let frequency = rule.normalizedFrequencyRaw
+        let anchor = anchorDay(for: rule, calendar: calendar)
+        if let nextDate = rule.nextDate {
+            let start = calendar.startOfDay(for: nextDate)
+            guard start < today else { return rule }
+            let due = nextDueDate(
+                for: rule, from: reference, calendar: calendar)
+            let backTwo = previousDate(
+                from: previousDate(
+                    from: due, frequencyRaw: frequency,
+                    anchorDay: anchor, calendar: calendar),
+                frequencyRaw: frequency,
+                anchorDay: anchor, calendar: calendar)
+            // backTwo 唔遲過原 nextDate＝本身已經 <= 3 期，唔郁。
+            if backTwo > start {
+                capped.nextDate = backTwo
+                capped.anchorDay = anchor
+            }
+            return capped
+        }
+        // legacy 冇 nextDate：跟 lastGeneratedMonth／年份封頂。
+        let components = calendar.dateComponents(
+            [.year, .month], from: reference)
+        let currentYear = components.year ?? 2000
+        let currentMonth = components.month ?? 1
+        switch frequency {
+        case "monthly", "bimonthly":
+            let step = frequency == "bimonthly" ? 2 : 1
+            guard let last = parseLastGeneratedMonth(
+                rule.lastGeneratedMonth) else { return rule }
+            let floorTotal = currentYear * 12 + (currentMonth - 1)
+                - 3 * step
+            let lastTotal = last.year * 12 + (last.month - 1)
+            if lastTotal < floorTotal {
+                let floorYear = floorTotal / 12
+                let floorMonth = floorTotal % 12 + 1
+                capped.lastGeneratedMonth = String(
+                    format: "%04d-%02d", floorYear, floorMonth)
+            }
+        case "yearly":
+            if let lastYear = parseLastGeneratedYear(
+                rule.lastGeneratedMonth),
+               lastYear < currentYear - 3 {
+                capped.lastGeneratedMonth = String(currentYear - 3)
+            }
+        default:
+            break // daily／weekly 冇 nextDate 只產生今日一期
+        }
+        return capped
+    }
+
+    /// v4.1.204 area C（5341）：「已扣嗰期」守衛商戶比對——銀行
+    /// 寫 Netflix.com／www.netflix.com，規則寫 Netflix，以前
+    /// LedgerSearch.equal 全等對唔上，forecast remaining 雙計。
+    /// 剝 www.／域名尾綴再全等或空格前綴，同 web
+    /// _subMerchantMatch 一把尺。
+    static func chargeGuardMerchantMatches(
+        _ lhs: String, _ rhs: String
+    ) -> Bool {
+        func norm(_ value: String) -> String {
+            var key = LedgerSearch.normalized(
+                value.trimmingCharacters(
+                    in: .whitespacesAndNewlines))
+            if key.hasPrefix("https://") {
+                key = String(key.dropFirst(8))
+            } else if key.hasPrefix("http://") {
+                key = String(key.dropFirst(7))
+            }
+            if key.hasPrefix("www.") {
+                key = String(key.dropFirst(4))
+            }
+            let suffixes = [
+                ".com.hk", ".com", ".hk", ".net", ".org", ".io",
+                ".co", ".app", ".tv", ".me", ".info", ".biz",
+                ".cc", ".ai", ".cloud", ".store", ".online",
+                ".site", ".live", ".video", ".music"
+            ]
+            for suffix in suffixes where key.hasSuffix(suffix) {
+                key = String(key.dropLast(suffix.count))
+                break
+            }
+            while let last = key.last,
+                  " .-_/".contains(last) {
+                key.removeLast()
+            }
+            return key.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+        }
+        let a = norm(lhs)
+        let b = norm(rhs)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return a == b || a.hasPrefix(b + " ") || b.hasPrefix(a + " ")
+    }
+
     /// 下次到期日：monthly / bimonthly / yearly 跟 nextDate 向前滾
     /// （冇 nextDate 就用 anchorDay／dayOfMonth 計，短月夾到月尾）；
     /// daily / weekly 跟 nextDate 以 1 / 7 日向前滾。
@@ -2245,6 +2450,23 @@ struct SubscriptionRuleDraft: Identifiable, Equatable {
         rule.enabled = enabled
         rule.frequencyRaw = RecurringRule.canonicalFrequencyRaw(cycleRaw)
         rule.nextDate = calendar.startOfDay(for: nextDate)
+        // v4.1.204 area C（5133／4935）：長週期轉短週期（年→月
+        // 為主）而下次扣款日冇改過（等於草稿開出嚟嘅舊週期到期
+        // 日）嗰陣，照存會死寂到舊到期日先再扣。跟 anchor 重計
+        // 新週期下一期；用戶改過日期就尊重佢嘅輸入。
+        if let existing = existing,
+           calendar.startOfDay(for: nextDate)
+               == SubscriptionDueDate.nextDueDate(
+                   for: existing, calendar: calendar),
+           let switched = SubscriptionDueDate.cycleSwitchNextDate(
+               existing: existing, newFrequencyRaw: cycleRaw,
+               from: referenceDate ?? Date(), calendar: calendar) {
+            rule.nextDate = switched
+            rule.anchorDay = SubscriptionDueDate.anchorDay(
+                for: existing, calendar: calendar)
+            rule.dayOfMonth = min(max(
+                calendar.component(.day, from: switched), 1), 28)
+        }
         // Round62：「下次扣款日」揀咗過去日子（例如尋日啱啱
         // 扣完）以前原樣儲存，產生器即刻倒返中間期數入待
         // 確認。生產路徑傳 referenceDate：啟用中規則跟 anchor
@@ -3369,6 +3591,9 @@ struct SubscriptionRadarView: View {
             updated.append(rule)
         }
         FeatureStore.recurringRules = updated
+        // v4.1.204 area C（5341）：儲存（包括重新建立）清走同 id
+        // 嘅刪除 tombstone，唔好俾舊刪除記錄擋返新規則。
+        FeatureStore.clearDeletedRecurringRuleIDs([rule.id])
         SubscriptionRadarStore.setExpiryDate(
             savedDraft.expiryEnabled ? Calendar.current.startOfDay(for: savedDraft.expiryDate) : nil,
             forRuleID: rule.id
@@ -3385,6 +3610,9 @@ struct SubscriptionRadarView: View {
         // ContinuousRound7：頻率 sidecar 一齊清，同其他刪除入口一致。
         RecurringFrequencyStore.removeFrequency(
             for: RecurringRule(id: deletedDraft.id, merchant: deletedDraft.name, amountMinor: 0))
+        // v4.1.204 area C（5341）：留 tombstone，merge 舊備份
+        // 唔好復活已刪規則。
+        FeatureStore.recordDeletedRecurringRule(id: deletedDraft.id)
         rules = updated
         message = t("已刪除：\(deletedDraft.name)", "Deleted: \(deletedDraft.name)")
     }

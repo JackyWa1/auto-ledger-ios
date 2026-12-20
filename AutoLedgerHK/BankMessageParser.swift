@@ -109,17 +109,19 @@ enum BankMessageParser {
         message = message
             .replacingOccurrences(of: "低結餘|低余额|(?i)low balance", with: "低額", options: .regularExpression)
             .replacingOccurrences(of: "(?i)refunded to your ([^.]+)", with: "退款已入賬 $1", options: .regularExpression)
-        if message.range(of: "實付|實際支付|實際應付|應付總額|餘額|剩余|剩餘|再付|balance of|remaining|amount paid|支付\\s*(HK\\$|HKD|\\$)|已扣除餘額|charged to your card|paid by", options: [.regularExpression,.caseInsensitive]) != nil {
+        // v4.1.204：裸「餘額 HK$Y」係結餘快照，唔再改寫做實付
+        // 搶額（八達通車費＋餘額尾、商戶標籤＋餘額尾以前靜默
+        // 入錯 Y）；只有「已扣除餘額 HK$X」真扣賬寫法保留。
+        if message.range(of: "實付|實際支付|實際應付|應付總額|再付|balance of|remaining|amount paid|支付\\s*(HK\\$|HKD|\\$)|已扣除餘額|charged to your card|paid by", options: [.regularExpression,.caseInsensitive]) != nil {
             message = message
                 .replacingOccurrences(of: "(優惠券|优惠券|現金券|禮券|礼券|禮品卡|礼品卡|voucher|gift card|coupon|積分|积分|points applied|紅利|红利)[^，。,.]{0,24}?(HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?", with: "優惠抵扣", options: [.regularExpression,.caseInsensitive])
                 .replacingOccurrences(of: "(使用|用)\\s*(HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?\\s*(優惠券|現金券|禮券|禮品卡)", with: "使用優惠抵扣", options: .regularExpression)
                 .replacingOccurrences(of: "(subtotal|小計|小计|原價|原价)\\s*(HK\\$|HKD|\\$)?\\s*[\\d,]+(\\.\\d+)?", with: "小計", options: [.regularExpression,.caseInsensitive])
-                .replacingOccurrences(of: "(餘額|剩余|剩餘)\\s*((HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?)", with: "實付 $2", options: .regularExpression)
                 .replacingOccurrences(of: "已扣除餘額\\s*((HK\\$|HKD|\\$)\\s*[\\d,]+(\\.\\d+)?)", with: "已扣除實付 $1", options: .regularExpression)
         }
         // v4.1.202 receipt bare label amounts + actual payable
         message = message.replacingOccurrences(
-            of: "(實際應付|實際支付|實付|總計|合計|合共|小計|總金額|應付總額|應付|總額)\\s*[:：]?\\s*(\\d[\\d,]*(\\.\\d{1,2})?)(?![\\d/])",
+            of: "(實際應付|實際支付|實付|折實|券後|最終應付|實際到賬|實際到帳|淨額|總計|合計|合共|小計|總金額|應付總額|應付|總額)\\s*[:：]?\\s*(\\d[\\d,]*(\\.\\d{1,2})?)(?![\\d/])",
             with: "$1 HK$$2", options: .regularExpression)
                 if message.range(of: "(利息|財務費用)[^。]{0,30}(已扣除|已扣賬)", options: .regularExpression) != nil {
             message = message.replacingOccurrences(of: "(信用卡)?(結欠|賬單結欠|最低還款)\\s*(HK\\$|HKD|\\$)?\\s*[\\d,]+(\\.\\d+)?", with: "結欠", options: .regularExpression)
@@ -170,6 +172,13 @@ enum BankMessageParser {
         }
         if isV195SilentBookingNotice(lower) {
             return (.ignored(reason: AppLanguage.text("似係退款被拒／處理中、零元抵扣、估價報價、未繳應付、出價議價或到期通知，未有實際交易，已忽略", "Looks like a rejected/pending refund, zero offset, quote, unpaid/due, bid/offer or due-date notice — ignored")), .failedOrDue)
+        }
+        // v4.1.204：退款失敗／取消、收入撤回／誤發、錢未郁
+        // （試用價值／取消續訂／pending／quote／到場支付／
+        // 審批中／豁免／沒收／過期／改期／將會／will be／
+        // AAVS failed）唔靜默入帳，真完成豁免。
+        if isV204SilentBookingNotice(lower) {
+            return (.ignored(reason: AppLanguage.text("似係退款失敗／撤回或錢未郁通知，未有實際交易，已忽略", "Looks like a failed/reversed refund or money-not-moved notice — ignored")), .failedOrDue)
         }
 
         // Round65 P0：錢未郁／未完成授權／指示設定／額度批核，
@@ -4380,6 +4389,68 @@ enum BankMessageParser {
     /// Simplified input is already folded to Traditional
     /// (退费被拒→退費被拒, 分期申请通过尚未扣款→
     /// 分期申請通過尚未扣款, 免息还款期→免息還款期).
+    // v4.1.204 (web mirror)：退款失敗／被拒／取消、收入
+    // 撤回／誤發／clawback 唔變收入；錢未郁唔靜默入帳。
+    // 真完成豁免；clawback 真扣賬照入支出；續費失敗照拒。
+    private static func isV204SilentBookingNotice(_ lower: String) -> Bool {
+        func rx(_ pattern: String) -> Bool {
+            lower.range(of: pattern, options: .regularExpression) != nil
+        }
+        let paid = containsAny(lower, ["已付款","已支付","付款成功","支付成功","已扣除","已扣賬","已扣款","扣款成功","已繳付","已繳交","實際支付","實付","amount paid","paid successfully","payment successful"])
+            || (containsAny(lower, ["charged","debited"])
+                && !containsAny(lower, ["will be charged","will be debited","not yet charged","to be charged"]))
+        let moneyIn = containsAny(lower, ["已存入","已入賬","已入帳","已到賬","已到帳","已收到","已退回","退款成功"])
+            || (lower.contains("credited")
+                && !containsAny(lower, ["will be credited","to be credited"]))
+        // Refund failed / rejected / cancelled: never income.
+        if (rx("(退款|退費|退還)[^。]{0,16}(失敗|被拒|遭拒|已取消|取消)")
+            || rx("refund[^.。]{0,24}(failed|rejected|denied|declined|cancelled|canceled)")),
+           !containsAny(lower, ["現已退回","其後已退回","最終已退回","退款成功","已退回你的","已退回信用卡","已退回原付款"]) {
+            return true
+        }
+        // Income reversed / mistakenly issued / clawback.
+        if (rx("(退款|退費|退還|補貼|賠償|理賠|收益|分成|版稅|稿費|獎勵|獎金)[^。]{0,20}(已撤回|撤回|被撤銷|已撤銷|撤銷|收回|被拒|失敗)")
+            || lower.contains("誤發")
+            || rx("refund[^.。]{0,24}reversed|clawback|chargeback reversed")),
+           !containsAny(lower, ["已扣除","已扣賬","已扣款","從戶口扣除","戶口扣除","debited","deducted"]),
+           !containsAny(lower, ["現已退回","其後已退回","最終已退回","退款成功"]) {
+            return true
+        }
+        guard !paid, !moneyIn else { return false }
+        return containsAny(lower, [
+            "試用價值","免費試用","free trial",
+            "pending approval","awaiting approval","pending","not yet charged",
+            "審批中","審核中","待批核","尚待批核","待審批",
+            "quote","報價","價值通知","抵用券",
+            "下期生效","月費上調","價格上調",
+            "到場支付","到場時支付","到場付款","到場時付款","到場繳付","到店支付",
+            "pay on arrival","pay at store","pay at the store","pay at venue","pay at door",
+            "已豁免","獲豁免","豁免繳付","fee waived","waived",
+            "沒收","forfeited","已過期","expired",
+            "延期繳付","延期付款","postponed",
+            "未繳","尚未繳","未付款","尚未付款","待付款","待領取","尚未領取","未領取",
+            "unpaid","not yet paid","尚欠",
+            "will be charged","will be deducted","will be credited",
+            "will be refunded","will be paid","will be renewed",
+            "will charge","will renew","will deduct",
+            "續費失敗","續訂失敗","自動扣款失敗","扣款失敗","付款失敗","支付失敗","增值失敗",
+            "未能扣除","未能扣賬","未能成功扣除",
+            "待簽署","到期當日繳付","跳過今期","跳過本月","暫停訂閱","暫停續訂",
+            "補貼申請","賠償申請","理賠申請",
+            "尚未入賬","尚未入帳","未入賬","未入帳","尚未到賬","尚未到帳"])
+            || rx("取消[^。]{0,20}(自動續訂|續訂|自動續費|續費|訂閱)")
+            || rx("獲贈[^。]{0,20}(券|獎金|獎勵)")
+            || rx("(上調|調整)[^。]{0,30}(下期|下月|生效)")
+            || rx("(優惠券|抵用券|禮券|積分|回贈|獎勵|獎金|現金券)[^。]{0,20}(已過期|過期|expired)")
+            || rx("改期[^。]{0,24}(費用|繳付|付款|延期)")
+            || rx("(將會|將於)[^。]{0,20}(扣除|扣賬|扣款|繳付|收取|存入|入賬|入帳|退回|退款|續訂|續費)")
+            || rx("(aavs|autopay|auto-?pay|direct debit)[^.。]{0,24}(failed|failure|unsuccessful|rejected|declined)")
+            || rx("待簽[^。]{0,16}(扣款|扣除|繳付)")
+            || rx("預約[^。]{0,24}(繳付|付款|支付)")
+            || rx("變更[^。]{0,24}(下期|下月)")
+            || rx("(預繳抵用|改期抵用|抵用|抵扣)[^。]{0,24}(無退款|無現金退款|唔退現金|不退現金)")
+    }
+
     // v4.1.200 (2269/2624/2748 web mirror)
     private static func isV200SilentBookingNotice(_ lower: String) -> Bool {
         if containsAny(lower, ["請勿重複入賬","请勿重复入账","重複發送","重复发送","duplicate notice","do not record again"]) { return true }
@@ -4437,13 +4508,19 @@ enum BankMessageParser {
 
         // Negated refund: never income. A later actual
         // credit explicitly overriding the rejection books.
-        if containsAny(lower, [
-            "不予退回", "不予退款", "恕不退款", "恕不退還",
-            "不獲退款", "不獲退還", "概不退還", "概不退款",
+        // v4.1.204: genuine paid + non-refundable terms is
+        // an expense, not a rejected refund.
+        if (containsAny(lower, [
             "退費被拒", "退款被拒", "退款申請被拒",
             "退還被拒", "拒絕退款", "退款遭拒", "退費遭拒",
             "refund rejected", "refund denied",
-            "refund declined"]),
+            "refund declined"])
+            || (containsAny(lower, [
+            "不予退回", "不予退款", "恕不退款", "恕不退還",
+            "不獲退款", "不獲退還", "概不退還", "概不退款",
+            "不可退款", "no refund", "non-refundable",
+            "nonrefundable"]) && !paid
+                && !containsAny(lower, ["charged", "debited"]))),
            !containsAny(lower, [
             "現已退回", "其後已退回", "最終已退回",
             "現已退款", "其後已退款"]) {
@@ -4810,7 +4887,15 @@ enum BankMessageParser {
         ("密码", "密碼"), ("零钱", "零錢"), ("自动充值", "自動充值"),
         ("已过期", "已過期"), ("拦截", "攔截"), ("异常", "異常"),
         ("解冻", "解凍"), ("收款请求", "收款請求"),
-        ("请确认", "請確認"), ("工资", "工資"), ("八达通", "八達通")
+        ("请确认", "請確認"), ("工资", "工資"), ("八达通", "八達通"),
+        // v4.1.204 簡體 fold 補齊：將會／誤發／獎勵等
+        ("将会", "將會"), ("误发", "誤發"), ("奖励", "獎勵"),
+        ("补贴", "補貼"), ("赔偿", "賠償"), ("理赔", "理賠"),
+        ("版税", "版稅"), ("稿费", "稿費"), ("净额", "淨額"),
+        ("折实", "折實"), ("券后", "券後"), ("最终应付", "最終應付"),
+        ("实际到账", "實際到賬"), ("实际", "實際"), ("月费", "月費"),
+        ("失败", "失敗"), ("审批中", "審批中"), ("没收", "沒收"),
+        ("过期", "過期")
     ]
 
     /// 無歧義簡體字 → 繁體字逐字表（每項啱啱兩個字：簡體＋
@@ -7979,6 +8064,10 @@ enum BankMessageParser {
         // Round21：平台結算同糧單一樣——總收入／扣除平台抽佣／實收
         // 三個金額嗰陣，入帳係實收（結算金額），唔係總收入或者抽佣額。
         let netPayKeywords = ["實收", "實付", "淨薪", "淨金額", "淨收入", "淨額",
+                              // v4.1.204 淨額標籤贏 gross／訂金／回贈尾
+                              "折實", "券後", "最終應付", "實際到賬", "實際到帳",
+                              "amount paid", "final amount", "final total",
+                              "total paid", "net total",
                               "結算金額", "net pay", "net salary", "net amount",
                               "net earnings", "net payout", "payout amount",
                               // Round23：供款總額標籤同實付一樣加分。
@@ -26214,6 +26303,11 @@ enum BankMessageParser {
             // 回贈係支出退回，捷徑 fallback 當收入。
             "人工成本回贈", "招聘費回贈",
             "到賬", "到帳", "到账", "利息", "tax refund",
+            // v4.1.204 收入詞：租金／寬頻／電費／保險等覆寫
+            // 詞唔拗贏退款／已入賬／分攤收入訊號（撤回／
+            // 誤發喺 isV204 守衛先拒）。
+            "已到賬", "已到帳", "補貼", "賠償", "理賠",
+            "收益", "分成", "版稅", "稿費",
             "credited", "received", "refund", "deposited",
             // Round66：沖正／拒付入賬／部分退款係收入字眼
             // （作廢／凍結解除／處理中 looksLikeIncome 先判）。
@@ -26471,6 +26565,8 @@ enum BankMessageParser {
     /// 金額附近出現呢啲字，代表嗰個金額係結餘／可用額／應繳額，唔好揀。
     private static let balanceKeywords = [
         "結餘", "餘額", "可用額度", "可用結餘", "可用餘額", "信用額度",
+        // v4.1.204：額度／保額／套票餘額快照唔係交易額
+        "額度", "保額", "套票餘額",
         "可用信用額", "信用額", "可用限額", "結欠", "尚欠",
         // Parser round5：每日／每筆上限係限額快照
         // （轉數快 x 銀聯每日 HK$10,000），唔好揀

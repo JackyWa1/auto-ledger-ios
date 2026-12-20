@@ -886,6 +886,10 @@ struct SubscriptionListView: View {
                             // ContinuousRound7：到期日 sidecar 一齊清，
                             // 唔好刪咗規則仲留低到期日俾備份帶返出嚟。
                             SubscriptionRadarStore.setExpiryDate(nil, forRuleID: rules[index].id)
+                            // v4.1.204 area C（5341）：留 tombstone，
+                            // merge 舊備份唔好復活已刪規則。
+                            FeatureStore.recordDeletedRecurringRule(
+                                id: rules[index].id)
                         }
                         rules.remove(atOffsets: offsets)
                         FeatureStore.recurringRules = rules

@@ -30,6 +30,9 @@ enum DataResetter {
         // 之後 preset 戶口照舊隱藏、新數據照舊俾舊周期截斷。
         "hiddenAccounts", "accountResetSchedules",
         "customCategories", "customAccounts", "recurringRules", "recurringRuleFrequency",
+        // v4.1.204 area C（5341）：全重置連已刪規則 tombstone
+        // 一齊清，唔好重置後 merge 備份仲篩走規則。
+        "deletedRecurringRuleIDs",
         "cardRules", "savingsGoals", "ledgerNames", "currentLedger", "faceIDEnabled",
         "autoConfirmThresholdHKD", "trustedMerchants", "anomalyThresholdHKD",
         "exchangeRates", "monthlyBudgetHKD", "categoryBudgetsHKD",
