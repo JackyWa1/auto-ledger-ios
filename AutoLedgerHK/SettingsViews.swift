@@ -496,6 +496,12 @@ Image(systemName: "chevron.right")
 }
 .buttonStyle(.plain)
 NavigationLink {
+SmartCheckView()
+} label: {
+Label(t("智能查錯", "Smart Check"), systemImage: "checkmark.shield")
+}
+.accessibilityIdentifier("settings.smartCheck")
+NavigationLink {
 CaptureChecklistView()
 } label: {
 Label(t("捷徑設定核對", "Shortcut setup checklist"), systemImage: "checklist")

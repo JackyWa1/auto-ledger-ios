@@ -20,6 +20,7 @@ enum DataResetter {
     ]
 
     static let resetKeys: [String] = [
+        "smartCheckV1",
         "learnedMerchantMap", "allTags", "transactionTags", "cardAccountMap",
         "hideBalances", "displayCurrency", "overBudgetAlertsEnabled", "dateFormat",
         "showTransactionTime", "appearance", "notificationsEnabled",
