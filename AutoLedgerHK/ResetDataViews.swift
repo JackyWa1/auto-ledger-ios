@@ -140,6 +140,7 @@ enum DataResetter {
         clearDefaults(defaults)
         if let groupDefaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
             groupDefaults.removeObject(forKey: MeowneysDailyDigest.storageKey)
+            groupDefaults.removeObject(forKey: MeowneysDailyDigest.restrictedKey)
             groupDefaults.set(0, forKey: "widgetTodayExpenseMinor")
             groupDefaults.set(0, forKey: "widgetPendingCount")
             groupDefaults.set("HKD", forKey: "widgetDisplayCurrency")

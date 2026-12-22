@@ -20,49 +20,79 @@ struct CatsWidgetConfiguration: WidgetConfigurationIntent {
 
 struct CatsWidgetEntry: TimelineEntry {
     let date: Date
-    let digest: MeowneysDailyDigest?
+    let content: DailyWidgetContent
     let english: Bool
     let focus: CatsWidgetFocus
-    var placeholder = false
+}
+
+// Both configurations use the same validated data. Gallery snapshots must
+// complete synchronously without resolving a suite or opening the ledger.
+extension CatsWidgetEntry {
+    static func placeholder() -> Self {
+        Self(date: Date(), content: .loading, english: Locale.preferredLanguages.first?.hasPrefix("en") == true,
+             focus: .spending)
+    }
+
+    static func read(focus: CatsWidgetFocus) -> Self {
+        let now = Date()
+        let group = SnapshotStore.dailyDefaults
+        let en = SnapshotStore.isEnglishValue(group?.string(forKey: "widgetLanguage") ?? Locale.preferredLanguages.first)
+        let content = DailyWidgetContent.read(group: group, privateMode: focus == .discreet,
+                                              now: now, supportedCurrency: CurrencyMinorUnits.isSupported)
+        return Self(date: now, content: content, english: en, focus: focus)
+    }
+
+    func timeline() -> Timeline<Self> {
+        let calendar = Calendar.current
+        let next = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date))
+            ?? date.addingTimeInterval(86400)
+        var entries = [self]
+        if case .summary = content {
+            // Never carry yesterday's actual figures over the day boundary.
+            entries.append(Self(date: next, content: .waiting, english: english, focus: focus))
+        }
+        return Timeline(entries: entries, policy: .after(content.refreshDate(now: date, midnight: next)))
+    }
+}
+
+// Same WidgetKit API as the original Meowneys widget. Does not require
+// WidgetConfigurationIntent resolution or any user-provided parameters.
+struct StandardCatsProvider: TimelineProvider {
+    typealias Entry = CatsWidgetEntry
+
+    func placeholder(in context: Context) -> Entry { .placeholder() }
+    func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
+        completion(context.isPreview ? .placeholder() : .read(focus: .spending))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+        let entry: Entry = context.isPreview ? .placeholder() : .read(focus: .spending)
+        completion(entry.timeline())
+    }
+}
+
+struct StandardCatsWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: MeowneysDailyDigest.standardKind, provider: StandardCatsProvider()) { entry in
+            CatsWidgetContent(entry: entry)
+                .containerBackground(for: .widget) { WT.gradient }
+        }
+        .configurationDisplayName("Daily cats (Standard)")
+        .description("Today’s spending and Smart Check. Tap to review in Meowneys.")
+        .supportedFamilies([.systemSmall, .systemMedium])
+    }
 }
 
 struct CatsWidgetProvider: AppIntentTimelineProvider {
     typealias Entry = CatsWidgetEntry
     typealias Intent = CatsWidgetConfiguration
 
-    func placeholder(in context: Context) -> Entry {
-        Entry(date: Date(), digest: nil, english: SnapshotStore.isEnglishValue(nil),
-              focus: .spending, placeholder: true)
-    }
-
-    private func read(_ configuration: Intent) -> Entry {
-        let now = Date()
-        let group = SnapshotStore.defaults
-        let en = SnapshotStore.isEnglishValue(group?.string(forKey: "widgetLanguage"))
-        let hidden = configuration.focus == .discreet || (group.map {
-            $0.object(forKey: "widgetHideBalances") == nil ||
-            SnapshotStore.snapshotBool($0, key: "widgetHideBalances")
-        } ?? true)
-        let currency = CurrencyMinorUnits.normalizedCode(group?.string(forKey: "widgetDisplayCurrency") ?? "")
-        let digest = MeowneysDailyDigest.read(
-            hidden ? nil : group?.data(forKey: MeowneysDailyDigest.storageKey),
-            now: now, currency: currency, hidden: hidden || !CurrencyMinorUnits.isSupported(currency))
-        return Entry(date: now, digest: digest, english: en,
-                     focus: hidden ? .discreet : configuration.focus)
-    }
-
+    func placeholder(in context: Context) -> Entry { .placeholder() }
     func snapshot(for configuration: Intent, in context: Context) async -> Entry {
-        read(configuration)
+        context.isPreview ? .placeholder() : .read(focus: configuration.focus)
     }
-
     func timeline(for configuration: Intent, in context: Context) async -> Timeline<Entry> {
-        let current = read(configuration)
-        let calendar = Calendar.current
-        let next = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: current.date))
-            ?? current.date.addingTimeInterval(86400)
-        // A static zero or yesterday’s total would both be misleading at rollover.
-        let expired = Entry(date: next, digest: nil, english: current.english, focus: current.focus)
-        return Timeline(entries: [current, expired], policy: .after(next))
+        let entry: Entry = context.isPreview ? .placeholder() : .read(focus: configuration.focus)
+        return entry.timeline()
     }
 }
 
@@ -74,7 +104,7 @@ struct DailyCatsWidget: Widget {
             CatsWidgetContent(entry: entry)
                 .containerBackground(for: .widget) { WT.gradient }
         }
-        .configurationDisplayName("Meowneys · Daily cats")
+        .configurationDisplayName("Daily cats (Custom)")
         .description("Today’s spending and Smart Check. Tap to review in Meowneys.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
@@ -82,6 +112,7 @@ struct DailyCatsWidget: Widget {
 
 private struct CatsWidgetContent: View {
     let entry: CatsWidgetEntry
+    @Environment(\.redactionReasons) private var redaction
     @Environment(\.widgetFamily) private var family
     private static let logo: UIImage? = {
         guard let path = Bundle.main.url(forResource: "MeowneyLogo-512.png", withExtension: "b64"),
@@ -139,41 +170,77 @@ private struct CatsWidgetContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var visible: DailyWidgetContent {
+        if entry.focus == .discreet || redaction.contains(.privacy) { return .restricted }
+        if redaction.contains(.placeholder) { return .loading }
+        return entry.content
+    }
+
+    // The gallery illustrates the two metrics using only public labels.
+    // WidgetKit may also ask for this view before the first live timeline.
+    private var preview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(t("雙貓今日總結", "Daily cats")).font(.headline)
+            Label(t("艾路 · 今日支出", "Ai Lo · Spent today"), systemImage: "cat.fill")
+                .foregroundStyle(gold)
+            Label(t("伊路 · 待核對", "Yi Lo · Review"), systemImage: "cat.fill")
+                .foregroundStyle(blue)
+        }
+        .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.65)
+    }
+
+    private var hint: String {
+        switch visible {
+        case .loading: return t("撳入 App 睇總結 ›", "Open summary ›")
+        case .restricted: return t("已隱藏 · 入 App 查看 ›", "Private · Open app ›")
+        case .unavailable: return t("未能同步 · 入 App 查看 ›", "No shared data · Open app ›")
+        case .waiting: return t("打開 App 更新 ›", "Open app to update ›")
+        case .summary: return ""
+        }
+    }
+
+    @ViewBuilder
+    private func figures(_ digest: MeowneysDailyDigest) -> some View {
+        let review = entry.focus == .review
+        if family == .systemSmall {
+            metric(digest, review: review)
+            Spacer(minLength: 0)
+            HStack(spacing: 4) {
+                Image(systemName: review ? "creditcard" : "checkmark.shield")
+                Text(review ? money(digest.spending, digest.currency)
+                     : t("\(digest.openChecks) 項待核對", "\(digest.openChecks) to review"))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }.font(.caption.bold()).foregroundStyle(review ? gold : blue)
+        } else {
+            HStack(spacing: 12) {
+                metric(digest, review: review)
+                Rectangle().fill(WT.boxStroke).frame(width: 1, height: 54)
+                metric(digest, review: !review)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            heading
+            // Only public branding and fixed help text can appear on a placeholder.
+            heading.unredacted()
             Spacer(minLength: 0)
-            if let digest = entry.digest, entry.focus != .discreet {
-                let review = entry.focus == .review
-                if family == .systemSmall {
-                    metric(digest, review: review)
-                    Spacer(minLength: 0)
-                    HStack(spacing: 4) {
-                        Image(systemName: review ? "creditcard" : "checkmark.shield")
-                        Text(review ? money(digest.spending, digest.currency)
-                             : t("\(digest.openChecks) 項待核對", "\(digest.openChecks) to review"))
-                            .lineLimit(1).minimumScaleFactor(0.7)
-                    }.font(.caption.bold()).foregroundStyle(review ? gold : blue)
-                } else {
-                    HStack(spacing: 12) {
-                        metric(digest, review: review)
-                        Rectangle().fill(WT.boxStroke).frame(width: 1, height: 54)
-                        metric(digest, review: !review)
-                    }
-                    Spacer(minLength: 0)
-                }
+            if case .summary(let digest) = visible {
+                figures(digest).privacySensitive()
+            } else if visible == .loading {
+                preview.unredacted()
             } else {
-                Image(systemName: entry.focus == .discreet ? "eye.slash" : "checkmark.shield")
-                    .foregroundStyle(blue)
-                Text(t("雙貓今日總結", "Daily cats")).font(.headline).minimumScaleFactor(0.8)
-                Text(t("打開 App 查看 ›", "Open Meowneys ›"))
-                    .font(.caption).foregroundStyle(WT.muted).minimumScaleFactor(0.75)
+                VStack(alignment: .leading, spacing: 4) {
+                    Image(systemName: visible == .restricted ? "eye.slash" : "checkmark.shield")
+                        .foregroundStyle(blue)
+                    Text(t("雙貓今日總結", "Daily cats")).font(.headline).minimumScaleFactor(0.8)
+                    Text(hint).font(.caption).foregroundStyle(WT.muted).minimumScaleFactor(0.75)
+                }.unredacted()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .foregroundStyle(WT.cream)
-        .privacySensitive()
-        .redacted(reason: entry.placeholder ? .placeholder : [])
         .widgetURL(URL(string: "meowneys://" + MeowneysDailyDigest.route))
     }
 }

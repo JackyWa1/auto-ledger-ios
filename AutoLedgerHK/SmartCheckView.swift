@@ -198,6 +198,9 @@ struct SmartCheckView: View {
         let shown = groups[tab == 2] ?? []
         return LazyVStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 12) {
+                Text(t("雙貓每日總結", "Daily cat summary"))
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("smartCheck.dailySummary")
                 HStack {
                     MeowneyLogoAvatar(size: 48)
                     VStack(alignment: .leading, spacing: 3) {

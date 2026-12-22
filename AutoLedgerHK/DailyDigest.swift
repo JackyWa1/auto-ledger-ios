@@ -4,7 +4,11 @@ import Foundation
 /// account, receipt, merchant, ledger name or unredacted bank message.
 struct MeowneysDailyDigest: Codable, Equatable {
     static let storageKey = "meowneys.dailyDigest.v1"
+    static let restrictedKey = "meowneys.dailyDigest.restricted.v1"
+    // Keep the 4.1.206 kind tied to its configuration, including Private.
     static let widgetKind = "MeowneysDailyWidget"
+    static let standardKind = "MeowneysDailyStandard"
+    static let widgetKinds = [standardKind, widgetKind]
     static let route = "smartcheck"
     static let notificationID = "daily-check-2100"
     static let reminderKey = "dailyCheckReminder"
@@ -57,5 +61,30 @@ struct MeowneysDailyDigest: Codable, Equatable {
 
     static func canNotify(optedIn: Bool, master: Bool, authorized: Bool) -> Bool {
         optedIn && master && authorized
+    }
+}
+
+/// No amounts or counts are carried in any fallback state.
+enum DailyWidgetContent: Equatable {
+    case loading, restricted, unavailable, waiting, summary(MeowneysDailyDigest)
+
+    static func read(group: UserDefaults?, privateMode: Bool, now: Date,
+                     supportedCurrency: (String) -> Bool) -> Self {
+        guard !privateMode else { return .restricted }
+        guard let group else { return .unavailable }
+        let restricted = group.object(forKey: MeowneysDailyDigest.restrictedKey) as? Bool
+        let hidden = group.object(forKey: "widgetHideBalances") as? Bool
+        if restricted == true || hidden == true { return .restricted }
+        guard restricted == false, hidden == false else { return .waiting }
+        guard let currency = group.string(forKey: "widgetDisplayCurrency"), supportedCurrency(currency),
+              let digest = MeowneysDailyDigest.read(group.data(forKey: MeowneysDailyDigest.storageKey),
+                  now: now, currency: currency, hidden: false) else { return .waiting }
+        return .summary(digest)
+    }
+
+    func refreshDate(now: Date, midnight: Date) -> Date {
+        // A cold-start read can race the app's first snapshot. Request another
+        // read before midnight, subject to the system's timeline budget.
+        self == .waiting ? min(midnight, now.addingTimeInterval(15 * 60)) : midnight
     }
 }

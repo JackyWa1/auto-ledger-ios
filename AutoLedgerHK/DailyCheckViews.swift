@@ -12,17 +12,34 @@ final class DailyCheckCenter: ObservableObject {
     @Published private(set) var digest: MeowneysDailyDigest?
     private(set) var ledger = ""
 
-    func clearWidget() {
-        guard let group = UserDefaults(suiteName: SharedModelContainer.appGroupID),
-              group.object(forKey: MeowneysDailyDigest.storageKey) != nil else { return }
-        group.removeObject(forKey: MeowneysDailyDigest.storageKey)
-        WidgetCenter.shared.reloadTimelines(ofKind: MeowneysDailyDigest.widgetKind)
+    private var widgetDefaults: UserDefaults? {
+        let id = SharedModelContainer.appGroupID
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) != nil else { return nil }
+        return UserDefaults(suiteName: id)
     }
 
-    func update(_ transactions: [LedgerTransaction]) {
+    private func reloadWidgets() {
+        for kind in MeowneysDailyDigest.widgetKinds {
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        }
+    }
+
+    func clearWidget(forceReload: Bool = false) {
+        let group = widgetDefaults
+        let wasVisible = group?.object(forKey: MeowneysDailyDigest.storageKey) != nil
+        let restricted = FeatureStore.hideBalances || FeatureStore.faceIDEnabled
+        let changed = group.map { $0.bool(forKey: MeowneysDailyDigest.restrictedKey) != restricted } ?? false
+        if changed { group?.set(restricted, forKey: MeowneysDailyDigest.restrictedKey) }
+        if wasVisible { group?.removeObject(forKey: MeowneysDailyDigest.storageKey) }
+        if forceReload || wasVisible || changed {
+            reloadWidgets()
+        }
+    }
+
+    func update(_ transactions: [LedgerTransaction], forceReload: Bool = false) {
         guard !FeatureStore.hideBalances else {
             if digest != nil { digest = nil }
-            clearWidget()
+            clearWidget(forceReload: forceReload)
             return
         }
         let history = UserDefaults.standard.data(forKey: "smartCheckV1")
@@ -35,15 +52,27 @@ final class DailyCheckCenter: ObservableObject {
             digest = result.digest
         }
         guard !FeatureStore.faceIDEnabled, let aggregate = result.digest,
-              let group = UserDefaults(suiteName: SharedModelContainer.appGroupID),
+              let group = widgetDefaults,
               let encoded = try? JSONEncoder().encode(aggregate) else {
-            clearWidget()
+            clearWidget(forceReload: forceReload)
             return
         }
-        if let saved = group.data(forKey: MeowneysDailyDigest.storageKey),
+        // The ledger tab might never have appeared on this launch. Publish all
+        // required metadata together before asking WidgetKit for a new timeline.
+        let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
+        if !forceReload,
+           group.object(forKey: MeowneysDailyDigest.restrictedKey) as? Bool == false,
+           group.object(forKey: "widgetHideBalances") as? Bool == false,
+           group.string(forKey: "widgetDisplayCurrency") == aggregate.currency,
+           group.string(forKey: "widgetLanguage") == language,
+           let saved = group.data(forKey: MeowneysDailyDigest.storageKey),
            (try? JSONDecoder().decode(MeowneysDailyDigest.self, from: saved)) == aggregate { return }
         group.set(encoded, forKey: MeowneysDailyDigest.storageKey)
-        WidgetCenter.shared.reloadTimelines(ofKind: MeowneysDailyDigest.widgetKind)
+        group.set(aggregate.currency, forKey: "widgetDisplayCurrency")
+        group.set(language, forKey: "widgetLanguage")
+        group.set(false, forKey: "widgetHideBalances")
+        group.set(false, forKey: MeowneysDailyDigest.restrictedKey)
+        reloadWidgets()
     }
 }
 
@@ -93,7 +122,8 @@ struct DailyCheckMonitor: View {
                 }
             }
             .task(id: inputs) { @MainActor in
-                if inputs.hidden || inputs.locked || DailyCheckCenter.shared.ledger != inputs.ledger {
+                let previous = DailyCheckCenter.shared.ledger
+                if inputs.hidden || inputs.locked || (!previous.isEmpty && previous != inputs.ledger) {
                     DailyCheckCenter.shared.clearWidget()
                 }
                 guard inputs.active else { return }
@@ -135,11 +165,14 @@ struct DailyCheckHomeCard: View {
             HStack(spacing: 12) {
                 MeowneyLogoAvatar(size: 42)
                 VStack(alignment: .leading, spacing: 4) {
+                    Text(t("雙貓每日總結", "Daily cat summary"))
+                        .font(.caption.bold()).foregroundStyle(Theme.secondaryText)
+                        .accessibilityIdentifier("ledger.dailySummaryTitle")
                     if hidden || FeatureStore.hideBalances {
                         Text(t("智能查錯", "Smart Check")).font(.headline)
                         Text(t("已隱藏帳目詳情", "Details hidden")).font(.caption)
                     } else if let value = center.digest, center.ledger == ledger,
-                              value.currency == currency, Calendar.current.isDateInToday(value.day) {
+                              value.currency == FeatureStore.displayCurrency, Calendar.current.isDateInToday(value.day) {
                         Text(value.openChecks > 0
                              ? t("有 \(value.openChecks) 項待核對", "\(value.openChecks) to review")
                              : t("暫時冇項目要核對", "Nothing to review"))
@@ -188,8 +221,8 @@ struct DailyCatSummary: View {
         VStack(alignment: .leading, spacing: 10) {
             line(t("艾路", "Ai Lo"), spending, Color.orange)
             line(t("伊路", "Yi Lo"),
-                 open > 0 ? t("有 \(open) 項想你核對，撳下面嘅交易睇詳情。",
-                              "\(open) to review. Tap a transaction below for details.")
+                 open > 0 ? t("有 \(open) 項待核對，喺「智能查錯」可以逐筆睇。",
+                              "\(open) to review. See each item in Smart Check.")
                           : t("暫時冇發現要核對嘅項目。", "Nothing to review right now."),
                  Theme.accentLight)
         }
@@ -228,6 +261,7 @@ struct DailyReminderToggle: View {
             })) {
                 Label(t("晚上 9 點提醒睇總結", "Daily summary at 9 PM"), systemImage: "moon.stars")
             }
+            .accessibilityIdentifier("daily.reminder")
             .disabled(!master)
             Text(master
                  ? t("通知唔會顯示金額或商戶。撳入去睇雙貓總結。",

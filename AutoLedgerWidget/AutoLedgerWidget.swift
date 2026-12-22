@@ -576,6 +576,13 @@ enum SnapshotStore {
 
     static var defaults: UserDefaults? { UserDefaults(suiteName: appGroupID) }
 
+    static var dailyDefaults: UserDefaults? {
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) != nil else {
+            return nil
+        }
+        return defaults
+    }
+
     /// Round55 fuzz3：逐筆容錯解碼。一筆損壞（型別錯／
     /// 缺欄位／1e400 溢出數字）以前令成份清單 JSON 解碼
     /// 失敗——待確認 badge 有數、清單頁話「冇待確認」，
@@ -2296,6 +2303,7 @@ struct LedgerWidgetView: View {
 struct MeowneysWidgets: WidgetBundle {
     var body: some Widget {
         AutoLedgerWidget()
+        StandardCatsWidget()
         DailyCatsWidget()
     }
 }

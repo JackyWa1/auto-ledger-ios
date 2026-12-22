@@ -502,6 +502,18 @@ Label(t("智能查錯", "Smart Check"), systemImage: "checkmark.shield")
 }
 .accessibilityIdentifier("settings.smartCheck")
 NavigationLink {
+DailySummaryPage()
+} label: {
+Label(t("雙貓每日總結", "Daily cat summary"), systemImage: "sun.max.fill")
+}
+.accessibilityIdentifier("settings.dailySummary")
+NavigationLink {
+DailyWidgetGuide()
+} label: {
+Label(t("主畫面小工具 Widget", "Home Screen widget"), systemImage: "rectangle.grid.2x2")
+}
+.accessibilityIdentifier("settings.dailyWidget")
+NavigationLink {
 CaptureChecklistView()
 } label: {
 Label(t("捷徑設定核對", "Shortcut setup checklist"), systemImage: "checklist")
