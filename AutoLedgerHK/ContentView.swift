@@ -133,6 +133,7 @@ struct ContentView: View {
             Group {
                 if unlocked {
                     mainTabs
+                        .background(DailyCheckMonitor(transactions: allTransactions))
                 } else {
                     lockScreen
                 }
@@ -283,6 +284,9 @@ struct ContentView: View {
               let tab = DeepLinkPolicy.tabIndex(for: destination)
         else { return }
         selectedTab = tab
+        if DeepLinkPolicy.normalizedToken(destination) == MeowneysDailyDigest.route {
+            UserDefaults.standard.set(storedAt, forKey: "smartCheckOpenAt")
+        }
         if DeepLinkPolicy.opensPendingList(for: destination) {
             // Round43 fuzz：連時間戳一齊寫。以前呢支旗冇
             // 過期：其他 sheet 開住保留旗，用家喺 sheet 入面
@@ -411,6 +415,7 @@ struct LedgerView: View {
     @State private var showingImageCapture = false
     @State private var successToast: RecordSuccessToast? = nil
     @State private var showingPending = false
+    @State private var showingSmartCheck = false
     @AppStorage("deepLinkOpenPending") private var deepLinkOpenPending = false
     // Round43 fuzz：deepLinkOpenPending 嘅寫入時間（過期唔彈）。
     @AppStorage("deepLinkOpenPendingAt") private var deepLinkOpenPendingAt: Double = 0
@@ -789,6 +794,7 @@ struct LedgerView: View {
             // 「完成」掣；ContentView 外層嗰個入唔到 tab 入面，搜尋
             // 鍵盤冇得收，之後撳篩選／月份俾鍵盤同版面捲動干擾。
             .keyboardDismissable()
+            .modifier(SmartCheckDestination(isOpen: $showingSmartCheck))
             .onAppear {
                 currentLedger = FeatureStore.currentLedger
                 if !didAutoJumpMonth {
@@ -1333,6 +1339,12 @@ struct LedgerView: View {
     private var dailyList: some View {
         ScrollViewReader { proxy in
             List {
+                Section {
+                    DailyCheckHomeCard { showingSmartCheck = true }
+                        .id("daily-smart-check")
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                .listRowBackground(Theme.card)
                 // v4.1.17：冇還款／訂閱提醒就唔好出空 section（之前空行＋section
                 // spacing 撐出 summary 同待確認之間一大截空白）。
                 // insetGrouped 本身已有 16pt section inset，row insets 左右要 0，

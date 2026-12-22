@@ -20,7 +20,7 @@ enum DataResetter {
     ]
 
     static let resetKeys: [String] = [
-        "smartCheckV1",
+        "smartCheckV1", "smartCheckOpenAt", MeowneysDailyDigest.reminderKey,
         "learnedMerchantMap", "allTags", "transactionTags", "cardAccountMap",
         "hideBalances", "displayCurrency", "overBudgetAlertsEnabled", "dateFormat",
         "showTransactionTime", "appearance", "notificationsEnabled",
@@ -139,6 +139,7 @@ enum DataResetter {
         SharedModelContainer.purgeStaleStoreFiles()
         clearDefaults(defaults)
         if let groupDefaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
+            groupDefaults.removeObject(forKey: MeowneysDailyDigest.storageKey)
             groupDefaults.set(0, forKey: "widgetTodayExpenseMinor")
             groupDefaults.set(0, forKey: "widgetPendingCount")
             groupDefaults.set("HKD", forKey: "widgetDisplayCurrency")

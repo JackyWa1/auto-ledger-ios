@@ -912,10 +912,13 @@ enum WidgetSnapshot {
             \.createdAt, \.amountMinor, \.hkdMinor, \.currencyCode,
             \.directionRaw, \.merchant, \.categoryRaw,
             \.fingerprint, \.needsReview, \.statusRaw,
-            \.ledgerName, \.customCategoryName, \.isTrashed
+            \.ledgerName, \.customCategoryName, \.isTrashed,
+            \.accountName, \.destinationAccount, \.sourceRaw
         ]
-        let transactions = (try? context.fetch(descriptor)) ?? []
+        guard let transactions = try? context.fetch(descriptor) else { return }
         update(transactions: transactions)
+        // Shortcuts and Watch imports also run while the ledger screen is closed.
+        DailyCheckCenter.shared.update(transactions)
     }
 }
 

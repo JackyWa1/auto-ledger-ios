@@ -1,0 +1,293 @@
+import SwiftUI
+import SwiftData
+import Combine
+import WidgetKit
+import UserNotifications
+
+/// Only the app computes findings. The home card and the widget use the same
+/// aggregate. No second SwiftData store or inference on the widget side.
+@MainActor
+final class DailyCheckCenter: ObservableObject {
+    static let shared = DailyCheckCenter()
+    @Published private(set) var digest: MeowneysDailyDigest?
+    private(set) var ledger = ""
+
+    func clearWidget() {
+        guard let group = UserDefaults(suiteName: SharedModelContainer.appGroupID),
+              group.object(forKey: MeowneysDailyDigest.storageKey) != nil else { return }
+        group.removeObject(forKey: MeowneysDailyDigest.storageKey)
+        WidgetCenter.shared.reloadTimelines(ofKind: MeowneysDailyDigest.widgetKind)
+    }
+
+    func update(_ transactions: [LedgerTransaction]) {
+        guard !FeatureStore.hideBalances else {
+            if digest != nil { digest = nil }
+            clearWidget()
+            return
+        }
+        let history = UserDefaults.standard.data(forKey: "smartCheckV1")
+            .flatMap { try? JSONDecoder().decode(SmartCheckHistory.self, from: $0) } ?? SmartCheckHistory()
+        let result = SmartCheckSnapshot(transactions, history: history,
+                                        subscriptions: FeatureStore.featureSubscriptionsEnabled)
+        let current = FeatureStore.currentLedger
+        if digest != result.digest || ledger != current {
+            ledger = current
+            digest = result.digest
+        }
+        guard !FeatureStore.faceIDEnabled, let aggregate = result.digest,
+              let group = UserDefaults(suiteName: SharedModelContainer.appGroupID),
+              let encoded = try? JSONEncoder().encode(aggregate) else {
+            clearWidget()
+            return
+        }
+        if let saved = group.data(forKey: MeowneysDailyDigest.storageKey),
+           (try? JSONDecoder().decode(MeowneysDailyDigest.self, from: saved)) == aggregate { return }
+        group.set(encoded, forKey: MeowneysDailyDigest.storageKey)
+        WidgetCenter.shared.reloadTimelines(ofKind: MeowneysDailyDigest.widgetKind)
+    }
+}
+
+/// Debounce saves and preference updates. Do not scan in the scrolling List's body.
+struct DailyCheckMonitor: View {
+    let transactions: [LedgerTransaction]
+    @Environment(\.scenePhase) private var scene
+    @State private var revision = 0
+    @State private var hiddenAccounts = FeatureStore.hiddenAccounts
+    @AppStorage("smartCheckV1") private var reviews = Data()
+    @AppStorage("currentLedger") private var ledger = "個人"
+    @AppStorage("hideBalances") private var hidden = false
+    @AppStorage("faceIDEnabled") private var locked = false
+    @AppStorage("displayCurrency") private var currency = "HKD"
+    @AppStorage("exchangeRates") private var rates = Data()
+    @AppStorage("recurringRules") private var rules = Data()
+    @AppStorage("featureSubscriptionsEnabled") private var subscriptions = true
+
+    private struct Inputs: Equatable {
+        let count, revision: Int
+        let ledger, currency: String
+        let hidden, locked, subscriptions, active: Bool
+        let accounts: [String]
+        let reviews, rates, rules: Data
+    }
+
+    var body: some View {
+        let inputs = Inputs(count: transactions.count, revision: revision,
+                            ledger: ledger, currency: currency, hidden: hidden,
+                            locked: locked, subscriptions: subscriptions, active: scene == .active,
+                            accounts: hiddenAccounts, reviews: reviews, rates: rates, rules: rules)
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { _ in
+                revision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                revision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification,
+                                                              object: UserDefaults.standard).receive(on: RunLoop.main)) { _ in
+                let accounts = FeatureStore.hiddenAccounts
+                if hiddenAccounts != accounts {
+                    DailyCheckCenter.shared.clearWidget()
+                    hiddenAccounts = accounts
+                }
+            }
+            .task(id: inputs) { @MainActor in
+                if inputs.hidden || inputs.locked || DailyCheckCenter.shared.ledger != inputs.ledger {
+                    DailyCheckCenter.shared.clearWidget()
+                }
+                guard inputs.active else { return }
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard !Task.isCancelled else { return }
+                DailyCheckCenter.shared.update(transactions)
+            }
+    }
+}
+
+struct SmartCheckDestination: ViewModifier {
+    @Binding var isOpen: Bool
+    @AppStorage("smartCheckOpenAt") private var requestedAt = 0.0
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(isPresented: $isOpen) { SmartCheckView() }
+            .onChange(of: requestedAt, initial: true) { _, time in
+                guard time != 0 else { return }
+                requestedAt = 0
+                if DeepLinkPolicy.isFresh(storedAt: time) { isOpen = true }
+            }
+    }
+}
+
+struct DailyCheckHomeCard: View {
+    let open: () -> Void
+    init(open: @escaping () -> Void) { self.open = open }
+
+    @ObservedObject private var center = DailyCheckCenter.shared
+    @AppStorage("appLanguage") private var language = "system"
+    @AppStorage("currentLedger") private var ledger = "個人"
+    @AppStorage("hideBalances") private var hidden = false
+    @AppStorage("displayCurrency") private var currency = "HKD"
+
+    private func t(_ zh: String, _ en: String) -> String { AppLanguage.text(zh, en, code: language) }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 12) {
+                MeowneyLogoAvatar(size: 42)
+                VStack(alignment: .leading, spacing: 4) {
+                    if hidden || FeatureStore.hideBalances {
+                        Text(t("智能查錯", "Smart Check")).font(.headline)
+                        Text(t("已隱藏帳目詳情", "Details hidden")).font(.caption)
+                    } else if let value = center.digest, center.ledger == ledger,
+                              value.currency == currency, Calendar.current.isDateInToday(value.day) {
+                        Text(value.openChecks > 0
+                             ? t("有 \(value.openChecks) 項待核對", "\(value.openChecks) to review")
+                             : t("暫時冇項目要核對", "Nothing to review"))
+                            .font(.headline)
+                            .foregroundStyle(value.openChecks > 0 ? Theme.accentLight : Theme.text)
+                        let total = value.spending.map { LedgerFormat.display($0) } ?? "—"
+                        Text(t("今日 \(value.entries) 筆 · 已確認支出 \(total)",
+                               "\(value.entries) today · Confirmed spending \(total)"))
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                    } else {
+                        Text(t("智能查錯", "Smart Check")).font(.headline)
+                        Text(t("睇雙貓今日總結", "Open today’s summary")).font(.caption)
+                    }
+                }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.bold())
+                    .foregroundStyle(Theme.accentLight).accessibilityHidden(true)
+            }.padding(12).foregroundStyle(Theme.text).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(t("開啟智能查錯同今日總結", "Opens Smart Check and today’s summary"))
+        .accessibilityIdentifier("ledger.smartCheck")
+        .privacySensitive()
+    }
+}
+
+struct DailyCatSummary: View {
+    let digest: MeowneysDailyDigest
+    let open: Int
+    @AppStorage("appLanguage") private var language = "system"
+    private func t(_ zh: String, _ en: String) -> String { AppLanguage.text(zh, en, code: language) }
+
+    private var spending: String {
+        guard let delta = digest.change else {
+            return t("今日有 \(digest.expenses) 筆已確認支出。",
+                     "\(digest.expenses) confirmed expenses today.")
+        }
+        if delta == 0 { return t("今日支出同過去 7 日平均一樣。", "Spending matches the previous 7-day average.") }
+        let amount = LedgerFormat.display(abs(delta))
+        return delta > 0
+            ? t("今日比過去 7 日平均多使 \(amount)。", "\(amount) above the previous 7-day average.")
+            : t("今日比過去 7 日平均少使 \(amount)。", "\(amount) below the previous 7-day average.")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            line(t("艾路", "Ai Lo"), spending, Color.orange)
+            line(t("伊路", "Yi Lo"),
+                 open > 0 ? t("有 \(open) 項想你核對，撳下面嘅交易睇詳情。",
+                              "\(open) to review. Tap a transaction below for details.")
+                          : t("暫時冇發現要核對嘅項目。", "Nothing to review right now."),
+                 Theme.accentLight)
+        }
+    }
+
+    private func line(_ name: String, _ message: String, _ color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "cat.fill").foregroundStyle(color).accessibilityHidden(true)
+            (Text(name + "  ").bold().foregroundColor(color) + Text(message))
+                .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct DailyReminderToggle: View {
+    @AppStorage("appLanguage") private var language = "system"
+    @AppStorage("notificationsEnabled") private var master = true
+    @AppStorage("dailyCheckReminder") private var enabled = false
+    @State private var denied = false
+    private func t(_ zh: String, _ en: String) -> String { AppLanguage.text(zh, en, code: language) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(isOn: Binding(get: { master && enabled }, set: { newValue in
+                if !newValue {
+                    enabled = false
+                    denied = false
+                    DailyReminderSync.cancel()
+                    return
+                }
+                denied = false
+                NotificationHelper.requestAuthorization { granted in
+                    enabled = granted && master
+                    denied = !granted
+                }
+            })) {
+                Label(t("晚上 9 點提醒睇總結", "Daily summary at 9 PM"), systemImage: "moon.stars")
+            }
+            .disabled(!master)
+            Text(master
+                 ? t("通知唔會顯示金額或商戶。撳入去睇雙貓總結。",
+                     "Tap for the cats’ summary. Notifications hide amounts and merchants.")
+                 : t("請先喺一般設定啟用通知。", "Enable notifications in General first."))
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+            if denied {
+                Button(t("去 iOS 設定開啟通知", "Open notification settings")) {
+                    NotificationHelper.openSystemSettings()
+                }
+            }
+        }
+    }
+}
+
+/// A repeating local prompt works offline, even when iOS suspends the app.
+/// All figures are calculated when opened, so the lock screen never shows old totals.
+struct DailyReminderSync: ViewModifier {
+    @AppStorage("dailyCheckReminder") private var enabled = false
+    @AppStorage("notificationsEnabled") private var master = true
+    @AppStorage("appLanguage") private var language = "system"
+    @Environment(\.scenePhase) private var phase
+    private struct Key: Equatable {
+        let enabled, master, active: Bool
+        let language: String
+    }
+
+    static func cancel() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [MeowneysDailyDigest.notificationID])
+        center.removeDeliveredNotifications(withIdentifiers: [MeowneysDailyDigest.notificationID])
+    }
+
+    func body(content: Content) -> some View {
+        let key = Key(enabled: enabled, master: master, active: phase == .active, language: language)
+        return content.task(id: key) { @MainActor in
+            guard key.master && key.enabled else { Self.cancel(); return }
+            guard key.active else { return }
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            guard !Task.isCancelled else { return }
+            let granted = NotificationHelper.canDeliverImmediately(status: settings.authorizationStatus)
+            guard MeowneysDailyDigest.canNotify(optedIn: enabled, master: master, authorized: granted)
+            else {
+                Self.cancel()
+                if !granted { enabled = false }
+                return
+            }
+            let notice = UNMutableNotificationContent()
+            notice.title = AppLanguage.text("雙貓今日總結", "Your daily cat summary", code: language)
+            notice.body = AppLanguage.text("艾路同伊路等你一齊睇今日支出同待核對項目。",
+                                           "Review today’s spending and Smart Check with Ai Lo and Yi Lo.", code: language)
+            notice.userInfo = ["meowneysDestination": MeowneysDailyDigest.route]
+            let trigger = UNCalendarNotificationTrigger(
+                dateMatching: DateComponents(hour: MeowneysDailyDigest.reminderHour, minute: 0), repeats: true)
+            let request = UNNotificationRequest(identifier: MeowneysDailyDigest.notificationID,
+                                                content: notice, trigger: trigger)
+            do { try await center.add(request) }
+            catch { if !Task.isCancelled { enabled = false } }
+            if !master || !enabled { Self.cancel() }
+        }
+    }
+}

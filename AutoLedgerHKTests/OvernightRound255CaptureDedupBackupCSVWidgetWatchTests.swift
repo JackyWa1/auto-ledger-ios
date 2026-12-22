@@ -49,7 +49,10 @@ final class OvernightRound255CaptureDedupBackupCSVWidgetWatchTests:
     // MARK: - noncharacters
 
     func testIdentityNoncharacters() {
-        for suffix in ["\u{FDD0}", "\u{FDEF}", "\u{FFFE}",
+        // Swift 6 rejects these noncharacters as source escapes. Keep the same test scalars.
+        let first = String(decoding: [0xEF, 0xB7, 0x90], as: UTF8.self)
+        let last = String(decoding: [0xEF, 0xB7, 0xAF], as: UTF8.self)
+        for suffix in [first, last, "\u{FFFE}",
                        "\u{FFFF}", "\u{1FFFE}",
                        "\u{10FFFF}"] {
             XCTAssertEqual(
@@ -68,10 +71,10 @@ final class OvernightRound255CaptureDedupBackupCSVWidgetWatchTests:
         }
         XCTAssertNil(
             NotificationHelper.sanitizedDisplayName(
-                "\u{FDD0}\u{FFFE}"))
+                first + "\u{FFFE}"))
         XCTAssertEqual(
             NotificationHelper.sanitizedDisplayName(
-                "惠\u{FDD0}康"),
+                "惠" + first + "康"),
             "惠康")
         XCTAssertEqual(
             CSVFieldGuard.guarded("-38.00"), "-38.00")

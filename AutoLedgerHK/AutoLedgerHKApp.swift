@@ -65,9 +65,14 @@ struct AutoLedgerHKApp: App {
                     Theme.background.ignoresSafeArea()
                 }
             }
+            .modifier(DailyReminderSync())
+            .onChange(of: faceIDEnabled || hideBalances, initial: true) { _, restricted in
+                // The ledger monitor is unmounted while locked.
+                if restricted { DailyCheckCenter.shared.clearWidget() }
+            }
             .onOpenURL { url in
                 // Round6：widget 深連結白名單驗證（meowneys://
-                // summary|pending|categories|recent，scheme 喺
+                // summary|pending|categories|recent|smartcheck，scheme 喺
                 // project.yml info properties 註冊）。唔合格靜靜
                 // 忽略；合格先記低目的地，ContentView 消費切頁
                 // （鎖定緊保留，解鎖先切）。

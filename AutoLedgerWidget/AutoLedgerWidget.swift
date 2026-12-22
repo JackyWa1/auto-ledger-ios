@@ -7,7 +7,7 @@ import SwiftData
 // 唔可以共用 app 嘅 Models.swift）。定義以 app 嘅
 // CurrencyMinorUnits 為準，改嗰邊要同步改呢度：JPY／KRW／
 // VND／IDR 零位、KWD／BHD／OMR 三位、其餘兩位。
-private enum CurrencyMinorUnits {
+enum CurrencyMinorUnits {
     /// Round55 fuzz3：貨幣代碼變體（全形／零寬夾雜）同
     /// app CurrencyMinorUnits.normalizedCode 同一把尺，
     /// 唔好 JPY 變體當兩位小數顯示差 100 倍。
@@ -1587,6 +1587,9 @@ enum WidgetActionPerformer {
             SnapshotStore.queue(action: action, fingerprint: fingerprint, date: item.date,
                                 occurrence: item.occurrence)
         }
+        // An edit changes the comparison set. Leave recalculation to the app,
+        // which knows the active ledger, hidden accounts and local review state.
+        SnapshotStore.defaults?.removeObject(forKey: MeowneysDailyDigest.storageKey)
         WidgetCenter.shared.reloadAllTimelines()
     }
 }
@@ -1748,7 +1751,7 @@ struct LedgerProvider: TimelineProvider {
 
 // MARK: - 樣式
 
-private enum WT {
+enum WT {
     static let cream = Color(red: 245.0/255, green: 239.0/255, blue: 232.0/255)
     // A11y Round4：0.62 喺漸變藍端 box 上得 3.93:1；0.72 最差 4.81:1。
     static let muted = cream.opacity(0.72)
@@ -2290,6 +2293,13 @@ struct LedgerWidgetView: View {
 }
 
 @main
+struct MeowneysWidgets: WidgetBundle {
+    var body: some Widget {
+        AutoLedgerWidget()
+        DailyCatsWidget()
+    }
+}
+
 struct AutoLedgerWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "AutoLedgerWidget", provider: LedgerProvider()) { entry in

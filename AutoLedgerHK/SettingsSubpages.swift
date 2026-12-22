@@ -233,9 +233,10 @@ struct GeneralSettingsView: View {
                     }
                     .frame(minHeight: 44)
                 }
-                Text(AppLanguage.text("總開關：關咗就唔彈任何本機通知（擷取、預算、異常、還款提醒）。", "Master switch: when off, no local notifications are shown (capture, budget, anomaly, repayment reminders)."))
+                Text(AppLanguage.text("總開關：關咗就唔彈任何本機通知（擷取、預算、異常、還款、雙貓總結）。", "Master switch: when off, no local notifications are shown (capture, budget, anomaly, repayment and daily summary reminders)."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                DailyReminderToggle()
                 Toggle(AppLanguage.text("隱藏結餘", "Hide balances", code: appLanguage), isOn: $hideBalances)
                     .onChange(of: hideBalances) { _, newValue in
                         // Round6：清走通知中心入面含金額嘅舊通知，

@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Round6 私隱／安全審核純邏輯
 //
-// 1. Widget 深連結（meowneys://summary|pending|categories|recent）
+// 1. Widget 深連結（meowneys://summary|pending|categories|recent|smartcheck）
 //    以前 app 冇註冊 URL scheme、亦冇 onOpenURL handler：撳 widget
 //    可能開唔到 app，就算將來註冊咗 scheme，任何 app 都可以射
 //    meowneys://<任意 host> 入嚟。呢度做白名單驗證：scheme 同
@@ -18,7 +18,7 @@ enum DeepLinkPolicy {
     /// Widget 會射出嘅目的地（同 AutoLedgerWidget deepLink 一致）；
     /// "accounts" 淨係通知（卡提醒）用，widget 唔會射。
     static let allowedHosts: Set<String> = [
-        "summary", "pending", "categories", "recent", "accounts"
+        "summary", "pending", "categories", "recent", "accounts", "smartcheck"
     ]
 
     /// Round31：深連結／widget 記帳旗嘅有效期。以前目的地同
@@ -64,7 +64,7 @@ enum DeepLinkPolicy {
         // ＋記帳切返帳目 tab 用），唔入 allowedHosts——
         // 外部 meowneys://ledger 同通知 userInfo 照舊拒，
         // 唔俾其他 app 射入嚟跳頁。
-        case "pending", "recent", "ledger":
+        case "pending", "recent", "ledger", "smartcheck":
             return 0
         case "accounts":
             return 3

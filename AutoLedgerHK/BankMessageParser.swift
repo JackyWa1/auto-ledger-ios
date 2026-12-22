@@ -105,6 +105,17 @@ enum BankMessageParser {
                 with: "參考編號", options: .regularExpression)
         var message = normalizingChineseCurrencyAmount(
             strippingFooter(_ocrFixed))
+        // Keep the final cash amount when a voucher label has no amount of its own.
+        if message.contains("抵扣後") || message.contains("折後") {
+            message = message.replacingOccurrences(
+                of: #"(優惠券|現金券|禮券|積分)(抵扣後|折後)(?=實付|實際支付)"#,
+                with: "優惠抵扣後", options: .regularExpression)
+        }
+        if message.contains("最低還款"), message.contains("信用卡") {
+            message = message.replacingOccurrences(
+                of: #"(最低還款額?\s*(?:HKD|HK\$|\$)\s*[\d,.]+\s*)已繳付成功"#,
+                with: "$1還款成功", options: [.regularExpression, .caseInsensitive])
+        }
         // v4.1.200 amount-choice transforms (web mirror)
         message = message
             .replacingOccurrences(of: "低結餘|低余额|(?i)low balance", with: "低額", options: .regularExpression)
@@ -133,7 +144,7 @@ enum BankMessageParser {
             }
             return (.ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty")), .empty)
         }
-        let lower = message.lowercased()
+        var lower = message.lowercased()
 
         // 1. 驗證碼 / OTP：只喺同時滿足以下三點先忽略，唔入帳、唔儲存內容去分析。
         // (a) 有驗證碼字眼；(b) 有 4-8 位獨立數字碼；(c) 完全冇交易關鍵字。
@@ -154,6 +165,26 @@ enum BankMessageParser {
             return (.ignored(reason: AppLanguage.text("似係驗證碼授權訊息，未有實際交易，已忽略", "Looks like an OTP authorization message — ignored")), .otp)
         }
 
+        // Check the status of the payment itself, not cancellation of a subscription.
+        // Explicit retry / refund credits still pass through normal amount selection.
+        let failedAttempt = failedPaymentStatus(lower)
+        // Resolve a separate, later retry before extracting amounts. Retain the
+        // original failure flag to prevent unattended confirmation of a retry.
+        let originalForFingerprint = message
+        if failedAttempt, let retry = settledRetry(in: message) {
+            message = retry
+            lower = retry.lowercased()
+        } else if failedAttempt && !hasSettledCounterpart(lower) {
+            return (.ignored(reason: AppLanguage.text(
+                "付款失敗或已取消，已略過", "Failed or cancelled payment — skipped")), .failedOrDue)
+        }
+        if lower.range(of: #"^(?:信用卡)?可用額(?:度)?\s*[:：]?\s*(?:hk\$|hkd|\$)\s*[\d,.]+\s*[。.!]?$"#,
+                       options: .regularExpression) != nil {
+            return (.ignored(reason: AppLanguage.text("只係可用額通知", "Available credit only")), .balanceOnly)
+        }
+        let spendAndReward = lower.contains("回贈") &&
+            lower.range(of: #"^[^，,。！？!?\n]{1,35}消費\s*(?:hk\$|hkd|\$)\s*[\d,.]+\s*[,，]\s*(?:現金)?回贈\s*(?:hk\$|hkd|\$)\s*[\d,.]+[。.]?$"#, options: .regularExpression) != nil &&
+            !containsAny(lower, ["優惠", "推廣", "高達", "每次", "累積", "即享", "滿額", "登記", "指定", "只需", "例如", "最少", "以上", "可享"])
         let hasTransactionKeyword = hasTransactionKeywordForOTP
 
         // v4.1.195：否定／未來退款、零元全數抵扣、會籍暫停、
@@ -557,6 +588,8 @@ enum BankMessageParser {
            // 得救。「於<商戶>簽賬 <貨幣金額>」係已完成消費
            // 句式，唔係「簽賬滿…賺回贈」門檻推廣，豁免推廣
            // 守衛照入帳；門檻／登記參加等推廣句式唔豁免。
+           !spendAndReward,
+           !(lower.contains("已扣減購物金額") && lower.contains("實付")),
            !isCompletedSpendWithPromoTail(lower),
            promoSignalCount(lower) >= 2 || !containsAny(lower, strongTransactionKeywords) {
             return (.ignored(reason: AppLanguage.text("似係推廣訊息，已忽略", "Looks like a promotional message — ignored")), .promo)
@@ -921,7 +954,29 @@ enum BankMessageParser {
             return (.ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored")), .balanceOnly)
         }
 
+        // A two-line receipt with both labels has one payable total.
+        let hasGrandTotal = candidates.count == 2 && lower.hasPrefix("subtotal")
+            && lower.range(of: #"^subtotal\s*:?\s*(?:hk\$|hkd|\$)\s*[\d,.]+\s+grand total\s*:?\s*(?:hk\$|hkd|\$)\s*[\d,.]+$"#, options: .regularExpression) != nil
+        if hasGrandTotal, let last = candidates.max(by: { $0.range.location < $1.range.location }) {
+            best = last
+        }
+        if spendAndReward, let first = candidates.min(by: { $0.range.location < $1.range.location }) {
+            best = first
+        }
+        if candidates.count > 1, containsAny(lower, ["禮券", "優惠券", "積分", "現金券"]),
+           let actual = message.range(of: "實際扣除", options: .backwards) {
+            let end = NSRange(actual, in: message).upperBound
+            if let final = candidates.first(where: { item in
+                let offset = item.range.location
+                guard offset >= end, offset - end < 6 else { return false }
+                let gap = (message as NSString).substring(with: NSRange(location: end, length: offset - end))
+                return gap.allSatisfy { $0.isWhitespace || $0 == ":" || $0 == "：" }
+            }) { best = final }
+        }
         var reviewReasons: [String] = []
+        if failedAttempt || spendAndReward {
+            reviewReasons.append(AppLanguage.text("訊息有多項交易資料，請核對實際入帳金額", "Mixed payment details. Check the amount posted."))
+        }
         if let v195AmountReview {
             reviewReasons.append(AppLanguage.text(
                 v195AmountReview.0, v195AmountReview.1))
@@ -3525,6 +3580,22 @@ enum BankMessageParser {
         } else if lower.contains("rent"), lower.contains("credited to your account") {
             direction = .income; directionAmbiguous = false
         }
+        // Explicit settlement wording wins over generic "card purchase", gift
+        // and wallet category heuristics. Exclude reversals and multi-leg receipts.
+        if candidates.count == 1, containsAny(lower, ["已入賬", "已入帳", "已存入"]),
+           !containsAny(lower, ["撤回", "撤銷", "收回", "扣除", "扣款", "扣賬", "手續費"]),
+           (containsAny(lower, ["簽賬回贈", "簽帳回贈"]) ||
+            (lower.contains("payme") && lower.contains("俾咗利是") && lower.contains("你"))) {
+            direction = .income
+            directionAmbiguous = false
+        } else if octopusTopUp, lower.contains("八達通錢包增值"), lower.contains("已成功"),
+                  lower.contains("已扣賬"), !containsAny(lower, ["退款", "退回"]) {
+            direction = .transfer
+            directionAmbiguous = false
+        } else if hasGrandTotal || spendAndReward || (paidWithNoRefundTerms(lower) && !isRepaymentOrTopUp) {
+            direction = .expense
+            directionAmbiguous = false
+        }
         if directionAmbiguous {
             reviewReasons.append(AppLanguage.text("唔肯定係支出定收入", "Unsure whether this is spending or income"))
         }
@@ -4373,7 +4444,7 @@ enum BankMessageParser {
             cardLast4: extractCardLast4(from: message),
             needsReview: !reviewReasons.isEmpty,
             reviewReasons: reviewReasons,
-            fingerprint: fingerprint(for: message),
+            fingerprint: fingerprint(for: originalForFingerprint),
             accountName: transferPair?.source ?? (isFXExchange ? "銀行" : ""),
             destinationAccount: transferPair?.destination ?? (isFXExchange ? "現金" : ""),
             hkdMinor: equivalentHKDMinor
@@ -4381,14 +4452,51 @@ enum BankMessageParser {
         return (.transaction(parsed), nil)
     }
 
-    /// v4.1.195 silent-booking guard. Rejects clear
-    /// non-transactions even when an original-payment or
-    /// fee-deducted completion word rides along; genuine
-    /// completed controls (paid / settled / refund credited /
-    /// repayment / executed) are exempt per-section below.
-    /// Simplified input is already folded to Traditional
-    /// (退费被拒→退費被拒, 分期申请通过尚未扣款→
-    /// 分期申請通過尚未扣款, 免息还款期→免息還款期).
+    private static func failedPaymentStatus(_ text: String) -> Bool {
+        guard containsAny(text, ["\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}", "取消", "不成功", "失敗", "失败", "未有扣款", "沒有扣款",
+                                 "cancel", "failed", "unsuccessful", "declined"]) else { return false }
+        let status = text.replacingOccurrences(of: #"[\u200B-\u200D\uFEFF]"#, with: "", options: .regularExpression)
+        if status.range(of: #"(?:交易|付款|支付|訂單|订单|簽賬|簽帳)\s*(?:(?:hk\$|hkd|usd|\$)\s*[\d,.]+\s*)?(?:已被|已|被)?(?:不成功|取消(?!費)|失敗|失败)|已取消(?:訂單|订单|交易|付款)|(?:未有|沒有)扣款"#,
+                        options: .regularExpression) != nil { return true }
+        return status.range(of: #"\b(?:payment|transaction|purchase|order)\s+(?:(?:of|for)\s+)?(?:(?:[a-z]{2,3}\$?|\$)\s*[\d,.]+\s+)?(?:(?:was|is|has been|has)\s+)?(?:cancelled|canceled|failed|unsuccessful|declined)\b"#,
+                            options: .regularExpression) != nil
+    }
+
+    private static func settledRetry(in message: String) -> String? {
+        let lines = message.replacingOccurrences(of: #"[，；;。\n]|(?<!\d),|,(?!\d)|\.\s+"#,
+                                                  with: "\n", options: .regularExpression)
+            .components(separatedBy: "\n")
+        guard lines.count > 1, let last = lines.lastIndex(where: { failedPaymentStatus($0.lowercased()) }),
+              last < lines.count - 1 else { return nil }
+        let tail = lines.dropFirst(last + 1).joined(separator: "，")
+        guard containsAny(tail.lowercased(), ["付款成功", "支付成功", "交易成功", "payment successful",
+                                             "payment succeeded", "已退回", "退款已入", "refund credited"]),
+              tail.range(of: #"(?i)(?:hk\$|hkd|usd|cny|\$)\s*\d"#, options: .regularExpression) != nil,
+              !containsAny(tail, ["未扣賬", "未扣款", "未入賬"]) else { return nil }
+        return tail
+    }
+
+    private static func hasSettledCounterpart(_ text: String) -> Bool {
+        if containsAny(text, ["已退回", "退款成功", "已退款", "退款已入", "已存入",
+                              "已成交", "已收取手續費", "取消費已扣", "已收取取消費",
+                              "refund credited", "has been refunded", "was refunded",
+                              "refund has been credited", "fee was charged"]) { return true }
+        if containsAny(text, ["未有扣款", "沒有扣款", "未扣款", "未扣賬", "not charged", "not debited"]) { return false }
+        // An earlier "paid" clause does not override a subsequent cancellation.
+        guard let success = text.range(of: #"已扣除|已扣款|已扣賬|付款成功|支付成功|交易成功|已付款(?!項)|已支付|已繳付|payment successful|payment succeeded|was charged|was debited|has been charged"#, options: [.regularExpression, .backwards]) else { return false }
+        return !failedPaymentStatus(String(text[success.upperBound...]))
+    }
+
+    private static func paidWithNoRefundTerms(_ text: String) -> Bool {
+        containsAny(text, ["不設退款", "不设退款", "不予退款", "不可退款", "恕不退款",
+                           "概不退款", "non-refundable", "nonrefundable", "no refunds"])
+        && containsAny(text, ["付款成功", "已支付", "已付款", "已繳付", "已缴付", "已扣款",
+                              "已扣除", "已扣賬", "支付成功", "已簽賬", "已消費",
+                              "payment successful", "was charged", "you paid", "amount paid"])
+        && !containsAny(text, ["退款成功", "已退款", "已退回", "已收到", "已存入", "退款已入",
+                               "買家已", "畀你", "俾你", "予你", "credited", "refunded"])
+    }
+
     // v4.1.204 (web mirror)：退款失敗／被拒／取消、收入
     // 撤回／誤發／clawback 唔變收入；錢未郁唔靜默入帳。
     // 真完成豁免；clawback 真扣賬照入支出；續費失敗照拒。
@@ -4396,7 +4504,7 @@ enum BankMessageParser {
         func rx(_ pattern: String) -> Bool {
             lower.range(of: pattern, options: .regularExpression) != nil
         }
-        let paid = containsAny(lower, ["已付款","已支付","付款成功","支付成功","已扣除","已扣賬","已扣款","扣款成功","已繳付","已繳交","實際支付","實付","amount paid","paid successfully","payment successful"])
+        let paid = containsAny(lower, ["已付款","已支付","付款成功","支付成功","已扣除","已自動扣除","已扣賬","已扣款","扣款成功","已繳付","已繳交","實際支付","實付","amount paid","paid successfully","payment successful"])
             || (containsAny(lower, ["charged","debited"])
                 && !containsAny(lower, ["will be charged","will be debited","not yet charged","to be charged"]))
         let moneyIn = containsAny(lower, ["已存入","已入賬","已入帳","已到賬","已到帳","已收到","已退回","退款成功"])
@@ -7613,6 +7721,10 @@ enum BankMessageParser {
     /// 唔係增值。完成式增值贏車費描述，裸「請盡快增值」唔贏。
     static func isOctopusFare(_ lower: String) -> Bool {
         guard containsAny(lower, ["八達通", "octopus", "樂悠咭", "joyyou"]) else { return false }
+        if lower.contains("八達通錢包增值"), lower.contains("已成功"),
+           lower.contains("已扣賬"), !containsAny(lower, ["車費", "船費", "手續費"]) {
+            return false
+        }
         if containsAny(lower, ["增值成功", "已增值", "自動增值成功", "top-up successful"]) {
             return false
         }

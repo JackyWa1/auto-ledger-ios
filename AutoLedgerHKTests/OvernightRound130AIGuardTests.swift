@@ -19,9 +19,9 @@ year: year, month: month, day: day, hour: 12))!
 }
 
 private func txn(_ createdAt: Date, amountMinor: Int,
-category: ExpenseCategory =.dining,
+category: ExpenseCategory = .dining,
 merchant: String = "麥當勞",
-direction: TransactionDirection =.expense)
+direction: TransactionDirection = .expense)
 -> LedgerTransaction {
 LedgerTransaction(
 createdAt: createdAt, amountMinor: amountMinor,

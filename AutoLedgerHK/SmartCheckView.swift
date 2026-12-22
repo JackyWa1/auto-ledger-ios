@@ -3,7 +3,7 @@ import SwiftData
 import CryptoKit
 
 /// Local-only review metadata, separate from transaction notes and exported backups.
-private struct SmartCheckHistory: Codable {
+struct SmartCheckHistory: Codable {
     var reviewed: Set<String> = []
     var requests: [String: Date] = [:]
 
@@ -17,7 +17,8 @@ private struct SmartCheckHistory: Codable {
 }
 
 @MainActor
-private struct SmartCheckSnapshot {
+struct SmartCheckSnapshot {
+    var digest: MeowneysDailyDigest?
     var report = SmartCheck.Report()
     var records: [String: LedgerTransaction] = [:]
     var spend: Int? = 0
@@ -48,23 +49,34 @@ private struct SmartCheckSnapshot {
         let start = Calendar.current.date(byAdding: .day, value: -120, to: now) ?? .distantPast
         let oldest = min(start, history.requests.values.min() ?? start)
         var rows: [SmartCheck.Entry] = []
-        var sawShortcut = false
-        // Query is newest first. Keep the latest Shortcut even after the review window.
+        var latestShortcut: Date?
+        var names: [String: String] = [:]
+        var accounts: [String: String] = [:]
+        var previous: [(date: Date, minor: Int)] = []
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        let week = calendar.date(byAdding: .day, value: -7, to: today) ?? today
         for tx in transactions {
-            guard !tx.isTrashed, tx.createdAt <= now, tx.amountMinor > 0,
-                  !tx.fingerprint.hasPrefix("checklist-test-"),
+            guard !tx.isTrashed, tx.createdAt <= now, tx.amountMinor > 0 else { continue }
+            let shortcut = tx.source == .shortcut
+            let outside = tx.createdAt < oldest && (!shortcut || tx.createdAt <= (latestShortcut ?? .distantPast))
+            if outside && history.requests.isEmpty { continue }
+            guard !tx.fingerprint.hasPrefix("checklist-test-"),
                   FeatureStore.ledgerMatches(tx.ledgerName, ledger),
                   visible(tx.accountName), visible(tx.destinationAccount) else { continue }
-            let shortcut = tx.source == .shortcut
-            if tx.createdAt < oldest && (!shortcut || sawShortcut) && history.requests.isEmpty { continue }
             guard let encoded = try? encoder.encode(tx.persistentModelID) else { continue }
             let id = SmartCheckHistory.key(scope + encoded)
-            if tx.createdAt < oldest && (!shortcut || sawShortcut) && history.requests[id] == nil { continue }
-            if shortcut { sawShortcut = true }
-            let name = BankMessageParser.isRealMerchantName(tx.merchant)
-                ? SubscriptionRadar.normalizedMerchant(tx.merchant) : ""
+            if outside && history.requests[id] == nil { continue }
+            if shortcut { latestShortcut = max(latestShortcut ?? .distantPast, tx.createdAt) }
+            if tx.createdAt >= week, tx.createdAt < today, tx.direction == .expense, tx.status == .confirmed {
+                previous.append((tx.createdAt, FeatureStore.convertedMinor(for: tx)))
+            }
+            let name = names[tx.merchant] ?? (BankMessageParser.isRealMerchantName(tx.merchant)
+                ? SubscriptionRadar.normalizedMerchant(tx.merchant) : "")
+            names[tx.merchant] = name
             let currency = CurrencyMinorUnits.normalizedCode(tx.currencyCode)
-            let account = AccountBalanceCalculator.accountIdentityKey(tx.accountName)
+            let account = accounts[tx.accountName] ?? AccountBalanceCalculator.accountIdentityKey(tx.accountName)
+            accounts[tx.accountName] = account
             let details = tx.merchant + " " + tx.note + " " + (tx.rawMessage ?? "")
             let card = tx.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines)
             let isSub = subscriptions && (tx.category == .subscription || rules.contains([name, currency, account]))
@@ -84,6 +96,16 @@ private struct SmartCheckSnapshot {
             guard let tx = records[item.id], let total = spend else { continue }
             let sum = total.addingReportingOverflow(FeatureStore.convertedMinor(for: tx))
             spend = sum.overflow ? nil : sum.partialValue
+        }
+        digest = MeowneysDailyDigest(day: today, currency: FeatureStore.displayCurrency,
+            spending: spend, entries: report.todayCount, expenses: report.todayExpenses.count,
+            openChecks: Self.openCount(report, history: history),
+            previousWeekAverage: MeowneysDailyDigest.weeklyAverage(previous, now: now, calendar: calendar))
+    }
+
+    static func openCount(_ report: SmartCheck.Report, history: SmartCheckHistory) -> Int {
+        report.findings.reduce(0) { n, finding in
+            history.reviewed.contains(SmartCheckHistory.reviewKey(finding)) ? n : n + 1
         }
     }
 }
@@ -161,6 +183,7 @@ struct SmartCheckView: View {
         .onChange(of: currentLedger) { _, _ in refresh() }
         .onChange(of: hideBalances) { _, _ in refresh() }
         .onChange(of: subscriptions) { _, _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refresh() }
         .sheet(item: $editing, onDismiss: { refresh() }) { tx in
             TransactionEditorView(transaction: tx)
         }
@@ -183,6 +206,9 @@ struct SmartCheckView: View {
                             .font(.title2.bold()).monospacedDigit()
                     }
                 }
+                if let digest = snapshot.digest {
+                    DailyCatSummary(digest: digest, open: open.count)
+                }
                 Divider()
                 Text(t("今日 \(report.todayCount) 筆交易 · \(open.count) 項待核對",
                        "\(report.todayCount) transactions today · \(open.count) to review")).font(.subheadline.bold())
@@ -192,6 +218,8 @@ struct SmartCheckView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding()
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+            DailyReminderToggle()
+                .padding(.horizontal, 4)
             Picker(t("檢查項目", "Checks"), selection: $tab) {
                 Text(t("待核對", "Review")).tag(0)
                 Text(t("跟進退款", "Refunds")).tag(1)

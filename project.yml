@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1.205"
-    CURRENT_PROJECT_VERSION: "205"
+    MARKETING_VERSION: "4.1.206"
+    CURRENT_PROJECT_VERSION: "206"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -120,6 +120,9 @@ targets:
     platform: iOS
     sources:
       - AutoLedgerWidget
+      - path: AutoLedgerHK/DailyDigest.swift
+      - path: AutoLedgerHK/AssetData/MeowneyLogo-512.png.b64
+        buildPhase: resources
     info:
       path: AutoLedgerWidget/Info.plist
       properties:
