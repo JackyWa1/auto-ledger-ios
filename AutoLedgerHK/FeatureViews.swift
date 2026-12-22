@@ -918,7 +918,7 @@ enum WidgetSnapshot {
         guard let transactions = try? context.fetch(descriptor) else { return }
         update(transactions: transactions)
         // Shortcuts and Watch imports also run while the ledger screen is closed.
-        DailyCheckCenter.shared.update(transactions)
+        DailyCheckCenter.shared.refresh()
     }
 }
 

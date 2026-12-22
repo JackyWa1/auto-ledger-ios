@@ -20,6 +20,30 @@ final class DailySummaryNavigationTests: XCTestCase {
         row.tap()
     }
 
+    func testDailyCardOpensSummaryClosesAndReopensWithoutEnteringSmartCheck() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-UITestSeedData"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["帳目"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["帳目"].tap()
+        let card = app.buttons["ledger.smartCheck"].firstMatch
+        for _ in 0..<3 {
+            XCTAssertTrue(card.waitForExistence(timeout: 5))
+            card.tap()
+            let done = app.buttons["summary.done"].firstMatch
+            XCTAssertTrue(done.waitForExistence(timeout: 3))
+            XCTAssertTrue(app.staticTexts["summary.total"].waitForExistence(timeout: 6))
+            XCTAssertFalse(app.staticTexts["smartCheck.dailySummary"].exists)
+            done.tap()
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: done)
+            XCTAssertEqual(XCTWaiter().wait(for: [closed], timeout: 4), .completed)
+        }
+        card.tap()
+        open("summary.smartCheck", in: app)
+        XCTAssertTrue(app.staticTexts["smartCheck.dailySummary"].waitForExistence(timeout: 6))
+    }
+
     func testSummaryHasItsOwnRouteAndSmartCheck() {
         let app = launchSettings(english: false)
         open("settings.dailySummary", in: app)

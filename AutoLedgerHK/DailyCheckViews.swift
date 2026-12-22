@@ -4,13 +4,93 @@ import Combine
 import WidgetKit
 import UserNotifications
 
-/// Only the app computes findings. The home card and the widget use the same
-/// aggregate. No second SwiftData store or inference on the widget side.
+/// One background scan supplies the home card, summary, Smart Check and
+/// both widgets. UI observers never receive SwiftData objects from the worker.
 @MainActor
 final class DailyCheckCenter: ObservableObject {
     static let shared = DailyCheckCenter()
-    @Published private(set) var digest: MeowneysDailyDigest?
-    private(set) var ledger = ""
+    @Published private(set) var snapshot = SmartCheckSnapshot()
+    @Published private(set) var failed = false
+    private var completed: DailyCheckScope?
+    private var running: DailyCheckScope?
+    private var task: Task<Void, Never>?
+    private var revision = 0
+    private var needsReload = false
+    private let worker = DailyCheckWorker()
+
+    var digest: MeowneysDailyDigest? { snapshot.digest }
+    var ledger: String { completed?.ledger ?? "" }
+
+    private func cancel() {
+        revision &+= 1
+        task?.cancel()
+        task = nil
+        running = nil
+    }
+
+    private func forget() {
+        completed = nil
+        if digest != nil { snapshot = SmartCheckSnapshot() }
+    }
+
+    /// Navigation can reuse the current result or attach to a running job.
+    /// An explicit refresh or a saved transaction invalidates cached data.
+    func ensureLoaded() {
+        let scope = DailyCheckScope.current()
+        guard !scope.masked, running != scope, completed != scope else { return }
+        refresh()
+    }
+
+    func waitForRefresh() async {
+        await task?.value
+    }
+
+    func refresh(forceReload: Bool = false, debounce: Bool = false) {
+        let scope = DailyCheckScope.current()
+        if scope.masked {
+            clearWidget(forceReload: forceReload)
+            return
+        }
+        if forceReload { needsReload = true }
+        if running == scope && forceReload { return }
+        cancel()
+        if let old = completed, old.ledger != scope.ledger || old.hidden != scope.hidden
+            || old.day != scope.day || old.currency != scope.currency {
+            forget()
+            removeSharedData()
+        }
+        if scope.locked { removeSharedData() }
+        if failed { failed = false }
+        running = scope
+        let token = revision
+        let container = SharedModelContainer.shared
+        task = Task { @MainActor in
+            do {
+                if debounce { try await Task.sleep(for: .milliseconds(150)) }
+                try Task.checkCancellation()
+                let result = try await worker.load(container: container, scope: scope)
+                guard token == revision, !Task.isCancelled else { return }
+                running = nil
+                task = nil
+                guard scope == DailyCheckScope.current() else {
+                    refresh(debounce: true)
+                    return
+                }
+                completed = scope
+                snapshot = result
+                publish(result.digest, forceReload: needsReload)
+                needsReload = false
+            } catch {
+                guard token == revision, !Task.isCancelled else { return }
+                running = nil
+                task = nil
+                forget()
+                failed = true
+                removeSharedData(forceReload: needsReload)
+                needsReload = false
+            }
+        }
+    }
 
     private var widgetDefaults: UserDefaults? {
         let id = SharedModelContainer.appGroupID
@@ -25,6 +105,14 @@ final class DailyCheckCenter: ObservableObject {
     }
 
     func clearWidget(forceReload: Bool = false) {
+        cancel()
+        forget()
+        if failed { failed = false }
+        removeSharedData(forceReload: forceReload || needsReload)
+        needsReload = false
+    }
+
+    private func removeSharedData(forceReload: Bool = false) {
         let group = widgetDefaults
         let wasVisible = group?.object(forKey: MeowneysDailyDigest.storageKey) != nil
         let restricted = FeatureStore.hideBalances || FeatureStore.faceIDEnabled
@@ -36,25 +124,11 @@ final class DailyCheckCenter: ObservableObject {
         }
     }
 
-    func update(_ transactions: [LedgerTransaction], forceReload: Bool = false) {
-        guard !FeatureStore.hideBalances else {
-            if digest != nil { digest = nil }
-            clearWidget(forceReload: forceReload)
-            return
-        }
-        let history = UserDefaults.standard.data(forKey: "smartCheckV1")
-            .flatMap { try? JSONDecoder().decode(SmartCheckHistory.self, from: $0) } ?? SmartCheckHistory()
-        let result = SmartCheckSnapshot(transactions, history: history,
-                                        subscriptions: FeatureStore.featureSubscriptionsEnabled)
-        let current = FeatureStore.currentLedger
-        if digest != result.digest || ledger != current {
-            ledger = current
-            digest = result.digest
-        }
-        guard !FeatureStore.faceIDEnabled, let aggregate = result.digest,
+    private func publish(_ value: MeowneysDailyDigest?, forceReload: Bool) {
+        guard !FeatureStore.hideBalances, !FeatureStore.faceIDEnabled, let aggregate = value,
               let group = widgetDefaults,
               let encoded = try? JSONEncoder().encode(aggregate) else {
-            clearWidget(forceReload: forceReload)
+            removeSharedData(forceReload: forceReload)
             return
         }
         // The ledger tab might never have appeared on this launch. Publish all
@@ -122,14 +196,14 @@ struct DailyCheckMonitor: View {
                 }
             }
             .task(id: inputs) { @MainActor in
-                let previous = DailyCheckCenter.shared.ledger
-                if inputs.hidden || inputs.locked || (!previous.isEmpty && previous != inputs.ledger) {
-                    DailyCheckCenter.shared.clearWidget()
+                guard !Task.isCancelled else { return }
+                let center = DailyCheckCenter.shared
+                if inputs.hidden || (inputs.locked && !inputs.active) {
+                    center.clearWidget()
+                    return
                 }
                 guard inputs.active else { return }
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                guard !Task.isCancelled else { return }
-                DailyCheckCenter.shared.update(transactions)
+                center.refresh(debounce: true)
             }
     }
 }
@@ -149,8 +223,9 @@ struct SmartCheckDestination: ViewModifier {
 }
 
 struct DailyCheckHomeCard: View {
-    let open: () -> Void
-    init(open: @escaping () -> Void) { self.open = open }
+    // Keep presentation state local to this row. Changing it doesn't rerun
+    // the ledger's widget signature, month grouping or navigation handlers.
+    @State private var showingSummary = false
 
     @ObservedObject private var center = DailyCheckCenter.shared
     @AppStorage("appLanguage") private var language = "system"
@@ -161,7 +236,9 @@ struct DailyCheckHomeCard: View {
     private func t(_ zh: String, _ en: String) -> String { AppLanguage.text(zh, en, code: language) }
 
     var body: some View {
-        Button(action: open) {
+        Button {
+            showingSummary = true
+        } label: {
             HStack(spacing: 12) {
                 MeowneyLogoAvatar(size: 42)
                 VStack(alignment: .leading, spacing: 4) {
@@ -193,9 +270,20 @@ struct DailyCheckHomeCard: View {
             }.padding(12).foregroundStyle(Theme.text).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint(t("開啟智能查錯同今日總結", "Opens Smart Check and today’s summary"))
+        .accessibilityHint(t("開啟雙貓每日總結", "Open daily cat summary"))
         .accessibilityIdentifier("ledger.smartCheck")
         .privacySensitive()
+        .sheet(isPresented: $showingSummary) {
+            NavigationStack {
+                DailySummaryPage()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(t("完成", "Done")) { showingSummary = false }
+                                .accessibilityIdentifier("summary.done")
+                        }
+                    }
+            }
+        }
     }
 }
 

@@ -1,12 +1,9 @@
-import SwiftData
 import SwiftUI
 import WidgetKit
 
 @MainActor
 struct DailySummaryPage: View {
     @ObservedObject private var center = DailyCheckCenter.shared
-    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed })
-    private var transactions: [LedgerTransaction]
     @AppStorage("appLanguage") private var language = "system"
     @AppStorage("hideBalances") private var hidden = false
     @AppStorage("currentLedger") private var ledger = "個人"
@@ -28,6 +25,13 @@ struct DailySummaryPage: View {
                           systemImage: "eye.slash")
                 } else if let value = today {
                     summary(value)
+                } else if center.failed {
+                    Button {
+                        center.refresh()
+                    } label: {
+                        Label(t("暫時讀唔到總結，撳呢度再試", "Couldn’t read the summary. Try again."),
+                              systemImage: "arrow.clockwise")
+                    }
                 } else {
                     ProgressView(t("整理緊今日交易…", "Preparing today’s summary…"))
                 }
@@ -37,7 +41,14 @@ struct DailySummaryPage: View {
                 NavigationLink {
                     SmartCheckView()
                 } label: {
-                    Label(t("智能查錯", "Smart Check"), systemImage: "checkmark.shield")
+                    HStack {
+                        Label(t("智能查錯", "Smart Check"), systemImage: "checkmark.shield")
+                        Spacer()
+                        if let value = today, value.openChecks > 0 {
+                            Text(t("\(value.openChecks) 項待核對", "\(value.openChecks) to review"))
+                                .foregroundStyle(Theme.accentLight).privacySensitive()
+                        }
+                    }
                 }
                 .accessibilityIdentifier("summary.smartCheck")
                 DailyReminderToggle()
@@ -56,8 +67,11 @@ struct DailySummaryPage: View {
         .navigationTitle(t("雙貓每日總結", "Daily cat summary"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .onAppear { if today == nil { center.update(transactions) } }
-        .refreshable { await MainActor.run { center.update(transactions) } }
+        .task { if today == nil { center.ensureLoaded() } }
+        .refreshable {
+            await center.refresh()
+            await center.waitForRefresh()
+        }
     }
 
     private func summary(_ value: MeowneysDailyDigest) -> some View {
@@ -98,9 +112,8 @@ struct DailyWidgetGuide: View {
     @AppStorage("hideBalances") private var hidden = false
     @AppStorage("faceIDEnabled") private var locked = false
     @Environment(\.scenePhase) private var phase
-    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed })
-    private var transactions: [LedgerTransaction]
     @State private var installed: DailyWidgetInstallation?
+    @ObservedObject private var center = DailyCheckCenter.shared
     @State private var requested = false
     @State private var generation = 0
 
@@ -163,8 +176,7 @@ struct DailyWidgetGuide: View {
                           systemImage: "eye.slash")
                 }
                 Button {
-                    let center = DailyCheckCenter.shared
-                    center.update(transactions, forceReload: true)
+                    center.refresh(forceReload: true)
                     requested = true
                     check()
                 } label: {
@@ -172,8 +184,10 @@ struct DailyWidgetGuide: View {
                 }
                 .accessibilityIdentifier("dailyWidget.refresh")
                 if requested {
-                    Text(t("已要求 iOS 更新，顯示時間由系統決定。如果仍然係灰格，移除呢張小工具再加返，保留 App。",
-                           "Refresh requested. iOS decides when to update. If grey blocks remain, remove and add the widget again. Keep the app installed."))
+                    Text(center.failed
+                         ? t("讀取總結失敗，請再試一次。", "Couldn’t load the summary. Try again.")
+                         : t("已收到更新要求，顯示時間由 iOS 決定。如果仍然係灰格，移除呢張小工具再加返，保留 App。",
+                             "Refresh requested. iOS decides when to update. If grey blocks remain, remove and add the widget again. Keep the app installed."))
                         .font(.footnote).foregroundStyle(Theme.secondaryText)
                         .accessibilityIdentifier("dailyWidget.requested")
                 }

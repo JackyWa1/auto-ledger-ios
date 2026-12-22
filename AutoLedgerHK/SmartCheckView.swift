@@ -1,128 +1,18 @@
 import SwiftUI
 import SwiftData
-import CryptoKit
-
-/// Local-only review metadata, separate from transaction notes and exported backups.
-struct SmartCheckHistory: Codable {
-    var reviewed: Set<String> = []
-    var requests: [String: Date] = [:]
-
-    static func key(_ data: Data) -> String {
-        Data(SHA256.hash(data: data)).base64EncodedString()
-    }
-
-    static func reviewKey(_ finding: SmartCheck.Finding) -> String {
-        key(Data(finding.id.utf8))
-    }
-}
-
-@MainActor
-struct SmartCheckSnapshot {
-    var digest: MeowneysDailyDigest?
-    var report = SmartCheck.Report()
-    var records: [String: LedgerTransaction] = [:]
-    var spend: Int? = 0
-
-    init() {}
-
-    init(_ transactions: [LedgerTransaction], history: SmartCheckHistory, subscriptions: Bool) {
-        let now = Date()
-        let hidden = FeatureStore.hiddenAccounts
-        let ledger = FeatureStore.currentLedger
-        func visible(_ account: String) -> Bool {
-            !AccountBalanceCalculator.isHiddenAccount(account, hiddenAccounts: hidden)
-        }
-        var rules = Set<[String]>()
-        if subscriptions {
-            for rule in FeatureStore.recurringRules where rule.enabled && rule.isExpenseRule && rule.amountMinor > 0 {
-                let account = rule.accountName.isEmpty ? "信用卡" : rule.accountName
-                guard visible(account), FeatureStore.ledgerMatches(rule.ledgerName ?? ledger, ledger) else { continue }
-                rules.insert([SubscriptionRadar.normalizedMerchant(rule.merchant),
-                              CurrencyMinorUnits.normalizedCode(rule.currencyCode),
-                              AccountBalanceCalculator.accountIdentityKey(account)])
-            }
-        }
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        let scope = Data(FeatureStore.ledgerIdentityKey(ledger).utf8)
-        let start = Calendar.current.date(byAdding: .day, value: -120, to: now) ?? .distantPast
-        let oldest = min(start, history.requests.values.min() ?? start)
-        var rows: [SmartCheck.Entry] = []
-        var latestShortcut: Date?
-        var names: [String: String] = [:]
-        var accounts: [String: String] = [:]
-        var previous: [(date: Date, minor: Int)] = []
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: now)
-        let week = calendar.date(byAdding: .day, value: -7, to: today) ?? today
-        for tx in transactions {
-            guard !tx.isTrashed, tx.createdAt <= now, tx.amountMinor > 0 else { continue }
-            let shortcut = tx.source == .shortcut
-            let outside = tx.createdAt < oldest && (!shortcut || tx.createdAt <= (latestShortcut ?? .distantPast))
-            if outside && history.requests.isEmpty { continue }
-            guard !tx.fingerprint.hasPrefix("checklist-test-"),
-                  FeatureStore.ledgerMatches(tx.ledgerName, ledger),
-                  visible(tx.accountName), visible(tx.destinationAccount) else { continue }
-            guard let encoded = try? encoder.encode(tx.persistentModelID) else { continue }
-            let id = SmartCheckHistory.key(scope + encoded)
-            if outside && history.requests[id] == nil { continue }
-            if shortcut { latestShortcut = max(latestShortcut ?? .distantPast, tx.createdAt) }
-            if tx.createdAt >= week, tx.createdAt < today, tx.direction == .expense, tx.status == .confirmed {
-                previous.append((tx.createdAt, FeatureStore.convertedMinor(for: tx)))
-            }
-            let name = names[tx.merchant] ?? (BankMessageParser.isRealMerchantName(tx.merchant)
-                ? SubscriptionRadar.normalizedMerchant(tx.merchant) : "")
-            names[tx.merchant] = name
-            let currency = CurrencyMinorUnits.normalizedCode(tx.currencyCode)
-            let account = accounts[tx.accountName] ?? AccountBalanceCalculator.accountIdentityKey(tx.accountName)
-            accounts[tx.accountName] = account
-            let details = tx.merchant + " " + tx.note + " " + (tx.rawMessage ?? "")
-            let card = tx.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isSub = subscriptions && (tx.category == .subscription || rules.contains([name, currency, account]))
-            let row = SmartCheck.Entry(
-                id: id, date: tx.createdAt, amount: tx.amountMinor, currency: currency,
-                merchantKey: name, accountKey: account, expense: tx.direction == .expense,
-                income: tx.direction == .income, confirmed: tx.status == .confirmed,
-                shortcut: shortcut, subscription: isSub,
-                topUp: tx.direction == .expense && SmartCheck.isTopUp(details),
-                refundCredit: tx.direction == .income && SmartCheck.isRefundCredit(details),
-                card: card?.count == 4 ? card : nil)
-            rows.append(row)
-            records[id] = tx
-        }
-        report = SmartCheck.scan(rows, requests: history.requests, now: now)
-        for item in report.todayExpenses {
-            guard let tx = records[item.id], let total = spend else { continue }
-            let sum = total.addingReportingOverflow(FeatureStore.convertedMinor(for: tx))
-            spend = sum.overflow ? nil : sum.partialValue
-        }
-        digest = MeowneysDailyDigest(day: today, currency: FeatureStore.displayCurrency,
-            spending: spend, entries: report.todayCount, expenses: report.todayExpenses.count,
-            openChecks: Self.openCount(report, history: history),
-            previousWeekAverage: MeowneysDailyDigest.weeklyAverage(previous, now: now, calendar: calendar))
-    }
-
-    static func openCount(_ report: SmartCheck.Report, history: SmartCheckHistory) -> Int {
-        report.findings.reduce(0) { n, finding in
-            history.reviewed.contains(SmartCheckHistory.reviewKey(finding)) ? n : n + 1
-        }
-    }
-}
 
 @MainActor
 struct SmartCheckView: View {
-    @Query(filter: #Predicate<LedgerTransaction> { !$0.isTrashed },
-           sort: \LedgerTransaction.createdAt, order: .reverse)
-    private var transactions: [LedgerTransaction]
+    @Environment(\.modelContext) private var context
+    @ObservedObject private var center = DailyCheckCenter.shared
     @AppStorage("appLanguage") private var language = "system"
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("currentLedger") private var currentLedger = "個人"
-    @AppStorage("featureSubscriptionsEnabled") private var subscriptions = true
     @AppStorage("smartCheckV1") private var saved = Data()
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var snapshot = SmartCheckSnapshot()
-    @State private var history = SmartCheckHistory()
+    private var snapshot: SmartCheckSnapshot { center.snapshot }
+    private var history: SmartCheckHistory {
+        (try? JSONDecoder().decode(SmartCheckHistory.self, from: saved)) ?? SmartCheckHistory()
+    }
     @State private var tab = 0
     @State private var editing: LedgerTransaction?
     @State private var choosing = false
@@ -136,31 +26,41 @@ struct SmartCheckView: View {
 
     private var masked: Bool { hideBalances || FeatureStore.hideBalances }
 
-    private func refresh() {
-        guard !masked else {
-            snapshot = SmartCheckSnapshot()
-            choosing = false
-            editing = nil
-            return
-        }
-        let state = (try? JSONDecoder().decode(SmartCheckHistory.self, from: saved)) ?? SmartCheckHistory()
-        history = state
-        snapshot = SmartCheckSnapshot(transactions, history: state, subscriptions: subscriptions)
+    private var ready: Bool {
+        guard let digest = center.digest else { return false }
+        return center.ledger == currentLedger && digest.currency == FeatureStore.displayCurrency
+            && Calendar.current.isDateInToday(digest.day)
     }
 
-    private func store(_ state: SmartCheckHistory, rescan: Bool = false) {
-        guard !masked, let data = try? JSONEncoder().encode(state) else { return }
+    private func store(_ state: SmartCheckHistory) {
+        guard !masked, ready, let data = try? JSONEncoder().encode(state) else { return }
+        // DailyCheckMonitor observes this key and schedules just one new scan.
         saved = data
-        history = state
-        if rescan {
-            snapshot = SmartCheckSnapshot(transactions, history: state, subscriptions: subscriptions)
+    }
+
+    private func edit(_ record: SmartCheckRecord) {
+        // Resolve only the tapped transaction on the main context. A matching
+        // fingerprint alone isn't enough for intentionally identical items.
+        guard !masked, ready else { return }
+        let fingerprint = record.fingerprint
+        let request = FetchDescriptor<LedgerTransaction>(
+            predicate: #Predicate { $0.fingerprint == fingerprint })
+        guard let rows = try? context.fetch(request),
+              let tx = rows.first(where: { $0.persistentModelID == record.id }),
+              !tx.isTrashed, FeatureStore.ledgerMatches(tx.ledgerName, currentLedger),
+              !AccountBalanceCalculator.isHiddenAccount(tx.accountName),
+              !AccountBalanceCalculator.isHiddenAccount(tx.destinationAccount)
+        else {
+            center.refresh()
+            return
         }
+        editing = tx
     }
 
     private func updateRequest(_ id: String, date: Date?) {
         var state = history
         state.requests[id] = date
-        store(state, rescan: true)
+        store(state)
     }
 
     var body: some View {
@@ -168,23 +68,33 @@ struct SmartCheckView: View {
             if masked {
                 Label(t("已隱藏結餘。請喺「一般」取消隱藏，先至核對帳目。", "Turn off Hide balances in General to review transactions."), systemImage: "eye.slash")
                     .padding()
-            } else {
+            } else if ready {
                 content
+            } else if center.failed {
+                Button(t("暫時讀唔到交易，撳呢度再試", "Can’t load transactions. Try again.")) {
+                    center.refresh()
+                }.padding()
+            } else {
+                ProgressView(t("整理緊交易…", "Reading transactions…")).padding()
             }
         }
         .background(Theme.background)
         .foregroundStyle(Theme.text)
         .navigationTitle(t("智能查錯", "Smart Check"))
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { refresh() }
-        .onAppear { refresh() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { refresh() } }
-        .onChange(of: transactions.count) { _, _ in refresh() }
-        .onChange(of: currentLedger) { _, _ in refresh() }
-        .onChange(of: hideBalances) { _, _ in refresh() }
-        .onChange(of: subscriptions) { _, _ in refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refresh() }
-        .sheet(item: $editing, onDismiss: { refresh() }) { tx in
+        .task { if !ready { center.ensureLoaded() } }
+        .refreshable {
+            await center.refresh()
+            await center.waitForRefresh()
+        }
+        .onChange(of: masked) { _, hidden in
+            if hidden { choosing = false; editing = nil }
+        }
+        .onChange(of: currentLedger) { _, _ in
+            choosing = false
+            editing = nil
+        }
+        .sheet(item: $editing, onDismiss: { center.refresh(debounce: true) }) { tx in
             TransactionEditorView(transaction: tx)
         }
         .sheet(isPresented: $choosing) { refundPicker }
@@ -193,9 +103,8 @@ struct SmartCheckView: View {
 
     private var content: some View {
         let report = snapshot.report
-        let groups = Dictionary(grouping: report.findings) { history.reviewed.contains(SmartCheckHistory.reviewKey($0)) }
-        let open = groups[false] ?? []
-        let shown = groups[tab == 2] ?? []
+        let open = snapshot.open
+        let shown = tab == 2 ? snapshot.reviewed : open
         return LazyVStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(t("雙貓每日總結", "Daily cat summary"))
@@ -306,13 +215,13 @@ struct SmartCheckView: View {
 
     @ViewBuilder
     private func transactionButton(_ entry: SmartCheck.Entry, picking: Bool = false) -> some View {
-        if let tx = snapshot.records[entry.id], !tx.isTrashed {
+        if let tx = snapshot.records[entry.id] {
             Button {
                 if picking {
                     selection = entry.id
                     requested = Date()
                 } else {
-                    editing = tx
+                    edit(tx)
                 }
             } label: {
                 HStack {
@@ -360,7 +269,9 @@ struct SmartCheckView: View {
     private var refundPicker: some View {
         NavigationStack {
             Group {
-                if let id = selection, let tx = snapshot.records[id] {
+                if masked || !ready {
+                    Text(t("暫時未能顯示交易", "Transactions unavailable"))
+                } else if let id = selection, let tx = snapshot.records[id] {
                     Form {
                         Text(tx.merchant + " · " + tx.formattedAmount)
                         DatePicker(t("申請日", "Requested"), selection: $requested,
