@@ -68,6 +68,8 @@ enum DeepLinkPolicy {
             return 0
         case "accounts":
             return 3
+        case "warranty":
+            return 4
         default:
             return nil
         }
@@ -138,6 +140,11 @@ enum DeepLinkPolicy {
             if allowedHosts.contains(normalized) {
                 return normalized
             }
+        }
+        // App-generated reminders only. Keep external URL hosts unchanged.
+        if normalizedIdentifier.hasPrefix(ReceiptWarranty.prefix),
+           UUID(uuidString: String(normalizedIdentifier.dropFirst(ReceiptWarranty.prefix.count))) != nil {
+            return "warranty"
         }
         if normalizedIdentifier.hasPrefix("capture-") { return "pending" }
         if normalizedIdentifier.hasPrefix("record-success-") { return "recent" }

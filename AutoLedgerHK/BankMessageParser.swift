@@ -726,6 +726,12 @@ enum BankMessageParser {
             return (.ignored(reason: AppLanguage.text("似係釣魚／詐騙訊息，已忽略", "Looks like a phishing / scam message — ignored")), .phishing)
         }
 
+        // Wallet can send the charged fare and the remaining balance in
+        // separate title/subtitle/body fields. Only the fare is spend.
+        if !failedAttempt, let notice = walletRailNotice(message, original: originalForFingerprint) {
+            return notice
+        }
+
         // 3. 搵金額候選，揀最似交易金額嗰個。
         let candidates = amountCandidates(in: message)
         // 同分嗰陣揀最早出現嗰個（交易金額通常喺結餘之前）。
@@ -5900,6 +5906,8 @@ enum BankMessageParser {
 
     /// 俾捷徑直接入帳用：按商戶名同附加文字推斷分類。
     static func category(merchant: String, message: String) -> ExpenseCategory {
+        // The separate card-tap automation passes just a merchant and amount.
+        if merchant == "鐵路" || merchant == "铁路" { return .transport }
         // Round65：簡體商戶／訊息（药店／理发店／冰箱）先正規化，
         // 分類表嘅繁體香港用詞（藥房／理髮店／雪櫃）先認到。
         return classify(
@@ -7715,6 +7723,37 @@ enum BankMessageParser {
                                    "增值上限", "auto-reload limit"])
             && !containsAny(lower, ["增值成功", "已增值",
                                     "增值已完成", "top-up successful"])
+    }
+
+    /// Match the complete Wallet layout. Never turn a balance into a fare
+    /// by relaxing the generic balance guard or adding a broad keyword.
+    private static func walletRailNotice(_ message: String, original: String)
+        -> (result: BankMessageParseResult, ignoreKind: BankMessageIgnoreKind?)? {
+        guard message.utf16.count < 512 else { return nil }
+        if message.contains("此交易沒有收費"),
+           message.contains("已讀取卡") || message.contains("八達通") {
+            return (.ignored(reason: AppLanguage.text("讀卡冇收費，已忽略", "Card read without a charge — ignored")), .balanceOnly)
+        }
+        guard message.contains("鐵路") else { return nil }
+        let header = #"^(?:(?:銀包|錢包|apple pay|apple wallet|wallet)\s+)?(?:(八達通(?:卡)?|octopus(?: card)?|樂悠咭|joyyou(?: card)?)\s*[:：]?\s*)?"#
+        let fare = #"鐵路\s*[:：]\s*((?:HK\$|HKD|\$)\s*[0-9]{1,4}(?:\.[0-9]{1,2})?)"#
+        let tail = #"(?:\s*[。,.，]?\s*(?:你[的嘅]|您的)?新?餘額\s*(?:為|是|[:：])?\s*[-−]?\s*(?:HK\$|HKD|\$)\s*[-−]?\s*[0-9,]+(?:\.[0-9]{1,2})?)?\s*[。.]?$"#
+        let text = message as NSString
+        guard let rule = try? NSRegularExpression(pattern: header + fare + tail, options: .caseInsensitive),
+              let match = rule.firstMatch(in: message, range: NSRange(location: 0, length: text.length)),
+              // A Shortcut can omit the Octopus title. In that case require
+              // Wallet's distinctive new-balance sentence as a second signal.
+              match.range(at: 1).location != NSNotFound || message.contains("你的新餘額為")
+        else { return nil }
+        guard let charge = parseAmountString(text.substring(with: match.range(at: 2))),
+              charge.currencyCode == "HKD", charge.amountMinor > 0 else {
+            return (.ignored(reason: AppLanguage.text("冇有效鐵路車費，已忽略", "No valid rail fare — ignored")), .balanceOnly)
+        }
+        return (.transaction(ParsedTransaction(
+            amountMinor: charge.amountMinor, currencyCode: "HKD", direction: .expense,
+            merchant: "鐵路", category: .transport, cardLast4: nil,
+            needsReview: false, reviewReasons: [], fingerprint: fingerprint(for: original),
+            accountName: "八達通")), nil)
     }
 
     /// v4.1.194：八達通車費描述（巴士：HK$7.20＋新餘額）係支出，

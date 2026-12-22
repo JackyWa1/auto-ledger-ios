@@ -422,6 +422,8 @@ private var transactions: [LedgerTransaction]
 @State private var exportURL: URL? = nil
 @State private var showingShortcutSetup = false
 @State private var showingAccounts = false
+@AppStorage("warrantyOpenAt") private var warrantyOpenAt = 0.0
+@State private var showingWarranties = false
 @AppStorage("appLanguage") private var appLanguage = "system"
 // Round7：標籤／訂閱功能關咗，設定頁對應入口一齊收埋。
 @AppStorage("featureTagsEnabled") private var featureTagsEnabled = true
@@ -523,6 +525,16 @@ ImageCaptureView()
 } label: {
 Label(t("見圖入帳", "Scan image to log"), systemImage: "camera.viewfinder")
 }
+Button {
+showingWarranties = true
+} label: {
+HStack {
+Label(t("收據保養提醒", "Receipt warranties"), systemImage: "calendar.badge.clock")
+Spacer()
+Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Theme.secondaryText)
+}
+}
+.accessibilityIdentifier("settings.warranties")
 NavigationLink {
 ScrollView {
 CardRepaymentReminderView()
@@ -742,6 +754,14 @@ Text(t("Meowneys：銀行訊息經 iOS 捷徑自動化入待確認隊列，你�
 }
 .navigationTitle("")
 .toolbar(.hidden, for: .navigationBar)
+.navigationDestination(isPresented: $showingWarranties) {
+WarrantyListView()
+}
+.onChange(of: warrantyOpenAt, initial: true) { _, time in
+guard time > 0 else { return }
+warrantyOpenAt = 0
+if DeepLinkPolicy.isFresh(storedAt: time) { showingWarranties = true }
+}
 .onAppear {
 pinGate.refresh()
 // Round23：交易編輯（金額／商戶改咗但筆數冇變）唔會觸發

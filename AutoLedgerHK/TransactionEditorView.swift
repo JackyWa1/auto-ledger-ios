@@ -792,6 +792,14 @@ struct TransactionEditorView: View {
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
+                        NavigationLink {
+                            WarrantyEditView(merchant: merchant, date: date, photo: receiptData)
+                        } label: {
+                            Label(AppLanguage.text("另存為保養紀錄", "Save a warranty separately", code: appLanguage),
+                                  systemImage: "calendar.badge.clock")
+                        }
+                        .disabled(receiptLoading)
+                        .accessibilityIdentifier("transaction.warranty")
                         if !receiptError.isEmpty {
                             Text(receiptError)
                                 .font(.caption)

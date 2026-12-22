@@ -66,6 +66,7 @@ struct AutoLedgerHKApp: App {
                 }
             }
             .modifier(DailyReminderSync())
+            .modifier(WarrantyReminderSync())
             .onChange(of: faceIDEnabled || hideBalances, initial: true) { _, restricted in
                 // The ledger monitor is unmounted while locked.
                 if restricted { DailyCheckCenter.shared.clearWidget() }

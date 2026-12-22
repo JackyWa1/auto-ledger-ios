@@ -20,7 +20,7 @@ enum DataResetter {
     ]
 
     static let resetKeys: [String] = [
-        "smartCheckV1", "smartCheckOpenAt", MeowneysDailyDigest.reminderKey,
+        "smartCheckV1", "smartCheckOpenAt", "warrantyOpenAt", MeowneysDailyDigest.reminderKey,
         "learnedMerchantMap", "allTags", "transactionTags", "cardAccountMap",
         "hideBalances", "displayCurrency", "overBudgetAlertsEnabled", "dateFormat",
         "showTransactionTime", "appearance", "notificationsEnabled",
@@ -137,6 +137,7 @@ enum DataResetter {
         // Group 之後留低）同損壞隔離檔入面仲有成份舊帳，
         // 重置要一齊刪，唔好「清空」完仲留一份喺裝置。
         SharedModelContainer.purgeStaleStoreFiles()
+        try WarrantyLibrary.shared.erase()
         clearDefaults(defaults)
         if let groupDefaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
             groupDefaults.removeObject(forKey: MeowneysDailyDigest.storageKey)
@@ -230,6 +231,10 @@ struct ResetDataView: View {
             .listRowBackground(Theme.card)
 
             Section(t("會清除", "Will be cleared")) {
+                Text(t("保養紀錄同另存嘅收據相片都會刪除。帳本備份唔包括呢啲資料，請另外保留正本。",
+                       "Warranties and their receipt copies will be deleted. Keep originals separately as ledger backups exclude these records."))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(t("• 所有交易：已確認、待確認、垃圾桶、收據相片\n• 自訂戶口、分類、標籤、帳本及期初結餘\n• 訂閱、定期交易、信用卡／還款提醒規則\n• 商戶學習規則、卡尾號對應、信任商戶\n• 預算、儲蓄目標、備註及捷徑核對狀態\n• 一般設定會還原預設值",
                        "• All transactions: confirmed, pending, trash and receipt photos\n• Custom accounts, categories, tags, ledgers and opening balances\n• Subscriptions, recurring transactions and card/repayment rules\n• Merchant learning, card mappings and trusted merchants\n• Budgets, savings goals, notes and Shortcut checklist state\n• General settings return to defaults"))
                     .fixedSize(horizontal: false, vertical: true)

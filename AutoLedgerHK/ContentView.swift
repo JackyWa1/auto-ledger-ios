@@ -284,6 +284,9 @@ struct ContentView: View {
               let tab = DeepLinkPolicy.tabIndex(for: destination)
         else { return }
         selectedTab = tab
+        if DeepLinkPolicy.normalizedToken(destination) == "warranty" {
+            UserDefaults.standard.set(storedAt, forKey: "warrantyOpenAt")
+        }
         if DeepLinkPolicy.normalizedToken(destination) == MeowneysDailyDigest.route {
             UserDefaults.standard.set(storedAt, forKey: "smartCheckOpenAt")
         }
