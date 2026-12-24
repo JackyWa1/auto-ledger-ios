@@ -46,6 +46,7 @@ struct SmartCheckRecord: Sendable {
 
 struct SmartCheckSnapshot: Sendable {
     var digest: MeowneysDailyDigest?
+    var widgetDetails: DailyCatsDetails?
     var report = SmartCheck.Report()
     var records: [String: SmartCheckRecord] = [:]
     var open: [SmartCheck.Finding] = []
@@ -81,6 +82,10 @@ struct SmartCheckSnapshot: Sendable {
         let start = Calendar.current.date(byAdding: .day, value: -120, to: now) ?? .distantPast
         let oldest = min(start, history.requests.values.min() ?? start)
         var rows: [SmartCheck.Entry] = []
+        // Reuse the worker's visible rows. Never expose hidden accounts through
+        // a second, unfiltered widget query. Exclude older shortcut history.
+        var confirmedForWidget: [LedgerTransaction] = []
+        var pendingForWidget = 0
         var latestShortcut: Date?
         var names: [String: String] = [:]
         var accounts: [String: String] = [:]
@@ -100,6 +105,10 @@ struct SmartCheckSnapshot: Sendable {
             guard let encoded = try? encoder.encode(tx.persistentModelID) else { continue }
             let id = SmartCheckHistory.key(scope + encoded)
             if outside && history.requests[id] == nil { continue }
+            if tx.createdAt >= start {
+                if tx.status == .confirmed { confirmedForWidget.append(tx) }
+                if tx.status == .pending { pendingForWidget += 1 }
+            }
             if shortcut { latestShortcut = max(latestShortcut ?? .distantPast, tx.createdAt) }
             if tx.createdAt >= week, tx.direction == .expense, tx.status == .confirmed {
                 let converted = FeatureStore.convertedMinor(for: tx)
@@ -144,6 +153,16 @@ struct SmartCheckSnapshot: Sendable {
             spending: spend, entries: report.todayCount, expenses: report.todayExpenses.count,
             openChecks: open.count,
             previousWeekAverage: MeowneysDailyDigest.weeklyAverage(previous, now: now, calendar: calendar))
+        guard !FeatureStore.faceIDEnabled, !FeatureStore.hideBalances, let digest else { return }
+        try Task.checkCancellation()
+        let figures = WidgetSnapshot.figures(transactions: confirmedForWidget, reference: now, calendar: calendar)
+        widgetDetails = DailyCatsDetails(day: today, currency: digest.currency, pending: pendingForWidget,
+            categories: figures.categories.filter { $0.minor > 0 }.prefix(4).map {
+                DailyCatsDetails.Category(name: $0.name, nameEn: $0.nameEn, minor: $0.minor)
+            }, recent: figures.recentItems.prefix(3).map {
+                DailyCatsDetails.Recent(merchant: $0.merchant, minor: $0.minor, date: $0.date,
+                    category: $0.category, categoryEn: $0.categoryEn, direction: $0.direction)
+            })
     }
 }
 
@@ -193,7 +212,7 @@ actor DailyCheckWorker {
         }
         descriptor.propertiesToFetch = [
             \.createdAt, \.amountMinor, \.hkdMinor, \.currencyCode, \.directionRaw, \.merchant,
-            \.categoryRaw, \.fingerprint, \.statusRaw, \.ledgerName, \.isTrashed, \.accountName,
+            \.categoryRaw, \.customCategoryName, \.fingerprint, \.statusRaw, \.ledgerName, \.isTrashed, \.accountName,
             \.destinationAccount, \.sourceRaw, \.cardLast4, \.note, \.rawMessage
         ]
         let rows = try context.fetch(descriptor)

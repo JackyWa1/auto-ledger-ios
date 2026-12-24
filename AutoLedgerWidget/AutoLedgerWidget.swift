@@ -1597,6 +1597,7 @@ enum WidgetActionPerformer {
         // An edit changes the comparison set. Leave recalculation to the app,
         // which knows the active ledger, hidden accounts and local review state.
         SnapshotStore.defaults?.removeObject(forKey: MeowneysDailyDigest.storageKey)
+        SnapshotStore.defaults?.removeObject(forKey: DailyCatsDetails.key)
         WidgetCenter.shared.reloadAllTimelines()
     }
 }
@@ -1616,9 +1617,12 @@ struct WidgetPageIntent: AppIntent {
         let page = min(3, max(0, d.map {
             SnapshotStore.snapshotInt($0, key: "widgetPage")
         } ?? 0))
-        if let d, let current = LedgerSwipePage(rawValue: page) {
-            current.shifted(delta).remember(in: d)
-        }
+        // 循環切換：最後一頁再撳右返第一頁，唔好有撳咗冇反應嘅箭咀。
+        // Round43 fuzz：delta 係 intent 參數，先 mod 4 再加——
+        // 以前 page + delta，delta = Int.max（捷徑／損壞
+        // 參數）直接 overflow crash 個 widget extension。
+        let step = ((delta % 4) + 4) % 4
+        d?.set((page + step) % 4, forKey: "widgetPage")
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
@@ -1876,23 +1880,16 @@ struct LedgerWidgetView: View {
             }.buttonStyle(.plain).foregroundStyle(WT.cream)
                 .accessibilityLabel(t("上一頁", "Previous page"))
             Spacer()
-            if let page = LedgerSwipePage(rawValue: entry.page), let destination = page.url {
-                Link(destination: destination) {
-                    HStack(spacing: 5) {
-                        ForEach(LedgerSwipePage.allCases) { item in
-                            Capsule()
-                                .fill(item == page ? WT.blue : Color.white.opacity(0.3))
-                                .frame(width: item == page ? 16 : 6, height: 6)
-                        }
-                        Text("\(page.rawValue + 1) / 4")
-                            .font(.system(size: 10)).foregroundStyle(WT.muted)
-                    }
-                    .frame(minWidth: 90, minHeight: 26)
-                    .contentShape(Rectangle())
+            HStack(spacing: 5) {
+                ForEach(0..<4, id: \.self) { i in
+                    Capsule()
+                        .fill(i == entry.page ? WT.blue : Color.white.opacity(0.3))
+                        .frame(width: i == entry.page ? 16 : 6, height: 6)
                 }
-                .accessibilityLabel(t("第 \(page.rawValue + 1) 頁，共 4 頁，開啟左右掃頁",
-                                      "Page \(page.rawValue + 1) of 4, open swipe view"))
             }
+            Text("\(entry.page + 1) / 4").font(.system(size: 10)).foregroundStyle(WT.muted)
+                .accessibilityLabel(t("第 \(entry.page + 1) 頁，共 4 頁",
+                                      "Page \(entry.page + 1) of 4"))
             Spacer()
             // 「下一筆」同下一頁箭咀要同時存在：以前待確認多過一筆嗰陣
             // 右箭咀俾「下一筆」取代，分類／最近兩頁完全去唔到。
@@ -2061,7 +2058,7 @@ struct LedgerWidgetView: View {
     }
 
     // 第3頁：分類圖表
-    private var categoryPage: some View {
+    var categoryPage: some View {
         // Round83 fuzz5：donut 段界 Double 累計（見
         // categoryDonutFractions），唔好飽和 Int 令
         // 第一段食晒成圈同 % 打架。
@@ -2124,7 +2121,9 @@ struct LedgerWidgetView: View {
     }
 
     // 第4頁：最近3筆
-    private var recentPage: some View {
+    private var recentPage: some View { recentList(compact: false) }
+
+    func recentList(compact: Bool) -> some View {
         VStack(spacing: 0) {
             if entry.recentItems.isEmpty {
                 Text(t("未有交易", "No transactions yet"))
@@ -2135,24 +2134,24 @@ struct LedgerWidgetView: View {
                     HStack(spacing: 8) {
                         Image(systemName: categorySymbol(item.category))
                             .font(.system(size: 11)).foregroundStyle(WT.blue)
-                            .frame(width: 24, height: 24)
+                            .frame(width: compact ? 21 : 24, height: compact ? 21 : 24)
                             .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 7))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
-                                .font(.system(size: 12.5, weight: .bold))
+                                .font(.system(size: compact ? 11.5 : 12.5, weight: .bold))
                                 .foregroundStyle(WT.cream).lineLimit(1)
                                 .truncationMode(.tail)
                             Text(recentSubtitle(item))
-                                .font(.system(size: 9.5)).foregroundStyle(WT.muted).lineLimit(1)
+                                .font(.system(size: compact ? 9 : 9.5)).foregroundStyle(WT.muted).lineLimit(1)
                                 .truncationMode(.tail)
                         }
                         Spacer(minLength: 0)
                         Text((item.direction == "income" ? "+" : "") + moneyShort(item.minor))
-                            .font(.system(size: 12.5, weight: .bold)).foregroundStyle(WT.cream)
+                            .font(.system(size: compact ? 11.5 : 12.5, weight: .bold)).foregroundStyle(WT.cream)
                             .lineLimit(1).minimumScaleFactor(0.7)
                             .layoutPriority(1)
-                    }.padding(.vertical, 3)
+                    }.padding(.vertical, compact ? 1 : 3)
                     .privacySensitive()
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)，\(recentSubtitle(item))，\((item.direction == "income" ? "+" : "") + moneyShort(item.minor))")

@@ -122,7 +122,6 @@ struct ContentView: View {
     @AppStorage("pendingDeepLinkAt") private var pendingDeepLinkAt: Double = 0
     @State private var showingOnboarding = false
     @State private var didEvaluateOnboarding = false
-    @State private var swipeStart: LedgerSwipePage?
 
     /// 外觀設定對應嘅 colorScheme：深色固定深色，淺色固定淺色，跟隨系統就由系統決定。
     private var preferredScheme: ColorScheme? {
@@ -135,14 +134,6 @@ struct ContentView: View {
                 if unlocked {
                     mainTabs
                         .background(DailyCheckMonitor(transactions: allTransactions))
-                        .allowsHitTesting(swipeStart == nil)
-                        .accessibilityHidden(swipeStart != nil)
-                    if let start = swipeStart {
-                        LedgerSwipeReader(start: start, transactions: allTransactions) {
-                            swipeStart = nil
-                        }
-                        .id(start)
-                    }
                 } else {
                     lockScreen
                 }
@@ -218,7 +209,6 @@ struct ContentView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { swipeStart = nil }
             if AppLockPolicy.shouldRelock(faceIDEnabled: FeatureStore.faceIDEnabled,
                                           isBackground: phase == .background) {
                 unlocked = false
@@ -290,13 +280,9 @@ struct ContentView: View {
         let storedAt = pendingDeepLinkAt
         pendingDeepLinkDestination = ""
         pendingDeepLinkAt = 0
-        guard DeepLinkPolicy.isFresh(storedAt: storedAt) else { return }
-        if let start = LedgerSwipePage(route: destination) {
-            swipeStart = start
-            return
-        }
-        guard let tab = DeepLinkPolicy.tabIndex(for: destination) else { return }
-        swipeStart = nil
+        guard DeepLinkPolicy.isFresh(storedAt: storedAt),
+              let tab = DeepLinkPolicy.tabIndex(for: destination)
+        else { return }
         selectedTab = tab
         if DeepLinkPolicy.normalizedToken(destination) == "warranty" {
             UserDefaults.standard.set(storedAt, forKey: "warrantyOpenAt")

@@ -78,7 +78,7 @@ final class DailyCheckCenter: ObservableObject {
                 }
                 completed = scope
                 snapshot = result
-                publish(result.digest, forceReload: needsReload)
+                publish(result.digest, details: result.widgetDetails, forceReload: needsReload)
                 needsReload = false
             } catch {
                 guard token == revision, !Task.isCancelled else { return }
@@ -115,16 +115,20 @@ final class DailyCheckCenter: ObservableObject {
     private func removeSharedData(forceReload: Bool = false) {
         let group = widgetDefaults
         let wasVisible = group?.object(forKey: MeowneysDailyDigest.storageKey) != nil
+            || group?.object(forKey: DailyCatsDetails.key) != nil
         let restricted = FeatureStore.hideBalances || FeatureStore.faceIDEnabled
         let changed = group.map { $0.bool(forKey: MeowneysDailyDigest.restrictedKey) != restricted } ?? false
         if changed { group?.set(restricted, forKey: MeowneysDailyDigest.restrictedKey) }
-        if wasVisible { group?.removeObject(forKey: MeowneysDailyDigest.storageKey) }
+        if wasVisible {
+            group?.removeObject(forKey: MeowneysDailyDigest.storageKey)
+            group?.removeObject(forKey: DailyCatsDetails.key)
+        }
         if forceReload || wasVisible || changed {
             reloadWidgets()
         }
     }
 
-    private func publish(_ value: MeowneysDailyDigest?, forceReload: Bool) {
+    private func publish(_ value: MeowneysDailyDigest?, details: DailyCatsDetails?, forceReload: Bool) {
         guard !FeatureStore.hideBalances, !FeatureStore.faceIDEnabled, let aggregate = value,
               let group = widgetDefaults,
               let encoded = try? JSONEncoder().encode(aggregate) else {
@@ -134,13 +138,18 @@ final class DailyCheckCenter: ObservableObject {
         // The ledger tab might never have appeared on this launch. Publish all
         // required metadata together before asking WidgetKit for a new timeline.
         let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let panels = details.flatMap { try? encoder.encode($0) }
         if !forceReload,
+           group.data(forKey: DailyCatsDetails.key) == panels,
            group.object(forKey: MeowneysDailyDigest.restrictedKey) as? Bool == false,
            group.object(forKey: "widgetHideBalances") as? Bool == false,
            group.string(forKey: "widgetDisplayCurrency") == aggregate.currency,
            group.string(forKey: "widgetLanguage") == language,
            let saved = group.data(forKey: MeowneysDailyDigest.storageKey),
            (try? JSONDecoder().decode(MeowneysDailyDigest.self, from: saved)) == aggregate { return }
+        group.set(panels, forKey: DailyCatsDetails.key)
         group.set(encoded, forKey: MeowneysDailyDigest.storageKey)
         group.set(aggregate.currency, forKey: "widgetDisplayCurrency")
         group.set(language, forKey: "widgetLanguage")

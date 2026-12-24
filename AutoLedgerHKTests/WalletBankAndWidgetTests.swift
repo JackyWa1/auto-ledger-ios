@@ -110,41 +110,4 @@ final class WalletBankAndWidgetTests: XCTestCase {
         }
     }
 
-    func testPageLinksPreserveOriginalRoutes() throws {
-        for page in LedgerSwipePage.allCases {
-            let url = try XCTUnwrap(page.url)
-            XCTAssertEqual(DeepLinkPolicy.destination(for: url), page.route)
-            XCTAssertEqual(LedgerSwipePage(route: page.route), page)
-            XCTAssertNil(DeepLinkPolicy.notificationDestination(identifier: "unknown", userInfoDestination: page.route))
-            for suffix in ["?amount=3", "/extra", "#frag", ":80"] {
-                let invalid = try XCTUnwrap(URL(string: url.absoluteString + suffix))
-                XCTAssertNil(DeepLinkPolicy.destination(for: invalid))
-            }
-        }
-        for route in ["summary", "pending", "categories", "recent"] {
-            let url = try XCTUnwrap(URL(string: "meowneys://" + route))
-            XCTAssertEqual(DeepLinkPolicy.destination(for: url), route)
-            XCTAssertNil(LedgerSwipePage(route: route))
-        }
-        XCTAssertNil(DeepLinkPolicy.destination(for: try XCTUnwrap(URL(string: "meowneys://swipe-invalid"))))
-    }
-
-    func testRememberPageLeavesPendingSelectionAndActionsUntouched() throws {
-        try defaultsTest { store in
-            store.set(2, forKey: "widgetPendingIndex")
-            store.set("unchanged", forKey: "widgetQueuedActionsJSON")
-            for page in LedgerSwipePage.allCases {
-                page.remember(in: store)
-                XCTAssertEqual(store.integer(forKey: "widgetPage"), page.rawValue)
-                XCTAssertEqual(page.shifted(1).shifted(-1), page)
-                XCTAssertEqual(page.shifted(Int.max), page.shifted(-1))
-                XCTAssertEqual(page.shifted(Int.min), page)
-            }
-            XCTAssertEqual(LedgerSwipePage.recent.shifted(-1), .categories)
-            XCTAssertEqual(LedgerSwipePage.categories.shifted(1), .recent)
-            XCTAssertEqual(LedgerSwipePage.recent.shifted(1), .summary)
-            XCTAssertEqual(store.integer(forKey: "widgetPendingIndex"), 2)
-            XCTAssertEqual(store.string(forKey: "widgetQueuedActionsJSON"), "unchanged")
-        }
-    }
 }

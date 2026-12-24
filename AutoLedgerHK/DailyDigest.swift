@@ -74,7 +74,7 @@ enum DailyWidgetContent: Equatable {
         guard let group else { return .unavailable }
         let restricted = group.object(forKey: MeowneysDailyDigest.restrictedKey) as? Bool
         let hidden = group.object(forKey: "widgetHideBalances") as? Bool
-        if restricted == true || hidden == true { return .restricted }
+        if restricted == true || hidden == true || DailyCatsPage.hidden(group) { return .restricted }
         guard restricted == false, hidden == false else { return .waiting }
         guard let currency = group.string(forKey: "widgetDisplayCurrency"), supportedCurrency(currency),
               let digest = MeowneysDailyDigest.read(group.data(forKey: MeowneysDailyDigest.storageKey),
@@ -86,5 +86,117 @@ enum DailyWidgetContent: Equatable {
         // A cold-start read can race the app's first snapshot. Request another
         // read before midnight, subject to the system's timeline budget.
         self == .waiting ? min(midnight, now.addingTimeInterval(15 * 60)) : midnight
+    }
+}
+
+/// Separate from the original ledger widget and its transaction action queue.
+enum DailyCatsPage: Int, CaseIterable, Identifiable {
+    case summary = 0, pending, categories, recent
+    var id: Int { rawValue }
+    static let hideKey = "meowneys.dailyCats.hide.v1"
+    static func key(custom: Bool) -> String {
+        custom ? "meowneys.dailyCats.custom.page" : "meowneys.dailyCats.standard.page"
+    }
+
+    static func read(_ group: UserDefaults?, custom: Bool) -> Self {
+        guard let number = group?.object(forKey: key(custom: custom)) as? NSNumber,
+              String(cString: number.objCType) != "c",
+              let index = Int(exactly: number.doubleValue) else { return .summary }
+        return Self(rawValue: index) ?? .summary
+    }
+
+    func shifted(_ delta: Int) -> Self {
+        let count = Self.allCases.count
+        return Self(rawValue: (rawValue + delta % count + count) % count) ?? .summary
+    }
+
+    static func turn(_ delta: Int, custom: Bool, in group: UserDefaults) {
+        let target = read(group, custom: custom).shifted(delta)
+        group.set(target.rawValue, forKey: key(custom: custom))
+    }
+
+    var route: String {
+        switch self {
+        case .summary: return MeowneysDailyDigest.route
+        case .pending: return "pending"
+        case .categories: return "categories"
+        case .recent: return "recent"
+        }
+    }
+
+    func title(english: Bool) -> String {
+        switch self {
+        case .summary: return english ? "Daily cats" : "雙貓今日總結"
+        case .pending: return english ? "Pending" : "待確認交易"
+        case .categories: return english ? "This month" : "本月支出分類"
+        case .recent: return english ? "Recent" : "最近交易"
+        }
+    }
+
+    // No preference in a previous install means the existing privacy rules apply.
+    static func hidden(_ group: UserDefaults?) -> Bool {
+        guard let group else { return true }
+        guard let raw = group.object(forKey: hideKey) else { return false }
+        return (raw as? Bool) ?? true
+    }
+
+    static func canToggle(_ group: UserDefaults?, privateMode: Bool) -> Bool {
+        guard let group, !privateMode else { return false }
+        return group.object(forKey: MeowneysDailyDigest.restrictedKey) as? Bool == false
+            && group.object(forKey: "widgetHideBalances") as? Bool == false
+    }
+
+    /// Eye buttons can only change this widget's own display preference.
+    /// Neither action touches the app lock, global balance mask or private configuration.
+    static func setFromWidget(hidden: Bool, in group: UserDefaults, privateMode: Bool) {
+        guard canToggle(group, privateMode: privateMode) else { return }
+        group.set(hidden, forKey: hideKey)
+    }
+
+    static func reset(_ group: UserDefaults) {
+        for name in [hideKey, key(custom: true), key(custom: false), DailyCatsDetails.key] {
+            group.removeObject(forKey: name)
+        }
+    }
+}
+
+/// Only the bounded, display-ready values required by the medium widget.
+/// Keep them separate from the aggregate-only daily digest. No IDs, bank
+/// messages, card numbers, account names, notes, or pending transaction rows.
+struct DailyCatsDetails: Codable, Equatable, Sendable {
+    static let key = "meowneys.dailyCats.panels.v1"
+    struct Category: Codable, Equatable, Sendable {
+        let name: String
+        let nameEn: String
+        let minor: Int
+    }
+    struct Recent: Codable, Equatable, Sendable {
+        let merchant: String
+        let minor: Int
+        let date: Double
+        let category: String
+        let categoryEn: String
+        let direction: String
+    }
+    let day: Date
+    let currency: String
+    let pending: Int
+    let categories: [Category]
+    let recent: [Recent]
+
+    static func read(_ group: UserDefaults?, content: DailyWidgetContent, now: Date,
+                     privateMode: Bool) -> Self? {
+        guard case .summary(let digest) = content, let group,
+              DailyCatsPage.canToggle(group, privateMode: privateMode),
+              !DailyCatsPage.hidden(group),
+              let bytes = group.data(forKey: key), bytes.count <= 32_768,
+              let value = try? JSONDecoder().decode(Self.self, from: bytes),
+              value.day == digest.day, Calendar.current.isDate(value.day, inSameDayAs: now),
+              value.currency == digest.currency, value.pending >= 0,
+              value.categories.count <= 4, value.recent.count <= 3,
+              value.categories.allSatisfy({ $0.minor > 0 }),
+              value.recent.allSatisfy({ $0.date.isFinite && $0.date <= now.timeIntervalSince1970
+                  && $0.date > -2_208_988_800 }) else { return nil }
+        return value
     }
 }

@@ -18,11 +18,66 @@ struct CatsWidgetConfiguration: WidgetConfigurationIntent {
     var focus: CatsWidgetFocus
 }
 
+// Synchronous locking keeps the read/modify/write operation together, never
+// holds the lock across an await, and never calls the main app or a transaction action.
+private enum CatsWidgetActions {
+    static func turn(_ delta: Int, custom: Bool) {
+        SnapshotStore.lock.lock()
+        defer { SnapshotStore.lock.unlock() }
+        guard let group = SnapshotStore.dailyDefaults else { return }
+        DailyCatsPage.turn(delta, custom: custom, in: group)
+    }
+
+    static func mask(_ hidden: Bool, privateMode: Bool) {
+        SnapshotStore.lock.lock()
+        defer { SnapshotStore.lock.unlock() }
+        guard let group = SnapshotStore.dailyDefaults else { return }
+        DailyCatsPage.setFromWidget(hidden: hidden, in: group, privateMode: privateMode)
+    }
+}
+
+struct DailyCatsTurnIntent: AppIntent {
+    static var title: LocalizedStringResource = "Switch Daily Cats Page"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun: Bool = false
+    @Parameter(title: "Step") var step: Int
+    @Parameter(title: "Custom Widget") var custom: Bool
+    init() { step = 1; custom = false }
+    init(step: Int, custom: Bool) { self.step = step; self.custom = custom }
+    func perform() async throws -> some IntentResult {
+        CatsWidgetActions.turn(step, custom: custom)
+        WidgetCenter.shared.reloadTimelines(ofKind: custom ? MeowneysDailyDigest.widgetKind : MeowneysDailyDigest.standardKind)
+        return .result()
+    }
+}
+
+struct DailyCatsMaskIntent: AppIntent {
+    static var title: LocalizedStringResource = "Hide Daily Cats Figures"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun: Bool = false
+    @Parameter(title: "Hide") var hidden: Bool
+    @Parameter(title: "Private Configuration") var privateMode: Bool
+    init() { hidden = true; privateMode = true }
+    init(hidden: Bool, privateMode: Bool) { self.hidden = hidden; self.privateMode = privateMode }
+    func perform() async throws -> some IntentResult {
+        CatsWidgetActions.mask(hidden, privateMode: privateMode)
+        for kind in MeowneysDailyDigest.widgetKinds {
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        }
+        return .result()
+    }
+}
+
 struct CatsWidgetEntry: TimelineEntry {
     let date: Date
     let content: DailyWidgetContent
     let english: Bool
     let focus: CatsWidgetFocus
+    var page: DailyCatsPage = .summary
+    var custom: Bool = false
+    var canToggle: Bool = false
+    var hidden: Bool = false
+    var details: DailyCatsDetails? = nil
 }
 
 // Both configurations use the same validated data. Gallery snapshots must
@@ -33,13 +88,19 @@ extension CatsWidgetEntry {
              focus: .spending)
     }
 
-    static func read(focus: CatsWidgetFocus) -> Self {
+    static func read(focus: CatsWidgetFocus, custom: Bool, medium: Bool) -> Self {
         let now = Date()
         let group = SnapshotStore.dailyDefaults
         let en = SnapshotStore.isEnglishValue(group?.string(forKey: "widgetLanguage") ?? Locale.preferredLanguages.first)
         let content = DailyWidgetContent.read(group: group, privateMode: focus == .discreet,
                                               now: now, supportedCurrency: CurrencyMinorUnits.isSupported)
-        return Self(date: now, content: content, english: en, focus: focus)
+        let page: DailyCatsPage = medium ? DailyCatsPage.read(group, custom: custom) : .summary
+        let canToggle = DailyCatsPage.canToggle(group, privateMode: focus == .discreet)
+        let details = page == .summary ? nil : DailyCatsDetails.read(
+            group, content: content, now: now, privateMode: focus == .discreet)
+        return Self(date: now, content: content, english: en, focus: focus,
+                    page: page, custom: custom, canToggle: canToggle,
+                    hidden: DailyCatsPage.hidden(group), details: details)
     }
 
     func timeline() -> Timeline<Self> {
@@ -49,7 +110,8 @@ extension CatsWidgetEntry {
         var entries = [self]
         if case .summary = content {
             // Never carry yesterday's actual figures over the day boundary.
-            entries.append(Self(date: next, content: .waiting, english: english, focus: focus))
+            entries.append(Self(date: next, content: .waiting, english: english, focus: focus,
+                                page: page, custom: custom, canToggle: canToggle, hidden: hidden))
         }
         return Timeline(entries: entries, policy: .after(content.refreshDate(now: date, midnight: next)))
     }
@@ -62,10 +124,10 @@ struct StandardCatsProvider: TimelineProvider {
 
     func placeholder(in context: Context) -> Entry { .placeholder() }
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(context.isPreview ? .placeholder() : .read(focus: .spending))
+        completion(context.isPreview ? .placeholder() : .read(focus: .spending, custom: false, medium: context.family == .systemMedium))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        let entry: Entry = context.isPreview ? .placeholder() : .read(focus: .spending)
+        let entry: Entry = context.isPreview ? .placeholder() : .read(focus: .spending, custom: false, medium: context.family == .systemMedium)
         completion(entry.timeline())
     }
 }
@@ -77,8 +139,9 @@ struct StandardCatsWidget: Widget {
                 .containerBackground(for: .widget) { WT.gradient }
         }
         .configurationDisplayName("Daily cats (Standard)")
-        .description("Today’s spending and Smart Check. Tap to review in Meowneys.")
+        .description("Use the arrows on the medium widget for Daily cats, pending, categories and recent transactions.")
         .supportedFamilies([.systemSmall, .systemMedium])
+        .contentMarginsDisabled()
     }
 }
 
@@ -88,10 +151,10 @@ struct CatsWidgetProvider: AppIntentTimelineProvider {
 
     func placeholder(in context: Context) -> Entry { .placeholder() }
     func snapshot(for configuration: Intent, in context: Context) async -> Entry {
-        context.isPreview ? .placeholder() : .read(focus: configuration.focus)
+        context.isPreview ? .placeholder() : .read(focus: configuration.focus, custom: true, medium: context.family == .systemMedium)
     }
     func timeline(for configuration: Intent, in context: Context) async -> Timeline<Entry> {
-        let entry: Entry = context.isPreview ? .placeholder() : .read(focus: configuration.focus)
+        let entry: Entry = context.isPreview ? .placeholder() : .read(focus: configuration.focus, custom: true, medium: context.family == .systemMedium)
         return entry.timeline()
     }
 }
@@ -105,8 +168,9 @@ struct DailyCatsWidget: Widget {
                 .containerBackground(for: .widget) { WT.gradient }
         }
         .configurationDisplayName("Daily cats (Custom)")
-        .description("Today’s spending and Smart Check. Tap to review in Meowneys.")
+        .description("Use the arrows on the medium widget for Daily cats, pending, categories and recent transactions.")
         .supportedFamilies([.systemSmall, .systemMedium])
+        .contentMarginsDisabled()
     }
 }
 
@@ -114,6 +178,7 @@ private struct CatsWidgetContent: View {
     let entry: CatsWidgetEntry
     @Environment(\.redactionReasons) private var redaction
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetContentMargins) private var margins
     private static let logo: UIImage? = {
         guard let path = Bundle.main.url(forResource: "MeowneyLogo-512.png", withExtension: "b64"),
               let bytes = try? Data(contentsOf: path),
@@ -140,7 +205,7 @@ private struct CatsWidgetContent: View {
     private var heading: some View {
         HStack(spacing: 7) {
             if let image = Self.logo {
-                Image(uiImage: image).resizable().scaledToFit().frame(width: 29, height: 29)
+                Image(uiImage: image).resizable().scaledToFit().frame(width: family == .systemMedium ? 22 : 29, height: family == .systemMedium ? 22 : 29)
                     .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
             } else {
                 Image(systemName: "cat.fill").foregroundStyle(gold)
@@ -148,7 +213,25 @@ private struct CatsWidgetContent: View {
             Text("Meowneys").font(.subheadline.bold()).minimumScaleFactor(0.72)
             if family == .systemMedium {
                 Spacer()
-                Text(entry.date, style: .date).font(.caption2).foregroundStyle(WT.muted)
+                if entry.page == .summary || visible == .restricted {
+                    Text(entry.date, style: .date).font(.caption2).foregroundStyle(WT.muted)
+                } else {
+                    Text(entry.page.title(english: entry.english)).font(.caption.bold()).foregroundStyle(WT.muted)
+                }
+                if redaction.contains(.privacy) || entry.focus == .discreet || !entry.canToggle {
+                    Image(systemName: visible == .restricted ? "lock.fill" : "eye.slash")
+                        .foregroundStyle(WT.muted).frame(width: 30, height: 24)
+                        .accessibilityLabel(hint)
+                } else {
+                    Button(intent: DailyCatsMaskIntent(hidden: !entry.hidden, privateMode: entry.focus == .discreet)) {
+                        Image(systemName: entry.hidden ? "eye.slash" : "eye")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(width: 34, height: 25).background(WT.boxFill, in: Capsule())
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(blue)
+                        .accessibilityLabel(entry.hidden ? t("顯示雙貓資料", "Show Daily cats details")
+                                                        : t("隱藏雙貓資料", "Hide Daily cats details"))
+                }
             }
         }.lineLimit(1)
     }
@@ -192,7 +275,11 @@ private struct CatsWidgetContent: View {
     private var hint: String {
         switch visible {
         case .loading: return t("撳入 App 睇總結 ›", "Open summary ›")
-        case .restricted: return t("已隱藏 · 入 App 查看 ›", "Private · Open app ›")
+        case .restricted:
+            if family == .systemMedium && entry.canToggle && entry.hidden && !redaction.contains(.privacy) {
+                return t("已隱藏 · 撳右上角眼仔顯示", "Hidden · Tap the eye to show")
+            }
+            return t("已隱藏 · 入 App 查看 ›", "Private · Open app ›")
         case .unavailable: return t("未能同步 · 入 App 查看 ›", "No shared data · Open app ›")
         case .waiting: return t("打開 App 更新 ›", "Open app to update ›")
         case .summary: return ""
@@ -221,26 +308,121 @@ private struct CatsWidgetContent: View {
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            // Only public branding and fixed help text can appear on a placeholder.
-            heading.unredacted()
-            Spacer(minLength: 0)
-            if case .summary(let digest) = visible {
-                figures(digest).privacySensitive()
-            } else if visible == .loading {
-                preview.unredacted()
-            } else {
+    private func arrow(_ step: Int) -> some View {
+        Button(intent: DailyCatsTurnIntent(step: step, custom: entry.custom)) {
+            Image(systemName: step < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 12, weight: .bold)).frame(width: 46, height: 27)
+                .background(WT.boxFill, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(WT.boxStroke, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel((step < 0 ? t("上一頁，", "Previous, ") : t("下一頁，", "Next, "))
+                            + entry.page.shifted(step).title(english: entry.english))
+    }
+
+    private var navigation: some View {
+        HStack(spacing: 6) {
+            arrow(-1)
+            Spacer(minLength: 2)
+            ForEach(DailyCatsPage.allCases) { page in
+                Capsule().fill(entry.page == page ? WT.blue : Color.white.opacity(0.32))
+                    .frame(width: entry.page == page ? 16 : 6, height: 6)
+                    .accessibilityHidden(true)
+            }
+            Text("\(entry.page.rawValue + 1) / 4").font(.system(size: 11)).foregroundStyle(WT.muted)
+                .accessibilityLabel(entry.page.title(english: entry.english) + " \(entry.page.rawValue + 1) / 4")
+            Spacer(minLength: 2)
+            arrow(1)
+        }
+    }
+
+    private func detailView(_ data: DailyCatsDetails) -> LedgerWidgetView {
+        // Reuse only the two read-only layouts. No widgetPage, queue, or
+        // pending-selection state is shared with the old ledger widget.
+        let categories = data.categories.map {
+            CategoryItem(name: $0.name, nameEn: $0.nameEn, minor: $0.minor)
+        }
+        let recent = data.recent.map {
+            RecentItem(merchant: $0.merchant, minor: $0.minor, date: $0.date,
+                       category: $0.category, categoryEn: $0.categoryEn, direction: $0.direction)
+        }
+        let value = LedgerEntry(date: entry.date, todayExpenseMinor: 0, weekExpenseMinor: 0,
+            pendingCount: 0, monthExpenseMinor: 0, budgetMinor: 0, pendingItems: [],
+            recentItems: SnapshotStore.sanitizedRecent(recent),
+            categories: SnapshotStore.normalizedCategories(categories),
+            page: entry.page.rawValue, pendingIndex: 0, displayCurrency: data.currency,
+            hideBalances: false, isEnglish: entry.english)
+        return LedgerWidgetView(entry: value)
+    }
+
+    @ViewBuilder
+    private func panel(_ digest: MeowneysDailyDigest) -> some View {
+        if family != .systemMedium || entry.page == .summary {
+            figures(digest)
+        } else if let data = entry.details {
+            switch entry.page {
+            case .pending:
                 VStack(alignment: .leading, spacing: 4) {
-                    Image(systemName: visible == .restricted ? "eye.slash" : "checkmark.shield")
-                        .foregroundStyle(blue)
-                    Text(t("雙貓今日總結", "Daily cats")).font(.headline).minimumScaleFactor(0.8)
-                    Text(hint).font(.caption).foregroundStyle(WT.muted).minimumScaleFactor(0.75)
-                }.unredacted()
+                    Text(data.pending == 0 ? t("冇待確認", "Nothing pending")
+                         : t("有 \(data.pending) 筆待確認", "\(data.pending) pending"))
+                        .font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(data.pending == 0 ? t("近 120 日 · 全部入晒帳", "Last 120 days · All caught up")
+                         : t("近 120 日 · 撳入去核對 ›", "Last 120 days · Tap to review ›"))
+                        .font(.caption).foregroundStyle(WT.muted)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            case .categories:
+                detailView(data).categoryPage
+            case .recent:
+                detailView(data).recentList(compact: true)
+            case .summary:
+                figures(digest)
+            }
+        } else {
+            Text(t("打開 App 更新 ›", "Open app to update ›")).font(.caption).foregroundStyle(WT.muted)
+        }
+    }
+
+    private var icon: String {
+        switch entry.page {
+        case .summary: return "cat.fill"
+        case .pending: return "checklist"
+        case .categories: return "chart.pie.fill"
+        case .recent: return "list.bullet.rectangle"
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if case .summary(let digest) = visible {
+            panel(digest).privacySensitive()
+        } else if visible == .loading {
+            preview.unredacted()
+        } else {
+            VStack(alignment: .leading, spacing: family == .systemSmall ? 4 : 2) {
+                Image(systemName: family == .systemSmall ? "eye.slash" : icon)
+                    .font(.system(size: 16)).foregroundStyle(blue).accessibilityHidden(true)
+                Text(entry.page.title(english: entry.english))
+                    .font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(hint).font(.caption).foregroundStyle(WT.muted).lineLimit(1).minimumScaleFactor(0.7)
+            }.unredacted()
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: family == .systemMedium ? 2 : 5) {
+            heading.unredacted()
+            if family == .systemMedium {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                navigation.unredacted()
+            } else {
+                Spacer(minLength: 0)
+                content
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(family == .systemMedium ? EdgeInsets(top: 8, leading: 15, bottom: 8, trailing: 15) : margins)
         .foregroundStyle(WT.cream)
-        .widgetURL(URL(string: "meowneys://" + MeowneysDailyDigest.route))
+        .widgetURL(URL(string: "meowneys://" + entry.page.route))
     }
 }
