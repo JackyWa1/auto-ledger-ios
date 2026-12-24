@@ -141,6 +141,7 @@ enum DataResetter {
         try WarrantyLibrary.shared.erase()
         clearDefaults(defaults)
         if let groupDefaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
+            DailyCatsPage.reset(groupDefaults)
             groupDefaults.removeObject(forKey: MeowneysDailyDigest.storageKey)
             groupDefaults.removeObject(forKey: MeowneysDailyDigest.restrictedKey)
             groupDefaults.set(0, forKey: "widgetTodayExpenseMinor")

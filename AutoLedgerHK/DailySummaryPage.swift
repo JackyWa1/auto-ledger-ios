@@ -123,7 +123,46 @@ struct DailyWidgetGuide: View {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedModelContainer.appGroupID) != nil
     }
 
+    @State private var hideDailyCats = false
+
+    private var dailyGroup: UserDefaults? {
+        shared ? UserDefaults(suiteName: SharedModelContainer.appGroupID) : nil
+    }
+
+    private func setDailyMask(_ value: Bool) {
+        guard let group = dailyGroup else { return }
+        hideDailyCats = value
+        group.set(value, forKey: DailyCatsPage.hideKey)
+        for kind in MeowneysDailyDigest.widgetKinds {
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        }
+        if !value { center.refresh(forceReload: true) }
+    }
+
+    private var widgetPrivacy: some View {
+        Section(t("顯示與私隱", "Display and privacy")) {
+            Toggle(isOn: Binding(get: { hideDailyCats }, set: { setDailyMask($0) })) {
+                Label(t("隱藏雙貓小工具資料", "Hide Daily cats details"),
+                      systemImage: hideDailyCats ? "eye.slash" : "eye")
+            }
+            .disabled(dailyGroup == nil)
+            .accessibilityIdentifier("dailyWidget.hideDetails")
+            if hidden || FeatureStore.hideBalances {
+                Label(t("全 App 已開啟「隱藏結餘」，雙貓小工具會繼續隱藏資料。",
+                        "Hide balances is on. Daily cats stays hidden."), systemImage: "eye.slash")
+            }
+            if locked || FeatureStore.faceIDEnabled {
+                Label(t("已開啟生物辨識鎖。為保障私隱，請解鎖 App 查看帳目。",
+                        "Biometric lock is on. Unlock the app to see your ledger."), systemImage: "lock.fill")
+            }
+            Text(t("中型卡撳左右箭嘴，原地切換今日總結、待確認、本月分類、最近交易。眼仔可切換所有雙貓小工具嘅顯示，包括商戶同金額。自訂版若揀咗「私隱模式」，長按該張卡，去「編輯小工具」改為「支出優先」或「查錯優先」。",
+                   "Use the medium widget arrows for summary, pending, categories and recent. The eye controls visibility for all Daily cats widgets, including merchants and amounts. For a Custom widget set to Private, hold it and choose Edit Widget, then Spending first or Smart Check first."))
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+        }.listRowBackground(Theme.card)
+    }
+
     private func check() {
+        hideDailyCats = DailyCatsPage.hidden(dailyGroup)
         generation += 1
         let id = generation
         let plugins = Bundle.main.builtInPlugInsURL ?? Bundle.main.bundleURL.appendingPathComponent("PlugIns")
@@ -159,12 +198,7 @@ struct DailyWidgetGuide: View {
 
     var body: some View {
         List {
-            Section(t("Meowneys 中型小工具", "Meowneys medium widget")) {
-                Label(t("撳底部頁碼，入 App 左右掃", "Tap the page number to swipe in the app"),
-                      systemImage: "hand.draw.fill")
-                Text(t("主畫面撳 ‹ 或 › 可以直接轉頁。撳中間圓點或頁碼會由同一頁打開 Meowneys，左右掃可以睇支出總覽、待確認、本月分類同最近交易。返主畫面會保留最後睇嘅一頁。", "Use the arrows on your Home Screen, or tap the dots or page number to open that page in Meowneys. Swipe through spending, pending, categories and recent transactions. The widget remembers the last page."))
-                    .font(.footnote).foregroundStyle(Theme.secondaryText)
-            }.listRowBackground(Theme.card)
+            widgetPrivacy
             Section(t("雙貓今日總結", "Daily cats")) {
                 status.font(.headline).accessibilityIdentifier("dailyWidget.status")
                 if installed == .customOnly {
@@ -176,10 +210,6 @@ struct DailyWidgetGuide: View {
                     Text(t("App 讀唔到共用資料夾。請核對 App 同小工具嘅 App Group 簽署權限。你仍然可以喺 App 睇每日總結。",
                            "Shared storage is unavailable. Check App Group signing for the app and extension. Your summary is still available in the app."))
                         .foregroundStyle(Theme.accentLight)
-                } else if hidden || locked || FeatureStore.hideBalances || FeatureStore.faceIDEnabled {
-                    Label(t("已開啟隱藏結餘或生物辨識鎖，小工具會遮住數字。",
-                            "Hide balances or biometric lock is on. The widget hides all figures."),
-                          systemImage: "eye.slash")
                 }
                 Button {
                     center.refresh(forceReload: true)
@@ -203,8 +233,8 @@ struct DailyWidgetGuide: View {
                           "Hold an empty spot on your Home Screen. Tap Edit → Add Widget or +."))
                 step(2, t("搜尋 Meowneys，左右掃到「雙貓今日總結（標準）」，揀小型或中型，再撳「加入小工具」。",
                           "Search for Meowneys. Swipe to Daily cats (Standard), choose small or medium, then tap Add Widget."))
-                step(3, t("標準版會顯示今日支出同待核對數。想隱藏數字或改次序，請加「雙貓今日總結（自訂）」，再長按揀「編輯小工具」。",
-                          "Standard shows spending and review counts. For private mode or a different order, add Daily cats (Custom), then hold it and tap Edit Widget."))
+                step(3, t("中型卡可以撳箭嘴轉頁。想調整總結次序，請加「雙貓今日總結（自訂）」，再長按揀「編輯小工具」。",
+                          "Use the medium widget arrows to change pages. To reorder the summary, add Daily cats (Custom), then hold it and tap Edit Widget."))
             }.listRowBackground(Theme.card)
         }
         .scrollContentBackground(.hidden)
