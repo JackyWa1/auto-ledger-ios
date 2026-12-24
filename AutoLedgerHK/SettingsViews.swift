@@ -424,6 +424,7 @@ private var transactions: [LedgerTransaction]
 @State private var showingAccounts = false
 @AppStorage("warrantyOpenAt") private var warrantyOpenAt = 0.0
 @State private var showingWarranties = false
+@AppStorage(WalletBankPairing.settingKey) private var walletBankPairing = false
 @AppStorage("appLanguage") private var appLanguage = "system"
 // Round7：標籤／訂閱功能關咗，設定頁對應入口一齊收埋。
 @AppStorage("featureTagsEnabled") private var featureTagsEnabled = true
@@ -497,6 +498,14 @@ Image(systemName: "chevron.right")
 .clipShape(RoundedRectangle(cornerRadius: 12))
 }
 .buttonStyle(.plain)
+Toggle(isOn: $walletBankPairing) {
+    VStack(alignment: .leading, spacing: 4) {
+        Label(t("10 秒智能合併", "10-second pairing"), systemImage: "rectangle.on.rectangle")
+        Text(t("同一帳本嘅銀包同銀行通知，10 秒內同幣同額嘅支出會配成一筆。商戶名唔同都可能合併，連續同額付款請核對。", "Pair Wallet and bank expenses in the same ledger within 10 seconds if the currency and amount match. Check consecutive payments, even with different merchants."))
+            .font(.footnote).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+    }
+}
+.accessibilityIdentifier("settings.walletBankPairing")
 NavigationLink {
 SmartCheckView()
 } label: {
@@ -1251,7 +1260,7 @@ Section(t("要留意", "Things to note")) {
 Label(t("只會處理設定好之後新收到嘅訊息，舊訊息唔會自動補入。", "Only messages received after setup are processed — older messages are not imported retroactively."), systemImage: "clock.arrow.circlepath")
 Label(t("銀行 app 嘅 push 通知唔等於 SMS，呢個自動化只睇到「訊息」app 入面嘅訊息。", "A bank app's push notifications are not SMS — this automation only sees messages in the Messages app."), systemImage: "bell.slash")
 Label(t("驗證碼同推廣訊息會被忽略；自動匯入嘅交易會先入待確認隊列。", "Verification codes and promotional messages are ignored; auto-imported transactions go to the pending queue first."), systemImage: "checkmark.shield")
-Label(t("唔好雙重觸發：同一筆消費如果同時有銀行 SMS、銀行 app 通知同錢包點卡，開晒幾個自動化可能會入兩筆。app 會盡量合併重複，但唔保證合得晒——每張卡／每個 app 只揀一個主要觸發（例如用咗錢包點卡嗰張卡，就唔好再將佢銀行 app 加入通知自動化）。", "Avoid double triggers: if one purchase produces a bank SMS, a bank-app notification and a wallet card tap, enabling several automations may record it twice. The app tries to merge duplicates but can't guarantee it — pick one primary trigger per card / app (e.g. for a card already covered by the wallet tap automation, don't also add its bank app to the notifications automation)."), systemImage: "exclamationmark.triangle.fill")
+Label(t("銀包同銀行通知可能重複。可喺「設定 → 自動記帳」開啟「10 秒智能合併」。同額但唔同商戶亦可能配對，請核對。只用一個來源可以減少誤配。", "Wallet and bank alerts can overlap. Enable 10-second pairing in Settings → Auto Logging if needed. Check same-price purchases at different merchants, or use one source to reduce false matches."), systemImage: "exclamationmark.triangle.fill")
 Label(t("銀行訊息原文只儲喺你部 iPhone，自動記帳本身唔會上傳去任何伺服器（AI 自動分類開咗兼解鎖 Gemini 嗰陣，只會傳商戶名去建議分類）。", "The original bank messages stay on your iPhone — auto-logging itself uploads nothing to any server. (With AI auto-classification on and Gemini unlocked, only the merchant name is sent to suggest a category.)"), systemImage: "lock.fill")
 }
 .listRowBackground(Theme.card)
@@ -1512,7 +1521,7 @@ struct ShortcutSetupView: View {
                         Label(t("驗證碼通知會被忽略；唔肯定嘅交易會標記「請核對」。", "Verification-code notifications are ignored; uncertain transactions are flagged \"Please check\"."), systemImage: "checkmark.shield")
                         Label(t("iOS 27 自動化會同步去你其他裝置，但去到嗰邊預設係關閉嘅；換機或者同步之後，要喺「捷徑 → 資料庫 → 自動化」重新開返，同埋確認「執行前確認」係關。", "On iOS 27 automations sync to your other devices but arrive switched off; after switching phones or syncing, turn them back on under \"Shortcuts → Library → Automation\" and check \"Confirm Before Run\" is off."), systemImage: "arrow.triangle.2.circlepath")
                         Label(t("銀行 SMS 亦可以用「訊息」自動化加「匯入銀行訊息」動作，詳情睇設定指南。", "Bank SMS can also use a \"Messages\" automation with the \"Import Bank Message\" action — see the setup guide for details."), systemImage: "message.fill")
-Label(t("唔好雙重觸發：同一筆 Apple Pay／拍卡消費，錢包點卡同銀行 app 通知（甚至銀行 SMS）可以同時觸發，開晒可能會入兩筆。app 會盡量合併重複，但商戶名寫法唔同／時間差太遠就未必合得晒。每張卡／每個 app 只揀一個主要觸發：用咗錢包點卡，就將嗰間銀行 app 由通知自動化名單移除（或者唔用點卡、淨用通知）；八達通增值同理，唔好通知同點卡一齊開。入咗重複嗰陣，喺待確認撳 ✕ 掉走多嗰筆就得。", "Avoid double triggers: one Apple Pay / card-tap purchase can fire both the wallet tap and the bank-app notification (or even a bank SMS) automations, and enabling all of them may record it twice. The app tries to merge duplicates, but different merchant spellings or a long time gap can defeat it. Pick one primary trigger per card / app: if you use the wallet tap automation, remove that bank's app from the notifications automation (or skip the tap and use notifications only); same for Octopus top-ups — don't enable both. If a duplicate does get in, tap ✕ on the extra pending item to discard it."), systemImage: "exclamationmark.triangle.fill")
+Label(t("銀包同銀行通知可能重複。可喺「設定 → 自動記帳」開啟「10 秒智能合併」。同額但唔同商戶亦可能配對，請核對。只用一個來源可以減少誤配。", "Wallet and bank alerts can overlap. Enable 10-second pairing in Settings → Auto Logging if needed. Check same-price purchases at different merchants, or use one source to reduce false matches."), systemImage: "exclamationmark.triangle.fill")
                         Label(t("銀行訊息原文只儲喺你部 iPhone，自動記帳本身唔會上傳去任何伺服器（AI 自動分類開咗兼解鎖 Gemini 嗰陣，只會傳商戶名去建議分類）。", "The original bank messages stay on your iPhone — auto-logging itself uploads nothing to any server. (With AI auto-classification on and Gemini unlocked, only the merchant name is sent to suggest a category.)"), systemImage: "lock.fill")
                     }
                     .listRowBackground(Theme.card)

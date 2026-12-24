@@ -2056,7 +2056,9 @@ extension TransactionImporter {
                 ? .transport
                 : BankMessageParser.category(merchant: finalMerchant, message: directionText),
             cardLast4: cardText.flatMap { BankMessageParser.cardLast4(fromCardText: $0) },
-            sender: appText,
+            // A card-tap automation can supply a card but no notification app.
+            sender: appText ?? (combined.isEmpty && cardText != nil && !isOctopusTopUp
+                && UserDefaults.standard.bool(forKey: WalletBankPairing.settingKey) ? "Wallet" : nil),
             rawMessage: rawParts.isEmpty ? nil : rawParts.joined(separator: "\n"),
             fingerprint: fingerprint,
             legacyFingerprint: legacyFingerprint,
@@ -2817,7 +2819,9 @@ extension TransactionImporter {
     /// 唔合併（係真重複消費）。訂閱路徑只認真・自動產生指紋嗰邊，
     /// 合併後帶備註標記嘅 keeper 唔可以再食同日第二筆同額扣款。
     @MainActor
-    static func mergeDuplicateIfNeeded(context: ModelContext, candidate: LedgerTransaction) -> ImportOutcome? {
+    static func mergeDuplicateIfNeeded(
+        context: ModelContext, candidate: LedgerTransaction, store: UserDefaults = .standard
+    ) -> ImportOutcome? {
         // Round53 fuzz3：零／負金額（損壞匯入／規則）唔合併——
         // 以前 legacy／跨來源／八達通路徑冇金額下限，零元
         // candidate 可以合併入同商戶零元紀錄兼升級狀態。
@@ -2863,6 +2867,23 @@ extension TransactionImporter {
         // 10:00 嗰筆留低變重複待確認。距離相同先至待確認行先
         // （合併入待確認唔會靜默改已確認帳目），再用 fingerprint
         // 做穩定 tie-break。
+        let pairingEnabled = store.bool(forKey: WalletBankPairing.settingKey)
+            && candidate.source == .shortcut && candidate.direction == .expense
+            && !CurrencyMinorUnits.normalizedCode(candidate.currencyCode).isEmpty
+            && !isRecurringGenerated(candidate) && !hasRecurringFingerprint(candidate)
+        // Check all owners before nearest-first matching. A newer purchase
+        // may be closer to a replayed notification than its original partner.
+        if pairingEnabled {
+            let owners = WalletBankPairing.replayOwners(for: candidate.fingerprint, store: store)
+            if !owners.isEmpty && fetched.contains(where: {
+                !$0.isTrashed && $0.direction == .expense && $0.source == .shortcut
+                    && $0.amountMinor == candidate.amountMinor
+                    && FeatureStore.ledgerMatches($0.ledgerName, candidate.ledgerName)
+                    && CurrencyMinorUnits.normalizedCode($0.currencyCode)
+                        == CurrencyMinorUnits.normalizedCode(candidate.currencyCode)
+                    && WalletBankPairing.contains($0, in: owners)
+            }) { return .duplicate }
+        }
         let recent = fetched.sorted { first, second in
             let firstInterval = abs(first.createdAt.timeIntervalSince(candidate.createdAt))
             let secondInterval = abs(second.createdAt.timeIntervalSince(candidate.createdAt))
@@ -3094,7 +3115,17 @@ extension TransactionImporter {
             let octopusTopUpMerge = octopusTopUpPair
                 && !sameSender
                 && (crossSource || expenseTransferPair)
-            if legacyMerge || crossSourceMerge || octopusTopUpMerge || subscriptionMerge {
+            let walletBankPair = pairingEnabled && sameDirection && existing.source == .shortcut
+                && !existingGenerated && !hasRecurringFingerprint(existing)
+                && WalletBankPairing.isPair(existingSender, candidateSender)
+                && !isOctopusTopUpRecord(existing) && !isOctopusTopUpRecord(candidate)
+            if walletBankPair && noteHasMarker(existing.note, WalletBankPairing.marker) {
+                // A later genuine same-price purchase needs its own partner.
+                continue
+            }
+            let regularMerge = legacyMerge || crossSourceMerge || octopusTopUpMerge || subscriptionMerge
+            let amountOnly = walletBankPair && interval <= WalletBankPairing.window && !regularMerge
+            if regularMerge || amountOnly {
                 // Round37：合併前 existing 嘅核對標記先記低——下面
                 // 商戶／方向升級會清走標記，但「繼承已確認」要跟
                 // 合併前狀態判，唔好俾升級順手繞過核對（見
@@ -3222,7 +3253,11 @@ extension TransactionImporter {
                 // 靠合併將 existing 升級做已確認兼清走核對標記——
                 // 自動確認而家唔會產生呢種 candidate，但舊資料／其他
                 // 路徑造出嚟嗰陣要守住，唔好俾合併變成繞過核對嘅後門。
-                if MergeConfirmPolicy.canInheritConfirmed(
+                if amountOnly {
+                    // A match relying on price and timing must never auto-confirm
+                    // a pending item. Keep previously confirmed records confirmed.
+                    if existing.status == .pending { existing.needsReview = true }
+                } else if MergeConfirmPolicy.canInheritConfirmed(
                     existingNeedsReview: existingNeedsReviewBeforeMerge,
                     candidateStatus: candidate.status,
                     candidateNeedsReview: candidate.needsReview) {
@@ -3248,8 +3283,15 @@ extension TransactionImporter {
                 if !noteHasMarker(existing.note, "已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
                 }
+                if walletBankPair {
+                    existing.note += "・" + WalletBankPairing.marker
+                    if amountOnly { existing.note += "・" + WalletBankPairing.reviewMarker }
+                }
                 do {
                     try context.save()
+                    if walletBankPair {
+                        WalletBankPairing.remember(existing, candidate, store: store)
+                    }
                 } catch {
                     // Round37：合併 save 失敗唔可以照回 duplicate——
                     // existing 嘅改動留喺 context，下一次任何 save

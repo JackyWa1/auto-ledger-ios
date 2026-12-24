@@ -45,7 +45,7 @@ enum DeepLinkPolicy {
         let path = url.path
         guard path.isEmpty || path == "/" else { return nil }
         guard let host = url.host?.lowercased(),
-              allowedHosts.contains(host) else { return nil }
+              allowedHosts.contains(host) || LedgerSwipePage(route: host) != nil else { return nil }
         return host
     }
 

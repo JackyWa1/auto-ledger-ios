@@ -159,6 +159,12 @@ struct DailyWidgetGuide: View {
 
     var body: some View {
         List {
+            Section(t("Meowneys 中型小工具", "Meowneys medium widget")) {
+                Label(t("撳底部頁碼，入 App 左右掃", "Tap the page number to swipe in the app"),
+                      systemImage: "hand.draw.fill")
+                Text(t("主畫面撳 ‹ 或 › 可以直接轉頁。撳中間圓點或頁碼會由同一頁打開 Meowneys，左右掃可以睇支出總覽、待確認、本月分類同最近交易。返主畫面會保留最後睇嘅一頁。", "Use the arrows on your Home Screen, or tap the dots or page number to open that page in Meowneys. Swipe through spending, pending, categories and recent transactions. The widget remembers the last page."))
+                    .font(.footnote).foregroundStyle(Theme.secondaryText)
+            }.listRowBackground(Theme.card)
             Section(t("雙貓今日總結", "Daily cats")) {
                 status.font(.headline).accessibilityIdentifier("dailyWidget.status")
                 if installed == .customOnly {

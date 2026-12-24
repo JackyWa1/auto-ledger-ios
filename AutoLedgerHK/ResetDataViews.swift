@@ -20,6 +20,7 @@ enum DataResetter {
     ]
 
     static let resetKeys: [String] = [
+        WalletBankPairing.settingKey, WalletBankPairing.cacheKey,
         "smartCheckV1", "smartCheckOpenAt", "warrantyOpenAt", MeowneysDailyDigest.reminderKey,
         "learnedMerchantMap", "allTags", "transactionTags", "cardAccountMap",
         "hideBalances", "displayCurrency", "overBudgetAlertsEnabled", "dateFormat",
@@ -162,6 +163,9 @@ enum DataResetter {
             groupDefaults.set("[]", forKey: "widgetRecentItemsJSON")
             groupDefaults.set("[]", forKey: "widgetCategoriesJSON")
             groupDefaults.removeObject(forKey: "widgetQueuedActionsJSON")
+            // Clear any unused appearance settings left by 4.1.212.
+            groupDefaults.removeObject(forKey: "ledgerWidgetLook")
+            groupDefaults.removeObject(forKey: "ledgerWidgetChoosingLook")
             groupDefaults.set(0, forKey: "widgetPage")
             groupDefaults.set(0, forKey: "widgetPendingIndex")
             groupDefaults.set(false, forKey: "widgetOpenAdd")

@@ -1616,12 +1616,9 @@ struct WidgetPageIntent: AppIntent {
         let page = min(3, max(0, d.map {
             SnapshotStore.snapshotInt($0, key: "widgetPage")
         } ?? 0))
-        // 循環切換：最後一頁再撳右返第一頁，唔好有撳咗冇反應嘅箭咀。
-        // Round43 fuzz：delta 係 intent 參數，先 mod 4 再加——
-        // 以前 page + delta，delta = Int.max（捷徑／損壞
-        // 參數）直接 overflow crash 個 widget extension。
-        let step = ((delta % 4) + 4) % 4
-        d?.set((page + step) % 4, forKey: "widgetPage")
+        if let d, let current = LedgerSwipePage(rawValue: page) {
+            current.shifted(delta).remember(in: d)
+        }
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
@@ -1879,16 +1876,23 @@ struct LedgerWidgetView: View {
             }.buttonStyle(.plain).foregroundStyle(WT.cream)
                 .accessibilityLabel(t("上一頁", "Previous page"))
             Spacer()
-            HStack(spacing: 5) {
-                ForEach(0..<4, id: \.self) { i in
-                    Capsule()
-                        .fill(i == entry.page ? WT.blue : Color.white.opacity(0.3))
-                        .frame(width: i == entry.page ? 16 : 6, height: 6)
+            if let page = LedgerSwipePage(rawValue: entry.page), let destination = page.url {
+                Link(destination: destination) {
+                    HStack(spacing: 5) {
+                        ForEach(LedgerSwipePage.allCases) { item in
+                            Capsule()
+                                .fill(item == page ? WT.blue : Color.white.opacity(0.3))
+                                .frame(width: item == page ? 16 : 6, height: 6)
+                        }
+                        Text("\(page.rawValue + 1) / 4")
+                            .font(.system(size: 10)).foregroundStyle(WT.muted)
+                    }
+                    .frame(minWidth: 90, minHeight: 26)
+                    .contentShape(Rectangle())
                 }
+                .accessibilityLabel(t("第 \(page.rawValue + 1) 頁，共 4 頁，開啟左右掃頁",
+                                      "Page \(page.rawValue + 1) of 4, open swipe view"))
             }
-            Text("\(entry.page + 1) / 4").font(.system(size: 10)).foregroundStyle(WT.muted)
-                .accessibilityLabel(t("第 \(entry.page + 1) 頁，共 4 頁",
-                                      "Page \(entry.page + 1) of 4"))
             Spacer()
             // 「下一筆」同下一頁箭咀要同時存在：以前待確認多過一筆嗰陣
             // 右箭咀俾「下一筆」取代，分類／最近兩頁完全去唔到。

@@ -441,6 +441,24 @@ enum BankMessageParser {
             return (.ignored(reason: AppLanguage.text("似係額度／還款開始／到場繳付／價格提示／指示待成交／分期申請狀態通知，未有實際交易，已忽略", "Looks like a credit-limit / repayment-start / pay-on-arrival / price-drop / pending-order / installment-application notice — ignored")), .failedOrDue)
         }
 
+        // Preserve the original fingerprint. A discount alone must also block
+        // fallback to the separate Shortcuts amount field.
+        let offer = retailNotice(message)
+        let retailReceipt: Bool
+        let offerIgnored = AppLanguage.text(
+            "只見到推廣或減價，未見實際交易金額，已忽略",
+            "Price offer without a separate transaction amount — ignored")
+        switch offer {
+        case .promotion:
+            return (.ignored(reason: offerIgnored), .promo)
+        case .receipt(let cleaned):
+            retailReceipt = true
+            message = cleaned
+            lower = cleaned.lowercased()
+        case .other:
+            retailReceipt = false
+        }
+
         // 2. 推廣／廣告訊息（v4.1.8 加強）：有推廣訊號（禮遇／優惠期／價值高達／
         // 條款及細則／親臨門市／數量有限／送完即止／查詢…取消 footer／短連結等）
         // 而且冇強交易字眼（付款成功／已扣賬／簽賬／交易成功／入賬…），成條忽略，
@@ -451,7 +469,7 @@ enum BankMessageParser {
         // Round21：商業登記費／廣告費／推廣費係自由工作開支簡寫，
         // 入面嘅「登記／廣告／推廣」唔係推廣訊號；推廣訊號少過
         // 兩組嗰陣唔好成條吞咗（真推廣文案通常多組訊號）。
-        if isPromoMessage(lower),
+        if !retailReceipt, isPromoMessage(lower),
            !containsAny(lower, explicitCompletedTransactionKeywords),
            !isGigExpenseShorthand(lower),
            // Round25：婚姻登記費／結婚註冊費簡寫入面嘅「登記」
@@ -746,6 +764,7 @@ enum BankMessageParser {
             }
         }
         guard var best = bestCandidate else {
+            if retailReceipt { return (.ignored(reason: offerIgnored), .promo) }
             return (.ignored(reason: AppLanguage.text("搵唔到有貨幣標記嘅金額", "No amount with a currency marker found")), .noAmount)
         }
         // v4.1.199 rebuild：只移植 193 券額 + 195 金額選擇，
@@ -1002,6 +1021,11 @@ enum BankMessageParser {
         // 5. 方向：支出 vs 收入／退款。用離最佳金額最近嘅方向詞決定。
         var (direction, directionAmbiguous, nearestIncomeDistance, _) =
             detectDirection(lower: lower, amountRange: best.range)
+        if retailReceipt, directionAmbiguous, nearestIncomeDistance == nil,
+           containsAny(lower, ["實付", "實際支付", "實際付款", "已支付", "支付成功"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
         // CI 修復：記低最近方向詞嘅原始判斷，尾段守衛用嚟擋
         // 「遠處退款／回贈字眼經分類覆寫拗走貼金額嘅支出」。
         let nearestDirection = direction
@@ -4337,7 +4361,11 @@ enum BankMessageParser {
                 "Message shows both processing and deducted wording — please check"))
         }
         // 7. 其他不確定因素。
-        if best.currencyAmbiguous {
+        // The receipt-label rewrite inserts HK$ before bare numbers. A sale
+        // receipt saying only "實付 82 元" still needs a currency check.
+        if best.currencyAmbiguous || (retailReceipt && trimmedMessage.range(
+            of: #"(?:實付|實際支付|實際付款)\s*:?\s*[0-9,]+(?:\.[0-9]+)?\s*元"#,
+            options: .regularExpression) != nil) {
             reviewReasons.append(AppLanguage.text("貨幣符號有歧義（例如 ¥ / 元）", "Currency symbol is ambiguous (e.g. ¥ / 元)"))
         }
         if best.assumedCurrency {
@@ -4456,6 +4484,75 @@ enum BankMessageParser {
             hkdMinor: equivalentHKDMinor
         )
         return (.transaction(parsed), nil)
+    }
+
+    // 4.1.211. A price reduction describes an offer, not a money movement.
+    // Never block an entire app. Work on the normalized notification only.
+    private enum RetailNotice {
+        case other
+        case promotion
+        case receipt(String)
+    }
+
+    private static func retailNotice(_ message: String) -> RetailNotice {
+        // Match after simplified Chinese and full-width folding. Ignore invisible
+        // separators in marketing copy without changing stored text or dedup keys.
+        guard containsAny(message, ["降", "減", "省", "領券", "券後", "拼單", "下單", "搶購"]) else {
+            return .other
+        }
+        let text = message.replacingOccurrences(
+            of: #"[\u200B\u200C\u200D\u2060\uFEFF]"#, with: "", options: .regularExpression)
+        let priceCut = #"(?:直\s*降|立\s*減|即減|已省|可省|降價(?:提醒|通知|了|至)?"#
+            + #"|(?:已|價格|商品|現價)降至|領券(?:再減|可減|減)?|券後(?:價|僅需|只要)"#
+            + #"|(?:拼單|下單|搶購)(?:即省|可省|能省|省|僅需|只需|只要|價)"#
+            + #"|(?:現在|立即)(?:下單|拼單|搶購))"#
+        guard text.range(of: priceCut, options: .regularExpression) != nil else {
+            return .other
+        }
+
+        // Remove only advertised prices and savings before normal candidate
+        // scoring. Preserve a separate paid / refunded sum, in either order.
+        let money = #"(?:HK\$|HKD|CNY|RMB|USD|US\$|港幣|人民幣|[$¥￥])?\s*[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?\s*(?:港元|元|塊)?"#
+        let label = "(?:(?:乘車|下單|拼單)?" + priceCut
+            + #"|原價|劃線價|現價|僅需|只需|只要|節省|低至|滿額?|折扣前)"#
+        // A repurchase nudge can quote a genuine but old payment in full.
+        let current = text.replacingOccurrences(
+            of: #"(?:上次|上一次|上一筆|上回|上筆)(?!退款)[^,，。;；\n]{0,48}?(?:已付[款]?|付款成功|支付成功|已支付|實付|實際支付)\s*:?\s*"# + money,
+            with: " ", options: [.regularExpression, .caseInsensitive])
+        let unpriced = current.replacingOccurrences(
+            of: label + #"\s*(?:[:為]|高達|最多|約|了)?\s*"# + money, with: " ",
+            options: [.regularExpression, .caseInsensitive])
+        // Allow the existing rail recognizer to verify the fare and the full
+        // balance sentence before removing non-charge amounts.
+        if unpriced.contains("鐵路") {
+            let fare = unpriced.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            if walletRailNotice(fare, original: message) != nil { return .receipt(fare) }
+        }
+        let cleaned = unpriced.replacingOccurrences(
+            of: #"(?:可用餘額|餘額|結餘|可用額度)\s*(?:降至|為|是|:)?\s*[-−]?\s*"# + money,
+            with: " ", options: [.regularExpression, .caseInsensitive])
+        // "付款成功後再減" is an incentive for a future purchase.
+        let evidence = cleaned.lowercased().replacingOccurrences(
+            of: #"(?:付款|支付|交易|退款|下單)成功\s*(?:後|后|即可|即享|即送|即返|可得|可享|可領|再減|才可|就送|有機會)|(?:預計|預估|低至|券後|下單|拼單|到手|模擬)\s*(?:實付|實際支付|實際付款)"#,
+            with: " ", options: .regularExpression)
+        // A quoted net price alone is weaker evidence than a completed debit.
+        // Treat "實際支付" like "實付" when checking conditional offers.
+        let settled = evidence.replacingOccurrences(of: "實際支付", with: " ")
+        let completed = containsAny(settled, explicitCompletedTransactionKeywords)
+            || containsAny(evidence, ["已支付", "支付成功", "成功支付", "已消費",
+                                      "扣款成功", "退款已到賬", "退款已到帳", "退款已完成",
+                                      "已收到退款", "退款到賬", "退款到帳", "退款已入賬",
+                                      "已收妥", "amount paid", "was charged"])
+            || isCompletedSpendWithPromoTail(evidence) || isOctopusFare(evidence)
+        let paidLine = evidence.range(of: #"(?:實付|實際支付|實際付款)\s*:?\s*"# + money,
+                                      options: [.regularExpression, .caseInsensitive]) != nil
+        let solicitation = containsAny(text, ["立即下單", "現在下單", "立即拼單", "現在拼單",
+                                              "領券", "券後", "低至", "搶購", "預計", "預估"])
+        let conditional = text.range(
+            of: #"(?:支付|付款|交易)成功\s*(?:後|后|即可|即享|可享|可領)|(?:如果|若|如能|只要)\s*(?:支付|付款)"#,
+            options: .regularExpression) != nil
+        guard completed || (paidLine && !solicitation && !conditional) else { return .promotion }
+        return .receipt(cleaned)
     }
 
     private static func failedPaymentStatus(_ text: String) -> Bool {
