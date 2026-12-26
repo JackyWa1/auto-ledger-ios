@@ -121,6 +121,42 @@ final class Round7CaptureIntentTests: XCTestCase {
         XCTAssertEqual(topUp?.destinationAccount, "八達通")
     }
 
+    func testShortcutMerchantSkipsNoticeFieldsInAllPositions() {
+        let statusFields = [
+            "退款 HK$38.00 已退回你的戶口", "退款申請 HK$100 已受理", "已退回 HKD 38 至你的戶口",
+            "退款 HK$38.00 已完成", "可用餘額 HK$1,889.00", "已收到退款 HK$38.00",
+            "付款成功 HK$38.00", "HK$38.00 付款成功", "已付款 HK$38.00",
+            "信用卡付款通知", "信用卡交易通知", "扣款成功", "已讀取卡", "交易通知",
+            "付款成功", "退款已到賬", "信用卡 •••• 1234", "Visa •••• 1234",
+            "Card ending 1234", "卡號末四位 1234", "Refund HKD 38 credited",
+            "Payment successful HKD 38.00", "Available balance HK$1,889.00",
+            "Credit card transaction", "Debit card payment", "ＲＥＦＵＮＤ ＨＫＤ ３８ credited",
+            "退\u{200B}款申請 HK$100 已受理", "支付成功 CNY 38", "退款已到账 CNY 38"
+        ]
+        for raw in statusFields {
+            let merchant = TransactionImporter.shortcutMerchant(
+                merchant: raw, name: raw, title: raw, subtitle: "小米食堂", app: "銀包")
+            XCTAssertEqual(merchant, "小米食堂", raw)
+            let unknown = TransactionImporter.shortcutMerchant(
+                merchant: nil, name: nil, title: "Wallet", subtitle: raw, app: "Wallet")
+            XCTAssertEqual(unknown, BankMessageParser.unknownMerchant, raw)
+        }
+    }
+
+    func testShortcutMerchantPreservesGenuineNumericAndMixedNames() {
+        for name in ["759", "7-11", "元氣壽司", "HK$68 麥當勞", "$12 Shop", "A-1 Bakery",
+                     "香港01", "iPhone 17 Store", "Moxie", "Wallette", "Visa Pizza",
+                     "八方雲集", "居酒屋 1234", "退款便利店", "信用卡優惠中心", "交易廣場"] {
+            XCTAssertEqual(TransactionImporter.shortcutMerchant(
+                merchant: name, name: "第二候選", title: "付款成功", subtitle: nil, app: "Wallet"), name)
+        }
+        XCTAssertEqual(TransactionImporter.shortcutMerchant(
+            merchant: nil, name: "7-11", title: "已付款 HK$7.00", subtitle: nil, app: nil), "7-11")
+        XCTAssertEqual(TransactionImporter.shortcutMerchant(
+            merchant: "小米食堂", name: nil, title: "帳戶通知", subtitle: "可用餘額 HK$450", app: nil),
+            "小米食堂")
+    }
+
     func testR7ShortcutMerchantFallback() {
         // Title=銀包、Body 未知商戶＋金額（兩行）：以前商戶變「銀包」。
         XCTAssertEqual(
@@ -241,6 +277,20 @@ final class Round7CaptureIntentTests: XCTestCase {
         FeatureStore.autoConfirmThresholdHKD = 0
         XCTAssertFalse(FeatureStore.shouldAutoConfirm(
             merchant: "阿婆麵家", amountMinor: 100, currencyCode: "HKD"))
+    }
+
+    func testShortcutUsesReviewFlagFromSavedRow() {
+        let row = txn(Date(timeIntervalSince1970: 1_797_000_000))
+        row.needsReview = true
+        let result = ImportOutcome.saved(row, summary: "Demo")
+        XCTAssertEqual(result, .inserted(summary: "Demo", needsReview: true, autoConfirmed: false))
+        XCTAssertTrue(result.shortcutDialogText.contains("請核對"))
+        row.needsReview = false
+        XCTAssertEqual(ImportOutcome.saved(row, summary: "Demo"),
+                       .inserted(summary: "Demo", needsReview: false, autoConfirmed: false))
+        row.status = .confirmed
+        XCTAssertEqual(ImportOutcome.saved(row, summary: "Demo"),
+                       .inserted(summary: "Demo", needsReview: false, autoConfirmed: true))
     }
 
     func testR7AutoConfirmedDialogAndNotification() {

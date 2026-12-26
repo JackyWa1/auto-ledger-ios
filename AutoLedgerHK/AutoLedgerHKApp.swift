@@ -67,9 +67,15 @@ struct AutoLedgerHKApp: App {
             }
             .modifier(DailyReminderSync())
             .modifier(WarrantyReminderSync())
+            .onChange(of: faceIDEnabled) { _, enabled in
+                if enabled { NotificationHelper.clearDeliveredAmountNotifications() }
+            }
             .onChange(of: faceIDEnabled || hideBalances, initial: true) { _, restricted in
                 // The ledger monitor is unmounted while locked.
-                if restricted { DailyCheckCenter.shared.clearWidget() }
+                if restricted {
+                    WidgetSnapshot.conceal()
+                    DailyCheckCenter.shared.clearWidget()
+                }
             }
             .onOpenURL { url in
                 // Round6：widget 深連結白名單驗證（meowneys://

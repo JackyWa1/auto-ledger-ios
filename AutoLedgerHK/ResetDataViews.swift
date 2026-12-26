@@ -20,11 +20,13 @@ enum DataResetter {
     ]
 
     static let resetKeys: [String] = [
-        WalletBankPairing.settingKey, WalletBankPairing.cacheKey,
+        WalletBankPairing.settingKey, WalletBankPairing.cacheKey, LedgerWidgetPrivacy.localScopeKey,
         "smartCheckV1", "smartCheckOpenAt", "warrantyOpenAt", MeowneysDailyDigest.reminderKey,
         "learnedMerchantMap", "allTags", "transactionTags", "cardAccountMap",
         "hideBalances", "displayCurrency", "overBudgetAlertsEnabled", "dateFormat",
         "showTransactionTime", "appearance", "notificationsEnabled",
+        LedgerOptions.purchasePreview, LedgerOptions.reviewHints,
+        LedgerOptions.pendingFilters, LedgerOptions.holdDuplicates, LedgerOptions.starryCats,
         "captureNotificationsEnabled", "featureTagsEnabled", "featureNotesEnabled",
         "featureDailyNotesEnabled", "featureCalendarEnabled", "featureBudgetEnabled",
         "featureSubscriptionsEnabled", "aiAutoClassifyEnabled", "openingBalances",
@@ -141,6 +143,8 @@ enum DataResetter {
         try WarrantyLibrary.shared.erase()
         clearDefaults(defaults)
         if let groupDefaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
+            groupDefaults.removeObject(forKey: LedgerWidgetPrivacy.revisionKey)
+            groupDefaults.removeObject(forKey: LedgerWidgetPrivacy.readyKey)
             DailyCatsPage.reset(groupDefaults)
             groupDefaults.removeObject(forKey: MeowneysDailyDigest.storageKey)
             groupDefaults.removeObject(forKey: MeowneysDailyDigest.restrictedKey)

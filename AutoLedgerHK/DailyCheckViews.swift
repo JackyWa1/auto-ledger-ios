@@ -135,6 +135,11 @@ final class DailyCheckCenter: ObservableObject {
             removeSharedData(forceReload: forceReload)
             return
         }
+        // A Daily cats update must not revive the previous ledger's
+        // merchant lists under a new currency while its tab is off screen.
+        if WidgetSnapshot.prepareScope(in: group) {
+            WidgetCenter.shared.reloadTimelines(ofKind: LedgerWidgetPrivacy.kind)
+        }
         // The ledger tab might never have appeared on this launch. Publish all
         // required metadata together before asking WidgetKit for a new timeline.
         let language = AppLanguage.isEnglish ? "en" : "zh-Hant"
@@ -143,8 +148,8 @@ final class DailyCheckCenter: ObservableObject {
         let panels = details.flatMap { try? encoder.encode($0) }
         if !forceReload,
            group.data(forKey: DailyCatsDetails.key) == panels,
-           group.object(forKey: MeowneysDailyDigest.restrictedKey) as? Bool == false,
-           group.object(forKey: "widgetHideBalances") as? Bool == false,
+           LedgerWidgetPrivacy.flag(group, MeowneysDailyDigest.restrictedKey) == false,
+           LedgerWidgetPrivacy.flag(group, "widgetHideBalances") == false,
            group.string(forKey: "widgetDisplayCurrency") == aggregate.currency,
            group.string(forKey: "widgetLanguage") == language,
            let saved = group.data(forKey: MeowneysDailyDigest.storageKey),
@@ -232,6 +237,7 @@ struct SmartCheckDestination: ViewModifier {
 }
 
 struct DailyCheckHomeCard: View {
+    @AppStorage(LedgerOptions.starryCats) private var starryCats = false
     // Keep presentation state local to this row. Changing it doesn't rerun
     // the ledger's widget signature, month grouping or navigation handlers.
     @State private var showingSummary = false
@@ -249,7 +255,13 @@ struct DailyCheckHomeCard: View {
             showingSummary = true
         } label: {
             HStack(spacing: 12) {
-                MeowneyLogoAvatar(size: 42)
+                if starryCats {
+                    Image(systemName: "moon.stars.fill").font(.title3)
+                        .foregroundStyle(StarryPalette.gold).frame(width: 42, height: 42)
+                        .background(StarryPalette.sky, in: Circle()).accessibilityHidden(true)
+                } else {
+                    MeowneyLogoAvatar(size: 42)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t("雙貓每日總結", "Daily cat summary"))
                         .font(.caption.bold()).foregroundStyle(Theme.secondaryText)
@@ -263,7 +275,7 @@ struct DailyCheckHomeCard: View {
                              ? t("有 \(value.openChecks) 項待核對", "\(value.openChecks) to review")
                              : t("暫時冇項目要核對", "Nothing to review"))
                             .font(.headline)
-                            .foregroundStyle(value.openChecks > 0 ? Theme.accentLight : Theme.text)
+                            .foregroundStyle(value.openChecks > 0 ? (starryCats ? StarryPalette.lavender : Theme.accentLight) : Theme.text)
                         let total = value.spending.map { LedgerFormat.display($0) } ?? "—"
                         Text(t("今日 \(value.entries) 筆 · 已確認支出 \(total)",
                                "\(value.entries) today · Confirmed spending \(total)"))
@@ -299,6 +311,7 @@ struct DailyCheckHomeCard: View {
 struct DailyCatSummary: View {
     let digest: MeowneysDailyDigest
     let open: Int
+    var starryCats = false
     @AppStorage("appLanguage") private var language = "system"
     private func t(_ zh: String, _ en: String) -> String { AppLanguage.text(zh, en, code: language) }
 
@@ -316,12 +329,12 @@ struct DailyCatSummary: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            line(t("艾路", "Ai Lo"), spending, Color.orange)
+            line(t("艾路", "Ai Lo"), spending, starryCats ? StarryPalette.gold : Color.orange)
             line(t("伊路", "Yi Lo"),
                  open > 0 ? t("有 \(open) 項待核對，喺「智能查錯」可以逐筆睇。",
                               "\(open) to review. See each item in Smart Check.")
                           : t("暫時冇發現要核對嘅項目。", "Nothing to review right now."),
-                 Theme.accentLight)
+                 starryCats ? StarryPalette.ice : Theme.accentLight)
         }
     }
 

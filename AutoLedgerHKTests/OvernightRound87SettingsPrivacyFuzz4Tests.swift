@@ -176,4 +176,43 @@ final class OvernightRound87SettingsPrivacyFuzz4Tests: XCTestCase {
         XCTAssertFalse(DataResetter.isConfirmationValid("RESET!"))
         XCTAssertFalse(DataResetter.isConfirmationValid("清 空"))
     }
+
+    func testMaskedAmountsWithBankSpacingSignsAndDirectionMarks() {
+        for text in ["HK$1\u{202F}234.50", "HKD 1\u{00A0}234.50",
+                     "1\u{2009}234.50 港元", "H\u{200B}KD 18.20", "15.80\u{2066}HKD",
+                     "HK$1\u{200B}8.20", "USD +9.30", "HKD ＋１２８．５０",
+                     "港\u{200E}幣一百二十八", "HK$ 1\u{202F}000\u{202F}000.40"] {
+            assertNoLeak(text)
+            XCTAssertEqual(FeatureStore.maskedText(text, hideBalances: false), text)
+        }
+        XCTAssertEqual(FeatureStore.maskedText("HK$15.80 · 今日 2 筆", hideBalances: true),
+                       "**** · 今日 2 筆")
+        XCTAssertEqual(FeatureStore.maskedText("👩‍💻 第 2 筆", hideBalances: true), "👩‍💻 第 2 筆")
+        XCTAssertFalse(FeatureStore.maskedRawMessageText("港\u{2067}幣一百二十八", hideBalances: true)
+            .contains("一百"))
+    }
+
+    func testMaskedRawJoinersAfterDigitDoNotExposeTheDigit() {
+        for mark in ["\u{200D}", "\u{034F}", "\u{FE0F}"] {
+            let text = "👩‍💻 · 1" + mark + "\u{202F}234.50" + mark + " HKD"
+            let hidden = FeatureStore.maskedRawMessageText(text, hideBalances: true)
+            XCTAssertTrue(hidden.hasPrefix("👩‍💻 · "))
+            XCTAssertFalse(hidden.unicodeScalars.contains(where: CharacterSet.decimalDigits.contains))
+            XCTAssertEqual(FeatureStore.maskedRawMessageText(text, hideBalances: false), text)
+        }
+    }
+
+    func testMaskedLongImportedNumbersProtectBalancesAndAvoidBacktracking() {
+        let long = String(repeating: "7", count: 300)
+        let row = "AA " + long + " · HK$1\u{202F}234.50"
+        XCTAssertEqual(FeatureStore.maskedText(row, hideBalances: false), row)
+        assertNoLeak(row)
+        let chinese = String(repeating: "一", count: 700)
+        XCTAssertEqual(FeatureStore.maskedText(chinese, hideBalances: true), "****")
+        XCTAssertEqual(FeatureStore.maskedRawMessageText(chinese, hideBalances: true), "****")
+        XCTAssertEqual(FeatureStore.maskedText("👩‍💻 · H\u{200B}KD 15.80 · 2 筆", hideBalances: true),
+                       "👩‍💻 · **** · 2 筆")
+        XCTAssertEqual(FeatureStore.maskedText("2026年12月26日，3 筆", hideBalances: true),
+                       "2026年12月26日，3 筆")
+    }
 }

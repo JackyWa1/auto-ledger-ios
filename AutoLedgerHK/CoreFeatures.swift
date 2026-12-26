@@ -3194,13 +3194,21 @@ enum NotificationHelper {
             identifier: identifier, userInfoDestination: nil)
     }
 
+    /// Re-check at delivery. A previously prepared toast, a merchant
+    /// descriptor or a ledger name can also contain a balance or card digits.
+    static func protectedNotificationBody(_ body: String, identifier: String) -> String {
+        guard isAmountBearingIdentifier(identifier),
+              FeatureStore.hideBalances || FeatureStore.faceIDEnabled else { return body }
+        return AppLanguage.text("**** · 打開 Meowneys 查看詳情", "**** · Open Meowneys for details")
+    }
+
     static func notify(title: String, body: String, identifier: String,
                        destination: String? = nil) {
         // Round9：總開關喺呢度兜底，唔靠每個 caller 記得 check。
         guard FeatureStore.notificationsEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = body
+        content.body = protectedNotificationBody(body, identifier: identifier)
         content.sound = .default
         content.threadIdentifier = threadIdentifier(for: identifier)
         if let resolved = resolvedDestination(
@@ -3214,28 +3222,30 @@ enum NotificationHelper {
     /// Round7：擷取通知文字。以前標題一律「待確認／請確認」，
     /// 自動確認入帳咗都照講請確認，同內文「已入帳」自相矛盾。
     static func captureNotificationText(transaction: LedgerTransaction) -> (title: String, body: String) {
-        // Round8：通知會喺鎖屏顯示，隱藏結餘開咗就遮金額（同預算通知一致）。
-        // 港幣寫 HK$（例：已記錄待確認／支出 HK$68.00・麥當勞），
-        // 其他貨幣保留代碼；通知嘅 app 名同 icon 由 iOS 自動帶上。
-        let formatted = LedgerTransaction.format(
-            amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
-        let amountText = FeatureStore.hideBalances
-            ? "****"
-            : (formatted.hasPrefix("HKD ")
-                ? "HK$" + String(formatted.dropFirst("HKD ".count))
-                : formatted)
-        let ledgerLabel = FeatureStore.normalizedLedgerName(transaction.ledgerName)
-        let detail = transaction.direction.localizedLabel + " " + amountText + "・" + displayMerchant(transaction.merchant) + (ledgerLabel.isEmpty ? "" : AppLanguage.text("・帳本：", " · Ledger: ") + ledgerLabel) // v4.1.200 capture tagging
+        let title: String
         if transaction.status == .confirmed {
-            let title = transaction.direction == .transfer
+            title = transaction.direction == .transfer
                 ? AppLanguage.text("轉賬已入帳", "Transfer recorded")
                 : AppLanguage.text("已自動確認入帳", "Auto-confirmed and recorded")
-            return (title, AppLanguage.text("已入帳 ", "Recorded ") + detail)
+        } else {
+            title = transaction.direction == .transfer
+                ? AppLanguage.text("轉賬，請確認", "Transfer — please confirm")
+                : AppLanguage.text("已記錄待確認", "Recorded — pending confirmation")
         }
-        let title = transaction.direction == .transfer
-            ? AppLanguage.text("轉賬，請確認", "Transfer — please confirm")
-            : AppLanguage.text("已記錄待確認", "Recorded — pending confirmation")
-        return (title, detail)
+        // Avoid reading private fields when the lock or balance mask is on.
+        if FeatureStore.hideBalances || FeatureStore.faceIDEnabled {
+            return (title, AppLanguage.text("**** · 打開 Meowneys 查看詳情", "**** · Open Meowneys for details"))
+        }
+        let formatted = LedgerTransaction.format(
+            amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode)
+        let amountText = formatted.hasPrefix("HKD ")
+            ? "HK$" + String(formatted.dropFirst("HKD ".count)) : formatted
+        let ledgerLabel = FeatureStore.normalizedLedgerName(transaction.ledgerName)
+        let detail = transaction.direction.localizedLabel + " " + amountText
+            + "・" + displayMerchant(transaction.merchant)
+            + (ledgerLabel.isEmpty ? "" : AppLanguage.text("・帳本：", " · Ledger: ") + ledgerLabel)
+        let prefix = transaction.status == .confirmed ? AppLanguage.text("已入帳 ", "Recorded ") : ""
+        return (title, prefix + detail)
     }
 
     /// 交易寫入待確認隊列（或自動確認入帳）後即時排本機通知
@@ -3421,7 +3431,7 @@ enum NotificationHelper {
     private static func makeCaptureRequest(transaction: LedgerTransaction, title: String, body: String) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = body
+        content.body = protectedNotificationBody(body, identifier: "capture-")
         content.sound = .default
         content.threadIdentifier = threadIdentifier(for: "capture-")
         // Round31：待確認撳入開待確認列表；已自動確認入帳
@@ -14828,16 +14838,17 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
         // 以前喺度偷讀 standard defaults 嘅 widget 快照值，靠
         // caller 先寫 standard 先推嘅次序先啱；重置嗰陣靠
         // clearDefaults 刪走先讀到 0。次序一變 Watch 就收到舊數。
+        let privateMode = FeatureStore.hideBalances || FeatureStore.faceIDEnabled
         let context: [String: Any] = [
-            "widgetTodayExpenseMinor": todayExpenseMinor,
-            "widgetPendingCount": pendingCount,
-            "widgetHideBalances": FeatureStore.hideBalances,
+            "widgetTodayExpenseMinor": privateMode ? 0 : todayExpenseMinor,
+            "widgetPendingCount": privateMode ? 0 : pendingCount,
+            "widgetHideBalances": privateMode,
             "widgetDisplayCurrency": FeatureStore.displayCurrency,
             "widgetSnapshotDay": Calendar.current.startOfDay(for: Date()).timeIntervalSince1970,
             "widgetLanguage": AppLanguage.isEnglish ? "en" : "zh-Hant",
-            "widgetWeekExpenseMinor": weekExpenseMinor,
-            "widgetMonthExpenseMinor": monthExpenseMinor,
-            "widgetBudgetMinor": budgetMinor
+            "widgetWeekExpenseMinor": privateMode ? 0 : weekExpenseMinor,
+            "widgetMonthExpenseMinor": privateMode ? 0 : monthExpenseMinor,
+            "widgetBudgetMinor": privateMode ? 0 : budgetMinor
         ]
         lock.lock()
         pendingContext = context

@@ -125,7 +125,7 @@ struct SmartCheckSnapshot: Sendable {
             let currency = CurrencyMinorUnits.normalizedCode(tx.currencyCode)
             let account = accounts[tx.accountName] ?? AccountBalanceCalculator.accountIdentityKey(tx.accountName)
             accounts[tx.accountName] = account
-            let details = tx.merchant + " " + tx.note + " " + (tx.rawMessage ?? "")
+            let details = tx.merchant + " " + tx.note + " " + BankMessageParser.paymentTextForReview(tx.rawMessage)
             let card = tx.cardLast4?.trimmingCharacters(in: .whitespacesAndNewlines)
             let isSub = subscriptions && (tx.category == .subscription || rules.contains([name, currency, account]))
             let row = SmartCheck.Entry(

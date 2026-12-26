@@ -302,17 +302,18 @@ enum BudgetAccountSplitCalculator {
         where transaction.direction == .expense
             && transaction.status == .confirmed
             && !transaction.isTrashed {
-            let name = AccountBalanceCalculator
-                .canonicalAccountName(transaction.accountName)
+            // Resolve a repeated source name only once per pass. Keep the first
+            // canonical spelling even when several aliases share the same key.
+            let raw = transaction.accountName
             let key: String
-            if let cached = keyCache[transaction.accountName] {
+            if let cached = keyCache[raw] {
                 key = cached
             } else {
-                key = AccountBalanceCalculator
-                    .accountIdentityKey(name)
-                keyCache[transaction.accountName] = key
+                let name = AccountBalanceCalculator.canonicalAccountName(raw)
+                key = AccountBalanceCalculator.accountIdentityKey(name)
+                keyCache[raw] = key
+                if displayNames[key] == nil { displayNames[key] = name }
             }
-            if displayNames[key] == nil { displayNames[key] = name }
             totals[key, default: 0] += Double(
                 FeatureStore.convertedMinor(for: transaction))
             // Round146 fuzz：唔逐筆夾 Int.max 量級（夾完先嚟
@@ -339,13 +340,27 @@ struct BudgetView: View {
     var month: Date
     var monthExpense: Int
     var transactions: [LedgerTransaction] = []
+    var liveRows: [LedgerTransaction]? = nil
+    var starry = false
+
+    private var ink: Color { starry ? .white : Theme.text }
+    private var secondary: Color { starry ? StarryPalette.secondary : Theme.secondaryText }
+    private var card: Color { starry ? StarryPalette.card : Theme.card }
+    private var track: Color { starry ? StarryPalette.canvas : Theme.cardLight }
+    private var tint: Color { starry ? StarryPalette.lavender : Theme.accent }
+    private var debit: Color { starry ? StarryPalette.peach : Theme.expense }
 
     @AppStorage("monthlyBudgetHKD") private var budgetHKD: Double = 0
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("appLanguage") private var appLanguage = "system"
+    @AppStorage(LedgerOptions.purchasePreview) private var purchasePreview = false
+    @AppStorage("currentLedger") private var ledgerName = ""
+    @AppStorage("displayCurrency") private var currencySetting = "HKD"
     @State private var showingEditor = false
     @State private var budgetText = ""
     @State private var budgetSaveError = false
+
+    private var privateBudget: Bool { hideBalances || FeatureStore.hideBalances }
 
     private var budgetMinor: Int {
         // Round7：共用四捨五入算法，同 LocalAI／widget 預算一致。
@@ -409,88 +424,131 @@ struct BudgetView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                if budgetMinor <= 0 {
-                    VStack(spacing: 12) {
-                        Image(systemName: "chart.pie")
-                            .font(.largeTitle)
-                            .foregroundStyle(Theme.secondaryText)
-                            .accessibilityHidden(true)
-                        Text(AppLanguage.text("未設定每月預算", "No monthly budget set", code: appLanguage))
-                            .font(.headline)
-                            .foregroundStyle(Theme.text)
-                        Text(AppLanguage.text("設定之後，呢度會顯示本月支出用咗預算幾多。", "Once set, this shows how much of the monthly budget this month's spending has used.", code: appLanguage))
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.secondaryText)
-                            .multilineTextAlignment(.center)
-                        Button(AppLanguage.text("設定預算", "Set budget", code: appLanguage)) {
-                            budgetText = ""
-                            showingEditor = true
-                        }
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 12)
-                        .background(Theme.accentFill)
-                        .clipShape(Capsule())
-                    }
-                    .padding(.top, 60)
-                } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text(AppLanguage.text("\(LedgerFormat.monthTitle(month))預算", "\(LedgerFormat.monthTitle(month)) Budget", code: appLanguage))
-                                .font(.headline)
-                                .foregroundStyle(Theme.text)
-                            Spacer()
-                            Button(AppLanguage.text("修改", "Edit", code: appLanguage)) {
-                                budgetText = SheetSavePolicy.budgetText(minor: budgetMinor)
-                                showingEditor = true
-                            }
-                            .foregroundStyle(Theme.accent)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .accessibilityLabel(AppLanguage.text("修改每月預算", "Edit monthly budget", code: appLanguage))
-                        }
-                        // v4.1.4：預算金額全部經 maskedBalanceText，隱藏結餘開咗就變「****」。
-                        Text(AppLanguage.text("已用", "Used", code: appLanguage) + " \(FeatureStore.maskedBalanceText(monthExpense)) / \(FeatureStore.maskedBalanceText(budgetDisplayMinor))")
-                            .foregroundStyle(Theme.secondaryText)
-                        GeometryReader { geometry in
-                            ZStack(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(Theme.cardLight)
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(progress >= 1.0 ? Theme.expense : Theme.accent)
-                                    .frame(width: geometry.size.width * CGFloat(progress))
-                            }
-                        }
-                        .frame(height: 14)
-                        // Round16：自畫進度條 VoiceOver 以前完全跳過，唔知用咗幾多成。
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(AppLanguage.text("預算使用進度", "Budget usage", code: appLanguage))
-                        .accessibilityValue(hideBalances
-                            ? AppLanguage.text("金額已隱藏", "amount hidden", code: appLanguage)
-                            : AppLanguage.text("已用 \(Int((progress * 100).rounded()))%", "\(Int((progress * 100).rounded()))% used", code: appLanguage))
-                        if monthExpense > budgetDisplayMinor {
-                            Text(AppLanguage.text("已超出預算", "Over budget by", code: appLanguage) + " \(FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(monthExpense, budgetDisplayMinor)))")
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.expense)
-                        } else {
-                            Text(AppLanguage.text("仲剩", "Remaining", code: appLanguage) + " \(FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(budgetDisplayMinor, monthExpense)))")
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.income)
-                        }
-                    }
-                    .padding(16)
-                    .background(Theme.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    dailyAvailableCard
-                    accountSplitCard
-                    dailyTrendCard
+            VStack(spacing: 14) {
+                if !starry, let liveRows {
+                    BudgetDayWeekMonthCardView(transactions: liveRows)
                 }
+                budgetDetails
+                    .padding(.horizontal, starry ? 0 : 16)
+                    .padding(.vertical, 16)
             }
-            .padding(16)
+            .padding(.horizontal, Theme.pageMargin)
         }
         .sheet(isPresented: $showingEditor) {
             budgetEditor
+        }
+    }
+
+    private func editBudget() {
+        budgetText = SheetSavePolicy.budgetText(minor: budgetMinor)
+        showingEditor = true
+    }
+
+    private var classicBudgetHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(AppLanguage.text("\(LedgerFormat.monthTitle(month))預算", "\(LedgerFormat.monthTitle(month)) Budget", code: appLanguage))
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                Button(AppLanguage.text("修改", "Edit", code: appLanguage), action: editBudget)
+                    .foregroundStyle(Theme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel(AppLanguage.text("修改每月預算", "Edit monthly budget", code: appLanguage))
+            }
+            // v4.1.4：預算金額全部經 maskedBalanceText，隱藏結餘開咗就變「****」。
+            Text(AppLanguage.text("已用", "Used", code: appLanguage) + " \(FeatureStore.maskedBalanceText(monthExpense)) / \(FeatureStore.maskedBalanceText(budgetDisplayMinor))")
+                .foregroundStyle(Theme.secondaryText)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Theme.cardLight)
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(!privateBudget && progress >= 1.0 ? Theme.expense : Theme.accent)
+                        .frame(width: privateBudget ? 0 : geometry.size.width * CGFloat(progress))
+                }
+            }
+            .frame(height: 14)
+            // Round16：自畫進度條 VoiceOver 以前完全跳過，唔知用咗幾多成。
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(AppLanguage.text("預算使用進度", "Budget usage", code: appLanguage))
+            .accessibilityValue(privateBudget
+                ? AppLanguage.text("金額已隱藏", "amount hidden", code: appLanguage)
+                : AppLanguage.text("已用 \(Int((progress * 100).rounded()))%", "\(Int((progress * 100).rounded()))% used", code: appLanguage))
+            if privateBudget {
+                Label(AppLanguage.text("金額已隱藏", "Amounts hidden", code: appLanguage), systemImage: "eye.slash")
+                    .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    .accessibilityIdentifier("budget.hidden")
+            } else if monthExpense > budgetDisplayMinor {
+                Text(AppLanguage.text("已超出預算", "Over budget by", code: appLanguage) + " \(FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(monthExpense, budgetDisplayMinor)))")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.expense)
+            } else {
+                Text(AppLanguage.text("仲剩", "Remaining", code: appLanguage) + " \(FeatureStore.maskedBalanceText(FeatureStore.saturatingSubtractMinor(budgetDisplayMinor, monthExpense)))")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.income)
+            }
+        }
+        .padding(16)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var budgetDetails: some View {
+        VStack(spacing: 16) {
+            if budgetMinor <= 0 {
+                VStack(spacing: 12) {
+                    if starry {
+                        StarryThemePreview(identifier: "budget.petCats")
+                    } else {
+                        Image(systemName: "chart.pie")
+                            .font(.largeTitle)
+                            .foregroundStyle(secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Text(AppLanguage.text("未設定每月預算", "No monthly budget set", code: appLanguage))
+                        .font(.headline)
+                        .foregroundStyle(ink)
+                    Text(AppLanguage.text("設定之後，呢度會顯示本月支出用咗預算幾多。", "Once set, this shows how much of the monthly budget this month's spending has used.", code: appLanguage))
+                        .font(.subheadline)
+                        .foregroundStyle(secondary)
+                        .multilineTextAlignment(.center)
+                    Button(AppLanguage.text("設定預算", "Set budget", code: appLanguage)) {
+                        budgetText = ""
+                        showingEditor = true
+                    }
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
+                    .background(Theme.accentFill)
+                    .clipShape(Capsule())
+                }
+                .padding(.top, 60)
+            } else {
+                if starry {
+                    StarryBudgetHeader(
+                        month: LedgerFormat.monthTitle(month),
+                        figures: privateBudget ? nil : StarryBudgetHeader.Figures(
+                            spent: monthExpense, budget: budgetDisplayMinor),
+                        edit: editBudget)
+                } else {
+                    classicBudgetHeader
+                }
+                dailyAvailableCard
+                if purchasePreview && !privateBudget && budgetDisplayMinor > 0 && remainingDays > 0 {
+                    BudgetPurchaseCard(budget: budgetDisplayMinor, spent: monthExpense,
+                                       days: remainingDays, currency: FeatureStore.displayCurrency)
+                        .id(month)
+                        .id(ledgerName)
+                        .id(currencySetting)
+                }
+                if starry, let liveRows, !privateBudget {
+                    BudgetDayWeekMonthCardView(transactions: liveRows, starry: true)
+                }
+                if !starry || !privateBudget { accountSplitCard }
+                if !privateBudget { dailyTrendCard }
+            }
         }
     }
 
@@ -498,28 +556,36 @@ struct BudgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(AppLanguage.text("每日可用金額", "Daily available amount", code: appLanguage))
                 .font(.headline)
-                .foregroundStyle(Theme.text)
-            if remainingDays <= 0 {
+                .foregroundStyle(ink)
+            if starry && !privateBudget && budgetDisplayMinor <= 0 {
+                Text(AppLanguage.text("請選擇其他顯示貨幣。", "Choose another display currency.", code: appLanguage))
+                    .font(.subheadline).foregroundStyle(secondary)
+            } else if remainingDays <= 0 {
                 Text(AppLanguage.text("呢個月已經完結。", "This month has ended.", code: appLanguage))
                     .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(secondary)
+            } else if privateBudget {
+                Text(AppLanguage.text("金額已隱藏", "Amounts hidden", code: appLanguage))
+                    .foregroundStyle(secondary)
             } else if remainingBudgetMinor <= 0 {
-                Text(AppLanguage.text("預算已經用晒，剩低 \(remainingDays) 日每日可用 $0.00。", remainingDays == 1 ? "Budget used up — $0.00 per day for the remaining 1 day." : "Budget used up — $0.00 per day for the remaining \(remainingDays) days.", code: appLanguage))
+                Text(AppLanguage.text("預算已經用晒", "Budget used up", code: appLanguage)
+                    + " · " + FeatureStore.maskedBalanceText(0)
+                    + AppLanguage.text(" / 日", " / day", code: appLanguage))
                     .font(.subheadline)
-                    .foregroundStyle(Theme.expense)
+                    .foregroundStyle(debit)
             } else {
                 Text(FeatureStore.maskedBalanceText(dailyAvailableMinor) + AppLanguage.text(" / 日", " / day", code: appLanguage))
-                    .font(.title3)
+                    .font(starry ? .title2 : .title3)
                     .fontWeight(.bold)
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(tint)
                 Text(AppLanguage.text("剩餘預算 \(FeatureStore.maskedBalanceText(remainingBudgetMinor))，今個月仲剩 \(remainingDays) 日。", remainingDays == 1 ? "Remaining budget \(FeatureStore.maskedBalanceText(remainingBudgetMinor)), 1 day left this month." : "Remaining budget \(FeatureStore.maskedBalanceText(remainingBudgetMinor)), \(remainingDays) days left this month.", code: appLanguage))
                     .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Theme.card)
+        .background(card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
@@ -527,13 +593,13 @@ struct BudgetView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(AppLanguage.text("按付款方式分拆", "Split by payment method", code: appLanguage))
                 .font(.headline)
-                .foregroundStyle(Theme.text)
-            if accountSplits.isEmpty {
+                .foregroundStyle(ink)
+            let splits = accountSplits
+            if splits.isEmpty {
                 Text(AppLanguage.text("今個月未有已確認支出。", "No confirmed expenses this month.", code: appLanguage))
                     .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(secondary)
             } else {
-                let splits = accountSplits
                 let doubleMonthExpense = splits.reduce(0.0) {
                     $0 + $1.doubleTotal
                 }
@@ -546,7 +612,7 @@ struct BudgetView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Theme.card)
+        .background(card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
@@ -561,12 +627,12 @@ struct BudgetView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 // Overnight round3：英文模式本地化戶口名。
-                Text(DisplayNames.localized(split.name))
-                    .foregroundStyle(Theme.text)
+                Text(FeatureStore.maskedRawMessageText(DisplayNames.localized(split.name), hideBalances: privateBudget))
+                    .foregroundStyle(ink)
                     .lineLimit(1)
                 Spacer()
                 Text(FeatureStore.maskedBalanceText(split.total))
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 // Round13：52pt 固定闊喺 AX 字級下會截斷／折行百分比，
@@ -574,12 +640,12 @@ struct BudgetView: View {
                 // Round142 fuzz：隱藏結餘嗰陣百分比／條長照出，
                 // 等於洩露邊個戶口使幾多成（金額遮咗都冇用），
                 // 同統計／分類預算卡同一把尺遮埋。
-                Text(hideBalances
+                Text(privateBudget
                         ? "****"
                         : String(format: "%.1f%%",
                                  min(max(share, 0), 1) * 100.0))
                     .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(secondary)
                     .lineLimit(1)
                     .frame(minWidth: 52, alignment: .trailing)
             }
@@ -587,12 +653,12 @@ struct BudgetView: View {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 4)
-                        .fill(Theme.cardLight)
+                        .fill(track)
                     RoundedRectangle(cornerRadius: 4)
-                        .fill(Theme.accent)
+                        .fill(tint)
                         // Round7：有負數戶口（淨退款）嗰陣 share 可以
                         // 超過 1／負數，條闊要夾返 0...1。
-                        .frame(width: hideBalances
+                        .frame(width: privateBudget
                             ? 0
                             : geometry.size.width
                                 * CGFloat(min(max(share, 0), 1)))
@@ -613,11 +679,11 @@ struct BudgetView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text(AppLanguage.text("每日支出趨勢", "Daily spending trend", code: appLanguage))
                 .font(.headline)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(ink)
             if maxDailyExpense <= 0 {
                 Text(AppLanguage.text("今個月未有已確認支出。", "No confirmed expenses this month.", code: appLanguage))
                     .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(secondary)
             } else {
                 HStack(alignment: .bottom, spacing: 2) {
                     ForEach(1...daysInMonth, id: \.self) { day in
@@ -631,7 +697,7 @@ struct BudgetView: View {
                     ForEach(1...daysInMonth, id: \.self) { day in
                         Text(day % 5 == 0 || day == 1 ? "\(day)" : "")
                             .font(.caption2)
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
                             .frame(maxWidth: .infinity)
@@ -642,7 +708,7 @@ struct BudgetView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Theme.card)
+        .background(card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
@@ -651,7 +717,7 @@ struct BudgetView: View {
         return VStack(spacing: 0) {
             Spacer()
             RoundedRectangle(cornerRadius: 2)
-                .fill(total > 0 ? Theme.expense : Color.clear)
+                .fill(total > 0 ? debit : Color.clear)
                 .frame(height: max(height, total > 0 ? 4.0 : 0.0))
         }
         .frame(maxWidth: .infinity)
@@ -715,6 +781,142 @@ struct BudgetView: View {
             }
         }
         .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
+    }
+}
+
+// What-if amounts use the budget page's display currency and confirmed
+// expenses. A preview has no model context, learning rules or saved history.
+struct BudgetPurchasePreview: Equatable {
+    let price: Int
+    let remaining: Int
+    let overBudget: Int
+    let perDay: Int
+
+    static func calculate(text: String, currency: String, budget: Int, spent: Int,
+                          days: Int) -> BudgetPurchasePreview? {
+        guard budget > 0, (1...31).contains(days), !currency.isEmpty,
+              !text.isEmpty, text.utf8.count <= 128,
+              let price = SplitCalculator.parseAmountMinor(text, currencyCode: currency),
+              price > 0, price <= FeatureStore.maxConvertedMinor else { return nil }
+
+        // Keep existing overspend in the projection. Subtracting a purchase
+        // from a balance already clamped at zero would understate it.
+        let (available, invalidBalance) = budget.subtractingReportingOverflow(spent)
+        let (after, invalidPrice) = available.subtractingReportingOverflow(price)
+        guard !invalidBalance, !invalidPrice, after != Int.min else { return nil }
+        let remaining = max(after, 0)
+        let average = FeatureStore.saturatingInt(fromDouble: Double(remaining) / Double(days))
+        return BudgetPurchasePreview(price: price, remaining: remaining,
+                                     overBudget: max(-after, 0), perDay: average)
+    }
+}
+
+private struct BudgetPurchaseCard: View {
+    let budget: Int
+    let spent: Int
+    let days: Int
+    let currency: String
+    @AppStorage("appLanguage") private var language = "system"
+    @AppStorage(LedgerOptions.starryCats) private var starry = false
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var price = ""
+    @FocusState private var typing: Bool
+
+    private func copy(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: language)
+    }
+
+    private var ink: Color { starry ? .white : Theme.text }
+    private var secondary: Color { starry ? StarryPalette.secondary : Theme.secondaryText }
+    private var tint: Color { starry ? StarryPalette.lavender : Theme.accent }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(copy("買完仲有幾多？", "What if I buy this?"), systemImage: "bag")
+                    .font(.headline).foregroundStyle(ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if starry && !size.isAccessibilitySize {
+                    Image("CatsAtNight").resizable().scaledToFit().frame(width: 78)
+                        .accessibilityHidden(true)
+                }
+            }
+            HStack(spacing: 10) {
+                Text(currency).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                TextField(copy("輸入價錢", "Enter a price"), text: $price)
+                    .focused($typing)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.plain)
+                    .foregroundStyle(ink)
+                    .accessibilityLabel(copy("試算價錢", "Test price") + " " + currency)
+                    .accessibilityIdentifier("budget.testPrice")
+                    .frame(minHeight: 44)
+                if !price.isEmpty {
+                    Button {
+                        price = ""
+                        typing = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    }
+                    .foregroundStyle(secondary)
+                    .accessibilityLabel(copy("清除試算", "Clear preview"))
+                    .accessibilityIdentifier("budget.clearPreview")
+                }
+            }
+            .padding(.horizontal, 12)
+            .background(starry ? StarryPalette.canvas : Theme.cardLight,
+                        in: RoundedRectangle(cornerRadius: 12))
+            if !price.isEmpty {
+                if let result = BudgetPurchasePreview.calculate(
+                    text: price, currency: currency, budget: budget, spent: spent, days: days) {
+                    resultView(result)
+                } else {
+                    Text(copy("請輸入有效嘅正數價錢，幣別要同顯示貨幣一致。",
+                              "Enter a valid positive price in the displayed currency."))
+                        .font(.subheadline).foregroundStyle(starry ? StarryPalette.gold : Theme.expense)
+                        .accessibilityIdentifier("budget.previewError")
+                }
+            }
+            Text(copy("按已確認支出同剩餘 \(days) 日試算，唔會入帳。",
+                      days == 1 ? "Based on confirmed spending and 1 day left. Nothing is recorded."
+                                : "Based on confirmed spending and \(days) days left. Nothing is recorded."))
+                .font(.footnote).foregroundStyle(secondary)
+            if typing {
+                Button(copy("完成", "Done")) { typing = false }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(tint)
+            }
+        }
+        .padding(16)
+        .background(starry ? StarryPalette.card : Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .privacySensitive()
+        .onChange(of: phase) { _, newPhase in
+            if newPhase != .active {
+                price = ""
+                typing = false
+            }
+        }
+    }
+
+    private func resultView(_ result: BudgetPurchasePreview) -> some View {
+        let over = result.overBudget > 0
+        let caption = over ? copy("買完會超出預算", "Over budget by") : copy("買完仲剩", "Left after purchase")
+        let amount = FeatureStore.maskedBalanceText(over ? result.overBudget : result.remaining)
+        let tone = over ? (starry ? StarryPalette.peach : Theme.expense)
+                        : (starry ? StarryPalette.mint : Theme.income)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(caption + " " + amount)
+                .foregroundStyle(tone).font(.headline)
+            Text(copy("買完每日可用", "Daily amount after purchase") + " "
+                + FeatureStore.maskedBalanceText(result.perDay))
+                .font(.subheadline.weight(.semibold)).foregroundStyle(ink)
+        }
+        .monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("budget.previewResult")
     }
 }
 
@@ -1074,30 +1276,68 @@ struct SubscriptionListView: View {
 
 // MARK: - 待確認交易 sheet（v4.1.203：卡上直接確認入帳／刪除／編輯）
 
+struct PendingHintLabel: View {
+    let hint: PendingReviewHint
+    let starryCats: Bool
+    let language: String
+
+    var body: some View {
+        let message = hint.message
+        Label(AppLanguage.text(message.zh, message.en, code: language), systemImage: "lightbulb")
+            .font(.footnote)
+            .foregroundStyle(starryCats ? StarryPalette.secondary : Theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("pending.hint")
+    }
+}
+
 struct PendingTransactionsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
-    // v4.1.2：唔再自己用 @Query 查一次（佢嘅帳本／狀態篩選同主頁對唔上，
-    // 先至顯示「冇待確認交易」）。直接用主頁傳入嘅同一個 pending list，
-    // 主頁已經按當前帳本、待確認狀態、排除垃圾桶篩好，sheet 唔再自己篩。
+    // Receive the active ledger once. The same duplicate detector as the
+    // home preview can also compare pending rows against confirmed entries.
     let transactions: [LedgerTransaction]
-
+    @AppStorage(LedgerOptions.starryCats) private var starryCats = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("appLanguage") private var appLanguage = "system"
-    // Overnight round3：跟隱藏結餘即時遮 rawMessage 數字。
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage(LedgerOptions.reviewHints) private var reviewHints = false
+    @AppStorage(LedgerOptions.pendingFilters) private var filtersEnabled = false
+    @AppStorage(LedgerOptions.holdDuplicates) private var holdDuplicates = false
+    @State private var filter = PendingReviewPlan.Filter.all
     @State private var editingTransaction: LedgerTransaction? = nil
 
-    private var pending: [LedgerTransaction] {
-        // Round7：同主頁一致 FIFO 排序（最舊行先）。
-        // v4.1.203：卡上確認／刪除後即刻喺呢版消失，唔等主頁重傳。
-        PendingQueue.ordered(transactions.filter { $0.status == .pending && !$0.isTrashed })
+    private var pendingSecondary: Color {
+        starryCats ? StarryPalette.secondary : Theme.secondaryText
+    }
+
+    private func pendingText(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
+
+    private func filterBar(_ plan: PendingReviewPlan) -> some View {
+        Picker(pendingText("篩選待確認", "Filter pending"), selection: $filter) {
+            Text(pendingText("全部", "All") + " \(plan.pending.count)").tag(PendingReviewPlan.Filter.all)
+            Text(pendingText("請核對", "Review") + " \(plan.rows(.review).count)").tag(PendingReviewPlan.Filter.review)
+            Text(pendingText("疑似重複", "Duplicates") + " \(plan.rows(.duplicates).count)").tag(PendingReviewPlan.Filter.duplicates)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("pending.filters")
     }
 
     var body: some View {
-        NavigationStack {
+        let plan = PendingReviewPlan(transactions, holdDuplicates: holdDuplicates, scanAll: filtersEnabled, previewLimit: 0)
+        let pending = plan.pending
+        let visible = plan.rows(filtersEnabled ? filter : .all)
+        return NavigationStack {
             ZStack {
-                Theme.background.ignoresSafeArea()
-                if pending.isEmpty {
+                (starryCats ? StarryPalette.canvas : Theme.background).ignoresSafeArea()
+                if pending.isEmpty && starryCats {
+                    ScrollView {
+                        StarryInboxHeader(total: 0, ready: 0).padding(16)
+                    }
+                } else if pending.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "checkmark.circle.fill")
                             .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
@@ -1108,13 +1348,28 @@ struct PendingTransactionsView: View {
                     }
                 } else {
                     ScrollView {
-                        VStack(spacing: 14) {
-                            ForEach(pending) { transaction in
-                                pendingCard(transaction)
+                        LazyVStack(spacing: 14) {
+                            if starryCats {
+                                StarryInboxHeader(total: pending.count, ready: plan.batch.count)
                             }
-                            Text(AppLanguage.text("撳「確認入帳」即刻正式入帳；「刪除」會移去垃圾桶，3 日內可以喺設定還原。", "Tap Confirm to post it into your ledger; Delete moves it to Trash, where you can restore it within 3 days from Settings.", code: appLanguage))
+                            if filtersEnabled {
+                                filterBar(plan)
+                                if filter == .duplicates && !visible.isEmpty {
+                                    Text(pendingText("同一商戶、同額嘅交易有機會係兩次消費。請先核對時間同付款方式。",
+                                                     "Same-price purchases at the same merchant may be separate. Check the time and payment method."))
+                                        .font(.footnote).foregroundStyle(pendingSecondary)
+                                }
+                            }
+                            if visible.isEmpty {
+                                Button(pendingText("呢類已清晒，查看全部", "All clear here. Show all")) { filter = .all }
+                                    .frame(minHeight: 44)
+                            }
+                            ForEach(visible) { transaction in
+                                pendingCard(transaction, duplicateCount: plan.duplicateCount(transaction))
+                            }
+                            Text(pendingText("撳「確認入帳」就會正式入帳。「刪除」會移去垃圾桶，3 日內可以喺設定還原。", "Confirm posts a transaction. Deleted items can be restored from Trash in Settings for 3 days."))
                                 .font(.caption)
-                                .foregroundStyle(Theme.secondaryText)
+                                .foregroundStyle(pendingSecondary)
                                 .multilineTextAlignment(.center)
                                 .padding(.top, 4)
                         }
@@ -1136,67 +1391,88 @@ struct PendingTransactionsView: View {
         .meowneysAppearance() // Round7：跟外觀設定，唔硬寫深色
     }
 
-    private func pendingCard(_ transaction: LedgerTransaction) -> some View {
+    private func pendingCard(_ transaction: LedgerTransaction, duplicateCount: Int) -> some View {
         // v4.1.4：金額經 maskedBalanceText，隱藏結餘開咗就變「****」。
         let converted = FeatureStore.convertedMinor(for: transaction)
         let signed = transaction.direction == .expense ? -converted : converted
         let amountText = FeatureStore.maskedBalanceText(signed)
+        let stacked = starryCats && typeSize.isAccessibilitySize
+        let titleLayout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            : AnyLayout(HStackLayout(alignment: .top))
+        let chips = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 8))
+        let controls = stacked
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
+            titleLayout {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(FeatureStore.maskedText(transaction.merchant)) // Round131
                         .font(.headline)
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(starryCats ? Color.white : Theme.text)
                     Text(LedgerFormat.dateTimeText(transaction.createdAt))
                         .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(pendingSecondary)
                     if let sender = transaction.sender, !sender.isEmpty {
-                        Text(AppLanguage.text("來源：", "Source: ", code: appLanguage) + sender)
+                        Text(AppLanguage.text("來源：", "Source: ", code: appLanguage) + FeatureStore.maskedRawMessageText(sender, hideBalances: hideBalances))
                             .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(pendingSecondary)
                     }
                 }
-                Spacer()
+                if !stacked { Spacer() }
                 Text(amountText)
                     .font(.title3)
                     .fontWeight(.bold)
-                    .foregroundStyle(Theme.directionColor(transaction.direction))
+                    .foregroundStyle(starryCats ? StarryPalette.directionColor(transaction.direction) : Theme.directionColor(transaction.direction))
             }
-            HStack(spacing: 8) {
-                ChipView(text: DisplayNames.localized(transaction.accountName), systemImage: "wallet.pass.fill", color: Theme.accent)
+            chips {
+                ChipView(text: FeatureStore.maskedRawMessageText(DisplayNames.localized(transaction.accountName), hideBalances: hideBalances), systemImage: "wallet.pass.fill", color: starryCats ? StarryPalette.ice : Theme.accent)
                 ChipView(
                     // A11y Round4：英文模式以前直接出中文 categoryRaw，
                     // 自訂分類名亦俾內置分類蓋住；同交易行 detail 一致。
-                    text: DisplayNames.localized(transaction.displayedCategoryName),
+                    text: FeatureStore.maskedText(DisplayNames.localized(transaction.displayedCategoryName), hideBalances: hideBalances),
                     systemImage: transaction.category.systemImageName,
-                    color: Theme.categoryColor(transaction.category)
+                    color: starryCats ? StarryPalette.lavender : Theme.categoryColor(transaction.category)
                 )
                 if transaction.needsReview {
-                    ChipView(text: AppLanguage.text("請核對", "Please check", code: appLanguage), systemImage: "exclamationmark.triangle.fill", color: .orange)
+                    ChipView(text: AppLanguage.text("請核對", "Please check", code: appLanguage), systemImage: "exclamationmark.triangle.fill", color: starryCats ? StarryPalette.gold : .orange)
                 }
-                Spacer()
+                if !stacked { Spacer() }
+            }
+            if filtersEnabled || holdDuplicates {
+                DuplicateBadgeView(count: duplicateCount)
+                if !reviewHints && transaction.needsReview && TransactionImporter.noteHasMarker(transaction.note, WalletBankPairing.reviewMarker) {
+                    Label(pendingText("銀包同銀行通知喺 10 秒內同額，請核對商戶。", "Wallet and bank amounts matched within 10 seconds. Check the merchant."),
+                          systemImage: "creditcard.and.123")
+                        .font(.footnote).foregroundStyle(pendingSecondary)
+                }
+            }
+            if reviewHints, let hint = PendingReviewHint.hint(for: transaction) {
+                PendingHintLabel(hint: hint, starryCats: starryCats, language: appLanguage)
             }
             if let raw = transaction.rawMessage, !raw.isEmpty {
                 Text(FeatureStore.maskedRawMessageText(
                     raw, hideBalances: hideBalances))
                     .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(pendingSecondary)
                     .lineLimit(3)
             }
             // v4.1.203（Wong 要求）：卡上直接確認入帳／刪除，唔使入編輯。
             // 語意跟主頁一致：確認＝正式入帳；刪除＝移去垃圾桶（3 日還原），唔彈確認框。
-            HStack(spacing: 8) {
+            controls {
                 Button {
                     confirmTransaction(transaction)
                 } label: {
                     Label(AppLanguage.text("確認入帳", "Confirm", code: appLanguage), systemImage: "checkmark")
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(stacked ? nil : 1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Theme.accentFill)
-                        .foregroundStyle(.white)
+                        .background(starryCats ? StarryPalette.lavender : Theme.accentFill)
+                        .foregroundStyle(starryCats ? StarryPalette.canvas : .white)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 Button {
@@ -1204,12 +1480,12 @@ struct PendingTransactionsView: View {
                 } label: {
                     Label(AppLanguage.text("編輯", "Edit", code: appLanguage), systemImage: "pencil")
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(stacked ? nil : 1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Theme.cardLight)
-                        .foregroundStyle(.orange)
+                        .background(starryCats ? StarryPalette.canvas : Theme.cardLight)
+                        .foregroundStyle(starryCats ? StarryPalette.gold : .orange)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 Button {
@@ -1217,19 +1493,19 @@ struct PendingTransactionsView: View {
                 } label: {
                     Label(AppLanguage.text("刪除", "Delete", code: appLanguage), systemImage: "trash")
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(stacked ? nil : 1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Theme.cardLight)
-                        .foregroundStyle(.red)
+                        .background(starryCats ? StarryPalette.canvas : Theme.cardLight)
+                        .foregroundStyle(starryCats ? StarryPalette.debit : .red)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }
             .buttonStyle(.plain)
         }
         .padding(14)
-        .background(Theme.card)
+        .background(starryCats ? StarryPalette.card : Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 

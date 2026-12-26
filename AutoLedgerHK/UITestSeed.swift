@@ -45,7 +45,13 @@ enum UITestSupport {
                      forKey: "appearance")
         defaults.set("HKD", forKey: "displayCurrency")
         defaults.set(false, forKey: "faceIDEnabled")
-        defaults.set(false, forKey: "hideBalances")
+        let testArgs = ProcessInfo.processInfo.arguments
+        defaults.set(testArgs.contains("-UITestHideBalances"), forKey: "hideBalances")
+        defaults.set(testArgs.contains("-UITestStarryCats"), forKey: LedgerOptions.starryCats)
+        defaults.set(testArgs.contains("-UITestPurchasePreview"), forKey: LedgerOptions.purchasePreview)
+        defaults.set(testArgs.contains("-UITestReviewHints"), forKey: LedgerOptions.reviewHints)
+        defaults.set(false, forKey: LedgerOptions.pendingFilters)
+        defaults.set(false, forKey: LedgerOptions.holdDuplicates)
         defaults.set(false, forKey: "notificationsEnabled")
         // Round19：截圖測試唔彈首次開啟引導頁。
         defaults.set(true, forKey: OnboardingPolicy.completedKey)
@@ -236,6 +242,12 @@ enum UITestSupport {
                 transaction.cashbackMinor = Int((Double(minor) * 0.015).rounded())
             }
             context.insert(transaction)
+        }
+
+        if ProcessInfo.processInfo.arguments.contains("-UITestPairedSubscription") {
+            add(now, 148, .expense, "Aurora Mobile", .subscription, "信用卡",
+                note: "Family・定期交易自動產生：0123456789abcdef01234567・已合併重複通知",
+                source: .shortcut, sender: "Mox")
         }
 
         /// 每月系列：anchor 係最近一筆（幾多日前），amounts 由新到舊，最多 6 個月。
@@ -453,6 +465,12 @@ enum UITestSupport {
 
         func hoursAgo(_ hours: Int) -> Date {
             calendar.date(byAdding: .hour, value: -hours, to: now) ?? now
+        }
+        if ProcessInfo.processInfo.arguments.contains("-UITestPrivatePending") {
+            add(hoursAgo(28), 1234.50, .expense, "Aurora HK$1\u{202F}234.50", .other, "Mox 6789",
+                status: .pending, note: WalletBankPairing.subscriptionReviewMarker,
+                source: .shortcut, aiSuggested: "月費 HKD 777",
+                needsReview: true, sender: "Mox 6789", rawMessage: "HK$1,234.50")
         }
         add(hoursAgo(1), 66, .expense, "快餐店", .dining, "PayMe",
             status: .pending, source: .shortcut, sender: "PayMe",

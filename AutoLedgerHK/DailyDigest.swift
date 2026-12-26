@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Shared between the app and the Today widget. Never includes a transaction,
 /// account, receipt, merchant, ledger name or unredacted bank message.
@@ -64,6 +65,142 @@ struct MeowneysDailyDigest: Codable, Equatable {
     }
 }
 
+/// Both targets read these fields directly from their SwiftData model.
+/// Compare the original money, even when different amounts convert to the
+/// same display value. Exclude receipts, messages, notes and mutable status.
+protocol LedgerWidgetPayment {
+    var amountMinor: Int { get }
+    var hkdMinor: Int { get }
+    var currencyCode: String { get }
+    var directionRaw: String { get }
+    var merchant: String { get }
+    var categoryRaw: String { get }
+    var customCategoryName: String { get }
+    var accountName: String { get }
+    var destinationAccount: String { get }
+    var ledgerName: String { get }
+    var sourceRaw: String { get }
+    var cardLast4: String? { get }
+}
+
+extension LedgerWidgetPayment {
+    func widgetPaymentRevision<ID: Encodable>(for id: ID) -> String? {
+        guard let row = LedgerWidgetPrivacy.actionReference(id) else { return nil }
+        let fields = ["widget-payment-v1", row, String(amountMinor), String(hkdMinor),
+                      currencyCode, directionRaw, merchant, categoryRaw, customCategoryName,
+                      accountName, destinationAccount, ledgerName, sourceRaw, cardLast4 ?? ""]
+        // Oversized imported text is reviewable in the app. Do not copy a
+        // partial value (or large JSON) into a widget request.
+        guard fields.allSatisfy({ $0.utf8.count <= 16_384 }),
+              let data = try? JSONEncoder().encode(fields) else { return nil }
+        return Data(SHA256.hash(data: data)).base64EncodedString()
+    }
+}
+
+/// The original four-page widget and Daily cats share the app lock and
+/// balance mask. The Daily cats eye is an additional, independent choice.
+/// A fresh write is required after an upgrade, a reset or a private session.
+enum LedgerWidgetPrivacy {
+    static let readyKey = "meowneys.ledgerWidget.ready.v1"
+    static let revisionKey = "meowneys.widgets.revision.v1"
+    static let localScopeKey = "meowneys.widgets.localScope.v1"
+
+    // Only an opaque revision crosses into the widget group. Rotate on
+    // account/currency changes and after concealment, even on A → B → A.
+    static func revision(in group: UserDefaults?) -> String? {
+        guard let value = group?.object(forKey: revisionKey) as? String,
+              value.utf8.count == 36, UUID(uuidString: value) != nil else { return nil }
+        return value
+    }
+
+    // Use the same opaque row ID across the rendered button and the
+    // refreshed snapshot. Never pass a transaction or its text here.
+    static func actionReference<ID: Encodable>(_ id: ID?) -> String? {
+        guard let id else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(id), data.count <= 1024 else { return nil }
+        return data.base64EncodedString()
+    }
+
+    // A pending row can change in place without a new ID or ledger.
+    // Bind the action to the displayed values. Only the opaque digest,
+    // never the displayed text or amount, goes into the intent parameter.
+    static func displayReference<ID: Encodable>(
+        _ id: ID?, minor: Int, merchant: String, direction: String,
+        category: String, categoryEn: String, paymentRevision: String? = nil
+    ) -> String? {
+        guard let row = actionReference(id) else { return nil }
+        var fields = ["widget-display-v1", row, String(minor), merchant, direction,
+                      category, categoryEn]
+        if let paymentRevision {
+            guard paymentRevision.utf8.count == 44,
+                  Data(base64Encoded: paymentRevision)?.count == 32 else { return nil }
+            fields.append(paymentRevision)
+        }
+        guard let data = try? JSONEncoder().encode(fields) else { return nil }
+        return Data(SHA256.hash(data: data)).base64EncodedString()
+    }
+
+    static func isCurrent(_ id: String?, in group: UserDefaults?) -> Bool {
+        guard let id else { return false }
+        return id == revision(in: group)
+    }
+
+    @discardableResult
+    static func prepare(scope: String, in group: UserDefaults, local: UserDefaults) -> Bool {
+        let last = local.dictionary(forKey: localScopeKey)
+        if let id = revision(in: group), last?["revision"] as? String == id,
+           last?["scope"] as? String == scope { return false }
+        conceal(in: group)
+        for key in snapshotKeys { local.removeObject(forKey: key) }
+        local.set(true, forKey: "widgetHideBalances")
+        let next = UUID().uuidString
+        local.set(["scope": scope, "revision": next], forKey: localScopeKey)
+        group.set(next, forKey: revisionKey)
+        return true
+    }
+
+    static let kind = "AutoLedgerWidget"
+    static let snapshotKeys = [
+        "widgetTodayExpenseMinor", "widgetWeekExpenseMinor", "widgetMonthExpenseMinor",
+        "widgetBudgetMinor", "widgetPendingCount", "widgetRecentMerchant",
+        "widgetRecentExpenseMinor", "widgetPendingItemsJSON", "widgetRecentItemsJSON",
+        "widgetCategoriesJSON", "widgetSnapshotDay"
+    ]
+
+    // NSNumber(0) and NSNumber(1) can bridge to Bool on Apple platforms.
+    // Accept only flags written as real booleans, never a damaged number.
+    static func flag(_ group: UserDefaults, _ key: String) -> Bool? {
+        guard let raw = group.object(forKey: key) as? NSNumber,
+              String(cString: raw.objCType) == "c" else { return nil }
+        return raw.boolValue
+    }
+
+    static func canDisplay(_ group: UserDefaults?) -> Bool {
+        guard let group, revision(in: group) != nil, flag(group, readyKey) == true else { return false }
+        return DailyCatsPage.canToggle(group, privateMode: false)
+    }
+
+    // Keep navigation, the independent Daily cats preference and actions
+    // already accepted before locking. No change to the transaction store.
+    static func conceal(in group: UserDefaults) {
+        group.removeObject(forKey: revisionKey)
+        group.set(false, forKey: readyKey)
+        group.set(true, forKey: MeowneysDailyDigest.restrictedKey)
+        group.set(true, forKey: "widgetHideBalances")
+        for key in snapshotKeys + [MeowneysDailyDigest.storageKey, DailyCatsDetails.key] {
+            if group.object(forKey: key) != nil { group.removeObject(forKey: key) }
+        }
+    }
+
+    static func finishPublication(in group: UserDefaults) {
+        if revision(in: group) == nil { group.set(UUID().uuidString, forKey: revisionKey) }
+        group.set(false, forKey: MeowneysDailyDigest.restrictedKey)
+        group.set(true, forKey: readyKey)
+    }
+}
+
 /// No amounts or counts are carried in any fallback state.
 enum DailyWidgetContent: Equatable {
     case loading, restricted, unavailable, waiting, summary(MeowneysDailyDigest)
@@ -72,14 +209,29 @@ enum DailyWidgetContent: Equatable {
                      supportedCurrency: (String) -> Bool) -> Self {
         guard !privateMode else { return .restricted }
         guard let group else { return .unavailable }
-        let restricted = group.object(forKey: MeowneysDailyDigest.restrictedKey) as? Bool
-        let hidden = group.object(forKey: "widgetHideBalances") as? Bool
+        let restricted = LedgerWidgetPrivacy.flag(group, MeowneysDailyDigest.restrictedKey)
+        let hidden = LedgerWidgetPrivacy.flag(group, "widgetHideBalances")
         if restricted == true || hidden == true || DailyCatsPage.hidden(group) { return .restricted }
         guard restricted == false, hidden == false else { return .waiting }
         guard let currency = group.string(forKey: "widgetDisplayCurrency"), supportedCurrency(currency),
               let digest = MeowneysDailyDigest.read(group.data(forKey: MeowneysDailyDigest.storageKey),
                   now: now, currency: currency, hidden: false) else { return .waiting }
         return .summary(digest)
+    }
+
+    /// An account can be hidden or a transaction removed while WidgetKit
+    /// still holds a timeline for this same ledger. A mismatch invalidates
+    /// the old view. Never combine a newer total with the previous panels.
+    func checkedForDisplay(group: UserDefaults?, details: DailyCatsDetails?, now: Date,
+                           supportedCurrency: (String) -> Bool) -> Self {
+        guard case .summary = self else { return self }
+        let current = Self.read(group: group, privateMode: false, now: now,
+                                supportedCurrency: supportedCurrency)
+        guard current == self else { return current == .restricted ? .restricted : .waiting }
+        if let details, DailyCatsDetails.read(group, content: self, now: now, privateMode: false) != details {
+            return .waiting
+        }
+        return self
     }
 
     func refreshDate(now: Date, midnight: Date) -> Date {
@@ -133,28 +285,66 @@ enum DailyCatsPage: Int, CaseIterable, Identifiable {
         }
     }
 
-    // No preference in a previous install means the existing privacy rules apply.
+    // Each hide starts a new interval shared by both Daily Cats widgets.
+    // A delayed show may grant only the interval that supplied its button.
+    static let visibilityKey = "meowneys.dailyCats.visibility.v1"
+    static let grantKey = "meowneys.dailyCats.grant.v1"
+    private static let original = "initial"
+
+    static func visibilityID(_ group: UserDefaults?) -> String? {
+        guard let group else { return nil }
+        if group.object(forKey: hideKey) != nil, LedgerWidgetPrivacy.flag(group, hideKey) == nil { return nil }
+        guard let raw = group.object(forKey: visibilityKey) else {
+            // Previous installations have only the original Boolean or no preference.
+            return group.object(forKey: grantKey) == nil ? original : nil
+        }
+        guard let id = raw as? String, id.utf8.count == 36, UUID(uuidString: id) != nil,
+              LedgerWidgetPrivacy.flag(group, hideKey) != nil else { return nil }
+        return id
+    }
+
     static func hidden(_ group: UserDefaults?) -> Bool {
-        guard let group else { return true }
-        guard let raw = group.object(forKey: hideKey) else { return false }
-        return (raw as? Bool) ?? true
+        guard let group, let id = visibilityID(group) else { return true }
+        if id == original, group.object(forKey: hideKey) == nil { return false }
+        guard LedgerWidgetPrivacy.flag(group, hideKey) == false else { return true }
+        return id != original && group.object(forKey: grantKey) as? String != id
     }
 
     static func canToggle(_ group: UserDefaults?, privateMode: Bool) -> Bool {
         guard let group, !privateMode else { return false }
-        return group.object(forKey: MeowneysDailyDigest.restrictedKey) as? Bool == false
-            && group.object(forKey: "widgetHideBalances") as? Bool == false
+        return LedgerWidgetPrivacy.flag(group, MeowneysDailyDigest.restrictedKey) == false
+            && LedgerWidgetPrivacy.flag(group, "widgetHideBalances") == false
     }
 
-    /// Eye buttons can only change this widget's own display preference.
-    /// Neither action touches the app lock, global balance mask or private configuration.
-    static func setFromWidget(hidden: Bool, in group: UserDefaults, privateMode: Bool) {
-        guard canToggle(group, privateMode: privateMode) else { return }
-        group.set(hidden, forKey: hideKey)
+    private static func hide(in group: UserDefaults) {
+        // Invalidate older grants first. A concurrent show never writes this key.
+        group.set(UUID().uuidString, forKey: visibilityKey)
+        group.set(true, forKey: hideKey)
+        group.removeObject(forKey: grantKey)
+    }
+
+    private static func show(_ id: String, in group: UserDefaults) {
+        if id != original { group.set(id, forKey: grantKey) }
+        group.set(false, forKey: hideKey)
+    }
+
+    static func setFromApp(hidden: Bool, in group: UserDefaults) {
+        if hidden { hide(in: group); return }
+        // Only an explicit in-app choice can repair unreadable preferences.
+        if visibilityID(group) == nil { hide(in: group) }
+        if let id = visibilityID(group) { show(id, in: group) }
+    }
+
+    /// Changing the eye never edits the ledger, app lock or global mask.
+    static func setFromWidget(hidden: Bool, in group: UserDefaults, privateMode: Bool,
+                              visibility: String) {
+        guard canToggle(group, privateMode: privateMode), let id = visibilityID(group),
+              visibility == id else { return }
+        if hidden { hide(in: group) } else { show(id, in: group) }
     }
 
     static func reset(_ group: UserDefaults) {
-        for name in [hideKey, key(custom: true), key(custom: false), DailyCatsDetails.key] {
+        for name in [hideKey, visibilityKey, grantKey, key(custom: true), key(custom: false), DailyCatsDetails.key] {
             group.removeObject(forKey: name)
         }
     }

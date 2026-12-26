@@ -369,4 +369,16 @@ final class OvernightSliceDCaptureDedupTests: XCTestCase {
             SplitCalculator.sanitizedInheritedNote("同阿媽食飯"), "同阿媽食飯")
         XCTAssertEqual(SplitCalculator.sanitizedInheritedNote(""), "")
     }
+
+    func testSplitDoesNotInheritPaymentPairOrSubscriptionEcho() {
+        let paired = ["已合併重複通知", WalletBankPairing.marker, WalletBankPairing.reviewMarker]
+        let combined = ["定期交易自動產生：0123456789abcdef01234567"] + paired
+        for parts in [paired, combined, [WalletBankPairing.subscriptionReviewMarker]] {
+            let markers = parts.joined(separator: "・")
+            XCTAssertEqual(SplitCalculator.sanitizedInheritedNote(markers), "")
+            XCTAssertEqual(SplitCalculator.sanitizedInheritedNote("公司・" + markers + "・收據"), "公司・收據")
+        }
+        let human = "唔係" + WalletBankPairing.marker + "・家庭"
+        XCTAssertEqual(SplitCalculator.sanitizedInheritedNote(human), human)
+    }
 }

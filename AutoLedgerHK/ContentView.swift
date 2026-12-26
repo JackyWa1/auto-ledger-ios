@@ -103,6 +103,10 @@ struct ContentView: View {
     // Round19：onboarding 閘門要知有冇任何交易（包括垃圾桶——
     // 用過 app 嘅人唔應該再見引導頁）。
     @Query private var allTransactions: [LedgerTransaction]
+    @AppStorage("faceIDEnabled") private var widgetLocked = false
+    @AppStorage("hideBalances") private var widgetMasked = false
+    @AppStorage("currentLedger") private var widgetLedger = "個人"
+    @AppStorage("displayCurrency") private var widgetCurrency = "HKD"
     // Round13：鎖定畫面 icon 跟 Dynamic Type 放大（以前固定 56pt）。
     @ScaledMetric(relativeTo: .largeTitle) private var lockIconSize: CGFloat = 56
     @State private var unlocked = AppLockPolicy.initialUnlocked(faceIDEnabled: FeatureStore.faceIDEnabled)
@@ -146,6 +150,13 @@ struct ContentView: View {
             }
         }
         .keyboardDismissable()
+        .onChange(of: [widgetLedger, widgetCurrency]) { _, _ in
+            WidgetSnapshot.refreshScopeIfNeeded(transactions: allTransactions)
+        }
+        .onChange(of: widgetLocked || widgetMasked) { _, restricted in
+            // Rebuild from current data even if Settings is still selected.
+            if !restricted { WidgetSnapshot.update(transactions: allTransactions) }
+        }
         // Round17：主題本身係深啡底，內容永遠用深色 scheme。
         // 以前淺色／跟隨系統（系統淺色）會令所有用系統預設前景色
         // 嘅標籤（設定頁 Picker／Toggle／Label、表單欄位、section
@@ -438,6 +449,11 @@ struct LedgerView: View {
     @AppStorage("exchangeRates") private var exchangeRatesData = Data()
     @State private var showingTrashAllConfirm = false
     @State private var showingBatchConfirm = false
+    @State private var batchSelection: Set<PersistentIdentifier> = []
+    @AppStorage(LedgerOptions.reviewHints) private var reviewHints = false
+    @AppStorage(LedgerOptions.holdDuplicates) private var holdBatchDuplicates = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @AppStorage(LedgerOptions.starryCats) private var starryCats = false
     @State private var editingTransaction: LedgerTransaction? = nil
     @State private var filterCategory = "全部"
     @State private var filterAccount = "全部"
@@ -447,6 +463,7 @@ struct LedgerView: View {
     @State private var currentLedger = FeatureStore.currentLedger
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("hideBalances") private var hideBalances = false
+    @AppStorage("faceIDEnabled") private var widgetLocked = false
     @AppStorage("displayCurrency") private var displayCurrency = "HKD"
     // v4.1.7：功能開關——關咗嘅分頁唔顯示（只係隱藏入口，資料同計算唔受影響）。
     @AppStorage("featureCalendarEnabled") private var featureCalendarEnabled = true
@@ -507,19 +524,6 @@ struct LedgerView: View {
         PendingQueue.ordered(ledgerTransactions)
     }
 
-    /// 批次確認對象（唔使核對嗰啲）。待確認 section 嘅掣同
-    /// List 層 dialog 共用同一份，唔好兩邊各計一次對唔上。
-    private var batchConfirmablePending: [LedgerTransaction] {
-        // Round136 效能：pendingTransactions 已經係
-        // PendingQueue.ordered 嘅 FIFO 隊列，唔好再經
-        // batchConfirmable 將成條隊列 filter＋sort 多次
-        // （body 入面呢個 var 俾 count／dialog 重複讀）。
-        // 結果同 batchConfirmable(pendingTransactions)
-        // 一致：ordered 對已排序隊列係恆等（同日期同
-        // 指紋嘅完全同分筆次序唔影響批次確認集合）。
-        pendingTransactions.filter { !$0.needsReview }
-    }
-
     /// Round10：Widget／Watch 快照簽名。以前只喺 onAppear／切帳本／
     /// 交易筆數變嗰陣更新——確認待確認、編輯金額、開隱藏結餘、
     /// 轉顯示貨幣筆數都唔變，widget 繼續顯示舊數（甚至未遮罩金額）。
@@ -534,6 +538,7 @@ struct LedgerView: View {
         // 同總額，數真係變先觸發 update）。
         _ = monthlyBudgetHKD
         _ = exchangeRatesData
+        if widgetLocked || hideBalances { return WidgetSnapshot.restrictedSignature }
         return WidgetSnapshot.signature(
             transactions: snapshotTransactions,
             hideBalances: hideBalances,
@@ -779,7 +784,7 @@ struct LedgerView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
-                Theme.background.ignoresSafeArea()
+                (starryCats ? StarryPalette.canvas : Theme.background).ignoresSafeArea()
                 VStack(spacing: 0) {
                     ledgerHeader
                     subTabBar
@@ -870,7 +875,10 @@ struct LedgerView: View {
             // 變化（今日支出／待確認／遮罩／貨幣／帳本／語言）
             // 全部入咗 widgetSignature，以前兩邊一齊觸發，
             // 每次入帳 reload widget＋推 Watch 兩次。
-            .onChange(of: widgetSignature) { _, _ in
+            .onChange(of: widgetSignature) { before, after in
+                // The root handles lock/unlock even with this tab unmounted.
+                guard before != WidgetSnapshot.restrictedSignature,
+                      after != WidgetSnapshot.restrictedSignature else { return }
                 WidgetSnapshot.update(transactions: snapshotTransactions)
             }
             // Round31：sheet 閂咗先消費保留咗嘅深連結／widget
@@ -892,7 +900,7 @@ struct LedgerView: View {
             .sheet(isPresented: $showingPending, onDismiss: {
                 consumeWidgetOpenAdd()
             }) {
-                PendingTransactionsView(transactions: pendingTransactions)
+                PendingTransactionsView(transactions: ledgerTransactions)
             }
             .sheet(item: $editingTransaction, onDismiss: {
                 consumeDeepLinkOpenPending()
@@ -989,12 +997,12 @@ struct LedgerView: View {
                         .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.subheadline)
                         .fontWeight(.semibold)
-                        .foregroundStyle(searchText.isEmpty ? Theme.secondaryText : Theme.accent)
+                        .foregroundStyle(searchText.isEmpty ? (starryCats ? StarryPalette.secondary : Theme.secondaryText) : Theme.accent)
                         .frame(width: 36, height: 36)
-                        .background(Theme.card)
+                        .background(starryCats ? StarryPalette.card : Theme.card)
                         .overlay(
                             Circle()
-                                .stroke(Theme.border, lineWidth: 1)
+                                .stroke(starryCats ? StarryPalette.border : Theme.border, lineWidth: 1)
                         )
                         .clipShape(Circle())
                         .frame(width: 44, height: 44)
@@ -1009,10 +1017,10 @@ struct LedgerView: View {
                         .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.subheadline)
                         .fontWeight(.semibold)
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(starryCats ? StarryPalette.secondary : Theme.secondaryText)
                         .frame(width: 36, height: 36)
-                        .background(Theme.card)
-                        .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                        .background(starryCats ? StarryPalette.card : Theme.card)
+                        .overlay(Circle().stroke(starryCats ? StarryPalette.border : Theme.border, lineWidth: 1))
                         .clipShape(Circle())
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -1026,7 +1034,7 @@ struct LedgerView: View {
                     HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass")
                             .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(starryCats ? StarryPalette.secondary : Theme.secondaryText)
                         TextField(AppLanguage.text("搜尋商戶、備註、戶口、分類、標籤、金額", "Search merchant, note, account, category, tag, amount", code: appLanguage), text: $searchText)
                             .font(.subheadline)
                             .foregroundStyle(Theme.text)
@@ -1038,7 +1046,7 @@ struct LedgerView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
-                                    .foregroundStyle(Theme.secondaryText)
+                                    .foregroundStyle(starryCats ? StarryPalette.secondary : Theme.secondaryText)
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(Rectangle())
                             }
@@ -1048,10 +1056,10 @@ struct LedgerView: View {
                     }
                     .padding(.horizontal, 11)
                     .frame(minHeight: 40)
-                    .background(Theme.card)
+                    .background(starryCats ? StarryPalette.card : Theme.card)
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(Theme.border, lineWidth: 1)
+                            .stroke(starryCats ? StarryPalette.border : Theme.border, lineWidth: 1)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     Button(AppLanguage.text("取消", "Cancel", code: appLanguage)) {
@@ -1123,7 +1131,7 @@ struct LedgerView: View {
         }
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 4)
-        .background(Theme.card)
+        .background(starryCats ? StarryPalette.card : Theme.card)
         .clipShape(Capsule())
     }
 
@@ -1184,13 +1192,13 @@ struct LedgerView: View {
                     .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                         .font(.subheadline)
                         .fontWeight(.semibold)
-                        .foregroundStyle(isFiltering ? Theme.accent : Theme.secondaryText)
+                        .foregroundStyle(isFiltering ? Theme.accent : (starryCats ? StarryPalette.secondary : Theme.secondaryText))
                         .frame(width: 36, height: 36)
-                        .background(Theme.card)
+                        .background(starryCats ? StarryPalette.card : Theme.card)
                         .clipShape(Circle())
                         .overlay(
                             Circle()
-                                .stroke(isFiltering ? Theme.accent : Theme.border, lineWidth: 1)
+                                .stroke(isFiltering ? Theme.accent : (starryCats ? StarryPalette.border : Theme.border), lineWidth: 1)
                         )
                         .overlay(alignment: .topTrailing) {
                             if isFiltering {
@@ -1240,9 +1248,9 @@ struct LedgerView: View {
                             .lineLimit(1)
                             // v4.1.7：英文分頁名（例如 Subscriptions）自動縮細，等 5 個一行顯示到，唔斷兩行。
                             .minimumScaleFactor(0.7)
-                            .foregroundStyle(subTab == tab ? Theme.accent : Theme.secondaryText)
+                            .foregroundStyle(subTab == tab ? (starryCats ? StarryPalette.lavender : Theme.accent) : (starryCats ? StarryPalette.secondary : Theme.secondaryText))
                         Rectangle()
-                            .fill(subTab == tab ? Theme.accent : Color.clear)
+                            .fill(subTab == tab ? (starryCats ? StarryPalette.lavender : Theme.accent) : Color.clear)
                             .frame(height: 2)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -1255,8 +1263,33 @@ struct LedgerView: View {
         }
     }
 
-    // v4.1.9：一條緊湊 strip，金額一行過唔斷行（唔寫貨幣前綴，數值照舊）。
+    @ViewBuilder
     private var summaryRow: some View {
+        // Let the original adaptive strip keep the list usable in compact height
+        // and with accessibility text. Never abbreviate or drop a long amount.
+        if starryCats && verticalSizeClass != .compact && dynamicTypeSize <= .xLarge {
+            let income = summaryIncome
+            let expense = summaryExpense
+            let hidden = hideBalances || FeatureStore.hideBalances
+            let net = FeatureStore.saturatingSubtractMinor(income, expense)
+            let netLabel = hidden ? "****" : stripAmountText(net)
+            let incomeLabel = hidden ? "****" : stripAmountText(income)
+            let expenseLabel = hidden ? "****" : stripAmountText(expense)
+            if max(netLabel.count, incomeLabel.count, expenseLabel.count) <= 11 {
+                StarryLedgerSummary(net: netLabel, income: incomeLabel, expense: expenseLabel,
+                                    filtered: isFiltering && (effectiveSubTab == "每日" || effectiveSubTab == "日曆"),
+                                    hidden: hidden)
+                    .padding(.horizontal, Theme.pageMargin).padding(.vertical, 6)
+            } else {
+                classicSummaryRow
+            }
+        } else {
+            classicSummaryRow
+        }
+    }
+
+    // v4.1.9：一條緊湊 strip，金額一行過唔斷行（唔寫貨幣前綴，數值照舊）。
+    private var classicSummaryRow: some View {
         // Round13：AX 字級下三格金額橫排會互相截斷，改疊直三行，
         // 金額完整顯示；一般字級照舊三格橫排。
         let layout = dynamicTypeSize.isAccessibilitySize
@@ -1315,13 +1348,14 @@ struct LedgerView: View {
                 jumpToDay = Calendar.current.startOfDay(for: date)
             })
         } else if effectiveSubTab == "預算" {
-            ScrollView {
-                VStack(spacing: 14) {
-                    BudgetDayWeekMonthCardView(transactions: ledgerTransactions)
-                    BudgetView(month: displayedMonth, monthExpense: monthExpense, transactions: monthConfirmed)
-                }
-                .padding(.horizontal, Theme.pageMargin)
-            }
+            // Only today's month can show a live day/week comparison.
+            // Keep the whole ledger for a week starting in the prior month.
+            let month = displayedMonth
+            let rows = ledgerTransactions
+            let confirmed = LedgerStats.confirmed(rows, in: month)
+            let live = LedgerFormat.isSameMonth(Date(), as: month)
+            BudgetView(month: month, monthExpense: LedgerStats.total(confirmed, direction: .expense),
+                       transactions: confirmed, liveRows: live ? rows : nil, starry: starryCats)
         } else if effectiveSubTab == "備註" {
             MonthlyNoteView(month: displayedMonth)
         } else if effectiveSubTab == "訂閱" {
@@ -1340,14 +1374,17 @@ struct LedgerView: View {
     /// insetGrouped 本身俾 section 圓角卡底，視覺同以前一致
     /// （cardLight 底、左右 12pt 內距、行距合共 10pt）。
     private var dailyList: some View {
-        ScrollViewReader { proxy in
+        let plan = PendingReviewPlan(ledgerTransactions, holdDuplicates: holdBatchDuplicates, scanAll: false)
+        let pendingTransactions = plan.pending
+        let batchConfirmablePending = plan.batch
+        return ScrollViewReader { proxy in
             List {
                 Section {
                     DailyCheckHomeCard()
                         .id("daily-smart-check")
                 }
                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                .listRowBackground(Theme.card)
+                .listRowBackground(starryCats ? StarryPalette.card : Theme.card)
                 // v4.1.17：冇還款／訂閱提醒就唔好出空 section（之前空行＋section
                 // spacing 撐出 summary 同待確認之間一大截空白）。
                 // insetGrouped 本身已有 16pt section inset，row insets 左右要 0，
@@ -1384,19 +1421,23 @@ struct LedgerView: View {
                                 .foregroundStyle(Theme.secondaryText)
                         }
                         .id("pending-header")
-                        .listRowBackground(Theme.cardLight)
+                        .listRowBackground(starryCats ? StarryPalette.card : Theme.cardLight)
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 5, trailing: 12))
-                        // Round14：疑似重複數目喺呢度一次過批量計（只篩同預覽
-                        // 嗰兩筆同金額／貨幣／方向嘅候選），唔好每行 PendingRowView
-                        // 各自 @Query 全表再 O(N) 掃一次。
+                        if starryCats {
+                            StarryPendingSummary(total: pendingTransactions.count,
+                                                 ready: batchConfirmablePending.count)
+                                .listRowBackground(StarryPalette.card)
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 5, trailing: 12))
+                        }
                         let previewPending = Array(pendingTransactions.prefix(2))
-                        let duplicateCounts = DuplicateDetector.duplicateCounts(
-                            for: previewPending, in: transactions)
                         ForEach(previewPending) { transaction in
                             PendingRowView(
                                 transaction: transaction,
-                                duplicateCount: duplicateCounts[ObjectIdentifier(transaction)] ?? 0,
+                                starryCats: starryCats,
+                                reviewHints: reviewHints,
+                                duplicateCount: plan.duplicateCount(transaction),
                                 onSkip: { trashTransaction(transaction) },
                                 onEdit: { editingTransaction = transaction },
                                 onConfirm: { confirmTransaction(transaction) }
@@ -1405,7 +1446,7 @@ struct LedgerView: View {
                             // 入下面日子 section，唔加前綴 List 會當佢係同一行
                             // 搬位動畫，捲動中確認容易出重影。
                             .id("pending-preview-\(transaction.persistentModelID)")
-                            .listRowBackground(Theme.cardLight)
+                            .listRowBackground(starryCats ? StarryPalette.card : Theme.cardLight)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
                         }
@@ -1416,6 +1457,7 @@ struct LedgerView: View {
                         // （見 dailyList），唔掛喺呢行入面。
                         if !batchConfirmablePending.isEmpty {
                             Button {
+                                batchSelection = Set(batchConfirmablePending.map(\.persistentModelID))
                                 showingBatchConfirm = true
                             } label: {
                                 Text(AppLanguage.text("確認全部唔使核對（\(batchConfirmablePending.count) 筆）", "Confirm all not needing review (\(batchConfirmablePending.count))", code: appLanguage))
@@ -1430,7 +1472,7 @@ struct LedgerView: View {
                             .buttonStyle(.plain)
                             .contentShape(RoundedRectangle(cornerRadius: 10))
                             .id("pending-batch-confirm")
-                            .listRowBackground(Theme.cardLight)
+                            .listRowBackground(starryCats ? StarryPalette.card : Theme.cardLight)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
                         }
@@ -1486,7 +1528,7 @@ struct LedgerView: View {
                             .accessibilityIdentifier("pendingTrashAllButton")
                         }
                         .id("pending-actions")
-                        .listRowBackground(Theme.cardLight)
+                        .listRowBackground(starryCats ? StarryPalette.card : Theme.cardLight)
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 12, trailing: 12))
                     }
@@ -1519,17 +1561,17 @@ struct LedgerView: View {
                         }
                         .id("daily-empty")
                     }
-                    .listRowBackground(Theme.card)
+                    .listRowBackground(starryCats ? StarryPalette.card : Theme.card)
                 }
                 ForEach(visibleDayGroups) { group in
                     Section {
                         if group.items.isEmpty {
                             Text(AppLanguage.text("呢日未有已確認交易。", "No confirmed transactions on this day.", code: appLanguage))
                                 .foregroundStyle(Theme.secondaryText)
-                                .listRowBackground(Theme.card)
+                                .listRowBackground(starryCats ? StarryPalette.card : Theme.card)
                         }
                         ForEach(group.items) { transaction in
-                            TransactionRowView(transaction: transaction)
+                            TransactionRowView(transaction: transaction, starryCats: starryCats)
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     editingTransaction = transaction
@@ -1542,9 +1584,9 @@ struct LedgerView: View {
                                 // 戶口・時間, 金額」，UI test 用 exact 商戶名
                                 // 永遠搵唔到行（盲碌燒晒碌數 cascade）。
                                 // 俾穩定 identifier，VoiceOver label 不變。
-                                .accessibilityIdentifier("transactionRow-\(transaction.merchant)")
+                                .accessibilityIdentifier("transactionRow-\(FeatureStore.maskedText(transaction.merchant, hideBalances: hideBalances))")
                                 .accessibilityHint(AppLanguage.text("撳入去編輯呢筆交易", "Edits this transaction", code: appLanguage))
-                                .listRowBackground(Theme.card)
+                                .listRowBackground(starryCats ? StarryPalette.card : Theme.card)
                                 .listRowInsets(EdgeInsets(top: 4, leading: Theme.pageMargin, bottom: 4, trailing: Theme.pageMargin))
                         }
                         .onDelete { offsets in
@@ -1573,7 +1615,7 @@ struct LedgerView: View {
             .confirmationDialog(
                 showingTrashAllConfirm
                     ? AppLanguage.text("全部移去垃圾桶？", "Move all to Trash?", code: appLanguage)
-                    : AppLanguage.text("批次確認 \(batchConfirmablePending.count) 筆？", "Confirm \(batchConfirmablePending.count) transactions?", code: appLanguage),
+                    : AppLanguage.text("批次確認 \(batchSelection.count) 筆？", "Confirm \(batchSelection.count) transactions?", code: appLanguage),
                 isPresented: Binding(
                     get: { showingBatchConfirm || showingTrashAllConfirm },
                     set: { if !$0 { showingBatchConfirm = false; showingTrashAllConfirm = false } }
@@ -1584,14 +1626,16 @@ struct LedgerView: View {
                         trashAllPending()
                     }
                 } else {
-                    Button(AppLanguage.text("確認 \(batchConfirmablePending.count) 筆", "Confirm \(batchConfirmablePending.count)", code: appLanguage)) {
-                        confirmBatch(batchConfirmablePending)
+                    Button(AppLanguage.text("確認 \(batchSelection.count) 筆", "Confirm \(batchSelection.count)", code: appLanguage)) {
+                        confirmBatch()
                     }
                 }
                 Button(AppLanguage.text("取消", "Cancel", code: appLanguage), role: .cancel) {}
             } message: {
                 if showingTrashAllConfirm {
                     Text(AppLanguage.text("全部待確認交易會移去垃圾桶，3 日內可以喺設定還原。", "All pending transactions will be moved to Trash. You can restore them in Settings within 3 days.", code: appLanguage))
+                } else if holdBatchDuplicates {
+                    Text(AppLanguage.text("標有「請核對」或「疑似重複」嘅交易會留喺待確認，等你逐筆處理。", "Rows marked for review or flagged as possible duplicates will stay pending.", code: appLanguage))
                 } else {
                     Text(AppLanguage.text("只會確認冇標「請核對」嘅待確認交易；標咗請核對嘅會留低逐筆睇。如果同一筆消費同時有點卡同通知兩個觸發入咗兩筆，批次確認之前請先檢查有冇重複。", "Only pending transactions not flagged \"Please check\" will be confirmed; flagged ones stay for individual review. If one purchase entered twice via both a card tap and a notification trigger, check for duplicates before batch-confirming.", code: appLanguage))
                 }
@@ -1613,21 +1657,21 @@ struct LedgerView: View {
                 .foregroundStyle(Theme.text)
             Text(LedgerFormat.dayTitle(group.day))
                 .font(.caption)
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(starryCats ? StarryPalette.secondary : Theme.secondaryText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Spacer()
             if group.incomeTotal > 0 {
                 Text(hideBalances ? "****" : "+" + LedgerFormat.display(group.incomeTotal))
                     .font(.caption)
-                    .foregroundStyle(Theme.income)
+                    .foregroundStyle(starryCats ? StarryPalette.mint : Theme.income)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
             if group.expenseTotal > 0 {
                 Text(hideBalances ? "****" : "-" + LedgerFormat.display(group.expenseTotal))
                     .font(.caption)
-                    .foregroundStyle(Theme.expense)
+                    .foregroundStyle(starryCats ? StarryPalette.debit : Theme.expense)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
@@ -1647,7 +1691,7 @@ struct LedgerView: View {
                 .fontWeight(.bold)
                 .foregroundStyle(.white)
                 .frame(width: 46, height: 46)
-                .background(Theme.accent.opacity(0.35))
+                .background(starryCats ? StarryPalette.addButton : Theme.accent.opacity(0.35))
                 .clipShape(Circle())
                 .overlay(
                     Circle()
@@ -1704,16 +1748,11 @@ struct LedgerView: View {
         successToast = .custom(AppLanguage.text("記錄成功", "Recorded", code: appLanguage))
     }
 
-    /// Logic round2：批次確認（呼叫方已經用
-    /// PendingQueue.batchConfirmable 篩走 needsReview）。
-    /// 全部一齊改狀態、一次過儲存：儲存失敗成批 rollback
-    /// 返去待確認，唔會確認一半；商戶學習同預算／異常檢查
-    /// 儲存成功先逐筆做，同逐筆確認一致。
-    private func confirmBatch(_ transactions: [LedgerTransaction]) {
-        // 對話框開住嗰陣狀態可能變咗（例如另一處確認／掉垃圾桶），
-        // 執行嗰刻再篩一次，只確認仍然待確認、未掉垃圾桶、
-        // 唔使核對嘅。
-        let targets = PendingQueue.batchConfirmable(transactions)
+    /// Recheck the live queue against the rows shown when the dialog opened.
+    /// A late capture can flag a duplicate, but cannot join the selection.
+    private func confirmBatch() {
+        let current = PendingReviewPlan(ledgerTransactions, holdDuplicates: holdBatchDuplicates, scanAll: false)
+        let targets = current.batch.filter { batchSelection.contains($0.persistentModelID) }
         guard !targets.isEmpty else { return }
         for transaction in targets {
             prepareConfirmation(transaction)
@@ -1784,6 +1823,7 @@ struct LedgerView: View {
 
 struct TransactionRowView: View {
     var transaction: LedgerTransaction
+    var starryCats = false
     @AppStorage("hideBalances") private var hideBalances = false
     // Round7：第二行跟返設定——時間／標籤／備註開關以前喺呢行唔生效。
     @AppStorage("showTransactionTime") private var showTransactionTime = true
@@ -1799,6 +1839,12 @@ struct TransactionRowView: View {
     }
 
     var body: some View {
+        let note = TransactionImporter.SubscriptionNote(featureDailyNotesEnabled ? transaction.note : "")
+        let pairedLabel = AppLanguage.text("已配對訂閱", "Subscription matched")
+        let walletLabel = note.amountOnly
+            ? AppLanguage.text("銀包同額配對，請核對商戶", "Amount matched. Check merchant")
+            : AppLanguage.text("銀包與銀行已配對", "Wallet and bank matched")
+        let displayNote = note.display(label: starryCats ? "" : pairedLabel, walletLabel: walletLabel)
         HStack(spacing: 12) {
             CategoryIconView(category: transaction.category, customCategoryName: transaction.customCategoryName)
             VStack(alignment: .leading, spacing: 2) {
@@ -1807,29 +1853,39 @@ struct TransactionRowView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .layoutPriority(1)
-                Text(FeatureStore.maskedText(detailText)) // Round131：備註/標籤入面金額字樣一齊遮
+                Text(FeatureStore.maskedText(detailText(note: displayNote))) // Round131：備註/標籤入面金額字樣一齊遮
                     .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(starryCats ? StarryPalette.secondary : Theme.secondaryText)
+                if starryCats && note.paired {
+                    Label(pairedLabel, systemImage: "link")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(StarryPalette.mint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(StarryPalette.mint.opacity(0.10), in: Capsule())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("ledger.subscriptionMatched")
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(maskedAmountText)
                     .font(.headline)
-                    .foregroundStyle(Theme.directionColor(transaction.direction))
+                    .foregroundStyle(starryCats ? StarryPalette.directionColor(transaction.direction) : Theme.directionColor(transaction.direction))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .layoutPriority(2)
                 if transaction.currencyCode != FeatureStore.displayCurrency {
                     Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
                         .font(.caption2)
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(starryCats ? StarryPalette.secondary : Theme.secondaryText)
                 }
             }
         }
         .padding(.vertical, 2)
     }
 
-    private var detailText: String {
+    private func detailText(note: String) -> String {
         TransactionDetailPolicy.parts(
             category: DisplayNames.localized(transaction.displayedCategoryName),
             account: DisplayNames.localized(transaction.accountName),
@@ -1837,7 +1893,7 @@ struct TransactionRowView: View {
             showTime: showTransactionTime,
             tags: TagStore.tags(for: transaction).map { "#" + DisplayNames.localized($0) },
             showTags: featureTagsEnabled,
-            note: transaction.note,
+            note: note,
             showNote: featureDailyNotesEnabled
         ).joined(separator: "・")
     }
@@ -1847,6 +1903,8 @@ struct TransactionRowView: View {
 
 struct PendingRowView: View {
     var transaction: LedgerTransaction
+    var starryCats: Bool = false
+    var reviewHints: Bool = false
     /// Round14：由父 view 批量計好傳入（DuplicateDetector.duplicateCounts），
     /// 本行唔再自己 @Query 全表逐筆掃。
     var duplicateCount: Int = 0
@@ -1867,13 +1925,16 @@ struct PendingRowView: View {
     // v4.1.9：兩行式——第一行 icon＋商戶（成行闊）＋金額；
     // 第二行戶口・時間＋三個細掣集中右邊（視覺 30pt，撳位 44pt）。
     var body: some View {
+        let merchant = FeatureStore.maskedText(transaction.merchant, hideBalances: hideBalances)
+        let account = FeatureStore.maskedRawMessageText(DisplayNames.localized(transaction.accountName), hideBalances: hideBalances)
+        let secondary = starryCats ? StarryPalette.secondary : Theme.secondaryText
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 9) {
                 CategoryIconView(category: transaction.category, customCategoryName: transaction.customCategoryName, size: 34)
-                Text(FeatureStore.maskedText(transaction.merchant)) // Round131
+                Text(merchant)
                     .font(.subheadline)
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(starryCats ? Color.white : Theme.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1881,13 +1942,13 @@ struct PendingRowView: View {
                     Text(maskedAmountText)
                         .font(.subheadline)
                         .fontWeight(.bold)
-                        .foregroundStyle(Theme.directionColor(transaction.direction))
+                        .foregroundStyle(starryCats ? StarryPalette.directionColor(transaction.direction) : Theme.directionColor(transaction.direction))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                     if transaction.currencyCode != FeatureStore.displayCurrency {
                         Text(hideBalances ? "****" : "≈ " + LedgerTransaction.format(amountMinor: transaction.amountMinor, currencyCode: transaction.currencyCode))
                             .font(.caption2)
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(secondary)
                             .lineLimit(1)
                             // Round148：同主金額一樣俾縮放，大額外幣換算行
                             // 唔好截斷／擠走商戶名（web 同步修 .amt .conv）。
@@ -1903,13 +1964,23 @@ struct PendingRowView: View {
                 : AnyLayout(HStackLayout(spacing: 8))
             detailLayout {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(DisplayNames.localized(transaction.accountName))・\(LedgerFormat.dateTimeText(transaction.createdAt))")
+                    Text("\(account)・\(LedgerFormat.dateTimeText(transaction.createdAt))")
                         .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(secondary)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    if transaction.needsReview {
+                        Label(AppLanguage.text("請核對", "Please check", code: appLanguage),
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(starryCats ? StarryPalette.gold : Color.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("pending.review")
+                    }
                     DuplicateBadgeView(count: duplicateCount)
                     if !transaction.aiSuggestedCategoryRaw.isEmpty {
-                        Text(AppLanguage.text("AI 建議：\(transaction.aiSuggestedCategoryRaw)", "AI suggestion: \(DisplayNames.localized(transaction.aiSuggestedCategoryRaw))", code: appLanguage))
+                        let suggestion = DisplayNames.localized(transaction.aiSuggestedCategoryRaw)
+                        let masked = FeatureStore.maskedText(suggestion, hideBalances: hideBalances)
+                        Text(AppLanguage.text("AI 建議：", "AI suggestion: ", code: appLanguage) + masked)
                             .font(.caption2)
                             .foregroundStyle(Theme.accent)
                             .lineLimit(1)
@@ -1920,12 +1991,16 @@ struct PendingRowView: View {
                     if dynamicTypeSize.isAccessibilitySize {
                         Spacer(minLength: 0)
                     }
-                    pendingButton(systemName: "xmark", color: Theme.expense, label: AppLanguage.text("略過 \(transaction.merchant)", "Skip \(transaction.merchant)", code: appLanguage), identifier: "pendingSkip-\(transaction.merchant)", action: onSkip)
-                    pendingButton(systemName: "pencil", color: .orange, label: AppLanguage.text("編輯 \(transaction.merchant)", "Edit \(transaction.merchant)", code: appLanguage), identifier: "pendingEdit-\(transaction.merchant)", action: onEdit)
-                    pendingButton(systemName: "checkmark", color: Theme.accent, label: AppLanguage.text("確認 \(transaction.merchant)", "Confirm \(transaction.merchant)", code: appLanguage), identifier: "pendingConfirm-\(transaction.merchant)", action: onConfirm)
+                    pendingButton(systemName: "xmark", color: starryCats ? StarryPalette.peach : Theme.expense, label: AppLanguage.text("略過 \(merchant)", "Skip \(merchant)", code: appLanguage), identifier: "pendingSkip-\(merchant)", action: onSkip)
+                    pendingButton(systemName: "pencil", color: starryCats ? StarryPalette.gold : .orange, label: AppLanguage.text("編輯 \(merchant)", "Edit \(merchant)", code: appLanguage), identifier: "pendingEdit-\(merchant)", action: onEdit)
+                    pendingButton(systemName: "checkmark", color: starryCats ? StarryPalette.mint : Theme.accent, label: AppLanguage.text("確認 \(merchant)", "Confirm \(merchant)", code: appLanguage), identifier: "pendingConfirm-\(merchant)", action: onConfirm)
                 }
             }
             .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 43)
+            if reviewHints, let hint = PendingReviewHint.hint(for: transaction) {
+                PendingHintLabel(hint: hint, starryCats: starryCats, language: appLanguage)
+                    .padding(.top, 4)
+            }
         }
         .padding(.vertical, 2)
     }

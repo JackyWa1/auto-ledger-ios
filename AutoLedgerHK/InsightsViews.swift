@@ -519,6 +519,7 @@ enum BudgetCalculator {
 // MARK: - 共用小元件（本檔專用）
 
 private struct InsightsCard<Content: View>: View {
+    var starry = false
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -527,11 +528,11 @@ private struct InsightsCard<Content: View>: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card)
+        .background(starry ? StarryPalette.card : Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .overlay {
             RoundedRectangle(cornerRadius: 18)
-                .stroke(Theme.border, lineWidth: 1)
+                .stroke(starry ? StarryPalette.border : Theme.border, lineWidth: 1)
         }
     }
 }
@@ -540,21 +541,22 @@ private struct InsightsCardTitle: View {
     var title: String
     var subtitle: String? = nil
     var systemImage: String
+    var starry = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: systemImage)
                 .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(starry ? StarryPalette.lavender : Theme.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.headline)
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(starry ? Color.white : Theme.text)
                 if let subtitle {
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(starry ? StarryPalette.secondary : Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1993,6 +1995,8 @@ struct WeeklySavingsCardView: View {
 /// 月預算讀 UserDefaults「monthlyBudgetHKD」，未設定時顯示提示（唔喺度改設定）。
 struct BudgetDayWeekMonthCardView: View {
     var transactions: [LedgerTransaction]
+    var starry = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @AppStorage("monthlyBudgetHKD") private var monthlyBudgetHKD: Double = 0
     @AppStorage("hideBalances") private var hideBalances = false
@@ -2003,7 +2007,7 @@ struct BudgetDayWeekMonthCardView: View {
         // PerfRound4：result 以前係 computed var，body 引用十幾次
         // 即係全表掃十幾次。而家計一次。
         let result = BudgetCalculator.calculate(transactions: transactions)
-        return InsightsCard {
+        return InsightsCard(starry: starry) {
             InsightsCardTitle(
                 title: AppLanguage.text("預算日／週／月", "Budget: day / week / month"),
                 subtitle: result.hasBudget
@@ -2012,7 +2016,7 @@ struct BudgetDayWeekMonthCardView: View {
                         "Monthly budget \(FeatureStore.maskedBalanceText(result.monthlyBudgetMinor)), \(FeatureStore.maskedBalanceText(result.remainingMinor)) left"
                     )
                     : nil,
-                systemImage: "chart.bar.fill"
+                systemImage: "chart.bar.fill", starry: starry
             )
 
             if !result.hasBudget {
@@ -2021,7 +2025,7 @@ struct BudgetDayWeekMonthCardView: View {
                     "No monthly budget set yet. Set one in Ledger → Budget and daily/weekly allowances will appear here."
                 ))
                 .font(.subheadline)
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(starry ? StarryPalette.secondary : Theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -2062,19 +2066,21 @@ struct BudgetDayWeekMonthCardView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .accessibilityHidden(true) // Round16 裝飾圖示，唔好讀 symbol 名
-                            .foregroundStyle(Theme.expense)
+                            .foregroundStyle(starry ? StarryPalette.peach : Theme.expense)
                         Text(AppLanguage.text(
                             "本月已經超支 \(FeatureStore.maskedBalanceText(LedgerFormat.magnitudeMinor(result.remainingMinor)))，日預算變負數，之後每日要慳返先追得返。",
                             "Over budget by \(FeatureStore.maskedBalanceText(LedgerFormat.magnitudeMinor(result.remainingMinor))) this month; the daily allowance is negative until you catch up."
                         ))
                         .font(.caption)
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(starry ? Color.white : Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("budget.currentPeriods")
     }
 
     private func budgetRow(title: String, spentMinor: Int, doubleSpentMinor: Double, budgetMinor: Int, formula: String) -> some View {
@@ -2097,25 +2103,29 @@ struct BudgetDayWeekMonthCardView: View {
         let barColor: Color = hideBalances
             ? Theme.accent
             : (budgetMinor <= 0 || doubleSpentMinor >= Double(budgetMinor)
-                ? Theme.expense
-                : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : Theme.income))
+                ? (starry ? StarryPalette.peach : Theme.expense)
+                : (fraction >= 0.8 ? Color(red: 0.98, green: 0.70, blue: 0.25) : (starry ? StarryPalette.mint : Theme.income)))
+        let stacked = starry && typeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 8))
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            layout {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 8)
+                    .foregroundStyle(starry ? Color.white : Theme.text)
+                if !stacked { Spacer(minLength: 8) }
                 Text(FeatureStore.maskedBalanceText(spentMinor)
                     + " / " + FeatureStore.maskedBalanceText(budgetMinor)
                     + " · " + percentText)
                     .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
-                    .lineLimit(1)
+                    .foregroundStyle(starry ? StarryPalette.secondary : Theme.secondaryText)
+                    .lineLimit(stacked ? nil : 1)
                     .minimumScaleFactor(0.7)
             }
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.cardLight)
+                    Capsule().fill(starry ? StarryPalette.canvas : Theme.cardLight)
                     Capsule()
                         .fill(barColor)
                         .frame(width: geometry.size.width * CGFloat(fraction))
@@ -2124,7 +2134,7 @@ struct BudgetDayWeekMonthCardView: View {
             .frame(height: 10)
             Text(formula)
                 .font(.caption2)
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(starry ? StarryPalette.secondary : Theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

@@ -35,7 +35,7 @@ final class Round6NotificationRemindersTests: XCTestCase {
 
     private var savedDefaults: [String: Any] = [:]
     private let touchedKeys = [
-        "appLanguage", "hideBalances", "displayCurrency", "currentLedger",
+        "appLanguage", "hideBalances", "faceIDEnabled", "displayCurrency", "currentLedger",
         "notificationsEnabled", "captureNotificationsEnabled",
         "overBudgetAlertsEnabled", "monthlyBudgetHKD",
         "anomalyThresholdHKD", "cardRepaymentPaidCycles", "cardRepaymentRemindDays",
@@ -53,6 +53,7 @@ final class Round6NotificationRemindersTests: XCTestCase {
         }
         FeatureStore.appLanguage = "zh-Hant"
         FeatureStore.hideBalances = false
+        FeatureStore.faceIDEnabled = false
         FeatureStore.displayCurrency = "HKD"
         FeatureStore.currentLedger = "個人"
         FeatureStore.notificationsEnabled = true
@@ -337,6 +338,67 @@ final class Round6NotificationRemindersTests: XCTestCase {
             "信用卡 仲有 1 日還款到期，記得還款。")
         XCTAssertTrue(NotificationHelper.cardReminderBody(
             cardName: "信用卡", isStatement: true, daysBeforeDue: 0).contains("今日截數"))
+    }
+
+    func testShortcutDialogMasksUntrustedSummaryAndKeepsStatus() {
+        for language in ["zh-Hant", "en"] {
+            FeatureStore.appLanguage = language
+            for (review, automatic) in [(false, true), (false, false), (true, false)] {
+                let summary = "HK$38.00・Test Shop"
+                let outcome = ImportOutcome.inserted(
+                    summary: summary, needsReview: review, autoConfirmed: automatic)
+                let status = automatic ? AppLanguage.text("已自動確認入帳", "Auto-confirmed")
+                    : (review ? AppLanguage.text("請核對", "please check")
+                        : AppLanguage.text("已加入待確認", "Added to pending"))
+                for hide in [false, true] {
+                    for lock in [false, true] {
+                        FeatureStore.hideBalances = hide
+                        FeatureStore.faceIDEnabled = lock
+                        XCTAssertTrue(outcome.shortcutDialogText.contains(status))
+                        XCTAssertEqual(outcome.shortcutDialogText.contains("****"), hide || lock)
+                        XCTAssertEqual(outcome.shortcutDialogText.contains(summary), !(hide || lock))
+                        XCTAssertEqual(outcome.dialogText.contains(summary), !hide)
+                        XCTAssertEqual(ImportOutcome.duplicate.shortcutDialogText, ImportOutcome.duplicate.dialogText)
+                    }
+                }
+            }
+        }
+    }
+
+    func testProtectedNotificationHidesMerchantAndLedgerToo() {
+        let transaction = LedgerTransaction(
+            amountMinor: 3800, currencyCode: "HKD", direction: .expense,
+            merchant: "測試 HK$1,889.00 ••••1234", category: .other, fingerprint: "r6-private-capture",
+            source: .shortcut, status: .pending, accountName: "信用卡")
+        transaction.ledgerName = "測試私人帳本 HK$77"
+        let ready = RecordSuccessToast.from(transaction)
+        for hide in [false, true] {
+            for lock in [false, true] {
+                FeatureStore.hideBalances = hide
+                FeatureStore.faceIDEnabled = lock
+                let capture = NotificationHelper.captureNotificationText(transaction: transaction)
+                XCTAssertEqual(capture.title, "已記錄待確認")
+                let bodies = ["capture-test", "record-success-a", "budgetAlerted-1", "anomaly-a"].map {
+                    NotificationHelper.protectedNotificationBody("測試 HK$38.00", identifier: $0)
+                } + [capture.body]
+                for text in bodies {
+                    if hide || lock {
+                        XCTAssertTrue(text.contains("****"))
+                        for token in ["測試", "38.00", "1,889", "1234", "77"] {
+                            XCTAssertFalse(text.contains(token), text)
+                        }
+                    } else {
+                        XCTAssertTrue(text.contains("38.00"), text)
+                    }
+                }
+                if hide {
+                    XCTAssertEqual(ready.message, "****")
+                    XCTAssertEqual(RecordSuccessToast.from(transaction).message, "****")
+                }
+                XCTAssertEqual(NotificationHelper.protectedNotificationBody(
+                    "卡還款提醒", identifier: "card-reminder-1"), "卡還款提醒")
+            }
+        }
     }
 
     func testCaptureTextMaskedWhenHideBalances() {

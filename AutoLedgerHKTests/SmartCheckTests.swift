@@ -48,6 +48,52 @@ final class SmartCheckTests: XCTestCase {
         XCTAssertTrue(kinds([first, second]).isEmpty)
     }
 
+    func testInterleavedCardDoesNotEraseDuplicateEvidence() {
+        var first = row("a")
+        first.card = "1234"
+        var other = row("b")
+        other.card = "5678"
+        var last = row("c")
+        last.card = "1234"
+        last.confirmed = false
+        for rows in [[first, other, last], [last, first, other]] {
+            let report = scan(rows)
+            XCTAssertEqual(report.findings.map(\.kind), [.duplicate])
+            XCTAssertEqual(report.findings.first?.entry.id, last.id)
+            XCTAssertEqual(report.findings.first?.other?.id, first.id)
+            XCTAssertEqual(report.todayCount, 3)
+            XCTAssertEqual(report.todayExpenses.count, 2)
+        }
+        last.card = "9012"
+        XCTAssertTrue(scan([first, other, last]).findings.isEmpty)
+    }
+
+    func testInterleavedCardRespectsTimeAndDirectNeighbour() {
+        var first = Row(id: "1", date: now.addingTimeInterval(-301), amount: 3500,
+                        currency: "HKD", merchantKey: "Cafe", accountKey: "Wallet")
+        first.card = "1234"
+        var other = row("2")
+        other.card = "5678"
+        var last = row("3")
+        last.card = "1234"
+        XCTAssertTrue(scan([first, other, last]).findings.isEmpty)
+        other.card = nil
+        let report = scan([first, other, last])
+        XCTAssertEqual(report.findings.first?.other?.id, other.id)
+        XCTAssertEqual(report.findings.count, 1)
+    }
+
+    func testSmartCheckExcludesReloadAdvertisementFromFareEvidence() {
+        for tail in ["當餘額不足，系統將自動增值 HK$200。", "八达通自动增值 HK$200 送 HK$10 现金券。",
+                     "Your new auto-reload amount is HK$200.", "Your new auto-reload amount is ＨＫ＄２００."] {
+            let fare = "八達通\n鐵路：HK$15.80\n" + tail
+            XCTAssertFalse(SmartCheck.isTopUp(BankMessageParser.paymentTextForReview(fare)))
+            let reload = "八達通\n已自動增值 HK$200。\n" + tail
+            XCTAssertTrue(SmartCheck.isTopUp(BankMessageParser.paymentTextForReview(reload)))
+        }
+        XCTAssertEqual(BankMessageParser.paymentTextForReview(nil), "")
+    }
+
     func testTopUpsRequireEvidenceAndExpense() {
         XCTAssertTrue(SmartCheck.isTopUp("八達通自動增值"))
         XCTAssertTrue(SmartCheck.isTopUp("OCTOPUS Top-Up"))
@@ -135,6 +181,26 @@ final class SmartCheckTests: XCTestCase {
         XCTAssertEqual(scan([row("p", 140)], ["p":requested]).findings.map(\.kind), [.refund])
     }
 
+    func testIncompleteRefundKeepsFollowUpOpenDespiteMatchingIncome() {
+        let purchase = row("p", 12)
+        var credit = row("credit", 1)
+        credit.expense = false
+        credit.income = true
+        for note in ["未收到退款", "退款 HK$35.00 處理中", "退款申請已提交", "退款已取消",
+                     "refund of HK$35.00 is pending", "Refund has not been credited", "non refundable"] {
+            credit.refundCredit = SmartCheck.isRefundCredit("Demo 獎金已入賬。" + note)
+            let result = scan([purchase, credit], ["p": day(9)])
+            XCTAssertNil(result.followUps.first?.credit, note)
+            XCTAssertEqual(result.findings.map(\.kind), [.refund], note)
+        }
+    }
+
+    func testConfirmedFareRefundMayMatch() {
+        for note in ["已退還車費 HK$35", "車費已退還", "已退还车费 HK$35", "Refund of HK$35 credited"] {
+            XCTAssertTrue(SmartCheck.isRefundCredit(note), note)
+        }
+    }
+
     func testOneRefundCannotClearTwoRequests() {
         let p = row("a", 15), q = row("b", 14)
         var credit = row("credit", 1)
@@ -159,6 +225,22 @@ final class SmartCheckTests: XCTestCase {
         XCTAssertTrue(SmartCheck.isRefundCredit("已退款配對"))
         XCTAssertFalse(SmartCheck.isRefundCredit("cashback"))
         XCTAssertFalse(SmartCheck.isRefundCredit("不設退款"))
+    }
+
+    func testFindingsWithTiedDatesRetainIdentityOrder() {
+        var rows: [Row] = []
+        for i in 0..<120 {
+            var entry = row("row-\(i)", i % 3)
+            entry.topUp = i % 6 == 0
+            rows.append(entry)
+        }
+        let findings = scan(rows).findings
+        XCTAssertGreaterThan(findings.count, 120)
+        let expected = findings.sorted {
+            $0.entry.date != $1.entry.date ? $0.entry.date > $1.entry.date : $0.id < $1.id
+        }.map(\.id)
+        XCTAssertEqual(findings.map(\.id), expected)
+        XCTAssertEqual(scan(Array(rows.reversed())).findings.map(\.id), expected)
     }
 
     func testReviewIdentityFollowsEvidence() {

@@ -42,7 +42,7 @@ struct PaymentCaptureView: View {
                             }
                         }
                     }
-                Text(AppLanguage.text("交易入待確認嗰陣彈「已記錄待確認」本機通知（例：支出 HK$68.00・商戶名）；轉賬會提示「轉賬，請確認」。要同時開「一般」入面嘅「啟用通知」總開關同 iOS 系統通知權限先彈到。", "Shows a local \"Recorded — pending confirmation\" notification when a transaction enters the pending queue (e.g. Expense HK$68.00 · merchant); transfers show \"Transfer — please confirm\". Also needs the master \"Enable notifications\" switch in General and iOS notification permission.", code: appLanguage))
+                Text(AppLanguage.text("擷取交易後，通知會話你知係待確認定已入帳。開咗隱藏結餘或 Face ID，通知同捷徑提示只會顯示狀態。記得喺「一般」開啟通知，並允許 iOS 通知。", "Notifications show whether a transaction is pending or recorded. With Hide Balances or Face ID enabled, notifications and Shortcuts show only the status. Enable notifications in General and allow them in iOS.", code: appLanguage))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -433,6 +433,15 @@ struct AIPrivacyView: View {
 // MARK: - 功能開關
 
 struct FeatureSwitchesView: View {
+    @AppStorage(LedgerOptions.starryCats) private var starryCats = false
+    @AppStorage(LedgerOptions.purchasePreview) private var purchasePreview = false
+    @AppStorage(LedgerOptions.reviewHints) private var reviewHints = false
+    @AppStorage(LedgerOptions.pendingFilters) private var pendingFilters = false
+    @AppStorage(LedgerOptions.holdDuplicates) private var holdDuplicates = false
+    private func featureText(_ zh: String, _ en: String) -> String {
+        AppLanguage.text(zh, en, code: appLanguage)
+    }
+
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("featureTagsEnabled") private var featureTagsEnabled = true
     @AppStorage("featureNotesEnabled") private var featureNotesEnabled = true
@@ -444,11 +453,36 @@ struct FeatureSwitchesView: View {
     var body: some View {
         settingsList(title: AppLanguage.text("功能開關", "Feature Switches", code: appLanguage)) {
             Section {
-                Text(AppLanguage.text("關閉後只會隱藏入口，資料和計算不會改變，隨時可以再開啟。", "Turning a feature off only hides its entry point. Your data and calculations stay the same, and you can turn it back on anytime.", code: appLanguage))
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            .listRowBackground(Theme.card)
+                Picker(featureText("帳目主題", "Ledger theme"), selection: $starryCats) {
+                    Text(featureText("經典原版", "Classic")).tag(false)
+                    Text(featureText("雙貓星夜", "Starry Cats")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("features.ledgerTheme")
+                if starryCats {
+                    StarryThemePreview()
+                }
+                Text(featureText("切換帳目首頁、待確認、預算同每日總結嘅外觀，帳目同統計保持不變。", "Change the look of your ledger, pending list, budget and daily summary. Your data stays the same."))
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+            } header: {
+                Text(featureText("帳目主題", "Ledger theme"))
+            }.listRowBackground(Theme.card)
+            Section {
+                Toggle(featureText("核對提示", "Review tips"), isOn: $reviewHints)
+                    .accessibilityIdentifier("features.reviewHints")
+                Text(featureText("喺「請核對」交易下方提示你要睇邊度，例如同額訂閱有冇重複扣款。", "See what to check on flagged transactions, such as a possible second subscription charge."))
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+                Toggle(featureText("待確認篩選", "Pending filters"), isOn: $pendingFilters)
+                    .accessibilityIdentifier("features.pendingFilters")
+                Text(featureText("喺待確認清單揀「全部」、「請核對」或「疑似重複」。", "Filter pending transactions by review status or possible duplicates."))
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+                Toggle(featureText("批次確認時略過疑似重複", "Hold duplicates for review"), isOn: $holdDuplicates)
+                    .accessibilityIdentifier("features.holdDuplicates")
+                Text(featureText("相同帳本、商戶、幣別、方向同金額嘅相近交易會留低逐筆核對，唔會自動合併或刪除。", "Keep similar transactions pending for individual review. This switch never merges or deletes them."))
+                    .font(.caption).foregroundStyle(Theme.secondaryText)
+            } header: {
+                Text(featureText("進階核對", "Advanced review"))
+            }.listRowBackground(Theme.card)
             Section {
                 Toggle(AppLanguage.text("標籤", "Tags", code: appLanguage), isOn: $featureTagsEnabled)
                 Text(AppLanguage.text("關咗會隱藏編輯器嘅標籤欄、帳目嘅標籤篩選同列表標籤、設定嘅標籤入口，搜尋亦唔再靠標籤命中。", "When off, the tag field in the editor, the tag filter and row tags in the ledger, and the Tags entry in Settings are hidden, and search no longer matches by tag."))
@@ -473,6 +507,13 @@ struct FeatureSwitchesView: View {
                 Text(AppLanguage.text("關咗會隱藏帳目嘅預算分頁、統計嘅分類預算卡、AI 洞察嘅預算卡同 Widget 預算條，超支通知亦唔再彈。", "When off, the Budget tab, the category budget card in Stats, the budget card in AI Insights, the Widget budget bar, and over-budget notifications are hidden."))
                     .font(.caption)
                     .foregroundStyle(Theme.secondaryText)
+                if featureBudgetEnabled {
+                    Toggle(featureText("購物試算", "Purchase preview"), isOn: $purchasePreview)
+                        .accessibilityIdentifier("features.purchasePreview")
+                    Text(featureText("喺預算頁輸入價錢，睇買完每日仲可以使幾多。唔會入帳或儲存價錢，隱藏金額時會收起。",
+                                     "Try a price on the Budget tab to see the daily amount left. Nothing is saved. Unavailable when balances are hidden."))
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
+                }
                 Toggle(AppLanguage.text("訂閱", "Subscriptions", code: appLanguage), isOn: $featureSubscriptionsEnabled)
                 Text(AppLanguage.text("關咗會隱藏帳目嘅訂閱分頁、每日頁嘅扣款提醒同設定嘅定期交易入口；已設定嘅定期交易照常到期產生待確認；要停產生，先開返呢個掣，再喺訂閱頁逐條停用規則。", "When off, the Subscriptions tab, the charge reminder banner, and the recurring entry in Settings are hidden. Existing recurring rules still generate pending transactions when due — to stop them, turn this switch back on, then disable each rule in Subscriptions."))
                     .font(.caption)

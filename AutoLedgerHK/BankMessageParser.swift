@@ -23,6 +23,16 @@ struct ParsedTransaction: Equatable {
     /// 嗰陣嘅實際港幣金額（minor，0 = 冇）。入帳後存做 hkdMinor，
     /// 統計用實際扣賬港幣，唔用估計匯率重算。
     var hkdMinor: Int = 0
+    // A matched transit slip is stronger evidence than the generic
+    // Wallet + Octopus merchant heuristic on both import paths.
+    var isWalletRide: Bool = false
+    // Ephemeral only. Keep rate offers / service instructions out of the
+    // account and direction checks that run after parsing.
+    var paymentContext: String? = nil
+
+    func shouldTreatAsOctopusTopUp(merchant: String, message: String) -> Bool {
+        !isWalletRide && BankMessageParser.isOctopusTopUp(merchant: merchant, message: message)
+    }
 }
 
 enum BankMessageParseResult: Equatable {
@@ -71,6 +81,11 @@ enum BankMessageParser {
     /// 同 parse() 一樣，但忽略嗰陣附帶分類，俾捷徑 fallback 判斷用。
     static func parseDetailed(_ rawMessage: String)
         -> (result: BankMessageParseResult, ignoreKind: BankMessageIgnoreKind?) {
+        parseDetailed(rawMessage, walletOctopus: false)
+    }
+
+    static func parseDetailed(_ rawMessage: String, walletOctopus: Bool)
+        -> (result: BankMessageParseResult, ignoreKind: BankMessageIgnoreKind?) {
         // Round10：銀行訊息正常幾百字；超過 20,000 字多數係貼錯成段
         // 聊天紀錄／結單，解析會慢（主線程逐組關鍵字掃）又易揀錯金額，
         // 直接忽略並講明，俾用戶貼返單一條訊息。
@@ -89,6 +104,15 @@ enum BankMessageParser {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedMessage.isEmpty else {
             return (.ignored(reason: AppLanguage.text("訊息係空嘅", "The message is empty")), .empty)
+        }
+        // Only exact Wallet slip layouts use the fast path. Free text,
+        // OTP, links and unknown statuses take the general guards below.
+        if let fare = exactWalletFare(trimmedMessage, original: trimmedMessage,
+                                      walletOctopus: walletOctopus) {
+            return fare
+        }
+        if let reload = reloadSlip(trimmedMessage, original: trimmedMessage) {
+            return reload
         }
         // 先刪走 footer 行／footer 部分（例如「切勿向任何人透露」），
         // 等真交易唔會因為 footer 字眼成條被忽略；刪剩嘅先再判斷係咪 OTP。
@@ -167,6 +191,19 @@ enum BankMessageParser {
 
         // Check the status of the payment itself, not cancellation of a subscription.
         // Explicit retry / refund credits still pass through normal amount selection.
+        // A fare label plus the balance is not proof of deduction if the
+        // card explicitly reports a rejected or waived charge.
+        if containsAny(lower, ["八達通", "octopus", "樂悠咭", "joyyou"])
+            || (lower.contains("你的新餘額為") &&
+                containsAny(lower, ["巴士", "小巴", "鐵路", "地鐵", "港鐵", "電車", "渡輪", "的士"])),
+           containsAny(lower, ["未能扣款", "未能扣賬", "未能扣除", "扣款未成功", "扣款不成功",
+                               "未成功扣款", "未能完成交易", "未能支付", "未能完成付款",
+                               "無須扣款", "扣款被拒", "扣款已拒絕", "未有扣除", "並無扣款", "未有收費"]),
+           !containsAny(lower, ["已扣除", "已扣款", "已扣賬", "扣款成功", "已退回", "已退款",
+                               "已入賬", "已到賬", "增值成功", "已增值", "付款成功", "交易成功", "支付成功"]) {
+            return (.ignored(reason: AppLanguage.text("八達通未有扣款，已略過",
+                                                       "No Octopus charge — skipped")), .failedOrDue)
+        }
         let failedAttempt = failedPaymentStatus(lower)
         // Resolve a separate, later retry before extracting amounts. Retain the
         // original failure flag to prevent unattended confirmation of a retry.
@@ -177,6 +214,40 @@ enum BankMessageParser {
         } else if failedAttempt && !hasSettledCounterpart(lower) {
             return (.ignored(reason: AppLanguage.text(
                 "付款失敗或已取消，已略過", "Failed or cancelled payment — skipped")), .failedOrDue)
+        }
+        // A separate rate threshold or AAVS setting is not the amount
+        // received, spent or transferred. Keep the entire fingerprint.
+        var paymentContext: String?
+        if let tail = nonPaymentTail(in: message, lower: lower) {
+            let prefix = tail.prefix
+            let prior = prefix.lowercased()
+            let anotherOffer = nonPaymentTail(in: prefix, lower: prior)?.prefix.isEmpty == true
+                || prefix.range(of: #"^(?:獲|送|限時)?\s*(?:HK\$|HKD|港幣|港元|\$)\s*[0-9.,]+\s*(?:現金券|禮券|增值獎賞|存款優惠|起)?$"#,
+                                options: [.regularExpression, .caseInsensitive]) != nil
+            if anotherOffer || prefix.range(of: #"(?i)(?:hkd|usd|cny|rmb|mop|eur|gbp|twd|sgd|jpy|krw|cad|aud|[$¥￥€£]|港幣|港元|人民幣)\s*[+-]?[0-9]|[0-9]\s*元"#,
+                            options: .regularExpression) == nil {
+                if tail.setting {
+                    return (.ignored(reason: AppLanguage.text(
+                        "只係自動增值設定，未見實際增值，已忽略",
+                        "Auto-reload setting without a charge — ignored")), .failedOrDue)
+                }
+                return (.ignored(reason: AppLanguage.text(
+                    "只係存款或增值優惠，未見實際交易，已忽略",
+                    "Deposit or top-up offer without a transaction — ignored")), .promo)
+            }
+            if let reload = reloadSlip(prefix, original: originalForFingerprint) { return reload }
+            // Only complete Wallet layouts are candidates here. For
+            // these mixed slips require review, even on a small fare.
+            let slip = prefix.replacingOccurrences(
+                of: #"(?i)(鐵路|港鐵|地鐵|巴士|小巴|的士|電車|渡輪|railway|mtr|bus|tram|ferry|minibus|taxi)\s+(?=(?:hk\$|hkd|港幣|港元|\$))"#,
+                with: "$1:", options: .regularExpression)
+            if let notice = exactWalletFare(slip, original: originalForFingerprint,
+                                             walletOctopus: walletOctopus, hasNoticeTail: true) {
+                return notice
+            }
+            paymentContext = prefix
+            message = prefix
+            lower = prefix.lowercased()
         }
         if lower.range(of: #"^(?:信用卡)?可用額(?:度)?\s*[:：]?\s*(?:hk\$|hkd|\$)\s*[\d,.]+\s*[。.!]?$"#,
                        options: .regularExpression) != nil {
@@ -443,6 +514,7 @@ enum BankMessageParser {
 
         // Preserve the original fingerprint. A discount alone must also block
         // fallback to the separate Shortcuts amount field.
+        var reviewOfferMerchant = false
         let offer = retailNotice(message)
         let retailReceipt: Bool
         let offerIgnored = AppLanguage.text(
@@ -451,7 +523,8 @@ enum BankMessageParser {
         switch offer {
         case .promotion:
             return (.ignored(reason: offerIgnored), .promo)
-        case .receipt(let cleaned):
+        case .receipt(let cleaned, let reviewMerchant):
+            reviewOfferMerchant = reviewMerchant
             retailReceipt = true
             message = cleaned
             lower = cleaned.lowercased()
@@ -746,12 +819,35 @@ enum BankMessageParser {
 
         // Wallet can send the charged fare and the remaining balance in
         // separate title/subtitle/body fields. Only the fare is spend.
-        if !failedAttempt, let notice = walletRailNotice(message, original: originalForFingerprint) {
+        if !failedAttempt, let notice = walletFareNotice(message, original: originalForFingerprint) {
             return notice
         }
 
         // 3. 搵金額候選，揀最似交易金額嗰個。
-        let candidates = amountCandidates(in: message)
+        var candidates = amountCandidates(in: message)
+        // A balance on a refund slip is not the refund. A neighbouring
+        // "已退回" can otherwise give the balance a higher score, even when
+        // the actual credit is zero or malformed and has no valid candidate.
+        // Require an independent labelled amount. In "按金餘額 HK$80
+        // 已退回", the remainder itself is the payment and must stay.
+        if containsAny(lower, ["退款", "已退回", "已退還"]),
+           containsAny(lower, ["餘額", "結餘", "可用額"]),
+           lower.range(of: #"(?:退款(?:金額|已完成|已入賬|已到賬)?|已退回|已退還)\s*[:：]?\s*(?:hk\$|hkd|港幣|港元|人民幣|cny|rmb|us\$|usd|[$¥￥])\s*[-−]?\s*\d"#,
+                       options: .regularExpression) != nil {
+            let source = message as NSString
+            let count = candidates.count
+            candidates.removeAll { item in
+                let length = min(item.range.location, 18)
+                let prefix = source.substring(with: NSRange(location: item.range.location - length,
+                                                            length: length))
+                return prefix.range(of: #"(?:餘額|結餘|可用額度?)\s*(?:為|是|[:：])?\s*[-−]?\s*$"#,
+                                    options: .regularExpression) != nil
+            }
+            if count > 0 && candidates.isEmpty {
+                return (.ignored(reason: AppLanguage.text("只見到結餘，未見有效退款金額",
+                                                           "Balance without a valid refund amount")), .balanceOnly)
+            }
+        }
         // 同分嗰陣揀最早出現嗰個（交易金額通常喺結餘之前）。
         var bestCandidate: AmountCandidate? = nil
         for candidate in candidates {
@@ -764,6 +860,11 @@ enum BankMessageParser {
             }
         }
         guard var best = bestCandidate else {
+            if paymentContext != nil {
+                return (.ignored(reason: AppLanguage.text(
+                    "冇獨立交易金額，已略過優惠或增值設定",
+                    "No separate payment amount. Offer or reload setting ignored.")), .failedOrDue)
+            }
             if retailReceipt { return (.ignored(reason: offerIgnored), .promo) }
             return (.ignored(reason: AppLanguage.text("搵唔到有貨幣標記嘅金額", "No amount with a currency marker found")), .noAmount)
         }
@@ -771,7 +872,8 @@ enum BankMessageParser {
         // p0Before/p0After 係 191 嘅最小依賴；191 嘅總額／
         // 合約比例等其餘 multi-amount 分支唔入。
         var v195AmountReview: (String, String)? = nil
-        do {
+        var selectedPaidDeposit = false
+        if candidates.count > 1 {
             let p0NS = message as NSString
             func p0Before(_ c: AmountCandidate, _ n: Int) -> String {
                 let start = max(0, c.range.location - n)
@@ -866,12 +968,27 @@ enum BankMessageParser {
             // keeps existing tail behaviour); per-period
             // instalment already deducted beats total-first
             // (總額3600分6期每期600已扣).
+            // Associate a label and its completion status with the same
+            // amount. A fixed window alone leaks "已支付" from a deposit
+            // into the next (unpaid) balance, or vice versa. Amount ranges
+            // already contain any grouping comma in the current amount.
+            func separatesFields(_ ch: Character) -> Bool {
+                ch.isNewline || ",，。;；!?！？".contains(ch) || ch.isNumber
+            }
+            func clauseBefore(_ c: AmountCandidate) -> String {
+                let prefix = p0Before(c, 24)
+                let start = prefix.lastIndex(where: separatesFields).map { prefix.index(after: $0) }
+                return String(prefix[(start ?? prefix.startIndex)...])
+            }
+            func clauseAfter(_ c: AmountCandidate) -> String {
+                String(p0After(c, 20).prefix { !separatesFields($0) })
+            }
             func v195Labelled(_ c: AmountCandidate,
                               _ labels: [String]) -> Bool {
-                containsAny(p0Before(c, 16), labels)
+                containsAny(clauseBefore(c), labels)
             }
             func v195CompletedNear(_ c: AmountCandidate) -> Bool {
-                containsAny(p0Before(c, 20) + p0After(c, 18), [
+                containsAny(clauseBefore(c) + " " + clauseAfter(c), [
                     "已支付", "已付款", "付款成功", "支付成功",
                     "已付", "已扣除", "已扣賬", "已扣款",
                     "扣款成功", "已扣", "已繳付", "已收到",
@@ -894,16 +1011,18 @@ enum BankMessageParser {
                         && !v195Labelled($0, v195TotalLabels)
                 }
             }()
-            let v195BalancePaid = candidates.contains {
-                v195Labelled($0, ["尾數", "尾款", "餘款"])
-                    && containsAny(
-                        p0Before($0, 20) + p0After($0, 18), [
-                            "已付款", "已支付", "付款成功",
-                            "已扣除", "已扣賬", "已轉賬",
-                            "今次支付"])
-                    && !containsAny(lower, [
-                        "尾數未付", "尾數尚未", "尾款未付",
-                        "尾數到貨", "尾數稍後"])
+            let v195BalancePaid = candidates.contains { c in
+                let before = clauseBefore(c)
+                let after = clauseAfter(c)
+                let balanceLabels = ["尾數", "尾款", "餘款"]
+                guard containsAny(before, balanceLabels),
+                      !containsAny(before + after, ["未付", "尚未", "到貨", "稍後"]) else { return false }
+                // In unpunctuated "訂金 $200 已支付  尾數 $250",
+                // the detached verb belongs to the previous amount.
+                let settlement = ["已付款", "已支付", "付款成功", "已扣除", "已扣賬", "已轉賬", "今次支付"]
+                let tail = balanceLabels.compactMap { before.range(of: $0)?.lowerBound }.min() ?? before.endIndex
+                return containsAny(String(before[tail...]) + " " + after, settlement)
+                    || settlement.contains { verb in balanceLabels.contains { before.contains(verb + $0) } }
             }
             let v195DepositPaid: AmountCandidate? = {
                 guard candidates.count > 1, !v195BalancePaid,
@@ -915,6 +1034,8 @@ enum BankMessageParser {
                 return candidates.first {
                     v195Labelled($0, ["訂金", "按金"])
                         && v195CompletedNear($0)
+                        && !containsAny(clauseBefore($0) + " " + clauseAfter($0),
+                                        ["未付", "未繳", "尚欠", "結餘", "餘額", "可用額"])
                 }
             }()
             let v195InstalmentPaid: AmountCandidate? = {
@@ -930,7 +1051,24 @@ enum BankMessageParser {
                         && !v195Labelled($0, ["總額", "全額"])
                 }
             }()
-            if let p0RewardOverride {
+            // In a status update the requested amount can differ from the
+            // final credit. Only trust a single unambiguous, settled amount.
+            let creditedRefund: AmountCandidate? = {
+                guard containsAny(lower, ["退款", "退費", "退還"]),
+                      containsAny(lower, ["處理中", "等待處理", "待處理", "正在處理",
+                                          "退款申請", "申請退款", "已受理"]) else { return nil }
+                let credits = candidates.filter { candidate in
+                    let label = clauseBefore(candidate).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return ["已退回", "已退款", "實退", "實際退回"].contains { label.hasSuffix($0) }
+                        && !containsAny(clauseAfter(candidate), ["待處理", "處理中", "失敗"])
+                }
+                return credits.count == 1 ? credits.first : nil
+            }()
+            if let creditedRefund {
+                best = creditedRefund
+                v195AmountReview = ("只計已退回嘅款項，請核對退款金額",
+                                    "Only the credited refund was counted. Check the amount.")
+            } else if let p0RewardOverride {
                 best = p0RewardOverride
             } else if let v195InstalmentPaid {
                 best = v195InstalmentPaid
@@ -938,9 +1076,11 @@ enum BankMessageParser {
                                   "Instalment message — only the deducted per-period amount is booked, please check the total and term")
             } else if let v195DepositPaid {
                 best = v195DepositPaid
+                selectedPaidDeposit = true
                 v195AmountReview = ("只計已付／已收訂金，請核對尾數同總額",
                                   "Only the paid/received deposit is booked — please check the balance and total")
-            } else if let v195PaidShare {
+            } else if let v195PaidShare, !v195BalancePaid,
+                      !v195Labelled(v195PaidShare, ["尾數", "尾款", "餘款"]) {
                 best = v195PaidShare
                 if containsAny(lower, ["aa", "夾錢", "分攤",
                                        "總額", "原價"]) {
@@ -973,7 +1113,7 @@ enum BankMessageParser {
         let hasTopUpSuccess = containsAny(lower, ["充值", "增值"])
             && lower.contains("成功")
         if !containsAny(lower, explicitCompletedTransactionKeywords),
-           !hasTopUpSuccess,
+           !hasTopUpSuccess, !selectedPaidDeposit,
            (!hasTransactionKeyword && best.score < 0)
             || (best.score < -40 && (hasRealBalanceWording || !hasTransactionKeyword)) {
             return (.ignored(reason: AppLanguage.text("似係純結餘通知，已忽略", "Looks like a balance-only notice — ignored")), .balanceOnly)
@@ -999,6 +1139,11 @@ enum BankMessageParser {
             }) { best = final }
         }
         var reviewReasons: [String] = []
+        if reviewOfferMerchant {
+            reviewReasons.append(AppLanguage.text(
+                "退款通知夾有優惠，請核對商戶同退款金額",
+                "Refund includes an offer. Check the merchant and refund amount."))
+        }
         if failedAttempt || spendAndReward {
             reviewReasons.append(AppLanguage.text("訊息有多項交易資料，請核對實際入帳金額", "Mixed payment details. Check the amount posted."))
         }
@@ -3426,6 +3571,16 @@ enum BankMessageParser {
             direction = .expense
             directionAmbiguous = false
         }
+        // A completed service fee can lack a merchant or a separate
+        // direction keyword. Keep explicit credits and transfers intact.
+        if direction == .transfer, directionAmbiguous,
+           containsAny(lower, ["月費", "維修費"]),
+           containsAny(lower, ["已支付", "已付款", "已扣款", "支付成功", "扣款成功"]),
+           !containsAny(lower, ["還款", "增值", "充值", "轉賬", "轉帳", "匯款",
+                                "退款", "退回", "收款", "收到", "已存入", "入賬", "入帳"]) {
+            direction = .expense
+            directionAmbiguous = false
+        }
         // (1b) 八達通扣款係車費支出，唔係增值轉賬（「八達通
         // 扣款 HK$0.50（轉乘優惠後）」「八達通扣款 HK$12.50，
         // 餘額 HK$-5，請盡快增值」以前跌做轉賬待確認）。
@@ -4461,6 +4616,13 @@ enum BankMessageParser {
                 reviewReasons.append(AppLanguage.text("訊息入面有原價／現金回贈金額，請核對主金額", "Message also shows an original-price / cashback amount — please check the main amount"))
             }
         }
+        if direction == .expense, isOctopusFare(lower),
+           lower.range(of: #"(?:港鐵|巴士|小巴|電車|渡輪|的士|鐵路|地鐵)\s*[:：]\s*(?:hk\$|hkd|港幣|港元|\$)\s*[-−]\s*\d"#,
+                       options: .regularExpression) != nil {
+            reviewReasons.append(AppLanguage.text(
+                "車費帶有負號，請核對係扣款定調整",
+                "Signed fare — check whether this is a charge or adjustment"))
+        }
         if best.score <= 0 {
             reviewReasons.append(AppLanguage.text("金額附近冇交易關鍵字", "No transaction keyword near the amount"))
         }
@@ -4469,6 +4631,11 @@ enum BankMessageParser {
         // 結餘先會雙邊入賬；其餘方向唔填，唔好俾還款字眼污染支出戶口。
         let transferPair = direction == .transfer
             ? transferAccounts(merchant: merchant, message: message) : nil
+        if paymentContext != nil {
+            reviewReasons.append(AppLanguage.text(
+                "通知另有優惠門檻或增值設定，請核對實際交易金額",
+                "A separate offer or reload setting was excluded. Check the transaction amount."))
+        }
         let parsed = ParsedTransaction(
             amountMinor: best.amountMinor,
             currencyCode: best.currencyCode,
@@ -4481,7 +4648,8 @@ enum BankMessageParser {
             fingerprint: fingerprint(for: originalForFingerprint),
             accountName: transferPair?.source ?? (isFXExchange ? "銀行" : ""),
             destinationAccount: transferPair?.destination ?? (isFXExchange ? "現金" : ""),
-            hkdMinor: equivalentHKDMinor
+            hkdMinor: equivalentHKDMinor,
+            paymentContext: paymentContext
         )
         return (.transaction(parsed), nil)
     }
@@ -4491,10 +4659,84 @@ enum BankMessageParser {
     private enum RetailNotice {
         case other
         case promotion
-        case receipt(String)
+        case receipt(String, reviewMerchant: Bool = false)
+    }
+
+    // A complete refund field and an independent coupon can arrive in
+    // either order. Keep the exact credited field, not a quote such as
+    // "上次退款" or "若成功退款". Never drop another payment or a status.
+    private static func refundWithSeparateOffer(_ text: String) -> RetailNotice? {
+        guard text.utf16.count < 512, text.contains("退款"),
+              containsAny(text, ["即減", "立減", "直降", "優惠券"]) else { return nil }
+        let amount = #"(?:HK\$|HKD|CNY|RMB|US\$|USD|港幣|人民幣|[$¥￥])\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"#
+        let refund = #"^(?:退款\s*:?\s*"# + amount
+            + #"\s*已(?:到賬|到帳|入賬|入帳|完成)|成功退款\s*"# + amount + ")$"
+        let offer = #"^(?:(?:下(?:一)?單)?(?:即減|立減|直降)\s*"# + amount
+            + #"|(?:送你|滿\s*"# + amount + #"\s*可用)\s*"# + amount + #"\s*優惠券)$"#
+        let fields = text.replacingOccurrences(of: #"[，。;；\n]|(?<!\d),|,(?!\d)"#,
+                                               with: "\n", options: .regularExpression)
+            .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        // Wallet/Shortcuts may supply a separate sender or store line.
+        // Require exactly one self-contained refund and one standalone offer.
+        // Never discard an arbitrary subtitle (e.g. "上次交易" or "若").
+        guard fields.count == 2 || fields.count == 3,
+              let credit = fields.firstIndex(where: {
+                  $0.range(of: refund, options: [.regularExpression, .caseInsensitive]) != nil
+              }),
+              let discount = fields.firstIndex(where: {
+                  $0.range(of: offer, options: [.regularExpression, .caseInsensitive]) != nil
+              }), credit != discount else { return nil }
+        guard let other = fields.indices.first(where: { $0 != credit && $0 != discount }) else {
+            return .receipt(fields[credit])
+        }
+        guard text.contains("\n") else { return nil }
+        let descriptor = fields[other]
+        if ["銀包", "錢包", "訊息", "銀行通知", "wallet", "apple wallet", "apple pay"].contains(descriptor.lowercased()) {
+            return .receipt(fields[credit])
+        }
+        let label = descriptor.range(of: #"^(?:商戶|商家|merchant)\s*[:：]\s*"#,
+                                     options: [.regularExpression, .caseInsensitive])
+        let merchant = label.map { String(descriptor[$0.upperBound...]) } ?? descriptor
+        guard merchant.count <= 60, merchant.contains(where: \.isLetter),
+              isRealMerchantName(merchant),
+              merchant.range(of: #"^[\p{L}\p{N} &'’.-]+$"#, options: .regularExpression) != nil,
+              merchant.range(of: #"(?:\b(?:hkd|usd|eur|rmb|cny)\s*\d|退款|申請|取消|失敗|未入|待處理|已付|扣款|餘額|結餘)"#,
+                             options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+        // A product name occurring somewhere in advertising text is not
+        // merchant evidence. An unlabelled line must be a complete name.
+        let known = knownMerchants.contains { $0.caseInsensitiveCompare(merchant) == .orderedSame }
+        let storefront = merchant.range(
+            of: #"^(?!.*(?:如|若|假設|曾經|光顧|上次|之前|昨天|昨日|適用|只限|預計|模擬|指定|於|在|限時))[\p{Han}]{0,8}(?:食堂|餐廳|茶餐廳|食店|麵家|便利店|超市|百貨|藥房)(?:\s*\d+(?:-\d+)?)?$"#,
+            options: .regularExpression) != nil
+        let receipt = "商戶：" + merchant + "\n" + fields[credit]
+        if label != nil || known || storefront { return .receipt(receipt) }
+
+        // A short shop heading is weaker evidence than an explicit label.
+        // Limit it to a separate line with a store-type suffix. Never let
+        // a sentence about an earlier order turn an offer into a credit.
+        let lines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard lines == fields,
+              merchant.range(of: #"^(?:[A-Z][a-zA-Z'’-]{1,19} ){1,3}(?:Cafe|Café|Coffee|Bakery|Corner|Kitchen|Market|Restaurant|Pharmacy|Books)$"#,
+                             options: .regularExpression) != nil else { return nil }
+        let disallowed: Set<String> = [
+            "at", "if", "for", "the", "from", "by", "your", "last", "previous", "earlier",
+            "original", "transaction", "payment", "purchase", "yesterday", "history", "order",
+            "refund", "refunded", "pending", "declined", "failed", "cancelled", "canceled",
+            "cancel", "unpaid", "not", "no", "only", "demo", "example", "sample", "test",
+            "offer", "reward", "rewards", "save", "discount", "off", "free", "visit", "try",
+            "in", "to", "buy", "pay", "use", "redeem", "find", "see", "view", "locate", "return",
+            "back", "bonus", "coupon", "cashback", "claim", "promotion", "expired", "eligible",
+            "rejected", "invalid", "closed", "valid", "unavailable", "reversed", "online"
+        ]
+        guard merchant.lowercased().split(whereSeparator: { !$0.isLetter })
+            .allSatisfy({ !disallowed.contains(String($0)) }) else { return nil }
+        return .receipt(receipt, reviewMerchant: true)
     }
 
     private static func retailNotice(_ message: String) -> RetailNotice {
+        if let credit = refundWithSeparateOffer(message) { return credit }
         // Match after simplified Chinese and full-width folding. Ignore invisible
         // separators in marketing copy without changing stored text or dedup keys.
         guard containsAny(message, ["降", "減", "省", "領券", "券後", "拼單", "下單", "搶購"]) else {
@@ -4524,9 +4766,9 @@ enum BankMessageParser {
             options: [.regularExpression, .caseInsensitive])
         // Allow the existing rail recognizer to verify the fare and the full
         // balance sentence before removing non-charge amounts.
-        if unpriced.contains("鐵路") {
+        if unpriced.contains("鐵路") || unpriced.contains("地鐵") {
             let fare = unpriced.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-            if walletRailNotice(fare, original: message) != nil { return .receipt(fare) }
+            if walletFareNotice(fare, original: message) != nil { return .receipt(fare) }
         }
         let cleaned = unpriced.replacingOccurrences(
             of: #"(?:可用餘額|餘額|結餘|可用額度)\s*(?:降至|為|是|:)?\s*[-−]?\s*"# + money,
@@ -4703,9 +4945,11 @@ enum BankMessageParser {
             "已抵扣",
             "credited", "received"])
         let refundCredited = containsAny(lower, [
-            "已退款", "退款成功", "已退回", "退回成功",
+            "已退款", "已退回", "退回成功",
             "退款已入賬", "退款已入帳", "refund credited",
             "refunded"])
+            || (lower.contains("退款成功") && !containsAny(lower, [
+                "收到退款成功通知", "等候退款成功", "等待退款成功", "退款成功後會"]))
             || (containsAny(lower, ["退款", "退費", "退還"])
                 && containsAny(lower, [
                     "已存入", "已入賬", "已入帳", "已到賬",
@@ -4717,6 +4961,37 @@ enum BankMessageParser {
             "兌換成功", "已兌換", "匯款成功", "已匯出",
             "電匯成功", "executed", "order filled"])
 
+        // An application being accepted, submitted or approved is not a
+        // credit. Allow a separate statement that the refund has arrived.
+        if lower.contains("退款"), !refundCredited, !paid,
+           lower.range(of: #"(?:已收到|已收妥)退款(?!申請)"#, options: .regularExpression) == nil,
+           lower.range(of: #"(?:退款申請|申請退款|退款已申請|已(?:提交|受理)退款|退款[^，。;；\n]{0,36}(?:已受理|已接受申請|已完成申請|已完成審批|已完成後會|已批核|已批准|成功後會))"#,
+                       options: .regularExpression) != nil {
+            return true
+        }
+
+        // The amount may be inserted between the action and status.
+        // Limit matches to one monetary field so that "處理中" in a
+        // different clause cannot cancel a completed payment.
+        if containsAny(lower, ["處理中", "正在處理", "待處理", "失敗"]),
+           containsAny(lower, ["退款", "退費", "退還", "提現", "電匯", "匯款"]) {
+            let amount = #"\s*(?:[:：]\s*)?(?:(?:[a-z]{3}|hk\$|us\$|\$|港幣|港元|人民幣|¥|￥)\s*)?[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:(?:元|港元|[a-z]{3})\s*)?"#
+            func incomplete(_ action: String) -> Bool {
+                lower.range(of: action + amount + #"(?:正在處理中?|處理中|[尚等]?待處理|失敗)"#,
+                            options: .regularExpression) != nil
+            }
+            if !refundCredited, incomplete("(?:退款|退費|退還)") {
+                return true
+            }
+            if !containsAny(lower, ["提現成功", "已存入你的銀行", "已存入銀行"]),
+               incomplete("提現") {
+                return true
+            }
+            if !executed, !containsAny(lower, ["已扣除", "戶口扣除"]),
+               incomplete("(?:電匯|匯款)") {
+                return true
+            }
+        }
         // Negated refund: never income. A later actual
         // credit explicitly overriding the rejection books.
         // v4.1.204: genuine paid + non-refundable terms is
@@ -7822,35 +8097,325 @@ enum BankMessageParser {
                                     "增值已完成", "top-up successful"])
     }
 
+    // A balance by itself does not prove a reload. Require an explicit
+    // card, a whole settlement clause and a separately labelled balance.
+    // Keep service limits and failed attempts out of the amount fallback.
+    private static let reloadSlipRule = makeReloadSlipRule(allowDamaged: false)
+    private static let damagedReloadRule = makeReloadSlipRule(allowDamaged: true)
+
+    private static func makeReloadSlipRule(allowDamaged: Bool) -> NSRegularExpression? {
+        let card = #"^(?:(?:銀包|錢包|wallet|apple wallet)\s+)?(?<card>八達通[卡咭]?|樂悠[卡咭]|octopus(?: card)?|joyyou(?: card)?)\s*[:：]?\s*"#
+        let currency = #"(?:hk\$|hkd|港幣|港元|\$)\s*"#
+        let amount = currency + (allowDamaged
+            ? #"[-−+]?\s*[0-9][0-9.,。，:：/／\u200B\u200E\u2060\uFEFF\s]{0,18}"#
+            : #"(?:[0-9]{1,3},[0-9]{3}|[0-9]{1,6})(?:\.[0-9]{1,2})?"#)
+        let separator = #"[。,.，;；!?！？…\s]+"#
+        let done = [
+            #"(?:已(?:成功|完成)?自動增值|自動增值(?:成功|已完成))\s*[:：]?\s*"#,
+            #"(?:auto-reload|top-up) successful[: ]+"#,
+            #"your octopus (?:was automatically topped up by|has been topped up with) "#
+        ].joined(separator: "|")
+        let valueFirst = #"(?:自動增值\s*"# + amount + #"\s*(?:已成功|已完成|成功)|auto-reload of "# + amount + #" (?:was successful|completed))"#
+        let incomplete = [
+            #"(?:未能自動增值|將自動增值|自動增值(?:失敗|上限|金額)|自動增值申請已批核[,，]每次|餘額不足時會自動增值)\s*"# + amount,
+            #"自動增值\s*"# + amount + #"\s*(?:未成功|處理中|被拒|失敗|已取消)"#,
+            #"auto-reload of "# + amount + #" (?:failed|is pending|was declined|was cancelled)"#,
+            "auto-reload amount: " + amount,
+            reloadSettingsPattern(amount)
+        ].joined(separator: "|")
+        let balance = #"(?:(?:你的|您的)?(?:新|現時|現有)?(?:餘額|結餘)\s*(?:為|是|[:：])?|(?:your )?(?:new|current) balance(?: is|:)?)\s*[-−]?"#
+        let rule = card + "(?:(?:" + done + ")(?<value>" + amount + ")|(?<first>" + valueFirst
+            + ")|(?<incomplete>" + incomplete + "))" + separator + balance + #"\s*"# + amount + #"[.。！!\s]*$"#
+        return try? NSRegularExpression(pattern: rule, options: .caseInsensitive)
+    }
+
+    private static func reloadSlip(_ message: String, original: String)
+        -> (result: BankMessageParseResult, ignoreKind: BankMessageIgnoreKind?)? {
+        guard message.utf16.count < 512,
+              containsAny(message, ["餘額", "結餘"]) || message.lowercased().contains("balance") else { return nil }
+        let range = NSRange(location: 0, length: message.utf16.count)
+        let strict = reloadSlipRule?.firstMatch(in: message, range: range)
+        // A damaged match can only reject. Never pull the amount out of
+        // the balance or join broken digits into a new transfer.
+        guard let match = strict ?? damagedReloadRule?.firstMatch(in: message, range: range) else { return nil }
+        let direct = match.range(withName: "value")
+        let first = match.range(withName: "first")
+        guard strict != nil, match.range(withName: "incomplete").location == NSNotFound,
+              !uncertainRideStatus(message), !message.contains("..."),
+              direct.location != NSNotFound || first.location != NSNotFound else {
+            return (.ignored(reason: AppLanguage.text(
+                "未能確認八達通已增值，請核對交易紀錄",
+                "No confirmed reload. Check your Octopus history.")), .failedOrDue)
+        }
+        let ns = message as NSString
+        let clause = ns.substring(with: direct.location == NSNotFound ? first : direct)
+        guard let start = clause.firstIndex(where: { $0.isNumber }),
+              let end = clause.lastIndex(where: { $0.isNumber }),
+              let value = parseAmountString("HKD " + clause[start...end]),
+              value.amountMinor > 0, value.currencyCode == "HKD" else {
+            return (.ignored(reason: AppLanguage.text("冇有效增值金額", "Invalid reload amount")), .failedOrDue)
+        }
+        let merchant = ns.substring(with: match.range(withName: "card")).hasPrefix("樂悠") ? "樂悠咭" : "八達通"
+        return (.transaction(ParsedTransaction(
+            amountMinor: value.amountMinor, currencyCode: "HKD", direction: .transfer,
+            merchant: merchant, category: .transport, cardLast4: nil, needsReview: true,
+            reviewReasons: [AppLanguage.text("請核對增值金額同付款戶口", "Check the reload amount and source account.")],
+            fingerprint: fingerprint(for: original), accountName: "信用卡", destinationAccount: "八達通",
+            paymentContext: message)), nil)
+    }
+
     /// Match the complete Wallet layout. Never turn a balance into a fare
     /// by relaxing the generic balance guard or adding a broad keyword.
-    private static func walletRailNotice(_ message: String, original: String)
+    private static func walletFareNotice(_ message: String, original: String)
         -> (result: BankMessageParseResult, ignoreKind: BankMessageIgnoreKind?)? {
         guard message.utf16.count < 512 else { return nil }
         if message.contains("此交易沒有收費"),
            message.contains("已讀取卡") || message.contains("八達通") {
             return (.ignored(reason: AppLanguage.text("讀卡冇收費，已忽略", "Card read without a charge — ignored")), .balanceOnly)
         }
-        guard message.contains("鐵路") else { return nil }
-        let header = #"^(?:(?:銀包|錢包|apple pay|apple wallet|wallet)\s+)?(?:(八達通(?:卡)?|octopus(?: card)?|樂悠咭|joyyou(?: card)?)\s*[:：]?\s*)?"#
-        let fare = #"鐵路\s*[:：]\s*((?:HK\$|HKD|\$)\s*[0-9]{1,4}(?:\.[0-9]{1,2})?)"#
-        let tail = #"(?:\s*[。,.，]?\s*(?:你[的嘅]|您的)?新?餘額\s*(?:為|是|[:：])?\s*[-−]?\s*(?:HK\$|HKD|\$)\s*[-−]?\s*[0-9,]+(?:\.[0-9]{1,2})?)?\s*[。.]?$"#
+        return exactWalletFare(message, original: original)
+    }
+
+    // Sender aliases intentionally strip suffixes such as "Bank" for
+    // deduplication. That comparison is too broad to establish card type.
+    // Match only the displayed card label, optionally with a masked suffix.
+    static func isWalletSource(_ app: String?) -> Bool {
+        guard let app, app.utf16.count <= 40 else { return false }
+        return ["wallet", "apple wallet", "apple pay", "銀包", "錢包", "apple 銀包", "apple 錢包"]
+            .contains(LedgerSearch.identityKey(app))
+    }
+
+    static func isWalletOctopusSource(app: String?, card: String?) -> Bool {
+        isWalletSource(app) && isOctopusCardLabel(card)
+    }
+
+    // Card taps can arrive without an app name. Only the explicit card
+    // field can supply this identity on the amount-only import path.
+    static func isOctopusCardLabel(_ card: String?) -> Bool {
+        guard let card, card.utf16.count <= 80 else { return false }
+        let label = LedgerSearch.identityKey(card)
+        return label.range(
+            of: #"^(?:octopus(?: card)?|joyyou(?: card)?|八達通[卡咭]?|樂悠[卡咭])(?:[ ]*(?:[•·●*x]{2,8}[ ]*[0-9]{4}|\([0-9]{4}\)))?$"#,
+            options: .regularExpression) != nil
+    }
+
+    enum TransitMode: Equatable { case rail, bus, minibus, tram, ferry, taxi }
+
+    static func transitMode(_ merchant: String) -> TransitMode? {
+        guard merchant.utf16.count <= 32 else { return nil }
+        switch LedgerSearch.identityKey(merchant) {
+        case "鐵路", "地鐵", "港鐵", "railway", "rail", "mtr": return .rail
+        case "巴士", "bus": return .bus
+        case "小巴", "minibus": return .minibus
+        case "電車", "tram": return .tram
+        case "渡輪", "ferry": return .ferry
+        case "的士", "taxi": return .taxi
+        default: return nil
+        }
+    }
+
+    static func isTransitMerchant(_ merchant: String) -> Bool {
+        transitMode(merchant) != nil
+    }
+
+    // Do not parse or fingerprint old alerts just to keep them out of
+    // bank/payment matching. A prospective pair also checks the fare value.
+    static func chargedRideMode(_ raw: String, amountMinor: Int? = nil) -> TransitMode? {
+        guard raw.utf16.count < 512, raw.contains(":") || raw.contains("："),
+              let rule = walletRideRule else { return nil }
+        // Most stored Wallet notices already use the displayed HK labels.
+        // Avoid running every phrase replacement on every previous fare.
+        var message = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = rule.firstMatch(in: message, range: NSRange(location: 0, length: message.utf16.count))
+        if result == nil {
+            message = normalizingSimplifiedChinese(normalizingFullWidth(message))
+            result = rule.firstMatch(in: message, range: NSRange(location: 0, length: message.utf16.count))
+        }
         let text = message as NSString
-        guard let rule = try? NSRegularExpression(pattern: header + fare + tail, options: .caseInsensitive),
-              let match = rule.firstMatch(in: message, range: NSRange(location: 0, length: text.length)),
-              // A Shortcut can omit the Octopus title. In that case require
-              // Wallet's distinctive new-balance sentence as a second signal.
-              match.range(at: 1).location != NSNotFound || message.contains("你的新餘額為")
-        else { return nil }
-        guard let charge = parseAmountString(text.substring(with: match.range(at: 2))),
+        guard let match = result, !uncertainRideStatus(message),
+              match.range(withName: "reload").location == NSNotFound,
+              match.range(withName: "refund").location == NSNotFound,
+              match.range(withName: "credited").location == NSNotFound,
+              match.range(withName: "returned").location == NSNotFound,
+              match.range(withName: "trailing").location == NSNotFound else { return nil }
+        let field = ["debit", "retry"].first { match.range(withName: $0).location != NSNotFound }
+        guard field != nil || match.range(withName: "failed").location == NSNotFound else { return nil }
+        if let amountMinor {
+            let rawPrice = text.substring(with: match.range(withName: field ?? "fare"))
+            guard let price = parseAmountString(rawPrice), price.currencyCode == "HKD",
+                  price.amountMinor == amountMinor else { return nil }
+        }
+        return transitMode(text.substring(with: match.range(withName: "label")))
+    }
+
+    // A question or a truncated clause does not attest to a settlement.
+    // Apply this check only to text that matches the complete slip pattern.
+    private static func uncertainRideStatus(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0 == "?" || $0 == "？" || $0 == "…" }
+    }
+
+    // Only match a complete, short Wallet slip. Unknown text, promotional
+    // amounts, foreign currencies and multiple follow-ups go through the
+    // regular parser. Compile once for the notification and Shortcut paths.
+    private static let walletRideRule = makeWalletRideRule(rejectBrokenPrice: false)
+    private static let brokenRideRule = makeWalletRideRule(rejectBrokenPrice: true)
+
+    private static func makeWalletRideRule(rejectBrokenPrice: Bool) -> NSRegularExpression? {
+        let header = #"^(?:(?:銀包|錢包|apple pay|apple wallet|wallet|(?:訊息|銀行通知)(?=\s+八達通))\s+)?(?:(?<card>八達通(?:卡)?|octopus(?: card)?|樂悠咭|joyyou(?: card)?)\s*[:：]?\s*)?"#
+        let label = #"(?<label>鐵路|地鐵|港鐵|巴士|電車|渡輪|小巴|的士|railway|rail|mtr|bus|minibus|tram|ferry|taxi)\s*[:：]\s*"#
+        let currency = #"(?:HK\$|HKD|港幣|港元|\$)\s*"#
+        // Only try the second rule after a strict match failed. It can
+        // reject a damaged slip, never provide an amount or pair a tap.
+        let price = currency + (rejectBrokenPrice
+            ? #"[0-9]+(?:[。,.，;；:：!！?？…\u200B\u200E\u2060\uFEFF]{1,4}[0-9]+)*"#
+            : #"(?:[0-9]{1,3},[0-9]{3}|[0-9]{1,6})(?:\.[0-9]{1,2})?"#)
+        // Accept punctuation and invisible separators only at clause
+        // boundaries. Never strip them out of a price or join digits.
+        let boundary = #"[\s。,.，;；:：!！?？…\u200B\u200E\u2060\uFEFF]"#
+        let gap = boundary + "+"
+        // Whole status clauses only. A waived service fee or failed
+        // top-up does not negate a successful fare on the same slip.
+        let unpaid = "(?:" + [
+            #"(?:本次交易|此交易)?(?:並無|並未|尚未|暫未|未有|沒有|未|未能|尚未成功|未成功)扣(?:[款賬帳數錢費]|除(?:(?:任何)?(?:車費|款項))?)"#,
+            #"(?:此交易|本次交易)?(?:不涉及扣款|未成功付款|沒有收取車費|拍卡失敗|扣費失敗)"#,
+            #"(?:本次交易|此交易)?(?:並無|並沒有|沒有|未有|未|不)收費"#,
+            #"(?:付款|交易|扣款)(?:不成功|失敗|未完成|未成功|已撤銷|已取消|未能完成|不獲接納|取消|被拒)"#,
+            #"(?:費用|車費)全免|請(?:再|重新)拍卡|讀卡失敗|已(?:撤銷|取消)交易"#,
+            #"未能完成付款|未成功|金額未扣[除賬帳款]|您的八達通未有扣[數款]|未收取車費|未有收取任何費用"#,
+            #"入閘(?:[，,]未有扣款|未扣款)|不成功[，,]未扣款|支付失敗|毋須付款"#
+        ].joined(separator: "|") + ")"
+        let unpaidEN = "(?:" + [
+            #"(?:transaction|payment) (?:was |has been )?(?:not completed|unsuccessful|not successful|reversed|declined|failed|cancelled|canceled)"#,
+            #"no charges?(?: for this (?:transaction|card read|trip)| was made)?|no deduction(?: was made)?"#,
+            #"no (?:fare|money|amount|payment) (?:was )?(?:deducted|charged|taken)|nothing was deducted"#,
+            #"(?:your (?:octopus|card) (?:was not|has not been)|you have not been|not) charged"#,
+            #"(?:please )?tap again|tap unsuccessful|tap in only|card read only|(?:fare )?not deducted"#,
+            #"failed to deduct fare|this transaction (?:has no charge|is free|was not charged)"#,
+            #"payment did not go through|you were not charged|no payment (?:has been taken|was made)"#,
+            #"(?:the )?fare (?:was )?not (?:charged|deducted)|this trip was free"#,
+            #"there was no charge|no funds have been deducted"#
+        ].joined(separator: "|") + ")"
+        let noRefund = price + #"\s*(?:was not|not|has not been) refunded"#
+        let failed = "(?:" + unpaid + "|" + unpaidEN + "|" + noRefund + ")(?:" + gap
+            + #"(?:請重試|請再拍卡|請重新拍卡|please (?:try|tap) again))?"#
+
+        // A later settlement needs its own explicit amount. Never reuse
+        // the balance, or the price next to the unsuccessful ride.
+        // Require a completed refund. An application, estimate or future
+        // credit must not be mistaken for money already returned.
+        let credit = #"(?:(?:車費退款已入賬|退款已入賬|已退[回還](?:車費)?|已退款|refund credited)\s*(?<refund>"#
+            + price + #")|(?:退款|refund of)\s*(?<credited>"# + price
+            + #")\s*(?:已入賬|已退回你的戶口|已存入八達通|credited)"#
+            + #"|(?<returned>"# + price + #")\s*(?:has been )?refunded(?: to your octopus)?)"#
+        let paid = "(?<paid>" + [
+            "交易成功|交易已完成|支付成功|付款成功|已收費|已扣款|已扣除車費|已完成付款",
+            "payment successful|fare paid|payment completed|charged successfully",
+            "payment approved|transaction successful|fare deducted|fare charged"
+        ].joined(separator: "|") + ")"
+        let retry = #"(?:(?:重試)?付款成功|重試成功[，,]\s*已扣除|payment successful)\s*(?<retry>"# + price + ")"
+        let debit = #"自動增值(?:交易未完成|失敗)"# + gap + #"已扣除車費\s*(?<debit>"# + price + ")"
+        let reload = #"(?:(?:自動)?增值成功|已增值|top-up successful|auto-reload successful)\s*(?<reload>"# + price + ")"
+        // The balance can be printed before, between, or after the
+        // status and the settlement. Match the whole clause as one unit.
+        let balance = #"(?:你[的嘅]|您的)?(?:新|現時|現有)?餘額\s*(?:為|是|[:：])?|(?:your )?(?:new|current) balance(?: is|:)?"#
+        let balanceClause = "(?:" + balance + #")\s*[-−]?\s*"#
+            + currency + #"[-−]?\s*(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?"#
+        func optionalBalance(_ name: String) -> String {
+            "(?:" + boundary + "*(?<" + name + ">" + balanceClause + "))?"
+        }
+        let status = "(?:" + gap + "(?<failed>" + failed + ")" + optionalBalance("afterFailure") + ")?"
+        let result = "(?:" + gap + "(?:" + [credit, retry, debit, reload, "手續費全免", "扣款成功", paid]
+            .joined(separator: "|") + ")" + optionalBalance("afterResult") + ")?"
+        let tail = "(?:" + gap + "(?:(?<trailing>" + failed + ")|請盡快增值))?" + boundary + "*$"
+        let expression = header + label + "(?<fare>" + price + ")" + optionalBalance("balance")
+            + status + result + tail
+        return try? NSRegularExpression(pattern: expression, options: .caseInsensitive)
+    }
+
+    private static func exactWalletFare(_ message: String, original: String,
+                                        walletOctopus: Bool = false, hasNoticeTail: Bool = false)
+        -> (result: BankMessageParseResult, ignoreKind: BankMessageIgnoreKind?)? {
+        guard message.utf16.count < 512, message.contains(":") || message.contains("："),
+              let rule = walletRideRule else { return nil }
+        let text = message as NSString
+        let range = NSRange(location: 0, length: text.length)
+        let strict = rule.firstMatch(in: message, range: range)
+        guard let match = strict ?? brokenRideRule?.firstMatch(in: message, range: range) else { return nil }
+        func field(_ name: String) -> String? {
+            let range = match.range(withName: name)
+            return range.location == NSNotFound ? nil : text.substring(with: range)
+        }
+        // A missing title requires independent evidence from either the
+        // Wallet automation or the specific Chinese new-balance sentence.
+        let card = field("card")
+        guard card != nil || walletOctopus || message.contains("你的新餘額為"),
+              let label = field("label"), let fare = field("fare") else { return nil }
+        // Do not let the general parser truncate the fare or reuse the
+        // balance if the fare, refund, retry or reload amount is malformed.
+        guard strict != nil else {
+            return (.ignored(reason: AppLanguage.text(
+                "八達通金額格式有誤，請對照交易紀錄",
+                "Invalid amount. Check your Octopus history.")), .balanceOnly)
+        }
+        if uncertainRideStatus(message) {
+            return (.ignored(reason: AppLanguage.text(
+                "車費通知有問號或省略號，請先對照八達通紀錄",
+                "Fare status unclear. Check your Octopus history.")), .failedOrDue)
+        }
+        let failed = field("failed") != nil
+        let refund = field("refund") ?? field("credited") ?? field("returned")
+        let reload = field("reload")
+        let debit = field("debit")
+        let retry = field("retry")
+        let settlement = refund ?? reload ?? debit ?? retry
+        if field("trailing") != nil || (failed && settlement == nil) {
+            return (.ignored(reason: AppLanguage.text("八達通未有扣款，已略過",
+                                                       "No Octopus charge — skipped")), .failedOrDue)
+        }
+        let balances = ["balance", "afterFailure", "afterResult"].compactMap(field)
+        let rail = label == "鐵路" || label == "地鐵"
+        guard balances.count <= 1,
+              hasNoticeTail || rail || !balances.isEmpty || settlement != nil || field("paid") != nil else { return nil }
+        guard let charge = parseAmountString(settlement ?? fare),
               charge.currencyCode == "HKD", charge.amountMinor > 0 else {
-            return (.ignored(reason: AppLanguage.text("冇有效鐵路車費，已忽略", "No valid rail fare — ignored")), .balanceOnly)
+            return (.ignored(reason: AppLanguage.text("冇有效車費，已忽略", "No valid fare — ignored")), .balanceOnly)
+        }
+        // Preserve the merchant on Chinese Octopus bus slips. A fare plus
+        // another actual amount always requires manual review.
+        let keepOctopus = card == "八達通" && !rail && label.first?.isASCII == false
+        let merchant = keepOctopus || reload != nil ? "八達通" : label
+        let direction: TransactionDirection = reload != nil ? .transfer : (refund != nil ? .income : .expense)
+        let source = reload != nil ? transferAccounts(merchant: merchant, message: message)?.source ?? "信用卡" : "八達通"
+        var reasons: [String] = []
+        if hasNoticeTail {
+            reasons.append(AppLanguage.text(
+                "車費通知另有優惠或增值設定，請核對實際交易金額",
+                "Check this fare separately from the offer or reload setting."))
+        }
+        if settlement != nil {
+            reasons.append(AppLanguage.text(
+                "車費通知另有一筆實際金額，請核對方向同金額",
+                "This fare notice includes a separate settlement. Check the direction and amount."))
+        } else if let paid = field("paid"),
+                  field("balance") != nil || ["交易成功", "交易已完成", "payment approved"].contains(paid.lowercased()) {
+            // The status follows a separate balance or only names an
+            // approval. Keep the fare for review rather than auto-posting.
+            reasons.append(AppLanguage.text(
+                "請核對八達通實際扣款，確認車費同付款狀態",
+                "Check the fare and payment status against your Octopus history."))
+        } else if charge.amountMinor >= 100_000 {
+            // A four-digit HKD transit fare is unusual. A thousands
+            // separator must not decide whether it can be auto-confirmed.
+            reasons.append(AppLanguage.text(
+                "車費達一千港元或以上，請對照八達通紀錄",
+                "The fare is HK$1,000 or more. Check your Octopus history."))
         }
         return (.transaction(ParsedTransaction(
-            amountMinor: charge.amountMinor, currencyCode: "HKD", direction: .expense,
-            merchant: "鐵路", category: .transport, cardLast4: nil,
-            needsReview: false, reviewReasons: [], fingerprint: fingerprint(for: original),
-            accountName: "八達通")), nil)
+            amountMinor: charge.amountMinor, currencyCode: "HKD", direction: direction,
+            merchant: merchant, category: .transport, cardLast4: nil,
+            needsReview: !reasons.isEmpty, reviewReasons: reasons, fingerprint: fingerprint(for: original),
+            accountName: source, destinationAccount: reload != nil ? "八達通" : "",
+            isWalletRide: reload == nil, paymentContext: hasNoticeTail ? message : nil)), nil)
     }
 
     /// v4.1.194：八達通車費描述（巴士：HK$7.20＋新餘額）係支出，
@@ -7859,6 +8424,13 @@ enum BankMessageParser {
         guard containsAny(lower, ["八達通", "octopus", "樂悠咭", "joyyou"]) else { return false }
         if lower.contains("八達通錢包增值"), lower.contains("已成功"),
            lower.contains("已扣賬"), !containsAny(lower, ["車費", "船費", "手續費"]) {
+            return false
+        }
+        // A completed auto-reload can follow a Bus or MTR label.
+        // Require the amount, so a settings update cannot override a fare.
+        if lower.contains("auto-reload successful"),
+           lower.range(of: #"auto-reload successful\s*(?:hk\$|hkd|港幣|港元|\$)\s*[0-9]"#,
+                       options: .regularExpression) != nil {
             return false
         }
         if containsAny(lower, ["增值成功", "已增值", "自動增值成功", "top-up successful"]) {
@@ -7926,6 +8498,11 @@ enum BankMessageParser {
             return false
         }
         if isOctopusFareWithReloadSetting(lower) {
+            return false
+        }
+        if lower.contains("請盡快增值"), lower.contains("餘額"),
+           containsAny(lower, ["鐵路:", "鐵路：", "地鐵:", "地鐵："]),
+           !containsAny(lower, ["已增值", "增值成功", "增值已完成", "top-up successful"]) {
             return false
         }
         let compact = String(combined.filter { $0.isLetter || $0.isNumber })
@@ -23105,7 +23682,8 @@ enum BankMessageParser {
         if containsAny(lower, ["分期計劃", "分期计划",
                                "分期"]),
            containsAny(lower, ["尚餘", "尚余", "尚欠",
-                               "每期", "remaining"]) {
+                               "每期", "remaining"]),
+           !containsAny(lower, ["已扣", "扣款成功", "已支付"]) {
             return true
         }
         return false
@@ -23295,6 +23873,75 @@ enum BankMessageParser {
             return true
         }
         return false
+    }
+
+    private static func reloadSettingsPattern(_ money: String) -> String {
+        let comma = #"\s*[,，]?\s*"#
+        return [
+            #"(?:當|当)?餘額不足時?"# + comma + #"(?:系[统統])?(?:將|會|会)自動增值\s*"# + money,
+            #"(?:你嘅|你的)?自動增值申請(?:已)?(?:獲批|获批|批核|批准)"# + comma + #"(?:增值額|每次)\s*"# + money,
+            #"(?:an )?automatic top-up of "# + money + #" will be made when your balance is insufficient"#,
+            #"your octopus will be topped up by "# + money + #" when your balance is insufficient"#,
+            #"your (?:aavs|auto-reload|automatic add value service) application (?:has been|was|is) approved[.] (?:auto-reload amount|top-up amount|amount):? "# + money,
+            #"your (?:new auto-reload amount is|auto-reload amount has been changed to) "# + money,
+            #"自動增值\s*"# + money + #"\s*(?:/月|／月|尚待確認)"#,
+            #"auto-reload "# + money + #" (?:failed|cancelled|declined)"#,
+            #"no top-up performed[.] auto-reload amount "# + money,
+            #"your octopus automatic add value service has been activated[.] amount "# + money
+        ].joined(separator: "|")
+    }
+
+    // Match a complete final clause only. In particular, a completed
+    // top-up, a credited reward or interest is never itself a setting.
+    private static let nonPaymentTailRule: NSRegularExpression? = {
+        let money = #"(?:HK\$|HKD|港幣|港元|\$)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?"#
+        let rate = #"[0-9]+(?:\.[0-9]+)?\s*%"#
+        let comma = #"\s*[,，]?\s*"#
+        let threshold = #"(?:存入)?(?:新資金|定期存款本金)(?:達|滿|低至)?\s*"# + money + comma
+        let offers = [
+            threshold + #"(?:可享|即享|享|最高)(?:高達|特惠)?\s*"# + rate + #"\s*(?:年利率|年息)"#,
+            threshold + #"(?:可享|即享|享|最高)(?:高達|特惠)?(?:年利率|年息)\s*"# + rate,
+            threshold + #"(?:可獲|可获|即賞)\s*"# + money + #"\s*現金獎[賞赏]"#,
+            #"八達通(?:自動)?增值滿?\s*"# + money + comma + #"(?:即送|送|賞|可享)\s*"# + money
+                + #"\s*(?:現金券|優惠券|禮券|現金回贈)"#,
+            #"(?:get up to|enjoy) "# + rate + #" p\.a\. (?:with|on) new funds of "# + money + #"(?: or above)?"#,
+            "deposit " + money + #" in new funds to earn up to "# + rate + #" p\.a\."#,
+            "earn " + money + " cash voucher when you top up your octopus with " + money
+        ]
+        let finalClause = #"(?:^|[\n。;；]|\.\s+)\s*(?:(?:"# + offers.joined(separator: "|")
+            + ")|(?<setting>" + reloadSettingsPattern(money) + #"))[\s。.！!]*$"#
+        return try? NSRegularExpression(pattern: finalClause, options: .caseInsensitive)
+    }()
+
+    // The stored notice includes any promotional footer. Only disregard
+    // complete known offers/settings when examining it for top-up hints.
+    private static let reviewReloadMarker = try? NSRegularExpression(
+        pattern: "增值|auto-reload|top[- ]up|topped up|add value service|aavs", options: .caseInsensitive)
+
+    static func paymentTextForReview(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        guard raw.utf16.count <= 640 else { return raw }
+        let text = raw.unicodeScalars.contains { (0xFF01...0xFF5E).contains($0.value) || $0.value == 0x3000 }
+            ? normalizingFullWidth(raw) : raw
+        let range = NSRange(location: 0, length: text.utf16.count)
+        guard reviewReloadMarker?.firstMatch(in: text, range: range) != nil else { return raw }
+        if let tail = nonPaymentTail(in: text, lower: text.lowercased()) { return tail.prefix }
+        // Avoid the full phrase conversion on every ordinary top-up.
+        guard text.contains("增值"), text.contains(where: { simplifiedCharacterMap[$0] != nil || $0 == "余" })
+        else { return raw }
+        let normalized = normalizingSimplifiedChinese(text)
+        return nonPaymentTail(in: normalized, lower: normalized.lowercased())?.prefix ?? raw
+    }
+
+    private static func nonPaymentTail(in message: String, lower: String) -> (prefix: String, setting: Bool)? {
+        guard message.utf16.count <= 640,
+              containsAny(lower, ["新資金", "定期存款本金", "增值", "new funds", "auto-reload",
+                                  "top-up", "topped up", "add value service", "aavs", "top up"]),
+              let m = nonPaymentTailRule?.firstMatch(in: message,
+                  range: NSRange(location: 0, length: message.utf16.count)) else { return nil }
+        let prefix = (message as NSString).substring(to: m.range.location)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (prefix, m.range(withName: "setting").location != NSNotFound)
     }
 
     /// Overnight round125：條件優惠券／紅包已存入夾
