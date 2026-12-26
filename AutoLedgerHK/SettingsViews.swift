@@ -23,7 +23,11 @@ extension FeatureStore {
     }
 
     static func maskedText(_ text: String, hideBalances: Bool) -> String {
-        if !hideBalances { return text }
+        guard hideBalances, !text.isEmpty else { return text }
+        return maskPrivateText(text, using: amountPattern)
+    }
+
+    private static let amountPattern: NSRegularExpression? = {
         // Overnight round3：補返 HK$／$／¥ 等寫法（以前 HK$ 遮唔到）。
         // Overnight round27：貨幣清單以前漏 TWD／CAD／NZD／CHF
         // 等顯示貨幣，splitInfo 用嗰啲貨幣寫就原額照出；全形
@@ -64,7 +68,7 @@ extension FeatureStore {
         // （١٢٨٫٥٠ 只遮整數段）。範圍分隔符要黐住兩邊
         // 數字，唔食「HKD 128 - 共 3 筆」嘅筆數。
         let number = "\\p{Nd}(?:[\\p{Nd},，.．'’_\\u066B\\u066C]*\\p{Nd})?"
-            + "(?: \\p{Nd}{3}(?:[.．]\\p{Nd}+)?)*"
+            + "(?:[\\p{Zs}]\\p{Nd}{3}(?:[.．]\\p{Nd}+)?)*"
             + "(?:[eE][+\\-−]?\\p{Nd}+)?[½¼¾⅓⅔⅛⅜⅝⅞]?"
         let rangeTail = "(?:[-–—~～]\\p{Nd}"
             + "(?:[\\p{Nd},，.．]*\\p{Nd})?)?"
@@ -77,7 +81,7 @@ extension FeatureStore {
         let chineseNumber = "[零〇一二三四五六七八九十拾百佰千仟萬万億亿兩两点點壹貳參肆伍陸柒捌玖廿卅半]+"
         // 分隔符用單一字元類星號，唔好多段 \s* 疊住俾
         // 超長空白貼上觸發 backtracking 卡住列表渲染。
-        let separator = "[\\s\\u00A0\\u200B-\\u200F\\u2060\\uFEFF:：=\\-−(（\\[]*"
+        let separator = "[\\s\\u00A0\\u200B-\\u200F\\u2060\\uFEFF:：=+＋\\-−－(（\\[]*"
         let gap = "[\\s\\u00A0\\u200B-\\u200F\\u2060\\uFEFF]*"
         // 貨幣標記（前綴／後綴共用）：碼、符號、中文名。
         // Combo fuzz 捉到：碼／符號＋中文數字（HKD 一百
@@ -110,13 +114,8 @@ extension FeatureStore {
             + "|[\\$＄¥￥£€₩฿₹₱₫₽]|[A-Z]{3}(?![A-Z])|[Ａ-Ｚ]{3}|[ａ-ｚ]{3}|"
             + knownCodes + "(?![A-Za-z])"
             + "|(?i:(?:hong kong |hk |h\\.k\\. |us |u\\.s\\. |singapore |australian |canadian |new zealand )?dollars?|bucks)(?![A-Za-z]))"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            // 遮罩 regex 唔可用嗰陣寧願成段遮，唔好原文出街。
-            return "****"
-        }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "****")
-    }
+        return try? NSRegularExpression(pattern: pattern)
+    }()
 
     /// Overnight round3：原始訊息顯示遮罩。hideBalances 開咗嗰陣，
     /// 待確認卡／編輯頁嘅 rawMessage 以前原文照出，入面金額／
@@ -129,7 +128,11 @@ extension FeatureStore {
 
     static func maskedRawMessageText(_ text: String,
                                      hideBalances: Bool) -> String {
-        if !hideBalances { return text }
+        guard hideBalances, !text.isEmpty else { return text }
+        return maskPrivateText(text, using: rawPattern)
+    }
+
+    private static let rawPattern: NSRegularExpression? = {
         // Overnight round27：以前只認 ASCII 數字——全形數字
         // （１２８．００、結餘 ５，０００，銀行訊息常見寫法）
         // 同中文數字金額（港幣一百二十八元）全部繞過遮罩。
@@ -157,13 +160,57 @@ extension FeatureStore {
             + "(?:\\s*(?:元|蚊|圓|円|文|仙|舊水|嚿水|皮))?"
             + "|" + chineseNumber
             + "(?=\\s*(?:" + chineseCurrency + "|元|蚊|圓|円|文|仙|舊水|嚿水|皮))"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            // 遮罩 regex 唔可用嗰陣寧願成段遮，唔好原文出街。
-            return "****"
+        return try? NSRegularExpression(pattern: pattern)
+    }()
+
+    private static let amountDigits = CharacterSet.decimalDigits.union(
+        CharacterSet(charactersIn: "零〇一二三四五六七八九十拾百佰千仟萬万億亿兩两点點壹貳參肆伍陸柒捌玖廿卅半"))
+
+    // Compile once per process. Bound work for untrusted pasted/imported text
+    // before the currency suffix pattern can backtrack over a long number.
+    private static func maskPrivateText(_ text: String, using regex: NSRegularExpression?) -> String {
+        guard let regex, text.utf8.count <= 8_192 else { return "****" }
+        if text.utf8.count > 64 {
+            var digits = 0
+            for scalar in text.unicodeScalars where amountDigits.contains(scalar) {
+                digits += 1
+                if digits > 64 { return "****" }
+            }
         }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.stringByReplacingMatches(
-            in: text, range: range, withTemplate: "****")
+        let plain = LedgerSearch.strippingInvisibleFormatCharacters(text)
+        let range = NSRange(location: 0, length: plain.utf16.count)
+        if range.length == text.utf16.count {
+            return regex.stringByReplacingMatches(in: plain, range: range, withTemplate: "****")
+        }
+        // Direction marks can split the currency or decimal digits. Map the
+        // matches back to the original so unrelated joined emoji stay intact.
+        let matches = regex.matches(in: plain, range: range)
+        guard !matches.isEmpty else { return text }
+        var offsets: [Int] = []
+        var index = 0
+        for scalar in text.unicodeScalars {
+            let end = index + scalar.utf16.count
+            if !LedgerSearch.isInvisibleFormatScalar(scalar) {
+                offsets.append(contentsOf: index..<end)
+            }
+            index = end
+        }
+        // A joiner can belong to the same grapheme as the digit before it.
+        // Copy UTF-16 spans directly, never round a match to Character indices.
+        let units = Array(text.utf16)
+        var result = [UInt16]()
+        var cursor = 0
+        for match in matches {
+            guard match.range.length > 0, NSMaxRange(match.range) <= offsets.count else { return "****" }
+            let first = offsets[match.range.location]
+            let last = offsets[NSMaxRange(match.range) - 1]
+            guard cursor <= first, last < units.count else { return "****" }
+            result.append(contentsOf: units[cursor..<first])
+            result.append(contentsOf: "****".utf16)
+            cursor = last + 1
+        }
+        result.append(contentsOf: units[cursor...])
+        return String(decoding: result, as: UTF16.self)
     }
 
     static func displayColor(for category: ExpenseCategory) -> Color {
@@ -560,7 +607,7 @@ PaymentCaptureView()
 Label(t("付款擷取", "Payment Capture"), systemImage: "creditcard.fill")
 }
 NavigationLink {
-PendingTransactionsView(transactions: FeatureStore.inCurrentLedger(transactions).filter { $0.status == .pending })
+PendingTransactionsView(transactions: FeatureStore.inCurrentLedger(transactions))
 } label: {
 Label(t("待確認交易", "Pending transactions"), systemImage: "clock.badge.exclamationmark")
 }
@@ -611,6 +658,7 @@ FeatureSwitchesView()
 } label: {
 Label(t("功能開關", "Feature switches"), systemImage: "switch.2")
 }
+.accessibilityIdentifier("settings.featureSwitches")
 NavigationLink {
 AlertSettingsView()
 } label: {

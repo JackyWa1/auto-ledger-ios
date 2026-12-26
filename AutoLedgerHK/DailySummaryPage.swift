@@ -3,6 +3,7 @@ import WidgetKit
 
 @MainActor
 struct DailySummaryPage: View {
+    @AppStorage(LedgerOptions.starryCats) private var starryCats = false
     @ObservedObject private var center = DailyCheckCenter.shared
     @AppStorage("appLanguage") private var language = "system"
     @AppStorage("hideBalances") private var hidden = false
@@ -36,7 +37,7 @@ struct DailySummaryPage: View {
                     ProgressView(t("整理緊今日交易…", "Preparing today’s summary…"))
                 }
             }
-            .listRowBackground(Theme.heroGradient)
+            .listRowBackground(starryCats ? StarryPalette.sky : Theme.heroGradient)
             Section {
                 NavigationLink {
                     SmartCheckView()
@@ -59,10 +60,10 @@ struct DailySummaryPage: View {
                 }
                 .accessibilityIdentifier("summary.dailyWidget")
             }
-            .listRowBackground(Theme.card)
+            .listRowBackground(starryCats ? StarryPalette.card : Theme.card)
         }
         .scrollContentBackground(.hidden)
-        .background(Theme.background)
+        .background(starryCats ? StarryPalette.canvas : Theme.background)
         .readableContentWidth()
         .navigationTitle(t("雙貓每日總結", "Daily cat summary"))
         .navigationBarTitleDisplayMode(.inline)
@@ -77,7 +78,12 @@ struct DailySummaryPage: View {
     private func summary(_ value: MeowneysDailyDigest) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                MeowneyLogoAvatar(size: 44)
+                if starryCats {
+                    Image("CatsAtNight").resizable().scaledToFit()
+                        .frame(width: 78).accessibilityHidden(true)
+                } else {
+                    MeowneyLogoAvatar(size: 44)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(t("今日已確認支出", "Confirmed spending today")).font(.subheadline)
                     Text(value.spending.map { LedgerFormat.display($0) } ?? "—")
@@ -89,18 +95,19 @@ struct DailySummaryPage: View {
                    "\(value.entries) transactions today · \(value.openChecks) to review"))
                 .font(.subheadline.bold())
             Divider()
-            DailyCatSummary(digest: value, open: value.openChecks)
+            DailyCatSummary(digest: value, open: value.openChecks, starryCats: starryCats)
             if let average = value.previousWeekAverage {
                 let amount = LedgerFormat.display(average)
                 Text(t("過去 7 日平均每日支出 \(amount)", "7-day daily average \(amount)"))
-                    .font(.footnote).foregroundStyle(Theme.heroCaption)
+                    .font(.footnote).foregroundStyle(starryCats ? StarryPalette.lavender : Theme.heroCaption)
             } else {
                 Text(t("過去 7 日有至少 3 日錄得已確認支出，就可以比較每日平均。",
                        "Comparisons start with confirmed spending on at least 3 of the past 7 days."))
-                    .font(.footnote).foregroundStyle(Theme.heroCaption)
+                    .font(.footnote).foregroundStyle(starryCats ? StarryPalette.lavender : Theme.heroCaption)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(starryCats ? Theme.text : Color.primary)
         .padding(.vertical, 8)
         .privacySensitive()
     }
@@ -132,7 +139,7 @@ struct DailyWidgetGuide: View {
     private func setDailyMask(_ value: Bool) {
         guard let group = dailyGroup else { return }
         hideDailyCats = value
-        group.set(value, forKey: DailyCatsPage.hideKey)
+        DailyCatsPage.setFromApp(hidden: value, in: group)
         for kind in MeowneysDailyDigest.widgetKinds {
             WidgetCenter.shared.reloadTimelines(ofKind: kind)
         }
@@ -148,12 +155,12 @@ struct DailyWidgetGuide: View {
             .disabled(dailyGroup == nil)
             .accessibilityIdentifier("dailyWidget.hideDetails")
             if hidden || FeatureStore.hideBalances {
-                Label(t("全 App 已開啟「隱藏結餘」，雙貓小工具會繼續隱藏資料。",
-                        "Hide balances is on. Daily cats stays hidden."), systemImage: "eye.slash")
+                Label(t("已開啟「隱藏結餘」，所有記帳小工具都會隱藏交易同金額。",
+                        "Hide balances is on. All ledger widgets hide transaction details and amounts."), systemImage: "eye.slash")
             }
             if locked || FeatureStore.faceIDEnabled {
-                Label(t("已開啟生物辨識鎖。為保障私隱，請解鎖 App 查看帳目。",
-                        "Biometric lock is on. Unlock the app to see your ledger."), systemImage: "lock.fill")
+                Label(t("生物辨識鎖已開啟，小工具會隱藏帳目。請解鎖 App 查看同確認交易。",
+                        "Biometric lock hides your ledger on widgets. Unlock the app to see or confirm transactions."), systemImage: "lock.fill")
             }
             Text(t("中型卡撳左右箭嘴，原地切換今日總結、待確認、本月分類、最近交易。眼仔可切換所有雙貓小工具嘅顯示，包括商戶同金額。自訂版若揀咗「私隱模式」，長按該張卡，去「編輯小工具」改為「支出優先」或「查錯優先」。",
                    "Use the medium widget arrows for summary, pending, categories and recent. The eye controls visibility for all Daily cats widgets, including merchants and amounts. For a Custom widget set to Private, hold it and choose Edit Widget, then Spending first or Smart Check first."))

@@ -9,6 +9,8 @@ import WidgetKit
 
 // MARK: - Widget 快照
 
+extension LedgerTransaction: LedgerWidgetPayment {}
+
 enum WidgetSnapshot {
     /// Overnight round27：快照待確認清單上限（見 figures）。
     static let maxPendingSnapshotItems = 100
@@ -35,6 +37,8 @@ enum WidgetSnapshot {
         // 永遠見唔到第二筆；occurrence 跟埋去 widget／
         // 排隊動作，逐筆確認唔會撞。Optional 兼容舊快照。
         var occurrence: Int? = nil
+        var pendingID: PersistentIdentifier? = nil
+        var paymentRevision: String? = nil
     }
     struct RecentItem: Codable {
         var merchant: String
@@ -309,7 +313,9 @@ enum WidgetSnapshot {
                             tx.displayedCategoryName).prefix(60)),
                         needsReview: tx.needsReview,
                         occurrence: occurrenceByObject[
-                            ObjectIdentifier(tx)] ?? 0)
+                            ObjectIdentifier(tx)] ?? 0,
+                        pendingID: tx.persistentModelID,
+                        paymentRevision: tx.widgetPaymentRevision(for: tx.persistentModelID))
         }
         // recentTx 已係 top-3 排序好（見上），直接 map。
         let recentItems = recentTx.map { tx in
@@ -399,6 +405,8 @@ enum WidgetSnapshot {
     /// 確認掣。最近交易改分類／日期／方向一樣唔觸發。而家成份
     /// 待確認／最近／分類 JSON 入簽名（同快照寫入同一份編碼），
     /// 預算用換算後 minor（改匯率、冇交易嗰陣預算條都要跟）。
+    static let restrictedSignature = "widget-private"
+
     static func signature(
         transactions: [LedgerTransaction],
         hideBalances: Bool,
@@ -406,6 +414,9 @@ enum WidgetSnapshot {
         currentLedger: String,
         appLanguage: String
     ) -> String {
+        // No need to walk every transaction, encode merchants or reload a
+        // hidden widget whenever an entry changes.
+        guard !hideBalances else { return restrictedSignature }
         let figures = figures(transactions: transactions)
         // Round147：最近支出商戶／金額（widgetRecentMerchant
         // 快照欄）以前唔入簽名——最近支出唔喺 recentItems
@@ -440,7 +451,45 @@ enum WidgetSnapshot {
         return Int(value)
     }
 
+    /// The ledger tab may be off screen when a privacy setting changes.
+    static func conceal() {
+        if let group = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
+            LedgerWidgetPrivacy.conceal(in: group)
+        }
+        for key in LedgerWidgetPrivacy.snapshotKeys {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        UserDefaults.standard.set(true, forKey: "widgetHideBalances")
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+        PhoneWatchSession.shared.pushSnapshot(todayExpenseMinor: 0, pendingCount: 0,
+            weekExpenseMinor: 0, monthExpenseMinor: 0, budgetMinor: 0)
+    }
+
+    @discardableResult
+    static func prepareScope(in group: UserDefaults) -> Bool {
+        let ledger = FeatureStore.ledgerIdentityKey(FeatureStore.currentLedger)
+        let key = BankMessageParser.fingerprint(for: FeatureStore.displayCurrency + "|" + ledger)
+        return LedgerWidgetPrivacy.prepare(scope: key, in: group, local: .standard)
+    }
+
+    // A user can change ledger in Settings without showing the ledger tab.
+    static func refreshScopeIfNeeded(transactions: [LedgerTransaction]) {
+        guard !FeatureStore.hideBalances, !FeatureStore.faceIDEnabled,
+              let group = UserDefaults(suiteName: SharedModelContainer.appGroupID) else { return }
+        if prepareScope(in: group) || !LedgerWidgetPrivacy.canDisplay(group) {
+            update(transactions: transactions)
+        }
+    }
+
     static func update(transactions: [LedgerTransaction]) {
+        guard !FeatureStore.hideBalances, !FeatureStore.faceIDEnabled else {
+            conceal()
+            return
+        }
+        let widgetGroup = UserDefaults(suiteName: SharedModelContainer.appGroupID)
+        if let widgetGroup { prepareScope(in: widgetGroup) }
         let figures = figures(transactions: transactions)
         let todayExpense = figures.todayExpenseMinor
         let pending = figures.pendingCount
@@ -465,7 +514,7 @@ enum WidgetSnapshot {
             ("widgetRecentItemsJSON", Self.json(figures.recentItems)),
             ("widgetCategoriesJSON", Self.json(figures.categories))
         ]
-        if let defaults = UserDefaults(suiteName: SharedModelContainer.appGroupID) {
+        if let defaults = widgetGroup {
             for (key, value) in values { defaults.set(value, forKey: key) }
             // 待確認清單縮短咗（app 入面確認／忽略）就夾返 index，
             // 唔好 widget 顯示位置同實際 index 對唔上、跳過一筆。
@@ -479,6 +528,7 @@ enum WidgetSnapshot {
                     defaults.object(forKey: "widgetPage"),
                     maxValue: 3),
                 forKey: "widgetPage")
+            LedgerWidgetPrivacy.finishPublication(in: defaults)
         }
         for (key, value) in values { UserDefaults.standard.set(value, forKey: key) }
         #if canImport(WidgetKit)
@@ -495,7 +545,10 @@ enum WidgetSnapshot {
     }
 
     private static func json<T: Encodable>(_ value: T) -> String {
-        guard let data = try? JSONEncoder().encode(value),
+        // Property order is not stable across JSONEncoder instances.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(value),
               let text = String(data: data, encoding: .utf8) else { return "[]" }
         return text
     }
@@ -669,6 +722,44 @@ enum WidgetSnapshot {
         return live.count == 1 ? live[0] : nil
     }
 
+    // Confirmation changes occurrenceOrder. A completed Widget write must
+    // only receive follow-up on its original row, never confirm a neighbour.
+    // Missing/deleted IDs or a user reverting to pending are final.
+    static func queuedTarget(
+        _ matches: [LedgerTransaction], action: QueuedAction, name: String
+    ) -> LedgerTransaction? {
+        // A v2 action must never fall back to matching by date or position.
+        // Legacy queues predate the revision field and keep their old rules.
+        let checked = action.action.hasPrefix("v2.")
+        guard checked == (action.paymentRevision != nil),
+              !checked || (action.action == "v2." + name
+                           && (action.pendingID != nil || action.savedID != nil)) else { return nil }
+        func unchanged(_ tx: LedgerTransaction) -> Bool {
+            guard let revision = action.paymentRevision else { return true }
+            return tx.widgetPaymentRevision(for: tx.persistentModelID) == revision
+        }
+        if name == "finishconfirm" {
+            guard action.pendingID == nil, let id = action.savedID, let date = action.date,
+                  date.isFinite, date > 0 else { return nil }
+            return matches.first {
+                $0.persistentModelID == id && !$0.isTrashed && $0.status == .confirmed
+                    && abs($0.createdAt.timeIntervalSince1970 - date) <= 0.001
+                    && unchanged($0)
+            }
+        }
+        guard action.savedID == nil, name == "confirm" || name == "ignore" else { return nil }
+        if let id = action.pendingID {
+            guard let date = action.date, date.isFinite, date > 0 else { return nil }
+            return matches.first {
+                $0.persistentModelID == id && !$0.isTrashed && $0.status == .pending
+                    && abs($0.createdAt.timeIntervalSince1970 - date) <= 0.001
+                    && unchanged($0)
+            }
+        }
+        // Only older queued actions lack a persistent row identifier.
+        return queuedWidgetMatch(matches, actionDate: action.date, occurrence: action.occurrence)
+    }
+
     /// Round71 fuzz4：排隊 fingerprint 清洗（同 widget
     /// sanitizedPending 同一把尺）。快照 fingerprint 夾
     /// 空白／零寬嗰陣，widget 樂觀移除咗嗰筆先排隊，
@@ -699,7 +790,7 @@ enum WidgetSnapshot {
     /// 照舊跳過唔估。
     static func normalizedQueuedAction(_ raw: String) -> String? {
         let normalized = DeepLinkPolicy.normalizedToken(raw)
-        return normalized == "confirm" || normalized == "ignore"
+        return normalized == "confirm" || normalized == "ignore" || normalized == "finishconfirm"
             ? normalized : nil
     }
 
@@ -716,8 +807,8 @@ enum WidgetSnapshot {
 
     /// Widget 互動掣排隊動作：Widget extension 掂唔到 store（簽名剝走
     /// App Group 等）嗰陣，確認／忽略先寫入 group defaults 排隊，
-    /// app 一開／返前景就喺度真正套用，唔會唔見。正常情況 Widget
-    /// 直接寫共用 store，呢度冇嘢做。
+    /// app 一開／返前景就喺度真正套用。Widget 已寫共用 store
+    /// 嘅確認只補做回贈、學習同提示。
     @MainActor
     static func applyQueuedWidgetActions() {
         guard let defaults = UserDefaults(suiteName: SharedModelContainer.appGroupID),
@@ -727,6 +818,7 @@ enum WidgetSnapshot {
         // app 都成份 decode 一次先 prefix 1000。超限當
         // 損壞清走，唔好每次重試。
         guard raw.count <= 2_000_000 else {
+            guard defaults.string(forKey: "widgetQueuedActionsJSON") == raw else { return }
             defaults.removeObject(forKey: "widgetQueuedActionsJSON")
             return
         }
@@ -745,10 +837,10 @@ enum WidgetSnapshot {
         // 嗰啲筆）。
         let allActions = decoded.compactMap { $0.value }
         let actions = Array(allActions.prefix(1000))
-        let remainingActions = Array(allActions.dropFirst(1000))
+        var retryActions: [QueuedAction] = []
         guard !actions.isEmpty else {
             // 全部都係損壞筆：清走唔好每次開 app 重試。
-            defaults.removeObject(forKey: "widgetQueuedActionsJSON")
+            finishQueuedWidgetActions(defaults: defaults, original: raw, decoded: [], remaining: [])
             return
         }
         let context = SharedModelContainer.shared.mainContext
@@ -766,21 +858,37 @@ enum WidgetSnapshot {
         // 以 match 到嘅交易身份為準——以前用排隊日期字串
         // 去重，日期差 0.4 秒嘅兩筆排隊（都 match 同一
         // 交易）會重複學習／重複預算檢查。
-        var appliedIdentities: Set<String> = []
+        var appliedConfirmations: Set<PersistentIdentifier> = []
+        var appliedIgnores: Set<PersistentIdentifier> = []
         // Round83 fuzz5：exact fetch 唔到先至全表掃一次
         // 清洗等值（store fingerprint 帶空白／零寬），
         // 結果 cache 住唔好逐筆重掃。
-        var fallbackTransactions: [LedgerTransaction]? = nil
+        var fallbackByFingerprint: [String: [LedgerTransaction]]?
+        var fallbackReadFailed = false
+        var deferredFingerprints: Set<String> = []
         for action in actions {
-            guard let actionName = Self.normalizedQueuedAction(
-                action.action) else { continue }
+            let request = action.action.hasPrefix("v2.")
+                ? String(action.action.dropFirst(3)) : action.action
+            guard let actionName = Self.normalizedQueuedAction(request) else { continue }
             let fingerprint = Self.cleanedQueuedFingerprint(
                 action.fingerprint)
             guard !fingerprint.isEmpty else { continue }
+            // Preserve the order of competing actions for an unresolved row.
+            if deferredFingerprints.contains(fingerprint) {
+                retryActions.append(action)
+                continue
+            }
             let actionKey = actionName + "|" + fingerprint
                 + "|" + String(action.date ?? 0)
                 + "|" + String(action.occurrence ?? -1)
-            guard seenActions.insert(actionKey).inserted else { continue }
+            if actionName == "finishconfirm" {
+                guard let id = action.savedID, !appliedConfirmations.contains(id) else { continue }
+            } else if let pendingID = action.pendingID {
+                guard action.savedID == nil, !appliedConfirmations.contains(pendingID),
+                      !appliedIgnores.contains(pendingID) else { continue }
+            } else {
+                guard action.savedID == nil, seenActions.insert(actionKey).inserted else { continue }
+            }
             let descriptor = FetchDescriptor<LedgerTransaction>(
                 predicate: #Predicate { $0.fingerprint == fingerprint }
             )
@@ -801,33 +909,48 @@ enum WidgetSnapshot {
                         == date.rounded()
                 }.count
             } ?? 0
-            if matches.isEmpty
-                || (action.occurrence ?? 0) > 0
-                || exactSameSecondCount > 1 {
-                if fallbackTransactions == nil {
-                    fallbackTransactions = (try? context.fetch(
-                        FetchDescriptor<LedgerTransaction>())) ?? []
+            // A saved follow-up needs no twin ranking or full scan when
+            // its exact fingerprint already returned the saved row.
+            let needsFallback: Bool
+            if let savedID = action.savedID ?? action.pendingID {
+                needsFallback = !matches.contains { $0.persistentModelID == savedID }
+            } else {
+                needsFallback = matches.isEmpty || (action.occurrence ?? 0) > 0 || exactSameSecondCount > 1
+            }
+            if needsFallback {
+                // A failed fetch is not evidence that the user deleted the
+                // transaction. Retry after reopening, including revision checks.
+                if fallbackByFingerprint == nil && !fallbackReadFailed {
+                    if let all = try? context.fetch(FetchDescriptor<LedgerTransaction>()) {
+                        // Normalize each stored fingerprint once for the batch.
+                        // Keep only candidates requested by the current queue.
+                        let wanted = Set(actions.map { Self.cleanedQueuedFingerprint($0.fingerprint) })
+                        var index: [String: [LedgerTransaction]] = [:]
+                        for tx in all {
+                            let key = Self.cleanedQueuedFingerprint(tx.fingerprint)
+                            if wanted.contains(key) { index[key, default: []].append(tx) }
+                        }
+                        fallbackByFingerprint = index
+                    } else {
+                        fallbackReadFailed = true
+                    }
+                }
+                guard let fallbackByFingerprint else {
+                    deferredFingerprints.insert(fingerprint)
+                    retryActions.append(action)
+                    continue
                 }
                 var seenObjects = Set(matches.map {
                     ObjectIdentifier($0)
                 })
-                for tx in fallbackTransactions ?? []
-                where Self.queuedFingerprintEquivalent(
-                    tx.fingerprint, fingerprint)
-                    && seenObjects.insert(
-                        ObjectIdentifier(tx)).inserted {
+                for tx in fallbackByFingerprint[fingerprint] ?? []
+                where seenObjects.insert(ObjectIdentifier(tx)).inserted {
                     matches.append(tx)
                 }
             }
-            guard let tx = Self.queuedWidgetMatch(
-                matches, actionDate: action.date,
-                occurrence: action.occurrence) else { continue }
-            let identity = actionName + "|" + tx.fingerprint
-                + "|" + String(tx.createdAt.timeIntervalSince1970)
-                + "|" + String(action.occurrence ?? -1)
-            guard appliedIdentities.insert(identity).inserted
-            else { continue }
-            if actionName == "confirm" {
+            guard let tx = Self.queuedTarget(matches, action: action, name: actionName) else { continue }
+            if actionName == "confirm" || actionName == "finishconfirm" {
+                guard appliedConfirmations.insert(tx.persistentModelID).inserted else { continue }
                 // OvernightD：「請核對」嘅待確認唔俾 widget 確認，
                 // 連學習／回贈／預算通知都唔補做，留返 app 逐筆核對。
                 guard Self.queuedWidgetConfirmAllowed(
@@ -836,6 +959,7 @@ enum WidgetSnapshot {
                 // 商戶學習／回贈／預算通知，所以已確認都要處理，
                 // 唔可以因為 status 唔係 pending 就跳過。
                 if tx.status == .pending {
+                    guard actionName == "confirm" else { continue }
                     tx.status = .confirmed
                     tx.needsReview = false
                 }
@@ -852,7 +976,7 @@ enum WidgetSnapshot {
                 confirmedForAlerts.append(tx)
             } else if actionName == "ignore" {
                 // 已確認嘅唔可以俾舊嘅忽略動作掉去垃圾桶。
-                guard tx.status == .pending else { continue }
+                guard tx.status == .pending, appliedIgnores.insert(tx.persistentModelID).inserted else { continue }
                 tx.moveToTrash()
             } else { continue }
             changed = true
@@ -869,13 +993,8 @@ enum WidgetSnapshot {
                 return
             }
         }
-        if remainingActions.isEmpty {
-            defaults.removeObject(forKey: "widgetQueuedActionsJSON")
-        } else if let data = try? JSONEncoder().encode(
-            remainingActions),
-                  let text = String(data: data, encoding: .utf8) {
-            defaults.set(text, forKey: "widgetQueuedActionsJSON")
-        }
+        finishQueuedWidgetActions(defaults: defaults, original: raw, decoded: allActions,
+                                  remaining: retryActions + allActions.dropFirst(1000))
         for learn in pendingLearns {
             FeatureStore.learn(
                 merchant: learn.merchant, categoryRaw: learn.category,
@@ -886,7 +1005,35 @@ enum WidgetSnapshot {
         }
     }
 
-    struct QueuedAction: Encodable {
+    // The extension can enqueue another tap while SwiftData is fetching or
+    // saving. Consume only a recognized prefix. Never undo a reset, overwrite
+    // an unrelated replacement, or discard additions already visible to us.
+    static func finishQueuedWidgetActions(
+        defaults: UserDefaults, original: String, decoded: [QueuedAction],
+        remaining: [QueuedAction]
+    ) {
+        let key = "widgetQueuedActionsJSON"
+        guard let latest = defaults.string(forKey: key) else { return }
+        var keep = remaining
+        if latest != original {
+            guard latest.count <= 2_000_000, let data = latest.data(using: .utf8),
+                  let list = try? JSONDecoder().decode(
+                    [FailableDecodable<QueuedAction>].self, from: data) else { return }
+            let current = list.compactMap { $0.value }
+            guard current.starts(with: decoded) else { return }
+            keep.append(contentsOf: current.dropFirst(decoded.count))
+        }
+        if keep.isEmpty {
+            guard defaults.string(forKey: key) == latest else { return }
+            defaults.removeObject(forKey: key)
+        } else if let data = try? JSONEncoder().encode(keep),
+                  let text = String(data: data, encoding: .utf8),
+                  defaults.string(forKey: key) == latest {
+            defaults.set(text, forKey: key)
+        }
+    }
+
+    struct QueuedAction: Encodable, Equatable {
         var action: String
         var fingerprint: String
         // Round24：交易日期（epoch 秒），同 fingerprint 一齊做身份；
@@ -894,6 +1041,10 @@ enum WidgetSnapshot {
         var date: Double? = nil
         // Round126：同指紋同秒第幾筆，Optional 兼容舊 queue。
         var occurrence: Int? = nil
+        var pendingID: PersistentIdentifier? = nil
+        // A completed write is only a request for follow-up on this saved row.
+        var savedID: PersistentIdentifier? = nil
+        var paymentRevision: String? = nil
     }
 
     /// Round18：背景入帳（捷徑 App Intent、Watch 快速記帳）之後即刻
@@ -913,7 +1064,7 @@ enum WidgetSnapshot {
             \.directionRaw, \.merchant, \.categoryRaw,
             \.fingerprint, \.needsReview, \.statusRaw,
             \.ledgerName, \.customCategoryName, \.isTrashed,
-            \.accountName, \.destinationAccount, \.sourceRaw
+            \.accountName, \.destinationAccount, \.sourceRaw, \.cardLast4
         ]
         guard let transactions = try? context.fetch(descriptor) else { return }
         update(transactions: transactions)
@@ -929,11 +1080,14 @@ enum WidgetSnapshot {
 // 哨兵（queuedWidgetMatch 拒絕），唔跌返冇日期後備。
 extension WidgetSnapshot.QueuedAction: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case action, fingerprint, date, occurrence
+        case action, fingerprint, date, occurrence, pendingID, savedID, paymentRevision
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(
             keyedBy: CodingKeys.self)
+        pendingID = try container.decodeIfPresent(PersistentIdentifier.self, forKey: .pendingID)
+        savedID = try container.decodeIfPresent(PersistentIdentifier.self, forKey: .savedID)
+        paymentRevision = try container.decodeIfPresent(String.self, forKey: .paymentRevision)
         action = try Self.flexibleString(
             container, key: .action)
         fingerprint = try Self.flexibleString(

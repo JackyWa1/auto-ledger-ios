@@ -232,6 +232,21 @@ final class OvernightRound142AccountsStatsBudgetFuzzTests:
                        [15_000, 5_000])
     }
 
+    func testRepeatedBudgetAccountsOnlyCacheWithinOneCalculation() {
+        let first = txn(amountMinor: 100, account: "mox")
+        let second = txn(amountMinor: 200, account: "Mox")
+        let other = txn(amountMinor: 300, account: "mox")
+        let rows = [first, second, other]
+        let initial = BudgetAccountSplitCalculator.splits(transactions: rows)
+        XCTAssertEqual(initial.map { $0.name }, ["mox"])
+        XCTAssertEqual(initial.map { $0.total }, [600])
+        first.accountName = "Cash"
+        other.isTrashed = true
+        let changed = BudgetAccountSplitCalculator.splits(transactions: rows)
+        XCTAssertEqual(changed.map { $0.name }, ["Mox", "現金"])
+        XCTAssertEqual(changed.map { $0.total }, [200, 100])
+    }
+
     func testBudgetTextPreservesCents() {
         XCTAssertEqual(
             SheetSavePolicy.budgetText(minor: 800_050), "8000.50")
@@ -247,6 +262,46 @@ final class OvernightRound142AccountsStatsBudgetFuzzTests:
                 SheetSavePolicy.budgetMinor(
                     text: SheetSavePolicy.budgetText(minor: minor)),
                 minor)
+        }
+    }
+
+    func testPurchasePreviewUsesDisplayCurrencyAndConfirmedSpending() throws {
+        func preview(_ price: String, _ currency: String) throws -> BudgetPurchasePreview {
+            try XCTUnwrap(BudgetPurchasePreview.calculate(text: price, currency: currency,
+                                                         budget: 800_000, spent: 590_000, days: 6))
+        }
+        let sample = try preview("600", "HKD")
+        XCTAssertEqual(sample.price, 60_000)
+        XCTAssertEqual(sample.remaining, 150_000)
+        XCTAssertEqual(sample.perDay, 25_000)
+        XCTAssertEqual(sample.overBudget, 0)
+        XCTAssertEqual(try preview("２，２８０．００", "HKD").overBudget, 18_000)
+        XCTAssertEqual(try preview("2.675", "HKD").price, 268)
+        XCTAssertEqual(try preview("250", "JPY").price, 250)
+        XCTAssertEqual(try preview("1.235", "KWD").price, 1235)
+    }
+
+    func testPurchasePreviewBudgetEdges() throws {
+        func estimate(_ spent: Int, _ days: Int) throws -> BudgetPurchasePreview {
+            try XCTUnwrap(BudgetPurchasePreview.calculate(
+                text: "1", currency: "HKD", budget: 200, spent: spent, days: days))
+        }
+        XCTAssertEqual(try estimate(100, 1).remaining, 0)
+        XCTAssertEqual(try estimate(100, 1).overBudget, 0)
+        XCTAssertEqual(try estimate(250, 1).overBudget, 150)
+        XCTAssertEqual(try estimate(250, 1).perDay, 0)
+        XCTAssertEqual(try estimate(-1, 2).perDay, 51)
+        XCTAssertEqual(try estimate(70, 1).perDay, 30)
+    }
+
+    func testPurchasePreviewRejectsInvalidInputsAndOverflow() {
+        for price in ["", "0", "-80", "12.3.4", "US$99", "nan", "1e50", String(repeating: "7", count: 500)] {
+            XCTAssertNil(BudgetPurchasePreview.calculate(text: price, currency: "HKD",
+                                                         budget: 500, spent: 50, days: 3), price)
+        }
+        for (budget, spent, days) in [(0, 0, 3), (1, 0, 0), (5, 0, 32), (5, Int.min, 1), (1, Int.max, 3)] {
+            XCTAssertNil(BudgetPurchasePreview.calculate(text: "100", currency: "HKD",
+                                                         budget: budget, spent: spent, days: days))
         }
     }
 }

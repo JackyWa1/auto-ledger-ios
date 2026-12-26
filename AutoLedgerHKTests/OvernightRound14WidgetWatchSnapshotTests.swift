@@ -70,6 +70,22 @@ final class OvernightRound14WidgetWatchSnapshotTests: XCTestCase {
         XCTAssertEqual(signature([]), signature([]))
     }
 
+    func testHiddenSignatureHasNoLedgerDataAndPublicSignatureStaysStable() {
+        let row = pending()
+        func hidden() -> String {
+            WidgetSnapshot.signature(transactions: [row], hideBalances: true,
+                                     displayCurrency: "HKD", currentLedger: "個人", appLanguage: "zh-Hant")
+        }
+        let baseline = hidden()
+        XCTAssertFalse(baseline.contains(row.merchant))
+        XCTAssertFalse(baseline.contains(row.fingerprint))
+        let snapshot = signature([row])
+        XCTAssertEqual(Set((0..<40).map { _ in signature([row]) }), [snapshot])
+        row.amountMinor += 1
+        XCTAssertEqual(hidden(), baseline)
+        XCTAssertNotEqual(signature([row]), snapshot)
+    }
+
     func testSignatureChangesWhenPendingEdited() {
         let transaction = pending()
         let base = signature([transaction])

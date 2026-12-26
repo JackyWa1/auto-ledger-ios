@@ -67,6 +67,10 @@ enum SmartCheck {
         let amount: Int
         let income: Bool
     }
+    private struct CardCharge: Hashable {
+        let charge: Charge
+        let suffix: String
+    }
     private struct Stream: Hashable {
         let merchant: Merchant
         let account: String
@@ -89,10 +93,51 @@ enum SmartCheck {
             .contains(where: key.contains)
     }
 
+    // These hints only match existing confirmed income. If the nearby
+    // wording is provisional or negative, keep the follow-up open.
+    private static let unsettledRefund: NSRegularExpression? = {
+        let zh = #"(?:退款|退回款[項项]|已退回|已退[還还][車车][費费]|[車车][費费]已退[還还])"#
+        let en = #"(?:refund(?:ed|s)?|reversal)"#
+        // Bound the search to a short clause. Allow decimals and grouping
+        // marks within a figure, but stop before an unrelated next sentence.
+        let gap = #"(?:[^.,，。；;!?！？\r\n]|[.,](?=[0-9])){0,40}"#
+        let zhBefore = [
+            #"未(?:[獲获]|能|有|曾|完成|[有能]?(?:收到|安排))?"#, #"不(?:[獲获設设]|予|能|可|支持)"#,
+            #"[沒没]有?(?:收到)?"#, #"[無无]法?"#, "等待", "等候", "申[請请]", "[將将][會会]?",
+            "[預预][計计]", "是否已?"
+        ]
+        let zhAfter = [
+            "失[敗败]", "未", "待", "不成功", "不[獲获]", "被拒", "被[駁驳]回", "拒[絕绝]",
+            "[審审][核批]中", "申[請请]", "[處处]理中", "(?:正在|尚在|仍在|[開开]始)(?:[處处]理|[辦办]理)",
+            "[將将]", "取消", "撤[銷销]", "[預预][計计]", "[?？]"
+        ]
+        let enBefore = [
+            "no", "not", "non", "not yet", "cannot", "unable to", "failed", "awaiting", "pending",
+            "requested", "required for", "waiting for", "request for", "apply for", "expecting", "not eligible for"
+        ]
+        let enAfter = [
+            "fail(?:ed|ure)?", "declined", "rejected", "denied", "pending", "processing", "being processed",
+            "in progress", "request(?:ed)?", "application", "not", "will", "cancel(?:led|ed)", "expected",
+            "refused", "unsuccessful", "due", "scheduled", "on the way", "should arrive", "yet to", "initiated"
+        ]
+        func any(_ words: [String]) -> String { "(?:" + words.joined(separator: "|") + ")" }
+        let rules = [
+            any(zhBefore) + #"\s*"# + zh,
+            zh + #"中(?=$|[\s。！!])"#,
+            zh + gap + #"\s*"# + any(zhAfter),
+            #"refundabl[ey]|refunding|\b"# + any(enBefore) + #"[\s-]*(?:(?:a|the|your|card)\s+)?"# + en,
+            en + gap + #"(?:\s+(?:is\s+)?)?(?:[?？]|\b"# + any(enAfter) + #"\b)"#
+        ]
+        return try? NSRegularExpression(pattern: rules.joined(separator: "|"))
+    }()
+
     static func isRefundCredit(_ text: String) -> Bool {
         let key = text.lowercased()
-        return ["退款", "退回款項", "已退回", "refund", "reversal"].contains { key.contains($0) }
-            && !["回贈", "回赠", "cashback", "cash back", "不設退款", "non-refundable"].contains { key.contains($0) }
+        guard ["退款", "退回款項", "退回款项", "已退回", "已退還車費", "已退还车费",
+               "車費已退還", "车费已退还", "refund", "reversal"].contains(where: key.contains),
+              !["回贈", "回赠", "cashback", "cash back"].contains(where: key.contains),
+              let unsettledRefund else { return false }
+        return unsettledRefund.firstMatch(in: key, range: NSRange(location: 0, length: key.utf16.count)) == nil
     }
 
     static func scan(_ entries: [Entry], requests: [String: Date] = [:],
@@ -103,7 +148,8 @@ enum SmartCheck {
         let due = calendar.date(byAdding: .day, value: -7, to: today) ?? today
         var report = Report()
         var lastShortcut: Entry?
-        var last: [Charge: Entry] = [:]
+        var last: [Charge: Int] = [:]
+        var lastOnCard: [CardCharge: Int] = [:]
         var samples: [Merchant: [Entry]] = [:]
         var prior: [Stream: Entry] = [:]
         var credits: [Refund: [Entry]] = [:]
@@ -115,7 +161,7 @@ enum SmartCheck {
             $0.date <= now && $0.amount > 0 && ($0.date >= oldest || $0.shortcut || requests[$0.id] != nil)
         }.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
 
-        for row in rows {
+        for (index, row) in rows.enumerated() {
             if row.shortcut { lastShortcut = row }
             let recent = row.date >= start
             if recent { report.recentCount += 1 }
@@ -140,14 +186,25 @@ enum SmartCheck {
             var duplicate = false
             if known {
                 let key = Charge(merchant: merchant, amount: row.amount, income: row.income)
-                if let prev = last[key], row.date.timeIntervalSince(prev.date) <= 300,
-                   prev.card == nil || row.card == nil || prev.card == row.card {
-                    duplicate = true
-                    if recent {
-                        report.findings.append(Finding(kind: .duplicate, entry: row, other: prev))
+                // A different card can arrive between two matching alerts.
+                // Keep the adjacent rule for missing suffixes. Look farther
+                // back only when the current four digits match exactly.
+                var candidate = last.updateValue(index, forKey: key)
+                if let card = row.card, card.utf8.count == 4,
+                   card.utf8.allSatisfy({ (48...57).contains($0) }) {
+                    let onCard = CardCharge(charge: key, suffix: card)
+                    let earlier = lastOnCard.updateValue(index, forKey: onCard)
+                    if let i = candidate, let previousCard = rows[i].card, previousCard != card {
+                        candidate = earlier
                     }
                 }
-                last[key] = row
+                if let i = candidate, row.date.timeIntervalSince(rows[i].date) <= 300,
+                   rows[i].card == nil || row.card == nil || rows[i].card == row.card {
+                    duplicate = true
+                    if recent {
+                        report.findings.append(Finding(kind: .duplicate, entry: row, other: rows[i]))
+                    }
+                }
             }
             guard row.expense else { continue }
             if row.topUp {
@@ -202,9 +259,21 @@ enum SmartCheck {
             report.findings.append(Finding(kind: .shortcut, entry: lastShortcut))
         }
         report.eligible.reverse()
-        report.findings.sort { lhs, rhs in
-            if lhs.entry.date != rhs.entry.date { return lhs.entry.date > rhs.entry.date }
-            return lhs.id < rhs.id
+        // Imported items often share a timestamp. Generate the full review
+        // identity once per tied finding instead of twice per comparison.
+        report.findings.sort { $0.entry.date > $1.entry.date }
+        var offset = 0
+        while offset < report.findings.count {
+            let date = report.findings[offset].entry.date
+            var end = offset + 1
+            while end < report.findings.count, report.findings[end].entry.date == date { end += 1 }
+            if end - offset > 1 {
+                let ordered = report.findings[offset..<end].map { ($0.id, $0) }.sorted { $0.0 < $1.0 }
+                for (index, item) in ordered.enumerated() {
+                    report.findings[offset + index] = item.1
+                }
+            }
+            offset = end
         }
         return report
     }

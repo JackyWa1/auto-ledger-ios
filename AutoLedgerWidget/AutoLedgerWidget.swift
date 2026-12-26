@@ -148,6 +148,19 @@ struct PendingItem: Encodable {
     // Round126：同 fingerprint＋同秒第幾筆（app 快照編號）。
     // Optional 兼容舊快照；nil 當第 0 筆。
     var occurrence: Int? = nil
+    var pendingID: PersistentIdentifier? = nil
+    var paymentRevision: String? = nil
+
+    // Bind the rendered button to the same stored row, even if a later
+    // snapshot reuses the fingerprint, date and position. No merchant,
+    // amount, account or ledger labels belong in the intent parameter.
+    var actionReference: String? {
+        // Old snapshots stay readable but need a fresh publication for actions.
+        guard let paymentRevision else { return nil }
+        return LedgerWidgetPrivacy.displayReference(
+            pendingID, minor: minor, merchant: merchant, direction: direction,
+            category: category, categoryEn: categoryEn, paymentRevision: paymentRevision)
+    }
 }
 struct RecentItem: Encodable {
     var merchant: String
@@ -171,6 +184,10 @@ struct QueuedAction: Encodable {
     var date: Double? = nil
     // Round126：同指紋同秒第幾筆，app 套用排隊嗰陣揀啱。
     var occurrence: Int? = nil
+    var pendingID: PersistentIdentifier? = nil
+    // A completed write is only a request for follow-up on this saved row.
+    var savedID: PersistentIdentifier? = nil
+    var paymentRevision: String? = nil
 }
 
 // Round83 fuzz5：快照 JSON 型別變體容錯解碼（同 round79
@@ -300,11 +317,13 @@ extension PendingItem: Decodable {
     private enum CodingKeys: String, CodingKey {
         case fingerprint, merchant, minor, direction, date
         case category, categoryEn, needsReview, rawFingerprint
-        case occurrence
+        case occurrence, pendingID, paymentRevision
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(
             keyedBy: CodingKeys.self)
+        pendingID = try container.decodeIfPresent(PersistentIdentifier.self, forKey: .pendingID)
+        paymentRevision = try? container.decode(String.self, forKey: .paymentRevision)
         fingerprint = try container.decode(
             FlexibleSnapshotString.self,
             forKey: .fingerprint).value
@@ -392,11 +411,14 @@ extension CategoryItem: Decodable {
 
 extension QueuedAction: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case action, fingerprint, date, occurrence
+        case action, fingerprint, date, occurrence, pendingID, savedID, paymentRevision
     }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(
             keyedBy: CodingKeys.self)
+        pendingID = try container.decodeIfPresent(PersistentIdentifier.self, forKey: .pendingID)
+        savedID = try container.decodeIfPresent(PersistentIdentifier.self, forKey: .savedID)
+        paymentRevision = try container.decodeIfPresent(String.self, forKey: .paymentRevision)
         action = try container.decode(
             FlexibleSnapshotString.self, forKey: .action).value
         fingerprint = try container.decode(
@@ -440,6 +462,7 @@ struct LedgerEntry: TimelineEntry {
     var isEnglish: Bool
     // placeholder 骨架用：true 嗰陣成個 view redacted，唔出假金額。
     var isPlaceholder: Bool = false
+    var revision: String? = nil
     var budgetFraction: Double {
         guard budgetMinor > 0 else { return 0 }
         return min(1, max(0, Double(monthExpenseMinor) / Double(budgetMinor)))
@@ -1071,7 +1094,20 @@ enum SnapshotStore {
         defaults?.set(text, forKey: key)
     }
 
+    // Build a separate, empty entry. Neither the system timeline nor
+    // VoiceOver should get a merchant, count, amount or actionable item.
+    private static func concealedEntry(_ d: UserDefaults?) -> LedgerEntry {
+        let page = d.map { min(3, max(0, snapshotInt($0, key: "widgetPage"))) } ?? 0
+        return LedgerEntry(date: Date(), todayExpenseMinor: 0, weekExpenseMinor: 0,
+                           pendingCount: 0, monthExpenseMinor: 0, budgetMinor: 0,
+                           pendingItems: [], recentItems: [], categories: [],
+                           page: page, pendingIndex: 0, displayCurrency: "HKD",
+                           hideBalances: true, isEnglish: isEnglishValue(d?.string(forKey: "widgetLanguage")))
+    }
+
     static func currentEntry() -> LedgerEntry {
+        guard let revision = LedgerWidgetPrivacy.revision(in: defaults),
+              LedgerWidgetPrivacy.canDisplay(defaults) else { return concealedEntry(defaults) }
         var today = 0, week = 0, pending = 0, month = 0, budget = 0
         var currency = "HKD", hide = false, english = false
         var pendingItems: [PendingItem] = []
@@ -1139,11 +1175,14 @@ enum SnapshotStore {
             pendingIndex = max(0, snapshotInt(
                 d, key: "widgetPendingIndex"))
         }
+        // A setting can change while the medium widget decodes its lists.
+        guard !hide, LedgerWidgetPrivacy.canDisplay(defaults),
+              LedgerWidgetPrivacy.isCurrent(revision, in: defaults) else { return concealedEntry(defaults) }
         return LedgerEntry(date: Date(), todayExpenseMinor: today, weekExpenseMinor: week,
                            pendingCount: pending, monthExpenseMinor: month, budgetMinor: budget,
                            pendingItems: pendingItems, recentItems: recentItems,
                            categories: categories, page: page, pendingIndex: pendingIndex,
-                           displayCurrency: currency, hideBalances: hide, isEnglish: english)
+                           displayCurrency: currency, hideBalances: hide, isEnglish: english, revision: revision)
     }
 
     /// 確認／忽略後即刻更新快照顯示，唔等 app 開。
@@ -1153,7 +1192,7 @@ enum SnapshotStore {
     /// 仲喺待確認，唔可以一次過喺 widget 收埋晒但 app 仲有。
     @discardableResult
     static func applyOptimistic(action: String, item rawItem: PendingItem) -> Bool {
-        guard let d = defaults else { return false }
+        guard let d = defaults, LedgerWidgetPrivacy.canDisplay(d) else { return false }
         // Round55 fuzz3：樂觀更新用嘅方向／金額同顯示同一
         // 把清洗（方向變體以前唔加總額、負金額以前扣總額）。
         var item = rawItem
@@ -1173,6 +1212,13 @@ enum SnapshotStore {
             items: items, fingerprint: item.fingerprint,
             date: item.date, occurrence: item.occurrence) else {
             return false
+        }
+        // The app can republish between the intent check and this write.
+        guard items[removeIndex].pendingID == item.pendingID else { return false }
+        if item.pendingID != nil {
+            guard let live = sanitizedPending([items[removeIndex]]).first,
+                  let reference = item.actionReference, live.actionReference == reference,
+                  action != "confirm" || !live.requiresReview else { return false }
         }
         items.remove(at: removeIndex)
         encode(items, key: "widgetPendingItemsJSON")
@@ -1266,7 +1312,8 @@ enum SnapshotStore {
     }
 
     static func queue(action: String, fingerprint: String, date: Double,
-                      occurrence: Int? = nil) {
+                      occurrence: Int? = nil, pendingID: PersistentIdentifier? = nil,
+                      savedID: PersistentIdentifier? = nil, paymentRevision: String? = nil) {
         // Round83 fuzz5：冇身份／超長 fingerprint 唔排隊，
         // app 嗰邊對唔上只會靜靜丟棄，唔好塞 queue。
         let cleaned = cleanedFingerprint(fingerprint)
@@ -1279,10 +1326,11 @@ enum SnapshotStore {
         var actions = decodeList(QueuedAction.self,
                                  key: "widgetQueuedActionsJSON")
         actions.append(QueuedAction(
-            action: action,
+            action: paymentRevision == nil ? action : "v2." + action,
             fingerprint: cleaned,
             date: date,
-            occurrence: occurrence))
+            occurrence: occurrence, pendingID: pendingID, savedID: savedID,
+            paymentRevision: paymentRevision))
         if actions.count > 1000 {
             actions.removeFirst(actions.count - 1000)
         }
@@ -1336,10 +1384,12 @@ final class LedgerTransaction {
     }
 }
 
+extension LedgerTransaction: LedgerWidgetPayment {}
+
 enum WidgetActionPerformer {
     /// 直接寫共用 store 確認／忽略；掂唔到 store 就排隊等 app 套用。
     static func perform(action: String, fingerprint rawFingerprint: String, date: Double,
-                        occurrence: Int? = nil) {
+                        revision: String, reference: String, occurrence: Int? = nil) {
         SnapshotStore.lock.lock()
         defer { SnapshotStore.lock.unlock() }
         // Round71 fuzz4：intent 帶入嘅 fingerprint 先清洗
@@ -1348,6 +1398,7 @@ enum WidgetActionPerformer {
         let fingerprint = SnapshotStore.cleanedFingerprint(
             rawFingerprint)
         let entry = SnapshotStore.currentEntry()
+        guard !entry.hideBalances, entry.revision == revision else { return }
         // Round24：fingerprint＋日期先係身份（同 fingerprint 可以
         // 有多筆 pending，撳第二筆唔可以處理第一筆）。
         // Round83 fuzz5：最近日期匹配（見
@@ -1359,6 +1410,7 @@ enum WidgetActionPerformer {
             occurrence: occurrence)
         else { return }
         let item = entry.pendingItems[itemIndex]
+        guard !reference.isEmpty, item.actionReference == reference else { return }
         // OvernightD：標咗「請核對」嘅交易唔俾 widget 確認（忽略
         // 照得，用戶主動掉棄冇入錯帳風險）。要喺 app 逐筆核對，
         // 同批次確認排除 needsReview 一致。
@@ -1414,30 +1466,44 @@ enum WidgetActionPerformer {
                     matches.append(tx)
                 }
             }
-            // Round140：快照身份係清洗後 fingerprint——
-            // 孖生筆一筆帶空白／零寬、一筆冇，exact fetch
-            // 只拎到其中一邊，occurrence 編號同快照池
-            // （figures 清洗身份分組）對唔上，揀錯筆或者
-            // 出界成個動作丟棄。真係有孖生跡象（occurrence
-            // >0 或者 exact 同秒多過一筆）先全表掃清洗等值
-            // 補齊個池；單筆 occurrence 0 唔使掃（清洗孖生
-            // 排前面嘅話快照編號唔會係 0）。
-            let exactSameSecondCount = matches.filter {
-                $0.createdAt.timeIntervalSince1970.rounded()
-                    == item.date.rounded()
-            }.count
-            if (item.occurrence ?? 0) > 0
-                || exactSameSecondCount > 1 {
-                let all = (try? context.fetch(
-                    FetchDescriptor<LedgerTransaction>())) ?? []
-                for tx in all where
-                    SnapshotStore.cleanedFingerprint(
-                        tx.fingerprint) == fingerprint
-                    && tx.createdAt.timeIntervalSince1970
-                        .rounded() == item.date.rounded()
-                    && seenObjects.insert(
-                        ObjectIdentifier(tx)).inserted {
-                    matches.append(tx)
+            // A padded fingerprint can be normalized before publication.
+            // Even occurrence zero may have *one* clean twin in the store.
+            // When the exact fetch already found the requested ID we need
+            // neither the twins' ordering nor a scan of the ledger.
+            let needsNearbyRows: Bool
+            if let id = item.pendingID {
+                needsNearbyRows = !matches.contains { $0.persistentModelID == id }
+            } else {
+                let exactSameSecondCount = matches.filter {
+                    $0.createdAt.timeIntervalSince1970.rounded() == item.date.rounded()
+                }.count
+                needsNearbyRows = (item.occurrence ?? 0) > 0 || exactSameSecondCount > 1
+            }
+            var lookupFailed = false
+            if needsNearbyRows {
+                // No candidate outside this window can pass the checks below.
+                let start = Date(timeIntervalSince1970: item.date - 1)
+                let end = Date(timeIntervalSince1970: item.date + 1)
+                let nearby = FetchDescriptor<LedgerTransaction>(
+                    predicate: #Predicate {
+                        $0.createdAt >= start && $0.createdAt <= end
+                    })
+                let all = try? context.fetch(nearby)
+                if let all {
+                    for tx in all where
+                        SnapshotStore.cleanedFingerprint(tx.fingerprint) == fingerprint
+                        && tx.createdAt.timeIntervalSince1970.rounded() == item.date.rounded()
+                        && seenObjects.insert(ObjectIdentifier(tx)).inserted {
+                        matches.append(tx)
+                    }
+                    // A successful bounded read can disprove a published ID.
+                    // No optimistic change for a removed or replaced row.
+                    if let id = item.pendingID,
+                       !matches.contains(where: { $0.persistentModelID == id }) { return }
+                } else {
+                    // A partial result with another twin cannot settle this ID.
+                    // Let the app retry and re-check the payment revision.
+                    lookupFailed = item.pendingID != nil
                 }
             }
             let pendingMatches = matches.filter {
@@ -1446,7 +1512,11 @@ enum WidgetActionPerformer {
                     && abs($0.createdAt.timeIntervalSince1970
                            - item.date) <= 1
             }
-            if let occurrence = item.occurrence {
+            if let id = item.pendingID {
+                matchedTx = pendingMatches.first {
+                    $0.persistentModelID == id && abs($0.createdAt.timeIntervalSince1970 - item.date) <= 0.001
+                }
+            } else if let occurrence = item.occurrence {
                 // Round126：同秒候選定序揀第 N 筆（同 app
                 // queuedWidgetMatch 一把尺），唔再 ambiguous
                 // 成個動作唔做、第二筆永遠確認唔到。
@@ -1560,18 +1630,24 @@ enum WidgetActionPerformer {
                 if ambiguous { return }
                 matchedTx = nearest
             }
+            // A SwiftData edit may precede publication of a new snapshot.
+            // Reject it before optimistic totals, writes or queueing.
+            if let revision = item.paymentRevision, let tx = matchedTx,
+               tx.widgetPaymentRevision(for: tx.persistentModelID) != revision { return }
             if action == "confirm", let tx = matchedTx, tx.needsReview {
                 return
             }
             // Round95 fuzz6：見 shouldAbortStaleAction。
-            if SnapshotStore.shouldAbortStaleAction(
+            if !lookupFailed && SnapshotStore.shouldAbortStaleAction(
                 storeOpened: true, matchCount: matches.count,
                 hasPendingMatch: matchedTx != nil) {
                 return
             }
         }
         // 先喺快照「認領」呢筆：連撳第二次會喺度停，唔會重複扣數／加總額。
-        guard SnapshotStore.applyOptimistic(action: action, item: item) else { return }
+        guard LedgerWidgetPrivacy.canDisplay(SnapshotStore.defaults),
+              LedgerWidgetPrivacy.isCurrent(revision, in: SnapshotStore.defaults),
+              SnapshotStore.applyOptimistic(action: action, item: item) else { return }
         var done = false
         if let context = storeContext, let tx = matchedTx {
             if action == "confirm" {
@@ -1590,9 +1666,17 @@ enum WidgetActionPerformer {
         // 回贈計算、預算／異常通知（嗰啲資料喺 app 嘅 defaults，widget
         // 讀唔到）。app 套用嗰陣見到已確認會只補做呢啲，唔會重複入帳。
         // 直接寫唔到 store 嗰陣，排隊就係唯一入帳途徑，一樣要排。
-        if !done || action == "confirm" {
+        if !done {
             SnapshotStore.queue(action: action, fingerprint: fingerprint, date: item.date,
-                                occurrence: item.occurrence)
+                                occurrence: item.occurrence,
+                                pendingID: item.pendingID ?? matchedTx?.persistentModelID,
+                                paymentRevision: item.paymentRevision)
+        } else if action == "confirm", let tx = matchedTx {
+            // A status change can reorder same-second twins. Never replay an
+            // already saved confirmation as a second request to confirm.
+            SnapshotStore.queue(action: "finishconfirm", fingerprint: fingerprint, date: item.date,
+                                occurrence: item.occurrence, savedID: tx.persistentModelID,
+                                paymentRevision: item.paymentRevision)
         }
         // An edit changes the comparison set. Leave recalculation to the app,
         // which knows the active ledger, hidden accounts and local review state.
@@ -1650,14 +1734,19 @@ struct WidgetConfirmIntent: AppIntent {
     @Parameter(title: "Fingerprint") var fingerprint: String
     @Parameter(title: "Date") var date: Double
     @Parameter(title: "Occurrence") var occurrence: Int
-    init() { fingerprint = ""; date = 0; occurrence = -1 }
-    init(fingerprint: String, date: Double, occurrence: Int = -1) {
+    @Parameter(title: "Snapshot revision") var revision: String
+    @Parameter(title: "Transaction reference") var reference: String
+    init() { fingerprint = ""; date = 0; occurrence = -1; revision = ""; reference = "" }
+    init(fingerprint: String, date: Double, revision: String, reference: String, occurrence: Int = -1) {
+        self.reference = reference
+        self.revision = revision
         self.fingerprint = fingerprint
         self.date = date
         self.occurrence = occurrence
     }
     func perform() async throws -> some IntentResult {
         WidgetActionPerformer.perform(action: "confirm", fingerprint: fingerprint, date: date,
+                                      revision: revision, reference: reference,
                                       occurrence: occurrence >= 0 ? occurrence : nil)
         return .result()
     }
@@ -1669,14 +1758,19 @@ struct WidgetIgnoreIntent: AppIntent {
     @Parameter(title: "Fingerprint") var fingerprint: String
     @Parameter(title: "Date") var date: Double
     @Parameter(title: "Occurrence") var occurrence: Int
-    init() { fingerprint = ""; date = 0; occurrence = -1 }
-    init(fingerprint: String, date: Double, occurrence: Int = -1) {
+    @Parameter(title: "Snapshot revision") var revision: String
+    @Parameter(title: "Transaction reference") var reference: String
+    init() { fingerprint = ""; date = 0; occurrence = -1; revision = ""; reference = "" }
+    init(fingerprint: String, date: Double, revision: String, reference: String, occurrence: Int = -1) {
+        self.reference = reference
+        self.revision = revision
         self.fingerprint = fingerprint
         self.date = date
         self.occurrence = occurrence
     }
     func perform() async throws -> some IntentResult {
         WidgetActionPerformer.perform(action: "ignore", fingerprint: fingerprint, date: date,
+                                      revision: revision, reference: reference,
                                       occurrence: occurrence >= 0 ? occurrence : nil)
         return .result()
     }
@@ -1711,25 +1805,20 @@ struct LedgerProvider: TimelineProvider {
                            pendingItems: [], recentItems: [], categories: [],
                            page: 0, pendingIndex: 0,
                            displayCurrency: "HKD",
-                           hideBalances: SnapshotStore.defaults.map {
-                               SnapshotStore.snapshotBool(
-                                   $0, key: "widgetHideBalances")
-                           } ?? false,
-                           isEnglish: SnapshotStore.isEnglishValue(
-                               SnapshotStore.defaults?.string(
-                                   forKey: "widgetLanguage")),
+                           hideBalances: true,
+                           isEnglish: Locale.preferredLanguages.first?.hasPrefix("en") == true,
                            isPlaceholder: true)
     }
     func getSnapshot(in context: Context, completion: @escaping (LedgerEntry) -> Void) {
-        // 預覽（widget gallery）出真快照，冇資料就係 0，唔扮有數。
-        completion(SnapshotStore.currentEntry())
+        // The gallery never receives ledger details, even for an unlocked app.
+        completion(context.isPreview ? placeholder(in: context) : SnapshotStore.currentEntry())
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<LedgerEntry>) -> Void) {
         // 唔再每小時 reload 燒 timeline budget：一次過俾未來 7 個午夜
         // 嘅 entry（今日／本週／本月按日界預先歸零），policy 去到最後
         // 一個午夜先再 reload；有新帳嗰陣 app 會主動 reloadAllTimelines。
         let cal = Calendar.current
-        let base = SnapshotStore.currentEntry()
+        let base = context.isPreview ? placeholder(in: context) : SnapshotStore.currentEntry()
         var entries = [base]
         var cursor = cal.startOfDay(for: base.date)
         for _ in 0..<7 {
@@ -1783,6 +1872,7 @@ enum WT {
 
 struct LedgerWidgetView: View {
     var entry: LedgerEntry
+    @Environment(\.redactionReasons) private var redaction
     @Environment(\.widgetFamily) private var family
 
     private func t(_ zh: String, _ en: String) -> String { entry.isEnglish ? en : zh }
@@ -1869,7 +1959,7 @@ struct LedgerWidgetView: View {
         .accessibilityLabel("\(label) \(value)")
     }
 
-    private var navRow: some View {
+    private func navRow(allowItems: Bool) -> some View {
         HStack(spacing: 8) {
             Button(intent: WidgetPageIntent(delta: -1)) {
                 Image(systemName: "chevron.left").font(.system(size: 10, weight: .bold))
@@ -1893,7 +1983,7 @@ struct LedgerWidgetView: View {
             Spacer()
             // 「下一筆」同下一頁箭咀要同時存在：以前待確認多過一筆嗰陣
             // 右箭咀俾「下一筆」取代，分類／最近兩頁完全去唔到。
-            if entry.page == 1 && entry.pendingItems.count > 1 {
+            if allowItems && entry.page == 1 && entry.pendingItems.count > 1 {
                 Button(intent: WidgetPendingNextIntent()) {
                     HStack(spacing: 2) {
                         Text(t("下一筆", "Next")).font(.system(size: 10, weight: .bold))
@@ -1967,7 +2057,7 @@ struct LedgerWidgetView: View {
     // 第2頁：待確認逐筆確認
     private var pendingPage: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let item = entry.currentPending {
+            if let item = entry.currentPending, let reference = item.actionReference {
                 HStack(spacing: 6) {
                     Text(item.merchant.isEmpty ? t("未知商戶", "Unknown") : item.merchant)
                         .font(.system(size: 15, weight: .bold)).lineLimit(1)
@@ -2020,7 +2110,8 @@ struct LedgerWidgetView: View {
                             .accessibilityLabel(t("呢筆要請核對，請開 app 逐筆確認",
                                                   "This item needs review — open the app to confirm it"))
                     } else {
-                        Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint, date: item.date, occurrence: item.occurrence ?? -1)) {
+                        Button(intent: WidgetConfirmIntent(fingerprint: item.fingerprint, date: item.date,
+                            revision: entry.revision ?? "", reference: reference, occurrence: item.occurrence ?? -1)) {
                             Text(t("✓ 確認", "✓ Confirm"))
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(Color(red: 52.0/255, green: 199.0/255, blue: 89.0/255))
@@ -2033,7 +2124,8 @@ struct LedgerWidgetView: View {
                             .accessibilityLabel(t("確認 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
                                                   "Confirm \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                     }
-                    Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint, date: item.date, occurrence: item.occurrence ?? -1)) {
+                    Button(intent: WidgetIgnoreIntent(fingerprint: item.fingerprint, date: item.date,
+                            revision: entry.revision ?? "", reference: reference, occurrence: item.occurrence ?? -1)) {
                         Text(t("× 忽略", "× Ignore"))
                             .font(.system(size: 13, weight: .bold)).foregroundStyle(WT.cream)
                             .frame(maxWidth: .infinity).frame(height: 36)
@@ -2045,6 +2137,11 @@ struct LedgerWidgetView: View {
                         .accessibilityLabel(t("忽略 \(item.merchant.isEmpty ? "未知商戶" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))",
                                               "Ignore \(item.merchant.isEmpty ? "Unknown" : item.merchant) \(pendingDirectionLabel(item)) \(pendingSignedMoney(item))"))
                 }
+            } else if entry.currentPending != nil {
+                // Older snapshots need one fresh publication from the app.
+                Text(t("請喺 App 核對待確認交易 ›", "Review pending items in the app ›"))
+                    .font(.callout.bold()).foregroundStyle(WT.cream)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t("冇待確認", "Nothing pending"))
@@ -2208,7 +2305,7 @@ struct LedgerWidgetView: View {
                 default: summaryPage
                 }
             }.frame(maxHeight: .infinity)
-            navRow
+            navRow(allowItems: true)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
@@ -2245,7 +2342,44 @@ struct LedgerWidgetView: View {
         return URL(string: "meowneys://\(host)")
     }
 
+    @ViewBuilder
+    private var concealed: some View {
+        switch family {
+        case .accessoryCircular:
+            Image(systemName: "lock.fill").accessibilityLabel(t("已隱藏", "Hidden"))
+        case .accessoryInline, .accessoryRectangular:
+            Text(t("Meowneys · 已隱藏", "Meowneys · Hidden"))
+        default:
+            VStack(alignment: .leading, spacing: 5) {
+                Label("Meowneys", systemImage: "lock.fill").font(.caption.bold())
+                Spacer(minLength: 0)
+                if family == .systemMedium {
+                    let page = DailyCatsPage(rawValue: entry.page) ?? .summary
+                    Text(page == .summary ? t("支出總覽", "Spending") : page.title(english: entry.isEnglish))
+                        .font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                Text(t("已隱藏 · 入 App 查看 ›", "Private · Open app ›"))
+                    .font(.caption).foregroundStyle(WT.muted)
+                Spacer(minLength: 0)
+                if family == .systemMedium { navRow(allowItems: false) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .foregroundStyle(WT.cream)
+        }
+    }
+
     var body: some View {
+        let hide = entry.hideBalances || redaction.contains(.privacy)
+            || !LedgerWidgetPrivacy.canDisplay(SnapshotStore.defaults)
+            || !LedgerWidgetPrivacy.isCurrent(entry.revision, in: SnapshotStore.defaults)
+        return Group {
+            if hide { concealed } else { visibleLedger.privacySensitive() }
+        }
+        .widgetURL(hide && family != .systemMedium ? URL(string: "meowneys://summary") : deepLink)
+        .redacted(reason: entry.isPlaceholder ? .placeholder : [])
+    }
+
+    private var visibleLedger: some View {
         Group {
             switch family {
             case .accessoryInline:
@@ -2297,8 +2431,6 @@ struct LedgerWidgetView: View {
                 smallView
             }
         }
-        .widgetURL(deepLink)
-        .redacted(reason: entry.isPlaceholder ? .placeholder : [])
     }
 }
 
@@ -2313,7 +2445,7 @@ struct MeowneysWidgets: WidgetBundle {
 
 struct AutoLedgerWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "AutoLedgerWidget", provider: LedgerProvider()) { entry in
+        StaticConfiguration(kind: LedgerWidgetPrivacy.kind, provider: LedgerProvider()) { entry in
             LedgerWidgetView(entry: entry)
                 .containerBackground(for: .widget) { WT.gradient }
         }

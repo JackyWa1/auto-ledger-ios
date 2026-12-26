@@ -30,14 +30,15 @@ enum RecordSuccessToast: Equatable {
 
     static func from(_ transaction: LedgerTransaction) -> RecordSuccessToast {
         // Round8：toast 同佢彈嘅本機通知都唔可以繞過隱藏結餘。
-        let amountText = FeatureStore.hideBalances
+        let masked = FeatureStore.hideBalances
+        let amountText = masked
             ? "****"
             : LedgerTransaction.format(
                 amountMinor: transaction.amountMinor,
                 currencyCode: transaction.currencyCode
             )
         // Overnight round17：空白商戶唔好出「HK$68.00・」尾巴。
-        let merchant = NotificationHelper.displayMerchant(transaction.merchant)
+        let merchant = masked ? "" : NotificationHelper.displayMerchant(transaction.merchant)
         if transaction.status == .pending {
             return .pending(merchant: merchant, amountText: amountText)
         }
@@ -60,9 +61,12 @@ enum RecordSuccessToast: Equatable {
     var message: String {
         switch self {
         case .recorded(let merchant, let amountText):
-            return AppLanguage.text("已入帳 ", "Recorded ") + amountText + "・" + merchant
+            let detail = (FeatureStore.hideBalances || amountText == "****")
+                ? "****" : amountText + "・" + merchant
+            return AppLanguage.text("已入帳 ", "Recorded ") + detail
         case .pending(let merchant, let amountText):
-            return amountText + "・" + merchant
+            return (FeatureStore.hideBalances || amountText == "****")
+                ? "****" : amountText + "・" + merchant
         case .custom(let text), .failure(let text):
             return text
         }
@@ -95,9 +99,10 @@ enum RecordSuccessToast: Equatable {
         case .recorded, .custom: destination = "recent"
         case .failure: destination = "none"
         }
-        NotificationHelper.notify(title: title, body: message,
-                                  identifier: identifier,
-                                  destination: destination)
+        // Callers can supply their own identifier. Use the record-success
+        // privacy policy even for a custom identifier.
+        let body = NotificationHelper.protectedNotificationBody(message, identifier: "record-success-")
+        NotificationHelper.notify(title: title, body: body, identifier: identifier, destination: destination)
     }
 
     /// Round90 fuzz6：通知 identifier 身份（純邏輯，可測）。
@@ -446,7 +451,13 @@ enum SplitCalculator {
         // 用；分隔（「已退款配對：日期；買餸」）成段俾當標記
         // 丟埋用戶備註。逐個標記連冒號尾巴（到下一個分隔符
         // 為止）成段剝走，用戶文字同分隔符保留。
-        var result = note
+        // Pairing belongs to the original payment. These labels may
+        // contain commas, so remove only whole app-written segments.
+        let paymentLabels = [WalletBankPairing.marker, WalletBankPairing.reviewMarker,
+                             WalletBankPairing.subscriptionReviewMarker]
+        var result = note.components(separatedBy: "・")
+            .filter { !paymentLabels.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .joined(separator: "・")
         for marker in markers {
             let pattern = "(?:^|[・；;，,、\\s])?\\s*"
                 + NSRegularExpression.escapedPattern(for: marker)
@@ -1291,6 +1302,8 @@ struct SplitTransactionView: View {
         // 標籤／收據 sidecar 以 fingerprint 做 key，新件唔繼承就會唔見晒。
         let inheritedTags = TagStore.tags(for: transaction)
         let inheritedReceipt = ReceiptStore.data(for: transaction)
+        let originalFingerprint = transaction.fingerprint
+        let splitSource = WalletBankPairing.splitSource(transaction)
         modelContext.delete(transaction)
         do {
             try modelContext.save()
@@ -1315,10 +1328,12 @@ struct SplitTransactionView: View {
         // 自動產生）嗰陣，原指紋嘅標籤／收據 sidecar 要清走——
         // 以前留低做孤兒，定期交易再產生同一指紋嗰陣會無端端
         // 繼承返舊標籤同舊收據相。
-        if let firstPiece = pieces.first,
-           firstPiece.fingerprint != transaction.fingerprint {
-            TagStore.removeTags(for: transaction)
-            ReceiptStore.remove(for: transaction)
+        if let firstPiece = pieces.first {
+            WalletBankPairing.recordSplit(splitSource, first: firstPiece, store: .standard)
+            if firstPiece.fingerprint != originalFingerprint {
+                TagStore.clearTags(forFingerprints: [originalFingerprint])
+                ReceiptStore.remove(fingerprint: originalFingerprint)
+            }
         }
         onDone?()
         dismiss()

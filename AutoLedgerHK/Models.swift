@@ -724,9 +724,27 @@ enum ImportOutcome: Equatable {
     case duplicate
     case ignored(reason: String)
 
+    // The learned merchant rule can add a warning after parsing. Both
+    // Shortcuts paths must report the status that was actually persisted.
+    static func saved(_ transaction: LedgerTransaction, summary: String) -> ImportOutcome {
+        .inserted(summary: summary, needsReview: transaction.needsReview,
+                  autoConfirmed: transaction.status == .confirmed)
+    }
+
     var dialogText: String {
+        dialog(hideDetails: FeatureStore.hideBalances)
+    }
+
+    // An App Intent may finish while the app is locked. An unlocked
+    // in-app import can still show details unless balances are masked.
+    var shortcutDialogText: String {
+        dialog(hideDetails: FeatureStore.hideBalances || FeatureStore.faceIDEnabled)
+    }
+
+    private func dialog(hideDetails: Bool) -> String {
         switch self {
-        case .inserted(let summary, let needsReview, let autoConfirmed):
+        case .inserted(let original, let needsReview, let autoConfirmed):
+            let summary = hideDetails ? "****" : original
             if autoConfirmed {
                 return AppLanguage.text("已自動確認入帳：", "Auto-confirmed and recorded: ") + summary
             }
@@ -943,7 +961,11 @@ enum LedgerSearch {
     /// 一個睇唔到嘅戶口／帳本。身份／搜尋比對一律剝走，
     /// 儲存同顯示名唔改（canonical 寫入嗰邊另行清理）。
     static func isInvisibleFormatScalar(_ scalar: Unicode.Scalar) -> Bool {
+        // Direction marks, interlinear annotation delimiters and blank
+        // fillers copied from notifications are not an account identity.
         (0x200B...0x200F).contains(scalar.value)
+            || scalar.value == 0x061C || scalar.value == 0x034F
+            || scalar.value == 0x3164 || (0xFFF9...0xFFFB).contains(scalar.value)
             || (0x202A...0x202E).contains(scalar.value)
             || (0x2060...0x2064).contains(scalar.value)
             || (0x2066...0x2069).contains(scalar.value)
@@ -1689,19 +1711,20 @@ enum TransactionImporter {
                 return .duplicate
             }
 
+            let paymentMessage = parsed.paymentContext ?? message
             var finalCategory = parsed.category
             var finalDirection = parsed.direction
             var finalMerchant = parsed.merchant
             var destinationAccount = parsed.destinationAccount
             var finalAccount = parsed.accountName.isEmpty
-                ? BankMessageParser.inferAccountName(sender: sender, message: message)
+                ? BankMessageParser.inferAccountName(sender: sender, message: paymentMessage)
                 : parsed.accountName
             // 寄件人補充八達通證據（例如八達通 app 內文淨係寫「增值」）：
             // 轉賬入八達通，唔俾「消費」字眼變支出；來源按證據推斷
             // （銀行自動增值／現金增值唔好寫死信用卡，Round10）。
-            if BankMessageParser.isOctopusTopUp(
+            if parsed.shouldTreatAsOctopusTopUp(
                 merchant: finalMerchant,
-                message: (sender ?? "") + " " + message) {
+                message: (sender ?? "") + " " + paymentMessage) {
                 finalDirection = .transfer
                 if finalMerchant == BankMessageParser.unknownMerchant
                     || finalMerchant.lowercased().contains("octopus")
@@ -1710,7 +1733,7 @@ enum TransactionImporter {
                 }
                 finalAccount = BankMessageParser.transferAccounts(
                     merchant: finalMerchant,
-                    message: (sender ?? "") + " " + message)?.source ?? "信用卡"
+                    message: (sender ?? "") + " " + paymentMessage)?.source ?? "信用卡"
                 destinationAccount = "八達通"
                 finalCategory = .transport
             }
@@ -1728,7 +1751,12 @@ enum TransactionImporter {
                 // 轉賬目的地已定（八達通增值）嗰陣，唔俾商戶規則
                 // 將來源戶口改返做八達通。
                 if destinationAccount.isEmpty {
-                    finalAccount = learned.accountName
+                    if let account = OctopusCapture.learnedAccount(
+                        learned.accountName, explicitFare: parsed.isWalletRide) {
+                        finalAccount = account
+                    } else {
+                        _learnedConflict194 = true
+                    }
                 }
             }
             if !_learnedOk194, let _l = FeatureStore.learned(for: finalMerchant),
@@ -1796,7 +1824,7 @@ enum TransactionImporter {
                 currencyCode: parsed.currencyCode
             )
             let summary = "\(finalDirection.localizedLabel) \(amountText)・\(finalMerchant)（\(finalCategory.rawValue)）"
-            return .inserted(summary: summary, needsReview: parsed.needsReview && !autoConfirm, autoConfirmed: autoConfirm)
+            return .saved(transaction, summary: summary)
         }
     }
 }
@@ -1908,7 +1936,10 @@ extension TransactionImporter {
 
         // 1. 通知文字解析到交易：用 parser 結果，商戶／戶口可以用捷徑欄位補強。
         if !combined.isEmpty {
-            let detailed = BankMessageParser.parseDetailed(combined)
+            // Some Wallet automations pass the card separately and omit
+            // the title. Only the strict fare matcher can use this evidence.
+            let walletOctopus = BankMessageParser.isWalletOctopusSource(app: appText, card: cardText)
+            let detailed = BankMessageParser.parseDetailed(combined, walletOctopus: walletOctopus)
             switch detailed.result {
             case .transaction(let parsed):
                 var finalMerchant = parsed.merchant
@@ -1920,7 +1951,10 @@ extension TransactionImporter {
                 // 金額／商戶欄位同內文唔一致（接錯變數／內文係結餘等）：
                 // 以內文為準，但標待確認俾用家核對，唔好靜靜雞揀一邊。
                 // 商戶 alias（麥當勞對 MCDONALD'S HK）唔算不一致。
-                var fieldMismatch = false
+                // A bank card can share the same last four digits as
+                // an Octopus. Never use that suffix to corroborate a fare.
+                var fieldMismatch = parsed.isWalletRide && cardText != nil
+                    && !BankMessageParser.isOctopusCardLabel(cardText)
                 if let amountText = amountText,
                    let fieldAmount = BankMessageParser.parseAmountString(amountText),
                    fieldAmount.amountMinor != parsed.amountMinor
@@ -1936,7 +1970,8 @@ extension TransactionImporter {
                 var finalDirection = parsed.direction
                 var finalCategory = parsed.category
                 var destinationAccount = parsed.destinationAccount
-                let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", combined].joined(separator: " ")
+                let paymentMessage = parsed.paymentContext ?? combined
+                let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", paymentMessage].joined(separator: " ")
                 var finalAccount = parsed.accountName.isEmpty
                     ? BankMessageParser.inferAccountName(sender: appText, message: accountSeed)
                     : parsed.accountName
@@ -1944,8 +1979,8 @@ extension TransactionImporter {
                 // 卡 Mox、app Wallet、內文淨係寫「消費 HKD 100」）：
                 // 齊埋欄位再判一次，增值一律轉賬，唔俾消費字眼贏。
                 let evidenceText = [appText ?? "", cardText ?? "", merchantText ?? "",
-                    nameText ?? "", combined].joined(separator: " ")
-                if BankMessageParser.isOctopusTopUp(merchant: finalMerchant, message: evidenceText) {
+                    nameText ?? "", paymentMessage].joined(separator: " ")
+                if parsed.shouldTreatAsOctopusTopUp(merchant: finalMerchant, message: evidenceText) {
                     finalDirection = .transfer
                     if finalMerchant == BankMessageParser.unknownMerchant
                         || finalMerchant.lowercased().contains("octopus")
@@ -1970,6 +2005,7 @@ extension TransactionImporter {
                     fingerprint: fingerprint,
                     legacyFingerprint: legacyFingerprint,
                     alternateFingerprints: alternateFingerprints,
+                    explicitFare: parsed.isWalletRide,
                     needsReview: parsed.needsReview || fieldMismatch
                         || finalMerchant == BankMessageParser.unknownMerchant,
                     accountName: finalAccount,
@@ -2020,11 +2056,6 @@ extension TransactionImporter {
         let evidenceText = [appText ?? "", cardText ?? "", directionText].joined(separator: " ")
         let isOctopusTopUp = BankMessageParser.isOctopusTopUp(
             merchant: finalMerchant, message: evidenceText)
-        if isOctopusTopUp
-            && (finalMerchant.lowercased().contains("octopus")
-                || finalMerchant.contains("八達通")) {
-            finalMerchant = "八達通"
-        }
         // Round10：「收到轉賬／轉入戶口」係收入，唔可以因為有「轉賬」字
         // 就變轉出轉賬（目的地空嗰陣結餘會扣錯邊）。還款／增值例外，
         // 嗰啲先係真轉賬。
@@ -2044,6 +2075,16 @@ extension TransactionImporter {
         let transferPair = direction == .transfer
             ? BankMessageParser.transferAccounts(merchant: finalMerchant, message: evidenceText)
             : nil
+        // Resolve both accounts before replacing the original OCL merchant.
+        // Without the original descriptor the transfer can lose its destination.
+        if isOctopusTopUp
+            && (finalMerchant.lowercased().contains("octopus")
+                || finalMerchant.contains("八達通")) {
+            finalMerchant = "八達通"
+        }
+        let octopusCard = BankMessageParser.isOctopusCardLabel(cardText)
+        let octopusExpense = octopusCard && direction == .expense
+        let transitTap = octopusExpense && BankMessageParser.isTransitMerchant(finalMerchant)
         let accountSeed = [appText ?? "", cardText ?? "", nameText ?? "", finalMerchant].joined(separator: " ")
         let rawParts = [combined, cardText ?? ""].filter { !$0.isEmpty }
         return insertPending(
@@ -2052,7 +2093,7 @@ extension TransactionImporter {
             currencyCode: parsedAmount.currencyCode,
             direction: direction,
             merchant: finalMerchant,
-            category: isOctopusTopUp
+            category: isOctopusTopUp || transitTap
                 ? .transport
                 : BankMessageParser.category(merchant: finalMerchant, message: directionText),
             cardLast4: cardText.flatMap { BankMessageParser.cardLast4(fromCardText: $0) },
@@ -2063,9 +2104,14 @@ extension TransactionImporter {
             fingerprint: fingerprint,
             legacyFingerprint: legacyFingerprint,
             alternateFingerprints: alternateFingerprints,
-            needsReview: finalMerchant == BankMessageParser.unknownMerchant,
-            accountName: transferPair?.source
-                ?? BankMessageParser.inferAccountName(sender: appText, message: accountSeed),
+            transitTapKey: TransitTapKey(merchant: finalMerchant, card: cardText,
+                                         hasMessage: !combined.isEmpty),
+            explicitFare: transitTap,
+            // The stored-value card is the destination of an OCL reload.
+            // If it is also the only supplied card, verify the funding source.
+            needsReview: finalMerchant == BankMessageParser.unknownMerchant || (isOctopusTopUp && octopusCard),
+            accountName: octopusExpense ? "八達通" : (transferPair?.source
+                ?? BankMessageParser.inferAccountName(sender: appText, message: accountSeed)),
             destinationAccount: transferPair?.destination ?? ""
         )
     }
@@ -2093,6 +2139,41 @@ extension TransactionImporter {
             BankMessageParser.fingerprint(
                 for: (legacyFields + [seed]).joined(separator: "|"))
         ]
+    }
+
+    // A direct tap has no notification body to distinguish card types.
+    // Its old normalized key used only the four digits. Scope both kinds
+    // so a new bank tap cannot inherit tags from a pre-upgrade Octopus row.
+    struct TransitTapKey {
+        private let octopus: Bool
+
+        init?(merchant: String, card: String?, hasMessage: Bool) {
+            guard !hasMessage, let card, BankMessageParser.isTransitMerchant(merchant),
+                  BankMessageParser.cardLast4(fromCardText: card) != nil else { return nil }
+            octopus = BankMessageParser.isOctopusCardLabel(card)
+        }
+
+        func scoped(_ original: String) -> String {
+            let kind = octopus ? "octopus" : "other"
+            return BankMessageParser.fingerprint(for: "transit-tap-v1|\(kind)|\(original)")
+        }
+
+        // Keep replay protection for prior versions, including discarded
+        // captures. Their original tap stored the card label in rawMessage.
+        func accepts(_ row: LedgerTransaction, scopedKey: String) -> Bool {
+            guard row.fingerprint != scopedKey, row.source == .shortcut else { return true }
+            if let card = row.rawMessage, !card.isEmpty {
+                return BankMessageParser.isOctopusCardLabel(card) == octopus
+            }
+            // Backups omit the original alert. A conflict with a built-in
+            // payment account is enough to ask, never enough to auto-post.
+            guard row.direction == .expense else { return true }
+            switch LedgerSearch.identityKey(row.accountName) {
+            case "八達通": return octopus
+            case "信用卡", "銀行": return !octopus
+            default: return true
+            }
+        }
     }
 
     /// Round77 fuzz5：捷徑種子欄位身份正規化（見呼叫處）。
@@ -2299,6 +2380,10 @@ extension TransactionImporter {
         // 清掃認唔出已合併。逐段 identity folding＋剝尾隨
         // 標點先比；用戶否定句（唔係定期交易自動產生嗰種）
         // 成段唔等值、唔係標記開頭，照舊唔中。
+        guard !note.isEmpty else { return false }
+        if marker == "定期交易自動產生", mergedRecurringFingerprintHash(note) != nil {
+            return true
+        }
         let markerKey = LedgerSearch.identityKey(marker)
         return note.components(
             separatedBy: CharacterSet(charactersIn: "・;；\n"))
@@ -2312,6 +2397,27 @@ extension TransactionImporter {
                     || key.hasPrefix(markerKey + "：")
                     || key.hasPrefix(markerKey + ":")
             }
+    }
+
+    // Record only a short digest of the generated occurrence. The rule ID
+    // and the raw notification never need to be copied into a bank entry.
+    static func recurringFingerprintHash(_ fingerprint: String) -> String {
+        String(BankMessageParser.fingerprint(for: LedgerSearch.identityKey(fingerprint)).prefix(24))
+    }
+
+    static func mergedRecurringFingerprintHash(_ note: String) -> String? {
+        guard note.contains(":") || note.contains("：") else { return nil }
+        let separators = CharacterSet(charactersIn: "・;；\n\r|｜•·、,，—–。.!！?？/／\\＼&＆【】「」『』")
+        let marker = LedgerSearch.identityKey("定期交易自動產生")
+        for segment in note.components(separatedBy: separators) {
+            guard let colon = segment.firstIndex(where: { $0 == ":" || $0 == "：" }),
+                  LedgerSearch.identityKey(String(segment[..<colon])) == marker else { continue }
+            let value = LedgerSearch.identityKey(String(segment[segment.index(after: colon)...]))
+            if !value.isEmpty && value.count <= 64 && value.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
+                return value
+            }
+        }
+        return nil
     }
 
     /// Round7：捷徑欄位補商戶。次序：商戶 > 名稱 > Title > Subtitle，
@@ -2339,7 +2445,7 @@ extension TransactionImporter {
             let key = LedgerSearch.identityKey(raw)
             if key.isEmpty { continue }
             if let appKey = appKey, !appKey.isEmpty, key == appKey { continue }
-            if nonMerchantShortcutNames.contains(key) { continue }
+            if nonMerchantShortcutNames.contains(key) || isShortcutNoticeField(key) { continue }
             // Round77 fuzz5：銀行／錢包全名寫法（Hang Seng
             // Bank／Standard Chartered Bank／Bank of China
             // (Hong Kong) Limited／Alipay HK）以前唔喺非商戶
@@ -2408,6 +2514,42 @@ extension TransactionImporter {
         }
         return BankMessageParser.unknownMerchant
     }
+
+    // Some Shortcuts pass the whole notification field in "merchant" or
+    // "name". Skip it and try the next candidate. A merchant containing
+    // numbers or a price alongside an actual name remains eligible.
+    private static func isShortcutNoticeField(_ key: String) -> Bool {
+        let field = key.prefix(192).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " :：!！。"))
+        guard !field.isEmpty else { return true }
+        if noticeLabels.contains(field) { return true }
+        guard field.contains(where: \.isNumber) else { return false }
+
+        // A masked card is an account hint, never a merchant. Require the
+        // mask or an explicit card label so "7-11" and "759" survive.
+        if matchesNoticeRule(maskedCardField, field) { return true }
+        guard matchesNoticeRule(noticeMoney, field) else { return false }
+        return matchesNoticeRule(paymentNoticeField, field)
+    }
+
+    private static func matchesNoticeRule(_ rule: NSRegularExpression?, _ field: String) -> Bool {
+        rule?.firstMatch(in: field, range: NSRange(location: 0, length: field.utf16.count)) != nil
+    }
+
+    private static let noticeLabels: Set<String> = [
+        "銀行通知", "銀包通知", "已讀取卡", "八達通交易通知", "信用卡交易通知", "信用卡付款通知",
+        "交易通知", "付款通知", "扣款通知", "退款通知", "退款申請", "退款已完成", "已完成退款",
+        "退款完成", "退款已到帳", "退款已入帳", "退款成功", "交易成功", "扣款成功", "付款成功",
+        "支付成功", "已扣款", "已扣帳", "已付款", "已支付", "已收到退款", "可用餘額",
+        "refund credited", "payment successful", "payment notification", "transaction notification",
+        "credit card transaction", "debit card transaction", "debit card payment", "credit card payment"
+    ]
+    private static let maskedCardField = try? NSRegularExpression(
+        pattern: #"^(?:(?:(?:visa|master\s*card|amex|銀聯|unionpay|信用卡|扣帳卡|(?:credit |debit )?card)\s*){0,2}[*•·●x]{2,}|(?:credit |debit )?card ending(?: in)?|(?:信用卡|卡號?)?(?:尾號|末四位|尾四位))\s*[:：]?\s*\d{4}$"#)
+    private static let noticeMoney = try? NSRegularExpression(
+        pattern: #"(?:hk\$|us\$|hkd|usd|eur|cny|rmb|gbp|jpy|港幣|港元|人民幣|[$¥￥€£])\s*[-+−]?\s*\d|\d\s*(?:港元|元|蚊|hkd|cny|usd)"#)
+    private static let paymentNoticeField = try? NSRegularExpression(
+        pattern: #"退款|已退回|已退還|已付款|已支付|已扣款|已扣帳|扣款成功|付款成功|支付成功|交易成功|餘額|結餘|可用額|\b(?:refund(?:ed)?|payment successful|payment received|available balance|new balance|amount paid)\b"#)
 
     private static let nonMerchantShortcutNames: Set<String> = [
         "銀包", "wallet", "apple pay", "applepay", "apple 銀包", "apple wallet",
@@ -2622,6 +2764,8 @@ extension TransactionImporter {
         fingerprint: String,
         legacyFingerprint: String? = nil,
         alternateFingerprints: [String] = [],
+        transitTapKey: TransitTapKey? = nil,
+        explicitFare: Bool,
         needsReview: Bool,
         accountName: String,
         destinationAccount: String = "",
@@ -2634,26 +2778,38 @@ extension TransactionImporter {
         // Round66 fuzz4：新種子指紋同舊種子 legacy 指紋一齊查，
         // 升級前入帳嗰筆俾同一事件重觸發照擋得住。
         let legacy = legacyFingerprint ?? fingerprint
+        let exact = transitTapKey?.scoped(fingerprint) ?? fingerprint
+        var checkRestoredTap = false
+        func compatible(_ rows: [LedgerTransaction], key: String) -> [LedgerTransaction] {
+            guard let transitTapKey else { return rows }
+            return rows.filter { row in
+                if transitTapKey.accepts(row, scopedKey: key) { return true }
+                if row.rawMessage?.isEmpty != false { checkRestoredTap = true }
+                return false
+            }
+        }
         let descriptor = FetchDescriptor<LedgerTransaction>(
             predicate: #Predicate {
-                $0.fingerprint == fingerprint || $0.fingerprint == legacy
+                $0.fingerprint == exact || $0.fingerprint == fingerprint || $0.fingerprint == legacy
             }
         )
         if let existing = try? context.fetch(descriptor),
-           CaptureFingerprintWindow.blocksAny(existing, candidateCreatedAt: createdAt) {
+           CaptureFingerprintWindow.blocksAny(compatible(existing, key: exact), candidateCreatedAt: createdAt) {
             return .duplicate
         }
         // Round129：上一分鐘桶 alternate（見呼叫處）——
         // 只用 60 秒滑動窗，跨桶重觸發（相隔幾秒）擋，
         // 隔分幾鐘嘅真重複消費唔食。
+        let previousKey = alternateFingerprints.first.map { transitTapKey?.scoped($0) ?? $0 }
         for alternate in alternateFingerprints
         where alternate != fingerprint && alternate != legacy {
+            let scoped = alternate == alternateFingerprints.first ? (previousKey ?? alternate) : alternate
             let alternateDescriptor = FetchDescriptor<LedgerTransaction>(
-                predicate: #Predicate { $0.fingerprint == alternate }
+                predicate: #Predicate { $0.fingerprint == alternate || $0.fingerprint == scoped }
             )
             if let existing = try? context.fetch(alternateDescriptor),
                CaptureFingerprintWindow.blocksAny(
-                   existing, candidateCreatedAt: createdAt,
+                   compatible(existing, key: scoped), candidateCreatedAt: createdAt,
                    windowSeconds: 60) {
                 return .duplicate
             }
@@ -2679,16 +2835,22 @@ extension TransactionImporter {
             // 轉賬目的地已定（八達通增值）嗰陣，唔俾商戶規則
             // 將來源戶口改返做八達通。
             if destinationAccount.isEmpty {
-                finalAccount = learned.accountName
+                if let account = OctopusCapture.learnedAccount(
+                    learned.accountName, explicitFare: explicitFare) {
+                    finalAccount = account
+                } else {
+                    _learnedConflict194b = true
+                }
             }
         }
         // OvernightD：同 importMessage 一致——「請核對」／非支出
         // 唔俾信任商戶／細額門檻繞過待確認。
+        let requiresReview = needsReview || _learnedConflict194b || checkRestoredTap
         let autoConfirm = FeatureStore.shouldAutoConfirm(
             merchant: merchant,
             amountMinor: amountMinor,
             currencyCode: currencyCode,
-            needsReview: needsReview || _learnedConflict194b,
+            needsReview: requiresReview,
             direction: direction
         )
         let transaction = LedgerTransaction(
@@ -2701,8 +2863,8 @@ extension TransactionImporter {
             cardLast4: cardLast4,
             sender: sender,
             rawMessage: rawMessage,
-            fingerprint: fingerprint,
-            needsReview: (needsReview || _learnedConflict194b) && !autoConfirm,
+            fingerprint: exact,
+            needsReview: requiresReview && !autoConfirm,
             source: .shortcut,
             status: autoConfirm ? .confirmed : .pending,
             accountName: finalAccount
@@ -2715,7 +2877,10 @@ extension TransactionImporter {
         if autoConfirm {
             transaction.cashbackMinor = CashbackHelper.cashbackMinor(for: transaction)
         }
-        if let merged = mergeDuplicateIfNeeded(context: context, candidate: transaction) {
+        // Only the first alternate is the normalized, length-prefixed
+        // previous minute. The legacy delimiter-based seed is not a receipt.
+        if let merged = mergeDuplicateIfNeeded(context: context, candidate: transaction,
+                                                previousMinuteFingerprint: previousKey) {
             return merged
         }
         applyRefundMatching(context: context, transaction: transaction)
@@ -2733,7 +2898,7 @@ extension TransactionImporter {
         AICategorySuggester.classifyIfNeeded(transaction: transaction)
         let amountText = LedgerTransaction.format(amountMinor: amountMinor, currencyCode: currencyCode)
         let summary = "\(direction.localizedLabel) \(amountText)・\(merchant)（\(finalCategory.rawValue)）"
-        return .inserted(summary: summary, needsReview: needsReview && !autoConfirm, autoConfirmed: autoConfirm)
+        return .saved(transaction, summary: summary)
     }
 }
 
@@ -2783,7 +2948,314 @@ extension TransactionImporter {
             .hasPrefix("recurring-")
     }
 
-    /// 同一筆消費同時有點卡同通知，合併唔重複入。四條路徑：
+    // Never give one paid subscription a second counterpart. A bank row
+    // with a pre-upgrade plain marker can still match a generator rerun.
+    static func acceptsSubscriptionPartner(_ row: LedgerTransaction, generated: LedgerTransaction) -> Bool {
+        guard let recorded = mergedRecurringFingerprintHash(row.note) else { return true }
+        return recorded == recurringFingerprintHash(generated.fingerprint)
+    }
+
+    // A rerun must not spend a second debit just because it is closer in
+    // time. Restrict the receipt to the same live transaction context.
+    static func recordedSubscriptionOwner(
+        of generated: LedgerTransaction, in rows: [LedgerTransaction], calendar: Calendar
+    ) -> LedgerTransaction? {
+        let key = recurringFingerprintHash(generated.fingerprint)
+        let currency = CurrencyMinorUnits.normalizedCode(generated.currencyCode)
+        return rows.first { row in
+            !row.isTrashed && !row.note.isEmpty && row !== generated
+                && row.amountMinor == generated.amountMinor
+                && row.direction == generated.direction
+                && !hasRecurringFingerprint(row)
+                && mergedRecurringFingerprintHash(row.note) == key
+                && FeatureStore.ledgerMatches(row.ledgerName, generated.ledgerName)
+                && CurrencyMinorUnits.normalizedCode(row.currencyCode) == currency
+                && isSubscriptionMergeTiming(existing: row.createdAt,
+                                              candidate: generated.createdAt, calendar: calendar)
+        }
+    }
+
+    static func recordSubscriptionPair(keeper: LedgerTransaction, generated: LedgerTransaction) {
+        let label = "定期交易自動產生"
+        if keeper === generated {
+            guard !noteHasMarker(keeper.note, label) else { return }
+            keeper.note += (keeper.note.isEmpty ? "" : "・") + label
+        } else if mergedRecurringFingerprintHash(keeper.note) == nil {
+            let marker = label + "：" + recurringFingerprintHash(generated.fingerprint)
+            if keeper.note == label {
+                keeper.note = marker
+            } else {
+                keeper.note += (keeper.note.isEmpty ? "" : "・") + marker
+            }
+        }
+    }
+
+    // Copy only missing details of an identified subscription. Keep model
+    // changes in the SwiftData transaction and defer the tag index until save.
+    @MainActor
+    static func transferMergedFields(
+        keeper: LedgerTransaction, loser: LedgerTransaction,
+        tagSnapshot: [String: [String]] = TagStore.snapshotMap
+    ) -> [String] {
+        func blank(_ text: String?) -> Bool {
+            guard let text else { return true }
+            return LedgerSearch.strippingInvisibleFormatCharacters(text)
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if blank(keeper.cardLast4), !blank(loser.cardLast4) { keeper.cardLast4 = loser.cardLast4 }
+        if blank(keeper.sender), !blank(loser.sender) { keeper.sender = loser.sender }
+        if blank(keeper.rawMessage), !blank(loser.rawMessage) { keeper.rawMessage = loser.rawMessage }
+        if blank(keeper.splitInfo), !blank(loser.splitInfo) { keeper.splitInfo = loser.splitInfo }
+        if blank(keeper.aiSuggestedCategoryRaw), !blank(loser.aiSuggestedCategoryRaw) {
+            keeper.aiSuggestedCategoryRaw = loser.aiSuggestedCategoryRaw
+        }
+        if blank(keeper.customCategoryName), !blank(loser.customCategoryName) {
+            keeper.customCategoryName = loser.customCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if keeper.direction == .transfer, blank(keeper.destinationAccount), !blank(loser.destinationAccount) {
+            keeper.destinationAccount = loser.destinationAccount
+        }
+        if keeper.hkdMinor <= 0 && loser.hkdMinor > 0 { keeper.hkdMinor = loser.hkdMinor }
+        if keeper.cashbackMinor <= 0 && loser.cashbackMinor > 0 { keeper.cashbackMinor = loser.cashbackMinor }
+        if keeper.receiptPhotoData?.isEmpty != false, let data = loser.receiptPhotoData, !data.isEmpty {
+            keeper.receiptPhotoData = data
+        }
+
+        // Do not confuse a substring with an existing note segment, or
+        // duplicate the system markers written by the pairing logic.
+        if !blank(loser.note) {
+            var known = Set(keeper.note.components(separatedBy: "・").map(LedgerSearch.identityKey))
+            let generated = LedgerSearch.identityKey("定期交易自動產生")
+            let merged = LedgerSearch.identityKey("已合併重複通知")
+            for part in loser.note.components(separatedBy: "・") {
+                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = LedgerSearch.identityKey(trimmed)
+                guard !key.isEmpty, key != generated, key != merged,
+                      mergedRecurringFingerprintHash(trimmed) == nil,
+                      known.insert(key).inserted else { continue }
+                keeper.note += (keeper.note.isEmpty ? "" : "・") + trimmed
+            }
+        }
+
+        func tags(_ row: LedgerTransaction) -> [String] {
+            let indexed = blank(row.fingerprint) ? [] : TagStore.tags(for: row, in: tagSnapshot)
+            return indexed + BackupHelper.decodeTags(row.tags)
+        }
+        let incoming = tags(loser)
+        guard !incoming.isEmpty else { return [] }
+        let combined = Array(TagStore.cleanedTags(tags(keeper) + incoming).prefix(100))
+        keeper.tags = BackupHelper.encodeTags(combined)
+        return blank(keeper.fingerprint) ? [] : combined
+    }
+
+    // Only exact system segments together with the merge marker are
+    // protected. Subscription and Wallet receipts can coexist on one row.
+    struct SubscriptionNote {
+        let editable: String
+        private let original: String
+        private let metadata: String
+        let paired: Bool
+        let walletPaired: Bool
+        let ridePaired: Bool
+        let amountOnly: Bool
+
+        init(_ raw: String) {
+            original = raw
+            let label = "定期交易自動產生"
+            let merged = "已合併重複通知"
+            let wallet = WalletBankPairing.marker
+            let check = WalletBankPairing.reviewMarker
+            let ride = WalletBankPairing.rideMarker
+            guard raw.contains(merged), raw.contains(label) || raw.contains(wallet) || raw.contains(ride) else {
+                editable = raw
+                metadata = ""
+                paired = false
+                walletPaired = false
+                ridePaired = false
+                amountOnly = false
+                return
+            }
+            let parts = raw.components(separatedBy: "・")
+            let marker = parts.first { part in
+                guard part.hasPrefix(label + "：") else { return false }
+                let id = part.dropFirst(label.count + 1)
+                return id.count == 24 && id.allSatisfy { $0.isASCII && $0.isHexDigit }
+            } ?? label
+            let hasMerge = parts.contains(merged)
+            paired = hasMerge && parts.contains(marker)
+            walletPaired = hasMerge && parts.contains(wallet)
+            amountOnly = walletPaired && parts.contains(check)
+            ridePaired = hasMerge && parts.contains(ride)
+            guard paired || walletPaired || ridePaired else {
+                editable = raw
+                metadata = ""
+                return
+            }
+            var markers = paired ? [marker, merged] : [merged]
+            if walletPaired { markers.append(wallet) }
+            if ridePaired { markers.append(ride) }
+            if amountOnly { markers.append(check) }
+            metadata = markers.joined(separator: "・")
+            if paired { markers.append(label) }
+            editable = parts.filter { !markers.contains($0) }.joined(separator: "・")
+        }
+
+        func display(label: String, walletLabel: String = WalletBankPairing.marker) -> String {
+            guard !metadata.isEmpty else { return editable }
+            let rideLabel = ridePaired ? AppLanguage.text("八達通拍卡與通知已配對", "Octopus tap and notice matched") : ""
+            return [editable, paired ? label : "", walletPaired ? walletLabel : "", rideLabel]
+                .filter { !$0.isEmpty }.joined(separator: "・")
+        }
+
+        func saving(_ text: String) -> String {
+            guard !metadata.isEmpty else { return text }
+            if text == editable { return original }
+            return text.isEmpty ? metadata : metadata + "・" + text
+        }
+    }
+
+    // Only generic account labels can be replaced. A named account such
+    // as "家庭儲蓄戶口" remains the user's choice.
+    static func isGenericMergeAccount(_ name: String) -> Bool {
+        let key = LedgerSearch.identityKey(name).filter { !$0.isWhitespace && $0 != "-" }
+        switch key {
+        case "", "現金", "信用卡", "銀行", "cash", "creditcard", "bank":
+            return true
+        default:
+            break
+        }
+        // A standalone "家庭", "基金" or "Current" may be a custom name.
+        for suffix in ["戶口", "帳戶", "賬戶", "account"] where key.hasSuffix(suffix) {
+            switch key.dropLast(suffix.count) {
+            case "現金", "信用卡", "銀行", "儲蓄", "支票", "證券", "強積金", "基金",
+                 "cash", "bank", "creditcard", "savings", "checking", "current", "securities", "mpf", "fund":
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    // A stored-value fare is not a card purchase plus a second bank alert.
+    // Require both a tap and a charged Wallet slip. Two alerts, two taps or
+    // an unrelated same-price debit must never consume one another.
+    struct OctopusCapture {
+        enum Channel { case tap, notice, unknown }
+
+        let mode: BankMessageParser.TransitMode
+        let channel: Channel
+        let lastFour: String?
+
+        // Keep the user's category, but an explicit Octopus fare should
+        // never silently switch to the payment method of a previous visit.
+        static func learnedAccount(_ name: String, explicitFare: Bool) -> String? {
+            guard explicitFare else { return name }
+            return LedgerSearch.identityKey(name) == "八達通" ? "八達通" : nil
+        }
+
+        private static func isOctopusExpense(_ row: LedgerTransaction) -> Bool {
+            row.source == .shortcut && row.direction == .expense
+                && (row.accountName == "八達通" || (row.category == .transport
+                    && LedgerSearch.identityKey(row.accountName) == "八達通"))
+                && (row.currencyCode == "HKD" || CurrencyMinorUnits.normalizedCode(row.currencyCode) == "HKD")
+        }
+
+        static func protects(_ row: LedgerTransaction) -> Bool {
+            guard isOctopusExpense(row) else { return false }
+            if BankMessageParser.isTransitMerchant(row.merchant) { return true }
+            guard row.category == .transport, row.merchant == "八達通" else { return false }
+            // A restored Wallet fare can retain only the payment method
+            // as its merchant. Never treat missing text as proof of a match.
+            guard let raw = row.rawMessage, !raw.isEmpty else {
+                return row.destinationAccount.isEmpty && (row.sender == nil
+                    || BankMessageParser.isWalletSource(row.sender)
+                    || BankMessageParser.isOctopusCardLabel(row.sender))
+            }
+            return BankMessageParser.chargedRideMode(raw) != nil
+        }
+
+        init?(_ row: LedgerTransaction) {
+            guard Self.isOctopusExpense(row) else { return nil }
+            let named = BankMessageParser.transitMode(row.merchant)
+            guard named != nil || (row.category == .transport && row.merchant == "八達通") else { return nil }
+            let raw = row.rawMessage ?? ""
+            let suffix = LedgerSearch.identityKey(row.cardLast4 ?? "")
+            let validDigits = suffix.utf8.count == 4 && suffix.utf8.allSatisfy { (48...57).contains($0) }
+            let trustedSource = row.sender == nil || BankMessageParser.isWalletSource(row.sender)
+                || BankMessageParser.isOctopusCardLabel(row.sender)
+            if let named, BankMessageParser.isOctopusCardLabel(raw) {
+                mode = named
+                channel = trustedSource ? .tap : .unknown
+                // Do not take a user-edited card number as evidence of a tap.
+                lastFour = validDigits && BankMessageParser.cardLast4(fromCardText: raw) == suffix ? suffix : nil
+            } else if let stated = BankMessageParser.chargedRideMode(raw, amountMinor: row.amountMinor) {
+                mode = stated
+                channel = trustedSource && (named == nil || named == stated) ? .notice : .unknown
+                lastFour = validDigits ? suffix : nil
+            } else {
+                // Old "八達通" records can be a top-up. Do not steal those
+                // from the established three-way top-up flow.
+                guard let named else { return nil }
+                mode = named
+                channel = .unknown
+                lastFour = nil
+            }
+        }
+    }
+
+    @MainActor
+    private static func matchOctopusRide(
+        _ ride: OctopusCapture, candidate: LedgerTransaction,
+        in rows: [LedgerTransaction], context: ModelContext, store: UserDefaults
+    ) -> ImportOutcome? {
+        guard ride.channel != .unknown, !candidate.isTrashed,
+              !candidate.fingerprint.isEmpty,
+              !FeatureStore.ledgerIdentityKey(candidate.ledgerName).isEmpty else { return nil }
+        var partner: LedgerTransaction?
+        var uncertain = false
+        for row in rows where !row.isTrashed {
+            guard abs(row.createdAt.timeIntervalSince(candidate.createdAt)) <= WalletBankPairing.window,
+                  row.amountMinor == candidate.amountMinor,
+                  row.fingerprint != candidate.fingerprint, !row.fingerprint.isEmpty,
+                  FeatureStore.ledgerMatches(row.ledgerName, candidate.ledgerName),
+                  !hasRecurringFingerprint(row), !isRecurringGenerated(row),
+                  !noteHasMarker(row.note, "已合併重複通知"),
+                  let other = OctopusCapture(row), other.channel != .unknown,
+                  other.channel != ride.channel, other.mode == ride.mode else { continue }
+            if let a = ride.lastFour, let b = other.lastFour, a != b { continue }
+            guard ride.lastFour != nil, other.lastFour != nil,
+                  !candidate.needsReview, !row.needsReview, partner == nil else {
+                uncertain = true
+                break
+            }
+            partner = row
+        }
+        if let row = partner, !uncertain {
+            // Keep the original status, account, category, cashback and time.
+            // A second capture is not an instruction to confirm the first.
+            row.note += (row.note.isEmpty ? "" : "・") + "已合併重複通知・" + WalletBankPairing.rideMarker
+            do {
+                try context.save()
+                WalletBankPairing.remember(row, candidate, store: store)
+                return .duplicate
+            } catch {
+                context.rollback()
+                uncertain = true
+            }
+        }
+        if uncertain {
+            candidate.status = .pending
+            candidate.needsReview = true
+            candidate.cashbackMinor = 0
+            if !noteHasMarker(candidate.note, WalletBankPairing.rideReviewMarker) {
+                candidate.note += (candidate.note.isEmpty ? "" : "・") + WalletBankPairing.rideReviewMarker
+            }
+        }
+        return nil
+    }
+
+    /// 八達通車費先獨立判斷，其餘通知沿用四條路徑：
     /// (1) 舊路徑（OvernightD 收窄）：金額／貨幣／方向相同、10 分鐘內，
     ///     要有商戶證據，仲要有「唔同來源」證據——sender 唔同、得
     ///     一邊有錢包證據、商戶 alias 寫法唔同（唔同通知管道先會
@@ -2820,7 +3292,8 @@ extension TransactionImporter {
     /// 合併後帶備註標記嘅 keeper 唔可以再食同日第二筆同額扣款。
     @MainActor
     static func mergeDuplicateIfNeeded(
-        context: ModelContext, candidate: LedgerTransaction, store: UserDefaults = .standard
+        context: ModelContext, candidate: LedgerTransaction, store: UserDefaults = .standard,
+        previousMinuteFingerprint: String? = nil
     ) -> ImportOutcome? {
         // Round53 fuzz3：零／負金額（損壞匯入／規則）唔合併——
         // 以前 legacy／跨來源／八達通路徑冇金額下限，零元
@@ -2868,23 +3341,49 @@ extension TransactionImporter {
         // （合併入待確認唔會靜默改已確認帳目），再用 fingerprint
         // 做穩定 tie-break。
         let pairingEnabled = store.bool(forKey: WalletBankPairing.settingKey)
-            && candidate.source == .shortcut && candidate.direction == .expense
-            && !CurrencyMinorUnits.normalizedCode(candidate.currencyCode).isEmpty
-            && !isRecurringGenerated(candidate) && !hasRecurringFingerprint(candidate)
-        // Check all owners before nearest-first matching. A newer purchase
-        // may be closer to a replayed notification than its original partner.
-        if pairingEnabled {
-            let owners = WalletBankPairing.replayOwners(for: candidate.fingerprint, store: store)
+        let candidateCurrency = CurrencyMinorUnits.normalizedCode(candidate.currencyCode)
+        let candidateSender = canonicalSenderKey(candidate.sender)
+        let candidateGenerated = isRecurringGenerated(candidate)
+        let candidateRecurring = hasRecurringFingerprint(candidate)
+        if candidateRecurring, recordedSubscriptionOwner(
+            of: candidate, in: fetched, calendar: calendar) != nil {
+            return .duplicate
+        }
+        let shortcutExpense = candidate.source == .shortcut && candidate.direction == .expense
+            && !candidateCurrency.isEmpty && !candidateGenerated && !candidateRecurring
+        let possiblePartner = shortcutExpense
+            && (candidateSender == "wallet" || WalletBankPairing.isBank(candidateSender))
+        // Keep recognising absorbed notifications even if the optional
+        // amount-only rule was switched off after the original match.
+        let isRide = shortcutExpense && OctopusCapture.protects(candidate)
+        if possiblePartner || isRide {
+            let replay = WalletBankPairing.replay(
+                for: candidate.fingerprint, store: store, candidate: candidate,
+                previousMinuteFingerprint: previousMinuteFingerprint, capturedAt: candidate.createdAt)
+            if replay.hasLiveSplit(in: windowStart...windowEnd, fetch: { date in
+                let parts = FetchDescriptor<LedgerTransaction>(
+                    predicate: #Predicate { $0.createdAt == date })
+                return (try? context.fetch(parts)) ?? []
+            }) { return .duplicate }
+            let owners = replay.owners
             if !owners.isEmpty && fetched.contains(where: {
-                !$0.isTrashed && $0.direction == .expense && $0.source == .shortcut
+                !$0.isTrashed && $0.direction == .expense
+                    && ($0.source == .shortcut || hasRecurringFingerprint($0))
                     && $0.amountMinor == candidate.amountMinor
                     && FeatureStore.ledgerMatches($0.ledgerName, candidate.ledgerName)
-                    && CurrencyMinorUnits.normalizedCode($0.currencyCode)
-                        == CurrencyMinorUnits.normalizedCode(candidate.currencyCode)
+                    && CurrencyMinorUnits.normalizedCode($0.currencyCode) == candidateCurrency
                     && WalletBankPairing.contains($0, in: owners)
             }) { return .duplicate }
         }
-        let recent = fetched.sorted { first, second in
+        guard !fetched.isEmpty else { return nil }
+        if isRide {
+            guard fetched.contains(where: {
+                !$0.isTrashed && abs($0.createdAt.timeIntervalSince(candidate.createdAt)) <= WalletBankPairing.window
+            }), let ride = OctopusCapture(candidate) else { return nil }
+            return matchOctopusRide(ride, candidate: candidate, in: fetched,
+                                    context: context, store: store)
+        }
+        var recent = fetched.sorted { first, second in
             let firstInterval = abs(first.createdAt.timeIntervalSince(candidate.createdAt))
             let secondInterval = abs(second.createdAt.timeIntervalSince(candidate.createdAt))
             if firstInterval != secondInterval { return firstInterval < secondInterval }
@@ -2945,7 +3444,38 @@ extension TransactionImporter {
             ]
             return !strongWording.contains { raw.contains($0) }
         }
-        for existing in recent.filter({ !$0.isTrashed }) {
+        let candidateRealMerchant = BankMessageParser.isRealMerchantName(candidate.merchant)
+        let candidateIsTopUp = isOctopusTopUpRecord(candidate)
+        let candidateHasWallet = hasWalletEvidence(candidate)
+        // Within the same 10-second burst a matching shop (including aliases)
+        // outranks a nearer unnamed or unrelated purchase. Keep chronological
+        // tie-breaks and the original matching rules outside this burst.
+        if possiblePartner && candidateRealMerchant && recent.count > 1
+            && abs(recent[1].createdAt.timeIntervalSince(candidate.createdAt)) <= WalletBankPairing.window
+            && !candidateIsTopUp {
+            let burst = recent.prefix {
+                abs($0.createdAt.timeIntervalSince(candidate.createdAt)) <= WalletBankPairing.window
+            }
+            if let best = burst.firstIndex(where: { row in
+                !row.isTrashed && row.source == .shortcut && row.direction == .expense
+                    && (row.fingerprint.isEmpty || row.fingerprint != candidate.fingerprint)
+                    && WalletBankPairing.isPair(canonicalSenderKey(row.sender), candidateSender)
+                    && FeatureStore.ledgerMatches(row.ledgerName, candidate.ledgerName)
+                    && CurrencyMinorUnits.normalizedCode(row.currencyCode) == candidateCurrency
+                    && !hasRecurringFingerprint(row) && !isRecurringGenerated(row)
+                    && !noteHasMarker(row.note, WalletBankPairing.marker)
+                    && BankMessageParser.isRealMerchantName(row.merchant)
+                    && DuplicateDetector.merchantsSimilar(row.merchant, candidate.merchant)
+                    && !isOctopusTopUpRecord(row)
+            }), best != recent.startIndex {
+                let preferred = recent.remove(at: best)
+                recent.insert(preferred, at: 0)
+            }
+        }
+        // A subscription paired with a single capture can still be followed
+        // by the other channel. Prefer a free partner over this ambiguity.
+        var possibleSubscriptionEcho = false
+        for existing in recent where !existing.isTrashed {
             // Round66 fuzz4：兩邊 fingerprint 都係空（損壞匯入）
             // 以前當同一筆跳過，永遠合併唔到變重複；空指紋唔係身份。
             if !existing.fingerprint.isEmpty
@@ -2956,16 +3486,17 @@ extension TransactionImporter {
             // 標記（指紋唔係 recurring-），另一邊係產生器再跑嘅
             // candidate（規則未推進／用戶改返到期日）——嗰個係
             // 同一筆，唔俾合併就會變返兩筆 Hutchison -148。
-            let existingGenerated = isRecurringGenerated(existing)
-            let candidateGenerated = isRecurringGenerated(candidate)
-            if hasRecurringFingerprint(existing) && hasRecurringFingerprint(candidate) {
-                continue
-            }
+            let interval = abs(existing.createdAt.timeIntervalSince(candidate.createdAt))
+            guard interval.isFinite else { continue }
+            let existingRecurring = hasRecurringFingerprint(existing)
+            if existingRecurring && candidateRecurring { continue }
+            // Only a generated subscription can match outside the normal window.
+            if interval > 1800 && !existingRecurring && !candidateRecurring { continue }
             // 唔跨帳本合併：公司帳本嘅消費唔可以俾個人帳本同金額嗰筆食咗。
             if !FeatureStore.ledgerMatches(existing.ledgerName, candidate.ledgerName) { continue }
             if existing.amountMinor != candidate.amountMinor { continue }
             if CurrencyMinorUnits.normalizedCode(existing.currencyCode)
-                != CurrencyMinorUnits.normalizedCode(candidate.currencyCode) { continue }
+                != candidateCurrency { continue }
             // Round66 fuzz4：directionRaw 變體（"Expense"／"支出"／
             // padded，損壞匯入）computed direction 一樣係支出，
             // 以前 exact raw 比唔同就唔合併。跟 enum 比。
@@ -2973,17 +3504,13 @@ extension TransactionImporter {
             let expenseTransferPair = (existing.direction == .expense && candidate.direction == .transfer)
                 || (existing.direction == .transfer && candidate.direction == .expense)
             if !sameDirection && !expenseTransferPair { continue }
-            let interval = abs(existing.createdAt.timeIntervalSince(candidate.createdAt))
-            // Round77 fuzz5：existing 壞日期同上，唔合併。
-            if !interval.isFinite { continue }
+            if OctopusCapture.protects(existing) { continue }
             // Round53 fuzz3：未知／佔位商戶用 isRealMerchantName
             // 身份判斷，唔再 exact 比「未知商戶」——padded／
             // 簡體／夾零寬嘅未知寫法以前當已知商戶，similarKnown
             // 成立，兩筆未知消費跨來源合併食一筆。
             let existingRealMerchant =
                 BankMessageParser.isRealMerchantName(existing.merchant)
-            let candidateRealMerchant =
-                BankMessageParser.isRealMerchantName(candidate.merchant)
             // 商戶證據：商戶相近（包括中英 alias，例如麥當勞對
             // MCDONALD'S HK），或者一邊係未知／卡名／付款方式名
             // （例如「未知商戶」「信用卡」「OCTOPUS」）商戶證據唔完整。
@@ -2997,6 +3524,12 @@ extension TransactionImporter {
             let unknownOrCardMerchant = !existingRealMerchant
                 || !candidateRealMerchant
             let merchantEvidence = similarKnownMerchant || unknownOrCardMerchant
+            // Different named shops cannot use the ordinary duplicate rules.
+            // Only a top-up or enabled, in-window price match is still possible.
+            if !merchantEvidence && !candidateIsTopUp
+                && !(pairingEnabled && possiblePartner && sameDirection && interval <= WalletBankPairing.window) {
+                continue
+            }
             // 訂閱路徑（見上面 (4)）：恰好一邊係真・自動產生
             // （recurring- 指紋）＋同曆日＋同方向＋商戶真係相近
             // （未知／卡名商戶唔夠，唔好食咗同日同額嘅未知消費）。
@@ -3007,8 +3540,7 @@ extension TransactionImporter {
             // 對銀行通知唔再行訂閱路徑；產生器重跑（candidate 真
             // 指紋對 keeper 備註標記）仍然合併，唔會變返兩筆。
             // 唔受 30 分鐘窗限制；其他路徑照舊 30 分鐘。
-            let subscriptionMerge = hasRecurringFingerprint(existing)
-                    != hasRecurringFingerprint(candidate)
+            let subscriptionMerge = existingRecurring != candidateRecurring
                 && sameDirection
                 && candidate.amountMinor > 0
                 && similarKnownMerchant
@@ -3024,19 +3556,35 @@ extension TransactionImporter {
             // 同「Mox」／「恒生銀行」當唔同 sender，同一來源
             // 真重複消費俾跨來源路徑食咗；淨零寬 sender 以前
             // 亦當有 sender 同另一邊唔同。
-            func normalizedSender(_ transaction: LedgerTransaction) -> String? {
-                // Round66 fuzz4：別名寫法（Mox Bank／匯豐銀行／
-                // 銀包）同正名同一來源，唔當跨來源。
-                canonicalSenderKey(transaction.sender)
+            let existingSender = canonicalSenderKey(existing.sender)
+            let existingGenerated = isRecurringGenerated(existing)
+            if existingGenerated || existingRecurring {
+                if !candidateRecurring && noteHasMarker(existing.note, "已合併重複通知") {
+                    if possiblePartner && sameDirection && similarKnownMerchant
+                        && interval <= WalletBankPairing.window
+                        && (existingRecurring || existing.source == .shortcut)
+                        && WalletBankPairing.isPair(existingSender, candidateSender)
+                        && !noteHasMarker(existing.note, WalletBankPairing.marker)
+                        && !candidateIsTopUp && !isOctopusTopUpRecord(existing) {
+                        possibleSubscriptionEcho = true
+                    }
+                    continue
+                }
+                if candidateRecurring && !acceptsSubscriptionPartner(existing, generated: candidate) { continue }
             }
-            let existingSender = normalizedSender(existing)
-            let candidateSender = normalizedSender(candidate)
+            // Two issuing banks can each report a genuine debit at the same
+            // shop. A missing merchant or a matching price cannot join them.
+            if shortcutExpense && sameDirection && existing.source == .shortcut
+                && !existingRecurring && !existingGenerated
+                && WalletBankPairing.isBank(existingSender) && WalletBankPairing.isBank(candidateSender) {
+                continue
+            }
             let sameSender = existingSender != nil && existingSender == candidateSender
             let bothSendersDiffer = existingSender != nil && candidateSender != nil
                 && existingSender != candidateSender
             // 跨來源證據：sender 唔同，或者得一邊有錢包／Apple Pay／
             // 銀包證據（另一邊係銀行通知）。同一 sender 永遠唔算。
-            let exactlyOneWalletSide = hasWalletEvidence(existing) != hasWalletEvidence(candidate)
+            let exactlyOneWalletSide = hasWalletEvidence(existing) != candidateHasWallet
             let crossSource = !sameSender && (bothSendersDiffer || exactlyOneWalletSide)
             // 舊路徑（10 分鐘、同方向，OvernightD 收窄）：要有商戶
             // 證據，仲要有唔同來源／互補證據，同一 sender 一律唔合：
@@ -3105,8 +3653,7 @@ extension TransactionImporter {
             // 無條件合併」——同一 sender 隔 8 分鐘再增值同一金額
             // （幫家人增值、自動增值後手動再增）係真第二次增值，
             // 以前俾 interval <= 600 食咗，同註解意圖矛盾。
-            let octopusTopUpPair = isOctopusTopUpRecord(existing)
-                && isOctopusTopUpRecord(candidate)
+            let octopusTopUpPair = candidateIsTopUp && isOctopusTopUpRecord(existing)
             // Round147：同一 sender 永遠唔合併呢條規則八達通
             // 路徑以前漏咗——同一 app 連發兩次增值、一筆判
             // 支出一筆判轉賬，靠 expenseTransferPair 就合併
@@ -3115,26 +3662,22 @@ extension TransactionImporter {
             let octopusTopUpMerge = octopusTopUpPair
                 && !sameSender
                 && (crossSource || expenseTransferPair)
-            let walletBankPair = pairingEnabled && sameDirection && existing.source == .shortcut
-                && !existingGenerated && !hasRecurringFingerprint(existing)
+            let walletBankSources = possiblePartner && sameDirection && existing.source == .shortcut
+                && !existingGenerated && !existingRecurring
                 && WalletBankPairing.isPair(existingSender, candidateSender)
-                && !isOctopusTopUpRecord(existing) && !isOctopusTopUpRecord(candidate)
-            if walletBankPair && noteHasMarker(existing.note, WalletBankPairing.marker) {
+                && !candidateIsTopUp && !isOctopusTopUpRecord(existing)
+            if walletBankSources && noteHasMarker(existing.note, WalletBankPairing.marker) {
                 // A later genuine same-price purchase needs its own partner.
                 continue
             }
+            // The setting only permits the additional amount-only match.
+            // Even a normal merchant match must consume each capture once.
             let regularMerge = legacyMerge || crossSourceMerge || octopusTopUpMerge || subscriptionMerge
-            let amountOnly = walletBankPair && interval <= WalletBankPairing.window && !regularMerge
+            let amountOnly = pairingEnabled && walletBankSources && interval <= WalletBankPairing.window && !regularMerge
             if regularMerge || amountOnly {
-                // Round37：合併前 existing 嘅核對標記先記低——下面
-                // 商戶／方向升級會清走標記，但「繼承已確認」要跟
-                // 合併前狀態判，唔好俾升級順手繞過核對（見
-                // MergeConfirmPolicy）。
-                let existingNeedsReviewBeforeMerge = existing.needsReview
                 // 保留一筆：優先已知商戶＋支出方向；八達通增值例外，
                 // 方向以轉賬為準（信用卡 → 八達通），支出嗰邊唔搶。
                 var merchantUpgraded = false
-                var directionUpgraded = false
                 if octopusTopUpPair {
                     existing.merchant = "八達通"
                     existing.categoryRaw = ExpenseCategory.transport.rawValue
@@ -3152,7 +3695,6 @@ extension TransactionImporter {
                         }
                     existing.accountName = fundingAccount ?? "信用卡"
                     merchantUpgraded = true
-                    directionUpgraded = true
                 } else if !existingRealMerchant && candidateRealMerchant {
                     existing.merchant = candidate.merchant
                     existing.categoryRaw = candidate.categoryRaw
@@ -3184,32 +3726,20 @@ extension TransactionImporter {
                         existing.customCategoryName = candidateCustom
                     }
                 }
-                // Round102：商戶由未知升級做真商戶嗰陣，
-                // 戶口仲係泛稱（現金／信用卡／銀行，推斷
-                // 唔到嗰種）而 candidate 有實名戶口就跟
-                // candidate——以前合併保留現金戶口，結餘
-                // 扣錯邊、candidate 嗰邊實名戶口又冇咗
-                // 呢筆。兩邊都實名唔郁（保留 existing）。
-                if merchantUpgraded && !octopusTopUpPair {
-                    let genericAccounts: Set<String> = [
-                        "", "現金", "信用卡", "銀行",
-                        "cash", "credit card", "bank"
-                    ]
-                    let existingKey = LedgerSearch
-                        .identityKey(existing.accountName)
-                    let candidateKey = LedgerSearch
-                        .identityKey(candidate.accountName)
-                    if genericAccounts.contains(existingKey),
-                       !candidateKey.isEmpty,
-                       !genericAccounts.contains(candidateKey) {
-                        existing.accountName = candidate.accountName
-                    }
+                // Matching shop aliases do not need a merchant edit, but the
+                // bank notification can still identify a pending payment account.
+                let matchedExpense = similarKnownMerchant && sameDirection && shortcutExpense
+                    && existing.source == .shortcut && existing.status == .pending
+                    && WalletBankPairing.isPair(existingSender, candidateSender)
+                if !octopusTopUpPair && (merchantUpgraded || matchedExpense)
+                    && isGenericMergeAccount(existing.accountName)
+                    && !isGenericMergeAccount(candidate.accountName) {
+                    existing.accountName = candidate.accountName
                 }
                 if !octopusTopUpPair
                     && existing.direction == .transfer
                     && candidate.direction == .expense {
                     existing.directionRaw = TransactionDirection.expense.rawValue
-                    directionUpgraded = true
                 }
                 if existing.cardLast4 == nil && candidate.cardLast4 != nil {
                     existing.cardLast4 = candidate.cardLast4
@@ -3233,63 +3763,51 @@ extension TransactionImporter {
                     && existing.direction == .transfer {
                     existing.destinationAccount = candidate.destinationAccount
                 }
+                let mergedTags = subscriptionMerge
+                    ? transferMergedFields(keeper: existing, loser: candidate) : []
                 if subscriptionMerge && existingGenerated && !candidateGenerated {
                     // 保留嗰筆係自動產生，時間係開 app 嗰刻唔係扣款時間：
                     // 用返銀行通知嗰個時間；商戶／分類／戶口保留規則嗰套
                     // （用戶自己定嘅名好過銀行 descriptor）。
                     existing.createdAt = candidate.createdAt
                 }
-                // 合併後商戶／方向已經肯定，candidate 又冇待確認原因，
-                // 就唔使再標待確認（狀態仍然係待確認隊列，唔受影響）。
-                // 訂閱合併同理：金額＋商戶＋同日對上，身份已經肯定。
-                if (merchantUpgraded || directionUpgraded || subscriptionMerge)
-                    && !candidate.needsReview {
-                    existing.needsReview = false
-                }
-                // 狀態繼承：任何一邊已確認（例如第二個通知俾信任商戶／
-                // 金額門檻自動確認），保留嗰筆就已確認，唔使用戶再撳
-                // 一次；待確認嗰邊唔可以將已確認嗰筆拉返去待確認。
-                // OvernightD：candidate 自己標咗「請核對」嗰陣唔可以
-                // 靠合併將 existing 升級做已確認兼清走核對標記——
-                // 自動確認而家唔會產生呢種 candidate，但舊資料／其他
-                // 路徑造出嚟嗰陣要守住，唔好俾合併變成繞過核對嘅後門。
-                if amountOnly {
-                    // A match relying on price and timing must never auto-confirm
-                    // a pending item. Keep previously confirmed records confirmed.
-                    if existing.status == .pending { existing.needsReview = true }
-                } else if MergeConfirmPolicy.canInheritConfirmed(
-                    existingNeedsReview: existingNeedsReviewBeforeMerge,
-                    candidateStatus: candidate.status,
-                    candidateNeedsReview: candidate.needsReview) {
-                    existing.status = .confirmed
-                    existing.needsReview = false
-                } else if existing.status == .confirmed
-                    && !existingNeedsReviewBeforeMerge
-                    && !candidate.needsReview {
-                    existing.needsReview = false
+                // The persisted flag has no reason code. Learning a merchant or
+                // matching a subscription cannot rule out an amount conflict.
+                // Keep warnings from either source until an explicit review, even
+                // across another merge or a subsequent batch confirmation.
+                if existing.status == .pending {
+                    if amountOnly || candidate.needsReview {
+                        existing.needsReview = true
+                    } else if MergeConfirmPolicy.canInheritConfirmed(
+                        existingNeedsReview: existing.needsReview,
+                        candidateStatus: candidate.status,
+                        candidateNeedsReview: candidate.needsReview) {
+                        existing.status = .confirmed
+                    }
                 }
                 // OvernightD：合併升級做已確認嗰陣補計回贈（candidate
                 // 嗰邊計咗都會隨合併丟棄），同手動確認一致。
                 if existing.status == .confirmed && existing.cashbackMinor == 0 {
                     existing.cashbackMinor = CashbackHelper.cashbackMinor(for: existing)
                 }
-                if subscriptionMerge && !noteHasMarker(existing.note, "定期交易自動產生") {
-                    // 保留嗰筆係銀行紀錄嗰陣都帶住訂閱標記，俾清掃／
-                    // 產生器重跑認得出已經合併過（OvernightD：標記本身
-                    // 唔再令佢可以再食同日第二筆銀行通知）。
-                    existing.note = existing.note.isEmpty
-                        ? "定期交易自動產生" : existing.note + "・定期交易自動產生"
+                if subscriptionMerge {
+                    recordSubscriptionPair(keeper: existing, generated: existingRecurring ? existing : candidate)
                 }
                 if !noteHasMarker(existing.note, "已合併重複通知") {
                     existing.note = existing.note.isEmpty ? "已合併重複通知" : existing.note + "・已合併重複通知"
                 }
-                if walletBankPair {
+                if walletBankSources {
                     existing.note += "・" + WalletBankPairing.marker
                     if amountOnly { existing.note += "・" + WalletBankPairing.reviewMarker }
                 }
                 do {
                     try context.save()
-                    if walletBankPair {
+                    if !mergedTags.isEmpty {
+                        TagStore.applyRestoredTags([existing.fingerprint: mergedTags], extraAllTags: [])
+                    }
+                    // When the generator arrived first, the original bank
+                    // or Wallet fingerprint is also absent from SwiftData.
+                    if walletBankSources || (subscriptionMerge && existingRecurring && possiblePartner) {
                         WalletBankPairing.remember(existing, candidate, store: store)
                     }
                 } catch {
@@ -3309,6 +3827,16 @@ extension TransactionImporter {
                     NotificationHelper.checkBudgetAndAnomaly(context: context, newTransaction: existing)
                 }
                 return .duplicate
+            }
+        }
+        if possibleSubscriptionEcho {
+            // Keep both records. Only the incoming, unpersisted shortcut is
+            // held, including when a merchant rule had precomputed cashback.
+            candidate.status = .pending
+            candidate.needsReview = true
+            candidate.cashbackMinor = 0
+            if !noteHasMarker(candidate.note, WalletBankPairing.subscriptionReviewMarker) {
+                candidate.note += (candidate.note.isEmpty ? "" : "・") + WalletBankPairing.subscriptionReviewMarker
             }
         }
         return nil
@@ -3340,7 +3868,9 @@ extension TransactionImporter {
         // 以前備註帶標記嘅 keeper 都係觸發者，同日第二筆同額同商戶
         // 銀行扣款會俾清掃合併入垃圾桶（連環食）。keeper 做對手
         // 仍然得（產生器重跑出嚟嘅真指紋 duplicate 配返 keeper）。
-        let generatedRecords = fetched.filter { hasRecurringFingerprint($0) }
+        let generatedRecords = fetched.filter {
+            hasRecurringFingerprint($0) && !noteHasMarker($0.note, "已合併重複通知")
+        }
         if generatedRecords.isEmpty { return }
         let calendar = Calendar.current
         var changed = false
@@ -3349,6 +3879,8 @@ extension TransactionImporter {
         // 第一個 generated 合併完，第二個 generated 以前會再
         // 配返同一 keeper，將第二個訂閱都掉垃圾桶食咗。
         var consumedCounterparts: Set<ObjectIdentifier> = []
+        let tagSnapshot = TagStore.snapshotMap
+        var savedTags: [String: [String]] = [:]
         for generated in generatedRecords where !generated.isTrashed && generated.amountMinor > 0 {
             let amountMinor = generated.amountMinor
             let dayStart = calendar.startOfDay(for: generated.createdAt)
@@ -3373,18 +3905,16 @@ extension TransactionImporter {
                 }
             )
             guard let sameDay = try? context.fetch(sameDayDescriptor) else { continue }
-            let counterpart = sameDay
+            // If the recorded partner is already confirmed or consumed,
+            // skip the pair instead of taking an unrelated pending payment.
+            let recorded = recordedSubscriptionOwner(of: generated, in: sameDay, calendar: calendar)
+            let counterpart = (recorded.map { [$0] } ?? sameDay)
                 .filter { other in
                     other !== generated
                         && !consumedCounterparts.contains(ObjectIdentifier(other))
                         && !other.isTrashed
-                        // ContinuousRound7：generated 係真・自動產生
-                        // 嗰陣，合併過嘅銀行紀錄（備註標記）都係
-                        // 同一筆對手；generated 本身只係備註標記
-                        // 嗰陣唔好將另一個同額訂閱嘅銀行紀錄當對手。
-                        && (hasRecurringFingerprint(generated)
-                            ? !hasRecurringFingerprint(other)
-                            : !isRecurringGenerated(other))
+                        && !hasRecurringFingerprint(other)
+                        && acceptsSubscriptionPartner(other, generated: generated)
                         && FeatureStore.ledgerMatches(other.ledgerName, generated.ledgerName)
                         && CurrencyMinorUnits.normalizedCode(other.currencyCode)
                             == CurrencyMinorUnits.normalizedCode(generated.currencyCode)
@@ -3415,14 +3945,9 @@ extension TransactionImporter {
             let keeper = generated.status == .confirmed && counterpart.status != .confirmed
                 ? generated : counterpart
             let loser = keeper === generated ? counterpart : generated
-            if keeper.cardLast4 == nil && loser.cardLast4 != nil {
-                keeper.cardLast4 = loser.cardLast4
-            }
-            if keeper.sender == nil && loser.sender != nil {
-                keeper.sender = loser.sender
-            }
-            if keeper.rawMessage == nil && loser.rawMessage != nil {
-                keeper.rawMessage = loser.rawMessage
+            let mergedTags = transferMergedFields(keeper: keeper, loser: loser, tagSnapshot: tagSnapshot)
+            if !mergedTags.isEmpty {
+                savedTags[keeper.fingerprint] = mergedTags
             }
             if keeper === generated {
                 // 保留自動產生嗰筆嗰陣，時間用返銀行扣款時間。
@@ -3436,10 +3961,7 @@ extension TransactionImporter {
             if loser.needsReview {
                 keeper.needsReview = true
             }
-            if !noteHasMarker(keeper.note, "定期交易自動產生") {
-                keeper.note = keeper.note.isEmpty
-                    ? "定期交易自動產生" : keeper.note + "・定期交易自動產生"
-            }
+            recordSubscriptionPair(keeper: keeper, generated: generated)
             if !noteHasMarker(keeper.note, "已合併重複通知") {
                 keeper.note = keeper.note.isEmpty
                     ? "已合併重複通知" : keeper.note + "・已合併重複通知"
@@ -3450,6 +3972,9 @@ extension TransactionImporter {
         if changed {
             do {
                 try context.save()
+                if !savedTags.isEmpty {
+                    TagStore.applyRestoredTags(savedTags, extraAllTags: [])
+                }
             } catch {
                 // Round37：清掃 save 失敗要 rollback，唔好將
                 // loser 掉垃圾桶／keeper 改動留喺 context 等

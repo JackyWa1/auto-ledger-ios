@@ -329,20 +329,24 @@ enum TagStore {
 // 見圖入帳貼嘅相（model 欄位）喺編輯頁又睇唔到。）
 
 enum ReceiptStore {
-    private static func key(for transaction: LedgerTransaction) -> String {
-        "receiptPhoto-" + transaction.fingerprint
+    private static func key(for fingerprint: String) -> String {
+        "receiptPhoto-" + fingerprint
     }
 
     static func data(for transaction: LedgerTransaction) -> Data? {
-        UserDefaults.standard.data(forKey: key(for: transaction))
+        UserDefaults.standard.data(forKey: key(for: transaction.fingerprint))
     }
 
     static func save(_ data: Data, for transaction: LedgerTransaction) {
-        UserDefaults.standard.set(data, forKey: key(for: transaction))
+        UserDefaults.standard.set(data, forKey: key(for: transaction.fingerprint))
     }
 
     static func remove(for transaction: LedgerTransaction) {
-        UserDefaults.standard.removeObject(forKey: key(for: transaction))
+        remove(fingerprint: transaction.fingerprint)
+    }
+
+    static func remove(fingerprint: String) {
+        UserDefaults.standard.removeObject(forKey: key(for: fingerprint))
     }
 
     /// Overnight round52：舊 sidecar／損壞備份帶嚟嘅收據相
@@ -426,12 +430,13 @@ struct TransactionEditorView: View {
             _merchant = State(initialValue: transaction.merchant)
             // 轉賬嘅轉入戶口正式存喺 transaction.destinationAccount；
             // 舊資料如果係空，先試下由 note 開頭「轉入：XXX」parse 返出嚟做一次過渡。
+            let draft = TransactionImporter.SubscriptionNote(transaction.note).editable
             if transaction.destinationAccount.isEmpty {
-                let parsedNote = Self.parseDestination(from: transaction.note)
+                let parsedNote = Self.parseDestination(from: draft)
                 _note = State(initialValue: parsedNote.note)
                 _destinationAccount = State(initialValue: parsedNote.destination)
             } else {
-                _note = State(initialValue: transaction.note)
+                _note = State(initialValue: draft)
                 _destinationAccount = State(initialValue: transaction.destinationAccount)
             }
             _customCategoryName = State(initialValue: LedgerSearch.normalizedCustomCategoryName(transaction.customCategoryName))
@@ -742,6 +747,32 @@ struct TransactionEditorView: View {
                         // v4.1.7：每日備註開關關咗就唔顯示備註欄。
                         if featureDailyNotesEnabled {
                             TextField(AppLanguage.text("備註", "Notes", code: appLanguage), text: $note)
+                            if let transaction {
+                                let matches = TransactionImporter.SubscriptionNote(transaction.note)
+                                if matches.paired {
+                                    Label(AppLanguage.text("已配對訂閱", "Subscription matched", code: appLanguage),
+                                          systemImage: "link")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.secondaryText)
+                                        .accessibilityIdentifier("editor.subscriptionMatched")
+                                }
+                                if matches.ridePaired {
+                                    Label(AppLanguage.text("八達通拍卡與通知已配對", "Octopus tap and notice matched", code: appLanguage),
+                                          systemImage: "tram.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.secondaryText)
+                                        .accessibilityIdentifier("editor.rideMatched")
+                                }
+                                if matches.walletPaired {
+                                    let message = matches.amountOnly
+                                        ? AppLanguage.text("銀包同額配對，請核對商戶", "Amount matched. Check merchant", code: appLanguage)
+                                        : AppLanguage.text("銀包與銀行已配對", "Wallet and bank matched", code: appLanguage)
+                                    Label(message, systemImage: "creditcard")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.secondaryText)
+                                        .accessibilityIdentifier("editor.walletMatched")
+                                }
+                            }
                         }
                     }
                     .listRowBackground(Theme.card)
@@ -1104,7 +1135,7 @@ struct TransactionEditorView: View {
             existing.categoryRaw = category.rawValue
             existing.accountName = accountName
             existing.ledgerName = ledgerName // v4.1.200 move between ledgers
-            existing.note = savedNote
+            existing.note = TransactionImporter.SubscriptionNote(existing.note).saving(savedNote)
             existing.destinationAccount = savedDestination
             existing.customCategoryName = normalizedCustomCategoryName
             // Overnight round39：標籤真相係 TagStore sidecar（下面

@@ -1,4 +1,5 @@
 import XCTest
+import SwiftData
 @testable import AutoLedgerHK
 
 /// Round140 widget／watch／notification audit 回歸：
@@ -180,6 +181,175 @@ final class OvernightRound140WidgetWatchNotificationTests:
         XCTAssertTrue(WidgetSnapshot.queuedWidgetMatch(
             [normal, review], actionDate: epoch,
             occurrence: 1) === review)
+    }
+
+    @MainActor
+    func testSavedConfirmationCannotConfirmAnotherLedgerAfterResorting() throws {
+        let container = try ModelContainer(
+            for: LedgerTransaction.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let stamp = Date(timeIntervalSince1970: 1_790_000_000.125)
+        func row(_ ledger: String) -> LedgerTransaction {
+            let tx = LedgerTransaction(
+                createdAt: stamp, amountMinor: 3800, currencyCode: "HKD",
+                direction: .expense, merchant: "Demo", category: .dining,
+                fingerprint: "widget-saved-twins", needsReview: false, source: .manual,
+                status: .pending, accountName: "Cash")
+            tx.ledgerName = ledger
+            return tx
+        }
+        let a = row("Test Ledger A")
+        let b = row("Test Ledger B")
+        context.insert(a)
+        context.insert(b)
+        try context.save()
+        let initial = [b, a].sorted(by: WidgetSnapshot.occurrenceOrder)
+        XCTAssertTrue(initial[1] === b)
+        b.status = .confirmed
+        try context.save()
+
+        let item = WidgetSnapshot.QueuedAction(
+            action: "finishconfirm", fingerprint: b.fingerprint,
+            date: stamp.timeIntervalSince1970, occurrence: 1, savedID: b.persistentModelID)
+        let data = try JSONEncoder().encode(item)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("Test Ledger"))
+        var followUp = try JSONDecoder().decode(WidgetSnapshot.QueuedAction.self, from: data)
+        let rendered = try XCTUnwrap(LedgerWidgetPrivacy.actionReference(b.persistentModelID))
+        XCTAssertEqual(rendered, LedgerWidgetPrivacy.actionReference(followUp.savedID))
+        XCTAssertNotEqual(rendered, LedgerWidgetPrivacy.actionReference(a.persistentModelID))
+        let name = try XCTUnwrap(WidgetSnapshot.normalizedQueuedAction(followUp.action))
+        for pool in [[a, b], [b, a]] {
+            XCTAssertTrue(WidgetSnapshot.queuedTarget(pool, action: followUp, name: name) === b)
+        }
+        XCTAssertNil(WidgetSnapshot.queuedTarget([a], action: followUp, name: name))
+        XCTAssertNil(WidgetSnapshot.queuedTarget([a, b], action: followUp, name: "confirm"))
+        b.isTrashed = true
+        XCTAssertNil(WidgetSnapshot.queuedTarget([a, b], action: followUp, name: name))
+        b.isTrashed = false
+        b.status = .pending
+        XCTAssertNil(WidgetSnapshot.queuedTarget([a, b], action: followUp, name: name))
+        b.status = .confirmed
+        followUp.savedID = nil
+        XCTAssertNil(WidgetSnapshot.queuedTarget([a, b], action: followUp, name: name))
+        XCTAssertEqual(a.status, .pending)
+
+        // A failed or unavailable widget store queues the user's original
+        // request. Cleaned fingerprints alone cannot distinguish these rows.
+        b.status = .pending
+        b.fingerprint = "  widget-saved-twins\u{200B}"
+        try context.save()
+        let live = WidgetSnapshot.QueuedAction(
+            action: "ignore", fingerprint: a.fingerprint, date: stamp.timeIntervalSince1970,
+            occurrence: 0, pendingID: b.persistentModelID)
+        let intent = try JSONDecoder().decode(
+            WidgetSnapshot.QueuedAction.self, from: JSONEncoder().encode(live))
+        XCTAssertTrue(WidgetSnapshot.queuedTarget([a, b], action: intent, name: "ignore") === b)
+        XCTAssertNil(WidgetSnapshot.queuedTarget([a], action: intent, name: "ignore"))
+        XCTAssertNil(WidgetSnapshot.queuedTarget([a, b], action: intent, name: "finishconfirm"))
+        b.status = .confirmed
+        XCTAssertNil(WidgetSnapshot.queuedTarget([a, b], action: intent, name: "ignore"))
+    }
+
+    @MainActor
+    func testQueuedRevisionProtectsChangesBeforeSnapshotRefreshAndReplay() throws {
+        let container = try ModelContainer(
+            for: LedgerTransaction.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let stamp = Date(timeIntervalSince1970: 1_790_000_000.125)
+        let tx = LedgerTransaction(
+            createdAt: stamp, amountMinor: 3800, currencyCode: "CNY",
+            direction: .expense, merchant: "Test merchant with a long name", category: .dining,
+            fingerprint: "widget-payment-test", needsReview: false, source: .manual,
+            status: .pending, accountName: "Demo account")
+        tx.hkdMinor = 4100
+        tx.ledgerName = FeatureStore.currentLedger
+        context.insert(tx)
+        try context.save()
+        let id = tx.persistentModelID
+        let revision = try XCTUnwrap(tx.widgetPaymentRevision(for: id))
+        let snapshot = try XCTUnwrap(WidgetSnapshot.figures(transactions: [tx]).pendingItems.first)
+        XCTAssertEqual(snapshot.paymentRevision, revision)
+        XCTAssertEqual(Data(base64Encoded: revision)?.count, 32)
+        for name in ["confirm", "ignore", "finishconfirm"] {
+            let saved = name == "finishconfirm"
+            tx.status = saved ? .confirmed : .pending
+            let request = WidgetSnapshot.QueuedAction(
+                action: "v2." + name, fingerprint: tx.fingerprint,
+                date: stamp.timeIntervalSince1970, occurrence: 0,
+                pendingID: saved ? nil : id, savedID: saved ? id : nil,
+                paymentRevision: revision)
+            let encoded = try JSONEncoder().encode(request)
+            let text = String(decoding: encoded, as: UTF8.self)
+            for secret in [tx.merchant, tx.accountName] {
+                XCTAssertFalse(text.contains(secret))
+            }
+            var queued = try JSONDecoder().decode(WidgetSnapshot.QueuedAction.self, from: encoded)
+            func target() -> LedgerTransaction? {
+                WidgetSnapshot.queuedTarget([tx], action: queued, name: name)
+            }
+            XCTAssertTrue(target() === tx)
+            tx.amountMinor += 1
+            XCTAssertNil(target())
+            tx.amountMinor -= 1
+            tx.accountName += "!"
+            XCTAssertNil(target())
+            tx.accountName = "Demo account"
+            tx.merchant += "!"
+            XCTAssertNil(target())
+            tx.merchant = "Test merchant with a long name"
+            tx.note += "irrelevant"
+            XCTAssertTrue(target() === tx)
+            queued.paymentRevision = nil
+            XCTAssertNil(target())
+            queued.paymentRevision = "broken"
+            XCTAssertNil(target())
+            queued.paymentRevision = revision
+            queued.pendingID = nil
+            queued.savedID = nil
+            XCTAssertNil(target())
+        }
+    }
+
+    func testQueuedActionsPreserveNewTapsAndRespectAReset() throws {
+        let suite = "widget-replay-tests-" + UUID().uuidString
+        let storage = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { storage.removePersistentDomain(forName: suite) }
+        let key = "widgetQueuedActionsJSON"
+        typealias Request = WidgetSnapshot.QueuedAction
+        let first = Request(action: "confirm", fingerprint: "first")
+        let retry = Request(action: "ignore", fingerprint: "retry")
+        let later = Request(action: "confirm", fingerprint: "next")
+        let started = [first, retry]
+        func encode(_ items: [Request]) throws -> String {
+            String(decoding: try JSONEncoder().encode(items), as: UTF8.self)
+        }
+        let original = try encode(started)
+        func finish() {
+            WidgetSnapshot.finishQueuedWidgetActions(
+                defaults: storage, original: original, decoded: started, remaining: [retry])
+        }
+        storage.set(try encode(started + [later]), forKey: key)
+        finish()
+        let text = try XCTUnwrap(storage.string(forKey: key))
+        XCTAssertEqual(try JSONDecoder().decode([Request].self, from: Data(text.utf8)), [retry, later])
+        let replacement = try encode([later])
+        storage.set(replacement, forKey: key)
+        finish()
+        XCTAssertEqual(storage.string(forKey: key), replacement)
+        storage.removeObject(forKey: key)
+        finish()
+        XCTAssertNil(storage.object(forKey: key))
+    }
+
+    func testLegacyQueueAndInvalidSavedID() throws {
+        let old = Data(#"{"action":"confirm","fingerprint":"test","date":1800,"occurrence":"１"}"#.utf8)
+        let item = try JSONDecoder().decode(WidgetSnapshot.QueuedAction.self, from: old)
+        XCTAssertNil(item.savedID)
+        XCTAssertEqual(item.occurrence, 1)
+        let damaged = Data(#"{"action":"finishconfirm","fingerprint":"test","savedID":false}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(WidgetSnapshot.QueuedAction.self, from: damaged))
     }
 
     func testQueuedActionOccurrenceFlexibleDecode() throws {

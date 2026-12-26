@@ -24,6 +24,39 @@ final class RetailOfferTests: XCTestCase {
         if let review { XCTAssertEqual(tx.needsReview, review, text, file: file, line: line) }
     }
 
+    func testBankThresholdAndVoucherNeverSupplyTheShortcutAmount() {
+        for offer in [
+            "資產增值\n新資金達 HK$100,000 可享年利率 4%。",
+            "资产增值\n新资金达 HK$100,000 可享年利率 4%。",
+            "財富管理\n存入新資金滿 HK$50,000，享特惠年息 3.8%。",
+            "最新消息\n八達通自動增值 HK$200 送 HK$10 現金券。",
+            "HK$30 禮券\n八達通增值 HK$200 即送 HK$10 優惠券。",
+            "Enjoy 4% p.a. on new funds of HK$50,000."
+        ] {
+            assertOffer(offer)
+        }
+    }
+
+    func testSeparateReceiptWinsOverRatesAndReloadOffers() {
+        let credit = "中銀香港\n利息 HK$58.00 已入賬"
+        for footer in ["新資金達 HK$100,000 可享年利率 4%。",
+                       "八達通自動增值 HK$200 送 HK$10 現金券。",
+                       "Your new auto-reload amount is HK$200."] {
+            let text = credit + "。\n" + footer
+            check(text, 5800, "HKD", .income, review: true)
+            guard case .transaction(let tx) = BankMessageParser.parse(text) else {
+                return XCTFail("Credit missing")
+            }
+            let context = tx.paymentContext ?? text
+            XCTAssertFalse(tx.shouldTreatAsOctopusTopUp(merchant: tx.merchant, message: context))
+            XCTAssertFalse(context.contains(footer))
+            XCTAssertNotEqual(tx.fingerprint, BankMessageParser.fingerprint(for: context))
+        }
+        check("新資金達 HK$100,000，可享年利率 4%。利息 HK$58.00 已存入你的戶口。",
+              5800, "HKD", .income)
+        check("八達通自動增值成功 HK$200，送 HK$10 現金券。", 20000, "HKD", .transfer)
+    }
+
     func testReorderNotificationAndBodyAlone() {
         let body = "距上次拼单已经过了 30 天，现在拼单直降 17 元"
         for str in [body, "家乐官方旗舰店\n" + body, "拼多多\n" + body,

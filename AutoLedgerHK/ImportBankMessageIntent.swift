@@ -42,7 +42,7 @@ struct ImportBankMessageIntent: AppIntent {
         }
         // Let the off-main daily scan finish before iOS suspends the intent.
         await DailyCheckCenter.shared.waitForRefresh()
-        return .result(dialog: IntentDialog("\(outcome.dialogText)"))
+        return .result(dialog: IntentDialog("\(outcome.shortcutDialogText)"))
     }
 }
 
@@ -130,7 +130,7 @@ struct RecordTransactionIntent: AppIntent {
         }
         // Let the off-main daily scan finish before iOS suspends the intent.
         await DailyCheckCenter.shared.waitForRefresh()
-        return .result(dialog: IntentDialog("\(outcome.dialogText)"))
+        return .result(dialog: IntentDialog("\(outcome.shortcutDialogText)"))
     }
 }
 

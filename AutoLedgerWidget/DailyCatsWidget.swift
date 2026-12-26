@@ -28,11 +28,11 @@ private enum CatsWidgetActions {
         DailyCatsPage.turn(delta, custom: custom, in: group)
     }
 
-    static func mask(_ hidden: Bool, privateMode: Bool) {
+    static func mask(_ hidden: Bool, privateMode: Bool, revision: String, visibility: String) {
         SnapshotStore.lock.lock()
         defer { SnapshotStore.lock.unlock() }
-        guard let group = SnapshotStore.dailyDefaults else { return }
-        DailyCatsPage.setFromWidget(hidden: hidden, in: group, privateMode: privateMode)
+        guard let group = SnapshotStore.dailyDefaults, LedgerWidgetPrivacy.isCurrent(revision, in: group) else { return }
+        DailyCatsPage.setFromWidget(hidden: hidden, in: group, privateMode: privateMode, visibility: visibility)
     }
 }
 
@@ -57,10 +57,17 @@ struct DailyCatsMaskIntent: AppIntent {
     static var openAppWhenRun: Bool = false
     @Parameter(title: "Hide") var hidden: Bool
     @Parameter(title: "Private Configuration") var privateMode: Bool
-    init() { hidden = true; privateMode = true }
-    init(hidden: Bool, privateMode: Bool) { self.hidden = hidden; self.privateMode = privateMode }
+    @Parameter(title: "Snapshot revision") var revision: String
+    @Parameter(title: "Visibility revision") var visibility: String
+    init() { hidden = true; privateMode = true; revision = ""; visibility = "" }
+    init(hidden: Bool, privateMode: Bool, revision: String, visibility: String) {
+        self.hidden = hidden
+        self.privateMode = privateMode
+        self.revision = revision
+        self.visibility = visibility
+    }
     func perform() async throws -> some IntentResult {
-        CatsWidgetActions.mask(hidden, privateMode: privateMode)
+        CatsWidgetActions.mask(hidden, privateMode: privateMode, revision: revision, visibility: visibility)
         for kind in MeowneysDailyDigest.widgetKinds {
             WidgetCenter.shared.reloadTimelines(ofKind: kind)
         }
@@ -78,6 +85,8 @@ struct CatsWidgetEntry: TimelineEntry {
     var canToggle: Bool = false
     var hidden: Bool = false
     var details: DailyCatsDetails? = nil
+    var revision: String? = nil
+    var visibility: String? = nil
 }
 
 // Both configurations use the same validated data. Gallery snapshots must
@@ -91,16 +100,19 @@ extension CatsWidgetEntry {
     static func read(focus: CatsWidgetFocus, custom: Bool, medium: Bool) -> Self {
         let now = Date()
         let group = SnapshotStore.dailyDefaults
+        let revision = LedgerWidgetPrivacy.revision(in: group)
+        let visibility = DailyCatsPage.visibilityID(group)
         let en = SnapshotStore.isEnglishValue(group?.string(forKey: "widgetLanguage") ?? Locale.preferredLanguages.first)
         let content = DailyWidgetContent.read(group: group, privateMode: focus == .discreet,
                                               now: now, supportedCurrency: CurrencyMinorUnits.isSupported)
         let page: DailyCatsPage = medium ? DailyCatsPage.read(group, custom: custom) : .summary
-        let canToggle = DailyCatsPage.canToggle(group, privateMode: focus == .discreet)
+        let canToggle = revision != nil && visibility != nil
+            && DailyCatsPage.canToggle(group, privateMode: focus == .discreet)
         let details = page == .summary ? nil : DailyCatsDetails.read(
             group, content: content, now: now, privateMode: focus == .discreet)
         return Self(date: now, content: content, english: en, focus: focus,
                     page: page, custom: custom, canToggle: canToggle,
-                    hidden: DailyCatsPage.hidden(group), details: details)
+                    hidden: DailyCatsPage.hidden(group), details: details, revision: revision, visibility: visibility)
     }
 
     func timeline() -> Timeline<Self> {
@@ -111,7 +123,8 @@ extension CatsWidgetEntry {
         if case .summary = content {
             // Never carry yesterday's actual figures over the day boundary.
             entries.append(Self(date: next, content: .waiting, english: english, focus: focus,
-                                page: page, custom: custom, canToggle: canToggle, hidden: hidden))
+                                page: page, custom: custom, canToggle: canToggle, hidden: hidden,
+                                revision: revision, visibility: visibility))
         }
         return Timeline(entries: entries, policy: .after(content.refreshDate(now: date, midnight: next)))
     }
@@ -202,7 +215,7 @@ private struct CatsWidgetContent: View {
         return symbol + (format.string(from: NSNumber(value: major)) ?? "—")
     }
 
-    private var heading: some View {
+    private func heading(_ visible: DailyWidgetContent) -> some View {
         HStack(spacing: 7) {
             if let image = Self.logo {
                 Image(uiImage: image).resizable().scaledToFit().frame(width: family == .systemMedium ? 22 : 29, height: family == .systemMedium ? 22 : 29)
@@ -221,9 +234,10 @@ private struct CatsWidgetContent: View {
                 if redaction.contains(.privacy) || entry.focus == .discreet || !entry.canToggle {
                     Image(systemName: visible == .restricted ? "lock.fill" : "eye.slash")
                         .foregroundStyle(WT.muted).frame(width: 30, height: 24)
-                        .accessibilityLabel(hint)
+                        .accessibilityLabel(hint(visible))
                 } else {
-                    Button(intent: DailyCatsMaskIntent(hidden: !entry.hidden, privateMode: entry.focus == .discreet)) {
+                    Button(intent: DailyCatsMaskIntent(hidden: !entry.hidden, privateMode: entry.focus == .discreet,
+                                                       revision: entry.revision ?? "", visibility: entry.visibility ?? "")) {
                         Image(systemName: entry.hidden ? "eye.slash" : "eye")
                             .font(.system(size: 14, weight: .semibold))
                             .frame(width: 34, height: 25).background(WT.boxFill, in: Capsule())
@@ -256,6 +270,16 @@ private struct CatsWidgetContent: View {
     private var visible: DailyWidgetContent {
         if entry.focus == .discreet || redaction.contains(.privacy) { return .restricted }
         if redaction.contains(.placeholder) { return .loading }
+        if case .summary = entry.content {
+            let group = SnapshotStore.dailyDefaults
+            let result = entry.content.checkedForDisplay(group: group, details: entry.details, now: Date(),
+                                                         supportedCurrency: CurrencyMinorUnits.isSupported)
+            guard !entry.hidden, LedgerWidgetPrivacy.isCurrent(entry.revision, in: group),
+                  let visibility = entry.visibility, visibility == DailyCatsPage.visibilityID(group),
+                  DailyCatsPage.canToggle(group, privateMode: false),
+                  !DailyCatsPage.hidden(group) else { return .restricted }
+            return result
+        }
         return entry.content
     }
 
@@ -272,7 +296,7 @@ private struct CatsWidgetContent: View {
         .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.65)
     }
 
-    private var hint: String {
+    private func hint(_ visible: DailyWidgetContent) -> String {
         switch visible {
         case .loading: return t("撳入 App 睇總結 ›", "Open summary ›")
         case .restricted:
@@ -393,7 +417,7 @@ private struct CatsWidgetContent: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(_ visible: DailyWidgetContent) -> some View {
         if case .summary(let digest) = visible {
             panel(digest).privacySensitive()
         } else if visible == .loading {
@@ -404,20 +428,22 @@ private struct CatsWidgetContent: View {
                     .font(.system(size: 16)).foregroundStyle(blue).accessibilityHidden(true)
                 Text(entry.page.title(english: entry.english))
                     .font(.headline).lineLimit(1).minimumScaleFactor(0.8)
-                Text(hint).font(.caption).foregroundStyle(WT.muted).lineLimit(1).minimumScaleFactor(0.7)
+                Text(hint(visible)).font(.caption).foregroundStyle(WT.muted).lineLimit(1).minimumScaleFactor(0.7)
             }.unredacted()
         }
     }
 
     var body: some View {
+        // Validate once per render, including the VoiceOver hint.
+        let display = visible
         VStack(alignment: .leading, spacing: family == .systemMedium ? 2 : 5) {
-            heading.unredacted()
+            heading(display).unredacted()
             if family == .systemMedium {
-                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                content(display).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 navigation.unredacted()
             } else {
                 Spacer(minLength: 0)
-                content
+                content(display)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

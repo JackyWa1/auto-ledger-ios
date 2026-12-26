@@ -6,6 +6,7 @@ struct SmartCheckView: View {
     @Environment(\.modelContext) private var context
     @ObservedObject private var center = DailyCheckCenter.shared
     @AppStorage("appLanguage") private var language = "system"
+    @AppStorage(LedgerOptions.starryCats) private var starryCats = false
     @AppStorage("hideBalances") private var hideBalances = false
     @AppStorage("currentLedger") private var currentLedger = "個人"
     @AppStorage("smartCheckV1") private var saved = Data()
@@ -23,6 +24,9 @@ struct SmartCheckView: View {
     private func t(_ zh: String, _ en: String) -> String {
         AppLanguage.text(zh, en, code: language)
     }
+
+    private var checkCard: Color { starryCats ? StarryPalette.card : Theme.card }
+    private var secondary: Color { starryCats ? StarryPalette.secondary : Theme.secondaryText }
 
     private var masked: Bool { hideBalances || FeatureStore.hideBalances }
 
@@ -67,6 +71,7 @@ struct SmartCheckView: View {
         ScrollView {
             if masked {
                 Label(t("已隱藏結餘。請喺「一般」取消隱藏，先至核對帳目。", "Turn off Hide balances in General to review transactions."), systemImage: "eye.slash")
+                    .accessibilityIdentifier("smartCheck.masked")
                     .padding()
             } else if ready {
                 content
@@ -78,8 +83,8 @@ struct SmartCheckView: View {
                 ProgressView(t("整理緊交易…", "Reading transactions…")).padding()
             }
         }
-        .background(Theme.background)
-        .foregroundStyle(Theme.text)
+        .background(starryCats ? StarryPalette.canvas : Theme.background)
+        .foregroundStyle(starryCats ? Color.white : Theme.text)
         .navigationTitle(t("智能查錯", "Smart Check"))
         .navigationBarTitleDisplayMode(.inline)
         .task { if !ready { center.ensureLoaded() } }
@@ -106,30 +111,12 @@ struct SmartCheckView: View {
         let open = snapshot.open
         let shown = tab == 2 ? snapshot.reviewed : open
         return LazyVStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(t("雙貓每日總結", "Daily cat summary"))
-                    .font(.headline).accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("smartCheck.dailySummary")
-                HStack {
-                    MeowneyLogoAvatar(size: 48)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(t("今日已確認支出", "Confirmed spending today")).font(.caption)
-                        Text(snapshot.spend.map { LedgerFormat.display($0) } ?? "—")
-                            .font(.title2.bold()).monospacedDigit()
-                    }
-                }
-                if let digest = snapshot.digest {
-                    DailyCatSummary(digest: digest, open: open.count)
-                }
-                Divider()
-                Text(t("今日 \(report.todayCount) 筆交易 · \(open.count) 項待核對",
-                       "\(report.todayCount) transactions today · \(open.count) to review")).font(.subheadline.bold())
-                Text(t("已查最近 30 日 \(report.recentCount) 筆可見交易，另查跟進中退款同捷徑紀錄。只喺本機分析，唔會自動改帳。",
-                       "Checked \(report.recentCount) visible entries in the last 30 days, plus refund requests and Shortcut activity. On device only. No automatic edits."))
-                    .font(.footnote).foregroundStyle(Theme.secondaryText)
+            if starryCats, let digest = snapshot.digest {
+                StarryReviewHeader(digest: digest, amount: snapshot.spend.map { LedgerFormat.display($0) } ?? "—",
+                                   open: open.count, today: report.todayCount, recent: report.recentCount)
+            } else {
+                classicSummary
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding()
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
             DailyReminderToggle()
                 .padding(.horizontal, 4)
             Picker(t("檢查項目", "Checks"), selection: $tab) {
@@ -151,8 +138,37 @@ struct SmartCheckView: View {
             }
             Text(t("只可以檢查已記錄嘅交易。完全冇收到通知嘅消費，未必發現到。下拉可重新檢查。",
                    "Only recorded transactions can be checked. Missing notifications can go undetected. Pull down to check again."))
-                .font(.footnote).foregroundStyle(Theme.secondaryText)
+                .font(.footnote).foregroundStyle(secondary)
         }.padding()
+    }
+
+    private var classicSummary: some View {
+        let report = snapshot.report
+        let open = snapshot.open
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(t("雙貓每日總結", "Daily cat summary"))
+                .font(.headline).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("smartCheck.dailySummary")
+            HStack {
+                MeowneyLogoAvatar(size: 48)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(t("今日已確認支出", "Confirmed spending today")).font(.caption)
+                    Text(snapshot.spend.map { LedgerFormat.display($0) } ?? "—")
+                        .font(.title2.bold()).monospacedDigit()
+                }
+            }
+            if let digest = snapshot.digest {
+                DailyCatSummary(digest: digest, open: open.count)
+            }
+            Divider()
+            Text(t("今日 \(report.todayCount) 筆交易 · \(open.count) 項待核對",
+                   "\(report.todayCount) transactions today · \(open.count) to review")).font(.subheadline.bold())
+            Text(t("已查最近 30 日 \(report.recentCount) 筆可見交易，另查跟進中退款同捷徑紀錄。只喺本機分析，唔會自動改帳。",
+                   "Checked \(report.recentCount) visible entries in the last 30 days, plus refund requests and Shortcut activity. On device only. No automatic edits."))
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding()
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func details(_ item: SmartCheck.Finding) -> (String, String, String) {
@@ -189,7 +205,12 @@ struct SmartCheckView: View {
     private func card(_ item: SmartCheck.Finding, done: Bool) -> some View {
         let (title, icon, explanation) = details(item)
         return VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: icon).font(.headline)
+            if starryCats {
+                Label(title, systemImage: icon).font(.headline)
+                    .foregroundStyle(done ? StarryPalette.mint : StarryPalette.gold)
+            } else {
+                Label(title, systemImage: icon).font(.headline)
+            }
             Text(explanation).font(.subheadline)
             if item.kind == .shortcut {
                 NavigationLink { CaptureChecklistView() } label: {
@@ -209,8 +230,8 @@ struct SmartCheckView: View {
                       systemImage: done ? "arrow.uturn.backward" : "checkmark")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.bordered).tint(Theme.accentLight)
-        }.padding().background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+            .buttonStyle(.bordered).tint(starryCats ? StarryPalette.lavender : Theme.accentLight)
+        }.padding().background(checkCard, in: RoundedRectangle(cornerRadius: 16))
     }
 
     @ViewBuilder
@@ -233,7 +254,7 @@ struct SmartCheckView: View {
                     }.font(.caption).multilineTextAlignment(.leading)
                     Spacer()
                     Image(systemName: "chevron.right").accessibilityHidden(true)
-                }.padding(12).background(Theme.cardLight, in: RoundedRectangle(cornerRadius: 10))
+                }.padding(12).background(starryCats ? StarryPalette.canvas : Theme.cardLight, in: RoundedRectangle(cornerRadius: 10))
             }.buttonStyle(.plain)
         }
     }
@@ -247,10 +268,10 @@ struct SmartCheckView: View {
             } label: {
                 Label(t("跟進一筆退款", "Track a refund"), systemImage: "plus")
                     .frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.borderedProminent).tint(Theme.accentFill)
+            }.buttonStyle(.borderedProminent).tint(starryCats ? StarryPalette.addButton : Theme.accentFill)
             Text(t("揀一筆已確認支出同申請日。滿 7 日仍未見同商戶、戶口、幣種同金額嘅退款收入，就會提示你。停止跟進唔會改帳。",
                    "Choose a purchase and request date. After 7 days we flag refunds without a matching credit for the same merchant, account, currency and amount. Stopping tracking leaves transactions unchanged."))
-                .font(.footnote).foregroundStyle(Theme.secondaryText)
+                .font(.footnote).foregroundStyle(secondary)
             ForEach(snapshot.report.followUps) { follow in
                 VStack(alignment: .leading, spacing: 10) {
                     Text(t("申請日 ", "Requested ") + follow.requested.formatted(date: .abbreviated, time: .omitted))
@@ -261,7 +282,7 @@ struct SmartCheckView: View {
                     }
                     Button(t("停止跟進", "Stop tracking")) { updateRequest(follow.id, date: nil) }
                         .frame(minHeight: 44)
-                }.padding().background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+                }.padding().background(checkCard, in: RoundedRectangle(cornerRadius: 16))
             }
         }
     }
